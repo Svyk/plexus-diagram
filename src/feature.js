@@ -62,7 +62,7 @@ import { createParseStore } from "./host/parse-store.js";
 import { pieceLoadAll, pieceLog } from "./piece-loader.js";
 import { createPdfTables } from "./host/pdf-tables.js";
 import { PDF_TABLES_CAPABILITIES } from "./model/pdf-capabilities.js";
-import { createAiTools, installAiTools } from "./model/ai-tools.js";
+import { createAiTools, installAiMeta, installAiTools } from "./model/ai-tools.js";
 import { boardBounds, createPublicApi, emitPublicEvent, fitThumbSize, installPublicApi, thumbStroke, uninstallPublicApi } from "./model/public-api.js";
 import { motionProfile, resolveMotion } from "./view/motion.js";
 import { createShowStash, pickCameraMount, resolveRegionTarget } from "./view/region-open.js";
@@ -4545,6 +4545,7 @@ export async function installPlexusDiagram({
     pullBoard: (uid) => host.pullBoard?.(uid),
     withSession,
   })));
+  lifecycle.add(installAiMeta(extensionAPI, win));
 
   const api = {
     version: badge,

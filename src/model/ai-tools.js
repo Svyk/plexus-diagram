@@ -225,3 +225,32 @@ export function installAiTools(extensionAPI, tools) {
     }
   };
 }
+
+// Tool Hub (roam-tool-hub v0.5.0+) merges this guide onto the native extension in Roam's chat catalog.
+export const AI_META_KEY = "plexus-diagram-meta";
+
+export const AI_META = Object.freeze({
+  nativeExtension: "https://svyk.github.io/plexus-diagram/",
+  name: "Plexus Diagram",
+  description: "Spatial whiteboards on {{[[diagram]]}} blocks: cards, colored sections and arrows stored as real Roam blocks. Not the Plexus Excalidraw drawing regions.",
+  guide: "Boards are spatial whiteboards on {{[[diagram]]}} blocks; cards, sections and arrows are real Roam blocks. Call list_boards first to find a board uid, then read_board to see its cards, sections, arrows and positions before changing it. Use add_cards (each card is plain text, one [[Page]] or one ((uid)); up to 45 per call), add_section, connect_cards and arrange_board instead of writing board blocks by hand. No tool creates a new board: if list_boards finds none, ask the user to create one with Plexus: New whiteboard here or open an existing board. For layout requests (align, tidy, spread out, bring cards closer together) use arrange_board with mode grid, row, column or outline, on chosen cards, one section or the whole board. Each write is one undo step.",
+  keywords: Object.freeze(["whiteboard", "board", "diagram", "canvas", "mind map", "sticky", "cards", "section", "arrows", "connect", "arrange", "layout", "align", "spread", "closer", "flowchart"]),
+  examples: Object.freeze(["what whiteboards do I have", "add a sticky note to my board", "draw the cards on my board closer together", "arrange my diagram cards cleanly", "connect these two cards with an arrow", "add a section called Ideas to my board"]),
+  tools: Object.freeze([]),
+});
+
+export function installAiMeta(extensionAPI, win) {
+  if (typeof extensionAPI?.ai?.addTool !== "function" || !win) return () => {};
+  const entry = { ...AI_META, keywords: [...AI_META.keywords], examples: [...AI_META.examples], tools: [] };
+  try {
+    win.RoamExtensionTools ??= {};
+    win.RoamExtensionTools[AI_META_KEY] = entry;
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      if (win.RoamExtensionTools?.[AI_META_KEY] === entry) delete win.RoamExtensionTools[AI_META_KEY];
+    } catch { /* registry gone */ }
+  };
+}

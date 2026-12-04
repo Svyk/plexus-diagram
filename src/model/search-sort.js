@@ -125,7 +125,7 @@ export function metaFilterHostActive(raw) {
 }
 export function metaFilterActive(raw) {
   const f = normalizeMetaFilter(raw);
-  return metaFilterHostActive(f) || f.parsed || f.highlights || f.thisBoard;
+  return metaFilterHostActive(raw) || f.parsed || f.highlights || f.thisBoard;
 }
 
 // Rows narrowed by their meta. `days` is the existing days box; with dayMode "created" it counts from creation, otherwise

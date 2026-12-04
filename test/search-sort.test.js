@@ -66,6 +66,7 @@ test("Roam filters: created by, edited by, created within N days, linked refs, c
   assert.equal(metaFilterHostActive({ dayMode: "created" }), false, "the days mode alone filters nothing");
   assert.equal(metaFilterActive({ dayMode: "created", days: "" }), false, "an empty days box keeps parts and browse on");
   assert.equal(metaFilterHostActive({ dayMode: "created", days: 7 }), true);
+  assert.equal(metaFilterActive({ dayMode: "created", days: 7 }), true);
   const run = (f, days = 0) => ids(narrowByMeta(ROWS, f, { days, now: NOW }));
   assert.deepEqual(run({ createdBy: "ann" }), ["a", "c"]);
   assert.deepEqual(run({ editedBy: "Bo" }), ["a", "b", "d"]);

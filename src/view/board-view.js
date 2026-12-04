@@ -141,7 +141,7 @@ import { createSemantic } from "../host/semantic.js";
 import { identHaystack, identMatches, pdfRowName, pdfRowSub } from "../model/pdf-ident.js";
 import { createPdfNames } from "./pdf-names.js";
 import { notifyPdfNames, setPdfNameResolver } from "../model/pdf-name-for.js";
-import { createImageIndex, localImagePath } from "../host/image-index.js";
+import { createImageIndex, imageFeedItem } from "../host/image-index.js";
 import { createPdfTextIndex } from "../host/pdf-text-index.js";
 import { openPdfDocument, unparsedPdfJobs } from "../host/pdf-text-open.js";
 import { openPdfForText, pdfJsForText } from "./pdf-js-for-text.js";
@@ -7839,6 +7839,7 @@ function buildBoardView(onFail, {
   let imgIndex = null;
   let imgStore = null;
   let imgList = null;
+  let imgFiltered = null;
   const imageIndex = () => {
     if (!imgIndex) {
       imgIndex = createImageIndex({
@@ -7846,19 +7847,48 @@ function buildBoardView(onFail, {
         ocr: sharedDeviceOcr(),
         helperText: (path) => imageHelper().ocrImagePath(path),
         settings: { colors: () => readSetting("image-index-colors") !== false, readText: () => readSetting("image-read-text") === true },
-        onProgress: (st) => { try { panel.setIndexing?.(st.pending); } catch { /* panel gone */ } },
+        onProgress: (st) => { try { panel.setIndexing?.(st); } catch { /* panel gone */ } },
       });
     }
     return imgIndex;
   };
-  const searchImageCards = async ({ text, images, figures, pages, like }, limit) => {
+  const listImageBlocksCached = (tag, days) => {
+    if (!tag && !days) {
+      if (!imgList) imgList = host.listImageBlocks() || [];
+      return imgList;
+    }
+    const key = `${tag}\0${days}`;
+    const now = Date.now();
+    if (imgFiltered && imgFiltered.key === key && now - imgFiltered.at < 30000) return imgFiltered.list;
+    const opts = {};
+    if (tag) opts.tag = tag;
+    if (days) opts.days = days;
+    const list = host.listImageBlocks(undefined, opts) || [];
+    imgFiltered = { key, at: now, list };
+    return list;
+  };
+  const searchImageCards = async ({ text, images, figures, pages, like, tag = "", days = 0 }, limit) => {
     const index = imageIndex();
     await index.load();
     const imgItems = [];
     const figItems = [];
+    const cleanTag = String(tag || "").trim();
+    const cleanDays = Math.max(0, Math.floor(Number(days) || 0));
     if (images && typeof host?.listImageBlocks === "function") {
-      if (!imgList) imgList = host.listImageBlocks(2000) || [];
-      for (const r of imgList) imgItems.push({ key: r.url, uid: r.uid, string: r.string, pageTitle: r.pageTitle, hay: String(r.string).toLowerCase(), url: r.url });
+      for (const r of listImageBlocksCached(cleanTag, cleanDays)) {
+        const hay = [r.name, r.string, r.pageTitle].filter(Boolean).join("\n").toLowerCase();
+        imgItems.push({
+          key: r.url,
+          uid: r.uid,
+          string: r.string,
+          url: r.url,
+          name: r.name,
+          pageTitle: r.pageTitle,
+          edited: r.edited,
+          count: r.count,
+          hay,
+        });
+      }
     }
     if (figures && typeof host?.listPdfBlocks === "function") {
       if (!imgStore) imgStore = createParseStore({ indexedDB: doc.defaultView?.indexedDB });
@@ -7866,14 +7896,14 @@ function buildBoardView(onFail, {
         if (r.kind === "figure" && r.sha256) figItems.push({ ...r, key: imageKey(r.sha256, r.blockId), hay: r.lower });
       }
     }
+    const encrypted = host?.graphEncrypted?.() === true;
+    const getFile = encrypted && typeof host?.getFile === "function" ? (url) => host.getFile(url) : null;
     const feed = [
-      ...imgItems.map((i) => {
-        const path = localImagePath(i.url);
-        return path ? { key: i.key, url: i.url, path } : { key: i.key, url: i.url };
-      }),
+      ...imgItems.map((i) => imageFeedItem(i, { encrypted, getFile })),
       ...figItems.map((f) => ({ key: f.key, bytes: () => imgStore.getImage(f.key) })),
     ];
     if (feed.length) timers.later(() => { void index.enqueue(feed); }, 0);
+    else { try { panel.setIndexing?.(index.status()); } catch { /* panel gone */ } }
     if (like) {
       const found = similarImages([...imgItems, ...figItems], index.records, like, limit);
       const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));

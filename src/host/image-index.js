@@ -1,12 +1,15 @@
 // Background index of images for search inside them: a colour palette and, when the user opts in, the text in the picture.
 // Records live in the store "image-index" of their own database "plexus-diagram-images", keyed by source key (graph image: its URL; PDF figure: imageKey).
 // Nothing runs while the user types in the panel, and nothing runs at all until enqueue() is called.
-// Record: { palette: [{hex, lab, weight}], text?, w, h, at, v } or { failed: true, at }.
+// Record: { palette: [{hex, lab, weight}], text?, w, h, at, v } or { failed: true, stage, reason, at }.
 
 import { colorPalette } from "../model/color.js";
+import { isRoamUploadUrl } from "../model/library.js";
 import { IMAGE_DB_VERSION, STORE_IMAGE_INDEX, openImageDb } from "./diagram-db.js";
 
-export const IMAGE_INDEX_V = 1;
+export { isRoamUploadUrl };
+export const IMAGE_INDEX_V = 2;
+export const FAILED_STAGES = Object.freeze(["fetch", "decrypt", "decode", "palette"]);
 export const RETRY_MS = 7 * 86400000;
 export const TYPING_PAUSE_MS = 600;
 export const MAX_FETCHES = 2;
@@ -15,6 +18,29 @@ export const OCR_MIN_H = 120;
 export const OCR_SESSION_CAP = 40;
 export const OCR_MAX_SIDE = 1280;
 const SAMPLE = 64;
+const REASON_MAX = 200;
+
+function shortReason(error, fallback = "unknown error") {
+  const raw = typeof error === "string" ? error : (error?.message || error?.name || String(error || ""));
+  const clean = String(raw || fallback).replace(/\s+/g, " ").trim() || fallback;
+  return clean.length > REASON_MAX ? clean.slice(0, REASON_MAX) : clean;
+}
+
+function stageError(stage, error, fallback) {
+  return Object.assign(new Error(shortReason(error, fallback)), { stage });
+}
+
+// Build an index feed entry for a graph image. On encrypted graphs, Roam uploads decrypt through host.getFile.
+export function imageFeedItem(item, { encrypted = false, getFile = null } = {}) {
+  const url = String(item?.url || "");
+  const key = item?.key || url;
+  const path = localImagePath(url);
+  if (encrypted && isRoamUploadUrl(url)) {
+    const bytes = typeof getFile === "function" ? () => getFile(url) : () => null;
+    return path ? { key, url, path, encrypted: true, bytes } : { key, url, encrypted: true, bytes };
+  }
+  return path ? { key, url, path } : { key, url };
+}
 
 // A picture this machine can hand to the helper. Web and blob urls are not local files.
 export function localImagePath(url) {
@@ -87,6 +113,7 @@ export function createImageIndex({
   fetch: fetchImpl = globalThis.fetch?.bind(globalThis),
   decode = decodeSample,
   decodeFull = decodeRgb,
+  palette: paletteImpl = colorPalette,
   ocr = null,
   helperText = null,
   settings = {},
@@ -140,17 +167,59 @@ export function createImageIndex({
     }
   }
 
-  // Reads the whole store once; later calls share the result.
+  // Reads the whole store once in one readonly transaction; later calls share the result.
   function load() {
     if (!loaded) {
       loaded = (async () => {
-        const keys = await withStore("readonly", (store) => requestResult(store.getAllKeys()));
-        if (keys?.ok && Array.isArray(keys.result)) {
-          for (const key of keys.result) {
-            const got = await withStore("readonly", (store) => requestResult(store.get(key)));
-            if (got?.ok && got.result && typeof got.result === "object" && !records.has(key)) records.set(key, got.result);
+        await withStore("readonly", async (store) => {
+          if (typeof store.getAll === "function" && typeof store.getAllKeys === "function") {
+            const [keys, vals] = await Promise.all([
+              requestResult(store.getAllKeys()),
+              requestResult(store.getAll()),
+            ]);
+            if (keys?.ok && vals?.ok && Array.isArray(keys.result) && Array.isArray(vals.result)) {
+              const n = Math.min(keys.result.length, vals.result.length);
+              for (let i = 0; i < n; i += 1) {
+                const key = keys.result[i];
+                const val = vals.result[i];
+                if (val && typeof val === "object" && !records.has(key)) records.set(key, val);
+              }
+              return { ok: true };
+            }
           }
-        }
+          if (typeof store.openCursor === "function") {
+            return new Promise((resolve) => {
+              try {
+                const req = store.openCursor();
+                req.onsuccess = () => {
+                  const cursor = req.result;
+                  if (!cursor) { resolve({ ok: true }); return; }
+                  const val = cursor.value;
+                  if (val && typeof val === "object" && !records.has(cursor.key)) records.set(cursor.key, val);
+                  cursor.continue();
+                };
+                req.onerror = (event) => {
+                  try { event?.preventDefault?.(); } catch { /* ignore */ }
+                  resolve({ ok: false });
+                };
+              } catch {
+                resolve({ ok: false });
+              }
+            });
+          }
+          if (typeof store.getAllKeys === "function" && typeof store.get === "function") {
+            const keys = await requestResult(store.getAllKeys());
+            if (keys?.ok && Array.isArray(keys.result)) {
+              const gets = await Promise.all(keys.result.map((key) => requestResult(store.get(key))));
+              for (let i = 0; i < keys.result.length; i += 1) {
+                const val = gets[i]?.ok ? gets[i].result : null;
+                if (val && typeof val === "object" && !records.has(keys.result[i])) records.set(keys.result[i], val);
+              }
+            }
+            return { ok: true };
+          }
+          return { ok: false };
+        });
         return records;
       })();
     }
@@ -169,10 +238,20 @@ export function createImageIndex({
     const helperQueued = ocrQ.some((item) => helperPath(item));
     const textRuns = helperQueued || (ocrQ.length > 0 && wantText() && !ocrBlocked && ocrDone < ocrCap);
     const colorRuns = colorQ.length > 0 && wantColors();
+    let failed = 0;
+    const failedByStage = {};
+    for (const rec of records.values()) {
+      if (!rec?.failed) continue;
+      failed += 1;
+      const stage = typeof rec.stage === "string" && rec.stage ? rec.stage : "unknown";
+      failedByStage[stage] = (failedByStage[stage] || 0) + 1;
+    }
     return {
       pending: colorQ.length + activeColor,
       textPending: ocrQ.length + activeOcr,
       indexed: records.size,
+      failed,
+      failedByStage,
       busy: activeColor + activeOcr > 0 || colorRuns || textRuns,
     };
   }
@@ -190,14 +269,36 @@ export function createImageIndex({
 
   async function loadBlob(item) {
     if (typeof item.bytes === "function") {
-      const bytes = await item.bytes();
-      if (bytes == null) throw Object.assign(new Error("no bytes"), { skip: true });
-      return new Blob([bytes]);
+      let got;
+      try {
+        got = await item.bytes();
+      } catch (err) {
+        throw stageError(item.encrypted ? "decrypt" : "fetch", err, item.encrypted ? "decrypt failed" : "read failed");
+      }
+      if (got == null) {
+        if (item.encrypted) throw stageError("decrypt", "file.get returned nothing", "decrypt failed");
+        throw Object.assign(new Error("no bytes"), { skip: true });
+      }
+      if (typeof Blob === "function" && got instanceof Blob) return got;
+      if (got instanceof ArrayBuffer || ArrayBuffer.isView(got) || typeof got === "string") return new Blob([got]);
+      if (got && typeof got === "object" && (typeof got.arrayBuffer === "function" || typeof got.slice === "function" || typeof got.url === "string")) {
+        return got;
+      }
+      return new Blob([got]);
     }
-    if (typeof fetchImpl !== "function" || !item.url) throw new Error("no source");
-    const res = await fetchImpl(item.url, { mode: "cors" });
-    if (!res?.ok) throw new Error(`fetch ${res?.status || ""}`);
-    return res.blob();
+    if (typeof fetchImpl !== "function" || !item.url) throw stageError("fetch", "no source", "no source");
+    let res;
+    try {
+      res = await fetchImpl(item.url, { mode: "cors" });
+    } catch (err) {
+      throw stageError("fetch", err, "fetch failed");
+    }
+    if (!res?.ok) throw stageError("fetch", `HTTP ${res?.status || "error"}`, "fetch failed");
+    try {
+      return await res.blob();
+    } catch (err) {
+      throw stageError("fetch", err, "blob read failed");
+    }
   }
 
   async function colorJob(item) {
@@ -206,15 +307,29 @@ export function createImageIndex({
       await whenIdle();
       const blob = await loadBlob(item);
       await whenIdle();
-      const { rgba, w, h } = await decode(blob);
+      let sampled;
+      try {
+        sampled = await decode(blob);
+      } catch (err) {
+        throw stageError("decode", err, "decode failed");
+      }
       await whenIdle();
-      const palette = colorPalette(rgba);
+      let palette;
+      try {
+        palette = paletteImpl(sampled.rgba);
+        if (!Array.isArray(palette) || !palette.length) throw new Error("empty palette");
+      } catch (err) {
+        throw stageError("palette", err, "palette failed");
+      }
       const old = records.get(item.key);
       const keep = old && !old.failed && old.text !== undefined ? { text: old.text } : {};
-      await save(item.key, { ...keep, palette, w, h, at: now(), v: IMAGE_INDEX_V });
+      await save(item.key, { ...keep, palette, w: sampled.w, h: sampled.h, at: now(), v: IMAGE_INDEX_V });
     } catch (error) {
       // Bytes not stored yet (a figure not extracted): try again next time instead of waiting a week.
-      if (!error?.skip) await save(item.key, { failed: true, at: now() });
+      if (!error?.skip) {
+        const stage = FAILED_STAGES.includes(error?.stage) ? error.stage : "decode";
+        await save(item.key, { failed: true, stage, reason: shortReason(error), at: now() });
+      }
     } finally {
       activeColor -= 1;
       queued.delete(item.key);
@@ -313,7 +428,8 @@ export function createImageIndex({
       if (!item?.key || (!item.url && typeof item.bytes !== "function")) continue;
       const rec = records.get(item.key);
       const fresh = rec && !rec.failed && rec.v === IMAGE_INDEX_V && rec.palette;
-      if (rec?.failed && t - (rec.at || 0) < RETRY_MS) continue;
+      // Version-1 failed records had no stage: retry them once straight away.
+      if (rec?.failed && rec.stage && t - (rec.at || 0) < RETRY_MS) continue;
       if (!fresh) {
         if (wantColors() && !queued.has(item.key)) { queued.add(item.key); colorQ.push(item); }
       }

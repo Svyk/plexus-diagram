@@ -2,7 +2,8 @@ import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
 import { isShowableCard, locateShowTarget } from "../model/deeplink.js";
 import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
 import {
-  blockDisplay,
+  IMAGE_LIST_PATTERN,
+  collectImageBlocks,
   isDailyTitle,
   libraryCap,
   libraryCard,
@@ -4576,23 +4577,38 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return out;
     },
 
-    // Every image block in the graph, for the image index and image search. Read-only and capped.
-    listImageBlocks(limit = 2000) {
-      const rows = host.q(
-        `[:find ?u ?s ?t :in $ ?kind :where [?b :block/string ?s] [(re-pattern ?kind) ?kre] [(re-find ?kre ?s)]
- [?b :block/uid ?u] [?b :block/page ?p] [?p :node/title ?t]]`,
-        BLOCK_KIND_PATTERNS.image,
-      ) || [];
-      const out = [];
-      for (const [uid, string, pageTitle] of rows) {
-        if (typeof string !== "string" || !uid) continue;
-        if (typeof pageTitle === "string" && pageTitle.startsWith("roam/")) continue;
-        const shown = blockDisplay(string, "image");
-        if (!shown.url) continue;
-        out.push({ uid: String(uid), string, url: shown.url, name: shown.text, pageTitle: typeof pageTitle === "string" ? pageTitle : "" });
-        if (out.length >= limit) break;
+    // Every image block in the graph, for the image index and image search. Read-only, newest first, and capped.
+    listImageBlocks(limit = 20000, { tag = "", days = 0, now = Date.now() } = {}) {
+      const lim = Math.max(1, Math.floor(Number(limit) || 20000));
+      const f = normalizeLibraryFilter({ tag, days });
+      const since = f.days ? now - f.days * 86400000 : null;
+      const inputs = ["$", "?kind"];
+      const where = [];
+      const args = [IMAGE_LIST_PATTERN];
+      if (f.tag) {
+        inputs.push("?name");
+        args.push(f.tag);
+        where.push("[?tag :node/title ?name]", "[?b :block/refs ?tag]");
       }
-      return out;
+      where.push(
+        "[?b :block/string ?s]",
+        "[(re-pattern ?kind) ?kre]",
+        "[(re-find ?kre ?s)]",
+        "[?b :block/uid ?u]",
+        "[?b :block/page ?p]",
+        "[?p :node/title ?t]",
+        "[?b :edit/time ?e]",
+      );
+      if (since != null) {
+        inputs.push("?since");
+        args.push(since);
+        where.push("[(> ?e ?since)]");
+      }
+      const rows = host.q(
+        `[:find ?u ?s ?t ?e :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
+        ...args,
+      ) || [];
+      return collectImageBlocks(rows, { limit: lim, days: f.days, now });
     },
 
     // Add-panel filters. Read-only. Each query is timed. Days and orphan never scan the graph alone.

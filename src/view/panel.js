@@ -5,7 +5,7 @@
 import { askAiIcon } from "./ask-icon.js";
 import { closeInfoTab, infoTabList, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
 import { mountTimeline } from "./timeline.js";
-import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, libraryCard, libraryFilterActive, queryTerms } from "../model/library.js";
+import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isRoamUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
 import { mergeSemantic } from "../model/semantic.js";
@@ -549,6 +549,106 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("title", title);
   };
 
+  // Encrypted graphs: decrypt Roam upload thumbnails via host.getFile into object URLs, with a small file cache.
+  // Every object URL is revoked when its row is removed or the panel closes.
+  const THUMB_FILE_CACHE_MAX = 48;
+  const thumbFiles = new Map();
+  const thumbInflight = new Map();
+  const rowThumbs = new Map();
+  let thumbGen = 0;
+
+  const urlApi = () => {
+    const winUrl = doc?.defaultView?.URL;
+    if (typeof winUrl?.createObjectURL === "function") return winUrl;
+    return typeof globalThis.URL?.createObjectURL === "function" ? globalThis.URL : null;
+  };
+  const revokeUrl = (objectUrl) => {
+    if (!objectUrl) return;
+    try { urlApi()?.revokeObjectURL?.(objectUrl); } catch { /* gone */ }
+  };
+  const releaseRowThumb = (rowEl) => {
+    const entry = rowThumbs.get(rowEl);
+    if (!entry) return;
+    entry.disposed = true;
+    rowThumbs.delete(rowEl);
+    if (entry.objectUrl) {
+      revokeUrl(entry.objectUrl);
+      entry.objectUrl = "";
+    }
+    if (entry.img) {
+      entry.img.removeAttribute("src");
+      entry.img.style.visibility = "hidden";
+    }
+  };
+  const releaseContainerThumbs = (container) => {
+    if (!rowThumbs.size) return;
+    for (const rowEl of [...rowThumbs.keys()]) {
+      if (!container || rowEl.parentNode === container || container.contains?.(rowEl)) releaseRowThumb(rowEl);
+    }
+  };
+  const clearThumbCache = () => {
+    thumbGen += 1;
+    for (const rowEl of [...rowThumbs.keys()]) releaseRowThumb(rowEl);
+    thumbFiles.clear();
+    thumbInflight.clear();
+  };
+  const clearResults = () => {
+    releaseContainerThumbs(results);
+    results.replaceChildren();
+  };
+  const loadEncryptedThumb = (rowEl, img, rawUrl) => {
+    img.dataset.encSrc = rawUrl;
+    img.setAttribute("data-enc-src", rawUrl);
+    img.style.visibility = "hidden";
+    const apiUrl = urlApi();
+    if (!apiUrl || typeof host?.getFile !== "function") return;
+    const gen = thumbGen;
+    const entry = { url: rawUrl, img, objectUrl: "", disposed: false };
+    rowThumbs.set(rowEl, entry);
+    const apply = (file) => {
+      if (!file || entry.disposed || gen !== thumbGen) return;
+      if (rowEl.isConnected === false && root.isConnected !== false) { releaseRowThumb(rowEl); return; }
+      let objectUrl = "";
+      try { objectUrl = apiUrl.createObjectURL(file); } catch { return; }
+      if (!objectUrl) return;
+      if (entry.disposed || gen !== thumbGen) { revokeUrl(objectUrl); return; }
+      entry.objectUrl = objectUrl;
+      img.setAttribute("src", objectUrl);
+      img.style.visibility = "";
+    };
+    const cached = thumbFiles.get(rawUrl);
+    if (cached) {
+      thumbFiles.delete(rawUrl);
+      thumbFiles.set(rawUrl, cached);
+      apply(cached);
+      return;
+    }
+    let pending = thumbInflight.get(rawUrl);
+    if (!pending) {
+      pending = Promise.resolve().then(() => host.getFile(rawUrl)).catch(() => null);
+      thumbInflight.set(rawUrl, pending);
+    }
+    pending.then((file) => {
+      if (thumbInflight.get(rawUrl) === pending) thumbInflight.delete(rawUrl);
+      if (gen !== thumbGen) return;
+      if (file) {
+        thumbFiles.delete(rawUrl);
+        thumbFiles.set(rawUrl, file);
+        while (thumbFiles.size > THUMB_FILE_CACHE_MAX) thumbFiles.delete(thumbFiles.keys().next().value);
+      }
+      apply(file);
+    });
+  };
+  const restoreEncryptedThumbs = () => {
+    if (host?.graphEncrypted?.() !== true || typeof host?.getFile !== "function") return;
+    for (const img of results.querySelectorAll(".pxd-panel__thumb")) {
+      const rawUrl = img.dataset?.encSrc || img.getAttribute("data-enc-src") || "";
+      if (!rawUrl || img.getAttribute("src")) continue;
+      const rowEl = img.closest?.(".pxd-panel__row") || img.parentNode;
+      if (rowEl) loadEncryptedThumb(rowEl, img, rawUrl);
+    }
+  };
+
   const row = (parent, card) => {
     const { string, label, text, kind, url, thumb, palette, likeKey, likeName } = card;
     const r = el("div", "pxd-panel__row", parent);
@@ -574,12 +674,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (thumb) {
       r.classList.add("pxd-panel__row--image");
       const img = el("img", "pxd-panel__thumb", r);
-      img.setAttribute("src", thumb);
       img.setAttribute("alt", "");
       img.setAttribute("loading", "lazy");
       img.setAttribute("decoding", "async");
       img.setAttribute("width", "40");
       img.setAttribute("height", "40");
+      if (host?.graphEncrypted?.() === true && isRoamUploadUrl(thumb)) loadEncryptedThumb(r, img, thumb);
+      else img.setAttribute("src", thumb);
     }
     let shown = text;
     if (kind === "pdf" && url) {
@@ -589,7 +690,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // paintPdf drew the title column.
     } else if (thumb) {
       const col = el("span", "pxd-panel__row-col", r);
-      el("span", `pxd-panel__row-text pxd-panel__row-text--${kind || "page"}`, col, shown);
+      const title = el("span", `pxd-panel__row-text pxd-panel__row-text--${kind || "page"}`, col);
+      title.append(shown);
+      if (card.count > 1) {
+        const badge = el("span", "pxd-panel__row-count", title, ` ×${card.count}`);
+        badge.setAttribute("title", `In ${card.count} blocks`);
+      }
       if (card.snippet) paintSnippet(el("span", "pxd-panel__row-text pxd-panel__row-snip", col), partSnippet(card.snippet, input.value));
       if (label) el("span", "pxd-panel__row-label pxd-panel__row-sub", col, label);
     } else {
@@ -768,8 +874,28 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     likeText.textContent = like ? `Like: ${like.name}` : "";
   };
   const imageName = (img) => {
+    if (typeof img?.name === "string" && img.name.trim()) return img.name.trim();
     const alt = /!\[([^\]]*)\]/.exec(String(img?.string ?? ""));
     return (alt && alt[1].trim()) || String(img?.pageTitle || "").trim() || "image";
+  };
+  const imageRowCard = (img) => {
+    const base = libraryCard({ kind: "block", uid: img.uid, string: img.string, pageTitle: img.pageTitle });
+    const url = img.url || base.url || "";
+    const thumb = img.thumb || url || base.thumb || "";
+    const text = img.name || base.text;
+    const count = Number(img.count) > 1 ? Math.floor(Number(img.count)) : 0;
+    return {
+      ...base,
+      kind: "image",
+      text,
+      ...(url ? { url } : {}),
+      ...(thumb ? { thumb } : {}),
+      ...(count > 1 ? { count } : {}),
+      palette: img.palette,
+      likeKey: img.key,
+      likeName: imageName(img),
+      snippet: img.snippet,
+    };
   };
   // Similarity mode: the source's palette against every indexed image and figure, nearest first.
   const runSimilar = async (id) => {
@@ -779,14 +905,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     let found = null;
     try { found = await Promise.resolve(on.searchImages({ like: like.key, images: wantImages, figures: wantFigures }, LIMIT)); } catch { found = null; }
     if (id !== queryId || !like) return;
-    results.replaceChildren();
+    clearResults();
     if (found?.similar === false) { el("div", "pxd-panel__empty", results, "This image has no colours yet. Try again in a moment"); return; }
     const images = Array.isArray(found?.images) ? found.images : [];
     const figures = Array.isArray(found?.figures) ? found.figures : [];
     if (!images.length && !figures.length) { el("div", "pxd-panel__empty", results, "No similar images"); return; }
     const draw = (item, figure) => {
       if (figure) partRow(results, item, "");
-      else row(results, { ...libraryCard({ kind: "block", uid: item.uid, string: item.string, pageTitle: item.pageTitle }), palette: item.palette, likeKey: item.key, likeName: imageName(item) });
+      else row(results, imageRowCard(item));
     };
     const order = Array.isArray(found?.order) ? found.order : null;
     if (order) order.forEach((item) => draw(item, item.kind === "figure"));
@@ -839,7 +965,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // Semantic hits below the keyword rows, deduped against them, each marked ≈.
   const paintSemantic = (id, cards, keywordCards) => {
     if (id !== queryId) return;
-    for (const n of [...results.querySelectorAll(".pxd-panel__row--sem, .pxd-panel__sem-head")]) n.remove();
+    for (const n of [...results.querySelectorAll(".pxd-panel__row--sem, .pxd-panel__sem-head")]) { releaseRowThumb(n); n.remove(); }
     const extra = mergeSemantic(keywordCards, cards, LIMIT);
     results.dataset.semCount = String(extra.length);
     results.setAttribute("data-sem-count", String(extra.length));
@@ -874,7 +1000,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   // "Find related": semantic search on a card's text, nothing typed.
   const runRelated = async (id) => {
-    results.replaceChildren();
+    clearResults();
     if (!semanticOn()) { el("div", "pxd-panel__empty pxd-panel__hint", results, SEMANTIC_HINT); return; }
     el("div", "pxd-panel__empty", results, "Finding related notes…");
     let raw = [];
@@ -884,7 +1010,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     results.dataset.semMs = String(Date.now() - t0);
     results.setAttribute("data-sem-ms", String(Date.now() - t0));
     const cards = semanticRowsFor(raw, { ...readFilter(), text: "" }).filter((c) => !related.exclude || c.string !== related.exclude);
-    results.replaceChildren();
+    clearResults();
     if (!cards.length) { el("div", "pxd-panel__empty", results, "No related notes"); return; }
     cards.forEach((c) => row(results, { ...c, semantic: false }));
     wantNames(cards, { front: true });
@@ -914,16 +1040,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (results.dataset.browse) { delete results.dataset.browse; results.removeAttribute?.("data-browse"); }
     semTimer?.();
     semTimer = null;
-    if (!quiet || like || related) results.replaceChildren();
+    if (!quiet || like || related) clearResults();
     if (like) { await runSimilar(id); return; }
     if (related) { await runRelated(id); return; }
-    if (checked.size === 0) { results.replaceChildren(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
+    if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
     // Browse lists pages by time or title only; "Most linked" and the like would need every page's numbers.
     if (!libraryFilterActive(filter) && !metaFilterActive(filter) && BROWSE_SORTS.has(sort) && typeof host?.browse === "function") {
       let found = null;
       try { found = await Promise.resolve(host.browse(sort, LIMIT)); } catch { found = null; }
       if (id !== queryId) return;
-      results.replaceChildren();
+      clearResults();
       const list = Array.isArray(found?.rows) ? found.rows : [];
       if (!list.length) el("div", "pxd-panel__empty", results, "No pages");
       list.forEach((r) => row(results, r));
@@ -932,16 +1058,20 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     // Empty box + filters: the filters browse the graph themselves (filter-browse.js).
     if (wantsFilterBrowse(filter) && typeof host?.filterBrowse === "function") { await runFilterBrowse(id, filter, started); return; }
     if (!libraryFilterActive(filter)) {
-      results.replaceChildren();
+      clearResults();
       if (on.semantic && !semanticOn()) el("div", "pxd-panel__empty pxd-panel__hint", results, SEMANTIC_HINT);
       return;
     }
     let pack = null;
+    const normFilter = normalizeLibraryFilter(filter);
+    const metaActive = metaFilterActive(filter);
     const wantImages = typeof on.searchImages === "function" && checked.has("image");
     const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
-    const hostFilter = wantImages ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") } : filter;
+    const useImageSearch = wantImages && !metaActive && filter.orphan !== true;
+    const stripImageFromHost = useImageSearch || (wantImages && filter.orphan === true);
+    const hostFilter = stripImageFromHost ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") } : filter;
     try {
-      if (wantImages && !hostFilter.types.length) {
+      if (stripImageFromHost && !hostFilter.types.length) {
         pack = { rows: [], queries: [] };
       } else if (typeof host?.librarySearch === "function") {
         pack = await Promise.resolve(host.librarySearch(hostFilter, browseLimit, { pdfMatch: on.pdfMatch, pdfList: on.pdfList, sort }));
@@ -1006,9 +1136,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       results.dataset.partsMs = String(Date.now() - t0);
     }
     let found = { images: [], figures: [] };
-    const bodySearch = Boolean(needle) && !filter.tag && !filter.days && filter.orphan !== true && !metaFilterActive(filter);
-    if ((wantImages || wantFigures) && (needle || filter.types.length) && !filter.tag && !filter.days && filter.orphan !== true && !metaFilterActive(filter)) {
-      try { found = (await Promise.resolve(on.searchImages({ text: needle, images: wantImages, figures: wantFigures, pages: filter.pages }, LIMIT))) || found; } catch { /* keep none */ }
+    const bodySearch = Boolean(needle) && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    const runImg = useImageSearch;
+    const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    if ((runImg || runFig) && (needle || filter.types.length || normFilter.tag || normFilter.days)) {
+      const imgQuery = { text: needle, images: runImg, figures: runFig, pages: filter.pages };
+      if (normFilter.tag) imgQuery.tag = normFilter.tag;
+      if (normFilter.days) imgQuery.days = normFilter.days;
+      try { found = (await Promise.resolve(on.searchImages(imgQuery, LIMIT))) || found; } catch { /* keep none */ }
       if (id !== queryId) return;
     }
     let pdfHits = [];
@@ -1037,7 +1172,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const textParts = [];
     const figureParts = [];
     for (const part of parts) (part?.kind === "figure" ? figureParts : textParts).push(part);
-    results.replaceChildren();
+    clearResults();
     activeRow = null;
     const anyHit = rows.length || textParts.length || pdfHits.length || images.length || figureParts.length || figures.length;
     if (!anyHit) el("div", "pxd-panel__empty", results, "No matches");
@@ -1053,7 +1188,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     if (images.length || figureParts.length || figures.length) {
       group("Images");
-      images.forEach((img) => row(results, { ...libraryCard({ kind: "block", uid: img.uid, string: img.string, pageTitle: img.pageTitle }), palette: img.palette, likeKey: img.key, likeName: imageName(img), snippet: img.snippet }));
+      images.forEach((img) => row(results, imageRowCard(img)));
       figureParts.forEach((part) => partRow(results, part, needle));
       figures.forEach((part) => partRow(results, part, needle));
     }
@@ -1087,7 +1222,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const log = JSON.stringify(queries.map((q) => ({ name: q.name, ms: Math.round((Number(q.ms) || 0) * 10) / 10 })));
     results.dataset.queryLog = log;
     results.setAttribute("data-query-log", log);
-    results.replaceChildren();
+    clearResults();
     const rows = Array.isArray(pack?.rows) ? pack.rows : [];
     if (pack?.defaulted && rows.length) el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__window", results, DEFAULT_WINDOW_NOTE);
     if (!rows.length) el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec));
@@ -1796,6 +1931,30 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     void loadInfo();
   });
 
+  const FAILED_STAGE_LABELS = {
+    fetch: "blocked by the host site",
+    decrypt: "could not be decrypted",
+    decode: "could not be opened",
+    palette: "could not be read for colour",
+  };
+  const failedTitle = (failed, byStage) => {
+    if (!failed) return "";
+    const parts = [];
+    const seen = new Set();
+    if (byStage && typeof byStage === "object") {
+      for (const stage of ["fetch", "decrypt", "decode", "palette"]) {
+        const n = Math.max(0, Math.floor(Number(byStage[stage]) || 0));
+        if (n > 0) { parts.push(`${n} ${FAILED_STAGE_LABELS[stage]}`); seen.add(stage); }
+      }
+      for (const [stage, raw] of Object.entries(byStage)) {
+        if (seen.has(stage)) continue;
+        const n = Math.max(0, Math.floor(Number(raw) || 0));
+        if (n > 0) parts.push(`${n} could not be read`);
+      }
+    }
+    return parts.length ? parts.join(", ") : `${failed} unreadable`;
+  };
+
   const api = {
     el: panel,
     open(which = tab) {
@@ -1803,15 +1962,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       panel.style.display = "";
       root.setAttribute("data-pxd-panel-open", "");
       setTab(which);
+      if (tab === "search") restoreEncryptedThumbs();
       on.opened?.(true);
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },
     currentTab: () => tab,
-    setIndexing(n) {
-      const count = Math.max(0, Math.floor(Number(n) || 0));
-      indexNote.textContent = count ? `Indexing ${count} ${count === 1 ? "image" : "images"}…` : "";
-      indexNote.style.display = count ? "" : "none";
+    setIndexing(arg, extra) {
+      const info = arg && typeof arg === "object" ? arg : { pending: arg, ...(extra && typeof extra === "object" ? extra : {}) };
+      const count = Math.max(0, Math.floor(Number(info.pending) || 0));
+      const failed = Math.max(0, Math.floor(Number(info.failed) || 0));
+      const bits = [];
+      if (count) bits.push(`Indexing ${count} ${count === 1 ? "image" : "images"}…`);
+      if (failed) bits.push(`${failed} unreadable`);
+      indexNote.textContent = bits.join(" · ");
+      indexNote.style.display = bits.length ? "" : "none";
+      const tip = failedTitle(failed, info.failedByStage);
+      if (tip) indexNote.setAttribute("title", tip);
+      else indexNote.removeAttribute("title");
     },
     refreshOutline() { if (api.isOpen() && tab === "outline") renderOutline(); },
     refreshSearch() {
@@ -1866,6 +2034,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // A quiet re-search waiting for a name or a refresh has nothing to show on a hidden panel.
       refreshTimer?.();
       refreshTimer = null;
+      clearThumbCache();
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
@@ -1912,6 +2081,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       underTimer?.();
       queryId += 1;
       journalId += 1;
+      clearThumbCache();
       unmountInfo();
       listeners.splice(0).forEach((off) => off());
       rowOffs.splice(0).forEach((entry) => entry.off());

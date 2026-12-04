@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DIAGRAM_DB, DIAGRAM_DB_VERSION, IMAGE_DB, STORE_IMAGE_INDEX, openDiagramDb, openImageDb } from "../src/host/diagram-db.js";
-import { OCR_MIN_H, OCR_MIN_W, RETRY_MS, createImageIndex, localImagePath } from "../src/host/image-index.js";
+import { IMAGE_INDEX_V, OCR_MIN_H, OCR_MIN_W, RETRY_MS, createImageIndex, imageFeedItem, isRoamUploadUrl, localImagePath } from "../src/host/image-index.js";
 import { colorQuery, colorScore } from "../src/model/color.js";
 
-function makeDb() {
+function makeDb({ noGetAll = false } = {}) {
   const db = {
     version: 0,
+    txCount: 0,
     stores: new Map(),
     objectStoreNames: { contains: (name) => db.stores.has(name) },
     createObjectStore(name) {
@@ -15,6 +16,7 @@ function makeDb() {
       db.stores.set(name, new Map());
     },
     transaction(name) {
+      db.txCount += 1;
       const map = db.stores.get(name);
       if (!map) throw new Error(`missing ${name}`);
       const ask = (fn) => {
@@ -22,14 +24,31 @@ function makeDb() {
         queueMicrotask(() => { request.result = fn(); request.onsuccess?.(); });
         return request;
       };
-      return {
-        objectStore: () => ({
-          get: (key) => ask(() => (map.has(key) ? map.get(key) : undefined)),
-          put: (value, key) => ask(() => { map.set(key, value); return key; }),
-          delete: (key) => ask(() => { map.delete(key); }),
-          getAllKeys: () => ask(() => [...map.keys()]),
-        }),
+      const store = {
+        get: (key) => ask(() => (map.has(key) ? map.get(key) : undefined)),
+        put: (value, key) => ask(() => { map.set(key, value); return key; }),
+        delete: (key) => ask(() => { map.delete(key); }),
+        getAllKeys: () => ask(() => [...map.keys()]),
+        openCursor: () => {
+          const entries = [...map.entries()];
+          let i = 0;
+          const request = {};
+          const step = () => queueMicrotask(() => {
+            if (i >= entries.length) {
+              request.result = null;
+              request.onsuccess?.();
+              return;
+            }
+            const [key, value] = entries[i++];
+            request.result = { key, value, continue: step };
+            request.onsuccess?.();
+          });
+          step();
+          return request;
+        },
       };
+      if (!noGetAll) store.getAll = () => ask(() => [...map.values()]);
+      return { objectStore: () => store };
     },
     closed: false,
     close() { db.closed = true; },
@@ -37,12 +56,12 @@ function makeDb() {
   return db;
 }
 
-function fakeIDB() {
+function fakeIDB({ noGetAll = false } = {}) {
   const dbs = new Map();
   return {
     dbs,
     seed(name, version, stores) {
-      const db = makeDb();
+      const db = makeDb({ noGetAll });
       db.version = version;
       for (const [store, entries] of Object.entries(stores)) {
         db.createObjectStore(store);
@@ -57,7 +76,7 @@ function fakeIDB() {
       this.opens.push([name, version]);
       queueMicrotask(() => {
         let db = dbs.get(name);
-        if (!db) { db = makeDb(); dbs.set(name, db); }
+        if (!db) { db = makeDb({ noGetAll }); dbs.set(name, db); }
         req.result = db;
         if (version < db.version) {
           req.error = { name: "VersionError" };
@@ -340,4 +359,156 @@ test("a helper that has no image route stores empty text and leaves colour searc
   await web.index.enqueue([{ key: "https://x.test/red.png", url: "https://x.test/red.png" }]);
   await settle(web.index);
   assert.equal(web.index.records.get("https://x.test/red.png").text, undefined);
+});
+
+test("encrypted graphs decrypt Roam uploads via getFile and accept File/Blob; unencrypted graphs stay on fetch", async () => {
+  const fbUrl = "https://firebasestorage.googleapis.com/v0/b/firescript/o/imgs%2Fapp%2Fg%2Fred.png.enc?alt=media";
+  const encUrl = "https://cdn.example/uploads/blue.png.enc?token=1";
+  const extUrl = "https://x.test/red.png";
+  assert.equal(isRoamUploadUrl(fbUrl), true);
+  assert.equal(isRoamUploadUrl(encUrl), true);
+  assert.equal(isRoamUploadUrl(extUrl), false);
+
+  const gotFiles = [];
+  const fetched = [];
+  const decodedBlobs = [];
+  const fileMap = new Map([
+    [fbUrl, new File([new Uint8Array([1, 2, 3])], "red.png", { type: "image/png" })],
+    [encUrl, new Blob([new Uint8Array([4, 5, 6])], { type: "image/png" })],
+  ]);
+  const getFile = async (url) => { gotFiles.push(url); return fileMap.get(url) || null; };
+
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (url) => { fetched.push(url); return { ok: true, blob: async () => new Blob([new Uint8Array([9])], { type: "image/png" }) }; },
+    decode: async (blob) => {
+      decodedBlobs.push(blob);
+      assert.ok(blob instanceof Blob);
+      return { rgba: solid(224, 32, 32), w: 400, h: 300 };
+    },
+    settings: { colors: () => true, readText: () => false },
+  });
+
+  const encFeed = [fbUrl, encUrl, extUrl].map((url) => imageFeedItem({ key: url, url }, { encrypted: true, getFile }));
+  await idx.enqueue(encFeed);
+  await settle(idx);
+  assert.deepEqual(gotFiles.sort(), [encUrl, fbUrl].sort());
+  assert.deepEqual(fetched, [extUrl]);
+  assert.ok(decodedBlobs[0] instanceof Blob);
+  for (const url of [fbUrl, encUrl, extUrl]) {
+    const rec = idx.records.get(url);
+    assert.equal(rec.failed, undefined);
+    assert.equal(rec.v, IMAGE_INDEX_V);
+    assert.ok(colorScore(rec.palette, colorQuery("red")) > 0.5);
+  }
+
+  // Unencrypted graph: never calls getFile even for firebasestorage URLs.
+  const plainGot = [];
+  const plainFetched = [];
+  const plainIdx = createImageIndex({
+    indexedDB: fakeIDB(),
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (url) => { plainFetched.push(url); return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) }; },
+    decode: async () => ({ rgba: solid(32, 96, 224), w: 300, h: 200 }),
+    settings: { colors: () => true, readText: () => false },
+  });
+  const plainFeed = [fbUrl].map((url) => imageFeedItem({ key: url, url }, { encrypted: false, getFile: async (u) => { plainGot.push(u); return null; } }));
+  await plainIdx.enqueue(plainFeed);
+  await settle(plainIdx);
+  assert.equal(plainGot.length, 0);
+  assert.deepEqual(plainFetched, [fbUrl]);
+});
+
+test("failures record stage and capped reason, status reports counts by stage, and v1 failures retry once", async () => {
+  assert.equal(IMAGE_INDEX_V, 2);
+  let t = 10_000;
+  const idb = fakeIDB();
+  const longMsg = "X".repeat(320);
+  // Seed two version-1 failed records (no stage) well within the 7-day retry window.
+  idb.seed(IMAGE_DB, 1, {
+    [STORE_IMAGE_INDEX]: [
+      ["https://x.test/recover.png", { failed: true, at: t - 100 }],
+      ["https://x.test/stillbad.png", { failed: true, at: t - 100 }],
+    ],
+  });
+  const calls = [];
+  const index = createImageIndex({
+    indexedDB: idb,
+    now: () => t,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (url) => {
+      calls.push(url);
+      if (url.includes("stillbad") || url.includes("fetchfail")) throw new Error(longMsg);
+      return { ok: true, blob: async () => ({ url }) };
+    },
+    decode: async (blob) => {
+      if (blob.url?.includes("decodefail")) throw new Error("corrupt header");
+      if (blob.url?.includes("palettefail")) return { rgba: new Uint8ClampedArray(64 * 64 * 4), w: 100, h: 100 };
+      return { rgba: solid(224, 32, 32), w: 300, h: 200 };
+    },
+    settings: { colors: () => true, readText: () => false },
+  });
+
+  await index.enqueue([
+    { key: "https://x.test/recover.png", url: "https://x.test/recover.png" },
+    { key: "https://x.test/stillbad.png", url: "https://x.test/stillbad.png" },
+    { key: "https://x.test/fetchfail.png", url: "https://x.test/fetchfail.png" },
+    { key: "https://x.test/encfail.png.enc", url: "https://x.test/encfail.png.enc", encrypted: true, bytes: async () => null },
+    { key: "https://x.test/decodefail.png", url: "https://x.test/decodefail.png" },
+    { key: "https://x.test/palettefail.png", url: "https://x.test/palettefail.png" },
+  ]);
+  await settle(index);
+
+  // Recovered v1 failure is now indexed at v2.
+  const recovered = index.records.get("https://x.test/recover.png");
+  assert.equal(recovered.failed, undefined);
+  assert.equal(recovered.v, 2);
+
+  // Each failure carries stage + reason <= 200 chars.
+  const stillBad = index.records.get("https://x.test/stillbad.png");
+  assert.equal(stillBad.failed, true);
+  assert.equal(stillBad.stage, "fetch");
+  assert.equal(stillBad.reason.length, 200);
+  assert.equal(index.records.get("https://x.test/encfail.png.enc").stage, "decrypt");
+  assert.equal(index.records.get("https://x.test/decodefail.png").stage, "decode");
+  assert.equal(index.records.get("https://x.test/palettefail.png").stage, "palette");
+
+  const st = index.status();
+  assert.equal(st.failed, 5);
+  assert.deepEqual(st.failedByStage, { fetch: 2, decrypt: 1, decode: 1, palette: 1 });
+
+  // Second enqueue straight away does NOT retry stillbad (it now has a stage).
+  const before = calls.filter((u) => u.includes("stillbad")).length;
+  assert.equal(before, 1);
+  await index.enqueue([{ key: "https://x.test/stillbad.png", url: "https://x.test/stillbad.png" }]);
+  await settle(index);
+  assert.equal(calls.filter((u) => u.includes("stillbad")).length, 1);
+});
+
+test("load reads 2,000 records in at most two transactions (getAll and cursor fallback)", async () => {
+  const entries = Array.from({ length: 2000 }, (_, i) => [
+    `https://x.test/img-${i}.png`,
+    { palette: [{ hex: "#e02020", lab: [0.5, 0.2, 0.1], weight: 1 }], w: 100, h: 100, at: 1000 + i, v: IMAGE_INDEX_V },
+  ]);
+
+  // Fast path: getAll + getAllKeys
+  const idbFast = fakeIDB();
+  const dbFast = idbFast.seed(IMAGE_DB, 1, { [STORE_IMAGE_INDEX]: entries });
+  const a = createImageIndex({ indexedDB: idbFast, idle: (fn) => setImmediate(fn), later: (fn, ms) => setTimeout(fn, ms) });
+  await a.load();
+  assert.equal(a.records.size, 2000);
+  assert.ok(dbFast.txCount <= 2, `expected <= 2 transactions, got ${dbFast.txCount}`);
+
+  // Cursor fallback: getAll missing
+  const idbCursor = fakeIDB({ noGetAll: true });
+  const dbCursor = idbCursor.seed(IMAGE_DB, 1, { [STORE_IMAGE_INDEX]: entries });
+  const b = createImageIndex({ indexedDB: idbCursor, idle: (fn) => setImmediate(fn), later: (fn, ms) => setTimeout(fn, ms) });
+  await b.load();
+  assert.equal(b.records.size, 2000);
+  assert.equal(b.records.get("https://x.test/img-1999.png").at, 2999);
+  assert.ok(dbCursor.txCount <= 2, `expected <= 2 transactions with cursor fallback, got ${dbCursor.txCount}`);
 });

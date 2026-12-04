@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  IMAGE_LIST_PATTERN,
+  blockKind,
+  collectImageBlocks,
   editedSince,
+  extractBlockImages,
   isDailyTitle,
   libraryCard,
   libraryFilterActive,
@@ -12,6 +16,7 @@ import {
   normalizeLibraryFilter,
   recentDailyTitles,
 } from "../src/model/library.js";
+import { createHost } from "../src/host/roam.js";
 import { dailyPageTitle } from "../src/model/schema.js";
 
 const NOW = Date.parse("2026-10-01T19:00:00Z");
@@ -123,4 +128,106 @@ test("narrowLibrary: every word of the text must match, in any order", () => {
   const rows = [{ kind: "block", uid: "x1", string: "Fixture swab limits for zone one" }, { kind: "block", uid: "x2", string: "Fixture only" }];
   assert.deepEqual(narrowLibrary(rows, { text: "zone fixture swab" }, NOW).map((r) => r.uid), ["x1"]);
   assert.deepEqual(narrowLibrary(rows, { text: "fixture" }, NOW).map((r) => r.uid), ["x1", "x2"]);
+});
+
+test("extractBlockImages finds markdown images, image links (.enc too), bare URLs, multiple per block, without altering blockKind", () => {
+  const multi = [
+    "![First chart](https://x.test/no-ext-id)",
+    "[Zone map](https://x.test/dir/zone%20map.webp?v=2)",
+    "[](https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fmy%20scan.PNG.enc?alt=media)",
+    "See https://x.test/bare.avif, https://x.test/photo.jpeg.enc. and [not img](https://x.test/doc.html) https://x.test/p?img=a.png",
+  ].join(" ");
+  const found = extractBlockImages(multi);
+  assert.deepEqual(found, [
+    { url: "https://x.test/no-ext-id", name: "First chart" },
+    { url: "https://x.test/dir/zone%20map.webp?v=2", name: "Zone map" },
+    { url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fmy%20scan.PNG.enc?alt=media", name: "my scan.PNG.enc" },
+    { url: "https://x.test/bare.avif", name: "bare.avif" },
+    { url: "https://x.test/photo.jpeg.enc", name: "photo.jpeg.enc" },
+  ]);
+
+  // All required extensions + .enc match the single datalog regex as well.
+  const re = new RegExp(IMAGE_LIST_PATTERN.replace(/^\(\?i\)/, ""), "i");
+  for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg"]) {
+    for (const s of [`https://x.test/a.${ext}`, `https://x.test/a.${ext}.enc`, `[pic](https://x.test/a.${ext}?w=1)`]) {
+      assert.ok(re.test(s), `datalog regex should match ${s}`);
+      assert.equal(extractBlockImages(s).length, 1, `extractBlockImages should match ${s}`);
+    }
+  }
+  assert.equal(re.test("https://x.test/page.png.html"), false);
+  assert.equal(re.test("https://x.test/page?img=a.png"), false);
+
+  // Card kind on the board stays unchanged.
+  assert.equal(blockKind("https://x.test/a.png"), "web");
+  assert.equal(blockKind("[pic](https://x.test/a.png)"), "web");
+  assert.equal(blockKind("See https://x.test/a.png today"), "block");
+  assert.equal(blockKind("![](https://x.test/a.png)"), "image");
+});
+
+test("collectImageBlocks and host.listImageBlocks deduplicate newest-first, count blocks, raise default cap above 2000, and obey tag/days", () => {
+  const deduped = collectImageBlocks([
+    ["u1", "![old](https://x.test/shared.png)", "OldPage", NOW - 5 * DAY],
+    ["u2", "![newest](https://x.test/shared.png) https://x.test/shared.png", "NewPage", NOW - DAY],
+    ["u3", "https://x.test/shared.png", "MidPage", NOW - 3 * DAY],
+    ["u4", "![solo](https://x.test/solo.jpg)", "SoloPage", NOW],
+    ["u5", "![sys](https://x.test/sys.png)", "roam/css", NOW + DAY],
+  ]);
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0].uid, "u4");
+  assert.equal(deduped[0].count, 1);
+  assert.equal(deduped[1].uid, "u2");
+  assert.equal(deduped[1].name, "newest");
+  assert.equal(deduped[1].pageTitle, "NewPage");
+  assert.equal(deduped[1].edited, NOW - DAY);
+  assert.equal(deduped[1].count, 3);
+
+  // Ranks newest-first BEFORE cutting when limit is smaller than total.
+  const many = Array.from({ length: 2500 }, (_, i) => [
+    `b${i}`,
+    `![pic ${i}](https://x.test/p${i}.png)`,
+    "Gallery",
+    1000 + i,
+  ]);
+  const queries = [];
+  const host = createHost({
+    api: {
+      data: {
+        q(query, ...args) {
+          queries.push({ query, args });
+          if (query.includes(":block/refs")) {
+            const tagName = args[1];
+            return tagName === "lab" ? [many[10], many[2499]] : [];
+          }
+          if (query.includes("(> ?e ?since)")) {
+            const since = args.at(-1);
+            return many.filter((r) => r[3] > since);
+          }
+          return many;
+        },
+      },
+    },
+  });
+
+  // Default cap is 20,000 (> 2,000) and returns newest first in one query with :edit/time.
+  const all = host.listImageBlocks();
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].query, /:edit\/time \?e/);
+  assert.equal(queries[0].args[0], IMAGE_LIST_PATTERN);
+  assert.equal(all.length, 2500);
+  assert.equal(all[0].uid, "b2499");
+  assert.equal(all[2499].uid, "b0");
+
+  // Cutting to 5 keeps the 5 newest, not the first 5 in query order.
+  const top5 = host.listImageBlocks(5);
+  assert.deepEqual(top5.map((r) => r.uid), ["b2499", "b2498", "b2497", "b2496", "b2495"]);
+
+  // Tag and days filters flow into the one datalog query.
+  const tagged = host.listImageBlocks(undefined, { tag: "#lab" });
+  assert.match(queries.at(-1).query, /\[?tag :node\/title \?name\].*\[?b :block\/refs \?tag\]/);
+  assert.deepEqual(tagged.map((r) => r.uid), ["b2499", "b10"]);
+
+  const recent = host.listImageBlocks(undefined, { days: 1, now: 3499 + DAY - 10 });
+  assert.match(queries.at(-1).query, /\[\(> \?e \?since\)\]/);
+  assert.equal(recent.length, 10);
+  assert.equal(recent[0].uid, "b2499");
 });

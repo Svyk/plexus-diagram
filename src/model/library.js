@@ -161,6 +161,34 @@ export function narrowLibrary(rows, filter, now = Date.now()) {
 
 const PDF_URL_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:\s*(https?:\/\/[^\s}]+)/i;
 const IMAGE_PARTS_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)/;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\.enc)?$/i;
+const BLOCK_IMAGE_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)|\[([^\[\]]*)\]\(\s*([^)\s]+)[^)]*\)|((?:https?|file):\/\/[^\s)\]"'<>}]+)/gi;
+
+// Single datalog regex for listImageBlocks: markdown images, bare/linked http(s)/file image URLs, and slash-path image links.
+export const IMAGE_LIST_PATTERN =
+  "(?i)!\\[[^\\]]*\\]\\(|(?:https?|file)://[^\\s)\\]\"'<>}?#]+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;]|\\.(?:\\s|$)|$)|\\]\\(\\s*/[^\\s)?#]+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
+
+export function isRoamUploadUrl(url) {
+  const raw = String(url ?? "").trim();
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    if (u.hostname.toLowerCase() === "firebasestorage.googleapis.com") return true;
+    let path = u.pathname || "";
+    try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+    return /\.enc$/i.test(path);
+  } catch {
+    return /\.enc(?:[?#]|$)/i.test(raw);
+  }
+}
+
+function hasImageExtension(url) {
+  let path = String(url ?? "").trim();
+  if (!path) return false;
+  try { path = new URL(path).pathname; } catch { path = path.split("#")[0].split("?")[0]; }
+  try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+  return IMAGE_EXT_RE.test(path);
+}
 
 function urlFileName(url) {
   let path = String(url ?? "");
@@ -168,6 +196,97 @@ function urlFileName(url) {
   let seg = path.split("/").filter(Boolean).pop() || "";
   try { seg = decodeURIComponent(seg); } catch { /* keep the raw segment */ }
   return (seg.split("/").filter(Boolean).pop() || "").trim();
+}
+
+// Every picture in a block string: ![alt](url), [label](image-url), or bare image URL. One entry per match.
+export function extractBlockImages(string) {
+  const s = String(string ?? "");
+  if (!s) return [];
+  const out = [];
+  for (const m of s.matchAll(BLOCK_IMAGE_RE)) {
+    if (m[2] !== undefined) {
+      const url = m[2].trim();
+      if (!url) continue;
+      const alt = (m[1] || "").trim();
+      out.push({ url, name: alt || urlFileName(url) || "Image" });
+    } else if (m[4] !== undefined) {
+      const url = m[4].trim();
+      if (!url || !hasImageExtension(url)) continue;
+      const label = (m[3] || "").trim();
+      out.push({ url, name: label || urlFileName(url) || "Image" });
+    } else if (m[5] !== undefined) {
+      const url = m[5].replace(/[.,;:!?]+$/, "").trim();
+      if (!url || !hasImageExtension(url)) continue;
+      out.push({ url, name: urlFileName(url) || "Image" });
+    }
+  }
+  return out;
+}
+
+// Datalog rows [uid, string, pageTitle, edited] -> deduplicated newest-first image list, capped after sorting.
+export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.now() } = {}) {
+  const lim = Math.max(1, Math.floor(Number(limit) || 20000));
+  const byUrl = new Map();
+  let seq = 0;
+  for (const rec of Array.isArray(rows) ? rows : []) {
+    const uid = rec?.[0];
+    const string = rec?.[1];
+    const pageTitle = rec?.[2];
+    const rawEdited = rec?.[3];
+    if (typeof string !== "string" || !uid) continue;
+    if (typeof pageTitle === "string" && pageTitle.startsWith("roam/")) continue;
+    const edited = typeof rawEdited === "number" && Number.isFinite(rawEdited) ? rawEdited : null;
+    if (days > 0 && !editedSince(edited, days, now)) continue;
+    const uidStr = String(uid);
+    const titleStr = typeof pageTitle === "string" ? pageTitle : "";
+    for (const img of extractBlockImages(string)) {
+      const prev = byUrl.get(img.url);
+      if (!prev) {
+        seq += 1;
+        byUrl.set(img.url, {
+          uid: uidStr,
+          string,
+          url: img.url,
+          name: img.name,
+          pageTitle: titleStr,
+          edited,
+          uids: new Set([uidStr]),
+          seq,
+        });
+      } else {
+        prev.uids.add(uidStr);
+        const nextTime = edited ?? -Infinity;
+        const prevTime = prev.edited ?? -Infinity;
+        if (nextTime > prevTime) {
+          prev.uid = uidStr;
+          prev.string = string;
+          prev.name = img.name;
+          prev.pageTitle = titleStr;
+          prev.edited = edited;
+        }
+      }
+    }
+  }
+  const list = [];
+  for (const entry of byUrl.values()) {
+    list.push({
+      uid: entry.uid,
+      string: entry.string,
+      url: entry.url,
+      name: entry.name,
+      pageTitle: entry.pageTitle,
+      edited: entry.edited,
+      count: entry.uids.size,
+      _seq: entry.seq,
+    });
+  }
+  list.sort((a, b) => {
+    const at = a.edited ?? -Infinity;
+    const bt = b.edited ?? -Infinity;
+    if (bt !== at) return bt - at;
+    return a._seq - b._seq;
+  });
+  return list.slice(0, lim).map(({ _seq, ...row }) => row);
 }
 
 // A readable line for a pdf, image or web-link block string. { text, url, thumb }. `pdfTitle(url)` may name a parsed PDF.

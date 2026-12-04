@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
-import { ROW_TOLERANCE, boardPictures, isEncUrl, pictureOf } from "../src/model/board-pictures.js";
+import { ROW_TOLERANCE, boardPictures, pictureOf } from "../src/model/board-pictures.js";
+import { isEncryptedUploadUrl } from "../src/model/library.js";
 import {
   MAX_ZOOM,
   canPan,
@@ -114,9 +115,33 @@ test("pictureOf: image card, block card to lone picture, text beside picture, tw
   assert.equal(pictureOf({ uid: "s1", type: "section", kind: "section", string: "![a](https://example.test/a.png)" }, resolve), null);
 
   // .enc detection ignores query string and handles URL-encoded paths.
-  assert.equal(isEncUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png.enc?alt=media"), true);
-  assert.equal(isEncUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png?alt=media"), false);
-  assert.equal(isEncUrl("https://example.test/a.png?format=.enc"), false);
+  assert.equal(isEncryptedUploadUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png.enc?alt=media"), true);
+  assert.equal(isEncryptedUploadUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png?alt=media"), false);
+  assert.equal(isEncryptedUploadUrl("https://example.test/a.png?format=.enc"), false);
+
+  // PDF area-image highlight cards expose their uploaded image URL without reading the PDF; text highlights do not.
+  const areaHighlight = {
+    uid: "hl1",
+    type: "card",
+    kind: "highlight",
+    string: "((hlsrc1))",
+    target: { kind: "block", uid: "hlsrc1" },
+    highlight: { type: "area", image: true, text: "![](https://example.test/area.png)", page: 2, color: "yellow", footer: "p. 2", note: "" },
+  };
+  assert.deepEqual(pictureOf(areaHighlight, resolve), {
+    uid: "hl1",
+    url: "https://example.test/area.png",
+    name: "area.png",
+  });
+  const textHighlight = {
+    uid: "hl2",
+    type: "card",
+    kind: "highlight",
+    string: "((hlsrc2))",
+    target: { kind: "block", uid: "hlsrc2" },
+    highlight: { type: "text", image: false, text: "![](https://example.test/not-area.png)", page: 2, color: "yellow", footer: "p. 2", note: "" },
+  };
+  assert.equal(pictureOf(textHighlight, resolve), null);
 });
 
 test("boardPictures: reading order across sections and rows with 24-unit row tolerance", () => {

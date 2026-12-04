@@ -1,6 +1,7 @@
 // Later ideas from roadmap section 6. Pure functions only: no DOM, no writes.
 // A countdown, a graph layout, and a thumbnail budget stay in memory.
 
+import { boardPictures } from "./board-pictures.js";
 import { itemLabel, plainText } from "./schema.js";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -35,38 +36,89 @@ export function highlightHits(string) {
   return out;
 }
 
-function imageAlt(string) {
-  const m = /!\[([^\]]*)\]/.exec(String(string ?? ""));
-  return m ? m[1].trim() : "";
+export const GALLERY_TARGET_WIDTH = 220;
+export const GALLERY_GAP = 12;
+export const GALLERY_MIN_COLS = 2;
+
+function sizeAspect(sz) {
+  if (!sz || typeof sz !== "object") return null;
+  const w = Number(sz.w ?? sz.width);
+  const h = Number(sz.h ?? sz.height);
+  return Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? w / h : null;
 }
 
-function imageSrcOf(string) {
-  const m = /!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/.exec(String(string ?? ""));
-  return m ? m[1] : null;
-}
-
-export function galleryItems(board, resolve) {
-  const out = [];
-  for (const item of board?.items?.values?.() || []) {
-    if (item.type !== "card") continue;
-    const src = item.kind === "image" ? imageSrcOf(item.string) : imageSrcOf(item.string);
-    if (item.kind !== "image" && !src) continue;
-    out.push({ uid: item.uid, title: item.kind === "image" ? imageAlt(item.string) : cardLabel(item, resolve), src });
+export function galleryAspect(url, item, { sizeOf, rectOf } = {}) {
+  if (url && typeof sizeOf === "function") {
+    try {
+      const a = sizeAspect(sizeOf(url));
+      if (a) return a;
+    } catch { /* ignore reader error */ }
   }
-  return out;
+  const uid = item?.uid;
+  if (uid) {
+    let rect = null;
+    if (typeof rectOf === "function") {
+      try { rect = rectOf(uid); } catch { rect = null; }
+    } else if (rectOf && typeof rectOf.get === "function") {
+      rect = rectOf.get(uid);
+    }
+    const ra = sizeAspect(rect);
+    if (ra) return ra;
+  }
+  const ia = sizeAspect(item);
+  if (ia) return ia;
+  return 1;
 }
 
-export function galleryGrid(items, { cols = 4, cell = 160, gap = 12 } = {}) {
-  const n = Math.max(1, cols);
-  return (items || []).map((item, i) => ({
-    uid: item.uid,
-    title: item.title || "",
-    src: item.src || null,
-    x: (i % n) * (cell + gap),
-    y: Math.floor(i / n) * (cell + gap),
-    w: cell,
-    h: cell,
-  }));
+export function galleryItems(board, resolve, { rectOf, sizeOf } = {}) {
+  return boardPictures(board, resolve, rectOf).map((pic) => {
+    const item = board?.items?.get?.(pic.uid) || null;
+    return {
+      uid: pic.uid,
+      url: pic.url,
+      name: pic.name,
+      aspect: galleryAspect(pic.url, item, { sizeOf, rectOf }),
+    };
+  });
+}
+
+export function galleryLayout(items, bodyWidth, { targetWidth = GALLERY_TARGET_WIDTH, gap = GALLERY_GAP, minCols = GALLERY_MIN_COLS } = {}) {
+  const g = Number.isFinite(Number(gap)) && Number(gap) >= 0 ? Number(gap) : GALLERY_GAP;
+  const target = Number.isFinite(Number(targetWidth)) && Number(targetWidth) > 0 ? Number(targetWidth) : GALLERY_TARGET_WIDTH;
+  const min = Math.max(1, Math.floor(Number(minCols) || GALLERY_MIN_COLS));
+  const width = Number.isFinite(Number(bodyWidth)) && Number(bodyWidth) > 0
+    ? Number(bodyWidth)
+    : min * target + (min - 1) * g;
+  const cols = Math.max(min, Math.floor((width + g) / (target + g)));
+  const colWidth = Math.max(1, (width - g * (cols - 1)) / cols);
+  const list = Array.isArray(items) ? items : [];
+  const colY = new Array(cols).fill(0);
+  const tiles = [];
+  for (const item of list) {
+    let best = 0;
+    for (let c = 1; c < cols; c += 1) {
+      if (colY[c] < colY[best]) best = c;
+    }
+    const rawAspect = Number(item?.aspect);
+    const aspect = Number.isFinite(rawAspect) && rawAspect > 0 ? rawAspect : 1;
+    const h = colWidth / aspect;
+    const x = best * (colWidth + g);
+    const y = colY[best];
+    colY[best] = y + h + g;
+    tiles.push({
+      ...(item && typeof item === "object" ? item : {}),
+      aspect,
+      x,
+      y,
+      w: colWidth,
+      h,
+    });
+  }
+  let height = 0;
+  for (let c = 0; c < cols; c += 1) {
+    if (colY[c] > 0) height = Math.max(height, colY[c] - g);
+  }
+  return { tiles, height, cols, colWidth };
 }
 
 export function parseCardDate(item) {

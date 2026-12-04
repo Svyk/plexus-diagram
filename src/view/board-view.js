@@ -10863,6 +10863,7 @@ function buildBoardView(onFail, {
     if (event.key === "Escape" && chrome.popover.isOpen()) { chrome.popover.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === "Escape" && chrome.changelog?.isOpen()) { chrome.changelog.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (quicklook.isOpen() && event.key !== "Escape" && String(event.key).toLowerCase() !== "q") return;
+    if (laterCtl.isOpen() && !quicklook.isOpen() && event.key !== "Escape") return;
     if (presenter.isActive() && !["Escape", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "PageDown", "PageUp", " ", "p", "P"].includes(event.key)) return;
     // A live reader takes Escape before the board chain (selection, up a level, board fullscreen).
     if (consumePdfEscape()) return;
@@ -11193,10 +11194,26 @@ function buildBoardView(onFail, {
   syncKanbanTask();
   laterCtl = mountLater({
     doc,
+    win,
     root,
     host,
     getBoard: board,
+    rectOf: (uid) => rects().get(uid),
+    sizeOf: (url) => {
+      const rec = url ? imgIndex?.records?.get?.(url) : null;
+      return rec && rec.w > 0 && rec.h > 0 ? { w: rec.w, h: rec.h } : null;
+    },
     onClose: () => laterCtl.close(),
+    onOpenCard: (uid) => {
+      const item = board()?.items?.get?.(uid);
+      if (item && item.type !== "section") quicklook.open(item);
+    },
+    onGoToCard: (uid) => {
+      if (!board()?.items?.has?.(uid)) return;
+      ctl.select([uid]);
+      fitSelection([uid]);
+    },
+    isQuickLookOpen: () => quicklook.isOpen(),
   });
   if (inSidebar) setOutline(readSidebarMode() === "outline");
 

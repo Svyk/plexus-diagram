@@ -3,7 +3,8 @@
 // events so the board underneath never reacts.
 
 import { boardPreview } from "../model/board.js";
-import { isEncUrl, pictureOf } from "../model/board-pictures.js";
+import { pictureOf } from "../model/board-pictures.js";
+import { isEncryptedUploadUrl } from "../model/library.js";
 import { quickLookTitle, startPage } from "../model/card-face.js";
 import {
   KEY_ZOOM_STEP,
@@ -370,7 +371,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
           throw new Error("no image clipboard");
         }
         let blob = null;
-        if (isEncUrl(url)) {
+        if (isEncryptedUploadUrl(url)) {
           blob = cachedBlob || (typeof host?.getFile === "function" ? await host.getFile(url) : null);
         } else {
           const fetchFn = win?.fetch || globalThis.fetch;
@@ -511,7 +512,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         stage.append(img);
         if (img.complete && Number(img.naturalWidth) > 0 && Number(img.naturalHeight) > 0) onLoad();
       };
-      if (isEncUrl(entry.url)) {
+      if (isEncryptedUploadUrl(entry.url)) {
         if (typeof host?.getFile !== "function") {
           fallback(entry);
           return;

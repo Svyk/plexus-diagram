@@ -295,3 +295,112 @@ test("host.corsProxyUrl exposes roamAlphaAPI.constants.corsAnywhereProxyUrl with
   const withoutProxy = createHost({ api: { data: {} } });
   assert.equal(withoutProxy.corsProxyUrl(), "");
 });
+
+test("WO-9b MF3: parenthesized URLs, bracketed labels, trailing !/:, code spans, PDF and diagram blocks", () => {
+  const encParen = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2FScreenshot%20(1).png.enc?alt=media";
+  const re = new RegExp(IMAGE_LIST_PATTERN.replace(/^\(\?i\)/, ""), "i");
+  assert.ok(!IMAGE_LIST_PATTERN.includes("(?<="), "no look-behind in datalog pattern");
+  assert.ok(!IMAGE_LIST_PATTERN.includes("(?<!"), "no negative look-behind in datalog pattern");
+  assert.ok(IMAGE_LIST_PATTERN.startsWith("(?i)"), "case-insensitive (?i) flag");
+
+  const positives = [
+    [`![](${encParen})`, encParen, "Screenshot (1).png"],
+    [`![Shot](${encParen})`, encParen, "Shot"],
+    [`[Label](${encParen})`, encParen, "Label"],
+    [`See ${encParen}`, encParen, "Screenshot (1).png"],
+    [`See (${encParen})`, encParen, "Screenshot (1).png"],
+    ["[See [[Lab]]](/Users/me/pic.png)", "/Users/me/pic.png", "See [[Lab]]"],
+    ["[See [[Lab]]](/Users/me/Screenshot%20(1).png)", "/Users/me/Screenshot%20(1).png", "See [[Lab]]"],
+    ["![See [[Lab]]](https://x.test/no-ext-id)", "https://x.test/no-ext-id", "See [[Lab]]"],
+    ["Check https://x.test/a.png!", "https://x.test/a.png", "a.png"],
+    ["See https://x.test/a.png:", "https://x.test/a.png", "a.png"],
+    ["See https://x.test/Screenshot%20(1).png!", "https://x.test/Screenshot%20(1).png", "Screenshot (1).png"],
+    ["Check https://x.test/a.png.enc!", "https://x.test/a.png.enc", "a.png"],
+  ];
+  for (const [text, expectedUrl, expectedName] of positives) {
+    assert.ok(re.test(text), `IMAGE_LIST_PATTERN must match: ${text}`);
+    const got = extractBlockImages(text);
+    assert.equal(got.length, 1, `extractBlockImages must accept: ${text}`);
+    assert.equal(got[0].url, expectedUrl, `url mismatch for: ${text}`);
+    assert.equal(got[0].name, expectedName, `name mismatch for: ${text}`);
+  }
+
+  // blockDisplay keeps full parenthesized URL too
+  const disp = blockDisplay(`![](${encParen})`);
+  assert.equal(disp.url, encParen);
+  assert.equal(disp.text, "Screenshot (1).png");
+  assert.equal(blockKind(`![](${encParen})`), "image");
+
+  // Code blocks, inline code, lone backticks, PDF blocks, and diagram blocks list no picture.
+  const negatives = [
+    "```md\n![ex](https://x.test/a.png)\n```",
+    "```\nhttps://x.test/bare.png\n```",
+    "`https://x.test/a.png?v=1`",
+    "`![alt](https://x.test/a.png)`",
+    "{{[[pdf]]: https://x.test/paper.pdf}} ![](https://x.test/a.png)",
+    "{{pdf: https://x.test/paper.pdf}} https://x.test/a.png",
+    "{{[[diagram]]}} ![](https://x.test/a.png)",
+    "{{[[diagram]]: Board}} https://x.test/a.png",
+    "{{diagram}} ![alt](https://x.test/a.png)",
+  ];
+  for (const text of negatives) {
+    assert.deepEqual(extractBlockImages(text), [], `should list no picture: ${text}`);
+  }
+
+  // Real picture outside code span still extracts, and a lone backtick never lands inside a URL.
+  assert.deepEqual(
+    extractBlockImages("`https://x.test/skip.png` and ![real](https://x.test/real.png)"),
+    [{ url: "https://x.test/real.png", name: "real" }],
+  );
+  const loneTick = extractBlockImages("Look https://x.test/a.png` end");
+  assert.deepEqual(loneTick, [{ url: "https://x.test/a.png", name: "a.png" }]);
+  assert.ok(!loneTick[0].url.includes("`"));
+  assert.ok(re.test("Look https://x.test/a.png` end"));
+});
+
+test("WO-9b MF6: collectImageBlocks keeps searchText from all blocks and prefers explicit alt/label over fallback regardless of age", () => {
+  const url = "https://x.test/fig.png";
+  // Older block has explicit alt text and Architecture page; newer block has no alt text (fallback fig.png)
+  const rows = [
+    ["u1", `![System latency diagram](${url})`, "Architecture", 1000],
+    ["u2", `![](${url})`, "December 4th, 2026", 2000],
+  ];
+  const got = collectImageBlocks(rows);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].uid, "u2");
+  assert.equal(got[0].string, `![](${url})`);
+  assert.equal(got[0].pageTitle, "December 4th, 2026");
+  assert.equal(got[0].edited, 2000);
+  assert.equal(got[0].count, 2);
+  assert.equal(got[0].name, "System latency diagram", "explicit alt beats newer fallback");
+  assert.ok(got[0].searchText.includes("System latency diagram"), "keeps older alt text");
+  assert.ok(got[0].searchText.includes("Architecture"), "keeps older page title");
+  assert.ok(got[0].searchText.includes("December 4th, 2026"), "keeps newer page title");
+  assert.ok(got[0].searchText.includes("fig.png"), "keeps fallback name too");
+  assert.equal(got[0].searchText, got[0].searchText.split("\n").filter((v, i, a) => a.indexOf(v) === i).join("\n"), "distinct values once");
+  assert.ok(/[A-Z]/.test(got[0].searchText), "not lower-cased");
+
+  // Order-independent: newer fallback seen first, older explicit link label seen second
+  const rev = collectImageBlocks([
+    ["u2", `![](${url})`, "December 4th, 2026", 2000],
+    ["u1", `[Latency link](${url})`, "Architecture", 1000],
+  ]);
+  assert.equal(rev[0].uid, "u2");
+  assert.equal(rev[0].name, "Latency link");
+
+  // Among explicit names, the newest explicit block wins even if an even newer block has only a fallback name
+  const three = collectImageBlocks([
+    ["u1", `![Old alt](${url})`, "P1", 1000],
+    ["u3", `![](${url})`, "P3", 3000],
+    ["u2", `![Mid alt](${url})`, "P2", 2000],
+  ]);
+  assert.equal(three[0].uid, "u3");
+  assert.equal(three[0].name, "Mid alt");
+
+  // Among fallback names only, the newest block wins
+  const fallbacks = collectImageBlocks([
+    ["f1", "![](https://x.test/)", "OldPage", 1000],
+    ["f2", "![](https://x.test/)", "NewPage", 2000],
+  ]);
+  assert.equal(fallbacks[0].name, "NewPage");
+});

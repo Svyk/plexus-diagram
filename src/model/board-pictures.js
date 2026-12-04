@@ -10,49 +10,125 @@ const LONE_MD_IMG_RE = /^!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
 const LONE_MD_LINK_RE = /^\[([^\[\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
 const HIGHLIGHT_TAG_RE = /#h\/[A-Za-z]+/g;
 
-function lonePicture(string) {
+function readResolved(resolve, uid) {
+  if (!uid || !resolve) return { string: null, pageTitle: "" };
+  if (typeof resolve === "function") {
+    try {
+      const res = resolve(uid);
+      if (typeof res === "string") return { string: res, pageTitle: "" };
+      if (res && typeof res === "object") {
+        return {
+          string: typeof res.string === "string" ? res.string : null,
+          pageTitle: typeof res.pageTitle === "string" ? res.pageTitle : "",
+        };
+      }
+    } catch { /* unreadable */ }
+    return { string: null, pageTitle: "" };
+  }
+  if (typeof resolve === "object") {
+    let str = null;
+    try {
+      const fn = resolve.blockString || resolve.string;
+      if (typeof fn === "function") str = fn.call(resolve, uid);
+    } catch { str = null; }
+    return { string: typeof str === "string" ? str : null, pageTitle: "" };
+  }
+  return { string: null, pageTitle: "" };
+}
+
+function readPageTitle(resolve, uid) {
+  if (!uid || !resolve) return "";
+  const fn = typeof resolve.pageTitle === "function"
+    ? resolve.pageTitle
+    : typeof resolve.pageTitleOf === "function"
+      ? resolve.pageTitleOf
+      : null;
+  if (fn) {
+    try {
+      const title = fn.call(resolve, uid);
+      return typeof title === "string" ? title.trim() : "";
+    } catch {
+      return "";
+    }
+  }
+  if (typeof resolve === "function") {
+    try {
+      const res = resolve(uid);
+      if (res && typeof res === "object" && typeof res.pageTitle === "string") return res.pageTitle.trim();
+    } catch { /* unreadable */ }
+  }
+  return "";
+}
+
+export function pictureResolver(host) {
+  const resolve = (uid) => host?.blockString?.(uid);
+  if (typeof host?.pageTitleOf === "function") {
+    resolve.pageTitle = (uid) => host.pageTitleOf(uid);
+  }
+  return resolve;
+}
+
+function lonePicture(string, getPageTitle) {
   const s = typeof string === "string" ? string.trim() : "";
   if (!s) return null;
   const found = extractBlockImages(s);
   if (found.length !== 1) return null;
   const img = found[0];
+  let explicit = "";
   let m = LONE_MD_IMG_RE.exec(s);
   if (m) {
-    const alt = (m[1] || "").trim();
-    return { url: img.url, name: alt || img.name || "Image" };
+    explicit = (m[1] || "").trim();
+  } else {
+    m = LONE_MD_LINK_RE.exec(s);
+    if (m) {
+      explicit = (m[1] || "").trim();
+    } else if (s !== img.url) {
+      return null;
+    }
   }
-  m = LONE_MD_LINK_RE.exec(s);
-  if (m) {
-    const label = (m[1] || "").trim();
-    return { url: img.url, name: label || img.name || "Image" };
+  let name = explicit || img.name || "";
+  if (!explicit && (!name || name === "Image")) {
+    const pageTitle = typeof getPageTitle === "function"
+      ? String(getPageTitle() || "").trim()
+      : String(getPageTitle || "").trim();
+    if (pageTitle) {
+      const withPage = extractBlockImages(s, { pageTitle });
+      if (withPage.length === 1 && withPage[0].name) name = withPage[0].name;
+    }
   }
-  if (s === img.url) {
-    return { url: img.url, name: img.name || "Image" };
-  }
-  return null;
+  return { url: img.url, name: name || "Image" };
 }
 
 export function pictureOf(item, resolve) {
   if (!item || typeof item !== "object") return null;
   if (item.type === "section" || SKIP_KINDS.has(item.kind)) return null;
   let raw = null;
+  let knownPage = "";
+  let sourceUid = item.uid;
   if (item.kind === "highlight") {
     if (item.highlight?.image !== true) return null;
+    sourceUid = item.target?.uid || item.uid;
+    if (typeof item.highlight?.pageTitle === "string") knownPage = item.highlight.pageTitle;
     const text = typeof item.highlight.text === "string" ? item.highlight.text.trim() : "";
     if (text) {
       raw = text.replace(HIGHLIGHT_TAG_RE, " ").trim();
-    } else if (item.target?.uid && typeof resolve === "function") {
-      try { raw = resolve(item.target.uid); } catch { raw = null; }
+    } else if (item.target?.uid && resolve) {
+      const got = readResolved(resolve, item.target.uid);
+      raw = got.string;
+      if (!knownPage && got.pageTitle) knownPage = got.pageTitle;
       if (typeof raw === "string") raw = raw.replace(HIGHLIGHT_TAG_RE, " ").trim();
     }
   } else if (item.kind === "block") {
     const ref = item.target?.uid;
-    if (!ref || typeof resolve !== "function") return null;
-    try { raw = resolve(ref); } catch { raw = null; }
+    if (!ref || !resolve) return null;
+    sourceUid = ref;
+    const got = readResolved(resolve, ref);
+    raw = got.string;
+    knownPage = got.pageTitle;
   } else {
     raw = item.string;
   }
-  const pic = lonePicture(raw);
+  const pic = lonePicture(raw, () => knownPage || readPageTitle(resolve, sourceUid));
   if (!pic) return null;
   return { uid: item.uid, url: pic.url, name: pic.name };
 }

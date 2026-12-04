@@ -5,7 +5,7 @@ import test from "node:test";
 import { createEncThumbCache } from "../src/host/enc-thumbs.js";
 import { parseDropPayload } from "../src/model/drop.js";
 import { imageCardHeight, normalizeStackEntry, stackCards } from "../src/model/image-aspect.js";
-import { CARD_MIME, IMAGE_VECTORS_HINT, createPanel } from "../src/view/panel.js";
+import { CARD_MIME, IMAGE_VECTORS_HINT, THUMB_PAUSE_MS, createPanel } from "../src/view/panel.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -29,13 +29,13 @@ function makeFakeEncThumbs() {
   return { cache, made };
 }
 
-function setup({ types = ["image", "figure"], on = {}, host = {}, encThumbs = makeFakeEncThumbs().cache } = {}) {
+function setup({ types = ["image", "figure"], on = {}, host = {}, encThumbs = makeFakeEncThumbs().cache, timers: customTimers = timers } = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   const root = stub.document.createElement("div");
   root.className = "pxd-root";
   stub.document.body.append(root);
-  const panel = createPanel({ doc: stub.document, root, host, timers, encThumbs, on: { loadTypes: () => types, ...on } });
+  const panel = createPanel({ doc: stub.document, root, host, timers: customTimers, encThumbs, on: { loadTypes: () => types, ...on } });
   return { stub, restore, root, panel, encThumbs };
 }
 const q = (root, sel) => root.querySelector(sel);
@@ -359,16 +359,27 @@ test("setIndexing shows unreadable counts and lists failure stages in plain word
   assert.equal(note.getAttribute("title"), null);
 });
 
-test("image search obeys tag and days while dropping PDF figures, orphan keeps excluding images, metadata falls back to librarySearch", async (t) => {
+test("image search obeys tag and days while dropping PDF figures, orphan keeps excluding images, metadata falls back to host browse/librarySearch (typed and empty box)", async (t) => {
   const imgCalls = [];
   const hostCalls = [];
+  const browseCalls = [];
+  const richImg = {
+    ...IMG,
+    key: "https://x.test/chart.png",
+    url: "https://x.test/chart.png",
+    name: "chart",
+    count: 3,
+  };
   const f = setup({
     types: ["image", "figure", "page"],
     on: {
-      searchImages: async (query) => { imgCalls.push(query); return { images: [IMG], figures: [] }; },
+      searchImages: async (query) => { imgCalls.push(query); return { images: [richImg], figures: [] }; },
       searchParts: async () => [],
     },
-    host: { librarySearch: (filter) => { hostCalls.push(filter); return { rows: [], queries: [] }; } },
+    host: {
+      librarySearch: (filter) => { hostCalls.push(filter); return { rows: [], queries: [] }; },
+      filterBrowse: (filter) => { browseCalls.push(filter); return { rows: [{ string: "[[Notes]]", text: "Notes", kind: "page", label: "page" }], queries: [] }; },
+    },
   });
   t.after(f.restore);
 
@@ -378,19 +389,50 @@ test("image search obeys tag and days while dropping PDF figures, orphan keeps e
   assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", tag: "lab" });
   assert.ok(!hostCalls.at(-1).types.includes("image"));
 
-  // Days filter: graph images run with days; PDF figures are excluded.
+  // Days filter with typed text: graph images run with days; PDF figures are excluded.
   q(f.root, ".pxd-panel__tag").value = "";
   q(f.root, ".pxd-panel__days").value = "7";
   await search(f, "chart");
   assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", days: 7 });
 
-  // Orphan filter: keeps excluding images from both searchImages and librarySearch.
+  // Days filter with EMPTY search box (MF 2): pictures come from searchImages as Images rows; filterBrowse excludes "image".
+  const beforeEmptyDays = imgCalls.length;
+  const beforeEmptyBrowse = browseCalls.length;
+  await search(f, "");
+  assert.equal(imgCalls.length, beforeEmptyDays + 1);
+  assert.deepEqual(imgCalls.at(-1), { text: "", images: true, figures: false, pages: "", days: 7 });
+  assert.equal(browseCalls.length, beforeEmptyBrowse + 1);
+  assert.ok(!browseCalls.at(-1).types.includes("image"), "filterBrowse must exclude image when searchImages owns pictures");
+  assert.deepEqual(f.root.querySelectorAll(".pxd-panel__group").map((g) => g.textContent), ["Cards", "Images"]);
+  const imgRow = q(f.root, ".pxd-panel__row--image");
+  assert.ok(imgRow);
+  assert.equal(q(imgRow, ".pxd-panel__row-count").textContent, " ×3");
+  assert.equal(imgRow.querySelectorAll(".pxd-panel__dot").length, 2);
+  assert.ok(q(imgRow, ".pxd-panel__row-like"), "More like this button shown");
+
+  // Days filter in "created" mode (SF 4): meta filter active -> leaves pictures to host browse/librarySearch, skips searchImages.
+  const dayModeSel = f.root.querySelectorAll("select").find((n) => n.getAttribute("aria-label") === "Days count from");
+  dayModeSel.value = "created";
+  const beforeCreatedEmpty = imgCalls.length;
+  await search(f, "");
+  assert.equal(imgCalls.length, beforeCreatedEmpty, "empty-box created days must not query searchImages by edit time");
+  assert.ok(browseCalls.at(-1).types.includes("image"), "filterBrowse keeps image in created dayMode");
+  const beforeCreatedTyped = imgCalls.length;
+  await search(f, "chart");
+  assert.equal(imgCalls.length, beforeCreatedTyped, "typed created days must not query searchImages by edit time");
+  assert.ok(hostCalls.at(-1).types.includes("image"), "librarySearch keeps image in created dayMode");
+  dayModeSel.value = "edited";
+
+  // Orphan filter (typed AND empty box): excludes images from searchImages, librarySearch, and filterBrowse.
   q(f.root, ".pxd-panel__days").value = "";
   q(f.root, ".pxd-panel__orphan-box").checked = true;
   const beforeOrphan = imgCalls.length;
   await search(f, "chart");
   assert.equal(imgCalls.length, beforeOrphan);
   assert.ok(!hostCalls.at(-1).types.includes("image"));
+  await search(f, "");
+  assert.equal(imgCalls.length, beforeOrphan, "empty-box orphan must not call searchImages");
+  assert.ok(!browseCalls.at(-1).types.includes("image"), "empty-box orphan must strip image from filterBrowse");
 
   // Metadata filter (Under page): searchImages stays off (no PDF figures), librarySearch keeps "image" for meta filtering.
   q(f.root, ".pxd-panel__orphan-box").checked = false;
@@ -399,6 +441,37 @@ test("image search obeys tag and days while dropping PDF figures, orphan keeps e
   await search(f, "chart");
   assert.equal(imgCalls.length, beforeMeta);
   assert.ok(hostCalls.at(-1).types.includes("image"));
+});
+
+test("WO-9b MF2: empty-box days or orphan with only Image checked skips host.filterBrowse completely", async (t) => {
+  const imgCalls = [];
+  const browseCalls = [];
+  const f = setup({
+    types: ["image"],
+    on: {
+      searchImages: async (query) => { imgCalls.push(query); return { images: [{ ...IMG, key: "u1", url: "https://x.test/chart.png", name: "chart" }], figures: [] }; },
+    },
+    host: {
+      filterBrowse: (filter) => { browseCalls.push(filter); return { rows: [], queries: [] }; },
+    },
+  });
+  t.after(f.restore);
+
+  // Days filter with only Image checked -> searchImages runs, host.filterBrowse skipped.
+  q(f.root, ".pxd-panel__days").value = "14";
+  await search(f, "");
+  assert.equal(browseCalls.length, 0, "skip host.filterBrowse when no other type remains");
+  assert.equal(imgCalls.length, 1);
+  assert.deepEqual(imgCalls[0], { text: "", images: true, figures: false, pages: "", days: 14 });
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 1);
+
+  // Orphan filter with only Image checked -> both host.filterBrowse and searchImages skipped.
+  q(f.root, ".pxd-panel__days").value = "";
+  q(f.root, ".pxd-panel__orphan-box").checked = true;
+  await search(f, "");
+  assert.equal(browseCalls.length, 0, "skip host.filterBrowse for image-only orphan");
+  assert.equal(imgCalls.length, 1, "skip searchImages for orphan");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row").length, 0);
 });
 
 test("panel image rows show multi-image url/name, bare/link images, and block count badge", async (t) => {
@@ -642,4 +715,278 @@ test("WO-2b Section 6: quiet hint shows once per panel opening when image-vector
   f.panel.open("search");
   await search(f, "diagram");
   assert.equal(q(f.root, ".pxd-panel__img-hint"), null);
+});
+
+function makeManualTimers() {
+  let now = 0;
+  let seq = 0;
+  const jobs = new Map();
+  return {
+    timers: {
+      later(fn, ms = 0) {
+        const id = ++seq;
+        jobs.set(id, { fn, at: now + Math.max(0, ms) });
+        return () => { jobs.delete(id); };
+      },
+      frame(fn) {
+        const id = ++seq;
+        jobs.set(id, { fn, at: now + 16 });
+        return () => { jobs.delete(id); };
+      },
+    },
+    advance(ms) {
+      const target = now + ms;
+      while (true) {
+        let nextId = null;
+        let nextJob = null;
+        for (const [id, job] of jobs) {
+          if (job.at <= target && (!nextJob || job.at < nextJob.at)) {
+            nextId = id;
+            nextJob = job;
+          }
+        }
+        if (!nextJob) break;
+        jobs.delete(nextId);
+        now = nextJob.at;
+        nextJob.fn();
+      }
+      now = target;
+    },
+    pending() { return jobs.size; },
+  };
+}
+
+test("WO-9b contract + MF8: canGetFile gates decrypt, close cancels in-flight/debounced queries, setTab restores thumbs, detached row revokes, inflight is not duplicated, dispose blocks cache writes", async (t) => {
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fpic.png.enc?alt=media";
+  const encUrl2 = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fpic2.png.enc?alt=media";
+
+  // 1. Contract: host.canGetFile() === false skips getFile even when host.getFile is a function.
+  const blockedCalls = [];
+  const blocked = setup({
+    types: ["image"],
+    on: { searchImages: async () => ({ images: [{ key: encUrl, url: encUrl, uid: "u1", string: `![](${encUrl})`, name: "p", pageTitle: "P", palette: [] }], figures: [] }) },
+    host: {
+      graphEncrypted: () => true,
+      canGetFile: () => false,
+      getFile: async (u) => { blockedCalls.push(u); return new Blob([new Uint8Array(8)], { type: "image/png" }); },
+    },
+  });
+  t.after(blocked.restore);
+  blocked.stub.window.URL = { createObjectURL: () => "blob:never", revokeObjectURL: () => {} };
+  await search(blocked, "p");
+  assert.equal(blockedCalls.length, 0);
+
+  // 2. close() cancels search debounce and semantic timer and bumps queryId so in-flight queries paint nothing and start no decrypt.
+  const clock = makeManualTimers();
+  let resolveImgSearch = null;
+  let imgSearchCalls = 0;
+  let semCalls = 0;
+  const closedDecrypts = [];
+  const fClose = setup({
+    types: ["image", "page"],
+    timers: clock.timers,
+    on: {
+      searchImages: () => {
+        imgSearchCalls += 1;
+        return new Promise((r) => { resolveImgSearch = r; });
+      },
+      semantic: {
+        enabled: () => true,
+        search: async () => { semCalls += 1; return [{ uid: "s1" }]; },
+      },
+    },
+    host: {
+      graphEncrypted: () => true,
+      librarySearch: () => ({ rows: [], queries: [] }),
+      semanticRows: () => ({ rows: [{ string: "((s1))", text: "Sem", kind: "block", label: "in P", semantic: true }] }),
+      getFile: async (u) => { closedDecrypts.push(u); return new Blob([new Uint8Array(8)], { type: "image/png" }); },
+    },
+  });
+  t.after(fClose.restore);
+  fClose.stub.window.URL = { createObjectURL: () => "blob:closed", revokeObjectURL: () => {} };
+  fClose.panel.open("search");
+
+  // Type and close BEFORE debounce fires -> debounce cancelled, searchImages never runs.
+  const inp = q(fClose.root, ".pxd-panel__input");
+  inp.value = "alpha";
+  fClose.stub.dispatch(inp, "input");
+  fClose.panel.close();
+  clock.advance(1000);
+  await tick(5);
+  assert.equal(imgSearchCalls, 0, "close() must cancel search debounce");
+  assert.equal(semCalls, 0, "close() must cancel semantic timer");
+
+  // Close while semantic timer is pending (after keyword search finishes) -> semTimer cancelled, sem.search never runs.
+  let semResolve = null;
+  const fSem = setup({
+    types: ["page"],
+    timers: clock.timers,
+    on: {
+      semantic: {
+        enabled: () => true,
+        search: async () => { semCalls += 1; return new Promise((r) => { semResolve = r; }); },
+      },
+    },
+    host: {
+      librarySearch: () => ({ rows: [{ string: "[[Alpha]]", text: "Alpha", kind: "page", label: "page" }], queries: [] }),
+      semanticRows: () => ({ rows: [{ string: "((s1))", text: "Sem", kind: "block", label: "in P", semantic: true }] }),
+    },
+  });
+  t.after(fSem.restore);
+  fSem.panel.open("search");
+  const semInp = q(fSem.root, ".pxd-panel__input");
+  semInp.value = "alpha";
+  fSem.stub.dispatch(semInp, "keydown", { key: "Enter" });
+  await tick(5);
+  assert.equal(clock.pending(), 1, "semantic timer must be scheduled before close");
+  assert.equal(semCalls, 0, "semantic search waits for pause timer");
+  fSem.panel.close();
+  assert.equal(clock.pending(), 0, "close() must cancel pending semantic timer");
+  clock.advance(1000);
+  await tick(5);
+  assert.equal(semCalls, 0, "cancelled semantic timer must never run");
+  assert.equal(semResolve, null);
+
+  // Start an in-flight search, then close before searchImages resolves -> paints nothing, starts no decrypt.
+  fClose.panel.open("search");
+  inp.value = "beta";
+  fClose.stub.dispatch(inp, "keydown", { key: "Enter" });
+  await tick(5);
+  assert.equal(imgSearchCalls, 1);
+  fClose.panel.close();
+  resolveImgSearch({ images: [{ key: encUrl, url: encUrl, uid: "u1", string: `![](${encUrl})`, name: "p", pageTitle: "P", palette: [] }], figures: [] });
+  await tick(10);
+  assert.equal(fClose.root.querySelectorAll(".pxd-panel__row").length, 0, "stale in-flight query after close must paint nothing");
+  assert.equal(closedDecrypts.length, 0, "stale in-flight query after close must start no decrypt");
+
+  // 3. setTab("search") restores .enc thumbs after close() + open("boards") + click Search tab,
+  //    releaseContainerThumbs revokes detached rows, and clearThumbRows keeps thumbInflight deduplicated.
+  const revoked = [];
+  let urlSeq = 0;
+  const getFileCalls = [];
+  let resolveInflight = null;
+  const { cache: thumbCache } = makeFakeEncThumbs();
+  const f = setup({
+    types: ["image"],
+    encThumbs: thumbCache,
+    on: {
+      searchImages: async (query) => {
+        if (query.text === "two") {
+          return { images: [{ key: encUrl2, url: encUrl2, uid: "u2", string: `![](${encUrl2})`, name: "p2", pageTitle: "P", palette: [] }], figures: [] };
+        }
+        return { images: [{ key: encUrl, url: encUrl, uid: "u1", string: `![](${encUrl})`, name: "p1", pageTitle: "P", palette: [] }], figures: [] };
+      },
+    },
+    host: {
+      graphEncrypted: () => true,
+      getFile: (u) => {
+        getFileCalls.push(u);
+        return new Promise((r) => { resolveInflight = () => r(new Blob([new Uint8Array(16)], { type: "image/png" })); });
+      },
+    },
+  });
+  t.after(f.restore);
+  f.stub.window.URL = {
+    createObjectURL: () => `blob:mf8-${++urlSeq}`,
+    revokeObjectURL: (u) => { revoked.push(u); },
+  };
+  f.panel.open("search");
+  await search(f, "one");
+  assert.deepEqual(getFileCalls, [encUrl]);
+
+  // Rapid close + reopen while getFile is still in flight -> must NOT start a second getFile call.
+  f.panel.close();
+  f.panel.open("search");
+  assert.deepEqual(getFileCalls, [encUrl], "clearThumbRows must not drop thumbInflight while decrypt is running");
+
+  // Finish the single in-flight decrypt -> paints the reopened row.
+  resolveInflight();
+  await tick(10);
+  assert.equal(q(f.root, ".pxd-panel__thumb").getAttribute("src"), "blob:mf8-1");
+
+  // Close, reopen on Boards tab, then click the Search tab -> setTab("search") restores the .enc thumb!
+  f.panel.close();
+  assert.deepEqual(revoked, ["blob:mf8-1"]);
+  f.panel.open("boards");
+  assert.equal(q(f.root, ".pxd-panel__thumb").getAttribute("src"), null);
+  const searchTabBtn = f.root.querySelectorAll(".pxd-panel__tab").find((b) => b.dataset.tab === "search");
+  f.stub.dispatch(searchTabBtn, "click");
+  await tick(5);
+  assert.equal(q(f.root, ".pxd-panel__thumb").getAttribute("src"), "blob:mf8-2", "setTab('search') must call restoreEncryptedThumbs");
+  assert.deepEqual(getFileCalls, [encUrl], "cached thumb restored without another getFile");
+
+  // Detach the row directly via .remove(), then run a new search -> releaseContainerThumbs still revokes its blob URL!
+  const detachedRow = q(f.root, ".pxd-panel__row--image");
+  detachedRow.remove();
+  await search(f, "two");
+  assert.ok(revoked.includes("blob:mf8-2"), "releaseContainerThumbs must revoke object URL of an already detached row");
+
+  // 4. dispose() while getFile is in flight -> decryptAndThumb writes nothing to thumbCache.
+  assert.equal(thumbCache.has(encUrl2), false);
+  f.panel.dispose();
+  resolveInflight();
+  await tick(10);
+  assert.equal(thumbCache.has(encUrl2), false, "decryptAndThumb must not write to encThumbs after dispose");
+});
+
+test("WO-9b Note 1: uncached .enc decrypts wait for the 600 ms typing pause while cached thumbs show at once", async (t) => {
+  const cachedUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fcached.png.enc?alt=media";
+  const freshUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Ffresh.png.enc?alt=media";
+  const clock = makeManualTimers();
+  const { cache: encThumbs } = makeFakeEncThumbs();
+  encThumbs.set(cachedUrl, new Blob([new Uint8Array(12)], { type: "image/webp" }));
+  const getFileCalls = [];
+  let urlSeq = 0;
+
+  const f = setup({
+    types: ["image"],
+    timers: clock.timers,
+    encThumbs,
+    on: {
+      searchImages: async () => ({
+        images: [
+          { key: cachedUrl, url: cachedUrl, uid: "u1", string: `![](${cachedUrl})`, name: "cached", pageTitle: "P", palette: [] },
+          { key: freshUrl, url: freshUrl, uid: "u2", string: `![](${freshUrl})`, name: "fresh", pageTitle: "P", palette: [] },
+        ],
+        figures: [],
+      }),
+    },
+    host: {
+      graphEncrypted: () => true,
+      getFile: async (u) => {
+        getFileCalls.push(u);
+        return new Blob([new Uint8Array(16)], { type: "image/png" });
+      },
+    },
+  });
+  t.after(f.restore);
+  f.stub.window.URL = { createObjectURL: () => `blob:type-${++urlSeq}`, revokeObjectURL: () => {} };
+  f.panel.open("search");
+
+  const input = q(f.root, ".pxd-panel__input");
+  input.value = "a";
+  f.stub.dispatch(input, "input");
+
+  // At 150 ms the debounced search paints rows: cached thumb shows at once, uncached decrypt does NOT start yet.
+  clock.advance(150);
+  await tick(5);
+  const thumbs = f.root.querySelectorAll(".pxd-panel__thumb");
+  assert.equal(thumbs.length, 2);
+  assert.equal(thumbs[0].getAttribute("src"), "blob:type-1", "cached thumbnail shows at once while typing");
+  assert.equal(thumbs[1].getAttribute("src"), null);
+  assert.equal(getFileCalls.length, 0, "uncached decrypt must wait while typing");
+
+  // Another keystroke at 400 ms resets the 600 ms typing pause.
+  clock.advance(250);
+  input.value = "ab";
+  f.stub.dispatch(input, "input");
+  clock.advance(500); // 500 ms since second keystroke (< 600 ms)
+  await tick(5);
+  assert.equal(getFileCalls.length, 0, "still paused before 600 ms after last key");
+
+  // Reaching 600 ms after the last key starts the decrypt.
+  clock.advance(THUMB_PAUSE_MS - 500);
+  await tick(10);
+  assert.deepEqual(getFileCalls, [freshUrl]);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__thumb")[1].getAttribute("src"), "blob:type-3");
 });

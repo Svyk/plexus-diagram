@@ -62,7 +62,7 @@ import { createTaskPopover } from "./task-popover.js";
 import { createTaskCompleter } from "./task-complete.js";
 import { placeNearAnchor } from "./avoid.js";
 import { neighborLayout } from "../model/neighbors.js";
-import { LINKED_CARD_MODES, linkedCardsMessage } from "../model/linked-cards.js";
+import { LINKED_CARD_MODES, clearRight, linkedCardsMessage } from "../model/linked-cards.js";
 import { isQueryString, queryResultLayout, queryResultUids } from "../model/query.js";
 import {
   alignRects,
@@ -174,8 +174,8 @@ import { createTooltip } from "./tooltip.js";
 import { findShortcut } from "./shortcuts.js";
 import { applyStatusPicks, buildMenu } from "./menu-model.js";
 import { statusApi, statusPalette } from "../model/status-tags.js";
-import { createQuickLook } from "./quicklook.js";
-import { boardPictures } from "../model/board-pictures.js";
+import { createQuickLook, hasOpenRoamOverlay } from "./quicklook.js";
+import { boardPictures, pictureResolver } from "../model/board-pictures.js";
 import { boardCramped, freeBoardArea, pdfDockLift } from "../model/card-face.js";
 import { createPresenter } from "./present.js";
 import { createClipboardIO, dragHasImages, filesFromDataTransfer, pdfFilesFromDataTransfer, writeClipboard } from "./clipboard-io.js";
@@ -309,11 +309,22 @@ const BADGE_TTL_MS = 120000;
 const BADGE_CHUNK = 12;
 const NATIVE_MENU_TARGETS = ".rm-page-ref, .rm-block-ref, [data-link-uid], a[href], img";
 
+// An <img> inside an unedited lone-picture card is routed by the board view (select on click, Quick Look on dblclick)
+// instead of opening Roam's lightbox. Pictures inside cards that hold other content keep Roam's behaviour.
+function lonePictureImg(node) {
+  if (!node || typeof node.closest !== "function") return null;
+  const img = node.closest("img");
+  if (!img) return null;
+  const card = img.closest(".pxd-item--lone-image");
+  if (!card || card.classList?.contains?.("pxd-item--editing")) return null;
+  return card;
+}
+
 // A checkbox toggles and an image opens Roam's viewer. A page or block ref navigates.
 // These must not be turned into "enter edit" by the card's own click.
 function nativeClickKind(node) {
   if (!node || typeof node.closest !== "function") return null;
-  if (node.closest("img")) return "image";
+  if (node.closest("img")) return lonePictureImg(node) ? null : "image";
   if (node.closest(".pxd-task-check")) return "checkbox";
   const box = node.closest("input, label, .check-container");
   if (box) {
@@ -5297,6 +5308,17 @@ function buildBoardView(onFail, {
     let x; let y;
     if (sel && r.get(sel.uid)) { const sr = r.get(sel.uid); x = sr.x + sr.w + 40; y = sr.y; }
     else { const c = screenToWorld(vp, { x: size.width / 2, y: size.height / 2 }); x = c.x - firstW / 2; y = c.y - firstH / 2; }
+    const avoid = [];
+    for (const it of b.items.values()) {
+      if (it.type === "section") continue;
+      const ir = r.get(it.uid);
+      if (ir) avoid.push(ir);
+    }
+    const minX = Math.min(...planned.map((c) => c.x));
+    const minY = Math.min(...planned.map((c) => c.y));
+    const maxR = Math.max(...planned.map((c) => c.x + (c.w ?? w)));
+    const maxB = Math.max(...planned.map((c) => c.y + (c.h ?? h)));
+    x += clearRight({ x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY }, avoid);
     void session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })));
   };
   const isOnBoard = (string) => {
@@ -8746,7 +8768,7 @@ function buildBoardView(onFail, {
         const b = board();
         if (!b) return [];
         const rs = rects();
-        return boardPictures(b, (uid) => host?.blockString?.(uid), (uid) => rs?.get?.(uid));
+        return boardPictures(b, pictureResolver(host), (uid) => rs?.get?.(uid));
       },
       itemOf: (uid) => board()?.items?.get?.(uid) || null,
       imageInfo: async (url) => {
@@ -9515,6 +9537,7 @@ function buildBoardView(onFail, {
     exitFocus,
     quickLook: () => {
       if (quicklook.isOpen()) { quicklook.close(); return; }
+      if (hasOpenRoamOverlay(doc)) return;
       const uid = lastSelected();
       const it = uid ? board()?.items.get(uid) : null;
       if (it && it.type !== "section") quicklook.open(it);
@@ -10377,6 +10400,18 @@ function buildBoardView(onFail, {
     // A gesture still running after its release (Option box on an image) also owns the click.
     if (suppressClick || ctl.isGesturing()) { event.stopPropagation(); event.preventDefault(); return; }
     if (inRoamTable(event.target)) return;
+    if (!leavesBoardPointer(event.target) && !inReaderText(event.target)) {
+      const loneCard = lonePictureImg(event.target);
+      if (loneCard && root.contains(loneCard)) {
+        event.stopPropagation();
+        event.preventDefault();
+        const uid = loneCard.getAttribute?.("data-uid") || loneCard.dataset?.uid;
+        if (uid && !event.shiftKey && !event.metaKey && !event.ctrlKey && !selection.items.includes(uid)) {
+          ctl.select([uid]);
+        }
+        return;
+      }
+    }
     // Roam's page-ref handlers stop click propagation inside the card's React root, so links are routed here,
     // in the capture phase, before the target sees the click.
     if (openRefFromClick(event)) { event.stopPropagation(); event.preventDefault(); }
@@ -10481,6 +10516,18 @@ function buildBoardView(onFail, {
   listen(root, "dblclick", (event) => {
     // Return before preventDefault so a triple-click can still select the text.
     if (leavesBoardPointer(event.target) || inReaderText(event.target) || (inRoamTable(event.target) && !captionByTable(event.target)) || event.target?.closest?.(".pxd-refs")) return;
+    const loneCard = lonePictureImg(event.target);
+    if (loneCard && root.contains(loneCard)) {
+      event.stopPropagation();
+      event.preventDefault();
+      const uid = loneCard.getAttribute?.("data-uid") || loneCard.dataset?.uid;
+      const it = uid ? board()?.items.get(uid) : null;
+      if (it && it.type !== "section") {
+        ctl.select([uid]);
+        if (!hasOpenRoamOverlay(doc)) quicklook.open(it);
+      }
+      return;
+    }
     if (nativeClickKind(event.target)) return;
     event.stopPropagation();
     event.preventDefault();
@@ -11074,6 +11121,7 @@ function buildBoardView(onFail, {
     if (event.key === "Escape" && chrome.popover.isOpen()) { chrome.popover.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === "Escape" && chrome.changelog?.isOpen()) { chrome.changelog.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (quicklook.isOpen() && event.key !== "Escape" && String(event.key).toLowerCase() !== "q") return;
+    if (!quicklook.isOpen() && !event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q" && hasOpenRoamOverlay(doc)) return;
     if (laterCtl.isOpen() && !quicklook.isOpen() && event.key !== "Escape") return;
     if (presenter.isActive() && !["Escape", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "PageDown", "PageUp", " ", "p", "P"].includes(event.key)) return;
     // A live reader takes Escape before the board chain (selection, up a level, board fullscreen).

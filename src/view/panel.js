@@ -29,6 +29,7 @@ const BROWSE_SORTS = new Set(["edited", "created", "oldest", "title"]);
 const LIMIT = 40;
 // Semantic search waits for a pause in typing; keyword results never wait for it.
 export const SEMANTIC_PAUSE_MS = 300;
+export const THUMB_PAUSE_MS = 600;
 export const SEMANTIC_HINT = "Turn on Roam's semantic search: Settings → Graph → Semantic search";
 export const IMAGE_VECTORS_HINT = "Search pictures by what they show: Settings → Plexus Diagram";
 
@@ -569,6 +570,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const rowThumbs = new Map();
   let thumbActive = 0;
   let thumbGen = 0;
+  let thumbPauseTimer = null;
+  let thumbPaused = false;
+  let panelDisposed = false;
 
   const urlApi = () => {
     const winUrl = doc?.defaultView?.URL;
@@ -596,27 +600,44 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const releaseContainerThumbs = (container) => {
     if (!rowThumbs.size) return;
     for (const rowEl of [...rowThumbs.keys()]) {
-      if (!container || rowEl.parentNode === container || container.contains?.(rowEl)) releaseRowThumb(rowEl);
+      if (!container || !rowEl.parentNode || rowEl.parentNode === container || container.contains?.(rowEl)) releaseRowThumb(rowEl);
     }
   };
   const clearThumbRows = () => {
     thumbGen += 1;
     thumbQueue.length = 0;
+    thumbPauseTimer?.();
+    thumbPauseTimer = null;
+    thumbPaused = false;
     for (const rowEl of [...rowThumbs.keys()]) releaseRowThumb(rowEl);
-    thumbInflight.clear();
   };
   const clearResults = () => {
     releaseContainerThumbs(results);
     results.replaceChildren();
   };
   const decryptAndThumb = async (rawUrl) => {
+    if (panelDisposed) return null;
     const file = await Promise.resolve().then(() => host.getFile(rawUrl)).catch(() => null);
-    if (!file) return null;
+    if (!file || panelDisposed) return null;
     let thumb = null;
-    try { thumb = await thumbCache?.putFromSource?.(rawUrl, file); } catch { thumb = null; }
+    try {
+      if (typeof thumbCache?.make === "function" && typeof thumbCache?.set === "function") {
+        thumb = thumbCache.get?.(rawUrl) || await thumbCache.make(file);
+        if (panelDisposed) return null;
+        if (thumb) thumb = thumbCache.set(rawUrl, thumb) || thumb;
+      } else {
+        thumb = await thumbCache?.putFromSource?.(rawUrl, file);
+        if (panelDisposed) {
+          thumbCache?.delete?.(rawUrl);
+          return null;
+        }
+      }
+    } catch { thumb = null; }
+    if (panelDisposed) return null;
     return thumb || file;
   };
   const pumpThumbQueue = () => {
+    if (panelDisposed || thumbPaused) return;
     while (thumbActive < THUMB_DECRYPT_MAX && thumbQueue.length) {
       const job = thumbQueue.shift();
       if (job.isGone()) continue;
@@ -640,6 +661,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         pumpThumbQueue();
       });
     }
+  };
+  const pauseThumbs = () => {
+    thumbPaused = true;
+    thumbPauseTimer?.();
+    thumbPauseTimer = timers.later(() => {
+      thumbPauseTimer = null;
+      thumbPaused = false;
+      pumpThumbQueue();
+    }, THUMB_PAUSE_MS);
   };
   const loadEncryptedThumb = (rowEl, img, rawUrl) => {
     img.dataset.encSrc = rawUrl;
@@ -666,7 +696,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       apply(cached);
       return;
     }
-    if (typeof host?.getFile !== "function") return;
+    const canDecrypt = host?.canGetFile?.() !== false && typeof host?.getFile === "function";
+    if (!canDecrypt) return;
     thumbQueue.push({ url: rawUrl, isGone, apply });
     pumpThumbQueue();
   };
@@ -676,7 +707,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const rawUrl = img.dataset?.encSrc || img.getAttribute("data-enc-src") || "";
       if (!rawUrl || img.getAttribute("src")) continue;
       const rowEl = img.closest?.(".pxd-panel__row") || img.parentNode;
-      if (rowEl) loadEncryptedThumb(rowEl, img, rawUrl);
+      if (rowEl && !rowThumbs.has(rowEl)) loadEncryptedThumb(rowEl, img, rawUrl);
     }
   };
 
@@ -1160,8 +1191,23 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     let pack = null;
     const normFilter = normalizeLibraryFilter(filter);
     const metaActive = metaFilterActive(filter);
+    const needle = String(filter.text || "").trim();
     const wantImages = typeof on.searchImages === "function" && checked.has("image");
     const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
+    // A saved filter of only "pdf" checks no part type, so the old gate never asked for page text.
+    // PDF on, with no part type picked, searches the text parts. Figures stay on the image path.
+    const textPartKinds = PARSE_PART_TYPES.filter((t) => t !== "figure");
+    const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
+    const allOn = checked.size === ALL_TYPES.length;
+    const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
+    const bodySearch = Boolean(needle) && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    let pdfHits = [];
+    if (bodySearch && wantPdfBody && typeof on.searchPdfText === "function") {
+      try {
+        const got = on.searchPdfText({ text: needle, pages: filter.pages }, LIMIT);
+        if (Array.isArray(got)) pdfHits = got;
+      } catch { pdfHits = []; }
+    }
     const useImageSearch = wantImages && !metaActive && filter.orphan !== true;
     const stripImageFromHost = useImageSearch || (wantImages && filter.orphan === true);
     const hostFilter = stripImageFromHost ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") } : filter;
@@ -1215,13 +1261,6 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       rows = rows.filter((r) => ok.has(r));
     }
     let parts = [];
-    const needle = String(filter.text || "").trim();
-    // A saved filter of only "pdf" checks no part type, so the old gate never asked for page text.
-    // PDF on, with no part type picked, searches the text parts. Figures stay on the image path.
-    const textPartKinds = PARSE_PART_TYPES.filter((t) => t !== "figure");
-    const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
-    const allOn = checked.size === ALL_TYPES.length;
-    const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
     const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && needle ? textPartKinds : []));
     if (typeof on.searchParts === "function" && wantPdfBody
       && (needle || kinds.length) && !filter.tag && !filter.days && filter.orphan !== true && !metaFilterActive(filter)) {
@@ -1231,7 +1270,6 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       results.dataset.partsMs = String(Date.now() - t0);
     }
     let found = { images: [], figures: [] };
-    const bodySearch = Boolean(needle) && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
     const runImg = useImageSearch;
     const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
     if ((runImg || runFig) && (needle || filter.types.length || normFilter.tag || normFilter.days)) {
@@ -1242,13 +1280,6 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       imgMeaningAbort = imgAc;
       try { found = (await Promise.resolve(on.searchImages(imgQuery, LIMIT, imgAc ? { signal: imgAc.signal } : undefined))) || found; } catch { /* keep none */ }
       if (id !== queryId) return;
-    }
-    let pdfHits = [];
-    if (bodySearch && wantPdfBody && typeof on.searchPdfText === "function") {
-      try {
-        const got = on.searchPdfText({ text: needle, pages: filter.pages }, LIMIT);
-        if (Array.isArray(got)) pdfHits = got;
-      } catch { pdfHits = []; }
     }
     const covered = new Set();
     for (const part of parts) {
@@ -1327,16 +1358,43 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const runFilterBrowse = async (id, filter, started) => {
     const parsedUrls = filter.parsed ? await parsedSet() : null;
     if (id !== queryId) return;
+    const normFilter = normalizeLibraryFilter(filter);
+    const metaActive = metaFilterActive(filter);
+    const wantImages = typeof on.searchImages === "function" && checked.has("image");
+    const useImageSearch = wantImages && !metaActive && filter.orphan !== true;
+    const stripImageFromHost = useImageSearch || (wantImages && filter.orphan === true);
+    const hostFilter = stripImageFromHost
+      ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") }
+      : filter;
     let pack = null;
     try {
-      pack = await Promise.resolve(host.filterBrowse(filter, browseLimit, {
-        sort,
-        parsedUrls,
-        pdfList: typeof on.pdfList === "function" ? on.pdfList : null,
-        keep: filter.thisBoard ? (s) => on.isOnBoard?.(s) === true : null,
-      }));
+      if (stripImageFromHost && !hostFilter.types.length) {
+        pack = { rows: [], queries: [] };
+      } else {
+        pack = await Promise.resolve(host.filterBrowse(hostFilter, browseLimit, {
+          sort,
+          parsedUrls,
+          pdfList: typeof on.pdfList === "function" ? on.pdfList : null,
+          keep: filter.thisBoard ? (s) => on.isOnBoard?.(s) === true : null,
+        }));
+      }
     } catch { pack = null; }
     if (id !== queryId) return;
+    let images = [];
+    if (useImageSearch && normFilter.days > 0) {
+      let found = null;
+      try {
+        found = await Promise.resolve(on.searchImages({
+          text: "",
+          images: true,
+          figures: false,
+          pages: filter.pages,
+          days: normFilter.days,
+        }, LIMIT));
+      } catch { found = null; }
+      if (id !== queryId) return;
+      images = Array.isArray(found?.images) ? found.images : [];
+    }
     const queries = Array.isArray(pack?.queries) ? pack.queries : [];
     const log = JSON.stringify(queries.map((q) => ({ name: q.name, ms: Math.round((Number(q.ms) || 0) * 10) / 10 })));
     results.dataset.queryLog = log;
@@ -1344,8 +1402,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     clearResults();
     const rows = Array.isArray(pack?.rows) ? pack.rows : [];
     if (pack?.defaulted && rows.length) el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__window", results, DEFAULT_WINDOW_NOTE);
-    if (!rows.length) el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec));
-    rows.forEach((r) => row(results, r));
+    if (!rows.length && !images.length) el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec));
+    if (images.length) {
+      if (rows.length) el("div", "pxd-panel__group", results, "Cards");
+      rows.forEach((r) => row(results, r));
+      el("div", "pxd-panel__group", results, "Images");
+      images.forEach((img) => row(results, imageRowCard(img)));
+    } else {
+      rows.forEach((r) => row(results, r));
+    }
     showMoreRow(pack);
     results.dataset.browse = "filter";
     results.setAttribute("data-browse", "filter");
@@ -1368,6 +1433,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "input", () => {
     lastInputAt = Date.now();
+    pauseThumbs();
     try { on.typing?.(); } catch { /* host */ }
     if (like) { like = null; paintLike(); }
     if (related) { related = null; paintRelated(); }
@@ -1484,6 +1550,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoPane.style.display = tab === "info" ? "" : "none";
     trailsPane.style.display = tab === "trails" ? "" : "none";
     changedPane.style.display = tab === "changed" ? "" : "none";
+    if (tab === "search" && panel.style.display !== "none") restoreEncryptedThumbs();
     if (tab === "changed") { on.loadChanged?.(); renderChanged(); }
     if (tab === "related") void loadRelated();
     if (tab === "boards") void loadBoards();
@@ -2098,7 +2165,6 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       panel.style.display = "";
       root.setAttribute("data-pxd-panel-open", "");
       setTab(which);
-      if (tab === "search") restoreEncryptedThumbs();
       on.opened?.(true);
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
@@ -2177,10 +2243,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     close() {
       setTypesOpen(false);
       // A quiet re-search waiting for a name or a refresh has nothing to show on a hidden panel.
+      debounce?.();
+      debounce = null;
+      semTimer?.();
+      semTimer = null;
       refreshTimer?.();
       refreshTimer = null;
       try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
       imgMeaningAbort = null;
+      queryId += 1;
       clearThumbRows();
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
@@ -2223,9 +2294,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       }
     },
     dispose() {
+      panelDisposed = true;
       debounce?.();
+      debounce = null;
       semTimer?.();
+      semTimer = null;
+      refreshTimer?.();
+      refreshTimer = null;
       underTimer?.();
+      underTimer = null;
       try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
       imgMeaningAbort = null;
       queryId += 1;

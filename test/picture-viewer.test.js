@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
-import { ROW_TOLERANCE, boardPictures, pictureOf } from "../src/model/board-pictures.js";
+import { ROW_TOLERANCE, boardPictures, pictureOf, pictureResolver } from "../src/model/board-pictures.js";
 import { isEncryptedUploadUrl } from "../src/model/library.js";
+import { mountLater } from "../src/view/later-views.js";
 import {
   MAX_ZOOM,
   canPan,
@@ -16,7 +18,7 @@ import {
   wheelZoomFactor,
   zoomAt,
 } from "../src/model/picture-view.js";
-import { createQuickLook } from "../src/view/quicklook.js";
+import { createQuickLook, hasOpenRoamOverlay } from "../src/view/quicklook.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -630,4 +632,238 @@ test("Quick Look picture viewer: Copy image falls back to on.proxyImage when dir
   assert.equal(rigDirect.toasts.at(-1), "Copied image");
   qlDirect.close();
   qlDirect.dispose();
+});
+
+// ------------------------------------------------------------------ WO-8 fixes
+
+test("WO-8 #2: nameless picture falls back to block page title in pictureOf, boardPictures, Quick Look, and Gallery; keeps Image when none", async () => {
+  const blocks = new Map([
+    ["refAnon", "![](https://example.test/.enc)"],
+    ["refNamed", "![Lake](https://example.test/.enc)"],
+    ["refFile", "![](https://example.test/chart.png.enc)"],
+    ["refNoPage", "![](https://example.test/.enc)"],
+  ]);
+  const pages = new Map([
+    ["refAnon", "Field Notes"],
+    ["refNamed", "Should Not Win"],
+    ["refFile", "Should Not Win"],
+    ["refNoPage", ""],
+  ]);
+
+  // Object-returning resolve({ string, pageTitle }) works directly in pure calls.
+  const objResolve = (uid) => ({ string: blocks.get(uid) ?? null, pageTitle: pages.get(uid) ?? "" });
+  const anonCard = { uid: "cAnon", type: "card", kind: "block", string: "((refAnon))", target: { kind: "block", uid: "refAnon" } };
+  const namedCard = { uid: "cNamed", type: "card", kind: "block", string: "((refNamed))", target: { kind: "block", uid: "refNamed" } };
+  const fileCard = { uid: "cFile", type: "card", kind: "block", string: "((refFile))", target: { kind: "block", uid: "refFile" } };
+  const noPageCard = { uid: "cNoPage", type: "card", kind: "block", string: "((refNoPage))", target: { kind: "block", uid: "refNoPage" } };
+
+  assert.equal(pictureOf(anonCard, objResolve).name, "Field Notes");
+  assert.equal(pictureOf(namedCard, objResolve).name, "Lake");
+  assert.equal(pictureOf(fileCard, objResolve).name, "chart.png");
+  assert.equal(pictureOf(noPageCard, objResolve).name, "Image");
+
+  // pictureResolver(host) only queries host.pageTitleOf for nameless pictures.
+  const pageTitleCalls = [];
+  const host = {
+    blockString: (uid) => blocks.get(uid) ?? null,
+    pageTitleOf: (uid) => { pageTitleCalls.push(uid); return pages.get(uid) ?? ""; },
+    getFile: async () => ({ type: "image/png", size: 4 }),
+  };
+  const res = pictureResolver(host);
+  assert.equal(pictureOf(namedCard, res).name, "Lake");
+  assert.equal(pictureOf(fileCard, res).name, "chart.png");
+  assert.deepEqual(pageTitleCalls, [], "named pictures do not query pageTitleOf");
+  assert.equal(pictureOf(anonCard, res).name, "Field Notes");
+  assert.deepEqual(pageTitleCalls, ["refAnon"]);
+
+  const board = buildBoard(blk("b1", "{{[[diagram]]:Pics}}", null, [
+    blk("cAnon", "((refAnon))", plexus({ x: 0, y: 0, w: 280, h: 160 })),
+    blk("cNoPage", "((refNoPage))", plexus({ x: 320, y: 0, w: 280, h: 160 })),
+  ]), { resolve: (uid) => blocks.get(uid) ?? null });
+  const pics = boardPictures(board, res, worldRects(board));
+  assert.deepEqual(pics.map((p) => p.name), ["Field Notes", "Image"]);
+
+  // Quick Look shows the page title for a nameless block picture card.
+  const rig = makeStageRig();
+  const ql = createQuickLook({
+    doc: rig.doc,
+    root: rig.root,
+    win: rig.win,
+    host,
+    on: { pictures: () => boardPictures(board, pictureResolver(host), worldRects(board)) },
+  });
+  ql.open(board.items.get("cAnon"));
+  assert.equal(rig.root.querySelector(".pxd-ql__title").textContent, "Field Notes");
+  ql.close();
+  ql.dispose();
+
+  // Gallery tiles also receive the page title through host.pageTitleOf.
+  const later = mountLater({
+    doc: rig.doc,
+    win: rig.win,
+    root: rig.root,
+    host,
+    getBoard: () => board,
+    rectOf: (uid) => worldRects(board).get(uid),
+    IntersectionObserver: null,
+  });
+  later.open("gallery");
+  const tiles = [...rig.root.querySelectorAll(".pxd-later__tile")];
+  assert.equal(tiles.length, 2);
+  assert.equal(tiles[0].getAttribute("title"), "Field Notes");
+  assert.equal(tiles[1].getAttribute("title"), "Image");
+  later.dispose();
+  assert.equal(rig.stub.listenerCount(), 0);
+});
+
+test("WO-8 #3 & #4: .pxd-ql__dims is plain muted text; image stepper sits in .pxd-ql__foot after .pxd-ql__actions without pill chrome", async () => {
+  const css = readFileSync(new URL("../src/css/overlays.css", import.meta.url), "utf8");
+  const dimsMatch = /\.pxd-root \.pxd-quicklook \.pxd-ql__dims\s*\{([^}]*)\}/.exec(css);
+  assert.ok(dimsMatch, ".pxd-ql__dims rule exists");
+  const dimsBody = dimsMatch[1];
+  assert.match(dimsBody, /color:\s*var\(--pxd-muted\)/);
+  assert.match(dimsBody, /font-size:\s*11px/);
+  assert.match(dimsBody, /font-variant-numeric:\s*tabular-nums/);
+  assert.doesNotMatch(dimsBody, /\bborder\b/, ".pxd-ql__dims has no border");
+  assert.doesNotMatch(dimsBody, /border-radius/, ".pxd-ql__dims has no border-radius");
+  assert.doesNotMatch(dimsBody, /\bpadding\b/, ".pxd-ql__dims has no padding");
+
+  const imgPillMatch = /\.pxd-root \.pxd-quicklook\.pxd-quicklook--image \.pxd-ql__pill\s*\{([^}]*)\}/.exec(css);
+  assert.ok(imgPillMatch, "image Quick Look stepper rule exists");
+  const imgPillBody = imgPillMatch[1];
+  assert.match(imgPillBody, /position:\s*static/);
+  assert.match(imgPillBody, /border:\s*0/);
+  assert.match(imgPillBody, /background:\s*transparent/);
+  assert.match(imgPillBody, /box-shadow:\s*none/);
+  assert.doesNotMatch(imgPillBody, /bottom:\s*64px/);
+
+  // Non-image Quick Look stepper (PDF) keeps its floating pill styling.
+  const basePillMatch = /\.pxd-root \.pxd-quicklook \.pxd-ql__pill\s*\{([^}]*)\}/.exec(css);
+  assert.ok(basePillMatch);
+  assert.match(basePillMatch[1], /position:\s*absolute/);
+  assert.match(basePillMatch[1], /bottom:\s*22px/);
+
+  // Runtime DOM placement: stepper sits in .pxd-ql__foot after .pxd-ql__actions, survives async imageInfo, and steps cleanly.
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const pic1 = { uid: "p1", url: "https://example.test/one.png", name: "One" };
+  const pic2 = { uid: "p2", url: "https://example.test/two.png", name: "Two" };
+  const card1 = { uid: "p1", type: "card", kind: "image", string: `![One](${pic1.url})`, content: [], target: { kind: "self", uid: "p1" } };
+
+  const ql = createQuickLook({
+    doc,
+    root,
+    win,
+    host: {},
+    on: {
+      pictures: () => [pic1, pic2],
+      imageInfo: async () => ({ palette: [{ hex: "#123456" }], text: "Caption" }),
+    },
+  });
+  ql.open(card1);
+  const foot = root.querySelector(".pxd-ql__foot");
+  const checkPlacement = () => {
+    const actions = foot.querySelector(".pxd-ql__actions");
+    const pill = foot.querySelector(".pxd-ql__pill");
+    assert.ok(actions, "actions in foot");
+    assert.ok(pill, "stepper in foot");
+    assert.equal(pill.parentElement, foot, "stepper is a direct child of .pxd-ql__foot");
+    const kids = [...foot.children];
+    assert.ok(kids.indexOf(pill) > kids.indexOf(actions), "stepper sits after .pxd-ql__actions");
+  };
+  checkPlacement();
+  assert.equal(foot.querySelector(".pxd-ql__pages").textContent, "1 / 2");
+
+  // After async imageInfo rebuilds the foot, the stepper remains after actions and buttons still step.
+  await settle();
+  checkPlacement();
+  const nextBtn = foot.querySelectorAll(".pxd-ql__step")[1];
+  nextBtn.click();
+  assert.equal(foot.querySelector(".pxd-ql__pages").textContent, "2 / 2");
+  checkPlacement();
+
+  ql.close();
+  assert.equal(stub.listenerCount(), 0);
+  ql.dispose();
+});
+
+test("WO-8 #5b: hasOpenRoamOverlay detects open Blueprint overlays outside .pxd-root and Quick Look refuses to open under them", () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  assert.equal(hasOpenRoamOverlay(doc), false);
+
+  // Closed Blueprint overlay does not block.
+  const portal = doc.createElement("div");
+  portal.className = "bp3-portal";
+  const overlay = doc.createElement("div");
+  overlay.className = "bp3-overlay";
+  portal.append(overlay);
+  doc.body.append(portal);
+  assert.equal(hasOpenRoamOverlay(doc), false);
+
+  // Open hover tooltip without backdrop does not block.
+  overlay.classList.add("bp3-overlay-open");
+  const tip = doc.createElement("div");
+  tip.className = "bp3-tooltip";
+  overlay.append(tip);
+  assert.equal(hasOpenRoamOverlay(doc), false);
+
+  // Open lightbox / modal overlay with backdrop blocks Quick Look.
+  tip.remove();
+  const backdrop = doc.createElement("div");
+  backdrop.className = "bp3-overlay-backdrop";
+  overlay.append(backdrop);
+  assert.equal(hasOpenRoamOverlay(doc), true);
+
+  const card = { uid: "p1", type: "card", kind: "image", string: "![One](https://example.test/one.png)", content: [], target: { kind: "self", uid: "p1" } };
+  const ql = createQuickLook({ doc, root, win, host: {} });
+  assert.equal(ql.open(card), false, "Quick Look does not open underneath an open Roam overlay");
+  assert.equal(ql.isOpen(), false);
+
+  // Closing the Blueprint overlay allows Quick Look to open again.
+  overlay.classList.remove("bp3-overlay-open");
+  assert.equal(hasOpenRoamOverlay(doc), false);
+  assert.equal(ql.open(card), true);
+  assert.equal(ql.isOpen(), true);
+
+  ql.close();
+  assert.equal(stub.listenerCount(), 0);
+  ql.dispose();
+});
+
+test("hasOpenRoamOverlay ignores toast containers and bare open overlays, counts backdrops and dialogs", () => {
+  const { doc, root } = makeStageRig();
+  const mk = (cls, parent) => {
+    const el = doc.createElement("div");
+    el.className = cls;
+    parent.append(el);
+    return el;
+  };
+  const portal = mk("bp3-portal", doc.body);
+  const toasts = mk("bp3-overlay bp3-overlay-open bp3-toast-container bp3-toast-container-top bp3-toast-container-in-portal", portal);
+  assert.equal(hasOpenRoamOverlay(doc), false, "empty toast container");
+
+  mk("bp3-toast", toasts);
+  assert.equal(hasOpenRoamOverlay(doc), false, "toast container holding a toast");
+
+  const pop = mk("bp3-overlay bp3-overlay-open", portal);
+  mk("bp3-popover", pop);
+  assert.equal(hasOpenRoamOverlay(doc), false, "open overlay with only a popover");
+
+  const backdrop = mk("bp3-overlay-backdrop", pop);
+  assert.equal(hasOpenRoamOverlay(doc), true, "open overlay with a backdrop");
+
+  backdrop.remove();
+  assert.equal(hasOpenRoamOverlay(doc), false);
+  mk("bp3-dialog", pop);
+  assert.equal(hasOpenRoamOverlay(doc), true, "open overlay with a dialog");
+
+  pop.remove();
+  mk("bp3-overlay-backdrop", mk("bp3-overlay bp3-overlay-open", portal));
+  assert.equal(hasOpenRoamOverlay(doc), true, "toast container together with a backdrop overlay");
+  portal.remove();
+
+  const inner = mk("bp3-overlay bp3-overlay-open", root);
+  mk("bp3-overlay-backdrop", inner);
+  assert.equal(hasOpenRoamOverlay(doc), false, "overlay inside .pxd-root");
 });

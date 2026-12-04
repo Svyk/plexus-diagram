@@ -267,9 +267,6 @@
 
 .pxd-root .pxd-quicklook .pxd-ql__dims {
   flex: none;
-  padding: 0 6px;
-  border: 1px solid var(--pxd-border-strong);
-  border-radius: 999px;
   color: var(--pxd-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -347,7 +344,18 @@
 }
 
 .pxd-root .pxd-quicklook.pxd-quicklook--image .pxd-ql__pill {
-  bottom: 64px;
+  position: static;
+  left: auto;
+  bottom: auto;
+  z-index: auto;
+  transform: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pxd-muted);
+  box-shadow: none;
 }
 
 .pxd-root .pxd-present-hud {

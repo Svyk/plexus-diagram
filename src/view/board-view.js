@@ -8056,8 +8056,9 @@ function buildBoardView(onFail, {
     const items = [];
     const feed = [];
     for (const r of rows) {
-      const rawHay = typeof r.searchText === "string" && r.searchText
-        ? r.searchText
+      const searchText = r.searchText;
+      const rawHay = typeof searchText === "string" && searchText
+        ? searchText
         : [r.name, r.string, r.pageTitle].filter(Boolean).join("\n");
       const item = {
         kind: "image",

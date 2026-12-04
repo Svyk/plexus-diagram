@@ -198,7 +198,7 @@ function makeBoardFixture({
   const selectImageTypeOnly = () => {
     const hideAll = view.root.querySelector(".pxd-panel__type-none");
     if (hideAll) click(hideAll);
-    const imgBox = view.root.querySelector('.pxd-panel__type-box[data-type="image"]');
+    const imgBox = view.root.querySelectorAll(".pxd-panel__type-box").find((b) => b.dataset.type === "image");
     assert.ok(imgBox, "Image type checkbox must exist");
     imgBox.checked = true;
     dom.dispatch(imgBox, "change");
@@ -312,10 +312,11 @@ test("WO-9a Items 4 & 14: 20,000-row list prepares once, uses searchText, delays
 
   f.openSearch();
   f.selectImageTypeOnly();
-  scheduledMs.length = 0;
 
-  // Keystroke 1: wait past FILTER_DEBOUNCE_MS (200ms) but before TYPING_PAUSE_MS (600ms).
+  // Keystroke 1: clear scheduledMs after input (which starts panel's pauseThumbs 600ms timer)
+  // so we observe timers scheduled by searchImageCards itself.
   f.typeQuery("latency");
+  scheduledMs.length = 0;
   await tick(FILTER_DEBOUNCE_MS + 60);
   f.dom.flushIdle();
   assert.equal(listCalls, 1);
@@ -325,18 +326,32 @@ test("WO-9a Items 4 & 14: 20,000-row list prepares once, uses searchText, delays
   assert.equal(hits1.length, 1, "searchText word matches row 0");
   assert.equal(fetches.length, 0, "enqueue has not fired yet before TYPING_PAUSE_MS");
 
-  // Wait past TYPING_PAUSE_MS -> enqueue fires once for the cached list.
+  // Closing the panel while the enqueue timer is pending cancels it (no fetch fires even after TYPING_PAUSE_MS).
+  f.click(f.view.root.querySelector(".pxd-panel__close"));
+  await tick(TYPING_PAUSE_MS + 80);
+  await f.pumpIdle(3, 15);
+  assert.equal(fetches.length, 0, "closing before TYPING_PAUSE_MS cancels pending enqueue");
+
+  // Reopen -> fresh cache -> type -> wait past TYPING_PAUSE_MS -> enqueue fires once for the cached list.
+  f.openSearch();
+  f.typeQuery("latency");
+  scheduledMs.length = 0;
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  f.dom.flushIdle();
+  assert.equal(listCalls, 2);
+  assert.equal(searchTextReads, 2, "reopened list prepared once");
+  assert.ok(scheduledMs.includes(TYPING_PAUSE_MS), "enqueue scheduled after TYPING_PAUSE_MS");
   await tick(TYPING_PAUSE_MS + 80);
   await f.pumpIdle(5, 15);
   assert.ok(fetches.length > 0, "enqueue fires after TYPING_PAUSE_MS");
 
   // Keystroke 2 on the SAME cached 20,000-row list: prepares nothing and schedules NO new enqueue!
-  scheduledMs.length = 0;
   const urlGetsBefore = urlGets;
   f.typeQuery("FallbackCaption");
+  scheduledMs.length = 0;
   await tick(FILTER_DEBOUNCE_MS + 60);
-  assert.equal(listCalls, 1, "cached 20k list reused");
-  assert.equal(searchTextReads, 1, "second keystroke prepares nothing");
+  assert.equal(listCalls, 2, "cached 20k list reused");
+  assert.equal(searchTextReads, 2, "second keystroke prepares nothing");
   assert.equal(urlGets, urlGetsBefore, "second keystroke does not rebuild feed items");
   assert.equal(scheduledMs.includes(TYPING_PAUSE_MS), false, "second keystroke enqueues nothing");
   const hits2 = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
@@ -378,6 +393,8 @@ test("WO-9a Item 1 (MF 1): board-view with createHost lacking api.file.get skips
   await tick(FILTER_DEBOUNCE_MS + TYPING_PAUSE_MS + 100);
   await f.pumpIdle(5, 15);
 
+  const hits = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(hits.length, 1, "Secret .enc image row must be listed by searchImageCards");
   const imgDb = f.idb.dbs.get(IMAGE_DB);
   const rec = imgDb?.stores?.get(STORE_IMAGE_INDEX)?.get(encUrl);
   assert.equal(rec, undefined, "missing api.file.get must not persist a 7-day decrypt failure");
@@ -492,7 +509,7 @@ test("WO-9a Item 11: board-view Quick Look Copy image uses fetchViaProxy when im
   });
   t.after(f.restore);
 
-  // Select img1 via pointerdown/up on its card, then tap Space (keydown + keyup) to open Quick Look.
+  // Select img1 via pointerdown/up on its card, then press Q to open Quick Look.
   const cardEl = f.view.root.querySelector('[data-uid="img1"]');
   assert.ok(cardEl);
   cardEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
@@ -500,8 +517,7 @@ test("WO-9a Item 11: board-view Quick Look Copy image uses fetchViaProxy when im
   f.dom.dispatch(f.dom.document, "pointerup", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
   f.dom.flushFrames();
   f.dom.document.activeElement = f.view.root;
-  f.dom.dispatch(f.view.root, "keydown", { key: " ", code: "Space" });
-  f.dom.dispatch(f.view.root, "keyup", { key: " ", code: "Space" });
+  f.dom.dispatch(f.view.root, "keydown", { key: "q", code: "KeyQ" });
   f.dom.flushFrames();
   await tick(20);
 

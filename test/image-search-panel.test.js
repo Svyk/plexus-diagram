@@ -1099,3 +1099,55 @@ test("WO-10b #9: paintImageMeaning paints nothing when panel is closed or on ano
   assert.ok(hint, "paintSemantic must not delete the image-vectors off hint (.pxd-panel__hint)");
   assert.equal(hint.textContent, IMAGE_VECTORS_HINT);
 });
+
+test("WO-10c #1: an unsized picture row reads the thumbnail's natural size at click and drag time", async (t) => {
+  const besideCalls = [];
+  const U = "https://x.test/";
+  const f = setup({
+    types: ["image"],
+    host: { librarySearch: () => ({ rows: [], queries: [] }) },
+    on: {
+      addBeside: (entry, meta) => besideCalls.push([entry, meta]),
+      searchImages: async () => ({
+        images: [
+          { uid: "n1", key: "k1", string: `![a](${U}a.png)`, name: "a", pageTitle: "P", palette: [] },
+          { uid: "n2", key: "k2", string: `![b](${U}b.png)`, name: "b", pageTitle: "P", palette: [] },
+          { uid: "n3", key: "k3", string: `![c](${U}c.png)`, name: "c", pageTitle: "P", palette: [], thumb: "blob:thumb-c" },
+          { uid: "n4", key: "k4", string: `![d](${U}d.png)`, name: "d", pageTitle: "P", palette: [], w: 400, h: 600 },
+        ],
+        figures: [],
+      }),
+    },
+  });
+  t.after(f.restore);
+  await search(f, "");
+  const rows = f.root.querySelectorAll(".pxd-panel__row--image");
+  assert.equal(rows.length, 4);
+  const thumbOf = (row, w, h) => {
+    const img = row.querySelector(".pxd-panel__thumb");
+    img.naturalWidth = w;
+    img.naturalHeight = h;
+    return img;
+  };
+
+  thumbOf(rows[0], 762, 845);
+  f.stub.dispatch(rows[0], "click");
+  assert.deepEqual(besideCalls[0], ["((n1))", { w: 762, h: 845 }]);
+  const drag = {};
+  f.stub.dispatch(rows[0], "dragstart", { dataTransfer: { setData: (k, v) => { drag[k] = v; } } });
+  const payload = JSON.parse(Object.values(drag).find((v) => v.startsWith("{")));
+  assert.equal(payload.w, 762);
+  assert.equal(payload.h, 845);
+
+  thumbOf(rows[1], 0, 0);
+  f.stub.dispatch(rows[1], "click");
+  assert.deepEqual(besideCalls[1], ["((n2))", undefined]);
+
+  thumbOf(rows[2], 40, 40);
+  f.stub.dispatch(rows[2], "click");
+  assert.deepEqual(besideCalls[2], ["((n3))", undefined]);
+
+  thumbOf(rows[3], 99, 99);
+  f.stub.dispatch(rows[3], "click");
+  assert.deepEqual(besideCalls[3], ["((n4))", { w: 400, h: 600 }]);
+});

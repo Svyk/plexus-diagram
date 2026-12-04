@@ -87,7 +87,7 @@ function lonePicture(string, getPageTitle) {
     }
   }
   let name = explicit || img.name || "";
-  if (!explicit && (!name || name === "Image" || isMachineFileName(name))) {
+  if (!explicit && (!name || name === "Image" || isMachineFileName(name, img.url))) {
     const pageTitle = typeof getPageTitle === "function"
       ? String(getPageTitle() || "").trim()
       : String(getPageTitle || "").trim();

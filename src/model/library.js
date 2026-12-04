@@ -257,24 +257,37 @@ function isRandomIdToken(token) {
 }
 
 // True when a picture's file name looks machine-made (upload IDs, hashes, UUIDs, generic placeholders).
-export function isMachineFileName(fileName) {
+const WORD_LIKE_STEM_RE = /^(?:[A-Z]?[a-z]+|[A-Z]+|\d+)(?:[-_](?:[A-Z]?[a-z]+|[A-Z]+|\d+))*$/;
+
+function hostIdLength(url) {
+  let u;
+  try { u = new URL(String(url ?? "")); } catch { return 0; }
+  const host = u.hostname.toLowerCase();
+  if (host === "firebasestorage.googleapis.com" || host.endsWith(".firebasestorage.googleapis.com")) return 10;
+  if (host === "pbs.twimg.com" && u.pathname.startsWith("/media/")) return 15;
+  return 0;
+}
+
+export function isMachineFileName(fileName, url) {
   const raw = String(fileName ?? "").trim().replace(/\.enc$/i, "");
   if (!raw) return true;
   const stem = raw.replace(IMAGE_EXT_RE, "").trim();
   if (!stem) return true;
   if (GENERIC_IMAGE_STEM_RE.test(stem)) return true;
   if (/\s/.test(stem)) return false;
+  const idLen = url ? hostIdLength(url) : 0;
+  if (idLen && stem.length === idLen && /^[A-Za-z0-9_-]+$/.test(stem) && !WORD_LIKE_STEM_RE.test(stem)) return true;
   if (DIGITS_STEM_RE.test(stem) || UUID_STEM_RE.test(stem)) return true;
   const tokens = stem.split(/[-_./]+/).filter(Boolean);
   return tokens.some(isRandomIdToken);
 }
 
 // Display name for a picture derived from its URL file name: swap machine-made names for the page title when one exists.
-export function pictureDisplayName(fileName, pageTitle = "") {
+export function pictureDisplayName(fileName, pageTitle = "", url = "") {
   const file = String(fileName ?? "").trim().replace(/\.enc$/i, "");
   const page = String(pageTitle ?? "").trim();
   if (!file) return page || "Image";
-  if (page && isMachineFileName(file)) return page;
+  if (page && isMachineFileName(file, url)) return page;
   return file;
 }
 
@@ -289,18 +302,18 @@ function extractBlockImagesDetailed(string, { pageTitle = "" } = {}) {
       if (!url || !isListableImageUrl(url)) continue;
       const alt = (m[1] || "").trim();
       const fileName = urlFileName(url);
-      out.push({ url, name: alt || pictureDisplayName(fileName, pageTitle), fileName, named: Boolean(alt) });
+      out.push({ url, name: alt || pictureDisplayName(fileName, pageTitle, url), fileName, named: Boolean(alt) });
     } else if (m[4] !== undefined) {
       const url = m[4].trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const label = (m[3] || "").trim();
       const fileName = urlFileName(url);
-      out.push({ url, name: label || pictureDisplayName(fileName, pageTitle), fileName, named: Boolean(label) });
+      out.push({ url, name: label || pictureDisplayName(fileName, pageTitle, url), fileName, named: Boolean(label) });
     } else if (m[5] !== undefined) {
       const url = m[5].replace(/[.,;:!?]+$/, "").trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const fileName = urlFileName(url);
-      out.push({ url, name: pictureDisplayName(fileName, pageTitle), fileName, named: false });
+      out.push({ url, name: pictureDisplayName(fileName, pageTitle, url), fileName, named: false });
     }
   }
   return out;
@@ -407,7 +420,7 @@ export function blockDisplay(string, kind = blockKind(string), { pdfTitle = null
     const m = IMAGE_PARTS_RE.exec(s);
     const url = m?.[2] || "";
     const alt = (m?.[1] || "").trim();
-    return { text: alt || pictureDisplayName(urlFileName(url), pageTitle), url, thumb: url };
+    return { text: alt || pictureDisplayName(urlFileName(url), pageTitle, url), url, thumb: url };
   }
   if (kind === "web") {
     const t = s.trim();

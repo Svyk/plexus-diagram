@@ -72,6 +72,7 @@ export function createImageVectorStore({
   let cap = 0;
   let size = 0;
   let grows = 0;
+  let changes = 0;
   const keyList = [];
   const indexByKey = new Map();
   const deletedKeys = new Set();
@@ -105,6 +106,7 @@ export function createImageVectorStore({
     const existing = indexByKey.get(key);
     if (existing !== undefined) {
       backing.set(vec, existing * dim);
+      changes += 1;
       return existing;
     }
     ensureCapacity(size + 1);
@@ -113,6 +115,7 @@ export function createImageVectorStore({
     keyList.push(key);
     indexByKey.set(key, row);
     size += 1;
+    changes += 1;
     return row;
   }
 
@@ -129,6 +132,7 @@ export function createImageVectorStore({
     keyList.pop();
     indexByKey.delete(key);
     size -= 1;
+    changes += 1;
     return true;
   }
 
@@ -206,6 +210,7 @@ export function createImageVectorStore({
         keyList.push(key);
         indexByKey.set(key, size);
         size += 1;
+        changes += 1;
       }
     }
   }
@@ -340,9 +345,9 @@ export function createImageVectorStore({
     rowIndex,
     capacity: () => cap,
     grows: () => grows,
+    version: () => changes,
     modelKey: activeModel,
     dim,
-    version: VECTOR_DB_VERSION,
     dispose,
   };
 }

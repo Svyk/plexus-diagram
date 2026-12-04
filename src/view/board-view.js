@@ -143,15 +143,23 @@ import { identHaystack, identMatches, pdfRowName, pdfRowSub } from "../model/pdf
 import { createPdfNames } from "./pdf-names.js";
 import { notifyPdfNames, setPdfNameResolver } from "../model/pdf-name-for.js";
 import { DEPOT_BUILD } from "../host/build-flavor.js";
-import { acquireSharedClipEngine, cancelSharedClipEngine, clipModelInfo, clipRank } from "../host/clip-web.js";
-import { TYPING_PAUSE_MS, createImageIndex, fetchViaProxy, imageFeedItem, isProxyableUrl } from "../host/image-index.js";
+import { acquireSharedClipEngine, cancelSharedClipEngine, clipModelInfo } from "../host/clip-web.js";
+import { TYPING_PAUSE_MS, VECTOR_RETRY_MS, createImageIndex, fetchViaProxy, imageFeedItem, isProxyableUrl } from "../host/image-index.js";
 import { acquireSharedImageVectorStore } from "../host/image-vectors.js";
 import { createPdfTextIndex } from "../host/pdf-text-index.js";
 import { openPdfDocument, unparsedPdfJobs } from "../host/pdf-text-open.js";
 import { openPdfForText, pdfJsForText } from "./pdf-js-for-text.js";
 import { createHelperClient } from "../host/parse-helper-client.js";
 import { boxForQuery, pdfTextActivate } from "../model/pdf-text-search.js";
-import { searchImages, searchImagesByMeaning, similarImages, splitImageQuery } from "../model/image-search.js";
+import {
+  NEUTRAL_PROMPTS,
+  meanVector,
+  meaningPrompt,
+  searchImages,
+  searchImagesByMeaning,
+  similarImages,
+  splitImageQuery,
+} from "../model/image-search.js";
 import { createFigureImages, getFigureImages, setFigureImages, shrinkImage } from "../host/figure-image.js";
 import { imageDoc } from "../model/ai-context.js";
 import { sha256Hex } from "../model/parse-hash.js";
@@ -203,6 +211,9 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // The board under the pointer. Focus inside a board wins over this; fullscreen does not.
 let pointerBoard = null;
+
+// Neutral text embeddings cached once per engine and model key for meaning-score bias correction.
+const neutralVecByEngine = new WeakMap();
 
 // Sidebar window ids look like sidebar-window-sidebar-block-<uid> or sidebar-outline- / mentions.
 export function sidebarMountKind(nativeEl) {
@@ -7921,13 +7932,22 @@ function buildBoardView(onFail, {
   let stopImgEnqueue = null;
   let imgVecLease = null;
   let imgClipLease = null;
-  const viewClipAc = new AbortController();
+  let viewClipAc = new AbortController();
   let imgStoragePersisted = false;
   let textDownload = null;
   let textUnavailable = "";
+  let textUnavailableAt = 0;
+  let activeTextEmbeds = 0;
+  let watchedTextPromise = null;
+  let lastVectorIndexed = 0;
+  let vectorGrew = false;
   const queryVecCache = new Map();
   const QUERY_VEC_CACHE_MAX = 20;
 
+  const abortViewClip = () => {
+    try { viewClipAc.abort(); } catch { /* gone */ }
+    viewClipAc = new AbortController();
+  };
   const cancelImgEnqueue = () => {
     if (!stopImgEnqueue) return;
     try { stopImgEnqueue(); } catch { /* gone */ }
@@ -7939,6 +7959,12 @@ function buildBoardView(onFail, {
     imgStoragePersisted = true;
     try { void doc.defaultView?.navigator?.storage?.persist?.(); } catch { /* best effort */ }
   };
+  const maybeExpireTextUnavailable = () => {
+    if (textUnavailable && textUnavailableAt > 0 && Date.now() - textUnavailableAt >= VECTOR_RETRY_MS) {
+      textUnavailable = "";
+      textUnavailableAt = 0;
+    }
+  };
   const reportIndexStatus = (base) => {
     const st = base || imgIndex?.status?.() || {};
     const merged = {
@@ -7948,6 +7974,23 @@ function buildBoardView(onFail, {
     };
     try { panel.setIndexing?.(merged); } catch { /* panel gone */ }
   };
+  const onWinOnline = () => {
+    if (disposed || !imageVectorsOn()) return;
+    const hadUnavail = Boolean(textUnavailable || imgIndex?.status?.().vectorUnavailable);
+    textUnavailable = "";
+    textUnavailableAt = 0;
+    if (!hadUnavail) return;
+    if (suspended) {
+      imgIndex?.clearVectorUnavailable?.();
+      return;
+    }
+    reportIndexStatus();
+    void imgIndex?.resumeVectors?.({ force: true });
+  };
+  if (doc.defaultView?.addEventListener) {
+    doc.defaultView.addEventListener("online", onWinOnline);
+    listeners.push(() => { try { doc.defaultView?.removeEventListener?.("online", onWinOnline); } catch { /* gone */ } });
+  }
   const vectorStore = () => {
     if (DEPOT_BUILD) return null;
     if (!imgVecLease) {
@@ -7977,24 +8020,75 @@ function buildBoardView(onFail, {
     }
     return imgClipLease.engine;
   };
+  const waitNeutral = (promise, signal) => {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const onAbort = () => resolve(null);
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+        () => { signal.removeEventListener("abort", onAbort); resolve(null); },
+      );
+    });
+  };
+  const getNeutralVector = (engine, modelKey, dim, signal) => {
+    if (!engine || disposed || !imageVectorsOn()) return Promise.resolve(null);
+    let byModel = neutralVecByEngine.get(engine);
+    if (!byModel) {
+      byModel = new Map();
+      neutralVecByEngine.set(engine, byModel);
+    }
+    const key = String(modelKey || "");
+    const existing = byModel.get(key);
+    if (existing?.vector) return Promise.resolve(existing.vector);
+    if (!existing?.promise) {
+      const runSignal = viewClipAc.signal;
+      const promise = (async () => {
+        const vecs = [];
+        for (const prompt of NEUTRAL_PROMPTS) {
+          if (disposed || !imageVectorsOn() || runSignal.aborted) return null;
+          const vec = await engine.embedText(prompt, { signal: runSignal });
+          if (!vec) return null;
+          vecs.push(vec);
+        }
+        const mean = meanVector(vecs, dim);
+        if (mean) {
+          byModel.set(key, { vector: mean, promise: null });
+          return mean;
+        }
+        if (byModel.get(key)?.promise === promise) byModel.delete(key);
+        return null;
+      })().catch(() => {
+        if (byModel.get(key)?.promise === promise) byModel.delete(key);
+        return null;
+      });
+      byModel.set(key, { vector: null, promise });
+    }
+    return waitNeutral(byModel.get(key).promise, signal);
+  };
   const embedQueryText = async (qText, signal) => {
-    if (queryVecCache.has(qText)) {
-      const hit = queryVecCache.get(qText);
-      queryVecCache.delete(qText);
-      queryVecCache.set(qText, hit);
+    if (disposed || !imageVectorsOn()) return null;
+    const cacheKey = qText.toLowerCase();
+    if (queryVecCache.has(cacheKey)) {
+      const hit = queryVecCache.get(cacheKey);
+      queryVecCache.delete(cacheKey);
+      queryVecCache.set(cacheKey, hit);
       return hit;
     }
     const engine = clipEngine();
-    if (!engine) return null;
+    if (!engine || disposed || !imageVectorsOn()) return null;
+    const myViewSignal = viewClipAc.signal;
     const callAc = new AbortController();
     const onCallAbort = () => callAc.abort(signal?.reason);
-    const onViewAbort = () => callAc.abort(viewClipAc.signal.reason);
-    if (signal?.aborted || viewClipAc.signal.aborted) {
-      callAc.abort(signal?.aborted ? signal.reason : viewClipAc.signal.reason);
+    const onViewAbort = () => callAc.abort(myViewSignal.reason);
+    if (signal?.aborted || myViewSignal.aborted) {
+      callAc.abort(signal?.aborted ? signal.reason : myViewSignal.reason);
     } else {
       signal?.addEventListener?.("abort", onCallAbort, { once: true });
-      viewClipAc.signal.addEventListener("abort", onViewAbort, { once: true });
+      myViewSignal.addEventListener("abort", onViewAbort, { once: true });
     }
+    activeTextEmbeds += 1;
     try {
       const vec = await engine.embedText(qText, {
         signal: callAc.signal,
@@ -8006,24 +8100,60 @@ function buildBoardView(onFail, {
           }
         },
       });
-      textDownload = null;
-      reportIndexStatus();
+      activeTextEmbeds = Math.max(0, activeTextEmbeds - 1);
+      if (activeTextEmbeds === 0 && !engine.loading?.().text) {
+        textDownload = null;
+        reportIndexStatus();
+      }
+      if (disposed || !imageVectorsOn()) return null;
       if (queryVecCache.size >= QUERY_VEC_CACHE_MAX) {
         const oldest = queryVecCache.keys().next().value;
         if (oldest !== undefined) queryVecCache.delete(oldest);
       }
-      queryVecCache.set(qText, vec);
+      queryVecCache.set(cacheKey, vec);
       return vec;
     } catch (error) {
-      textDownload = null;
+      activeTextEmbeds = Math.max(0, activeTextEmbeds - 1);
+      const keepAlive = !disposed && imageVectorsOn() && !myViewSignal.aborted;
+      const bgText = keepAlive ? engine.whenTextReady?.() || null : null;
+      const stillLoading = activeTextEmbeds > 0 || Boolean(bgText) || Boolean(keepAlive && engine.loading?.().text);
+      if (!stillLoading) {
+        textDownload = null;
+      } else if (bgText && bgText !== watchedTextPromise) {
+        watchedTextPromise = bgText;
+        const unsub = engine.onPhaseProgress?.("text", (ev) => {
+          if (disposed || !imageVectorsOn() || myViewSignal.aborted) return;
+          if (ev && ev.total > 0) {
+            textDownload = { phase: ev.phase || "text", loaded: ev.loaded, total: ev.total };
+            reportIndexStatus();
+          }
+        }, myViewSignal);
+        bgText.then(
+          () => {},
+          (err) => {
+            if (!disposed && imageVectorsOn() && err?.name !== "AbortError" && err?.clipStage === "start") {
+              textUnavailable = String(err?.message || "could not start picture model").slice(0, 200);
+              textUnavailableAt = Date.now();
+            }
+          },
+        ).finally(() => {
+          try { unsub?.(); } catch { /* ignore */ }
+          if (watchedTextPromise === bgText) watchedTextPromise = null;
+          if (!disposed && activeTextEmbeds === 0 && !engine.loading?.().text) {
+            textDownload = null;
+            reportIndexStatus();
+          }
+        });
+      }
       if (error?.name !== "AbortError" && error?.clipStage === "start") {
         textUnavailable = String(error?.message || "could not start picture model").slice(0, 200);
+        textUnavailableAt = Date.now();
       }
       reportIndexStatus();
       return null;
     } finally {
       signal?.removeEventListener?.("abort", onCallAbort);
-      viewClipAc.signal.removeEventListener("abort", onViewAbort);
+      myViewSignal.removeEventListener("abort", onViewAbort);
     }
   };
 
@@ -8043,7 +8173,20 @@ function buildBoardView(onFail, {
           proxyRead: () => readSetting("image-proxy-read") === true,
           vectors: imageVectorsOn,
         },
-        onProgress: (st) => reportIndexStatus(st),
+        onProgress: (st) => {
+          reportIndexStatus(st);
+          const indexed = Number(st?.vectorIndexed) || 0;
+          if (indexed > lastVectorIndexed) {
+            lastVectorIndexed = indexed;
+            vectorGrew = true;
+          } else if (indexed < lastVectorIndexed) {
+            lastVectorIndexed = indexed;
+          }
+          if (vectorGrew && !st?.busy) {
+            vectorGrew = false;
+            try { panel?.refreshSearch?.(); } catch { /* panel gone */ }
+          }
+        },
       });
     }
     return imgIndex;
@@ -8096,12 +8239,15 @@ function buildBoardView(onFail, {
   const searchImageCards = async ({ text, images, figures, pages, like, tag = "", days = 0 }, limit, opts = {}) => {
     const index = imageIndex();
     await index.load();
-    const vecOn = imageVectorsOn();
     let vStore = null;
-    if (vecOn) {
+    if (imageVectorsOn()) {
       persistStorageOnce();
       vStore = vectorStore();
-      if (vStore) await vStore.load();
+      if (vStore) {
+        await vStore.load();
+        if (vStore.count() > lastVectorIndexed) lastVectorIndexed = vStore.count();
+      }
+      if (!imageVectorsOn()) vStore = null;
     }
     const cleanTag = String(tag || "").trim();
     const cleanDays = Math.max(0, Math.floor(Number(days) || 0));
@@ -8129,6 +8275,7 @@ function buildBoardView(onFail, {
         preparedFig = imgFigCache;
       }
     }
+    if (!imageVectorsOn()) vStore = null;
     const figItems = preparedFig ? preparedFig.items : [];
     const needImgEnqueue = Boolean(preparedImg && !preparedImg.enqueued && preparedImg.feed.length);
     const needFigEnqueue = Boolean(preparedFig && !preparedFig.enqueued && preparedFig.feed.length);
@@ -8159,31 +8306,40 @@ function buildBoardView(onFail, {
         index.records,
         like,
         limit,
-        vStore ? { vectors: vStore, rank: clipRank() } : undefined,
+        vStore ? { vectors: vStore } : undefined,
       );
       const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
-      return { similar: found.ok, order, images: order.filter((r) => r.kind !== "figure"), figures: order.filter((r) => r.kind === "figure") };
+      return {
+        similar: found.ok,
+        ...(found.failed ? { similarFailed: true } : {}),
+        order,
+        images: order.filter((r) => r.kind !== "figure"),
+        figures: order.filter((r) => r.kind === "figure"),
+      };
     }
     const litImages = searchImages(imgItems, index.records, { text }, limit);
     const litFigures = searchImages(figItems, index.records, { text, pages }, limit);
     let meaning = null;
-    const { words } = splitImageQuery(text);
-    if (vecOn && vStore && vStore.count() > 0 && words.length > 0 && !textUnavailable && !index.status().vectorUnavailable) {
-      const qText = words.join(" ");
+    maybeExpireTextUnavailable();
+    const qText = meaningPrompt(text);
+    const { words } = splitImageQuery(qText);
+    if (imageVectorsOn() && vStore && vStore.count() > 0 && qText && words.length > 0 && !textUnavailable && !index.status().vectorUnavailable) {
       const signal = opts?.signal || null;
       const excludeKeys = new Set([...litImages, ...litFigures].map((r) => r.key));
-      const range = parsePageRange(pages);
-      const figEligible = range
-        ? figItems.filter((f) => f.page >= range.from && f.page <= range.to)
-        : figItems;
-      const allCandidates = figEligible.length ? (imgItems.length ? imgItems.concat(figEligible) : figEligible) : imgItems;
+      const allCandidates = figItems.length ? (imgItems.length ? imgItems.concat(figItems) : figItems) : imgItems;
       meaning = (async () => {
+        if (disposed || !imageVectorsOn() || signal?.aborted) return [];
         const qVec = await embedQueryText(qText, signal);
         if (!qVec || signal?.aborted || disposed || !imageVectorsOn()) return [];
+        const engine = clipEngine();
+        const neutralVector = engine
+          ? await getNeutralVector(engine, vStore.modelKey || clipModelInfo()?.key || "", vStore.dim || 512, signal)
+          : null;
+        if (signal?.aborted || disposed || !imageVectorsOn()) return [];
         return searchImagesByMeaning(
           allCandidates,
           index.records,
-          { text, queryVector: qVec, vectors: vStore, rank: clipRank(), excludeKeys },
+          { text, pages, queryVector: qVec, neutralVector, vectors: vStore, excludeKeys },
           limit,
         );
       })();
@@ -8457,7 +8613,11 @@ function buildBoardView(onFail, {
         if (!open) {
           sendPending = null;
           cancelImgEnqueue();
+          abortViewClip();
+          textDownload = null;
           try { imgIndex?.stop?.(); } catch { /* gone */ }
+          try { imgIndex?.cancelVectors?.({ cancelEngine: false }); } catch { /* gone */ }
+          reportIndexStatus();
           pdfNames?.stop();
           // The feed's first idle slice is not the whole read. stop() also closes a document already opening.
           try { stopPdfTextFeed?.(); } catch { /* gone */ }
@@ -12349,6 +12509,11 @@ function buildBoardView(onFail, {
       if (badgeTimer) { badgeTimer(); badgeTimer = null; }
       if (outsideQuiet) { outsideQuiet(); outsideQuiet = null; }
       if (coverWarmWait) { coverWarmWait(); coverWarmWait = null; }
+      cancelImgEnqueue();
+      abortViewClip();
+      textDownload = null;
+      try { imgIndex?.stop?.(); } catch { /* gone */ }
+      try { imgIndex?.cancelVectors?.({ cancelEngine: false }); } catch { /* gone */ }
       try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
       try { cancelHoverGrace(); } catch { /* none armed */ }
       try { clearZoomAnim(); } catch { /* none armed */ }
@@ -12448,15 +12613,23 @@ function buildBoardView(onFail, {
       const proxyBefore = readSetting("image-proxy-read") === true;
       const vectorsBefore = imageVectorsOn();
       settingsRef = next;
-      if (!proxyBefore && readSetting("image-proxy-read") === true) {
+      if (!proxyBefore && readSetting("image-proxy-read") === true && !suspended) {
         void imgIndex?.retryBlocked?.();
       }
       if (!vectorsBefore && imageVectorsOn()) {
-        persistStorageOnce();
         textUnavailable = "";
-        void imgIndex?.resumeVectors?.();
+        textUnavailableAt = 0;
+        if (!suspended) {
+          persistStorageOnce();
+          void imgIndex?.resumeVectors?.({ force: true });
+        } else {
+          imgIndex?.clearVectorUnavailable?.();
+        }
       } else if (vectorsBefore && !imageVectorsOn()) {
         textDownload = null;
+        textUnavailable = "";
+        textUnavailableAt = 0;
+        abortViewClip();
         cancelSharedClipEngine();
         imgIndex?.cancelVectors?.();
         reportIndexStatus();

@@ -24,9 +24,54 @@ export function stripColorWords(text) {
   return splitImageQuery(text).words.map((w) => (/\s/.test(w) ? `"${w}"` : w)).join(" ");
 }
 
+// Words to embed for meaning search: keeps colour words as typed, drops operators (#tag, -word, page ranges).
+export function meaningPrompt(text) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return "";
+  const kept = [];
+  const tokenRe = /-"[^"]*"|"([^"]*)"|#\[\[[^\]]*\]\]|\bp(?:ages?)?\.?\s*(?:\d+\s*[-\u2013]\s*\d*|\d+|[-\u2013]\s*\d+)\b|(\S+)/gi;
+  for (const m of raw.matchAll(tokenRe)) {
+    if (m[1] !== undefined) {
+      const phrase = m[1].replace(/\s+/g, " ").trim();
+      if (phrase) kept.push(phrase);
+      continue;
+    }
+    const tok = m[2];
+    if (!tok) continue;
+    if (tok.startsWith("#")) continue;
+    if (tok.length > 1 && tok.startsWith("-")) continue;
+    if (/^\d+[-\u2013]\d*$/.test(tok)) continue;
+    kept.push(tok);
+  }
+  return kept.join(" ");
+}
+
 export const IMAGE_MEANING_FLOOR = 0.20;
 export const IMAGE_MEANING_WINDOW = 0.05;
 export const SIMILAR_LIMIT = 40;
+export const NEUTRAL_PROMPTS = Object.freeze(["", "a picture", "an image", "text", "a page", "something"]);
+export const MEANING_BIAS_WEIGHT = 0.5;
+
+// Mean of non-empty finite vectors (used for the neutral text embedding).
+export function meanVector(vectors, dim = 512) {
+  if (!Array.isArray(vectors) || !vectors.length) return null;
+  const out = new Float32Array(dim);
+  let count = 0;
+  for (const vec of vectors) {
+    if (!vec || vec.length !== dim) continue;
+    let valid = true;
+    for (let i = 0; i < dim; i += 1) {
+      if (!Number.isFinite(vec[i])) { valid = false; break; }
+    }
+    if (!valid) continue;
+    for (let i = 0; i < dim; i += 1) out[i] += vec[i];
+    count += 1;
+  }
+  if (!count) return null;
+  const inv = 1 / count;
+  for (let i = 0; i < dim; i += 1) out[i] *= inv;
+  return out;
+}
 
 function attachSize(row, item, rec) {
   const w = Number(rec?.w) > 0 ? Number(rec.w) : (Number(item?.w) > 0 ? Number(item.w) : 0);
@@ -38,58 +83,89 @@ function attachSize(row, item, rec) {
   return row;
 }
 
-function pureCosine(a, b, bOff, dim) {
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
+function normalizeQueryVector(vec, dim) {
+  if (!vec || vec.length !== dim) return null;
+  let sumSq = 0;
   for (let i = 0; i < dim; i += 1) {
-    const x = a[i];
-    const y = b[bOff + i];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return NaN;
-    dot += x * y;
-    normA += x * x;
-    normB += y * y;
+    const x = vec[i];
+    if (!Number.isFinite(x)) return null;
+    sumSq += x * x;
   }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom > 0 && Number.isFinite(denom) ? dot / denom : NaN;
+  const norm = Math.sqrt(sumSq);
+  if (!(norm > 0) || !Number.isFinite(norm)) return null;
+  const inv = 1 / norm;
+  const out = new Float32Array(dim);
+  for (let i = 0; i < dim; i += 1) out[i] = vec[i] * inv;
+  return out;
 }
 
-function scoreEligibleRows(vectors, queryVector, eligibleByRow, minScore, rank) {
+const biasCache = new WeakMap();
+
+function getMatrixBiases(vectors, matrix, rowCount, dim, neutralVector) {
+  if (!neutralVector || neutralVector.length !== dim || !rowCount) return null;
+  let cached = biasCache.get(vectors);
+  if (cached && cached.count === rowCount && cached.dim === dim && cached.neutral === neutralVector) {
+    return cached;
+  }
+  const biases = new Float32Array(rowCount);
+  let sum = 0;
+  for (let r = 0; r < rowCount; r += 1) {
+    const off = r * dim;
+    let dot = 0;
+    for (let i = 0; i < dim; i += 1) dot += neutralVector[i] * matrix[off + i];
+    biases[r] = dot;
+    sum += dot;
+  }
+  cached = {
+    count: rowCount,
+    dim,
+    neutral: neutralVector,
+    biases,
+    meanBias: sum / rowCount,
+  };
+  biasCache.set(vectors, cached);
+  return cached;
+}
+
+function scoreEligibleRows(vectors, queryVector, eligibleByRow, minScore, neutralVector = null) {
   if (!eligibleByRow.size) return [];
   const matrix = typeof vectors.matrix === "function" ? vectors.matrix() : null;
   if (!matrix || !matrix.length) return [];
   const dim = Number(vectors.dim) || queryVector.length || 512;
-  if (typeof rank?.topRows === "function") {
-    return rank.topRows(matrix, queryVector, {
-      k: eligibleByRow.size,
-      dim,
-      minScore,
-      exclude: (idx) => !eligibleByRow.has(idx),
-    });
-  }
+  const q = normalizeQueryVector(queryVector, dim);
+  if (!q) return [];
+  const rowCount = Math.floor(matrix.length / dim);
+  const biasInfo = neutralVector ? getMatrixBiases(vectors, matrix, rowCount, dim, neutralVector) : null;
+  const biases = biasInfo ? biasInfo.biases : null;
+  const meanBias = biasInfo ? biasInfo.meanBias : 0;
   const scored = [];
   for (const idx of eligibleByRow.keys()) {
-    const score = pureCosine(queryVector, matrix, idx * dim, dim);
-    if (Number.isFinite(score) && score >= minScore) scored.push({ index: idx, score });
+    if (idx < 0 || idx >= rowCount) continue;
+    const off = idx * dim;
+    let dot = 0;
+    for (let i = 0; i < dim; i += 1) dot += q[i] * matrix[off + i];
+    const score = biases ? dot - MEANING_BIAS_WEIGHT * (biases[idx] - meanBias) : dot;
+    if (score >= minScore) scored.push({ index: idx, score });
   }
   scored.sort((a, b) => (b.score - a.score) || (a.index - b.index));
   return scored;
 }
 
-function scoreNearestRows(vectors, sourceRow, eligibleByRow, rank) {
+function scoreNearestRows(vectors, sourceRow, eligibleByRow) {
   if (!eligibleByRow.size) return [];
   const matrix = typeof vectors.matrix === "function" ? vectors.matrix() : null;
   if (!matrix || !matrix.length) return [];
   const dim = Number(vectors.dim) || 512;
-  if (typeof rank?.nearestRows === "function") {
-    const all = rank.nearestRows(matrix, sourceRow, { k: matrix.length / dim, dim, includeSelf: false });
-    return all.filter((hit) => eligibleByRow.has(hit.index));
-  }
-  const sourceVec = matrix.subarray(sourceRow * dim, (sourceRow + 1) * dim);
+  const rowCount = Math.floor(matrix.length / dim);
+  if (sourceRow < 0 || sourceRow >= rowCount) return [];
+  const srcOff = sourceRow * dim;
   const scored = [];
   for (const idx of eligibleByRow.keys()) {
-    const score = pureCosine(sourceVec, matrix, idx * dim, dim);
-    if (Number.isFinite(score)) scored.push({ index: idx, score });
+    if (idx < 0 || idx >= rowCount) continue;
+    const off = idx * dim;
+    let dot = 0;
+    for (let i = 0; i < dim; i += 1) dot += matrix[srcOff + i] * matrix[off + i];
+    scored.push({ index: idx, score: dot });
   }
   scored.sort((a, b) => (b.score - a.score) || (a.index - b.index));
   return scored;
@@ -124,14 +200,15 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
       const hay = source.toLowerCase();
       if (!words.every((w) => hay.includes(w))) continue;
     }
-    hits.push({ item, rec: ok ? rec : null, score, seq, palette: ok ? rec.palette : null, source });
+    hits.push({ item, rec: ok ? rec : null, failed: Boolean(rec?.failed), score, seq, palette: ok ? rec.palette : null, source });
   }
   hits.sort((a, b) => b.score - a.score || a.seq - b.seq);
-  return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, palette, score, source }) => {
+  return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, failed, palette, score, source }) => {
     const row = attachSize({
       ...item,
       palette: palette ? palette.slice(0, 3).map((p) => p.hex) : [],
       colorScore: score,
+      ...(failed ? { failed: true } : {}),
     }, item, rec);
     if (source) {
       const snip = partSnippet(source, words.join(" "));
@@ -142,8 +219,9 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
   });
 }
 
-// Meaning matches for a query vector: scores every item with a stored vector that passes the other filters
-// (pages, colours) and is not already in excludeKeys. Applies floor and window below best score.
+// Meaning matches for a query vector: scores every filter-passing item with a stored vector (including excluded literal
+// matches so the window cutoff reflects the true best score), applies optional neutral-vector bias correction, then
+// leaves excluded keys out of the returned list.
 export function searchImagesByMeaning(
   items,
   records,
@@ -151,8 +229,8 @@ export function searchImagesByMeaning(
     text = "",
     pages = "",
     queryVector = null,
+    neutralVector = null,
     vectors = null,
-    rank = null,
     excludeKeys = null,
     floor = IMAGE_MEANING_FLOOR,
     window = IMAGE_MEANING_WINDOW,
@@ -167,12 +245,14 @@ export function searchImagesByMeaning(
   let seq = 0;
   for (const item of Array.isArray(items) ? items : []) {
     seq += 1;
-    if (!item?.key || excluded.has(item.key)) continue;
-    if (range && !(item.page >= range.from && item.page <= range.to)) continue;
+    if (!item?.key) continue;
+    const isFigure = item.kind === "figure" || item.page != null;
+    if (range && isFigure && !(item.page >= range.from && item.page <= range.to)) continue;
     const rowIdx = vectors.rowIndex(item.key);
     if (rowIdx < 0) continue;
     const rec = records?.get?.(item.key) || null;
-    const ok = Boolean(rec) && !rec.failed;
+    if (rec?.failed) continue;
+    const ok = Boolean(rec);
     let colorTotal = 0;
     if (colors.length) {
       if (!ok || !rec.palette) continue;
@@ -190,15 +270,16 @@ export function searchImagesByMeaning(
   }
   if (!eligibleByRow.size) return [];
 
-  const scored = scoreEligibleRows(vectors, queryVector, eligibleByRow, floor, rank);
+  const scored = scoreEligibleRows(vectors, queryVector, eligibleByRow, floor - 1e-7, neutralVector);
   if (!scored.length) return [];
   const best = scored[0].score;
-  const cutoff = Math.max(floor, best - window);
+  const cutoff = Math.max(floor, best - window) - 1e-7;
   const kept = [];
   for (const hit of scored) {
-    if (hit.score < cutoff) continue;
+    if (hit.score < cutoff) break;
     const entry = eligibleByRow.get(hit.index);
-    if (entry) kept.push({ ...entry, score: hit.score });
+    if (!entry || excluded.has(entry.item.key)) continue;
+    kept.push({ ...entry, score: hit.score });
   }
   kept.sort((a, b) => (b.score - a.score) || (a.seq - b.seq));
   const cap = Math.max(1, Math.floor(Number(limit) || 40));
@@ -213,10 +294,12 @@ export function searchImagesByMeaning(
 
 // "More like this": when the source has a vector, candidates with a vector rank first by cosine (best first),
 // followed by candidates without a vector ranked by palette distance. When the source has no vector, palette
-// distance is used unchanged. Returns { ok: false, rows: [] } when the source has neither.
-export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, { vectors = null, rank = null } = {}) {
+// distance is used unchanged. Returns { ok: false, failed: true, rows: [] } when the source record failed,
+// or { ok: false, rows: [] } when the source has neither yet.
+export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, { vectors = null } = {}) {
   const source = records?.get?.(sourceKey) || null;
-  const sourceHasPalette = Boolean(source && !source.failed && Array.isArray(source.palette) && source.palette.length);
+  if (source?.failed) return { ok: false, failed: true, rows: [] };
+  const sourceHasPalette = Boolean(source && Array.isArray(source.palette) && source.palette.length);
   const sourceRow = vectors && typeof vectors.rowIndex === "function" ? vectors.rowIndex(sourceKey) : -1;
   const sourceHasVector = sourceRow >= 0;
   if (!sourceHasVector && !sourceHasPalette) return { ok: false, rows: [] };
@@ -230,7 +313,8 @@ export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, 
     seq += 1;
     if (!item?.key || item.key === sourceKey) continue;
     const rec = records?.get?.(item.key) || null;
-    const ok = Boolean(rec) && !rec.failed;
+    if (rec?.failed) continue;
+    const ok = Boolean(rec);
     const hasPalette = Boolean(ok && Array.isArray(rec.palette) && rec.palette.length);
     if (sourceHasVector) {
       const rowIdx = vectors.rowIndex(item.key);
@@ -251,7 +335,7 @@ export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, 
 
   const out = [];
   if (sourceHasVector && vecEligible.size) {
-    const scored = scoreNearestRows(vectors, sourceRow, vecEligible, rank);
+    const scored = scoreNearestRows(vectors, sourceRow, vecEligible);
     const rankedVec = scored
       .map((hit) => ({ ...vecEligible.get(hit.index), score: hit.score }))
       .sort((a, b) => (b.score - a.score) || (a.seq - b.seq));

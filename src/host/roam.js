@@ -4596,7 +4596,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const lim = Math.max(1, Math.floor(Number(limit) || 20000));
       const f = normalizeLibraryFilter({ tag, days });
       const since = f.days ? now - f.days * 86400000 : null;
-      const find = ["?u", "?s", "?t"];
+      const find = ["?u", "?s", "?t", "?e"];
       const inputs = ["$", "?kind"];
       const where = [];
       const args = [IMAGE_LIST_PATTERN];
@@ -4616,8 +4616,9 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (since != null) {
         inputs.push("?since");
         args.push(since);
-        find.push("?e");
         where.push("[?b :edit/time ?e]", "[(> ?e ?since)]");
+      } else {
+        where.push("[(get-else $ ?b :edit/time 0) ?e]");
       }
       const rows = host.q(
         `[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`,

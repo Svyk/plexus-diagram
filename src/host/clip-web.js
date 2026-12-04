@@ -214,12 +214,19 @@ export function createClipWeb({
       let hit = null;
       try { hit = await cache.match(url); } catch { hit = null; }
       if (hit) {
-        const buf = await hit.arrayBuffer();
+        let buf = null;
+        try {
+          buf = await hit.arrayBuffer();
+        } catch {
+          buf = null;
+        }
         throwIfAborted(signal);
-        const hash = await sha256Hex(cryptoImpl, buf);
-        if (hash === expect.sha256 && buf.byteLength === expect.bytes) {
-          onBytes?.(buf.byteLength);
-          return buf;
+        if (buf) {
+          const hash = await sha256Hex(cryptoImpl, buf);
+          if (hash === expect.sha256 && buf.byteLength === expect.bytes) {
+            onBytes?.(buf.byteLength);
+            return buf;
+          }
         }
         try { await cache.delete?.(url); } catch { /* ignore */ }
       }
@@ -229,14 +236,15 @@ export function createClipWeb({
     const init = { redirect: "follow" };
     if (signal) init.signal = signal;
     let res;
+    let buf;
     try {
       res = await fetchImpl(url, init);
+      if (!res?.ok) throw markStartError(new Error(`fetch failed ${res?.status || ""} ${url}`.trim()));
+      buf = await readBody(res, onBytes, signal);
     } catch (error) {
-      if (signal?.aborted && signal.reason instanceof Error) throw signal.reason;
+      if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : abortError();
       throw markStartError(error);
     }
-    if (!res?.ok) throw markStartError(new Error(`fetch failed ${res?.status || ""} ${url}`.trim()));
-    const buf = await readBody(res, onBytes, signal);
     throwIfAborted(signal);
     const hash = await sha256Hex(cryptoImpl, buf);
     if (buf.byteLength !== expect.bytes || hash !== expect.sha256) {
@@ -250,6 +258,11 @@ export function createClipWeb({
     return buf;
   }
 
+  function phaseExtraBytes(phase) {
+    if (phase === "vision") return clipFiles.vision.bytes;
+    return clipFiles.text.bytes + clipFiles.tokenizer.bytes;
+  }
+
   function addProgressListener(rt, phase, fn, signal) {
     if (typeof fn !== "function" || signal?.aborted) return () => {};
     const set = rt?.listeners?.[phase];
@@ -261,6 +274,15 @@ export function createClipWeb({
       signal?.removeEventListener?.("abort", remove);
     };
     signal?.addEventListener?.("abort", remove, { once: true });
+    const snap = rt.lastProgress?.[phase]
+      || (!rt.bootSettled && rt.bootProgress
+        ? {
+            phase,
+            loaded: Math.min(rt.bootProgress.bootBytes + phaseExtraBytes(phase), Math.max(0, rt.bootProgress.done)),
+            total: rt.bootProgress.bootBytes + phaseExtraBytes(phase),
+          }
+        : null);
+    if (snap && !signal?.aborted) fn({ ...snap });
     return remove;
   }
 
@@ -268,11 +290,18 @@ export function createClipWeb({
     return typeof onProgress === "function" || (rt?.listeners?.[phase]?.size ?? 0) > 0;
   }
 
-  function emitProgress(rt, phase, loaded, total) {
+  function hasAnyProgressListener(rt) {
+    return typeof onProgress === "function"
+      || (rt?.listeners?.vision?.size ?? 0) > 0
+      || (rt?.listeners?.text?.size ?? 0) > 0;
+  }
+
+  function emitProgress(rt, phase, loaded, total, { notifyGlobal = true } = {}) {
     const clamped = Math.min(total, Math.max(0, loaded));
     const event = { phase, loaded: clamped, total };
+    if (rt?.lastProgress) rt.lastProgress[phase] = event;
     const called = new Set();
-    if (typeof onProgress === "function") {
+    if (notifyGlobal && typeof onProgress === "function") {
       called.add(onProgress);
       onProgress(event);
     }
@@ -393,6 +422,9 @@ export function createClipWeb({
         runController: new AbortController(),
         fatalError: null,
         loadingCount: 0,
+        bootSettled: false,
+        bootProgress: null,
+        lastProgress: { vision: null, text: null },
         listeners: { vision: new Set(), text: new Set() },
       };
     }
@@ -416,29 +448,43 @@ export function createClipWeb({
 
     const myGen = generation;
     const bootSignal = rt.runController.signal;
+    const otherPhase = phase === "vision" ? "text" : "vision";
+    const otherExtra = phaseExtraBytes(otherPhase);
 
     rt.loadingCount += 1;
     clearIdleTimer();
     const p = (async () => {
       try {
+        await Promise.resolve();
+        throwIfAborted(bootSignal);
+        if (myGen !== generation || rt !== runtime) throw rt.fatalError || abortError();
         const useWebGpu = await resolveUseWebGpu();
         throwIfAborted(bootSignal);
         if (myGen !== generation || rt !== runtime) throw rt.fatalError || abortError();
         rt.useWebGpu = useWebGpu;
         const bootItems = bootAssetsList(ortFilesFor(useWebGpu));
-        const allItems = [...bootItems, ...extraItems];
-        const total = allItems.reduce((n, item) => n + item.spec.bytes, 0);
+        const bootBytes = bootItems.reduce((n, item) => n + item.spec.bytes, 0);
+        const total = bootBytes + extraItems.reduce((n, item) => n + item.spec.bytes, 0);
+        const otherTotal = bootBytes + otherExtra;
+
+        const emitBoot = (doneNow) => {
+          rt.bootProgress = { done: doneNow, bootBytes };
+          emitProgress(rt, phase, doneNow, total);
+          if ((rt.listeners?.[otherPhase]?.size ?? 0) > 0 || (otherPhase === "vision" ? rt.visionPromise : rt.textPromise)) {
+            emitProgress(rt, otherPhase, doneNow, otherTotal, { notifyGlobal: false });
+          }
+        };
 
         let done = 0;
         const loaded = {};
-        emitProgress(rt, phase, 0, total);
+        emitBoot(0);
         for (const item of bootItems) {
-          const onBytes = hasProgressListener(rt, phase)
-            ? (n) => emitProgress(rt, phase, done + Math.min(item.spec.bytes, n), total)
+          const onBytes = hasAnyProgressListener(rt)
+            ? (n) => emitBoot(done + Math.min(item.spec.bytes, n))
             : null;
           loaded[item.key] = await loadVerified(item.url, item.spec, bootSignal, onBytes);
           done += item.spec.bytes;
-          emitProgress(rt, phase, done, total);
+          emitBoot(done);
         }
 
         throwIfAborted(bootSignal);
@@ -467,7 +513,8 @@ export function createClipWeb({
         };
 
         await rpc(rt, { type: "init-ort", ortUrl, wasmMjsUrl, wasmUrl }, undefined, bootSignal);
-        return { done, total };
+        rt.bootSettled = true;
+        return { done, total, bootBytes };
       } catch (error) {
         const marked = markStartError(error);
         if (rt === runtime) terminateRuntime(marked);
@@ -486,29 +533,32 @@ export function createClipWeb({
     throwIfAborted(signal);
     const rt = ensureRuntime();
     if (rt.visionReady) return rt;
-    const unsub = addProgressListener(rt, "vision", callProgress, signal);
-    try {
-      if (rt.visionPromise) {
-        await waitWithSignal(rt.visionPromise, signal);
-        return rt;
-      }
-
+    if (!rt.visionPromise) {
       const visionItem = { key: "vision", url: clipFiles.vision.url, spec: clipFiles.vision };
-      const needBoot = !rt.bootPromise;
       const runSignal = rt.runController.signal;
+      const myGen = generation;
       rt.loadingCount += 1;
       clearIdleTimer();
       const p = (async () => {
         try {
+          await Promise.resolve();
+          throwIfAborted(runSignal);
+          if (myGen !== generation || rt !== runtime) throw rt.fatalError || abortError();
           let baseDone = 0;
           let total = visionItem.spec.bytes;
-          if (needBoot) {
+          if (!rt.bootPromise) {
             const progress = await ensureWorkerBooted(rt, "vision", [visionItem]);
             baseDone = progress.done;
             total = progress.total;
           } else {
-            await rt.bootPromise;
-            emitProgress(rt, "vision", 0, total);
+            const joinedBoot = !rt.bootSettled;
+            const bootInfo = await rt.bootPromise;
+            if (joinedBoot && bootInfo) {
+              baseDone = bootInfo.done;
+              total = bootInfo.done + visionItem.spec.bytes;
+            } else {
+              emitProgress(rt, "vision", 0, total);
+            }
           }
           const onBytes = hasProgressListener(rt, "vision")
             ? (n) => emitProgress(rt, "vision", baseDone + Math.min(visionItem.spec.bytes, n), total)
@@ -519,9 +569,13 @@ export function createClipWeb({
           const reply = await rpc(rt, { type: "init-vision", vision: visionBuf, preferWebGpu: Boolean(rt.useWebGpu) }, [visionBuf], runSignal);
           rt.visionBackend = reply.backend || null;
           rt.visionReady = true;
+          rt.lastProgress.vision = null;
         } catch (error) {
           const marked = markStartError(error);
-          if (rt === runtime) rt.visionPromise = null;
+          if (rt === runtime) {
+            rt.visionPromise = null;
+            rt.lastProgress.vision = null;
+          }
           throw marked;
         } finally {
           rt.loadingCount = Math.max(0, rt.loadingCount - 1);
@@ -530,7 +584,10 @@ export function createClipWeb({
       })();
       p.catch(() => {});
       rt.visionPromise = p;
-      await waitWithSignal(p, signal);
+    }
+    const unsub = addProgressListener(rt, "vision", callProgress, signal);
+    try {
+      await waitWithSignal(rt.visionPromise, signal);
       return rt;
     } finally {
       unsub();
@@ -541,32 +598,36 @@ export function createClipWeb({
     throwIfAborted(signal);
     const rt = ensureRuntime();
     if (rt.textReady) return rt;
-    const unsub = addProgressListener(rt, "text", callProgress, signal);
-    try {
-      if (rt.textPromise) {
-        await waitWithSignal(rt.textPromise, signal);
-        return rt;
-      }
-
+    if (!rt.textPromise) {
       const textItems = [
         { key: "text", url: clipFiles.text.url, spec: clipFiles.text },
         { key: "tokenizer", url: clipFiles.tokenizer.url, spec: clipFiles.tokenizer },
       ];
-      const needBoot = !rt.bootPromise;
+      const textTotal = textItems.reduce((n, it) => n + it.spec.bytes, 0);
       const runSignal = rt.runController.signal;
+      const myGen = generation;
       rt.loadingCount += 1;
       clearIdleTimer();
       const p = (async () => {
         try {
+          await Promise.resolve();
+          throwIfAborted(runSignal);
+          if (myGen !== generation || rt !== runtime) throw rt.fatalError || abortError();
           let baseDone = 0;
-          let total = textItems.reduce((n, it) => n + it.spec.bytes, 0);
-          if (needBoot) {
+          let total = textTotal;
+          if (!rt.bootPromise) {
             const progress = await ensureWorkerBooted(rt, "text", textItems);
             baseDone = progress.done;
             total = progress.total;
           } else {
-            await rt.bootPromise;
-            emitProgress(rt, "text", 0, total);
+            const joinedBoot = !rt.bootSettled;
+            const bootInfo = await rt.bootPromise;
+            if (joinedBoot && bootInfo) {
+              baseDone = bootInfo.done;
+              total = bootInfo.done + textTotal;
+            } else {
+              emitProgress(rt, "text", 0, total);
+            }
           }
           const loaded = {};
           let done = baseDone;
@@ -587,9 +648,13 @@ export function createClipWeb({
           );
           rt.textBackend = reply.backend || null;
           rt.textReady = true;
+          rt.lastProgress.text = null;
         } catch (error) {
           const marked = markStartError(error);
-          if (rt === runtime) rt.textPromise = null;
+          if (rt === runtime) {
+            rt.textPromise = null;
+            rt.lastProgress.text = null;
+          }
           throw marked;
         } finally {
           rt.loadingCount = Math.max(0, rt.loadingCount - 1);
@@ -598,7 +663,10 @@ export function createClipWeb({
       })();
       p.catch(() => {});
       rt.textPromise = p;
-      await waitWithSignal(p, signal);
+    }
+    const unsub = addProgressListener(rt, "text", callProgress, signal);
+    try {
+      await waitWithSignal(rt.textPromise, signal);
       return rt;
     } finally {
       unsub();
@@ -672,6 +740,12 @@ export function createClipWeb({
       vision: runtime?.visionBackend ?? null,
       text: runtime?.textBackend ?? null,
     }),
+    loading: () => ({
+      vision: Boolean(runtime?.visionPromise && !runtime.visionReady),
+      text: Boolean(runtime?.textPromise && !runtime.textReady),
+    }),
+    whenTextReady: () => (runtime?.textPromise && !runtime.textReady ? runtime.textPromise : null),
+    onPhaseProgress: (phase, fn, signal) => (runtime ? addProgressListener(runtime, phase, fn, signal) : () => {}),
     fetches: () => fetched.slice(),
     lastUsedAt: () => lastUsedAt,
   };

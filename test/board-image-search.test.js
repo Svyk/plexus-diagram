@@ -5,17 +5,23 @@
 // - turning on image-proxy-read via setSettings retries blocked images without a new search
 // - Quick Look Copy image falls back to fetchViaProxy when image-proxy-read is on and URL is proxyable
 // - two mounted board views share one CLIP engine and one vector store; closing one keeps the other alive
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { disposeSharedClipEngine, sharedClipEngine } from "../src/host/clip-web.js";
-import { IMAGE_DB, STORE_IMAGE_INDEX } from "../src/host/diagram-db.js";
-import { TYPING_PAUSE_MS } from "../src/host/image-index.js";
+import { DIAGRAM_DB, DIAGRAM_DB_VERSION, IMAGE_DB, STORE_IMAGE_INDEX, STORE_PARSE, STORE_PARSE_IMAGES, STORE_PARSE_INDEX } from "../src/host/diagram-db.js";
+import { IMAGE_INDEX_V, TYPING_PAUSE_MS } from "../src/host/image-index.js";
 import { disposeSharedImageVectorStore, sharedImageVectorStore } from "../src/host/image-vectors.js";
+import { createParseStore, imageKey } from "../src/host/parse-store.js";
 import { createHost } from "../src/host/roam.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { CLIP_MODEL_INFO } from "../src/model/clip/manifest.js";
+import { CLIP_DIM, normalizeVector } from "../src/model/clip/rank.js";
+import { colorPalette } from "../src/model/color.js";
 import { FILTER_DEBOUNCE_MS } from "../src/model/filter-browse.js";
+import { NEUTRAL_PROMPTS } from "../src/model/image-search.js";
+import { PARSE_REV } from "../src/model/parse/index.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
@@ -614,4 +620,534 @@ test("WO-9a Item 12: two mounted board views share one CLIP engine and one vecto
   assert.equal(sharedClipEngine() !== null, true);
   disposeSharedClipEngine();
   disposeSharedImageVectorStore();
+});
+
+// Helper: build a real createClipWeb-backed shared engine with controllable fake worker/assets for board-level tests.
+function makeBoardClipHarness({
+  onEmbedText = null,
+  onEmbedImage = null,
+  holdTextFetch = false,
+  failStart = () => false,
+} = {}) {
+  const BASE = "https://pages.test/plexus/";
+  const ORT = "https://cdn.test/ort/";
+  const HF = "https://hf.test/mobileclip/";
+  const spec = (file, text, url = null) => {
+    const buf = Buffer.from(text);
+    const out = { file, sha256: createHash("sha256").update(buf).digest("hex"), bytes: buf.length, text };
+    if (url) out.url = url;
+    return out;
+  };
+  const assets = {
+    ort: {
+      mjs: spec("ort.mjs", "export const ort = 1;"),
+      wasmMjs: spec("ort-wasm.mjs", "export const glue = 1;"),
+      wasm: spec("ort.wasm", "\0asm-wasm"),
+    },
+    clip: {
+      vision: spec("vision.onnx", "vision-bytes-payload", `${HF}vision.onnx`),
+      text: spec("text.onnx", "text-bytes-payload-1234567890", `${HF}text.onnx`),
+      tokenizer: spec("tokenizer.json", "{}", `${HF}tokenizer.json`),
+    },
+    worker: spec("clip-worker.js", "self.onmessage = () => {};"),
+  };
+  const map = new Map();
+  for (const s of Object.values(assets.ort)) map.set(`${ORT}${s.file}`, s.text);
+  for (const s of Object.values(assets.clip)) map.set(s.url, s.text);
+  map.set(`${BASE}assets/clip/${assets.worker.file}`, assets.worker.text);
+
+  const cacheStore = new Map();
+  const caches = {
+    async open() {
+      return {
+        async match(url) { return cacheStore.has(String(url)) ? new Response(cacheStore.get(String(url)).slice(0)) : null; },
+        async put(url, res) { cacheStore.set(String(url), await res.arrayBuffer()); },
+        async delete(url) { return cacheStore.delete(String(url)); },
+      };
+    },
+  };
+  let releaseTextFetch = null;
+  let textFetchStartedResolve = null;
+  const textFetchStarted = new Promise((r) => { textFetchStartedResolve = r; });
+  const textHold = new Promise((r) => { releaseTextFetch = r; });
+  let fetchCalls = 0;
+
+  const fetchImpl = async (url, init = {}) => {
+    fetchCalls += 1;
+    if (failStart()) throw new Error("network down");
+    const key = String(url);
+    if (holdTextFetch && key === assets.clip.text.url) {
+      textFetchStartedResolve();
+      await new Promise((resolve, reject) => {
+        if (init.signal?.aborted) { reject(Object.assign(new Error("aborted"), { name: "AbortError" })); return; }
+        init.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+        textHold.then(resolve);
+      });
+    }
+    const raw = Buffer.from(map.get(key) || "");
+    const stream = new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < raw.length; i += 4) controller.enqueue(new Uint8Array(raw.subarray(i, i + 4)));
+        controller.close();
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+
+  const embeddedTexts = [];
+  const embeddedImages = [];
+  const createWorker = () => ({
+    onmessage: null,
+    onerror: null,
+    postMessage(msg) {
+      queueMicrotask(async () => {
+        if (msg.type === "abort") return;
+        if (msg.type === "init-ort") { this.onmessage?.({ data: { id: msg.id, type: "ok" } }); return; }
+        if (msg.type === "init-vision") { this.onmessage?.({ data: { id: msg.id, type: "ok", backend: "wasm" } }); return; }
+        if (msg.type === "init-text") { this.onmessage?.({ data: { id: msg.id, type: "ok", backend: "wasm" } }); return; }
+        if (msg.type === "embed-image") {
+          embeddedImages.push(msg.blob);
+          const v = onEmbedImage ? await onEmbedImage(msg.blob) : (() => { const u = new Float32Array(CLIP_DIM); u[0] = 1; return u; })();
+          this.onmessage?.({ data: { id: msg.id, type: "vector", vector: v } });
+          return;
+        }
+        if (msg.type === "embed-text") {
+          embeddedTexts.push(msg.text);
+          const v = onEmbedText ? await onEmbedText(msg.text) : (() => { const u = new Float32Array(CLIP_DIM); u[0] = 1; return u; })();
+          this.onmessage?.({ data: { id: msg.id, type: "vector", vector: v } });
+        }
+      });
+    },
+    terminate() {},
+  });
+
+  const engine = sharedClipEngine({
+    assetBase: BASE,
+    ortBase: ORT,
+    files: assets,
+    caches,
+    fetch: fetchImpl,
+    createWorker,
+    createObjectURL: () => "blob:board-clip",
+    revokeObjectURL: () => {},
+    idleMs: 0,
+  });
+  return { engine, embeddedTexts, embeddedImages, textFetchStarted, releaseTextFetch, fetchCalls: () => fetchCalls };
+}
+
+function makeBasisVec(qPart, nPart = 0) {
+  const v = new Float32Array(CLIP_DIM);
+  v[0] = qPart;
+  v[1] = nPart;
+  v[2] = Math.sqrt(Math.max(0, 1 - qPart * qPart - nPart * nPart));
+  return normalizeVector(v, CLIP_DIM);
+}
+
+function solidRgba(r, g, b) {
+  const rgba = new Uint8ClampedArray(64 * 64 * 4);
+  for (let i = 0; i < rgba.length; i += 4) { rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255; }
+  return rgba;
+}
+
+function installFakeBitmap(t, r = 20, g = 40, b = 220) {
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevOffscreen = globalThis.OffscreenCanvas;
+  globalThis.createImageBitmap = async () => ({ width: 320, height: 240, close() {} });
+  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
+    constructor(w, h) { this.width = w; this.height = h; }
+    getContext() {
+      return {
+        drawImage() {},
+        getImageData: () => ({ data: solidRgba(r, g, b) }),
+      };
+    }
+  };
+  t.after(() => {
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.OffscreenCanvas = prevOffscreen;
+  });
+}
+
+test("WO-10a R11a + R1: board-view indexes parsed PDF figure stored as data: URL into palette and vector store", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 220, 30, 30);
+
+  const harness = makeBoardClipHarness();
+  const idb = fakeIDB();
+  const sha = "a".repeat(64);
+  const figKey = imageKey(sha, "c1");
+  const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  // Seed parse DB with a parsed PDF figure crop stored as data: URL string (just as parse-view.js does).
+  const parseStore = createParseStore({ indexedDB: idb });
+  await parseStore.putParse({
+    sha256: sha,
+    url: "https://pdf.test/paper.pdf",
+    title: "Paper",
+    engine: "builtin",
+    parseRev: PARSE_REV,
+    options: { ocr: "none", formula: false, tables: "builtin" },
+    pageCount: 1,
+    pages: [{ page: 1 }],
+    order: ["c1"],
+    blocks: { c1: { id: "c1", type: "figure", page: 1, text: "Figure 1: chart" } },
+  });
+  await parseStore.indexUrl("https://pdf.test/paper.pdf", { sha256: sha, pageCount: 1 });
+  await parseStore.putImage(figKey, pngDataUrl);
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listPdfBlocks: () => [{ uid: "pdf1", url: "https://pdf.test/paper.pdf", string: "{{[[pdf]]: https://pdf.test/paper.pdf}}" }],
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const figBox = f.view.root.querySelectorAll(".pxd-panel__type-box").find((b) => b.dataset.type === "figure");
+  assert.ok(figBox);
+  figBox.checked = true;
+  f.dom.dispatch(figBox, "change");
+  f.typeQuery("chart");
+  await tick(FILTER_DEBOUNCE_MS + TYPING_PAUSE_MS + 120);
+  await f.pumpIdle(12, 15);
+
+  const rec = idb.dbs.get(IMAGE_DB)?.stores.get(STORE_IMAGE_INDEX)?.get(figKey);
+  assert.ok(rec, "figure must be written to image index");
+  assert.equal(rec.failed, undefined, `figure must not fail with invalid image bytes (got ${JSON.stringify(rec)})`);
+  assert.ok(Array.isArray(rec.palette) && rec.palette.length >= 1);
+  assert.equal(harness.embeddedImages.length, 1, "figure must be embedded by CLIP");
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  assert.equal(vStore.has(figKey), true, "figure vector must be stored");
+});
+
+test("WO-10a R11b + R6: cold start refreshes 'No matches' once background embedding finishes; keystroke abort keeps download progress", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 40, 180, 40);
+
+  // 1. Cold start: 0 vectors -> search "cat" -> "No matches" -> background embedding embeds picture -> panel refreshes with ≈ row
+  const harness = makeBoardClipHarness({
+    onEmbedImage: () => makeBasisVec(0.32, 0.05),
+    onEmbedText: (txt) => (NEUTRAL_PROMPTS.includes(txt) ? makeBasisVec(0, 0.5) : makeBasisVec(1, 0)),
+  });
+  const idb = fakeIDB();
+  const rows = [{
+    uid: "u1",
+    string: "![](https://cold.test/mystery.png)",
+    url: "https://cold.test/mystery.png",
+    name: "mystery.png",
+    pageTitle: "Gallery",
+    edited: 1000,
+    count: 1,
+  }];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, blob: async () => new Blob(["png"]) });
+  t.after(() => { globalThis.fetch = realFetch; });
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    fetchImpl: globalThis.fetch,
+    hostOverrides: { listImageBlocks: () => rows },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  f.selectImageTypeOnly();
+  f.typeQuery("cat");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  // Before background embedding finishes, no literal match -> "No matches"
+  assert.match(f.view.root.querySelector(".pxd-panel__list").textContent, /No matches/);
+
+  // Wait past TYPING_PAUSE_MS so background indexing embeds mystery.png, then past refreshSearch's 300 ms debounce.
+  await tick(TYPING_PAUSE_MS + 100);
+  await f.pumpIdle(12, 15);
+  await tick(380);
+  await f.pumpIdle(4, 15);
+
+  assert.equal(harness.embeddedImages.length, 1);
+  const semRows = f.view.root.querySelectorAll(".pxd-panel__row--sem");
+  assert.equal(semRows.length, 1, "panel must auto-refresh after cold-start embedding and paint the meaning row");
+
+  // 2. Keystroke abort while text model is downloading must NOT clear 'Getting picture model…', even if input is cleared
+  f.restore();
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  const idb2 = fakeIDB();
+  const vStore2 = sharedImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore2.put("https://cold.test/mystery.png", makeBasisVec(0.32, 0.05));
+  const harness2 = makeBoardClipHarness({ holdTextFetch: true });
+
+  const f2 = makeBoardFixture({
+    idb: idb2,
+    settings: { "image-vectors": true },
+    fetchImpl: async () => ({ ok: true, blob: async () => new Blob(["png"]) }),
+    hostOverrides: { listImageBlocks: () => rows },
+  });
+  t.after(() => f2.restore());
+
+  f2.openSearch();
+  f2.selectImageTypeOnly();
+  f2.typeQuery("ca");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  await harness2.textFetchStarted;
+  await tick(15);
+  const note = f2.view.root.querySelector(".pxd-panel__index-note");
+  assert.match(note.textContent, /Getting picture model/, "footer must show download progress during cold text download");
+
+  // Clear the input (aborts the in-flight query while text_model download continues in the background)
+  f2.typeQuery("");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  assert.match(note.textContent, /Getting picture model/, "keystroke abort/clear must NOT wipe progress while text download is in flight");
+
+  // Once the background download completes, progress clears cleanly.
+  harness2.releaseTextFetch();
+  await tick(40);
+  assert.doesNotMatch(note.textContent, /Getting picture model/, "progress clears once background text download finishes");
+});
+
+test("WO-10a R11c + R3 + R10: setting off mid-await stops meaning search, suspend/close cancel vectors, and setSettings never constructs imgIndex on unopened board", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  // 1. R10: setSettings on a board that never opened Search opens neither image DB nor vector DB
+  const unopenedIdb = fakeIDB();
+  const fUnopened = makeBoardFixture({ idb: unopenedIdb, settings: { "image-vectors": false, "image-proxy-read": false } });
+  fUnopened.view.setSettings({ get: (k) => (k === "image-vectors" || k === "image-proxy-read" ? true : undefined) });
+  await tick(25);
+  assert.equal(unopenedIdb.dbs.size, 0, "setSettings must not construct imgIndex or open DBs when Search was never opened");
+  fUnopened.restore();
+
+  // 2. R11c + R3: turning image-vectors off mid-await (while embedText is pending) returns no meaning rows and cancels work
+  const idb = fakeIDB();
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put("https://mid.test/a.png", makeBasisVec(0.32, 0));
+  const harness = makeBoardClipHarness({ holdTextFetch: true });
+  const rows = [{
+    uid: "u1",
+    string: "![](https://mid.test/a.png)",
+    url: "https://mid.test/a.png",
+    name: "a.png",
+    pageTitle: "Page",
+    edited: 1000,
+    count: 1,
+  }];
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: { listImageBlocks: () => rows },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  f.selectImageTypeOnly();
+  f.typeQuery("cat");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  await harness.textFetchStarted;
+
+  // Turn image-vectors OFF mid-download via setSettings
+  f.view.setSettings({ get: (k) => (k === "image-vectors" ? false : undefined) });
+  harness.releaseTextFetch();
+  await tick(50);
+  assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--sem").length, 0, "turning image-vectors off mid-await must paint no meaning rows");
+  assert.doesNotMatch(f.view.root.querySelector(".pxd-panel__index-note").textContent, /Getting picture model/);
+
+  // 3. R3: opened(false) (panel close) cancels this board's vector/text calls and clears footer download status
+  f.view.setSettings({ get: (k) => (k === "image-vectors" ? true : undefined) });
+  f.typeQuery("kitten");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  f.click(f.view.root.querySelector(".pxd-toolbar__add")); // closes panel -> opened(false)
+  await tick(40);
+  assert.doesNotMatch(f.view.root.querySelector(".pxd-panel__index-note").textContent, /Getting picture model/);
+
+  // 4. R3: suspend() cancels vector work on parked board
+  f.view.suspend();
+  // Turning image-vectors ON while suspended must not start work
+  f.view.setSettings({ get: (k) => (k === "image-vectors" ? false : undefined) });
+  f.view.setSettings({ get: (k) => (k === "image-vectors" ? true : undefined) });
+  await tick(30);
+  assert.equal(harness.embeddedImages.length, 0);
+});
+
+test("WO-10a L4 + L5 + R12: board recovers from unavailable on online/toggle, embeds neutral prompts once across two searches, and keeps colour words in meaning prompt", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 15, 15, 15); // black palette
+
+  // 1. L4: start fails -> Picture model unavailable -> window 'online' clears it and retries once
+  let shouldFail = true;
+  const harnessFail = makeBoardClipHarness({ failStart: () => shouldFail });
+  const idbL4 = fakeIDB();
+  const l4Rows = [{
+    uid: "u1",
+    string: "![](https://l4b.test/a.png)",
+    url: "https://l4b.test/a.png",
+    name: "a.png",
+    pageTitle: "P",
+    edited: 1000,
+    count: 1,
+  }];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, blob: async () => new Blob(["ok"]) });
+  t.after(() => { globalThis.fetch = realFetch; });
+
+  const fL4 = makeBoardFixture({
+    idb: idbL4,
+    settings: { "image-vectors": true },
+    fetchImpl: globalThis.fetch,
+    hostOverrides: { listImageBlocks: () => l4Rows },
+  });
+  fL4.openSearch();
+  fL4.selectImageTypeOnly();
+  fL4.typeQuery("a.png");
+  await tick(FILTER_DEBOUNCE_MS + TYPING_PAUSE_MS + 100);
+  await fL4.pumpIdle(10, 15);
+  assert.match(fL4.view.root.querySelector(".pxd-panel__index-note").textContent, /Picture model unavailable/);
+
+  // Window goes back online -> clears unavailable and retries once, succeeding now
+  shouldFail = false;
+  fL4.dom.dispatch(fL4.dom.window, "online");
+  await tick(60);
+  await fL4.pumpIdle(12, 15);
+  assert.doesNotMatch(fL4.view.root.querySelector(".pxd-panel__index-note").textContent, /Picture model unavailable/);
+  assert.equal(harnessFail.embeddedImages.length, 1);
+  fL4.restore();
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  // 2. L5 + R12: two word searches embed neutral prompts ONCE; colour words stay in prompt while operators are stripped
+  const idb2 = fakeIDB();
+  const blackPal = colorPalette(solidRgba(0, 0, 0));
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set("https://c.test/placeholder.png", { palette: blackPal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  imgDb.stores.get(STORE_IMAGE_INDEX).set("https://c.test/black-cat.png", { palette: blackPal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  imgDb.stores.get(STORE_IMAGE_INDEX).set("https://c.test/red-cat.png", { palette: redPal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb2.dbs.set(IMAGE_DB, imgDb);
+
+  const vStore2 = sharedImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore2.put("https://c.test/placeholder.png", makeBasisVec(0.21, 0.85));
+  await vStore2.put("https://c.test/black-cat.png", makeBasisVec(0.26, 0.10));
+  await vStore2.put("https://c.test/red-cat.png", makeBasisVec(0.27, 0.10));
+  for (let i = 0; i < 4; i += 1) await vStore2.put(`https://c.test/bg-${i}.png`, makeBasisVec(0.05, 0.10));
+
+  const harness2 = makeBoardClipHarness({
+    onEmbedText: (txt) => (NEUTRAL_PROMPTS.includes(txt) ? makeBasisVec(0, 1) : makeBasisVec(1, 0)),
+  });
+  const rows2 = [
+    { uid: "u1", string: "![](https://c.test/placeholder.png)", url: "https://c.test/placeholder.png", name: "icon.png", pageTitle: "P", edited: 3000, count: 1 },
+    { uid: "u2", string: "![](https://c.test/black-cat.png)", url: "https://c.test/black-cat.png", name: "photo1.png", pageTitle: "P", edited: 2000, count: 1 },
+    { uid: "u3", string: "![](https://c.test/red-cat.png)", url: "https://c.test/red-cat.png", name: "photo2.png", pageTitle: "P", edited: 1000, count: 1 },
+  ];
+  const f2 = makeBoardFixture({
+    idb: idb2,
+    settings: { "image-vectors": true },
+    hostOverrides: { listImageBlocks: () => rows2 },
+  });
+  t.after(() => f2.restore());
+
+  f2.openSearch();
+  f2.selectImageTypeOnly();
+  // Search 1: colour word "black" + operators #lab -dog p. 2-4
+  f2.typeQuery("#lab black cat -dog p. 2-4");
+  await tick(FILTER_DEBOUNCE_MS + 80);
+
+  // R12: embedded prompt kept "black cat", stripped #lab, -dog, p. 2-4
+  assert.equal(harness2.embeddedTexts[0], "black cat");
+  // Palette filter ("black") excluded red-cat.png; L5 bias correction excluded placeholder.png (0.21 raw); kept black-cat.png (0.26)
+  const sem1 = f2.view.root.querySelectorAll(".pxd-panel__row--sem");
+  assert.equal(sem1.length, 1);
+  assert.match(sem1[0].textContent, /photo1\.png/);
+
+  // Search 2: another query embeds ONLY the new query text (neutral prompts are cached, NOT re-embedded)
+  const beforeCount = harness2.embeddedTexts.length;
+  assert.equal(beforeCount, 1 + NEUTRAL_PROMPTS.length, "first search embeds query + 6 neutral prompts");
+  f2.typeQuery("kitten");
+  await tick(FILTER_DEBOUNCE_MS + 80);
+  assert.equal(harness2.embeddedTexts.length, beforeCount + 1, "second search must not re-embed neutral prompts");
+  assert.equal(harness2.embeddedTexts.at(-1), "kitten");
+});
+
+test("WO-10a L6: failed image hides More like this and shows 'This picture can't be read', while waiting image keeps 'Try again in a moment'", async (t) => {
+  const idb = fakeIDB();
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set("https://l6.test/dead.png", { failed: true, stage: "dead", reason: "link no longer works", at: Date.now() });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const rows = [
+    { uid: "u1", string: "![](https://l6.test/dead.png)", url: "https://l6.test/dead.png", name: "dead.png", pageTitle: "P", edited: 2000, count: 1 },
+    { uid: "u2", string: "![](https://l6.test/waiting.png)", url: "https://l6.test/waiting.png", name: "waiting.png", pageTitle: "P", edited: 1000, count: 1 },
+  ];
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false },
+    hostOverrides: { listImageBlocks: () => rows },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  f.selectImageTypeOnly();
+  f.typeQuery(".png");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+
+  const imgRows = f.view.root.querySelectorAll(".pxd-panel__row--image");
+  assert.equal(imgRows.length, 2);
+  const deadRow = imgRows.find((r) => r.textContent.includes("dead.png"));
+  const waitRow = imgRows.find((r) => r.textContent.includes("waiting.png"));
+  assert.equal(deadRow.querySelector(".pxd-panel__row-like"), null, "failed record must hide More like this button");
+  assert.ok(waitRow.querySelector(".pxd-panel__row-like"), "waiting record still shows More like this button");
+
+  // Clicking More like this on waiting record shows 'This image has no colours yet. Try again in a moment'
+  f.click(waitRow.querySelector(".pxd-panel__row-like"));
+  await tick(60);
+  assert.match(f.view.root.querySelector(".pxd-panel__list").textContent, /This image has no colours yet\. Try again in a moment/);
+
+  // Reaching More like this on a failed record (e.g. picture failed after row rendered) shows "This picture can't be read"
+  imgDb.stores.get(STORE_IMAGE_INDEX).set("https://l6.test/waiting.png", { failed: true, stage: "blocked", reason: "blocked", at: Date.now() });
+  // Re-open on a fresh fixture where we trigger like on a failed key via waiting->failed transition
+  f.restore();
+  const idb2 = fakeIDB();
+  const imgDb2 = makeDb();
+  imgDb2.version = 1;
+  imgDb2.createObjectStore(STORE_IMAGE_INDEX);
+  idb2.dbs.set(IMAGE_DB, imgDb2);
+  let failNow = false;
+  const f2 = makeBoardFixture({
+    idb: idb2,
+    settings: { "image-vectors": false },
+    ImageImpl: fakeImageClass("error"),
+    fetchImpl: async () => {
+      if (failNow) throw new Error("cors");
+      return { ok: false, status: 404 };
+    },
+    hostOverrides: { listImageBlocks: () => [rows[0]] },
+  });
+  t.after(() => f2.restore());
+  f2.openSearch();
+  f2.selectImageTypeOnly();
+  f2.typeQuery("dead.png");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  const likeBtn = f2.view.root.querySelector(".pxd-panel__row-like");
+  assert.ok(likeBtn, "before indexing finishes, button exists");
+  // Wait for indexing to mark dead.png as failed (HTTP 404)
+  await tick(TYPING_PAUSE_MS + 80);
+  await f2.pumpIdle(8, 15);
+  // Now click the already-rendered button -> panel shows "This picture can't be read"
+  f2.click(likeBtn);
+  await tick(60);
+  assert.match(f2.view.root.querySelector(".pxd-panel__list").textContent, /This picture can't be read/);
 });

@@ -1964,6 +1964,13 @@ export async function installPlexusDiagram({
         console.warn("[plexus-diagram] Settings propagation failed", error);
       }
     }
+    for (const entry of [...alive]) {
+      try {
+        if (typeof entry.view?.setSettings === "function") entry.view.setSettings(settings);
+      } catch (error) {
+        console.warn("[plexus-diagram] Settings propagation failed", error);
+      }
+    }
   }
 
   function watchRec(rec) {
@@ -4290,6 +4297,13 @@ export async function installPlexusDiagram({
           unmount(rec);
           consider(native, { crumbs });
         }
+      } catch (error) {
+        console.warn("[plexus-diagram] Settings propagation failed", error);
+      }
+    }
+    for (const entry of [...alive]) {
+      try {
+        if (typeof entry.view?.setSettings === "function") entry.view.setSettings(settings);
       } catch (error) {
         console.warn("[plexus-diagram] Settings propagation failed", error);
       }

@@ -12,7 +12,7 @@ import { initializeSettings, normalizeSetting, settingsDefaults } from "../src/s
 import { inflateBase64 } from "../src/piece-loader.js";
 
 const rootPath = fileURLToPath(new URL("../", import.meta.url));
-const MARKERS = ["ortUrl", "module_or_path", "anydoc_wasm_bg", "ORT_BASE", "clip-worker.js", "mobileclip_s0", "CLIP_MODEL_INFO"];
+const MARKERS = ["ortUrl", "module_or_path", "anydoc_wasm_bg", "ORT_BASE", "clip-worker.js", "mobileclip_s0", "CLIP_MODEL_INFO", "plexus-diagram-vectors"];
 
 async function bundleSmall(source, depot) {
   const directory = await mkdtemp(resolve(tmpdir(), "pxd-depot-"));
@@ -35,18 +35,20 @@ test("the Depot bundle has no OCR or anydoc module inputs", async () => {
   assert.deepEqual(await depotForbiddenInputs(rootPath), []);
 });
 
-test("depotForbiddenInputs reports a probe entry importing clip-web.js and clip/rank.js", async () => {
+test("depotForbiddenInputs reports a probe entry importing clip-web.js, image-vectors.js, and clip/rank.js", async () => {
   const probeName = `test/.depot-clip-probe-${process.pid}.mjs`;
   const probePath = resolve(rootPath, probeName);
   const source = [
     'import { createClipWeb } from "../src/host/clip-web.js";',
+    'import { createImageVectorStore } from "../src/host/image-vectors.js";',
     'import { topRows } from "../src/model/clip/rank.js";',
-    "export default { createClipWeb, topRows };",
+    "export default { createClipWeb, createImageVectorStore, topRows };",
   ].join("\n");
   await writeFile(probePath, source, "utf8");
   try {
     const hits = await depotForbiddenInputs(rootPath, probeName);
     assert.ok(hits.includes("src/host/clip-web.js"), `expected src/host/clip-web.js in ${JSON.stringify(hits)}`);
+    assert.ok(hits.includes("src/host/image-vectors.js"), `expected src/host/image-vectors.js in ${JSON.stringify(hits)}`);
     assert.ok(hits.includes("src/model/clip/rank.js"), `expected src/model/clip/rank.js in ${JSON.stringify(hits)}`);
   } finally {
     await rm(probePath, { force: true });
@@ -80,16 +82,19 @@ test("root extension.js (Depot) is one plain bundle with no eval or pieces; depl
   assert.ok(/code:"[A-Za-z0-9+/=]{200,}"/.test(pages));
 });
 
-test("the swap gives a null anydoc host, a null OCR source, a null CLIP engine, and DEPOT_BUILD true only in the Depot flavour", async () => {
+test("the swap gives a null anydoc host, a null OCR source, a null CLIP engine, a null vector store, and DEPOT_BUILD true only in the Depot flavour", async () => {
   const source = [
     'import { createAnydocHost } from "./host/anydoc.js";',
     'import { sharedDeviceOcr } from "./host/device-ocr.js";',
     'import { createClipWeb, clipModelInfo, clipRank, sharedClipEngine, acquireSharedClipEngine, cancelSharedClipEngine, disposeSharedClipEngine } from "./host/clip-web.js";',
+    'import { VECTOR_DB, createImageVectorStore, sharedImageVectorStore, acquireSharedImageVectorStore, disposeSharedImageVectorStore } from "./host/image-vectors.js";',
     'import { DEPOT_BUILD } from "./host/build-flavor.js";',
     "const lease = acquireSharedClipEngine(); lease.release(); cancelSharedClipEngine(); disposeSharedClipEngine();",
-    "export default { host: createAnydocHost(), ocr: sharedDeviceOcr(), clip: createClipWeb(), sharedClip: sharedClipEngine(), leaseEngine: lease.engine, info: clipModelInfo(), rank: clipRank(), depot: DEPOT_BUILD };",
+    "const vLease = acquireSharedImageVectorStore(); vLease.release(); disposeSharedImageVectorStore();",
+    "export default { host: createAnydocHost(), ocr: sharedDeviceOcr(), clip: createClipWeb(), sharedClip: sharedClipEngine(), leaseEngine: lease.engine, info: clipModelInfo(), rank: clipRank(), vecDb: VECTOR_DB, vecStore: createImageVectorStore(), sharedVec: sharedImageVectorStore(), vLeaseStore: vLease.store, depot: DEPOT_BUILD };",
   ].join("\n");
   const depotText = await bundleSmall(source, true);
+  assert.equal(depotText.includes("plexus-diagram-vectors"), false, "plexus-diagram-vectors must not appear in Depot bundle");
   const depot = await import(`data:text/javascript;base64,${Buffer.from(depotText).toString("base64")}`);
   assert.equal(depot.default.host, null);
   assert.equal(depot.default.ocr, null);
@@ -98,6 +103,10 @@ test("the swap gives a null anydoc host, a null OCR source, a null CLIP engine, 
   assert.equal(depot.default.leaseEngine, null);
   assert.equal(depot.default.info, null);
   assert.equal(depot.default.rank, null);
+  assert.equal(depot.default.vecDb, "");
+  assert.equal(depot.default.vecStore, null);
+  assert.equal(depot.default.sharedVec, null);
+  assert.equal(depot.default.vLeaseStore, null);
   assert.equal(depot.default.depot, true);
   const pagesText = await bundleSmall('import { DEPOT_BUILD } from "./host/build-flavor.js";\nexport default DEPOT_BUILD;', false);
   const pages = await import(`data:text/javascript;base64,${Buffer.from(pagesText).toString("base64")}`);

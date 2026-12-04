@@ -1275,3 +1275,167 @@ test("WO-9a Item 13: every start path in clip-web marks errors with clipStage='s
   await assert.rejects(clipInitText.embedText("hello"), (err) => err.clipStage === "start");
   clipInitText.dispose();
 });
+
+test("WO-10a R13: re-entrant embedText from onProgress at loaded=0 boots exactly one worker and one init-ort", async (t) => {
+  const { caches } = makeCache();
+  const { createWorker, made: workers } = makeFakeWorkers();
+  const blobs = makeBlobs();
+  let reentered = false;
+  let textPromise = null;
+
+  const clip = createClipWeb({
+    assetBase: BASE,
+    ortBase: ORT,
+    files: ASSETS,
+    caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker,
+    idleMs: 0,
+    ...blobs,
+    onProgress: (ev) => {
+      if (!reentered && ev.loaded === 0) {
+        reentered = true;
+        textPromise = clip.embedText("cat");
+      }
+    },
+  });
+  t.after(() => clip.dispose());
+
+  const imgVec1 = await clip.embedImage(new Blob(["img1"]));
+  assert.ok(textPromise, "onProgress must have triggered re-entrant embedText at loaded === 0");
+  const txtVec = await textPromise;
+  const imgVec2 = await clip.embedImage(new Blob(["img2"]));
+
+  assert.equal(imgVec1.length, CLIP_DIM);
+  assert.equal(txtVec.length, CLIP_DIM);
+  assert.equal(imgVec2.length, CLIP_DIM);
+  assert.equal(workers.length, 1, "must boot exactly one worker");
+  const initOrtCount = workers[0].posted.filter((m) => m.type === "init-ort").length;
+  assert.equal(initOrtCount, 1, "must send init-ort exactly once");
+  assert.equal(blobs.created.length, 4, "must create exactly 4 blob URLs");
+});
+
+test("WO-10a R14: joining caller gets immediate progress snapshot and subsequent events, including cross-phase boot", async (t) => {
+  // 1. Same-phase join when Caller 1 passed no onProgress
+  const { caches } = makeCache();
+  const held = makeFakeFetch(urlMap(), { chunkSize: 4, holdUrl: ASSETS.clip.text.url });
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches,
+    fetch: held.fetch, createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  t.after(() => clip.dispose());
+
+  const req1 = clip.embedText("cat");
+  for (let i = 0; i < 40 && !clip.fetches().includes(ASSETS.clip.text.url); i += 1) {
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  const joinEvents = [];
+  const req2 = clip.embedText("dog", { onProgress: (ev) => joinEvents.push({ ...ev }) });
+  assert.ok(joinEvents.length >= 1, "joining caller must receive immediate snapshot");
+  assert.equal(joinEvents[0].phase, "text");
+  assert.ok(joinEvents[0].loaded > 0 && joinEvents[0].total > 0);
+  held.releaseHold();
+  await Promise.all([req1, req2]);
+  assert.equal(joinEvents.at(-1).loaded, joinEvents.at(-1).total);
+
+  // 2. Cross-phase join while worker boots under vision phase (Caller 1 passed no onProgress)
+  const { caches: caches2 } = makeCache();
+  const ortWasmUrl = `${ORT}${ASSETS.ort.wasm.file}`;
+  const held2 = makeFakeFetch(urlMap(), { chunkSize: 4, holdUrl: ortWasmUrl });
+  const clip2 = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: caches2,
+    fetch: held2.fetch, createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  t.after(() => clip2.dispose());
+
+  const visReq = clip2.embedImage(new Blob(["pic"]));
+  for (let i = 0; i < 40 && !clip2.fetches().includes(ortWasmUrl); i += 1) {
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  const txtEvents = [];
+  const txtReq = clip2.embedText("bird", { onProgress: (ev) => txtEvents.push({ ...ev }) });
+  assert.ok(txtEvents.length >= 1, "text caller joining mid-vision-boot must get immediate snapshot");
+  assert.equal(txtEvents[0].phase, "text");
+  assert.ok(txtEvents[0].total > ASSETS.clip.text.bytes);
+  held2.releaseHold();
+  await Promise.all([visReq, txtReq]);
+  assert.equal(txtEvents.at(-1).loaded, txtEvents.at(-1).total);
+  for (let i = 1; i < txtEvents.length; i += 1) {
+    assert.ok(txtEvents[i].loaded >= txtEvents[i - 1].loaded, "cross-phase progress must be monotonic");
+  }
+});
+
+test("WO-10a R15: unreadable cache response is deleted and refetched; abort during readBody keeps signal.reason", async (t) => {
+  // 1. Unreadable cached Response whose arrayBuffer() rejects
+  const { caches, store, deleted } = makeCache();
+  const baseOpen = caches.open.bind(caches);
+  let poisoned = true;
+  const badCaches = {
+    async open(name) {
+      const c = await baseOpen(name);
+      return {
+        async match(url) {
+          if (poisoned && String(url) === ASSETS.clip.vision.url) {
+            return {
+              async arrayBuffer() { throw new Error("corrupt cache stream"); },
+            };
+          }
+          return c.match(url);
+        },
+        async put(url, res) { return c.put(url, res); },
+        async delete(url) {
+          if (String(url) === ASSETS.clip.vision.url) poisoned = false;
+          return c.delete(url);
+        },
+      };
+    },
+  };
+  const fetched = [];
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: badCaches,
+    fetch: makeFakeFetch(urlMap(), { log: fetched }).fetch,
+    createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  t.after(() => clip.dispose());
+  const vec = await clip.embedImage(new Blob(["pic"]));
+  assert.equal(vec.length, CLIP_DIM);
+  assert.ok(deleted.includes(ASSETS.clip.vision.url), "unreadable cache entry must be deleted");
+  assert.ok(fetched.includes(ASSETS.clip.vision.url), "unreadable cache entry must be refetched");
+  assert.ok(store.has(ASSETS.clip.vision.url), "refetched entry must repopulate cache");
+
+  // 2. Abort during readBody preserves signal.reason (e.g. dispose message, not generic AbortError)
+  const map = urlMap();
+  let readerStuckResolve;
+  const readerStuck = new Promise((r) => { readerStuckResolve = r; });
+  let abortReader;
+  const fetchStream = async (url) => {
+    if (String(url) === ASSETS.clip.vision.url) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              read() {
+                readerStuckResolve();
+                return new Promise((_res, rej) => { abortReader = rej; });
+              },
+            };
+          },
+        },
+      };
+    }
+    return makeFakeFetch(map).fetch(url);
+  };
+  const clip2 = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: fetchStream, createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+    onProgress: () => {},
+  });
+  const pending = clip2.embedImage(new Blob(["pic"]));
+  await readerStuck;
+  clip2.dispose();
+  // Simulate a browser stream rejecting with a generic DOMException AbortError rather than signal.reason
+  abortReader(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+  await assert.rejects(pending, (err) => err.message === "clip engine disposed");
+});

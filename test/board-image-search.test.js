@@ -1151,3 +1151,252 @@ test("WO-10a L6: failed image hides More like this and shows 'This picture can't
   await tick(60);
   assert.match(f2.view.root.querySelector(".pxd-panel__list").textContent, /This picture can't be read/);
 });
+
+test("WO-11 Board: multi-block Under page, Not on any board, On this board, detail read caching per panel open, and Find on board picture text", async (t) => {
+  const NOW = Date.now();
+  const sharedUrl = "https://wo11.test/shared.png";
+  const soloUrl = "https://wo11.test/solo.png";
+  const boardOnlyUrl = "https://wo11.test/onboard.png";
+
+  const rows = [
+    {
+      uid: "u-new",
+      string: `![shared chart](${sharedUrl})`,
+      url: sharedUrl,
+      name: "shared chart",
+      pageTitle: "Daily",
+      edited: NOW - 1000,
+      count: 2,
+      searchText: `shared chart\nDaily\nLab\n${sharedUrl}`,
+      blocks: [
+        { uid: "u-new", string: `![shared chart](${sharedUrl})`, pageTitle: "Daily", edited: NOW - 1000, name: "shared chart", fileName: "shared.png", named: true },
+        { uid: "u-lab", string: `![shared lab chart](${sharedUrl})`, pageTitle: "Lab", edited: NOW - 5000, name: "shared lab chart", fileName: "shared.png", named: true },
+      ],
+    },
+    {
+      uid: "u-solo",
+      string: `![solo chart](${soloUrl})`,
+      url: soloUrl,
+      name: "solo chart",
+      pageTitle: "Lab",
+      edited: NOW - 2000,
+      count: 1,
+      searchText: `solo chart\nLab\n${soloUrl}`,
+      blocks: [
+        { uid: "u-solo", string: `![solo chart](${soloUrl})`, pageTitle: "Lab", edited: NOW - 2000, name: "solo chart", fileName: "solo.png", named: true },
+      ],
+    },
+    {
+      uid: "u-board",
+      string: `![board chart](${boardOnlyUrl})`,
+      url: boardOnlyUrl,
+      name: "board chart",
+      pageTitle: "Archive",
+      edited: NOW - 3000,
+      count: 1,
+      searchText: `board chart\nArchive\n${boardOnlyUrl}`,
+      blocks: [
+        { uid: "u-board", string: `![board chart](${boardOnlyUrl})`, pageTitle: "Archive", edited: NOW - 3000, name: "board chart", fileName: "onboard.png", named: true },
+      ],
+    },
+  ];
+
+  const metaByUid = new Map([
+    ["u-new", { created: NOW - 90000, edited: NOW - 1000, createdBy: "Bo", editedBy: "Bo", refs: 0, children: 0 }],
+    ["u-lab", { created: NOW - 5000, edited: NOW - 5000, createdBy: "Ann", editedBy: "Ann", refs: 2, children: 1 }],
+    ["u-solo", { created: NOW - 2000, edited: NOW - 2000, createdBy: "Ann", editedBy: "Bo", refs: 0, children: 0 }],
+    ["u-board", { created: NOW - 3000, edited: NOW - 3000, createdBy: "Bo", editedBy: "Bo", refs: 1, children: 0 }],
+  ]);
+  const onBoardUids = new Set(["u-lab", "u-board"]);
+
+  const detailCalls = [];
+  const idb = fakeIDB();
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(boardOnlyUrl, {
+    palette: colorPalette(new Uint8ClampedArray(64 * 4).fill(180)),
+    text: "CUSUM control limit 4.2",
+    w: 400,
+    h: 300,
+    at: NOW,
+    v: IMAGE_INDEX_V,
+  });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const f = makeBoardFixture({
+    idb,
+    cards: [
+      ["cardPic1", `![board chart](${boardOnlyUrl})`],
+      ["cardNoRec", "![missing](https://wo11.test/norec.png)"],
+    ],
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      userNames: () => ["Ann", "Bo"],
+      listImageBlocks: () => rows,
+      imageBlockDetails: (uids, opts) => {
+        detailCalls.push({ uids: uids.slice(), opts: { ...opts } });
+        const meta = new Map();
+        const onBoard = new Set();
+        for (const u of uids) {
+          if (opts?.meta && metaByUid.has(u)) meta.set(u, metaByUid.get(u));
+          if (opts?.onBoard && onBoardUids.has(u)) onBoard.add(u);
+        }
+        return { meta, onBoard };
+      },
+    },
+  });
+  t.after(() => f.restore());
+
+  const byAria = (label) => [...f.view.root.querySelectorAll("input, select")].find((n) => n.getAttribute("aria-label") === label);
+  const runTyped = async (text) => {
+    const input = f.view.root.querySelector(".pxd-panel__input");
+    input.value = text;
+    f.dom.dispatch(input, "keydown", { key: "Enter" });
+    await tick(30);
+  };
+
+  f.openSearch();
+  f.selectImageTypeOnly();
+
+  // 1. No block filter: ZERO calls to imageBlockDetails.
+  await runTyped("chart");
+  assert.equal(detailCalls.length, 0, "no detail read when no block filter is on");
+  assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 3);
+
+  // 2. Under page = Lab: shared picture is held by u-new (Daily) and u-lab (Lab) -> listed and stands for u-lab!
+  const underInput = f.view.root.querySelector(".pxd-panel__more-under");
+  underInput.value = "Lab";
+  await runTyped("chart");
+  const labRows = f.view.root.querySelectorAll(".pxd-panel__row--image");
+  assert.equal(labRows.length, 2);
+  const sharedRow = labRows.find((r) => r.dataset.string === "((u-lab))");
+  assert.ok(sharedRow, "shared picture must stand for the passing block u-lab");
+  assert.match(sharedRow.textContent, /in Lab/);
+  assert.equal(detailCalls.length, 0, "Under page alone uses pageTitle from listImageBlocks without extra detail reads");
+  underInput.value = "";
+
+  // 3. Not on any board: u-lab is on a board -> shared picture (u-new + u-lab) is NOT listed! Only u-solo survives.
+  const orphanBox = f.view.root.querySelector(".pxd-panel__orphan-box");
+  orphanBox.checked = true;
+  await runTyped("chart");
+  const orphanRows = f.view.root.querySelectorAll(".pxd-panel__row--image");
+  assert.deepEqual(orphanRows.map((r) => r.dataset.string), ["((u-solo))"]);
+  assert.equal(detailCalls.length, 1);
+  assert.deepEqual(detailCalls[0].opts, { meta: false, onBoard: true });
+  orphanBox.checked = false;
+
+  // 4. On this board: cardPic1 shows boardOnlyUrl -> board chart is listed!
+  const thisBoardBox = byAria("On this board");
+  thisBoardBox.checked = true;
+  await runTyped("chart");
+  const thisBoardRows = f.view.root.querySelectorAll(".pxd-panel__row--image");
+  assert.deepEqual(thisBoardRows.map((r) => r.dataset.string), ["((u-board))"]);
+  thisBoardBox.checked = false;
+
+  // 5. Created by = Ann: reads block details ONCE for two searches in one panel open, and again after close and reopen.
+  f.click(f.view.root.querySelector(".pxd-panel__more-btn"));
+  const createdBySel = byAria("Created by");
+  createdBySel.value = "Ann";
+  const beforeMeta = detailCalls.length;
+  await runTyped("chart");
+  assert.equal(detailCalls.length, beforeMeta + 1, "first meta-filtered search reads block details once");
+  assert.deepEqual(detailCalls.at(-1).opts, { meta: true, onBoard: false });
+  assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 2);
+
+  await runTyped("solo");
+  assert.equal(detailCalls.length, beforeMeta + 1, "second search in same panel open reuses cached block details");
+  assert.deepEqual(f.view.root.querySelectorAll(".pxd-panel__row--image").map((r) => r.dataset.string), ["((u-solo))"]);
+
+  // Close and reopen panel -> detail cache dropped, next search reads details again once.
+  const closeBtn = f.view.root.querySelector(".pxd-panel__close");
+  f.click(closeBtn);
+  f.openSearch();
+  await runTyped("chart");
+  assert.equal(detailCalls.length, beforeMeta + 2, "reopening panel reads block details fresh once");
+  await runTyped("solo");
+  assert.equal(detailCalls.length, beforeMeta + 2, "cached again within reopened panel");
+
+  // 6. Find on board: finds cardPic1 by picture OCR text "cusum", cardNoRec is unaffected.
+  await f.pumpIdle(4, 5);
+  const searchInput = f.view.root.querySelector(".pxd-search__input");
+  assert.ok(searchInput);
+  searchInput.value = "cusum";
+  f.dom.dispatch(searchInput, "input");
+  const countEl = f.view.root.querySelector(".pxd-search__count");
+  assert.equal(countEl.textContent, "1", "Find on board matches picture card by in-memory record text");
+  const hitCard = f.view.root.querySelector('[data-uid="cardPic1"]');
+  assert.ok(hitCard?.classList?.contains?.("pxd-item--hit"), "cardPic1 highlighted as Find match");
+
+  searchInput.value = "missing";
+  f.dom.dispatch(searchInput, "input");
+  assert.equal(countEl.textContent, "1", "card without record still matches its own alt text");
+});
+
+test("WO-11 Board meaning: filtered-out and excluded pictures never appear as ≈ rows, and file-name queries skip meaning search", async (t) => {
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  const idb = fakeIDB();
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.load();
+  const labUrl = "https://wo11-sem.test/lab.png";
+  const otherUrl = "https://wo11-sem.test/other.png";
+  const draftUrl = "https://wo11-sem.test/draft.png";
+  const qVec = makeBasisVec(1, 0);
+  await vStore.put(labUrl, qVec);
+  await vStore.put(otherUrl, qVec);
+  await vStore.put(draftUrl, qVec);
+
+  const harness = makeBoardClipHarness({
+    onEmbedText: (txt) => (NEUTRAL_PROMPTS.includes(txt) ? makeBasisVec(0, 1) : qVec),
+  });
+
+  const NOW = Date.now();
+  const rows = [
+    { uid: "m1", string: `![photo alpha](${labUrl})`, url: labUrl, name: "photo alpha", pageTitle: "Lab", edited: NOW - 1000, count: 1, searchText: "photo alpha\nLab" },
+    { uid: "m2", string: `![photo beta](${otherUrl})`, url: otherUrl, name: "photo beta", pageTitle: "Daily", edited: NOW - 2000, count: 1, searchText: "photo beta\nDaily" },
+    { uid: "m3", string: `![draft sketch](${draftUrl})`, url: draftUrl, name: "draft sketch", pageTitle: "Lab", edited: NOW - 3000, count: 1, searchText: "draft sketch\nLab" },
+  ];
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: { listImageBlocks: () => rows },
+  });
+  t.after(() => {
+    f.restore();
+    disposeSharedClipEngine();
+    disposeSharedImageVectorStore();
+  });
+
+  const runTyped = async (text) => {
+    const input = f.view.root.querySelector(".pxd-panel__input");
+    input.value = text;
+    f.dom.dispatch(input, "keydown", { key: "Enter" });
+    await tick(80);
+  };
+
+  f.openSearch();
+  f.selectImageTypeOnly();
+
+  // Filter Under page = Lab + exclusion -draft with word "sunset" (no literal hit):
+  // Only m1 (Lab, not draft) should appear as ≈; m2 (Daily, filtered out) and m3 (draft, excluded) must NOT appear!
+  f.view.root.querySelector(".pxd-panel__more-under").value = "Lab";
+  await runTyped("sunset -draft");
+  const semRows = f.view.root.querySelectorAll('[data-img-sem="1"]');
+  assert.deepEqual(semRows.map((r) => r.dataset.string), ["((m1))"]);
+  assert.ok(harness.embeddedTexts.includes("sunset"), "positive prompt only sent to text embed");
+  assert.equal(harness.embeddedTexts.some((p) => p.includes("draft")), false, "exclusion never sent to text embed");
+
+  // File-name query skips meaning search completely (no embedText call).
+  f.view.root.querySelector(".pxd-panel__more-under").value = "";
+  const embedsBefore = harness.embeddedTexts.length;
+  await runTyped("foods-12-01084-g002");
+  assert.equal(harness.embeddedTexts.length, embedsBefore, "file-name token must not call embedText");
+  assert.equal(f.view.root.querySelectorAll('[data-img-sem="1"]').length, 0);
+});

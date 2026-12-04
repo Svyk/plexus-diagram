@@ -4627,6 +4627,35 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return collectImageBlocks(rows, { limit: lim, days: f.days, now });
     },
 
+    // Block details (creator, editor, created time, linked refs, children) and/or on-board state for picture blocks.
+    // Read-only; bypasses shared metaCache so large picture lists cannot evict sort metadata.
+    imageBlockDetails(uids, { meta = true, onBoard = false } = {}) {
+      const unique = [];
+      const seen = new Set();
+      for (const raw of Array.isArray(uids) ? uids : []) {
+        const uid = typeof raw === "string" ? raw : "";
+        if (!uid || seen.has(uid)) continue;
+        seen.add(uid);
+        unique.push(uid);
+      }
+      const metaMap = meta && unique.length
+        ? assembleMeta(unique, {
+          pullMany: (pattern, eids) => (typeof data.pull_many === "function" ? data.pull_many(pattern, eids) : eids.map((e) => rawPull(pattern, e))),
+          q: (query, ...inputs) => host.q(query, ...inputs),
+        })
+        : new Map();
+      const onBoardSet = new Set();
+      if (onBoard && unique.length) {
+        const candidates = unique.map((uid) => ({ kind: "block", uid, onBoard: false }));
+        const safeTimed = (_name, fn) => {
+          try { const res = fn(); return Array.isArray(res) ? res : []; } catch { return []; }
+        };
+        markOnBoard(candidates, safeTimed);
+        for (const row of candidates) if (row.onBoard) onBoardSet.add(row.uid);
+      }
+      return { meta: metaMap, onBoard: onBoardSet };
+    },
+
     // Add-panel filters. Read-only. Each query is timed. Days and orphan never scan the graph alone.
     // `pdfMatch(url, terms)` → the PDF's identity text when it holds every term (pdf-ident), else "".
     // `pdfList()` → the graph's PDF blocks ({ uid, string, pageTitle }), cached by the caller, so typing runs no extra query.

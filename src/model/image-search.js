@@ -2,47 +2,251 @@
 // the image. Colour words (red, #1e90ff) rank by palette. Pure: records come from the host image index.
 
 import { COLOR_MIN_SCORE, colorQuery, colorScore, paletteDistance } from "./color.js";
-import { parsePageRange, queryTerms } from "./library.js";
+import { parsePageRange } from "./library.js";
 import { partSnippet } from "./parts-search.js";
 
-// { words, colors } from a query. A quoted phrase stays a word.
+const IMAGE_QUERY_RE = /text:"([^"]*)"|-"([^"]*)"|"([^"]*)"|#\[\[[^\]]*\]\]|(\S+)/gi;
+const TEXT_PREFIX_RE = /^text:(.*)$/i;
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|tiff?|heic)(?:\.enc)?$/i;
+const DAY_MS = 86400000;
+
+function parseImageTokens(text) {
+  const raw = String(text ?? "");
+  const tokens = [];
+  for (const m of raw.matchAll(IMAGE_QUERY_RE)) {
+    if (m[1] !== undefined) {
+      const value = m[1].replace(/\s+/g, " ").trim().toLowerCase();
+      if (value) tokens.push({ kind: "textOnly", value, raw: m[0], quoted: true });
+      continue;
+    }
+    if (m[2] !== undefined) {
+      const value = m[2].replace(/\s+/g, " ").trim().toLowerCase();
+      if (value) tokens.push({ kind: "exclude", value, raw: m[0], quoted: true });
+      continue;
+    }
+    if (m[3] !== undefined) {
+      const orig = m[3].replace(/\s+/g, " ").trim();
+      if (orig) tokens.push({ kind: "word", value: orig.toLowerCase(), raw: orig, quoted: true });
+      continue;
+    }
+    if (m[4] === undefined) {
+      tokens.push({ kind: "tag", value: m[0].toLowerCase(), raw: m[0], quoted: false });
+      continue;
+    }
+    const tok = m[4];
+    const tm = TEXT_PREFIX_RE.exec(tok);
+    if (tm) {
+      const value = tm[1].trim().toLowerCase();
+      if (value) tokens.push({ kind: "textOnly", value, raw: tok, quoted: false });
+      continue;
+    }
+    if (tok === "-") continue;
+    if (tok.startsWith("-")) {
+      const value = tok.slice(1).toLowerCase();
+      if (value) tokens.push({ kind: "exclude", value, raw: tok, quoted: false });
+      continue;
+    }
+    const lower = tok.toLowerCase();
+    const target = colorQuery(lower);
+    if (target) {
+      tokens.push({ kind: "color", value: lower, raw: tok, target, quoted: false });
+      continue;
+    }
+    tokens.push({ kind: "word", value: lower, raw: tok, quoted: false });
+  }
+  return tokens;
+}
+
+// Single token that looks like a file name: ends in an image extension, or holds a digit and at least two of -, _, .
+export function isFileNameToken(token) {
+  const s = String(token ?? "").trim();
+  if (!s || /\s/.test(s)) return false;
+  if (IMAGE_FILE_EXT_RE.test(s)) return true;
+  if (/\d/.test(s)) {
+    const seps = s.match(/[-_.]/g);
+    if (seps && seps.length >= 2) return true;
+  }
+  return false;
+}
+
+// { words, colors, exclude, textOnly } from a query. Quoted phrases stay single terms.
 export function splitImageQuery(text) {
   const words = [];
   const colors = [];
-  const raw = String(text ?? "");
-  const quoted = new Set();
-  for (const m of raw.matchAll(/"([^"]*)"/g)) quoted.add(m[1].replace(/\s+/g, " ").trim().toLowerCase());
-  for (const term of queryTerms(raw)) {
-    const target = quoted.has(term) ? null : colorQuery(term);
-    if (target) colors.push(target); else words.push(term);
+  const exclude = [];
+  const textOnly = [];
+  for (const tok of parseImageTokens(text)) {
+    if (tok.kind === "word" || tok.kind === "tag") words.push(tok.value);
+    else if (tok.kind === "color") colors.push(tok.target);
+    else if (tok.kind === "exclude") exclude.push(tok.value);
+    else if (tok.kind === "textOnly") textOnly.push(tok.value);
   }
-  return { words, colors };
+  return { words, colors, exclude, textOnly };
 }
 
-// The query without its colour tokens, for a host query that only knows words.
+// The query without its colour tokens, exclusions or text: terms.
 export function stripColorWords(text) {
   return splitImageQuery(text).words.map((w) => (/\s/.test(w) ? `"${w}"` : w)).join(" ");
 }
 
-// Words to embed for meaning search: keeps colour words as typed, drops operators (#tag, -word, page ranges).
+// Positive tokens (including colour words, excluding -word and text:word) for non-image searches.
+export function positiveSearchText(text) {
+  const parts = [];
+  for (const tok of parseImageTokens(text)) {
+    if (tok.kind === "exclude" || tok.kind === "textOnly") continue;
+    parts.push(tok.quoted ? `"${tok.raw}"` : tok.raw);
+  }
+  return parts.join(" ");
+}
+
+// Words to embed for meaning search: keeps colour words as typed, drops operators (#tag, -word, text:word),
+// and skips single file-name-like tokens.
 export function meaningPrompt(text) {
-  const raw = String(text ?? "");
-  if (!raw.trim()) return "";
   const kept = [];
-  const tokenRe = /-"[^"]*"|"([^"]*)"|#\[\[[^\]]*\]\]|(\S+)/gi;
-  for (const m of raw.matchAll(tokenRe)) {
-    if (m[1] !== undefined) {
-      const phrase = m[1].replace(/\s+/g, " ").trim();
-      if (phrase) kept.push(phrase);
+  for (const tok of parseImageTokens(text)) {
+    if (tok.kind === "exclude" || tok.kind === "textOnly" || tok.kind === "tag") continue;
+    if (!tok.quoted && tok.raw.startsWith("#")) continue;
+    kept.push(tok.raw);
+  }
+  if (!kept.length) return "";
+  if (kept.length === 1 && isFileNameToken(kept[0])) return "";
+  return kept.join(" ");
+}
+
+export function imageFilterNeedsMeta(filter) {
+  if (!filter || typeof filter !== "object") return false;
+  const days = Math.max(0, Math.floor(Number(filter.days) || 0));
+  return Boolean(
+    String(filter.createdBy ?? "").trim()
+    || String(filter.editedBy ?? "").trim()
+    || filter.refs === true
+    || filter.children === true
+    || (filter.dayMode === "created" && days > 0),
+  );
+}
+
+export function imageFilterActive(filter) {
+  if (!filter || typeof filter !== "object") return false;
+  return Boolean(
+    imageFilterNeedsMeta(filter)
+    || String(filter.under ?? "").trim()
+    || filter.orphan === true
+    || filter.thisBoard === true
+    || filter.parsed === true
+    || filter.highlights === true,
+  );
+}
+
+// Narrow graph picture items by block filters, Not on any board, On this board, and PDF-only filters.
+// Multi-block pictures keep only their passing blocks and stand for the newest surviving block.
+export function filterImageItems(
+  items,
+  filter,
+  { metaMap = null, onBoardSet = null, boardUids = null, boardUrls = null, isOnBoard = null, now = Date.now() } = {},
+) {
+  const list = Array.isArray(items) ? items : [];
+  if (!filter || !imageFilterActive(filter)) return list;
+  if (filter.parsed === true || filter.highlights === true) return [];
+  const createdBy = String(filter.createdBy ?? "").trim().toLowerCase();
+  const editedBy = String(filter.editedBy ?? "").trim().toLowerCase();
+  const under = String(filter.under ?? "").trim().toLowerCase();
+  const refs = filter.refs === true;
+  const children = filter.children === true;
+  const createdDays = filter.dayMode === "created" ? Math.max(0, Math.floor(Number(filter.days) || 0)) : 0;
+  const createdSince = createdDays > 0 ? now - createdDays * DAY_MS : null;
+  const orphan = filter.orphan === true;
+  const thisBoard = filter.thisBoard === true;
+  const hasBlockFilter = Boolean(createdBy || editedBy || under || refs || children || createdSince != null);
+
+  const blockPasses = (b) => {
+    if (under && String(b.pageTitle ?? "").trim().toLowerCase() !== under) return false;
+    if (createdBy || editedBy || refs || children || createdSince != null) {
+      const m = metaMap?.get?.(b.uid) || null;
+      if (!m) return false;
+      if (createdSince != null && !(typeof m.created === "number" && Number.isFinite(m.created) && m.created > createdSince)) return false;
+      if (createdBy && String(m.createdBy ?? "").trim().toLowerCase() !== createdBy) return false;
+      if (editedBy && String(m.editedBy ?? "").trim().toLowerCase() !== editedBy) return false;
+      if (refs && !(typeof m.refs === "number" && m.refs > 0)) return false;
+      if (children && !(typeof m.children === "number" && m.children > 0)) return false;
+    }
+    return true;
+  };
+
+  const onThisBoard = (item, allBlocks) => {
+    const addr = item.url || item.key || "";
+    if (addr && boardUrls?.has?.(addr)) return true;
+    for (const b of allBlocks) {
+      if (b.uid && boardUids?.has?.(b.uid)) return true;
+      if (b.uid && typeof isOnBoard === "function" && isOnBoard(`((${b.uid}))`)) return true;
+    }
+    return false;
+  };
+
+  const out = [];
+  let downgraded = false;
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const item = list[idx];
+    if (!item) continue;
+    const allBlocks = Array.isArray(item.blocks) && item.blocks.length
+      ? item.blocks
+      : [{ uid: item.uid, string: item.string, pageTitle: item.pageTitle, edited: item.edited, name: item.name, named: true }];
+    if (orphan && allBlocks.some((b) => b.uid && onBoardSet?.has?.(b.uid))) continue;
+    if (thisBoard && !onThisBoard(item, allBlocks)) continue;
+    if (!hasBlockFilter) {
+      out.push({ item, idx });
       continue;
     }
-    const tok = m[2];
-    if (!tok) continue;
-    if (tok.startsWith("#")) continue;
-    if (tok.length > 1 && tok.startsWith("-")) continue;
-    kept.push(tok);
+    const kept = allBlocks.filter(blockPasses);
+    if (!kept.length) continue;
+    if (kept.length === allBlocks.length) {
+      out.push({ item, idx });
+      continue;
+    }
+    let best = kept[0];
+    let bestTime = best.edited ?? -Infinity;
+    let bestName = best.name || "";
+    let bestNamed = Boolean(best.named);
+    let bestNameTime = bestTime;
+    const parts = new Set();
+    for (const b of kept) {
+      const t = b.edited ?? -Infinity;
+      if (t > bestTime) { best = b; bestTime = t; }
+      const bNamed = Boolean(b.named);
+      if ((bNamed && !bestNamed) || (bNamed === bestNamed && t > bestNameTime)) {
+        bestName = b.name || bestName;
+        bestNamed = bNamed;
+        bestNameTime = t;
+      }
+      if (b.name) parts.add(b.name);
+      if (b.fileName) parts.add(b.fileName);
+      if (b.string) parts.add(b.string);
+      if (b.pageTitle) parts.add(b.pageTitle);
+    }
+    downgraded = true;
+    out.push({
+      item: {
+        ...item,
+        uid: best.uid,
+        string: best.string,
+        pageTitle: best.pageTitle,
+        edited: best.edited,
+        name: bestName || item.name,
+        count: kept.length,
+        blocks: kept,
+        hay: [...parts].join("\n").toLowerCase(),
+      },
+      idx,
+    });
   }
-  return kept.join(" ");
+  if (downgraded) {
+    out.sort((a, b) => {
+      const at = a.item.edited ?? -Infinity;
+      const bt = b.item.edited ?? -Infinity;
+      if (bt !== at) return bt - at;
+      return a.idx - b.idx;
+    });
+  }
+  return out.map((x) => x.item);
 }
 
 export const IMAGE_MEANING_FLOOR = 0.20;
@@ -172,10 +376,21 @@ function scoreNearestRows(vectors, sourceRow, eligibleByRow) {
   return scored;
 }
 
+function itemSearchSource(item, recText) {
+  const parts = [];
+  if (item?.hay) parts.push(String(item.hay));
+  if (item?.name) parts.push(String(item.name));
+  if (item?.string) parts.push(String(item.string));
+  if (item?.pageTitle) parts.push(String(item.pageTitle));
+  if (item?.docTitle) parts.push(String(item.docTitle));
+  if (recText) parts.push(String(recText));
+  return parts.join("\n").toLowerCase();
+}
+
 // items: [{ key, hay (lowercased name/caption), page?, ...passthrough }]. records: Map key -> index record.
 // Ranked by colour score, then word hits, then input order. Each result gets palette (top 3 hex), colorScore, and w/h when known.
 export function searchImages(items, records, { text = "", pages = "" } = {}, limit = 40) {
-  const { words, colors } = splitImageQuery(text);
+  const { words, colors, exclude, textOnly } = splitImageQuery(text);
   const range = parsePageRange(pages);
   const hits = [];
   let seq = 0;
@@ -195,15 +410,26 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
       }
       if (!all) continue;
     }
+    const recText = ok && typeof rec.text === "string" ? rec.text : "";
+    if (textOnly.length) {
+      if (!recText) continue;
+      const recLower = recText.toLowerCase();
+      if (!textOnly.every((t) => recLower.includes(t))) continue;
+    }
+    const fullLower = (words.length || exclude.length) ? itemSearchSource(item, recText) : "";
+    if (exclude.length && exclude.some((ex) => fullLower.includes(ex))) continue;
+    if (words.length && !words.every((w) => fullLower.includes(w))) continue;
     let source = "";
     if (words.length) {
-      source = ok && rec.text ? `${item.hay}\n${String(rec.text)}` : item.hay;
-      const hay = source.toLowerCase();
-      if (!words.every((w) => hay.includes(w))) continue;
+      const base = item.hay || [item.name, item.string, item.pageTitle, item.docTitle].filter(Boolean).join("\n");
+      source = recText ? `${base}\n${recText}` : base;
+    } else if (textOnly.length) {
+      source = recText;
     }
     hits.push({ item, rec: ok ? rec : null, failed: Boolean(rec?.failed), score, seq, palette: ok ? rec.palette : null, source });
   }
   hits.sort((a, b) => b.score - a.score || a.seq - b.seq);
+  const snipQuery = words.length || textOnly.length ? [...words, ...textOnly].join(" ") : "";
   return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, failed, palette, score, source }) => {
     const row = attachSize({
       ...item,
@@ -211,8 +437,8 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
       colorScore: score,
       ...(failed ? { failed: true } : {}),
     }, item, rec);
-    if (source) {
-      const snip = partSnippet(source, words.join(" "));
+    if (source && snipQuery) {
+      const snip = partSnippet(source, snipQuery);
       const shown = `${snip.before}${snip.hit}${snip.after}`.trim();
       if (shown) row.snippet = shown;
     }
@@ -238,8 +464,9 @@ export function searchImagesByMeaning(
   } = {},
   limit = 40,
 ) {
-  const { words, colors } = splitImageQuery(text);
-  if (!words.length || !queryVector || !vectors || typeof vectors.rowIndex !== "function") return [];
+  const { words, colors, exclude, textOnly } = splitImageQuery(text);
+  const prompt = meaningPrompt(text);
+  if (!prompt || !words.length || !queryVector || !vectors || typeof vectors.rowIndex !== "function") return [];
   const excluded = excludeKeys instanceof Set ? excludeKeys : new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
   const range = parsePageRange(pages);
   const eligibleByRow = new Map();
@@ -264,6 +491,16 @@ export function searchImagesByMeaning(
         colorTotal += s;
       }
       if (!all) continue;
+    }
+    const recText = ok && typeof rec.text === "string" ? rec.text : "";
+    if (textOnly.length) {
+      if (!recText) continue;
+      const recLower = recText.toLowerCase();
+      if (!textOnly.every((t) => recLower.includes(t))) continue;
+    }
+    if (exclude.length) {
+      const fullLower = itemSearchSource(item, recText);
+      if (exclude.some((ex) => fullLower.includes(ex))) continue;
     }
     if (!eligibleByRow.has(rowIdx)) {
       eligibleByRow.set(rowIdx, { item, rec: ok ? rec : null, palette: ok ? rec.palette : null, colorScore: colorTotal, seq });

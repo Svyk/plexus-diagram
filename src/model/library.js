@@ -343,6 +343,15 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
     for (const img of extractBlockImagesDetailed(string, { pageTitle: titleStr })) {
       const prev = byUrl.get(img.url);
       const nextTime = edited ?? -Infinity;
+      const blockInfo = {
+        uid: uidStr,
+        string,
+        pageTitle: titleStr,
+        edited,
+        name: img.name,
+        fileName: img.fileName,
+        named: img.named,
+      };
       if (!prev) {
         seq += 1;
         const parts = new Set();
@@ -360,11 +369,19 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
           pageTitle: titleStr,
           edited,
           uids: new Set([uidStr]),
+          blocks: new Map([[uidStr, blockInfo]]),
           parts,
           seq,
         });
       } else {
         prev.uids.add(uidStr);
+        const prevBlock = prev.blocks.get(uidStr);
+        if (!prevBlock) {
+          prev.blocks.set(uidStr, blockInfo);
+        } else if (img.named && !prevBlock.named) {
+          prevBlock.name = img.name;
+          prevBlock.named = true;
+        }
         if (img.name) prev.parts.add(img.name);
         if (img.fileName) prev.parts.add(img.fileName);
         if (string) prev.parts.add(string);
@@ -386,6 +403,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
   }
   const list = [];
   for (const entry of byUrl.values()) {
+    const blocks = [...entry.blocks.values()].sort((a, b) => (b.edited ?? -Infinity) - (a.edited ?? -Infinity));
     list.push({
       uid: entry.uid,
       string: entry.string,
@@ -394,6 +412,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
       pageTitle: entry.pageTitle,
       edited: entry.edited,
       count: entry.uids.size,
+      blocks,
       searchText: [...entry.parts].join("\n"),
       _seq: entry.seq,
     });

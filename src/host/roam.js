@@ -331,7 +331,7 @@ const BLOCK_KIND_PATTERNS = {
 const DIAGRAM_STRING = /^\s*\{\{(?:\[\[)?diagram/i;
 const DIAGRAM_FIND = new RegExp(DIAGRAM_RE);
 // A picture block is on a board when an ancestor, or an ancestor of a block that references it, is a board block.
-export const IMAGE_ONBOARD_PULL = "[:block/uid {:block/parents [:block/string]} {:block/_refs [{:block/parents [:block/string]}]}]";
+export const IMAGE_ONBOARD_PULL = "[:block/uid {:block/parents [:block/string]} {(limit :block/_refs nil) [{:block/parents [:block/string]}]}]";
 // Index lookup. A `[?t ...]` binding on :block/refs scans every refs datom in the graph.
 const STATS_PULL = `[:db/id {(limit :block/_refs nil) [:db/id {:block/parents [:db/id :block/string]}]} {(limit :block/_parents nil) [:db/id {:block/refs [:db/id]}]} {:block/_page [:db/id {:block/refs [:db/id]}]}]`;
 

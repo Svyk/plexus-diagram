@@ -1,0 +1,617 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { createEncThumbCache } from "../src/host/enc-thumbs.js";
+import { PARSE_MIME } from "../src/model/drop.js";
+import {
+  GRID_CLASS,
+  GRID_STORAGE_KEY,
+  SQUARE_CLASS,
+  columnWidth,
+  gridColumns,
+  tileRatio,
+  tileSpan,
+  tileTitle,
+} from "../src/view/panel-grid.js";
+import { CARD_MIME, createPanel } from "../src/view/panel.js";
+import { createDomStub } from "./fixtures/dom-stub.js";
+
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const timers = { later: () => () => {}, frame: () => () => {} };
+
+function makeFakeEncThumbs() {
+  return createEncThumbCache({
+    createBitmap: async () => ({ width: 320, height: 160, close() {} }),
+    createCanvas: (w, h) => ({
+      width: w,
+      height: h,
+      getContext: () => ({ drawImage() {} }),
+      convertToBlob: async ({ type }) => new Blob([new Uint8Array(24)], { type: type || "image/webp" }),
+    }),
+  });
+}
+
+function makeFakeIO() {
+  const instances = [];
+  class FakeIntersectionObserver {
+    constructor(cb, options = {}) {
+      this.cb = cb;
+      this.options = options;
+      this.observed = new Set();
+      this.disconnected = false;
+      instances.push(this);
+    }
+    observe(target) {
+      if (!this.disconnected) this.observed.add(target);
+    }
+    unobserve(target) {
+      this.observed.delete(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.observed.clear();
+    }
+    trigger(entries) {
+      if (!this.disconnected) this.cb(entries, this);
+    }
+  }
+  return { FakeIntersectionObserver, instances };
+}
+
+function setup({
+  types = ["image", "figure"],
+  on = {},
+  host = {},
+  encThumbs = makeFakeEncThumbs(),
+  storageInit = null,
+  throwingStorage = false,
+  io = null,
+  resultsWidth = 324,
+} = {}) {
+  const stub = createDomStub();
+  const restore = stub.install();
+  if (storageInit != null) {
+    for (const [k, v] of Object.entries(storageInit)) stub.localStorage.setItem(k, v);
+  }
+  if (throwingStorage) {
+    const boom = () => { throw new Error("SecurityError: storage blocked"); };
+    stub.localStorage.getItem = boom;
+    stub.localStorage.setItem = boom;
+  }
+  if (io) stub.window.IntersectionObserver = io;
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  const panel = createPanel({
+    doc: stub.document,
+    root,
+    host,
+    timers,
+    encThumbs,
+    on: { loadTypes: () => types, ...on },
+  });
+  const results = root.querySelector(".pxd-panel__list");
+  if (resultsWidth != null) {
+    results._rect = { left: 0, top: 0, width: resultsWidth, height: 400, right: resultsWidth, bottom: 400, x: 0, y: 0 };
+  }
+  return { stub, restore, root, panel, results };
+}
+
+const q = (root, sel) => root.querySelector(sel);
+
+const search = async (f, text) => {
+  const input = q(f.root, ".pxd-panel__input");
+  input.value = text;
+  f.stub.dispatch(input, "keydown", { key: "Enter" });
+  await tick(5);
+};
+
+const IMG_WIDE = {
+  key: "img:wide",
+  uid: "u1",
+  url: "https://x.test/wide.png",
+  string: "![Wide plot](https://x.test/wide.png)",
+  name: "Wide plot",
+  pageTitle: "Experiments",
+  snippet: "Throughput rose after caching",
+  w: 1248,
+  h: 768,
+  palette: ["#e02020", "#ffffff"],
+};
+
+const IMG_TALL = {
+  key: "img:tall",
+  uid: "u2",
+  url: "https://x.test/tall.png",
+  string: "![Tall](https://x.test/tall.png)",
+  name: "Tall",
+  pageTitle: "Notes",
+  w: 100,
+  h: 1000,
+  palette: ["#2060e0"],
+};
+
+const IMG_UNSIZED = {
+  key: "img:unsized",
+  uid: "u3",
+  url: "https://x.test/unsized.png",
+  string: "![Unsized](https://x.test/unsized.png)",
+  name: "Unsized",
+  pageTitle: "Scratch",
+  palette: ["#20a040"],
+};
+
+const FIG_WITH_THUMB = {
+  key: "fig:1",
+  kind: "figure",
+  page: 4,
+  text: "Figure 4 latency curve",
+  docTitle: "Systems Paper",
+  blockId: "f4",
+  sha256: "abc123",
+  engine: "builtin",
+  thumb: "https://x.test/fig4.png",
+  w: 800,
+  h: 400,
+  palette: ["#2060e0"],
+};
+
+const FIG_NO_THUMB = {
+  key: "fig:2",
+  kind: "figure",
+  page: 5,
+  text: "Figure 5 no thumb",
+  docTitle: "Systems Paper",
+  blockId: "f5",
+  sha256: "abc123",
+  engine: "builtin",
+  palette: ["#2060e0"],
+};
+
+test("gridColumns returns 2 below 480, 3 from 480, and 4 from 680", () => {
+  assert.equal(gridColumns(0), 2);
+  assert.equal(gridColumns(324), 2);
+  assert.equal(gridColumns(479), 2);
+  assert.equal(gridColumns(479.9), 2);
+  assert.equal(gridColumns(480), 3);
+  assert.equal(gridColumns(560), 3);
+  assert.equal(gridColumns(679), 3);
+  assert.equal(gridColumns(679.9), 3);
+  assert.equal(gridColumns(680), 4);
+  assert.equal(gridColumns(960), 4);
+});
+
+test("tileSpan computes spans for 1248x768, 100x1000 (clamped 2.5), 2000x200 (clamped 0.5), and unknown (square)", () => {
+  const colW = columnWidth(406, 2); // (406 - 6) / 2 = 200
+  assert.equal(colW, 200);
+
+  // 1248 x 768 -> ratio 0.61538..., height = 123.08, (123.08 + 6) / 10 = 12.91 -> 13
+  assert.equal(tileSpan(colW, { w: 1248, h: 768 }), 13);
+
+  // 100 x 1000 -> ratio 10 clamped to 2.5 -> height = 500, (500 + 6) / 10 = 50.6 -> 51
+  assert.equal(tileRatio({ w: 100, h: 1000 }), 2.5);
+  assert.equal(tileSpan(colW, { w: 100, h: 1000 }), 51);
+  assert.equal(tileSpan(colW, { w: 100, h: 1000 }), tileSpan(colW, { w: 100, h: 250 }));
+
+  // 2000 x 200 -> ratio 0.1 clamped to 0.5 -> height = 100, (100 + 6) / 10 = 10.6 -> 11
+  assert.equal(tileRatio({ w: 2000, h: 200 }), 0.5);
+  assert.equal(tileSpan(colW, { w: 2000, h: 200 }), 11);
+  assert.equal(tileSpan(colW, { w: 2000, h: 200 }), tileSpan(colW, { w: 200, h: 100 }));
+
+  // Unknown size -> square (ratio 1) -> height = 200, (200 + 6) / 10 = 20.6 -> 21
+  assert.equal(tileRatio(null), 1);
+  assert.equal(tileSpan(colW, null), 21);
+  assert.equal(tileSpan(colW, { w: 0, h: 500 }), 21);
+  assert.equal(tileSpan(colW, null), tileSpan(colW, { w: 400, h: 400 }));
+});
+
+test("tileTitle formats name, optional page line, and optional second-line snippet", () => {
+  assert.equal(tileTitle({ name: "Plot" }), "Plot");
+  assert.equal(tileTitle({ name: "Plot", page: "in Notes" }), "Plot · in Notes");
+  assert.equal(tileTitle({ name: "Plot", page: "Notes" }), "Plot · in Notes");
+  assert.equal(
+    tileTitle({ name: "Plot", page: "in Notes", snippet: "line one\n  line two" }),
+    "Plot · in Notes\nline one line two",
+  );
+});
+
+test("grid class applies for picture-only results (default or stored '1'), stays off for mixed lists, stored '0', figures without thumb, and clearResults", async (t) => {
+  // 1. Absent storage -> default grid on picture-only results (graph images + PDF figure with thumb)
+  const f = setup({
+    types: ["image", "figure"],
+    on: {
+      searchImages: async () => ({ images: [IMG_WIDE, IMG_TALL, IMG_UNSIZED], figures: [FIG_WITH_THUMB] }),
+      searchParts: async () => [],
+    },
+  });
+  t.after(f.restore);
+  await search(f, "plot");
+
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(f.results.style["--pxd-grid-cols"], "2");
+  const rows = f.results.querySelectorAll(".pxd-panel__row");
+  assert.equal(rows.length, 4);
+  for (const r of rows) {
+    assert.equal(r.parentElement, f.results, "rows stay direct children of results");
+    assert.equal(r.classList.contains("pxd-panel__row--image"), true);
+    assert.match(String(r.style.gridRowEnd), /^span \d+$/);
+    const img = r.querySelector(".pxd-panel__thumb");
+    assert.equal(img.getAttribute("width"), null, "width=40 removed in grid mode");
+    assert.equal(img.getAttribute("height"), null, "height=40 removed in grid mode");
+    assert.equal(img.getAttribute("loading"), "lazy");
+    assert.equal(img.getAttribute("decoding"), "async");
+  }
+  assert.equal(rows[0].classList.contains(SQUARE_CLASS), false);
+  assert.equal(rows[2].classList.contains(SQUARE_CLASS), true, "unsized tile is square");
+  assert.equal(rows[0].getAttribute("title"), "Wide plot · in Experiments\nThroughput rose after caching");
+  assert.equal(rows[3].getAttribute("title"), "Figure p. 4 · in Systems Paper\nFigure 4 latency curve");
+
+  // Clearing results (empty search) turns off grid class and hides toggle
+  await search(f, "");
+  assert.equal(f.results.classList.contains(GRID_CLASS), false);
+  assert.equal(q(f.root, ".pxd-panel__grid-btn").style.display, "none");
+
+  // 2. Stored "1" keeps grid on
+  const g1 = setup({
+    types: ["image"],
+    storageInit: { [GRID_STORAGE_KEY]: "1" },
+    on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [] }) },
+  });
+  t.after(g1.restore);
+  await search(g1, "wide");
+  assert.equal(g1.results.classList.contains(GRID_CLASS), true);
+
+  // 3. Stored "0" keeps grid off, keeps 40x40 attributes, and shows toggle as grid-view
+  const g0 = setup({
+    types: ["image"],
+    storageInit: { [GRID_STORAGE_KEY]: "0" },
+    on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [] }) },
+  });
+  t.after(g0.restore);
+  await search(g0, "wide");
+  assert.equal(g0.results.classList.contains(GRID_CLASS), false);
+  assert.equal(q(g0.root, ".pxd-panel__thumb").getAttribute("width"), "40");
+  assert.equal(q(g0.root, ".pxd-panel__thumb").getAttribute("height"), "40");
+  const btn0 = q(g0.root, ".pxd-panel__grid-btn");
+  assert.notEqual(btn0.style.display, "none");
+  assert.equal(btn0.getAttribute("aria-label"), "Show as grid");
+  assert.match(btn0.querySelector(".bp3-icon").className, /bp3-icon-grid-view/);
+
+  // 4. Mixed list (page row + image row) stays list and hides toggle
+  const mixed = setup({
+    types: ["page", "image"],
+    on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [] }) },
+    host: {
+      librarySearch: () => ({
+        rows: [{ string: "[[Notes]]", text: "Notes", kind: "page", label: "page" }],
+        queries: [],
+      }),
+    },
+  });
+  t.after(mixed.restore);
+  await search(mixed, "notes");
+  assert.equal(mixed.results.classList.contains(GRID_CLASS), false);
+  assert.equal(q(mixed.root, ".pxd-panel__grid-btn").style.display, "none");
+
+  // 5. Figure without a thumbnail keeps list mode
+  const noThumb = setup({
+    types: ["image", "figure"],
+    on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [FIG_NO_THUMB] }) },
+  });
+  t.after(noThumb.restore);
+  await search(noThumb, "fig");
+  assert.equal(noThumb.results.classList.contains(GRID_CLASS), false);
+  assert.equal(q(noThumb.root, ".pxd-panel__grid-btn").style.display, "none");
+});
+
+test("toggle sits right of More, hides on mixed list, flips mode and persists; works when localStorage throws", async (t) => {
+  const f = setup({
+    types: ["image"],
+    on: { searchImages: async () => ({ images: [IMG_WIDE, IMG_UNSIZED], figures: [] }) },
+  });
+  t.after(f.restore);
+
+  const moreBtn = q(f.root, ".pxd-panel__more-btn");
+  const gridBtn = q(f.root, ".pxd-panel__grid-btn");
+  assert.equal(moreBtn.nextElementSibling, gridBtn, "toggle is directly right of More");
+  assert.equal(gridBtn.textContent, "", "toggle has no text");
+  assert.equal(gridBtn.style.display, "none", "hidden before picture results arrive");
+
+  await search(f, "plot");
+  assert.notEqual(gridBtn.style.display, "none");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(gridBtn.getAttribute("title"), "Show as list");
+  assert.equal(gridBtn.getAttribute("aria-label"), "Show as list");
+  assert.match(gridBtn.querySelector(".bp3-icon").className, /bp3-icon-list/);
+
+  // Flip to list
+  f.stub.dispatch(gridBtn, "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), false);
+  assert.equal(f.stub.localStorage.getItem(GRID_STORAGE_KEY), "0");
+  assert.equal(gridBtn.getAttribute("title"), "Show as grid");
+  assert.equal(gridBtn.getAttribute("aria-label"), "Show as grid");
+  assert.match(gridBtn.querySelector(".bp3-icon").className, /bp3-icon-grid-view/);
+  assert.equal(q(f.root, ".pxd-panel__thumb").getAttribute("width"), "40");
+  assert.equal(q(f.root, ".pxd-panel__thumb").getAttribute("height"), "40");
+  assert.equal(q(f.root, ".pxd-panel__row--image").style.gridRowEnd, "");
+
+  // Flip back to grid
+  f.stub.dispatch(gridBtn, "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(f.stub.localStorage.getItem(GRID_STORAGE_KEY), "1");
+  assert.equal(q(f.root, ".pxd-panel__thumb").getAttribute("width"), null);
+
+  // Blocked localStorage: panel still paints in grid mode and toggle flips for the session
+  const blocked = setup({
+    types: ["image"],
+    throwingStorage: true,
+    on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [] }) },
+  });
+  t.after(blocked.restore);
+  await search(blocked, "plot");
+  assert.equal(blocked.results.classList.contains(GRID_CLASS), true);
+  const bBtn = q(blocked.root, ".pxd-panel__grid-btn");
+  f.stub.dispatch(bBtn, "click");
+  assert.equal(blocked.results.classList.contains(GRID_CLASS), false);
+  f.stub.dispatch(bBtn, "click");
+  assert.equal(blocked.results.classList.contains(GRID_CLASS), true);
+});
+
+test("click and dragstart on grid tiles deliver identical addBeside and drag payloads as list rows", async (t) => {
+  const added = [];
+  const addedParts = [];
+  const f = setup({
+    types: ["image", "figure"],
+    on: {
+      addBeside: (...args) => added.push(args),
+      addPart: (payload) => addedParts.push(payload),
+      searchImages: async () => ({ images: [IMG_WIDE, IMG_UNSIZED], figures: [FIG_WITH_THUMB] }),
+    },
+  });
+  t.after(f.restore);
+  await search(f, "plot");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+
+  const dragOf = (row) => {
+    const data = {};
+    f.stub.dispatch(row, "dragstart", {
+      dataTransfer: { setData: (k, v) => { data[k] = v; }, effectAllowed: "" },
+    });
+    return data;
+  };
+
+  const rows = f.results.querySelectorAll(".pxd-panel__row");
+  // Grid mode clicks & drags
+  f.stub.dispatch(rows[0], "click");
+  f.stub.dispatch(rows[1], "click");
+  f.stub.dispatch(rows[2], "click");
+  const gridDrags = rows.map(dragOf);
+
+  // Switch to list mode and compare
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), false);
+  f.stub.dispatch(rows[0], "click");
+  f.stub.dispatch(rows[1], "click");
+  f.stub.dispatch(rows[2], "click");
+  const listDrags = rows.map(dragOf);
+
+  assert.deepEqual(added.slice(0, 2), added.slice(2, 4));
+  assert.deepEqual(added[0], ["((u1))", { w: 1248, h: 768 }]);
+  assert.deepEqual(added[1], ["((u3))"]);
+  assert.deepEqual(addedParts[0], addedParts[1]);
+  assert.deepEqual(gridDrags, listDrags);
+  assert.equal(JSON.parse(gridDrags[0][CARD_MIME]).w, 1248);
+  assert.equal(JSON.parse(gridDrags[2][PARSE_MIME]).kind, "figure");
+});
+
+test("meaning tiles keep ≈ mark, on-board tiles keep pxd-panel__row--on, and Like mode uses grid", async (t) => {
+  let resolveMeaning = null;
+  const meaningPromise = new Promise((resolve) => { resolveMeaning = resolve; });
+  const f = setup({
+    types: ["image"],
+    on: {
+      isOnBoard: (s) => s === "((u1))",
+      searchImages: async (query) => {
+        if (query.like) return { images: [IMG_TALL], figures: [FIG_WITH_THUMB] };
+        return { images: [IMG_WIDE], figures: [], meaning: meaningPromise };
+      },
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+  await search(f, "plot");
+
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  const first = q(f.results, ".pxd-panel__row");
+  assert.equal(first.classList.contains("pxd-panel__row--on"), true);
+
+  // Meaning row arrives asynchronously: stays in grid mode and keeps ≈
+  resolveMeaning([{ ...IMG_TALL, semantic: true }]);
+  await tick(5);
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  const rows = f.results.querySelectorAll(".pxd-panel__row");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].querySelector(".pxd-panel__sem")?.textContent, "≈");
+  assert.match(String(rows[1].style.gridRowEnd), /^span \d+$/);
+
+  // Clicking More like this enters Like mode in grid
+  f.stub.dispatch(first.querySelector(".pxd-panel__row-like"), "click");
+  await tick(5);
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(f.results.querySelectorAll(".pxd-panel__row--image").length, 2);
+});
+
+test("far tiles drop src and near tiles restore src (plain and .enc); observer disconnects on clearResults, list switch, and dispose", async (t) => {
+  const { FakeIntersectionObserver, instances } = makeFakeIO();
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fsecret.png.enc?alt=media";
+  const created = [];
+  const revoked = [];
+  let seq = 0;
+  const fakeFile = new File([new Uint8Array(64)], "secret.png", { type: "image/png" });
+  const getFileCalls = [];
+
+  const f = setup({
+    types: ["image"],
+    io: FakeIntersectionObserver,
+    on: {
+      searchImages: async (query) => {
+        if (!query.text) return { images: [], figures: [] };
+        return {
+          images: [
+            IMG_WIDE,
+            { key: encUrl, url: encUrl, uid: "u-enc", string: `![enc](${encUrl})`, name: "Secret", pageTitle: "Vault", w: 640, h: 480 },
+          ],
+          figures: [],
+        };
+      },
+    },
+    host: {
+      graphEncrypted: () => true,
+      getFile: async (url) => { getFileCalls.push(url); return fakeFile; },
+    },
+  });
+  t.after(f.restore);
+  f.stub.window.URL = {
+    createObjectURL: () => { const u = `blob:test-${seq += 1}`; created.push(u); return u; },
+    revokeObjectURL: (u) => { revoked.push(u); },
+  };
+
+  await search(f, "vault");
+  await tick(15);
+
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(instances.length, 1);
+  const obs = instances[0];
+  assert.equal(obs.options.root, f.results);
+  assert.equal(obs.options.rootMargin, "200% 0px 200% 0px");
+
+  const [plainRow, encRow] = f.results.querySelectorAll(".pxd-panel__row--image");
+  const plainImg = plainRow.querySelector(".pxd-panel__thumb");
+  const encImg = encRow.querySelector(".pxd-panel__thumb");
+  const plainSpan = plainRow.style.gridRowEnd;
+  const encSpan = encRow.style.gridRowEnd;
+
+  assert.equal(plainImg.getAttribute("src"), IMG_WIDE.url);
+  assert.equal(encImg.getAttribute("src"), "blob:test-1");
+  assert.equal(getFileCalls.length, 1);
+
+  // Report both tiles FAR
+  obs.trigger([
+    { target: plainRow, isIntersecting: false },
+    { target: encRow, isIntersecting: false },
+  ]);
+  assert.equal(plainImg.getAttribute("src"), null, "far plain tile drops src");
+  assert.equal(encImg.getAttribute("src"), null, "far .enc tile drops src");
+  assert.deepEqual(revoked, ["blob:test-1"], "far .enc tile revokes its blob URL");
+  assert.equal(plainRow.style.gridRowEnd, plainSpan, "tile keeps its size while empty");
+  assert.equal(encRow.style.gridRowEnd, encSpan, "enc tile keeps its size while empty");
+
+  // Report both tiles NEAR again
+  obs.trigger([
+    { target: plainRow, isIntersecting: true },
+    { target: encRow, isIntersecting: true },
+  ]);
+  assert.equal(plainImg.getAttribute("src"), IMG_WIDE.url, "near plain tile restores src");
+  assert.equal(encImg.getAttribute("src"), "blob:test-2", "near .enc tile restores via loadEncryptedThumb");
+  assert.equal(getFileCalls.length, 1, "restored from in-memory encThumbs cache without re-decrypting");
+
+  // Switching to list disconnects observer and restores any far tiles
+  obs.trigger([{ target: plainRow, isIntersecting: false }]);
+  assert.equal(plainImg.getAttribute("src"), null);
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(obs.disconnected, true, "observer disconnects when returning to list");
+  assert.equal(plainImg.getAttribute("src"), IMG_WIDE.url, "dropped tile restored on switch to list");
+
+  // Switch back to grid -> new observer -> clearResults disconnects it
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(instances.length, 2);
+  const obs2 = instances[1];
+  assert.equal(obs2.disconnected, false);
+  await search(f, "");
+  assert.equal(obs2.disconnected, true, "observer disconnects on clearResults");
+
+  // Search again and dispose panel -> observer disconnects and blob URL is revoked
+  await search(f, "vault");
+  await tick(10);
+  const obs3 = instances[2];
+  assert.equal(obs3.disconnected, false);
+  f.panel.dispose();
+  assert.equal(obs3.disconnected, true, "observer disconnects on dispose");
+  assert.equal(revoked.length, created.length, "no blob URL outlives its row");
+});
+
+test("panel resize recomputes column count and spans; painting 40 tiles reads results width once", async (t) => {
+  const forty = Array.from({ length: 40 }, (_, i) => ({
+    key: `img:${i}`,
+    uid: `u${i}`,
+    url: `https://x.test/${i}.png`,
+    string: `![pic ${i}](https://x.test/${i}.png)`,
+    name: `pic ${i}`,
+    pageTitle: "Gallery",
+    w: 800,
+    h: 1200 - (i % 5) * 150,
+  }));
+  const f = setup({
+    types: ["image"],
+    resultsWidth: 324,
+    on: { searchImages: async () => ({ images: forty, figures: [] }) },
+  });
+  t.after(f.restore);
+
+  let widthReads = 0;
+  let currentWidth = 324;
+  f.results.getBoundingClientRect = () => {
+    widthReads += 1;
+    return { left: 0, top: 0, width: currentWidth, height: 500, right: currentWidth, bottom: 500, x: 0, y: 0 };
+  };
+
+  await search(f, "pic");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(f.results.style["--pxd-grid-cols"], "2");
+  assert.equal(widthReads, 1, "one width read for 40 tiles, not one per row");
+
+  const firstRow = q(f.results, ".pxd-panel__row--image");
+  const spanAt2Cols = firstRow.style.gridRowEnd;
+
+  // Simulate panel resize to >= 480 px (3 columns)
+  currentWidth = 600;
+  const resizeHandle = q(f.root, ".pxd-panel__resize");
+  f.stub.dispatch(resizeHandle, "pointerdown", { button: 0, clientX: 600, pointerId: 1 });
+  f.stub.dispatch(resizeHandle, "pointermove", { clientX: 400 });
+  f.stub.dispatch(resizeHandle, "pointerup", { clientX: 400 });
+  assert.equal(f.results.style["--pxd-grid-cols"], "3");
+  assert.notEqual(firstRow.style.gridRowEnd, spanAt2Cols, "tile spans recompute on resize");
+  assert.equal(firstRow.style.gridRowEnd, `span ${tileSpan(columnWidth(600, 3), { w: 800, h: 1200 })}`);
+
+  // Simulate wide panel >= 680 px (4 columns)
+  currentWidth = 700;
+  f.panel.open("search");
+  assert.equal(f.results.style["--pxd-grid-cols"], "4");
+  assert.equal(firstRow.style.gridRowEnd, `span ${tileSpan(columnWidth(700, 4), { w: 800, h: 1200 })}`);
+
+  // Toggling 40 rows list <-> grid does zero reads leaving grid and one read entering grid
+  const readsBefore = widthReads;
+  const gridBtn = q(f.root, ".pxd-panel__grid-btn");
+  f.stub.dispatch(gridBtn, "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), false);
+  assert.equal(widthReads, readsBefore, "leaving grid reads no layout");
+  assert.equal(f.results.querySelectorAll(".pxd-panel__row--image").every((r) => r.style.gridRowEnd === ""), true);
+  f.stub.dispatch(gridBtn, "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(widthReads, readsBefore + 1, "re-entering grid with 40 rows reads width once");
+  assert.equal(f.results.querySelectorAll(".pxd-panel__row--image").every((r) => /^span \d+$/.test(String(r.style.gridRowEnd))), true);
+});
+
+test("grid CSS rules define auto-rows, gaps, hover patches, on-board opacity, and no global overflow", () => {
+  const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
+  assert.match(css, /\.pxd-panel__list\.pxd-panel__list--grid\s*\{[^}]*display:\s*grid/);
+  assert.match(css, /grid-auto-rows:\s*4px/);
+  assert.match(css, /gap:\s*6px/);
+  assert.match(css, /border-radius:\s*4px/);
+  assert.match(css, /object-fit:\s*cover/);
+  assert.match(css, /object-fit:\s*contain/);
+  assert.match(css, /\.pxd-panel__row--on\s*\{[^}]*opacity:\s*0\.5/);
+  assert.match(css, /var\(--pxd-bar-bg,\s*var\(--pxd-card\)\)/);
+  assert.doesNotMatch(css, /(?:^|\n)\s*(?:html|body|\*)\s*\{[^}]*overflow/i);
+});

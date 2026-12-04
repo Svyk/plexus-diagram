@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildBoard } from "../src/model/board.js";
-import { findOnBoard } from "../src/model/find.js";
+import { createHayIndex, findOnBoard } from "../src/model/find.js";
 
 function block(uid, string, plexus, order, children = []) {
   return {
@@ -68,4 +68,51 @@ test("findOnBoard searches one nested board and focuses the card on this board",
   assert.equal(stopped.length, 0);
   const tooDeep = findOnBoard(child, "garnet", [{ parentUid: "deepCARD1", board: deeper }]);
   assert.equal(tooDeep[0].focus, "deepCARD1");
+});
+
+test("WO-11 Item 5: findOnBoard and createHayIndex find picture text on image, ref, and figure cards; refreshImages updates after text is learned", () => {
+  const board = buildBoard({
+    ":block/uid": "boardIMG1",
+    ":block/string": "{{[[diagram]]:Pictures}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      block("imgCard01", "![plot](https://x.test/plot.png)", { ":x": 0, ":y": 0, ":w": 200, ":h": 150 }, 0),
+      block("refCard02", "((srcBlk01))", { ":x": 240, ":y": 0, ":w": 200, ":h": 150 }, 1),
+      block("figCard03", "![Figure 1](https://x.test/fig1.png) Caption text", { ":x": 480, ":y": 0, ":w": 200, ":h": 150 }, 2),
+      block("plain0004", "Plain note without record", { ":x": 0, ":y": 200, ":w": 200, ":h": 80 }, 3),
+    ],
+  });
+  const resolve = (uid) => (uid === "srcBlk01" ? "![refpic](https://x.test/ref.png)" : null);
+  const records = new Map([
+    ["https://x.test/plot.png", { text: "CUSUM upper control limit" }],
+    ["https://x.test/fig1.png", { text: "Shewhart sigma band" }],
+  ]);
+  const imageText = (item, resolved) => {
+    const src = [item.string, resolved].filter(Boolean).join("\n");
+    const m = /https:\/\/\S+?(?=[)\s]|$)/.exec(src);
+    return m ? (records.get(m[0])?.text || "") : "";
+  };
+
+  // Direct findOnBoard matches image card and figure card by OCR text; card without record is unaffected.
+  assert.deepEqual(findOnBoard(board, "cusum", [], resolve, imageText).map((h) => h.uid), ["imgCard01"]);
+  assert.deepEqual(findOnBoard(board, "shewhart", [], resolve, imageText).map((h) => h.uid), ["figCard03"]);
+  assert.deepEqual(findOnBoard(board, "plain note", [], resolve, imageText).map((h) => h.uid), ["plain0004"]);
+
+  // createHayIndex builds initial hay, then learns OCR text for refCard02 and refreshes on next Find open.
+  const hay = createHayIndex({ resolve, imageText });
+  hay.note(board, []);
+  assert.equal(hay.step(), true);
+  assert.deepEqual(hay.find(board, "cusum").map((h) => h.uid), ["imgCard01"]);
+  assert.deepEqual(hay.find(board, "viscosity"), []);
+  const buildsBefore = hay.stats().hayBuilds;
+
+  // Image index learns OCR text for the referenced picture block.
+  records.set("https://x.test/ref.png", { text: "viscosity profile at 25C" });
+  hay.refreshImages(board);
+  assert.equal(hay.stats().hayBuilds, buildsBefore + 1, "only the card whose picture text changed rebuilds");
+  assert.deepEqual(hay.find(board, "viscosity").map((h) => h.uid), ["refCard02"]);
+
+  // Calling refreshImages again with no new text rebuilds nothing.
+  hay.refreshImages(board);
+  assert.equal(hay.stats().hayBuilds, buildsBefore + 1);
 });

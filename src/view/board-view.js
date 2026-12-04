@@ -42,7 +42,7 @@ import { PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
 import { createCoverStore } from "../host/cover-store.js";
 import { chipsForPdf } from "../model/pdf-chips.js";
 import { expandDateHighlights, highlightRows, placeHighlights } from "../model/highlight-pick.js";
-import { isDailyTitle, parsePageRange } from "../model/library.js";
+import { extractBlockImages, isDailyTitle, parsePageRange } from "../model/library.js";
 import { highlightLensTag, lensBright, lensCatalog, tagsForCard } from "../model/lens.js";
 import { HALO_PULL_LIGHT, company, haloRefs, headerText, readHaloPull } from "../model/halo.js";
 import { openHaloPopover } from "./halo-pop.js";
@@ -153,6 +153,9 @@ import { createHelperClient } from "../host/parse-helper-client.js";
 import { boxForQuery, pdfTextActivate } from "../model/pdf-text-search.js";
 import {
   NEUTRAL_PROMPTS,
+  filterImageItems,
+  imageFilterActive,
+  imageFilterNeedsMeta,
   meanVector,
   meaningPrompt,
   searchImages,
@@ -7936,7 +7939,7 @@ function buildBoardView(onFail, {
         listPdfs: () => pdfBlocks(),
         budget: sharedBgBudget(),
       });
-      offPartsChange = partsIdx.onChange(() => { try { panel?.refreshSearch?.(); } catch { /* panel gone */ } });
+      offPartsChange = partsIdx.onChange(() => { try { panel?.refreshSearch?.("parts"); } catch { /* panel gone */ } });
     }
     return partsIdx;
   };
@@ -7946,6 +7949,19 @@ function buildBoardView(onFail, {
   let imgList = null;
   let imgFiltered = null;
   let imgFigCache = null;
+  let imgBlockMeta = null;
+  let imgBlockMetaChecked = null;
+  let imgBlockOnBoard = null;
+  let imgBlockOnBoardChecked = null;
+  const resetImageCaches = () => {
+    imgList = null;
+    imgFiltered = null;
+    imgFigCache = null;
+    imgBlockMeta = null;
+    imgBlockMetaChecked = null;
+    imgBlockOnBoard = null;
+    imgBlockOnBoardChecked = null;
+  };
   let stopImgEnqueue = null;
   let imgVecLease = null;
   let imgClipLease = null;
@@ -8206,7 +8222,7 @@ function buildBoardView(onFail, {
           }
           if (vectorGrew && !st?.busy) {
             vectorGrew = false;
-            try { panel?.refreshSearch?.(); } catch { /* panel gone */ }
+            try { panel?.refreshSearch?.("pictures"); } catch { /* panel gone */ }
           }
         },
       });
@@ -8235,6 +8251,9 @@ function buildBoardView(onFail, {
         pageTitle: r.pageTitle,
         edited: r.edited,
         count: r.count,
+        blocks: Array.isArray(r.blocks) && r.blocks.length
+          ? r.blocks
+          : [{ uid: r.uid, string: r.string, pageTitle: r.pageTitle, edited: r.edited, name: r.name, named: true }],
         hay: rawHay.toLowerCase(),
       };
       items.push(item);
@@ -8258,7 +8277,90 @@ function buildBoardView(onFail, {
     imgFiltered = { key, at: now, prepared };
     return prepared;
   };
-  const searchImageCards = async ({ text, images, figures, pages, like, tag = "", days = 0 }, limit, opts = {}) => {
+  const ensureImageBlockDetails = (items, { meta = false, onBoard = false } = {}) => {
+    if ((!meta && !onBoard) || !items.length || typeof host?.imageBlockDetails !== "function") {
+      return { metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
+    }
+    const needMetaUids = [];
+    const needOnBoardUids = [];
+    const seen = new Set();
+    for (const item of items) {
+      const blocks = Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }];
+      for (const b of blocks) {
+        const uid = b?.uid;
+        if (!uid || seen.has(uid)) continue;
+        seen.add(uid);
+        if (meta && !imgBlockMetaChecked?.has(uid)) needMetaUids.push(uid);
+        if (onBoard && !imgBlockOnBoardChecked?.has(uid)) needOnBoardUids.push(uid);
+      }
+    }
+    if (needMetaUids.length || needOnBoardUids.length) {
+      const askMeta = needMetaUids.length > 0;
+      const askOnBoard = needOnBoardUids.length > 0;
+      const askUids = askMeta && askOnBoard
+        ? [...new Set([...needMetaUids, ...needOnBoardUids])]
+        : (askMeta ? needMetaUids : needOnBoardUids);
+      let got = null;
+      try { got = host.imageBlockDetails(askUids, { meta: askMeta, onBoard: askOnBoard }); } catch { got = null; }
+      if (askMeta) {
+        if (!imgBlockMeta) imgBlockMeta = new Map();
+        if (!imgBlockMetaChecked) imgBlockMetaChecked = new Set();
+        for (const uid of needMetaUids) imgBlockMetaChecked.add(uid);
+        if (got?.meta instanceof Map) {
+          for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
+        }
+      }
+      if (askOnBoard) {
+        if (!imgBlockOnBoard) imgBlockOnBoard = new Set();
+        if (!imgBlockOnBoardChecked) imgBlockOnBoardChecked = new Set();
+        for (const uid of needOnBoardUids) imgBlockOnBoardChecked.add(uid);
+        if (got?.onBoard instanceof Set) {
+          for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
+        }
+      }
+    }
+    return { metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
+  };
+  const boardImageMembership = () => {
+    const b = board();
+    const uids = new Set();
+    const urls = new Set();
+    if (!b?.items) return { uids, urls };
+    const addUrls = (str) => {
+      if (typeof str !== "string" || !str) return;
+      for (const img of extractBlockImages(str)) if (img.url) urls.add(img.url);
+    };
+    for (const item of b.items.values()) {
+      if (item.uid) uids.add(item.uid);
+      if (item.target?.uid) uids.add(item.target.uid);
+      addUrls(item.string);
+      if (item.kind === "block" && item.target?.uid) addUrls(blockResolve(item.target.uid));
+      if (item.kind === "highlight" && item.highlight?.image === true) {
+        if (typeof item.highlight.text === "string") addUrls(item.highlight.text);
+        else if (item.target?.uid) addUrls(blockResolve(item.target.uid));
+      }
+    }
+    return { uids, urls };
+  };
+  const searchImageCards = async ({
+    text,
+    images,
+    figures,
+    pages,
+    like,
+    tag = "",
+    days = 0,
+    dayMode = "edited",
+    orphan = false,
+    createdBy = "",
+    editedBy = "",
+    refs = false,
+    children = false,
+    under = "",
+    thisBoard = false,
+    parsed = false,
+    highlights = false,
+  }, limit, opts = {}) => {
     const index = imageIndex();
     await index.load();
     let vStore = null;
@@ -8273,10 +8375,26 @@ function buildBoardView(onFail, {
     }
     const cleanTag = String(tag || "").trim();
     const cleanDays = Math.max(0, Math.floor(Number(days) || 0));
-    const preparedImg = images && typeof host?.listImageBlocks === "function"
-      ? listImageBlocksCached(cleanTag, cleanDays)
+    const listDays = dayMode === "created" ? 0 : cleanDays;
+    const imgFilter = { days: cleanDays, dayMode, orphan, createdBy, editedBy, refs, children, under, thisBoard, parsed, highlights };
+    const pdfOnly = parsed === true || highlights === true;
+    const preparedImg = images && !pdfOnly && typeof host?.listImageBlocks === "function"
+      ? listImageBlocksCached(cleanTag, listDays)
       : null;
-    const imgItems = preparedImg ? preparedImg.items : [];
+    let imgItems = preparedImg ? preparedImg.items : [];
+    if (imgItems.length && imageFilterActive(imgFilter)) {
+      const needMeta = imageFilterNeedsMeta(imgFilter);
+      const needOnBoard = orphan === true;
+      const { metaMap, onBoardSet } = ensureImageBlockDetails(imgItems, { meta: needMeta, onBoard: needOnBoard });
+      const member = thisBoard === true ? boardImageMembership() : null;
+      imgItems = filterImageItems(imgItems, imgFilter, {
+        metaMap,
+        onBoardSet,
+        boardUids: member?.uids || null,
+        boardUrls: member?.urls || null,
+        isOnBoard,
+      });
+    }
     let preparedFig = null;
     if (figures && typeof host?.listPdfBlocks === "function") {
       if (!imgStore) imgStore = createParseStore({ indexedDB: doc.defaultView?.indexedDB });
@@ -8412,7 +8530,7 @@ function buildBoardView(onFail, {
         onReady: () => {
           try {
             if (pdfText?.paused?.()) return;
-            panel?.refreshSearch?.();
+            panel?.refreshSearch?.("pdf-text");
           } catch { /* panel gone */ }
         },
       });
@@ -8438,7 +8556,7 @@ function buildBoardView(onFail, {
         const known = new Set((index.docs || []).map((doc) => doc.url).filter(Boolean));
         const jobs = unparsedPdfJobs(rows, pdfBlocks(), firstPageAllowed).filter((job) => !known.has(job.url));
         index.enqueue(jobs);
-        try { panel.refreshSearch?.(); } catch { /* panel gone */ }
+        try { panel.refreshSearch?.("pdf-text"); } catch { /* panel gone */ }
       })();
     }, 0);
   };
@@ -8645,12 +8763,11 @@ function buildBoardView(onFail, {
           try { stopPdfTextFeed?.(); } catch { /* gone */ }
           stopPdfTextFeed = null;
           try { pdfText?.stop?.(); } catch { /* gone */ }
+          resetImageCaches();
         }
         else {
           partsIdx?.invalidate();
-          imgList = null;
-          imgFiltered = null;
-          imgFigCache = null;
+          resetImageCaches();
           pdfNameInfo.clear();
           pdfListWanted = false;
           pdfBlockList = null;
@@ -9100,9 +9217,40 @@ function buildBoardView(onFail, {
   const blockResolve = (uid) => {
     try { return host?.blockString?.(uid) ?? null; } catch { return null; }
   };
+  const imageTextResolve = (item, resolvedText) => {
+    const records = imgIndex?.records;
+    if (!records || !records.size || !item) return "";
+    const texts = [];
+    const seen = new Set();
+    const addKey = (key) => {
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const rec = records.get(key);
+      if (rec && !rec.failed && typeof rec.text === "string" && rec.text) texts.push(rec.text);
+    };
+    if (typeof item.key === "string") addKey(item.key);
+    const scan = (str) => {
+      if (typeof str !== "string" || !str) return;
+      for (const img of extractBlockImages(str)) addKey(img.url);
+    };
+    scan(item.string);
+    if (typeof resolvedText === "string") scan(resolvedText);
+    if (item.kind === "highlight" && item.highlight?.image === true) {
+      if (typeof item.highlight.text === "string") scan(item.highlight.text);
+      else if (item.target?.uid) scan(blockResolve(item.target.uid));
+    }
+    if (Array.isArray(item.content)) {
+      for (const kid of item.content) scan(kid?.[":block/string"] ?? kid?.string ?? "");
+    }
+    return texts.join("\n");
+  };
   const ensureHay = () => {
-    if (!hay) hay = createHayIndex({ resolve: blockResolve });
+    if (!hay) hay = createHayIndex({ resolve: blockResolve, imageText: imageTextResolve });
     return hay;
+  };
+  const openBoardFind = () => {
+    hay?.refreshImages?.(board());
+    chrome.search.open();
   };
   const resetHayNests = () => {
     hayPlan = null;
@@ -9197,11 +9345,11 @@ function buildBoardView(onFail, {
       const ix = ensureHay();
       if (ix.ready()) searchMatches = ix.find(b, q);
       else {
-        searchMatches = findOnBoard(b, q, nestedBoards(b), blockResolve);
+        searchMatches = findOnBoard(b, q, nestedBoards(b), blockResolve, imageTextResolve);
         searchScans += 1;
       }
     } else {
-      searchMatches = findOnBoard(b, q, nestedBoards(b), blockResolve);
+      searchMatches = findOnBoard(b, q, nestedBoards(b), blockResolve, imageTextResolve);
       searchScans += 1;
     }
     paintSearch(b, searchMatches, q);
@@ -9210,6 +9358,7 @@ function buildBoardView(onFail, {
   const searchFilter = (text) => {
     const b = board();
     const q = String(text || "").trim().toLowerCase();
+    const starting = !searchQuery && Boolean(q);
     searchQuery = q;
     searchIndex = -1;
     setRootFlag("searching", Boolean(q));
@@ -9223,6 +9372,7 @@ function buildBoardView(onFail, {
     if (notedSpeedFlags().searchHay !== false && b) {
       const ix = ensureHay();
       if (ix.ready()) {
+        if (starting) ix.refreshImages(b);
         cancelSearchScan();
         searchMatches = ix.find(b, q);
         paintSearch(b, searchMatches, q);
@@ -9243,7 +9393,7 @@ function buildBoardView(onFail, {
       }
     }
     cancelSearchScan();
-    searchMatches = b ? findOnBoard(b, q, nestedBoards(b), blockResolve) : [];
+    searchMatches = b ? findOnBoard(b, q, nestedBoards(b), blockResolve, imageTextResolve) : [];
     searchScans += 1;
     paintSearch(b, searchMatches, q);
     return searchMatches.length;
@@ -9947,7 +10097,7 @@ function buildBoardView(onFail, {
     memoryLane: () => toggleMemoryLane(),
     openBlock: (uid) => host?.openBlock?.(uid),
     toast: (t) => chrome.toast.show(t),
-    openSearch: () => chrome.search.open(),
+    openSearch: () => openBoardFind(),
     toggleShortcuts: () => shortcutSheet.toggle(),
     openInfo: () => openInfo(),
     addInfoTab: (uid) => {
@@ -11314,7 +11464,7 @@ function buildBoardView(onFail, {
     if (findKey && findInSearch && root.contains?.(findInSearch)) {
       event.preventDefault();
       event.stopPropagation();
-      chrome.search.open();
+      openBoardFind();
       return;
     }
     const inputFocused = isTextEntryTarget(event.target) || isTextEntryTarget(doc.activeElement);

@@ -2,17 +2,22 @@ import { itemSig } from "./boardsnap.js";
 import { itemLabel, plainText } from "./schema.js";
 
 // One card's searchable text. Block-ref text comes from `resolve` (the idle build
-// calls it once and caches; a keystroke must not).
-function hayOf(item, resolve) {
+// calls it once and caches; a keystroke must not). `imageText` adds in-memory OCR text from the image index.
+function hayOf(item, resolve, imageText) {
   const bits = [item?.title, plainText(item?.string, 2000)];
+  let resolvedText = null;
   if (item?.kind === "block" && item.target?.uid) {
-    let text = null;
-    try { text = typeof resolve === "function" ? resolve(item.target.uid) : null; } catch { text = null; }
-    if (typeof text === "string") bits.push(plainText(text, 2000));
+    try { resolvedText = typeof resolve === "function" ? resolve(item.target.uid) : null; } catch { resolvedText = null; }
+    if (typeof resolvedText === "string") bits.push(plainText(resolvedText, 2000));
   }
   if (item?.kind === "image") bits.push(itemLabel(item));
   const kids = Array.isArray(item?.content) ? item.content : [];
   for (const kid of kids) bits.push(plainText(kid?.[":block/string"] ?? kid?.string ?? "", 500));
+  if (typeof imageText === "function") {
+    let picText = null;
+    try { picText = imageText(item, resolvedText); } catch { picText = null; }
+    if (typeof picText === "string" && picText) bits.push(picText);
+  }
   return bits.filter(Boolean).join("\n").toLowerCase();
 }
 
@@ -26,12 +31,12 @@ function edgeSig(edge) {
 
 // Hits on this board. `nested` is one level of child boards, each { parentUid, board }.
 // A nested hit focuses the card on this board that holds that child.
-export function findOnBoard(board, query, nested = [], resolve) {
+export function findOnBoard(board, query, nested = [], resolve, imageText) {
   const q = String(query || "").trim().toLowerCase();
   if (!q || !board?.items) return [];
   const hits = [];
   for (const item of board.items.values()) {
-    if (!hayOf(item, resolve).includes(q)) continue;
+    if (!hayOf(item, resolve, imageText).includes(q)) continue;
     hits.push({ uid: item.uid, focus: item.uid, kind: item.type === "section" ? "section" : "card" });
   }
   for (const edge of board.edges?.values?.() || []) {
@@ -41,7 +46,7 @@ export function findOnBoard(board, query, nested = [], resolve) {
   }
   for (const nest of nested || []) {
     if (!nest?.board || !nest.parentUid) continue;
-    for (const hit of findOnBoard(nest.board, query, [], resolve)) {
+    for (const hit of findOnBoard(nest.board, query, [], resolve, imageText)) {
       hits.push({ uid: hit.uid, focus: nest.parentUid, kind: "nested", via: nest.parentUid });
     }
   }
@@ -53,7 +58,7 @@ export const HAY_SLICE_MS = 8;
 
 const defaultNow = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
 
-export function createHayIndex({ resolve, now = defaultNow, sliceMs = HAY_SLICE_MS } = {}) {
+export function createHayIndex({ resolve, imageText, now = defaultNow, sliceMs = HAY_SLICE_MS } = {}) {
   const itemHay = new Map();
   const edgeHay = new Map();
   const nestHay = new Map();
@@ -94,14 +99,25 @@ export function createHayIndex({ resolve, now = defaultNow, sliceMs = HAY_SLICE_
     return out;
   }
 
+  function readImageText(item) {
+    if (typeof imageText !== "function") return "";
+    const resolved = item?.kind === "block" && item.target?.uid ? resolveOnce(item.target.uid) : null;
+    try {
+      const text = imageText(item, resolved);
+      return typeof text === "string" ? text : "";
+    } catch { return ""; }
+  }
+
   function writeItem(item) {
     if (!item?.uid) return;
     pending.delete(item.uid);
-    const sig = itemSig(item);
+    const picText = readImageText(item);
+    const baseSig = itemSig(item);
+    const sig = picText ? `${baseSig}\0${picText}` : baseSig;
     const prev = itemHay.get(item.uid);
     if (prev && prev.sig === sig) return;
     hayBuilds += 1;
-    itemHay.set(item.uid, { sig, hay: hayOf(item, resolveOnce) });
+    itemHay.set(item.uid, { sig, hay: hayOf(item, resolveOnce, picText ? () => picText : null) });
   }
 
   function writeEdge(edge) {
@@ -218,7 +234,10 @@ export function createHayIndex({ resolve, now = defaultNow, sliceMs = HAY_SLICE_
     if (nestStage === "key-items") {
       if (nestItemCursor < nestIds.length) {
         const item = nest.board.items.get(nestIds[nestItemCursor++]);
-        if (item) nestKeyBuf += `${item.uid}:${itemSig(item)}\n`;
+        if (item) {
+          const picText = readImageText(item);
+          nestKeyBuf += `${item.uid}:${itemSig(item)}${picText ? `\0${picText}` : ""}\n`;
+        }
         return;
       }
       nestStage = "key-edges";
@@ -246,7 +265,7 @@ export function createHayIndex({ resolve, now = defaultNow, sliceMs = HAY_SLICE_
         const item = nest.board.items.get(nestIds[nestItemCursor++]);
         if (item) {
           hayBuilds += 1;
-          nestRows.push({ uid: item.uid, hay: hayOf(item, resolveOnce) });
+          nestRows.push({ uid: item.uid, hay: hayOf(item, resolveOnce, imageText) });
         }
         return;
       }
@@ -376,12 +395,23 @@ export function createHayIndex({ resolve, now = defaultNow, sliceMs = HAY_SLICE_
     return hits;
   }
 
+  function refreshImages(board) {
+    if (typeof imageText !== "function") return;
+    const b = board || boardRef;
+    if (!b?.items) return;
+    for (const item of b.items.values()) {
+      if (!itemHay.has(item.uid)) continue;
+      writeItem(item);
+    }
+  }
+
   return {
     note,
     touch,
     step,
     find,
     ready,
+    refreshImages,
     blockText: resolveOnce,
     stats() {
       return { hayBuilds, resolveCalls, sliceCalls, lastSliceMs, lastSliceBuilds, ready: ready() };

@@ -410,40 +410,45 @@ test("image search obeys tag and days while dropping PDF figures, orphan keeps e
   assert.equal(imgRow.querySelectorAll(".pxd-panel__dot").length, 2);
   assert.ok(q(imgRow, ".pxd-panel__row-like"), "More like this button shown");
 
-  // Days filter in "created" mode (SF 4): meta filter active -> leaves pictures to host browse/librarySearch, skips searchImages.
+  // Days filter in "created" mode (WO-11): searchImages owns pictures with dayMode: "created", host skips image.
   const dayModeSel = f.root.querySelectorAll("select").find((n) => n.getAttribute("aria-label") === "Days count from");
   dayModeSel.value = "created";
   const beforeCreatedEmpty = imgCalls.length;
   await search(f, "");
-  assert.equal(imgCalls.length, beforeCreatedEmpty, "empty-box created days must not query searchImages by edit time");
-  assert.ok(browseCalls.at(-1).types.includes("image"), "filterBrowse keeps image in created dayMode");
+  assert.equal(imgCalls.length, beforeCreatedEmpty + 1, "empty-box created days routes pictures through searchImages");
+  assert.deepEqual(imgCalls.at(-1), { text: "", images: true, figures: false, pages: "", days: 7, dayMode: "created" });
+  assert.ok(!browseCalls.at(-1).types.includes("image"), "filterBrowse strips image in created dayMode");
   const beforeCreatedTyped = imgCalls.length;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeCreatedTyped, "typed created days must not query searchImages by edit time");
-  assert.ok(hostCalls.at(-1).types.includes("image"), "librarySearch keeps image in created dayMode");
+  assert.equal(imgCalls.length, beforeCreatedTyped + 1, "typed created days routes pictures through searchImages");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", days: 7, dayMode: "created" });
+  assert.ok(!hostCalls.at(-1).types.includes("image"), "librarySearch strips image in created dayMode");
   dayModeSel.value = "edited";
 
-  // Orphan filter (typed AND empty box): excludes images from searchImages, librarySearch, and filterBrowse.
+  // Orphan filter (WO-11, typed AND empty box): searchImages owns pictures with orphan: true; host strips image; figures off.
   q(f.root, ".pxd-panel__days").value = "";
   q(f.root, ".pxd-panel__orphan-box").checked = true;
   const beforeOrphan = imgCalls.length;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeOrphan);
+  assert.equal(imgCalls.length, beforeOrphan + 1);
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", orphan: true });
   assert.ok(!hostCalls.at(-1).types.includes("image"));
   await search(f, "");
-  assert.equal(imgCalls.length, beforeOrphan, "empty-box orphan must not call searchImages");
-  assert.ok(!browseCalls.at(-1).types.includes("image"), "empty-box orphan must strip image from filterBrowse");
+  assert.equal(imgCalls.length, beforeOrphan + 2, "empty-box orphan calls searchImages");
+  assert.deepEqual(imgCalls.at(-1), { text: "", images: true, figures: false, pages: "", orphan: true });
+  assert.ok(!browseCalls.at(-1).types.includes("image"), "empty-box orphan strips image from filterBrowse");
 
-  // Metadata filter (Under page): searchImages stays off (no PDF figures), librarySearch keeps "image" for meta filtering.
+  // Metadata filter (Under page): searchImages owns pictures with under: "Lab", figures stay off, librarySearch strips image.
   q(f.root, ".pxd-panel__orphan-box").checked = false;
   q(f.root, ".pxd-panel__more-under").value = "Lab";
   const beforeMeta = imgCalls.length;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeMeta);
-  assert.ok(hostCalls.at(-1).types.includes("image"));
+  assert.equal(imgCalls.length, beforeMeta + 1);
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", under: "Lab" });
+  assert.ok(!hostCalls.at(-1).types.includes("image"));
 });
 
-test("WO-9b MF2: empty-box days or orphan with only Image checked skips host.filterBrowse completely", async (t) => {
+test("WO-9b MF2 + WO-11: empty-box days or orphan with only Image checked skips host.filterBrowse and calls searchImages", async (t) => {
   const imgCalls = [];
   const browseCalls = [];
   const f = setup({
@@ -465,13 +470,14 @@ test("WO-9b MF2: empty-box days or orphan with only Image checked skips host.fil
   assert.deepEqual(imgCalls[0], { text: "", images: true, figures: false, pages: "", days: 14 });
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 1);
 
-  // Orphan filter with only Image checked -> both host.filterBrowse and searchImages skipped.
+  // Orphan filter with only Image checked -> host.filterBrowse skipped, searchImages runs with orphan: true.
   q(f.root, ".pxd-panel__days").value = "";
   q(f.root, ".pxd-panel__orphan-box").checked = true;
   await search(f, "");
   assert.equal(browseCalls.length, 0, "skip host.filterBrowse for image-only orphan");
-  assert.equal(imgCalls.length, 1, "skip searchImages for orphan");
-  assert.equal(f.root.querySelectorAll(".pxd-panel__row").length, 0);
+  assert.equal(imgCalls.length, 2, "orphan routes pictures through searchImages");
+  assert.deepEqual(imgCalls[1], { text: "", images: true, figures: false, pages: "", orphan: true });
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 1);
 });
 
 test("panel image rows show multi-image url/name, bare/link images, and block count badge", async (t) => {
@@ -1150,4 +1156,294 @@ test("WO-10c #1: an unsized picture row reads the thumbnail's natural size at cl
   thumbOf(rows[3], 99, 99);
   f.stub.dispatch(rows[3], "click");
   assert.deepEqual(besideCalls[3], ["((n4))", { w: 400, h: 600 }]);
+});
+
+test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unchanged DOM/scroll/active/hint, restores on diff, and never empties results", async (t) => {
+  const pending = [];
+  const manualTimers = {
+    later(fn, ms) {
+      const job = { fn, ms, cancelled: false };
+      pending.push(job);
+      return () => { job.cancelled = true; };
+    },
+    frame: () => () => {},
+  };
+  const flushTimers = async (ms = 300) => {
+    const due = pending.filter((j) => !j.cancelled && j.ms === ms);
+    due.forEach((j) => { j.cancelled = true; j.fn(); });
+    await tick(10);
+  };
+
+  // 1. Image-only checked: refreshSearch("pdf-text") x5 does not run search again; first row element is identical.
+  let imgSearchCalls = 0;
+  let hostSearchCalls = 0;
+  let currentImages = [
+    { uid: "i1", key: "https://x.test/a.png", url: "https://x.test/a.png", string: "![a](https://x.test/a.png)", name: "diagram a", pageTitle: "Notes", palette: [] },
+    { uid: "i2", key: "https://x.test/b.png", url: "https://x.test/b.png", string: "![b](https://x.test/b.png)", name: "diagram b", pageTitle: "Notes", palette: [] },
+  ];
+  const fImg = setup({
+    types: ["image"],
+    timers: manualTimers,
+    on: {
+      imageVectorsOn: () => false,
+      searchImages: async () => { imgSearchCalls += 1; return { images: currentImages.slice(), figures: [] }; },
+    },
+    host: {
+      librarySearch: () => { hostSearchCalls += 1; return { rows: [], queries: [] }; },
+    },
+  });
+  t.after(fImg.restore);
+  fImg.panel.open("search");
+  await search(fImg, "diagram");
+  assert.equal(imgSearchCalls, 1);
+  const firstRowBefore = q(fImg.root, ".pxd-panel__row");
+  assert.ok(firstRowBefore);
+  assert.ok(q(fImg.root, ".pxd-panel__img-hint"), "one-time hint shown on first word search");
+
+  // Select second row with keyboard and scroll down
+  const input = q(fImg.root, ".pxd-panel__input");
+  const results = q(fImg.root, ".pxd-panel__list");
+  fImg.stub.dispatch(input, "keydown", { key: "ArrowDown" });
+  fImg.stub.dispatch(input, "keydown", { key: "ArrowDown" });
+  results.scrollTop = 95;
+
+  for (let i = 0; i < 5; i += 1) fImg.panel.refreshSearch("pdf-text");
+  await flushTimers(300);
+  assert.equal(imgSearchCalls, 1, "pdf-text refresh must not trigger search with Image only");
+  assert.equal(hostSearchCalls, 0);
+  assert.equal(q(fImg.root, ".pxd-panel__row"), firstRowBefore, "same DOM element");
+  assert.equal(results.scrollTop, 95);
+  assert.ok(q(fImg.root, ".pxd-panel__img-hint"), "hint stays");
+
+  // Now simulate refreshSearch("pictures") with one MORE row: observe every replaceChildren / append length!
+  const lengths = [];
+  const origReplace = results.replaceChildren.bind(results);
+  results.replaceChildren = (...args) => { origReplace(...args); lengths.push(results.children.length); };
+  const origAppend = results.append.bind(results);
+  results.append = (...args) => { origAppend(...args); lengths.push(results.children.length); };
+
+  currentImages = [
+    ...currentImages,
+    { uid: "i3", key: "https://x.test/c.png", url: "https://x.test/c.png", string: "![c](https://x.test/c.png)", name: "diagram c", pageTitle: "Notes", palette: [] },
+  ];
+  fImg.panel.refreshSearch("pictures");
+  await flushTimers(300);
+  assert.equal(imgSearchCalls, 2);
+  assert.equal(results.querySelectorAll(".pxd-panel__row").length, 3, "new row added");
+  assert.equal(results.scrollTop, 95, "scrollTop restored on diff");
+  const activeAfter = results.querySelector(".pxd-panel__row--active");
+  assert.ok(activeAfter, "keyboard-active row restored by key");
+  assert.equal(activeAfter.dataset.string, "((i2))");
+  assert.ok(q(fImg.root, ".pxd-panel__img-hint"), "hint that was showing is shown again");
+  assert.ok(lengths.length > 0 && lengths.every((n) => n > 0), `refresh must never leave results empty: ${JSON.stringify(lengths)}`);
+
+  // 2. With PDF checked: unchanged refreshSearch("pdf-text") runs search, keeps exact same row element & scrollTop.
+  let pdfHostCalls = 0;
+  let pdfRows = [{ url: "https://x.test/a.pdf", page: 2, title: "Paper A", snippet: { before: "a ", hit: "diagram", after: " b" } }];
+  const fPdf = setup({
+    types: ["pdf"],
+    timers: manualTimers,
+    on: {
+      searchPdfText: () => pdfRows.slice(),
+      searchParts: async () => [],
+    },
+    host: {
+      librarySearch: () => {
+        pdfHostCalls += 1;
+        return { rows: [{ string: "((p1))", text: "Paper A", kind: "pdf", label: "in Notes", url: "https://x.test/a.pdf" }], queries: [] };
+      },
+    },
+  });
+  t.after(fPdf.restore);
+  fPdf.panel.open("search");
+  await search(fPdf, "diagram");
+  assert.equal(pdfHostCalls, 1);
+  const pdfResults = q(fPdf.root, ".pxd-panel__list");
+  const pdfFirstBefore = q(fPdf.root, ".pxd-panel__row");
+  pdfResults.scrollTop = 140;
+
+  fPdf.panel.refreshSearch("pdf-text");
+  fPdf.panel.refreshSearch("pdf-text"); // coalesces within 300ms
+  await flushTimers(300);
+  assert.equal(pdfHostCalls, 2, "search runs once after coalesced pdf-text refresh");
+  assert.equal(q(fPdf.root, ".pxd-panel__row"), pdfFirstBefore, "unchanged result keeps exact same row element");
+  assert.equal(pdfResults.scrollTop, 140, "scrollTop kept on unchanged refresh");
+
+  // With one more PDF hit: list updates, scrollTop restored (and clamped if scrollHeight shrinks), never empty.
+  const pdfLengths = [];
+  const origPdfReplace = pdfResults.replaceChildren.bind(pdfResults);
+  pdfResults.replaceChildren = (...args) => { origPdfReplace(...args); pdfLengths.push(pdfResults.children.length); };
+  const origPdfAppend = pdfResults.append.bind(pdfResults);
+  pdfResults.append = (...args) => { origPdfAppend(...args); pdfLengths.push(pdfResults.children.length); };
+  pdfRows = [
+    ...pdfRows,
+    { url: "https://x.test/b.pdf", page: 5, title: "Paper B", snippet: { before: "c ", hit: "diagram", after: " d" } },
+  ];
+  fPdf.panel.refreshSearch("pdf-text");
+  await flushTimers(300);
+  assert.equal(pdfHostCalls, 3);
+  assert.equal(pdfResults.querySelectorAll(".pxd-panel__row--pdftext").length, 2, "new PDF hit shown");
+  assert.equal(pdfResults.scrollTop, 140, "scrollTop restored on diff");
+  assert.ok(pdfLengths.length > 0 && pdfLengths.every((n) => n > 0), `PDF refresh must never leave results empty: ${JSON.stringify(pdfLengths)}`);
+});
+
+test("WO-11 Item 1: Not on any board, Under page, Created by, Has linked references (alone & combined) route pictures to searchImages; Parsed PDFs drops pictures; figures stay off", async (t) => {
+  const imgCalls = [];
+  const hostCalls = [];
+  const browseCalls = [];
+  const richImg = { ...IMG, key: "https://x.test/chart.png", url: "https://x.test/chart.png", name: "chart" };
+  const f = setup({
+    types: ["image", "figure", "page"],
+    on: {
+      userNames: () => ["Ann", "Bo"],
+      searchImages: async (query) => { imgCalls.push(query); return { images: [richImg], figures: query.figures ? [FIG] : [] }; },
+      searchParts: async () => [],
+    },
+    host: {
+      librarySearch: (filter) => { hostCalls.push(filter); return { rows: [], queries: [] }; },
+      filterBrowse: (filter) => { browseCalls.push(filter); return { rows: [], queries: [] }; },
+    },
+  });
+  t.after(f.restore);
+
+  // Open More so user names populate into Created by select
+  f.stub.dispatch(q(f.root, ".pxd-panel__more-btn"), "click");
+  const byAria = (label) => [...f.root.querySelectorAll("input, select")].find((n) => n.getAttribute("aria-label") === label);
+  const orphanBox = q(f.root, ".pxd-panel__orphan-box");
+  const underInput = q(f.root, ".pxd-panel__more-under");
+  const createdBySel = byAria("Created by");
+  const refsBox = byAria("Has linked references");
+  const parsedBox = byAria("Parsed PDFs only");
+  const highlightsBox = byAria("PDFs with highlights");
+
+  const assertPictureRow = (msg) => {
+    const row = q(f.root, ".pxd-panel__row--image");
+    assert.ok(row, `${msg}: picture row must render`);
+    assert.ok(q(row, ".pxd-panel__thumb"), `${msg}: thumbnail must render`);
+    assert.ok(q(row, ".pxd-panel__row-like"), `${msg}: More like this button must render`);
+    assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 0, `${msg}: figures must stay off under block/board filter`);
+  };
+
+  // Each filter alone (typed)
+  orphanBox.checked = true;
+  await search(f, "chart");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", orphan: true });
+  assertPictureRow("Not on any board");
+  orphanBox.checked = false;
+
+  underInput.value = "Lab";
+  await search(f, "chart");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", under: "Lab" });
+  assertPictureRow("Under page");
+  underInput.value = "";
+
+  createdBySel.value = "Ann";
+  await search(f, "chart");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", createdBy: "Ann" });
+  assertPictureRow("Created by");
+  createdBySel.value = "";
+
+  refsBox.checked = true;
+  await search(f, "chart");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", refs: true });
+  assertPictureRow("Has linked references");
+
+  // Two together (Not on any board + Under page) typed AND empty box
+  refsBox.checked = false;
+  orphanBox.checked = true;
+  underInput.value = "Lab";
+  await search(f, "chart");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: true, figures: false, pages: "", orphan: true, under: "Lab" });
+  assertPictureRow("orphan + under typed");
+  assert.ok(!hostCalls.at(-1).types.includes("image"));
+
+  await search(f, "");
+  assert.deepEqual(imgCalls.at(-1), { text: "", images: true, figures: false, pages: "", orphan: true, under: "Lab" });
+  assertPictureRow("orphan + under empty box");
+  assert.ok(!browseCalls.at(-1).types.includes("image"));
+
+  // Parsed PDFs only and Has highlights: no picture rows, searchImages skipped for graph images.
+  orphanBox.checked = false;
+  underInput.value = "";
+  parsedBox.checked = true;
+  const beforeParsed = imgCalls.length;
+  await search(f, "chart");
+  assert.equal(imgCalls.length, beforeParsed, "Parsed PDFs only must not call searchImages");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 0);
+  parsedBox.checked = false;
+
+  highlightsBox.checked = true;
+  await search(f, "chart");
+  assert.equal(imgCalls.length, beforeParsed, "Has highlights must not call searchImages");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 0);
+});
+
+test("WO-11 Items 2 & 3: -word drops non-image rows in panel with positive words sent to host; text:word skips non-image searches", async (t) => {
+  const hostCalls = [];
+  const partsCalls = [];
+  const pdfTextCalls = [];
+  const imgCalls = [];
+  const f = setup({
+    types: ["page", "block", "pdf", "paragraph", "image", "figure"],
+    on: {
+      searchImages: async (query) => {
+        imgCalls.push(query);
+        return { images: [{ ...IMG, key: "u1", url: "https://x.test/chart.png", name: "chart" }], figures: [] };
+      },
+      searchParts: async (query) => {
+        partsCalls.push(query);
+        return [
+          { kind: "paragraph", page: 1, text: "Final chart results", docTitle: "Paper", blockId: "p1", sha256: "s1" },
+          { kind: "paragraph", page: 2, text: "Draft chart notes", docTitle: "Paper", blockId: "p2", sha256: "s1" },
+        ];
+      },
+      searchPdfText: (query) => {
+        pdfTextCalls.push(query);
+        return [
+          { url: "https://x.test/good.pdf", page: 3, title: "Clean Report", snippet: { before: "", hit: "chart", after: " summary" } },
+          { url: "https://x.test/bad.pdf", page: 4, title: "Draft Report", snippet: { before: "", hit: "chart", after: " rough" } },
+        ];
+      },
+    },
+    host: {
+      librarySearch: (filter) => {
+        hostCalls.push(filter);
+        return {
+          rows: [
+            { string: "[[Clean Chart]]", text: "Clean Chart", kind: "page", label: "page" },
+            { string: "[[Draft Chart]]", text: "Draft Chart", kind: "page", label: "page" },
+            { string: "((b1))", text: "chart overview", kind: "block", label: "in Ops" },
+            { string: "((b2))", text: "chart draft version", kind: "block", label: "in Ops" },
+          ],
+          queries: [],
+        };
+      },
+    },
+  });
+  t.after(f.restore);
+
+  await search(f, "chart -draft");
+  assert.equal(hostCalls.at(-1).text, "chart", "positive words only go to librarySearch");
+  assert.equal(partsCalls.at(-1).text, "chart", "positive words only go to searchParts");
+  assert.equal(pdfTextCalls.at(-1).text, "chart", "positive words only go to searchPdfText");
+  assert.equal(imgCalls.at(-1).text, "chart -draft", "full query goes to searchImages");
+
+  const cardTexts = [...f.root.querySelectorAll(".pxd-panel__row")]
+    .filter((r) => !r.classList.contains("pxd-panel__row--image") && !r.classList.contains("pxd-panel__row--part") && !r.classList.contains("pxd-panel__row--pdftext"))
+    .map((r) => r.textContent);
+  assert.equal(cardTexts.some((s) => /draft/i.test(s)), false, "excluded page and block rows dropped");
+  assert.equal(cardTexts.length, 2, "clean page and block kept");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1, "excluded part dropped");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--pdftext").length, 1, "excluded pdf text hit dropped");
+
+  // Query made only of text: tokens skips librarySearch, searchParts, and searchPdfText — returns pictures & figures only.
+  const beforeHost = hostCalls.length;
+  const beforeParts = partsCalls.length;
+  const beforePdfText = pdfTextCalls.length;
+  await search(f, "text:cusum");
+  assert.equal(hostCalls.length, beforeHost, "text:-only query skips librarySearch");
+  assert.equal(partsCalls.length, beforeParts, "text:-only query skips searchParts");
+  assert.equal(pdfTextCalls.length, beforePdfText, "text:-only query skips searchPdfText");
+  assert.equal(imgCalls.at(-1).text, "text:cusum");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 1);
 });

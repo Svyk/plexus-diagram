@@ -503,3 +503,77 @@ test("WO-10c #2: Roam upload ids and Twitter media ids are recognised by host", 
   assert.equal(got.get("r2").name, "Validation Notes");
   assert.equal(blockDisplay(`![](${fb("OH_2lplcZU", "jpg")})`, "image", { pageTitle: "Lab Results" }).text, "Lab Results");
 });
+
+test("WO-11: collectImageBlocks keeps all holding blocks newest-first; host.imageBlockDetails reads meta and onBoard without evicting metaCache", () => {
+  const url = "https://x.test/multi.png";
+  const collected = collectImageBlocks([
+    ["b-old", `![old](${url})`, "Lab", 1000],
+    ["b-new", `![](${url})`, "Daily", 2000],
+    ["b-new", `![twice](${url})`, "Daily", 2000],
+  ]);
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].count, 2);
+  assert.deepEqual(collected[0].blocks.map((b) => [b.uid, b.pageTitle, b.edited]), [
+    ["b-new", "Daily", 2000],
+    ["b-old", "Lab", 1000],
+  ]);
+
+  // host.imageBlockDetails returns meta and onBoard without evicting metaCache entries used by librarySearch sorts.
+  const pullCalls = [];
+  const qCalls = [];
+  const byUid = new Map();
+  byUid.set("sort-keep", { ":db/id": 1, ":block/uid": "sort-keep", ":create/time": 500, ":edit/time": 900, ":block/string": "sort target" });
+  const picUids = [];
+  for (let i = 0; i < 2100; i += 1) {
+    const uid = `pic-${i}`;
+    picUids.push(uid);
+    byUid.set(uid, {
+      ":db/id": 100 + i,
+      ":block/uid": uid,
+      ":create/time": 1000 + i,
+      ":edit/time": 2000 + i,
+      ":create/user": { ":user/display-name": i % 2 === 0 ? "Ann" : "Bo" },
+      ":edit/user": { ":user/display-name": "Ann" },
+      ":block/children": i === 0 ? [{ ":db/id": 9999 }] : [],
+    });
+  }
+  const host = createHost({
+    api: {
+      data: {
+        pull_many(pattern, eids) {
+          pullCalls.push(eids.map((e) => e[1]));
+          return eids.map(([, u]) => byUid.get(u) || null);
+        },
+        q(query, ...args) {
+          qCalls.push(query);
+          if (query.includes("(count ?r)")) return [[100, 3]];
+          if (query.includes("[?b :block/parents ?d]")) return [["pic-0"]];
+          if (query.includes("[?card :block/refs ?b]")) return [["pic-1"]];
+          if (query.includes("[?p :node/title ?t]") && query.includes("[(re-find ?re ?t)]")) return [["Sort Keep", "sort-keep", 900]];
+          return [];
+        },
+      },
+    },
+  });
+
+  // Warm metaCache with "sort-keep" via librarySearch with a sort.
+  host.librarySearch({ text: "sort", types: ["page"] }, 10, { sort: "edited" });
+  const pullsBeforeDetails = pullCalls.length;
+  assert.equal(pullsBeforeDetails, 1);
+
+  // Read details for 2,100 picture blocks (> META_MAX = 2,000) + onBoard state.
+  const details = host.imageBlockDetails(picUids, { meta: true, onBoard: true });
+  assert.equal(details.meta.size, 2100);
+  assert.equal(details.meta.get("pic-0").createdBy, "Ann");
+  assert.equal(details.meta.get("pic-0").refs, 3);
+  assert.equal(details.meta.get("pic-0").children, 1);
+  assert.equal(details.meta.get("pic-1").createdBy, "Bo");
+  assert.equal(details.onBoard.has("pic-0"), true, "direct card under diagram");
+  assert.equal(details.onBoard.has("pic-1"), true, "ref card under diagram");
+  assert.equal(details.onBoard.has("pic-2"), false);
+
+  // Shared metaCache must NOT have been evicted by the 2,100 picture blocks.
+  const pullsAfterDetails = pullCalls.length;
+  host.librarySearch({ text: "sort", types: ["page"] }, 10, { sort: "edited" });
+  assert.equal(pullCalls.length, pullsAfterDetails, "metaCache entry survived imageBlockDetails over > META_MAX blocks");
+});

@@ -294,3 +294,13 @@ test("WO-11 filterImageItems: multi-block narrowing, Not on any board, On this b
   assert.deepEqual(filterImageItems([shared, solo], { parsed: true }), []);
   assert.deepEqual(filterImageItems([shared, solo], { highlights: true }), []);
 });
+
+test("WO-11b: figure word search ignores the document title; exclusions still read it", () => {
+  const items = [
+    { kind: "figure", key: "f1", hay: "growth curve", docTitle: "Salmonella in dry foods" },
+    { kind: "figure", key: "f2", hay: "salmonella counts", docTitle: "Other paper" },
+  ];
+  const records = new Map();
+  assert.deepEqual(searchImages(items, records, { text: "salmonella" }).map((r) => r.key), ["f2"]);
+  assert.deepEqual(searchImages(items, records, { text: "curve -salmonella" }).map((r) => r.key), []);
+});

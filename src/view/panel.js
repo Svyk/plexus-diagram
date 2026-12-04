@@ -643,7 +643,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const maxScroll = Number.isFinite(sh) && Number.isFinite(ch) && sh > 0 ? Math.max(0, sh - ch) : prevScroll;
     results.scrollTop = Math.max(0, Math.min(prevScroll, maxScroll));
     if (prevActiveKey) {
-      const match = results.querySelectorAll(".pxd-panel__row").find((n) => rowKeys.get(n) === prevActiveKey) || null;
+      const match = [...results.querySelectorAll(".pxd-panel__row")].find((n) => rowKeys.get(n) === prevActiveKey) || null;
       activeRow = match;
       if (activeRow) {
         activeRow.classList.add("pxd-panel__row--active");
@@ -1246,7 +1246,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const oldSem = [...results.querySelectorAll('[data-img-sem="1"]')];
     if (!fresh.length) {
       if (!oldSem.length) return;
-      const nonSemRows = results.querySelectorAll(".pxd-panel__row").filter((n) => !(n.dataset?.imgSem || n.getAttribute?.("data-img-sem")));
+      const nonSemRows = [...results.querySelectorAll(".pxd-panel__row")].filter((n) => !(n.dataset?.imgSem || n.getAttribute?.("data-img-sem")));
       if (!nonSemRows.length) el("div", "pxd-panel__empty", results, "No matches");
       for (const n of oldSem) { releaseRowThumb(n); n.remove(); }
       shownImgSemKeys = [];

@@ -3,7 +3,19 @@
 // events so the board underneath never reacts.
 
 import { boardPreview } from "../model/board.js";
+import { isEncUrl, pictureOf } from "../model/board-pictures.js";
 import { quickLookTitle, startPage } from "../model/card-face.js";
+import {
+  KEY_ZOOM_STEP,
+  canPan,
+  clampPan,
+  fitView,
+  panBy,
+  pictureTransform,
+  toggleFitActual,
+  wheelZoomFactor,
+  zoomAt,
+} from "../model/picture-view.js";
 import { flipStep } from "./pdf-flip.js";
 import { detectPdfjs, firstPageAllowed } from "./pdf-first-page.js";
 
@@ -21,6 +33,7 @@ const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
 export function createQuickLook({ doc = globalThis.document, root, host, timers, on = {}, win = doc?.defaultView || null, pdfLib = null } = {}) {
   let node = null;
   let pdfOff = null;
+  let imageOff = null;
   let roots = [];
   let current = null;
   let cancelPending = null;
@@ -68,6 +81,8 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     if (!node) return false;
     try { pdfOff?.(); } catch { /* already closed */ }
     pdfOff = null;
+    try { imageOff?.(); } catch { /* already closed */ }
+    imageOff = null;
     cancelPending?.();
     cancelPending = null;
     unmountRoots();
@@ -198,7 +213,436 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     return true;
   };
 
-  const fill = (body, item) => {
+  const fillImage = (body, item, pic, headEls) => {
+    const { head, titleEl, dimsEl } = headEls;
+    let refsEl = headEls.refsEl;
+    let rawList = [];
+    try { rawList = on.pictures?.() || []; } catch { rawList = []; }
+    let list = Array.isArray(rawList) ? rawList.filter((p) => p && typeof p.url === "string" && p.url) : [];
+    let index = list.findIndex((p) => p.uid === pic.uid);
+    if (index < 0) {
+      list = [pic];
+      index = 0;
+    }
+    node.classList.add("pxd-quicklook--image");
+    const stage = el("div", "pxd-ql__image", body);
+    const foot = el("div", "pxd-ql__foot", node);
+    foot.hidden = true;
+    foot.setAttribute("hidden", "");
+
+    let pill = null;
+    let prev = null;
+    let next = null;
+    let pages = null;
+    if (list.length > 1) {
+      pill = el("div", "pxd-ql__pill", node);
+      pill.setAttribute("role", "toolbar");
+      pill.setAttribute("aria-label", "Pictures");
+      prev = el("button", "pxd-ql__step", pill, "‹");
+      prev.type = "button";
+      prev.setAttribute("aria-label", "Previous picture");
+      pages = el("span", "pxd-ql__pages", pill, "");
+      next = el("button", "pxd-ql__step", pill, "›");
+      next.type = "button";
+      next.setAttribute("aria-label", "Next picture");
+    }
+
+    let live = true;
+    let seq = 0;
+    let objectUrl = null;
+    let loadedBlob = null;
+    let imgEl = null;
+    let imgSize = null;
+    let viewState = null;
+    let drag = null;
+    const viewOffs = [];
+    const imgOffs = [];
+    const footOffs = [];
+    const dragOffs = [];
+
+    const clearList = (arr) => arr.splice(0).forEach((off) => off());
+    const track = (arr, target, type, fn, opts) => {
+      target.addEventListener(type, fn, opts);
+      arr.push(() => target.removeEventListener(type, fn, opts));
+    };
+    const urlApi = () => win?.URL || globalThis.URL;
+    const navApi = () => win?.navigator || globalThis.navigator;
+    const revokeObjectUrl = () => {
+      if (!objectUrl) return;
+      try { urlApi()?.revokeObjectURL?.(objectUrl); } catch { /* gone */ }
+      objectUrl = null;
+    };
+    const endDrag = () => {
+      drag = null;
+      stage.classList.remove("pxd-ql__image--dragging");
+      clearList(dragOffs);
+    };
+    const stageSize = () => {
+      const r = stage.getBoundingClientRect?.();
+      const w = Number(r?.width) || Number(stage.clientWidth) || Math.round((Number(root?.clientWidth) || 800) * 0.9);
+      const h = Number(r?.height) || Number(stage.clientHeight) || Math.round((Number(root?.clientHeight) || 600) * 0.9);
+      return { width: Math.max(1, w), height: Math.max(1, h) };
+    };
+    const stagePoint = (event) => {
+      const r = stage.getBoundingClientRect?.() || { left: 0, top: 0 };
+      const sz = stageSize();
+      const cx = Number(event?.clientX);
+      const cy = Number(event?.clientY);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return { x: sz.width / 2, y: sz.height / 2 };
+      return { x: cx - (Number(r.left) || 0), y: cy - (Number(r.top) || 0) };
+    };
+    const applyTransform = () => {
+      if (!imgEl || !viewState || !imgSize) return;
+      imgEl.style.transform = pictureTransform(viewState);
+      stage.classList.toggle("pxd-ql__image--pan", canPan(viewState, imgSize, stageSize()));
+    };
+    const paintPill = () => {
+      if (!pill) return;
+      pages.textContent = `${index + 1} / ${list.length}`;
+      prev.disabled = index <= 0;
+      next.disabled = index >= list.length - 1;
+    };
+    const updateRefs = (entry) => {
+      const targetItem = entry.uid === item.uid ? item : on.itemOf?.(entry.uid) || null;
+      let refs = null;
+      if (targetItem) {
+        try { refs = on.getRefCount?.(targetItem); } catch { refs = null; }
+      }
+      if (typeof refs === "number" && refs > 0) {
+        if (!refsEl) refsEl = el("span", "pxd-ql__refs", head, String(refs));
+        else refsEl.textContent = String(refs);
+      } else if (refsEl) {
+        refsEl.remove();
+        refsEl = null;
+      }
+    };
+    const copyText = async (text, toastMsg) => {
+      const clip = navApi()?.clipboard;
+      if (typeof clip?.writeText !== "function") return false;
+      try {
+        await clip.writeText(text);
+        on.toast?.(toastMsg);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const canvasToPng = (canvas) => new Promise((resolve, reject) => {
+      if (typeof canvas?.toBlob !== "function") { reject(new Error("no toBlob")); return; }
+      canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("toBlob failed"))), "image/png");
+    });
+    const toPngBlob = async (blob) => {
+      if (String(blob?.type || "").toLowerCase() === "image/png") return blob;
+      const decode = win?.createImageBitmap || globalThis.createImageBitmap;
+      if (typeof decode === "function") {
+        const bmp = await decode(blob);
+        try {
+          const w = Number(bmp?.width) || 0;
+          const h = Number(bmp?.height) || 0;
+          if (!w || !h) throw new Error("empty bitmap");
+          const canvas = doc.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("no 2d context");
+          ctx.drawImage(bmp, 0, 0);
+          return await canvasToPng(canvas);
+        } finally {
+          try { bmp?.close?.(); } catch { /* done */ }
+        }
+      }
+      if (imgEl && Number(imgEl.naturalWidth) > 0 && Number(imgEl.naturalHeight) > 0) {
+        const canvas = doc.createElement("canvas");
+        canvas.width = Number(imgEl.naturalWidth);
+        canvas.height = Number(imgEl.naturalHeight);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("no 2d context");
+        ctx.drawImage(imgEl, 0, 0);
+        return await canvasToPng(canvas);
+      }
+      throw new Error("cannot decode image");
+    };
+    const copyImage = async (url, cachedBlob) => {
+      try {
+        const clip = navApi()?.clipboard;
+        const Item = win?.ClipboardItem || globalThis.ClipboardItem;
+        if (typeof clip?.write !== "function" || typeof Item !== "function") {
+          throw new Error("no image clipboard");
+        }
+        let blob = null;
+        if (isEncUrl(url)) {
+          blob = cachedBlob || (typeof host?.getFile === "function" ? await host.getFile(url) : null);
+        } else {
+          const fetchFn = win?.fetch || globalThis.fetch;
+          if (typeof fetchFn !== "function") throw new Error("no fetch");
+          const res = await fetchFn(url, { mode: "cors" });
+          if (!res?.ok) throw new Error("fetch failed");
+          blob = await res.blob();
+        }
+        if (!blob) throw new Error("no bytes");
+        const png = await toPngBlob(blob);
+        await clip.write([new Item({ "image/png": png })]);
+        on.toast?.("Copied image");
+        return true;
+      } catch {
+        on.toast?.("Could not copy this picture");
+        return false;
+      }
+    };
+    const renderFoot = (entry, record) => {
+      clearList(footOffs);
+      foot.replaceChildren();
+      const okRecord = record && typeof record === "object" && !record.failed ? record : null;
+      const rawPalette = Array.isArray(okRecord?.palette) ? okRecord.palette : [];
+      const hexes = [];
+      for (const p of rawPalette) {
+        const hex = typeof p === "string" ? p.trim() : typeof p?.hex === "string" ? p.hex.trim() : "";
+        if (hex && !hexes.includes(hex)) hexes.push(hex);
+        if (hexes.length >= 5) break;
+      }
+      if (hexes.length) {
+        const wrap = el("div", "pxd-ql__swatches", foot);
+        for (const hex of hexes) {
+          const sw = el("button", "pxd-ql__swatch", wrap);
+          sw.type = "button";
+          sw.style.background = hex;
+          sw.setAttribute("data-hex", hex);
+          sw.setAttribute("title", hex);
+          sw.setAttribute("aria-label", `Copy ${hex}`);
+          track(footOffs, sw, "click", (event) => {
+            event.stopPropagation?.();
+            void copyText(hex, `Copied ${hex}`);
+          });
+        }
+      }
+      const actions = el("div", "pxd-ql__actions", foot);
+      const text = typeof okRecord?.text === "string" && okRecord.text.trim() ? okRecord.text : "";
+      if (text) {
+        const textBtn = el("button", "pxd-btn pxd-ql__copy-text", actions, "Copy text");
+        textBtn.type = "button";
+        track(footOffs, textBtn, "click", (event) => {
+          event.stopPropagation?.();
+          void copyText(text, "Copied text");
+        });
+      }
+      const imgBtn = el("button", "pxd-btn pxd-ql__copy-image", actions, "Copy image");
+      imgBtn.type = "button";
+      track(footOffs, imgBtn, "click", (event) => {
+        event.stopPropagation?.();
+        void copyImage(entry.url, entry.url === list[index]?.url ? loadedBlob : null);
+      });
+      const hasContent = foot.childElementCount > 0;
+      foot.hidden = !hasContent;
+      if (hasContent) foot.removeAttribute("hidden");
+      else foot.setAttribute("hidden", "");
+    };
+    const fallback = (entry) => {
+      if (!live) return;
+      try { imageOff?.(); } catch { /* already closed */ }
+      imageOff = null;
+      stage.remove();
+      foot.remove();
+      pill?.remove();
+      dimsEl?.remove();
+      node?.classList.remove("pxd-quicklook--image");
+      const targetItem = (entry.uid === item.uid ? item : on.itemOf?.(entry.uid))
+        || { uid: entry.uid, kind: "image", type: "card", string: `![${entry.name}](${entry.url})`, content: [], target: { kind: "self", uid: entry.uid } };
+      if (node && current === item) fillRoam(body, targetItem);
+    };
+    const show = (nextIndex) => {
+      index = nextIndex;
+      const mine = ++seq;
+      const entry = list[index];
+      endDrag();
+      clearList(imgOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+      stage.classList.remove("pxd-ql__image--pan");
+      stage.replaceChildren();
+      titleEl.textContent = entry.name || "Image";
+      dimsEl.textContent = "";
+      dimsEl.hidden = true;
+      dimsEl.setAttribute("hidden", "");
+      updateRefs(entry);
+      paintPill();
+      renderFoot(entry, null);
+      if (typeof on.imageInfo === "function") {
+        Promise.resolve()
+          .then(() => on.imageInfo(entry.url))
+          .then((rec) => {
+            if (!live || mine !== seq) return;
+            if (rec) renderFoot(entry, rec);
+          })
+          .catch(() => {});
+      }
+      const mountImg = (src) => {
+        if (!live || mine !== seq) return;
+        const img = doc.createElement("img");
+        img.className = "pxd-ql__img";
+        img.alt = entry.name || "";
+        img.draggable = false;
+        img.style.visibility = "hidden";
+        imgEl = img;
+        const onLoad = () => {
+          if (!live || mine !== seq) return;
+          const w = Number(img.naturalWidth) || 0;
+          const h = Number(img.naturalHeight) || 0;
+          if (w > 0 && h > 0) {
+            dimsEl.textContent = `${w} \u00d7 ${h}`;
+            dimsEl.hidden = false;
+            dimsEl.removeAttribute("hidden");
+            imgSize = { width: w, height: h };
+            viewState = fitView(imgSize, stageSize());
+            applyTransform();
+          }
+          img.style.visibility = "";
+        };
+        const onError = () => {
+          if (!live || mine !== seq) return;
+          fallback(entry);
+        };
+        track(imgOffs, img, "load", onLoad);
+        track(imgOffs, img, "error", onError);
+        img.src = src;
+        img.setAttribute("src", src);
+        stage.append(img);
+        if (img.complete && Number(img.naturalWidth) > 0 && Number(img.naturalHeight) > 0) onLoad();
+      };
+      if (isEncUrl(entry.url)) {
+        if (typeof host?.getFile !== "function") {
+          fallback(entry);
+          return;
+        }
+        Promise.resolve()
+          .then(() => host.getFile(entry.url))
+          .then((file) => {
+            if (!live || mine !== seq) return;
+            if (!file) { fallback(entry); return; }
+            const objUrl = urlApi()?.createObjectURL?.(file);
+            if (!objUrl) { fallback(entry); return; }
+            objectUrl = objUrl;
+            loadedBlob = file;
+            mountImg(objUrl);
+          })
+          .catch(() => {
+            if (!live || mine !== seq) return;
+            fallback(entry);
+          });
+      } else {
+        mountImg(entry.url);
+      }
+    };
+    const step = (delta) => {
+      const to = index + delta;
+      if (to < 0 || to >= list.length) return false;
+      show(to);
+      return true;
+    };
+
+    const pointerTarget = win || doc;
+    track(viewOffs, stage, "wheel", (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!viewState || !imgSize) return;
+      const factor = wheelZoomFactor(event.deltaY, Boolean(event.ctrlKey));
+      viewState = zoomAt(viewState, viewState.scale * factor, stagePoint(event), imgSize, stageSize());
+      applyTransform();
+    }, { passive: false });
+    track(viewOffs, stage, "dblclick", (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!viewState || !imgSize) return;
+      viewState = toggleFitActual(viewState, stagePoint(event), imgSize, stageSize());
+      applyTransform();
+    });
+    track(viewOffs, stage, "pointerdown", (event) => {
+      if (event.button != null && event.button !== 0) return;
+      if (!viewState || !imgSize || !canPan(viewState, imgSize, stageSize())) return;
+      event.preventDefault?.();
+      endDrag();
+      drag = { id: event.pointerId, lastX: Number(event.clientX) || 0, lastY: Number(event.clientY) || 0 };
+      stage.classList.add("pxd-ql__image--dragging");
+      track(dragOffs, pointerTarget, "pointermove", (moveEv) => {
+        if (!drag) return;
+        if (drag.id != null && moveEv.pointerId != null && moveEv.pointerId !== drag.id) return;
+        const cx = Number(moveEv.clientX) || 0;
+        const cy = Number(moveEv.clientY) || 0;
+        const dx = cx - drag.lastX;
+        const dy = cy - drag.lastY;
+        drag.lastX = cx;
+        drag.lastY = cy;
+        viewState = panBy(viewState, dx, dy, imgSize, stageSize());
+        applyTransform();
+      });
+      track(dragOffs, pointerTarget, "pointerup", endDrag);
+      track(dragOffs, pointerTarget, "pointercancel", endDrag);
+    });
+    if (pill) {
+      for (const [button, delta] of [[prev, -1], [next, 1]]) {
+        track(viewOffs, button, "click", (event) => { event.stopPropagation?.(); step(delta); });
+      }
+    }
+    const keyTarget = win || doc;
+    track(viewOffs, keyTarget, "keydown", (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (list.length > 1) {
+          step(event.key === "ArrowLeft" ? -1 : 1);
+          event.preventDefault?.();
+          event.stopPropagation?.();
+        }
+        return;
+      }
+      if (!viewState || !imgSize) return;
+      const sz = stageSize();
+      const mid = { x: sz.width / 2, y: sz.height / 2 };
+      if (event.key === "+" || event.key === "=") {
+        viewState = zoomAt(viewState, viewState.scale * KEY_ZOOM_STEP, mid, imgSize, sz);
+        applyTransform();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      } else if (event.key === "-" || event.key === "_") {
+        viewState = zoomAt(viewState, viewState.scale / KEY_ZOOM_STEP, mid, imgSize, sz);
+        applyTransform();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      } else if (event.key === "0") {
+        viewState = fitView(imgSize, sz);
+        applyTransform();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
+    }, true);
+    if (win) {
+      track(viewOffs, win, "resize", () => {
+        if (!viewState || !imgSize) return;
+        viewState = clampPan(viewState, imgSize, stageSize());
+        applyTransform();
+      });
+    }
+
+    imageOff = () => {
+      live = false;
+      endDrag();
+      clearList(imgOffs);
+      clearList(footOffs);
+      clearList(viewOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+    };
+
+    show(index);
+    return true;
+  };
+
+  const fill = (body, item, pic, headEls) => {
+    if (pic && fillImage(body, item, pic, headEls)) return;
     if (item.kind === "pdf" && fillPdf(body, item, () => { if (node && current === item) fillRoam(body, item); })) return;
     fillRoam(body, item);
   };
@@ -251,14 +695,17 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
     const head = el("div", "pxd-ql__head", node);
+    const pic = pictureOf(item, (uid) => host?.blockString?.(uid));
     let shown = "";
-    try { shown = item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
-    el("div", "pxd-ql__title", head, item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));
+    try { shown = !pic && item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
+    const titleEl = el("div", "pxd-ql__title", head, pic ? pic.name : item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));
+    const dimsEl = pic ? el("span", "pxd-ql__dims", head, "") : null;
+    if (dimsEl) { dimsEl.hidden = true; dimsEl.setAttribute("hidden", ""); }
     let refs = null;
     try { refs = on.getRefCount?.(item); } catch { refs = null; }
-    if (typeof refs === "number" && refs > 0) el("span", "pxd-ql__refs", head, String(refs));
+    const refsEl = typeof refs === "number" && refs > 0 ? el("span", "pxd-ql__refs", head, String(refs)) : null;
     const body = el("div", "pxd-ql__body", node);
-    fill(body, item);
+    fill(body, item, pic, { head, titleEl, dimsEl, refsEl });
     listen(doc, "pointerdown", (event) => {
       if (node && !node.contains(event.target)) close();
     }, true);

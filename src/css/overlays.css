@@ -245,6 +245,111 @@
   padding: 0 10px;
 }
 
+.pxd-root .pxd-quicklook .pxd-ql__pill[hidden] {
+  display: none;
+}
+
+/* Quick Look on a picture card: up to 90% of the board root, fitted stage, optional foot strip. */
+.pxd-root .pxd-quicklook.pxd-quicklook--image {
+  width: 90%;
+  height: 90%;
+  max-width: 90%;
+  max-height: 90%;
+  padding-bottom: 12px;
+  user-select: none;
+}
+
+.pxd-root .pxd-quicklook.pxd-quicklook--image .pxd-ql__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__dims {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--pxd-border-strong);
+  border-radius: 999px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__dims[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__image {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 120px;
+  overflow: hidden;
+  border-radius: var(--pxd-pdf-radius, 6px);
+  background: var(--pxd-surface);
+  touch-action: none;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__image.pxd-ql__image--pan {
+  cursor: grab;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__image.pxd-ql__image--dragging {
+  cursor: grabbing;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  max-width: none;
+  max-height: none;
+  transform-origin: 0 0;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--pxd-border);
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__foot[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--pxd-border-strong);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.pxd-root .pxd-quicklook.pxd-quicklook--image .pxd-ql__pill {
+  bottom: 64px;
+}
+
 .pxd-root .pxd-present-hud {
   position: absolute;
   left: 50%;

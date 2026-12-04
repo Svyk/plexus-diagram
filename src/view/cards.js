@@ -1403,6 +1403,8 @@ export function createItemRenderer({
     rec.pdfCoverOff = null;
     try { rec.hlHoverOff?.(); } catch { /* already off */ }
     rec.hlHoverOff = null;
+    try { rec.imgFitOff?.(); } catch { /* already off */ }
+    rec.imgFitOff = null;
     rec.pdfReader = null;
     if (!rec.roots?.length) return;
     for (const node of rec.roots) {
@@ -3416,6 +3418,7 @@ export function createItemRenderer({
   const setPeekBlocked = (on) => {
     peekBlocked = Boolean(on);
     if (peekBlocked) cancelCardPeek();
+    else flushDeferredAutoFit();
   };
 
   const openBoard = (uid) => { if (onOpenBoard) onOpenBoard(uid); else host?.openBlock?.(uid); };
@@ -4678,6 +4681,7 @@ export function createItemRenderer({
     e.rec.el.classList.remove("pxd-item--typing");
     onEditChange?.(null);
     holdForEdit(false);
+    flushDeferredAutoFit();
   };
   const focusSticky = async (uid) => {
     const rec = shells.get(uid);
@@ -5515,8 +5519,10 @@ export function createItemRenderer({
     } else if (item.type === "text") {
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
     } else if (item.kind === "image") {
-      budget.roots.push(renderRoot(el("div", "pxd-item__media", body), item.string, "pxd-rs", item.uid));
+      const media = el("div", "pxd-item__media", body);
+      budget.roots.push(renderRoot(media, item.string, "pxd-rs", item.uid));
       syncEndpointHits(rec, item.content);
+      watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
       mountBoardBody(body, item);
     } else if (item.kind === "page") {
@@ -5623,6 +5629,7 @@ export function createItemRenderer({
           const node = renderRoot(parent, refString, imageRef ? "pxd-rs" : "pxd-rs pxd-item__string", ref);
           rec.blockStringNode = node;
           budget.roots.push(node);
+          if (imageRef && !item.kids) watchLoneImageAutoFit(rec, item, parent);
         }
         const deep = Boolean(item.kids || imageRef || revealing(item));
         const tree = host?.pullTree?.(ref, deep ? CONTENT_DEPTH : 1, 200);
@@ -6599,6 +6606,64 @@ export function createItemRenderer({
     if (st && saved) { st.flex = saved.flex; st.height = saved.height; }
     const h = (Number(rec.header?.offsetHeight) || 0) + natural;
     return h > 0 ? h : null;
+  };
+
+  // One-shot auto-fit for a lone-picture card created in this session without known picture dimensions.
+  const autoFittedImages = new Set();
+  const deferredAutoFit = new Set();
+  const dropImageAutoFit = (rec) => {
+    try { rec?.imgFitOff?.(); } catch { /* already off */ }
+    if (rec) rec.imgFitOff = null;
+  };
+  const tryAutoFitImage = (uid) => {
+    if (disposed || !uid || autoFittedImages.has(uid)) return;
+    if (typeof session?.canAutoFitImage !== "function" || !session.canAutoFitImage(uid)) {
+      dropImageAutoFit(shells.get(uid));
+      deferredAutoFit.delete(uid);
+      return;
+    }
+    if (peekBlocked || editing) {
+      deferredAutoFit.add(uid);
+      return;
+    }
+    const rec = shells.get(uid);
+    if (!rec || !rec.el?.classList?.contains?.("pxd-item--lone-image")) return;
+    const measured = measureContent(uid);
+    const ok = measured && typeof measured === "object"
+      ? Number.isFinite(measured.h) && measured.h > 0
+      : Number.isFinite(measured) && measured > 0;
+    if (!ok) return;
+    deferredAutoFit.delete(uid);
+    autoFittedImages.add(uid);
+    dropImageAutoFit(rec);
+    session.consumeAutoFitImage?.(uid);
+    void session.fitToContent?.(uid, measured);
+  };
+  const flushDeferredAutoFit = () => {
+    if (disposed || peekBlocked || editing || !deferredAutoFit.size) return;
+    const list = [...deferredAutoFit];
+    deferredAutoFit.clear();
+    for (const uid of list) tryAutoFitImage(uid);
+  };
+  const watchLoneImageAutoFit = (rec, item, media) => {
+    dropImageAutoFit(rec);
+    if (!media || !item || !isLoneImageCard(rec, item)) return;
+    if (autoFittedImages.has(item.uid)) return;
+    if (typeof session?.canAutoFitImage !== "function" || !session.canAutoFitImage(item.uid)) return;
+    const uid = item.uid;
+    const onLoad = (event) => {
+      const target = event?.target;
+      if (target && String(target.tagName || "").toLowerCase() !== "img") return;
+      tryAutoFitImage(uid);
+    };
+    media.addEventListener("load", onLoad, true);
+    rec.imgFitOff = () => media.removeEventListener("load", onLoad, true);
+    const existing = media.querySelector?.("img.rm-inline-img") || media.querySelector?.("img");
+    if (existing && imageDecoded(existing)) {
+      Promise.resolve().then(() => {
+        if (!disposed) tryAutoFitImage(uid);
+      });
+    }
   };
 
   // ---------------------------------------------------------------- badges and focus (read-only, never touch the model)
@@ -7642,6 +7707,7 @@ export function createItemRenderer({
       }
     }
     holdForEdit(false);
+    flushDeferredAutoFit();
   };
 
   const autocompleteOpen = () => Boolean(doc.querySelector?.(".rm-autocomplete__results"));
@@ -7871,6 +7937,8 @@ export function createItemRenderer({
     tellPane({ open: false });
     if (freshTimer) { try { freshTimer(); } catch { /* already ran */ } freshTimer = null; }
     freshPending.clear();
+    autoFittedImages.clear();
+    deferredAutoFit.clear();
     try { pdfLiveOff?.(); } catch { /* already off */ }
     pdfLiveOff = null;
     pdfLiveUid = null;

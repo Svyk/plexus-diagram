@@ -148,6 +148,7 @@ export function createImageIndex({
     else setTimeout(fn, 16);
   },
   later = (fn, ms) => setTimeout(fn, ms),
+  online = () => globalThis.navigator?.onLine !== false,
   onProgress = null,
   ocrCap = OCR_SESSION_CAP,
 } = {}) {
@@ -380,12 +381,23 @@ export function createImageIndex({
     } catch (err) {
       return { ok: false, err };
     }
-    if (!res?.ok) throw stageError("http", `HTTP ${res?.status || "error"}`, "http error");
+    // A refusal by the proxy says nothing about the picture: the probe decides between blocked and dead.
+    if (!res?.ok) return { ok: false, err: new Error(`proxy HTTP ${res?.status || "error"}`) };
     try {
       return { ok: true, blob: await res.blob() };
     } catch (err) {
       throw stageError("fetch", err, "blob read failed");
     }
+  }
+
+  // Why a read that never reached the picture failed. Offline is no verdict: skip, so the next pass tries again.
+  async function unreachable(url, err, extra) {
+    const offline = () => Object.assign(new Error("offline"), { skip: true });
+    if (!online()) return offline();
+    const alive = await probeImageAlive(url);
+    if (alive) return stageError("blocked", err, "blocked by host", extra);
+    if (!online()) return offline();
+    return stageError("dead", err, "link no longer works");
   }
 
   async function loadBlob(item) {
@@ -414,9 +426,7 @@ export function createImageIndex({
     if (prev?.failed && prev.stage === "blocked" && canProxyUrl(item.url)) {
       const proxied = await fetchViaProxy(item.url);
       if (proxied.ok) return proxied.blob;
-      const alive = await probeImageAlive(item.url);
-      if (alive) throw stageError("blocked", proxied.err, "blocked by host", { proxied: true });
-      throw stageError("dead", proxied.err, "link no longer works");
+      throw await unreachable(item.url, proxied.err, { proxied: true });
     }
 
     let res;
@@ -430,13 +440,9 @@ export function createImageIndex({
       if (canProxyUrl(item.url)) {
         const proxied = await fetchViaProxy(item.url);
         if (proxied.ok) return proxied.blob;
-        const alive = await probeImageAlive(item.url);
-        if (alive) throw stageError("blocked", directErr, "blocked by host", { proxied: true });
-        throw stageError("dead", directErr, "link no longer works");
+        throw await unreachable(item.url, proxied.err, { proxied: true });
       }
-      const alive = await probeImageAlive(item.url);
-      if (alive) throw stageError("blocked", directErr, "blocked by host");
-      throw stageError("dead", directErr, "link no longer works");
+      throw await unreachable(item.url, directErr);
     }
     if (!res?.ok) throw stageError("http", `HTTP ${res?.status || "error"}`, "http error");
     try {

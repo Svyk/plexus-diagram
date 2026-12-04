@@ -159,11 +159,13 @@ function rig({
   httpErrors = {},
   ocrCap,
   helperText = null,
+  online = () => true,
 } = {}) {
   const log = { fetches: [], live: 0, peak: 0 };
   const index = createImageIndex({
     indexedDB: idb,
     now,
+    online,
     Image: ImageImpl,
     probeTimeoutMs,
     proxyUrl,
@@ -992,4 +994,59 @@ test("WO-1b Item 3: index caches thumbs only for .enc reads, never writes .enc t
   // Deleting the index record removes its cached thumbnail too.
   await index.remove(encUrl);
   assert.equal(thumbs.has(encUrl), false);
+});
+
+test("a refusal from the proxy leaves a live picture blocked (7 days), not dead for 30", async () => {
+  let t = 9000;
+  const proxy = "https://proxy.test/cors";
+  const liveUrl = "https://figures.example/a.png";
+  const goneUrl = "https://figures.example/gone.png";
+  const r = rig({
+    now: () => t,
+    proxyRead: () => true,
+    proxyUrl: () => proxy,
+    failUrls: [liveUrl, goneUrl],
+    httpErrors: { [`${proxy}/${liveUrl}`]: 429, [`${proxy}/${goneUrl}`]: 404 },
+    Image: fakeImageClass((url) => (url === liveUrl ? "load" : "error")),
+  });
+  const items = [liveUrl, goneUrl].map((url) => ({ key: url, url }));
+  await r.index.enqueue(items);
+  await settle(r.index);
+
+  const live = r.index.records.get(liveUrl);
+  assert.equal(live.stage, "blocked");
+  assert.equal(live.proxied, true);
+  assert.match(live.reason, /429/);
+  assert.equal(r.index.records.get(goneUrl).stage, "dead");
+
+  // The proxy was already tried: no retry on the next listing, one after 7 days.
+  r.log.fetches.length = 0;
+  await r.index.enqueue(items);
+  await settle(r.index);
+  assert.deepEqual(r.log.fetches, []);
+  t += RETRY_MS + 1000;
+  await r.index.enqueue(items);
+  await settle(r.index);
+  assert.deepEqual(r.log.fetches.map((f) => f[0]), [`${proxy}/${liveUrl}`]);
+});
+
+test("offline: a failed read writes no record and the next pass tries again", async () => {
+  let up = false;
+  const url = "https://x.test/red.png";
+  const r = rig({
+    online: () => up,
+    failUrls: [url],
+    Image: fakeImageClass("error"),
+  });
+  await r.index.enqueue([{ key: url, url }]);
+  await settle(r.index);
+  assert.equal(r.index.records.has(url), false);
+  assert.equal(r.index.status().failed, 0);
+
+  up = true;
+  r.log.fetches.length = 0;
+  await r.index.enqueue([{ key: url, url }]);
+  await settle(r.index);
+  assert.equal(r.log.fetches.length, 1);
+  assert.equal(r.index.records.get(url).stage, "dead");
 });

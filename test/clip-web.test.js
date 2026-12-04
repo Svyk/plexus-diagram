@@ -58,8 +58,10 @@ function urlMap(overrides = {}) {
 
 function makeCache() {
   const store = new Map();
+  const deleted = [];
   return {
     store,
+    deleted,
     caches: {
       async open() {
         return {
@@ -68,6 +70,10 @@ function makeCache() {
           },
           async put(url, res) {
             store.set(String(url), await res.arrayBuffer());
+          },
+          async delete(url) {
+            deleted.push(String(url));
+            return store.delete(String(url));
           },
         };
       },
@@ -473,6 +479,7 @@ test("clip-web-worker handles init-ort, WebGPU->WASM fallback, init-vision, init
     constructor(w, h) { this.width = w; this.height = h; }
     getContext() {
       return {
+        fillRect() {},
         drawImage() {},
         getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(128) }),
       };
@@ -554,6 +561,491 @@ test("clip-web-worker handles init-ort, WebGPU->WASM fallback, init-vision, init
     assert.ok(Math.abs(txtOut.vector[2] - 5 / 13) < 1e-6);
     assert.ok(Math.abs(txtOut.vector[3] - 12 / 13) < 1e-6);
   } finally {
+    globalThis.self = prevSelf;
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.OffscreenCanvas = prevCanvas;
+  }
+});
+
+test("Part 0A: worker.onerror during embedImage rejects with worker message (not AbortError), and dispose keeps its message", async () => {
+  const { caches } = makeCache();
+  const workers = makeFakeWorkers({ holdEmbed: true });
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: workers.createWorker, ...makeBlobs(),
+  });
+
+  const pending = clip.embedImage(new Blob(["img"]));
+  for (let i = 0; i < 50 && !workers.made[0]?.posted.some((m) => m.type === "embed-image"); i += 1) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.equal(workers.made.length, 1);
+  workers.made[0].onerror({ message: "WASM OOM crash" });
+
+  await assert.rejects(pending, (err) => {
+    assert.notEqual(err.name, "AbortError");
+    assert.match(err.message, /WASM OOM crash/);
+    return true;
+  });
+
+  // Dispose preserves its own message on an in-flight call
+  const pending2 = clip.embedImage(new Blob(["img2"]));
+  for (let i = 0; i < 50 && !workers.made[1]?.posted.some((m) => m.type === "embed-image"); i += 1) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  clip.dispose();
+  await assert.rejects(pending2, (err) => {
+    assert.match(err.message, /clip engine disposed/);
+    return true;
+  });
+});
+
+test("Part 0C: per-call abort notifies worker; worker prioritizes text over queued images and drops aborted jobs", async () => {
+  // Page side: per-call signal posts { type: "abort", id } to the worker
+  const { caches } = makeCache();
+  const workers = makeFakeWorkers({ holdEmbed: true });
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: workers.createWorker, ...makeBlobs(),
+  });
+  const ac = new AbortController();
+  const p = clip.embedImage(new Blob(["a"]), { signal: ac.signal });
+  for (let i = 0; i < 50 && !workers.made[0]?.posted.some((m) => m.type === "embed-image"); i += 1) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  const embedMsg = workers.made[0].posted.find((m) => m.type === "embed-image");
+  ac.abort();
+  await assert.rejects(p, (e) => e.name === "AbortError");
+  assert.ok(workers.made[0].posted.some((m) => m.type === "abort" && m.id === embedMsg.id));
+  clip.dispose();
+
+  // Worker side: priority queue + dropping aborted jobs before inference
+  const posted = [];
+  const prevSelf = globalThis.self;
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevCanvas = globalThis.OffscreenCanvas;
+
+  let gateVision = null;
+  let visionStarted = 0;
+  let bitmapGate = null;
+  globalThis.self = { postMessage: (msg) => posted.push(msg) };
+  globalThis.createImageBitmap = async (_src, _sx, _sy, _sw, _sh, opts) => {
+    if (bitmapGate && !opts) {
+      const wait = bitmapGate;
+      bitmapGate = null;
+      await wait;
+    }
+    return { width: opts?.resizeWidth || 32, height: opts?.resizeHeight || 32, close() {} };
+  };
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) { this.width = w; this.height = h; }
+    getContext() {
+      return {
+        fillRect() {},
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(128) }),
+      };
+    }
+  };
+
+  try {
+    await import(`../src/host/clip-web-worker.js?queue=${Date.now()}`);
+    const worker = globalThis.self;
+    let releaseFirstVision = null;
+    let releaseFirstText = null;
+    const textRuns = [];
+    const runOrder = [];
+    globalThis.__pxdTestHooks = {
+      onVision: async () => {
+        visionStarted += 1;
+        runOrder.push(`vision-${visionStarted}`);
+        if (visionStarted === 1) {
+          await new Promise((r) => { releaseFirstVision = r; });
+        }
+      },
+      onText: async () => {
+        const idx = textRuns.length + 1;
+        textRuns.push(idx);
+        runOrder.push(`text-${idx}`);
+        if (idx === 2) {
+          await new Promise((r) => { releaseFirstText = r; });
+        }
+      },
+    };
+    const ortSrc = `
+      export const env = { wasm: {} };
+      export class Tensor { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } }
+      export const InferenceSession = {
+        async create(_buf, opts) {
+          if (opts.executionProviders.includes("webgpu")) throw new Error("no webgpu");
+          return {
+            inputNames: [],
+            outputNames: [],
+            async run(feeds) {
+              if (feeds.pixel_values) {
+                await globalThis.__pxdTestHooks.onVision();
+                const v = new Float32Array(512); v[0] = 1;
+                return { image_embeds: { data: v } };
+              }
+              await globalThis.__pxdTestHooks.onText();
+              const v = new Float32Array(512); v[1] = 1;
+              return { text_embeds: { data: v } };
+            },
+          };
+        },
+      };
+    `;
+    const waitId = async (id) => {
+      for (let i = 0; i < 200; i += 1) {
+        const hit = posted.find((m) => m.id === id);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      return null;
+    };
+
+    worker.onmessage({ data: { type: "init-ort", id: 1, ortUrl: `data:text/javascript,${encodeURIComponent(ortSrc)}`, wasmMjsUrl: "b", wasmUrl: "b" } });
+    assert.equal((await waitId(1))?.type, "ort-ready");
+    worker.onmessage({ data: { type: "init-vision", id: 2, vision: new ArrayBuffer(8) } });
+    assert.equal((await waitId(2))?.type, "vision-ready");
+    const tokBuf = Buffer.from(TINY_TOKENIZER);
+    worker.onmessage({ data: { type: "init-text", id: 3, text: new ArrayBuffer(8), tokenizer: tokBuf.buffer.slice(tokBuf.byteOffset, tokBuf.byteOffset + tokBuf.byteLength) } });
+    assert.equal((await waitId(3))?.type, "text-ready");
+
+    // 1. Three picture jobs queued, then one text job posted: text runs next after the one in flight
+    worker.onmessage({ data: { type: "embed-image", id: 10, blob: new Blob(["1"]) } });
+    worker.onmessage({ data: { type: "embed-image", id: 11, blob: new Blob(["2"]) } });
+    worker.onmessage({ data: { type: "embed-image", id: 12, blob: new Blob(["3"]) } });
+    for (let i = 0; i < 100 && !releaseFirstVision; i += 1) await new Promise((r) => setTimeout(r, 2));
+    assert.ok(releaseFirstVision, "first vision job should be in flight");
+    worker.onmessage({ data: { type: "embed-text", id: 13, text: "cat" } });
+    releaseFirstVision();
+    await waitId(13);
+    await waitId(12);
+    assert.deepEqual(runOrder.slice(0, 4), ["vision-1", "text-1", "vision-2", "vision-3"]);
+
+    // 2. Twelve text jobs where eleven are aborted while queued: model runs at most twice
+    const textRunsBefore = textRuns.length;
+    for (let i = 0; i < 12; i += 1) {
+      worker.onmessage({ data: { type: "embed-text", id: 100 + i, text: "cat" } });
+    }
+    for (let i = 0; i < 100 && !releaseFirstText; i += 1) await new Promise((r) => setTimeout(r, 2));
+    // Abort jobs 100..110 (leaving 111 active)
+    for (let i = 0; i < 11; i += 1) {
+      worker.onmessage({ data: { type: "abort", id: 100 + i } });
+    }
+    releaseFirstText();
+    assert.equal((await waitId(111))?.type, "embedding");
+    const runsForTwelve = textRuns.length - textRunsBefore;
+    assert.ok(runsForTwelve <= 2, `expected at most 2 model runs for 12 text jobs with 11 aborted, got ${runsForTwelve}`);
+
+    // 3. Picture job aborted during tensor build bails before runVision
+    const visionRunsBefore = visionStarted;
+    let releaseBitmap = null;
+    bitmapGate = new Promise((r) => { releaseBitmap = r; });
+    worker.onmessage({ data: { type: "embed-image", id: 200, blob: new Blob(["aborted-mid-tensor"]) } });
+    await new Promise((r) => setTimeout(r, 5));
+    worker.onmessage({ data: { type: "abort", id: 200 } });
+    releaseBitmap();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(visionStarted, visionRunsBefore);
+    assert.equal(posted.some((m) => m.id === 200), false);
+  } finally {
+    delete globalThis.__pxdTestHooks;
+    globalThis.self = prevSelf;
+    globalThis.createImageBitmap = prevBitmap;
+    globalThis.OffscreenCanvas = prevCanvas;
+  }
+});
+
+test("Part 0E: no buf.slice(0) on cache write, and res.arrayBuffer() used when nobody listens for progress", async (t) => {
+  const { caches } = makeCache();
+  const { createWorker } = makeFakeWorkers();
+  let getReaderCalls = 0;
+  let arrayBufferCalls = 0;
+  const returnedBuffers = new Set();
+  const responseBodies = [];
+  const OrigResponse = globalThis.Response;
+  globalThis.Response = class extends OrigResponse {
+    constructor(body, init) {
+      responseBodies.push(body);
+      super(body, init);
+    }
+  };
+  t.after(() => { globalThis.Response = OrigResponse; });
+
+  const map = urlMap();
+  const fetch = async (url) => {
+    const raw = Buffer.from(map.get(String(url)));
+    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    returnedBuffers.add(ab);
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        getReader() {
+          getReaderCalls += 1;
+          throw new Error("getReader should not be called when nobody listens for progress");
+        },
+      },
+      async arrayBuffer() {
+        arrayBufferCalls += 1;
+        return ab;
+      },
+    };
+  };
+
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches, fetch,
+    createWorker, ...makeBlobs(),
+  });
+  t.after(() => clip.dispose());
+  await clip.embedImage(new Blob(["img"]));
+  assert.equal(getReaderCalls, 0);
+  assert.equal(arrayBufferCalls, 5);
+  assert.equal(responseBodies.length, 5);
+  for (const body of responseBodies) {
+    assert.ok(returnedBuffers.has(body), "cache.put must wrap the downloaded ArrayBuffer directly without buf.slice(0)");
+  }
+});
+
+test("Part 0F: shared cold start notifies joining caller, silences aborted caller, and delays idle timer until load finishes", async () => {
+  const { caches } = makeCache();
+  const timers = makeFakeTimers();
+  const { createWorker } = makeFakeWorkers();
+  const held = makeFakeFetch(urlMap(), { chunkSize: 4, holdUrl: ASSETS.clip.text.url });
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches,
+    fetch: held.fetch, createWorker, ...makeBlobs(),
+    setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+  });
+
+  const p1Events = [];
+  const p2Events = [];
+  const ac1 = new AbortController();
+  const req1 = clip.embedText("cat", { signal: ac1.signal, onProgress: (ev) => p1Events.push(ev) });
+  // Wait until text download is held
+  await new Promise((r) => setTimeout(r, 15));
+  const req2 = clip.embedText("dog", { onProgress: (ev) => p2Events.push(ev) });
+
+  // Abort caller 1 mid-download: it must get no further progress events
+  ac1.abort();
+  await assert.rejects(req1, (e) => e.name === "AbortError");
+  const countAtAbort = p1Events.length;
+
+  held.releaseHold();
+  const vec2 = await req2;
+  assert.equal(vec2.length, CLIP_DIM);
+  assert.equal(p1Events.length, countAtAbort, "aborted caller must receive no progress events after abort");
+  assert.ok(p2Events.length > 0, "joining caller must receive progress events");
+  assert.equal(p2Events.at(-1).loaded, p2Events.at(-1).total);
+  clip.dispose();
+
+  // Idle timer must not start while a cold download is still in flight after the sole caller aborts
+  const { caches: caches2 } = makeCache();
+  const timers2 = makeFakeTimers();
+  const held2 = makeFakeFetch(urlMap(), { holdUrl: ASSETS.clip.vision.url });
+  const clip2 = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: caches2,
+    fetch: held2.fetch, createWorker: makeFakeWorkers().createWorker, ...makeBlobs(),
+    setTimer: timers2.setTimer, clearTimer: timers2.clearTimer,
+  });
+  const soleAc = new AbortController();
+  const soleReq = clip2.embedImage(new Blob(["img"]), { signal: soleAc.signal });
+  await new Promise((r) => setTimeout(r, 15));
+  soleAc.abort();
+  await assert.rejects(soleReq, (e) => e.name === "AbortError");
+  assert.equal(timers2.timers.size, 0, "idle timer must not start while download is still in flight");
+
+  held2.releaseHold();
+  for (let i = 0; i < 50 && timers2.timers.size === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+  assert.equal(timers2.timers.size, 1, "idle timer starts once in-flight load finishes");
+  clip2.dispose();
+});
+
+test("Part 0G: cancel() during download aborts and caches nothing; tampered cache entry is rejected, deleted, and refetched", async () => {
+  // 1. cancel() during download using holdUrl
+  const { caches, store } = makeCache();
+  const { createWorker } = makeFakeWorkers();
+  const fetched = [];
+  const held = makeFakeFetch(urlMap(), { log: fetched, holdUrl: ASSETS.clip.vision.url });
+  const clip = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches,
+    fetch: held.fetch, createWorker, ...makeBlobs(),
+  });
+  const pending = clip.embedImage(new Blob(["img"]));
+  for (let i = 0; i < 50 && !fetched.includes(ASSETS.clip.vision.url); i += 1) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.ok(fetched.includes(ASSETS.clip.vision.url));
+  clip.cancel();
+  await assert.rejects(pending, (e) => e.name === "AbortError");
+  assert.equal(store.has(ASSETS.clip.vision.url), false);
+
+  // Release hold and verify next call succeeds
+  held.releaseHold();
+  const vec = await clip.embedImage(new Blob(["img"]));
+  assert.equal(vec.length, CLIP_DIM);
+  assert.equal(store.has(ASSETS.clip.vision.url), true);
+  clip.dispose();
+
+  // 2. Tampered Cache Storage entry is rejected, deleted, and fetched again
+  const { caches: caches2, store: store2, deleted } = makeCache();
+  const badBytes = Buffer.from("X".repeat(ASSETS.clip.vision.bytes));
+  store2.set(ASSETS.clip.vision.url, badBytes.buffer.slice(badBytes.byteOffset, badBytes.byteOffset + badBytes.byteLength));
+  const fetched2 = [];
+  const clip2 = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: caches2,
+    fetch: makeFakeFetch(urlMap(), { log: fetched2 }).fetch,
+    createWorker: makeFakeWorkers().createWorker, ...makeBlobs(),
+  });
+  const vec2 = await clip2.embedImage(new Blob(["img"]));
+  assert.equal(vec2.length, CLIP_DIM);
+  assert.ok(deleted.includes(ASSETS.clip.vision.url), "tampered cache entry must be removed");
+  assert.ok(fetched2.includes(ASSETS.clip.vision.url), "tampered cache entry must be fetched again");
+  assert.equal(Buffer.from(store2.get(ASSETS.clip.vision.url)).toString("utf8"), ASSETS.clip.vision.text);
+  clip2.dispose();
+
+  // Also verify: if refetch fails after tampered cache hit, tampered entry stays deleted
+  const { caches: caches3, store: store3, deleted: deleted3 } = makeCache();
+  store3.set(ASSETS.clip.vision.url, badBytes.buffer.slice(badBytes.byteOffset, badBytes.byteOffset + badBytes.byteLength));
+  const missingVisionMap = urlMap();
+  missingVisionMap.delete(ASSETS.clip.vision.url);
+  const clip3 = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: caches3,
+    fetch: makeFakeFetch(missingVisionMap).fetch,
+    createWorker: makeFakeWorkers().createWorker, ...makeBlobs(),
+  });
+  await assert.rejects(clip3.embedImage(new Blob(["img"])), /fetch failed 404/);
+  assert.ok(deleted3.includes(ASSETS.clip.vision.url));
+  assert.equal(store3.has(ASSETS.clip.vision.url), false);
+  clip3.dispose();
+});
+
+test("Part 0H: transparent PNG with dark line composites onto white and matches opaque white-background tensor", async () => {
+  const posted = [];
+  const capturedTensors = [];
+  const prevSelf = globalThis.self;
+  const prevBitmap = globalThis.createImageBitmap;
+  const prevCanvas = globalThis.OffscreenCanvas;
+
+  // Build two 256x256 synthetic pictures: a black horizontal line at y=128 on transparent vs on white
+  const SIZE = 256;
+  function makePixels(transparentBg) {
+    const px = new Uint8ClampedArray(SIZE * SIZE * 4);
+    for (let y = 0; y < SIZE; y += 1) {
+      for (let x = 0; x < SIZE; x += 1) {
+        const i = (y * SIZE + x) * 4;
+        if (y === 128) {
+          px[i] = 0; px[i + 1] = 0; px[i + 2] = 0; px[i + 3] = 255;
+        } else if (transparentBg) {
+          px[i] = 0; px[i + 1] = 0; px[i + 2] = 0; px[i + 3] = 0;
+        } else {
+          px[i] = 255; px[i + 1] = 255; px[i + 2] = 255; px[i + 3] = 255;
+        }
+      }
+    }
+    return px;
+  }
+  const transparentImg = makePixels(true);
+  const whiteBgImg = makePixels(false);
+
+  globalThis.self = { postMessage: (msg) => posted.push(msg) };
+  globalThis.createImageBitmap = async (src, _sx, _sy, _sw, _sh, opts) => {
+    if (opts) return { width: SIZE, height: SIZE, pixels: src.pixels, close() {} };
+    const text = await src.text();
+    return { width: SIZE, height: SIZE, pixels: text === "transparent" ? transparentImg : whiteBgImg, close() {} };
+  };
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+      this.buf = new Uint8ClampedArray(w * h * 4); // starts transparent black
+    }
+    getContext() {
+      const selfCanvas = this;
+      return {
+        fillStyle: "#000000",
+        fillRect(x, y, w, h) {
+          const isWhite = String(this.fillStyle).toLowerCase() === "#ffffff" || String(this.fillStyle).toLowerCase() === "white";
+          const v = isWhite ? 255 : 0;
+          for (let py = y; py < y + h; py += 1) {
+            for (let px = x; px < x + w; px += 1) {
+              const i = (py * selfCanvas.width + px) * 4;
+              selfCanvas.buf[i] = v; selfCanvas.buf[i + 1] = v; selfCanvas.buf[i + 2] = v; selfCanvas.buf[i + 3] = 255;
+            }
+          }
+        },
+        drawImage(img) {
+          const src = img.pixels;
+          const dst = selfCanvas.buf;
+          for (let i = 0; i < dst.length; i += 4) {
+            const sa = src[i + 3] / 255;
+            const da = dst[i + 3] / 255;
+            const outA = sa + da * (1 - sa);
+            if (outA > 0) {
+              dst[i] = Math.round((src[i] * sa + dst[i] * da * (1 - sa)) / outA);
+              dst[i + 1] = Math.round((src[i + 1] * sa + dst[i + 1] * da * (1 - sa)) / outA);
+              dst[i + 2] = Math.round((src[i + 2] * sa + dst[i + 2] * da * (1 - sa)) / outA);
+              dst[i + 3] = Math.round(outA * 255);
+            }
+          }
+        },
+        getImageData() {
+          return { data: new Uint8ClampedArray(selfCanvas.buf) };
+        },
+      };
+    }
+  };
+
+  try {
+    await import(`../src/host/clip-web-worker.js?alpha=${Date.now()}`);
+    const worker = globalThis.self;
+    globalThis.__pxdAlphaCapture = (t) => capturedTensors.push(new Float32Array(t));
+    const ortSrc = `
+      export const env = { wasm: {} };
+      export class Tensor { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } }
+      export const InferenceSession = {
+        async create(_buf, opts) {
+          if (opts.executionProviders.includes("webgpu")) throw new Error("no webgpu");
+          return {
+            inputNames: [],
+            outputNames: [],
+            async run(feeds) {
+              globalThis.__pxdAlphaCapture(feeds.pixel_values.data);
+              const v = new Float32Array(512); v[0] = 1;
+              return { image_embeds: { data: v } };
+            },
+          };
+        },
+      };
+    `;
+    const waitId = async (id) => {
+      for (let i = 0; i < 200; i += 1) {
+        const hit = posted.find((m) => m.id === id);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      return null;
+    };
+    worker.onmessage({ data: { type: "init-ort", id: 1, ortUrl: `data:text/javascript,${encodeURIComponent(ortSrc)}`, wasmMjsUrl: "b", wasmUrl: "b" } });
+    assert.equal((await waitId(1))?.type, "ort-ready");
+    worker.onmessage({ data: { type: "init-vision", id: 2, vision: new ArrayBuffer(8) } });
+    assert.equal((await waitId(2))?.type, "vision-ready");
+
+    worker.onmessage({ data: { type: "embed-image", id: 3, blob: new Blob(["transparent"]) } });
+    assert.equal((await waitId(3))?.type, "embedding");
+    worker.onmessage({ data: { type: "embed-image", id: 4, blob: new Blob(["white"]) } });
+    assert.equal((await waitId(4))?.type, "embedding");
+
+    assert.equal(capturedTensors.length, 2);
+    const [tTrans, tWhite] = capturedTensors;
+    assert.ok(tTrans.some((v) => v > 0), "transparent picture tensor must not be all zero");
+    assert.deepEqual(Array.from(tTrans), Array.from(tWhite));
+  } finally {
+    delete globalThis.__pxdAlphaCapture;
     globalThis.self = prevSelf;
     globalThis.createImageBitmap = prevBitmap;
     globalThis.OffscreenCanvas = prevCanvas;

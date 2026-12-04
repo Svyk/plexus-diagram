@@ -10,7 +10,10 @@ let ort = null;
 let visionRunner = null;
 let textRunner = null;
 let tokenizer = null;
-let queue = Promise.resolve();
+const queue = [];
+const aborted = new Set();
+let running = false;
+let currentId = null;
 
 function fail(id, error) {
   self.postMessage({ type: "error", id, message: error?.message || String(error) });
@@ -29,6 +32,8 @@ async function blobToTensor(blob) {
     const canvas = new OffscreenCanvas(CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("2D context is not available on OffscreenCanvas");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE);
 
     let resized = null;
     try {
@@ -114,14 +119,19 @@ async function onInitText(msg) {
 async function onEmbedImage(msg) {
   if (!visionRunner) throw new Error("Vision model is not initialized");
   const tensor = await blobToTensor(msg.blob);
+  if (aborted.delete(msg.id)) return;
   const vector = await visionRunner.runVision(tensor, CLIP_IMAGE_SIZE);
+  if (aborted.delete(msg.id)) return;
   self.postMessage({ type: "embedding", id: msg.id, vector, backend: visionRunner.backend }, [vector.buffer]);
 }
 
 async function onEmbedText(msg) {
   if (!textRunner || !tokenizer) throw new Error("Text model is not initialized");
+  if (aborted.delete(msg.id)) return;
   const { inputIds } = tokenizer.encode(msg.text);
+  if (aborted.delete(msg.id)) return;
   const vector = await textRunner.runText(inputIds);
+  if (aborted.delete(msg.id)) return;
   self.postMessage({ type: "embedding", id: msg.id, vector, backend: textRunner.backend }, [vector.buffer]);
 }
 
@@ -134,9 +144,46 @@ async function handle(msg) {
   throw new Error(`Unknown clip worker message: ${msg.type}`);
 }
 
+function dequeue() {
+  const hiIdx = queue.findIndex((m) => m.type !== "embed-image");
+  return queue.splice(hiIdx >= 0 ? hiIdx : 0, 1)[0];
+}
+
+async function drain() {
+  if (running) return;
+  running = true;
+  try {
+    while (queue.length > 0) {
+      const msg = dequeue();
+      if (aborted.delete(msg.id)) continue;
+      currentId = msg.id ?? null;
+      try {
+        await handle(msg);
+      } catch (error) {
+        if (!aborted.delete(msg.id)) fail(msg.id, error);
+      } finally {
+        aborted.delete(msg.id);
+        currentId = null;
+      }
+    }
+  } finally {
+    running = false;
+  }
+}
+
 self.onmessage = (ev) => {
   const msg = ev.data || {};
-  queue = queue
-    .then(() => handle(msg))
-    .catch((error) => fail(msg.id, error));
+  if (msg.type === "abort") {
+    let removed = false;
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      if (queue[i].id === msg.id) {
+        queue.splice(i, 1);
+        removed = true;
+      }
+    }
+    if (!removed && currentId === msg.id) aborted.add(msg.id);
+    return;
+  }
+  queue.push(msg);
+  drain();
 };

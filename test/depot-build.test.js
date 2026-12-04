@@ -35,6 +35,24 @@ test("the Depot bundle has no OCR or anydoc module inputs", async () => {
   assert.deepEqual(await depotForbiddenInputs(rootPath), []);
 });
 
+test("depotForbiddenInputs reports a probe entry importing clip-web.js and clip/rank.js", async () => {
+  const probeName = `test/.depot-clip-probe-${process.pid}.mjs`;
+  const probePath = resolve(rootPath, probeName);
+  const source = [
+    'import { createClipWeb } from "../src/host/clip-web.js";',
+    'import { topRows } from "../src/model/clip/rank.js";',
+    "export default { createClipWeb, topRows };",
+  ].join("\n");
+  await writeFile(probePath, source, "utf8");
+  try {
+    const hits = await depotForbiddenInputs(rootPath, probeName);
+    assert.ok(hits.includes("src/host/clip-web.js"), `expected src/host/clip-web.js in ${JSON.stringify(hits)}`);
+    assert.ok(hits.includes("src/model/clip/rank.js"), `expected src/model/clip/rank.js in ${JSON.stringify(hits)}`);
+  } finally {
+    await rm(probePath, { force: true });
+  }
+});
+
 test("root extension.js (Depot) lacks the OCR and anydoc code, deploy/extension.js (Pages) has it", async () => {
   const withPieces = (text) => [text, ...[...text.matchAll(/code:"([A-Za-z0-9+/=]{200,})"/g)]
     .map((match) => Buffer.from(inflateBase64(match[1])).toString("utf8"))].join("\n");

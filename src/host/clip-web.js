@@ -22,7 +22,9 @@ function abortError(message = "clip aborted") {
 }
 
 function throwIfAborted(signal) {
-  if (signal?.aborted) throw abortError();
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : abortError();
+  }
 }
 
 async function sha256Hex(cryptoImpl, buffer) {
@@ -118,13 +120,13 @@ export function createClipWeb({
 
   function scheduleIdleTimer() {
     clearIdleTimer();
-    if (!runtime || activeRequests > 0 || disposed) return;
+    if (!runtime || activeRequests > 0 || runtime.loadingCount > 0 || disposed) return;
     if (!(idleMs > 0) || !Number.isFinite(idleMs)) return;
     lastUsedAt = now();
     const myGen = generation;
     idleTimer = setTimer(() => {
       idleTimer = null;
-      if (myGen !== generation || activeRequests > 0) return;
+      if (myGen !== generation || activeRequests > 0 || (runtime && runtime.loadingCount > 0)) return;
       terminateRuntime(null);
     }, idleMs);
   }
@@ -143,16 +145,17 @@ export function createClipWeb({
     runtime = null;
     generation += 1;
     if (!current) return;
-    try { current.runController.abort(); } catch { /* ignore */ }
+    const err = rejectError || abortError();
+    current.fatalError = err;
+    for (const waiter of current.pending.values()) waiter.reject(err);
+    current.pending.clear();
+    try { current.runController.abort(err); } catch { /* ignore */ }
     if (current.worker) {
       current.worker.onmessage = null;
       current.worker.onerror = null;
       try { current.worker.terminate?.(); } catch { /* ignore */ }
     }
     revokeAll(current.urls);
-    const err = rejectError || abortError();
-    for (const waiter of current.pending.values()) waiter.reject(err);
-    current.pending.clear();
   }
 
   async function loadVerified(url, expect, signal, onBytes = null) {
@@ -169,13 +172,20 @@ export function createClipWeb({
           onBytes?.(buf.byteLength);
           return buf;
         }
+        try { await cache.delete?.(url); } catch { /* ignore */ }
       }
     }
     if (typeof fetchImpl !== "function") throw new Error("fetch is not available");
     fetched.push(url);
     const init = { redirect: "follow" };
     if (signal) init.signal = signal;
-    const res = await fetchImpl(url, init);
+    let res;
+    try {
+      res = await fetchImpl(url, init);
+    } catch (error) {
+      if (signal?.aborted && signal.reason instanceof Error) throw signal.reason;
+      throw error;
+    }
     if (!res?.ok) throw new Error(`fetch failed ${res?.status || ""} ${url}`.trim());
     const buf = await readBody(res, onBytes, signal);
     throwIfAborted(signal);
@@ -185,17 +195,46 @@ export function createClipWeb({
     }
     if (cache) {
       try {
-        await cache.put(url, new Response(buf.slice(0), { headers: { "content-type": "application/octet-stream" } }));
+        await cache.put(url, new Response(buf, { headers: { "content-type": "application/octet-stream" } }));
       } catch { /* quota or private mode */ }
     }
     return buf;
   }
 
-  function emitProgress(phase, loaded, total, callProgress) {
+  function addProgressListener(rt, phase, fn, signal) {
+    if (typeof fn !== "function" || signal?.aborted) return () => {};
+    const set = rt?.listeners?.[phase];
+    if (!set) return () => {};
+    const entry = { fn };
+    set.add(entry);
+    const remove = () => {
+      set.delete(entry);
+      signal?.removeEventListener?.("abort", remove);
+    };
+    signal?.addEventListener?.("abort", remove, { once: true });
+    return remove;
+  }
+
+  function hasProgressListener(rt, phase) {
+    return typeof onProgress === "function" || (rt?.listeners?.[phase]?.size ?? 0) > 0;
+  }
+
+  function emitProgress(rt, phase, loaded, total) {
     const clamped = Math.min(total, Math.max(0, loaded));
     const event = { phase, loaded: clamped, total };
-    onProgress?.(event);
-    if (callProgress && callProgress !== onProgress) callProgress(event);
+    const called = new Set();
+    if (typeof onProgress === "function") {
+      called.add(onProgress);
+      onProgress(event);
+    }
+    const set = rt?.listeners?.[phase];
+    if (set) {
+      for (const entry of [...set]) {
+        if (called.has(entry.fn)) continue;
+        called.add(entry.fn);
+        entry.fn(event);
+      }
+    }
   }
 
   // Inspect Cache Storage without any network traffic or worker boot.
@@ -242,26 +281,39 @@ export function createClipWeb({
   }
 
   function rpc(rt, msg, transfers, signal) {
-    if (signal?.aborted || rt.runController.signal.aborted) return Promise.reject(abortError());
-    if (rt !== runtime || !rt.worker) return Promise.reject(abortError());
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
+    }
+    if (rt.runController.signal.aborted || rt !== runtime || !rt.worker) {
+      return Promise.reject(rt.fatalError || (rt.runController.signal.reason instanceof Error ? rt.runController.signal.reason : abortError()));
+    }
     const id = ++rt.seq;
     return new Promise((resolve, reject) => {
       const cleanup = () => {
-        signal?.removeEventListener?.("abort", onAbort);
-        rt.runController.signal.removeEventListener("abort", onAbort);
+        signal?.removeEventListener?.("abort", onCallAbort);
+        rt.runController.signal.removeEventListener("abort", onRunAbort);
       };
-      const onAbort = () => {
+      const onCallAbort = () => {
         if (!rt.pending.has(id)) return;
         rt.pending.delete(id);
         cleanup();
-        reject(abortError());
+        if (!rt.runController.signal.aborted && rt.worker) {
+          try { rt.worker.postMessage({ type: "abort", id }); } catch { /* ignore */ }
+        }
+        reject(signal?.reason instanceof Error ? signal.reason : abortError());
+      };
+      const onRunAbort = () => {
+        if (!rt.pending.has(id)) return;
+        rt.pending.delete(id);
+        cleanup();
+        reject(rt.fatalError || (rt.runController.signal.reason instanceof Error ? rt.runController.signal.reason : abortError()));
       };
       rt.pending.set(id, {
         resolve(val) { cleanup(); resolve(val); },
         reject(err) { cleanup(); reject(err); },
       });
-      signal?.addEventListener?.("abort", onAbort, { once: true });
-      rt.runController.signal.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener?.("abort", onCallAbort, { once: true });
+      rt.runController.signal.addEventListener("abort", onRunAbort, { once: true });
       try {
         rt.worker.postMessage({ ...msg, id }, transfers || []);
       } catch (error) {
@@ -287,6 +339,9 @@ export function createClipWeb({
         visionPromise: null,
         textPromise: null,
         runController: new AbortController(),
+        fatalError: null,
+        loadingCount: 0,
+        listeners: { vision: new Set(), text: new Set() },
       };
     }
     return runtime;
@@ -304,7 +359,7 @@ export function createClipWeb({
     return list;
   }
 
-  function ensureWorkerBooted(rt, phase, extraItems, callProgress) {
+  function ensureWorkerBooted(rt, phase, extraItems) {
     if (rt.bootPromise) return rt.bootPromise;
 
     const myGen = generation;
@@ -313,20 +368,24 @@ export function createClipWeb({
     const allItems = [...bootItems, ...extraItems];
     const total = allItems.reduce((n, item) => n + item.spec.bytes, 0);
 
+    rt.loadingCount += 1;
+    clearIdleTimer();
     const p = (async () => {
       try {
         let done = 0;
         const loaded = {};
-        emitProgress(phase, 0, total, callProgress);
+        emitProgress(rt, phase, 0, total);
         for (const item of bootItems) {
-          const onBytes = (n) => emitProgress(phase, done + Math.min(item.spec.bytes, n), total, callProgress);
+          const onBytes = hasProgressListener(rt, phase)
+            ? (n) => emitProgress(rt, phase, done + Math.min(item.spec.bytes, n), total)
+            : null;
           loaded[item.key] = await loadVerified(item.url, item.spec, bootSignal, onBytes);
           done += item.spec.bytes;
-          emitProgress(phase, done, total, callProgress);
+          emitProgress(rt, phase, done, total);
         }
 
         throwIfAborted(bootSignal);
-        if (myGen !== generation || rt !== runtime) throw abortError();
+        if (myGen !== generation || rt !== runtime) throw rt.fatalError || abortError();
 
         const scriptUrl = workerUrl || createObjectURL(new Blob([loaded.worker], { type: "text/javascript" }));
         const ortUrl = createObjectURL(new Blob([loaded.ortMjs], { type: "text/javascript" }));
@@ -354,6 +413,9 @@ export function createClipWeb({
       } catch (error) {
         if (rt === runtime) terminateRuntime(error);
         throw error;
+      } finally {
+        rt.loadingCount = Math.max(0, rt.loadingCount - 1);
+        if (rt === runtime) scheduleIdleTimer();
       }
     })();
     p.catch(() => {});
@@ -365,104 +427,130 @@ export function createClipWeb({
     throwIfAborted(signal);
     const rt = ensureRuntime();
     if (rt.visionReady) return rt;
-    if (rt.visionPromise) {
-      await waitWithSignal(rt.visionPromise, signal);
-      return rt;
-    }
-
-    const visionItem = { key: "vision", url: clipFiles.vision.url, spec: clipFiles.vision };
-    const needBoot = !rt.bootPromise;
-    const runSignal = rt.runController.signal;
-    const p = (async () => {
-      try {
-        let baseDone = 0;
-        let total = visionItem.spec.bytes;
-        if (needBoot) {
-          const progress = await ensureWorkerBooted(rt, "vision", [visionItem], callProgress);
-          baseDone = progress.done;
-          total = progress.total;
-        } else {
-          await rt.bootPromise;
-          emitProgress("vision", 0, total, callProgress);
-        }
-        const onBytes = (n) => emitProgress("vision", baseDone + Math.min(visionItem.spec.bytes, n), total, callProgress);
-        const visionBuf = await loadVerified(visionItem.url, visionItem.spec, runSignal, onBytes);
-        emitProgress("vision", baseDone + visionItem.spec.bytes, total, callProgress);
-
-        const reply = await rpc(rt, { type: "init-vision", vision: visionBuf, preferWebGpu: visionWebGpu }, [visionBuf], runSignal);
-        rt.visionBackend = reply.backend || null;
-        rt.visionReady = true;
-      } catch (error) {
-        if (rt === runtime) rt.visionPromise = null;
-        throw error;
+    const unsub = addProgressListener(rt, "vision", callProgress, signal);
+    try {
+      if (rt.visionPromise) {
+        await waitWithSignal(rt.visionPromise, signal);
+        return rt;
       }
-    })();
-    p.catch(() => {});
-    rt.visionPromise = p;
-    await waitWithSignal(p, signal);
-    return rt;
+
+      const visionItem = { key: "vision", url: clipFiles.vision.url, spec: clipFiles.vision };
+      const needBoot = !rt.bootPromise;
+      const runSignal = rt.runController.signal;
+      rt.loadingCount += 1;
+      clearIdleTimer();
+      const p = (async () => {
+        try {
+          let baseDone = 0;
+          let total = visionItem.spec.bytes;
+          if (needBoot) {
+            const progress = await ensureWorkerBooted(rt, "vision", [visionItem]);
+            baseDone = progress.done;
+            total = progress.total;
+          } else {
+            await rt.bootPromise;
+            emitProgress(rt, "vision", 0, total);
+          }
+          const onBytes = hasProgressListener(rt, "vision")
+            ? (n) => emitProgress(rt, "vision", baseDone + Math.min(visionItem.spec.bytes, n), total)
+            : null;
+          const visionBuf = await loadVerified(visionItem.url, visionItem.spec, runSignal, onBytes);
+          emitProgress(rt, "vision", baseDone + visionItem.spec.bytes, total);
+
+          const reply = await rpc(rt, { type: "init-vision", vision: visionBuf, preferWebGpu: visionWebGpu }, [visionBuf], runSignal);
+          rt.visionBackend = reply.backend || null;
+          rt.visionReady = true;
+        } catch (error) {
+          if (rt === runtime) rt.visionPromise = null;
+          throw error;
+        } finally {
+          rt.loadingCount = Math.max(0, rt.loadingCount - 1);
+          if (rt === runtime) scheduleIdleTimer();
+        }
+      })();
+      p.catch(() => {});
+      rt.visionPromise = p;
+      await waitWithSignal(p, signal);
+      return rt;
+    } finally {
+      unsub();
+    }
   }
 
   async function ensureText(signal, callProgress) {
     throwIfAborted(signal);
     const rt = ensureRuntime();
     if (rt.textReady) return rt;
-    if (rt.textPromise) {
-      await waitWithSignal(rt.textPromise, signal);
-      return rt;
-    }
-
-    const textItems = [
-      { key: "text", url: clipFiles.text.url, spec: clipFiles.text },
-      { key: "tokenizer", url: clipFiles.tokenizer.url, spec: clipFiles.tokenizer },
-    ];
-    const needBoot = !rt.bootPromise;
-    const runSignal = rt.runController.signal;
-    const p = (async () => {
-      try {
-        let baseDone = 0;
-        let total = textItems.reduce((n, it) => n + it.spec.bytes, 0);
-        if (needBoot) {
-          const progress = await ensureWorkerBooted(rt, "text", textItems, callProgress);
-          baseDone = progress.done;
-          total = progress.total;
-        } else {
-          await rt.bootPromise;
-          emitProgress("text", 0, total, callProgress);
-        }
-        const loaded = {};
-        let done = baseDone;
-        for (const item of textItems) {
-          const onBytes = (n) => emitProgress("text", done + Math.min(item.spec.bytes, n), total, callProgress);
-          loaded[item.key] = await loadVerified(item.url, item.spec, runSignal, onBytes);
-          done += item.spec.bytes;
-          emitProgress("text", done, total, callProgress);
-        }
-
-        const reply = await rpc(
-          rt,
-          { type: "init-text", text: loaded.text, tokenizer: loaded.tokenizer, preferWebGpu: textWebGpu },
-          [loaded.text, loaded.tokenizer],
-          runSignal,
-        );
-        rt.textBackend = reply.backend || null;
-        rt.textReady = true;
-      } catch (error) {
-        if (rt === runtime) rt.textPromise = null;
-        throw error;
+    const unsub = addProgressListener(rt, "text", callProgress, signal);
+    try {
+      if (rt.textPromise) {
+        await waitWithSignal(rt.textPromise, signal);
+        return rt;
       }
-    })();
-    p.catch(() => {});
-    rt.textPromise = p;
-    await waitWithSignal(p, signal);
-    return rt;
+
+      const textItems = [
+        { key: "text", url: clipFiles.text.url, spec: clipFiles.text },
+        { key: "tokenizer", url: clipFiles.tokenizer.url, spec: clipFiles.tokenizer },
+      ];
+      const needBoot = !rt.bootPromise;
+      const runSignal = rt.runController.signal;
+      rt.loadingCount += 1;
+      clearIdleTimer();
+      const p = (async () => {
+        try {
+          let baseDone = 0;
+          let total = textItems.reduce((n, it) => n + it.spec.bytes, 0);
+          if (needBoot) {
+            const progress = await ensureWorkerBooted(rt, "text", textItems);
+            baseDone = progress.done;
+            total = progress.total;
+          } else {
+            await rt.bootPromise;
+            emitProgress(rt, "text", 0, total);
+          }
+          const loaded = {};
+          let done = baseDone;
+          for (const item of textItems) {
+            const onBytes = hasProgressListener(rt, "text")
+              ? (n) => emitProgress(rt, "text", done + Math.min(item.spec.bytes, n), total)
+              : null;
+            loaded[item.key] = await loadVerified(item.url, item.spec, runSignal, onBytes);
+            done += item.spec.bytes;
+            emitProgress(rt, "text", done, total);
+          }
+
+          const reply = await rpc(
+            rt,
+            { type: "init-text", text: loaded.text, tokenizer: loaded.tokenizer, preferWebGpu: textWebGpu },
+            [loaded.text, loaded.tokenizer],
+            runSignal,
+          );
+          rt.textBackend = reply.backend || null;
+          rt.textReady = true;
+        } catch (error) {
+          if (rt === runtime) rt.textPromise = null;
+          throw error;
+        } finally {
+          rt.loadingCount = Math.max(0, rt.loadingCount - 1);
+          if (rt === runtime) scheduleIdleTimer();
+        }
+      })();
+      p.catch(() => {});
+      rt.textPromise = p;
+      await waitWithSignal(p, signal);
+      return rt;
+    } finally {
+      unsub();
+    }
   }
 
   function waitWithSignal(promise, signal) {
     if (!signal) return promise;
-    if (signal.aborted) return Promise.reject(abortError());
+    if (signal.aborted) {
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
+    }
     return new Promise((resolve, reject) => {
-      const onAbort = () => reject(abortError());
+      const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : abortError());
       signal.addEventListener("abort", onAbort, { once: true });
       promise.then(
         (v) => { signal.removeEventListener("abort", onAbort); resolve(v); },

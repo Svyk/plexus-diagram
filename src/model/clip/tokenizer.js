@@ -195,7 +195,7 @@ export function createClipTokenizer(json) {
     return out;
   }
 
-  function encode(text, { maxLength = CLIP_MAX_LENGTH, preserveEos = false } = {}) {
+  function encode(text, { maxLength = CLIP_MAX_LENGTH, preserveEos = true } = {}) {
     if (!Number.isInteger(maxLength) || maxLength < 2) {
       throw new RangeError(`maxLength must be an integer >= 2 (got ${maxLength})`);
     }

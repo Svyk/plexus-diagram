@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Plexus Diagram — MobileCLIP S0 Browser Check</title>
+  <style>
+    body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin: 24px; background: #111; color: #eee; }
+    pre { background: #1b1b1b; padding: 16px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>MobileCLIP S0 Browser Check</h1>
+  <pre id="out">Starting...</pre>
+  <script type="module">
+    import { createClipWeb } from "/src/host/clip-web.js";
+    import { cosineSimilarity } from "/src/model/clip/rank.js";
+
+    const outEl = document.getElementById("out");
+    const params = new URLSearchParams(location.search);
+    const visionWebGpu = params.get("visionWebGpu") !== "0";
+    const textWebGpu = params.get("textWebGpu") === "1";
+
+    function log(line) {
+      outEl.textContent += `\n${line}`;
+    }
+
+    async function report(payload) {
+      try {
+        await fetch("/result", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch { /* standalone page without runner */ }
+    }
+
+    try {
+      const progressPhases = {};
+      const clip = createClipWeb({
+        assetBase: `${location.origin}/deploy/`,
+        visionWebGpu,
+        textWebGpu,
+        onProgress({ phase, loaded, total }) {
+          progressPhases[phase] = { loaded, total, events: (progressPhases[phase]?.events || 0) + 1 };
+        },
+      });
+
+      const cachedBefore = await clip.cached();
+      log(`cachedBefore: visionReady=${cachedBefore.visionReady} textReady=${cachedBefore.textReady} missingBytes=${cachedBefore.missingBytes}`);
+
+      const catBlob = await (await fetch("/fixtures/cat.jpg")).blob();
+      const pizzaBlob = await (await fetch("/fixtures/pizza.jpg")).blob();
+
+      const tImgCold0 = performance.now();
+      const catImgVec = await clip.embedImage(catBlob);
+      const coldImageMs = Math.round(performance.now() - tImgCold0);
+      log(`coldImageMs=${coldImageMs} backend=${clip.backends().vision}`);
+
+      const warmImageRuns = [];
+      let pizzaImgVec = null;
+      for (let i = 0; i < 3; i += 1) {
+        const t0 = performance.now();
+        pizzaImgVec = await clip.embedImage(i === 0 ? pizzaBlob : catBlob);
+        warmImageRuns.push(Math.round(performance.now() - t0));
+      }
+      const warmImageMs = Math.round(warmImageRuns.reduce((a, b) => a + b, 0) / warmImageRuns.length);
+      log(`warmImageMs=${warmImageMs} runs=${JSON.stringify(warmImageRuns)}`);
+
+      const tTxtCold0 = performance.now();
+      const catTxtVec = await clip.embedText("a photo of a cat");
+      const coldTextMs = Math.round(performance.now() - tTxtCold0);
+      log(`coldTextMs=${coldTextMs} backend=${clip.backends().text}`);
+
+      const warmTextRuns = [];
+      let pizzaTxtVec = null;
+      for (let i = 0; i < 3; i += 1) {
+        const t0 = performance.now();
+        const v = await clip.embedText(i === 0 ? "a cheese and pepperoni pizza" : "a photo of a cat");
+        if (i === 0) pizzaTxtVec = v;
+        warmTextRuns.push(Math.round(performance.now() - t0));
+      }
+      const warmTextMs = Math.round(warmTextRuns.reduce((a, b) => a + b, 0) / warmTextRuns.length);
+      log(`warmTextMs=${warmTextMs} runs=${JSON.stringify(warmTextRuns)}`);
+
+      const pizzaImgActual = await clip.embedImage(pizzaBlob);
+      const matchCat = cosineSimilarity(catImgVec, catTxtVec);
+      const mismatchCatPizza = cosineSimilarity(catImgVec, pizzaTxtVec);
+      const matchPizza = cosineSimilarity(pizzaImgActual, pizzaTxtVec);
+      const mismatchPizzaCat = cosineSimilarity(pizzaImgActual, catTxtVec);
+      const cachedAfter = await clip.cached();
+
+      const result = {
+        ok: true,
+        config: { visionWebGpu, textWebGpu },
+        userAgent: navigator.userAgent,
+        hasNavigatorGpu: Boolean(navigator.gpu),
+        backends: clip.backends(),
+        coldImageMs,
+        warmImageMs,
+        warmImageRuns,
+        coldTextMs,
+        warmTextMs,
+        warmTextRuns,
+        cosine: {
+          matchCat: Number(matchCat.toFixed(4)),
+          mismatchCatPizza: Number(mismatchCatPizza.toFixed(4)),
+          matchPizza: Number(matchPizza.toFixed(4)),
+          mismatchPizzaCat: Number(mismatchPizzaCat.toFixed(4)),
+        },
+        cachedBefore: { visionReady: cachedBefore.visionReady, textReady: cachedBefore.textReady, missingBytes: cachedBefore.missingBytes },
+        cachedAfter: { allReady: cachedAfter.allReady, missingBytes: cachedAfter.missingBytes },
+        progressPhases,
+        fetchesCount: clip.fetches().length,
+      };
+      clip.dispose();
+      log("\nRESULT:\n" + JSON.stringify(result, null, 2));
+      await report(result);
+    } catch (error) {
+      const payload = { ok: false, error: error?.stack || error?.message || String(error) };
+      log("\nERROR:\n" + payload.error);
+      await report(payload);
+    }
+  </script>
+</body>
+</html>

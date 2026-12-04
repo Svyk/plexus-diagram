@@ -12,7 +12,7 @@ import { initializeSettings, normalizeSetting, settingsDefaults } from "../src/s
 import { inflateBase64 } from "../src/piece-loader.js";
 
 const rootPath = fileURLToPath(new URL("../", import.meta.url));
-const MARKERS = ["ortUrl", "module_or_path", "anydoc_wasm_bg", "ORT_BASE"];
+const MARKERS = ["ortUrl", "module_or_path", "anydoc_wasm_bg", "ORT_BASE", "clip-worker.js", "mobileclip_s0", "CLIP_MODEL_INFO"];
 
 async function bundleSmall(source, depot) {
   const directory = await mkdtemp(resolve(tmpdir(), "pxd-depot-"));

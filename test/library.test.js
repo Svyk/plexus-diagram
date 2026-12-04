@@ -213,10 +213,11 @@ test("collectImageBlocks and host.listImageBlocks deduplicate newest-first, coun
     },
   });
 
-  // Default cap is 20,000 (> 2,000) and omits :edit/time when no day filter is set (so blocks lacking :edit/time stay listed).
+  // Default cap is 20,000 (> 2,000) and uses get-else for :edit/time when no day filter is set (so blocks lacking :edit/time stay listed and edited ones stay newest-first).
   const all = host.listImageBlocks();
   assert.equal(queries.length, 1);
-  assert.doesNotMatch(queries[0].query, /:edit\/time/);
+  assert.match(queries[0].query, /\[\(get-else \$ \?b :edit\/time 0\) \?e\]\]$/);
+  assert.doesNotMatch(queries[0].query, /\[\?b :edit\/time \?e\]/);
   assert.equal(queries[0].args[0], IMAGE_LIST_PATTERN);
   assert.equal(all.length, 2500);
   assert.equal(all[0].uid, "b2499");

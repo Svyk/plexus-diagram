@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DIAGRAM_DB_VERSION, IMAGE_DB_VERSION } from "../src/host/diagram-db.js";
-import { IMAGE_INDEX_V, MAX_VECTOR_BLOBS, createImageIndex } from "../src/host/image-index.js";
+import { IMAGE_INDEX_V, MAX_VECTOR_BLOBS, VECTOR_RETRY_MS, createImageIndex } from "../src/host/image-index.js";
 import {
   DEFAULT_VECTOR_DIM,
   STORE_IMAGE_VECTORS,
@@ -19,6 +19,9 @@ import { colorPalette } from "../src/model/color.js";
 import {
   IMAGE_MEANING_FLOOR,
   IMAGE_MEANING_WINDOW,
+  NEUTRAL_PROMPTS,
+  meanVector,
+  meaningPrompt,
   searchImages,
   searchImagesByMeaning,
   similarImages,
@@ -456,7 +459,7 @@ test("Section 4 & 5b: searchImages + searchImagesByMeaning keep literal first, c
 
   const store = createImageVectorStore({ modelKey: CLIP_MODEL_INFO.key });
   const qVec = vecWithCosine(1);
-  await store.put("lit", vecWithCosine(0.95));
+  await store.put("lit", vecWithCosine(0.30));
   await store.put("m1", vecWithCosine(0.30));
   await store.put("m2", vecWithCosine(0.26)); // within 0.05 of 0.30 -> kept
   await store.put("m_window_cut", vecWithCosine(0.24)); // > 0.20 floor, but 0.06 below 0.30 -> cut by window
@@ -697,4 +700,573 @@ test("WO-9a Item 13: isEngineStartError uses markers/backends, not words like 'u
   assert.match(idx2.status().vectorUnavailable, /worker OOM/);
   idx2.dispose();
   vecStore2.dispose();
+});
+
+test("WO-10a L4: vectorUnavailable recovers on setting off+on, force resume, or after 5-minute cooldown", async () => {
+  const prePal = colorPalette(solidSample(200, 40, 40).rgba);
+  const idb = fakeIDB();
+  const vecStore = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  idb.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [["https://l4.test/1.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }]],
+  });
+
+  let clock = 1_000_000;
+  let vectorsOn = true;
+  let shouldFail = true;
+  let attempts = 0;
+  const clip = {
+    async embedImage() {
+      attempts += 1;
+      if (shouldFail) throw Object.assign(new Error("offline start"), { clipStage: "start" });
+      return vecAt(0.3);
+    },
+    cancel() {},
+    backends: () => ({ vision: shouldFail ? null : "wasm", text: null }),
+  };
+
+  const idx = createImageIndex({
+    indexedDB: idb,
+    fetch: async () => ({ ok: true, blob: async () => new Blob(["ok"]) }),
+    vectors: vecStore,
+    clip,
+    settings: { colors: () => true, vectors: () => vectorsOn },
+    now: () => clock,
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+
+  await idx.enqueue([{ key: "https://l4.test/1.png", url: "https://l4.test/1.png" }]);
+  await flush(20);
+  assert.equal(attempts, 1);
+  assert.match(idx.status().vectorUnavailable, /offline start/);
+
+  // Within 5 minutes: enqueue and resumeVectors do NOT retry.
+  clock += VECTOR_RETRY_MS - 1000;
+  await idx.resumeVectors();
+  await idx.enqueue([{ key: "https://l4.test/1.png", url: "https://l4.test/1.png" }]);
+  await flush(20);
+  assert.equal(attempts, 1, "must not retry before 5-minute cooldown");
+
+  // After 5 minutes: retries automatically (still failing here so we can test toggle & force).
+  clock += 2000;
+  await idx.resumeVectors();
+  await flush(20);
+  assert.equal(attempts, 2, "must retry once 5-minute cooldown elapses");
+  assert.match(idx.status().vectorUnavailable, /offline start/);
+
+  // Turning image-vectors off clears vectorUnavailable; turning back on retries right away.
+  vectorsOn = false;
+  const stOff = idx.cancelVectors();
+  assert.equal(stOff.vectorUnavailable, "");
+  vectorsOn = true;
+  await idx.resumeVectors();
+  await flush(20);
+  assert.equal(attempts, 3, "setting off -> on must retry immediately");
+  assert.match(idx.status().vectorUnavailable, /offline start/);
+
+  // Force resume (used by window online event) clears and retries once, succeeding now.
+  shouldFail = false;
+  await idx.resumeVectors({ force: true });
+  await flush(20);
+  assert.equal(attempts, 4);
+  assert.equal(idx.status().vectorUnavailable, "");
+  assert.equal(vecStore.has("https://l4.test/1.png"), true);
+  idx.dispose();
+  vecStore.dispose();
+});
+
+test("WO-10a L5 + R2: neutral-vector bias correction drops neutral-like 0.21 vectors, keeps 0.26 match, includes literal matches in window cutoff, and leaves similarImages uncorrected", async () => {
+  assert.deepEqual(NEUTRAL_PROMPTS, ["", "a picture", "an image", "text", "a page", "something"]);
+  const store = createImageVectorStore({ modelKey: CLIP_MODEL_INFO.key });
+  const records = new Map();
+  // Basis: axis 0 = query direction, axis 1 = neutral direction, axis 2 = residual.
+  const makeVec = (qPart, nPart) => {
+    const v = new Float32Array(CLIP_DIM);
+    v[0] = qPart;
+    v[1] = nPart;
+    v[2] = Math.sqrt(Math.max(0, 1 - qPart * qPart - nPart * nPart));
+    return v;
+  };
+  const qVec = makeVec(1, 0);
+  const neutralVec = meanVector([makeVec(0, 1), makeVec(0, 1)], CLIP_DIM);
+
+  // One placeholder close to neutral (bias=0.80) scoring 0.21 raw against query; five ordinary pictures (bias=0.10).
+  await store.put("placeholder", makeVec(0.21, 0.80));
+  await store.put("good", makeVec(0.26, 0.10));
+  for (let i = 0; i < 4; i += 1) {
+    await store.put(`bg-${i}`, makeVec(0.05, 0.10));
+  }
+  const items = ["placeholder", "good", "bg-0", "bg-1", "bg-2", "bg-3"].map((key) => ({ key, hay: key }));
+
+  // Without bias correction, placeholder (0.21) is above floor when good isn't present.
+  const withoutGoodRaw = searchImagesByMeaning(
+    items.filter((it) => it.key !== "good"),
+    records,
+    { text: "bar chart", queryVector: qVec, vectors: store },
+  );
+  assert.deepEqual(withoutGoodRaw.map((r) => r.key), ["placeholder"]);
+
+  // With neutralVector bias correction: placeholder's corrected score drops below 0.20 and is NOT listed.
+  const withoutGoodCorrected = searchImagesByMeaning(
+    items.filter((it) => it.key !== "good"),
+    records,
+    { text: "bar chart", queryVector: qVec, neutralVector: neutralVec, vectors: store },
+  );
+  assert.deepEqual(withoutGoodCorrected, [], "neutral-like vector scoring 0.21 raw must not be listed");
+
+  // Query whose best match is 0.26 keeps it under bias correction.
+  const withGood = searchImagesByMeaning(items, records, {
+    text: "bar chart",
+    queryVector: qVec,
+    neutralVector: neutralVec,
+    vectors: store,
+  });
+  assert.deepEqual(withGood.map((r) => r.key), ["good"]);
+
+  // R2: literal match in excludeKeys still sets `best`, cutting unrelated 0.202 picture by the 0.05 window.
+  const store2 = createImageVectorStore({ modelKey: CLIP_MODEL_INFO.key });
+  await store2.put("cat.png", vecWithCosine(0.31));
+  await store2.put("unrelated.png", vecWithCosine(0.202));
+  const r2Items = [
+    { key: "cat.png", hay: "cat" },
+    { key: "unrelated.png", hay: "img_9" },
+  ];
+  const r2Out = searchImagesByMeaning(r2Items, records, {
+    text: "cat",
+    queryVector: vecWithCosine(1),
+    vectors: store2,
+    excludeKeys: new Set(["cat.png"]),
+  });
+  assert.deepEqual(r2Out, [], "window cutoff must use literal match's 0.31 best score");
+
+  // similarImages (picture to picture) is NOT bias-corrected: placeholder still ranks by raw cosine.
+  const sim = similarImages(items, records, "good", 40, { vectors: store });
+  assert.equal(sim.ok, true);
+  assert.ok(sim.rows.some((r) => r.key === "placeholder"));
+  store.dispose();
+  store2.dispose();
+});
+
+test("WO-10a R1: loadBlob decodes data: URL strings for PDF figures and immediately retries invalid-image-bytes and stageless failed records", async () => {
+  const PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const idb = fakeIDB();
+  const nowMs = 5_000_000;
+  // Seed two failed records from 1 second ago (well within 7-day retry window): one "invalid image bytes", one stageless v1.
+  idb.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [
+      ["fig-1", { failed: true, stage: "fetch", reason: "invalid image bytes", at: nowMs - 1000 }],
+      ["fig-old", { failed: true, reason: "old v1 failure", at: nowMs - 1000 }],
+    ],
+  });
+  const vecStore = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  let embeddedBlobs = 0;
+  const clip = {
+    async embedImage(blob) {
+      assert.ok(blob instanceof Blob, "embedImage must receive a Blob decoded from data: URL");
+      assert.equal(blob.type, "image/png");
+      embeddedBlobs += 1;
+      return vecAt(0.2 * embeddedBlobs);
+    },
+    cancel() {},
+    backends: () => ({ vision: "wasm", text: null }),
+  };
+  const idx = createImageIndex({
+    indexedDB: idb,
+    decode: async (blob) => {
+      assert.ok(blob instanceof Blob);
+      return solidSample(20, 120, 220, 320, 240);
+    },
+    vectors: vecStore,
+    clip,
+    settings: { colors: () => true, vectors: () => true },
+    now: () => nowMs,
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+
+  await idx.enqueue([
+    { key: "fig-1", bytes: async () => PNG_DATA_URL },
+    { key: "fig-old", bytes: async () => PNG_DATA_URL },
+  ]);
+  await flush(30);
+
+  assert.equal(idx.records.get("fig-1")?.failed, undefined);
+  assert.ok(idx.records.get("fig-1")?.palette?.length >= 1);
+  assert.equal(idx.records.get("fig-old")?.failed, undefined);
+  assert.equal(vecStore.has("fig-1"), true);
+  assert.equal(vecStore.has("fig-old"), true);
+  assert.equal(embeddedBlobs, 2);
+  idx.dispose();
+  vecStore.dispose();
+});
+
+test("WO-10a R3: enqueue re-reads vectors after await; pump caps total blobs at MAX_VECTOR_BLOBS, starts vectorJob while colorQ stalls, and releases blob after embedImage", async () => {
+  // 1. vectors turning off while enqueue awaits vecStore.load() queues zero vectors
+  const idb1 = fakeIDB();
+  const prePal = colorPalette(solidSample(200, 40, 40).rgba);
+  idb1.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [["https://r3.test/1.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }]],
+  });
+  let vectorsOn = true;
+  let releaseLoad;
+  const slowStore = {
+    load: () => new Promise((r) => { releaseLoad = () => r(0); }),
+    has: () => false,
+    count: () => 0,
+    put: async () => true,
+  };
+  let embedCalls = 0;
+  const idx1 = createImageIndex({
+    indexedDB: idb1,
+    fetch: async () => ({ ok: true, blob: async () => new Blob(["ok"]) }),
+    vectors: slowStore,
+    clip: { embedImage: async () => { embedCalls += 1; return vecAt(0.1); }, backends: () => ({ vision: "wasm" }) },
+    settings: { colors: () => true, vectors: () => vectorsOn },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  const enqP = idx1.enqueue([{ key: "https://r3.test/1.png", url: "https://r3.test/1.png" }]);
+  await flush(5);
+  vectorsOn = false;
+  releaseLoad();
+  const st = await enqP;
+  await flush(15);
+  assert.equal(st.vectorPending, 0);
+  assert.equal(embedCalls, 0);
+  idx1.dispose();
+
+  // 2. vectorJob starts immediately when a blob is ready while colorQ is stalled, total blobs <= MAX_VECTOR_BLOBS
+  const idb2 = fakeIDB();
+  const vecStore2 = createImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key });
+  let stallResolve;
+  const stallPromise = new Promise((r) => { stallResolve = r; });
+  let embeddedWhileColorStalled = false;
+  let colorStalled = false;
+  let releasePut;
+  const putGate = new Promise((r) => { releasePut = r; });
+  const origPut = vecStore2.put.bind(vecStore2);
+  let putStartedResolve;
+  const putStarted = new Promise((r) => { putStartedResolve = r; });
+  vecStore2.put = async (k, v) => {
+    putStartedResolve();
+    await putGate;
+    return origPut(k, v);
+  };
+  const clip2 = {
+    async embedImage() {
+      if (colorStalled) embeddedWhileColorStalled = true;
+      return vecAt(0.5);
+    },
+    cancel() {},
+    backends: () => ({ vision: "wasm", text: null }),
+  };
+  const idx2 = createImageIndex({
+    indexedDB: idb2,
+    decode: async () => solidSample(40, 200, 40),
+    vectors: vecStore2,
+    clip: clip2,
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+
+  await idx2.enqueue([
+    { key: "fast-1", bytes: async () => new Blob(["fast"]) },
+    { key: "stall-1", bytes: async () => { colorStalled = true; await stallPromise; return new Blob(["s1"]); } },
+    { key: "stall-2", bytes: async () => { await stallPromise; return new Blob(["s2"]); } },
+  ]);
+  await putStarted;
+  assert.equal(embeddedWhileColorStalled, true, "vectorJob must start as soon as a blob is ready without waiting for colorQ to drain");
+  releasePut();
+  stallResolve();
+  await flush(25);
+  assert.equal(vecStore2.has("fast-1"), true);
+  idx2.dispose();
+  vecStore2.dispose();
+
+  // 3. color + vector jobs never hold more than MAX_VECTOR_BLOBS (4) blobs at once even when colorQ items already have vectors
+  const idb3 = fakeIDB();
+  const vecStore3 = createImageVectorStore({ indexedDB: idb3, modelKey: CLIP_MODEL_INFO.key });
+  await vecStore3.put("has-vec-1", vecAt(0.1));
+  await vecStore3.put("has-vec-2", vecAt(0.2));
+  let heldBlobs = 0;
+  let peakBlobs = 0;
+  const colorGates = [];
+  const embedGates = [];
+  const idx3 = createImageIndex({
+    indexedDB: idb3,
+    decode: async () => {
+      await new Promise((r) => colorGates.push(r));
+      return solidSample(50, 100, 200);
+    },
+    vectors: vecStore3,
+    clip: {
+      embedImage() {
+        return new Promise((r) => embedGates.push(() => { heldBlobs -= 1; r(vecAt(0.4)); }));
+      },
+      cancel() {},
+      backends: () => ({ vision: "wasm" }),
+    },
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  const trackedBytes = (label) => async () => {
+    heldBlobs += 1;
+    if (heldBlobs > peakBlobs) peakBlobs = heldBlobs;
+    return new Blob([label]);
+  };
+  await idx3.enqueue([
+    { key: "need-v-1", bytes: trackedBytes("v1") },
+    { key: "need-v-2", bytes: trackedBytes("v2") },
+    { key: "need-v-3", bytes: trackedBytes("v3") },
+    { key: "need-v-4", bytes: trackedBytes("v4") },
+    { key: "has-vec-1", bytes: trackedBytes("hv1") },
+    { key: "has-vec-2", bytes: trackedBytes("hv2") },
+  ]);
+  // Drain first 4 color jobs into vecReadyQ/vectorJob while vectorJob stays stalled on embedGates[0].
+  for (let step = 0; step < 6; step += 1) {
+    await flush(5);
+    while (colorGates.length) {
+      colorGates.shift()();
+    }
+  }
+  await flush(15);
+  assert.ok(peakBlobs <= MAX_VECTOR_BLOBS, `expected peak held blobs <= ${MAX_VECTOR_BLOBS}, got ${peakBlobs}`);
+  while (embedGates.length || colorGates.length) {
+    while (embedGates.length) embedGates.shift()();
+    while (colorGates.length) colorGates.shift()();
+    await flush(10);
+  }
+  idx3.dispose();
+  vecStore3.dispose();
+});
+
+test("WO-10a R4: delete() during load() does not resurrect; index.remove() purges queues, deletes before first enqueue, and blocks in-flight writes", async () => {
+  // 1. image-vectors.js: delete() racing load() must not resurrect
+  const idb = fakeIDB();
+  idb.seed(VECTOR_DB, VECTOR_DB_VERSION, {
+    [STORE_IMAGE_VECTORS]: [["k1", { m: CLIP_MODEL_INFO.key, v: vecAt(0.2) }]],
+  });
+  const store = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  const loadP = store.load();
+  await store.delete("k1");
+  await loadP;
+  assert.equal(store.has("k1"), false, "deleted key must not be resurrected when load() resolves");
+  store.dispose();
+
+  // 2. image-index.js: remove() before first enqueue still deletes vector from store
+  const idb2 = fakeIDB();
+  idb2.seed(VECTOR_DB, VECTOR_DB_VERSION, {
+    [STORE_IMAGE_VECTORS]: [["pre-k", { m: CLIP_MODEL_INFO.key, v: vecAt(0.4) }]],
+  });
+  const store2 = createImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key });
+  await store2.load();
+  assert.equal(store2.has("pre-k"), true);
+  const idxBefore = createImageIndex({
+    indexedDB: idb2,
+    vectors: () => store2,
+    settings: { colors: () => true, vectors: () => true },
+  });
+  await idxBefore.remove("pre-k");
+  assert.equal(store2.has("pre-k"), false, "remove() must delete vector even before first enqueue()");
+  idxBefore.dispose();
+  store2.dispose();
+
+  // 3. image-index.js: remove() purges queued items and blocks in-flight vectorJob from writing back
+  const idb3 = fakeIDB();
+  const prePal = colorPalette(solidSample(200, 40, 40).rgba);
+  idb3.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [
+      ["k-inflight", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+      ["k-queued", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+    ],
+  });
+  const store3 = createImageVectorStore({ indexedDB: idb3, modelKey: CLIP_MODEL_INFO.key });
+  let resolveEmbed;
+  let embedStartedResolve;
+  const embedStarted = new Promise((r) => { embedStartedResolve = r; });
+  const embeddedKeys = [];
+  const idx3 = createImageIndex({
+    indexedDB: idb3,
+    vectors: store3,
+    clip: {
+      embedImage(blob) {
+        embeddedKeys.push(blob);
+        embedStartedResolve();
+        return new Promise((r) => { resolveEmbed = () => r(vecAt(0.7)); });
+      },
+      cancel() {},
+      backends: () => ({ vision: "wasm" }),
+    },
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  await idx3.enqueue([
+    { key: "k-inflight", bytes: async () => new Blob(["a"]) },
+    { key: "k-queued", bytes: async () => new Blob(["b"]) },
+  ]);
+  await embedStarted;
+  await idx3.remove("k-inflight");
+  await idx3.remove("k-queued");
+  resolveEmbed();
+  await flush(25);
+  assert.equal(store3.has("k-inflight"), false, "in-flight vectorJob must not write back removed key");
+  assert.equal(store3.has("k-queued"), false, "queued key removed before embedding must not be embedded");
+  assert.equal(embeddedKeys.length, 1);
+  idx3.dispose();
+  store3.dispose();
+});
+
+test("WO-10a R5: 20,000 x 512 load allocates exact capacity, normalizes once, and scoring 5 eligible rows does not scan the matrix", async () => {
+  const N = 20_000;
+  const entries = new Array(N);
+  const baseVec = new Float32Array(CLIP_DIM);
+  baseVec[0] = 3;
+  baseVec[1] = 4; // non-unit norm = 5
+  for (let i = 0; i < N; i += 1) {
+    entries[i] = [`k-${i}`, { m: CLIP_MODEL_INFO.key, v: baseVec }];
+  }
+  const idb = fakeIDB();
+  idb.seed(VECTOR_DB, VECTOR_DB_VERSION, { [STORE_IMAGE_VECTORS]: entries });
+  const store = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  await store.load();
+
+  assert.equal(store.count(), N);
+  assert.equal(store.capacity(), N, "load() must allocate exact capacity (20,000, not 32,768)");
+  // Stored vector is unit-normalized once on load (3/5 = 0.6, 4/5 = 0.8)
+  const v0 = store.get("k-0");
+  assert.ok(Math.abs(v0[0] - 0.6) < 1e-5);
+  assert.ok(Math.abs(v0[1] - 0.8) < 1e-5);
+
+  // Poison an ineligible row with NaN and pass a throwing rank stub: scoring 5 eligible rows must NOT scan the matrix!
+  const mat = store.matrix();
+  mat[(N - 1) * CLIP_DIM] = NaN;
+  const five = [0, 1, 2, 3, 4].map((i) => ({ key: `k-${i}`, hay: `img ${i}` }));
+  const qVec = new Float32Array(CLIP_DIM);
+  qVec[0] = 0.6;
+  qVec[1] = 0.8;
+  const throwingRank = {
+    topRows() { throw new Error("must not call rank.topRows over whole matrix"); },
+    nearestRows() { throw new Error("must not call rank.nearestRows over whole matrix"); },
+  };
+
+  const meaning = searchImagesByMeaning(five, new Map(), {
+    text: "chart",
+    queryVector: qVec,
+    vectors: store,
+    rank: throwingRank,
+  });
+  assert.equal(meaning.length, 5);
+  assert.ok(meaning[0].meaningScore > 0.99);
+
+  const sim = similarImages(five, new Map(), "k-0", 40, { vectors: store, rank: throwingRank });
+  assert.equal(sim.ok, true);
+  assert.equal(sim.rows.length, 4);
+  store.dispose();
+});
+
+test("WO-10a R9 + L6 + R12: pages applies only to figures, failed records stay out of meaning and similar, similarImages flags failed source, meaningPrompt keeps colours and strips operators", async () => {
+  const store = createImageVectorStore({ modelKey: CLIP_MODEL_INFO.key });
+  await store.put("img-good", vecWithCosine(0.30));
+  await store.put("img-dead", vecWithCosine(0.32));
+  await store.put("fig-p2", vecWithCosine(0.29));
+  await store.put("fig-p9", vecWithCosine(0.29));
+  const pal = colorPalette(solidSample(20, 40, 220).rgba);
+  const records = new Map([
+    ["img-good", { palette: pal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+    ["img-dead", { failed: true, stage: "dead", reason: "link no longer works", at: 1 }],
+    ["fig-p2", { palette: pal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+    ["fig-p9", { palette: pal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+  ]);
+  const items = [
+    { key: "img-good", kind: "image", hay: "diagram" },
+    { key: "img-dead", kind: "image", hay: "broken" },
+    { key: "fig-p2", kind: "figure", page: 2, hay: "fig 2" },
+    { key: "fig-p9", kind: "figure", page: 9, hay: "fig 9" },
+  ];
+
+  // R9: pages="1-3" keeps graph image img-good and fig-p2, drops fig-p9, and excludes failed img-dead.
+  const hits = searchImagesByMeaning(items, records, {
+    text: "diagram",
+    pages: "1-3",
+    queryVector: vecWithCosine(1),
+    vectors: store,
+  });
+  assert.deepEqual(hits.map((r) => r.key), ["img-good", "fig-p2"]);
+
+  // R9: similarImages leaves out failed candidates even when they have a stored vector.
+  const simGood = similarImages(items, records, "img-good", 40, { vectors: store });
+  assert.equal(simGood.ok, true);
+  assert.equal(simGood.rows.some((r) => r.key === "img-dead"), false);
+
+  // L6: failed source returns { ok: false, failed: true, rows: [] }; literal search marks failed row.
+  const simDead = similarImages(items, records, "img-dead", 40, { vectors: store });
+  assert.deepEqual(simDead, { ok: false, failed: true, rows: [] });
+  const lit = searchImages(items, records, { text: "broken" });
+  assert.equal(lit.length, 1);
+  assert.equal(lit[0].failed, true);
+
+  // R12: meaningPrompt keeps colour words and strips #tag, #[[tag]], -word, -"phrase", page ranges.
+  assert.equal(meaningPrompt("black cat"), "black cat");
+  assert.equal(meaningPrompt("#lab red car -toy p. 2-4"), "red car");
+  assert.equal(meaningPrompt('#[[My Tag]] blue bird -"bad wolf" pages 3-8'), "blue bird");
+  assert.equal(meaningPrompt("orange tree 4-6"), "orange tree");
+  assert.equal(meaningPrompt("chart 2024"), "chart 2024");
+  store.dispose();
+});
+
+test("WO-10a R10: vectorJob skips when engine/store missing, versionchange transaction error reopens DB once, and put() after dispose() returns false", async () => {
+  // 1. vectorJob with no engine marks item skipped so a second enqueue does not re-read it
+  const idb = fakeIDB();
+  const prePal = colorPalette(solidSample(200, 40, 40).rgba);
+  idb.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [["k-no-eng", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }]],
+  });
+  const vecStore = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  let reads = 0;
+  const idx = createImageIndex({
+    indexedDB: idb,
+    vectors: vecStore,
+    clip: () => null,
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  const item = { key: "k-no-eng", bytes: async () => { reads += 1; return new Blob(["x"]); } };
+  await idx.enqueue([item]);
+  await flush(20);
+  assert.equal(reads, 1);
+  await idx.enqueue([item]);
+  await flush(20);
+  assert.equal(reads, 1, "item skipped when engine is null must not be re-read on next enqueue");
+  idx.dispose();
+  vecStore.dispose();
+
+  // 2. Transaction error after versionchange reopens DB once and succeeds
+  const idb2 = fakeIDB();
+  const db1 = idb2.seed(VECTOR_DB, VECTOR_DB_VERSION, { [STORE_IMAGE_VECTORS]: [] });
+  const origTx = db1.transaction.bind(db1);
+  let failNextTx = false;
+  db1.transaction = (...args) => {
+    if (failNextTx) {
+      failNextTx = false;
+      throw new Error("InvalidStateError: database closing");
+    }
+    return origTx(...args);
+  };
+  const store2 = createImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key });
+  await store2.load();
+  const opensBefore = idb2.opens.length;
+  // Simulate versionchange closing connection, then a transaction throwing on the stale handle.
+  failNextTx = true;
+  assert.equal(await store2.put("k-reopen", vecAt(0.3)), true);
+  assert.equal(idb2.opens.length, opensBefore + 1, "store must reopen DB once after transaction error");
+  assert.ok(db1.stores.get(STORE_IMAGE_VECTORS).has("k-reopen"));
+
+  // 3. put() after dispose() does nothing and returns false
+  store2.dispose();
+  assert.equal(await store2.put("k-after", vecAt(0.5)), false);
+  assert.equal(store2.has("k-after"), false);
 });

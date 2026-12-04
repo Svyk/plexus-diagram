@@ -14,6 +14,8 @@ import {
 } from "../src/host/enc-thumbs.js";
 import {
   DEAD_RETRY_MS,
+  ENC_BLOBS_MAX_TOTAL_BYTES,
+  ENC_BLOB_MAX_BYTES,
   IMAGE_INDEX_V,
   OCR_MIN_H,
   OCR_MIN_W,
@@ -1555,11 +1557,11 @@ test("WO-9a Item 8 (SF 3): encrypted image with colors+text calls getFile once, 
   ]);
 });
 
-test("WO-9a Item 9 (Review note 2): listImageBlocks lists blocks without :edit/time when days=0 and joins :edit/time only when days>0", () => {
+test("WO-9a Item 9 + WO-10a R17: listImageBlocks uses get-else last in :where when days=0 (newest-first, no-edit-time listed) and joins :edit/time when days>0", () => {
   const blocks = [
     { uid: "noTime", str: "![orphan](https://x.test/no-time.png)", title: "Imported", edited: undefined },
-    { uid: "recent", str: "![new](https://x.test/new.png)", title: "Today", edited: 5000 },
     { uid: "older", str: "![old](https://x.test/old.png)", title: "Yesterday", edited: 1000 },
+    { uid: "recent", str: "![new](https://x.test/new.png)", title: "Today", edited: 5000 },
   ];
   const queries = [];
   const host = createHost({
@@ -1567,10 +1569,14 @@ test("WO-9a Item 9 (Review note 2): listImageBlocks lists blocks without :edit/t
       data: {
         q(query, ...args) {
           queries.push(query);
-          const joinsEdit = query.includes(":edit/time");
+          const usesGetElse = query.includes("[(get-else $ ?b :edit/time 0) ?e]");
+          const joinsEdit = query.includes("[?b :edit/time ?e]");
           if (joinsEdit) {
             const since = args.at(-1);
             return blocks.filter((b) => typeof b.edited === "number" && b.edited > since).map((b) => [b.uid, b.str, b.title, b.edited]);
+          }
+          if (usesGetElse) {
+            return blocks.map((b) => [b.uid, b.str, b.title, b.edited ?? 0]);
           }
           return blocks.map((b) => [b.uid, b.str, b.title]);
         },
@@ -1579,12 +1585,14 @@ test("WO-9a Item 9 (Review note 2): listImageBlocks lists blocks without :edit/t
   });
 
   const all = host.listImageBlocks();
-  assert.equal(queries[0].includes(":edit/time"), false);
-  assert.deepEqual(all.map((r) => r.uid), ["noTime", "recent", "older"]);
-  assert.equal(all.find((r) => r.uid === "noTime").edited, null);
+  assert.match(queries[0], /\[\(get-else \$ \?b :edit\/time 0\) \?e\]\]$/, "get-else must be placed last in :where");
+  assert.equal(queries[0].includes("[?b :edit/time ?e]"), false);
+  assert.deepEqual(all.map((r) => r.uid), ["recent", "older", "noTime"], "rows with edit times must sort newest-first and no-edit-time block stays listed last");
+  assert.equal(all.find((r) => r.uid === "noTime").edited, 0);
 
   const onlyRecent = host.listImageBlocks(undefined, { days: 1, now: 5000 + 1000 });
-  assert.equal(queries[1].includes(":edit/time ?e"), true);
+  assert.equal(queries[1].includes("[?b :edit/time ?e]"), true);
+  assert.equal(queries[1].includes("get-else"), false);
   assert.deepEqual(onlyRecent.map((r) => r.uid), ["recent", "older"]);
 });
 
@@ -1629,5 +1637,114 @@ test("WO-9a Item 10: faint pictures get a blended palette and invisible pictures
   await idx.enqueue([{ key: clearUrl, url: clearUrl }]);
   await settle(idx);
   assert.equal(fetches, before);
+  idx.dispose();
+});
+
+test("WO-10a R18: isProxyableUrl refuses CGNAT, IETF, benchmark, multicast/reserved IPv4 ranges and private suffixes", () => {
+  const refused = [
+    "http://100.64.0.1/a.png",
+    "http://100.127.255.254/a.png",
+    "http://192.0.0.1/a.png",
+    "http://198.18.0.1/a.png",
+    "http://198.19.255.254/a.png",
+    "http://224.0.0.1/a.png",
+    "http://239.255.255.250/a.png",
+    "http://240.0.0.1/a.png",
+    "http://255.255.255.255/a.png",
+    "http://[::ffff:100.64.0.1]/a.png",
+    "http://[::ffff:198.18.0.1]/a.png",
+    "https://app.internal/a.png",
+    "https://printer.lan/a.png",
+    "https://nas.home.arpa/a.png",
+    "https://mac.tail123.ts.net/a.png",
+    "https://mac.tail123.ts.net./a.png",
+  ];
+  for (const url of refused) {
+    assert.equal(isProxyableUrl(url), false, `expected refused: ${url}`);
+  }
+  const allowed = [
+    "http://100.63.255.255/a.png",
+    "http://100.128.0.1/a.png",
+    "http://192.0.1.1/a.png",
+    "http://198.17.0.1/a.png",
+    "http://198.20.0.1/a.png",
+    "http://223.255.255.255/a.png",
+    "https://cdn.example.com/a.png",
+  ];
+  for (const url of allowed) {
+    assert.equal(isProxyableUrl(url), true, `expected allowed: ${url}`);
+  }
+});
+
+test("WO-10a R19: encBlobs drops decrypted blobs over 4 MB and caps total held bytes at 32 MB, re-decrypting unheld blobs in ocrJob", async () => {
+  assert.equal(ENC_BLOB_MAX_BYTES, 4 * 1024 * 1024);
+  assert.equal(ENC_BLOBS_MAX_TOTAL_BYTES, 32 * 1024 * 1024);
+
+  const calls = new Map();
+  const makeSizedBlob = (size) => ({ size, arrayBuffer: async () => new ArrayBuffer(0) });
+
+  // 1. One blob > 4 MB is NOT held across color -> ocr (decrypted twice)
+  const bigKey = "https://firebasestorage.googleapis.com/v0/b/x/o/big.png.enc";
+  const smallKey = "https://firebasestorage.googleapis.com/v0/b/x/o/small.png.enc";
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => ({ rgba: solid(20, 120, 220), w: 600, h: 400 }),
+    decodeFull: async () => ({ rgb: new Uint8Array(3), width: 1, height: 1, w: 600, h: 400 }),
+    ocr: { readImageText: async () => "ok" },
+    settings: { colors: () => true, readText: () => true },
+  });
+
+  // 8 x 4 MB = 32 MB held; 9th x 4 MB exceeds 32 MB cap and must be decrypted again in ocrJob; > 4 MB big blob must also decrypt twice.
+  const items = [
+    {
+      key: bigKey,
+      url: bigKey,
+      encrypted: true,
+      bytes: async () => {
+        calls.set(bigKey, (calls.get(bigKey) || 0) + 1);
+        return makeSizedBlob(ENC_BLOB_MAX_BYTES + 1);
+      },
+    },
+    {
+      key: smallKey,
+      url: smallKey,
+      encrypted: true,
+      bytes: async () => {
+        calls.set(smallKey, (calls.get(smallKey) || 0) + 1);
+        return makeSizedBlob(1024);
+      },
+    },
+  ];
+  // Add 9 items of 4 MB each (smallKey already holds 1024 bytes, so 7 x 4 MB fit under 32 MB and 8th/9th exceed 32 MB).
+  for (let i = 0; i < 9; i += 1) {
+    const key = `https://firebasestorage.googleapis.com/v0/b/x/o/four-${i}.png.enc`;
+    items.push({
+      key,
+      url: key,
+      encrypted: true,
+      bytes: async () => {
+        calls.set(key, (calls.get(key) || 0) + 1);
+        return makeSizedBlob(ENC_BLOB_MAX_BYTES);
+      },
+    });
+  }
+
+  await idx.enqueue(items);
+  await settle(idx);
+
+  assert.equal(calls.get(bigKey), 2, "blob over 4 MB must not be held and must re-decrypt for OCR");
+  assert.equal(calls.get(smallKey), 1, "small blob within caps is held and decrypted once");
+  let heldOnce = 0;
+  let redecrypted = 0;
+  for (let i = 0; i < 9; i += 1) {
+    const c = calls.get(`https://firebasestorage.googleapis.com/v0/b/x/o/four-${i}.png.enc`);
+    if (c === 1) heldOnce += 1;
+    else if (c === 2) redecrypted += 1;
+  }
+  assert.equal(heldOnce, 7, "at most 7 x 4 MB fit alongside 1 KB under 32 MB total");
+  assert.equal(redecrypted, 2, "blobs beyond 32 MB total must re-decrypt in ocrJob");
   idx.dispose();
 });

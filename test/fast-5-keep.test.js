@@ -1015,3 +1015,23 @@ test("C2: a fullscreen board unmounted on its own route holds the article cover 
     t.restore();
   }
 });
+
+test("WO-10a R3: settings changes reach parked (alive) views as well as mounted views", async () => {
+  const t = await openBoards();
+  try {
+    const viewA = t.views[0];
+    const seen = [];
+    viewA.setSettings = (next) => { seen.push(next["image-vectors"]); };
+    // Park boardAAA1 in alive pool by removing its native container.
+    leaveNative(t, diagramNative(t.doc.app));
+    assert.equal(viewA.suspended, true);
+    assert.equal(viewA.disposed, 0);
+    // Propagate a setting change via onSetDefaults (same path as setDefaults) while boardAAA1 is parked.
+    await viewA.args.onSetDefaults({ "image-vectors": true });
+    await viewA.args.onSetDefaults({ "image-vectors": false });
+    assert.deepEqual(seen, [true, false], "parked view must receive setSettings updates");
+  } finally {
+    await t.lifecycle.dispose().catch(() => {});
+    t.restore();
+  }
+});

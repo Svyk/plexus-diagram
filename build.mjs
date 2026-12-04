@@ -35,7 +35,7 @@ const anydocWasmExternal = {
 const depotSwaps = {
   name: "depot-swaps",
   setup(build) {
-    build.onResolve({ filter: /\/(anydoc|device-ocr|clip-web|build-flavor|lexicon-cache|piece-loader)\.js$/ }, async (args) => {
+    build.onResolve({ filter: /\/(anydoc|device-ocr|clip-web|image-vectors|build-flavor|lexicon-cache|piece-loader)\.js$/ }, async (args) => {
       if (!args.importer) return undefined;
       const importer = args.importer.split("\\").join("/");
       if (!importer.includes("/src/") || importer.includes("/src/host/depot/")) return undefined;
@@ -129,7 +129,8 @@ export async function bundleEntry({
 
 // lexicon.js and words-from-ctc.js are plain text helpers the parse engine shares (ocr-lines.js); they carry no models or runtime.
 const DEPOT_SHARED_OCR = /^src\/model\/ocr\/(?:lexicon|words-from-ctc)\.js$/;
-const DEPOT_FORBIDDEN = /^(?:src\/host\/(?:anydoc|device-ocr|ocr-web|ocr-web-worker|ocr-ort|clip-web|clip-web-worker|clip-ort)\.js|src\/model\/(?:ocr|clip)\/|assets\/(?:anydoc|clip)\/)/;
+const DEPOT_FORBIDDEN = /^(?:src\/host\/(?:anydoc|device-ocr|ocr-web|ocr-web-worker|ocr-ort|clip-web|clip-web-worker|clip-ort|image-vectors)\.js|src\/model\/(?:ocr|clip)\/|assets\/(?:anydoc|clip)\/)/;
+const DEPOT_FORBIDDEN_TEXT = ["plexus-diagram-vectors"];
 
 // The Depot bundle must not carry the OCR or anydoc code. Checked on the real inputs: the
 // changelog text is bundled too, so a string search of extension.js would hit its words.
@@ -269,6 +270,8 @@ export async function renderArtifacts(rootDirectory = defaultRoot, options = {})
   const depot = await renderBundle({ rootDirectory, banner, depot: true });
   const evaled = DEPOT_EVAL.filter((pattern) => depot.javascript.includes(pattern));
   if (evaled.length) throw new Error(`Depot build contains ${evaled.join(", ")}`);
+  const leaked = DEPOT_FORBIDDEN_TEXT.filter((pattern) => depot.javascript.includes(pattern));
+  if (leaked.length) throw new Error(`Depot build contains ${leaked.join(", ")}`);
   return {
     javascript: pages.javascript,
     depotJavascript: depot.javascript,

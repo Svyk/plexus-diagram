@@ -29,16 +29,33 @@ function requestResult(req) {
   });
 }
 
-function asVector(raw, dim) {
-  if (!raw || typeof raw.length !== "number" || raw.length !== dim) return null;
-  const out = raw instanceof Float32Array ? raw : Float32Array.from(raw);
+function vectorNorm(raw, dim) {
+  if (!raw || typeof raw.length !== "number" || raw.length !== dim) return 0;
   let sumSq = 0;
   for (let i = 0; i < dim; i += 1) {
-    const v = out[i];
-    if (!Number.isFinite(v)) return null;
+    const v = raw[i];
+    if (!Number.isFinite(v)) return 0;
     sumSq += v * v;
   }
-  return sumSq > 0 && Number.isFinite(sumSq) ? out : null;
+  const norm = Math.sqrt(sumSq);
+  return norm > 0 && Number.isFinite(norm) ? norm : 0;
+}
+
+function asVector(raw, dim) {
+  const norm = vectorNorm(raw, dim);
+  if (!(norm > 0)) return null;
+  const inv = 1 / norm;
+  const out = new Float32Array(dim);
+  for (let i = 0; i < dim; i += 1) out[i] = raw[i] * inv;
+  return out;
+}
+
+function writeNormalized(raw, dim, dest, offset) {
+  const norm = vectorNorm(raw, dim);
+  if (!(norm > 0)) return false;
+  const inv = 1 / norm;
+  for (let i = 0; i < dim; i += 1) dest[offset + i] = raw[i] * inv;
+  return true;
 }
 
 export function createImageVectorStore({
@@ -57,6 +74,8 @@ export function createImageVectorStore({
   let grows = 0;
   const keyList = [];
   const indexByKey = new Map();
+  const deletedKeys = new Set();
+  let loadDone = false;
   let loaded = null;
   let dbPromise = null;
   let dead = !factory;
@@ -70,6 +89,15 @@ export function createImageVectorStore({
     if (size > 0) next.set(backing.subarray(0, size * dim), 0);
     backing = next;
     cap = nextCap;
+    grows += 1;
+  }
+
+  function ensureExactCapacity(needed) {
+    if (needed <= cap) return;
+    const next = new Float32Array(needed * dim);
+    if (size > 0) next.set(backing.subarray(0, size * dim), 0);
+    backing = next;
+    cap = needed;
     grows += 1;
   }
 
@@ -107,24 +135,78 @@ export function createImageVectorStore({
   const open = () => {
     if (dead || disposed) return Promise.resolve(null);
     if (!dbPromise) {
-      dbPromise = openVectorDb(factory).then((db) => {
-        if (!db) dead = true;
+      const pending = openVectorDb(factory).then((db) => {
+        if (!db) {
+          if (dbPromise === pending) dbPromise = null;
+          dead = true;
+          return null;
+        }
+        const evict = () => { if (dbPromise === pending) dbPromise = null; };
+        const prevVersion = db.onversionchange;
+        try {
+          db.onversionchange = (event) => {
+            evict();
+            if (typeof prevVersion === "function") prevVersion(event);
+          };
+          db.onclose = evict;
+        } catch { /* frozen */ }
         return db;
       });
+      dbPromise = pending;
     }
     return dbPromise;
   };
 
   async function withStore(mode, fn) {
     if (dead || disposed) return { ok: false };
-    try {
-      const db = await open();
-      if (!db || typeof db.transaction !== "function") { dead = true; return { ok: false }; }
-      const store = db.transaction(STORE_IMAGE_VECTORS, mode).objectStore(STORE_IMAGE_VECTORS);
-      return await fn(store);
-    } catch {
-      dead = true;
-      return { ok: false };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (dead || disposed) return { ok: false };
+      try {
+        const db = await open();
+        if (!db || typeof db.transaction !== "function") { dead = true; return { ok: false }; }
+        const store = db.transaction(STORE_IMAGE_VECTORS, mode).objectStore(STORE_IMAGE_VECTORS);
+        return await fn(store);
+      } catch {
+        if (attempt === 0 && !disposed) {
+          const old = dbPromise;
+          dbPromise = null;
+          if (old) old.then((db) => { try { db?.close?.(); } catch { /* gone */ } }, () => {});
+          continue;
+        }
+        dead = true;
+        return { ok: false };
+      }
+    }
+    return { ok: false };
+  }
+
+  function loadBatch(keys, vals) {
+    if (disposed) return;
+    const n = Math.min(keys.length, vals.length);
+    let validCount = 0;
+    const seen = new Set();
+    for (let i = 0; i < n; i += 1) {
+      const key = keys[i];
+      const val = vals[i];
+      if (!key || !val || typeof val !== "object" || val.m !== activeModel) continue;
+      if (indexByKey.has(key) || deletedKeys.has(key) || seen.has(key)) continue;
+      if (vectorNorm(val.v, dim) > 0) {
+        seen.add(key);
+        validCount += 1;
+      }
+    }
+    if (!validCount) return;
+    ensureExactCapacity(size + validCount);
+    for (let i = 0; i < n; i += 1) {
+      const key = keys[i];
+      const val = vals[i];
+      if (!key || !val || typeof val !== "object" || val.m !== activeModel) continue;
+      if (indexByKey.has(key) || deletedKeys.has(key)) continue;
+      if (writeNormalized(val.v, dim, backing, size * dim)) {
+        keyList.push(key);
+        indexByKey.set(key, size);
+        size += 1;
+      }
     }
   }
 
@@ -132,7 +214,6 @@ export function createImageVectorStore({
   function load() {
     if (!loaded) {
       loaded = (async () => {
-        const matched = [];
         await withStore("readonly", async (store) => {
           if (typeof store.getAll === "function" && typeof store.getAllKeys === "function") {
             const [keysRes, valsRes] = await Promise.all([
@@ -140,14 +221,7 @@ export function createImageVectorStore({
               requestResult(store.getAll()),
             ]);
             if (keysRes?.ok && valsRes?.ok && Array.isArray(keysRes.result) && Array.isArray(valsRes.result)) {
-              const n = Math.min(keysRes.result.length, valsRes.result.length);
-              for (let i = 0; i < n; i += 1) {
-                const key = keysRes.result[i];
-                const val = valsRes.result[i];
-                if (!key || !val || typeof val !== "object" || val.m !== activeModel) continue;
-                const vec = asVector(val.v, dim);
-                if (vec && !indexByKey.has(key)) matched.push([key, vec]);
-              }
+              loadBatch(keysRes.result, valsRes.result);
               return { ok: true };
             }
           }
@@ -157,11 +231,13 @@ export function createImageVectorStore({
                 const req = store.openCursor();
                 req.onsuccess = () => {
                   const cursor = req.result;
-                  if (!cursor) { resolve({ ok: true }); return; }
+                  if (!cursor || disposed) { resolve({ ok: true }); return; }
+                  const key = cursor.key;
                   const val = cursor.value;
-                  if (cursor.key && val && typeof val === "object" && val.m === activeModel) {
+                  if (key && val && typeof val === "object" && val.m === activeModel
+                    && !indexByKey.has(key) && !deletedKeys.has(key)) {
                     const vec = asVector(val.v, dim);
-                    if (vec && !indexByKey.has(cursor.key)) matched.push([cursor.key, vec]);
+                    if (vec) putInMemory(key, vec);
                   }
                   cursor.continue();
                 };
@@ -178,26 +254,14 @@ export function createImageVectorStore({
             const keysRes = await requestResult(store.getAllKeys());
             if (keysRes?.ok && Array.isArray(keysRes.result)) {
               const gets = await Promise.all(keysRes.result.map((k) => requestResult(store.get(k))));
-              for (let i = 0; i < keysRes.result.length; i += 1) {
-                const key = keysRes.result[i];
-                const val = gets[i]?.ok ? gets[i].result : null;
-                if (!key || !val || typeof val !== "object" || val.m !== activeModel) continue;
-                const vec = asVector(val.v, dim);
-                if (vec && !indexByKey.has(key)) matched.push([key, vec]);
-              }
+              loadBatch(keysRes.result, gets.map((g) => (g?.ok ? g.result : null)));
             }
             return { ok: true };
           }
           return { ok: false };
         });
-
-        if (matched.length > 0) {
-          ensureCapacity(size + matched.length);
-          for (let i = 0; i < matched.length; i += 1) {
-            const [key, vec] = matched[i];
-            if (!indexByKey.has(key)) putInMemory(key, vec);
-          }
-        }
+        loadDone = true;
+        deletedKeys.clear();
         return size;
       })();
     }
@@ -205,10 +269,11 @@ export function createImageVectorStore({
   }
 
   async function put(key, vec) {
+    if (disposed) return false;
     if (!key) throw new TypeError("vector key is required");
-    const valid = asVector(vec, dim);
-    if (!valid) throw new RangeError(`vector must be a finite non-zero Float32Array(${dim})`);
-    const storedVec = new Float32Array(valid);
+    const storedVec = asVector(vec, dim);
+    if (!storedVec) throw new RangeError(`vector must be a finite non-zero Float32Array(${dim})`);
+    deletedKeys.delete(key);
     putInMemory(key, storedVec);
     void now();
     await withStore("readwrite", (store) => requestResult(store.put({ m: activeModel, v: storedVec }, key)));
@@ -217,6 +282,7 @@ export function createImageVectorStore({
 
   async function remove(key) {
     if (!key) return false;
+    if (!loadDone) deletedKeys.add(key);
     const had = deleteInMemory(key);
     await withStore("readwrite", (store) => requestResult(store.delete(key)));
     return had;

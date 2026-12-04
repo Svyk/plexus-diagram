@@ -920,7 +920,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       img.setAttribute("alt", "");
     }
     paletteDots(r, part.palette);
-    if (part.kind === "figure") likeButton(head, part.key, `Figure p. ${part.page}`);
+    if (part.kind === "figure" && !part.failed) likeButton(head, part.key, `Figure p. ${part.page}`);
     const figSize = part.kind === "figure" ? knownSize(part) : null;
     const payload = {
       sha256: part.sha256, engine: part.engine || "builtin", optsHash: part.optsHash || "", ids: [part.blockId],
@@ -989,8 +989,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       ...(size ? size : {}),
       ...(img.semantic ? { semantic: true, imgSemantic: true } : {}),
       palette: img.palette,
-      likeKey: img.key,
-      likeName: imageName(img),
+      ...(img.failed ? {} : { likeKey: img.key, likeName: imageName(img) }),
       snippet: img.snippet,
     };
   };
@@ -1003,7 +1002,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     try { found = await Promise.resolve(on.searchImages({ like: like.key, images: wantImages, figures: wantFigures }, LIMIT)); } catch { found = null; }
     if (id !== queryId || !like) return;
     clearResults();
-    if (found?.similar === false) { el("div", "pxd-panel__empty", results, "This image has no colours yet. Try again in a moment"); return; }
+    if (found?.similar === false) {
+      el("div", "pxd-panel__empty", results, found.similarFailed ? "This picture can't be read" : "This image has no colours yet. Try again in a moment");
+      return;
+    }
     const images = Array.isArray(found?.images) ? found.images : [];
     const figures = Array.isArray(found?.figures) ? found.figures : [];
     if (!images.length && !figures.length) { el("div", "pxd-panel__empty", results, "No similar images"); return; }

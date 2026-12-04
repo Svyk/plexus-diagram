@@ -7,7 +7,7 @@ import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
 import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
-import { IMAGE_CARD_CHROME_Y, imageCardHeight } from "../model/image-aspect.js";
+import { imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
@@ -1814,12 +1814,15 @@ export function createItemRenderer({
       // A block-ref card's title lives in the referenced block; resolve it here so map LOD and collapsed cards keep a header.
       rec.refString = null;
       rec.refBoard = false;
+      rec.refImage = false;
       rec.regionImg = false;
       if (item.kind === "block" && item.target?.uid) {
         const refString = host?.blockString?.(item.target.uid);
         if (typeof refString === "string") {
           rec.refString = refString;
-          rec.refBoard = classifyString(refString).kind === "board";
+          const refKind = classifyString(refString).kind;
+          rec.refBoard = refKind === "board";
+          rec.refImage = refKind === "image";
           rec.regionImg = imageRegionString(refString);
         }
         if (rec.refBoard) rec.refTitle = boardLabel(rec.refString, (id) => host?.blockString?.(id));
@@ -1874,6 +1877,7 @@ export function createItemRenderer({
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
+      if (item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids))) cls.push("pxd-item--lone-image");
       if (item.look === "block") cls.push("pxd-card--block");
       const task = isTaskCard(item) ? taskMeta(item.string, item.content) : null;
       applyStatusVars(node, task?.status || "");
@@ -6554,6 +6558,8 @@ export function createItemRenderer({
     if (!item || item.type !== "card") return false;
     if (item.kind === "image") return true;
     if (item.kind === "block" && item.target?.uid) {
+      if (item.kids) return false;
+      if (rec?.body?.classList?.contains?.(SOURCE_BODY)) return false;
       let refStr = typeof rec.refString === "string" ? rec.refString : null;
       if (refStr === null && typeof host?.blockString === "function") {
         try { refStr = host.blockString(item.target.uid); } catch { refStr = null; }
@@ -6562,7 +6568,8 @@ export function createItemRenderer({
     }
     return false;
   };
-  // World-unit height of a mounted card's header plus body content; null when there is nothing to measure.
+  // World-unit height of a mounted card's header plus body content (or { w, h } when a tall lone-image card narrows);
+  // null when there is nothing to measure.
   const measureContent = (uid) => {
     const rec = shells.get(uid);
     if (!rec || rec.type === "section" || lod !== "detail" || !mounted.has(uid) || rec.bare) return null;
@@ -6577,8 +6584,10 @@ export function createItemRenderer({
       if (!(natW > 0) || !(natH > 0)) return null;
       const styledW = parseFloat(rec.el?.style?.width);
       const cardW = Number.isFinite(styledW) && styledW > 0 ? styledW : (Number(item?.w) || DEFAULT_SIZES.card.w);
-      const headerH = Number(rec.header?.offsetHeight) || 0;
-      return imageCardHeight(natW, natH, cardW, { chromeY: IMAGE_CARD_CHROME_Y + headerH });
+      // In detail view, an unfolded, non-bare lone-image card hides its header (display: none), so chromeY is border only.
+      const sized = imageCardSize(natW, natH, cardW);
+      if (!sized) return null;
+      return sized.w !== cardW ? sized : sized.h;
     }
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.

@@ -3,6 +3,7 @@ import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
+import { IMAGE_CARD_MIN_W } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
 import { edgeMayTarget, endpointKindOf, imageSourceOf, regionCaption } from "./model/endpoints.js";
 import { planCopiedSource, planPinWrites, sourceAttrString } from "./model/pdf-pin.js";
@@ -3976,23 +3977,33 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
-    // Sets the height from measured content, shrinking as well as growing (growToFit only grows).
-    // Accepts either (id, contentHeight) or an array of { uid, h } pairs applied in one undo step.
+    // Sets the height (and optional width for tall image cards) from measured content,
+    // shrinking as well as growing (growToFit only grows).
+    // Accepts (id, contentHeight), (id, { w, h }), or an array of { uid, h, w? } entries applied in one undo step.
     fitToContent(idOrEntries, contentHeight) {
       const entries = Array.isArray(idOrEntries)
         ? idOrEntries
-        : (idOrEntries != null ? [{ uid: idOrEntries, h: contentHeight }] : []);
+        : (idOrEntries != null
+          ? [contentHeight && typeof contentHeight === "object"
+            ? { uid: idOrEntries, ...contentHeight }
+            : { uid: idOrEntries, h: contentHeight }]
+          : []);
       if (!entries.length) return Promise.resolve(0);
       return txn((t) => {
         const changed = [];
         for (const entry of entries) {
           const id = entry?.uid;
           const h = entry?.h;
+          const w = entry?.w;
           const item = id ? board.items.get(id) : null;
           if (!item || item.type === "section" || !Number.isFinite(h)) continue;
-          const target = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
-          if (target === item.h) continue;
-          t.props(id, itemPlexus(id, { h: target }));
+          const targetH = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
+          const hasW = Number.isFinite(w);
+          const minW = item.type === "card" ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
+          const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
+          if (targetH === item.h && (!hasW || targetW === item.w)) continue;
+          const patch = hasW && targetW !== item.w ? { w: targetW, h: targetH } : { h: targetH };
+          t.props(id, itemPlexus(id, patch));
           changed.push(id);
         }
         if (changed.length) applyFit(t, changed);

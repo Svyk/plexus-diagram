@@ -684,6 +684,36 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   object-position: center;
 }
 
+/* Lone-picture block-ref cards (.pxd-item--lone-image) share the same full-box media rules when no source chip sits below. */
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs__live,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-inline-img__resize,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .react-resizable {
+  height: 100%;
+}
+
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs__live > span {
+  display: block;
+  height: 100%;
+}
+
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-inline-img__resize,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .react-resizable {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-inline-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: none;
+  object-fit: contain;
+  object-position: center;
+}
+
 .pxd-item__media .rm-inline-img__resize-handle,
 .pxd-item__media .rm-inline-img__edit,
 .pxd-item__media .rm-inline-img__extract {
@@ -2214,6 +2244,12 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 .pxd-root .pxd-item.pxd-item--card.pxd-item--block > .pxd-item__body,
 .pxd-root .pxd-item.pxd-item--card.pxd-item--image > .pxd-item__body {
   padding-top: 10px;
+}
+
+/* Detail view: a lone picture card reaches its 1px border on all four sides and clips to the rounded corners. */
+.pxd-root:not([data-pxd-lod="map"]):not([data-pxd-lod="overview"]) .pxd-item.pxd-item--card.pxd-item--lone-image:not(.pxd-item--collapsed):not(.pxd-item--editing):not(.pxd-item--bare) > .pxd-item__body:not(.pxd-item__body--source) {
+  padding: 0;
+  border-radius: 7px;
 }
 
 /* The header comes back for collapsed cards and at map zoom. */

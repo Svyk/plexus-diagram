@@ -587,7 +587,7 @@ Plexus reads and writes your graph through Roam's extension API. Opening a board
 
 Keys you save in Engines (LlamaParse, Mistral) and the Parse helper token stay in this browser and are never written to the graph or its settings.
 
-On an encrypted graph, Roam gives extensions the decrypted data in your browser, as it does for every Roam Depot extension. Plexus sends it nowhere except in the cases below. Ask AI about a figure sends text only on an encrypted graph. On an encrypted graph, only a picture's colours and size are kept on the device; any text read from an `.enc` picture and its thumbnails stay in memory for the session and are cleared when the extension unloads.
+On an encrypted graph, Roam gives extensions the decrypted data in your browser, as it does for every Roam Depot extension. Plexus sends it nowhere except in the cases below. Ask AI about a figure sends text only on an encrypted graph. For an encrypted upload (a picture whose address ends in `.enc`), only its colours and size are kept on this device; text read from it and its thumbnail stay in memory for the session and are cleared when the extension unloads.
 
 Each request below happens only in the case named, and goes only to the address named.
 

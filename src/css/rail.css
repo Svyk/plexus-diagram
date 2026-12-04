@@ -113,6 +113,7 @@
   bottom: 8px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
   overflow: hidden;
 }
 

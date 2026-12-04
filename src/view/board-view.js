@@ -5319,7 +5319,23 @@ function buildBoardView(onFail, {
     const maxR = Math.max(...planned.map((c) => c.x + (c.w ?? w)));
     const maxB = Math.max(...planned.map((c) => c.y + (c.h ?? h)));
     x += clearRight({ x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY }, avoid);
+    const placedRect = { x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY };
     void session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })));
+    if (!size.width || !size.height) measure();
+    const box = viewSize();
+    const insets = fitInsets(placedRect);
+    const top = Math.max(0, Math.min(box.height - 1, insets.top || 0));
+    const right = Math.max(0, Math.min(box.width - 1, insets.right || 0));
+    const visBox = { width: Math.max(1, box.width - right), height: Math.max(1, box.height - top) };
+    const visVp = { x: vp.x, y: vp.y - top, zoom: vp.zoom };
+    const pad = 24;
+    const availW = Math.max(1, (visBox.width - 2 * pad) / vp.zoom);
+    const availH = Math.max(1, (visBox.height - 2 * pad) / vp.zoom);
+    const targetRect = placedRect.w <= availW && placedRect.h <= availH
+      ? placedRect
+      : { x: placedRect.x, y: placedRect.y, w: Math.min(placedRect.w, availW), h: Math.min(placedRect.h, availH) };
+    const next = panToShow(visVp, visBox, targetRect, { pad });
+    if (next.moved) moveViewport({ x: next.x, y: next.y + top, zoom: vp.zoom });
   };
   const isOnBoard = (string) => {
     const b = board();
@@ -5975,6 +5991,7 @@ function buildBoardView(onFail, {
   const fitHeight = (uidOrUids) => {
     const list = Array.isArray(uidOrUids) ? uidOrUids : (uidOrUids ? [uidOrUids] : []);
     if (!list.length) return;
+    const defaultW = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
     const toEntry = (uid, measured) => {
       if (measured && typeof measured === "object" && Number.isFinite(measured.h) && measured.h > 0) {
         return Number.isFinite(measured.w) && measured.w > 0 ? { uid, w: measured.w, h: measured.h } : { uid, h: measured.h };
@@ -5982,7 +5999,7 @@ function buildBoardView(onFail, {
       return Number.isFinite(measured) && measured > 0 ? { uid, h: measured } : null;
     };
     if (list.length === 1) {
-      const m = itemsR.measureContent(list[0]);
+      const m = itemsR.measureContent(list[0], { defaultW });
       if (m && typeof m === "object" && Number.isFinite(m.h) && m.h > 0) void session.fitToContent?.(list[0], m);
       else if (Number.isFinite(m) && m > 0) void session.fitToContent?.(list[0], m);
       else toast("Zoom in to measure the card");
@@ -5990,7 +6007,7 @@ function buildBoardView(onFail, {
     }
     const entries = [];
     for (const uid of list) {
-      const entry = toEntry(uid, itemsR.measureContent(uid));
+      const entry = toEntry(uid, itemsR.measureContent(uid, { defaultW }));
       if (entry) entries.push(entry);
     }
     if (entries.length) void session.fitToContent?.(entries);

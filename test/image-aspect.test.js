@@ -19,7 +19,7 @@ const {
 } = imageAspect;
 import { buildPartsIndex } from "../src/model/parts-search.js";
 import { figureCopySize } from "../src/model/pdf-pin.js";
-import { CARD_MIME, parseDropPayload } from "../src/model/drop.js";
+import { CARD_MIME, handleParseDrop, parseDropPayload } from "../src/model/drop.js";
 import { createParseActions } from "../src/view/parse-actions.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
@@ -92,7 +92,7 @@ function fakeSession(board) {
   return session;
 }
 
-function mountFixture({ extra = [], hostOverrides = {}, viewOptions = {}, settings = {}, session: givenSession = null } = {}) {
+function mountFixture({ extra = [], hostOverrides = {}, viewOptions = {}, settings = {}, session: givenSession = null, initialVp = { x: 0, y: 0, zoom: 1 } } = {}) {
   const stub = createDomStub();
   const restoreDom = stub.install();
   const realNow = globalThis.performance.now;
@@ -103,7 +103,7 @@ function mountFixture({ extra = [], hostOverrides = {}, viewOptions = {}, settin
     resetSharedBgBudget();
     restoreDom();
   };
-  stub.localStorage.setItem("plexus-diagram:vp:Svy:board0001", JSON.stringify({ x: 0, y: 0, zoom: 1 }));
+  stub.localStorage.setItem("plexus-diagram:vp:Svy:board0001", JSON.stringify(initialVp));
   const board = givenSession ? givenSession.board : buildBoard(makePulled(extra));
   const session = givenSession || fakeSession(board);
   const host = {
@@ -971,17 +971,21 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     tallImg.naturalWidth = 1170;
     tallImg.naturalHeight = 2532;
     f.stub.dispatch(tallImg, "load");
-    await tick(10);
+    await f.flush();
 
     const expectedTall = imageCardSize(1170, 2532, 280);
-    assert.equal(fake.props(tallUid).plexus.w, expectedTall.w);
-    assert.equal(fake.props(tallUid).plexus.h, expectedTall.h);
-    assert.equal(fake.writesLog().length, 1, "exactly one write on first image load");
+    assert.equal(session.board.items.get(tallUid).w, expectedTall.w);
+    assert.equal(session.board.items.get(tallUid).h, expectedTall.h);
+    assert.equal(session.rects.get(tallUid).w, expectedTall.w);
+    assert.equal(session.rects.get(tallUid).h, expectedTall.h);
+    assert.equal(f.root.querySelector(`[data-uid="${tallUid}"]`).style.width, `${expectedTall.w}px`);
+    assert.equal(f.root.querySelector(`[data-uid="${tallUid}"]`).style.height, `${expectedTall.h}px`);
+    assert.equal(fake.writesLog().length, 0, "auto-fit never writes to Roam or adds a native undo entry");
 
     // Second load event on the same card writes nothing.
     f.stub.dispatch(tallImg, "load");
     await tick(10);
-    assert.equal(fake.writesLog().length, 1, "no second write on repeat load");
+    assert.equal(fake.writesLog().length, 0, "no write on repeat load");
 
     // Newly added unsized card moved before load: never auto-fits.
     const [movedUid] = await session.addRefCards([{ string: "((srcWide01))", x: 0, y: 240 }]);
@@ -1041,8 +1045,8 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
 
     f.stub.dispatch(f.stub.document, "pointerup", { button: 0, pointerId: 1, clientX: 700, clientY: 500 });
     await tick(10);
-    assert.equal(fake.props(dragUid).plexus.h, expectedHeight(400, 300), "fits once after gesture ends");
-    assert.equal(fake.writesLog().length, 1);
+    assert.equal(session.board.items.get(dragUid).h, expectedHeight(400, 300), "fits once after gesture ends");
+    assert.equal(fake.writesLog().length, 0, "deferred auto-fit adds no Roam write");
   } finally {
     f.view.dispose();
     f.restore();
@@ -1141,4 +1145,296 @@ test("WO-8 #5: lone-picture click selects without opening Roam lightbox, dblclic
     f.view.dispose();
     f.restore();
   }
+});
+
+test("WO-10b #4: small pictures use their own width (floor 120) across panel add, paste, drop, Fit height, and auto-fit; resized cards keep user width", async () => {
+  // Pure model checks: 101x140 -> 120x166 (not 280x387); 180x120 -> 182x122; keepWidth preserves user width.
+  assert.deepEqual(imageCardSize(101, 140, 280), { w: 120, h: Math.round(118 * (140 / 101) + 2) });
+  assert.equal(imageCardHeight(101, 140, 280), 166);
+  assert.deepEqual(imageCardSize(180, 120, 280), { w: 182, h: 122 });
+  assert.deepEqual(imageCardSize(200, 40, 280), { w: 202, h: 96 });
+  assert.deepEqual(imageCardSize(160, 800, 280), { w: 120, h: 520 });
+  assert.deepEqual(imageCardSize(101, 140, 220, { keepWidth: true }), { w: 220, h: Math.round(218 * (140 / 101) + 2) });
+
+  // Drop path (planDroppedCards) sizes small pictures cleanly.
+  const dropped = planDroppedCards([
+    { string: "![](https://files.test/icon.png)", w: 101, h: 140 },
+    { string: "![](https://files.test/mid.png)", w: 180, h: 120 },
+  ], { card: { w: 280, h: 160 }, page: { w: 320, h: 240 }, at: { x: 400, y: 300 } });
+  assert.equal(dropped[0].w, 120);
+  assert.equal(dropped[0].h, 166);
+  assert.equal(dropped[1].w, 182);
+  assert.equal(dropped[1].h, 122);
+
+  // Panel add + paste paths.
+  const f = mountFixture({
+    hostOverrides: { blockString: (uid) => (uid === "smRef1" ? "![](https://files.test/icon.png)" : null) },
+    viewOptions: { createImageBitmap: async () => ({ width: 101, height: 140, close() {} }) },
+  });
+  try {
+    await f.flush();
+    f.view.addBeside({ string: "((smRef1))", w: 101, h: 140 });
+    const addCards = f.session.mutations.find((m) => m[0] === "addRefCards")[1];
+    assert.equal(addCards[0].w, 120);
+    assert.equal(addCards[0].h, 166);
+
+    f.session.mutations.length = 0;
+    f.stub.dispatch(f.root, "pointerenter");
+    f.stub.dispatch(f.stub.document, "paste", { clipboardData: clipboardData({}, [{ type: "image/png", name: "icon.png" }]) });
+    await tick(10);
+    const pasted = f.session.mutations.find((m) => m[0] === "addRefCards")[1];
+    assert.equal(pasted[0].w, 120);
+    assert.equal(pasted[0].h, 166);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+
+  // One-shot auto-fit sets both width and height for a small icon; Fit height shrinks an un-resized small card
+  // and keeps the user's width on a resized card (both custom width != 280 and resized back to 280).
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedPage({
+    title: "Icons",
+    children: [{ uid: "srcIcon01", string: "![](https://files.test/icon.png)" }],
+  });
+  fake.seedBoard({
+    uid: "board0001",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "unresIcon", string: "![](https://files.test/icon-unres.png)", props: { plexus: { x: 0, y: 0, w: 280, h: 387 } } },
+      { uid: "resIcon22", string: "![](https://files.test/icon-220.png)", props: { plexus: { x: 320, y: 0, w: 220, h: 160 } } },
+      { uid: "resIcon28", string: "![](https://files.test/icon-280.png)", props: { plexus: { x: 600, y: 0, w: 120, h: 166 } } },
+    ],
+  });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  const imgs = new Map();
+  const g = mountFixture({
+    session,
+    hostOverrides: {
+      blockString: (uid) => host.blockString(uid),
+      renderString(el, text) {
+        const img = g.stub.document.createElement("img");
+        img.className = "rm-inline-img";
+        img.naturalWidth = text.includes("srcIcon01") || text === "![](https://files.test/icon.png)" ? 0 : 101;
+        img.naturalHeight = img.naturalWidth ? 140 : 0;
+        el.append(img);
+        imgs.set(text, img);
+      },
+    },
+  });
+  try {
+    await g.flush();
+
+    // 1. One-shot auto-fit sets BOTH width (120) and height (166) on an unsized 101x140 card.
+    const [autoUid] = await session.addRefCards([{ string: "((srcIcon01))", x: 0, y: 420 }]);
+    await g.flush();
+    const autoImg = imgs.get("![](https://files.test/icon.png)");
+    autoImg.naturalWidth = 101;
+    autoImg.naturalHeight = 140;
+    g.stub.dispatch(autoImg, "load");
+    await tick(10);
+    assert.equal(session.board.items.get(autoUid).w, 120);
+    assert.equal(session.board.items.get(autoUid).h, 166);
+
+    // 2. Fit height on an un-resized 280x387 small-icon card shrinks it to 120x166.
+    const triggerFit = (uid) => {
+      const shell = g.root.querySelector(`[data-uid="${uid}"]`);
+      g.stub.dispatch(shell, "contextmenu", { clientX: 60, clientY: 60 });
+      const row = g.root.querySelectorAll(".pxd-menu__item").find((n) => n.dataset.id === "fit-height");
+      assert.ok(row);
+      row.click();
+    };
+    triggerFit("unresIcon");
+    await tick(10);
+    assert.equal(session.board.items.get("unresIcon").w, 120);
+    assert.equal(session.board.items.get("unresIcon").h, 166);
+
+    // 3. Fit height on a card already at a user width (220) keeps width 220 and fits height to 304.
+    triggerFit("resIcon22");
+    await tick(10);
+    assert.equal(session.board.items.get("resIcon22").w, 220);
+    assert.equal(session.board.items.get("resIcon22").h, Math.round(218 * (140 / 101) + 2));
+
+    // 4. Card explicitly resized by user to 280 via commitRects keeps width 280 on Fit height.
+    await session.commitRects([{ uid: "resIcon28", x: 600, y: 0, w: 280, h: 166 }]);
+    await g.flush();
+    triggerFit("resIcon28");
+    await tick(10);
+    assert.equal(session.board.items.get("resIcon28").w, 280);
+    assert.equal(session.board.items.get("resIcon28").h, Math.round(278 * (140 / 101) + 2));
+  } finally {
+    g.view.dispose();
+    g.restore();
+  }
+});
+
+test("WO-10b #5: addStringsBeside pans off-screen additions into the visible board area at the same zoom without changing selection", async () => {
+  // Seed a row of 4 cards filling x = 0..1200 so a 5th add beside card 1 clears right to x >= 1224 (off-screen).
+  const f = mountFixture({
+    initialVp: { x: 40, y: 40, zoom: 0.8 },
+    extra: [
+      { uid: "rowCard02", string: "Two", plexus: { ":x": 304, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "rowCard03", string: "Three", plexus: { ":x": 608, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "rowCard04", string: "Four", plexus: { ":x": 912, ":y": 0, ":w": 280, ":h": 160 } },
+    ],
+  });
+  try {
+    await f.flush();
+    f.view.controller.select(["cardAAAA1"]);
+    const before = { ...f.view.viewport() };
+
+    // Add a 5th card beside cardAAAA1 -> clearRight pushes it past x = 1192 (off-screen right).
+    f.view.addBeside("((picFifth))");
+    const placed = f.session.mutations.find((m) => m[0] === "addRefCards")[1][0];
+    assert.ok(placed.x >= 912 + 280, "5th card landed right of the existing row");
+
+    const after = f.view.viewport();
+    assert.equal(after.zoom, before.zoom, "pan only, zoom stays unchanged");
+    assert.ok(after.x < before.x, "camera panned right to show the new card");
+    // New card is fully inside the 800x560 visible board area.
+    const leftScreen = placed.x * after.zoom + after.x;
+    const rightScreen = (placed.x + DEFAULT_SIZES.card.w) * after.zoom + after.x;
+    const topScreen = placed.y * after.zoom + after.y;
+    const bottomScreen = (placed.y + DEFAULT_SIZES.card.h) * after.zoom + after.y;
+    assert.ok(leftScreen >= 0 && rightScreen <= 800, `horizontally visible: ${leftScreen}..${rightScreen}`);
+    assert.ok(topScreen >= 0 && bottomScreen <= 560, `vertically visible: ${topScreen}..${bottomScreen}`);
+    assert.deepEqual(f.view.controller.getSelection().items, ["cardAAAA1"], "selection is left unchanged");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+
+  // A card taller than the visible viewport at high zoom still pans only and keeps the exact same zoom.
+  const tallView = mountFixture({
+    initialVp: { x: 0, y: 0, zoom: 1.5 },
+    hostOverrides: { blockString: (uid) => (uid === "tallPic1" ? "![](https://files.test/tall.png)" : null) },
+  });
+  try {
+    await tallView.flush();
+    tallView.view.controller.select(["cardAAAA1"]);
+    tallView.view.addBeside({ string: "((tallPic1))", w: 400, h: 1200 });
+    assert.equal(tallView.view.viewport().zoom, 1.5, "tall card larger than viewport still keeps zoom unchanged");
+  } finally {
+    tallView.view.dispose();
+    tallView.restore();
+  }
+
+  // Adding a card that already lands fully inside the visible area does not move the camera.
+  const g = mountFixture({ initialVp: { x: 0, y: -400, zoom: 1 } });
+  try {
+    await g.flush();
+    g.view.controller.select([]);
+    const steadyBefore = { ...g.view.viewport() };
+    g.view.addBeside("((picCenter))");
+    const steadyAfter = g.view.viewport();
+    assert.deepEqual(steadyAfter, steadyBefore, "on-screen add does not move the camera");
+  } finally {
+    g.view.dispose();
+    g.restore();
+  }
+});
+
+test("WO-10b #6: one-shot image auto-fit adds no undo step; one undo removes the card and redo brings it back fitted", async () => {
+  const fake = createFakeRoam();
+  fake.trackUndo = true;
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedPage({
+    title: "Pics",
+    children: [{ uid: "srcSmall1", string: "![](https://files.test/small-icon.png)" }],
+  });
+  fake.seedBoard({ uid: "board0001", props: { plexus: { v: 2 } }, children: [] });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  const imgs = new Map();
+  const f = mountFixture({
+    session,
+    hostOverrides: {
+      blockString: (uid) => host.blockString(uid),
+      renderString(el, text) {
+        const img = f.stub.document.createElement("img");
+        img.className = "rm-inline-img";
+        img.naturalWidth = 0;
+        img.naturalHeight = 0;
+        el.append(img);
+        imgs.set(text, img);
+      },
+    },
+  });
+  try {
+    await f.flush();
+    fake.clearLog();
+
+    // 1. Add an unsized lone-picture card (1 Roam write / 1 undo step).
+    const [uid] = await session.addRefCards([{ string: "((srcSmall1))", x: 100, y: 100 }]);
+    await f.flush();
+    assert.equal(fake.writesLog().length, 1, "add writes exactly once");
+    fake.clearLog();
+
+    // 2. Picture loads -> one-shot auto-fit sizes it in memory with ZERO Roam writes.
+    const img = imgs.get("![](https://files.test/small-icon.png)");
+    assert.ok(img);
+    img.naturalWidth = 400;
+    img.naturalHeight = 600;
+    f.stub.dispatch(img, "load");
+    await f.flush();
+    assert.equal(session.board.items.get(uid).w, 280);
+    assert.equal(session.board.items.get(uid).h, 419);
+    assert.equal(fake.writesLog().length, 0, "auto-fit puts nothing on Roam's native undo stack");
+
+    // 3. One undo removes the card completely (does not merely reset it to 280x160).
+    await session.undo();
+    assert.equal(session.board.items.has(uid), false, "one undo removes the card");
+
+    // 4. Redo brings the card back at the fitted size.
+    await session.redo();
+    assert.equal(session.board.items.has(uid), true, "redo restores the card");
+    assert.equal(session.board.items.get(uid).w, 280, "redo keeps fitted width");
+    assert.equal(session.board.items.get(uid).h, 419, "redo keeps fitted height");
+
+    // 5. Moving the auto-fitted card persists its fitted size in that single move step; undoing move keeps fitted size.
+    fake.clearLog();
+    await session.commitMove([uid], 50, 20);
+    assert.equal(fake.writesLog().length, 1, "move is still a single write");
+    assert.equal(fake.props(uid).plexus.h, 419, "move persists fitted height");
+    await session.undo();
+    assert.equal(session.board.items.get(uid).x, 100);
+    assert.equal(session.board.items.get(uid).h, 419, "undoing move keeps fitted size");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("WO-10b #8: handleParseDrop uses payload.w and payload.h for a dragged PDF figure lacking bbox/image dims", async () => {
+  const inserted = [];
+  const doc = {
+    sha256: "sha-fig",
+    title: "Paper",
+    blocks: {
+      fig1: { id: "fig1", type: "figure", page: 2, image: { url: "https://files.test/fig1.png" } },
+    },
+    order: ["fig1"],
+  };
+  const store = {
+    getParse: async () => doc,
+    getImage: async () => null,
+  };
+  const session = {
+    footnoteFormat: () => "inline",
+    insertParsedCard: async (card) => { inserted.push(card); return { ok: true, uid: "dropFig1" }; },
+  };
+  const res = await handleParseDrop({
+    payload: { sha256: "sha-fig", engine: "builtin", optsHash: "", kind: "figure", ids: ["fig1"], w: 400, h: 600 },
+    store,
+    session,
+    point: { x: 100, y: 200 },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(inserted.length, 1);
+  // Matches figureCopySize with { w: 400, h: 600 } (386, capped by FIGURE_COPY_IMAGE_CAP), not the 186 fallback.
+  const expected = figureCopySize({ ...doc.blocks.fig1, w: 400, h: 600 }, doc);
+  const fallback = figureCopySize(doc.blocks.fig1, doc);
+  assert.notEqual(expected.h, fallback.h);
+  assert.equal(inserted[0].w, expected.w);
+  assert.equal(inserted[0].h, expected.h);
 });

@@ -285,7 +285,15 @@ export async function handleParseDrop({ payload, store, session, point, toast, u
     const figure = kind === "figure" || kind === "formula"
       ? selectBlocks(ready, payload?.ids).find((block) => block?.type === kind && (block.image?.url || block.url))
       : null;
-    const size = figure ? copiedPartPlan({ block: figure, doc: ready, withSource: Boolean(payload?.withSource) }).size : null;
+    let sizedFigure = figure;
+    if (figure) {
+      const hasDim = (Array.isArray(figure.bbox) && figure.bbox.length >= 4)
+        || (Number(figure.image?.w ?? figure.w) > 0 && Number(figure.image?.h ?? figure.h) > 0);
+      if (!hasDim && Number(payload?.w) > 0 && Number(payload?.h) > 0) {
+        sizedFigure = { ...figure, w: Number(payload.w), h: Number(payload.h) };
+      }
+    }
+    const size = sizedFigure ? copiedPartPlan({ block: sizedFigure, doc: ready, withSource: Boolean(payload?.withSource) }).size : null;
     const res = await session?.insertParsedCard?.({ x, y, markdown: plan.markdown, ...(size || {}), ...cited });
     return { ...(res || { ok: false, reason: "empty" }), uids: res?.uid ? [res.uid] : [] };
   }

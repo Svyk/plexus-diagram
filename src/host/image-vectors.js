@@ -280,3 +280,52 @@ export function createImageVectorStore({
     dispose,
   };
 }
+
+let sharedStore = null;
+let sharedStoreKey = "";
+let sharedStoreRefs = 0;
+
+// One per window: board views share the vector matrix and IndexedDB handle, counted by active users.
+export function sharedImageVectorStore(options = {}) {
+  const key = `${String(options.modelKey || "")}:${Number(options.dim) || DEFAULT_VECTOR_DIM}`;
+  if (sharedStore && sharedStoreKey !== key) {
+    const old = sharedStore;
+    sharedStore = null;
+    sharedStoreRefs = 0;
+    try { old.dispose(); } catch { /* gone */ }
+  }
+  if (!sharedStore) {
+    sharedStore = createImageVectorStore(options);
+    sharedStoreKey = key;
+  }
+  return sharedStore;
+}
+
+export function acquireSharedImageVectorStore(options = {}) {
+  const store = sharedImageVectorStore(options);
+  sharedStoreRefs += 1;
+  let released = false;
+  return {
+    store,
+    release() {
+      if (released) return;
+      released = true;
+      sharedStoreRefs = Math.max(0, sharedStoreRefs - 1);
+      if (sharedStoreRefs === 0 && sharedStore) {
+        const old = sharedStore;
+        sharedStore = null;
+        sharedStoreKey = "";
+        try { old.dispose(); } catch { /* gone */ }
+      }
+    },
+  };
+}
+
+export function disposeSharedImageVectorStore() {
+  sharedStoreRefs = 0;
+  sharedStoreKey = "";
+  if (!sharedStore) return;
+  const old = sharedStore;
+  sharedStore = null;
+  try { old.dispose(); } catch { /* gone */ }
+}

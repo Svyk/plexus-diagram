@@ -558,6 +558,82 @@ test("Quick Look picture viewer: wheel/pinch zoom, dblclick toggle, drag pan, ke
   ql.dispose();
 });
 
+test("Quick Look picture viewer: Copy image falls back to on.proxyImage when direct fetch fails, and skips proxy when direct succeeds or proxy returns null", async () => {
+  const url = "https://other-site.example/diagram.png";
+  const card = { uid: "p1", type: "card", kind: "image", string: `![Diagram](${url})`, content: [], target: { kind: "self", uid: "p1" } };
+
+  // 1. Direct fetch fails -> proxyImage succeeds -> copies image once.
+  const proxyCalls = [];
+  const proxiedPng = { type: "image/png", size: 42 };
+  const rigProxy = makeStageRig({
+    fetch: async () => { throw new TypeError("CORS blocked"); },
+  });
+  const qlProxy = createQuickLook({
+    doc: rigProxy.doc,
+    root: rigProxy.root,
+    win: rigProxy.win,
+    host: {},
+    on: {
+      toast: (m) => rigProxy.toasts.push(m),
+      proxyImage: async (u) => { proxyCalls.push(u); return proxiedPng; },
+    },
+  });
+  qlProxy.open(card);
+  rigProxy.root.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.deepEqual(proxyCalls, [url]);
+  assert.equal(rigProxy.clipboardWrites.length, 1);
+  assert.equal(rigProxy.clipboardWrites[0][0].data["image/png"], proxiedPng);
+  assert.equal(rigProxy.toasts.at(-1), "Copied image");
+  qlProxy.close();
+  qlProxy.dispose();
+
+  // 2. Direct fetch fails + proxyImage returns null (setting off or non-proxyable) -> existing failure toast stays.
+  const rigOff = makeStageRig({
+    fetch: async () => { throw new TypeError("CORS blocked"); },
+  });
+  const qlOff = createQuickLook({
+    doc: rigOff.doc,
+    root: rigOff.root,
+    win: rigOff.win,
+    host: {},
+    on: {
+      toast: (m) => rigOff.toasts.push(m),
+      proxyImage: async () => null,
+    },
+  });
+  qlOff.open(card);
+  rigOff.root.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.equal(rigOff.clipboardWrites.length, 0);
+  assert.equal(rigOff.toasts.at(-1), "Could not copy this picture");
+  qlOff.close();
+  qlOff.dispose();
+
+  // 3. Direct fetch succeeds -> proxyImage is not called.
+  let directProxyCalled = 0;
+  const rigDirect = makeStageRig({
+    fetch: async () => ({ ok: true, blob: async () => ({ type: "image/png", size: 10 }) }),
+  });
+  const qlDirect = createQuickLook({
+    doc: rigDirect.doc,
+    root: rigDirect.root,
+    win: rigDirect.win,
+    host: {},
+    on: {
+      toast: (m) => rigDirect.toasts.push(m),
+      proxyImage: async () => { directProxyCalled += 1; return null; },
+    },
+  });
+  qlDirect.open(card);
+  rigDirect.root.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.equal(directProxyCalled, 0);
+  assert.equal(rigDirect.toasts.at(-1), "Copied image");
+  qlDirect.close();
+  qlDirect.dispose();
+});
+
 // ------------------------------------------------------------------ WO-8 fixes
 
 test("WO-8 #2: nameless picture falls back to block page title in pictureOf, boardPictures, Quick Look, and Gallery; keeps Image when none", async () => {

@@ -67,6 +67,10 @@ export async function makeEncThumb(source, {
     if (!canvas) return null;
     const ctx = canvas.getContext?.("2d");
     if (!ctx || typeof ctx.drawImage !== "function") return null;
+    if (typeof ctx.fillRect === "function") {
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.drawImage(bitmap, 0, 0, width, height);
     const webp = await encodeCanvas(canvas, "image/webp", quality);
     if (webp && webp.type === "image/webp") return webp;
@@ -96,6 +100,8 @@ export function createEncThumbCache({
 } = {}) {
   const entries = new Map();
   let totalBytes = 0;
+  let gen = 0;
+  let closed = false;
 
   const evict = () => {
     while (entries.size > maxCount || totalBytes > maxBytes) {
@@ -122,7 +128,7 @@ export function createEncThumbCache({
   }
 
   function set(key, blob) {
-    if (!key || !blob) return null;
+    if (closed || !key || !blob) return null;
     const bytes = blobBytes(blob);
     const prev = entries.get(key);
     if (prev) {
@@ -141,11 +147,12 @@ export function createEncThumbCache({
   }
 
   async function putFromSource(key, source) {
-    if (!key || !source) return null;
+    if (closed || !key || !source) return null;
     const existing = get(key);
     if (existing) return existing;
+    const myGen = gen;
     const blob = await make(source);
-    if (!blob) return null;
+    if (!blob || closed || gen !== myGen) return null;
     return set(key, blob);
   }
 
@@ -158,15 +165,21 @@ export function createEncThumbCache({
   }
 
   function clear() {
+    gen += 1;
     entries.clear();
     totalBytes = 0;
+  }
+
+  function close() {
+    closed = true;
+    clear();
   }
 
   function stats() {
     return { count: entries.size, bytes: totalBytes, maxCount, maxBytes };
   }
 
-  return { get, has, set, make, putFromSource, delete: del, clear, stats };
+  return { get, has, set, make, putFromSource, delete: del, clear, close, stats };
 }
 
 let shared = null;
@@ -177,5 +190,8 @@ export function sharedEncThumbs() {
 }
 
 export function clearSharedEncThumbs() {
-  shared?.clear();
+  if (!shared) return;
+  const old = shared;
+  shared = null;
+  old.close();
 }

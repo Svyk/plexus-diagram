@@ -93,6 +93,22 @@ export function colorPalette(rgba, { k = 5, iterations = 10 } = {}) {
     B[count] = lab[2];
     count += 1;
   }
+  if (!count) {
+    for (let i = 0; i < n; i += 1) {
+      const alpha = rgba[i * 4 + 3];
+      if (alpha <= 0) continue;
+      const a = alpha / 255;
+      const inv = 1 - a;
+      const r = Math.round(rgba[i * 4] * a + 255 * inv);
+      const g = Math.round(rgba[i * 4 + 1] * a + 255 * inv);
+      const b = Math.round(rgba[i * 4 + 2] * a + 255 * inv);
+      const lab = rgbToOklab(r, g, b);
+      L[count] = lab[0];
+      A[count] = lab[1];
+      B[count] = lab[2];
+      count += 1;
+    }
+  }
   if (!count) return [];
   const kk = Math.min(k, count);
   let mL = 0; let mA = 0; let mB = 0;

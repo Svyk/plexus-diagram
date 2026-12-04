@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { COLOR_MIN_SCORE, colorPalette, colorQuery, colorScore, rgbToOklab } from "../src/model/color.js";
-import { searchImages, splitImageQuery, stripColorWords } from "../src/model/image-search.js";
+import { COLOR_MIN_SCORE, colorPalette, colorQuery, colorScore, paletteDistance, rgbToOklab } from "../src/model/color.js";
+import { searchImages, similarImages, splitImageQuery, stripColorWords } from "../src/model/image-search.js";
 import { budgetMessage, measureBudget } from "./fixtures/speed.js";
 
 function pixels(parts, total = 4096) {
@@ -136,4 +136,50 @@ test("hue ranges: mid blues match blue, teal is not blue, grays match no chromat
   assert.equal(colorScore(solo("#f08020"), colorQuery("brown")), 0);
   const sky = colorPalette(pixels([[[0x2a, 0x8b, 0xe8], 0.7], [[255, 255, 255], 0.3]]));
   assert.ok(colorScore(sky, colorQuery("#1e90ff")) >= COLOR_MIN_SCORE);
+});
+
+test("faint pixels (all alpha < 128) blend over white; empty palette is safe everywhere", () => {
+  // All pixels black at alpha 100 (< 128): second pass blends over white (~#9b9b9b gray).
+  const faintBlack = new Uint8ClampedArray(64 * 4);
+  for (let i = 0; i < 64; i += 1) faintBlack.set([0, 0, 0, 100], i * 4);
+  const palBlack = colorPalette(faintBlack);
+  assert.equal(palBlack.length, 1);
+  assert.equal(palBlack[0].weight, 1);
+  assert.ok(colorScore(palBlack, colorQuery("gray")) > 0.3);
+
+  // All pixels red at alpha 120 (< 128): blended over white keeps a visible colour.
+  const faintRed = new Uint8ClampedArray(64 * 4);
+  for (let i = 0; i < 64; i += 1) faintRed.set([220, 0, 0, 120], i * 4);
+  const palRed = colorPalette(faintRed);
+  assert.equal(palRed.length, 1);
+  assert.match(palRed[0].hex, /^#[0-9a-f]{6}$/);
+  assert.notEqual(palRed[0].hex, "#ffffff");
+
+  // Completely invisible image (all alpha 0): empty palette, handled cleanly by every reader.
+  const clear = new Uint8ClampedArray(64 * 4);
+  const empty = colorPalette(clear);
+  assert.deepEqual(empty, []);
+  for (const name of ["red", "black", "white", "gray", "#ff0000"]) {
+    assert.equal(colorScore(empty, colorQuery(name)), 0);
+  }
+  assert.equal(paletteDistance(empty, palBlack), Infinity);
+  assert.equal(paletteDistance(palBlack, empty), Infinity);
+  assert.equal(paletteDistance(empty, empty), Infinity);
+
+  const records = new Map([
+    ["clear", { palette: [], w: 120, h: 80, at: 1, v: 2 }],
+    ["solid", { palette: palBlack, w: 120, h: 80, at: 1, v: 2 }],
+  ]);
+  const items = [
+    { key: "clear", hay: "spacer.png" },
+    { key: "solid", hay: "line.png" },
+  ];
+  assert.deepEqual(searchImages(items, records, { text: "gray" }).map((r) => r.key), ["solid"]);
+  const wordHit = searchImages(items, records, { text: "spacer" });
+  assert.equal(wordHit.length, 1);
+  assert.deepEqual(wordHit[0].palette, []);
+  assert.equal(wordHit[0].w, 120);
+  assert.equal(wordHit[0].h, 80);
+  assert.deepEqual(similarImages(items, records, "clear"), { ok: false, rows: [] });
+  assert.deepEqual(similarImages(items, records, "solid"), { ok: true, rows: [] });
 });

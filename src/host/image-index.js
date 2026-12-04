@@ -35,27 +35,149 @@ function stageError(stage, error, fallback, extra) {
   return Object.assign(new Error(shortReason(error, fallback)), { stage }, extra);
 }
 
-// Only external http(s) URLs may be fetched through Roam's CORS proxy: never Roam uploads, .enc files, local paths, or data/blob URLs.
+function isPrivateIpv4(a, b, c, d) {
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function parseIpv6Groups(raw) {
+  const clean = raw.split("%")[0].toLowerCase();
+  if (!clean) return null;
+  const halves = clean.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part) => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tok);
+        if (!m) return null;
+        const nums = m.slice(1).map(Number);
+        if (nums.some((n) => n > 255)) return null;
+        out.push((nums[0] << 8) | nums[1], (nums[2] << 8) | nums[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parsePart(halves[1]);
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+}
+
+function isBlockedIpv6(raw) {
+  const g = parseIpv6Groups(raw);
+  if (!g) return true;
+  const allZero = g.every((n) => n === 0);
+  if (allZero) return true; // ::
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) {
+    return true; // ::1
+  }
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return isPrivateIpv4(g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff);
+  }
+  return false;
+}
+
+// Only public external http(s) URLs may be fetched through Roam's CORS proxy:
+// never credentials, local/LAN/private hosts, Roam uploads, .enc files, local paths, or data/blob URLs.
 export function isProxyableUrl(url) {
   const raw = String(url ?? "").trim();
   if (!raw) return false;
   let u;
   try { u = new URL(raw); } catch { return false; }
   if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-  const host = u.hostname.toLowerCase();
-  if (host === "firebasestorage.googleapis.com" || host.endsWith(".firebasestorage.googleapis.com")) return false;
+  if (u.username || u.password) return false;
   if (isEncryptedUploadUrl(raw)) return false;
+  const rawHost = u.hostname.toLowerCase();
+  if (!rawHost) return false;
+  if (rawHost.startsWith("[") && rawHost.endsWith("]")) {
+    return !isBlockedIpv6(rawHost.slice(1, -1));
+  }
+  const host = rawHost.replace(/\.+$/, "");
+  if (!host || !host.includes(".")) return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    return !isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4]));
+  }
+  if (host === "firebasestorage.googleapis.com" || host.endsWith(".firebasestorage.googleapis.com")) return false;
+  if (host === "storage.googleapis.com" || host.endsWith(".storage.googleapis.com")) return false;
+  if (host === "appspot.com" || host.endsWith(".appspot.com")) return false;
   return true;
 }
 
+function normalizeProxyUrl(raw) {
+  try {
+    const clean = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+    if (!clean) return "";
+    const u = new URL(clean);
+    return u.protocol === "http:" || u.protocol === "https:" ? clean : "";
+  } catch {
+    return "";
+  }
+}
+
+function isAllowedImageMime(raw) {
+  const clean = String(raw ?? "").split(";")[0].trim().toLowerCase();
+  if (!clean) return true;
+  return clean.startsWith("image/") || clean === "application/octet-stream" || clean === "binary/octet-stream";
+}
+
+// Single proxy reader shared by the background index and Quick Look Copy image.
+export async function fetchViaProxy(url, { proxyUrl = "", fetch: fetchImpl = globalThis.fetch?.bind(globalThis) } = {}) {
+  const proxy = normalizeProxyUrl(proxyUrl);
+  if (!proxy) return { ok: false, err: new Error("no proxy") };
+  if (!isProxyableUrl(url)) return { ok: false, err: new Error("url not proxyable") };
+  if (typeof fetchImpl !== "function") return { ok: false, err: new Error("no fetch") };
+  let res;
+  try {
+    res = await fetchImpl(`${proxy}/${url}`, { mode: "cors" });
+  } catch (err) {
+    return { ok: false, err };
+  }
+  // A refusal by the proxy says nothing about the picture: the probe decides between blocked and dead.
+  if (!res?.ok) return { ok: false, err: new Error(`proxy HTTP ${res?.status || "error"}`) };
+  const headerType = res.headers?.get?.("content-type") || "";
+  if (!isAllowedImageMime(headerType)) {
+    return { ok: false, err: new Error(`proxy returned ${headerType.split(";")[0].trim()}`) };
+  }
+  let blob;
+  try {
+    blob = await res.blob();
+  } catch (err) {
+    return { ok: false, err: stageError("fetch", err, "blob read failed") };
+  }
+  if (!isAllowedImageMime(blob?.type)) {
+    return { ok: false, err: new Error(`proxy returned ${String(blob.type).split(";")[0].trim()}`) };
+  }
+  return { ok: true, blob };
+}
+
 // Build an index feed entry for a graph image. On encrypted graphs, only .enc uploads decrypt through host.getFile.
-// When the graph is encrypted and the host has no getFile, .enc pictures are skipped (returns null) without writing a failed record.
+// An .enc picture on an unencrypted graph, or when the host has no getFile, is skipped (returns null) without writing a failed record.
 export function imageFeedItem(item, { encrypted = false, getFile = null } = {}) {
   const url = String(item?.url || "");
   const key = item?.key || url;
   const path = localImagePath(url);
-  if (encrypted && isEncryptedUploadUrl(url)) {
-    if (typeof getFile !== "function") return null;
+  if (isEncryptedUploadUrl(url)) {
+    if (!encrypted || typeof getFile !== "function") return null;
     const bytes = () => getFile(url);
     return path ? { key, url, path, encrypted: true, bytes } : { key, url, encrypted: true, bytes };
   }
@@ -130,7 +252,7 @@ function retryWaitMs(rec) {
   return RETRY_MS;
 }
 
-function isEngineStartError(error, clip, readyBefore) {
+function isEngineStartError(error, clip) {
   if (!error || error.name === "AbortError") return false;
   if (error.clipStage === "start" || error.fatal === true) return true;
   if (typeof clip?.backends === "function") {
@@ -138,9 +260,6 @@ function isEngineStartError(error, clip, readyBefore) {
       const b = clip.backends();
       if (b && b.vision == null) return true;
     } catch { /* ignore */ }
-  }
-  if (!readyBefore && /fetch|download|sha256|hash|mismatch|webassembly|wasm|worker|network|offline|unavailable|init|ort|model|session/i.test(String(error.message || ""))) {
-    return true;
   }
   return false;
 }
@@ -187,6 +306,7 @@ export function createImageIndex({
   const records = new Map();
   const seenBlocked = new Map();
   const seenItems = new Map();
+  const encBlobs = new Map();
   const colorQ = [];
   const ocrQ = [];
   const vecQ = [];
@@ -207,45 +327,58 @@ export function createImageIndex({
   let vectorFailedCount = 0;
   let vectorUnavailable = "";
   let vectorDownload = null;
-  let vectorEngineReady = false;
   let vectorGen = 0;
+  let stopGen = 0;
+  let vecController = new AbortController();
   let ocrDone = 0;
   let ocrBlocked = false;
   let disposed = false;
 
   const stageKey = (rec) => (typeof rec?.stage === "string" && rec.stage ? rec.stage : "unknown");
 
+  function addFailedStat(rec) {
+    if (!rec?.failed) return;
+    failedCount += 1;
+    const s = stageKey(rec);
+    failedStages[s] = (failedStages[s] || 0) + 1;
+  }
+
+  function subFailedStat(rec) {
+    if (!rec?.failed) return;
+    failedCount = Math.max(0, failedCount - 1);
+    const s = stageKey(rec);
+    const left = (failedStages[s] || 0) - 1;
+    if (left > 0) failedStages[s] = left;
+    else delete failedStages[s];
+  }
+
+  function markFed(item) {
+    const alreadyFed = seenItems.has(item.key);
+    seenItems.set(item.key, item);
+    const rec = records.get(item.key);
+    if (!alreadyFed && rec?.failed) addFailedStat(rec);
+    if (rec?.failed && rec.stage === "blocked" && !rec.proxied) {
+      seenBlocked.set(item.key, item);
+    }
+  }
+
   function noteRecord(key, next) {
     const prev = records.get(key);
-    if (prev?.failed) {
-      failedCount = Math.max(0, failedCount - 1);
-      const s = stageKey(prev);
-      const left = (failedStages[s] || 0) - 1;
-      if (left > 0) failedStages[s] = left;
-      else delete failedStages[s];
-    }
+    const tracked = seenItems.has(key);
+    if (tracked && prev?.failed) subFailedStat(prev);
     if (next == null) {
       records.delete(key);
       seenBlocked.delete(key);
       return;
     }
     records.set(key, next);
-    if (next.failed) {
-      failedCount += 1;
-      const s = stageKey(next);
-      failedStages[s] = (failedStages[s] || 0) + 1;
-    } else {
-      seenBlocked.delete(key);
-    }
+    if (tracked && next.failed) addFailedStat(next);
+    if (!next.failed) seenBlocked.delete(key);
   }
 
   function readProxyUrl() {
     try {
-      const raw = typeof proxyUrl === "function" ? proxyUrl() : proxyUrl;
-      const clean = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
-      if (!clean) return "";
-      const u = new URL(clean);
-      return u.protocol === "http:" || u.protocol === "https:" ? clean : "";
+      return normalizeProxyUrl(typeof proxyUrl === "function" ? proxyUrl() : proxyUrl);
     } catch {
       return "";
     }
@@ -339,6 +472,13 @@ export function createImageIndex({
   }
 
   async function save(key, record, { encrypted = false } = {}) {
+    if (disposed) return;
+    const prev = records.get(key);
+    const isEncKey = encrypted || isEncryptedUploadUrl(key);
+    if (isEncKey && prev && !prev.failed && Array.isArray(prev.palette) && record?.failed
+      && (record.stage === "decrypt" || record.stage === "decode")) {
+      return;
+    }
     noteRecord(key, record);
     const stored = stripEncryptedText(key, record, encrypted);
     await withStore("readwrite", (store) => requestResult(store.put(stored, key)));
@@ -349,6 +489,7 @@ export function createImageIndex({
     const had = records.has(key);
     noteRecord(key, null);
     seenItems.delete(key);
+    encBlobs.delete(key);
     vectorSkipped.delete(key);
     try { thumbs?.delete?.(key); } catch { /* ignore */ }
     if (usedVectors) {
@@ -434,22 +575,8 @@ export function createImageIndex({
     });
   }
 
-  async function fetchViaProxy(url) {
-    const proxy = readProxyUrl();
-    if (!proxy) return { ok: false, err: new Error("no proxy") };
-    let res;
-    try {
-      res = await fetchImpl(`${proxy}/${url}`, { mode: "cors" });
-    } catch (err) {
-      return { ok: false, err };
-    }
-    // A refusal by the proxy says nothing about the picture: the probe decides between blocked and dead.
-    if (!res?.ok) return { ok: false, err: new Error(`proxy HTTP ${res?.status || "error"}`) };
-    try {
-      return { ok: true, blob: await res.blob() };
-    } catch (err) {
-      throw stageError("fetch", err, "blob read failed");
-    }
+  async function fetchItemViaProxy(url) {
+    return fetchViaProxy(url, { proxyUrl: readProxyUrl(), fetch: fetchImpl });
   }
 
   // Why a read that never reached the picture failed. Offline is no verdict: skip, so the next pass tries again.
@@ -462,32 +589,42 @@ export function createImageIndex({
     return stageError("dead", err, "link no longer works");
   }
 
-  async function loadBlob(item) {
+  async function loadBlobWithMeta(item) {
     if (item.encrypted && typeof item.bytes !== "function") {
       throw Object.assign(new Error("no getFile"), { skip: true });
     }
     if (typeof item.bytes === "function") {
+      if (item.encrypted && !online()) {
+        throw Object.assign(new Error("offline"), { skip: true });
+      }
       let got;
       try {
         got = await item.bytes();
       } catch (err) {
+        if (item.encrypted && !online()) throw Object.assign(new Error("offline"), { skip: true });
         throw stageError(item.encrypted ? "decrypt" : "fetch", err, item.encrypted ? "decrypt failed" : "read failed");
       }
       if (got == null) {
-        if (item.encrypted) throw stageError("decrypt", "file.get returned nothing", "decrypt failed");
+        if (item.encrypted) {
+          if (!online()) throw Object.assign(new Error("offline"), { skip: true });
+          throw stageError("decrypt", "file.get returned nothing", "decrypt failed");
+        }
         throw Object.assign(new Error("no bytes"), { skip: true });
       }
-      if ((typeof Blob === "function" && got instanceof Blob) || (typeof File === "function" && got instanceof File)) return got;
-      if (got instanceof ArrayBuffer || ArrayBuffer.isView(got)) return new Blob([got]);
-      if (got && typeof got === "object" && typeof got.arrayBuffer === "function") return got;
+      if ((typeof Blob === "function" && got instanceof Blob) || (typeof File === "function" && got instanceof File)) {
+        return { blob: got, proxied: false };
+      }
+      if (got instanceof ArrayBuffer || ArrayBuffer.isView(got)) return { blob: new Blob([got]), proxied: false };
+      if (got && typeof got === "object" && typeof got.arrayBuffer === "function") return { blob: got, proxied: false };
       throw stageError(item.encrypted ? "decrypt" : "fetch", "invalid image bytes", item.encrypted ? "decrypt failed" : "read failed");
     }
     if (typeof fetchImpl !== "function" || !item.url) throw stageError("fetch", "no source", "no source");
 
     const prev = records.get(item.key);
     if (prev?.failed && prev.stage === "blocked" && canProxyUrl(item.url)) {
-      const proxied = await fetchViaProxy(item.url);
-      if (proxied.ok) return proxied.blob;
+      const proxied = await fetchItemViaProxy(item.url);
+      if (proxied.ok) return { blob: proxied.blob, proxied: true };
+      if (proxied.err?.stage === "fetch") throw proxied.err;
       throw await unreachable(item.url, proxied.err, { proxied: true });
     }
 
@@ -500,22 +637,27 @@ export function createImageIndex({
     }
     if (directErr !== null) {
       if (canProxyUrl(item.url)) {
-        const proxied = await fetchViaProxy(item.url);
-        if (proxied.ok) return proxied.blob;
+        const proxied = await fetchItemViaProxy(item.url);
+        if (proxied.ok) return { blob: proxied.blob, proxied: true };
+        if (proxied.err?.stage === "fetch") throw proxied.err;
         throw await unreachable(item.url, proxied.err, { proxied: true });
       }
       throw await unreachable(item.url, directErr);
     }
     if (!res?.ok) throw stageError("http", `HTTP ${res?.status || "error"}`, "http error");
     try {
-      return await res.blob();
+      return { blob: await res.blob(), proxied: false };
     } catch (err) {
       throw stageError("fetch", err, "blob read failed");
     }
   }
 
+  async function loadBlob(item) {
+    return (await loadBlobWithMeta(item)).blob;
+  }
+
   async function cacheEncryptedThumb(item, blob) {
-    if (!item?.encrypted || typeof item.bytes !== "function" || !thumbs || !blob) return;
+    if (disposed || !item?.encrypted || typeof item.bytes !== "function" || !thumbs || !blob) return;
     if (thumbs.has?.(item.key)) return;
     try {
       await thumbs.putFromSource(item.key, blob);
@@ -524,29 +666,46 @@ export function createImageIndex({
 
   async function colorJob(item) {
     activeColor += 1;
+    const myStop = stopGen;
     try {
       await whenIdle();
-      const blob = await loadBlob(item);
+      if (disposed) return;
+      const { blob, proxied } = await loadBlobWithMeta(item);
+      if (disposed) return;
       await whenIdle();
+      if (disposed) return;
       let sampled;
       try {
         sampled = await decode(blob);
       } catch (err) {
+        if (disposed) return;
+        if (proxied) throw await unreachable(item.url, err, { proxied: true });
         throw stageError("decode", err, "decode failed");
       }
+      if (disposed) return;
       await cacheEncryptedThumb(item, blob);
+      if (disposed) return;
       await whenIdle();
+      if (disposed) return;
       let palette;
       try {
         palette = paletteImpl(sampled.rgba);
-        if (!Array.isArray(palette) || !palette.length) throw new Error("empty palette");
+        if (!Array.isArray(palette)) throw new Error("invalid palette");
       } catch (err) {
         throw stageError("palette", err, "palette failed");
       }
+      if (disposed) return;
       const old = records.get(item.key);
       const keep = old && !old.failed && old.text !== undefined ? { text: old.text } : {};
       await save(item.key, { ...keep, palette, w: sampled.w, h: sampled.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
-      if (!disposed && wantVectors() && !vectorUnavailable && !vectorSkipped.has(item.key)) {
+      if (disposed) return;
+      if (item.encrypted && myStop === stopGen && queued.has(`t:${item.key}`)
+        && wantText() && !ocrBlocked && ocrDone < ocrCap
+        && sampled.w >= OCR_MIN_W && sampled.h >= OCR_MIN_H
+        && encBlobs.size < Math.max(0, ocrCap - ocrDone)) {
+        encBlobs.set(item.key, blob);
+      }
+      if (myStop === stopGen && wantVectors() && !vectorUnavailable && !vectorSkipped.has(item.key)) {
         const store = getVectors();
         if (store && !store.has(item.key) && !queued.has(`v:${item.key}`)) {
           queued.add(`v:${item.key}`);
@@ -554,7 +713,8 @@ export function createImageIndex({
         }
       }
     } catch (error) {
-      // Bytes not stored yet (a figure not extracted) or missing getFile: try again next time instead of waiting a week.
+      if (disposed) return;
+      // Bytes not stored yet (a figure not extracted), offline, or missing getFile: try again next time instead of waiting a week.
       if (!error?.skip) {
         const stage = FAILED_STAGES.includes(error?.stage) ? error.stage : "decode";
         if (stage === "blocked") seenBlocked.set(item.key, item);
@@ -565,8 +725,10 @@ export function createImageIndex({
     } finally {
       activeColor -= 1;
       queued.delete(item.key);
-      progress();
-      schedulePump(0);
+      if (!disposed) {
+        progress();
+        schedulePump(0);
+      }
     }
   }
 
@@ -578,56 +740,90 @@ export function createImageIndex({
     activeOcr += 1;
     try {
       await whenIdle();
-      let text = "";
+      if (disposed) return;
+      let got = null;
       try {
-        const got = await helperText(item.path);
-        text = typeof got === "string" ? got : "";
+        got = await helperText(item.path);
       } catch {
-        text = "";
+        got = null;
       }
+      if (disposed) return;
       const old = records.get(item.key) || {};
-      const next = { ...old, text, w: old.w, h: old.h, at: now(), v: IMAGE_INDEX_V };
-      delete next.failed;
-      delete next.stage;
-      delete next.reason;
-      delete next.proxied;
-      await save(item.key, next, { encrypted: item.encrypted });
+      if (typeof got === "string") {
+        const next = { ...old, text: got, w: old.w, h: old.h, at: now(), v: IMAGE_INDEX_V };
+        delete next.failed;
+        delete next.stage;
+        delete next.reason;
+        delete next.proxied;
+        await save(item.key, next, { encrypted: item.encrypted });
+      } else if (!old.failed) {
+        await save(item.key, { ...old, text: "", w: old.w, h: old.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
+      }
     } finally {
       activeOcr -= 1;
       queued.delete(`t:${item.key}`);
-      progress();
-      schedulePump(0);
+      if (!disposed) {
+        progress();
+        schedulePump(0);
+      }
     }
   }
 
   async function ocrJob(item) {
+    if (disposed) {
+      queued.delete(`t:${item.key}`);
+      encBlobs.delete(item.key);
+      return;
+    }
     if (helperPath(item)) return helperTextJob(item);
     activeOcr += 1;
     let counted = false;
+    const sharedBlob = encBlobs.get(item.key) || null;
+    encBlobs.delete(item.key);
     try {
       await whenIdle();
-      const blob = await loadBlob(item);
+      if (disposed) return;
+      const existing = records.get(item.key) || {};
+      if (existing.w && existing.h && (existing.w < OCR_MIN_W || existing.h < OCR_MIN_H)) {
+        if (!existing.failed) {
+          await save(item.key, { ...existing, text: "", at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
+        }
+        return;
+      }
+      const blob = sharedBlob || await loadBlob(item);
+      if (disposed) return;
       await cacheEncryptedThumb(item, blob);
+      if (disposed) return;
       await whenIdle();
+      if (disposed) return;
       const full = await decodeFull(blob, OCR_MAX_SIDE);
+      if (disposed) return;
       const old = records.get(item.key) || {};
       let text = "";
       if (full.w >= OCR_MIN_W && full.h >= OCR_MIN_H) {
         const got = await ocr.readImageText({ rgb: full.rgb, width: full.width, height: full.height });
-        if (got === null) { ocrBlocked = true; return; }
+        if (disposed) return;
+        if (got === null) { ocrBlocked = true; encBlobs.clear(); return; }
         text = got;
         counted = true;
       }
+      if (disposed) return;
       await save(item.key, { ...old, text, w: old.w || full.w, h: old.h || full.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
     } catch (error) {
+      if (disposed) return;
       const old = records.get(item.key) || {};
       if (!old.failed && !error?.skip) await save(item.key, { ...old, text: "", at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
     } finally {
-      if (counted) ocrDone += 1;
+      if (counted) {
+        ocrDone += 1;
+        if (ocrDone >= ocrCap) encBlobs.clear();
+      }
       activeOcr -= 1;
       queued.delete(`t:${item.key}`);
-      progress();
-      schedulePump(0);
+      if (!disposed) {
+        progress();
+        schedulePump(0);
+      }
     }
   }
 
@@ -635,12 +831,14 @@ export function createImageIndex({
     activeVecRead += 1;
     let handed = false;
     const gen = vectorGen;
+    const myStop = stopGen;
     try {
       await whenIdle();
-      if (disposed || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
+      if (disposed || gen !== vectorGen || myStop !== stopGen || !wantVectors() || vectorUnavailable) return;
       const blob = await loadBlob(item);
+      if (disposed || gen !== vectorGen || myStop !== stopGen || !wantVectors() || vectorUnavailable) return;
       await cacheEncryptedThumb(item, blob);
-      if (disposed || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
+      if (disposed || gen !== vectorGen || myStop !== stopGen || !wantVectors() || vectorUnavailable) return;
       vecReadyQ.push({ item, blob });
       handed = true;
     } catch (error) {
@@ -652,8 +850,10 @@ export function createImageIndex({
     } finally {
       activeVecRead -= 1;
       if (!handed) queued.delete(`v:${item.key}`);
-      progress();
-      schedulePump(0);
+      if (!disposed) {
+        progress();
+        schedulePump(0);
+      }
     }
   }
 
@@ -661,6 +861,7 @@ export function createImageIndex({
     const { item, blob } = entry;
     activeVector += 1;
     const gen = vectorGen;
+    const callSignal = vecController.signal;
     try {
       await whenIdle();
       if (disposed || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
@@ -668,6 +869,7 @@ export function createImageIndex({
       const store = getVectors();
       if (!engine || !store) return;
       const vec = await engine.embedImage(blob, {
+        signal: callSignal,
         onProgress: (ev) => {
           if (disposed || gen !== vectorGen || !wantVectors()) return;
           if (ev && ev.total > 0) {
@@ -677,14 +879,13 @@ export function createImageIndex({
         },
       });
       vectorDownload = null;
-      vectorEngineReady = true;
       if (disposed || gen !== vectorGen || !wantVectors()) return;
       await store.put(item.key, vec);
     } catch (error) {
       vectorDownload = null;
       if (disposed || gen !== vectorGen || !wantVectors() || error?.name === "AbortError") {
         // Cancelled or setting turned off: keep record untouched.
-      } else if (isEngineStartError(error, usedClip, vectorEngineReady)) {
+      } else if (isEngineStartError(error, usedClip)) {
         vectorUnavailable = shortReason(error, "could not start picture model");
         clearVectorQueues();
       } else {
@@ -694,8 +895,10 @@ export function createImageIndex({
     } finally {
       activeVector -= 1;
       queued.delete(`v:${item.key}`);
-      progress();
-      schedulePump(0);
+      if (!disposed) {
+        progress();
+        schedulePump(0);
+      }
     }
   }
 
@@ -745,21 +948,24 @@ export function createImageIndex({
 
   // items: [{ key, url? , bytes?: () => Promise<Blob|ArrayBuffer|ArrayBufferView> }]. Skips what is already indexed.
   async function enqueue(items) {
+    if (disposed) return status();
     await load();
+    if (disposed) return status();
     ocrBlocked = false;
     const vectorsOn = wantVectors() && !vectorUnavailable;
     let vecStore = null;
     if (vectorsOn) {
       vecStore = getVectors();
       if (vecStore) await vecStore.load();
+      if (disposed) return status();
     }
     const t = now();
     for (const item of Array.isArray(items) ? items : []) {
       if (!item?.key || (!item.url && typeof item.bytes !== "function")) continue;
       if (item.encrypted && typeof item.bytes !== "function") continue;
-      seenItems.set(item.key, item);
+      markFed(item);
       const rec = records.get(item.key);
-      const fresh = rec && !rec.failed && rec.v === IMAGE_INDEX_V && rec.palette;
+      const fresh = rec && !rec.failed && rec.v === IMAGE_INDEX_V && Array.isArray(rec.palette);
       // Version-1 failed records had no stage: retry them once straight away.
       // Blocked records retry at once when Roam's proxy setting turns on (and a proxy URL is available).
       if (rec?.failed && rec.stage) {
@@ -791,30 +997,46 @@ export function createImageIndex({
     return status();
   }
 
+  function stop() {
+    stopGen += 1;
+    colorQ.length = 0;
+    ocrQ.length = 0;
+    clearVectorQueues();
+    queued.clear();
+    encBlobs.clear();
+    if (!disposed) progress();
+    return status();
+  }
+
   function cancelVectors() {
     vectorGen += 1;
     clearVectorQueues();
     vectorDownload = null;
+    try { vecController.abort(); } catch { /* ignore */ }
+    vecController = new AbortController();
     try { usedClip?.cancel?.(); } catch { /* ignore */ }
-    progress();
-    schedulePump(0);
+    if (!disposed) {
+      progress();
+      schedulePump(0);
+    }
     return status();
   }
 
   async function resumeVectors() {
-    if (!wantVectors() || vectorUnavailable) return status();
+    if (disposed || !wantVectors() || vectorUnavailable) return status();
     const items = [...seenItems.values()];
     if (!items.length) return status();
     return enqueue(items);
   }
 
   async function retryBlocked() {
+    if (disposed) return status();
     await load();
-    if (!wantProxy() || !readProxyUrl()) return status();
+    if (disposed || !wantProxy() || !readProxyUrl()) return status();
     const items = [];
-    for (const [key, rec] of records.entries()) {
+    for (const [key, item] of seenBlocked.entries()) {
+      const rec = records.get(key);
       if (!rec?.failed || rec.stage !== "blocked" || rec.proxied) continue;
-      const item = seenBlocked.get(key) || { key, url: key };
       if (isProxyableUrl(item.url)) items.push(item);
     }
     return items.length ? enqueue(items) : status();
@@ -822,12 +1044,18 @@ export function createImageIndex({
 
   function dispose() {
     disposed = true;
+    stopGen += 1;
     vectorGen += 1;
+    try { vecController.abort(); } catch { /* ignore */ }
     colorQ.length = 0;
     ocrQ.length = 0;
     clearVectorQueues();
+    queued.clear();
+    encBlobs.clear();
     seenBlocked.clear();
     seenItems.clear();
+    failedCount = 0;
+    for (const k of Object.keys(failedStages)) delete failedStages[k];
     vectorSkipped.clear();
     vectorDownload = null;
     const opened = dbPromise;
@@ -839,6 +1067,7 @@ export function createImageIndex({
   return {
     load,
     enqueue,
+    stop,
     retryBlocked,
     cancelVectors,
     resumeVectors,

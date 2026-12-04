@@ -143,9 +143,9 @@ import { identHaystack, identMatches, pdfRowName, pdfRowSub } from "../model/pdf
 import { createPdfNames } from "./pdf-names.js";
 import { notifyPdfNames, setPdfNameResolver } from "../model/pdf-name-for.js";
 import { DEPOT_BUILD } from "../host/build-flavor.js";
-import { clipModelInfo, clipRank, createClipWeb } from "../host/clip-web.js";
-import { createImageIndex, imageFeedItem } from "../host/image-index.js";
-import { createImageVectorStore } from "../host/image-vectors.js";
+import { acquireSharedClipEngine, cancelSharedClipEngine, clipModelInfo, clipRank } from "../host/clip-web.js";
+import { TYPING_PAUSE_MS, createImageIndex, fetchViaProxy, imageFeedItem, isProxyableUrl } from "../host/image-index.js";
+import { acquireSharedImageVectorStore } from "../host/image-vectors.js";
 import { createPdfTextIndex } from "../host/pdf-text-index.js";
 import { openPdfDocument, unparsedPdfJobs } from "../host/pdf-text-open.js";
 import { openPdfForText, pdfJsForText } from "./pdf-js-for-text.js";
@@ -7917,14 +7917,22 @@ function buildBoardView(onFail, {
   let imgStore = null;
   let imgList = null;
   let imgFiltered = null;
-  let imgVecStore = null;
-  let imgClipEngine = null;
+  let imgFigCache = null;
+  let stopImgEnqueue = null;
+  let imgVecLease = null;
+  let imgClipLease = null;
+  const viewClipAc = new AbortController();
   let imgStoragePersisted = false;
   let textDownload = null;
   let textUnavailable = "";
   const queryVecCache = new Map();
   const QUERY_VEC_CACHE_MAX = 20;
 
+  const cancelImgEnqueue = () => {
+    if (!stopImgEnqueue) return;
+    try { stopImgEnqueue(); } catch { /* gone */ }
+    stopImgEnqueue = null;
+  };
   const imageVectorsOn = () => !DEPOT_BUILD && readSetting("image-vectors") === true;
   const persistStorageOnce = () => {
     if (imgStoragePersisted) return;
@@ -7942,22 +7950,22 @@ function buildBoardView(onFail, {
   };
   const vectorStore = () => {
     if (DEPOT_BUILD) return null;
-    if (!imgVecStore) {
+    if (!imgVecLease) {
       const info = clipModelInfo();
       if (!info) return null;
-      imgVecStore = createImageVectorStore({
+      imgVecLease = acquireSharedImageVectorStore({
         indexedDB: doc.defaultView?.indexedDB,
         modelKey: info.key,
         dim: info.dim,
       });
     }
-    return imgVecStore;
+    return imgVecLease.store;
   };
   const clipEngine = () => {
     if (DEPOT_BUILD) return null;
-    if (!imgClipEngine) {
+    if (!imgClipLease) {
       const win = doc.defaultView;
-      imgClipEngine = createClipWeb({
+      imgClipLease = acquireSharedClipEngine({
         fetch: win?.fetch?.bind?.(win),
         caches: win?.caches,
         crypto: win?.crypto,
@@ -7967,7 +7975,7 @@ function buildBoardView(onFail, {
         gpu: win?.navigator?.gpu ?? null,
       });
     }
-    return imgClipEngine;
+    return imgClipLease.engine;
   };
   const embedQueryText = async (qText, signal) => {
     if (queryVecCache.has(qText)) {
@@ -7978,11 +7986,20 @@ function buildBoardView(onFail, {
     }
     const engine = clipEngine();
     if (!engine) return null;
+    const callAc = new AbortController();
+    const onCallAbort = () => callAc.abort(signal?.reason);
+    const onViewAbort = () => callAc.abort(viewClipAc.signal.reason);
+    if (signal?.aborted || viewClipAc.signal.aborted) {
+      callAc.abort(signal?.aborted ? signal.reason : viewClipAc.signal.reason);
+    } else {
+      signal?.addEventListener?.("abort", onCallAbort, { once: true });
+      viewClipAc.signal.addEventListener("abort", onViewAbort, { once: true });
+    }
     try {
       const vec = await engine.embedText(qText, {
-        signal,
+        signal: callAc.signal,
         onProgress: (ev) => {
-          if (disposed || !imageVectorsOn() || signal?.aborted) return;
+          if (disposed || !imageVectorsOn() || callAc.signal.aborted) return;
           if (ev && ev.total > 0) {
             textDownload = { phase: ev.phase || "text", loaded: ev.loaded, total: ev.total };
             reportIndexStatus();
@@ -8004,6 +8021,9 @@ function buildBoardView(onFail, {
       }
       reportIndexStatus();
       return null;
+    } finally {
+      signal?.removeEventListener?.("abort", onCallAbort);
+      viewClipAc.signal.removeEventListener("abort", onViewAbort);
     }
   };
 
@@ -8028,20 +8048,50 @@ function buildBoardView(onFail, {
     }
     return imgIndex;
   };
+  const prepareImageList = (rows) => {
+    const encrypted = host?.graphEncrypted?.() === true;
+    const getFile = encrypted && host?.canGetFile?.() !== false && typeof host?.getFile === "function"
+      ? (url) => host.getFile(url)
+      : null;
+    const items = [];
+    const feed = [];
+    for (const r of rows) {
+      const searchText = r.searchText;
+      const rawHay = typeof searchText === "string" && searchText
+        ? searchText
+        : [r.name, r.string, r.pageTitle].filter(Boolean).join("\n");
+      const item = {
+        kind: "image",
+        key: r.url,
+        uid: r.uid,
+        string: r.string,
+        url: r.url,
+        name: r.name,
+        pageTitle: r.pageTitle,
+        edited: r.edited,
+        count: r.count,
+        hay: rawHay.toLowerCase(),
+      };
+      items.push(item);
+      const fed = imageFeedItem(item, { encrypted, getFile });
+      if (fed) feed.push(fed);
+    }
+    return { list: rows, items, feed, enqueued: false };
+  };
   const listImageBlocksCached = (tag, days) => {
     if (!tag && !days) {
-      if (!imgList) imgList = host.listImageBlocks() || [];
+      if (!imgList) imgList = prepareImageList(host.listImageBlocks() || []);
       return imgList;
     }
     const key = `${tag}\0${days}`;
     const now = Date.now();
-    if (imgFiltered && imgFiltered.key === key && now - imgFiltered.at < 30000) return imgFiltered.list;
+    if (imgFiltered && imgFiltered.key === key && now - imgFiltered.at < 30000) return imgFiltered.prepared;
     const opts = {};
     if (tag) opts.tag = tag;
     if (days) opts.days = days;
-    const list = host.listImageBlocks(undefined, opts) || [];
-    imgFiltered = { key, at: now, list };
-    return list;
+    const prepared = prepareImageList(host.listImageBlocks(undefined, opts) || []);
+    imgFiltered = { key, at: now, prepared };
+    return prepared;
   };
   const searchImageCards = async ({ text, images, figures, pages, like, tag = "", days = 0 }, limit, opts = {}) => {
     const index = imageIndex();
@@ -8053,43 +8103,59 @@ function buildBoardView(onFail, {
       vStore = vectorStore();
       if (vStore) await vStore.load();
     }
-    const imgItems = [];
-    const figItems = [];
     const cleanTag = String(tag || "").trim();
     const cleanDays = Math.max(0, Math.floor(Number(days) || 0));
-    if (images && typeof host?.listImageBlocks === "function") {
-      for (const r of listImageBlocksCached(cleanTag, cleanDays)) {
-        const hay = [r.name, r.string, r.pageTitle].filter(Boolean).join("\n").toLowerCase();
-        imgItems.push({
-          key: r.url,
-          uid: r.uid,
-          string: r.string,
-          url: r.url,
-          name: r.name,
-          pageTitle: r.pageTitle,
-          edited: r.edited,
-          count: r.count,
-          hay,
-        });
-      }
-    }
+    const preparedImg = images && typeof host?.listImageBlocks === "function"
+      ? listImageBlocksCached(cleanTag, cleanDays)
+      : null;
+    const imgItems = preparedImg ? preparedImg.items : [];
+    let preparedFig = null;
     if (figures && typeof host?.listPdfBlocks === "function") {
       if (!imgStore) imgStore = createParseStore({ indexedDB: doc.defaultView?.indexedDB });
-      for (const r of await partsIndex().get()) {
-        if (r.kind === "figure" && r.sha256) figItems.push({ ...r, key: imageKey(r.sha256, r.blockId), hay: r.lower });
+      const rawParts = await partsIndex().get();
+      if (imgFigCache && imgFigCache.raw === rawParts) {
+        preparedFig = imgFigCache;
+      } else {
+        const items = [];
+        const feed = [];
+        for (const r of rawParts) {
+          if (r.kind === "figure" && r.sha256) {
+            const key = imageKey(r.sha256, r.blockId);
+            items.push({ ...r, key, hay: r.lower });
+            feed.push({ key, bytes: () => imgStore.getImage(key) });
+          }
+        }
+        imgFigCache = { raw: rawParts, items, feed, enqueued: false };
+        preparedFig = imgFigCache;
       }
     }
-    const encrypted = host?.graphEncrypted?.() === true;
-    const getFile = encrypted && typeof host?.getFile === "function" ? (url) => host.getFile(url) : null;
-    const feed = [
-      ...imgItems.map((i) => imageFeedItem(i, { encrypted, getFile })).filter(Boolean),
-      ...figItems.map((f) => ({ key: f.key, bytes: () => imgStore.getImage(f.key) })),
-    ];
-    if (feed.length) timers.later(() => { void index.enqueue(feed); }, 0);
-    else reportIndexStatus(index.status());
+    const figItems = preparedFig ? preparedFig.items : [];
+    const needImgEnqueue = Boolean(preparedImg && !preparedImg.enqueued && preparedImg.feed.length);
+    const needFigEnqueue = Boolean(preparedFig && !preparedFig.enqueued && preparedFig.feed.length);
+    if (needImgEnqueue || needFigEnqueue) {
+      cancelImgEnqueue();
+      stopImgEnqueue = timers.later(() => {
+        stopImgEnqueue = null;
+        if (disposed) return;
+        const batch = [];
+        if (needImgEnqueue && !preparedImg.enqueued) {
+          preparedImg.enqueued = true;
+          for (let i = 0; i < preparedImg.feed.length; i += 1) batch.push(preparedImg.feed[i]);
+        }
+        if (needFigEnqueue && !preparedFig.enqueued) {
+          preparedFig.enqueued = true;
+          for (let i = 0; i < preparedFig.feed.length; i += 1) batch.push(preparedFig.feed[i]);
+        }
+        if (batch.length) void index.enqueue(batch);
+        else reportIndexStatus(index.status());
+      }, TYPING_PAUSE_MS);
+    } else if (!preparedImg?.feed?.length && !preparedFig?.feed?.length) {
+      reportIndexStatus(index.status());
+    }
     if (like) {
+      const likeCandidates = figItems.length ? (imgItems.length ? imgItems.concat(figItems) : figItems) : imgItems;
       const found = similarImages(
-        [...imgItems, ...figItems],
+        likeCandidates,
         index.records,
         like,
         limit,
@@ -8110,7 +8176,7 @@ function buildBoardView(onFail, {
       const figEligible = range
         ? figItems.filter((f) => f.page >= range.from && f.page <= range.to)
         : figItems;
-      const allCandidates = [...imgItems.map((i) => ({ ...i, kind: "image" })), ...figEligible];
+      const allCandidates = figEligible.length ? (imgItems.length ? imgItems.concat(figEligible) : figEligible) : imgItems;
       meaning = (async () => {
         const qVec = await embedQueryText(qText, signal);
         if (!qVec || signal?.aborted || disposed || !imageVectorsOn()) return [];
@@ -8390,6 +8456,8 @@ function buildBoardView(onFail, {
         chrome.toolbar.setPanel(open);
         if (!open) {
           sendPending = null;
+          cancelImgEnqueue();
+          try { imgIndex?.stop?.(); } catch { /* gone */ }
           pdfNames?.stop();
           // The feed's first idle slice is not the whole read. stop() also closes a document already opening.
           try { stopPdfTextFeed?.(); } catch { /* gone */ }
@@ -8400,6 +8468,7 @@ function buildBoardView(onFail, {
           partsIdx?.invalidate();
           imgList = null;
           imgFiltered = null;
+          imgFigCache = null;
           pdfNameInfo.clear();
           pdfListWanted = false;
           pdfBlockList = null;
@@ -8449,7 +8518,7 @@ function buildBoardView(onFail, {
       saveTypes: (types) => { try { storage?.setItem?.(LIB_TYPES_KEY, JSON.stringify(types)); } catch { /* private mode */ } },
       searchImages: searchImageCards,
       imageVectorsOn,
-      typing: () => { imgIndex?.pause(); pdfText?.pause(); },
+      typing: () => { cancelImgEnqueue(); imgIndex?.pause(); pdfText?.pause(); },
       searchPdfText: (query, limit) => {
         try { return pdfTextIndex().search(query, limit); } catch { return []; }
       },
@@ -8708,6 +8777,14 @@ function buildBoardView(onFail, {
         const index = imageIndex();
         await index.load();
         return index.records?.get?.(url) || null;
+      },
+      proxyImage: async (url) => {
+        if (readSetting("image-proxy-read") !== true) return null;
+        const proxyUrl = host?.corsProxyUrl?.() || "";
+        if (!proxyUrl || !isProxyableUrl(url)) return null;
+        const winFetch = doc.defaultView?.fetch?.bind?.(doc.defaultView) || globalThis.fetch?.bind?.(globalThis);
+        const got = await fetchViaProxy(url, { proxyUrl, fetch: winFetch });
+        return got.ok ? got.blob : null;
       },
       toast: (message) => { if (!disposed) toast(message); },
     },
@@ -12372,15 +12449,15 @@ function buildBoardView(onFail, {
       const vectorsBefore = imageVectorsOn();
       settingsRef = next;
       if (!proxyBefore && readSetting("image-proxy-read") === true) {
-        void imageIndex().retryBlocked();
+        void imgIndex?.retryBlocked?.();
       }
       if (!vectorsBefore && imageVectorsOn()) {
         persistStorageOnce();
         textUnavailable = "";
-        void imageIndex().resumeVectors();
+        void imgIndex?.resumeVectors?.();
       } else if (vectorsBefore && !imageVectorsOn()) {
         textDownload = null;
-        imgClipEngine?.cancel?.();
+        cancelSharedClipEngine();
         imgIndex?.cancelVectors?.();
         reportIndexStatus();
       }
@@ -12689,9 +12766,10 @@ function buildBoardView(onFail, {
       step(() => edgesR.dispose());
       step(() => { offPartsChange?.(); partsIdx?.dispose(); partsIdx = null; });
       step(() => { try { hayStop?.(); } catch { /* index */ } hayStop = null; });
+      step(() => { cancelImgEnqueue(); try { viewClipAc.abort(); } catch { /* gone */ } });
       step(() => imgIndex?.dispose());
-      step(() => { imgClipEngine?.dispose?.(); imgClipEngine = null; });
-      step(() => { imgVecStore?.dispose?.(); imgVecStore = null; });
+      step(() => { imgClipLease?.release(); imgClipLease = null; });
+      step(() => { imgVecLease?.release(); imgVecLease = null; });
       step(() => queryVecCache.clear());
       step(() => { try { stopPdfTextFeed?.(); } catch { /* gone */ } stopPdfTextFeed = null; pdfText?.stop?.(); });
       step(() => pdfNames?.dispose());

@@ -19,10 +19,21 @@ export function clipModelInfo() { return CLIP_MODEL_INFO; }
 export function clipRank() { return { topRows, nearestRows }; }
 
 function markStartError(error) {
-  if (error && typeof error === "object" && error.name !== "AbortError" && !error.clipStage) {
-    try { error.clipStage = "start"; } catch { /* frozen */ }
+  if (error && typeof error === "object") {
+    if (error.name === "AbortError") return error;
+    if (error.clipStage === "start") return error;
+    try {
+      error.clipStage = "start";
+      if (error.clipStage === "start") return error;
+    } catch { /* frozen or read-only */ }
+    const wrapped = new Error(error.message || String(error));
+    wrapped.clipStage = "start";
+    wrapped.cause = error;
+    return wrapped;
   }
-  return error;
+  const wrapped = new Error(String(error || "clip start failed"));
+  wrapped.clipStage = "start";
+  return wrapped;
 }
 
 const DEFAULT_IDLE_MS = 60_000;
@@ -40,6 +51,9 @@ function throwIfAborted(signal) {
 }
 
 async function sha256Hex(cryptoImpl, buffer) {
+  if (!cryptoImpl?.subtle || typeof cryptoImpl.subtle.digest !== "function") {
+    throw markStartError(new Error("Web Crypto SHA-256 is not available"));
+  }
   const digest = await cryptoImpl.subtle.digest("SHA-256", buffer);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -210,7 +224,7 @@ export function createClipWeb({
         try { await cache.delete?.(url); } catch { /* ignore */ }
       }
     }
-    if (typeof fetchImpl !== "function") throw new Error("fetch is not available");
+    if (typeof fetchImpl !== "function") throw markStartError(new Error("fetch is not available"));
     fetched.push(url);
     const init = { redirect: "follow" };
     if (signal) init.signal = signal;
@@ -219,14 +233,14 @@ export function createClipWeb({
       res = await fetchImpl(url, init);
     } catch (error) {
       if (signal?.aborted && signal.reason instanceof Error) throw signal.reason;
-      throw error;
+      throw markStartError(error);
     }
-    if (!res?.ok) throw new Error(`fetch failed ${res?.status || ""} ${url}`.trim());
+    if (!res?.ok) throw markStartError(new Error(`fetch failed ${res?.status || ""} ${url}`.trim()));
     const buf = await readBody(res, onBytes, signal);
     throwIfAborted(signal);
     const hash = await sha256Hex(cryptoImpl, buf);
     if (buf.byteLength !== expect.bytes || hash !== expect.sha256) {
-      throw new Error(`sha256 mismatch for ${url}`);
+      throw markStartError(new Error(`sha256 mismatch for ${url}`));
     }
     if (cache) {
       try {
@@ -447,16 +461,17 @@ export function createClipWeb({
           else waiter.resolve(msg);
         };
         worker.onerror = (ev) => {
-          const err = new Error(ev?.message || "clip worker failed");
+          const raw = new Error(ev?.message || "clip worker failed");
+          const err = rt.loadingCount > 0 ? markStartError(raw) : Object.assign(raw, { fatal: true });
           if (rt === runtime) terminateRuntime(err);
         };
 
         await rpc(rt, { type: "init-ort", ortUrl, wasmMjsUrl, wasmUrl }, undefined, bootSignal);
         return { done, total };
       } catch (error) {
-        markStartError(error);
-        if (rt === runtime) terminateRuntime(error);
-        throw error;
+        const marked = markStartError(error);
+        if (rt === runtime) terminateRuntime(marked);
+        throw marked;
       } finally {
         rt.loadingCount = Math.max(0, rt.loadingCount - 1);
         if (rt === runtime) scheduleIdleTimer();
@@ -505,9 +520,9 @@ export function createClipWeb({
           rt.visionBackend = reply.backend || null;
           rt.visionReady = true;
         } catch (error) {
-          markStartError(error);
+          const marked = markStartError(error);
           if (rt === runtime) rt.visionPromise = null;
-          throw error;
+          throw marked;
         } finally {
           rt.loadingCount = Math.max(0, rt.loadingCount - 1);
           if (rt === runtime) scheduleIdleTimer();
@@ -573,9 +588,9 @@ export function createClipWeb({
           rt.textBackend = reply.backend || null;
           rt.textReady = true;
         } catch (error) {
-          markStartError(error);
+          const marked = markStartError(error);
           if (rt === runtime) rt.textPromise = null;
-          throw error;
+          throw marked;
         } finally {
           rt.loadingCount = Math.max(0, rt.loadingCount - 1);
           if (rt === runtime) scheduleIdleTimer();
@@ -660,4 +675,44 @@ export function createClipWeb({
     fetches: () => fetched.slice(),
     lastUsedAt: () => lastUsedAt,
   };
+}
+
+let sharedClip = null;
+let sharedClipRefs = 0;
+
+// One per window: board views share the worker and loaded sessions, counted by active users.
+export function sharedClipEngine(options) {
+  if (!sharedClip) sharedClip = createClipWeb(options);
+  return sharedClip;
+}
+
+export function acquireSharedClipEngine(options) {
+  const engine = sharedClipEngine(options);
+  sharedClipRefs += 1;
+  let released = false;
+  return {
+    engine,
+    release() {
+      if (released) return;
+      released = true;
+      sharedClipRefs = Math.max(0, sharedClipRefs - 1);
+      if (sharedClipRefs === 0 && sharedClip) {
+        const old = sharedClip;
+        sharedClip = null;
+        try { old.dispose(); } catch { /* gone */ }
+      }
+    },
+  };
+}
+
+export function cancelSharedClipEngine() {
+  try { sharedClip?.cancel?.(); } catch { /* gone */ }
+}
+
+export function disposeSharedClipEngine() {
+  sharedClipRefs = 0;
+  if (!sharedClip) return;
+  const old = sharedClip;
+  sharedClip = null;
+  try { old.dispose(); } catch { /* gone */ }
 }

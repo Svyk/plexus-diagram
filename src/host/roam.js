@@ -3672,6 +3672,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       };
     },
 
+    canGetFile() {
+      return typeof api.file?.get === "function";
+    },
+
     // Bytes for a graph file. Encrypted graphs only decrypt through file.get; the URL itself taints a canvas.
     async getFile(url) {
       const get = api.file?.get;
@@ -4592,6 +4596,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const lim = Math.max(1, Math.floor(Number(limit) || 20000));
       const f = normalizeLibraryFilter({ tag, days });
       const since = f.days ? now - f.days * 86400000 : null;
+      const find = ["?u", "?s", "?t"];
       const inputs = ["$", "?kind"];
       const where = [];
       const args = [IMAGE_LIST_PATTERN];
@@ -4607,15 +4612,15 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         "[?b :block/uid ?u]",
         "[?b :block/page ?p]",
         "[?p :node/title ?t]",
-        "[?b :edit/time ?e]",
       );
       if (since != null) {
         inputs.push("?since");
         args.push(since);
-        where.push("[(> ?e ?since)]");
+        find.push("?e");
+        where.push("[?b :edit/time ?e]", "[(> ?e ?since)]");
       }
       const rows = host.q(
-        `[:find ?u ?s ?t ?e :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
+        `[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
         ...args,
       ) || [];
       return collectImageBlocks(rows, { limit: lim, days: f.days, now });

@@ -8279,7 +8279,7 @@ function buildBoardView(onFail, {
     return prepared;
   };
   const IMAGE_META_SLICE = 400;
-  const IMAGE_ONBOARD_SLICE = 150;
+  const IMAGE_ONBOARD_SLICE = 400;
   let imgDetailsEpoch = 0;
   let imgDetailsChain = Promise.resolve();
   let imgDetailsWake = null;

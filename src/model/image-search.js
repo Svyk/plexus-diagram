@@ -142,7 +142,7 @@ export function imageFilterActive(filter) {
 export function filterImageItems(
   items,
   filter,
-  { metaMap = null, onBoardSet = null, boardUids = null, boardUrls = null, isOnBoard = null, now = Date.now() } = {},
+  { metaMap = null, onBoardSet = null, boardUids = null, boardUrls = null, now = Date.now() } = {},
 ) {
   const list = Array.isArray(items) ? items : [];
   if (!filter || !imageFilterActive(filter)) return list;
@@ -177,7 +177,6 @@ export function filterImageItems(
     if (addr && boardUrls?.has?.(addr)) return true;
     for (const b of allBlocks) {
       if (b.uid && boardUids?.has?.(b.uid)) return true;
-      if (b.uid && typeof isOnBoard === "function" && isOnBoard(`((${b.uid}))`)) return true;
     }
     return false;
   };
@@ -376,13 +375,13 @@ function scoreNearestRows(vectors, sourceRow, eligibleByRow) {
   return scored;
 }
 
-function itemSearchSource(item, recText) {
+function itemSearchSource(item, recText, withTitle = true) {
   const parts = [];
   if (item?.hay) parts.push(String(item.hay));
   if (item?.name) parts.push(String(item.name));
   if (item?.string) parts.push(String(item.string));
   if (item?.pageTitle) parts.push(String(item.pageTitle));
-  if (item?.docTitle) parts.push(String(item.docTitle));
+  if (withTitle && item?.docTitle) parts.push(String(item.docTitle));
   if (recText) parts.push(String(recText));
   return parts.join("\n").toLowerCase();
 }
@@ -416,9 +415,14 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
       const recLower = recText.toLowerCase();
       if (!textOnly.every((t) => recLower.includes(t))) continue;
     }
-    const fullLower = (words.length || exclude.length) ? itemSearchSource(item, recText) : "";
-    if (exclude.length && exclude.some((ex) => fullLower.includes(ex))) continue;
-    if (words.length && !words.every((w) => fullLower.includes(w))) continue;
+    if (exclude.length) {
+      const fullLower = itemSearchSource(item, recText);
+      if (exclude.some((ex) => fullLower.includes(ex))) continue;
+    }
+    if (words.length) {
+      const wordLower = itemSearchSource(item, recText, false);
+      if (!words.every((w) => wordLower.includes(w))) continue;
+    }
     let source = "";
     if (words.length) {
       const base = item.hay || [item.name, item.string, item.pageTitle, item.docTitle].filter(Boolean).join("\n");

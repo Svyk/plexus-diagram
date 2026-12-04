@@ -7954,6 +7954,7 @@ function buildBoardView(onFail, {
   let imgBlockOnBoard = null;
   let imgBlockOnBoardChecked = null;
   const resetImageCaches = () => {
+    imgDetailsEpoch += 1;
     imgList = null;
     imgFiltered = null;
     imgFigCache = null;
@@ -8277,10 +8278,20 @@ function buildBoardView(onFail, {
     imgFiltered = { key, at: now, prepared };
     return prepared;
   };
-  const ensureImageBlockDetails = (items, { meta = false, onBoard = false } = {}) => {
-    if ((!meta && !onBoard) || !items.length || typeof host?.imageBlockDetails !== "function") {
-      return { metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
-    }
+  const IMAGE_META_SLICE = 400;
+  const IMAGE_ONBOARD_SLICE = 150;
+  let imgDetailsEpoch = 0;
+  let imgDetailsChain = Promise.resolve();
+  let imgDetailsWake = null;
+  const imageDetailsYield = () => new Promise((resolve) => {
+    let cancel = null;
+    const done = () => { imgDetailsWake = null; resolve(); };
+    imgDetailsWake = () => { if (cancel) cancel(); done(); };
+    cancel = timers.later(done, 0);
+  });
+  const readImageBlockDetails = async (items, { meta, onBoard }, signal) => {
+    const current = () => ({ metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard });
+    if ((!meta && !onBoard) || !items.length || typeof host?.imageBlockDetails !== "function") return current();
     const needMetaUids = [];
     const needOnBoardUids = [];
     const seen = new Set();
@@ -8294,32 +8305,36 @@ function buildBoardView(onFail, {
         if (onBoard && !imgBlockOnBoardChecked?.has(uid)) needOnBoardUids.push(uid);
       }
     }
-    if (needMetaUids.length || needOnBoardUids.length) {
-      const askMeta = needMetaUids.length > 0;
-      const askOnBoard = needOnBoardUids.length > 0;
-      const askUids = askMeta && askOnBoard
-        ? [...new Set([...needMetaUids, ...needOnBoardUids])]
-        : (askMeta ? needMetaUids : needOnBoardUids);
+    const slices = [];
+    for (let i = 0; i < needMetaUids.length; i += IMAGE_META_SLICE) slices.push({ kind: "meta", uids: needMetaUids.slice(i, i + IMAGE_META_SLICE) });
+    for (let i = 0; i < needOnBoardUids.length; i += IMAGE_ONBOARD_SLICE) slices.push({ kind: "onBoard", uids: needOnBoardUids.slice(i, i + IMAGE_ONBOARD_SLICE) });
+    const epoch = imgDetailsEpoch;
+    for (let i = 0; i < slices.length; i += 1) {
+      const { kind, uids } = slices[i];
       let got = null;
-      try { got = host.imageBlockDetails(askUids, { meta: askMeta, onBoard: askOnBoard }); } catch { got = null; }
-      if (askMeta) {
+      try { got = host.imageBlockDetails(uids, { meta: kind === "meta", onBoard: kind === "onBoard" }); } catch { got = null; }
+      if (kind === "meta") {
         if (!imgBlockMeta) imgBlockMeta = new Map();
         if (!imgBlockMetaChecked) imgBlockMetaChecked = new Set();
-        for (const uid of needMetaUids) imgBlockMetaChecked.add(uid);
-        if (got?.meta instanceof Map) {
-          for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
-        }
-      }
-      if (askOnBoard) {
+        if (got?.meta instanceof Map) for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
+        for (const uid of uids) imgBlockMetaChecked.add(uid);
+      } else {
         if (!imgBlockOnBoard) imgBlockOnBoard = new Set();
         if (!imgBlockOnBoardChecked) imgBlockOnBoardChecked = new Set();
-        for (const uid of needOnBoardUids) imgBlockOnBoardChecked.add(uid);
-        if (got?.onBoard instanceof Set) {
-          for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
-        }
+        if (got?.onBoard instanceof Set) for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
+        for (const uid of uids) imgBlockOnBoardChecked.add(uid);
       }
+      if (i === slices.length - 1 || signal?.aborted || disposed) break;
+      await imageDetailsYield();
+      if (epoch !== imgDetailsEpoch || disposed) break;
     }
-    return { metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
+    return current();
+  };
+  // Serialized: a call that arrives mid-read waits, then reads only what is still unchecked.
+  const ensureImageBlockDetails = (items, opts = {}, signal = null) => {
+    const run = imgDetailsChain.then(() => readImageBlockDetails(items, opts, signal));
+    imgDetailsChain = run.catch(() => {});
+    return run;
   };
   const boardImageMembership = () => {
     const b = board();
@@ -8333,6 +8348,9 @@ function buildBoardView(onFail, {
     for (const item of b.items.values()) {
       if (item.uid) uids.add(item.uid);
       if (item.target?.uid) uids.add(item.target.uid);
+      if (item.target?.refUid) uids.add(item.target.refUid);
+      const own = /^\(\(([^()\s]+)\)\)$/.exec(String(item.string ?? "").trim());
+      if (own) uids.add(own[1]);
       addUrls(item.string);
       if (item.kind === "block" && item.target?.uid) addUrls(blockResolve(item.target.uid));
       if (item.kind === "highlight" && item.highlight?.image === true) {
@@ -8385,14 +8403,15 @@ function buildBoardView(onFail, {
     if (imgItems.length && imageFilterActive(imgFilter)) {
       const needMeta = imageFilterNeedsMeta(imgFilter);
       const needOnBoard = orphan === true;
-      const { metaMap, onBoardSet } = ensureImageBlockDetails(imgItems, { meta: needMeta, onBoard: needOnBoard });
+      const signal = opts?.signal || null;
+      const { metaMap, onBoardSet } = await ensureImageBlockDetails(imgItems, { meta: needMeta, onBoard: needOnBoard }, signal);
+      if (signal?.aborted || disposed) return { images: [], figures: [] };
       const member = thisBoard === true ? boardImageMembership() : null;
       imgItems = filterImageItems(imgItems, imgFilter, {
         metaMap,
         onBoardSet,
         boardUids: member?.uids || null,
         boardUrls: member?.urls || null,
-        isOnBoard,
       });
     }
     let preparedFig = null;
@@ -13021,6 +13040,8 @@ function buildBoardView(onFail, {
       if (disposing) return;
       disposing = true;
       disposed = true;
+      imgDetailsEpoch += 1;
+      try { imgDetailsWake?.(); } catch { /* gone */ }
       try { offDerived?.(); } catch { /* gone */ }
       inputProfile?.dispose();
       inputProfile = null;

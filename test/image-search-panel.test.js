@@ -1222,6 +1222,14 @@ test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unch
   const origAppend = results.append.bind(results);
   results.append = (...args) => { origAppend(...args); lengths.push(results.children.length); };
 
+  const origQsa = results.querySelectorAll.bind(results);
+  results.querySelectorAll = (sel) => {
+    const arr = origQsa(sel);
+    const list = { length: arr.length, item: (i) => arr[i] ?? null, forEach: (fn, thisArg) => arr.forEach(fn, thisArg), [Symbol.iterator]: () => arr[Symbol.iterator]() };
+    arr.forEach((n, i) => { list[i] = n; });
+    return list;
+  };
+
   currentImages = [
     ...currentImages,
     { uid: "i3", key: "https://x.test/c.png", url: "https://x.test/c.png", string: "![c](https://x.test/c.png)", name: "diagram c", pageTitle: "Notes", palette: [] },
@@ -1230,6 +1238,7 @@ test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unch
   await flushTimers(300);
   assert.equal(imgSearchCalls, 2);
   assert.equal(results.querySelectorAll(".pxd-panel__row").length, 3, "new row added");
+  results.querySelectorAll = origQsa;
   assert.equal(results.scrollTop, 95, "scrollTop restored on diff");
   const activeAfter = results.querySelector(".pxd-panel__row--active");
   assert.ok(activeAfter, "keyboard-active row restored by key");

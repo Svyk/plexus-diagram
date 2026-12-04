@@ -15,7 +15,7 @@ import {
   recentDailyTitles,
   wantsType,
 } from "../model/library.js";
-import { assembleMeta, createMetaCache, META_REFS, USER_NAME_QUERIES, metaFilterHostActive, narrowByMeta, sortNeedsMeta, sortRows } from "../model/search-sort.js";
+import { assembleMeta, createMetaCache, IMAGE_META_PULL, META_REFS, USER_NAME_QUERIES, userName, metaFilterHostActive, narrowByMeta, sortNeedsMeta, sortRows } from "../model/search-sort.js";
 import { splitNeighbors } from "../model/neighbors.js";
 import { linkedRefRows } from "../model/linked-cards.js";
 import { coverModel, pdfMacroUrl, pdfPagePlan } from "../model/pdf.js";
@@ -4638,12 +4638,27 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         seen.add(uid);
         unique.push(uid);
       }
-      const metaMap = meta && unique.length
-        ? assembleMeta(unique, {
-          pullMany: (pattern, eids) => (typeof data.pull_many === "function" ? data.pull_many(pattern, eids) : eids.map((e) => rawPull(pattern, e))),
-          q: (query, ...inputs) => host.q(query, ...inputs),
-        })
-        : new Map();
+      const metaMap = new Map();
+      if (meta && unique.length) {
+        let nodes = [];
+        try {
+          const eids = unique.map((u) => [":block/uid", u]);
+          nodes = (typeof data.pull_many === "function" ? data.pull_many(IMAGE_META_PULL, eids) : eids.map((e) => rawPull(IMAGE_META_PULL, e))) || [];
+        } catch { nodes = []; }
+        for (const node of nodes) {
+          const uid = node?.[":block/uid"];
+          if (typeof uid !== "string") continue;
+          const kids = node[":block/children"];
+          const backs = node[":block/_refs"];
+          metaMap.set(uid, {
+            created: Number(node[":create/time"]) || null,
+            createdBy: userName(node[":create/user"]),
+            editedBy: userName(node[":edit/user"]),
+            refs: Array.isArray(backs) && backs.length ? 1 : 0,
+            children: Array.isArray(kids) && kids.length ? 1 : 0,
+          });
+        }
+      }
       const onBoardSet = new Set();
       if (onBoard && unique.length) {
         const candidates = unique.map((uid) => ({ kind: "block", uid, onBoard: false }));

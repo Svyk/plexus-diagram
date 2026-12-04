@@ -1294,28 +1294,29 @@ test("WO-11 Board: multi-block Under page, Not on any board, On this board, deta
   assert.deepEqual(thisBoardRows.map((r) => r.dataset.string), ["((u-board))"]);
   thisBoardBox.checked = false;
 
-  // 5. Created by = Ann: reads block details ONCE for two searches in one panel open, and again after close and reopen.
+  // 5. Created by = Ann: each picture block is asked once per panel open (two searches), and again after close and reopen.
   f.click(f.view.root.querySelector(".pxd-panel__more-btn"));
   const createdBySel = byAria("Created by");
   createdBySel.value = "Ann";
-  const beforeMeta = detailCalls.length;
+  const askedMeta = () => detailCalls.filter((c) => c.opts.meta).flatMap((c) => c.uids);
+  const beforeMeta = askedMeta().length;
   await runTyped("chart");
-  assert.equal(detailCalls.length, beforeMeta + 1, "first meta-filtered search reads block details once");
+  assert.equal(askedMeta().length, beforeMeta + 4, "first meta-filtered search asks each picture block once");
   assert.deepEqual(detailCalls.at(-1).opts, { meta: true, onBoard: false });
   assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 2);
 
   await runTyped("solo");
-  assert.equal(detailCalls.length, beforeMeta + 1, "second search in same panel open reuses cached block details");
+  assert.equal(askedMeta().length, beforeMeta + 4, "second search in same panel open reuses cached block details");
   assert.deepEqual(f.view.root.querySelectorAll(".pxd-panel__row--image").map((r) => r.dataset.string), ["((u-solo))"]);
 
-  // Close and reopen panel -> detail cache dropped, next search reads details again once.
+  // Close and reopen panel -> detail cache dropped, next search asks each block once more.
   const closeBtn = f.view.root.querySelector(".pxd-panel__close");
   f.click(closeBtn);
   f.openSearch();
   await runTyped("chart");
-  assert.equal(detailCalls.length, beforeMeta + 2, "reopening panel reads block details fresh once");
+  assert.equal(askedMeta().length, beforeMeta + 8, "reopening panel asks each block once more");
   await runTyped("solo");
-  assert.equal(detailCalls.length, beforeMeta + 2, "cached again within reopened panel");
+  assert.equal(askedMeta().length, beforeMeta + 8, "cached again within reopened panel");
 
   // 6. Find on board: finds cardPic1 by picture OCR text "cusum", cardNoRec is unaffected.
   await f.pumpIdle(4, 5);
@@ -1399,4 +1400,101 @@ test("WO-11 Board meaning: filtered-out and excluded pictures never appear as â‰
   await runTyped("foods-12-01084-g002");
   assert.equal(harness.embeddedTexts.length, embedsBefore, "file-name token must not call embedText");
   assert.equal(f.view.root.querySelectorAll('[data-img-sem="1"]').length, 0);
+});
+
+// WO-11c: detail reads run in slices, serialized, with an epoch guard.
+function sliceFixture(t, { count, onDetails }) {
+  const NOW = Date.now();
+  const rows = [];
+  for (let i = 0; i < count; i += 1) {
+    const url = `https://wo11c.test/p${i}.png`;
+    rows.push({ uid: `s${i}`, string: `![pic ${i}](${url})`, url, name: `pic ${i}`, pageTitle: "Lab", edited: NOW - i, count: 1, searchText: `pic ${i}\nLab\n${url}`, blocks: [{ uid: `s${i}`, string: `![pic ${i}](${url})`, pageTitle: "Lab", edited: NOW - i, name: `pic ${i}`, fileName: `p${i}.png`, named: true }] });
+  }
+  const calls = [];
+  const f = makeBoardFixture({
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      userNames: () => [],
+      listImageBlocks: () => rows,
+      imageBlockDetails: (uids, opts) => {
+        calls.push({ uids: uids.slice(), opts: { meta: Boolean(opts?.meta), onBoard: Boolean(opts?.onBoard) } });
+        onDetails?.(calls.length);
+        const meta = new Map();
+        const onBoard = new Set();
+        for (const u of uids) {
+          const n = Number(u.slice(1));
+          if (opts?.meta) meta.set(u, { created: NOW, createdBy: "", editedBy: "", refs: n % 10 === 0 ? 1 : 0, children: 0 });
+          if (opts?.onBoard && n % 2 === 0) onBoard.add(u);
+        }
+        return { meta, onBoard };
+      },
+    },
+  });
+  t.after(() => f.restore());
+  const runTyped = async (text, ms = 120) => {
+    const input = f.view.root.querySelector(".pxd-panel__input");
+    input.value = text;
+    f.dom.dispatch(input, "keydown", { key: "Enter" });
+    await tick(ms);
+  };
+  const byAria = (label) => [...f.view.root.querySelectorAll("input, select")].find((n) => n.getAttribute("aria-label") === label);
+  f.openSearch();
+  f.selectImageTypeOnly();
+  return { f, calls, runTyped, byAria };
+}
+
+test("WO-11c: meta reads run in slices of 400 and the search result is right", async (t) => {
+  const { f, calls, runTyped, byAria } = sliceFixture(t, { count: 1000 });
+  byAria("Has linked references").checked = true;
+  await runTyped("pic", 200);
+  assert.deepEqual(calls.map((c) => c.uids.length), [400, 400, 200]);
+  assert.ok(calls.every((c) => c.opts.meta === true && c.opts.onBoard === false));
+  assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 40);
+});
+
+test("WO-11c: on-board reads run in slices of 150", async (t) => {
+  const { calls, runTyped, byAria } = sliceFixture(t, { count: 400 });
+  byAria("Not on any board").checked = true;
+  await runTyped("pic", 200);
+  assert.deepEqual(calls.map((c) => c.uids.length), [150, 150, 100]);
+  assert.ok(calls.every((c) => c.opts.onBoard === true && c.opts.meta === false));
+});
+
+test("WO-11c: two searches back to back never ask the same uid twice", async (t) => {
+  const { f, calls, byAria } = sliceFixture(t, { count: 1000 });
+  byAria("Has linked references").checked = true;
+  const input = f.view.root.querySelector(".pxd-panel__input");
+  input.value = "pic";
+  f.dom.dispatch(input, "keydown", { key: "Enter" });
+  input.value = "pic 1";
+  f.dom.dispatch(input, "keydown", { key: "Enter" });
+  await tick(250);
+  const asked = calls.flatMap((c) => c.uids);
+  assert.equal(asked.length, new Set(asked).size, "no uid asked twice");
+  assert.equal(asked.length, 1000);
+  assert.deepEqual(calls.map((c) => c.uids.length), [400, 400, 200]);
+  assert.ok(f.view.root.querySelectorAll(".pxd-panel__row--image").length > 0);
+});
+
+test("WO-11c: closing the panel mid-read stops the old run; the next search reads from the start", async (t) => {
+  let f2 = null;
+  const ref = {};
+  const { f, calls, runTyped, byAria } = sliceFixture(t, {
+    count: 1000,
+    onDetails: (n) => { if (n === 1) queueMicrotask(() => ref.close?.()); },
+  });
+  f2 = f;
+  byAria("Has linked references").checked = true;
+  ref.close = () => {
+    f2.click(f2.view.root.querySelector(".pxd-panel__close"));
+    f2.openSearch();
+  };
+  await runTyped("pic", 200);
+  const afterClose = calls.length;
+  assert.equal(afterClose, 1, "the old run wrote and read nothing more after the reset");
+  assert.equal(calls[0].uids.length, 400);
+  const asked1 = calls[0].uids.slice();
+  byAria("Has linked references").checked = true;
+  await runTyped("pic", 250);
+  assert.deepEqual(calls[1].uids.slice(0, 5), asked1.slice(0, 5), "next search reads from the start");
 });

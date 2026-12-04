@@ -42,7 +42,7 @@ import { PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
 import { createCoverStore } from "../host/cover-store.js";
 import { chipsForPdf } from "../model/pdf-chips.js";
 import { expandDateHighlights, highlightRows, placeHighlights } from "../model/highlight-pick.js";
-import { isDailyTitle } from "../model/library.js";
+import { isDailyTitle, parsePageRange } from "../model/library.js";
 import { highlightLensTag, lensBright, lensCatalog, tagsForCard } from "../model/lens.js";
 import { HALO_PULL_LIGHT, company, haloRefs, headerText, readHaloPull } from "../model/halo.js";
 import { openHaloPopover } from "./halo-pop.js";
@@ -142,13 +142,16 @@ import { createSemantic } from "../host/semantic.js";
 import { identHaystack, identMatches, pdfRowName, pdfRowSub } from "../model/pdf-ident.js";
 import { createPdfNames } from "./pdf-names.js";
 import { notifyPdfNames, setPdfNameResolver } from "../model/pdf-name-for.js";
+import { DEPOT_BUILD } from "../host/build-flavor.js";
+import { clipModelInfo, clipRank, createClipWeb } from "../host/clip-web.js";
 import { createImageIndex, imageFeedItem } from "../host/image-index.js";
+import { createImageVectorStore } from "../host/image-vectors.js";
 import { createPdfTextIndex } from "../host/pdf-text-index.js";
 import { openPdfDocument, unparsedPdfJobs } from "../host/pdf-text-open.js";
 import { openPdfForText, pdfJsForText } from "./pdf-js-for-text.js";
 import { createHelperClient } from "../host/parse-helper-client.js";
 import { boxForQuery, pdfTextActivate } from "../model/pdf-text-search.js";
-import { searchImages, similarImages } from "../model/image-search.js";
+import { searchImages, searchImagesByMeaning, similarImages, splitImageQuery } from "../model/image-search.js";
 import { createFigureImages, getFigureImages, setFigureImages, shrinkImage } from "../host/figure-image.js";
 import { imageDoc } from "../model/ai-context.js";
 import { sha256Hex } from "../model/parse-hash.js";
@@ -7892,6 +7895,96 @@ function buildBoardView(onFail, {
   let imgStore = null;
   let imgList = null;
   let imgFiltered = null;
+  let imgVecStore = null;
+  let imgClipEngine = null;
+  let imgStoragePersisted = false;
+  let textDownload = null;
+  let textUnavailable = "";
+  const queryVecCache = new Map();
+  const QUERY_VEC_CACHE_MAX = 20;
+
+  const imageVectorsOn = () => !DEPOT_BUILD && readSetting("image-vectors") === true;
+  const persistStorageOnce = () => {
+    if (imgStoragePersisted) return;
+    imgStoragePersisted = true;
+    try { void doc.defaultView?.navigator?.storage?.persist?.(); } catch { /* best effort */ }
+  };
+  const reportIndexStatus = (base) => {
+    const st = base || imgIndex?.status?.() || {};
+    const merged = {
+      ...st,
+      ...(textDownload && !st.vectorDownload ? { vectorDownload: textDownload } : {}),
+      ...(textUnavailable && !st.vectorUnavailable ? { vectorUnavailable: textUnavailable } : {}),
+    };
+    try { panel.setIndexing?.(merged); } catch { /* panel gone */ }
+  };
+  const vectorStore = () => {
+    if (DEPOT_BUILD) return null;
+    if (!imgVecStore) {
+      const info = clipModelInfo();
+      if (!info) return null;
+      imgVecStore = createImageVectorStore({
+        indexedDB: doc.defaultView?.indexedDB,
+        modelKey: info.key,
+        dim: info.dim,
+      });
+    }
+    return imgVecStore;
+  };
+  const clipEngine = () => {
+    if (DEPOT_BUILD) return null;
+    if (!imgClipEngine) {
+      const win = doc.defaultView;
+      imgClipEngine = createClipWeb({
+        fetch: win?.fetch?.bind?.(win),
+        caches: win?.caches,
+        crypto: win?.crypto,
+        Worker: win?.Worker,
+        createObjectURL: win?.URL?.createObjectURL ? (b) => win.URL.createObjectURL(b) : undefined,
+        revokeObjectURL: win?.URL?.revokeObjectURL ? (u) => win.URL.revokeObjectURL(u) : undefined,
+        gpu: win?.navigator?.gpu ?? null,
+      });
+    }
+    return imgClipEngine;
+  };
+  const embedQueryText = async (qText, signal) => {
+    if (queryVecCache.has(qText)) {
+      const hit = queryVecCache.get(qText);
+      queryVecCache.delete(qText);
+      queryVecCache.set(qText, hit);
+      return hit;
+    }
+    const engine = clipEngine();
+    if (!engine) return null;
+    try {
+      const vec = await engine.embedText(qText, {
+        signal,
+        onProgress: (ev) => {
+          if (disposed || !imageVectorsOn() || signal?.aborted) return;
+          if (ev && ev.total > 0) {
+            textDownload = { phase: ev.phase || "text", loaded: ev.loaded, total: ev.total };
+            reportIndexStatus();
+          }
+        },
+      });
+      textDownload = null;
+      reportIndexStatus();
+      if (queryVecCache.size >= QUERY_VEC_CACHE_MAX) {
+        const oldest = queryVecCache.keys().next().value;
+        if (oldest !== undefined) queryVecCache.delete(oldest);
+      }
+      queryVecCache.set(qText, vec);
+      return vec;
+    } catch (error) {
+      textDownload = null;
+      if (error?.name !== "AbortError" && error?.clipStage === "start") {
+        textUnavailable = String(error?.message || "could not start picture model").slice(0, 200);
+      }
+      reportIndexStatus();
+      return null;
+    }
+  };
+
   const imageIndex = () => {
     if (!imgIndex) {
       imgIndex = createImageIndex({
@@ -7900,12 +7993,15 @@ function buildBoardView(onFail, {
         proxyUrl: () => host?.corsProxyUrl?.() || "",
         ocr: sharedDeviceOcr(),
         helperText: (path) => imageHelper().ocrImagePath(path),
+        vectors: vectorStore,
+        clip: clipEngine,
         settings: {
           colors: () => readSetting("image-index-colors") !== false,
           readText: () => readSetting("image-read-text") === true,
           proxyRead: () => readSetting("image-proxy-read") === true,
+          vectors: imageVectorsOn,
         },
-        onProgress: (st) => { try { panel.setIndexing?.(st); } catch { /* panel gone */ } },
+        onProgress: (st) => reportIndexStatus(st),
       });
     }
     return imgIndex;
@@ -7925,9 +8021,16 @@ function buildBoardView(onFail, {
     imgFiltered = { key, at: now, list };
     return list;
   };
-  const searchImageCards = async ({ text, images, figures, pages, like, tag = "", days = 0 }, limit) => {
+  const searchImageCards = async ({ text, images, figures, pages, like, tag = "", days = 0 }, limit, opts = {}) => {
     const index = imageIndex();
     await index.load();
+    const vecOn = imageVectorsOn();
+    let vStore = null;
+    if (vecOn) {
+      persistStorageOnce();
+      vStore = vectorStore();
+      if (vStore) await vStore.load();
+    }
     const imgItems = [];
     const figItems = [];
     const cleanTag = String(tag || "").trim();
@@ -7961,15 +8064,46 @@ function buildBoardView(onFail, {
       ...figItems.map((f) => ({ key: f.key, bytes: () => imgStore.getImage(f.key) })),
     ];
     if (feed.length) timers.later(() => { void index.enqueue(feed); }, 0);
-    else { try { panel.setIndexing?.(index.status()); } catch { /* panel gone */ } }
+    else reportIndexStatus(index.status());
     if (like) {
-      const found = similarImages([...imgItems, ...figItems], index.records, like, limit);
+      const found = similarImages(
+        [...imgItems, ...figItems],
+        index.records,
+        like,
+        limit,
+        vStore ? { vectors: vStore, rank: clipRank() } : undefined,
+      );
       const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
       return { similar: found.ok, order, images: order.filter((r) => r.kind !== "figure"), figures: order.filter((r) => r.kind === "figure") };
     }
+    const litImages = searchImages(imgItems, index.records, { text }, limit);
+    const litFigures = searchImages(figItems, index.records, { text, pages }, limit);
+    let meaning = null;
+    const { words } = splitImageQuery(text);
+    if (vecOn && vStore && vStore.count() > 0 && words.length > 0 && !textUnavailable && !index.status().vectorUnavailable) {
+      const qText = words.join(" ");
+      const signal = opts?.signal || null;
+      const excludeKeys = new Set([...litImages, ...litFigures].map((r) => r.key));
+      const range = parsePageRange(pages);
+      const figEligible = range
+        ? figItems.filter((f) => f.page >= range.from && f.page <= range.to)
+        : figItems;
+      const allCandidates = [...imgItems.map((i) => ({ ...i, kind: "image" })), ...figEligible];
+      meaning = (async () => {
+        const qVec = await embedQueryText(qText, signal);
+        if (!qVec || signal?.aborted || disposed || !imageVectorsOn()) return [];
+        return searchImagesByMeaning(
+          allCandidates,
+          index.records,
+          { text, queryVector: qVec, vectors: vStore, rank: clipRank(), excludeKeys },
+          limit,
+        );
+      })();
+    }
     return {
-      images: searchImages(imgItems, index.records, { text }, limit),
-      figures: searchImages(figItems, index.records, { text, pages }, limit),
+      images: litImages,
+      figures: litFigures,
+      ...(meaning ? { meaning } : {}),
     };
   };
   // PDF rows in the Add panel are named by what the PDF is (pdf-names.js). Built on first panel use.
@@ -8292,6 +8426,7 @@ function buildBoardView(onFail, {
       saveMeaning: (on) => { try { storage?.setItem?.(MEANING_KEY, on ? "1" : "0"); } catch { /* private mode */ } },
       saveTypes: (types) => { try { storage?.setItem?.(LIB_TYPES_KEY, JSON.stringify(types)); } catch { /* private mode */ } },
       searchImages: searchImageCards,
+      imageVectorsOn,
       typing: () => { imgIndex?.pause(); pdfText?.pause(); },
       searchPdfText: (query, limit) => {
         try { return pdfTextIndex().search(query, limit); } catch { return []; }
@@ -12185,7 +12320,22 @@ function buildBoardView(onFail, {
       const interopBefore = readSetting("interop") !== false;
       const coverBefore = readSetting("pdf-cover");
       const warmBefore = coverWarmOn();
+      const proxyBefore = readSetting("image-proxy-read") === true;
+      const vectorsBefore = imageVectorsOn();
       settingsRef = next;
+      if (!proxyBefore && readSetting("image-proxy-read") === true) {
+        void imageIndex().retryBlocked();
+      }
+      if (!vectorsBefore && imageVectorsOn()) {
+        persistStorageOnce();
+        textUnavailable = "";
+        void imageIndex().resumeVectors();
+      } else if (vectorsBefore && !imageVectorsOn()) {
+        textDownload = null;
+        imgClipEngine?.cancel?.();
+        imgIndex?.cancelVectors?.();
+        reportIndexStatus();
+      }
       if ((setting("show-board-trail", false) === true) !== trailBefore) syncFullscreenTabs();
       applyPdfDark();
       applyReaderDark();
@@ -12492,6 +12642,9 @@ function buildBoardView(onFail, {
       step(() => { offPartsChange?.(); partsIdx?.dispose(); partsIdx = null; });
       step(() => { try { hayStop?.(); } catch { /* index */ } hayStop = null; });
       step(() => imgIndex?.dispose());
+      step(() => { imgClipEngine?.dispose?.(); imgClipEngine = null; });
+      step(() => { imgVecStore?.dispose?.(); imgVecStore = null; });
+      step(() => queryVecCache.clear());
       step(() => { try { stopPdfTextFeed?.(); } catch { /* gone */ } stopPdfTextFeed = null; pdfText?.stop?.(); });
       step(() => pdfNames?.dispose());
       step(() => panel.dispose());

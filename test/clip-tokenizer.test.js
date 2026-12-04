@@ -18,7 +18,8 @@ test("CLIP tokenizer matches transformers.js reference exactly on all 50 fixture
 
   for (let i = 0; i < REF.cases.length; i += 1) {
     const item = REF.cases[i];
-    const { inputIds, attentionMask } = tok.encode(item.text);
+    // transformers.js truncates past 77 tokens without restoring EOS; pass preserveEos: false for parity.
+    const { inputIds, attentionMask } = tok.encode(item.text, { preserveEos: false });
     assert.equal(inputIds.length, 77, `case ${i} inputIds length`);
     assert.equal(attentionMask.length, 77, `case ${i} attentionMask length`);
     assert.deepEqual(Array.from(inputIds), item.inputIds, `case ${i} inputIds mismatch for ${JSON.stringify(item.text.slice(0, 50))}`);
@@ -26,7 +27,7 @@ test("CLIP tokenizer matches transformers.js reference exactly on all 50 fixture
   }
 });
 
-test("CLIP tokenizer supports JSON string input, preserveEos option, and repeated cached calls", () => {
+test("CLIP tokenizer preserves EOS by default on strings over 75 tokens and supports JSON string input", () => {
   const tok = createClipTokenizer(JSON.stringify(SUBSET));
   const a = tok.encode("a photo of a cat");
   const b = tok.encode("a photo of a cat");
@@ -34,10 +35,14 @@ test("CLIP tokenizer supports JSON string input, preserveEos option, and repeate
   assert.deepEqual(Array.from(a.attentionMask), Array.from(b.attentionMask));
 
   const longText = "word ".repeat(100).trim();
-  const kept = tok.encode(longText, { preserveEos: true });
+  const kept = tok.encode(longText);
   assert.equal(kept.inputIds[0], 49406);
   assert.equal(kept.inputIds[76], 49407);
   assert.equal(kept.attentionMask[76], 1);
+
+  const dropped = tok.encode(longText, { preserveEos: false });
+  assert.equal(dropped.inputIds[0], 49406);
+  assert.notEqual(dropped.inputIds[76], 49407);
 });
 
 test("CLIP tokenizer maps unknown vocab tokens to unkId and validates inputs", () => {
@@ -71,7 +76,7 @@ test("CLIP tokenizer matches reference on full tokenizer.json when PXD_CLIP_MODE
   assert.equal(tok.vocabSize, 49408);
   for (let i = 0; i < REF.cases.length; i += 1) {
     const item = REF.cases[i];
-    const { inputIds, attentionMask } = tok.encode(item.text);
+    const { inputIds, attentionMask } = tok.encode(item.text, { preserveEos: false });
     assert.deepEqual(Array.from(inputIds), item.inputIds, `full case ${i} inputIds`);
     assert.deepEqual(Array.from(attentionMask), item.attentionMask, `full case ${i} attentionMask`);
   }

@@ -17,6 +17,7 @@ export const DEAD_RETRY_MS = 30 * 86400000;
 export const IMAGE_PROBE_TIMEOUT_MS = 5000;
 export const TYPING_PAUSE_MS = 600;
 export const MAX_FETCHES = 2;
+export const MAX_VECTOR_BLOBS = 4;
 export const OCR_MIN_W = 200;
 export const OCR_MIN_H = 120;
 export const OCR_SESSION_CAP = 40;
@@ -129,6 +130,21 @@ function retryWaitMs(rec) {
   return RETRY_MS;
 }
 
+function isEngineStartError(error, clip, readyBefore) {
+  if (!error || error.name === "AbortError") return false;
+  if (error.clipStage === "start" || error.fatal === true) return true;
+  if (typeof clip?.backends === "function") {
+    try {
+      const b = clip.backends();
+      if (b && b.vision == null) return true;
+    } catch { /* ignore */ }
+  }
+  if (!readyBefore && /fetch|download|sha256|hash|mismatch|webassembly|wasm|worker|network|offline|unavailable|init|ort|model|session/i.test(String(error.message || ""))) {
+    return true;
+  }
+  return false;
+}
+
 export function createImageIndex({
   indexedDB: factory = null,
   fetch: fetchImpl = globalThis.fetch?.bind(globalThis),
@@ -141,6 +157,8 @@ export function createImageIndex({
   palette: paletteImpl = colorPalette,
   ocr = null,
   helperText = null,
+  vectors = null,
+  clip = null,
   settings = {},
   now = () => Date.now(),
   idle = (fn) => {
@@ -155,11 +173,26 @@ export function createImageIndex({
   const wantColors = () => (typeof settings.colors === "function" ? settings.colors() !== false : true);
   const wantText = () => (typeof settings.readText === "function" ? settings.readText() === true : false);
   const wantProxy = () => (typeof settings.proxyRead === "function" ? settings.proxyRead() === true : false);
+  const wantVectors = () => (typeof settings.vectors === "function" ? settings.vectors() === true : false);
+  let usedVectors = typeof vectors === "function" ? null : vectors;
+  let usedClip = typeof clip === "function" ? null : clip;
+  const getVectors = () => {
+    if (!usedVectors && typeof vectors === "function") usedVectors = vectors();
+    return usedVectors;
+  };
+  const getClip = () => {
+    if (!usedClip && typeof clip === "function") usedClip = clip();
+    return usedClip;
+  };
   const records = new Map();
   const seenBlocked = new Map();
+  const seenItems = new Map();
   const colorQ = [];
   const ocrQ = [];
+  const vecQ = [];
+  const vecReadyQ = [];
   const queued = new Set();
+  const vectorSkipped = new Set();
   let failedCount = 0;
   const failedStages = Object.create(null);
   let loaded = null;
@@ -169,6 +202,13 @@ export function createImageIndex({
   let pumpTimer = false;
   let activeColor = 0;
   let activeOcr = 0;
+  let activeVecRead = 0;
+  let activeVector = 0;
+  let vectorFailedCount = 0;
+  let vectorUnavailable = "";
+  let vectorDownload = null;
+  let vectorEngineReady = false;
+  let vectorGen = 0;
   let ocrDone = 0;
   let ocrBlocked = false;
   let disposed = false;
@@ -308,7 +348,12 @@ export function createImageIndex({
     if (!key) return false;
     const had = records.has(key);
     noteRecord(key, null);
+    seenItems.delete(key);
+    vectorSkipped.delete(key);
     try { thumbs?.delete?.(key); } catch { /* ignore */ }
+    if (usedVectors) {
+      try { await usedVectors.delete?.(key); } catch { /* ignore */ }
+    }
     await withStore("readwrite", (store) => requestResult(store.delete(key)));
     progress();
     return had;
@@ -316,18 +361,35 @@ export function createImageIndex({
 
   const paused = () => pausedUntil > now();
   const progress = () => { try { onProgress?.(status()); } catch { /* listener */ } };
+  const vectorBlobsHeld = () => vecReadyQ.length + activeVecRead + activeVector;
+
+  function clearVectorQueues() {
+    for (const item of vecQ) queued.delete(`v:${item.key}`);
+    for (const entry of vecReadyQ) queued.delete(`v:${entry.item.key}`);
+    vecQ.length = 0;
+    vecReadyQ.length = 0;
+  }
 
   function status() {
     const helperQueued = ocrQ.some((item) => helperPath(item));
     const textRuns = helperQueued || (ocrQ.length > 0 && wantText() && !ocrBlocked && ocrDone < ocrCap);
     const colorRuns = colorQ.length > 0 && wantColors();
+    const vectorPending = wantVectors() && !vectorUnavailable
+      ? (vecQ.length + vecReadyQ.length + activeVecRead + activeVector)
+      : 0;
+    const vectorRuns = wantVectors() && !vectorUnavailable && (vecQ.length > 0 || vecReadyQ.length > 0);
     return {
       pending: colorQ.length + activeColor,
+      vectorPending,
+      vectorIndexed: usedVectors ? usedVectors.count() : 0,
+      vectorFailed: vectorFailedCount,
+      vectorUnavailable,
+      vectorDownload: vectorDownload ? { ...vectorDownload } : null,
       textPending: ocrQ.length + activeOcr,
       indexed: records.size,
       failed: failedCount,
       failedByStage: { ...failedStages },
-      busy: activeColor + activeOcr > 0 || colorRuns || textRuns,
+      busy: activeColor + activeOcr + activeVecRead + activeVector > 0 || colorRuns || textRuns || vectorRuns,
     };
   }
 
@@ -484,6 +546,13 @@ export function createImageIndex({
       const old = records.get(item.key);
       const keep = old && !old.failed && old.text !== undefined ? { text: old.text } : {};
       await save(item.key, { ...keep, palette, w: sampled.w, h: sampled.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
+      if (!disposed && wantVectors() && !vectorUnavailable && !vectorSkipped.has(item.key)) {
+        const store = getVectors();
+        if (store && !store.has(item.key) && !queued.has(`v:${item.key}`)) {
+          queued.add(`v:${item.key}`);
+          vecReadyQ.push({ item, blob });
+        }
+      }
     } catch (error) {
       // Bytes not stored yet (a figure not extracted) or missing getFile: try again next time instead of waiting a week.
       if (!error?.skip) {
@@ -562,16 +631,104 @@ export function createImageIndex({
     }
   }
 
+  async function vecReadJob(item) {
+    activeVecRead += 1;
+    let handed = false;
+    const gen = vectorGen;
+    try {
+      await whenIdle();
+      if (disposed || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
+      const blob = await loadBlob(item);
+      await cacheEncryptedThumb(item, blob);
+      if (disposed || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
+      vecReadyQ.push({ item, blob });
+      handed = true;
+    } catch (error) {
+      if (disposed || gen !== vectorGen || !wantVectors()) return;
+      if (!error?.skip) {
+        vectorSkipped.add(item.key);
+        vectorFailedCount += 1;
+      }
+    } finally {
+      activeVecRead -= 1;
+      if (!handed) queued.delete(`v:${item.key}`);
+      progress();
+      schedulePump(0);
+    }
+  }
+
+  async function vectorJob(entry) {
+    const { item, blob } = entry;
+    activeVector += 1;
+    const gen = vectorGen;
+    try {
+      await whenIdle();
+      if (disposed || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
+      const engine = getClip();
+      const store = getVectors();
+      if (!engine || !store) return;
+      const vec = await engine.embedImage(blob, {
+        onProgress: (ev) => {
+          if (disposed || gen !== vectorGen || !wantVectors()) return;
+          if (ev && ev.total > 0) {
+            vectorDownload = { phase: ev.phase || "vision", loaded: ev.loaded, total: ev.total };
+            progress();
+          }
+        },
+      });
+      vectorDownload = null;
+      vectorEngineReady = true;
+      if (disposed || gen !== vectorGen || !wantVectors()) return;
+      await store.put(item.key, vec);
+    } catch (error) {
+      vectorDownload = null;
+      if (disposed || gen !== vectorGen || !wantVectors() || error?.name === "AbortError") {
+        // Cancelled or setting turned off: keep record untouched.
+      } else if (isEngineStartError(error, usedClip, vectorEngineReady)) {
+        vectorUnavailable = shortReason(error, "could not start picture model");
+        clearVectorQueues();
+      } else {
+        vectorSkipped.add(item.key);
+        vectorFailedCount += 1;
+      }
+    } finally {
+      activeVector -= 1;
+      queued.delete(`v:${item.key}`);
+      progress();
+      schedulePump(0);
+    }
+  }
+
+  function needsVectorFor(item) {
+    if (!item || !wantVectors() || vectorUnavailable || vectorSkipped.has(item.key)) return false;
+    const store = getVectors();
+    return Boolean(store && !store.has(item.key) && !queued.has(`v:${item.key}`));
+  }
+
   function pump() {
     pumpTimer = false;
     if (disposed) return;
     if (paused()) { schedulePump(pausedUntil - now() + 10); return; }
-    while (activeColor < MAX_FETCHES && colorQ.length && wantColors()) void colorJob(colorQ.shift());
+    while (activeColor < MAX_FETCHES && colorQ.length && wantColors()) {
+      if (needsVectorFor(colorQ[0]) && activeColor + vectorBlobsHeld() >= MAX_VECTOR_BLOBS) break;
+      void colorJob(colorQ.shift());
+    }
     // Text comes after colour and one at a time, only with models already on this device.
     const nextText = ocrQ[0];
     const helperNext = helperPath(nextText);
     if (!activeColor && !colorQ.length && !activeOcr && nextText && (helperNext || (wantText() && !ocrBlocked && ocrDone < ocrCap))) {
       void ocrJob(ocrQ.shift());
+    }
+    // Vector embeddings run one at a time after the palette queue empties (or when the 4-blob buffer is full).
+    if (wantVectors() && !vectorUnavailable && !activeVector && vecReadyQ.length > 0
+      && ((!activeColor && !colorQ.length) || vectorBlobsHeld() >= MAX_VECTOR_BLOBS)) {
+      void vectorJob(vecReadyQ.shift());
+    }
+    // Already-paletted pictures waiting for vectors read ahead at most MAX_VECTOR_BLOBS total blobs.
+    if (!activeColor && !colorQ.length && wantVectors() && !vectorUnavailable) {
+      while (activeVecRead < MAX_FETCHES && vecQ.length > 0 && vectorBlobsHeld() < MAX_VECTOR_BLOBS) {
+        void vecReadJob(vecQ.shift());
+      }
     }
   }
 
@@ -590,10 +747,17 @@ export function createImageIndex({
   async function enqueue(items) {
     await load();
     ocrBlocked = false;
+    const vectorsOn = wantVectors() && !vectorUnavailable;
+    let vecStore = null;
+    if (vectorsOn) {
+      vecStore = getVectors();
+      if (vecStore) await vecStore.load();
+    }
     const t = now();
     for (const item of Array.isArray(items) ? items : []) {
       if (!item?.key || (!item.url && typeof item.bytes !== "function")) continue;
       if (item.encrypted && typeof item.bytes !== "function") continue;
+      seenItems.set(item.key, item);
       const rec = records.get(item.key);
       const fresh = rec && !rec.failed && rec.v === IMAGE_INDEX_V && rec.palette;
       // Version-1 failed records had no stage: retry them once straight away.
@@ -602,8 +766,18 @@ export function createImageIndex({
         const retryForProxy = rec.stage === "blocked" && !rec.proxied && canProxyUrl(item.url);
         if (!retryForProxy && t - (rec.at || 0) < retryWaitMs(rec)) continue;
       }
+      let queuedColor = false;
       if (!fresh) {
-        if (wantColors() && !queued.has(item.key)) { queued.add(item.key); colorQ.push(item); }
+        if (wantColors() && !queued.has(item.key)) {
+          queued.add(item.key);
+          colorQ.push(item);
+          queuedColor = true;
+        }
+      }
+      if (vectorsOn && vecStore && !queuedColor && !queued.has(item.key) && !(rec?.failed)
+        && !vectorSkipped.has(item.key) && !vecStore.has(item.key) && !queued.has(`v:${item.key}`)) {
+        queued.add(`v:${item.key}`);
+        vecQ.push(item);
       }
       const needText = (!rec || rec.text === undefined) && !(rec?.failed);
       const viaHelper = helperPath(item);
@@ -615,6 +789,23 @@ export function createImageIndex({
     progress();
     schedulePump(0);
     return status();
+  }
+
+  function cancelVectors() {
+    vectorGen += 1;
+    clearVectorQueues();
+    vectorDownload = null;
+    try { usedClip?.cancel?.(); } catch { /* ignore */ }
+    progress();
+    schedulePump(0);
+    return status();
+  }
+
+  async function resumeVectors() {
+    if (!wantVectors() || vectorUnavailable) return status();
+    const items = [...seenItems.values()];
+    if (!items.length) return status();
+    return enqueue(items);
   }
 
   async function retryBlocked() {
@@ -631,14 +822,31 @@ export function createImageIndex({
 
   function dispose() {
     disposed = true;
+    vectorGen += 1;
     colorQ.length = 0;
     ocrQ.length = 0;
+    clearVectorQueues();
     seenBlocked.clear();
+    seenItems.clear();
+    vectorSkipped.clear();
+    vectorDownload = null;
     const opened = dbPromise;
     dbPromise = null;
     dead = true;
     if (opened) opened.then((db) => { try { db?.close?.(); } catch { /* gone */ } }, () => {});
   }
 
-  return { load, enqueue, retryBlocked, remove, pause, status, records, dispose, version: IMAGE_DB_VERSION };
+  return {
+    load,
+    enqueue,
+    retryBlocked,
+    cancelVectors,
+    resumeVectors,
+    remove,
+    pause,
+    status,
+    records,
+    dispose,
+    version: IMAGE_DB_VERSION,
+  };
 }

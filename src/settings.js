@@ -78,6 +78,7 @@ export const SETTING_IDS = Object.freeze({
   imageColors: "image-index-colors",
   imageProxyRead: "image-proxy-read",
   imageText: "image-read-text",
+  imageVectors: "image-vectors",
   // Hidden. Not a panel row. JSON object, parsed by parseSpeedFlags.
   speedFlags: "speed-flags",
 });
@@ -156,6 +157,7 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.imageColors]: true,
   [SETTING_IDS.imageProxyRead]: false,
   [SETTING_IDS.imageText]: false,
+  [SETTING_IDS.imageVectors]: false,
 });
 
 const BOARD_TONES = ["none", "paper", "gray", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink"];
@@ -581,6 +583,7 @@ const SETTING_ROWS = {
   [SETTING_IDS.imageColors]: () => switchRow(SETTING_IDS.imageColors, "Index image colours", "On. While the board search panel lists Image or Figure cards, Plexus reads each picture once, in the background, to find its main colours so you can search by colour. Nothing leaves this device."),
   [SETTING_IDS.imageProxyRead]: () => switchRow(SETTING_IDS.imageProxyRead, "Read pictures other sites block", "Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent."),
   [SETTING_IDS.imageText]: () => switchRow(SETTING_IDS.imageText, "Read text in images", "Off. On lets the board search find words inside pictures, using the in-browser reading models. It only runs when those models are already on this device, never downloads them, and reads at most a few dozen pictures per session."),
+  [SETTING_IDS.imageVectors]: () => switchRow(SETTING_IDS.imageVectors, "Search pictures by what they show", "Downloads about 75 MB once (a model from Hugging Face and its runtime from jsDelivr), and 45 MB more the first time you search with words. It runs on this device. Pictures and searches are not sent anywhere."),
   [SETTING_IDS.parseAutoRead]: () => switchRow(SETTING_IDS.parseAutoRead, "Auto-read scanned pages", DEPOT_BUILD
     ? "Read the text of a scanned page as soon as you open it, once the local helper is ready. Off waits until you press Read text."
     : "Read the text of a scanned page as soon as you open it, once the reading models are on this device. Off waits until you press Read text."),
@@ -631,8 +634,8 @@ const SETTING_GROUPS = [
     SETTING_IDS.parseHelperUrl, SETTING_IDS.parseEngineDefault, SETTING_IDS.parseFormula,
     SETTING_IDS.parseOcr, SETTING_IDS.parsePageReader, SETTING_IDS.parseAutoRead, SETTING_IDS.keepReads, SETTING_IDS.askFigureImages, SETTING_IDS.askModel, SETTING_IDS.linkAnswers, SETTING_IDS.parseLinkSafe, SETTING_IDS.parseNumbered, SETTING_IDS.parseFootnotes, SETTING_IDS.parseFootnoteFormat,
   ]],
-  ["group-images", "Image search", DEPOT_BUILD ? "Search inside pictures by colour." : "Search inside pictures by colour and by the words in them.", [
-    SETTING_IDS.imageColors, SETTING_IDS.imageProxyRead, ...(DEPOT_BUILD ? [] : [SETTING_IDS.imageText]),
+  ["group-images", "Image search", DEPOT_BUILD ? "Search inside pictures by colour." : "Search inside pictures by colour, by the words in them, and by what they show.", [
+    SETTING_IDS.imageColors, SETTING_IDS.imageProxyRead, ...(DEPOT_BUILD ? [] : [SETTING_IDS.imageText, SETTING_IDS.imageVectors]),
   ]],
 ];
 

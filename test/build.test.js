@@ -140,3 +140,21 @@ test("generated artifact verification detects drift", async () => {
     await rm(temporaryParent, { recursive: true, force: true });
   }
 });
+
+test("generated artifact verification fails on stale clip worker-asset.js without rewriting it", async () => {
+  const temporaryParent = await mkdtemp(resolve(tmpdir(), "roam-template-clip-drift-"));
+  const copyPath = resolve(temporaryParent, "repository");
+  try {
+    await cp(rootPath, copyPath, {
+      recursive: true,
+      filter: (source) => ![".git", "node_modules"].includes(basename(source)),
+    });
+    const assetPath = resolve(copyPath, "src/model/clip/worker-asset.js");
+    const stale = "// stale clip worker asset\nexport const CLIP_WORKER = { file: \"clip-worker.js\", sha256: \"0\", bytes: 0 };\n";
+    await writeFile(assetPath, stale, "utf8");
+    await assert.rejects(verifyGeneratedArtifacts(copyPath), /src\/model\/clip\/worker-asset\.js is stale/);
+    assert.equal(await readFile(assetPath, "utf8"), stale);
+  } finally {
+    await rm(temporaryParent, { recursive: true, force: true });
+  }
+});

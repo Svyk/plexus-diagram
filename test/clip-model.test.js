@@ -95,18 +95,62 @@ test("MobileCLIP S0 ONNX text, vision, and retrieval checks (gated by PXD_CLIP_M
 
   // 3. Retrieval: on >= 12 distinct pictures with one caption each, right picture ranks first >= 90%
   let top1Hits = 0;
+  const matchCos = [];
+  const nonMatchCos = [];
   for (let i = 0; i < VEC_REF.images.length; i += 1) {
     const item = VEC_REF.images[i];
     const query = ourTextVecs.get(item.caption);
     assert.ok(query, `missing text vector for caption ${item.caption}`);
-    const ranked = topRows(imageMatrix, query, { k: 3 });
+    const ranked = topRows(imageMatrix, query, { k: VEC_REF.images.length });
     if (ranked[0].index === i) top1Hits += 1;
+    for (const r of ranked) {
+      if (r.index === i) matchCos.push(r.score);
+      else nonMatchCos.push(r.score);
+    }
   }
   const accuracy = top1Hits / VEC_REF.images.length;
+  const stats = (arr) => ({
+    mean: arr.reduce((a, b) => a + b, 0) / arr.length,
+    min: Math.min(...arr),
+    max: Math.max(...arr),
+  });
+  const mStats = stats(matchCos);
+  const nmStats = stats(nonMatchCos);
+
+  // 4. Long captions (>75 tokens): default (preserveEos: true) vs preserveEos: false
+  const filler = " extra background detail noted in the archive catalog record".repeat(12);
+  let longDefaultHits = 0;
+  let longNoEosHits = 0;
+  for (let i = 0; i < VEC_REF.images.length; i += 1) {
+    const longCaption = `${VEC_REF.images[i].caption}.${filler}`;
+    const encDef = tokenizer.encode(longCaption);
+    assert.equal(encDef.inputIds[76], tokenizer.eosId);
+    const outDef = await textSession.run({
+      input_ids: new ort.Tensor("int64", BigInt64Array.from(encDef.inputIds, (v) => BigInt(v)), [1, 77]),
+    });
+    const vecDef = normalizeVector(outDef.text_embeds.data, CLIP_DIM);
+    if (topRows(imageMatrix, vecDef, { k: 1 })[0].index === i) longDefaultHits += 1;
+
+    const encNo = tokenizer.encode(longCaption, { preserveEos: false });
+    assert.notEqual(encNo.inputIds[76], tokenizer.eosId);
+    const outNo = await textSession.run({
+      input_ids: new ort.Tensor("int64", BigInt64Array.from(encNo.inputIds, (v) => BigInt(v)), [1, 77]),
+    });
+    const vecNo = normalizeVector(outNo.text_embeds.data, CLIP_DIM);
+    if (topRows(imageMatrix, vecNo, { k: 1 })[0].index === i) longNoEosHits += 1;
+  }
+
   process.stderr.write(
     `[clip-model] texts=${VEC_REF.texts.length} minTextCos=${minTextCos.toFixed(6)} `
     + `images=${VEC_REF.images.length} minImageCos=${minImageCos.toFixed(6)} `
-    + `top1=${top1Hits}/${VEC_REF.images.length} (${(accuracy * 100).toFixed(1)}%)\n`,
+    + `top1=${top1Hits}/${VEC_REF.images.length} (${(accuracy * 100).toFixed(1)}%) `
+    + `match=${mStats.mean.toFixed(4)} [${mStats.min.toFixed(4)}..${mStats.max.toFixed(4)}] `
+    + `nonMatch=${nmStats.mean.toFixed(4)} [${nmStats.min.toFixed(4)}..${nmStats.max.toFixed(4)}] `
+    + `longDefault=${longDefaultHits}/${VEC_REF.images.length} longNoEos=${longNoEosHits}/${VEC_REF.images.length}\n`,
   );
   assert.ok(accuracy >= 0.9, `retrieval top-1 accuracy ${(accuracy * 100).toFixed(1)}% < 90%`);
+  assert.ok(
+    longDefaultHits > longNoEosHits,
+    `expected preserveEos default (${longDefaultHits}) to beat preserveEos:false (${longNoEosHits}) on >75-token captions`,
+  );
 });

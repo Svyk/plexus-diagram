@@ -8,6 +8,8 @@ import {
   GRID_CLASS,
   GRID_STORAGE_KEY,
   SQUARE_CLASS,
+  SMALL_CLASS,
+  BROKEN_CLASS,
   columnWidth,
   gridColumns,
   tileRatio,
@@ -606,7 +608,7 @@ test("panel resize recomputes column count and spans; painting 40 tiles reads re
 test("grid CSS rules define auto-rows, gaps, hover patches, on-board opacity, and no global overflow", () => {
   const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
   assert.match(css, /\.pxd-panel__list\.pxd-panel__list--grid\s*\{[^}]*display:\s*grid/);
-  assert.match(css, /grid-auto-rows:\s*4px/);
+  assert.match(css, /grid-auto-rows:\s*minmax\(4px,\s*auto\)/);
   assert.match(css, /gap:\s*6px/);
   assert.match(css, /border-radius:\s*4px/);
   assert.match(css, /object-fit:\s*cover/);
@@ -614,4 +616,99 @@ test("grid CSS rules define auto-rows, gaps, hover patches, on-board opacity, an
   assert.match(css, /\.pxd-panel__row--on\s*\{[^}]*opacity:\s*0\.5/);
   assert.match(css, /var\(--pxd-bar-bg,\s*var\(--pxd-card\)\)/);
   assert.doesNotMatch(css, /(?:^|\n)\s*(?:html|body|\*)\s*\{[^}]*overflow/i);
+});
+
+const SMALL_PIC = { ...IMG_WIDE, key: "img:small", uid: "us", url: "https://x.test/small.png", string: "![Small](https://x.test/small.png)", name: "Small", w: 100, h: 100 };
+const BIG_PIC = { ...IMG_WIDE, key: "img:big", uid: "ub", url: "https://x.test/big.png", string: "![Big](https://x.test/big.png)", name: "Big", w: 512, h: 512 };
+
+test("tileTitle gives the name alone when it equals the page", () => {
+  assert.equal(tileTitle({ name: "A", page: "in A" }), "A");
+  assert.equal(tileTitle({ name: "a", page: "in  A " }), "a");
+  assert.equal(tileTitle({ name: "A", page: "in B" }), "A · in B");
+});
+
+test("a picture that fails to load shows its name as a broken tile in grid mode only", async (t) => {
+  const f = setup({ types: ["image"], on: { searchImages: async () => ({ images: [SMALL_PIC, BIG_PIC], figures: [] }) } });
+  t.after(f.restore);
+  await search(f, "pic");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  const [r0, r1] = f.results.querySelectorAll(".pxd-panel__row--image");
+  const img0 = r0.querySelector(".pxd-panel__thumb");
+  f.stub.dispatch(img0, "error");
+  assert.equal(r0.classList.contains(BROKEN_CLASS), true);
+  assert.equal(r0.getAttribute("data-grid-name"), "Small");
+  assert.equal(r1.classList.contains(BROKEN_CLASS), false);
+  const img1 = r1.querySelector(".pxd-panel__thumb");
+  img1.removeAttribute("src");
+  f.stub.dispatch(img1, "error");
+  assert.equal(r1.classList.contains(BROKEN_CLASS), false, "an image without src is ignored");
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), false);
+  assert.equal(r0.classList.contains(BROKEN_CLASS), false);
+  assert.equal(r0.getAttribute("data-grid-name"), null);
+  f.stub.dispatch(img0, "error");
+  assert.equal(r0.classList.contains(BROKEN_CLASS), false, "list mode is unchanged");
+});
+
+test("a broken tile clears when its picture src is put back", async (t) => {
+  const { FakeIntersectionObserver, instances } = makeFakeIO();
+  const f = setup({ types: ["image"], io: FakeIntersectionObserver, on: { searchImages: async () => ({ images: [BIG_PIC], figures: [] }) } });
+  t.after(f.restore);
+  await search(f, "pic");
+  const r = q(f.results, ".pxd-panel__row--image");
+  f.stub.dispatch(r.querySelector(".pxd-panel__thumb"), "error");
+  assert.equal(r.classList.contains(BROKEN_CLASS), true);
+  const io = instances[instances.length - 1];
+  io.trigger([{ target: r, isIntersecting: false }]);
+  io.trigger([{ target: r, isIntersecting: true }]);
+  assert.equal(r.classList.contains(BROKEN_CLASS), false);
+  assert.equal(r.getAttribute("data-grid-name"), null);
+});
+
+test("small pictures get the small class from the column width and recompute on relayout", async (t) => {
+  const f = setup({ types: ["image"], resultsWidth: 324, on: { searchImages: async () => ({ images: [SMALL_PIC, BIG_PIC, IMG_UNSIZED], figures: [] }) } });
+  t.after(f.restore);
+  let currentWidth = 324;
+  f.results.getBoundingClientRect = () => ({ left: 0, top: 0, width: currentWidth, height: 500, right: currentWidth, bottom: 500, x: 0, y: 0 });
+  f.results._rect = null;
+  await search(f, "pic");
+  const [small, big, unsized] = f.results.querySelectorAll(".pxd-panel__row--image");
+  assert.equal(columnWidth(324, 2), 159);
+  assert.equal(small.classList.contains(SMALL_CLASS), true);
+  assert.equal(big.classList.contains(SMALL_CLASS), false);
+  assert.equal(unsized.classList.contains(SMALL_CLASS), false, "unknown size is unchanged");
+  currentWidth = 300;
+  f.panel.open("search");
+  assert.equal(small.classList.contains(SMALL_CLASS), true);
+  currentWidth = 160;
+  f.panel.open("search");
+  assert.equal(small.classList.contains(SMALL_CLASS), false, "a narrower column recomputes the class");
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(small.classList.contains(SMALL_CLASS), false);
+  currentWidth = 324;
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(small.classList.contains(SMALL_CLASS), true);
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(small.classList.contains(SMALL_CLASS), false);
+});
+
+test("pdfTextRow tells the grid about itself", () => {
+  const src = readFileSync(new URL("../src/view/panel.js", import.meta.url), "utf8");
+  const start = src.indexOf("const pdfTextRow = ");
+  const end = src.indexOf("const partRow = ");
+  assert.ok(start > 0 && end > start);
+  assert.match(src.slice(start, end), /if \(parent === results\) grid\.noteOther\(\);/);
+});
+
+test("grid CSS sizes text items by themselves, hides the broken image, and keeps small pictures at their size", () => {
+  const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
+  assert.match(css, /grid-auto-rows:\s*minmax\(4px,\s*auto\)/);
+  assert.match(css, /\.pxd-panel__list--grid > \.pxd-panel__row--image\s*\{[^}]*contain:\s*size/);
+  for (const cls of ["empty", "show-more", "sem-head"]) {
+    assert.match(css, new RegExp(`\\.pxd-panel__list--grid > \\.pxd-panel__${cls}\\s*\\{[^}]*grid-column:\\s*1 / -1;[^}]*grid-row-end:\\s*auto`));
+  }
+  assert.doesNotMatch(css, /grid-row-end:\s*span/);
+  assert.match(css, /\.pxd-panel__row--broken \.pxd-panel__thumb\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(css, /\.pxd-panel__row--broken::after\s*\{[^}]*content:\s*attr\(data-grid-name\)[^}]*font-size:\s*11px[^}]*var\(--pxd-muted\)/);
+  assert.match(css, /\.pxd-panel__row--small \.pxd-panel__thumb\s*\{[^}]*object-fit:\s*scale-down/);
 });

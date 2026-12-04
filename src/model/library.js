@@ -259,6 +259,13 @@ function isRandomIdToken(token) {
 // True when a picture's file name looks machine-made (upload IDs, hashes, UUIDs, generic placeholders).
 const WORD_LIKE_STEM_RE = /^(?:[A-Z]?[a-z]+|[A-Z]+|\d+)(?:[-_](?:[A-Z]?[a-z]+|[A-Z]+|\d+))*$/;
 
+function isMediumHost(url) {
+  try {
+    const host = new URL(String(url ?? "")).hostname.toLowerCase();
+    return host === "miro.medium.com" || host === "cdn-images-1.medium.com";
+  } catch { return false; }
+}
+
 function hostIdLength(url) {
   let u;
   try { u = new URL(String(url ?? "")); } catch { return 0; }
@@ -275,6 +282,8 @@ export function isMachineFileName(fileName, url) {
   if (!stem) return true;
   if (GENERIC_IMAGE_STEM_RE.test(stem)) return true;
   if (/\s/.test(stem)) return false;
+  if (stem.includes("*")) return true;
+  if (url && isMediumHost(url) && !IMAGE_EXT_RE.test(raw)) return true;
   const idLen = url ? hostIdLength(url) : 0;
   if (idLen && stem.length === idLen && /^[A-Za-z0-9_-]+$/.test(stem) && !WORD_LIKE_STEM_RE.test(stem)) return true;
   if (DIGITS_STEM_RE.test(stem) || UUID_STEM_RE.test(stem)) return true;

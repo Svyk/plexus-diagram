@@ -5,6 +5,9 @@
 export const GRID_STORAGE_KEY = "plexus-diagram:panel-grid";
 export const GRID_CLASS = "pxd-panel__list--grid";
 export const SQUARE_CLASS = "pxd-panel__row--square";
+export const SMALL_CLASS = "pxd-panel__row--small";
+export const BROKEN_CLASS = "pxd-panel__row--broken";
+export const SMALL_SHARE = 0.75;
 export const GRID_GAP = 6;
 export const GRID_ROW_UNIT = 4;
 export const GRID_RATIO_MIN = 0.5;
@@ -41,7 +44,8 @@ export function tileTitle({ name = "", page = "", snippet = "" } = {}) {
   const head = String(name || "").trim();
   const rawPage = String(page || "").trim();
   const cleanPage = /^in\s+/i.test(rawPage) ? rawPage.replace(/^in\s+/i, "").trim() : rawPage;
-  const first = head && cleanPage ? `${head} · in ${cleanPage}` : (head || (cleanPage ? `in ${cleanPage}` : ""));
+  const same = head && cleanPage && head.toLowerCase() === cleanPage.toLowerCase();
+  const first = same ? head : (head && cleanPage ? `${head} · in ${cleanPage}` : (head || (cleanPage ? `in ${cleanPage}` : "")));
   const snip = String(snippet || "").replace(/\s+/g, " ").trim();
   return first && snip ? `${first}\n${snip}` : (first || snip);
 }
@@ -87,6 +91,7 @@ export function createPanelGrid({
   toggleIcon,
   loadEncryptedThumb,
   releaseRowThumb,
+  listen = null,
   defaultWidth = 340,
 } = {}) {
   let pref = loadGridPref(doc);
@@ -124,6 +129,16 @@ export function createPanelGrid({
     results.style.setProperty("--pxd-grid-cols", String(cachedCols));
   };
 
+  const clearBroken = (rowEl) => {
+    rowEl.classList.remove(BROKEN_CLASS);
+    rowEl.removeAttribute("data-grid-name");
+  };
+
+  const paintSmall = (info) => {
+    const small = Boolean(info.size) && cachedColW > 0 && info.size.w < SMALL_SHARE * cachedColW;
+    info.rowEl.classList.toggle(SMALL_CLASS, small);
+  };
+
   const dropTileSrc = (state) => {
     const { rowEl, img, encUrl } = state.info;
     if (state.dropped && !img.getAttribute("src")) return;
@@ -136,6 +151,7 @@ export function createPanelGrid({
     if (!state.dropped) return;
     state.dropped = false;
     const { rowEl, img, encUrl, plainSrc } = state.info;
+    clearBroken(rowEl);
     if (encUrl) {
       if (!img.getAttribute("src")) loadEncryptedThumb?.(rowEl, img, encUrl);
     } else if (plainSrc) {
@@ -175,6 +191,7 @@ export function createPanelGrid({
     const span = tileSpan(cachedColW, size);
     rowEl.style.gridRowEnd = `span ${span}`;
     rowEl.classList.toggle(SQUARE_CLASS, !size);
+    paintSmall(info);
     img.removeAttribute("width");
     img.removeAttribute("height");
     if (title) rowEl.setAttribute("title", title);
@@ -188,6 +205,8 @@ export function createPanelGrid({
     rowEl.style.gridRowEnd = "";
     rowEl.style.removeProperty?.("grid-row-end");
     rowEl.classList.remove(SQUARE_CLASS);
+    rowEl.classList.remove(SMALL_CLASS);
+    clearBroken(rowEl);
     if (origW != null) img.setAttribute("width", origW);
     if (origH != null) img.setAttribute("height", origH);
     if (hadTitle) rowEl.setAttribute("title", origTitle);
@@ -240,6 +259,7 @@ export function createPanelGrid({
       img,
       size: known,
       title: tileTitle({ name, page, snippet }),
+      label: tileTitle({ name, page: "", snippet: "" }) || tileTitle({ name, page }),
       hadTitle,
       origTitle,
       origW,
@@ -298,11 +318,29 @@ export function createPanelGrid({
     for (const info of rowInfo.values()) {
       const span = tileSpan(cachedColW, info.size);
       info.rowEl.style.gridRowEnd = `span ${span}`;
+      paintSmall(info);
     }
   };
 
+  const onImageError = (event) => {
+    if (!gridActive || disposed) return;
+    const img = event?.target;
+    if (!img || img.hasAttribute?.("src") !== true) return;
+    const rowEl = img.closest?.(".pxd-panel__row--image");
+    const info = rowEl ? rowInfo.get(rowEl) : null;
+    if (!info || info.img !== img) return;
+    rowEl.classList.add(BROKEN_CLASS);
+    rowEl.setAttribute("data-grid-name", info.label);
+  };
+  if (typeof listen === "function") listen(results, "error", onImageError, true);
+  else results.addEventListener?.("error", onImageError, true);
+
   const clear = () => {
     disconnectObserver({ restore: false });
+    for (const info of rowInfo.values()) {
+      info.rowEl.classList.remove(SMALL_CLASS);
+      clearBroken(info.rowEl);
+    }
     rowInfo.clear();
     imageCount = 0;
     otherCount = 0;

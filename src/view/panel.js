@@ -730,6 +730,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     toggleIcon: gridIcon,
     loadEncryptedThumb,
     releaseRowThumb,
+    listen,
     defaultWidth: PANEL_WIDTH_DEFAULT,
   });
 
@@ -874,6 +875,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       img.setAttribute("loading", "lazy");
     }
     r.setAttribute("title", PDF_TEXT_OPEN_TIP);
+    if (parent === results) grid.noteOther();
     if (hit.pdfUid) {
       r.setAttribute("draggable", "true");
       r.draggable = true;

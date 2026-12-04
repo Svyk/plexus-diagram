@@ -21,7 +21,7 @@ import {
   pictureDisplayName,
   recentDailyTitles,
 } from "../src/model/library.js";
-import { createHost } from "../src/host/roam.js";
+import { createHost, IMAGE_ONBOARD_PULL } from "../src/host/roam.js";
 import { dailyPageTitle } from "../src/model/schema.js";
 import { IMAGE_META_PULL } from "../src/model/search-sort.js";
 
@@ -536,7 +536,8 @@ test("WO-11: collectImageBlocks keeps all holding blocks newest-first; host.imag
       ":create/user": { ":user/display-name": i % 2 === 0 ? "Ann" : "Bo" },
       ":edit/user": { ":user/display-name": "Ann" },
       ":block/children": i === 0 ? [{ ":db/id": 9999 }] : [],
-      ...(i === 0 ? { ":block/_refs": [{ ":db/id": 8888 }] } : {}),
+      ...(i === 0 ? { ":block/_refs": [{ ":db/id": 8888 }], ":block/parents": [{ ":block/string": "{{[[diagram]]}}" }] } : {}),
+      ...(i === 1 ? { ":block/_refs": [{ ":block/parents": [{ ":block/string": "{{diagram}}" }] }] } : {}),
     });
   }
   const host = createHost({
@@ -602,4 +603,30 @@ test("WO-11c: host.imageBlockDetails meta is one pull pattern with no count quer
   assert.deepEqual(got.meta.get("a"), { created: 111, createdBy: "Ann", editedBy: "Bo", refs: 1, children: 1 });
   assert.deepEqual(got.meta.get("b"), { created: 222, createdBy: "", editedBy: "", refs: 0, children: 0 });
   assert.equal(got.meta.has("gone"), false);
+});
+
+test("WO-11d: host.imageBlockDetails reads on-board state with one pull and no datalog", () => {
+  const patterns = [];
+  let qCalls = 0;
+  const board = [{ ":block/string": "{{[[diagram]]}}" }];
+  const nodes = {
+    direct: { ":block/uid": "direct", ":block/parents": [{ ":block/string": "page text" }, ...board] },
+    plain: { ":block/uid": "plain", ":block/parents": [{ ":block/string": "{{diagram}}" }] },
+    viaRef: { ":block/uid": "viaRef", ":block/parents": [{ ":block/string": "text" }], ":block/_refs": [{ ":block/parents": board }] },
+    text: { ":block/uid": "text", ":block/parents": [{ ":block/string": "see {{[[diagram]]}} here" }, { ":block/string": "ordinary" }] },
+    bare: { ":block/uid": "bare" },
+  };
+  const host = createHost({
+    api: {
+      data: {
+        pull_many(pattern, eids) { patterns.push(pattern); return eids.map(([, u]) => nodes[u] || null); },
+        q() { qCalls += 1; return []; },
+      },
+    },
+  });
+  const got = host.imageBlockDetails(["direct", "plain", "viaRef", "text", "bare", "gone"], { meta: false, onBoard: true });
+  assert.equal(qCalls, 0);
+  assert.deepEqual(patterns, [IMAGE_ONBOARD_PULL]);
+  assert.deepEqual([...got.onBoard].sort(), ["direct", "plain", "viaRef"]);
+  assert.equal(got.meta.size, 0);
 });

@@ -1452,11 +1452,11 @@ test("WO-11c: meta reads run in slices of 400 and the search result is right", a
   assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 40);
 });
 
-test("WO-11c: on-board reads run in slices of 150", async (t) => {
-  const { calls, runTyped, byAria } = sliceFixture(t, { count: 400 });
+test("WO-11c: on-board reads run in slices of 400", async (t) => {
+  const { calls, runTyped, byAria } = sliceFixture(t, { count: 1000 });
   byAria("Not on any board").checked = true;
   await runTyped("pic", 200);
-  assert.deepEqual(calls.map((c) => c.uids.length), [150, 150, 100]);
+  assert.deepEqual(calls.map((c) => c.uids.length), [400, 400, 200]);
   assert.ok(calls.every((c) => c.opts.onBoard === true && c.opts.meta === false));
 });
 

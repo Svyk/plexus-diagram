@@ -330,6 +330,8 @@ const BLOCK_KIND_PATTERNS = {
 };
 const DIAGRAM_STRING = /^\s*\{\{(?:\[\[)?diagram/i;
 const DIAGRAM_FIND = new RegExp(DIAGRAM_RE);
+// A picture block is on a board when an ancestor, or an ancestor of a block that references it, is a board block.
+export const IMAGE_ONBOARD_PULL = "[:block/uid {:block/parents [:block/string]} {:block/_refs [{:block/parents [:block/string]}]}]";
 // Index lookup. A `[?t ...]` binding on :block/refs scans every refs datom in the graph.
 const STATS_PULL = `[:db/id {(limit :block/_refs nil) [:db/id {:block/parents [:db/id :block/string]}]} {(limit :block/_parents nil) [:db/id {:block/refs [:db/id]}]} {:block/_page [:db/id {:block/refs [:db/id]}]}]`;
 
@@ -4661,12 +4663,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       }
       const onBoardSet = new Set();
       if (onBoard && unique.length) {
-        const candidates = unique.map((uid) => ({ kind: "block", uid, onBoard: false }));
-        const safeTimed = (_name, fn) => {
-          try { const res = fn(); return Array.isArray(res) ? res : []; } catch { return []; }
-        };
-        markOnBoard(candidates, safeTimed);
-        for (const row of candidates) if (row.onBoard) onBoardSet.add(row.uid);
+        let nodes = [];
+        try {
+          const eids = unique.map((u) => [":block/uid", u]);
+          nodes = (typeof data.pull_many === "function" ? data.pull_many(IMAGE_ONBOARD_PULL, eids) : eids.map((e) => rawPull(IMAGE_ONBOARD_PULL, e))) || [];
+        } catch { nodes = []; }
+        const boardAncestor = (list) => Array.isArray(list) && list.some((p) => typeof p?.[":block/string"] === "string" && DIAGRAM_FIND.test(p[":block/string"]));
+        for (const node of nodes) {
+          const uid = node?.[":block/uid"];
+          if (typeof uid !== "string") continue;
+          const backs = node[":block/_refs"];
+          if (boardAncestor(node[":block/parents"]) || (Array.isArray(backs) && backs.some((r) => boardAncestor(r?.[":block/parents"])))) onBoardSet.add(uid);
+        }
       }
       return { meta: metaMap, onBoard: onBoardSet };
     },

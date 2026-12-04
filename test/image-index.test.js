@@ -19,12 +19,14 @@ import {
   OCR_MIN_W,
   RETRY_MS,
   createImageIndex,
+  fetchViaProxy,
   imageFeedItem,
   isEncryptedUploadUrl,
   isProxyableUrl,
   localImagePath,
 } from "../src/host/image-index.js";
-import { colorQuery, colorScore } from "../src/model/color.js";
+import { createHost } from "../src/host/roam.js";
+import { colorPalette, colorQuery, colorScore } from "../src/model/color.js";
 import { searchImages } from "../src/model/image-search.js";
 
 function makeDb({ noGetAll = false } = {}) {
@@ -469,7 +471,7 @@ test("encrypted graphs decrypt only .enc uploads via getFile; plain firebasestor
     assert.ok(colorScore(rec.palette, colorQuery("red")) > 0.5);
   }
 
-  // Unencrypted graph: never calls getFile even for .enc URLs.
+  // Unencrypted graph: skips .enc URLs (returns null) and fetches only plain URLs.
   const plainGot = [];
   const plainFetched = [];
   const plainIdx = createImageIndex({
@@ -481,11 +483,14 @@ test("encrypted graphs decrypt only .enc uploads via getFile; plain firebasestor
     decode: async () => ({ rgba: solid(32, 96, 224), w: 300, h: 200 }),
     settings: { colors: () => true, readText: () => false },
   });
-  const plainFeed = [fbEncUrl].map((url) => imageFeedItem({ key: url, url }, { encrypted: false, getFile: async (u) => { plainGot.push(u); return null; } }));
+  const plainFeed = [fbEncUrl, fbPlainUrl]
+    .map((url) => imageFeedItem({ key: url, url }, { encrypted: false, getFile: async (u) => { plainGot.push(u); return null; } }))
+    .filter(Boolean);
+  assert.equal(imageFeedItem({ key: fbEncUrl, url: fbEncUrl }, { encrypted: false }), null);
   await plainIdx.enqueue(plainFeed);
   await settle(plainIdx);
   assert.equal(plainGot.length, 0);
-  assert.deepEqual(plainFetched, [fbEncUrl]);
+  assert.deepEqual(plainFetched, [fbPlainUrl]);
 });
 
 test("failures record stage and capped reason, status reports counts by stage, and v1 failures retry once", async () => {
@@ -517,8 +522,12 @@ test("failures record stage and capped reason, status reports counts by stage, a
     },
     decode: async (blob) => {
       if (blob.url?.includes("decodefail")) throw new Error("corrupt header");
-      if (blob.url?.includes("palettefail")) return { rgba: new Uint8ClampedArray(64 * 64 * 4), w: 100, h: 100 };
+      if (blob.url?.includes("palettefail")) return { rgba: "bad-rgba", w: 100, h: 100 };
       return { rgba: solid(224, 32, 32), w: 300, h: 200 };
+    },
+    palette: (rgba) => {
+      if (rgba === "bad-rgba") throw new Error("palette crash");
+      return colorPalette(rgba);
     },
     settings: { colors: () => true, readText: () => false },
   });
@@ -682,15 +691,16 @@ test("WO-1b Part 0G: status running totals stay accurate across load, failed->go
     settings: { colors: () => true, readText: () => false },
   });
 
-  // After load(): 2 failed (1 blocked, 1 dead), 1 good (v1).
+  // After load(), before this session feeds any keys: failed counts cover only fed keys (0).
   await index.load();
-  assert.equal(index.status().failed, 2);
-  assert.deepEqual(index.status().failedByStage, { blocked: 1, dead: 1 });
+  assert.equal(index.status().failed, 0);
+  assert.deepEqual(index.status().failedByStage, {});
 
-  // a.png turns failed (blocked) -> good; b.png (v1, re-indexed) turns good -> failed (http).
+  // Feed a.png (blocked -> good), b.png (v1 -> http), and c.png (existing dead).
   await index.enqueue([
     { key: "https://x.test/a.png", url: "https://x.test/a.png" },
     { key: "https://x.test/b.png", url: "https://x.test/b.png" },
+    { key: "https://x.test/c.png", url: "https://x.test/c.png" },
   ]);
   await settle(index);
   assert.equal(index.records.get("https://x.test/a.png").failed, undefined);
@@ -1049,4 +1059,575 @@ test("offline: a failed read writes no record and the next pass tries again", as
   await settle(r.index);
   assert.equal(r.log.fetches.length, 1);
   assert.equal(r.index.records.get(url).stage, "dead");
+});
+
+test("WO-9a Item 1 (MF 1): createHost.canGetFile gates missing api.file.get, and offline .enc reads skip without writing decrypt failures", async () => {
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fsecret.png.enc?alt=media";
+  const hostNoFile = createHost({ api: { graph: { isEncrypted: true }, data: {} } });
+  const hostWithFile = createHost({
+    api: { graph: { isEncrypted: true }, file: { get: async () => null }, data: {} },
+  });
+  assert.equal(hostNoFile.canGetFile(), false);
+  assert.equal(hostWithFile.canGetFile(), true);
+
+  // Gating getFile via canGetFile skips .enc cleanly through createHost without api.file.get.
+  const gatedGetFile = hostNoFile.canGetFile() !== false && typeof hostNoFile.getFile === "function"
+    ? (u) => hostNoFile.getFile(u)
+    : null;
+  assert.equal(imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: gatedGetFile }), null);
+
+  // Offline before read: does not call file.get and writes no record.
+  let online = false;
+  let calls = 0;
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    online: () => online,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    settings: { colors: () => true, readText: () => false },
+  });
+  const feedOffline = imageFeedItem({ key: encUrl, url: encUrl }, {
+    encrypted: true,
+    getFile: async () => { calls += 1; return null; },
+  });
+  await idx.enqueue([feedOffline]);
+  await settle(idx);
+  assert.equal(calls, 0);
+  assert.equal(idx.records.has(encUrl), false);
+  assert.equal(idx.status().failed, 0);
+
+  // Drops offline during a failing or null-returning file.get: still skips without writing a decrypt failure.
+  const encUrl2 = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fdrop.png.enc?alt=media";
+  const encUrl3 = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fthrow.png.enc?alt=media";
+  online = true;
+  await idx.enqueue([
+    imageFeedItem({ key: encUrl2, url: encUrl2 }, { encrypted: true, getFile: async () => { online = false; return null; } }),
+  ]);
+  await settle(idx);
+  assert.equal(idx.records.has(encUrl2), false);
+
+  online = true;
+  await idx.enqueue([
+    imageFeedItem({ key: encUrl3, url: encUrl3 }, { encrypted: true, getFile: async () => { online = false; throw new Error("net"); } }),
+  ]);
+  await settle(idx);
+  assert.equal(idx.records.has(encUrl3), false);
+
+  // Online with file.get present returning null: records decrypt failure.
+  online = true;
+  const hostNull = createHost({ api: { graph: { isEncrypted: true }, file: { get: async () => null }, data: {} } });
+  await idx.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: (u) => hostNull.getFile(u) }),
+  ]);
+  await settle(idx);
+  assert.equal(idx.records.get(encUrl).failed, true);
+  assert.equal(idx.records.get(encUrl).stage, "decrypt");
+  assert.equal(idx.status().failed, 1);
+  idx.dispose();
+});
+
+test("WO-9a Item 2 (MF 4): isProxyableUrl table-driven guard and fetchViaProxy MIME/decode handling", async () => {
+  const cases = [
+    // Credentials
+    ["https://user:pass@example.com/a.png", false],
+    ["https://user@example.com/a.png", false],
+    ["http://:secret@example.com/a.png", false],
+    // Single-label hosts
+    ["http://intranet/a.png", false],
+    ["https://printer:8080/a.png", false],
+    // localhost / *.localhost / *.local
+    ["http://localhost:8787/plot.png", false],
+    ["http://localhost./plot.png", false],
+    ["https://app.localhost/a.png", false],
+    ["http://mac.local/a.png", false],
+    ["http://nas.home.local./cam.jpg", false],
+    // Private & reserved IPv4
+    ["http://0.0.0.0/a.png", false],
+    ["http://0.1.2.3/a.png", false],
+    ["http://10.0.0.1/a.png", false],
+    ["http://10.255.255.255/a.png", false],
+    ["http://127.0.0.1:48765/fig.png?token=abc", false],
+    ["http://127.255.0.1/a.png", false],
+    ["http://169.254.169.254/latest/a.png", false],
+    ["http://172.16.0.1/a.png", false],
+    ["http://172.31.255.254/a.png", false],
+    ["http://192.168.1.20/cam.jpg", false],
+    // Private & reserved IPv6 (plus IPv4-mapped private IPv6)
+    ["http://[::]/a.png", false],
+    ["http://[::1]:3000/a.png", false],
+    ["http://[fc00::1]/a.png", false],
+    ["http://[fd12:3456::1]/a.png", false],
+    ["http://[fe80::1]/a.png", false],
+    ["http://[febf::1]/a.png", false],
+    ["http://[::ffff:127.0.0.1]/a.png", false],
+    ["http://[::ffff:192.168.1.1]/a.png", false],
+    // Roam uploads and .enc
+    ["https://firebasestorage.googleapis.com/v0/b/x/o/a.png", false],
+    ["https://storage.googleapis.com/my-bucket/a.png", false],
+    ["https://my-bucket.storage.googleapis.com/a.png", false],
+    ["https://my-roam.appspot.com/a.png", false],
+    ["https://cdn.example/secret.png.enc", false],
+    // Non-http(s)
+    ["file:///Users/me/pic.png", false],
+    ["/Users/me/pic.png", false],
+    ["data:image/png;base64,AAAA", false],
+    ["blob:https://roamresearch.com/1", false],
+    // Allowed public URLs
+    ["https://example.com/a.png", true],
+    ["http://cdn.example.org/fig.webp", true],
+    ["https://pmc-oa-opendata.s3.amazonaws.com/fig1.jpg", true],
+    ["https://172.15.0.1/a.png", true],
+    ["https://172.32.0.1/a.png", true],
+    ["https://8.8.8.8/a.png", true],
+    ["https://[2606:4700:4700::1111]/a.png", true],
+  ];
+  for (const [url, expected] of cases) {
+    assert.equal(isProxyableUrl(url), expected, `isProxyableUrl(${url})`);
+  }
+
+  // fetchViaProxy rejects non-image Content-Type and blob.type; accepts image/*, octet-stream, empty.
+  const proxy = "https://proxy.test/cors";
+  const target = "https://figures.example/fig.png";
+  const resp = (ct, blobType) => async () => ({
+    ok: true,
+    headers: { get: (k) => (k.toLowerCase() === "content-type" ? ct : null) },
+    blob: async () => new Blob([new Uint8Array([1, 2])], { type: blobType }),
+  });
+
+  for (const [ct, bt] of [
+    ["text/html; charset=utf-8", ""],
+    ["text/plain", ""],
+    ["application/json", ""],
+    ["", "text/html"],
+    ["", "application/json"],
+  ]) {
+    const res = await fetchViaProxy(target, { proxyUrl: proxy, fetch: resp(ct, bt) });
+    assert.equal(res.ok, false, `expected reject for header=${ct} blob=${bt}`);
+  }
+  for (const [ct, bt] of [
+    ["image/png", "image/png"],
+    ["image/webp; charset=utf-8", ""],
+    ["application/octet-stream", "application/octet-stream"],
+    ["binary/octet-stream", ""],
+    ["", ""],
+  ]) {
+    const res = await fetchViaProxy(target, { proxyUrl: proxy, fetch: resp(ct, bt) });
+    assert.equal(res.ok, true, `expected accept for header=${ct} blob=${bt}`);
+  }
+
+  // Live picture whose proxied response is HTML (200 OK) or fails decode stays "blocked" with proxied:true, NOT "decode".
+  const htmlUrl = "https://site.example/html-wall.png";
+  const corruptProxiedUrl = "https://site.example/corrupt-proxy.png";
+  const deadProxiedUrl = "https://dead.example/corrupt-proxy.png";
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    proxyUrl: () => proxy,
+    Image: fakeImageClass((u) => (u === deadProxiedUrl ? "error" : "load")),
+    probeTimeoutMs: 20,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (u) => {
+      if (u === `${proxy}/${htmlUrl}`) {
+        return {
+          ok: true,
+          headers: { get: () => "text/html" },
+          blob: async () => new Blob(["<html>blocked</html>"], { type: "text/html" }),
+        };
+      }
+      if (u === `${proxy}/${corruptProxiedUrl}` || u === `${proxy}/${deadProxiedUrl}`) {
+        return {
+          ok: true,
+          headers: { get: () => "application/octet-stream" },
+          blob: async () => new Blob([new Uint8Array([0, 1])], { type: "application/octet-stream" }),
+        };
+      }
+      throw new TypeError("CORS");
+    },
+    decode: async () => { throw new Error("decode failed"); },
+    settings: { colors: () => true, readText: () => false, proxyRead: () => true },
+  });
+  await idx.enqueue([
+    { key: htmlUrl, url: htmlUrl },
+    { key: corruptProxiedUrl, url: corruptProxiedUrl },
+    { key: deadProxiedUrl, url: deadProxiedUrl },
+  ]);
+  await settle(idx);
+  assert.equal(idx.records.get(htmlUrl).stage, "blocked");
+  assert.equal(idx.records.get(htmlUrl).proxied, true);
+  assert.equal(idx.records.get(corruptProxiedUrl).stage, "blocked");
+  assert.equal(idx.records.get(corruptProxiedUrl).proxied, true);
+  assert.equal(idx.records.get(deadProxiedUrl).stage, "dead");
+  idx.dispose();
+});
+
+test("WO-9a Item 3 (MF 5): shared DB isolates graphs for .enc records, status() failed counts, and retryBlocked()", async () => {
+  const idb = fakeIDB();
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2FgraphA.png.enc?alt=media";
+  const graphABlocked = "https://graph-a.example/blocked.png";
+  const graphBBlocked = "https://graph-b.example/blocked.png";
+  const graphBGood = "https://graph-b.example/good.png";
+  const proxy = "https://proxy.test/cors";
+
+  // Graph A (encrypted) indexes encUrl cleanly and records graphABlocked as blocked.
+  const idxA = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    Image: fakeImageClass("load"),
+    probeTimeoutMs: 20,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => { throw new TypeError("CORS"); },
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 300, h: 200 }),
+    settings: { colors: () => true, readText: () => false, proxyRead: () => false },
+  });
+  await idxA.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: async () => new Blob([new Uint8Array([1])]) }),
+    { key: graphABlocked, url: graphABlocked },
+  ]);
+  await settle(idxA);
+  assert.equal(idxA.records.get(encUrl).failed, undefined);
+  assert.equal(idxA.records.get(graphABlocked).stage, "blocked");
+  assert.equal(idxA.status().failed, 1);
+  idxA.dispose();
+
+  // Graph C (another encrypted graph with a different key): decrypt failure does NOT replace Graph A's good .enc record.
+  const idxC = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => { throw new Error("bad decrypt"); },
+    settings: { colors: () => true, readText: () => false },
+  });
+  // Force a decrypt failure attempt via a v1/stale record or direct decode error on encUrl:
+  await idxC.load();
+  // Seed a v1 record? No, simulate save protection directly: overwrite attempt on v1 good record re-indexed by Graph C.
+  const storeMap = idb.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX);
+  const savedGood = storeMap.get(encUrl);
+  // Temporarily mark version 1 so Graph C attempts re-index and fails decrypt:
+  storeMap.set(encUrl, { ...savedGood, v: 1 });
+  const idxC2 = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 300, h: 200 }),
+    settings: { colors: () => true, readText: () => false },
+  });
+  await idxC2.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: async () => null }),
+  ]);
+  await settle(idxC2);
+  assert.equal(idxC2.records.get(encUrl).failed, undefined, "decrypt failure must not overwrite good .enc record");
+  assert.equal(storeMap.get(encUrl).failed, undefined);
+  idxC.dispose();
+  idxC2.dispose();
+
+  // Graph B (unencrypted, proxy on): status().failed does NOT include Graph A's blocked image,
+  // imageFeedItem skips encUrl, and retryBlocked() only retries Graph B's own seenBlocked.
+  let proxyOn = false;
+  const fetchesB = [];
+  const idxB = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    proxyUrl: () => proxy,
+    Image: fakeImageClass("load"),
+    probeTimeoutMs: 20,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (url) => {
+      fetchesB.push(url);
+      if (url === graphBGood || url.startsWith(`${proxy}/`)) {
+        return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) };
+      }
+      throw new TypeError("CORS");
+    },
+    decode: async () => ({ rgba: solid(32, 96, 224), w: 300, h: 200 }),
+    settings: { colors: () => true, readText: () => false, proxyRead: () => proxyOn },
+  });
+  await idxB.load();
+  assert.equal(idxB.status().failed, 0);
+  assert.deepEqual(idxB.status().failedByStage, {});
+
+  const encSkipped = imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: false });
+  assert.equal(encSkipped, null);
+  await idxB.enqueue([{ key: graphBGood, url: graphBGood }]);
+  await settle(idxB);
+  assert.equal(idxB.status().failed, 0);
+
+  // Feed Graph B's own blocked image, then turn proxy on and call retryBlocked(): only graphBBlocked is fetched via proxy.
+  await idxB.enqueue([{ key: graphBBlocked, url: graphBBlocked }]);
+  await settle(idxB);
+  assert.equal(idxB.status().failed, 1);
+  assert.deepEqual(idxB.status().failedByStage, { blocked: 1 });
+
+  proxyOn = true;
+  fetchesB.length = 0;
+  await idxB.retryBlocked();
+  await settle(idxB);
+  assert.deepEqual(fetchesB, [`${proxy}/${graphBBlocked}`]);
+  assert.equal(idxB.status().failed, 0);
+  idxB.dispose();
+});
+
+test("WO-9a Item 5 (MF 8): dispose stops paused jobs, stop() clears queues while in-flight finishes, and clearSharedEncThumbs blocks late writes", async () => {
+  // 1. enqueue after dispose returns at once; jobs paused in whenIdle stop on dispose without reading/decoding/saving.
+  const idleWaiters = [];
+  let fetchCount = 0;
+  let decodeCount = 0;
+  let helperCount = 0;
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: sharedEncThumbs(),
+    idle: (fn) => idleWaiters.push(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => { fetchCount += 1; return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) }; },
+    decode: async () => { decodeCount += 1; return { rgba: solid(224, 32, 32), w: 300, h: 200 }; },
+    helperText: async () => { helperCount += 1; return "text"; },
+    settings: { colors: () => true, readText: () => false },
+  });
+  await idx.enqueue([
+    { key: "https://x.test/a.png", url: "https://x.test/a.png" },
+    { key: "file:///tmp/b.png", url: "file:///tmp/b.png", path: "/tmp/b.png" },
+  ]);
+  await new Promise((r) => setTimeout(r, 15));
+  idx.dispose();
+  for (const fn of idleWaiters.splice(0)) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetchCount, 0);
+  assert.equal(decodeCount, 0);
+  assert.equal(helperCount, 0);
+  assert.equal(idx.records.size, 0);
+  await idx.enqueue([{ key: "https://x.test/after.png", url: "https://x.test/after.png" }]);
+  assert.equal(fetchCount, 0);
+
+  // 2. stop() clears queued jobs while letting in-flight job finish; enqueue works again afterward.
+  let releaseFirst;
+  const firstInFlight = new Promise((r) => { releaseFirst = r; });
+  const fetchedUrls = [];
+  const idxStop = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (u) => {
+      fetchedUrls.push(u);
+      if (u.endsWith("/1.png")) await firstInFlight;
+      return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) };
+    },
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    settings: { colors: () => true, readText: () => false },
+  });
+  await idxStop.enqueue([
+    { key: "https://x.test/1.png", url: "https://x.test/1.png" },
+    { key: "https://x.test/2.png", url: "https://x.test/2.png" },
+    { key: "https://x.test/3.png", url: "https://x.test/3.png" },
+    { key: "https://x.test/4.png", url: "https://x.test/4.png" },
+  ]);
+  for (let i = 0; i < 40 && fetchedUrls.length < 1; i += 1) await new Promise((r) => setTimeout(r, 2));
+  idxStop.stop();
+  releaseFirst();
+  await settle(idxStop);
+  assert.equal(idxStop.records.has("https://x.test/1.png"), true, "in-flight job finishes");
+  assert.equal(idxStop.records.has("https://x.test/4.png"), false, "queued job cleared by stop()");
+  // Re-enqueuing after stop() still indexes normally.
+  await idxStop.enqueue([{ key: "https://x.test/4.png", url: "https://x.test/4.png" }]);
+  await settle(idxStop);
+  assert.equal(idxStop.records.has("https://x.test/4.png"), true);
+  idxStop.dispose();
+
+  // 3. clearSharedEncThumbs() blocks in-flight putFromSource and stale-reference writes.
+  clearSharedEncThumbs();
+  const stale = sharedEncThumbs();
+  let finishBitmap;
+  const pendingThumb = createEncThumbCache({
+    createBitmap: () => new Promise((r) => { finishBitmap = r; }),
+    createCanvas: (w, h) => ({
+      width: w,
+      height: h,
+      getContext: () => ({ fillRect() {}, drawImage() {} }),
+      convertToBlob: async () => new Blob([new Uint8Array(10)], { type: "image/webp" }),
+    }),
+  });
+  const pendingPut = pendingThumb.putFromSource("k-pending", new Blob([new Uint8Array([1])]));
+  pendingThumb.close();
+  finishBitmap({ width: 100, height: 100, close() {} });
+  assert.equal(await pendingPut, null);
+  assert.equal(pendingThumb.has("k-pending"), false);
+
+  // Stale handle to sharedEncThumbs() cannot insert after clearSharedEncThumbs().
+  clearSharedEncThumbs();
+  assert.equal(stale.set("after-unload", new Blob([new Uint8Array(10)], { type: "image/webp" })), null);
+  assert.equal(stale.has("after-unload"), false);
+  assert.equal(sharedEncThumbs().has("after-unload"), false);
+  clearSharedEncThumbs();
+});
+
+test("WO-9a Item 7 (SF 2): helperTextJob leaves failed local image record intact when helper returns null or throws", async () => {
+  let helperCalls = 0;
+  const rNull = rig({
+    failUrls: ["file:///Users/me/scan.png"],
+    Image: fakeImageClass("error"),
+    helperText: async () => { helperCalls += 1; return null; },
+  });
+  const localItem = { key: "file:///Users/me/scan.png", url: "file:///Users/me/scan.png", path: "/Users/me/scan.png" };
+  await rNull.index.enqueue([localItem]);
+  await settle(rNull.index);
+  assert.equal(helperCalls, 1);
+  assert.equal(rNull.index.records.get(localItem.key).failed, true);
+  assert.equal(rNull.index.records.get(localItem.key).stage, "dead");
+
+  // Second enqueue does NOT re-run colorJob or helperText.
+  const fetchesBefore = rNull.log.fetches.length;
+  await rNull.index.enqueue([localItem]);
+  await settle(rNull.index);
+  assert.equal(rNull.log.fetches.length, fetchesBefore);
+  assert.equal(helperCalls, 1);
+  rNull.index.dispose();
+
+  // Same when helper throws.
+  let throwCalls = 0;
+  const rThrow = rig({
+    failUrls: ["file:///Users/me/scan2.png"],
+    Image: fakeImageClass("error"),
+    helperText: async () => { throwCalls += 1; throw new Error("helper offline"); },
+  });
+  const local2 = { key: "file:///Users/me/scan2.png", url: "file:///Users/me/scan2.png", path: "/Users/me/scan2.png" };
+  await rThrow.index.enqueue([local2]);
+  await settle(rThrow.index);
+  assert.equal(rThrow.index.records.get(local2.key).failed, true);
+  await rThrow.index.enqueue([local2]);
+  await settle(rThrow.index);
+  assert.equal(throwCalls, 1);
+  rThrow.index.dispose();
+});
+
+test("WO-9a Item 8 (SF 3): encrypted image with colors+text calls getFile once, and makeEncThumb fills white before drawing", async () => {
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fonce.png.enc?alt=media";
+  let decryptCount = 0;
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 400, h: 300 }),
+    decodeFull: async () => ({ rgb: new Uint8Array(12), width: 2, height: 2, w: 400, h: 300 }),
+    ocr: { readImageText: async () => "One decrypt only" },
+    settings: { colors: () => true, readText: () => true },
+  });
+  const item = imageFeedItem({ key: encUrl, url: encUrl }, {
+    encrypted: true,
+    getFile: async () => {
+      decryptCount += 1;
+      return new File([new Uint8Array([1, 2, 3])], "once.png", { type: "image/png" });
+    },
+  });
+  await idx.enqueue([item]);
+  await settle(idx);
+  assert.equal(decryptCount, 1, "colors + text must share one decrypted blob");
+  assert.ok(idx.records.get(encUrl).palette.length >= 1);
+  assert.equal(idx.records.get(encUrl).text, "One decrypt only");
+  idx.dispose();
+
+  // makeEncThumb fills white (#fff) before drawing so JPEG fallback is not black.
+  const ops = [];
+  const jpeg = await makeEncThumb(new Blob([new Uint8Array([1])]), {
+    createBitmap: async () => ({ width: 200, height: 100, close() {} }),
+    createCanvas: (w, h) => ({
+      width: w,
+      height: h,
+      getContext: () => ({
+        set fillStyle(v) { ops.push(["fillStyle", v]); },
+        fillRect(x, y, rw, rh) { ops.push(["fillRect", x, y, rw, rh]); },
+        drawImage(_bmp, x, y, rw, rh) { ops.push(["drawImage", x, y, rw, rh]); },
+      }),
+      convertToBlob: async ({ type }) => (type === "image/webp" ? null : new Blob([new Uint8Array(20)], { type: "image/jpeg" })),
+    }),
+  });
+  assert.equal(jpeg.type, "image/jpeg");
+  assert.deepEqual(ops, [
+    ["fillStyle", "#fff"],
+    ["fillRect", 0, 0, 160, 80],
+    ["drawImage", 0, 0, 160, 80],
+  ]);
+});
+
+test("WO-9a Item 9 (Review note 2): listImageBlocks lists blocks without :edit/time when days=0 and joins :edit/time only when days>0", () => {
+  const blocks = [
+    { uid: "noTime", str: "![orphan](https://x.test/no-time.png)", title: "Imported", edited: undefined },
+    { uid: "recent", str: "![new](https://x.test/new.png)", title: "Today", edited: 5000 },
+    { uid: "older", str: "![old](https://x.test/old.png)", title: "Yesterday", edited: 1000 },
+  ];
+  const queries = [];
+  const host = createHost({
+    api: {
+      data: {
+        q(query, ...args) {
+          queries.push(query);
+          const joinsEdit = query.includes(":edit/time");
+          if (joinsEdit) {
+            const since = args.at(-1);
+            return blocks.filter((b) => typeof b.edited === "number" && b.edited > since).map((b) => [b.uid, b.str, b.title, b.edited]);
+          }
+          return blocks.map((b) => [b.uid, b.str, b.title]);
+        },
+      },
+    },
+  });
+
+  const all = host.listImageBlocks();
+  assert.equal(queries[0].includes(":edit/time"), false);
+  assert.deepEqual(all.map((r) => r.uid), ["noTime", "recent", "older"]);
+  assert.equal(all.find((r) => r.uid === "noTime").edited, null);
+
+  const onlyRecent = host.listImageBlocks(undefined, { days: 1, now: 5000 + 1000 });
+  assert.equal(queries[1].includes(":edit/time ?e"), true);
+  assert.deepEqual(onlyRecent.map((r) => r.uid), ["recent", "older"]);
+});
+
+test("WO-9a Item 10: faint pictures get a blended palette and invisible pictures save a good record with empty palette", async () => {
+  const faintUrl = "https://x.test/faint.png";
+  const clearUrl = "https://x.test/clear.png";
+  const faintPx = new Uint8ClampedArray(64 * 64 * 4);
+  for (let i = 0; i < faintPx.length; i += 4) faintPx.set([0, 0, 0, 96], i);
+  const clearPx = new Uint8ClampedArray(64 * 64 * 4);
+  let fetches = 0;
+
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (url) => { fetches += 1; return { ok: true, blob: async () => ({ url }) }; },
+    decode: async (blob) => ({ rgba: blob.url === faintUrl ? faintPx : clearPx, w: 256, h: 128 }),
+    settings: { colors: () => true, readText: () => false },
+  });
+
+  await idx.enqueue([
+    { key: faintUrl, url: faintUrl },
+    { key: clearUrl, url: clearUrl },
+  ]);
+  await settle(idx);
+
+  const faintRec = idx.records.get(faintUrl);
+  assert.equal(faintRec.failed, undefined);
+  assert.ok(faintRec.palette.length >= 1);
+  assert.equal(faintRec.w, 256);
+
+  const clearRec = idx.records.get(clearUrl);
+  assert.equal(clearRec.failed, undefined);
+  assert.deepEqual(clearRec.palette, []);
+  assert.equal(clearRec.w, 256);
+  assert.equal(clearRec.h, 128);
+  assert.equal(idx.status().failed, 0);
+
+  // Treated as fresh on a second enqueue (no refetch).
+  const before = fetches;
+  await idx.enqueue([{ key: clearUrl, url: clearUrl }]);
+  await settle(idx);
+  assert.equal(fetches, before);
+  idx.dispose();
 });

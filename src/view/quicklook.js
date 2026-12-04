@@ -375,10 +375,18 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
           blob = cachedBlob || (typeof host?.getFile === "function" ? await host.getFile(url) : null);
         } else {
           const fetchFn = win?.fetch || globalThis.fetch;
-          if (typeof fetchFn !== "function") throw new Error("no fetch");
-          const res = await fetchFn(url, { mode: "cors" });
-          if (!res?.ok) throw new Error("fetch failed");
-          blob = await res.blob();
+          if (typeof fetchFn === "function") {
+            try {
+              const res = await fetchFn(url, { mode: "cors" });
+              if (res?.ok) blob = await res.blob();
+            } catch {
+              blob = null;
+            }
+          }
+          if (!blob && typeof on.proxyImage === "function") {
+            blob = await on.proxyImage(url);
+          }
+          if (!blob && typeof fetchFn !== "function") throw new Error("no fetch");
         }
         if (!blob) throw new Error("no bytes");
         const png = await toPngBlob(blob);

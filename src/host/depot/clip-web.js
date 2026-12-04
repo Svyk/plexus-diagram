@@ -2,3 +2,7 @@
 export function createClipWeb() { return null; }
 export function clipModelInfo() { return null; }
 export function clipRank() { return null; }
+export function sharedClipEngine() { return null; }
+export function acquireSharedClipEngine() { return { engine: null, release() {} }; }
+export function cancelSharedClipEngine() {}
+export function disposeSharedClipEngine() {}

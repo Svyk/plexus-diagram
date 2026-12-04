@@ -58,6 +58,8 @@ import { boundsOf, buildBoard, worldRects } from "./model/board.js";
 import { createHelperClient } from "./host/parse-helper-client.js";
 import { closeDiagramDb } from "./host/diagram-db.js";
 import { clearSharedEncThumbs } from "./host/enc-thumbs.js";
+import { disposeSharedClipEngine } from "./host/clip-web.js";
+import { disposeSharedImageVectorStore } from "./host/image-vectors.js";
 import { createDocCache } from "./host/doc-cache.js";
 import { createParseStore } from "./host/parse-store.js";
 import { pieceLoadAll, pieceLog } from "./piece-loader.js";
@@ -673,6 +675,8 @@ export async function installPlexusDiagram({
     pinPdfDocs.clear();
     closeDiagramDb(win.indexedDB ?? globalThis.indexedDB);
     clearSharedEncThumbs();
+    disposeSharedClipEngine();
+    disposeSharedImageVectorStore();
     viewBoards.clear();
     pendingPin = null;
     resetCropUrls();

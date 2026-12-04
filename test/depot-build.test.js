@@ -84,15 +84,18 @@ test("the swap gives a null anydoc host, a null OCR source, a null CLIP engine, 
   const source = [
     'import { createAnydocHost } from "./host/anydoc.js";',
     'import { sharedDeviceOcr } from "./host/device-ocr.js";',
-    'import { createClipWeb, clipModelInfo, clipRank } from "./host/clip-web.js";',
+    'import { createClipWeb, clipModelInfo, clipRank, sharedClipEngine, acquireSharedClipEngine, cancelSharedClipEngine, disposeSharedClipEngine } from "./host/clip-web.js";',
     'import { DEPOT_BUILD } from "./host/build-flavor.js";',
-    "export default { host: createAnydocHost(), ocr: sharedDeviceOcr(), clip: createClipWeb(), info: clipModelInfo(), rank: clipRank(), depot: DEPOT_BUILD };",
+    "const lease = acquireSharedClipEngine(); lease.release(); cancelSharedClipEngine(); disposeSharedClipEngine();",
+    "export default { host: createAnydocHost(), ocr: sharedDeviceOcr(), clip: createClipWeb(), sharedClip: sharedClipEngine(), leaseEngine: lease.engine, info: clipModelInfo(), rank: clipRank(), depot: DEPOT_BUILD };",
   ].join("\n");
   const depotText = await bundleSmall(source, true);
   const depot = await import(`data:text/javascript;base64,${Buffer.from(depotText).toString("base64")}`);
   assert.equal(depot.default.host, null);
   assert.equal(depot.default.ocr, null);
   assert.equal(depot.default.clip, null);
+  assert.equal(depot.default.sharedClip, null);
+  assert.equal(depot.default.leaseEngine, null);
   assert.equal(depot.default.info, null);
   assert.equal(depot.default.rank, null);
   assert.equal(depot.default.depot, true);

@@ -3,7 +3,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { createClipWeb } from "../src/host/clip-web.js";
+import {
+  acquireSharedClipEngine,
+  cancelSharedClipEngine,
+  createClipWeb,
+  disposeSharedClipEngine,
+  sharedClipEngine,
+} from "../src/host/clip-web.js";
 import { CLIP_MODEL_INFO } from "../src/model/clip/manifest.js";
 import { CLIP_DIM } from "../src/model/clip/rank.js";
 import { CLIP_WORKER } from "../src/model/clip/worker-asset.js";
@@ -1109,4 +1115,163 @@ test("Section 0: chooses asyncify ORT pair and WebGPU vision when adapter exists
   const wasmInitText = wasmWorkers.made[0].posted.find((m) => m.type === "init-text");
   assert.equal(wasmInitVision.preferWebGpu, false);
   assert.equal(wasmInitText.preferWebGpu, false);
+});
+
+test("WO-9a Item 12: sharedClipEngine shares one worker across ref-counted leases, isolates per-call abort, cancels all on cancelSharedClipEngine, and disposes on last release or unload", async (t) => {
+  t.after(() => disposeSharedClipEngine());
+  disposeSharedClipEngine();
+
+  const workers = makeFakeWorkers({ holdEmbed: true });
+  const opts = {
+    assetBase: BASE,
+    ortBase: ORT,
+    files: ASSETS,
+    caches: makeCache().caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: workers.createWorker,
+    idleMs: 0,
+    ...makeBlobs(),
+  };
+
+  const leaseA = acquireSharedClipEngine(opts);
+  const leaseB = acquireSharedClipEngine(opts);
+  assert.equal(leaseA.engine, leaseB.engine);
+  assert.equal(leaseA.engine, sharedClipEngine());
+
+  // Both callers start work on the shared worker.
+  const acA = new AbortController();
+  const acB = new AbortController();
+  const callA = leaseA.engine.embedImage(new Blob(["a"]), { signal: acA.signal });
+  const callB = leaseB.engine.embedImage(new Blob(["b"]), { signal: acB.signal });
+  for (let i = 0; i < 60 && (workers.made[0]?.posted.filter((m) => m.type === "embed-image").length || 0) < 2; i += 1) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.equal(workers.made.length, 1, "only one worker created for two boards");
+
+  // Board A closes: aborts only its own signal and releases its lease; Board B's call still completes on the same worker!
+  acA.abort();
+  leaseA.release();
+  await assert.rejects(callA, { name: "AbortError" });
+  assert.equal(workers.made[0].terminated, false);
+
+  const msgB = workers.made[0].posted.filter((m) => m.type === "embed-image")[1];
+  workers.made[0].onmessage({ data: { type: "embedding", id: msgB.id, vector: unitVec(1), backend: "webgpu" } });
+  const vecB = await callB;
+  assert.equal(vecB.length, CLIP_DIM);
+
+  // Turning the setting off cancels everything on the shared engine.
+  const callB2 = leaseB.engine.embedImage(new Blob(["b2"]));
+  for (let i = 0; i < 60 && workers.made[0].posted.filter((m) => m.type === "embed-image").length < 3; i += 1) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  cancelSharedClipEngine();
+  await assert.rejects(callB2, { name: "AbortError" });
+  assert.equal(workers.made[0].terminated, true);
+
+  // Last release disposes the shared engine so future acquisitions get a fresh instance.
+  const firstEngine = leaseB.engine;
+  leaseB.release();
+  await assert.rejects(firstEngine.embedText("after"), /disposed/);
+
+  const leaseC = acquireSharedClipEngine(opts);
+  assert.notEqual(leaseC.engine, firstEngine);
+  disposeSharedClipEngine();
+  await assert.rejects(leaseC.engine.embedText("after unload"), /disposed/);
+});
+
+test("WO-9a Item 13: every start path in clip-web marks errors with clipStage='start'", async () => {
+  const failingWorker = (failType) => () => ({
+    posted: [],
+    terminated: false,
+    onmessage: null,
+    onerror: null,
+    postMessage(msg) {
+      this.posted.push(msg);
+      queueMicrotask(() => {
+        if (this.terminated || !this.onmessage) return;
+        if (msg.type === failType) {
+          this.onmessage({ data: { type: "error", id: msg.id, message: `${failType} boom` } });
+        } else if (msg.type === "init-ort") {
+          this.onmessage({ data: { type: "ort-ready", id: msg.id } });
+        }
+      });
+    },
+    terminate() { this.terminated = true; },
+  });
+
+  // 1. Download HTTP error (500)
+  const clipHttp = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: async () => ({ ok: false, status: 500 }),
+    createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipHttp.embedImage(new Blob(["a"])), (err) => err.clipStage === "start");
+  clipHttp.dispose();
+
+  // 2. Frozen network error object from fetch
+  const frozenErr = Object.freeze(new TypeError("offline frozen"));
+  const clipFrozen = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: async () => { throw frozenErr; },
+    createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipFrozen.embedImage(new Blob(["a"])), (err) => err.clipStage === "start");
+  clipFrozen.dispose();
+
+  // 3. Hash mismatch
+  const badMap = urlMap();
+  badMap.set(ASSETS.clip.vision.url, "tampered-bytes");
+  const clipHash = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: makeFakeFetch(badMap).fetch,
+    createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipHash.embedImage(new Blob(["a"])), (err) => err.clipStage === "start" && /sha256/.test(err.message));
+  clipHash.dispose();
+
+  // 4. Missing crypto.subtle
+  const clipNoCrypto = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    crypto: {},
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: makeFakeWorkers().createWorker, idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipNoCrypto.embedImage(new Blob(["a"])), (err) => err.clipStage === "start");
+  clipNoCrypto.dispose();
+
+  // 5. Missing Worker / worker constructor throws
+  const clipNoWorker = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    Worker: undefined, idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipNoWorker.embedImage(new Blob(["a"])), (err) => err.clipStage === "start");
+  clipNoWorker.dispose();
+
+  // 6. Worker init-ort session error
+  const clipInitOrt = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: failingWorker("init-ort"), idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipInitOrt.embedImage(new Blob(["a"])), (err) => err.clipStage === "start");
+  clipInitOrt.dispose();
+
+  // 7. Vision session creation error (init-vision)
+  const clipInitVision = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: failingWorker("init-vision"), idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipInitVision.embedImage(new Blob(["a"])), (err) => err.clipStage === "start");
+  clipInitVision.dispose();
+
+  // 8. Text session creation error (init-text)
+  const clipInitText = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: ASSETS, caches: makeCache().caches,
+    fetch: makeFakeFetch(urlMap()).fetch,
+    createWorker: failingWorker("init-text"), idleMs: 0, ...makeBlobs(),
+  });
+  await assert.rejects(clipInitText.embedText("hello"), (err) => err.clipStage === "start");
+  clipInitText.dispose();
 });

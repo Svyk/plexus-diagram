@@ -8,7 +8,10 @@ import {
   STORE_IMAGE_VECTORS,
   VECTOR_DB,
   VECTOR_DB_VERSION,
+  acquireSharedImageVectorStore,
   createImageVectorStore,
+  disposeSharedImageVectorStore,
+  sharedImageVectorStore,
 } from "../src/host/image-vectors.js";
 import { CLIP_MODEL_INFO } from "../src/model/clip/manifest.js";
 import { CLIP_DIM, nearestRows, normalizeVector, topRows } from "../src/model/clip/rank.js";
@@ -538,4 +541,160 @@ test("Section 5: More like this ranks by cosine when vectors exist, palette othe
   assert.equal(neither.ok, false);
   assert.deepEqual(neither.rows, []);
   store.dispose();
+});
+
+test("WO-9a Item 12: sharedImageVectorStore is ref-counted and imageIndex.dispose() aborts only its own embedImage signal", async (t) => {
+  t.after(() => disposeSharedImageVectorStore());
+  disposeSharedImageVectorStore();
+
+  const idb = fakeIDB();
+  const leaseA = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  const leaseB = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  assert.equal(leaseA.store, leaseB.store);
+  assert.equal(leaseA.store, sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key }));
+
+  await leaseA.store.put("k1", vecWithCosine(0.9));
+  assert.equal(leaseB.store.has("k1"), true);
+
+  // Releasing lease A leaves the shared store alive for lease B.
+  leaseA.release();
+  await leaseB.store.put("k2", vecWithCosine(0.8));
+  assert.equal(leaseB.store.count(), 2);
+
+  // Releasing last lease disposes the store and clears the singleton.
+  leaseB.release();
+  const leaseC = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  assert.notEqual(leaseC.store, leaseB.store);
+  disposeSharedImageVectorStore();
+
+  // imageIndex.dispose() aborts only its own embedImage signal and never calls clip.cancel().
+  const idbIdx = fakeIDB();
+  const prePal = colorPalette(solidSample(200, 40, 40).rgba);
+  idbIdx.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [["https://s.test/1.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }]],
+  });
+  let cancelCalls = 0;
+  let seenSignal = null;
+  let startedResolve;
+  const started = new Promise((r) => { startedResolve = r; });
+  const sharedClip = {
+    embedImage(_blob, { signal } = {}) {
+      seenSignal = signal;
+      startedResolve();
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener?.("abort", () => {
+          const e = new Error("aborted");
+          e.name = "AbortError";
+          reject(e);
+        }, { once: true });
+      });
+    },
+    cancel() { cancelCalls += 1; },
+    backends: () => ({ vision: "wasm", text: null }),
+  };
+  const vStore = createImageVectorStore({ indexedDB: idbIdx, modelKey: CLIP_MODEL_INFO.key });
+  const idx = createImageIndex({
+    indexedDB: idbIdx,
+    fetch: async () => ({ ok: true, blob: async () => new Blob(["ok"]) }),
+    vectors: vStore,
+    clip: sharedClip,
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  await idx.enqueue([{ key: "https://s.test/1.png", url: "https://s.test/1.png" }]);
+  await started;
+  assert.ok(seenSignal);
+  assert.equal(seenSignal.aborted, false);
+  idx.dispose();
+  assert.equal(seenSignal.aborted, true, "dispose aborts its own embedImage signal");
+  assert.equal(cancelCalls, 0, "dispose must not call shared clip.cancel()");
+  vStore.dispose();
+});
+
+test("WO-9a Item 13: isEngineStartError uses markers/backends, not words like 'unsupported', 'abort', or 'import'", async () => {
+  const prePal = colorPalette(solidSample(200, 40, 40).rgba);
+  const idb = fakeIDB();
+  const vecStore = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  idb.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [
+      ["https://m.test/unsupported.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+      ["https://m.test/import.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+      ["https://m.test/good.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+    ],
+  });
+
+  // First picture throws "unsupported image format" (contains "ort"!) and second throws "import decode error"
+  // while backends().vision is live ("wasm"): neither is an engine start failure, so good.png still embeds!
+  const clip = {
+    async embedImage(blob) {
+      const tag = await blob.text();
+      if (tag === "unsupported") throw new Error("unsupported image format");
+      if (tag === "import") throw new Error("import decode session init failure");
+      return vecAt(0.4);
+    },
+    cancel() {},
+    backends: () => ({ vision: "wasm", text: null }),
+  };
+
+  const idx = createImageIndex({
+    indexedDB: idb,
+    fetch: async (url) => ({
+      ok: true,
+      blob: async () => new Blob([url.includes("unsupported") ? "unsupported" : url.includes("import") ? "import" : "good"]),
+    }),
+    vectors: vecStore,
+    clip,
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  await idx.enqueue([
+    { key: "https://m.test/unsupported.png", url: "https://m.test/unsupported.png" },
+    { key: "https://m.test/import.png", url: "https://m.test/import.png" },
+    { key: "https://m.test/good.png", url: "https://m.test/good.png" },
+  ]);
+  await flush(30);
+  assert.equal(idx.status().vectorUnavailable, "");
+  assert.equal(idx.status().vectorFailed, 2);
+  assert.equal(vecStore.has("https://m.test/good.png"), true);
+  idx.dispose();
+  vecStore.dispose();
+
+  // fatal: true stops the session immediately.
+  const idb2 = fakeIDB();
+  const vecStore2 = createImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key });
+  idb2.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [
+      ["https://m.test/a.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+      ["https://m.test/b.png", { palette: prePal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V }],
+    ],
+  });
+  let attempts = 0;
+  const fatalClip = {
+    async embedImage() {
+      attempts += 1;
+      throw Object.assign(new Error("worker OOM"), { fatal: true });
+    },
+    cancel() {},
+    backends: () => ({ vision: "wasm", text: null }),
+  };
+  const idx2 = createImageIndex({
+    indexedDB: idb2,
+    fetch: async () => ({ ok: true, blob: async () => new Blob(["ok"]) }),
+    vectors: vecStore2,
+    clip: fatalClip,
+    settings: { colors: () => true, vectors: () => true },
+    idle: (fn) => queueMicrotask(fn),
+    later: (fn) => { queueMicrotask(fn); },
+  });
+  await idx2.enqueue([
+    { key: "https://m.test/a.png", url: "https://m.test/a.png" },
+    { key: "https://m.test/b.png", url: "https://m.test/b.png" },
+  ]);
+  await flush(30);
+  assert.equal(attempts, 1);
+  assert.match(idx2.status().vectorUnavailable, /worker OOM/);
+  idx2.dispose();
+  vecStore2.dispose();
 });

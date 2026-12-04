@@ -211,10 +211,10 @@ test("collectImageBlocks and host.listImageBlocks deduplicate newest-first, coun
     },
   });
 
-  // Default cap is 20,000 (> 2,000) and returns newest first in one query with :edit/time.
+  // Default cap is 20,000 (> 2,000) and omits :edit/time when no day filter is set (so blocks lacking :edit/time stay listed).
   const all = host.listImageBlocks();
   assert.equal(queries.length, 1);
-  assert.match(queries[0].query, /:edit\/time \?e/);
+  assert.doesNotMatch(queries[0].query, /:edit\/time/);
   assert.equal(queries[0].args[0], IMAGE_LIST_PATTERN);
   assert.equal(all.length, 2500);
   assert.equal(all[0].uid, "b2499");
@@ -230,6 +230,7 @@ test("collectImageBlocks and host.listImageBlocks deduplicate newest-first, coun
   assert.deepEqual(tagged.map((r) => r.uid), ["b2499", "b10"]);
 
   const recent = host.listImageBlocks(undefined, { days: 1, now: 3499 + DAY - 10 });
+  assert.match(queries.at(-1).query, /:edit\/time \?e/);
   assert.match(queries.at(-1).query, /\[\(> \?e \?since\)\]/);
   assert.equal(recent.length, 10);
   assert.equal(recent[0].uid, "b2499");

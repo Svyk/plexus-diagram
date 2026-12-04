@@ -247,16 +247,18 @@ body.bt-theme-dark .pxd-root .pxd-panel__page-chip,
 .pxd-panel__list--grid > .pxd-panel__row--broken::after {
   content: attr(data-grid-name);
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   box-sizing: border-box;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  align-content: center;
-  padding: 8px;
+  max-height: 5.2em;
+  padding: 0 8px;
   overflow: hidden;
+  overflow-wrap: anywhere;
   text-align: center;
   font-size: 11px;
+  line-height: 1.3;
   color: var(--pxd-muted);
 }
 

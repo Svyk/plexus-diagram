@@ -710,6 +710,13 @@ test("grid CSS sizes text items by themselves, hides the broken image, and keeps
   assert.doesNotMatch(css, /grid-row-end:\s*span/);
   assert.match(css, /\.pxd-panel__row--broken \.pxd-panel__thumb\s*\{[^}]*visibility:\s*hidden/);
   assert.match(css, /\.pxd-panel__row--broken::after\s*\{[^}]*content:\s*attr\(data-grid-name\)[^}]*font-size:\s*11px[^}]*var\(--pxd-muted\)/);
+  const brokenRule = css.match(/\.pxd-panel__row--broken::after\s*\{([^}]*)\}/)[1];
+  assert.match(brokenRule, /top:\s*50%/);
+  assert.match(brokenRule, /transform:\s*translateY\(-50%\)/);
+  assert.match(brokenRule, /max-height:\s*5\.2em/);
+  assert.match(brokenRule, /line-height:\s*1\.3/);
+  assert.doesNotMatch(brokenRule, /-webkit-line-clamp/);
+  assert.doesNotMatch(brokenRule, /inset:\s*0/);
   assert.match(css, /\.pxd-panel__row--small \.pxd-panel__thumb\s*\{[^}]*object-fit:\s*scale-down/);
 });
 

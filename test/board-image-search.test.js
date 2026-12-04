@@ -1064,8 +1064,8 @@ test("WO-10a L4 + L5 + R12: board recovers from unavailable on online/toggle, em
   f2.typeQuery("#lab black cat -dog p. 2-4");
   await tick(FILTER_DEBOUNCE_MS + 80);
 
-  // R12: embedded prompt kept "black cat", stripped #lab, -dog, p. 2-4
-  assert.equal(harness2.embeddedTexts[0], "black cat");
+  // R12: embedded prompt keeps "black cat p. 2-4", strips #lab and -dog
+  assert.equal(harness2.embeddedTexts[0], "black cat p. 2-4");
   // Palette filter ("black") excluded red-cat.png; L5 bias correction excluded placeholder.png (0.21 raw); kept black-cat.png (0.26)
   const sem1 = f2.view.root.querySelectorAll(".pxd-panel__row--sem");
   assert.equal(sem1.length, 1);

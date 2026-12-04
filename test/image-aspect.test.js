@@ -857,3 +857,238 @@ test("WO-7: lone picture cards carry pxd-item--lone-image and drop padding in de
   assert.match(rule, /border-radius:\s*7px;/);
   assert.doesNotMatch(rule, /:is\(|:has\(/, "no :is() or :has() in lone-image rule");
 });
+
+test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips existing, moved, resized, and explicitly sized cards; defers while dragging", async () => {
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedPage({
+    title: "Pictures",
+    children: [
+      { uid: "srcTall01", string: "![](https://files.test/tall-unindexed.png)" },
+      { uid: "srcWide01", string: "![](https://files.test/wide-moved.png)" },
+      { uid: "srcResz01", string: "![](https://files.test/resized.png)" },
+      { uid: "srcExpl01", string: "![](https://files.test/explicit.png)" },
+      { uid: "srcDrag01", string: "![](https://files.test/drag-deferred.png)" },
+      { uid: "srcOld001", string: "![](https://files.test/old-existing.png)" },
+    ],
+  });
+  fake.seedBoard({
+    uid: "board0001",
+    props: { plexus: { v: 2 } },
+    children: [
+      // Pre-existing unsized lone-picture card on the board: opening must never write.
+      { uid: "oldCard01", string: "((srcOld001))", props: { plexus: { x: 0, y: 0 } } },
+    ],
+  });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  const imgsByText = new Map();
+  const f = mountFixture({
+    session,
+    hostOverrides: {
+      blockString: (uid) => host.blockString(uid),
+      renderString(el, text) {
+        const img = f.stub.document.createElement("img");
+        img.className = "rm-inline-img";
+        img.naturalWidth = 0;
+        img.naturalHeight = 0;
+        el.append(img);
+        imgsByText.set(text, img);
+      },
+    },
+  });
+  try {
+    await f.flush();
+    fake.clearLog();
+
+    // Pre-existing unsized lone-picture card loads: zero writes.
+    const oldImg = imgsByText.get("![](https://files.test/old-existing.png)");
+    assert.ok(oldImg);
+    oldImg.naturalWidth = 400;
+    oldImg.naturalHeight = 600;
+    f.stub.dispatch(oldImg, "load");
+    await tick(10);
+    assert.equal(fake.writesLog().length, 0, "existing card never auto-fits on board open");
+
+    // Newly added unindexed lone-picture block-ref card (no w/h stored): fits once when img loads.
+    const [tallUid] = await session.addRefCards([{ string: "((srcTall01))", x: 320, y: 0 }]);
+    await f.flush();
+    assert.equal(fake.props(tallUid).plexus.w, undefined);
+    assert.equal(fake.props(tallUid).plexus.h, undefined);
+    fake.clearLog();
+
+    const tallImg = imgsByText.get("![](https://files.test/tall-unindexed.png)");
+    assert.ok(tallImg);
+    tallImg.naturalWidth = 1170;
+    tallImg.naturalHeight = 2532;
+    f.stub.dispatch(tallImg, "load");
+    await tick(10);
+
+    const expectedTall = imageCardSize(1170, 2532, 280);
+    assert.equal(fake.props(tallUid).plexus.w, expectedTall.w);
+    assert.equal(fake.props(tallUid).plexus.h, expectedTall.h);
+    assert.equal(fake.writesLog().length, 1, "exactly one write on first image load");
+
+    // Second load event on the same card writes nothing.
+    f.stub.dispatch(tallImg, "load");
+    await tick(10);
+    assert.equal(fake.writesLog().length, 1, "no second write on repeat load");
+
+    // Newly added unsized card moved before load: never auto-fits.
+    const [movedUid] = await session.addRefCards([{ string: "((srcWide01))", x: 0, y: 240 }]);
+    await f.flush();
+    await session.commitMove([movedUid], 40, 10);
+    await f.flush();
+    fake.clearLog();
+    const movedImg = imgsByText.get("![](https://files.test/wide-moved.png)");
+    assert.ok(movedImg);
+    movedImg.naturalWidth = 800;
+    movedImg.naturalHeight = 400;
+    f.stub.dispatch(movedImg, "load");
+    await tick(10);
+    assert.equal(fake.writesLog().length, 0, "moved card is not auto-fitted");
+
+    // Newly added unsized card resized before load: keeps user's size.
+    const [resizedUid] = await session.addRefCards([{ string: "((srcResz01))", x: 320, y: 240 }]);
+    await f.flush();
+    await session.commitRects([{ uid: resizedUid, x: 320, y: 240, w: 340, h: 200 }]);
+    await f.flush();
+    fake.clearLog();
+    const resizedImg = imgsByText.get("![](https://files.test/resized.png)");
+    assert.ok(resizedImg);
+    resizedImg.naturalWidth = 400;
+    resizedImg.naturalHeight = 600;
+    f.stub.dispatch(resizedImg, "load");
+    await tick(10);
+    assert.equal(fake.writesLog().length, 0, "resized card keeps user size");
+    assert.equal(fake.props(resizedUid).plexus.w, 340);
+    assert.equal(fake.props(resizedUid).plexus.h, 200);
+
+    // Card created with explicit w/h (e.g. from index): never auto-fits on load.
+    const [explicitUid] = await session.addRefCards([{ string: "((srcExpl01))", x: 640, y: 240, w: 280, h: 160 }]);
+    await f.flush();
+    fake.clearLog();
+    const explicitImg = imgsByText.get("![](https://files.test/explicit.png)");
+    assert.ok(explicitImg);
+    explicitImg.naturalWidth = 400;
+    explicitImg.naturalHeight = 600;
+    f.stub.dispatch(explicitImg, "load");
+    await tick(10);
+    assert.equal(fake.writesLog().length, 0, "explicitly sized card is not overwritten");
+
+    // Image loading while the user is dragging does not write during the drag, then fits once the gesture ends.
+    const [dragUid] = await session.addRefCards([{ string: "((srcDrag01))", x: 0, y: 500 }]);
+    await f.flush();
+    fake.clearLog();
+    // Start a canvas pan gesture (pointerdown on empty canvas).
+    f.stub.dispatch(f.root, "pointerdown", { button: 0, pointerId: 1, clientX: 700, clientY: 500 });
+    const dragImg = imgsByText.get("![](https://files.test/drag-deferred.png)");
+    assert.ok(dragImg);
+    dragImg.naturalWidth = 400;
+    dragImg.naturalHeight = 300;
+    f.stub.dispatch(dragImg, "load");
+    await tick(10);
+    assert.equal(fake.writesLog().length, 0, "never writes while gesturing/dragging");
+
+    f.stub.dispatch(f.stub.document, "pointerup", { button: 0, pointerId: 1, clientX: 700, clientY: 500 });
+    await tick(10);
+    assert.equal(fake.props(dragUid).plexus.h, expectedHeight(400, 300), "fits once after gesture ends");
+    assert.equal(fake.writesLog().length, 1);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("WO-8 #5: lone-picture click selects without opening Roam lightbox, dblclick opens Plexus viewer, mixed card keeps Roam click, and Q ignores while Blueprint overlay is open", async () => {
+  const f = mountFixture({
+    extra: [
+      { uid: "loneImg01", string: "![Mountain](https://files.test/mtn.png)", plexus: { ":x": 0, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "mixImg001", string: "Caption ![Inline](https://files.test/inline.png)", plexus: { ":x": 340, ":y": 0, ":w": 280, ":h": 160 } },
+    ],
+    hostOverrides: {
+      renderString(el, text) {
+        const m = /!\[([^\]]*)\]\(([^)]+)\)/.exec(text);
+        if (m) {
+          const img = f.stub.document.createElement("img");
+          img.className = "rm-inline-img";
+          img.src = m[2];
+          img.alt = m[1];
+          el.append(img);
+        } else {
+          el.textContent = text;
+        }
+      },
+    },
+  });
+  try {
+    await f.flush();
+    const loneShell = f.root.querySelector('[data-uid="loneImg01"]');
+    const loneImg = loneShell.querySelector("img");
+    const mixShell = f.root.querySelector('[data-uid="mixImg001"]');
+    const mixImg = mixShell.querySelector("img");
+    assert.ok(loneShell.classList.contains("pxd-item--lone-image"));
+    assert.equal(mixShell.classList.contains("pxd-item--lone-image"), false);
+
+    let loneRoamClicks = 0;
+    let mixRoamClicks = 0;
+    loneImg.addEventListener("click", () => { loneRoamClicks += 1; });
+    mixImg.addEventListener("click", () => { mixRoamClicks += 1; });
+
+    // Plain click on lone-picture card: selects card, cancels pointerdown, does NOT reach Roam's img click, no move/create.
+    f.session.mutations.length = 0;
+    const downLone = f.stub.dispatch(loneImg, "pointerdown", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+    f.stub.dispatch(f.stub.document, "pointerup", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+    const clickLone = f.stub.dispatch(loneImg, "click", { button: 0, clientX: 60, clientY: 60 });
+    f.stub.flushFrames();
+    assert.equal(downLone.defaultPrevented, true, "pointerdown on lone-picture img is cancelled");
+    assert.equal(clickLone.defaultPrevented, true, "click on lone-picture img is handled in capture phase");
+    assert.equal(loneRoamClicks, 0, "Roam lightbox click handler never fires for a lone-picture card");
+    assert.equal(loneShell.classList.contains("pxd-item--selected"), true, "lone-picture card is selected");
+    assert.equal(f.session.mutations.length, 0, "plain click starts no drag and creates no phantom card");
+    assert.equal(f.root.querySelector(".pxd-quicklook"), null);
+
+    // Double-click on lone-picture card: opens Plexus picture viewer on that card, no edit or phantom card.
+    f.stub.dispatch(loneImg, "dblclick", { button: 0, clientX: 60, clientY: 60 });
+    const ql = f.root.querySelector(".pxd-quicklook");
+    assert.ok(ql, "double-click opens Quick Look");
+    assert.equal(ql.classList.contains("pxd-quicklook--image"), true);
+    assert.equal(ql.querySelector(".pxd-ql__title").textContent, "Mountain");
+    assert.equal(f.session.mutations.length, 0, "double-click creates no phantom card");
+    assert.equal(loneShell.classList.contains("pxd-item--editing"), false);
+
+    // Close Quick Look with Escape.
+    f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
+    assert.equal(f.root.querySelector(".pxd-quicklook"), null);
+
+    // Mixed card keeps Roam's click behaviour.
+    const downMix = f.stub.dispatch(mixImg, "pointerdown", { button: 0, pointerId: 2, clientX: 400, clientY: 60 });
+    f.stub.dispatch(f.stub.document, "pointerup", { button: 0, pointerId: 2, clientX: 400, clientY: 60 });
+    f.stub.dispatch(mixImg, "click", { button: 0, clientX: 400, clientY: 60 });
+    assert.equal(downMix.defaultPrevented, false, "mixed card img keeps native pointerdown");
+    assert.equal(mixRoamClicks, 1, "mixed card img still delivers click to Roam lightbox");
+
+    // While a Roam Blueprint overlay (lightbox) covers the board, pressing Q does nothing.
+    const portal = f.stub.document.createElement("div");
+    portal.className = "bp3-portal";
+    const bpOverlay = f.stub.document.createElement("div");
+    bpOverlay.className = "bp3-overlay bp3-overlay-open";
+    const backdrop = f.stub.document.createElement("div");
+    backdrop.className = "bp3-overlay-backdrop";
+    bpOverlay.append(backdrop);
+    portal.append(bpOverlay);
+    f.stub.document.body.append(portal);
+
+    f.stub.dispatch(f.root, "pointerenter");
+    const qBlocked = f.stub.dispatch(f.stub.window, "keydown", { key: "q" });
+    assert.equal(f.root.querySelector(".pxd-quicklook"), null, "Q does not open Quick Look under a Roam overlay");
+    assert.equal(qBlocked.defaultPrevented, false, "Q is not swallowed while Roam overlay is open");
+
+    // Closing the Roam overlay restores Q.
+    bpOverlay.classList.remove("bp3-overlay-open");
+    f.stub.dispatch(f.stub.window, "keydown", { key: "q" });
+    assert.ok(f.root.querySelector(".pxd-quicklook"), "Q opens Quick Look once the Roam overlay closes");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

@@ -3,7 +3,7 @@
 // events so the board underneath never reacts.
 
 import { boardPreview } from "../model/board.js";
-import { pictureOf } from "../model/board-pictures.js";
+import { pictureOf, pictureResolver } from "../model/board-pictures.js";
 import { isEncryptedUploadUrl } from "../model/library.js";
 import { quickLookTitle, startPage } from "../model/card-face.js";
 import {
@@ -27,6 +27,24 @@ const STOP_EVENTS = ["pointerdown", "pointerup", "mousedown", "mouseup", "click"
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
 const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
+
+const hasClass = (el, cls) => Boolean(el?.classList?.contains?.(cls) || String(el?.className || "").split(/\s+/).includes(cls));
+
+// True while a Roam Blueprint overlay (lightbox, dialog, alert) covers the board from outside `.pxd-root`.
+export function hasOpenRoamOverlay(doc) {
+  const container = doc?.body || doc;
+  if (typeof container?.querySelectorAll !== "function") return false;
+  const nodes = container.querySelectorAll(".bp3-overlay.bp3-overlay-open, .bp3-overlay-backdrop, .bp3-dialog, .bp3-alert");
+  for (const el of nodes || []) {
+    if (!el || el.closest?.(".pxd-root")) continue;
+    if (el.hidden || el.style?.display === "none") continue;
+    const hostOverlay = el.closest?.(".bp3-overlay");
+    if (hostOverlay && (hostOverlay.hidden || hostOverlay.style?.display === "none" || !hasClass(hostOverlay, "bp3-overlay-open"))) continue;
+    if (hasClass(el, "bp3-overlay") && !el.querySelector?.(".bp3-overlay-backdrop, .bp3-dialog, .bp3-alert") && el.querySelector?.(".bp3-tooltip")) continue;
+    return true;
+  }
+  return false;
+}
 
 // A PDF card previews its own page: pdf.js draws the card's current page to the Quick Look width, with a themed
 // page pill (‹ N / M ›, arrow keys). Roam's reader (white toolbar, last page it showed, sideways scrollbar) is
@@ -236,7 +254,8 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     let next = null;
     let pages = null;
     if (list.length > 1) {
-      pill = el("div", "pxd-ql__pill", node);
+      pill = doc.createElement("div");
+      pill.className = "pxd-ql__pill";
       pill.setAttribute("role", "toolbar");
       pill.setAttribute("aria-label", "Pictures");
       prev = el("button", "pxd-ql__step", pill, "‹");
@@ -432,6 +451,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         event.stopPropagation?.();
         void copyImage(entry.url, entry.url === list[index]?.url ? loadedBlob : null);
       });
+      if (pill) foot.append(pill);
       const hasContent = foot.childElementCount > 0;
       foot.hidden = !hasContent;
       if (hasContent) foot.removeAttribute("hidden");
@@ -688,7 +708,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
   };
 
   const open = (item) => {
-    if (disposed || !item) return false;
+    if (disposed || !item || hasOpenRoamOverlay(doc)) return false;
     close();
     current = item;
     node = el("div", "pxd-quicklook pxd-chrome", root);
@@ -696,7 +716,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
     const head = el("div", "pxd-ql__head", node);
-    const pic = pictureOf(item, (uid) => host?.blockString?.(uid));
+    const pic = pictureOf(item, pictureResolver(host));
     let shown = "";
     try { shown = !pic && item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
     const titleEl = el("div", "pxd-ql__title", head, pic ? pic.name : item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));

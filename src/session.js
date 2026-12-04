@@ -1538,6 +1538,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return ok;
   }
 
+  // Cards created in this session without an explicit stored size (w/h): eligible for a one-shot
+  // auto-fit once their lone picture finishes loading, until moved, resized, fitted, or deleted.
+  const autoSizePending = new Map();
+
   // The AI user a synchronous asUser(...) block is acting for (PXD-5). commit() reads it before any await, so every
   // op of that transaction carries it; undo and redo run the plain list and stay the human's.
   let actingUser = null;
@@ -1560,6 +1564,38 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       // The optimistic model already holds the change: read the board back from Roam.
       repull();
       return Promise.resolve(undefined);
+    }
+    const createdInTxn = new Set();
+    for (const op of list) {
+      if (op.op === "create") {
+        const p = op.props?.plexus;
+        if ((!p?.type || p.type === "card") && !Number.isFinite(p?.w) && !Number.isFinite(p?.h)) {
+          createdInTxn.add(op.uid);
+        }
+      }
+    }
+    for (const op of list) {
+      if (op.op === "delete") {
+        autoSizePending.delete(op.uid);
+      } else if (!createdInTxn.has(op.uid) && autoSizePending.has(op.uid)) {
+        if (op.op === "move") {
+          autoSizePending.delete(op.uid);
+        } else if (op.op === "props") {
+          const prev = autoSizePending.get(op.uid);
+          const p = op.plexus;
+          if (Number.isFinite(p?.w) || Number.isFinite(p?.h)
+            || (Number.isFinite(p?.x) && p.x !== prev.x)
+            || (Number.isFinite(p?.y) && p.y !== prev.y)) {
+            autoSizePending.delete(op.uid);
+          }
+        }
+      }
+    }
+    for (const id of createdInTxn) {
+      const stored = rawPlexus(id);
+      if (Number.isFinite(stored?.w) || Number.isFinite(stored?.h)) continue;
+      const parent = ix().get(id)?.parent?.[UID] || uid;
+      autoSizePending.set(id, { parent, x: stored?.x, y: stored?.y });
     }
     for (const op of list) for (const [f, v] of fieldsOf(op)) ledger.expect(op.uid, f, v);
     publish();
@@ -2446,6 +2482,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     commitMove(uids, dx, dy) {
       if (!board || (!dx && !dy)) return Promise.resolve();
+      for (const id of uids || []) autoSizePending.delete(id);
       const { remember, track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -2497,6 +2534,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     commitRects(list) {
       if (!board || !list?.length) return Promise.resolve();
+      for (const r of list) if (r?.uid) autoSizePending.delete(r.uid);
       const { track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -3091,6 +3129,32 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     layoutOf(id) {
       const p = readPlexus(rawNode(id)?.[PROPS]);
       return p && typeof p === "object" ? { ...p } : null;
+    },
+
+    // True when `id` was created in this session without an explicit stored size and has not since been moved or resized.
+    canAutoFitImage(id) {
+      const created = autoSizePending.get(id);
+      if (!created || !board) return false;
+      const item = board.items.get(id);
+      if (!item || item.type !== "card" || item.pinned || item.collapsed) {
+        autoSizePending.delete(id);
+        return false;
+      }
+      const stored = rawPlexus(id);
+      if (Number.isFinite(stored?.w) || Number.isFinite(stored?.h)) {
+        autoSizePending.delete(id);
+        return false;
+      }
+      const parentNow = ix().get(id)?.parent?.[UID] || uid;
+      if (parentNow !== created.parent || stored?.x !== created.x || stored?.y !== created.y) {
+        autoSizePending.delete(id);
+        return false;
+      }
+      return true;
+    },
+
+    consumeAutoFitImage(id) {
+      return autoSizePending.delete(id);
     },
 
     // PDF cards that link the PDF's page. Each row: { title, x, y, pageUid?, newPage?: true, url? }.
@@ -3989,6 +4053,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             : { uid: idOrEntries, h: contentHeight }]
           : []);
       if (!entries.length) return Promise.resolve(0);
+      for (const entry of entries) if (entry?.uid) autoSizePending.delete(entry.uid);
       return txn((t) => {
         const changed = [];
         for (const entry of entries) {
@@ -4528,6 +4593,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       linkResolve = null;
       listeners.clear();
       ledger.clear();
+      autoSizePending.clear();
       for (const fn of destroyHooks.splice(0)) {
         try { fn(); } catch (err) { console.error("[plexus session]", err); }
       }

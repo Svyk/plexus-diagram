@@ -28,6 +28,7 @@ export function mountLater({
   clickDelayMs = DEFAULT_CLICK_DELAY_MS,
 } = {}) {
   const resolve = (uid) => host?.blockString?.(uid);
+  if (typeof host?.pageTitleOf === "function") resolve.pageTitle = (uid) => host.pageTitleOf(uid);
   const urlApi = () => win?.URL || doc?.defaultView?.URL || globalThis.URL;
   const raf = (fn) => (win?.requestAnimationFrame || globalThis.requestAnimationFrame || ((cb) => setTimeout(cb, 0)))(fn);
   const caf = (id) => (win?.cancelAnimationFrame || globalThis.cancelAnimationFrame || clearTimeout)(id);

@@ -13,6 +13,8 @@
 - **Read pictures other sites block.** New setting **Read pictures other sites block** (off by default) reads host-blocked `http`/`https` pictures through Roam's own proxy so their colours and text can be indexed, and retries previously blocked pictures right away. Roam uploads, local files, and `data:`/`blob:` addresses are never sent.
 - **In-memory thumbnails and text for encrypted uploads.** On encrypted graphs, only `.enc` uploads decrypt through Roam while plain uploads load directly. Panel rows decrypt at most three `.enc` thumbnails at a time in row order, cache 160 px WebP/JPEG thumbnails in memory across panel close and reopen, and drop the decrypted files; text read from `.enc` pictures also stays in memory only and is never written to disk.
 - **Cleaner image list and names.** Displayed filenames drop a trailing `.enc`, pictures with no alt text or filename take their page title instead of `Image`, and the image list skips `data:`, `blob:`, relative, and unparseable addresses.
+- **Search pictures by what they show (Pages install).** New opt-in setting **Search pictures by what they show** (off by default) embeds graph images and parsed PDF figures on this device with MobileCLIP S0 (WebGPU for pictures when available, WebAssembly otherwise), stores their vectors in this browser, appends meaning matches marked `≈` beneath literal image matches without blocking typing, and ranks **More like this** by visual similarity when vectors exist.
+- **Panel image adds keep the picture's shape.** Clicking or dragging an indexed image or PDF figure row from the Add panel now carries its stored dimensions so the new card lands at the picture's aspect ratio.
 
 ## 3.41.0 — 2026-11-10
 

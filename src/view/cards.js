@@ -7,6 +7,7 @@ import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
 import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
+import { IMAGE_CARD_CHROME_Y, imageCardHeight } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
@@ -6549,10 +6550,36 @@ export function createItemRenderer({
       if (rec && r) position(rec, { x: r.x, y: r.y, w: r.w, h: r.h });
     }
   };
+  const isLoneImageCard = (rec, item) => {
+    if (!item || item.type !== "card") return false;
+    if (item.kind === "image") return true;
+    if (item.kind === "block" && item.target?.uid) {
+      let refStr = typeof rec.refString === "string" ? rec.refString : null;
+      if (refStr === null && typeof host?.blockString === "function") {
+        try { refStr = host.blockString(item.target.uid); } catch { refStr = null; }
+      }
+      return typeof refStr === "string" && classifyString(refStr).kind === "image";
+    }
+    return false;
+  };
   // World-unit height of a mounted card's header plus body content; null when there is nothing to measure.
   const measureContent = (uid) => {
     const rec = shells.get(uid);
     if (!rec || rec.type === "section" || lod !== "detail" || !mounted.has(uid) || rec.bare) return null;
+    const item = lastBoard?.items.get(uid);
+    if (item?.collapsed) return null;
+    if (isLoneImageCard(rec, item)) {
+      const img = rec.body?.querySelector?.(".pxd-item__media img.rm-inline-img")
+        || rec.body?.querySelector?.(".pxd-item__media img")
+        || rec.body?.querySelector?.("img");
+      const natW = Number(img?.naturalWidth);
+      const natH = Number(img?.naturalHeight);
+      if (!(natW > 0) || !(natH > 0)) return null;
+      const styledW = parseFloat(rec.el?.style?.width);
+      const cardW = Number.isFinite(styledW) && styledW > 0 ? styledW : (Number(item?.w) || DEFAULT_SIZES.card.w);
+      const headerH = Number(rec.header?.offsetHeight) || 0;
+      return imageCardHeight(natW, natH, cardW, { chromeY: IMAGE_CARD_CHROME_Y + headerH });
+    }
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.
     const body = rec.body;

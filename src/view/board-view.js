@@ -16,6 +16,7 @@ import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { imageCardHeight, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
 import { DRAWING_DROP_TOAST, drawingRefString, droppedDrawingUids } from "../model/drawing-card.js";
 import { annotatePlan } from "../model/annotate.js";
@@ -601,7 +602,7 @@ export function dateDropExpansion(dropString, block) {
   return { uids, message: `Add ${uids.length} highlights under this date?` };
 }
 
-export function planDroppedCards(list, { blockOf, confirm, card, page, at } = {}) {
+export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString } = {}) {
   const rows = Array.isArray(list) ? list : [];
   const w = Number(card?.w) || 0;
   const h = Number(card?.h) || 0;
@@ -633,8 +634,15 @@ export function planDroppedCards(list, { blockOf, confirm, card, page, at } = {}
       placed.push({ string: raw, x: x - pw / 2, y: dropY, w: pw, h: ph });
       dropY += ph + 24;
     } else {
-      placed.push({ string: raw, x: x - w / 2, y: dropY });
-      dropY += h + 24;
+      const pic = pictureSizeOf(entry);
+      const imgH = pic && isLoneImageString(raw, blockString) ? imageCardHeight(pic.w, pic.h, w) : null;
+      if (imgH != null) {
+        placed.push({ string: raw, x: x - w / 2, y: dropY, w, h: imgH });
+        dropY += imgH + 24;
+      } else {
+        placed.push({ string: raw, x: x - w / 2, y: dropY });
+        dropY += h + 24;
+      }
     }
   }
   return placed;
@@ -1002,6 +1010,7 @@ function buildBoardView(onFail, {
   onTableShown = null,
   onFirstPaint = null,
   onSettled = null,
+  createImageBitmap: createBitmap = null,
 } = {}) {
   const doc = globalThis.document;
   const win = globalThis.window;
@@ -5201,7 +5210,12 @@ function buildBoardView(onFail, {
     const items = selectedItems();
     if (!items.length) return chrome.ctx.hide();
     if (items.length > 1) {
-      const model = { count: items.length, allPinned: items.every((i) => i.pinned), anyCollapsed: items.some((i) => i.type === "card" && i.collapsed) };
+      const model = {
+        count: items.length,
+        allPinned: items.every((i) => i.pinned),
+        anyCollapsed: items.some((i) => i.type === "card" && i.collapsed),
+        canFitHeight: items.some((i) => i.type === "card" && !i.collapsed && isLoneImageString(i.string, readBlock)),
+      };
       return chrome.ctx.show("cards", model, ctxAnchor);
     }
     const it = items[0];
@@ -5257,18 +5271,29 @@ function buildBoardView(onFail, {
     try { message = DESK_MESSAGES[(await host.addToDesk(target))?.status] || "Could not add to Desk"; } catch { message = "Could not add to Desk"; }
     if (!disposed) toast(message);
   };
-  const stackAt = (strings, x, y, h) => strings.map((string, i) => ({ string, x, y: y + i * (h + 24) }));
-  const addStringsBeside = (strings) => {
+  const resolveCreateBitmap = () => {
+    if (typeof createBitmap === "function") return createBitmap;
+    if (typeof win?.createImageBitmap === "function") return win.createImageBitmap.bind(win);
+    if (typeof globalThis.createImageBitmap === "function") return globalThis.createImageBitmap;
+    return null;
+  };
+  const stackAt = (entries, x, y, h, w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w) =>
+    stackCards(entries, { x, y, defaultW: w, defaultH: h, readBlock });
+  const addStringsBeside = (entries) => {
     const b = board();
-    if (!b || !strings.length) return;
+    if (!b || !entries?.length) return;
     const r = rects();
     const sel = singleItem();
     const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
     const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    const planned = stackAt(entries, 0, 0, h, w);
+    if (!planned.length) return;
+    const firstW = planned[0].w ?? w;
+    const firstH = planned[0].h ?? h;
     let x; let y;
     if (sel && r.get(sel.uid)) { const sr = r.get(sel.uid); x = sr.x + sr.w + 40; y = sr.y; }
-    else { const c = screenToWorld(vp, { x: size.width / 2, y: size.height / 2 }); x = c.x - w / 2; y = c.y - h / 2; }
-    void session.addRefCards?.(stackAt(strings, x, y, h));
+    else { const c = screenToWorld(vp, { x: size.width / 2, y: size.height / 2 }); x = c.x - firstW / 2; y = c.y - firstH / 2; }
+    void session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })));
   };
   const isOnBoard = (string) => {
     const b = board();
@@ -5921,10 +5946,22 @@ function buildBoardView(onFail, {
       else toast(res.skipped > 0 ? "Every child is already on the board" : "No children to spread");
     }).catch(() => {});
   };
-  const fitHeight = (uid) => {
-    const h = itemsR.measureContent(uid);
-    if (h) void session.fitToContent?.(uid, h);
-    else toast("Zoom in to measure the card");
+  const fitHeight = (uidOrUids) => {
+    const list = Array.isArray(uidOrUids) ? uidOrUids : (uidOrUids ? [uidOrUids] : []);
+    if (!list.length) return;
+    if (list.length === 1) {
+      const h = itemsR.measureContent(list[0]);
+      if (h) void session.fitToContent?.(list[0], h);
+      else toast("Zoom in to measure the card");
+      return;
+    }
+    const entries = [];
+    for (const uid of list) {
+      const h = itemsR.measureContent(uid);
+      if (h) entries.push({ uid, h });
+    }
+    if (entries.length) void session.fitToContent?.(entries);
+    else toast("Zoom in to measure the cards");
   };
   const startSendTo = (uids = selection.items) => {
     const list = uids.slice();
@@ -6039,21 +6076,27 @@ function buildBoardView(onFail, {
   const pasteImages = async (files, at = pastePoint()) => {
     if (!files?.length) return;
     if (typeof host?.uploadFile !== "function") { toast("Image upload is not available here"); return; }
-    const urls = [];
+    const uploaded = [];
     let failed = 0;
+    const bitmapFn = resolveCreateBitmap();
     for (const file of files) {
+      const dimPromise = readBitmapSize(file, bitmapFn);
       try {
-        urls.push(await host.uploadFile(file));
+        const url = await host.uploadFile(file);
+        const dim = await dimPromise;
+        uploaded.push({ string: `![](${url})`, ...(dim ? { w: dim.w, h: dim.h } : {}) });
       } catch (err) {
+        void dimPromise.catch(() => null);
         if (err?.message === "upload-unavailable") { if (!disposed) toast("Image upload is not available here"); return; }
         failed += 1;
       }
       if (disposed) return;
     }
-    if (failed && !urls.length) { toast("Couldn't upload the image"); return; }
-    if (!urls.length) return;
+    if (failed && !uploaded.length) { toast("Couldn't upload the image"); return; }
+    if (!uploaded.length) return;
+    const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
     const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
-    const made = await Promise.resolve(session.addRefCards?.(stackAt(urls.map((u) => `![](${u})`), at.x, at.y, h))).catch(() => null);
+    const made = await Promise.resolve(session.addRefCards?.(stackAt(uploaded, at.x, at.y, h, w))).catch(() => null);
     if (disposed) return;
     if (Array.isArray(made) && made.length) { ctl.select(made); toast(failed ? `Added ${made.length} of ${files.length} images` : `Added ${made.length} ${made.length === 1 ? "image" : "images"}`, true); }
   };
@@ -6244,6 +6287,7 @@ function buildBoardView(onFail, {
           refCards: refCardCount(items.map((i) => i.uid)),
           allPinned: items.length > 0 && items.every((i) => i.pinned),
           anyCollapsed: items.some((i) => i.type === "card" && i.collapsed),
+          canFitHeight: items.length > 0 && items.some((i) => i.type === "card" && !i.collapsed && isLoneImageString(i.string, readBlock)),
           sectionPair: sectionPair(items.map((i) => i.uid), (id) => b?.items.get(id)),
           trails: trailRows(b),
         };
@@ -7038,7 +7082,7 @@ function buildBoardView(onFail, {
       case "show-as-block": if (item) void session.setLook?.(item.uid, "block"); break;
       case "fold": setFolded(uids, true); break;
       case "unfold": setFolded(uids, false); break;
-      case "fit-height": if (item) fitHeight(item.uid); break;
+      case "fit-height": if (mc.kind === "multi") fitHeight(uids); else if (item) fitHeight(item.uid); break;
       case "reset-size": void session.resetSize?.(uids); break;
       case "pin": void session.setPinned?.(uids, true); break;
       case "unpin": void session.setPinned?.(uids, false); break;
@@ -7625,7 +7669,7 @@ function buildBoardView(onFail, {
       searchClosed: () => { noteOverlayClosed(); try { root.focus({ preventScroll: true }); } catch { /* stub */ } },
       // 1.2
       pin: (on) => { if (selection.items.length) void session.setPinned?.(selection.items, Boolean(on)); },
-      fitHeight: () => { const it = singleItem(); if (it) fitHeight(it.uid); },
+      fitHeight: () => { const it = singleItem(); if (it) fitHeight(it.uid); else if (selection.items.length > 1) fitHeight(selection.items); },
       copyRef: () => { const it = singleItem(); if (it) copyText(`((${it.uid}))`, "Reference copied"); },
       markRegion: () => {
         const it = singleItem() || barCard();
@@ -8139,8 +8183,8 @@ function buildBoardView(onFail, {
     timers,
     width: panelWidth,
     on: {
-      addBeside: (string) => addStringsBeside([string]),
-      addMany: (strings) => addStringsBeside(strings),
+      addBeside: (entry, meta) => addStringsBeside([normalizeStackEntry(entry, meta)]),
+      addMany: (entries) => addStringsBeside(entries),
       isOnBoard,
       opened: (open) => {
         chrome.toolbar.setPanel(open);
@@ -10584,6 +10628,7 @@ function buildBoardView(onFail, {
       card: { w, h },
       page: PAGE_CARD,
       at: p,
+      blockString: readBlock,
     });
     if (!planned) return;
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
@@ -12193,6 +12238,7 @@ function buildBoardView(onFail, {
       return session.createDrawing?.({ x: world.x - d.w / 2, y: world.y - d.h / 2 });
     },
     openPin,
+    addBeside(entry, meta) { addStringsBeside([normalizeStackEntry(entry, meta)]); },
     async copyOutline() {
       const b = board();
       if (!b) return "";

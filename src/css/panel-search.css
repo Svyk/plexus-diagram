@@ -137,3 +137,172 @@ body.bt-theme-dark .pxd-root .pxd-panel__page-chip,
   flex: 0 0 auto;
   margin: 0;
 }
+
+/* Picture results grid (WO-13): masonry wall via CSS grid auto-rows + per-tile spans. */
+.pxd-root .pxd-panel__grid-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-panel__grid-btn:hover {
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-panel__grid-btn .bp3-icon {
+  font-size: 12px;
+}
+
+.pxd-panel__list.pxd-panel__list--grid {
+  display: grid;
+  grid-template-columns: repeat(var(--pxd-grid-cols, 2), minmax(0, 1fr));
+  grid-auto-rows: 4px;
+  gap: 6px;
+  align-content: start;
+  align-items: stretch;
+}
+
+.pxd-panel__list--grid > .pxd-panel__group {
+  display: none;
+}
+
+.pxd-panel__list--grid > .pxd-panel__empty {
+  grid-column: 1 / -1;
+  grid-row-end: span 5;
+  padding: 6px 2px;
+}
+
+.pxd-panel__list--grid > .pxd-panel__show-more {
+  grid-column: 1 / -1;
+  grid-row-end: span 4;
+  width: 100%;
+  margin: 0;
+  align-self: center;
+}
+
+.pxd-panel__list--grid > .pxd-panel__sem-head {
+  grid-column: 1 / -1;
+  grid-row-end: span 3;
+  margin: 0;
+  align-self: end;
+}
+
+.pxd-panel__list--grid > .pxd-panel__row--image {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--pxd-fill);
+  height: 100%;
+}
+
+.pxd-panel__list--grid > .pxd-panel__row--image:hover {
+  background: var(--pxd-fill);
+}
+
+.pxd-panel__list--grid > .pxd-panel__row--image.pxd-panel__row--active {
+  background: var(--pxd-fill);
+  box-shadow: none;
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: -2px;
+}
+
+.pxd-panel__list--grid > .pxd-panel__row--image.pxd-panel__row--on {
+  opacity: 0.5;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  object-fit: cover;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--square .pxd-panel__thumb {
+  object-fit: contain;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__part-head {
+  display: contents;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-col,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-text,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-label,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-meta,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-on,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__badge,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__page-chip,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-act:not(.pxd-panel__row-like) {
+  display: none;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__dots {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  z-index: 1;
+  padding: 3px 4px;
+  border-radius: 4px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image:hover .pxd-panel__dots,
+.pxd-panel__list--grid .pxd-panel__row--image.pxd-panel__row--active .pxd-panel__dots {
+  opacity: 1;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-like {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 1;
+  margin: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  color: var(--pxd-text);
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image:hover .pxd-panel__row-like,
+.pxd-panel__list--grid .pxd-panel__row--image.pxd-panel__row--active .pxd-panel__row-like,
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-like:focus-visible {
+  opacity: 1;
+}
+
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__sem {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  line-height: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__dots,
+  .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-like {
+    transition: none;
+  }
+}

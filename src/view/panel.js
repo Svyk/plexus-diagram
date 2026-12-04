@@ -21,6 +21,7 @@ import { minimapSvg } from "./minimap-svg.js";
 import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBrowse } from "../model/filter-browse.js";
 import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { splitImageQuery } from "../model/image-search.js";
+import { createPanelGrid } from "./panel-grid.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -79,13 +80,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   publishWidth(parseFloat(panel.style.width) || PANEL_WIDTH_DEFAULT);
   const resize = el("div", "pxd-panel__resize", panel);
   resize.title = "Resize";
+  let grid = null;
   for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "keydown", "keyup"]) {
     listen(panel, type, (event) => {
       // The fullscreen editor is a real Roam block. Its keys have to reach Roam (undo, indent).
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
-      if (type === "click") { trailClick(event); changedClick(event); searchClick(event); }
+      if (type === "click") { if (grid?.click(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
       else if (type === "pointerdown") trailPointerDown(event);
       else if (type === "keydown") { trailKey(event); contentsKey(event); }
@@ -105,6 +107,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const w = nextPanelWidth(resizing.w, resizing.x - event.clientX);
     panel.style.width = `${w}px`;
     publishWidth(w);
+    grid?.relayout();
   });
   listen(resize, "pointerup", (event) => {
     if (!resizing) return;
@@ -112,6 +115,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     resizing = null;
     panel.style.width = `${next}px`;
     publishWidth(next);
+    grid?.relayout();
     on.rememberWidth?.(next);
   });
   const head = el("div", "pxd-panel__head", panel);
@@ -240,6 +244,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   moreBtn.setAttribute("aria-label", "More filters");
   moreBtn.setAttribute("aria-haspopup", "true");
   moreBtn.setAttribute("aria-expanded", "false");
+  const gridBtn = el("button", "pxd-btn pxd-panel__grid-btn", filters);
+  gridBtn.type = "button";
+  gridBtn.style.display = "none";
+  gridBtn.setAttribute("aria-label", "Show as grid");
+  gridBtn.setAttribute("title", "Show as grid");
+  const gridIcon = el("span", "bp3-icon bp3-icon-grid-view", gridBtn);
+  gridIcon.setAttribute("aria-hidden", "true");
   const morePop = el("div", "pxd-panel__type-pop pxd-panel__more-pop", filters);
   morePop.style.display = "none";
   morePop.setAttribute("role", "group");
@@ -612,6 +623,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     for (const rowEl of [...rowThumbs.keys()]) releaseRowThumb(rowEl);
   };
   const clearResults = () => {
+    grid?.clear();
     releaseContainerThumbs(results);
     results.replaceChildren();
   };
@@ -710,6 +722,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (rowEl && !rowThumbs.has(rowEl)) loadEncryptedThumb(rowEl, img, rawUrl);
     }
   };
+  grid = createPanelGrid({
+    doc,
+    panel,
+    results,
+    toggleBtn: gridBtn,
+    toggleIcon: gridIcon,
+    loadEncryptedThumb,
+    releaseRowThumb,
+    defaultWidth: PANEL_WIDTH_DEFAULT,
+  });
 
   const row = (parent, card) => {
     const { string, label, text, kind, url, thumb, palette, likeKey, likeName } = card;
@@ -803,6 +825,21 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       } catch { /* stub */ }
     });
+    if (parent === results) {
+      if (thumbImg) {
+        const enc = host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb);
+        grid.addTile(r, {
+          img: thumbImg,
+          size: knownSize(card),
+          name: shown,
+          page: /^in\s+/i.test(String(label || "")) ? label : "",
+          snippet: card.snippet || "",
+          encUrl: enc ? thumb : "",
+        });
+      } else {
+        grid.noteOther();
+      }
+    }
     return r;
   };
 
@@ -914,10 +951,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const body = el("span", "pxd-panel__row-text pxd-panel__row-text--part", r);
     paintSnippet(body, partSnippet(part.text, needle));
     const shot = pictureUrl(part.thumb);
+    let thumbImg = null;
     if (shot) {
+      if (part.kind === "figure") r.classList.add("pxd-panel__row--image");
       const img = el("img", "pxd-panel__thumb", r);
+      thumbImg = img;
       img.setAttribute("src", shot);
       img.setAttribute("alt", "");
+      img.setAttribute("loading", "lazy");
+      img.setAttribute("decoding", "async");
     }
     paletteDots(r, part.palette);
     if (part.kind === "figure" && !part.failed) likeButton(head, part.key, `Figure p. ${part.page}`);
@@ -950,6 +992,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       } catch { /* stub */ }
     });
+    if (parent === results) {
+      if (part.kind === "figure" && thumbImg) {
+        grid.addTile(r, {
+          img: thumbImg,
+          size: figSize,
+          name: part.page ? `Figure p. ${part.page}` : "Figure",
+          page: part.docTitle || "",
+          snippet: part.text || "",
+        });
+      } else {
+        grid.noteOther();
+      }
+    }
     return r;
   };
 
@@ -2182,6 +2237,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       panel.style.display = "";
       root.setAttribute("data-pxd-panel-open", "");
       setTab(which);
+      if (tab === "search") grid?.relayout();
       on.opened?.(true);
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
@@ -2324,6 +2380,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       imgMeaningAbort = null;
       queryId += 1;
       journalId += 1;
+      grid?.dispose();
       clearThumbRows();
       unmountInfo();
       listeners.splice(0).forEach((off) => off());

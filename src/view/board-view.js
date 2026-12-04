@@ -16,7 +16,7 @@ import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
-import { imageCardHeight, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
+import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
 import { DRAWING_DROP_TOAST, drawingRefString, droppedDrawingUids } from "../model/drawing-card.js";
 import { annotatePlan } from "../model/annotate.js";
@@ -635,10 +635,10 @@ export function planDroppedCards(list, { blockOf, confirm, card, page, at, block
       dropY += ph + 24;
     } else {
       const pic = pictureSizeOf(entry);
-      const imgH = pic && isLoneImageString(raw, blockString) ? imageCardHeight(pic.w, pic.h, w) : null;
-      if (imgH != null) {
-        placed.push({ string: raw, x: x - w / 2, y: dropY, w, h: imgH });
-        dropY += imgH + 24;
+      const sized = pic && isLoneImageString(raw, blockString) ? imageCardSize(pic.w, pic.h, w) : null;
+      if (sized != null) {
+        placed.push({ string: raw, x: x - w / 2, y: dropY, w: sized.w, h: sized.h });
+        dropY += sized.h + 24;
       } else {
         placed.push({ string: raw, x: x - w / 2, y: dropY });
         dropY += h + 24;
@@ -5949,16 +5949,23 @@ function buildBoardView(onFail, {
   const fitHeight = (uidOrUids) => {
     const list = Array.isArray(uidOrUids) ? uidOrUids : (uidOrUids ? [uidOrUids] : []);
     if (!list.length) return;
+    const toEntry = (uid, measured) => {
+      if (measured && typeof measured === "object" && Number.isFinite(measured.h) && measured.h > 0) {
+        return Number.isFinite(measured.w) && measured.w > 0 ? { uid, w: measured.w, h: measured.h } : { uid, h: measured.h };
+      }
+      return Number.isFinite(measured) && measured > 0 ? { uid, h: measured } : null;
+    };
     if (list.length === 1) {
-      const h = itemsR.measureContent(list[0]);
-      if (h) void session.fitToContent?.(list[0], h);
+      const m = itemsR.measureContent(list[0]);
+      if (m && typeof m === "object" && Number.isFinite(m.h) && m.h > 0) void session.fitToContent?.(list[0], m);
+      else if (Number.isFinite(m) && m > 0) void session.fitToContent?.(list[0], m);
       else toast("Zoom in to measure the card");
       return;
     }
     const entries = [];
     for (const uid of list) {
-      const h = itemsR.measureContent(uid);
-      if (h) entries.push({ uid, h });
+      const entry = toEntry(uid, itemsR.measureContent(uid));
+      if (entry) entries.push(entry);
     }
     if (entries.length) void session.fitToContent?.(entries);
     else toast("Zoom in to measure the cards");

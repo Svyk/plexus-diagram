@@ -3,10 +3,11 @@
 
 import { DEFAULT_SIZES, classifyString } from "./schema.js";
 
-// Detail-view chrome for an image card (.pxd-item 1px border on all sides;
-// .pxd-item__header hidden; .pxd-item__body padding 10px top/bottom, 12px left/right).
-export const IMAGE_CARD_CHROME_X = 26;
-export const IMAGE_CARD_CHROME_Y = 22;
+// Detail-view chrome for a lone-image card (.pxd-item 1px border on all sides;
+// .pxd-item__header hidden; .pxd-item__body has no padding).
+export const IMAGE_CARD_CHROME_X = 2;
+export const IMAGE_CARD_CHROME_Y = 2;
+export const IMAGE_CARD_MIN_W = 120;
 export const IMAGE_CARD_MIN_H = 96;
 export const IMAGE_CARD_MAX_H = 520;
 export const IMAGE_STACK_GAP = 24;
@@ -43,11 +44,13 @@ export function pictureSizeOf(source) {
   return null;
 }
 
-// Target height for a lone-image card of width `cardW` showing a picture of `picW` × `picH`.
-// Clamped to [96, 520]; outside the clamp, CSS `object-fit: contain` keeps the picture inside the box.
-export function imageCardHeight(picW, picH, cardW = DEFAULT_SIZES.card.w, {
+// Target { w, h } for a lone-image card of starting width `cardW` showing a picture of `picW` × `picH`.
+// When height would exceed `maxH`, narrow the card to keep the picture's aspect ratio down to `minW`;
+// below `minW` the clamp and CSS `object-fit: contain` take over. Short pictures clamp to `minH`.
+export function imageCardSize(picW, picH, cardW = DEFAULT_SIZES.card.w, {
   chromeX = IMAGE_CARD_CHROME_X,
   chromeY = IMAGE_CARD_CHROME_Y,
+  minW = IMAGE_CARD_MIN_W,
   minH = IMAGE_CARD_MIN_H,
   maxH = IMAGE_CARD_MAX_H,
 } = {}) {
@@ -56,8 +59,18 @@ export function imageCardHeight(picW, picH, cardW = DEFAULT_SIZES.card.w, {
   const cw = positiveNumber(cardW);
   if (pw === null || ph === null || cw === null) return null;
   const innerW = Math.max(1, cw - chromeX);
-  const raw = Math.round(innerW * (ph / pw) + chromeY);
-  return Math.min(maxH, Math.max(minH, raw));
+  const rawH = Math.round(innerW * (ph / pw) + chromeY);
+  if (rawH > maxH) {
+    const innerH = Math.max(1, maxH - chromeY);
+    const narrowW = Math.round(innerH * (pw / ph) + chromeX);
+    return { w: Math.min(cw, Math.max(minW, narrowW)), h: maxH };
+  }
+  return { w: cw, h: Math.max(minH, rawH) };
+}
+
+// Target height for a lone-image card of width `cardW` showing a picture of `picW` × `picH`.
+export function imageCardHeight(picW, picH, cardW = DEFAULT_SIZES.card.w, opts = {}) {
+  return imageCardSize(picW, picH, cardW, opts)?.h ?? null;
 }
 
 // True when `string` is a lone image block (`![](url)`), or a bare `((uid))` ref whose target block is a lone image.
@@ -106,10 +119,10 @@ export function stackCards(entries, {
     const entry = normalizeStackEntry(raw);
     const string = entry.string;
     const pic = pictureSizeOf(entry);
-    const imgH = pic && isLoneImageString(string, readBlock) ? imageCardHeight(pic.w, pic.h, cardW) : null;
-    if (imgH !== null) {
-      out.push({ string, x: baseX, y: curY, w: cardW, h: imgH });
-      curY += imgH + stepGap;
+    const sized = pic && isLoneImageString(string, readBlock) ? imageCardSize(pic.w, pic.h, cardW) : null;
+    if (sized !== null) {
+      out.push({ string, x: baseX, y: curY, w: sized.w, h: sized.h });
+      curY += sized.h + stepGap;
     } else {
       out.push({ string, x: baseX, y: curY });
       curY += cardH + stepGap;

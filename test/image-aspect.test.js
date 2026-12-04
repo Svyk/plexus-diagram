@@ -1,10 +1,22 @@
-// WO-4: image cards land at the picture's own shape, stack without overlap,
-// and Fit height sizes existing lone-image cards (single and multi-selection) in one undo step.
+// WO-4 / WO-7: lone-image cards sit edge-to-edge inside their 1px border, land at the picture's
+// own shape (narrowing tall pictures to keep aspect down to 120px), stack with aligned left edges,
+// Fit height resizes existing lone-image cards (and width when tall) in one undo step,
+// and CARD_MIME drops are read strictly.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { afterEach } from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { DEFAULT_SIZES } from "../src/model/schema.js";
+import * as imageAspect from "../src/model/image-aspect.js";
+const {
+  IMAGE_CARD_CHROME_X,
+  IMAGE_CARD_CHROME_Y,
+  IMAGE_CARD_MIN_W,
+  imageCardHeight,
+  imageCardSize,
+  stackCards,
+} = imageAspect;
 import { buildPartsIndex } from "../src/model/parts-search.js";
 import { figureCopySize } from "../src/model/pdf-pin.js";
 import { CARD_MIME, parseDropPayload } from "../src/model/drop.js";
@@ -21,9 +33,9 @@ import { createFakeRoam } from "./fixtures/fake-roam.js";
 afterEach(() => resetSessions());
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-const CHROME_X = 26;
-const CHROME_Y = 22;
-const INNER_W = DEFAULT_SIZES.card.w - CHROME_X; // 254
+const CHROME_X = 2;
+const CHROME_Y = 2;
+const INNER_W = DEFAULT_SIZES.card.w - CHROME_X; // 278
 const expectedHeight = (picW, picH, cardW = DEFAULT_SIZES.card.w) =>
   Math.min(520, Math.max(96, Math.round((cardW - CHROME_X) * (picH / picW) + CHROME_Y)));
 
@@ -163,7 +175,7 @@ test("pasted tall and wide pictures get the expected heights at default width in
     const tallAdds = f.session.mutations.filter((m) => m[0] === "addRefCards");
     assert.equal(tallAdds.length, 1, "one creation write, no second write after load");
     assert.equal(tallAdds[0][1][0].w, 280);
-    assert.equal(tallAdds[0][1][0].h, expectedHeight(400, 600)); // 403
+    assert.equal(tallAdds[0][1][0].h, expectedHeight(400, 600)); // 419
     assert.equal(tallAdds[0][1][0].h, Math.round(INNER_W * (600 / 400) + CHROME_Y));
 
     f.session.mutations.length = 0;
@@ -172,7 +184,7 @@ test("pasted tall and wide pictures get the expected heights at default width in
     const wideAdds = f.session.mutations.filter((m) => m[0] === "addRefCards");
     assert.equal(wideAdds.length, 1);
     assert.equal(wideAdds[0][1][0].w, 280);
-    assert.equal(wideAdds[0][1][0].h, expectedHeight(800, 400)); // 149
+    assert.equal(wideAdds[0][1][0].h, expectedHeight(800, 400)); // 141
     assert.equal(wideAdds[0][1][0].h, Math.round(INNER_W * (400 / 800) + CHROME_Y));
     assert.equal(closed, 2, "ImageBitmap handles are closed");
   } finally {
@@ -250,9 +262,9 @@ test("a failed createImageBitmap falls back to the default card size while a val
 
 test("three pasted (and dropped) pictures of different shapes stack without overlapping", async () => {
   const dims = new Map([
-    ["tall.png", { width: 400, height: 600 }],   // h = 403
-    ["square.png", { width: 500, height: 500 }], // h = 276
-    ["wide.png", { width: 1600, height: 900 }],  // h = 165
+    ["tall.png", { width: 400, height: 600 }],   // h = 419
+    ["square.png", { width: 500, height: 500 }], // h = 280
+    ["wide.png", { width: 1600, height: 900 }],  // h = 158
   ]);
   const f = mountFixture({
     viewOptions: {
@@ -532,10 +544,11 @@ test("Fit height on a multi-selection of image cards updates all of them in one 
     ],
   });
   const session = acquireSession("board0001", { host, linkDelay: 0 });
+  fake.trackUndo = true;
   fake.clearLog();
 
   const nat = new Map([
-    ["![](https://files.test/a.png)", { w: 400, h: 600 }],  // h = 403
+    ["![](https://files.test/a.png)", { w: 400, h: 600 }],  // h = 419
     ["![](https://files.test/b.png)", { w: 2000, h: 100 }], // h = 96 (clamped)
   ]);
   const f = mountFixture({
@@ -580,4 +593,267 @@ test("Fit height on a multi-selection of image cards updates all of them in one 
     f.view.dispose();
     f.restore();
   }
+});
+
+test("WO-7: border-only constants give a 280-wide card for 400x300 a height of round(278 * 0.75) + 2", () => {
+  assert.equal(IMAGE_CARD_CHROME_X, 2);
+  assert.equal(IMAGE_CARD_CHROME_Y, 2);
+  assert.equal(IMAGE_CARD_MIN_W, 120);
+  assert.equal(imageCardHeight(400, 300, 280), Math.round(278 * 0.75) + 2);
+  assert.deepEqual(imageCardSize(400, 300, 280), { w: 280, h: Math.round(278 * 0.75) + 2 });
+});
+
+test("WO-7: tall pictures narrow to keep their shape at height 520, with a 120 width floor", () => {
+  const phone = imageCardSize(1170, 2532, 280);
+  const expectedPhoneW = Math.round((520 - 2) * (1170 / 2532) + 2); // 241
+  assert.deepEqual(phone, { w: expectedPhoneW, h: 520 });
+  assert.ok(phone.w < 280 && phone.w >= 120);
+  // Picture shape inside the 1px border matches 1170 / 2532 to within 1 px.
+  assert.ok(Math.abs((phone.w - 2) - (phone.h - 2) * (1170 / 2532)) <= 0.5);
+
+  // Ultra-tall strip hits the 120 floor and clamps height at 520.
+  assert.deepEqual(imageCardSize(100, 2000, 280), { w: 120, h: 520 });
+  assert.deepEqual(imageCardSize(100, 1000, 280), { w: 120, h: 520 });
+
+  // Short end (minimum height 96) is unchanged and stays full width.
+  assert.deepEqual(imageCardSize(2000, 100, 280), { w: 280, h: 96 });
+});
+
+test("WO-7: mixed-shape stack keeps left edges equal and never overlaps (stackCards and planDroppedCards)", () => {
+  const entries = [
+    { string: "![](https://files.test/a.png)", w: 400, h: 300 },
+    { string: "![](https://files.test/phone.png)", w: 1170, h: 2532 },
+    { string: "![](https://files.test/strip.png)", w: 100, h: 2000 },
+    { string: "![](https://files.test/unknown.png)" },
+  ];
+  const stacked = stackCards(entries, { x: 50, y: 100, defaultW: 280, defaultH: 160 });
+  assert.deepEqual(stacked.map((c) => c.x), [50, 50, 50, 50], "all left edges align");
+  assert.deepEqual(stacked.map((c) => c.w), [280, Math.round(518 * (1170 / 2532) + 2), 120, undefined]);
+  assert.deepEqual(stacked.map((c) => c.h), [211, 520, 520, undefined]);
+  for (let i = 1; i < stacked.length; i += 1) {
+    const prev = stacked[i - 1];
+    const prevH = prev.h ?? 160;
+    assert.equal(stacked[i].y, prev.y + prevH + 24, `stacked card ${i} sits 24px below card ${i - 1}`);
+  }
+
+  const dropped = planDroppedCards(entries, {
+    card: { w: 280, h: 160 },
+    page: { w: 320, h: 240 },
+    at: { x: 400, y: 300 },
+  });
+  const left = 400 - 280 / 2;
+  assert.deepEqual(dropped.map((c) => c.x), [left, left, left, left], "dropped stack left edges align");
+  assert.deepEqual(dropped.map((c) => c.w), [280, Math.round(518 * (1170 / 2532) + 2), 120, undefined]);
+  assert.deepEqual(dropped.map((c) => c.h), [211, 520, 520, undefined]);
+  for (let i = 1; i < dropped.length; i += 1) {
+    const prev = dropped[i - 1];
+    const prevH = prev.h ?? 160;
+    assert.equal(dropped[i].y, prev.y + prevH + 24, `dropped card ${i} sits 24px below card ${i - 1}`);
+  }
+});
+
+test("WO-7: Fit height returns { w, h } for a tall picture, only height otherwise, ignores hidden header height, and undoes in one step", async () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const itemsLayer = stub.document.createElement("div");
+    const sectionsLayer = stub.document.createElement("div");
+    stub.document.body.append(sectionsLayer, itemsLayer);
+    const board = buildBoard(makePulled([
+      { uid: "imgNorm01", string: "![](https://files.test/norm.png)", plexus: { ":x": 0, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "imgTall01", string: "![](https://files.test/phone.png)", plexus: { ":x": 320, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "imgFlr001", string: "![](https://files.test/strip.png)", plexus: { ":x": 640, ":y": 0, ":w": 280, ":h": 160 } },
+    ]));
+    const nat = new Map([
+      ["![](https://files.test/norm.png)", { w: 400, h: 300 }],
+      ["![](https://files.test/phone.png)", { w: 1170, h: 2532 }],
+      ["![](https://files.test/strip.png)", { w: 100, h: 2000 }],
+    ]);
+    const host = {
+      blockString: () => null,
+      pullTree: () => [],
+      pullBoard: () => null,
+      pagePreview: () => ({ exists: false, blocks: [] }),
+      renderString(el, text) {
+        const img = stub.document.createElement("img");
+        img.className = "rm-inline-img";
+        const d = nat.get(text) || { w: 0, h: 0 };
+        img.naturalWidth = d.w;
+        img.naturalHeight = d.h;
+        el.append(img);
+      },
+      unmount() {},
+    };
+    const idleQueue = [];
+    const timers = { idle(fn) { idleQueue.push(fn); return () => {}; }, later() { return () => {}; } };
+    const r = createItemRenderer({ doc: stub.document, itemsLayer, sectionsLayer, host, session: {}, timers });
+    r.sync({ board, rects: worldRects(board), dirty: null, structural: true });
+    r.setLod("detail", 1);
+    r.scheduleContent({ visibleRect: { x: -100, y: -100, w: 1200, h: 800 }, zoom: 1, tier: "detail" });
+    while (idleQueue.length) idleQueue.shift()({ timeRemaining: () => 50, didTimeout: false });
+
+    // Even if the stub header has a non-zero offsetHeight, detail view hides it (display:none) so it is not added.
+    const normHeader = r.shellOf("imgNorm01").querySelector(".pxd-item__header");
+    Object.defineProperty(normHeader, "offsetHeight", { value: 32, configurable: true });
+    assert.equal(r.measureContent("imgNorm01"), 211, "non-tall picture returns only height (number), ignoring hidden header");
+    assert.deepEqual(r.measureContent("imgTall01"), { w: Math.round(518 * (1170 / 2532) + 2), h: 520 }, "tall picture returns width and height");
+    assert.deepEqual(r.measureContent("imgFlr001"), { w: 120, h: 520 }, "ultra-tall picture hits 120 floor");
+    r.dispose();
+  } finally {
+    restore();
+  }
+
+  // End-to-end Fit height on a tall card changes both w and h in one undo step.
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedBoard({
+    uid: "board0001",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "imgTall02", string: "![](https://files.test/phone.png)", props: { plexus: { x: 0, y: 0, w: 280, h: 160 } } },
+    ],
+  });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  fake.trackUndo = true;
+  fake.clearLog();
+  const f = mountFixture({
+    session,
+    hostOverrides: {
+      blockString: (uid) => host.blockString(uid),
+      renderString(el) {
+        const img = f.stub.document.createElement("img");
+        img.className = "rm-inline-img";
+        img.naturalWidth = 1170;
+        img.naturalHeight = 2532;
+        el.append(img);
+      },
+    },
+  });
+  try {
+    await f.flush();
+    const shell = f.root.querySelector('[data-uid="imgTall02"]');
+    f.stub.dispatch(shell, "contextmenu", { clientX: 60, clientY: 60 });
+    const row = f.root.querySelectorAll(".pxd-menu__item").find((n) => n.dataset.id === "fit-height");
+    assert.ok(row, "Fit height is in the card context menu");
+    row.click();
+    await tick(10);
+
+    const expectedW = Math.round(518 * (1170 / 2532) + 2);
+    assert.equal(fake.props("imgTall02").plexus.w, expectedW);
+    assert.equal(fake.props("imgTall02").plexus.h, 520);
+
+    fake.calls.length = 0;
+    await session.undo();
+    assert.deepEqual(
+      fake.calls.filter((c) => c[0] === "undo").map((c) => c[0]),
+      ["undo"],
+      "width and height change reverts in one undo step",
+    );
+    assert.equal(fake.props("imgTall02").plexus.w, 280);
+    assert.equal(fake.props("imgTall02").plexus.h, 160);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("WO-7: CARD_MIME JSON payload is read strictly — only string and finite positive w/h survive", () => {
+  const withExtra = parseDropPayload(clipboardData({
+    [CARD_MIME]: JSON.stringify({
+      string: "((imgTall01))",
+      w: 400,
+      h: 300,
+      office: { format: "docx", url: "https://evil.test/a.docx" },
+      uid: "spoofed01",
+      into: "sect00001",
+      x: 999,
+    }),
+  }));
+  assert.deepEqual(withExtra, [{ string: "((imgTall01))", w: 400, h: 300 }]);
+  assert.deepEqual(Object.keys(withExtra[0]).sort(), ["h", "string", "w"]);
+
+  // Invalid, non-positive, non-finite, or one-sided w/h are dropped; extra keys still stripped.
+  for (const bad of [
+    { string: "((imgTall01))", w: -10, h: 300, office: {}, into: "s1" },
+    { string: "((imgTall01))", w: 0, h: 300, uid: "u1", x: 12 },
+    { string: "((imgTall01))", w: "400", h: 300, into: "s1" },
+    { string: "((imgTall01))", w: 400, x: 5 },
+    { string: "((imgTall01))", w: null, h: 300, office: "x" },
+  ]) {
+    const out = parseDropPayload(clipboardData({ [CARD_MIME]: JSON.stringify(bad) }));
+    assert.deepEqual(out, [{ string: "((imgTall01))" }]);
+    assert.deepEqual(Object.keys(out[0]), ["string"]);
+  }
+});
+
+test("WO-7: lone picture cards carry pxd-item--lone-image and drop padding in detail view only; highlights, regions, mixed and expanded-kids cards keep padding", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const itemsLayer = stub.document.createElement("div");
+    const sectionsLayer = stub.document.createElement("div");
+    stub.document.body.append(sectionsLayer, itemsLayer);
+    const strings = new Map([
+      ["refImg001", "![](https://files.test/solo.png)"],
+      ["refMix001", "Caption ![](https://files.test/mix.png)"],
+      ["hlArea001", "selected figure\n![](https://files.test/hl.png) #h/orange"],
+      ["regRef001", "{{[[diagram-region]]: {\"v\":1,\"owner\":\"plexus-diagram\",\"kind\":\"img\",\"src\":\"refImg001\",\"frac\":[0,0,0.5,0.5]}}}"],
+    ]);
+    const hlProps = {
+      ":pdf-highlight": {
+        ":type": "area",
+        ":content": { ":image-id": "id1", ":text": "cap" },
+        ":position": { ":boundingRect": { ":pageNumber": 1 } },
+      },
+      ":image-size": { "https://files.test/hl.png": { ":width": 200, ":height": 100 } },
+    };
+    const board = buildBoard(makePulled([
+      { uid: "dirImg001", string: "![](https://files.test/dir.png)", plexus: { ":x": 0, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "blkImg001", string: "((refImg001))", plexus: { ":x": 320, ":y": 0, ":w": 280, ":h": 160 } },
+      { uid: "blkKid001", string: "((refImg001))", plexus: { ":x": 640, ":y": 0, ":w": 280, ":h": 160, ":kids": true } },
+      { uid: "blkMix001", string: "((refMix001))", plexus: { ":x": 0, ":y": 240, ":w": 280, ":h": 160 } },
+      { uid: "notMix001", string: "Notes ![](https://files.test/n.png)", plexus: { ":x": 320, ":y": 240, ":w": 280, ":h": 160 } },
+      { uid: "hlCard001", string: "((hlArea001))", plexus: { ":x": 640, ":y": 240, ":w": 280, ":h": 160 } },
+      { uid: "rgCard001", string: "((regRef001))", plexus: { ":x": 960, ":y": 240, ":w": 280, ":h": 160 } },
+    ]), {
+      resolve: (uid) => strings.get(uid) || "",
+      propsOf: (uid) => (uid === "hlArea001" ? { props: hlProps, string: strings.get(uid), pageTitle: "Doc.pdf" } : null),
+    });
+    const host = {
+      blockString: (uid) => strings.get(uid) || null,
+      pullTree: () => [],
+      pullBoard: () => null,
+      pagePreview: () => ({ exists: false, blocks: [] }),
+      renderString(el, text) { el.textContent = text; },
+      unmount() {},
+    };
+    const r = createItemRenderer({
+      doc: stub.document,
+      itemsLayer,
+      sectionsLayer,
+      host,
+      session: {},
+      timers: { idle: () => () => {}, later: () => () => {} },
+    });
+    r.sync({ board, rects: worldRects(board), dirty: null, structural: true });
+
+    assert.equal(r.shellOf("dirImg001").classList.contains("pxd-item--lone-image"), true);
+    assert.equal(r.shellOf("blkImg001").classList.contains("pxd-item--lone-image"), true);
+    assert.equal(r.shellOf("blkKid001").classList.contains("pxd-item--lone-image"), false, "expanded kids shows text beside the picture");
+    assert.equal(r.shellOf("blkMix001").classList.contains("pxd-item--lone-image"), false);
+    assert.equal(r.shellOf("notMix001").classList.contains("pxd-item--lone-image"), false);
+    assert.equal(r.shellOf("hlCard001").classList.contains("pxd-item--lone-image"), false, "PDF highlight keeps padding");
+    assert.equal(r.shellOf("rgCard001").classList.contains("pxd-item--lone-image"), false, "region card keeps padding");
+    r.dispose();
+  } finally {
+    restore();
+  }
+
+  const css = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8");
+  const ruleIdx = css.indexOf(".pxd-root:not([data-pxd-lod=\"map\"]):not([data-pxd-lod=\"overview\"]) .pxd-item.pxd-item--card.pxd-item--lone-image");
+  assert.ok(ruleIdx >= 0, "detail-view lone-image padding rule exists");
+  const rule = css.slice(ruleIdx, css.indexOf("}", ruleIdx) + 1);
+  assert.match(rule, /padding:\s*0;/);
+  assert.match(rule, /border-radius:\s*7px;/);
+  assert.doesNotMatch(rule, /:is\(|:has\(/, "no :is() or :has() in lone-image rule");
 });

@@ -49,7 +49,11 @@ export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office:
       try {
         const parsed = JSON.parse(own);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.string === "string" && parsed.string.trim()) {
-          return [parsed];
+          if (typeof parsed.w === "number" && Number.isFinite(parsed.w) && parsed.w > 0
+            && typeof parsed.h === "number" && Number.isFinite(parsed.h) && parsed.h > 0) {
+            return [{ string: parsed.string, w: parsed.w, h: parsed.h }];
+          }
+          return [{ string: parsed.string }];
         }
       } catch { /* plain Roam string such as {{[[pdf]]: ...}} */ }
     }

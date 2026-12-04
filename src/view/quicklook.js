@@ -37,10 +37,11 @@ export function hasOpenRoamOverlay(doc) {
   const nodes = container.querySelectorAll(".bp3-overlay.bp3-overlay-open, .bp3-overlay-backdrop, .bp3-dialog, .bp3-alert");
   for (const el of nodes || []) {
     if (!el || el.closest?.(".pxd-root")) continue;
+    if (hasClass(el, "bp3-toast-container") || el.closest?.(".bp3-toast-container")) continue;
     if (el.hidden || el.style?.display === "none") continue;
     const hostOverlay = el.closest?.(".bp3-overlay");
     if (hostOverlay && (hostOverlay.hidden || hostOverlay.style?.display === "none" || !hasClass(hostOverlay, "bp3-overlay-open"))) continue;
-    if (hasClass(el, "bp3-overlay") && !el.querySelector?.(".bp3-overlay-backdrop, .bp3-dialog, .bp3-alert") && el.querySelector?.(".bp3-tooltip")) continue;
+    if (hasClass(el, "bp3-overlay") && !el.querySelector?.(".bp3-overlay-backdrop, .bp3-dialog, .bp3-alert")) continue;
     return true;
   }
   return false;

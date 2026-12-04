@@ -754,3 +754,40 @@ test("WO-8 #5b: hasOpenRoamOverlay detects open Blueprint overlays outside .pxd-
   assert.equal(stub.listenerCount(), 0);
   ql.dispose();
 });
+
+test("hasOpenRoamOverlay ignores toast containers and bare open overlays, counts backdrops and dialogs", () => {
+  const { doc, root } = makeStageRig();
+  const mk = (cls, parent) => {
+    const el = doc.createElement("div");
+    el.className = cls;
+    parent.append(el);
+    return el;
+  };
+  const portal = mk("bp3-portal", doc.body);
+  const toasts = mk("bp3-overlay bp3-overlay-open bp3-toast-container bp3-toast-container-top bp3-toast-container-in-portal", portal);
+  assert.equal(hasOpenRoamOverlay(doc), false, "empty toast container");
+
+  mk("bp3-toast", toasts);
+  assert.equal(hasOpenRoamOverlay(doc), false, "toast container holding a toast");
+
+  const pop = mk("bp3-overlay bp3-overlay-open", portal);
+  mk("bp3-popover", pop);
+  assert.equal(hasOpenRoamOverlay(doc), false, "open overlay with only a popover");
+
+  const backdrop = mk("bp3-overlay-backdrop", pop);
+  assert.equal(hasOpenRoamOverlay(doc), true, "open overlay with a backdrop");
+
+  backdrop.remove();
+  assert.equal(hasOpenRoamOverlay(doc), false);
+  mk("bp3-dialog", pop);
+  assert.equal(hasOpenRoamOverlay(doc), true, "open overlay with a dialog");
+
+  pop.remove();
+  mk("bp3-overlay-backdrop", mk("bp3-overlay bp3-overlay-open", portal));
+  assert.equal(hasOpenRoamOverlay(doc), true, "toast container together with a backdrop overlay");
+  portal.remove();
+
+  const inner = mk("bp3-overlay bp3-overlay-open", root);
+  mk("bp3-overlay-backdrop", inner);
+  assert.equal(hasOpenRoamOverlay(doc), false, "overlay inside .pxd-root");
+});

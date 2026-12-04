@@ -3977,14 +3977,26 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     // Sets the height from measured content, shrinking as well as growing (growToFit only grows).
-    fitToContent(id, contentHeight) {
+    // Accepts either (id, contentHeight) or an array of { uid, h } pairs applied in one undo step.
+    fitToContent(idOrEntries, contentHeight) {
+      const entries = Array.isArray(idOrEntries)
+        ? idOrEntries
+        : (idOrEntries != null ? [{ uid: idOrEntries, h: contentHeight }] : []);
+      if (!entries.length) return Promise.resolve(0);
       return txn((t) => {
-        const item = board.items.get(id);
-        if (!item || item.type === "section" || !Number.isFinite(contentHeight)) return;
-        const target = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(contentHeight)));
-        if (target === item.h) return;
-        t.props(id, itemPlexus(id, { h: target }));
-        applyFit(t, [id]);
+        const changed = [];
+        for (const entry of entries) {
+          const id = entry?.uid;
+          const h = entry?.h;
+          const item = id ? board.items.get(id) : null;
+          if (!item || item.type === "section" || !Number.isFinite(h)) continue;
+          const target = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
+          if (target === item.h) continue;
+          t.props(id, itemPlexus(id, { h: target }));
+          changed.push(id);
+        }
+        if (changed.length) applyFit(t, changed);
+        return changed.length;
       });
     },
 

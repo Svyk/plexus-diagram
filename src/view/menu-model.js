@@ -552,6 +552,7 @@ export function buildMenu(kind, ctx = {}) {
           disabled: few,
           children: [make("same-size:width", "Width"), make("same-size:height", "Height"), make("same-size:both", "Width and height")],
         }),
+        ...(c.canFitHeight ? [make("fit-height", "Fit height")] : []),
         foldItem(Boolean(c.anyCollapsed)),
         pinItem(Boolean(c.allPinned)),
         sep(),

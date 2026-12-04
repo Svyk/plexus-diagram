@@ -44,7 +44,17 @@ export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office:
   }
   const resolve = typeof resolveUid === "function" ? resolveUid : (uid) => `((${uid}))`;
   const own = take(CARD_MIME).trim();
-  if (own) return [{ string: own }];
+  if (own) {
+    if (own.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(own);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.string === "string" && parsed.string.trim()) {
+          return [parsed];
+        }
+      } catch { /* plain Roam string such as {{[[pdf]]: ...}} */ }
+    }
+    return [{ string: own }];
+  }
   const officeFiles = allowOffice ? officeFilesFrom(dataTransfer) : [];
   if (officeFiles.length) return officeFiles.map((office) => ({ office }));
   const tokens = (text) => text.split(/\s+/).filter((t) => /^[\w-]+$/.test(t));

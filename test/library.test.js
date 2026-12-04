@@ -23,6 +23,7 @@ import {
 } from "../src/model/library.js";
 import { createHost } from "../src/host/roam.js";
 import { dailyPageTitle } from "../src/model/schema.js";
+import { IMAGE_META_PULL } from "../src/model/search-sort.js";
 
 const NOW = Date.parse("2026-10-01T19:00:00Z");
 const DAY = 86400000;
@@ -535,6 +536,7 @@ test("WO-11: collectImageBlocks keeps all holding blocks newest-first; host.imag
       ":create/user": { ":user/display-name": i % 2 === 0 ? "Ann" : "Bo" },
       ":edit/user": { ":user/display-name": "Ann" },
       ":block/children": i === 0 ? [{ ":db/id": 9999 }] : [],
+      ...(i === 0 ? { ":block/_refs": [{ ":db/id": 8888 }] } : {}),
     });
   }
   const host = createHost({
@@ -565,7 +567,7 @@ test("WO-11: collectImageBlocks keeps all holding blocks newest-first; host.imag
   const details = host.imageBlockDetails(picUids, { meta: true, onBoard: true });
   assert.equal(details.meta.size, 2100);
   assert.equal(details.meta.get("pic-0").createdBy, "Ann");
-  assert.equal(details.meta.get("pic-0").refs, 3);
+  assert.equal(details.meta.get("pic-0").refs, 1);
   assert.equal(details.meta.get("pic-0").children, 1);
   assert.equal(details.meta.get("pic-1").createdBy, "Bo");
   assert.equal(details.onBoard.has("pic-0"), true, "direct card under diagram");
@@ -576,4 +578,28 @@ test("WO-11: collectImageBlocks keeps all holding blocks newest-first; host.imag
   const pullsAfterDetails = pullCalls.length;
   host.librarySearch({ text: "sort", types: ["page"] }, 10, { sort: "edited" });
   assert.equal(pullCalls.length, pullsAfterDetails, "metaCache entry survived imageBlockDetails over > META_MAX blocks");
+});
+
+test("WO-11c: host.imageBlockDetails meta is one pull pattern with no count query", () => {
+  const patterns = [];
+  const qCalls = [];
+  const nodes = {
+    a: { ":block/uid": "a", ":create/time": 111, ":create/user": { ":user/display-name": "Ann" }, ":edit/user": { ":user/display-page": { ":node/title": "Bo" } }, ":block/children": [{ ":db/id": 1 }], ":block/_refs": [{ ":db/id": 2 }] },
+    b: { ":block/uid": "b", ":create/time": 222 },
+  };
+  const host = createHost({
+    api: {
+      data: {
+        pull_many(pattern, eids) { patterns.push(pattern); return eids.map(([, u]) => nodes[u] || null); },
+        q(query) { qCalls.push(query); return []; },
+      },
+    },
+  });
+  const got = host.imageBlockDetails(["a", "b", "gone"], { meta: true });
+  assert.equal(qCalls.length, 0, "no count query");
+  assert.deepEqual(patterns, [IMAGE_META_PULL]);
+  assert.match(IMAGE_META_PULL, /\(limit :block\/_refs 1\)/);
+  assert.deepEqual(got.meta.get("a"), { created: 111, createdBy: "Ann", editedBy: "Bo", refs: 1, children: 1 });
+  assert.deepEqual(got.meta.get("b"), { created: 222, createdBy: "", editedBy: "", refs: 0, children: 0 });
+  assert.equal(got.meta.has("gone"), false);
 });

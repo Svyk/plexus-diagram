@@ -142,7 +142,7 @@ export function imageFilterActive(filter) {
 export function filterImageItems(
   items,
   filter,
-  { metaMap = null, onBoardSet = null, boardUids = null, boardUrls = null, isOnBoard = null, now = Date.now() } = {},
+  { metaMap = null, onBoardSet = null, boardUids = null, boardUrls = null, now = Date.now() } = {},
 ) {
   const list = Array.isArray(items) ? items : [];
   if (!filter || !imageFilterActive(filter)) return list;
@@ -177,7 +177,6 @@ export function filterImageItems(
     if (addr && boardUrls?.has?.(addr)) return true;
     for (const b of allBlocks) {
       if (b.uid && boardUids?.has?.(b.uid)) return true;
-      if (b.uid && typeof isOnBoard === "function" && isOnBoard(`((${b.uid}))`)) return true;
     }
     return false;
   };

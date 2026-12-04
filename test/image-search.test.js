@@ -304,3 +304,17 @@ test("WO-11b: figure word search ignores the document title; exclusions still re
   assert.deepEqual(searchImages(items, records, { text: "salmonella" }).map((r) => r.key), ["f2"]);
   assert.deepEqual(searchImages(items, records, { text: "curve -salmonella" }).map((r) => r.key), []);
 });
+
+test("WO-11c: filterImageItems On this board uses boardUids and boardUrls only", () => {
+  const items = [
+    { uid: "a", key: "u-a", url: "https://x.test/a.png", blocks: [{ uid: "a" }] },
+    { uid: "b", key: "u-b", url: "https://x.test/b.png", blocks: [{ uid: "b" }] },
+    { uid: "c", key: "u-c", url: "https://x.test/c.png", blocks: [{ uid: "c" }] },
+  ];
+  const out = filterImageItems(items, { thisBoard: true }, {
+    boardUids: new Set(["a"]),
+    boardUrls: new Set(["https://x.test/b.png"]),
+    isOnBoard: () => { throw new Error("per-block walk"); },
+  });
+  assert.deepEqual(out.map((r) => r.uid), ["a", "b"]);
+});

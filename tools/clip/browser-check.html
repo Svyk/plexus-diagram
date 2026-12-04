@@ -19,6 +19,8 @@
     const params = new URLSearchParams(location.search);
     const visionWebGpu = params.get("visionWebGpu") !== "0";
     const textWebGpu = params.get("textWebGpu") === "1";
+    const comparePaths = params.get("compare") === "1";
+    const fallbackCheck = params.get("fallback") === "1";
 
     function log(line) {
       outEl.textContent += `\n${line}`;
@@ -34,42 +36,38 @@
       } catch { /* standalone page without runner */ }
     }
 
-    try {
+    async function runPath({ visionWebGpu: useGpu, textWebGpu: useTextGpu, catBlob, pizzaBlob }) {
       const progressPhases = {};
       const clip = createClipWeb({
         assetBase: `${location.origin}/deploy/`,
-        visionWebGpu,
-        textWebGpu,
+        visionWebGpu: useGpu,
+        textWebGpu: useTextGpu,
         onProgress({ phase, loaded, total }) {
           progressPhases[phase] = { loaded, total, events: (progressPhases[phase]?.events || 0) + 1 };
         },
       });
 
       const cachedBefore = await clip.cached();
-      log(`cachedBefore: visionReady=${cachedBefore.visionReady} textReady=${cachedBefore.textReady} missingBytes=${cachedBefore.missingBytes}`);
-
-      const catBlob = await (await fetch("/fixtures/cat.jpg")).blob();
-      const pizzaBlob = await (await fetch("/fixtures/pizza.jpg")).blob();
+      log(`[${useGpu ? "webgpu" : "wasm"}] cachedBefore: visionReady=${cachedBefore.visionReady} textReady=${cachedBefore.textReady} missingBytes=${cachedBefore.missingBytes}`);
 
       const tImgCold0 = performance.now();
       const catImgVec = await clip.embedImage(catBlob);
       const coldImageMs = Math.round(performance.now() - tImgCold0);
-      log(`coldImageMs=${coldImageMs} backend=${clip.backends().vision}`);
+      log(`[${useGpu ? "webgpu" : "wasm"}] coldImageMs=${coldImageMs} backend=${clip.backends().vision}`);
 
       const warmImageRuns = [];
-      let pizzaImgVec = null;
       for (let i = 0; i < 3; i += 1) {
         const t0 = performance.now();
-        pizzaImgVec = await clip.embedImage(i === 0 ? pizzaBlob : catBlob);
+        await clip.embedImage(i === 0 ? pizzaBlob : catBlob);
         warmImageRuns.push(Math.round(performance.now() - t0));
       }
       const warmImageMs = Math.round(warmImageRuns.reduce((a, b) => a + b, 0) / warmImageRuns.length);
-      log(`warmImageMs=${warmImageMs} runs=${JSON.stringify(warmImageRuns)}`);
+      log(`[${useGpu ? "webgpu" : "wasm"}] warmImageMs=${warmImageMs} runs=${JSON.stringify(warmImageRuns)}`);
 
       const tTxtCold0 = performance.now();
       const catTxtVec = await clip.embedText("a photo of a cat");
       const coldTextMs = Math.round(performance.now() - tTxtCold0);
-      log(`coldTextMs=${coldTextMs} backend=${clip.backends().text}`);
+      log(`[${useGpu ? "webgpu" : "wasm"}] coldTextMs=${coldTextMs} backend=${clip.backends().text}`);
 
       const warmTextRuns = [];
       let pizzaTxtVec = null;
@@ -80,20 +78,17 @@
         warmTextRuns.push(Math.round(performance.now() - t0));
       }
       const warmTextMs = Math.round(warmTextRuns.reduce((a, b) => a + b, 0) / warmTextRuns.length);
-      log(`warmTextMs=${warmTextMs} runs=${JSON.stringify(warmTextRuns)}`);
+      log(`[${useGpu ? "webgpu" : "wasm"}] warmTextMs=${warmTextMs} runs=${JSON.stringify(warmTextRuns)}`);
 
-      const pizzaImgActual = await clip.embedImage(pizzaBlob);
+      const pizzaImgVec = await clip.embedImage(pizzaBlob);
       const matchCat = cosineSimilarity(catImgVec, catTxtVec);
       const mismatchCatPizza = cosineSimilarity(catImgVec, pizzaTxtVec);
-      const matchPizza = cosineSimilarity(pizzaImgActual, pizzaTxtVec);
-      const mismatchPizzaCat = cosineSimilarity(pizzaImgActual, catTxtVec);
+      const matchPizza = cosineSimilarity(pizzaImgVec, pizzaTxtVec);
+      const mismatchPizzaCat = cosineSimilarity(pizzaImgVec, catTxtVec);
       const cachedAfter = await clip.cached();
 
-      const result = {
-        ok: true,
-        config: { visionWebGpu, textWebGpu },
-        userAgent: navigator.userAgent,
-        hasNavigatorGpu: Boolean(navigator.gpu),
+      const summary = {
+        config: { visionWebGpu: useGpu, textWebGpu: useTextGpu },
         backends: clip.backends(),
         coldImageMs,
         warmImageMs,
@@ -113,8 +108,45 @@
         fetchesCount: clip.fetches().length,
       };
       clip.dispose();
-      log("\nRESULT:\n" + JSON.stringify(result, null, 2));
-      await report(result);
+      return { summary, catImgVec, pizzaImgVec };
+    }
+
+    try {
+      const catBlob = await (await fetch("/fixtures/cat.jpg")).blob();
+      const pizzaBlob = await (await fetch("/fixtures/pizza.jpg")).blob();
+
+      if (comparePaths) {
+        const gpuRes = await runPath({ visionWebGpu: true, textWebGpu: false, catBlob, pizzaBlob });
+        const wasmRes = await runPath({ visionWebGpu: false, textWebGpu: false, catBlob, pizzaBlob });
+        const catAgree = cosineSimilarity(gpuRes.catImgVec, wasmRes.catImgVec);
+        const pizzaAgree = cosineSimilarity(gpuRes.pizzaImgVec, wasmRes.pizzaImgVec);
+        const ok = catAgree >= 0.999 && pizzaAgree >= 0.999;
+        const result = {
+          ok,
+          userAgent: navigator.userAgent,
+          hasNavigatorGpu: Boolean(navigator.gpu),
+          webgpuPath: gpuRes.summary,
+          wasmPath: wasmRes.summary,
+          agreement: {
+            cat: Number(catAgree.toFixed(6)),
+            pizza: Number(pizzaAgree.toFixed(6)),
+            min: Number(Math.min(catAgree, pizzaAgree).toFixed(6)),
+          },
+        };
+        if (!ok) result.error = `Path agreement below 0.999: cat=${catAgree.toFixed(6)} pizza=${pizzaAgree.toFixed(6)}`;
+        log("\nRESULT:\n" + JSON.stringify(result, null, 2));
+        await report(result);
+      } else {
+        const one = await runPath({ visionWebGpu, textWebGpu, catBlob, pizzaBlob });
+        const result = {
+          ok: true,
+          userAgent: navigator.userAgent,
+          hasNavigatorGpu: Boolean(navigator.gpu),
+          ...one.summary,
+        };
+        log("\nRESULT:\n" + JSON.stringify(result, null, 2));
+        await report(result);
+      }
     } catch (error) {
       const payload = { ok: false, error: error?.stack || error?.message || String(error) };
       log("\nERROR:\n" + payload.error);

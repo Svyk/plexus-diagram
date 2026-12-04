@@ -6,12 +6,24 @@ import {
   CACHE_NAME,
   CLIP_FILES,
   CLIP_MODEL_INFO,
+  ORT_ASYNCIFY_FILES,
   ORT_BASE,
   ORT_FILES,
   PAGES_ORIGIN,
   joinUrl,
 } from "../model/clip/manifest.js";
+import { nearestRows, topRows } from "../model/clip/rank.js";
 import { CLIP_WORKER } from "../model/clip/worker-asset.js";
+
+export function clipModelInfo() { return CLIP_MODEL_INFO; }
+export function clipRank() { return { topRows, nearestRows }; }
+
+function markStartError(error) {
+  if (error && typeof error === "object" && error.name !== "AbortError" && !error.clipStage) {
+    try { error.clipStage = "start"; } catch { /* frozen */ }
+  }
+  return error;
+}
 
 const DEFAULT_IDLE_MS = 60_000;
 
@@ -79,8 +91,10 @@ export function createClipWeb({
   files = null,
   visionWebGpu = true,
   textWebGpu = false,
+  gpu = globalThis.navigator?.gpu ?? null,
 } = {}) {
-  const ortFiles = files?.ort || ORT_FILES;
+  const ortWasmFiles = files?.ort || ORT_FILES;
+  const ortGpuFiles = files?.ortAsyncify || (files?.ort ? files.ort : ORT_ASYNCIFY_FILES);
   const clipFiles = files?.clip || CLIP_FILES;
   const workerFile = files?.worker || CLIP_WORKER;
   const spawnWorker = typeof createWorker === "function"
@@ -95,8 +109,29 @@ export function createClipWeb({
   let activeRequests = 0;
   let idleTimer = null;
   let lastUsedAt = 0;
-  let runtime = null; // { worker, urls, pending, seq, visionReady, textReady, visionBackend, textBackend, bootPromise, visionPromise, textPromise, runController }
+  let runtime = null;
   let generation = 0;
+  let gpuProbe = null;
+
+  async function resolveUseWebGpu() {
+    if (!visionWebGpu) return false;
+    if (gpuProbe === null) {
+      gpuProbe = (async () => {
+        if (!gpu || typeof gpu.requestAdapter !== "function") return false;
+        try {
+          const adapter = await gpu.requestAdapter();
+          return Boolean(adapter);
+        } catch {
+          return false;
+        }
+      })();
+    }
+    return gpuProbe;
+  }
+
+  function ortFilesFor(useWebGpu) {
+    return useWebGpu ? ortGpuFiles : ortWasmFiles;
+  }
 
   function workerAssetUrl() {
     return joinUrl(assetBase, `assets/clip/${workerFile.file}`);
@@ -239,10 +274,12 @@ export function createClipWeb({
 
   // Inspect Cache Storage without any network traffic or worker boot.
   async function cached() {
+    const useWebGpu = await resolveUseWebGpu();
+    const activeOrt = ortFilesFor(useWebGpu);
     const entries = {
-      ortMjs: { url: ortAssetUrl(ortFiles.mjs), bytes: ortFiles.mjs.bytes },
-      ortWasmMjs: { url: ortAssetUrl(ortFiles.wasmMjs), bytes: ortFiles.wasmMjs.bytes },
-      ortWasm: { url: ortAssetUrl(ortFiles.wasm), bytes: ortFiles.wasm.bytes },
+      ortMjs: { url: ortAssetUrl(activeOrt.mjs), bytes: activeOrt.mjs.bytes },
+      ortWasmMjs: { url: ortAssetUrl(activeOrt.wasmMjs), bytes: activeOrt.wasmMjs.bytes },
+      ortWasm: { url: ortAssetUrl(activeOrt.wasm), bytes: activeOrt.wasm.bytes },
       worker: { url: workerUrl || workerAssetUrl(), bytes: workerUrl ? 0 : workerFile.bytes, skipped: Boolean(workerUrl) },
       vision: { url: clipFiles.vision.url, bytes: clipFiles.vision.bytes },
       text: { url: clipFiles.text.url, bytes: clipFiles.text.bytes },
@@ -335,6 +372,7 @@ export function createClipWeb({
         textReady: false,
         visionBackend: null,
         textBackend: null,
+        useWebGpu: null,
         bootPromise: null,
         visionPromise: null,
         textPromise: null,
@@ -347,11 +385,11 @@ export function createClipWeb({
     return runtime;
   }
 
-  function bootAssetsList() {
+  function bootAssetsList(activeOrt) {
     const list = [
-      { key: "ortMjs", url: ortAssetUrl(ortFiles.mjs), spec: ortFiles.mjs },
-      { key: "wasmMjs", url: ortAssetUrl(ortFiles.wasmMjs), spec: ortFiles.wasmMjs },
-      { key: "wasm", url: ortAssetUrl(ortFiles.wasm), spec: ortFiles.wasm },
+      { key: "ortMjs", url: ortAssetUrl(activeOrt.mjs), spec: activeOrt.mjs },
+      { key: "wasmMjs", url: ortAssetUrl(activeOrt.wasmMjs), spec: activeOrt.wasmMjs },
+      { key: "wasm", url: ortAssetUrl(activeOrt.wasm), spec: activeOrt.wasm },
     ];
     if (!workerUrl) {
       list.push({ key: "worker", url: workerAssetUrl(), spec: workerFile });
@@ -364,14 +402,19 @@ export function createClipWeb({
 
     const myGen = generation;
     const bootSignal = rt.runController.signal;
-    const bootItems = bootAssetsList();
-    const allItems = [...bootItems, ...extraItems];
-    const total = allItems.reduce((n, item) => n + item.spec.bytes, 0);
 
     rt.loadingCount += 1;
     clearIdleTimer();
     const p = (async () => {
       try {
+        const useWebGpu = await resolveUseWebGpu();
+        throwIfAborted(bootSignal);
+        if (myGen !== generation || rt !== runtime) throw rt.fatalError || abortError();
+        rt.useWebGpu = useWebGpu;
+        const bootItems = bootAssetsList(ortFilesFor(useWebGpu));
+        const allItems = [...bootItems, ...extraItems];
+        const total = allItems.reduce((n, item) => n + item.spec.bytes, 0);
+
         let done = 0;
         const loaded = {};
         emitProgress(rt, phase, 0, total);
@@ -411,6 +454,7 @@ export function createClipWeb({
         await rpc(rt, { type: "init-ort", ortUrl, wasmMjsUrl, wasmUrl }, undefined, bootSignal);
         return { done, total };
       } catch (error) {
+        markStartError(error);
         if (rt === runtime) terminateRuntime(error);
         throw error;
       } finally {
@@ -457,10 +501,11 @@ export function createClipWeb({
           const visionBuf = await loadVerified(visionItem.url, visionItem.spec, runSignal, onBytes);
           emitProgress(rt, "vision", baseDone + visionItem.spec.bytes, total);
 
-          const reply = await rpc(rt, { type: "init-vision", vision: visionBuf, preferWebGpu: visionWebGpu }, [visionBuf], runSignal);
+          const reply = await rpc(rt, { type: "init-vision", vision: visionBuf, preferWebGpu: Boolean(rt.useWebGpu) }, [visionBuf], runSignal);
           rt.visionBackend = reply.backend || null;
           rt.visionReady = true;
         } catch (error) {
+          markStartError(error);
           if (rt === runtime) rt.visionPromise = null;
           throw error;
         } finally {
@@ -528,6 +573,7 @@ export function createClipWeb({
           rt.textBackend = reply.backend || null;
           rt.textReady = true;
         } catch (error) {
+          markStartError(error);
           if (rt === runtime) rt.textPromise = null;
           throw error;
         } finally {

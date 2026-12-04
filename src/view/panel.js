@@ -19,6 +19,8 @@ import { timeAgo } from "../model/changes.js";
 import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normalizeSort, SORTS, sortLabel } from "../model/search-sort.js";
 import { minimapSvg } from "./minimap-svg.js";
 import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBrowse } from "../model/filter-browse.js";
+import { DEPOT_BUILD } from "../host/build-flavor.js";
+import { splitImageQuery } from "../model/image-search.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -28,6 +30,13 @@ const LIMIT = 40;
 // Semantic search waits for a pause in typing; keyword results never wait for it.
 export const SEMANTIC_PAUSE_MS = 300;
 export const SEMANTIC_HINT = "Turn on Roam's semantic search: Settings → Graph → Semantic search";
+export const IMAGE_VECTORS_HINT = "Search pictures by what they show: Settings → Plexus Diagram";
+
+function knownSize(item) {
+  const w = Number(item?.w);
+  const h = Number(item?.h);
+  return w > 0 && h > 0 ? { w, h } : null;
+}
 
 export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width, encThumbs = null } = {}) {
   const listeners = [];
@@ -680,6 +689,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("data-string", string);
     if (card.semantic) {
       r.classList.add("pxd-panel__row--sem");
+      if (card.imgSemantic) {
+        r.dataset.imgSem = "1";
+        r.setAttribute("data-img-sem", "1");
+      }
       const sem = el("span", "pxd-panel__sem", r, "≈");
       sem.setAttribute("title", "Found by meaning");
       sem.setAttribute("aria-label", "Found by meaning");
@@ -733,10 +746,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       r.classList.add("pxd-panel__row--on");
       el("span", "pxd-panel__row-on", r, "on board");
     }
-    listenRow(r, "click", (event) => { event.stopPropagation(); on.addBeside?.(string); r.classList.add("pxd-panel__row--on"); });
+    const size = knownSize(card);
+    listenRow(r, "click", (event) => {
+      event.stopPropagation();
+      if (size) on.addBeside?.(string, size);
+      else on.addBeside?.(string);
+      r.classList.add("pxd-panel__row--on");
+    });
     listenRow(r, "dragstart", (event) => {
       try {
-        event.dataTransfer?.setData?.(CARD_MIME, string);
+        const cardPayload = size ? JSON.stringify({ string, w: size.w, h: size.h }) : string;
+        event.dataTransfer?.setData?.(CARD_MIME, cardPayload);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       } catch { /* stub */ }
@@ -812,6 +832,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("data-part", part.blockId);
     r.dataset.kind = part.kind;
     const head = el("div", "pxd-panel__part-head", r);
+    if (part.semantic) {
+      r.classList.add("pxd-panel__row--sem");
+      r.dataset.imgSem = "1";
+      r.setAttribute("data-img-sem", "1");
+      const sem = el("span", "pxd-panel__sem", head, "≈");
+      sem.setAttribute("title", "Found by meaning");
+      sem.setAttribute("aria-label", "Found by meaning");
+    }
     el("span", `pxd-panel__badge pxd-panel__badge--${part.kind}`, head, PART_LABELS[part.kind] || part.kind);
     el("span", "pxd-panel__row-label", head, `p. ${part.page} · ${part.docTitle || "PDF"}`);
     const chip = el("button", "pxd-panel__page-chip", head, `p. ${part.page}`);
@@ -851,10 +879,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     paletteDots(r, part.palette);
     if (part.kind === "figure") likeButton(head, part.key, `Figure p. ${part.page}`);
+    const figSize = part.kind === "figure" ? knownSize(part) : null;
     const payload = {
       sha256: part.sha256, engine: part.engine || "builtin", optsHash: part.optsHash || "", ids: [part.blockId],
       pdfUid: part.pdfUid || "", pdfBlockUid: part.pdfUid || "",
       kind: part.kind === "table" || part.kind === "figure" || part.kind === "formula" ? part.kind : "blocks",
+      ...(figSize ? figSize : {}),
     };
     const textHit = part.kind !== "figure";
     if (textHit) r.setAttribute("title", PDF_TEXT_OPEN_TIP);
@@ -906,6 +936,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const thumb = img.thumb || url || base.thumb || "";
     const text = img.name || base.text;
     const count = Number(img.count) > 1 ? Math.floor(Number(img.count)) : 0;
+    const size = knownSize(img);
     return {
       ...base,
       kind: "image",
@@ -913,6 +944,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       ...(url ? { url } : {}),
       ...(thumb ? { thumb } : {}),
       ...(count > 1 ? { count } : {}),
+      ...(size ? size : {}),
+      ...(img.semantic ? { semantic: true, imgSemantic: true } : {}),
       palette: img.palette,
       likeKey: img.key,
       likeName: imageName(img),
@@ -987,7 +1020,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // Semantic hits below the keyword rows, deduped against them, each marked ≈.
   const paintSemantic = (id, cards, keywordCards) => {
     if (id !== queryId) return;
-    for (const n of [...results.querySelectorAll(".pxd-panel__row--sem, .pxd-panel__sem-head")]) { releaseRowThumb(n); n.remove(); }
+    for (const n of [...results.querySelectorAll(".pxd-panel__row--sem, .pxd-panel__sem-head")]) {
+      if (n.dataset?.imgSem || n.getAttribute?.("data-img-sem")) continue;
+      releaseRowThumb(n);
+      n.remove();
+    }
     const extra = mergeSemantic(keywordCards, cards, LIMIT);
     results.dataset.semCount = String(extra.length);
     results.setAttribute("data-sem-count", String(extra.length));
@@ -996,6 +1033,40 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     el("div", "pxd-panel__sem-head", results, "By meaning");
     extra.forEach((c) => row(results, c));
     wantNames(extra, { front: true });
+  };
+  let imgMeaningAbort = null;
+  let imgHintShown = false;
+  const paintImageMeaning = (id, items, needle, literalKeys, hadImgGroup) => {
+    if (id !== queryId) return;
+    const list = Array.isArray(items) ? items : (Array.isArray(items?.rows) ? items.rows : []);
+    const seen = new Set(literalKeys || []);
+    const fresh = [];
+    for (const item of list) {
+      const key = item?.key || item?.url || item?.blockId || "";
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      fresh.push(item);
+    }
+    if (!fresh.length) return;
+    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) {
+      if (n.classList?.contains?.("pxd-panel__hint")) continue;
+      n.remove();
+    }
+    const anchor = results.querySelector(".pxd-panel__show-more, .pxd-panel__sem-head");
+    const place = (node) => {
+      if (anchor && anchor.parentNode === results) results.insertBefore(node, anchor);
+      return node;
+    };
+    if (!hadImgGroup) {
+      const head = el("div", "pxd-panel__group", results, "Images");
+      place(head);
+    }
+    for (const item of fresh) {
+      const node = item.kind === "figure"
+        ? partRow(results, { ...item, semantic: true }, needle)
+        : row(results, imageRowCard({ ...item, semantic: true }));
+      place(node);
+    }
   };
   // Parsed PDFs / PDFs with highlights apply to Meaning rows too: the host keeps only the PDF rows that pass.
   const scheduleSemantic = (id, filter, keywordCards, parsedUrls = null) => {
@@ -1062,6 +1133,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (results.dataset.browse) { delete results.dataset.browse; results.removeAttribute?.("data-browse"); }
     semTimer?.();
     semTimer = null;
+    try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
+    imgMeaningAbort = null;
     if (!quiet || like || related) clearResults();
     if (like) { await runSimilar(id); return; }
     if (related) { await runRelated(id); return; }
@@ -1165,7 +1238,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const imgQuery = { text: needle, images: runImg, figures: runFig, pages: filter.pages };
       if (normFilter.tag) imgQuery.tag = normFilter.tag;
       if (normFilter.days) imgQuery.days = normFilter.days;
-      try { found = (await Promise.resolve(on.searchImages(imgQuery, LIMIT))) || found; } catch { /* keep none */ }
+      const imgAc = typeof AbortController === "function" ? new AbortController() : null;
+      imgMeaningAbort = imgAc;
+      try { found = (await Promise.resolve(on.searchImages(imgQuery, LIMIT, imgAc ? { signal: imgAc.signal } : undefined))) || found; } catch { /* keep none */ }
       if (id !== queryId) return;
     }
     let pdfHits = [];
@@ -1208,11 +1283,27 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       textParts.forEach((part) => partRow(results, part, needle));
       pdfHits.forEach((hit) => pdfTextRow(results, hit));
     }
-    if (images.length || figureParts.length || figures.length) {
+    const hasImgRows = Boolean(images.length || figureParts.length || figures.length);
+    const literalImgKeys = new Set();
+    if (hasImgRows) {
       group("Images");
-      images.forEach((img) => row(results, imageRowCard(img)));
-      figureParts.forEach((part) => partRow(results, part, needle));
-      figures.forEach((part) => partRow(results, part, needle));
+      images.forEach((img) => {
+        if (img?.key || img?.url) literalImgKeys.add(img.key || img.url);
+        row(results, imageRowCard(img));
+      });
+      figureParts.forEach((part) => {
+        if (part?.key || part?.blockId) literalImgKeys.add(part.key || part.blockId);
+        partRow(results, part, needle);
+      });
+      figures.forEach((part) => {
+        if (part?.key || part?.blockId) literalImgKeys.add(part.key || part.blockId);
+        partRow(results, part, needle);
+      });
+      if (!DEPOT_BUILD && !imgHintShown && typeof on.imageVectorsOn === "function" && !on.imageVectorsOn()
+        && splitImageQuery(needle).words.length > 0) {
+        imgHintShown = true;
+        el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__img-hint", results, IMAGE_VECTORS_HINT);
+      }
     }
     showMoreRow(pack);
     results.dataset.paintMs = String(Date.now() - started);
@@ -1220,6 +1311,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     // The whole PDF list is read only when PDFs are what the user filters for.
     wantNames(rows, { front: true, all: checked.has("pdf") && checked.size < ALL_TYPES.length });
     scheduleSemantic(id, filter, rows, parsedUrls);
+    if (found?.meaning && typeof found.meaning.then === "function") {
+      Promise.resolve(found.meaning).then((extra) => {
+        if (id !== queryId) return;
+        paintImageMeaning(id, extra, needle, literalImgKeys, hasImgRows);
+      }, () => {});
+    }
   };
 
   // The local parse store's PDF urls (Parsed PDFs). Null when the board does not say.
@@ -1626,8 +1723,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     else if (journalNext.contains?.(t)) stepJournal(1);
   });
   listen(addAll, "click", () => {
-    const strings = relatedRows.map((r) => r.string).filter((s) => !on.isOnBoard?.(s));
-    if (strings.length) on.addMany?.(strings);
+    const entries = relatedRows
+      .filter((r) => !on.isOnBoard?.(r.string))
+      .map((r) => {
+        const size = knownSize(r);
+        return size ? { string: r.string, w: size.w, h: size.h } : r.string;
+      });
+    if (entries.length) on.addMany?.(entries);
   });
 
   const loadRelated = async () => {
@@ -1991,6 +2093,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const api = {
     el: panel,
     open(which = tab) {
+      imgHintShown = false;
       paintMeaning();
       panel.style.display = "";
       root.setAttribute("data-pxd-panel-open", "");
@@ -2003,14 +2106,23 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     currentTab: () => tab,
     setIndexing(arg, extra) {
       const info = arg && typeof arg === "object" ? arg : { pending: arg, ...(extra && typeof extra === "object" ? extra : {}) };
-      const count = Math.max(0, Math.floor(Number(info.pending) || 0));
+      const count = Math.max(0, Math.floor(Number(info.pending) || 0))
+        + Math.max(0, Math.floor(Number(info.vectorPending) || 0));
       const failed = Math.max(0, Math.floor(Number(info.failed) || 0));
+      const dl = info.vectorDownload && Number(info.vectorDownload.total) > 0 ? info.vectorDownload : null;
+      const unavail = typeof info.vectorUnavailable === "string" ? info.vectorUnavailable.trim() : "";
       const bits = [];
+      if (dl) {
+        const loadedMb = Math.max(0, Math.round(Number(dl.loaded || 0) / 1_000_000));
+        const totalMb = Math.max(1, Math.round(Number(dl.total) / 1_000_000));
+        bits.push(`Getting picture model… ${loadedMb} / ${totalMb} MB`);
+      }
       if (count) bits.push(`Indexing ${count} ${count === 1 ? "image" : "images"}…`);
+      if (unavail) bits.push("Picture model unavailable");
       if (failed) bits.push(`${failed} unreadable`);
       indexNote.textContent = bits.join(" · ");
       indexNote.style.display = bits.length ? "" : "none";
-      const tip = failedTitle(failed, info.failedByStage);
+      const tip = [unavail, failedTitle(failed, info.failedByStage)].filter(Boolean).join(" · ");
       if (tip) indexNote.setAttribute("title", tip);
       else indexNote.removeAttribute("title");
     },
@@ -2067,6 +2179,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // A quiet re-search waiting for a name or a refresh has nothing to show on a hidden panel.
       refreshTimer?.();
       refreshTimer = null;
+      try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
+      imgMeaningAbort = null;
       clearThumbRows();
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
@@ -2112,6 +2226,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       debounce?.();
       semTimer?.();
       underTimer?.();
+      try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
+      imgMeaningAbort = null;
       queryId += 1;
       journalId += 1;
       clearThumbRows();

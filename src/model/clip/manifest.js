@@ -33,6 +33,20 @@ export const CLIP_LICENCE = Object.freeze({
   note: "Apple MobileCLIP-S0 weights redistributed in ONNX format at Xenova/mobileclip_s0 (downloaded at run time; not hosted in this repository). onnxruntime-web 1.30.0 is MIT.",
 });
 
+export const ORT_ASYNCIFY_FILES = Object.freeze({
+  mjs: ORT_FILES.mjs,
+  wasmMjs: Object.freeze({
+    file: "ort-wasm-simd-threaded.asyncify.mjs",
+    sha256: "3d1c85995364bb643302fc6fd877a0c3ba5ae72401815e0f24828a53d9191e28",
+    bytes: 53057,
+  }),
+  wasm: Object.freeze({
+    file: "ort-wasm-simd-threaded.asyncify.wasm",
+    sha256: "39f9f0894d478800487ed9f7dbe92618498db320cf55c8e3d89adff8dce658da",
+    bytes: 26781914,
+  }),
+});
+
 export const CLIP_FILES = Object.freeze({
   vision: Object.freeze({
     file: "vision_model.onnx",

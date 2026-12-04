@@ -24,9 +24,12 @@ export const PIECES = {
   "parse": [
     "src/model/parse/",
     "src/model/ocr/",
+    "src/model/clip/",
     "src/host/ocr-web.js",
     "src/host/ocr-ort.js",
     "src/host/device-ocr.js",
+    "src/host/clip-web.js",
+    "src/host/image-vectors.js",
     "src/host/cloud-parse.js",
     "src/host/anydoc.js",
     "src/model/anydoc-to-parse.js",

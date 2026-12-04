@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CLIP_FILES } from "../../src/model/clip/manifest.js";
+import { CLIP_FILES, ORT_ASYNCIFY_FILES, ORT_BASE, joinUrl } from "../../src/model/clip/manifest.js";
 
 const thisFile = fileURLToPath(import.meta.url);
 
@@ -34,10 +34,19 @@ async function existingValid(path, spec) {
   }
 }
 
-export async function fetchClipModels({ dir = defaultModelsDir(), verify = true, log = (s) => process.stdout.write(`${s}\n`) } = {}) {
+export async function fetchClipModels({ dir = defaultModelsDir(), verify = true, includeOrt = true, log = (s) => process.stdout.write(`${s}\n`) } = {}) {
   await mkdir(dir, { recursive: true });
   const results = {};
-  for (const [name, spec] of Object.entries(CLIP_FILES)) {
+  const entries = [
+    ...Object.entries(CLIP_FILES).map(([name, spec]) => [name, spec]),
+    ...(includeOrt
+      ? [
+          ["ortAsyncifyMjs", { ...ORT_ASYNCIFY_FILES.wasmMjs, url: joinUrl(ORT_BASE, ORT_ASYNCIFY_FILES.wasmMjs.file) }],
+          ["ortAsyncifyWasm", { ...ORT_ASYNCIFY_FILES.wasm, url: joinUrl(ORT_BASE, ORT_ASYNCIFY_FILES.wasm.file) }],
+        ]
+      : []),
+  ];
+  for (const [name, spec] of entries) {
     const outPath = resolve(dir, spec.file);
     const hit = await existingValid(outPath, spec);
     if (hit) {

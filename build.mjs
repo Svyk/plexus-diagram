@@ -35,7 +35,7 @@ const anydocWasmExternal = {
 const depotSwaps = {
   name: "depot-swaps",
   setup(build) {
-    build.onResolve({ filter: /\/(anydoc|device-ocr|build-flavor|lexicon-cache|piece-loader)\.js$/ }, async (args) => {
+    build.onResolve({ filter: /\/(anydoc|device-ocr|clip-web|build-flavor|lexicon-cache|piece-loader)\.js$/ }, async (args) => {
       if (!args.importer) return undefined;
       const importer = args.importer.split("\\").join("/");
       if (!importer.includes("/src/") || importer.includes("/src/host/depot/")) return undefined;

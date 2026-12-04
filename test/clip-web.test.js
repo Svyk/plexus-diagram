@@ -1051,3 +1051,62 @@ test("Part 0H: transparent PNG with dark line composites onto white and matches 
     globalThis.OffscreenCanvas = prevCanvas;
   }
 });
+
+test("Section 0: chooses asyncify ORT pair and WebGPU vision when adapter exists, jsep + WASM otherwise, and cached() matches active path", async (t) => {
+  const ortAsyncify = {
+    mjs: ASSETS.ort.mjs,
+    wasmMjs: spec("ort-asyncify.mjs", "export const asyncifyGlue = 1;"),
+    wasm: spec("ort-asyncify.wasm", "\0asm-fake-asyncify-wasm-binary-longer"),
+  };
+  const filesBoth = { ...ASSETS, ortAsyncify };
+  const mapBoth = urlMap({
+    [`${ORT}${ortAsyncify.wasmMjs.file}`]: ortAsyncify.wasmMjs.text,
+    [`${ORT}${ortAsyncify.wasm.file}`]: ortAsyncify.wasm.text,
+  });
+
+  // 1. With WebGPU adapter: loads asyncify pair, prefers WebGPU for vision and WASM for text
+  const gpuFetched = [];
+  const gpuWorkers = makeFakeWorkers({ visionBackend: "webgpu", textBackend: "wasm" });
+  const clipGpu = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: filesBoth,
+    caches: makeCache().caches,
+    fetch: makeFakeFetch(mapBoth, { log: gpuFetched }).fetch,
+    createWorker: gpuWorkers.createWorker, ...makeBlobs(),
+    gpu: { requestAdapter: async () => ({ name: "fake-adapter" }) },
+  });
+  t.after(() => clipGpu.dispose());
+
+  const gpuCachedBefore = await clipGpu.cached();
+  assert.equal(gpuCachedBefore.files.ortWasm.bytes, ortAsyncify.wasm.bytes);
+  await clipGpu.embedImage(new Blob(["img"]));
+  await clipGpu.embedText("cat");
+  assert.ok(gpuFetched.includes(`${ORT}${ortAsyncify.wasm.file}`));
+  assert.equal(gpuFetched.includes(`${ORT}${ASSETS.ort.wasm.file}`), false);
+  const gpuInitVision = gpuWorkers.made[0].posted.find((m) => m.type === "init-vision");
+  const gpuInitText = gpuWorkers.made[0].posted.find((m) => m.type === "init-text");
+  assert.equal(gpuInitVision.preferWebGpu, true);
+  assert.equal(gpuInitText.preferWebGpu, false);
+
+  // 2. Without WebGPU adapter: loads jsep pair, prefers WASM for both
+  const wasmFetched = [];
+  const wasmWorkers = makeFakeWorkers({ visionBackend: "wasm", textBackend: "wasm" });
+  const clipWasm = createClipWeb({
+    assetBase: BASE, ortBase: ORT, files: filesBoth,
+    caches: makeCache().caches,
+    fetch: makeFakeFetch(mapBoth, { log: wasmFetched }).fetch,
+    createWorker: wasmWorkers.createWorker, ...makeBlobs(),
+    gpu: { requestAdapter: async () => null },
+  });
+  t.after(() => clipWasm.dispose());
+
+  const wasmCachedBefore = await clipWasm.cached();
+  assert.equal(wasmCachedBefore.files.ortWasm.bytes, ASSETS.ort.wasm.bytes);
+  await clipWasm.embedImage(new Blob(["img"]));
+  await clipWasm.embedText("cat");
+  assert.ok(wasmFetched.includes(`${ORT}${ASSETS.ort.wasm.file}`));
+  assert.equal(wasmFetched.includes(`${ORT}${ortAsyncify.wasm.file}`), false);
+  const wasmInitVision = wasmWorkers.made[0].posted.find((m) => m.type === "init-vision");
+  const wasmInitText = wasmWorkers.made[0].posted.find((m) => m.type === "init-text");
+  assert.equal(wasmInitVision.preferWebGpu, false);
+  assert.equal(wasmInitText.preferWebGpu, false);
+});

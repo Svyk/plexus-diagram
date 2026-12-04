@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createEncThumbCache } from "../src/host/enc-thumbs.js";
-import { createPanel } from "../src/view/panel.js";
+import { parseDropPayload } from "../src/model/drop.js";
+import { imageCardHeight, normalizeStackEntry, stackCards } from "../src/model/image-aspect.js";
+import { CARD_MIME, IMAGE_VECTORS_HINT, createPanel } from "../src/view/panel.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -442,4 +444,202 @@ test("panel image rows show multi-image url/name, bare/link images, and block co
   assert.equal(q(rows[1], ".pxd-panel__thumb").getAttribute("src"), "https://x.test/bare.webp");
   assert.equal(q(rows[1], ".pxd-panel__row-text").textContent, "bare.webp ×3");
   assert.equal(q(rows[1], ".pxd-panel__row-count").textContent, " ×3");
+});
+
+test("WO-2b Section 3: panel footer shows model download progress, pending vector counts, and unavailable reason in title", (t) => {
+  const f = setup({ on: { searchImages: async () => ({ images: [], figures: [] }) } });
+  t.after(f.restore);
+  const note = q(f.root, ".pxd-panel__index-note");
+
+  // Downloading model + pending vectors
+  f.panel.setIndexing({
+    pending: 2,
+    vectorPending: 5,
+    vectorDownload: { phase: "vision", loaded: 12_000_000, total: 45_000_000 },
+    failed: 0,
+  });
+  assert.equal(note.textContent, "Getting picture model… 12 / 45 MB · Indexing 7 images…");
+
+  // Model unavailable with reason in title
+  f.panel.setIndexing({
+    pending: 0,
+    vectorPending: 0,
+    vectorUnavailable: "sha256 mismatch for vision_model.onnx",
+    failed: 1,
+    failedByStage: { blocked: 1 },
+  });
+  assert.equal(note.textContent, "Picture model unavailable · 1 unreadable");
+  assert.match(note.getAttribute("title"), /sha256 mismatch for vision_model\.onnx/);
+  assert.match(note.getAttribute("title"), /1 blocked by the host site/);
+});
+
+test("WO-2b Section 4: literal image rows paint at once, meaning rows append with ≈ mark, and stale meaning results are dropped", async (t) => {
+  const pendingResolvers = [];
+  const signals = [];
+  const f = setup({
+    types: ["image", "figure"],
+    host: { librarySearch: () => ({ rows: [], queries: [] }) },
+    on: {
+      imageVectorsOn: () => true,
+      searchImages: async (query, _limit, opts) => {
+        signals.push(opts?.signal || null);
+        let resolveMeaning;
+        const meaning = new Promise((r) => { resolveMeaning = r; });
+        pendingResolvers.push({ query: query.text, resolve: resolveMeaning });
+        if (query.text === "cat") {
+          return {
+            images: [{ ...IMG, key: "lit-cat", name: "cat photo" }],
+            figures: [],
+            meaning,
+          };
+        }
+        return {
+          images: [{ ...IMG, key: "lit-dog", name: "dog photo" }],
+          figures: [],
+          meaning,
+        };
+      },
+    },
+  });
+  t.after(f.restore);
+
+  await search(f, "cat");
+  // Literal row paints immediately before meaning resolves
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row").length, 1);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--sem").length, 0);
+
+  // Resolve meaning with a duplicate of lit-cat plus a fresh image and a fresh PDF figure
+  pendingResolvers[0].resolve([
+    { ...IMG, key: "lit-cat", name: "cat photo", semantic: true },
+    { uid: "u2", key: "sem-cat", string: "![IMG_001](https://x.test/kitten.png)", name: "IMG_001", pageTitle: "Pets", palette: [], semantic: true },
+    { ...FIG, key: "sem-fig", semantic: true },
+  ]);
+  await tick(5);
+
+  const rows = f.root.querySelectorAll(".pxd-panel__row");
+  assert.equal(rows.length, 3, "duplicate lit-cat must not be added twice");
+  const semRows = f.root.querySelectorAll(".pxd-panel__row--sem");
+  assert.equal(semRows.length, 2);
+  assert.equal(q(semRows[0], ".pxd-panel__sem").textContent, "≈");
+  assert.equal(q(semRows[1], ".pxd-panel__sem").textContent, "≈");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__group").length, 1, "one Images group with no extra heading");
+
+  // Start a new query ("dog"), then resolve a stale meaning result from an earlier query -> dropped!
+  await search(f, "dog");
+  assert.equal(signals[0]?.aborted, true, "prior meaning query signal must abort on new query");
+  await search(f, "cat");
+  // Resolve the stale "dog" meaning promise now
+  pendingResolvers[1].resolve([
+    { uid: "u9", key: "stale-dog", string: "![stale](https://x.test/stale.png)", name: "stale", pageTitle: "Old", palette: [], semantic: true },
+  ]);
+  await tick(5);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--sem").length, 0, "stale meaning results must be dropped");
+});
+
+test("WO-2b Section 5b: panel image row with stored size lands with picture shape by click and drag; without size uses default", async (t) => {
+  const besideCalls = [];
+  const partCalls = [];
+  const f = setup({
+    types: ["image", "figure"],
+    host: { librarySearch: () => ({ rows: [], queries: [] }) },
+    on: {
+      addBeside: (entry, meta) => besideCalls.push([entry, meta]),
+      addPart: (payload) => partCalls.push(payload),
+      searchImages: async () => ({
+        images: [
+          { uid: "u1", key: "k1", string: "![tall](https://x.test/tall.png)", name: "tall", pageTitle: "P", palette: [], w: 400, h: 600 },
+          { uid: "u2", key: "k2", string: "![plain](https://x.test/plain.png)", name: "plain", pageTitle: "P", palette: [] },
+        ],
+        figures: [
+          { ...FIG, key: "f1", w: 800, h: 400 },
+        ],
+      }),
+    },
+  });
+  t.after(f.restore);
+
+  await search(f, "");
+  const imgRows = f.root.querySelectorAll(".pxd-panel__row--image");
+  assert.equal(imgRows.length, 2);
+
+  // 1. Click sized image row -> passes (string, { w, h }) -> stacks to tall picture shape
+  f.stub.dispatch(imgRows[0], "click");
+  assert.deepEqual(besideCalls[0], ["((u1))", { w: 400, h: 600 }]);
+  const readBlock = (uid) => (uid === "u1" ? "![tall](https://x.test/tall.png)" : "![plain](https://x.test/plain.png)");
+  const placedClick = stackCards([normalizeStackEntry(besideCalls[0][0], besideCalls[0][1])], {
+    startX: 0, startY: 0, cardW: 280, defaultH: 160, readBlock,
+  });
+  assert.equal(placedClick[0].h, imageCardHeight(400, 600, 280));
+  assert.equal(placedClick[0].h, 403);
+
+  // 2. Drag sized image row -> CARD_MIME carries JSON { string, w, h } -> parseDropPayload restores w, h
+  const dragMap1 = {};
+  f.stub.dispatch(imgRows[0], "dragstart", { dataTransfer: { setData: (k, v) => { dragMap1[k] = v; } } });
+  const parsedDrag1 = parseDropPayload({ getData: (k) => dragMap1[k] || "", types: Object.keys(dragMap1) });
+  assert.equal(parsedDrag1[0].string, "((u1))");
+  assert.equal(parsedDrag1[0].w, 400);
+  assert.equal(parsedDrag1[0].h, 600);
+  const placedDrag = stackCards([normalizeStackEntry(parsedDrag1[0])], {
+    startX: 0, startY: 0, cardW: 280, defaultH: 160, readBlock,
+  });
+  assert.equal(placedDrag[0].h, 403);
+
+  // 3. Click and drag unsized image row -> plain string -> default height 160
+  f.stub.dispatch(imgRows[1], "click");
+  assert.deepEqual(besideCalls[1], ["((u2))", undefined]);
+  const placedDefault = stackCards([normalizeStackEntry(besideCalls[1][0], besideCalls[1][1])], {
+    startX: 0, startY: 0, cardW: 280, defaultH: 160, readBlock,
+  });
+  assert.equal(placedDefault[0].h, undefined);
+
+  const dragMap2 = {};
+  f.stub.dispatch(imgRows[1], "dragstart", { dataTransfer: { setData: (k, v) => { dragMap2[k] = v; } } });
+  assert.equal(dragMap2[CARD_MIME], "((u2))");
+
+  // 4. PDF figure row carries w and h on its payload
+  const figRow = f.root.querySelector(".pxd-panel__row--part");
+  f.stub.dispatch(figRow, "click");
+  assert.equal(partCalls[0].w, 800);
+  assert.equal(partCalls[0].h, 400);
+});
+
+test("WO-2b Section 6: quiet hint shows once per panel opening when image-vectors is off and word search gets rows", async (t) => {
+  let vecOn = false;
+  const f = setup({
+    types: ["image"],
+    on: {
+      imageVectorsOn: () => vecOn,
+      searchImages: async () => ({ images: [IMG], figures: [] }),
+    },
+  });
+  t.after(f.restore);
+
+  f.panel.open("search");
+  // Colour-only query does not trigger hint
+  await search(f, "red");
+  assert.equal(q(f.root, ".pxd-panel__img-hint"), null);
+
+  // Word query with rows shows the hint once
+  await search(f, "chart");
+  const hint = q(f.root, ".pxd-panel__img-hint");
+  assert.ok(hint);
+  assert.equal(hint.textContent, IMAGE_VECTORS_HINT);
+  assert.ok(hint.classList.contains("pxd-panel__hint"));
+
+  // Second word query in same panel opening does not show it again
+  await search(f, "diagram");
+  assert.equal(q(f.root, ".pxd-panel__img-hint"), null);
+
+  // Closing and reopening allows the hint once again
+  f.panel.close();
+  f.panel.open("search");
+  await search(f, "diagram");
+  assert.ok(q(f.root, ".pxd-panel__img-hint"));
+
+  // When setting is on, never shows the hint
+  vecOn = true;
+  f.panel.close();
+  f.panel.open("search");
+  await search(f, "diagram");
+  assert.equal(q(f.root, ".pxd-panel__img-hint"), null);
 });

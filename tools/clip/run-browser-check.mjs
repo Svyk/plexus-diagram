@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Serves tools/clip/browser-check.html and runs it in headless Chrome with real CDN + Hugging Face downloads.
 // Usage:
-//   node tools/clip/run-browser-check.mjs [--serve-only] [--text-webgpu] [--vision-wasm] [--profile <dir>]
+//   node tools/clip/run-browser-check.mjs [--serve-only] [--compare] [--text-webgpu] [--vision-wasm] [--profile <dir>]
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -43,6 +43,7 @@ function readArg(flag) {
 }
 
 const serveOnly = process.argv.includes("--serve-only");
+const compare = process.argv.includes("--compare");
 const textWebGpu = process.argv.includes("--text-webgpu");
 const visionWasm = process.argv.includes("--vision-wasm");
 const explicitProfile = readArg("--profile");
@@ -94,6 +95,7 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(explicitPort, "127.0.0.1", r));
 const { port } = server.address();
 const query = new URLSearchParams();
+if (compare) query.set("compare", "1");
 if (textWebGpu) query.set("textWebGpu", "1");
 if (visionWasm) query.set("visionWebGpu", "0");
 const qs = query.toString() ? `?${query}` : "";

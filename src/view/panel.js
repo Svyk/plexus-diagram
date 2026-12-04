@@ -730,7 +730,6 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     toggleIcon: gridIcon,
     loadEncryptedThumb,
     releaseRowThumb,
-    listen,
     defaultWidth: PANEL_WIDTH_DEFAULT,
   });
 

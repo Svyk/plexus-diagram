@@ -712,3 +712,47 @@ test("grid CSS sizes text items by themselves, hides the broken image, and keeps
   assert.match(css, /\.pxd-panel__row--broken::after\s*\{[^}]*content:\s*attr\(data-grid-name\)[^}]*font-size:\s*11px[^}]*var\(--pxd-muted\)/);
   assert.match(css, /\.pxd-panel__row--small \.pxd-panel__thumb\s*\{[^}]*object-fit:\s*scale-down/);
 });
+
+test("the error listener exists only while the grid is active", async (t) => {
+  let empty = false;
+  const f = setup({ types: ["image"], on: { searchImages: async () => ({ images: empty ? [] : [BIG_PIC], figures: [] }) } });
+  t.after(f.restore);
+  const n = () => f.results.listeners.get("error")?.size || 0;
+  assert.equal(n(), 0, "none before any picture row");
+  await search(f, "pic");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(n(), 1);
+  const btn = q(f.root, ".pxd-panel__grid-btn");
+  f.stub.dispatch(btn, "click");
+  assert.equal(n(), 0, "none in list mode");
+  f.stub.dispatch(btn, "click");
+  assert.equal(n(), 1, "toggle off and on leaves exactly one");
+  empty = true;
+  await search(f, "nothing");
+  assert.equal(n(), 0, "none after clearResults");
+  empty = false;
+  await search(f, "pic");
+  assert.equal(n(), 1);
+  f.panel.dispose();
+  assert.equal(n(), 0, "none after dispose");
+});
+
+test("a picture that already failed is marked broken when the grid is entered", async (t) => {
+  const f = setup({
+    types: ["image"],
+    storageInit: { [GRID_STORAGE_KEY]: "0" },
+    on: { searchImages: async () => ({ images: [SMALL_PIC, BIG_PIC, IMG_WIDE], figures: [] }) },
+  });
+  t.after(f.restore);
+  await search(f, "pic");
+  const [a, b, c] = f.results.querySelectorAll(".pxd-panel__row--image");
+  Object.assign(a.querySelector(".pxd-panel__thumb"), { complete: true, naturalWidth: 0 });
+  Object.assign(b.querySelector(".pxd-panel__thumb"), { complete: true, naturalWidth: 100 });
+  Object.assign(c.querySelector(".pxd-panel__thumb"), { complete: false, naturalWidth: 0 });
+  f.stub.dispatch(q(f.root, ".pxd-panel__grid-btn"), "click");
+  assert.equal(f.results.classList.contains(GRID_CLASS), true);
+  assert.equal(a.classList.contains(BROKEN_CLASS), true);
+  assert.equal(a.getAttribute("data-grid-name"), "Small");
+  assert.equal(b.classList.contains(BROKEN_CLASS), false);
+  assert.equal(c.classList.contains(BROKEN_CLASS), false);
+});

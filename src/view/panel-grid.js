@@ -91,7 +91,6 @@ export function createPanelGrid({
   toggleIcon,
   loadEncryptedThumb,
   releaseRowThumb,
-  listen = null,
   defaultWidth = 340,
 } = {}) {
   let pref = loadGridPref(doc);
@@ -192,6 +191,10 @@ export function createPanelGrid({
     rowEl.style.gridRowEnd = `span ${span}`;
     rowEl.classList.toggle(SQUARE_CLASS, !size);
     paintSmall(info);
+    if (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0) {
+      rowEl.classList.add(BROKEN_CLASS);
+      rowEl.setAttribute("data-grid-name", info.label);
+    }
     img.removeAttribute("width");
     img.removeAttribute("height");
     if (title) rowEl.setAttribute("title", title);
@@ -217,6 +220,7 @@ export function createPanelGrid({
     if (gridActive || !canGrid() || !pref) return;
     gridActive = true;
     results.classList.add(GRID_CLASS);
+    addErrorListener();
     measureLayout();
     const obs = ensureObserver();
     for (const info of rowInfo.values()) applyTileToDom(info, obs);
@@ -229,6 +233,7 @@ export function createPanelGrid({
       return;
     }
     gridActive = false;
+    removeErrorListener();
     disconnectObserver({ restore });
     results.classList.remove(GRID_CLASS);
     results.style.removeProperty?.("--pxd-grid-cols");
@@ -332,8 +337,18 @@ export function createPanelGrid({
     rowEl.classList.add(BROKEN_CLASS);
     rowEl.setAttribute("data-grid-name", info.label);
   };
-  if (typeof listen === "function") listen(results, "error", onImageError, true);
-  else results.addEventListener?.("error", onImageError, true);
+
+  let errorOn = false;
+  const addErrorListener = () => {
+    if (errorOn) return;
+    errorOn = true;
+    results.addEventListener("error", onImageError, true);
+  };
+  const removeErrorListener = () => {
+    if (!errorOn) return;
+    errorOn = false;
+    results.removeEventListener("error", onImageError, true);
+  };
 
   const clear = () => {
     disconnectObserver({ restore: false });
@@ -345,6 +360,7 @@ export function createPanelGrid({
     imageCount = 0;
     otherCount = 0;
     gridActive = false;
+    removeErrorListener();
     cachedWidth = 0;
     results.classList.remove(GRID_CLASS);
     results.style.removeProperty?.("--pxd-grid-cols");

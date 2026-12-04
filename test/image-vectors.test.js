@@ -1210,10 +1210,15 @@ test("WO-10a R9 + L6 + R12: pages applies only to figures, failed records stay o
 
   // R12: meaningPrompt keeps colour words and strips #tag, #[[tag]], -word, -"phrase", page ranges.
   assert.equal(meaningPrompt("black cat"), "black cat");
-  assert.equal(meaningPrompt("#lab red car -toy p. 2-4"), "red car");
-  assert.equal(meaningPrompt('#[[My Tag]] blue bird -"bad wolf" pages 3-8'), "blue bird");
-  assert.equal(meaningPrompt("orange tree 4-6"), "orange tree");
+  assert.equal(meaningPrompt("#lab red car -toy p. 2-4"), "red car p. 2-4");
+  assert.equal(meaningPrompt('#[[My Tag]] blue bird -"bad wolf" pages 3-8'), "blue bird pages 3-8");
+  assert.equal(meaningPrompt("orange tree 4-6"), "orange tree 4-6");
   assert.equal(meaningPrompt("chart 2024"), "chart 2024");
+  for (const t of ["p53 protein", "page 3 header", "growth 2019-2020", "step 3-4 diagram"]) {
+    assert.equal(meaningPrompt(t), t);
+  }
+  assert.equal(meaningPrompt("chart -draft"), "chart");
+  assert.equal(meaningPrompt('"bar chart" blue'), "bar chart blue");
   store.dispose();
 });
 
@@ -1269,4 +1274,47 @@ test("WO-10a R10: vectorJob skips when engine/store missing, versionchange trans
   store2.dispose();
   assert.equal(await store2.put("k-after", vecAt(0.5)), false);
   assert.equal(store2.has("k-after"), false);
+});
+
+test("WO-10d: store version() rises on every matrix change except a delete of an absent key", async () => {
+  const store = createImageVectorStore({ modelKey: CLIP_MODEL_INFO.key });
+  const v0 = store.version();
+  await store.put("a", vecWithCosine(0.3));
+  const v1 = store.version();
+  assert.ok(v1 > v0, "put of a new key");
+  await store.put("a", vecWithCosine(0.4));
+  const v2 = store.version();
+  assert.ok(v2 > v1, "put over an existing key");
+  await store.delete("a");
+  const v3 = store.version();
+  assert.ok(v3 > v2, "delete of a present key");
+  await store.delete("a");
+  assert.equal(store.version(), v3, "delete of an absent key");
+  store.dispose();
+});
+
+test("WO-10d: bias table rebuilds after delete plus put leaves the row count unchanged", async () => {
+  const store = createImageVectorStore({ modelKey: CLIP_MODEL_INFO.key });
+  const makeVec = (qPart, nPart) => {
+    const v = new Float32Array(CLIP_DIM);
+    v[0] = qPart;
+    v[1] = nPart;
+    v[2] = Math.sqrt(Math.max(0, 1 - qPart * qPart - nPart * nPart));
+    return v;
+  };
+  const qVec = makeVec(1, 0);
+  const neutralVec = meanVector([makeVec(0, 1), makeVec(0, 1)], CLIP_DIM);
+  await store.put("B", makeVec(0.05, 0.10));
+  await store.put("A", makeVec(0.21, 0.80));
+  const search = (keys) => searchImagesByMeaning(
+    keys.map((key) => ({ key, hay: key })),
+    new Map(),
+    { text: "bar chart", queryVector: qVec, neutralVector: neutralVec, vectors: store },
+  );
+  search(["A", "B"]);
+  await store.delete("A");
+  await store.put("C", makeVec(0.30, 0.10));
+  assert.equal(store.count(), 2);
+  assert.deepEqual(search(["B", "C"]).map((r) => r.key), ["C"]);
+  store.dispose();
 });

@@ -29,7 +29,7 @@ export function meaningPrompt(text) {
   const raw = String(text ?? "");
   if (!raw.trim()) return "";
   const kept = [];
-  const tokenRe = /-"[^"]*"|"([^"]*)"|#\[\[[^\]]*\]\]|\bp(?:ages?)?\.?\s*(?:\d+\s*[-\u2013]\s*\d*|\d+|[-\u2013]\s*\d+)\b|(\S+)/gi;
+  const tokenRe = /-"[^"]*"|"([^"]*)"|#\[\[[^\]]*\]\]|(\S+)/gi;
   for (const m of raw.matchAll(tokenRe)) {
     if (m[1] !== undefined) {
       const phrase = m[1].replace(/\s+/g, " ").trim();
@@ -40,7 +40,6 @@ export function meaningPrompt(text) {
     if (!tok) continue;
     if (tok.startsWith("#")) continue;
     if (tok.length > 1 && tok.startsWith("-")) continue;
-    if (/^\d+[-\u2013]\d*$/.test(tok)) continue;
     kept.push(tok);
   }
   return kept.join(" ");
@@ -104,7 +103,8 @@ const biasCache = new WeakMap();
 function getMatrixBiases(vectors, matrix, rowCount, dim, neutralVector) {
   if (!neutralVector || neutralVector.length !== dim || !rowCount) return null;
   let cached = biasCache.get(vectors);
-  if (cached && cached.count === rowCount && cached.dim === dim && cached.neutral === neutralVector) {
+  if (cached && cached.count === rowCount && cached.dim === dim && cached.neutral === neutralVector
+    && cached.version === vectors.version?.()) {
     return cached;
   }
   const biases = new Float32Array(rowCount);
@@ -120,6 +120,7 @@ function getMatrixBiases(vectors, matrix, rowCount, dim, neutralVector) {
     count: rowCount,
     dim,
     neutral: neutralVector,
+    version: vectors.version?.(),
     biases,
     meanBias: sum / rowCount,
   };

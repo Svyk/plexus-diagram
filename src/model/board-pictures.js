@@ -8,24 +8,7 @@ export const ROW_TOLERANCE = 24;
 const SKIP_KINDS = new Set(["section", "region", "region-ref", "drawing-ref", "pdf", "board", "page"]);
 const LONE_MD_IMG_RE = /^!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
 const LONE_MD_LINK_RE = /^\[([^\[\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
-
-// unify with library.js at merge
-export function isEncUrl(url) {
-  const raw = String(url ?? "").trim();
-  if (!raw) return false;
-  let path = "";
-  try {
-    path = new URL(raw).pathname || "";
-  } catch {
-    path = raw.split("#")[0].split("?")[0];
-  }
-  try { path = decodeURIComponent(path); } catch { /* keep raw */ }
-  return /\.enc$/i.test(path);
-}
-
-function stripEnc(name) {
-  return String(name ?? "").replace(/\.enc$/i, "").trim();
-}
+const HIGHLIGHT_TAG_RE = /#h\/[A-Za-z]+/g;
 
 function lonePicture(string) {
   const s = typeof string === "string" ? string.trim() : "";
@@ -36,15 +19,15 @@ function lonePicture(string) {
   let m = LONE_MD_IMG_RE.exec(s);
   if (m) {
     const alt = (m[1] || "").trim();
-    return { url: img.url, name: alt || stripEnc(img.name) || "Image" };
+    return { url: img.url, name: alt || img.name || "Image" };
   }
   m = LONE_MD_LINK_RE.exec(s);
   if (m) {
     const label = (m[1] || "").trim();
-    return { url: img.url, name: label || stripEnc(img.name) || "Image" };
+    return { url: img.url, name: label || img.name || "Image" };
   }
   if (s === img.url) {
-    return { url: img.url, name: stripEnc(img.name) || "Image" };
+    return { url: img.url, name: img.name || "Image" };
   }
   return null;
 }
@@ -53,7 +36,16 @@ export function pictureOf(item, resolve) {
   if (!item || typeof item !== "object") return null;
   if (item.type === "section" || SKIP_KINDS.has(item.kind)) return null;
   let raw = null;
-  if (item.kind === "block") {
+  if (item.kind === "highlight") {
+    if (item.highlight?.image !== true) return null;
+    const text = typeof item.highlight.text === "string" ? item.highlight.text.trim() : "";
+    if (text) {
+      raw = text.replace(HIGHLIGHT_TAG_RE, " ").trim();
+    } else if (item.target?.uid && typeof resolve === "function") {
+      try { raw = resolve(item.target.uid); } catch { raw = null; }
+      if (typeof raw === "string") raw = raw.replace(HIGHLIGHT_TAG_RE, " ").trim();
+    }
+  } else if (item.kind === "block") {
     const ref = item.target?.uid;
     if (!ref || typeof resolve !== "function") return null;
     try { raw = resolve(ref); } catch { raw = null; }

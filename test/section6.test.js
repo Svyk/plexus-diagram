@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { boardPictures } from "../src/model/board-pictures.js";
 import {
   ATTRIBUTE_TEMPLATE,
   backgroundImage,
@@ -7,9 +8,10 @@ import {
   cardTemplatePlan,
   commentCount,
   derivedGraph,
-  galleryGrid,
   cardLabel,
+  galleryAspect,
   galleryItems,
+  galleryLayout,
   graphLayout,
   highlightHits,
   parseCardDate,
@@ -33,19 +35,80 @@ const boardOf = (items, extra = {}) => ({
   edges: new Map((extra.edges || []).map((edge) => [edge.uid, edge])),
 });
 
-test("highlight marks and gallery grid", () => {
+test("highlight marks, gallery items (block refs + area highlights + boardPictures order), aspect fallback, and masonry layout", () => {
   assert.deepEqual(highlightHits("keep ^^this phrase^^ and ^^second^^"), ["this phrase", "second"]);
   assert.deepEqual(highlightHits("no marks"), []);
-  const board = boardOf([
-    { uid: "a", type: "card", kind: "image", title: "Shot", string: "![](https://example.com/a.png)" },
-    { uid: "b", type: "card", kind: "note", title: "Words", string: "plain" },
-    { uid: "c", type: "section", title: "Lane", string: "" },
+
+  const blocks = new Map([
+    ["refImg", "![Linked photo](https://example.com/linked.png)"],
+    ["refPlain", "just words"],
   ]);
-  const tiles = galleryGrid(galleryItems(board), { cols: 2, cell: 100, gap: 10 });
-  assert.equal(tiles.length, 1);
-  assert.equal(tiles[0].uid, "a");
-  assert.equal(tiles[0].x, 0);
-  assert.equal(tiles[0].src, "https://example.com/a.png");
+  const resolve = (uid) => blocks.get(uid) ?? null;
+  const board = boardOf([
+    { uid: "a", type: "card", kind: "image", title: "Shot", string: "![Shot](https://example.com/a.png)", x: 300, y: 100, w: 300, h: 150 },
+    { uid: "b", type: "card", kind: "block", title: "", string: "((refImg))", target: { kind: "block", uid: "refImg" }, x: 20, y: 110, w: 120, h: 240 },
+    { uid: "hlArea", type: "card", kind: "highlight", title: "", string: "((hl1))", target: { kind: "block", uid: "hl1" }, highlight: { type: "area", image: true, text: "![](https://example.com/area.png)", page: 3, color: "yellow", footer: "p. 3", note: "" }, x: 50, y: 400, w: 0, h: 0 },
+    { uid: "hlText", type: "card", kind: "highlight", title: "", string: "((hl2))", target: { kind: "block", uid: "hl2" }, highlight: { type: "text", image: false, text: "Quoted text", page: 1, color: "yellow", footer: "p. 1", note: "" }, x: 10, y: 10, w: 200, h: 80 },
+    { uid: "d", type: "card", kind: "note", title: "Words", string: "plain", x: 0, y: 0, w: 200, h: 80 },
+    { uid: "c", type: "section", title: "Lane", string: "", x: 0, y: 0, w: 500, h: 500 },
+  ]);
+  const rects = new Map([
+    ["a", { x: 300, y: 100, w: 300, h: 150 }],
+    ["b", { x: 20, y: 110, w: 120, h: 240 }],
+    ["hlArea", { x: 50, y: 400, w: 0, h: 0 }],
+  ]);
+  const sizes = new Map([
+    ["https://example.com/a.png", { w: 1600, h: 900 }],
+  ]);
+  const sizeOf = (url) => sizes.get(url) || null;
+
+  // Order matches boardPictures (b and a share row within 24 units, b is left of a; hlArea is below).
+  const expectedOrder = boardPictures(board, resolve, rects).map((p) => p.uid);
+  const items = galleryItems(board, resolve, { rectOf: rects, sizeOf });
+  assert.deepEqual(items.map((t) => t.uid), expectedOrder);
+  assert.deepEqual(items.map((t) => t.uid), ["b", "a", "hlArea"]);
+  assert.equal(items[0].url, "https://example.com/linked.png");
+  assert.equal(items[0].name, "Linked photo");
+  assert.equal(items[2].url, "https://example.com/area.png");
+
+  // Aspect fallback order: stored sizeOf > card board w/h > square (1).
+  assert.ok(Math.abs(items[1].aspect - 1600 / 900) < 1e-6, "stored index size wins over board rect");
+  assert.ok(Math.abs(items[0].aspect - 120 / 240) < 1e-6, "board card w/h used when not indexed");
+  assert.equal(items[2].aspect, 1, "falls back to square when neither stored size nor card size is known");
+  assert.equal(galleryAspect("https://example.com/x.png", { uid: "x" }), 1);
+
+  // Column count from body width: targets 220px + 12px gap, minimum 2 columns.
+  assert.equal(galleryLayout([], 300).cols, 2, "minimum 2 columns even on narrow body");
+  assert.equal(galleryLayout([], 452).cols, 2, "2 * 220 + 12 = 452 fits 2 cols");
+  assert.equal(galleryLayout([], 684).cols, 3, "3 * 220 + 2 * 12 = 684 fits 3 cols");
+  assert.equal(galleryLayout([], 916).cols, 4, "4 * 220 + 3 * 12 = 916 fits 4 cols");
+
+  // Shortest-column masonry placement, aspect preserved, exact total height.
+  const layout = galleryLayout([
+    { uid: "t1", aspect: 0.5 }, // tall: col 0 -> h = 440, colY[0] = 452
+    { uid: "t2", aspect: 2 },   // wide: col 1 -> h = 110, colY[1] = 122
+    { uid: "t3", aspect: 1 },   // square: goes to shortest (col 1) -> y = 122, h = 220, colY[1] = 354
+    { uid: "t4", aspect: 2 },   // wide: still shortest is col 1 (354 < 452) -> y = 354, h = 110, colY[1] = 476
+  ], 452);
+  assert.equal(layout.cols, 2);
+  assert.equal(layout.tiles.length, 4);
+  assert.equal(layout.tiles[0].x, 0);
+  assert.equal(layout.tiles[0].y, 0);
+  assert.equal(layout.tiles[0].w, 220);
+  assert.equal(layout.tiles[0].h, 440);
+  assert.equal(layout.tiles[1].x, 232);
+  assert.equal(layout.tiles[1].y, 0);
+  assert.equal(layout.tiles[1].h, 110);
+  assert.equal(layout.tiles[2].x, 232, "3rd tile goes to shortest column (col 1)");
+  assert.equal(layout.tiles[2].y, 122);
+  assert.equal(layout.tiles[2].h, 220);
+  assert.equal(layout.tiles[3].x, 232, "4th tile still goes to shortest column (col 1)");
+  assert.equal(layout.tiles[3].y, 354);
+  assert.equal(layout.tiles[3].h, 110);
+  assert.equal(layout.height, 464, "total height equals bottom of lowest tile (354 + 110), no trailing gap");
+  for (const tile of layout.tiles) {
+    assert.ok(Math.abs(tile.w / tile.h - tile.aspect) < 1e-6, "tile keeps its aspect");
+  }
 });
 
 test("calendar, timeline, and read-only graph", () => {

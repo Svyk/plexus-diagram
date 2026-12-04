@@ -7987,10 +7987,13 @@ function buildBoardView(onFail, {
     reportIndexStatus();
     void imgIndex?.resumeVectors?.({ force: true });
   };
-  if (doc.defaultView?.addEventListener) {
+  let onlineWired = false;
+  const ensureOnlineListener = () => {
+    if (onlineWired || disposed || !doc.defaultView?.addEventListener) return;
+    onlineWired = true;
     doc.defaultView.addEventListener("online", onWinOnline);
     listeners.push(() => { try { doc.defaultView?.removeEventListener?.("online", onWinOnline); } catch { /* gone */ } });
-  }
+  };
   const vectorStore = () => {
     if (DEPOT_BUILD) return null;
     if (!imgVecLease) {
@@ -8006,6 +8009,7 @@ function buildBoardView(onFail, {
   };
   const clipEngine = () => {
     if (DEPOT_BUILD) return null;
+    ensureOnlineListener();
     if (!imgClipLease) {
       const win = doc.defaultView;
       imgClipLease = acquireSharedClipEngine({
@@ -8159,6 +8163,7 @@ function buildBoardView(onFail, {
 
   const imageIndex = () => {
     if (!imgIndex) {
+      ensureOnlineListener();
       imgIndex = createImageIndex({
         indexedDB: doc.defaultView?.indexedDB,
         Image: doc.defaultView?.Image,

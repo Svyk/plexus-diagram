@@ -62,7 +62,7 @@ import { createTaskPopover } from "./task-popover.js";
 import { createTaskCompleter } from "./task-complete.js";
 import { placeNearAnchor } from "./avoid.js";
 import { neighborLayout } from "../model/neighbors.js";
-import { LINKED_CARD_MODES, linkedCardsMessage } from "../model/linked-cards.js";
+import { LINKED_CARD_MODES, clearRight, linkedCardsMessage } from "../model/linked-cards.js";
 import { isQueryString, queryResultLayout, queryResultUids } from "../model/query.js";
 import {
   alignRects,
@@ -5308,6 +5308,17 @@ function buildBoardView(onFail, {
     let x; let y;
     if (sel && r.get(sel.uid)) { const sr = r.get(sel.uid); x = sr.x + sr.w + 40; y = sr.y; }
     else { const c = screenToWorld(vp, { x: size.width / 2, y: size.height / 2 }); x = c.x - firstW / 2; y = c.y - firstH / 2; }
+    const avoid = [];
+    for (const it of b.items.values()) {
+      if (it.type === "section") continue;
+      const ir = r.get(it.uid);
+      if (ir) avoid.push(ir);
+    }
+    const minX = Math.min(...planned.map((c) => c.x));
+    const minY = Math.min(...planned.map((c) => c.y));
+    const maxR = Math.max(...planned.map((c) => c.x + (c.w ?? w)));
+    const maxB = Math.max(...planned.map((c) => c.y + (c.h ?? h)));
+    x += clearRight({ x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY }, avoid);
     void session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })));
   };
   const isOnBoard = (string) => {

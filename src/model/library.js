@@ -100,7 +100,9 @@ export function editedSince(edited, days, now = Date.now()) {
 }
 
 const PDF_BLOCK_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:/i;
-const IMAGE_RE = /!\[[^\]]*\]\([^)\s]+[^)]*\)/;
+const DIAGRAM_BLOCK_RE = /^\s*\{\{\s*(?:\[\[)?diagram(?:\]\])?(?:[\s:}]|$)/i;
+const CODE_SPAN_RE = /```[\s\S]*?(?:```|$)|``[\s\S]*?``|`[^`]*`/g;
+const IMAGE_RE = /!\[(?:\[\[[^\]]*\]\]|[^\[\]])*\]\(\s*(?:[^()\s`]|\([^()\s`]*\))+(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)/;
 const WEB_RE = /^(?:\[[^\]]*\]\(\s*https?:\/\/[^\s)]+\s*\)|https?:\/\/\S+)$/i;
 
 // What a block string is: region, pin, pdf, image, web link, or a plain block.
@@ -160,13 +162,13 @@ export function narrowLibrary(rows, filter, now = Date.now()) {
 }
 
 const PDF_URL_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:\s*(https?:\/\/[^\s}]+)/i;
-const IMAGE_PARTS_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)/;
+const IMAGE_PARTS_RE = /!\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)/;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\.enc)?$/i;
-const BLOCK_IMAGE_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)|\[([^\[\]]*)\]\(\s*([^)\s]+)[^)]*\)|((?:https?|file):\/\/[^\s)\]"'<>}]+)/gi;
+const BLOCK_IMAGE_RE = /!\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)|\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)|((?:https?|file):\/\/(?:[^\s()\]"'<>}`]|\([^\s()\]"'<>}`]*\))+)/gi;
 
 // Single datalog regex for listImageBlocks: markdown images, bare/linked http(s)/file image URLs, and slash-path image links.
 export const IMAGE_LIST_PATTERN =
-  "(?i)!\\[[^\\]]*\\]\\(|(?:https?|file)://[^\\s)\\]\"'<>}?#]+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;]|\\.(?:\\s|$)|$)|\\]\\(\\s*/[^\\s)?#]+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
+  "(?i)!\\[(?:\\[\\[[^\\]]*\\]\\]|[^\\[\\]])*\\]\\(|(?:https?|file)://(?:[^\\s()\\]\"'<>}?#`]|\\([^\\s()\\]\"'<>}?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;:!`]|\\.(?:[.,;:!?\\s)\\]\"'<>}`]|$)|$)|\\]\\(\\s*/(?:[^\\s()?#`]|\\([^\\s()?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
 
 export function localImagePath(url) {
   const raw = String(url ?? "").trim();
@@ -218,30 +220,35 @@ function urlFileName(url) {
   return (seg.split("/").filter(Boolean).pop() || "").trim().replace(/\.enc$/i, "");
 }
 
-// Every picture in a block string: ![alt](url), [label](image-url), or bare image URL. One entry per match.
-export function extractBlockImages(string, { pageTitle = "" } = {}) {
+function extractBlockImagesDetailed(string, { pageTitle = "" } = {}) {
   const s = String(string ?? "");
-  if (!s) return [];
+  if (!s || PDF_BLOCK_RE.test(s) || DIAGRAM_BLOCK_RE.test(s)) return [];
+  const cleaned = s.replace(CODE_SPAN_RE, " ");
   const fallback = String(pageTitle || "").trim() || "Image";
   const out = [];
-  for (const m of s.matchAll(BLOCK_IMAGE_RE)) {
+  for (const m of cleaned.matchAll(BLOCK_IMAGE_RE)) {
     if (m[2] !== undefined) {
       const url = m[2].trim();
       if (!url || !isListableImageUrl(url)) continue;
       const alt = (m[1] || "").trim();
-      out.push({ url, name: alt || urlFileName(url) || fallback });
+      out.push({ url, name: alt || urlFileName(url) || fallback, named: Boolean(alt) });
     } else if (m[4] !== undefined) {
       const url = m[4].trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const label = (m[3] || "").trim();
-      out.push({ url, name: label || urlFileName(url) || fallback });
+      out.push({ url, name: label || urlFileName(url) || fallback, named: Boolean(label) });
     } else if (m[5] !== undefined) {
       const url = m[5].replace(/[.,;:!?]+$/, "").trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
-      out.push({ url, name: urlFileName(url) || fallback });
+      out.push({ url, name: urlFileName(url) || fallback, named: false });
     }
   }
   return out;
+}
+
+// Every picture in a block string: ![alt](url), [label](image-url), or bare image URL. One entry per match.
+export function extractBlockImages(string, opts) {
+  return extractBlockImagesDetailed(string, opts).map(({ url, name }) => ({ url, name }));
 }
 
 // Datalog rows [uid, string, pageTitle, edited] -> deduplicated newest-first image list, capped after sorting.
@@ -260,30 +267,44 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
     if (days > 0 && !editedSince(edited, days, now)) continue;
     const uidStr = String(uid);
     const titleStr = typeof pageTitle === "string" ? pageTitle : "";
-    for (const img of extractBlockImages(string, { pageTitle: titleStr })) {
+    for (const img of extractBlockImagesDetailed(string, { pageTitle: titleStr })) {
       const prev = byUrl.get(img.url);
+      const nextTime = edited ?? -Infinity;
       if (!prev) {
         seq += 1;
+        const parts = new Set();
+        if (img.name) parts.add(img.name);
+        if (string) parts.add(string);
+        if (titleStr) parts.add(titleStr);
         byUrl.set(img.url, {
           uid: uidStr,
           string,
           url: img.url,
           name: img.name,
+          named: img.named,
+          nameTime: nextTime,
           pageTitle: titleStr,
           edited,
           uids: new Set([uidStr]),
+          parts,
           seq,
         });
       } else {
         prev.uids.add(uidStr);
-        const nextTime = edited ?? -Infinity;
+        if (img.name) prev.parts.add(img.name);
+        if (string) prev.parts.add(string);
+        if (titleStr) prev.parts.add(titleStr);
         const prevTime = prev.edited ?? -Infinity;
         if (nextTime > prevTime) {
           prev.uid = uidStr;
           prev.string = string;
-          prev.name = img.name;
           prev.pageTitle = titleStr;
           prev.edited = edited;
+        }
+        if ((img.named && !prev.named) || (img.named === prev.named && nextTime > prev.nameTime)) {
+          prev.name = img.name;
+          prev.named = img.named;
+          prev.nameTime = nextTime;
         }
       }
     }
@@ -298,6 +319,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
       pageTitle: entry.pageTitle,
       edited: entry.edited,
       count: entry.uids.size,
+      searchText: [...entry.parts].join("\n"),
       _seq: entry.seq,
     });
   }

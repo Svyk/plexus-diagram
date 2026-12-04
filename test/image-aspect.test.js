@@ -353,6 +353,56 @@ test("panel add with a known size uses the picture's aspect height; with no size
   }
 });
 
+test("WO-9b item 7: addBeside moves new cards right past existing cards both without selection and beside a selected card", async () => {
+  const f = mountFixture();
+  try {
+    await f.flush();
+    // Simulate live board updates as each addRefCards lands on the board.
+    const placed = [];
+    const origAdd = f.session.addRefCards;
+    f.session.addRefCards = (cards) => {
+      for (const c of cards) {
+        const uid = `added_${placed.length + 1}`;
+        const w = c.w ?? DEFAULT_SIZES.card.w;
+        const h = c.h ?? DEFAULT_SIZES.card.h;
+        f.session.board.items.set(uid, { uid, type: "card", string: c.string, layout: { x: c.x, y: c.y, w, h } });
+        f.session.rects.set(uid, { x: c.x, y: c.y, w, h });
+        placed.push({ uid, x: c.x, y: c.y, w, h });
+      }
+      return origAdd(cards);
+    };
+
+    const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+    // 1. No selection: 4 consecutive adds must never land on top of each other and step right.
+    f.view.controller.select([]);
+    for (let i = 0; i < 4; i += 1) f.view.addBeside(`((pic${i}))`);
+    assert.equal(placed.length, 4);
+    for (let i = 0; i < 4; i += 1) {
+      for (let j = i + 1; j < 4; j += 1) {
+        assert.equal(overlaps(placed[i], placed[j]), false, `cards ${i} and ${j} must not overlap`);
+      }
+    }
+    assert.ok(placed[1].x >= placed[0].x + placed[0].w);
+    assert.ok(placed[2].x >= placed[1].x + placed[1].w);
+    assert.ok(placed[3].x >= placed[2].x + placed[2].w);
+
+    // 2. With a card selected: first add lands beside selection (+40), second add while still selected clears the first.
+    placed.length = 0;
+    f.view.controller.select(["cardAAAA1"]);
+    const selRect = f.session.rects.get("cardAAAA1");
+    f.view.addBeside("((beside1))");
+    assert.equal(placed[0].x, selRect.x + selRect.w + 40);
+    assert.equal(placed[0].y, selRect.y);
+    f.view.addBeside("((beside2))");
+    assert.equal(overlaps(placed[0], placed[1]), false, "second add beside selection must clear the first");
+    assert.ok(placed[1].x >= placed[0].x + placed[0].w);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
 test("PDF figure rows carry stored dimensions and size figure cards when bbox is absent", async () => {
   const rows = buildPartsIndex({
     sha256: "sha1",

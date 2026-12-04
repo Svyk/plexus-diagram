@@ -3,11 +3,14 @@ import test from "node:test";
 
 import {
   IMAGE_LIST_PATTERN,
+  blockDisplay,
   blockKind,
   collectImageBlocks,
   editedSince,
   extractBlockImages,
   isDailyTitle,
+  isEncryptedUploadUrl,
+  isListableImageUrl,
   libraryCard,
   libraryFilterActive,
   libraryKind,
@@ -141,9 +144,9 @@ test("extractBlockImages finds markdown images, image links (.enc too), bare URL
   assert.deepEqual(found, [
     { url: "https://x.test/no-ext-id", name: "First chart" },
     { url: "https://x.test/dir/zone%20map.webp?v=2", name: "Zone map" },
-    { url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fmy%20scan.PNG.enc?alt=media", name: "my scan.PNG.enc" },
+    { url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fmy%20scan.PNG.enc?alt=media", name: "my scan.PNG" },
     { url: "https://x.test/bare.avif", name: "bare.avif" },
-    { url: "https://x.test/photo.jpeg.enc", name: "photo.jpeg.enc" },
+    { url: "https://x.test/photo.jpeg.enc", name: "photo.jpeg" },
   ]);
 
   // All required extensions + .enc match the single datalog regex as well.
@@ -230,4 +233,64 @@ test("collectImageBlocks and host.listImageBlocks deduplicate newest-first, coun
   assert.match(queries.at(-1).query, /\[\(> \?e \?since\)\]/);
   assert.equal(recent.length, 10);
   assert.equal(recent[0].uid, "b2499");
+});
+
+test("WO-1b Part 0 A/B/H/I: only .enc URLs decrypt, names drop .enc, invalid addresses drop, nameless images use pageTitle", () => {
+  // Part 0A: only .enc paths are encrypted uploads; plain firebasestorage URLs are not.
+  assert.equal(isEncryptedUploadUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fpic.png.enc?alt=media"), true);
+  assert.equal(isEncryptedUploadUrl("https://cdn.example/a/b.JPG.ENC?t=1"), true);
+  assert.equal(isEncryptedUploadUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fpic.png?alt=media"), false);
+  assert.equal(isEncryptedUploadUrl("https://x.test/pic.png?foo=.enc"), false);
+
+  // Part 0B: displayed file names drop trailing .enc in both extractBlockImages and blockDisplay.
+  assert.equal(blockDisplay("![](https://firebasestorage.googleapis.com/v0/b/x/o/photo.png.enc?alt=media)").text, "photo.png");
+  assert.equal(extractBlockImages("![](https://x.test/scan.webp.ENC)")[0].name, "scan.webp");
+
+  // Part 0H: keep only http(s) and localImagePath; drop data:, blob:, relative, protocol-relative, and unparseable URLs.
+  assert.equal(isListableImageUrl("https://x.test/a.png"), true);
+  assert.equal(isListableImageUrl("http://x.test/a.png"), true);
+  assert.equal(isListableImageUrl("file:///Users/me/lab%20note.png"), true);
+  assert.equal(isListableImageUrl("/Users/me/scan.png"), true);
+  assert.equal(isListableImageUrl("data:image/png;base64,AAAA"), false);
+  assert.equal(isListableImageUrl("blob:https://roamresearch.com/abc"), false);
+  assert.equal(isListableImageUrl("images/local.png"), false);
+  assert.equal(isListableImageUrl("./local.png"), false);
+  assert.equal(isListableImageUrl("//cdn.example/a.png"), false);
+  assert.equal(isListableImageUrl("http://[::1"), false);
+
+  const mixed = [
+    ["u1", "![](data:image/png;base64,iVBORw0KGgo=) ![](blob:https://roamresearch.com/123) ![](relative/pic.png) ![](http://[::1)", "Junk", NOW],
+    ["u2", "![](https://x.test/good.png) ![](file:///Users/me/local.png) ![](/Users/me/abs.png)", "Good", NOW],
+  ];
+  const kept = collectImageBlocks(mixed);
+  assert.deepEqual(kept.map((r) => r.url), [
+    "https://x.test/good.png",
+    "file:///Users/me/local.png",
+    "/Users/me/abs.png",
+  ]);
+
+  // Part 0I: no alt text and no file name -> page title; "Image" only when page title is empty too.
+  const nameless = collectImageBlocks([
+    ["n1", "![](https://x.test/)", "Lab Notebook", NOW],
+    ["n2", "![](https://x.test/?id=42)", "", NOW - 10],
+    ["n3", "![Alt wins](https://x.test/?id=99)", "Lab Notebook", NOW - 20],
+    ["n4", "![](https://x.test/.enc)", "Encrypted Page", NOW - 30],
+  ]);
+  assert.deepEqual(nameless.map((r) => [r.uid, r.name]), [
+    ["n1", "Lab Notebook"],
+    ["n2", "Image"],
+    ["n3", "Alt wins"],
+    ["n4", "Encrypted Page"],
+  ]);
+  assert.equal(libraryCard({ kind: "block", uid: "c1", string: "![](https://x.test/)", pageTitle: "Daily" }).text, "Daily");
+  assert.equal(libraryCard({ kind: "block", uid: "c2", string: "![](https://x.test/)", pageTitle: "" }).text, "Image");
+});
+
+test("host.corsProxyUrl exposes roamAlphaAPI.constants.corsAnywhereProxyUrl without trailing slash", () => {
+  const withProxy = createHost({
+    api: { data: {}, constants: { corsAnywhereProxyUrl: "https://cors-anywhere.roamresearch.com/" } },
+  });
+  assert.equal(withProxy.corsProxyUrl(), "https://cors-anywhere.roamresearch.com");
+  const withoutProxy = createHost({ api: { data: {} } });
+  assert.equal(withoutProxy.corsProxyUrl(), "");
 });

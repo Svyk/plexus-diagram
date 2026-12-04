@@ -76,6 +76,7 @@ export const SETTING_IDS = Object.freeze({
   parseFootnotes: "parse-footnotes",
   parseFootnoteFormat: "parse-footnote-format",
   imageColors: "image-index-colors",
+  imageProxyRead: "image-proxy-read",
   imageText: "image-read-text",
   // Hidden. Not a panel row. JSON object, parsed by parseSpeedFlags.
   speedFlags: "speed-flags",
@@ -153,6 +154,7 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.parseFootnotes]: "inline",
   [SETTING_IDS.parseFootnoteFormat]: "extension",
   [SETTING_IDS.imageColors]: true,
+  [SETTING_IDS.imageProxyRead]: false,
   [SETTING_IDS.imageText]: false,
 });
 
@@ -577,6 +579,7 @@ const SETTING_ROWS = {
   [SETTING_IDS.parseOcr]: () => selectRow(SETTING_IDS.parseOcr, "Parse OCR", "Auto lets the helper decide. On forces OCR. Off skips it. Scanned pages need OCR.", ["auto", "on", "off"]),
   [SETTING_IDS.parsePageReader]: () => selectRow(SETTING_IDS.parsePageReader, "High accuracy page reader", "All (default) reads every scanned page with the page model: better on photographed, handwritten and old printed pages, about ten times slower per scanned page. Doubtful reads only the scanned pages the recogniser is unsure of.", ["doubtful", "all"]),
   [SETTING_IDS.imageColors]: () => switchRow(SETTING_IDS.imageColors, "Index image colours", "On. While the board search panel lists Image or Figure cards, Plexus reads each picture once, in the background, to find its main colours so you can search by colour. Nothing leaves this device."),
+  [SETTING_IDS.imageProxyRead]: () => switchRow(SETTING_IDS.imageProxyRead, "Read pictures other sites block", "Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent."),
   [SETTING_IDS.imageText]: () => switchRow(SETTING_IDS.imageText, "Read text in images", "Off. On lets the board search find words inside pictures, using the in-browser reading models. It only runs when those models are already on this device, never downloads them, and reads at most a few dozen pictures per session."),
   [SETTING_IDS.parseAutoRead]: () => switchRow(SETTING_IDS.parseAutoRead, "Auto-read scanned pages", DEPOT_BUILD
     ? "Read the text of a scanned page as soon as you open it, once the local helper is ready. Off waits until you press Read text."
@@ -629,7 +632,7 @@ const SETTING_GROUPS = [
     SETTING_IDS.parseOcr, SETTING_IDS.parsePageReader, SETTING_IDS.parseAutoRead, SETTING_IDS.keepReads, SETTING_IDS.askFigureImages, SETTING_IDS.askModel, SETTING_IDS.linkAnswers, SETTING_IDS.parseLinkSafe, SETTING_IDS.parseNumbered, SETTING_IDS.parseFootnotes, SETTING_IDS.parseFootnoteFormat,
   ]],
   ["group-images", "Image search", DEPOT_BUILD ? "Search inside pictures by colour." : "Search inside pictures by colour and by the words in them.", [
-    SETTING_IDS.imageColors, ...(DEPOT_BUILD ? [] : [SETTING_IDS.imageText]),
+    SETTING_IDS.imageColors, SETTING_IDS.imageProxyRead, ...(DEPOT_BUILD ? [] : [SETTING_IDS.imageText]),
   ]],
 ];
 

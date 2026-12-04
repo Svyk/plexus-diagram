@@ -4504,6 +4504,16 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       }
     },
 
+    // Roam's built-in CORS proxy URL (when exposed by roamAlphaAPI.constants), stripped of any trailing slash.
+    corsProxyUrl() {
+      try {
+        const raw = api.constants?.corsAnywhereProxyUrl;
+        return typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+      } catch {
+        return "";
+      }
+    },
+
     async uploadFile(file) {
       const upload = api.file?.upload;
       if (typeof upload !== "function") throw new Error("upload-unavailable");

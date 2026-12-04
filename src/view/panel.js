@@ -5,7 +5,8 @@
 import { askAiIcon } from "./ask-icon.js";
 import { closeInfoTab, infoTabList, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
 import { mountTimeline } from "./timeline.js";
-import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isRoamUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
+import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
+import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
 import { mergeSemantic } from "../model/semantic.js";
@@ -28,7 +29,7 @@ const LIMIT = 40;
 export const SEMANTIC_PAUSE_MS = 300;
 export const SEMANTIC_HINT = "Turn on Roam's semantic search: Settings → Graph → Semantic search";
 
-export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width } = {}) {
+export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width, encThumbs = null } = {}) {
   const listeners = [];
   const listen = (el, type, fn, opts) => {
     el.addEventListener(type, fn, opts);
@@ -549,12 +550,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("title", title);
   };
 
-  // Encrypted graphs: decrypt Roam upload thumbnails via host.getFile into object URLs, with a small file cache.
-  // Every object URL is revoked when its row is removed or the panel closes.
-  const THUMB_FILE_CACHE_MAX = 48;
-  const thumbFiles = new Map();
+  // Encrypted graphs: show cached in-memory thumbnails for .enc uploads, otherwise decrypt via host.getFile
+  // (at most 3 in flight, in row order), make a thumbnail and drop the decrypted File.
+  // Every object URL is revoked when its row is removed or the panel closes; the thumbnail cache stays for the session.
+  const THUMB_DECRYPT_MAX = 3;
+  const thumbCache = encThumbs || sharedEncThumbs();
   const thumbInflight = new Map();
+  const thumbQueue = [];
   const rowThumbs = new Map();
+  let thumbActive = 0;
   let thumbGen = 0;
 
   const urlApi = () => {
@@ -586,61 +590,79 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (!container || rowEl.parentNode === container || container.contains?.(rowEl)) releaseRowThumb(rowEl);
     }
   };
-  const clearThumbCache = () => {
+  const clearThumbRows = () => {
     thumbGen += 1;
+    thumbQueue.length = 0;
     for (const rowEl of [...rowThumbs.keys()]) releaseRowThumb(rowEl);
-    thumbFiles.clear();
     thumbInflight.clear();
   };
   const clearResults = () => {
     releaseContainerThumbs(results);
     results.replaceChildren();
   };
+  const decryptAndThumb = async (rawUrl) => {
+    const file = await Promise.resolve().then(() => host.getFile(rawUrl)).catch(() => null);
+    if (!file) return null;
+    let thumb = null;
+    try { thumb = await thumbCache?.putFromSource?.(rawUrl, file); } catch { thumb = null; }
+    return thumb || file;
+  };
+  const pumpThumbQueue = () => {
+    while (thumbActive < THUMB_DECRYPT_MAX && thumbQueue.length) {
+      const job = thumbQueue.shift();
+      if (job.isGone()) continue;
+      const cached = thumbCache?.get?.(job.url);
+      if (cached) {
+        job.apply(cached);
+        continue;
+      }
+      const existing = thumbInflight.get(job.url);
+      if (existing) {
+        existing.then((blob) => { if (!job.isGone()) job.apply(blob); });
+        continue;
+      }
+      thumbActive += 1;
+      const pending = decryptAndThumb(job.url);
+      thumbInflight.set(job.url, pending);
+      pending.then((blob) => {
+        if (thumbInflight.get(job.url) === pending) thumbInflight.delete(job.url);
+        thumbActive = Math.max(0, thumbActive - 1);
+        if (!job.isGone()) job.apply(blob);
+        pumpThumbQueue();
+      });
+    }
+  };
   const loadEncryptedThumb = (rowEl, img, rawUrl) => {
     img.dataset.encSrc = rawUrl;
     img.setAttribute("data-enc-src", rawUrl);
     img.style.visibility = "hidden";
     const apiUrl = urlApi();
-    if (!apiUrl || typeof host?.getFile !== "function") return;
+    if (!apiUrl) return;
     const gen = thumbGen;
     const entry = { url: rawUrl, img, objectUrl: "", disposed: false };
     rowThumbs.set(rowEl, entry);
-    const apply = (file) => {
-      if (!file || entry.disposed || gen !== thumbGen) return;
-      if (rowEl.isConnected === false && root.isConnected !== false) { releaseRowThumb(rowEl); return; }
+    const isGone = () => entry.disposed || gen !== thumbGen || (rowEl.isConnected === false && root.isConnected !== false);
+    const apply = (blob) => {
+      if (!blob || isGone()) return;
       let objectUrl = "";
-      try { objectUrl = apiUrl.createObjectURL(file); } catch { return; }
+      try { objectUrl = apiUrl.createObjectURL(blob); } catch { return; }
       if (!objectUrl) return;
-      if (entry.disposed || gen !== thumbGen) { revokeUrl(objectUrl); return; }
+      if (isGone()) { revokeUrl(objectUrl); return; }
       entry.objectUrl = objectUrl;
       img.setAttribute("src", objectUrl);
       img.style.visibility = "";
     };
-    const cached = thumbFiles.get(rawUrl);
+    const cached = thumbCache?.get?.(rawUrl);
     if (cached) {
-      thumbFiles.delete(rawUrl);
-      thumbFiles.set(rawUrl, cached);
       apply(cached);
       return;
     }
-    let pending = thumbInflight.get(rawUrl);
-    if (!pending) {
-      pending = Promise.resolve().then(() => host.getFile(rawUrl)).catch(() => null);
-      thumbInflight.set(rawUrl, pending);
-    }
-    pending.then((file) => {
-      if (thumbInflight.get(rawUrl) === pending) thumbInflight.delete(rawUrl);
-      if (gen !== thumbGen) return;
-      if (file) {
-        thumbFiles.delete(rawUrl);
-        thumbFiles.set(rawUrl, file);
-        while (thumbFiles.size > THUMB_FILE_CACHE_MAX) thumbFiles.delete(thumbFiles.keys().next().value);
-      }
-      apply(file);
-    });
+    if (typeof host?.getFile !== "function") return;
+    thumbQueue.push({ url: rawUrl, isGone, apply });
+    pumpThumbQueue();
   };
   const restoreEncryptedThumbs = () => {
-    if (host?.graphEncrypted?.() !== true || typeof host?.getFile !== "function") return;
+    if (host?.graphEncrypted?.() !== true) return;
     for (const img of results.querySelectorAll(".pxd-panel__thumb")) {
       const rawUrl = img.dataset?.encSrc || img.getAttribute("data-enc-src") || "";
       if (!rawUrl || img.getAttribute("src")) continue;
@@ -679,7 +701,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       img.setAttribute("decoding", "async");
       img.setAttribute("width", "40");
       img.setAttribute("height", "40");
-      if (host?.graphEncrypted?.() === true && isRoamUploadUrl(thumb)) loadEncryptedThumb(r, img, thumb);
+      if (host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb)) loadEncryptedThumb(r, img, thumb);
       else img.setAttribute("src", thumb);
     }
     let shown = text;
@@ -1932,25 +1954,36 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   });
 
   const FAILED_STAGE_LABELS = {
-    fetch: "blocked by the host site",
+    blocked: "blocked by the host site",
+    dead: "link no longer works",
+    http: "link no longer works",
     decrypt: "could not be decrypted",
     decode: "could not be opened",
+    fetch: "could not be opened",
     palette: "could not be read for colour",
   };
+  const FAILED_LABEL_ORDER = [
+    "blocked by the host site",
+    "link no longer works",
+    "could not be decrypted",
+    "could not be opened",
+    "could not be read for colour",
+    "could not be read",
+  ];
   const failedTitle = (failed, byStage) => {
     if (!failed) return "";
-    const parts = [];
-    const seen = new Set();
+    const counts = Object.create(null);
     if (byStage && typeof byStage === "object") {
-      for (const stage of ["fetch", "decrypt", "decode", "palette"]) {
-        const n = Math.max(0, Math.floor(Number(byStage[stage]) || 0));
-        if (n > 0) { parts.push(`${n} ${FAILED_STAGE_LABELS[stage]}`); seen.add(stage); }
-      }
       for (const [stage, raw] of Object.entries(byStage)) {
-        if (seen.has(stage)) continue;
         const n = Math.max(0, Math.floor(Number(raw) || 0));
-        if (n > 0) parts.push(`${n} could not be read`);
+        if (n <= 0) continue;
+        const label = FAILED_STAGE_LABELS[stage] || "could not be read";
+        counts[label] = (counts[label] || 0) + n;
       }
+    }
+    const parts = [];
+    for (const label of FAILED_LABEL_ORDER) {
+      if (counts[label] > 0) parts.push(`${counts[label]} ${label}`);
     }
     return parts.length ? parts.join(", ") : `${failed} unreadable`;
   };
@@ -2034,7 +2067,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // A quiet re-search waiting for a name or a refresh has nothing to show on a hidden panel.
       refreshTimer?.();
       refreshTimer = null;
-      clearThumbCache();
+      clearThumbRows();
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
@@ -2081,7 +2114,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       underTimer?.();
       queryId += 1;
       journalId += 1;
-      clearThumbCache();
+      clearThumbRows();
       unmountInfo();
       listeners.splice(0).forEach((off) => off());
       rowOffs.splice(0).forEach((entry) => entry.off());

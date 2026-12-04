@@ -4,6 +4,11 @@
 
 - **Other extensions can write a board.** `listBoards`, `addCards`, `addSection` and `connect` are on `window.PlexusDiagram`. Adding cards or a section is one undo step. Connecting several items is one undo step when the board groups writes, and one step per arrow when it does not.
 - **Expand with Compass.** A page or block card can pull its Compass neighbors onto the board, with labelled arrows. The whole action is one undo step when the board groups writes.
+- **Image search on encrypted graphs.** Roam uploads on end-to-end encrypted graphs now decrypt through Roam for both indexing and panel thumbnails. Unencrypted graphs are unchanged.
+- **Unreadable image count.** The Add panel footer shows how many images could not be indexed, with the reason breakdown on hover. Earlier failed entries retry once on load so decrypted uploads recover on their own.
+- **Faster image index load.** The image index now loads in one database read instead of one read per image.
+- **More graph images, newest first.** Image search now finds markdown image links and bare image URLs alongside `![](…)` embeds, lists every image in a multi-image block, and merges duplicate URLs under the most recently edited block with a quiet `×N` count. Browsing sorts newest first across up to 20,000 images before cutting to the top matches.
+- **Tag and day filters keep images.** Filtering by tag or edited days now narrows graph image rows instead of hiding them, while PDF figures stay out and Not on any board still excludes images.
 
 ## 3.41.0 — 2026-11-10
 

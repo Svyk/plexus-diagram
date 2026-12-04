@@ -471,3 +471,34 @@ test("WO-10b #3: machine-made file names swap to page title while keeping human 
   assert.equal(blockDisplay("![unnamed.jpg](https://x.test/unnamed.jpg)", "image", { pageTitle: "Lab Results" }).text, "unnamed.jpg");
   assert.equal(blockDisplay("![](https://x.test/LWUdC2NBXV.png)", "image", { pageTitle: "" }).text, "LWUdC2NBXV.png");
 });
+
+test("WO-10c #2: Roam upload ids and Twitter media ids are recognised by host", () => {
+  const fb = (stem, ext = "png") => `https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2F${stem}.${ext}?alt=media`;
+  for (const [stem, ext] of [["OH_2lplcZU", "jpg"], ["Dl38ZXT_LV", "png"], ["OH_2lplcZU", "jpg.enc"], ["Dl38ZXT_LV", "png.enc"]]) {
+    const url = fb(stem, ext);
+    const file = `${stem}.${ext}`;
+    assert.equal(isMachineFileName(file, url), true, file);
+    assert.equal(pictureDisplayName(file, "Validation Notes", url), "Validation Notes", file);
+    assert.equal(pictureDisplayName(file, "", url), file.replace(/\.enc$/, ""), file);
+  }
+  const tw = "https://pbs.twimg.com/media/GZ_ab-1cDeFgHiJ.jpg";
+  assert.equal(pictureDisplayName("GZ_ab-1cDeFgHiJ.jpg", "Validation Notes", tw), "Validation Notes");
+  for (const [file, url] of [
+    ["Screenshot.png", fb("Screenshot")],
+    ["my_picture.png", fb("my_picture")],
+    ["Figure_1-2.png", fb("Figure_1-2")],
+    ["OH_2lplcZU.jpg", "https://example.com/pics/OH_2lplcZU.jpg"],
+  ]) {
+    assert.equal(isMachineFileName(file, url), false, file);
+    assert.equal(pictureDisplayName(file, "Validation Notes", url), file, file);
+  }
+  const rows = [
+    ["r1", `![](${fb("OH_2lplcZU", "jpg")})`, "Validation Notes", 5000],
+    ["r2", `![](${fb("Dl38ZXT_LV", "png.enc")})`, "Validation Notes", 4000],
+  ];
+  const got = new Map(collectImageBlocks(rows).map((r) => [r.uid, r]));
+  assert.equal(got.get("r1").name, "Validation Notes");
+  assert.ok(got.get("r1").searchText.includes("OH_2lplcZU.jpg"));
+  assert.equal(got.get("r2").name, "Validation Notes");
+  assert.equal(blockDisplay(`![](${fb("OH_2lplcZU", "jpg")})`, "image", { pageTitle: "Lab Results" }).text, "Lab Results");
+});

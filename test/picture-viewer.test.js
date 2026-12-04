@@ -943,3 +943,11 @@ test("WO-10b #3: pictureOf, boardPictures, Quick Look title, and Gallery tiles s
   assert.equal(tiles[2].getAttribute("title"), "David-at-Gath-1.jpg");
   later.dispose();
 });
+
+test("WO-10c #2: pictureOf uses the page title for a Roam upload id with an underscore", () => {
+  const url = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2FOH_2lplcZU.jpg?alt=media";
+  const resolve = (uid) => (uid === "t1" ? `![](${url})` : null);
+  resolve.pageTitle = () => "Validation Notes";
+  const card = { uid: "c9", type: "card", kind: "block", string: "((t1))", target: { kind: "block", uid: "t1" } };
+  assert.equal(pictureOf(card, resolve)?.name, "Validation Notes");
+});

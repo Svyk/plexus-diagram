@@ -737,9 +737,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       paintPdf(r, card, queryTerms(input.value));
     }
     if (label && !thumb && !r.pxdCard) el("span", "pxd-panel__row-label", r, label);
+    let thumbImg = null;
     if (thumb) {
       r.classList.add("pxd-panel__row--image");
       const img = el("img", "pxd-panel__thumb", r);
+      thumbImg = img;
       img.setAttribute("alt", "");
       img.setAttribute("loading", "lazy");
       img.setAttribute("decoding", "async");
@@ -777,15 +779,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       r.classList.add("pxd-panel__row--on");
       el("span", "pxd-panel__row-on", r, "on board");
     }
-    const size = knownSize(card);
+    const sizeNow = () => {
+      const known = knownSize(card);
+      if (known || !thumbImg || !url) return known;
+      if (thumbImg.getAttribute?.("src") !== url) return null;
+      const w = Number(thumbImg.naturalWidth);
+      const h = Number(thumbImg.naturalHeight);
+      return w > 0 && h > 0 ? { w, h } : null;
+    };
     listenRow(r, "click", (event) => {
       event.stopPropagation();
+      const size = sizeNow();
       if (size) on.addBeside?.(string, size);
       else on.addBeside?.(string);
       r.classList.add("pxd-panel__row--on");
     });
     listenRow(r, "dragstart", (event) => {
       try {
+        const size = sizeNow();
         const cardPayload = size ? JSON.stringify({ string, w: size.w, h: size.h }) : string;
         event.dataTransfer?.setData?.(CARD_MIME, cardPayload);
         event.dataTransfer?.setData?.("text/plain", string);

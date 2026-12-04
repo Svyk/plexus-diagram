@@ -1,0 +1,532 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { buildBoard, worldRects } from "../src/model/board.js";
+import { ROW_TOLERANCE, boardPictures, isEncUrl, pictureOf } from "../src/model/board-pictures.js";
+import {
+  MAX_ZOOM,
+  canPan,
+  clampPan,
+  fitScale,
+  fitView,
+  panBy,
+  pictureTransform,
+  toggleFitActual,
+  wheelZoomFactor,
+  zoomAt,
+} from "../src/model/picture-view.js";
+import { createQuickLook } from "../src/view/quicklook.js";
+import { createDomStub } from "./fixtures/dom-stub.js";
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const plexus = (o) => ({ plexus: o });
+const blk = (uid, string, props, kids = []) => ({
+  ":block/uid": uid,
+  ":block/string": string,
+  ":block/order": 0,
+  ":block/props": props,
+  ":block/children": kids,
+});
+
+function makeStageRig(over = {}) {
+  const stub = createDomStub({ width: 1000, height: 800 });
+  const doc = stub.document;
+  const root = doc.createElement("div");
+  root.className = "pxd-root";
+  doc.body.append(root);
+  const createdUrls = [];
+  const revokedUrls = [];
+  let urlSeq = 0;
+  const clipboardWrites = [];
+  const clipboardTexts = [];
+  const toasts = [];
+  const win = {
+    ...stub.window,
+    URL: {
+      createObjectURL: (blob) => {
+        const u = `blob:test-${++urlSeq}`;
+        createdUrls.push({ url: u, blob });
+        return u;
+      },
+      revokeObjectURL: (u) => { revokedUrls.push(u); },
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (t) => { clipboardTexts.push(t); },
+        write: async (items) => { clipboardWrites.push(items); },
+      },
+    },
+    ClipboardItem: class FakeClipboardItem {
+      constructor(data) { this.data = data; }
+    },
+    fetch: over.fetch || (async () => ({ ok: false })),
+    createImageBitmap: over.createImageBitmap,
+    ...(over.win || {}),
+  };
+  return { stub, doc, root, win, createdUrls, revokedUrls, clipboardWrites, clipboardTexts, toasts };
+}
+
+// ------------------------------------------------------------------ board-pictures.js
+
+test("pictureOf: image card, block card to lone picture, text beside picture, two pictures, .enc name, regions", () => {
+  const imgCard = {
+    uid: "c1",
+    type: "card",
+    kind: "image",
+    string: "![Mountain lake](https://example.test/lake.png)",
+    target: { kind: "self", uid: "c1" },
+  };
+  assert.deepEqual(pictureOf(imgCard), {
+    uid: "c1",
+    url: "https://example.test/lake.png",
+    name: "Mountain lake",
+  });
+
+  const blocks = new Map([
+    ["t1", "![](https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fchart.png.enc?alt=media&token=9)"],
+    ["t2", "See figure ![fig](https://example.test/fig.png)"],
+    ["t3", "![a](https://example.test/a.png) ![b](https://example.test/b.png)"],
+  ]);
+  const resolve = (uid) => blocks.get(uid) ?? null;
+
+  const blockLone = { uid: "c2", type: "card", kind: "block", string: "((t1))", target: { kind: "block", uid: "t1" } };
+  assert.deepEqual(pictureOf(blockLone, resolve), {
+    uid: "c2",
+    url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fchart.png.enc?alt=media&token=9",
+    name: "chart.png",
+  });
+
+  const blockWithText = { uid: "c3", type: "card", kind: "block", string: "((t2))", target: { kind: "block", uid: "t2" } };
+  assert.equal(pictureOf(blockWithText, resolve), null);
+
+  const twoPics = { uid: "c4", type: "card", kind: "note", string: "![a](https://example.test/a.png) ![b](https://example.test/b.png)" };
+  assert.equal(pictureOf(twoPics, resolve), null);
+  assert.equal(pictureOf({ uid: "c4b", type: "card", kind: "block", string: "((t3))", target: { kind: "block", uid: "t3" } }, resolve), null);
+
+  // Figure pin / note card with lone picture and fallback to "Image" when no alt or filename.
+  const pinCard = { uid: "c5", type: "card", kind: "note", string: "[Figure 2](https://example.test/fig2.webp)" };
+  assert.deepEqual(pictureOf(pinCard), { uid: "c5", url: "https://example.test/fig2.webp", name: "Figure 2" });
+  const unnamed = { uid: "c6", type: "card", kind: "image", string: "![](https://example.test/.enc)" };
+  assert.deepEqual(pictureOf(unnamed), { uid: "c6", url: "https://example.test/.enc", name: "Image" });
+
+  // Regions and sections are never picture cards.
+  assert.equal(pictureOf({ uid: "r1", type: "card", kind: "region-ref", string: "((reg))" }, resolve), null);
+  assert.equal(pictureOf({ uid: "s1", type: "section", kind: "section", string: "![a](https://example.test/a.png)" }, resolve), null);
+
+  // .enc detection ignores query string and handles URL-encoded paths.
+  assert.equal(isEncUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png.enc?alt=media"), true);
+  assert.equal(isEncUrl("https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png?alt=media"), false);
+  assert.equal(isEncUrl("https://example.test/a.png?format=.enc"), false);
+});
+
+test("boardPictures: reading order across sections and rows with 24-unit row tolerance", () => {
+  const blocks = new Map([
+    ["refImg", "![Ref pic](https://example.test/ref.png)"],
+    ["refMixed", "caption ![Mix](https://example.test/mix.png)"],
+  ]);
+  const resolve = (uid) => blocks.get(uid) ?? null;
+
+  const board = buildBoard(blk("b1", "{{[[diagram]]:Gallery}}", null, [
+    // Section at (500, 100): child p2 has absolute rect (520, 120) — within 24 of p1 at (50, 100)
+    blk("s1", "Right section", plexus({ type: "section", x: 500, y: 100, w: 300, h: 300 }), [
+      blk("p2", "![Two](https://example.test/2.png)", plexus({ x: 20, y: 20, w: 120, h: 80 })),
+      blk("p5", "((refImg))", plexus({ x: 20, y: 180, w: 120, h: 80 })), // abs y = 280
+    ]),
+    // Loose cards
+    blk("p1", "![One](https://example.test/1.png)", plexus({ x: 50, y: 100, w: 120, h: 80 })),
+    // y = 124 is exactly ROW_TOLERANCE (24) below p1 (100), x = 250 sits between p1 (50) and p2 (520)
+    blk("pMid", "![Mid](https://example.test/mid.png)", plexus({ x: 250, y: 100 + ROW_TOLERANCE, w: 120, h: 80 })),
+    // y = 125 is 25 below p1 (100): starts the second row even though x = 10 is further left
+    blk("p3", "![Three](https://example.test/3.png)", plexus({ x: 10, y: 100 + ROW_TOLERANCE + 1, w: 120, h: 80 })),
+    // Non-picture cards are excluded
+    blk("txt", "Just text", plexus({ x: 0, y: 0, w: 100, h: 60 })),
+    blk("mix", "((refMixed))", plexus({ x: 0, y: 10, w: 100, h: 60 })),
+  ]), { resolve });
+
+  const rects = worldRects(board);
+  const list = boardPictures(board, resolve, (uid) => rects.get(uid));
+  assert.deepEqual(list.map((p) => p.uid), ["p1", "pMid", "p2", "p3", "p5"]);
+});
+
+// ------------------------------------------------------------------ picture-view.js
+
+test("picture-view: fit never enlarges, zoom keeps pointer point still, clamps range and pan", () => {
+  // Small image fits at 1 (never enlarged past natural size).
+  assert.equal(fitScale({ width: 200, height: 150 }, { width: 800, height: 600 }), 1);
+  // Large image scales down to fit.
+  assert.equal(fitScale({ width: 1600, height: 800 }, { width: 800, height: 600 }), 0.5);
+  assert.equal(fitScale({ width: 800, height: 1200 }, { width: 800, height: 600 }), 0.5);
+
+  const img = { width: 2000, height: 1000 };
+  const stage = { width: 1000, height: 600 };
+  const initial = fitView(img, stage);
+  assert.equal(initial.scale, 0.5);
+  assert.equal(initial.x, 0);
+  assert.equal(initial.y, 50);
+  assert.equal(canPan(initial, img, stage), false);
+
+  // Zoom about an interior point keeps that image pixel stationary.
+  const zoomedIn = zoomAt(initial, 2, { x: 400, y: 300 }, img, stage);
+  assert.equal(zoomedIn.scale, 2);
+  const ixBefore = (400 - initial.x) / initial.scale;
+  const iyBefore = (300 - initial.y) / initial.scale;
+  const ixAfter = (400 - zoomedIn.x) / zoomedIn.scale;
+  const iyAfter = (300 - zoomedIn.y) / zoomedIn.scale;
+  assert.ok(Math.abs(ixAfter - ixBefore) < 1e-6);
+  assert.ok(Math.abs(iyAfter - iyBefore) < 1e-6);
+  assert.equal(canPan(zoomedIn, img, stage), true);
+
+  // Clamps at both ends of [fitScale, MAX_ZOOM].
+  assert.equal(zoomAt(zoomedIn, 0.05, { x: 500, y: 300 }, img, stage).scale, 0.5);
+  assert.equal(zoomAt(zoomedIn, 99, { x: 500, y: 300 }, img, stage).scale, MAX_ZOOM);
+
+  // Pan clamp: never exposes empty edge on oversized axes, stays centered on smaller axes.
+  const tooRight = clampPan({ scale: 2, x: 500, y: 500 }, img, stage);
+  assert.equal(tooRight.x, 0);
+  assert.equal(tooRight.y, 0);
+  const tooLeft = clampPan({ scale: 2, x: -9999, y: -9999 }, img, stage);
+  assert.equal(tooLeft.x, stage.width - img.width * 2);
+  assert.equal(tooLeft.y, stage.height - img.height * 2);
+  const panned = panBy(tooRight, -120, -80, img, stage);
+  assert.equal(panned.x, -120);
+  assert.equal(panned.y, -80);
+
+  // Smaller-than-stage axis stays centered even when panned.
+  const small = { width: 400, height: 200 };
+  const centered = clampPan({ scale: 1, x: -999, y: 999 }, small, stage);
+  assert.equal(centered.x, 300);
+  assert.equal(centered.y, 200);
+
+  // Double-click toggles fitted <-> 100% about pointer.
+  const actual = toggleFitActual(initial, { x: 400, y: 300 }, img, stage);
+  assert.equal(actual.scale, 1);
+  const back = toggleFitActual(actual, { x: 400, y: 300 }, img, stage);
+  assert.equal(back.scale, 0.5);
+
+  // Wheel zoom factor zooms in for negative deltaY, out for positive.
+  assert.ok(wheelZoomFactor(-120, false) > 1);
+  assert.ok(wheelZoomFactor(120, false) < 1);
+  assert.ok(wheelZoomFactor(-10, true) > 1);
+  assert.match(pictureTransform({ scale: 1.5, x: -20, y: 10 }), /^translate\(-20px, 10px\) scale\(1\.5\)$/);
+});
+
+// ------------------------------------------------------------------ Quick Look picture viewer
+
+test("Quick Look picture viewer: title has no markdown, dims on load, stepping updates pill and revokes object URLs", async () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win, createdUrls, revokedUrls } = rig;
+  const getFileCalls = [];
+  const fakeBlob = { type: "image/png", size: 10 };
+  const host = {
+    getFile: async (url) => { getFileCalls.push(url); return fakeBlob; },
+    renderString() {},
+    unmount() {},
+  };
+  const pic1 = { uid: "p1", url: "https://firebasestorage.googleapis.com/v0/b/x/o/app%2Ffirst.png.enc?alt=media", name: "first.png" };
+  const pic2 = { uid: "p2", url: "https://example.test/second.jpg", name: "Sunset" };
+  const card1 = { uid: "p1", type: "card", kind: "image", string: `![](${pic1.url})`, content: [], target: { kind: "self", uid: "p1" } };
+
+  const ql = createQuickLook({
+    doc,
+    root,
+    win,
+    host,
+    on: { pictures: () => [pic1, pic2] },
+  });
+
+  ql.open(card1);
+  const node = root.querySelector(".pxd-quicklook");
+  assert.ok(node.classList.contains("pxd-quicklook--image"));
+  assert.equal(node.querySelector(".pxd-ql__title").textContent, "first.png");
+  assert.ok(!node.querySelector(".pxd-ql__title").textContent.includes("!["));
+  assert.equal(node.querySelector(".pxd-ql__pages").textContent, "1 / 2");
+  // While .enc bytes are loading, stage is empty.
+  assert.equal(node.querySelector("img.pxd-ql__img"), null);
+
+  await settle();
+  assert.deepEqual(getFileCalls, [pic1.url]);
+  assert.equal(createdUrls.length, 1);
+  const img1 = node.querySelector("img.pxd-ql__img");
+  assert.ok(img1);
+  assert.equal(img1.getAttribute("src"), createdUrls[0].url);
+
+  // Fire load -> dimensions appear in head and transform is applied.
+  img1.naturalWidth = 1840;
+  img1.naturalHeight = 1220;
+  stub.dispatch(img1, "load");
+  assert.equal(node.querySelector(".pxd-ql__dims").textContent, "1840 \u00d7 1220");
+  assert.match(img1.style.transform, /^translate\(/);
+
+  // Zoom in with '+', verify transform updates without layout style writes.
+  const beforeTransform = img1.style.transform;
+  stub.dispatch(win, "keydown", { key: "+" });
+  assert.notEqual(img1.style.transform, beforeTransform);
+  assert.equal(img1.style.width, undefined);
+  assert.equal(img1.style.height, undefined);
+
+  // Step forward with ArrowRight: revokes previous object URL, plain URL does NOT call host.getFile.
+  stub.dispatch(win, "keydown", { key: "ArrowRight" });
+  assert.deepEqual(revokedUrls, [createdUrls[0].url]);
+  assert.equal(node.querySelector(".pxd-ql__pages").textContent, "2 / 2");
+  assert.equal(node.querySelector(".pxd-ql__title").textContent, "Sunset");
+  assert.equal(getFileCalls.length, 1, "plain URL does not go through host.getFile");
+  const img2 = node.querySelector("img.pxd-ql__img");
+  assert.equal(img2.getAttribute("src"), pic2.url);
+
+  // Step back with ArrowLeft: updates pill back to 1 / 2.
+  stub.dispatch(win, "keydown", { key: "ArrowLeft" });
+  assert.equal(node.querySelector(".pxd-ql__pages").textContent, "1 / 2");
+  await settle();
+  assert.equal(createdUrls.length, 2);
+
+  // Close revokes active object URL and removes every listener it added.
+  ql.close();
+  assert.equal(ql.isOpen(), false);
+  assert.equal(revokedUrls.length, 2);
+  assert.equal(root.querySelector(".pxd-ql__pill"), null);
+  assert.equal(stub.listenerCount(), 0);
+  ql.dispose();
+});
+
+test("Quick Look picture viewer: single picture hides pill; swatch copies hex; Copy text absent without text; Copy image toasts", async () => {
+  const rig = makeStageRig({
+    fetch: async () => ({
+      ok: true,
+      blob: async () => ({ type: "image/png", size: 4 }),
+    }),
+  });
+  const { stub, doc, root, win, clipboardTexts, clipboardWrites, toasts } = rig;
+  const url = "https://example.test/solo.png";
+  const card = { uid: "p1", type: "card", kind: "image", string: `![Solo](${url})`, content: [], target: { kind: "self", uid: "p1" } };
+
+  let info = {
+    palette: [
+      { hex: "#1a2b3c", lab: [0, 0, 0], weight: 0.4 },
+      { hex: "#4d5e6f", lab: [0, 0, 0], weight: 0.3 },
+      { hex: "#111111", lab: [0, 0, 0], weight: 0.1 },
+      { hex: "#222222", lab: [0, 0, 0], weight: 0.1 },
+      { hex: "#333333", lab: [0, 0, 0], weight: 0.05 },
+      { hex: "#444444", lab: [0, 0, 0], weight: 0.05 },
+    ],
+  };
+
+  const ql = createQuickLook({
+    doc,
+    root,
+    win,
+    host: {},
+    on: {
+      pictures: () => [{ uid: "p1", url, name: "Solo" }],
+      imageInfo: async () => info,
+      toast: (msg) => toasts.push(msg),
+    },
+  });
+
+  ql.open(card);
+  await settle();
+  const node = root.querySelector(".pxd-quicklook");
+  assert.equal(node.querySelector(".pxd-ql__pill"), null, "pill hidden when board has one picture");
+
+  // Up to 5 swatches shown.
+  const swatches = node.querySelectorAll(".pxd-ql__swatch");
+  assert.equal(swatches.length, 5);
+  swatches[0].click();
+  await settle();
+  assert.deepEqual(clipboardTexts, ["#1a2b3c"]);
+  assert.equal(toasts.at(-1), "Copied #1a2b3c");
+
+  // Copy text absent when record has no text.
+  assert.equal(node.querySelector(".pxd-ql__copy-text"), null);
+
+  // Copy image writes PNG via ClipboardItem and toasts.
+  node.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.equal(clipboardWrites.length, 1);
+  assert.ok(clipboardWrites[0][0].data["image/png"]);
+  assert.equal(toasts.at(-1), "Copied image");
+
+  // Reopen with text in index record -> Copy text appears and copies.
+  info = { palette: [{ hex: "#1a2b3c" }], text: "Extracted diagram text" };
+  ql.open(card);
+  await settle();
+  const copyTextBtn = root.querySelector(".pxd-ql__copy-text");
+  assert.ok(copyTextBtn);
+  copyTextBtn.click();
+  await settle();
+  assert.equal(clipboardTexts.at(-1), "Extracted diagram text");
+  assert.equal(toasts.at(-1), "Copied text");
+
+  ql.close();
+  assert.equal(stub.listenerCount(), 0);
+  ql.dispose();
+});
+
+test("Quick Look picture viewer: failed Copy image shows failure toast; non-PNG re-encodes through canvas", async () => {
+  const rigFail = makeStageRig({
+    fetch: async () => { throw new Error("CORS blocked"); },
+  });
+  const url = "https://example.test/blocked.jpg";
+  const card = { uid: "p1", type: "card", kind: "image", string: `![Blocked](${url})`, content: [], target: { kind: "self", uid: "p1" } };
+  const qlFail = createQuickLook({
+    doc: rigFail.doc,
+    root: rigFail.root,
+    win: rigFail.win,
+    host: {},
+    on: { toast: (m) => rigFail.toasts.push(m) },
+  });
+  qlFail.open(card);
+  rigFail.root.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.equal(rigFail.toasts.at(-1), "Could not copy this picture");
+  qlFail.close();
+  assert.equal(rigFail.stub.listenerCount(), 0);
+  qlFail.dispose();
+
+  // Non-PNG source re-encodes through canvas toBlob("image/png").
+  let closed = false;
+  const pngOut = { type: "image/png", size: 99 };
+  const rigJpg = makeStageRig({
+    fetch: async () => ({ ok: true, blob: async () => ({ type: "image/jpeg", size: 50 }) }),
+    createImageBitmap: async () => ({ width: 32, height: 16, close() { closed = true; } }),
+  });
+  const origCreate = rigJpg.doc.createElement.bind(rigJpg.doc);
+  let canvasUsed = false;
+  rigJpg.doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      el.toBlob = (cb, type) => {
+        canvasUsed = type === "image/png";
+        cb(pngOut);
+      };
+    }
+    return el;
+  };
+  const qlJpg = createQuickLook({
+    doc: rigJpg.doc,
+    root: rigJpg.root,
+    win: rigJpg.win,
+    host: {},
+    on: { toast: (m) => rigJpg.toasts.push(m) },
+  });
+  qlJpg.open(card);
+  rigJpg.root.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.equal(canvasUsed, true);
+  assert.equal(closed, true);
+  assert.equal(rigJpg.clipboardWrites.length, 1);
+  assert.equal(rigJpg.clipboardWrites[0][0].data["image/png"], pngOut);
+  assert.equal(rigJpg.toasts.at(-1), "Copied image");
+  qlJpg.close();
+  assert.equal(rigJpg.stub.listenerCount(), 0);
+  qlJpg.dispose();
+});
+
+test("Quick Look picture viewer: failed .enc load falls back to fillRoam; mixed text+picture block card stays on fillRoam", async () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const rendered = [];
+  const blockStrings = new Map([
+    ["bMixed", "Notes beside ![pic](https://example.test/a.png)"],
+  ]);
+  const host = {
+    blockString: (uid) => blockStrings.get(uid) ?? null,
+    getFile: async () => { throw new Error("decrypt failed"); },
+    renderString: (n, s) => rendered.push(s),
+    unmount() {},
+    pullTree: () => [],
+  };
+  const ql = createQuickLook({ doc, root, win, host });
+
+  // Block card with text beside a picture goes straight to fillRoam.
+  const mixedCard = { uid: "m1", type: "card", kind: "block", string: "((bMixed))", content: [], target: { kind: "block", uid: "bMixed" } };
+  ql.open(mixedCard);
+  const nodeMixed = root.querySelector(".pxd-quicklook");
+  assert.equal(nodeMixed.classList.contains("pxd-quicklook--image"), false);
+  assert.deepEqual(rendered, ["Notes beside ![pic](https://example.test/a.png)"]);
+
+  // .enc picture whose bytes fail falls back to fillRoam and removes image stage/foot.
+  rendered.length = 0;
+  const encStr = "![](https://example.test/broken.png.enc)";
+  const encCard = { uid: "e1", type: "card", kind: "image", string: encStr, content: [], target: { kind: "self", uid: "e1" } };
+  ql.open(encCard);
+  await settle();
+  const nodeEnc = root.querySelector(".pxd-quicklook");
+  assert.equal(nodeEnc.classList.contains("pxd-quicklook--image"), false);
+  assert.equal(nodeEnc.querySelector(".pxd-ql__image"), null);
+  assert.equal(nodeEnc.querySelector(".pxd-ql__foot"), null);
+  assert.deepEqual(rendered, [encStr]);
+
+  ql.close();
+  assert.equal(stub.listenerCount(), 0);
+  ql.dispose();
+});
+
+test("Quick Look picture viewer: wheel/pinch zoom, dblclick toggle, drag pan, keys -/0, and .enc copy via host.getFile", async () => {
+  let fetchCalled = 0;
+  const rig = makeStageRig({
+    fetch: async () => { fetchCalled += 1; return { ok: true, blob: async () => ({ type: "image/png" }) }; },
+  });
+  const { stub, doc, root, win, clipboardWrites, toasts } = rig;
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/img%2Fbig.png.enc?alt=media";
+  const host = {
+    getFile: async () => ({ type: "image/png", size: 12 }),
+  };
+  const card = { uid: "b1", type: "card", kind: "image", string: `![Big](${encUrl})`, content: [], target: { kind: "self", uid: "b1" } };
+  const ql = createQuickLook({
+    doc,
+    root,
+    win,
+    host,
+    on: { toast: (m) => toasts.push(m) },
+  });
+
+  ql.open(card);
+  await settle();
+  const stage = root.querySelector(".pxd-ql__image");
+  stage._rect = { left: 50, top: 40, width: 800, height: 600, right: 850, bottom: 640, x: 50, y: 40 };
+  const img = stage.querySelector("img.pxd-ql__img");
+  img.naturalWidth = 1600;
+  img.naturalHeight = 1200;
+  stub.dispatch(img, "load");
+
+  const fittedTransform = img.style.transform;
+  assert.equal(fittedTransform, "translate(0px, 0px) scale(0.5)");
+
+  // Double-click toggles fitted (0.5) -> 100% (1) about pointer.
+  stub.dispatch(stage, "dblclick", { clientX: 450, clientY: 340 });
+  assert.match(img.style.transform, /scale\(1\)$/);
+  assert.equal(stage.classList.contains("pxd-ql__image--pan"), true);
+
+  // Drag pans the enlarged image.
+  const beforePan = img.style.transform;
+  stub.dispatch(stage, "pointerdown", { button: 0, pointerId: 1, clientX: 200, clientY: 200 });
+  stub.dispatch(win, "pointermove", { pointerId: 1, clientX: 260, clientY: 240 });
+  assert.notEqual(img.style.transform, beforePan);
+  stub.dispatch(win, "pointerup", { pointerId: 1 });
+
+  // Pinch wheel zoom (ctrlKey: true) zooms further in; '-' zooms out; '0' returns to fitted.
+  const beforePinch = img.style.transform;
+  stub.dispatch(stage, "wheel", { deltaY: -20, ctrlKey: true, clientX: 450, clientY: 340 });
+  assert.notEqual(img.style.transform, beforePinch);
+  const afterPinch = img.style.transform;
+  stub.dispatch(win, "keydown", { key: "-" });
+  assert.notEqual(img.style.transform, afterPinch);
+  stub.dispatch(win, "keydown", { key: "0" });
+  assert.equal(img.style.transform, fittedTransform);
+
+  // Copy image for .enc uses host.getFile, not fetch.
+  const copyBtn = root.querySelector(".pxd-ql__copy-image");
+  assert.ok(copyBtn.classList.contains("pxd-btn"));
+  copyBtn.click();
+  await settle();
+  assert.equal(fetchCalled, 0);
+  assert.equal(clipboardWrites.length, 1);
+  assert.equal(toasts.at(-1), "Copied image");
+
+  // Closing mid-drag removes every drag and viewer listener.
+  stub.dispatch(stage, "dblclick", { clientX: 450, clientY: 340 });
+  stub.dispatch(stage, "pointerdown", { button: 0, pointerId: 2, clientX: 200, clientY: 200 });
+  ql.close();
+  assert.equal(stub.listenerCount(), 0);
+  ql.dispose();
+});

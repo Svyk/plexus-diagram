@@ -171,6 +171,7 @@ import { findShortcut } from "./shortcuts.js";
 import { applyStatusPicks, buildMenu } from "./menu-model.js";
 import { statusApi, statusPalette } from "../model/status-tags.js";
 import { createQuickLook } from "./quicklook.js";
+import { boardPictures } from "../model/board-pictures.js";
 import { boardCramped, freeBoardArea, pdfDockLift } from "../model/card-face.js";
 import { createPresenter } from "./present.js";
 import { createClipboardIO, dragHasImages, filesFromDataTransfer, pdfFilesFromDataTransfer, writeClipboard } from "./clipboard-io.js";
@@ -8480,6 +8481,20 @@ function buildBoardView(onFail, {
       getRefCount: (item) => badgeCache.get(badgeKeyOf(item))?.stats?.refs,
       titleOf: (item) => pdfDisplayTitle(item),
       pdfOf: (item) => ({ url: pdfUrlOf(item.uid), page: pdfFlip?.pageOf?.(item.uid) || 1 }),
+      pictures: () => {
+        const b = board();
+        if (!b) return [];
+        const rs = rects();
+        return boardPictures(b, (uid) => host?.blockString?.(uid), (uid) => rs?.get?.(uid));
+      },
+      itemOf: (uid) => board()?.items?.get?.(uid) || null,
+      imageInfo: async (url) => {
+        if (!url) return null;
+        const index = imageIndex();
+        await index.load();
+        return index.records?.get?.(url) || null;
+      },
+      toast: (message) => { if (!disposed) toast(message); },
     },
   });
   const presenter = createPresenter({

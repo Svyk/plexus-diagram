@@ -684,6 +684,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return true;
   }
 
+  // In-memory fitted sizes from the one-shot picture auto-fit (never written on their own, so no undo step is added)
+  // and cards whose width the user explicitly resized in this session.
+  const autoFittedSizes = new Map();
+  const userResized = new Set();
+
   const rebuild = () => {
     rix = null;
     const flagOn = notedSpeedFlags().layoutPatch !== false;
@@ -746,6 +751,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (board && virtualAllowed && autoEnhanceOn() && !board.enhanced && !board.native) {
       board.enhanced = true;
       board.virtual = true;
+    }
+    if (board && autoFittedSizes.size) {
+      let cloned = null;
+      for (const [id, sz] of autoFittedSizes) {
+        const item = board.items.get(id);
+        if (!item || item.type !== "card" || item.pinned || item.collapsed) continue;
+        const stored = rawPlexus(id);
+        if (Number.isFinite(stored?.w) || Number.isFinite(stored?.h)) continue;
+        if (item.w === sz.w && item.h === sz.h) continue;
+        if (!cloned) cloned = new Map(board.items);
+        cloned.set(id, { ...item, w: sz.w, h: sz.h });
+      }
+      if (cloned) board = { ...board, items: cloned };
     }
     rects = board ? worldRects(board) : new Map();
     knownHighlights = new Set();
@@ -1577,6 +1595,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     for (const op of list) {
       if (op.op === "delete") {
         autoSizePending.delete(op.uid);
+      } else if (op.op === "string") {
+        autoFittedSizes.delete(op.uid);
       } else if (!createdInTxn.has(op.uid) && autoSizePending.has(op.uid)) {
         if (op.op === "move") {
           autoSizePending.delete(op.uid);
@@ -2504,12 +2524,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const p = plan.get(id);
           const s = drops.snap.get(id);
           const at = (v, d) => (d ? round1(v + d) : v);
+          const stored = rawPlexus(id);
+          const fitted = !Number.isFinite(stored?.w) && !Number.isFinite(stored?.h) ? autoFittedSizes.get(id) : null;
+          const sizePatch = fitted ? { w: fitted.w, h: fitted.h } : null;
           if (p) {
             if (p.toParent !== item.parentUid) parents.push({ uid: id, from: item.parentUid, to: p.toParent });
             t.move(id, p.toParent, "last");
-            t.props(id, itemPlexus(id, { x: at(p.x, s?.dx), y: at(p.y, s?.dy) }));
+            t.props(id, itemPlexus(id, { x: at(p.x, s?.dx), y: at(p.y, s?.dy), ...sizePatch }));
           } else {
-            t.props(id, itemPlexus(id, { x: at(item.x + dx, s?.dx), y: at(item.y + dy, s?.dy) }));
+            t.props(id, itemPlexus(id, { x: at(item.x + dx, s?.dx), y: at(item.y + dy, s?.dy), ...sizePatch }));
           }
         }
         // PXD-11 value writes; their inverses go to track.undo for the custom undo of a big drag.
@@ -2534,7 +2557,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     commitRects(list) {
       if (!board || !list?.length) return Promise.resolve();
-      for (const r of list) if (r?.uid) autoSizePending.delete(r.uid);
+      for (const r of list) {
+        if (!r?.uid) continue;
+        autoSizePending.delete(r.uid);
+        const cur = board.items.get(r.uid);
+        if (cur && Number.isFinite(r.w) && Math.round(r.w) !== Math.round(cur.w)) userResized.add(r.uid);
+      }
       const { track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -3155,6 +3183,33 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     consumeAutoFitImage(id) {
       return autoSizePending.delete(id);
+    },
+
+    wasResized(id) {
+      return userResized.has(id);
+    },
+
+    // Applies the one-shot picture-shape fit in memory without writing to Roam or adding an undo step.
+    autoFitImage(id, measured) {
+      if (!id || !board || !session.canAutoFitImage(id)) return false;
+      const item = board.items.get(id);
+      if (!item || item.type === "section") return false;
+      const h = measured && typeof measured === "object" ? measured.h : measured;
+      const w = measured && typeof measured === "object" ? measured.w : undefined;
+      if (!Number.isFinite(h)) return false;
+      autoSizePending.delete(id);
+      const targetH = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
+      const hasW = Number.isFinite(w);
+      const minW = item.type === "card" ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
+      const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
+      if (targetH === item.h && targetW === item.w) return false;
+      autoFittedSizes.set(id, { w: targetW, h: targetH });
+      const items = new Map(board.items);
+      items.set(id, { ...item, w: targetW, h: targetH });
+      board = { ...board, items };
+      rects = worldRects(board);
+      publish();
+      return true;
     },
 
     // PDF cards that link the PDF's page. Each row: { title, x, y, pageUid?, newPage?: true, url? }.
@@ -4027,6 +4082,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return txn((t) => {
         const changed = [];
         for (const id of new Set(uids ?? [])) {
+          userResized.delete(id);
+          autoFittedSizes.delete(id);
           const item = board.items.get(id);
           if (!item || item.pinned) continue;
           const d = sectionFloor(id, defaultSizeFor(item));
@@ -4594,6 +4651,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       listeners.clear();
       ledger.clear();
       autoSizePending.clear();
+      autoFittedSizes.clear();
+      userResized.clear();
       for (const fn of destroyHooks.splice(0)) {
         try { fn(); } catch (err) { console.error("[plexus session]", err); }
       }

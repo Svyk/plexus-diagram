@@ -126,3 +126,14 @@ body.bt-theme-dark .pxd-root .pxd-panel__page-chip,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Keep the colour swatch row and Like chip from shrinking under a tall list, with even row spacing. */
+.pxd-root .pxd-panel__swatches {
+  flex: 0 0 auto;
+  padding: 0 2px;
+}
+
+.pxd-root .pxd-panel__like {
+  flex: 0 0 auto;
+  margin: 0;
+}

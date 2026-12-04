@@ -220,27 +220,87 @@ function urlFileName(url) {
   return (seg.split("/").filter(Boolean).pop() || "").trim().replace(/\.enc$/i, "");
 }
 
+const GENERIC_IMAGE_STEM_RE = /^(?:image|unnamed|untitled|pasted[-_ ]?image|clipboard|blob|download|attachment)(?:[-_ ]*\d+|[-_ ]*\(\d+\))?$/i;
+const UUID_STEM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DIGITS_STEM_RE = /^\d[\d_-]{5,}$/;
+
+function charClass(ch) {
+  if (ch >= "A" && ch <= "Z") return 1;
+  if (ch >= "a" && ch <= "z") return 2;
+  if (ch >= "0" && ch <= "9") return 3;
+  return 0;
+}
+
+function isRandomIdToken(token) {
+  if (token.length < 6 || !/^[A-Za-z0-9]+$/.test(token)) return false;
+  if (token.length >= 16 && /^[0-9a-f]+$/i.test(token) && (token.length >= 24 || (/[a-f]/i.test(token) && /\d/.test(token)))) return true;
+  let hasUpper = false;
+  let hasLower = false;
+  let hasDigit = false;
+  let transitions = 0;
+  let prev = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    const cls = charClass(token[i]);
+    if (cls === 1) hasUpper = true;
+    else if (cls === 2) hasLower = true;
+    else if (cls === 3) hasDigit = true;
+    if (prev && cls !== prev) transitions += 1;
+    prev = cls;
+  }
+  if (token.length >= 8 && hasUpper && hasLower && hasDigit && transitions >= 4) return true;
+  if (token.length >= 8 && hasUpper && hasLower && !hasDigit) {
+    if (transitions >= 5) return true;
+    if (transitions >= 4 && transitions / token.length >= 0.4 && (/[a-z][A-Z][a-z]/.test(token) || /[A-Z]{2,}[a-z][A-Z]/.test(token))) return true;
+  }
+  if (hasUpper && hasDigit && !hasLower && /[A-Z]\d+[A-Z]/.test(token)) return true;
+  return false;
+}
+
+// True when a picture's file name looks machine-made (upload IDs, hashes, UUIDs, generic placeholders).
+export function isMachineFileName(fileName) {
+  const raw = String(fileName ?? "").trim().replace(/\.enc$/i, "");
+  if (!raw) return true;
+  const stem = raw.replace(IMAGE_EXT_RE, "").trim();
+  if (!stem) return true;
+  if (GENERIC_IMAGE_STEM_RE.test(stem)) return true;
+  if (/\s/.test(stem)) return false;
+  if (DIGITS_STEM_RE.test(stem) || UUID_STEM_RE.test(stem)) return true;
+  const tokens = stem.split(/[-_./]+/).filter(Boolean);
+  return tokens.some(isRandomIdToken);
+}
+
+// Display name for a picture derived from its URL file name: swap machine-made names for the page title when one exists.
+export function pictureDisplayName(fileName, pageTitle = "") {
+  const file = String(fileName ?? "").trim().replace(/\.enc$/i, "");
+  const page = String(pageTitle ?? "").trim();
+  if (!file) return page || "Image";
+  if (page && isMachineFileName(file)) return page;
+  return file;
+}
+
 function extractBlockImagesDetailed(string, { pageTitle = "" } = {}) {
   const s = String(string ?? "");
   if (!s || PDF_BLOCK_RE.test(s) || DIAGRAM_BLOCK_RE.test(s)) return [];
   const cleaned = s.replace(CODE_SPAN_RE, " ");
-  const fallback = String(pageTitle || "").trim() || "Image";
   const out = [];
   for (const m of cleaned.matchAll(BLOCK_IMAGE_RE)) {
     if (m[2] !== undefined) {
       const url = m[2].trim();
       if (!url || !isListableImageUrl(url)) continue;
       const alt = (m[1] || "").trim();
-      out.push({ url, name: alt || urlFileName(url) || fallback, named: Boolean(alt) });
+      const fileName = urlFileName(url);
+      out.push({ url, name: alt || pictureDisplayName(fileName, pageTitle), fileName, named: Boolean(alt) });
     } else if (m[4] !== undefined) {
       const url = m[4].trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const label = (m[3] || "").trim();
-      out.push({ url, name: label || urlFileName(url) || fallback, named: Boolean(label) });
+      const fileName = urlFileName(url);
+      out.push({ url, name: label || pictureDisplayName(fileName, pageTitle), fileName, named: Boolean(label) });
     } else if (m[5] !== undefined) {
       const url = m[5].replace(/[.,;:!?]+$/, "").trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
-      out.push({ url, name: urlFileName(url) || fallback, named: false });
+      const fileName = urlFileName(url);
+      out.push({ url, name: pictureDisplayName(fileName, pageTitle), fileName, named: false });
     }
   }
   return out;
@@ -274,6 +334,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
         seq += 1;
         const parts = new Set();
         if (img.name) parts.add(img.name);
+        if (img.fileName) parts.add(img.fileName);
         if (string) parts.add(string);
         if (titleStr) parts.add(titleStr);
         byUrl.set(img.url, {
@@ -292,6 +353,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
       } else {
         prev.uids.add(uidStr);
         if (img.name) prev.parts.add(img.name);
+        if (img.fileName) prev.parts.add(img.fileName);
         if (string) prev.parts.add(string);
         if (titleStr) prev.parts.add(titleStr);
         const prevTime = prev.edited ?? -Infinity;
@@ -345,8 +407,7 @@ export function blockDisplay(string, kind = blockKind(string), { pdfTitle = null
     const m = IMAGE_PARTS_RE.exec(s);
     const url = m?.[2] || "";
     const alt = (m?.[1] || "").trim();
-    const fallback = String(pageTitle || "").trim() || "Image";
-    return { text: alt || urlFileName(url) || fallback, url, thumb: url };
+    return { text: alt || pictureDisplayName(urlFileName(url), pageTitle), url, thumb: url };
   }
   if (kind === "web") {
     const t = s.trim();

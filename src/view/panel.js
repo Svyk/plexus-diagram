@@ -1060,7 +1060,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     results.dataset.semCount = String(extra.length);
     results.setAttribute("data-sem-count", String(extra.length));
     if (!extra.length) return;
-    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) n.remove();
+    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) {
+      if (n.classList?.contains?.("pxd-panel__hint")) continue;
+      n.remove();
+    }
     el("div", "pxd-panel__sem-head", results, "By meaning");
     extra.forEach((c) => row(results, c));
     wantNames(extra, { front: true });
@@ -1068,7 +1071,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let imgMeaningAbort = null;
   let imgHintShown = false;
   const paintImageMeaning = (id, items, needle, literalKeys, hadImgGroup) => {
-    if (id !== queryId) return;
+    if (id !== queryId || panel.style.display === "none" || tab !== "search") return;
     const list = Array.isArray(items) ? items : (Array.isArray(items?.rows) ? items.rows : []);
     const seen = new Set(literalKeys || []);
     const fresh = [];
@@ -1816,8 +1819,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const t = rel.target || {};
       const string = t.kind === "page" ? `[[${t.title}]]` : `((${t.uid}))`;
       const text = rel.text || (t.kind === "page" ? t.title : t.uid) || "";
-      relatedRows.push({ string });
-      row(relatedList, { string, label: rel.relation || "related", text, kind: t.kind });
+      const size = knownSize(rel) || knownSize(t);
+      relatedRows.push(size ? { string, w: size.w, h: size.h } : { string });
+      row(relatedList, { string, label: rel.relation || "related", text, kind: t.kind, ...(size || {}) });
     }
     if (!list.length) el("div", "pxd-panel__empty", relatedList, "Nothing related yet");
     addAll.style.display = list.length ? "" : "none";

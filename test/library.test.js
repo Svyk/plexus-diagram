@@ -11,12 +11,14 @@ import {
   isDailyTitle,
   isEncryptedUploadUrl,
   isListableImageUrl,
+  isMachineFileName,
   libraryCard,
   libraryFilterActive,
   libraryKind,
   librarySelective,
   narrowLibrary,
   normalizeLibraryFilter,
+  pictureDisplayName,
   recentDailyTitles,
 } from "../src/model/library.js";
 import { createHost } from "../src/host/roam.js";
@@ -403,4 +405,69 @@ test("WO-9b MF6: collectImageBlocks keeps searchText from all blocks and prefers
     ["f2", "![](https://x.test/)", "NewPage", 2000],
   ]);
   assert.equal(fallbacks[0].name, "NewPage");
+});
+
+test("WO-10b #3: machine-made file names swap to page title while keeping human names, alt/labels, searchText, and no-page fallback", () => {
+  const machineNames = [
+    "suHeIsby8Q.jpg",
+    "Gl8d-A5XQAAL7gS.jpg",
+    "b4f09f56c9c6738252d20cfebd21e0d1.png",
+    "Fn-n-t6v-0i9PYL4AMrMTIHeLXw1rVW86I_hf0HolfU-cove_FUGbi9k.jpg",
+    "LWUdC2NBXV.png",
+    "GA62ZVWXoAEYjM_.jpg",
+    "tnpPqydOo1.png",
+    "image.png",
+    "unnamed.jpg",
+    "-ZgYb4xdsuPbEiN-0K6o-Image_154.png",
+    "DI38ZXT_LV.png",
+    "RGD90dEd-d.png",
+  ];
+  const keptNames = [
+    "assisted-plots-html-1.png",
+    "David-at-Gath-1.jpg",
+    "Screenshot 2026-11-30 at 09.14.02.png",
+    "figure-3.png",
+    "default-book-icon-8.png",
+    "cover.jpeg",
+  ];
+  for (const name of machineNames) {
+    assert.equal(isMachineFileName(name), true, `expected machine-made: ${name}`);
+    assert.equal(pictureDisplayName(name, "Slow Productivity"), "Slow Productivity", `swap with page title: ${name}`);
+    assert.equal(pictureDisplayName(name, ""), name, `keep file name with no page title: ${name}`);
+  }
+  for (const name of keptNames) {
+    assert.equal(isMachineFileName(name), false, `expected kept: ${name}`);
+    assert.equal(pictureDisplayName(name, "Slow Productivity"), name, `keep human file name: ${name}`);
+  }
+
+  // collectImageBlocks swaps machine-made names to pageTitle, keeps pageTitle for `in <page>`,
+  // keeps searchText containing the original file name, and never replaces explicit alt text or link labels.
+  const rows = [
+    ["m1", "![](https://firebasestorage.googleapis.com/v0/b/x/o/suHeIsby8Q.jpg?alt=media)", "Validation Notes", 5000],
+    ["m2", "![](https://x.test/Fn-n-t6v-0i9PYL4AMrMTIHeLXw1rVW86I_hf0HolfU-cove_FUGbi9k.jpg.enc)", "Slow Productivity", 4000],
+    ["m3", "![](https://x.test/image.png)", "", 3500],
+    ["k1", "![](https://x.test/assisted-plots-html-1.png)", "R Plots", 3000],
+    ["a1", "![suHeIsby8Q.jpg](https://x.test/other.png)", "Explicit Alt Page", 2000],
+    ["l1", "[image.png](https://x.test/another.png)", "Explicit Link Page", 1000],
+  ];
+  const got = collectImageBlocks(rows);
+  const byUid = new Map(got.map((r) => [r.uid, r]));
+
+  assert.equal(byUid.get("m1").name, "Validation Notes");
+  assert.equal(byUid.get("m1").pageTitle, "Validation Notes");
+  assert.ok(byUid.get("m1").searchText.includes("suHeIsby8Q.jpg"), "searchText keeps machine file name");
+
+  assert.equal(byUid.get("m2").name, "Slow Productivity");
+  assert.ok(byUid.get("m2").searchText.includes("Fn-n-t6v-0i9PYL4AMrMTIHeLXw1rVW86I_hf0HolfU-cove_FUGbi9k.jpg"));
+
+  assert.equal(byUid.get("m3").name, "image.png", "no page title keeps file name");
+  assert.equal(byUid.get("k1").name, "assisted-plots-html-1.png", "human file name stays");
+  assert.equal(byUid.get("a1").name, "suHeIsby8Q.jpg", "explicit alt text is never replaced");
+  assert.equal(byUid.get("l1").name, "image.png", "explicit link label is never replaced");
+
+  // blockDisplay also uses the shared helper.
+  assert.equal(blockDisplay("![](https://x.test/LWUdC2NBXV.png)", "image", { pageTitle: "Lab Results" }).text, "Lab Results");
+  assert.equal(blockDisplay("![](https://x.test/cover.jpeg)", "image", { pageTitle: "Lab Results" }).text, "cover.jpeg");
+  assert.equal(blockDisplay("![unnamed.jpg](https://x.test/unnamed.jpg)", "image", { pageTitle: "Lab Results" }).text, "unnamed.jpg");
+  assert.equal(blockDisplay("![](https://x.test/LWUdC2NBXV.png)", "image", { pageTitle: "" }).text, "LWUdC2NBXV.png");
 });

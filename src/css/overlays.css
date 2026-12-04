@@ -109,7 +109,7 @@
   padding: 12px 16px;
   border: 1px solid var(--pxd-border-strong);
   border-radius: 10px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   color: var(--pxd-text);
   box-shadow: var(--pxd-shadow);
   cursor: default;
@@ -424,7 +424,12 @@
 body.bt-theme-dark .pxd-root .pxd-quicklook,
 .rm-dark-theme .pxd-root .pxd-quicklook,
 body.roam-body.dark .pxd-root .pxd-quicklook,
-.pxd-root--dark .pxd-quicklook,
+.pxd-root--dark .pxd-quicklook {
+  border-color: var(--pxd-border-strong);
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
 .bp3-dark .pxd-root .pxd-present-hud,
 body.bt-theme-dark .pxd-root .pxd-present-hud,
 .rm-dark-theme .pxd-root .pxd-present-hud,
@@ -436,7 +441,11 @@ body.roam-body.dark .pxd-root .pxd-present-hud,
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not(.bp3-light) .pxd-root:not(.pxd-root--light) .pxd-quicklook,
+  :root:not(.bp3-light) .pxd-root:not(.pxd-root--light) .pxd-quicklook {
+    border-color: var(--pxd-border-strong);
+    background: var(--pxd-bar-bg, var(--pxd-card));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  }
   :root:not(.bp3-light) .pxd-root:not(.pxd-root--light) .pxd-present-hud {
     border-color: var(--pxd-border-strong);
     background: var(--pxd-chrome-bg);

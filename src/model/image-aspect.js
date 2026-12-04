@@ -45,27 +45,32 @@ export function pictureSizeOf(source) {
 }
 
 // Target { w, h } for a lone-image card of starting width `cardW` showing a picture of `picW` × `picH`.
-// When height would exceed `maxH`, narrow the card to keep the picture's aspect ratio down to `minW`;
-// below `minW` the clamp and CSS `object-fit: contain` take over. Short pictures clamp to `minH`.
+// A picture narrower than `cardW` uses its own width (down to `minW`), unless `keepWidth` is true.
+// When height would exceed `maxH`, narrow the card to keep the picture's aspect ratio down to `minW`
+// (unless `keepWidth` is true); below `minW` the clamp and CSS `object-fit: contain` take over.
+// Short pictures clamp to `minH`.
 export function imageCardSize(picW, picH, cardW = DEFAULT_SIZES.card.w, {
   chromeX = IMAGE_CARD_CHROME_X,
   chromeY = IMAGE_CARD_CHROME_Y,
   minW = IMAGE_CARD_MIN_W,
   minH = IMAGE_CARD_MIN_H,
   maxH = IMAGE_CARD_MAX_H,
+  keepWidth = false,
 } = {}) {
   const pw = positiveNumber(picW);
   const ph = positiveNumber(picH);
   const cw = positiveNumber(cardW);
   if (pw === null || ph === null || cw === null) return null;
-  const innerW = Math.max(1, cw - chromeX);
+  const effW = keepWidth ? cw : Math.min(cw, Math.max(minW, Math.round(pw + chromeX)));
+  const innerW = Math.max(1, effW - chromeX);
   const rawH = Math.round(innerW * (ph / pw) + chromeY);
   if (rawH > maxH) {
+    if (keepWidth) return { w: effW, h: maxH };
     const innerH = Math.max(1, maxH - chromeY);
     const narrowW = Math.round(innerH * (pw / ph) + chromeX);
-    return { w: Math.min(cw, Math.max(minW, narrowW)), h: maxH };
+    return { w: Math.min(effW, Math.max(minW, narrowW)), h: maxH };
   }
-  return { w: cw, h: Math.max(minH, rawH) };
+  return { w: effW, h: Math.max(minH, rawH) };
 }
 
 // Target height for a lone-image card of width `cardW` showing a picture of `picW` × `picH`.

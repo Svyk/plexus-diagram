@@ -6575,9 +6575,9 @@ export function createItemRenderer({
     }
     return false;
   };
-  // World-unit height of a mounted card's header plus body content (or { w, h } when a tall lone-image card narrows);
+  // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
-  const measureContent = (uid) => {
+  const measureContent = (uid, opts = {}) => {
     const rec = shells.get(uid);
     if (!rec || rec.type === "section" || lod !== "detail" || !mounted.has(uid) || rec.bare) return null;
     const item = lastBoard?.items.get(uid);
@@ -6591,8 +6591,12 @@ export function createItemRenderer({
       if (!(natW > 0) || !(natH > 0)) return null;
       const styledW = parseFloat(rec.el?.style?.width);
       const cardW = Number.isFinite(styledW) && styledW > 0 ? styledW : (Number(item?.w) || DEFAULT_SIZES.card.w);
+      const defaultW = Number(opts?.defaultW) || DEFAULT_SIZES.card.w;
+      const keepWidth = typeof opts?.keepWidth === "boolean"
+        ? opts.keepWidth
+        : (Math.round(cardW) !== Math.round(defaultW) || session?.wasResized?.(uid) === true);
       // In detail view, an unfolded, non-bare lone-image card hides its header (display: none), so chromeY is border only.
-      const sized = imageCardSize(natW, natH, cardW);
+      const sized = imageCardSize(natW, natH, cardW, { keepWidth });
       if (!sized) return null;
       return sized.w !== cardW ? sized : sized.h;
     }
@@ -6628,7 +6632,7 @@ export function createItemRenderer({
     }
     const rec = shells.get(uid);
     if (!rec || !rec.el?.classList?.contains?.("pxd-item--lone-image")) return;
-    const measured = measureContent(uid);
+    const measured = measureContent(uid, { keepWidth: false });
     const ok = measured && typeof measured === "object"
       ? Number.isFinite(measured.h) && measured.h > 0
       : Number.isFinite(measured) && measured > 0;
@@ -6636,8 +6640,12 @@ export function createItemRenderer({
     deferredAutoFit.delete(uid);
     autoFittedImages.add(uid);
     dropImageAutoFit(rec);
-    session.consumeAutoFitImage?.(uid);
-    void session.fitToContent?.(uid, measured);
+    if (typeof session.autoFitImage === "function") {
+      session.autoFitImage(uid, measured);
+    } else {
+      session.consumeAutoFitImage?.(uid);
+      void session.fitToContent?.(uid, measured);
+    }
   };
   const flushDeferredAutoFit = () => {
     if (disposed || peekBlocked || editing || !deferredAutoFit.size) return;

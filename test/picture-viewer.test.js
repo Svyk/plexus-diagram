@@ -867,3 +867,79 @@ test("hasOpenRoamOverlay ignores toast containers and bare open overlays, counts
   mk("bp3-overlay-backdrop", inner);
   assert.equal(hasOpenRoamOverlay(doc), false, "overlay inside .pxd-root");
 });
+
+test("WO-10b #1: .pxd-quicklook uses an opaque theme surface in light, all dark signals, and prefers-color-scheme", () => {
+  const css = readFileSync(new URL("../src/css/overlays.css", import.meta.url), "utf8");
+  const base = /\.pxd-root \.pxd-quicklook\s*\{([^}]*)\}/.exec(css);
+  assert.ok(base, "found base .pxd-root .pxd-quicklook rule");
+  assert.match(base[1], /background:\s*var\(--pxd-bar-bg,\s*var\(--pxd-card\)\)/);
+  assert.doesNotMatch(base[1], /--pxd-chrome-bg/);
+
+  const dark = /\.pxd-root--dark \.pxd-quicklook\s*\{([^}]*)\}/.exec(css);
+  assert.ok(dark, "found dark .pxd-quicklook rule");
+  assert.match(dark[1], /background:\s*var\(--pxd-bar-bg,\s*var\(--pxd-card\)\)/);
+  assert.doesNotMatch(dark[1], /--pxd-chrome-bg/);
+
+  const media = /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{[\s\S]*?\.pxd-quicklook\s*\{([^}]*)\}/.exec(css);
+  assert.ok(media, "found prefers-color-scheme dark .pxd-quicklook rule");
+  assert.match(media[1], /background:\s*var\(--pxd-bar-bg,\s*var\(--pxd-card\)\)/);
+  assert.doesNotMatch(media[1], /--pxd-chrome-bg/);
+});
+
+test("WO-10b #3: pictureOf, boardPictures, Quick Look title, and Gallery tiles swap machine-made file names for page title", () => {
+  const blocks = new Map([
+    ["mRef1", { string: "![](https://x.test/Fn-n-t6v-0i9PYL4AMrMTIHeLXw1rVW86I_hf0HolfU-cove_FUGbi9k.jpg)", pageTitle: "Slow Productivity" }],
+    ["mRef2", { string: "![](https://x.test/-ZgYb4xdsuPbEiN-0K6o-Image_154.png)", pageTitle: "" }],
+    ["kRef1", { string: "![](https://x.test/David-at-Gath-1.jpg)", pageTitle: "Art Notes" }],
+    ["aRef1", { string: "![suHeIsby8Q.jpg](https://x.test/suHeIsby8Q.jpg)", pageTitle: "Should Not Replace" }],
+  ]);
+  const host = {
+    blockString: (uid) => blocks.get(uid)?.string ?? null,
+    pageTitleOf: (uid) => blocks.get(uid)?.pageTitle ?? "",
+  };
+  const resolve = pictureResolver(host);
+  const board = buildBoard(blk("b1", "{{[[diagram]]: Gallery}}", plexus({ v: 2 }), [
+    blk("c1", "((mRef1))", plexus({ x: 0, y: 0, w: 200, h: 150 })),
+    blk("c2", "((mRef2))", plexus({ x: 240, y: 0, w: 200, h: 150 })),
+    blk("c3", "((kRef1))", plexus({ x: 480, y: 0, w: 200, h: 150 })),
+    blk("c4", "((aRef1))", plexus({ x: 720, y: 0, w: 200, h: 150 })),
+  ]));
+
+  assert.equal(pictureOf(board.items.get("c1"), resolve)?.name, "Slow Productivity");
+  assert.equal(pictureOf(board.items.get("c2"), resolve)?.name, "-ZgYb4xdsuPbEiN-0K6o-Image_154.png");
+  assert.equal(pictureOf(board.items.get("c3"), resolve)?.name, "David-at-Gath-1.jpg");
+  assert.equal(pictureOf(board.items.get("c4"), resolve)?.name, "suHeIsby8Q.jpg");
+
+  const pics = boardPictures(board, resolve);
+  assert.deepEqual(pics.map((p) => p.name), [
+    "Slow Productivity",
+    "-ZgYb4xdsuPbEiN-0K6o-Image_154.png",
+    "David-at-Gath-1.jpg",
+    "suHeIsby8Q.jpg",
+  ]);
+
+  // Quick Look viewer title shows the page title for a machine-made file name.
+  const { doc, root, win } = makeStageRig();
+  const ql = createQuickLook({ doc, root, win, host });
+  ql.open(board.items.get("c1"));
+  assert.equal(root.querySelector(".pxd-ql__title").textContent, "Slow Productivity");
+  ql.close();
+  ql.dispose();
+
+  // Gallery tiles show the page title on title/alt.
+  const later = mountLater({
+    doc,
+    win,
+    root,
+    host,
+    getBoard: () => board,
+    rectOf: (uid) => worldRects(board).get(uid),
+    IntersectionObserver: null,
+  });
+  later.open("gallery");
+  const tiles = [...root.querySelectorAll(".pxd-later__tile")];
+  assert.equal(tiles[0].getAttribute("title"), "Slow Productivity");
+  assert.equal(tiles[0].querySelector("img").getAttribute("alt"), "Slow Productivity");
+  assert.equal(tiles[2].getAttribute("title"), "David-at-Gath-1.jpg");
+  later.dispose();
+});

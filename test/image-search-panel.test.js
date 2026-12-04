@@ -575,6 +575,7 @@ test("WO-2b Section 4: literal image rows paint at once, meaning rows append wit
     },
   });
   t.after(f.restore);
+  f.panel.open("search");
 
   await search(f, "cat");
   // Literal row paints immediately before meaning resolves
@@ -640,7 +641,7 @@ test("WO-2b Section 5b: panel image row with stored size lands with picture shap
   assert.deepEqual(besideCalls[0], ["((u1))", { w: 400, h: 600 }]);
   const readBlock = (uid) => (uid === "u1" ? "![tall](https://x.test/tall.png)" : "![plain](https://x.test/plain.png)");
   const placedClick = stackCards([normalizeStackEntry(besideCalls[0][0], besideCalls[0][1])], {
-    startX: 0, startY: 0, cardW: 280, defaultH: 160, readBlock,
+    x: 0, y: 0, defaultW: 280, defaultH: 160, readBlock,
   });
   assert.equal(placedClick[0].h, imageCardHeight(400, 600, 280));
   assert.equal(placedClick[0].h, 419);
@@ -653,7 +654,7 @@ test("WO-2b Section 5b: panel image row with stored size lands with picture shap
   assert.equal(parsedDrag1[0].w, 400);
   assert.equal(parsedDrag1[0].h, 600);
   const placedDrag = stackCards([normalizeStackEntry(parsedDrag1[0])], {
-    startX: 0, startY: 0, cardW: 280, defaultH: 160, readBlock,
+    x: 0, y: 0, defaultW: 280, defaultH: 160, readBlock,
   });
   assert.equal(placedDrag[0].h, imageCardHeight(400, 600, 280));
 
@@ -661,7 +662,7 @@ test("WO-2b Section 5b: panel image row with stored size lands with picture shap
   f.stub.dispatch(imgRows[1], "click");
   assert.deepEqual(besideCalls[1], ["((u2))", undefined]);
   const placedDefault = stackCards([normalizeStackEntry(besideCalls[1][0], besideCalls[1][1])], {
-    startX: 0, startY: 0, cardW: 280, defaultH: 160, readBlock,
+    x: 0, y: 0, defaultW: 280, defaultH: 160, readBlock,
   });
   assert.equal(placedDefault[0].h, undefined);
 
@@ -989,4 +990,112 @@ test("WO-9b Note 1: uncached .enc decrypts wait for the 600 ms typing pause whil
   await tick(10);
   assert.deepEqual(getFileCalls, [freshUrl]);
   assert.equal(f.root.querySelectorAll(".pxd-panel__thumb")[1].getAttribute("src"), "blob:type-3");
+});
+
+test("WO-10b #8: loadRelated carries row sizes onto relatedRows so Add all passes them to addMany", async (t) => {
+  const manyCalls = [];
+  const f = setup({
+    host: {
+      related: async () => [
+        { target: { kind: "block", uid: "imgRel1" }, text: "Chart", relation: "links", w: 400, h: 600 },
+        { target: { kind: "block", uid: "imgRel2", w: 180, h: 120 }, text: "Icon", relation: "links" },
+        { target: { kind: "page", title: "Plain Page" }, text: "Plain Page", relation: "links" },
+      ],
+    },
+    on: {
+      addMany: (entries) => manyCalls.push(entries),
+    },
+  });
+  t.after(f.restore);
+  f.panel.setSelection({ uid: "sel1", type: "card", title: "Root", target: { kind: "block", uid: "sel1" } });
+  f.panel.open("related");
+  await tick(10);
+
+  const addAllBtn = q(f.root, ".pxd-panel__add-all");
+  assert.notEqual(addAllBtn.style.display, "none");
+  f.stub.dispatch(addAllBtn, "click");
+  assert.equal(manyCalls.length, 1);
+  assert.deepEqual(manyCalls[0], [
+    { string: "((imgRel1))", w: 400, h: 600 },
+    { string: "((imgRel2))", w: 180, h: 120 },
+    "[[Plain Page]]",
+  ]);
+});
+
+test("WO-10b #9: paintImageMeaning paints nothing when panel is closed or on another tab, and paintSemantic preserves .pxd-panel__hint", async (t) => {
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fhidden.png.enc?alt=media";
+  const { cache: encThumbs } = makeFakeEncThumbs();
+  encThumbs.set(encUrl, new Blob([new Uint8Array(12)], { type: "image/webp" }));
+  const createdUrls = [];
+  let resolveMeaning = null;
+
+  const f = setup({
+    types: ["image"],
+    encThumbs,
+    host: {
+      graphEncrypted: () => true,
+      librarySearch: () => ({ rows: [], queries: [] }),
+    },
+    on: {
+      imageVectorsOn: () => true,
+      searchImages: async () => ({
+        images: [],
+        figures: [],
+        meaning: new Promise((r) => { resolveMeaning = r; }),
+      }),
+    },
+  });
+  t.after(f.restore);
+  f.stub.window.URL = {
+    createObjectURL: () => { const u = `blob:hide-${createdUrls.length + 1}`; createdUrls.push(u); return u; },
+    revokeObjectURL: () => {},
+  };
+
+  // 1. Cached/resolved meaning arriving while panel is closed paints nothing and creates no blob URLs.
+  await search(f, "chart");
+  resolveMeaning([
+    { uid: "uEnc1", key: encUrl, url: encUrl, string: `![](${encUrl})`, name: "hidden", pageTitle: "P", palette: [], semantic: true },
+  ]);
+  await tick(10);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--sem").length, 0, "closed panel must not paint meaning rows");
+  assert.equal(createdUrls.length, 0, "closed panel must not create blob URLs");
+
+  // 2. Meaning resolving after switching to another tab paints nothing and creates no blob URLs.
+  f.panel.open("search");
+  await search(f, "chart");
+  f.panel.open("boards");
+  resolveMeaning([
+    { uid: "uEnc2", key: encUrl, url: encUrl, string: `![](${encUrl})`, name: "hidden2", pageTitle: "P", palette: [], semantic: true },
+  ]);
+  await tick(10);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--sem").length, 0, "other tab must not paint meaning rows");
+  assert.equal(createdUrls.length, 0, "other tab must not create blob URLs");
+
+  // 3. paintSemantic keeps .pxd-panel__hint (image-vectors off hint) when note semantic hits paint.
+  const fHint = setup({
+    types: ["image", "block"],
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      semanticRows: () => ({
+        rows: [{ kind: "block", string: "((semNote1))", text: "Semantic note hit", label: "in Notes", semantic: true }],
+      }),
+    },
+    on: {
+      imageVectorsOn: () => false,
+      searchImages: async () => ({ images: [IMG], figures: [] }),
+      semantic: {
+        enabled: () => true,
+        peek: () => [{ uid: "semNote1", string: "Semantic note hit" }],
+        search: async () => [{ uid: "semNote1", string: "Semantic note hit" }],
+      },
+    },
+  });
+  t.after(fHint.restore);
+  fHint.panel.open("search");
+  await search(fHint, "chart");
+  await tick(10);
+  assert.ok(q(fHint.root, ".pxd-panel__sem-head"), "note semantic section painted");
+  const hint = q(fHint.root, ".pxd-panel__img-hint");
+  assert.ok(hint, "paintSemantic must not delete the image-vectors off hint (.pxd-panel__hint)");
+  assert.equal(hint.textContent, IMAGE_VECTORS_HINT);
 });

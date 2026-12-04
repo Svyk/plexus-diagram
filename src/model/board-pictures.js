@@ -1,7 +1,7 @@
 // Picture cards on a board: which cards qualify as a single picture and their reading order. Pure.
 
 import { worldRects } from "./board.js";
-import { extractBlockImages } from "./library.js";
+import { extractBlockImages, isMachineFileName } from "./library.js";
 
 export const ROW_TOLERANCE = 24;
 
@@ -87,7 +87,7 @@ function lonePicture(string, getPageTitle) {
     }
   }
   let name = explicit || img.name || "";
-  if (!explicit && (!name || name === "Image")) {
+  if (!explicit && (!name || name === "Image" || isMachineFileName(name))) {
     const pageTitle = typeof getPageTitle === "function"
       ? String(getPageTitle() || "").trim()
       : String(getPageTitle || "").trim();

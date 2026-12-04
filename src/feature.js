@@ -57,6 +57,7 @@ import { drawViewMap, minimapSvg, viewMapModel } from "./view/minimap-svg.js";
 import { boundsOf, buildBoard, worldRects } from "./model/board.js";
 import { createHelperClient } from "./host/parse-helper-client.js";
 import { closeDiagramDb } from "./host/diagram-db.js";
+import { clearSharedEncThumbs } from "./host/enc-thumbs.js";
 import { createDocCache } from "./host/doc-cache.js";
 import { createParseStore } from "./host/parse-store.js";
 import { pieceLoadAll, pieceLog } from "./piece-loader.js";
@@ -671,6 +672,7 @@ export async function installPlexusDiagram({
     regionCrops.clear();
     pinPdfDocs.clear();
     closeDiagramDb(win.indexedDB ?? globalThis.indexedDB);
+    clearSharedEncThumbs();
     viewBoards.clear();
     pendingPin = null;
     resetCropUrls();

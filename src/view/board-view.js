@@ -7888,9 +7888,15 @@ function buildBoardView(onFail, {
     if (!imgIndex) {
       imgIndex = createImageIndex({
         indexedDB: doc.defaultView?.indexedDB,
+        Image: doc.defaultView?.Image,
+        proxyUrl: () => host?.corsProxyUrl?.() || "",
         ocr: sharedDeviceOcr(),
         helperText: (path) => imageHelper().ocrImagePath(path),
-        settings: { colors: () => readSetting("image-index-colors") !== false, readText: () => readSetting("image-read-text") === true },
+        settings: {
+          colors: () => readSetting("image-index-colors") !== false,
+          readText: () => readSetting("image-read-text") === true,
+          proxyRead: () => readSetting("image-proxy-read") === true,
+        },
         onProgress: (st) => { try { panel.setIndexing?.(st); } catch { /* panel gone */ } },
       });
     }
@@ -7943,7 +7949,7 @@ function buildBoardView(onFail, {
     const encrypted = host?.graphEncrypted?.() === true;
     const getFile = encrypted && typeof host?.getFile === "function" ? (url) => host.getFile(url) : null;
     const feed = [
-      ...imgItems.map((i) => imageFeedItem(i, { encrypted, getFile })),
+      ...imgItems.map((i) => imageFeedItem(i, { encrypted, getFile })).filter(Boolean),
       ...figItems.map((f) => ({ key: f.key, bytes: () => imgStore.getImage(f.key) })),
     ];
     if (feed.length) timers.later(() => { void index.enqueue(feed); }, 0);
@@ -8229,6 +8235,7 @@ function buildBoardView(onFail, {
         else {
           partsIdx?.invalidate();
           imgList = null;
+          imgFiltered = null;
           pdfNameInfo.clear();
           pdfListWanted = false;
           pdfBlockList = null;

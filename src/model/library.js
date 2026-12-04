@@ -168,18 +168,36 @@ const BLOCK_IMAGE_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)|\[([^\[\]]*)\]\(\s*([
 export const IMAGE_LIST_PATTERN =
   "(?i)!\\[[^\\]]*\\]\\(|(?:https?|file)://[^\\s)\\]\"'<>}?#]+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;]|\\.(?:\\s|$)|$)|\\]\\(\\s*/[^\\s)?#]+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
 
-export function isRoamUploadUrl(url) {
+export function localImagePath(url) {
+  const raw = String(url ?? "").trim();
+  if (raw.startsWith("file://")) {
+    try { return decodeURIComponent(new URL(raw).pathname); } catch { return ""; }
+  }
+  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  return "";
+}
+
+// Keep only http(s) URLs and local paths the helper can read; drop data:, blob:, relative, and unparseable URLs.
+export function isListableImageUrl(url) {
   const raw = String(url ?? "").trim();
   if (!raw) return false;
+  if (localImagePath(raw)) return true;
   try {
     const u = new URL(raw);
-    if (u.hostname.toLowerCase() === "firebasestorage.googleapis.com") return true;
-    let path = u.pathname || "";
-    try { path = decodeURIComponent(path); } catch { /* keep raw */ }
-    return /\.enc$/i.test(path);
+    return u.protocol === "http:" || u.protocol === "https:";
   } catch {
-    return /\.enc(?:[?#]|$)/i.test(raw);
+    return false;
   }
+}
+
+export function isEncryptedUploadUrl(url) {
+  const raw = String(url ?? "").trim();
+  if (!raw) return false;
+  let path = "";
+  try { path = new URL(raw).pathname || ""; }
+  catch { path = raw.split("#")[0].split("?")[0]; }
+  try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+  return /\.enc$/i.test(path);
 }
 
 function hasImageExtension(url) {
@@ -193,31 +211,34 @@ function hasImageExtension(url) {
 function urlFileName(url) {
   let path = String(url ?? "");
   try { path = new URL(path).pathname; } catch { path = path.split("#")[0].split("?")[0]; }
+  if (!path || path.endsWith("/")) return "";
   let seg = path.split("/").filter(Boolean).pop() || "";
   try { seg = decodeURIComponent(seg); } catch { /* keep the raw segment */ }
-  return (seg.split("/").filter(Boolean).pop() || "").trim();
+  if (!seg || seg.endsWith("/")) return "";
+  return (seg.split("/").filter(Boolean).pop() || "").trim().replace(/\.enc$/i, "");
 }
 
 // Every picture in a block string: ![alt](url), [label](image-url), or bare image URL. One entry per match.
-export function extractBlockImages(string) {
+export function extractBlockImages(string, { pageTitle = "" } = {}) {
   const s = String(string ?? "");
   if (!s) return [];
+  const fallback = String(pageTitle || "").trim() || "Image";
   const out = [];
   for (const m of s.matchAll(BLOCK_IMAGE_RE)) {
     if (m[2] !== undefined) {
       const url = m[2].trim();
-      if (!url) continue;
+      if (!url || !isListableImageUrl(url)) continue;
       const alt = (m[1] || "").trim();
-      out.push({ url, name: alt || urlFileName(url) || "Image" });
+      out.push({ url, name: alt || urlFileName(url) || fallback });
     } else if (m[4] !== undefined) {
       const url = m[4].trim();
-      if (!url || !hasImageExtension(url)) continue;
+      if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const label = (m[3] || "").trim();
-      out.push({ url, name: label || urlFileName(url) || "Image" });
+      out.push({ url, name: label || urlFileName(url) || fallback });
     } else if (m[5] !== undefined) {
       const url = m[5].replace(/[.,;:!?]+$/, "").trim();
-      if (!url || !hasImageExtension(url)) continue;
-      out.push({ url, name: urlFileName(url) || "Image" });
+      if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
+      out.push({ url, name: urlFileName(url) || fallback });
     }
   }
   return out;
@@ -239,7 +260,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
     if (days > 0 && !editedSince(edited, days, now)) continue;
     const uidStr = String(uid);
     const titleStr = typeof pageTitle === "string" ? pageTitle : "";
-    for (const img of extractBlockImages(string)) {
+    for (const img of extractBlockImages(string, { pageTitle: titleStr })) {
       const prev = byUrl.get(img.url);
       if (!prev) {
         seq += 1;
@@ -290,7 +311,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
 }
 
 // A readable line for a pdf, image or web-link block string. { text, url, thumb }. `pdfTitle(url)` may name a parsed PDF.
-export function blockDisplay(string, kind = blockKind(string), { pdfTitle = null } = {}) {
+export function blockDisplay(string, kind = blockKind(string), { pdfTitle = null, pageTitle = "" } = {}) {
   const s = String(string ?? "");
   if (kind === "pdf") {
     const url = PDF_URL_RE.exec(s)?.[1] || "";
@@ -302,7 +323,8 @@ export function blockDisplay(string, kind = blockKind(string), { pdfTitle = null
     const m = IMAGE_PARTS_RE.exec(s);
     const url = m?.[2] || "";
     const alt = (m?.[1] || "").trim();
-    return { text: alt || urlFileName(url) || "Image", url, thumb: url };
+    const fallback = String(pageTitle || "").trim() || "Image";
+    return { text: alt || urlFileName(url) || fallback, url, thumb: url };
   }
   if (kind === "web") {
     const t = s.trim();
@@ -339,7 +361,7 @@ function libraryCardBase(row) {
   }
   const label = row?.pageTitle ? `in ${row.pageTitle}` : "block";
   if (kind === "pdf" || kind === "image" || kind === "web") {
-    const shown = blockDisplay(row?.string ?? row?.text, kind);
+    const shown = blockDisplay(row?.string ?? row?.text, kind, { pageTitle: row?.pageTitle });
     const pdf = kind === "pdf" ? { uid, pageTitle: String(row?.pageTitle ?? "") } : {};
     return { string: `((${uid}))`, text: shown.text, kind, label, ...pdf, ...(shown.url ? { url: shown.url } : {}), ...(shown.thumb ? { thumb: shown.thumb } : {}) };
   }

@@ -9,6 +9,10 @@
 - **Faster image index load.** The image index now loads in one database read instead of one read per image.
 - **More graph images, newest first.** Image search now finds markdown image links and bare image URLs alongside `![](…)` embeds, lists every image in a multi-image block, and merges duplicate URLs under the most recently edited block with a quiet `×N` count. Browsing sorts newest first across up to 20,000 images before cutting to the top matches.
 - **Tag and day filters keep images.** Filtering by tag or edited days now narrows graph image rows instead of hiding them, while PDF figures stay out and Not on any board still excludes images.
+- **Distinguish blocked pictures from dead links.** When a direct fetch fails, image indexing checks whether the picture still loads in the browser, separating host-blocked pictures (`blocked by the host site`, retried after 7 days) from broken links (`link no longer works`, retried after 30 days).
+- **Read pictures other sites block.** New setting **Read pictures other sites block** (off by default) reads host-blocked `http`/`https` pictures through Roam's own proxy so their colours and text can be indexed, and retries previously blocked pictures right away. Roam uploads, local files, and `data:`/`blob:` addresses are never sent.
+- **In-memory thumbnails and text for encrypted uploads.** On encrypted graphs, only `.enc` uploads decrypt through Roam while plain uploads load directly. Panel rows decrypt at most three `.enc` thumbnails at a time in row order, cache 160 px WebP/JPEG thumbnails in memory across panel close and reopen, and drop the decrypted files; text read from `.enc` pictures also stays in memory only and is never written to disk.
+- **Cleaner image list and names.** Displayed filenames drop a trailing `.enc`, pictures with no alt text or filename take their page title instead of `Image`, and the image list skips `data:`, `blob:`, relative, and unparseable addresses.
 
 ## 3.41.0 — 2026-11-10
 

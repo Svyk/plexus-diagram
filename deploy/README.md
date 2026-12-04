@@ -573,6 +573,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | PDF parse | Footnotes | Inline places each note after the paragraph that cites it. End places every note after the insert. |
 | PDF parse | PDF footnotes | Extension writes each note under the page's #footnotes block and links it with an alias, the format of the Footnotes extension (it works without the extension). Plain keeps (N) in the text with the notes as lines. Off keeps the PDF's own marks. |
 | Image search | Index image colours | On. While the board search panel lists Image or Figure cards, Plexus reads each picture once, in the background, to find its main colours so you can search by colour. Nothing leaves this device. |
+| Image search | Read pictures other sites block | Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent. |
 | Image search | Read text in images | Pages install only (the Depot build has no such row). Off. On lets the board search find words inside pictures, using the in-browser reading models. It only runs when those models are already on this device, never downloads them, and reads at most a few dozen pictures per session. |
 | Performance | speed-flags | Hidden. Not a panel row. A JSON object, parsed by parseSpeedFlags. |
 
@@ -586,13 +587,14 @@ Plexus reads and writes your graph through Roam's extension API. Opening a board
 
 Keys you save in Engines (LlamaParse, Mistral) and the Parse helper token stay in this browser and are never written to the graph or its settings.
 
-On an encrypted graph, Roam gives extensions the decrypted data in your browser, as it does for every Roam Depot extension. Plexus sends it nowhere except in the cases below. Ask AI about a figure sends text only on an encrypted graph.
+On an encrypted graph, Roam gives extensions the decrypted data in your browser, as it does for every Roam Depot extension. Plexus sends it nowhere except in the cases below. Ask AI about a figure sends text only on an encrypted graph. On an encrypted graph, only a picture's colours and size are kept on the device; any text read from an `.enc` picture and its thumbnails stay in memory for the session and are cleared when the extension unloads.
 
 Each request below happens only in the case named, and goes only to the address named.
 
 | Request | Goes to | When |
 |---|---|---|
 | Files in your graph | The file's own address, usually Roam's file storage | A PDF on the board is downloaded (by Plexus or Roam's PDF reader) when an open board shows it without a cover, to draw one (Settings, Prepare PDF covers in the background, on); when a PDF source pin scrolls into view, to draw its crop (Settings, Inline region crops, on); when you open the Add panel, to search the board's PDFs by name and text (no setting turns this off); and when you open it in Quick Look, flip its card, open it in the reading pane, parse it or read its tables; a file-link card when you choose Convert to cards; a picture once to index its colours while board search lists Image or Figure cards (Settings, Index image colours, on) |
+| Blocked pictures | Roam's own CORS proxy (`roamAlphaAPI.constants.corsAnywhereProxyUrl`), then the picture's host | Only when you turn on Settings, Read pictures other sites block (off by default), and a picture's host blocks direct reading. Only the picture's `http`/`https` address is sent so its colours and text can be indexed; Roam uploads, local files, and `data:`/`blob:` addresses are never sent |
 | Uploads to your graph | Roam's file storage, through Roam's own upload | Pasting or dropping an image; turning on or refreshing Keep a static picture; after a helper, High accuracy or cloud read (Settings, Keep reads in the graph, on); the first time you ask AI about a figure with a model that can see images (Settings, Send figure images to AI, on) |
 | Local parse helper | `http://127.0.0.1:48765` on this computer, or the address in Settings | Only once you install and pair the helper: Set up and Pair in Engines, opening Parse, and parsing or reading a scan. The PDF goes to the helper on this computer |
 | Document converter (Pages install only) | `svyk.github.io/plexus-diagram` (this extension's own site) | The first time you drop a Word, PowerPoint, Excel, OpenDocument, CSV or EPUB file, choose Convert to cards, or pick Alternative read. Plexus downloads the converter, checks it against a pinned hash and keeps it in this browser. Your file is not sent |

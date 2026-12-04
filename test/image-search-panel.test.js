@@ -2,20 +2,39 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { createEncThumbCache } from "../src/host/enc-thumbs.js";
 import { createPanel } from "../src/view/panel.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const timers = { later: () => () => {}, frame: () => () => {} };
 
-function setup({ types = ["image", "figure"], on = {}, host = {} } = {}) {
+function makeFakeEncThumbs() {
+  const made = [];
+  const cache = createEncThumbCache({
+    createBitmap: async () => ({ width: 320, height: 160, close() {} }),
+    createCanvas: (w, h) => ({
+      width: w,
+      height: h,
+      getContext: () => ({ drawImage() {} }),
+      convertToBlob: async ({ type }) => {
+        const blob = new Blob([new Uint8Array(24)], { type: type || "image/webp" });
+        made.push(blob);
+        return blob;
+      },
+    }),
+  });
+  return { cache, made };
+}
+
+function setup({ types = ["image", "figure"], on = {}, host = {}, encThumbs = makeFakeEncThumbs().cache } = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   const root = stub.document.createElement("div");
   root.className = "pxd-root";
   stub.document.body.append(root);
-  const panel = createPanel({ doc: stub.document, root, host, timers, on: { loadTypes: () => types, ...on } });
-  return { stub, restore, root, panel };
+  const panel = createPanel({ doc: stub.document, root, host, timers, encThumbs, on: { loadTypes: () => types, ...on } });
+  return { stub, restore, root, panel, encThumbs };
 }
 const q = (root, sel) => root.querySelector(sel);
 const search = async (f, text) => {
@@ -147,26 +166,31 @@ test("image row layout CSS: text column can shrink and ellipsises; thumb and dot
   assert.match(rule(".pxd-panel__dots {"), /flex:\s*0 0 auto/);
 });
 
-test("encrypted panel thumbnails resolve via host.getFile, hide while loading, cache files, and revoke on remove or close", async (t) => {
-  const fbUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fpic.png.enc?alt=media";
+test("encrypted panel thumbnails decrypt only .enc uploads, cache thumbnails across close/reopen, drop the File, and revoke object URLs", async (t) => {
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fpic.png.enc?alt=media";
+  const plainFbUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2Fplain.png?alt=media";
   const extUrl = "https://x.test/public.png";
+  const createdBlobs = [];
   const created = [];
   const revoked = [];
   let seq = 0;
   let resolveFile = null;
   const getFileCalls = [];
-  const fakeFile = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+  const fakeFile = new File([new Uint8Array(2048)], "pic.png", { type: "image/png" });
+  const { cache: encThumbs, made } = makeFakeEncThumbs();
 
-  let reply = {
+  const reply = {
     images: [
-      { key: fbUrl, url: fbUrl, uid: "u1", string: `![enc](${fbUrl})`, name: "enc", pageTitle: "Notes", palette: [] },
-      { key: extUrl, url: extUrl, uid: "u2", string: `![pub](${extUrl})`, name: "pub", pageTitle: "Notes", palette: [] },
+      { key: encUrl, url: encUrl, uid: "u1", string: `![enc](${encUrl})`, name: "enc", pageTitle: "Notes", palette: [] },
+      { key: plainFbUrl, url: plainFbUrl, uid: "u2", string: `![plain](${plainFbUrl})`, name: "plain", pageTitle: "Notes", palette: [] },
+      { key: extUrl, url: extUrl, uid: "u3", string: `![pub](${extUrl})`, name: "pub", pageTitle: "Notes", palette: [] },
     ],
     figures: [],
   };
 
   const f = setup({
     types: ["image"],
+    encThumbs,
     on: { searchImages: async () => reply },
     host: {
       graphEncrypted: () => true,
@@ -178,37 +202,64 @@ test("encrypted panel thumbnails resolve via host.getFile, hide while loading, c
   });
   t.after(f.restore);
   f.stub.window.URL = {
-    createObjectURL: () => { const u = `blob:enc-${++seq}`; created.push(u); return u; },
+    createObjectURL: (blob) => { createdBlobs.push(blob); const u = `blob:enc-${++seq}`; created.push(u); return u; },
     revokeObjectURL: (u) => { revoked.push(u); },
   };
 
   await search(f, "enc");
   const thumbs = f.root.querySelectorAll(".pxd-panel__thumb");
-  assert.equal(thumbs.length, 2);
-  // While loading: encrypted thumb has no src and is hidden (never raw .enc URL); external thumb sets src directly.
+  assert.equal(thumbs.length, 3);
+  // Only the .enc URL decrypts; plain firebasestorage upload and external URL set src directly.
   assert.equal(thumbs[0].getAttribute("src"), null);
   assert.equal(thumbs[0].style.visibility, "hidden");
-  assert.equal(thumbs[1].getAttribute("src"), extUrl);
-  assert.deepEqual(getFileCalls, [fbUrl]);
+  assert.equal(thumbs[1].getAttribute("src"), plainFbUrl);
+  assert.equal(thumbs[2].getAttribute("src"), extUrl);
+  assert.deepEqual(getFileCalls, [encUrl]);
 
-  // Resolve getFile -> object URL applied and visible.
+  // Resolve getFile -> thumbnail Blob built and applied (NOT the raw decrypted File).
   resolveFile();
   await tick(10);
   assert.equal(thumbs[0].getAttribute("src"), "blob:enc-1");
   assert.equal(thumbs[0].style.visibility, "");
+  assert.equal(made.length, 1);
+  assert.equal(createdBlobs[0], made[0]);
+  assert.notEqual(createdBlobs[0], fakeFile);
 
-  // Re-searching revokes the old row's object URL and reuses the cached file (no second getFile call).
+  // Re-searching revokes the old row's object URL and reuses the cached thumbnail (no second getFile call).
   await search(f, "enc2");
   await tick(10);
   assert.deepEqual(revoked, ["blob:enc-1"]);
-  assert.deepEqual(getFileCalls, [fbUrl]);
+  assert.deepEqual(getFileCalls, [encUrl]);
   assert.equal(f.root.querySelectorAll(".pxd-panel__thumb")[0].getAttribute("src"), "blob:enc-2");
 
-  // Closing the panel revokes active object URLs.
+  // Closing the panel revokes active object URLs but KEEPS the thumbnail cache so reopening decrypts nothing again.
   f.panel.close();
   assert.deepEqual(revoked, ["blob:enc-1", "blob:enc-2"]);
+  assert.equal(encThumbs.has(encUrl), true);
 
-  // Unencrypted graph: never calls getFile even for firebasestorage URLs.
+  f.panel.open("search");
+  await tick(10);
+  assert.deepEqual(getFileCalls, [encUrl]);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__thumb")[0].getAttribute("src"), "blob:enc-3");
+
+  // Second panel sharing the same session cache shows the cached thumbnail with zero getFile calls.
+  const secondCalls = [];
+  const f2 = setup({
+    types: ["image"],
+    encThumbs,
+    on: { searchImages: async () => ({ images: [reply.images[0]], figures: [] }) },
+    host: { graphEncrypted: () => true, getFile: async (u) => { secondCalls.push(u); return fakeFile; } },
+  });
+  t.after(f2.restore);
+  f2.stub.window.URL = {
+    createObjectURL: () => "blob:shared-1",
+    revokeObjectURL: () => {},
+  };
+  await search(f2, "enc");
+  assert.equal(secondCalls.length, 0);
+  assert.equal(q(f2.root, ".pxd-panel__thumb").getAttribute("src"), "blob:shared-1");
+
+  // Unencrypted graph: never calls getFile even for .enc URLs.
   const plainCalls = [];
   const plain = setup({
     types: ["image"],
@@ -218,7 +269,72 @@ test("encrypted panel thumbnails resolve via host.getFile, hide while loading, c
   t.after(plain.restore);
   await search(plain, "enc");
   assert.equal(plainCalls.length, 0);
-  assert.equal(q(plain.root, ".pxd-panel__thumb").getAttribute("src"), fbUrl);
+  assert.equal(q(plain.root, ".pxd-panel__thumb").getAttribute("src"), encUrl);
+});
+
+test("WO-1b Part 0C: loadEncryptedThumb bounds decrypts to 3 in flight in row order and skips rows removed before their turn", async (t) => {
+  const urls = Array.from({ length: 7 }, (_, i) => `https://firebasestorage.googleapis.com/v0/b/x/o/pic-${i}.png.enc?alt=media`);
+  const started = [];
+  const resolvers = new Map();
+  let live = 0;
+  let peak = 0;
+
+  const f = setup({
+    types: ["image"],
+    on: {
+      searchImages: async () => ({
+        images: urls.map((url, i) => ({
+          key: url,
+          url,
+          uid: `u${i}`,
+          string: `![p${i}](${url})`,
+          name: `p${i}`,
+          pageTitle: "Gallery",
+          palette: [],
+        })),
+        figures: [],
+      }),
+    },
+    host: {
+      graphEncrypted: () => true,
+      getFile: (url) => {
+        started.push(url);
+        live += 1;
+        peak = Math.max(peak, live);
+        return new Promise((resolve) => {
+          resolvers.set(url, () => {
+            live -= 1;
+            resolve(new Blob([new Uint8Array(16)], { type: "image/png" }));
+          });
+        });
+      },
+    },
+  });
+  t.after(f.restore);
+  let seq = 0;
+  f.stub.window.URL = {
+    createObjectURL: () => `blob:q-${++seq}`,
+    revokeObjectURL: () => {},
+  };
+
+  await search(f, "");
+  // Immediately at most 3 in flight, in strict row order (0, 1, 2).
+  assert.equal(peak, 3);
+  assert.deepEqual(started, urls.slice(0, 3));
+
+  // Remove row 4 before its turn arrives.
+  const rows = f.root.querySelectorAll(".pxd-panel__row--image");
+  rows[4].remove();
+
+  // Finish the first three; rows 3, 5, 6 should start in order, and row 4 must NEVER start.
+  for (const u of urls.slice(0, 3)) resolvers.get(u)();
+  await tick(10);
+  assert.equal(peak, 3);
+  assert.deepEqual(started, [urls[0], urls[1], urls[2], urls[3], urls[5], urls[6]]);
+
+  for (const u of [urls[3], urls[5], urls[6]]) resolvers.get(u)();
+  await tick(10);
+  assert.equal(started.includes(urls[4]), false);
 });
 
 test("setIndexing shows unreadable counts and lists failure stages in plain words in title", (t) => {
@@ -226,10 +342,10 @@ test("setIndexing shows unreadable counts and lists failure stages in plain word
   t.after(f.restore);
   const note = q(f.root, ".pxd-panel__index-note");
 
-  f.panel.setIndexing({ pending: 0, failed: 12, failedByStage: { fetch: 10, decode: 2 } });
-  assert.equal(note.textContent, "12 unreadable");
+  f.panel.setIndexing({ pending: 0, failed: 16, failedByStage: { blocked: 10, dead: 3, http: 2, decode: 1 } });
+  assert.equal(note.textContent, "16 unreadable");
   assert.notEqual(note.style.display, "none");
-  assert.equal(note.getAttribute("title"), "10 blocked by the host site, 2 could not be opened");
+  assert.equal(note.getAttribute("title"), "10 blocked by the host site, 5 link no longer works, 1 could not be opened");
 
   f.panel.setIndexing({ pending: 4, failed: 2, failedByStage: { decrypt: 1, palette: 1 } });
   assert.equal(note.textContent, "Indexing 4 images… · 2 unreadable");

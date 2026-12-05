@@ -2,6 +2,7 @@
 
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { isEncryptedUploadUrl } from "../model/library.js";
+import { isOutsideTextField, scrollOverlayArea } from "./quicklook.js";
 import { cardLabel, derivedGraph, galleryItems, galleryLayout, graphLayout, printPages, timelineAxis } from "../model/section6.js";
 
 const TITLES = { gallery: "Gallery", timeline: "Timeline", graph: "Graph" };
@@ -212,6 +213,7 @@ export function mountLater({
   const onDocKeyDown = (event) => {
     if (!mode) return;
     if (isQuickLookOpen?.() || root?.querySelector?.(".pxd-quicklook")) return;
+    if (event.key !== "Escape" && isOutsideTextField(event, box)) return;
     if (event.key === "Escape") {
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -220,6 +222,7 @@ export function mountLater({
       return;
     }
     if (isSwallowedOverlayKey(event)) {
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) scrollOverlayArea(body, event);
       event.preventDefault?.();
       event.stopPropagation?.();
     }

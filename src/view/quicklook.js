@@ -33,6 +33,38 @@ const isSwallowedOverlayKey = (event) => {
   return false;
 };
 
+// A text field (input, textarea, select, content-editable) the event came from, outside `container`.
+export const isOutsideTextField = (event, container) => {
+  const target = event?.target;
+  if (!target || typeof target !== "object") return false;
+  const tag = String(target.tagName || "").toLowerCase();
+  const text = tag === "input" || tag === "textarea" || tag === "select" || Boolean(target.isContentEditable)
+    || (typeof target.getAttribute === "function" && target.getAttribute("contenteditable") === "true");
+  if (!text) return false;
+  return !(container && typeof container.contains === "function" && container.contains(target));
+};
+
+// Scrolls `area` for a nav key and says whether the key was a scroll key it handled. Up/Down 40 px, Page keys and
+// Space 90% of the height (Shift+Space up), Home/End to the ends. Clamped like a browser would.
+export function scrollOverlayArea(area, event) {
+  const key = String(event?.key || "");
+  const height = Number(area?.clientHeight) || 0;
+  const max = Math.max(0, (Number(area?.scrollHeight) || 0) - height);
+  const top = Number(area.scrollTop) || 0;
+  const page = Math.round(height * 0.9);
+  let next = null;
+  if (key === "ArrowUp") next = top - 40;
+  else if (key === "ArrowDown") next = top + 40;
+  else if (key === "PageUp") next = top - page;
+  else if (key === "PageDown") next = top + page;
+  else if (key === " " || key === "Spacebar") next = top + (event.shiftKey ? -page : page);
+  else if (key === "Home") next = 0;
+  else if (key === "End") next = max;
+  if (next === null) return false;
+  area.scrollTop = Math.min(max, Math.max(0, next));
+  return true;
+}
+
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
 const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
@@ -222,6 +254,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     }
     const onKey = (event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (isOutsideTextField(event, node)) return;
       if (step(event.key === "ArrowLeft" ? -1 : 1)) { event.preventDefault?.(); event.stopPropagation?.(); }
     };
     const keyTarget = win || doc;
@@ -739,6 +772,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     const keyTarget = win || doc;
     track(viewOffs, keyTarget, "keydown", (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isOutsideTextField(event, node)) return;
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         if (list.length > 1) step(event.key === "ArrowLeft" ? -1 : 1);
         event.preventDefault?.();
@@ -866,8 +900,17 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     listen(doc, "pointerdown", (event) => {
       if (node && !node.contains(event.target)) close();
     }, true);
+    const scrollAreaOf = () => {
+      if (!node) return null;
+      const fallback = node.querySelector(".pxd-ql__fallback");
+      if (fallback) return fallback;
+      if (node.classList.contains("pxd-quicklook--image")) return null;
+      if (node.classList.contains("pxd-quicklook--pdf")) return node.querySelector(".pxd-ql__pdf");
+      return node.querySelector(".pxd-ql__body");
+    };
     listen(doc, "keydown", (event) => {
       if (!node) return;
+      if (event.key !== "Escape" && isOutsideTextField(event, node)) return;
       if (event.key === "Escape") {
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -881,6 +924,8 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         return;
       }
       if (isSwallowedOverlayKey(event)) {
+        const area = scrollAreaOf();
+        if (area && !event.metaKey && !event.ctrlKey && !event.altKey) scrollOverlayArea(area, event);
         event.preventDefault?.();
         event.stopPropagation?.();
       }

@@ -5,7 +5,7 @@ import { COLOR_MIN_SCORE, colorQuery, colorScore, paletteDistance } from "./colo
 import { parsePageRange } from "./library.js";
 import { partSnippet } from "./parts-search.js";
 
-const IMAGE_QUERY_RE = /text:"([^"]*)"|-"([^"]*)"|"([^"]*)"|#\[\[[^\]]*\]\]|(\S+)/gi;
+const IMAGE_QUERY_RE = /text:"([^"]*)"|-"([^"]*)"|"([^"]*)"|(?:text:|-)#\[\[[^\]]*\]\]|#\[\[[^\]]*\]\]|(\S+)/gi;
 const TEXT_PREFIX_RE = /^text:(.*)$/i;
 const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|tiff?|heic)(?:\.enc)?$/i;
 const DAY_MS = 86400000;
@@ -30,7 +30,19 @@ function parseImageTokens(text) {
       continue;
     }
     if (m[4] === undefined) {
-      tokens.push({ kind: "tag", value: m[0].toLowerCase(), raw: m[0], quoted: false });
+      const rawTag = m[0];
+      const tm = TEXT_PREFIX_RE.exec(rawTag);
+      if (tm) {
+        const value = tm[1].trim().toLowerCase();
+        if (value) tokens.push({ kind: "textOnly", value, raw: rawTag, quoted: false });
+        continue;
+      }
+      if (rawTag.startsWith("-")) {
+        const value = rawTag.slice(1).toLowerCase();
+        if (value) tokens.push({ kind: "exclude", value, raw: rawTag, quoted: false });
+        continue;
+      }
+      tokens.push({ kind: "tag", value: rawTag.toLowerCase(), raw: rawTag, quoted: false });
       continue;
     }
     const tok = m[4];
@@ -40,7 +52,7 @@ function parseImageTokens(text) {
       if (value) tokens.push({ kind: "textOnly", value, raw: tok, quoted: false });
       continue;
     }
-    if (tok === "-") continue;
+    if (/^-+$/.test(tok)) continue;
     if (tok.startsWith("-")) {
       const value = tok.slice(1).toLowerCase();
       if (value) tokens.push({ kind: "exclude", value, raw: tok, quoted: false });
@@ -57,12 +69,16 @@ function parseImageTokens(text) {
   return tokens;
 }
 
-// Single token that looks like a file name: ends in an image extension, or holds a digit and at least two of -, _, .
+// Single token (or file path with extension) that looks like a file name: ends in an image extension,
+// or holds an underscore with a digit, or holds at least two of -, _, . with 3+ consecutive digits.
 export function isFileNameToken(token) {
   const s = String(token ?? "").trim();
-  if (!s || /\s/.test(s)) return false;
-  if (IMAGE_FILE_EXT_RE.test(s)) return true;
-  if (/\d/.test(s)) {
+  if (!s) return false;
+  const base = s.split(/[?#]/)[0];
+  if (IMAGE_FILE_EXT_RE.test(base)) return true;
+  if (/\s/.test(s)) return false;
+  if (/_/.test(s) && /\d/.test(s)) return true;
+  if (/\d{3,}/.test(s)) {
     const seps = s.match(/[-_.]/g);
     if (seps && seps.length >= 2) return true;
   }
@@ -100,17 +116,26 @@ export function positiveSearchText(text) {
 }
 
 // Words to embed for meaning search: keeps colour words as typed, drops operators (#tag, -word, text:word),
-// and skips single file-name-like tokens.
+// drops words cancelled by an exclusion, and skips file-name-like queries.
 export function meaningPrompt(text) {
+  const tokens = parseImageTokens(text);
+  const excluded = new Set();
+  for (const tok of tokens) {
+    if (tok.kind === "exclude") excluded.add(tok.value);
+  }
   const kept = [];
-  for (const tok of parseImageTokens(text)) {
+  let hasWord = false;
+  for (const tok of tokens) {
     if (tok.kind === "exclude" || tok.kind === "textOnly" || tok.kind === "tag") continue;
     if (!tok.quoted && tok.raw.startsWith("#")) continue;
+    if (excluded.has(tok.value)) continue;
+    if (tok.kind === "word") hasWord = true;
     kept.push(tok.raw);
   }
-  if (!kept.length) return "";
-  if (kept.length === 1 && isFileNameToken(kept[0])) return "";
-  return kept.join(" ");
+  if (!kept.length || !hasWord) return "";
+  const joined = kept.join(" ");
+  if (isFileNameToken(joined)) return "";
+  return joined;
 }
 
 export function imageFilterNeedsMeta(filter) {

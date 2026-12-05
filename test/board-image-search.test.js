@@ -2248,3 +2248,43 @@ test("WO-14 S4 (MF6.2 + MF6.3): On this board caches membership with 0 Roam read
   assert.equal(f2.view.root.querySelector(".pxd-search__count")?.textContent, "1", "open Find refreshes live when OCR finishes");
   assert.ok(f2.view.root.querySelector('[data-uid="c-ocr"]')?.classList?.contains?.("pxd-item--hit"));
 });
+
+test("WO-14 S5 (MF7): quoted colour word '\"blue\"' runs CLIP meaning search in board-view instead of re-parsing as colour-only", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  const idb = fakeIDB();
+  const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const picUrl = "https://s5.test/sky.png";
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put(picUrl, v1);
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(picUrl, { palette: [{ hex: "#dc2020", share: 1 }], w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const harness = makeBoardClipHarness({ onEmbedText: () => v1 });
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-sky", url: picUrl, string: `![Sky](${picUrl})`, name: "Sky", pageTitle: "P", edited: 2000, count: 1 }],
+    },
+  });
+  t.after(() => f.restore());
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const imgBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox.checked = true;
+  f.dom.dispatch(imgBox, "change");
+
+  f.typeQuery('"blue"');
+  await tick(FILTER_DEBOUNCE_MS + 80);
+  assert.ok(harness.embeddedTexts.includes("blue"), 'quoted "blue" runs CLIP text embedding');
+  const semRow = f.view.root.querySelector('[data-img-sem="1"]');
+  assert.ok(semRow, 'quoted "blue" renders ≈ meaning hit');
+  assert.equal(semRow.dataset.string, "((u-sky))");
+});

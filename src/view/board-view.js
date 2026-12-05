@@ -8800,7 +8800,7 @@ function buildBoardView(onFail, {
     let meaning = null;
     maybeExpireTextUnavailable();
     const qText = meaningPrompt(text);
-    const { words } = splitImageQuery(qText);
+    const { words } = splitImageQuery(text);
     if (imageVectorsOn() && vStore && vStore.count() > 0 && qText && words.length > 0 && !textUnavailable && !index.status().vectorUnavailable) {
       const excludeKeys = new Set([...litImages, ...litFigures].map((r) => r.key));
       const allCandidates = figItems.length ? (imgItems.length ? imgItems.concat(figItems) : figItems) : imgItems;

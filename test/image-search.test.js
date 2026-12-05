@@ -363,3 +363,60 @@ test("WO-14 S4 (MF6.1): searchImages does one pass over prepared items with no j
   assert.equal(figFound.length, 1);
   assert.equal(figFound[0].key, "fig:1");
 });
+
+test("WO-14 S5 (MF7): query parser and isFileNameToken handle scientific terms, quoted filenames/colours, -#[[two words]], --, and cat -cat", () => {
+  // File names -> isFileNameToken true, meaningPrompt empty
+  for (const fn of [
+    "IMG_2041",
+    "Screenshot 2026-11-03 at 10.14.22.png",
+    "photo.png",
+    "photo.png?alt=media",
+    "figure-3b.jpg",
+    "foods-12-01084-g002",
+  ]) {
+    assert.equal(isFileNameToken(fn), true, `expected filename: ${fn}`);
+    assert.equal(meaningPrompt(fn), "", `expected empty meaningPrompt for filename: ${fn}`);
+  }
+  assert.equal(meaningPrompt('"Screenshot (1).png"'), "", "quoted filename with spaces skips meaning search");
+  assert.equal(meaningPrompt('"Screenshot 2026-11-03 at 10.14.22.png"'), "");
+
+  // Scientific/technical hyphenated & dotted terms -> words, NOT file names
+  for (const term of ["sars-cov-2", "gpt-4.5", "type-2-diabetes", "omega-3-6", "3d-ct-scan"]) {
+    assert.equal(isFileNameToken(term), false, `expected word, not filename: ${term}`);
+    assert.equal(meaningPrompt(term), term, `expected meaningPrompt to keep word: ${term}`);
+  }
+
+  // Quoted colour / operator tokens stay words for splitImageQuery and meaningPrompt
+  assert.deepEqual(splitImageQuery('"blue"').words, ["blue"]);
+  assert.deepEqual(splitImageQuery('"blue"').colors, []);
+  assert.equal(meaningPrompt('"blue"'), "blue");
+  assert.deepEqual(splitImageQuery('"-draft"').words, ["-draft"]);
+  assert.equal(meaningPrompt('"-draft"'), "-draft");
+  assert.deepEqual(splitImageQuery('"#1e90ff"').words, ["#1e90ff"]);
+  assert.equal(meaningPrompt('"#1e90ff"'), "#1e90ff");
+  assert.equal(meaningPrompt("blue"), "", "unquoted bare colour produces no meaning prompt");
+
+  // -#[[two words]] and text:#[[two words]] stay single tokens
+  const negTag = splitImageQuery("chart -#[[two words]]");
+  assert.deepEqual(negTag.words, ["chart"]);
+  assert.deepEqual(negTag.exclude, ["#[[two words]]"]);
+  const txtTag = splitImageQuery("text:#[[two words]]");
+  assert.deepEqual(txtTag.words, []);
+  assert.deepEqual(txtTag.textOnly, ["#[[two words]]"]);
+
+  // -- and --- are ignored (do not exclude "-")
+  const dashes = splitImageQuery("-- --- chart");
+  assert.deepEqual(dashes.words, ["chart"]);
+  assert.deepEqual(dashes.exclude, []);
+
+  // cat -cat produces no meaning prompt and returns no meaning rows
+  assert.equal(meaningPrompt("cat -cat"), "");
+  assert.equal(meaningPrompt("red cat -cat"), "");
+  const qVec = unitVec(1);
+  const store = fakeVectorStore([["k1", qVec]]);
+  assert.deepEqual(searchImagesByMeaning([{ key: "k1", hay: "dog" }], new Map(), {
+    text: "cat -cat",
+    queryVector: qVec,
+    vectors: store,
+  }), []);
+});

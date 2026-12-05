@@ -24,7 +24,7 @@ import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpa
 import { bindingLabel, parseBinding } from "../model/bucket.js";
 import { rewriteBgTag } from "../model/highlighter.js";
 import { boardContents } from "../model/contents.js";
-import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
+import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
@@ -1425,6 +1425,44 @@ function buildBoardView(onFail, {
   let regionMark = null;
   let lastPayload = null; // last copy payload, so a menu paste can restore the plexus items
   let lastPointer = null; // last pointer position in client coords, converted with a fresh measure() at paste time
+  let lastPointerTarget = null;
+  // WS6: the gesture rules for ports and grips key on data-pxd-gesture, set only on the shells whose handles can show
+  // during the gesture: the selected ones and the ones the pointer is over. The root flag named every port and grip.
+  const GESTURE_MARK = "data-pxd-gesture";
+  const SHELL_SELECTOR = ".pxd-item, .pxd-section";
+  const gestureMarked = new Set();
+  const markGestureShell = (node) => {
+    if (!node || gestureMarked.has(node) || typeof node.setAttribute !== "function") return;
+    node.setAttribute(GESTURE_MARK, "");
+    gestureMarked.add(node);
+  };
+  // A mark changes nothing on a selected shell under the pointer (the port rule is :not(:hover)) or on a hovered shell
+  // that is selected or a section (the grip rules name unselected cards): those are left unmarked.
+  const isShellNode = (n) => Boolean(n?.classList?.contains?.("pxd-item") || n?.classList?.contains?.("pxd-section"));
+  const shellAtOrAbove = (n) => (isShellNode(n) ? n : n?.closest?.(SHELL_SELECTOR) || null);
+  const hoverChain = (target) => {
+    const out = [];
+    let node = shellAtOrAbove(target);
+    for (let i = 0; node && i < 8; i += 1) {
+      out.push(node);
+      node = shellAtOrAbove(node.parentElement);
+    }
+    return out;
+  };
+  const markGestureShells = () => {
+    const hovered = hoverChain(lastPointerTarget);
+    for (const node of hovered) {
+      if (node.classList?.contains?.("pxd-item") && !node.classList.contains("pxd-item--selected")) markGestureShell(node);
+    }
+    for (const uid of selection.items) {
+      const node = itemsR?.shellOf?.(uid);
+      if (node && !hovered.includes(node)) markGestureShell(node);
+    }
+  };
+  const clearGestureShells = () => {
+    for (const node of gestureMarked) node.removeAttribute?.(GESTURE_MARK);
+    gestureMarked.clear();
+  };
   let backVisible = false;
   let badgeTimer = null;
   // key -> { at, stats }. Every write bumps badgeRev, so badgeStatsByUid (read by each snapshot capture) can reuse its
@@ -1784,15 +1822,36 @@ function buildBoardView(onFail, {
   };
   // Paint and hit-test. Stored rects stay on `rects()` so a collapse never writes section h.
   let itemsReady = false;
-  const paintRects = () => {
-    const b = board();
-    const base = effectiveRects();
+  // WS6: paintRects() runs many times a frame (hit tests, edges, attach). Each call re-checked every stored rect and
+  // item against the displayRects memo and walked every item for PDFs (stress board: 179-193 ms self time in a
+  // drag-pan, 91 ms in a zoom-btn run). With no live preview the stored rects Map is replaced, never edited, when the
+  // board changes, so the result is kept per (board, rects, renderer board, open-reader rev) and only the PDF items
+  // of that board are walked. A live preview (move, resize, edit growth) computes every call as before.
+  // paintEpoch moves when the card renderer syncs a different board: drawnRect reads the renderer's own board.
+  let paintEpoch = 0;
+  let paintSyncedBoard = null;
+  let paintCache = null;
+  const pdfUidsMemo = new WeakMap();
+  const pdfUidsOf = (b) => {
+    const memo = pdfUidsMemo.get(b);
+    if (memo && memo.items === b.items && memo.size === b.items.size) return memo.uids;
+    const uids = [];
+    for (const item of b.items.values()) if (item?.kind === "pdf") uids.push(item.uid);
+    pdfUidsMemo.set(b, { items: b.items, size: b.items.size, uids });
+    return uids;
+  };
+  const openPdfRevNow = () => {
+    try { return typeof itemsR?.openPdfRev === "function" ? itemsR.openPdfRev() : 0; } catch { return 0; }
+  };
+  const computePaintRects = (b, base) => {
     const shown = b ? displayRects(b, base) : base;
     if (!b || !itemsReady) return shown;
     // An open PDF reader is drawn larger than its model rect; arrows attach at the reader's border.
     let out = shown;
-    for (const item of b.items.values()) {
-      if (item.kind !== "pdf") continue;
+    if (typeof itemsR.drawnRect !== "function") return out;
+    for (const uid of pdfUidsOf(b)) {
+      const item = b.items.get(uid);
+      if (item?.kind !== "pdf") continue;
       const own = shown.get(item.uid);
       // From the rect being painted now: the renderer's last rects are the size before a resize commit.
       const drawn = own ? itemsR.drawnRect?.(item.uid, own) : null;
@@ -1800,6 +1859,17 @@ function buildBoardView(onFail, {
       if (out === shown) out = new Map(shown);
       out.set(item.uid, drawn);
     }
+    return out;
+  };
+  const paintRects = () => {
+    const b = board();
+    if (liveRects || !b) return computePaintRects(b, effectiveRects());
+    const base = rects();
+    const rev = openPdfRevNow();
+    const c = paintCache;
+    if (c && c.b === b && c.base === base && c.items === b.items && c.size === b.items.size && c.ready === itemsReady && c.epoch === paintEpoch && c.rev === rev) return c.out;
+    const out = computePaintRects(b, base);
+    paintCache = { b, base, items: b.items, size: b.items.size, ready: itemsReady, epoch: paintEpoch, rev, out };
     return out;
   };
 
@@ -4961,6 +5031,36 @@ function buildBoardView(onFail, {
   };
   // Arrow sizes, link heads and the label cut-off follow the zoom: re-place every edge only when they change.
   // A pan settle on the PhD main board re-placed all 2,114 edges (~0.4 s each time the wheel paused).
+  // WS6: a zoom-in on a big board named all 2,116 edges (nine EDGE_SLICE frames on the stress board's zoom-btn run).
+  // On a virtual edge board the render parks an attached edge that is far from the new view (edges.js edgeFar: the
+  // attach view widened by 1/8 a side) whether it is named or not, and reveal or cull place a parked or unbuilt edge
+  // whole at the render's zoom when it comes near. The edges that must be named are the ones that stay attached (heads
+  // sized for the old zoom) and the ones coming into view: an end box, or the box of both ends, meeting that widened
+  // view (a superset of edgeNear's boxes-or-centre-segment test). Block-end edges are always named (screen-pixel pills).
+  // Null keeps the old set: small or non-virtual board, no size yet, a structural or full frame pending, no edgeShown.
+  const edgeZoomStats = { narrowed: 0, named: 0 };
+  const zoomInEdges = () => {
+    const b = board();
+    if (!b || dirty.all || dirty.structural || !size.width || b.edges.size <= EDGE_SLICE) return null;
+    if (typeof edgesR?.edgeShown !== "function" || edgesR.isVirtual?.(b) !== true) return null;
+    const attach = visibleWorldRect(vp, size, ATTACH_MARGIN);
+    const view = { x: attach.x - attach.w / 8, y: attach.y - attach.h / 8, w: attach.w * 1.25, h: attach.h * 1.25 };
+    const pr = paintRects();
+    const out = new Set();
+    for (const e of b.edges.values()) {
+      if (e.fromBlock || e.toBlock) { out.add(e.uid); continue; }
+      const a = pr.get(edgeAnchor(b, e.from, e.homeFrom));
+      const c = pr.get(edgeAnchor(b, e.to, e.homeTo));
+      // An end with no rect never counts as far (edgeNear): keep it named.
+      if (!a || !c) { if (edgesR.edgeShown(e.uid) || a || c) out.add(e.uid); continue; }
+      const x0 = Math.min(a.x, c.x);
+      const y0 = Math.min(a.y, c.y);
+      const x1 = Math.max(a.x + a.w, c.x + c.w);
+      const y1 = Math.max(a.y + a.h, c.y + c.h);
+      if (x0 < view.x + view.w && x1 > view.x && y0 < view.y + view.h && y1 > view.y) out.add(e.uid);
+    }
+    return out;
+  };
   const markEdgeZoom = () => {
     if (vp.zoom === edgesZoomAt) return;
     const full = edgeZoomKey(vp.zoom) !== edgeZoomKey(edgesZoomAt);
@@ -4973,7 +5073,9 @@ function buildBoardView(onFail, {
       for (const uid of heads) dirty.edges.add(uid);
       for (const e of board()?.edges.values() || []) if (e.fromBlock || e.toBlock) dirty.edges.add(e.uid);
     } else if (full) {
-      dirty.edges = new Set(board()?.edges.keys() || []);
+      const near = !zoomedOut ? zoomInEdges() : null;
+      if (near) { edgeZoomStats.narrowed += 1; edgeZoomStats.named = near.size; }
+      dirty.edges = near || new Set(board()?.edges.keys() || []);
       dirty.links = true;
     } else {
       // Block-end pills are sized in screen pixels.
@@ -10209,6 +10311,8 @@ function buildBoardView(onFail, {
       guardSelection(gesturing && Boolean(ctl.gestureKind?.()));
       if (!gesturing) { hitShield.drop(); endUnderlay(); }
       setRootFlag("gesturing", gesturing);
+      if (gesturing) markGestureShells();
+      else clearGestureShells();
       world.style.willChange = worldLayerStyle();
       syncShellHold();
       if (gesturing) {
@@ -11046,6 +11150,7 @@ function buildBoardView(onFail, {
   };
   let onBoardPointerDown;
   listen(root, "pointerdown", onBoardPointerDown = (event) => {
+    lastPointerTarget = event.target || null;
     if (leavesBoardPointer(event.target) || inReaderText(event.target)) return;
     if (inRoamTable(event.target) && !event.__pxdGrab) {
       tablePointer = event.target;
@@ -11509,6 +11614,8 @@ function buildBoardView(onFail, {
   listen(root, "pointermove", (event) => {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
+    lastPointerTarget = event.target || null;
+    if (gesturing) markGestureShells();
     if (event.target?.closest?.(".pxd-chrome")) {
       // The bar, its bridge and its popovers count as the card: hovering them keeps the toolbar.
       if (hoverPending && event.target.closest(".pxd-ctx")) cancelHoverGrace();
@@ -11617,6 +11724,9 @@ function buildBoardView(onFail, {
   const PDF_COUNT_SYNC_MAX = 6;
   const PDF_COUNT_BUILD_MAX = 8;
   const PDF_COUNT_PART = 5;
+  // Wall clock for one part of counts, and the most cover-index warm steps one count job waits for.
+  const PDF_COUNT_MS = 4;
+  const PDF_WARM_MAX = 4;
   const pdfCountCache = new Map(); // pdf item uid -> last count read
   let pdfCountJob = null;
   const pdfCountQueue = new Set();
@@ -11638,12 +11748,28 @@ function buildBoardView(onFail, {
     for (const uid of uids) pdfCountQueue.add(uid);
     if (pdfCountJob || !pdfCountQueue.size) return;
     pdfCountStats.jobs += 1;
+    let warmSteps = 0;
     pdfCountJob = timers.bgRun((deadline) => {
       if (disposed) { pdfCountJob = null; pdfCountQueue.clear(); return true; }
+      // WS6: a count can be the read that builds the whole cover index (coverIndexNow, 165 ms in one part). When the
+      // host can build it in steps, this job takes one step a turn first; the counts then read the warm index.
+      // warmCoverIndexJob() returns true once the index is warm. A host that never says so is read after PDF_WARM_MAX.
+      if (warmSteps < PDF_WARM_MAX && typeof host?.warmCoverIndexJob === "function") {
+        let warm = true;
+        try { warm = host.warmCoverIndexJob() === true; } catch { warm = true; }
+        if (!warm) {
+          warmSteps += 1;
+          pdfCountStats.parts += 1;
+          return false;
+        }
+        warmSteps = PDF_WARM_MAX;
+      }
+      const t0 = perfNow();
       const b = board();
       let n = 0;
       for (const uid of pdfCountQueue) {
         if (n >= PDF_COUNT_PART) break;
+        if (n > 0 && perfNow() - t0 >= PDF_COUNT_MS) break;
         if (n > 0 && typeof deadline?.timeRemaining === "function" && deadline.timeRemaining() <= 0) break;
         pdfCountQueue.delete(uid);
         const item = b?.items.get(uid);
@@ -11677,6 +11803,23 @@ function buildBoardView(onFail, {
       setHighlightCount(have, readPdfCount(item));
     }
   };
+  // The PDF and highlight cards of a board, as one string (count, uids, targets), kept per board object.
+  const pdfSigMemo = new WeakMap();
+  let lastPdfSig = null;
+  let lastPdfBoard = null;
+  const pdfHighlightSig = (b) => {
+    if (!b?.items) return "";
+    const memo = pdfSigMemo.get(b);
+    if (memo && memo.items === b.items && memo.size === b.items.size) return memo.sig;
+    const parts = [];
+    for (const item of b.items.values()) {
+      if (item?.kind !== "pdf" && item?.kind !== "highlight") continue;
+      parts.push(`${item.kind}:${item.uid}>${item.target?.uid ?? ""}`);
+    }
+    const sig = `${b.uid}|${parts.length}|${parts.join(",")}`;
+    pdfSigMemo.set(b, { items: b.items, size: b.items.size, sig });
+    return sig;
+  };
   const ensurePdfHighlightButtons = (changed = null) => {
     if (disposed) return;
     const b = board();
@@ -11690,8 +11833,9 @@ function buildBoardView(onFail, {
       if (have && changed && !changed.has(item.uid)) continue;
       need.push([item, shell, have]);
     }
-    // A full pass (open, structural edit) on a board with many PDF shells reads no counts in this frame.
-    const deferCounts = changed === null && need.length > PDF_COUNT_BUILD_MAX && slicePdfCounts();
+    // A full pass (open, structural edit) on a board with many PDF shells reads no counts in this frame. A partial
+    // pass whose sync rebuilt many PDF shells (their buttons are new) waits on the budget too.
+    const deferCounts = need.length > PDF_COUNT_BUILD_MAX && slicePdfCounts();
     for (const [item, shell, have] of need) {
       const count = deferCounts ? (pdfCountCache.get(item.uid) ?? 0) : readPdfCount(item);
       if (have) { if (!deferCounts) setHighlightCount(have, count); continue; }
@@ -12265,6 +12409,7 @@ function buildBoardView(onFail, {
   // ------------------------------------------------------------ session events
   subs.push(session.on("change", ({ dirty: d, structural } = {}) => {
     if (disposed || suspended) return;
+    paintEpoch += 1;
     // A card added or removed can change which PDFs exist. The next search reads the list once.
     if (structural) {
       pdfBlockList = null;
@@ -12502,8 +12647,17 @@ function buildBoardView(onFail, {
         view: size.width ? visibleWorldRect(vp, size, CULL_MARGIN) : null,
         attachView: size.width ? visibleWorldRect(vp, size, ATTACH_MARGIN) : null,
       });
+      // drawnRect reads the renderer's own board: after it syncs another board, paintRects() is computed again.
+      if (paintSyncedBoard !== b) { paintSyncedBoard = b; paintEpoch += 1; }
       if (laneMarks || lanePreviewLayout) applyLaneMarks();
-      ensurePdfHighlightButtons(dirty.all || dirty.structural ? null : dirty.items);
+      // WS6: a structural edit that left every PDF and highlight card as it was (a note card or a section added or
+      // removed) refreshes only the cards it touched. The full pass re-read all 123 counts (165-230 ms after each edit).
+      // A structural change on the same board object was made in place: its signature cannot be compared.
+      const pdfSig = pdfHighlightSig(b);
+      const pdfSame = pdfSig === lastPdfSig && b !== lastPdfBoard;
+      lastPdfSig = pdfSig;
+      lastPdfBoard = b;
+      ensurePdfHighlightButtons(dirty.all || (dirty.structural && !pdfSame) ? null : dirty.items);
       syncEmptyHint(emptyHint, b);
       if (inboxCtl && (dirty.all || dirty.structural)) inboxCtl.sync();
       itemsChanged = true;
@@ -12552,7 +12706,9 @@ function buildBoardView(onFail, {
         // 2,116 edges: a 200 ms frame per add). The edges it can move are the dirty ones, the ones touching the dirty
         // items (and their members), the ones on their containers, and any edge added since the last render.
         // A removed edge needs no name: render() drops every element whose edge left the board.
-        const local = part === null && dirty.structural && !dirty.all && !dirty.links && localEdgeRender(b);
+        // WS6: a links change rides along (adding one card also fires "links"): skipLinks stays false below, so the
+        // links layer is placed whole while only the local user edges are re-placed (243 ms build/add-card frame).
+        const local = part === null && dirty.structural && !dirty.all && localEdgeRender(b);
         if (local) part = local;
         // A dirty set bigger than one slice still splits (a zoom settle). The first render has no dirty
         // set. Only an overview-fast open places one slice of it. Detail zoom places every edge here.
@@ -12642,6 +12798,7 @@ function buildBoardView(onFail, {
     if (dirty.viewport && !gesturing && liftedUids.size + (liftHoverUid ? 1 : 0) + selection.items.length > 0) liftBurst = true;
     if (dirty.selection || itemsChanged) {
       itemsR.setSelection(selection.items);
+      if (gesturing) markGestureShells();
       syncPdfFlip();
       edgesR.setSelection({ edge: selection.edge, link: selection.link });
       if (suggestMode !== "off" && selection.items.join("|") !== suggestSelKey) refreshSuggest();
@@ -13585,6 +13742,7 @@ function buildBoardView(onFail, {
     ws2Stats() {
       return {
         edges: { ...edgeRenderStats },
+        edgeZoom: { ...edgeZoomStats },
         pdfCounts: { ...pdfCountStats, queued: pdfCountQueue.size, running: Boolean(pdfCountJob) },
         badges: { ...badgeMemoStats, rev: badgeRev },
         zoomLayer,

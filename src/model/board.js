@@ -459,6 +459,9 @@ export const STICKY_HEADER_H = 28;
 
 // The item a connection should attach to. A section-note sticks to its section. Anything inside a
 // collapsed section sticks to the outermost collapsed section. A visible item sticks to itself.
+// WS6: edgeAnchor ran this walk for both ends of every edge each render (118 ms self time in a stress-board zoom-btn
+// run). With no collapsed section there is nothing to fold into, so the walk is skipped. hasCollapsedSection keeps the
+// board's section objects per items Map and reads their `collapsed` each call, so a section folded in place counts.
 export function anchorUid(board, uid) {
   const start = board?.items.get(uid);
   if (!start) return uid;
@@ -467,6 +470,7 @@ export function anchorUid(board, uid) {
     const parent = board.items.get(start.parentUid);
     if (parent?.type === "section") cur = parent.uid;
   }
+  if (!hasCollapsedSection(board)) return cur;
   let collapsed = null;
   let walk = cur;
   while (walk && walk !== board.uid) {
@@ -476,6 +480,30 @@ export function anchorUid(board, uid) {
     walk = item.parentUid;
   }
   return collapsed || cur;
+}
+
+// The section items of a board's items Map, listed once per Map and size. A section object replaced in the Map, or a
+// Map that grew or shrank, lists them again; `collapsed` is read live, so folding one in place is seen at once.
+const sectionMemo = new WeakMap();
+
+function sectionsOf(board) {
+  const items = board.items;
+  let memo = sectionMemo.get(board);
+  if (memo && memo.items === items && memo.size === items.size && memo.sections.every((s) => items.get(s.uid) === s && s.type === "section")) {
+    return memo.sections;
+  }
+  const sections = [];
+  for (const item of items.values()) if (item?.type === "section") sections.push(item);
+  memo = { items, size: items.size, sections };
+  sectionMemo.set(board, memo);
+  return sections;
+}
+
+export function hasCollapsedSection(board) {
+  if (!board?.items) return false;
+  const sections = sectionsOf(board);
+  for (let i = 0; i < sections.length; i += 1) if (sections[i].collapsed) return true;
+  return false;
 }
 
 // First direct text child whose look is section-note. That block is the section's description line.

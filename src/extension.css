@@ -258,9 +258,9 @@ html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal:has(.rm-autocomplete__r
   z-index: 400010 !important;
 }
 
-/* RoamJS breadcrumbs live in .rm-topbar; hide them only while a board is fullscreen. */
-html:not(.rm-sidecar) > body.pxd-has-fullscreen #roam-breadcrumbs-panel,
-html:not(.rm-sidecar) > body.pxd-has-fullscreen .breadcrumbs-content {
+/* RoamJS breadcrumbs live in .rm-topbar; hide them only while a board is fullscreen. fullscreen.js puts the class on
+   the crumb elements themselves (WS6): a rule keyed on a body class walked all of <body> to find them on each toggle. */
+html:not(.rm-sidecar) .pxd-fs-hide-crumb {
   display: none !important;
 }
 
@@ -279,10 +279,29 @@ button.rm-xparser-default-diagram.pxd-native-hidden {
   pointer-events: none !important;
 }
 
-/* C2 (UX4, speed flag fsCover, fullscreen.js): under a fullscreen board the article's own content is hidden. Roam
+/* C2 (UX4, speed flag fsCover, fullscreen.js): under a fullscreen board the article's own content is covered. Roam
    renders the zoomed board block's children there; on the big board they showed through for about a second while
-   the board's layer was not painted during a zoom. The mounts stay visible: an explicit value on them, so their
-   subtree keeps its computed style and the class toggle restyles only these few elements. */
+   the board's layer was not painted during a zoom. WS6: the cover is one fixed element just under the fullscreen mount
+   (18 under 19), at the board's insets, painted with the page colour (fullscreen.js). Hiding .roam-article set an
+   inherited property on the whole outline: each fullscreen-in and -out restyled ~16,000 elements (156 ms each). */
+.pxd-fs-backdrop {
+  display: none;
+}
+
+html:not(.rm-sidecar) .pxd-fs-backdrop.pxd-fs-backdrop--on {
+  display: block;
+  position: fixed;
+  z-index: 18;
+  background-color: #ffffff;
+  pointer-events: none;
+}
+
+html:not(.rm-sidecar) > body.bp3-dark > .pxd-fs-backdrop.pxd-fs-backdrop--on {
+  background-color: #182026;
+}
+
+/* The old cover, only where a fixed element cannot be drawn. */
+@supports not (position: fixed) {
 html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article {
   visibility: hidden;
 }
@@ -290,6 +309,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article {
 html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount,
 html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   visibility: visible;
+}
 }
 
 /* ------------------------------------------------------------------ layers */
@@ -762,7 +782,11 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   display: block;
 }
 
-:where(.pxd-root)[data-pxd-gesturing] .pxd-ports {
+/* WS6: gesture rules key on data-pxd-gesture, which board-view puts only on the selected shells and the shells the
+   pointer is over while a gesture runs (the ones whose handles can show). Keyed on the root's flag, a gesture start or
+   end invalidated every port and grip under the root (drag-pan-overview: two 42 ms recalcs of 4,637 elements). Each
+   rule keeps the specificity of the root-flag rule it replaces. */
+:where(.pxd-item, .pxd-section)[data-pxd-gesture] .pxd-ports {
   display: none;
 }
 
@@ -787,7 +811,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 
 /* The ports wrapper's gesture rule loses to hover and the Connect tool (a connect drag needs the target's ports): it
    hid the ports of a selected shell that is not under the pointer. */
-:where(.pxd-root[data-pxd-gesturing]:not([data-tool="connect"])) :is(.pxd-item--selected, .pxd-section--selected):not(:hover) > .pxd-handles > .pxd-port {
+:where(.pxd-root:not([data-tool="connect"])) :where(.pxd-item--selected, .pxd-section--selected)[data-pxd-gesture]:not(:hover) > .pxd-handles > .pxd-port {
   display: none;
 }
 
@@ -829,7 +853,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   display: block;
 }
 
-:where(.pxd-root)[data-pxd-gesturing] .pxd-item:not(.pxd-item--selected) > .pxd-grip {
+.pxd-item[data-pxd-gesture]:not(.pxd-item--selected) > .pxd-grip {
   display: none;
 }
 
@@ -839,7 +863,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   display: block;
 }
 
-:where(.pxd-root)[data-pxd-gesturing] .pxd-item:not(.pxd-item--selected) > .pxd-handles > .pxd-grip,
+.pxd-item[data-pxd-gesture]:not(.pxd-item--selected) > .pxd-handles > .pxd-grip,
 :where(.pxd-root[data-tool="connect"]) .pxd-item:not(:hover):not(.pxd-item--selected) > .pxd-handles > .pxd-grip,
 :where(.pxd-root[data-tool="connect"]) .pxd-section:not(:hover):not(.pxd-section--selected) > .pxd-handles > .pxd-grip,
 .pxd-section--collapsed:not(:hover) > .pxd-handles > .pxd-grip {

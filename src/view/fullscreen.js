@@ -1,6 +1,6 @@
 // Fullscreen placement, ported from 0.6 canvas.js:66-190. The board fills the article pane:
 // below `.rm-topbar`, to the right of the left sidebar, left of the right sidebar. Observers
-// follow sidebar animation; `body.pxd-has-fullscreen` hides the RoamJS breadcrumbs (CSS).
+// follow sidebar animation. The RoamJS breadcrumbs get `.pxd-fs-hide-crumb` while a board is fullscreen.
 
 import { routeLeftZoomedDiagram } from "../discovery.js";
 import { notedSpeedFlags } from "../settings.js";
@@ -71,10 +71,76 @@ export function fullscreenInsets(root = globalThis.document) {
 // article background, not the outline. feature.js drops the hold (reconcile, route change, unload).
 export const FS_COVER_CLASS = "pxd-fs-cover";
 export const COVER_HOLD_MS = 1500;
+// WS6: the cover is one fixed element under the fullscreen mount (z-index 18 under 19), placed at the board's insets.
+// `visibility: hidden` on .roam-article was inherited by every outline block under it: each fullscreen-in and -out
+// restyled ~16,000 elements twice (156 ms UpdateLayoutTree each). The body class stays as the cover's state (feature.js,
+// tests); the backdrop element carries its own class, so the class toggle invalidates nothing under <body>.
+export const FS_BACKDROP_CLASS = "pxd-fs-backdrop";
+export const FS_BACKDROP_ON = "pxd-fs-backdrop--on";
+// The breadcrumbs hide by a class on the 0-2 crumb elements: a body-class rule naming them walked all of <body>.
+export const FS_CRUMB_HIDE = "pxd-fs-hide-crumb";
+const CRUMB_SELECTOR = "#roam-breadcrumbs-panel, .breadcrumbs-content";
 let coverHeld = false;
 const coverOn = () => { try { return notedSpeedFlags().fsCover !== false; } catch { return true; } };
 const hasClass = (body, name) => Boolean(body?.classList?.contains?.(name));
 const setClass = (body, name, on) => body?.classList?.toggle?.(name, Boolean(on));
+const backdrops = new WeakMap();
+function backdropOf(root, make) {
+  const body = root?.body;
+  if (!body) return null;
+  const have = backdrops.get(root);
+  if (have && (have.parentNode === body || have.parentNode === undefined)) return have;
+  if (!make || typeof root.createElement !== "function" || typeof body.append !== "function") return null;
+  let el = null;
+  try {
+    el = root.createElement("div");
+    el.className = FS_BACKDROP_CLASS;
+    el.setAttribute?.("aria-hidden", "true");
+    body.append(el);
+  } catch { return null; }
+  backdrops.set(root, el);
+  return el;
+}
+export function fsBackdrop(root = globalThis.document) {
+  return backdrops.get(root) ?? null;
+}
+// The backdrop is in the page while the body carries the cover class, and leaves it with the class.
+function syncBackdrop(root) {
+  const on = hasClass(root?.body, FS_COVER_CLASS);
+  const el = backdropOf(root, on);
+  if (!el) return;
+  if (on) {
+    if (!el.classList?.contains?.(FS_BACKDROP_ON)) el.classList?.toggle?.(FS_BACKDROP_ON, true);
+    return;
+  }
+  backdrops.delete(root);
+  try {
+    if (typeof el.remove === "function") el.remove();
+    else el.parentNode?.removeChild?.(el);
+  } catch { /* gone */ }
+}
+// The colour behind the article: the first ancestor of the article wrapper (body, html) with a painted background.
+// Read once per fullscreen entry, in the first placement, where style is clean.
+function pageBackground(root) {
+  const view = root?.defaultView;
+  if (typeof view?.getComputedStyle !== "function") return "";
+  let node = root.querySelector?.(".rm-article-wrapper") || root.body;
+  for (let i = 0; node && i < 40; i += 1) {
+    let bg = "";
+    try { bg = String(view.getComputedStyle(node)?.backgroundColor || ""); } catch { bg = ""; }
+    if (bg && bg !== "transparent" && !/^rgba\([^)]*,\s*0\)$/.test(bg)) return bg;
+    if (node === root.documentElement) break;
+    node = node.parentElement;
+  }
+  return "";
+}
+function setCrumbsHidden(root, on) {
+  let list = [];
+  try { list = root?.querySelectorAll?.(on ? CRUMB_SELECTOR : `.${FS_CRUMB_HIDE}`) || []; } catch { list = []; }
+  for (const el of list) {
+    if (Boolean(el?.classList?.contains?.(FS_CRUMB_HIDE)) !== Boolean(on)) el?.classList?.toggle?.(FS_CRUMB_HIDE, Boolean(on));
+  }
+}
 function setCover(root, on) {
   const body = root?.body;
   if (!body?.classList) return;
@@ -84,12 +150,14 @@ function setCover(root, on) {
   } else if (!coverHeld) {
     setClass(body, FS_COVER_CLASS, false);
   }
+  syncBackdrop(root);
 }
 export function holdFsCover(root, on) {
   const body = root?.body;
   if (!body?.classList) return;
   coverHeld = Boolean(on) && coverOn() && hasClass(body, FS_COVER_CLASS);
   if (!coverHeld && !hasClass(body, "pxd-has-fullscreen")) setClass(body, FS_COVER_CLASS, false);
+  syncBackdrop(root);
 }
 
 // Toggle fullscreen chrome on the mount element. Returns a disposer that stops following.
@@ -97,6 +165,7 @@ export function applyFullscreenChrome(mount, on, root = globalThis.document) {
   mount?.classList?.toggle?.("pxd-mount--fullscreen", Boolean(on));
   root?.body?.classList?.toggle?.("pxd-has-fullscreen", Boolean(on));
   setCover(root, Boolean(on));
+  setCrumbsHidden(root, Boolean(on));
   if (!on) {
     if (mount?.style) {
       for (const k of ["top", "left", "right", "bottom", "width", "height", "minHeight"]) mount.style[k] = "";
@@ -107,7 +176,9 @@ export function applyFullscreenChrome(mount, on, root = globalThis.document) {
   // WS3: a write only when the value differs from the inline style already there. Rewriting the same seven properties
   // on each observer callback and frame of a sidebar slide invalidated the mount's style every time.
   const put = (name, value) => { if (mount.style[name] !== value) mount.style[name] = value; };
+  const putOn = (el, name, value) => { if (el?.style && el.style[name] !== value) el.style[name] = value; };
   let roPlaced = false;
+  let placedOnce = false;
   const place = () => {
     if (!alive || !mount?.style) return;
     const box = fullscreenInsets(root);
@@ -119,6 +190,23 @@ export function applyFullscreenChrome(mount, on, root = globalThis.document) {
     put("height", "auto");
     // "0px", the form the browser reads back, so an unchanged value compares equal.
     put("minHeight", "0px");
+    // The cover sits where the board does. Held past the board, it keeps the last box.
+    const back = backdrops.get(root);
+    if (back) {
+      putOn(back, "top", `${box.top}px`);
+      putOn(back, "left", `${box.left}px`);
+      putOn(back, "right", `${box.right}px`);
+      putOn(back, "bottom", `${box.bottom}px`);
+    }
+    if (!placedOnce) {
+      placedOnce = true;
+      if (back) {
+        const bg = pageBackground(root);
+        if (bg) putOn(back, "backgroundColor", bg);
+      }
+      // RoamJS may render its breadcrumbs after the board went fullscreen.
+      setCrumbsHidden(root, true);
+    }
   };
   // One frame callback at a time: the article class observer, the mount fallback and the after-animation passes share
   // it. `frames` more passes run on the frames after (a sidebar slide moves the article for a couple of frames).

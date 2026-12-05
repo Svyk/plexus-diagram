@@ -639,7 +639,7 @@ test("WO-2b Section 5b: panel image row with stored size lands with picture shap
   t.after(f.restore);
 
   await search(f, "");
-  const imgRows = f.root.querySelectorAll(".pxd-panel__row--image");
+  const imgRows = [...f.root.querySelectorAll(".pxd-panel__row--image")].filter((r) => !r.classList.contains("pxd-panel__row--part"));
   assert.equal(imgRows.length, 2);
 
   // 1. Click sized image row -> passes (string, { w, h }) -> stacks to tall picture shape
@@ -1371,19 +1371,21 @@ test("WO-11 Item 1: Not on any board, Under page, Created by, Has linked referen
   assertPictureRow("orphan + under empty box");
   assert.ok(!browseCalls.at(-1).types.includes("image"));
 
-  // Parsed PDFs only and Has highlights: no picture rows, searchImages skipped for graph images.
+  // Parsed PDFs only keeps figures (dropping graph images); Has highlights hides both graph images and figures.
   orphanBox.checked = false;
   underInput.value = "";
   parsedBox.checked = true;
   const beforeParsed = imgCalls.length;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeParsed, "Parsed PDFs only must not call searchImages");
-  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 0);
+  assert.equal(imgCalls.length, beforeParsed + 1, "Parsed PDFs only calls searchImages for figures only");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: false, figures: true, pages: "", parsed: true });
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1, "Parsed PDFs only renders figure row");
   parsedBox.checked = false;
 
+  const beforeHighlights = imgCalls.length;
   highlightsBox.checked = true;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeParsed, "Has highlights must not call searchImages");
+  assert.equal(imgCalls.length, beforeHighlights, "Has highlights must not call searchImages");
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 0);
 });
 
@@ -1455,4 +1457,487 @@ test("WO-11 Items 2 & 3: -word drops non-image rows in panel with positive words
   assert.equal(pdfTextCalls.length, beforePdfText, "text:-only query skips searchPdfText");
   assert.equal(imgCalls.at(-1).text, "text:cusum");
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 1);
+});
+
+test("WO-14 S2 (MF2.2 + MF2.3): refresh repaints indexed fields, keeps grid in sync on meaning removal, and preserves ≈ selection and scroll", async (t) => {
+  const realTimers = {
+    later: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+    frame: (fn) => { const id = setTimeout(fn, 0); return () => clearTimeout(id); },
+  };
+  // 1. MF 2.2: palette/size/snippet/failed updates repaint even when identity is unchanged, keeping activeRow.
+  let imgState = { ...IMG, key: "u1", uid: "u1", url: "https://x.test/chart.png", name: "chart", palette: [], w: 0, h: 0, snippet: "", failed: false };
+  const f1 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: { searchImages: async () => ({ images: [imgState], figures: [] }) },
+  });
+  t.after(f1.restore);
+  f1.panel.open("search");
+  const input1 = q(f1.root, ".pxd-panel__input");
+  await search(f1, "chart");
+  let rowEl = f1.root.querySelector(".pxd-panel__row--image");
+  assert.equal(rowEl.querySelectorAll(".pxd-panel__dot").length, 0);
+  assert.equal(rowEl.classList.contains("pxd-panel__row--square"), true);
+  assert.ok(rowEl.querySelector(".pxd-panel__row-like"), "More like this shown before failure");
+  // Select the row via ArrowDown
+  f1.stub.dispatch(input1, "keydown", { key: "ArrowDown" });
+  assert.equal(rowEl.classList.contains("pxd-panel__row--active"), true);
+
+  // Indexing completes: palette + 800x400 + snippet land
+  imgState = { ...imgState, palette: ["#dc2020"], w: 800, h: 400, snippet: "chart axis cusum" };
+  f1.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  rowEl = f1.root.querySelector(".pxd-panel__row--image");
+  assert.equal(rowEl.querySelectorAll(".pxd-panel__dot").length, 1, "colour dot painted on refresh");
+  assert.equal(rowEl.classList.contains("pxd-panel__row--square"), false, "known size clears square class");
+  assert.match(rowEl.textContent, /chart axis cusum/, "snippet painted on refresh");
+  assert.equal(rowEl.classList.contains("pxd-panel__row--active"), true, "activeRow preserved across indexed-field repaint");
+
+  // Marking failed hides More like this
+  imgState = { ...imgState, failed: true };
+  f1.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  rowEl = f1.root.querySelector(".pxd-panel__row--image");
+  assert.equal(rowEl.querySelector(".pxd-panel__row-like"), null, "failed item hides More like this after refresh");
+
+  // 2. MF 2.3a: meaning-only picture rows refreshing to [] leaves grid mode and removes orphaned Images header.
+  let semItems = [{ ...IMG, key: "u-sem", uid: "u-sem", url: "https://x.test/sem.png", name: "sem" }];
+  const f2 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: { searchImages: async () => ({ images: [], figures: [], meaning: Promise.resolve(semItems) }) },
+  });
+  t.after(f2.restore);
+  f2.panel.open("search");
+  await search(f2, "mountain");
+  await new Promise((r) => setTimeout(r, 20));
+  const results2 = f2.root.querySelector(".pxd-panel__list");
+  assert.equal(results2.classList.contains("pxd-panel__list--grid"), true);
+  semItems = [];
+  f2.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(results2.classList.contains("pxd-panel__list--grid"), false, "exits grid when meaning rows drop to []");
+  assert.equal(f2.root.querySelector(".pxd-panel__grid-btn").style.display, "none", "hides grid toggle when empty");
+  assert.equal(results2.querySelector(".pxd-panel__group"), null, "removes orphaned Images group header");
+  assert.match(results2.textContent, /No matches/);
+
+  // 3. MF 2.3b: Roam semantic note rows refreshing to [] below literal picture rows re-enters grid mode.
+  let roamSemRows = [{ string: "((n1))", text: "note hit", kind: "block", label: "in P", semantic: true }];
+  const f3 = setup({
+    types: ["block", "image"],
+    timers: realTimers,
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      semanticRows: (raw) => ({ rows: raw }),
+    },
+    on: {
+      searchImages: async () => ({ images: [{ ...IMG, key: "u-lit", uid: "u-lit", url: "https://x.test/lit.png", name: "lit" }], figures: [] }),
+      semantic: {
+        enabled: () => true,
+        peek: () => ({ data: roamSemRows, stale: false }),
+        search: async () => roamSemRows,
+      },
+    },
+  });
+  t.after(f3.restore);
+  f3.panel.open("search");
+  await search(f3, "lit");
+  const results3 = f3.root.querySelector(".pxd-panel__list");
+  assert.equal(results3.classList.contains("pxd-panel__list--grid"), false, "Roam semantic note disables grid");
+  roamSemRows = [];
+  f3.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(results3.classList.contains("pxd-panel__list--grid"), true, "clearing Roam semantic notes re-enters grid");
+  assert.notEqual(f3.root.querySelector(".pxd-panel__grid-btn").style.display, "none");
+
+  // 4. MF 2.3c: literal row added during refresh preserves ≈ selection and scrollTop once meaning settles.
+  let litRows = [{ ...IMG, key: "u-a", uid: "u-a", url: "https://x.test/a.png", name: "a" }];
+  const semRows4 = [{ ...IMG, key: "u-b", uid: "u-b", url: "https://x.test/b.png", name: "b" }];
+  let releaseMeaning = null;
+  let holdMeaning = false;
+  const f4 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: {
+      searchImages: async () => ({
+        images: litRows,
+        figures: [],
+        meaning: holdMeaning ? new Promise((res) => { releaseMeaning = () => res(semRows4); }) : Promise.resolve(semRows4),
+      }),
+    },
+  });
+  t.after(f4.restore);
+  f4.panel.open("search");
+  const input4 = q(f4.root, ".pxd-panel__input");
+  await search(f4, "a");
+  await new Promise((r) => setTimeout(r, 20));
+  const results4 = f4.root.querySelector(".pxd-panel__list");
+  // ArrowDown twice: first selects literal u-a, second selects ≈ u-b.
+  f4.stub.dispatch(input4, "keydown", { key: "ArrowDown" });
+  f4.stub.dispatch(input4, "keydown", { key: "ArrowDown" });
+  const semRowBefore = results4.querySelector('[data-img-sem="1"]');
+  assert.equal(semRowBefore.classList.contains("pxd-panel__row--active"), true);
+  // Simulate scroll clamping while meaning is absent (short literal list).
+  Object.defineProperty(results4, "clientHeight", { configurable: true, get: () => 100 });
+  Object.defineProperty(results4, "scrollHeight", {
+    configurable: true,
+    get: () => (results4.querySelector('[data-img-sem="1"]') ? 400 : 150),
+  });
+  results4.scrollTop = 220;
+
+  holdMeaning = true;
+  litRows = [...litRows, { ...IMG, key: "u-c", uid: "u-c", url: "https://x.test/c.png", name: "c" }];
+  f4.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  // Literal rows repainted; meaning not yet resolved -> scroll clamped to 50.
+  assert.equal(results4.scrollTop, 50);
+  releaseMeaning();
+  await new Promise((r) => setTimeout(r, 20));
+  const semRowAfter = results4.querySelector('[data-img-sem="1"]');
+  assert.equal(semRowAfter.classList.contains("pxd-panel__row--active"), true, "≈ selection restored after literal+meaning refresh");
+  assert.equal(results4.scrollTop, 220, "scrollTop restored after meaning settles");
+});
+
+test("WO-14 S2 (MF3): leaving Search cancels timers/decrypts so Boards loads and hidden tabs leak no blob URLs; open while open skips on.opened(true)", async (t) => {
+  const realTimers = {
+    later: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+    frame: (fn) => { const id = setTimeout(fn, 0); return () => clearTimeout(id); },
+  };
+  // 1. Type in Search then click Boards within 150ms -> Boards finishes loading (not stuck on Loading boards...).
+  let searchCalls = 0;
+  let resolveBoards = null;
+  const openedCalls = [];
+  const f1 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: {
+      opened: (v) => openedCalls.push(v),
+      searchImages: async () => { searchCalls += 1; return { images: [], figures: [] }; },
+      listBoards: () => new Promise((res) => { resolveBoards = () => res([{ uid: "b1", title: "Board One", count: 3 }]); }),
+    },
+  });
+  t.after(f1.restore);
+  f1.panel.open("search");
+  assert.deepEqual(openedCalls, [true]);
+
+  const input1 = q(f1.root, ".pxd-panel__input");
+  input1.value = "alpha";
+  f1.stub.dispatch(input1, "input");
+  const boardsBtn = [...f1.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "boards");
+  f1.stub.dispatch(boardsBtn, "click");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(searchCalls, 0, "Search debounce cancelled on tab switch");
+  resolveBoards();
+  await new Promise((r) => setTimeout(r, 20));
+  const boardsPane = f1.root.querySelector(".pxd-panel__boards");
+  assert.match(boardsPane.textContent, /Board One/, "Boards tab finished loading");
+
+  // 2. open() while already open must not call on.opened(true) again.
+  f1.panel.open("search");
+  f1.panel.open("related");
+  assert.deepEqual(openedCalls, [true], "on.opened(true) fires only on closed -> open transition");
+
+  // 3. In-flight encrypted search + already-painted encrypted blobs are cleared when switching to Journal.
+  const created = [];
+  const revoked = [];
+  const prevUrl = globalThis.URL;
+  const fakeUrl = {
+    createObjectURL: () => { const u = `blob:test-${created.length + 1}`; created.push(u); return u; },
+    revokeObjectURL: (u) => { revoked.push(u); },
+  };
+  let resolveEncSearch = null;
+  let holdEnc = false;
+  const encImg = { ...IMG, key: "u-enc", uid: "u-enc", url: "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fa.png.enc?alt=media", name: "secret" };
+  const f2 = setup({
+    types: ["image"],
+    timers: realTimers,
+    host: {
+      graphEncrypted: () => true,
+      canGetFile: () => true,
+      getFile: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+    },
+    on: {
+      searchImages: () => (holdEnc
+        ? new Promise((res) => { resolveEncSearch = () => res({ images: [encImg], figures: [] }); })
+        : Promise.resolve({ images: [encImg], figures: [] })),
+    },
+  });
+  t.after(() => { globalThis.URL = prevUrl; f2.restore(); });
+  f2.stub.window.URL = fakeUrl;
+  globalThis.URL = fakeUrl;
+  f2.panel.open("search");
+
+  await search(f2, "secret");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(created.length, 1, "painted encrypted thumb created 1 blob URL");
+
+  // Start a second encrypted search, then immediately switch to Journal before it settles.
+  holdEnc = true;
+  const input2 = q(f2.root, ".pxd-panel__input");
+  input2.value = "secret2";
+  f2.stub.dispatch(input2, "keydown", { key: "Enter" });
+  await new Promise((r) => setTimeout(r, 10));
+  const journalBtn = [...f2.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "journal");
+  f2.stub.dispatch(journalBtn, "click");
+  assert.deepEqual(revoked, created, "existing encrypted blob URLs revoked on tab switch");
+
+  resolveEncSearch();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(created.length, 1, "in-flight encrypted search does not allocate blob URLs on hidden tab");
+});
+
+test("WO-14 S3 (MF4.3 + MF5.2): runFilterBrowse passes AbortSignal, Parsed PDFs only keeps figures (empty box, words, pages, colours) while other filters hide figures", async (t) => {
+  const calls = [];
+  const f = setup({
+    types: ["image", "figure"],
+    on: {
+      searchImages: async (query, limit, opts) => {
+        calls.push({ query, signal: opts?.signal || null });
+        return {
+          images: query.images ? [{ ...IMG, key: "u1", url: "https://x.test/pic.png", name: "pic" }] : [],
+          figures: query.figures ? [{ ...FIG, key: "f1" }] : [],
+        };
+      },
+    },
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      filterBrowse: () => ({ rows: [], queries: [] }),
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+  f.stub.dispatch(q(f.root, ".pxd-panel__more-btn"), "click");
+  const byAria = (label) => [...f.root.querySelectorAll("input, select")].find((n) => n.getAttribute("aria-label") === label);
+  const parsedBox = byAria("Parsed PDFs only");
+  const orphanBox = q(f.root, ".pxd-panel__orphan-box");
+  const pagesInput = q(f.root, ".pxd-panel__pages");
+
+  // 1. Empty-box Parsed PDFs only keeps figures, drops graph images, and passes an AbortSignal.
+  parsedBox.checked = true;
+  await search(f, "");
+  assert.equal(calls.at(-1).query.images, false);
+  assert.equal(calls.at(-1).query.figures, true);
+  assert.equal(calls.at(-1).query.parsed, true);
+  assert.ok(calls.at(-1).signal && typeof calls.at(-1).signal.aborted === "boolean", "runFilterBrowse passes AbortSignal");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1);
+
+  // 2. Parsed PDFs only combined with typed words, pages and colour word keeps figures.
+  pagesInput.value = "1-5";
+  await search(f, "blue revenue");
+  assert.deepEqual(calls.at(-1).query, { text: "blue revenue", images: false, figures: true, pages: "1-5", parsed: true });
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1);
+
+  // 3. Adding Not on any board alongside Parsed PDFs only hides figures.
+  orphanBox.checked = true;
+  const beforeOrphan = calls.length;
+  await search(f, "revenue");
+  assert.equal(calls.length, beforeOrphan, "non-parsed filter alongside Parsed PDFs only suppresses searchImages");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 0);
+});
+
+test("WO-14 S6 (SF2 + SF3a + SF3b): picture snippet strips text:/-word, swatch click clears Related, and empty-box pages filter searches parts and figures", async (t) => {
+  const longText = `${"alpha beta gamma ".repeat(8)}cusum threshold reached here`;
+  const partsCalls = [];
+  const imgCalls = [];
+  let relatedCalls = 0;
+  let hostCalls = 0;
+  const f = setup({
+    types: undefined,
+    on: {
+      loadTypes: () => null,
+      searchImages: async (query) => {
+        imgCalls.push(query);
+        return {
+          images: query.images ? [{ ...IMG, key: "u1", uid: "u1", url: "https://x.test/pic.png", name: "pic", snippet: longText }] : [],
+          figures: query.figures ? [{ ...FIG, key: "f1", page: 4 }] : [],
+        };
+      },
+      searchParts: async (query) => {
+        partsCalls.push(query);
+        return [{ kind: "paragraph", page: 5, text: "Page 5 body", docTitle: "Paper", blockId: "p5", sha256: "s1" }];
+      },
+      semantic: {
+        enabled: () => true,
+        search: async () => { relatedCalls += 1; return []; },
+      },
+    },
+    host: {
+      librarySearch: () => { hostCalls += 1; return { rows: [], queries: [] }; },
+      semanticRows: () => ({ rows: [] }),
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+
+  // 1. SF 2: text:cusum highlights "cusum" past char 96 instead of searching for literal "text:cusum".
+  await search(f, "text:cusum");
+  const mark = f.root.querySelector(".pxd-panel__row-snip mark");
+  assert.ok(mark, "text:cusum highlights matched OCR word");
+  assert.equal(mark.textContent.toLowerCase(), "cusum");
+
+  // chart -draft must not highlight "draft"
+  await search(f, "gamma -cusum");
+  const marks2 = [...f.root.querySelectorAll(".pxd-panel__row-snip mark")].map((m) => m.textContent.toLowerCase());
+  assert.ok(marks2.includes("gamma"));
+  assert.equal(marks2.includes("cusum"), false);
+
+  // 2. SF 3a: clicking a colour swatch while Related to: is active clears Related and searches by colour.
+  f.panel.findRelated({ query: "some note", label: "Note" });
+  await tick(10);
+  const relBefore = relatedCalls;
+  const redSwatch = f.root.querySelector('.pxd-panel__swatch[data-color="red"]');
+  f.stub.dispatch(redSwatch, "click");
+  await tick(10);
+  assert.equal(relatedCalls, relBefore, "swatch click does not re-run Related");
+  assert.equal(imgCalls.at(-1).text, "red", "swatch click searches pictures by colour");
+
+  // 3. SF 3b: with All types checked and empty search box, entering 3-8 in pagesInput searches parts and figures (not librarySearch).
+  q(f.root, ".pxd-panel__input").value = "";
+  const pagesInput = q(f.root, ".pxd-panel__pages");
+  pagesInput.value = "3-8";
+  const hostBefore = hostCalls;
+  const partsBefore = partsCalls.length;
+  await search(f, "");
+  assert.equal(hostCalls, hostBefore, "empty-box pages query skips librarySearch");
+  assert.equal(partsCalls.length, partsBefore + 1, "empty-box pages query calls searchParts");
+  assert.equal(partsCalls.at(-1).pages, "3-8");
+  assert.equal(imgCalls.at(-1).figures, true);
+  assert.equal(imgCalls.at(-1).images, false, "empty-box pages query does not dump all graph images");
+  assert.equal(imgCalls.at(-1).pages, "3-8");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 2, "renders part and figure rows for pages 3-8");
+});
+
+test("WO-14 S8: picture pagination (word, meaning, filter browse, Like:) adds 40 per Show more, keeps grid & scroll, preserves size on refresh, resets on new query/filter/Like", async (t) => {
+  const realTimers = {
+    later: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+    frame: (fn) => { const id = setTimeout(fn, 0); return () => clearTimeout(id); },
+  };
+  const all95 = Array.from({ length: 95 }, (_, i) => ({
+    ...IMG,
+    key: `u-${i}`,
+    uid: `u-${i}`,
+    url: `https://p8.test/${i}.png`,
+    string: `![Pic ${i}](https://p8.test/${i}.png)`,
+    name: `Pic ${i}`,
+  }));
+  const limitsSeen = [];
+  let mode = "literal";
+  const f = setup({
+    types: ["image"],
+    timers: realTimers,
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      filterBrowse: () => ({ rows: [], queries: [] }),
+    },
+    on: {
+      searchImages: async (query, limit) => {
+        limitsSeen.push({ query, limit });
+        if (query.like) {
+          const slice = all95.slice(0, limit);
+          return { similar: true, order: slice, images: slice, figures: [], more: all95.length > limit };
+        }
+        if (mode === "meaning") {
+          const slice = all95.slice(0, limit);
+          return { images: [], figures: [], meaning: Promise.resolve({ rows: slice, more: all95.length > limit }) };
+        }
+        const slice = all95.slice(0, limit);
+        return { images: slice, figures: [], more: all95.length > limit };
+      },
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+  const results = q(f.root, ".pxd-panel__list");
+
+  // 1. Word search: 40 -> click Show more -> 80 -> click Show more -> 95 (button gone), scroll preserved, grid kept.
+  await search(f, "pic");
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true);
+  let moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders after 40th picture");
+  assert.equal(moreBtn.classList.contains("pxd-panel__row--image"), false, "Show more is not a tile");
+  results.scrollTop = 650;
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+  assert.equal(results.scrollTop, 650, "Show more click preserves scrollTop");
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true);
+
+  // Refresh keeps expanded size (80, not back to 40).
+  f.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(limitsSeen.at(-1).limit, 80, "refresh keeps expanded browseLimit");
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+
+  // Second Show more loads remaining 15 -> 95 total, Show more disappears.
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn);
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 95);
+  assert.equal(results.querySelector(".pxd-panel__show-more"), null, "Show more hidden when no more rows");
+
+  // New query resets limit back to 40.
+  await search(f, "other");
+  assert.equal(limitsSeen.at(-1).limit, 40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+
+  // 2. Meaning search: Show more loads 80 and preserves scrollTop.
+  mode = "meaning";
+  await search(f, "forest");
+  await tick(20);
+  assert.equal(results.querySelectorAll('[data-img-sem="1"]').length, 40);
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders for meaning search > 40");
+  results.scrollTop = 420;
+  f.stub.dispatch(moreBtn, "click");
+  await tick(30);
+  assert.equal(results.querySelectorAll('[data-img-sem="1"]').length, 80);
+  assert.equal(results.scrollTop, 420, "meaning Show more preserves scrollTop");
+
+  // 3. Filter browse: Show more loads 80, filter change resets to 40.
+  mode = "literal";
+  const orphanBox = q(f.root, ".pxd-panel__orphan-box");
+  orphanBox.checked = true;
+  await search(f, "");
+  assert.equal(limitsSeen.at(-1).limit, 40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders for picture filter browse");
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+  orphanBox.checked = false;
+
+  // 4. Like: list: Show more loads 80 and preserves scrollTop; new Like: resets to 40.
+  f.panel.moreLike({ key: "src-1", name: "Source 1" });
+  await tick(20);
+  assert.equal(limitsSeen.at(-1).limit, 40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders for Like: list > 40");
+  results.scrollTop = 310;
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+  assert.equal(results.scrollTop, 310, "Like: Show more preserves scrollTop");
+  f.panel.moreLike({ key: "src-2", name: "Source 2" });
+  await tick(20);
+  assert.equal(limitsSeen.at(-1).limit, 40, "new Like: resets limit to 40");
+});
+
+test("WO-14 S9: More filter labels never break inside words and selects shrink with ellipsis", () => {
+  const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
+  const labelRule = css.match(/\.pxd-panel__more-label\s*\{([^}]*)\}/);
+  assert.ok(labelRule, "missing .pxd-panel__more-label rule");
+  assert.match(labelRule[1], /flex:\s*0\s+0\s+auto/);
+  assert.match(labelRule[1], /white-space:\s*nowrap/);
+  assert.match(labelRule[1], /word-break:\s*normal/);
+  assert.match(labelRule[1], /overflow-wrap:\s*normal/);
+  const selectRule = css.match(/\.pxd-panel__more-select\s*,\s*\.pxd-panel__more-under\s*\{([^}]*)\}/);
+  assert.ok(selectRule, "missing .pxd-panel__more-select rule");
+  assert.match(selectRule[1], /min-width:\s*0/);
+  assert.match(selectRule[1], /overflow:\s*hidden/);
+  assert.match(selectRule[1], /text-overflow:\s*ellipsis/);
+  assert.match(selectRule[1], /white-space:\s*nowrap/);
 });

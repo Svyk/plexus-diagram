@@ -283,6 +283,11 @@ test("WO-11 filterImageItems: multi-block narrowing, Not on any board, On this b
   // Not on any board drops shared when ANY holding block (even u-old) is on a board.
   const orphans = filterImageItems([shared, solo], { orphan: true }, { onBoardSet: new Set(["u-old"]) });
   assert.deepEqual(orphans.map((r) => r.uid), ["u-solo"]);
+  // No on-board answer under Not on any board returns nothing (never unfiltered rows).
+  assert.deepEqual(filterImageItems([shared, solo], { orphan: true }, { onBoardSet: null }), []);
+  // allBlocks lets Not on any board check all holding blocks even when item.blocks is narrowed by tag/days.
+  const narrowed = { ...shared, blocks: [shared.blocks[1]], allBlocks: shared.blocks };
+  assert.deepEqual(filterImageItems([narrowed, solo], { orphan: true }, { onBoardSet: new Set(["u-old"]) }).map((r) => r.uid), ["u-solo"]);
 
   // On this board matches a holding block uid OR a board card displaying the same URL.
   const onBoardByUid = filterImageItems([shared, solo], { thisBoard: true }, { boardUids: new Set(["u-old"]), boardUrls: new Set() });
@@ -317,4 +322,101 @@ test("WO-11c: filterImageItems On this board uses boardUids and boardUrls only",
     isOnBoard: () => { throw new Error("per-block walk"); },
   });
   assert.deepEqual(out.map((r) => r.uid), ["a", "b"]);
+});
+
+test("WO-14 S4 (MF6.1): searchImages does one pass over prepared items with no join/lowercase per item, and falls back to item.text without hay", () => {
+  let hayReads = 0;
+  let fieldReads = 0;
+  const items = Array.from({ length: 200 }, (_, i) => {
+    const hayVal = i === 10 ? "cat portrait\nlab" : `item_${i}\nnotes`;
+    const obj = { key: `k-${i}`, uid: `u-${i}` };
+    Object.defineProperty(obj, "hay", { enumerable: true, get() { hayReads += 1; return hayVal; } });
+    Object.defineProperty(obj, "name", { enumerable: true, get() { fieldReads += 1; return `Name ${i}`; } });
+    Object.defineProperty(obj, "string", { enumerable: true, get() { fieldReads += 1; return `![Name ${i}](https://x/${i}.png)`; } });
+    Object.defineProperty(obj, "pageTitle", { enumerable: true, get() { fieldReads += 1; return "Notes"; } });
+    return obj;
+  });
+
+  const origLower = String.prototype.toLowerCase;
+  const origJoin = Array.prototype.join;
+  let lowerCalls = 0;
+  let joinCalls = 0;
+  String.prototype.toLowerCase = function (...args) { lowerCalls += 1; return origLower.apply(this, args); };
+  Array.prototype.join = function (...args) { joinCalls += 1; return origJoin.apply(this, args); };
+  let found;
+  try {
+    found = searchImages(items, new Map(), { text: "cat -draft" }, 40);
+  } finally {
+    String.prototype.toLowerCase = origLower;
+    Array.prototype.join = origJoin;
+  }
+  assert.equal(found.length, 1);
+  assert.equal(found[0].key, "k-10");
+  assert.ok(hayReads <= items.length + 2, `expected <= ${items.length + 2} hay reads, got ${hayReads}`);
+  assert.ok(fieldReads <= 6, `expected <= 6 fallback field reads (only winning row), got ${fieldReads}`);
+  assert.ok(lowerCalls < 20, `expected < 20 toLowerCase calls on 200 items, got ${lowerCalls}`);
+  assert.ok(joinCalls < 20, `expected < 20 Array.join calls on 200 items, got ${joinCalls}`);
+
+  // Unprepared figure item without hay falls back to item.text.
+  const figNoHay = { key: "fig:1", kind: "figure", page: 2, text: "Figure 2: Enzyme kinetics curve" };
+  const figFound = searchImages([figNoHay], new Map(), { text: "kinetics" }, 40);
+  assert.equal(figFound.length, 1);
+  assert.equal(figFound[0].key, "fig:1");
+});
+
+test("WO-14 S5 (MF7): query parser and isFileNameToken handle scientific terms, quoted filenames/colours, -#[[two words]], --, and cat -cat", () => {
+  // File names -> isFileNameToken true, meaningPrompt empty
+  for (const fn of [
+    "IMG_2041",
+    "Screenshot 2026-11-03 at 10.14.22.png",
+    "photo.png",
+    "photo.png?alt=media",
+    "figure-3b.jpg",
+    "foods-12-01084-g002",
+  ]) {
+    assert.equal(isFileNameToken(fn), true, `expected filename: ${fn}`);
+    assert.equal(meaningPrompt(fn), "", `expected empty meaningPrompt for filename: ${fn}`);
+  }
+  assert.equal(meaningPrompt('"Screenshot (1).png"'), "", "quoted filename with spaces skips meaning search");
+  assert.equal(meaningPrompt('"Screenshot 2026-11-03 at 10.14.22.png"'), "");
+
+  // Scientific/technical hyphenated & dotted terms -> words, NOT file names
+  for (const term of ["sars-cov-2", "gpt-4.5", "type-2-diabetes", "omega-3-6", "3d-ct-scan"]) {
+    assert.equal(isFileNameToken(term), false, `expected word, not filename: ${term}`);
+    assert.equal(meaningPrompt(term), term, `expected meaningPrompt to keep word: ${term}`);
+  }
+
+  // Quoted colour / operator tokens stay words for splitImageQuery and meaningPrompt
+  assert.deepEqual(splitImageQuery('"blue"').words, ["blue"]);
+  assert.deepEqual(splitImageQuery('"blue"').colors, []);
+  assert.equal(meaningPrompt('"blue"'), "blue");
+  assert.deepEqual(splitImageQuery('"-draft"').words, ["-draft"]);
+  assert.equal(meaningPrompt('"-draft"'), "-draft");
+  assert.deepEqual(splitImageQuery('"#1e90ff"').words, ["#1e90ff"]);
+  assert.equal(meaningPrompt('"#1e90ff"'), "#1e90ff");
+  assert.equal(meaningPrompt("blue"), "", "unquoted bare colour produces no meaning prompt");
+
+  // -#[[two words]] and text:#[[two words]] stay single tokens
+  const negTag = splitImageQuery("chart -#[[two words]]");
+  assert.deepEqual(negTag.words, ["chart"]);
+  assert.deepEqual(negTag.exclude, ["#[[two words]]"]);
+  const txtTag = splitImageQuery("text:#[[two words]]");
+  assert.deepEqual(txtTag.words, []);
+  assert.deepEqual(txtTag.textOnly, ["#[[two words]]"]);
+
+  // -- and --- are ignored (do not exclude "-")
+  const dashes = splitImageQuery("-- --- chart");
+  assert.deepEqual(dashes.words, ["chart"]);
+  assert.deepEqual(dashes.exclude, []);
+
+  // cat -cat produces no meaning prompt and returns no meaning rows
+  assert.equal(meaningPrompt("cat -cat"), "");
+  assert.equal(meaningPrompt("red cat -cat"), "");
+  const qVec = unitVec(1);
+  const store = fakeVectorStore([["k1", qVec]]);
+  assert.deepEqual(searchImagesByMeaning([{ key: "k1", hay: "dog" }], new Map(), {
+    text: "cat -cat",
+    queryVector: qVec,
+    vectors: store,
+  }), []);
 });

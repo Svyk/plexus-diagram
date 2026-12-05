@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
-import { ROW_TOLERANCE, boardPictures, pictureOf, pictureResolver } from "../src/model/board-pictures.js";
+import { LIKE_MULTI_MAX, ROW_TOLERANCE, boardPictures, noteLikeText, pictureOf, pictureResolver, selectionLikeTargets } from "../src/model/board-pictures.js";
 import { isEncryptedUploadUrl } from "../src/model/library.js";
 import { mountLater } from "../src/view/later-views.js";
 import {
@@ -1004,4 +1004,46 @@ test("WO-12 viewer: More like this button sits in foot left of Copy image, close
   ql.close();
   ql.dispose();
   assert.equal(stub.listenerCount(), 0);
+});
+
+test("WO-14 S7 (#1 + #2): pictureOf keeps lone-picture card with child picture while noteLikeText drops it; selectionLikeTargets dedupes URLs and stops past LIKE_MULTI_MAX", () => {
+  const picWithChildPic = {
+    uid: "c-childpic",
+    type: "card",
+    kind: "image",
+    x: 0,
+    y: 0,
+    string: "![Main](https://x.test/main.png)",
+    content: [{ ":block/string": "![Sub](https://x.test/sub.png)" }],
+  };
+  assert.deepEqual(pictureOf(picWithChildPic), { uid: "c-childpic", url: "https://x.test/main.png", name: "Main" });
+  const fakeBoard = { items: new Map([["c-childpic", picWithChildPic]]) };
+  assert.deepEqual(boardPictures(fakeBoard).map((p) => p.uid), ["c-childpic"]);
+
+  const noteWithChildPic = {
+    uid: "c-notechild",
+    type: "card",
+    kind: "note",
+    string: "A note with a child picture",
+    content: [{ ":block/string": "![Sub](https://x.test/sub.png)" }],
+  };
+  assert.equal(noteLikeText(noteWithChildPic), null, "noteLikeText still ignores note with child picture");
+
+  // selectionLikeTargets dedupes identical URLs and stops scanning once > LIKE_MULTI_MAX distinct pictures found.
+  const sameA = { uid: "a1", type: "card", kind: "image", string: "![A](https://x.test/same.png)" };
+  const sameB = { uid: "a2", type: "card", kind: "image", string: "![A copy](https://x.test/same.png)" };
+  assert.equal(selectionLikeTargets([sameA, sameB]).length, 1);
+
+  let resolves = 0;
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    uid: `b${i}`,
+    type: "card",
+    kind: "block",
+    string: `((t${i}))`,
+    target: { kind: "block", uid: `t${i}` },
+  }));
+  const res = (uid) => { resolves += 1; return `![Pic](https://x.test/${uid}.png)`; };
+  const got = selectionLikeTargets(many, { resolve: res });
+  assert.equal(got.length, LIKE_MULTI_MAX + 1);
+  assert.equal(resolves, LIKE_MULTI_MAX + 1, "stops scanning as soon as > LIKE_MULTI_MAX distinct pictures are found");
 });

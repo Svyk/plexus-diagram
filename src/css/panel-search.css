@@ -333,3 +333,29 @@ body.bt-theme-dark .pxd-root .pxd-panel__page-chip,
     transition: none;
   }
 }
+
+/* More filters popover at narrow panel widths: labels stay intact, controls shrink with ellipsis. */
+.pxd-panel__more-row {
+  min-width: 0;
+}
+
+.pxd-panel__more-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.pxd-panel__more-check {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.pxd-panel__more-select,
+.pxd-panel__more-under {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -28,7 +28,7 @@ import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displa
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
-import { createHayIndex, findOnBoard } from "../model/find.js";
+import { createHayIndex, extractItemImageKeys, findOnBoard } from "../model/find.js";
 import { readMindPreset, writeMindPreset } from "../model/mindmap.js";
 import { attrLegend, parseAttrStyles, styleAttrLinks } from "../model/attr-styles.js";
 import { HIGHLIGHT_COLORS, highlightModel, noteActionPlan } from "../model/highlight.js";
@@ -7985,8 +7985,13 @@ function buildBoardView(onFail, {
   let imgBlockMetaChecked = null;
   let imgBlockOnBoard = null;
   let imgBlockOnBoardChecked = null;
+  let boardMemberCache = null;
+  let imgDetailsEpoch = 0;
+  let imgDetailsChain = Promise.resolve();
+  let imgDetailsWake = null;
   const resetImageCaches = () => {
     imgDetailsEpoch += 1;
+    imgDetailsWake?.();
     imgList = null;
     imgFiltered = null;
     imgFigCache = null;
@@ -7994,6 +7999,7 @@ function buildBoardView(onFail, {
     imgBlockMetaChecked = null;
     imgBlockOnBoard = null;
     imgBlockOnBoardChecked = null;
+    boardMemberCache = null;
   };
   let stopImgEnqueue = null;
   let imgVecLease = null;
@@ -8006,7 +8012,8 @@ function buildBoardView(onFail, {
   let activeTextEmbeds = 0;
   let watchedTextPromise = null;
   let lastVectorIndexed = 0;
-  let vectorGrew = false;
+  let indexWorked = false;
+  let textWorked = false;
   const queryVecCache = new Map();
   const QUERY_VEC_CACHE_MAX = 20;
 
@@ -8069,6 +8076,7 @@ function buildBoardView(onFail, {
         indexedDB: doc.defaultView?.indexedDB,
         modelKey: info.key,
         dim: info.dim,
+        graph,
       });
     }
     return imgVecLease.store;
@@ -8251,13 +8259,29 @@ function buildBoardView(onFail, {
           const indexed = Number(st?.vectorIndexed) || 0;
           if (indexed > lastVectorIndexed) {
             lastVectorIndexed = indexed;
-            vectorGrew = true;
+            indexWorked = true;
           } else if (indexed < lastVectorIndexed) {
             lastVectorIndexed = indexed;
           }
-          if (vectorGrew && !st?.busy) {
-            vectorGrew = false;
+          const textPending = Number(st?.textPending) || 0;
+          if (textPending > 0) textWorked = true;
+          let textDone = false;
+          if (textWorked && textPending === 0) {
+            textWorked = false;
+            textDone = true;
+          }
+          if (st?.busy) indexWorked = true;
+          const allDone = indexWorked && !st?.busy;
+          if (allDone) {
+            indexWorked = false;
             try { panel?.refreshSearch?.("pictures"); } catch { /* panel gone */ }
+          }
+          if ((textDone || allDone) && searchQuery && !disposed) {
+            if (hay?.ready?.()) {
+              if (hay.refreshImages(board())) runSearchScan();
+            } else {
+              runSearchScan();
+            }
           }
         },
       });
@@ -8314,67 +8338,121 @@ function buildBoardView(onFail, {
   };
   const IMAGE_META_SLICE = 400;
   const IMAGE_ONBOARD_SLICE = 400;
-  let imgDetailsEpoch = 0;
-  let imgDetailsChain = Promise.resolve();
-  let imgDetailsWake = null;
-  const imageDetailsYield = () => new Promise((resolve) => {
+  const imageDetailsYield = (signal) => new Promise((resolve) => {
     let cancel = null;
-    const done = () => { imgDetailsWake = null; resolve(); };
-    imgDetailsWake = () => { if (cancel) cancel(); done(); };
+    const done = () => {
+      if (imgDetailsWake === wake) imgDetailsWake = null;
+      signal?.removeEventListener?.("abort", wake);
+      resolve();
+    };
+    const wake = () => { if (cancel) cancel(); done(); };
+    imgDetailsWake = wake;
+    signal?.addEventListener?.("abort", wake, { once: true });
     cancel = timers.later(done, 0);
   });
-  const readImageBlockDetails = async (items, { meta, onBoard }, signal) => {
-    const current = () => ({ metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard });
-    if ((!meta && !onBoard) || !items.length || typeof host?.imageBlockDetails !== "function") return current();
+  const readImageBlockDetails = async (items, { meta, onBoard }, signal, epoch) => {
+    if (disposed || signal?.aborted || epoch !== imgDetailsEpoch) {
+      return { ok: false, metaMap: null, onBoardSet: null };
+    }
+    if ((!meta && !onBoard) || !items.length) {
+      return { ok: true, metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
+    }
+    if (typeof host?.imageBlockDetails !== "function") {
+      return { ok: false, metaMap: null, onBoardSet: null };
+    }
     const needMetaUids = [];
     const needOnBoardUids = [];
-    const seen = new Set();
+    const seenMeta = new Set();
+    const seenOnBoard = new Set();
     for (const item of items) {
-      const blocks = Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }];
-      for (const b of blocks) {
-        const uid = b?.uid;
-        if (!uid || seen.has(uid)) continue;
-        seen.add(uid);
-        if (meta && !imgBlockMetaChecked?.has(uid)) needMetaUids.push(uid);
-        if (onBoard && !imgBlockOnBoardChecked?.has(uid)) needOnBoardUids.push(uid);
+      if (meta) {
+        const blocks = Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }];
+        for (const b of blocks) {
+          const uid = b?.uid;
+          if (!uid || seenMeta.has(uid)) continue;
+          seenMeta.add(uid);
+          if (!imgBlockMetaChecked?.has(uid)) needMetaUids.push(uid);
+        }
+      }
+      if (onBoard) {
+        const blocks = Array.isArray(item.allBlocks) && item.allBlocks.length
+          ? item.allBlocks
+          : (Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }]);
+        for (const b of blocks) {
+          const uid = b?.uid;
+          if (!uid || seenOnBoard.has(uid)) continue;
+          seenOnBoard.add(uid);
+          if (!imgBlockOnBoardChecked?.has(uid)) needOnBoardUids.push(uid);
+        }
       }
     }
     const slices = [];
     for (let i = 0; i < needMetaUids.length; i += IMAGE_META_SLICE) slices.push({ kind: "meta", uids: needMetaUids.slice(i, i + IMAGE_META_SLICE) });
     for (let i = 0; i < needOnBoardUids.length; i += IMAGE_ONBOARD_SLICE) slices.push({ kind: "onBoard", uids: needOnBoardUids.slice(i, i + IMAGE_ONBOARD_SLICE) });
-    const epoch = imgDetailsEpoch;
+    let failed = false;
     for (let i = 0; i < slices.length; i += 1) {
+      if (disposed || signal?.aborted || epoch !== imgDetailsEpoch) {
+        return { ok: false, metaMap: null, onBoardSet: null };
+      }
       const { kind, uids } = slices[i];
       let got = null;
       try { got = host.imageBlockDetails(uids, { meta: kind === "meta", onBoard: kind === "onBoard" }); } catch { got = null; }
       if (kind === "meta") {
-        if (!imgBlockMeta) imgBlockMeta = new Map();
-        if (!imgBlockMetaChecked) imgBlockMetaChecked = new Set();
-        if (got?.meta instanceof Map) for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
-        for (const uid of uids) imgBlockMetaChecked.add(uid);
+        if (got?.meta instanceof Map) {
+          if (!imgBlockMeta) imgBlockMeta = new Map();
+          if (!imgBlockMetaChecked) imgBlockMetaChecked = new Set();
+          for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
+          for (const uid of uids) imgBlockMetaChecked.add(uid);
+        } else {
+          failed = true;
+          break;
+        }
       } else {
-        if (!imgBlockOnBoard) imgBlockOnBoard = new Set();
-        if (!imgBlockOnBoardChecked) imgBlockOnBoardChecked = new Set();
-        if (got?.onBoard instanceof Set) for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
-        for (const uid of uids) imgBlockOnBoardChecked.add(uid);
+        if (got?.onBoard instanceof Set) {
+          if (!imgBlockOnBoard) imgBlockOnBoard = new Set();
+          if (!imgBlockOnBoardChecked) imgBlockOnBoardChecked = new Set();
+          for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
+          for (const uid of uids) imgBlockOnBoardChecked.add(uid);
+        } else {
+          failed = true;
+          break;
+        }
       }
-      if (i === slices.length - 1 || signal?.aborted || disposed) break;
-      await imageDetailsYield();
-      if (epoch !== imgDetailsEpoch || disposed) break;
+      if (i === slices.length - 1) break;
+      if (signal?.aborted || disposed || epoch !== imgDetailsEpoch) {
+        return { ok: false, metaMap: null, onBoardSet: null };
+      }
+      await imageDetailsYield(signal);
+      if (signal?.aborted || disposed || epoch !== imgDetailsEpoch) {
+        return { ok: false, metaMap: null, onBoardSet: null };
+      }
     }
-    return current();
+    if (failed || disposed || signal?.aborted || epoch !== imgDetailsEpoch) {
+      return { ok: false, metaMap: null, onBoardSet: null };
+    }
+    if (meta && !imgBlockMeta) imgBlockMeta = new Map();
+    if (onBoard && !imgBlockOnBoard) imgBlockOnBoard = new Set();
+    return { ok: true, metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
   };
   // Serialized: a call that arrives mid-read waits, then reads only what is still unchecked.
   const ensureImageBlockDetails = (items, opts = {}, signal = null) => {
-    const run = imgDetailsChain.then(() => readImageBlockDetails(items, opts, signal));
+    const epoch = imgDetailsEpoch;
+    const run = imgDetailsChain.then(() => readImageBlockDetails(items, opts, signal, epoch));
     imgDetailsChain = run.catch(() => {});
     return run;
   };
   const boardImageMembership = () => {
     const b = board();
+    if (!b?.items) return { uids: new Set(), urls: new Set() };
+    if (boardMemberCache && boardMemberCache.items === b.items && boardMemberCache.size === b.items.size) {
+      return boardMemberCache.member;
+    }
     const uids = new Set();
     const urls = new Set();
-    if (!b?.items) return { uids, urls };
+    const readBlock = (uid) => {
+      const ix = ensureHay();
+      return ix ? ix.blockText(uid) : blockResolve(uid);
+    };
     const addUrls = (str) => {
       if (typeof str !== "string" || !str) return;
       for (const img of extractBlockImages(str)) if (img.url) urls.add(img.url);
@@ -8386,21 +8464,34 @@ function buildBoardView(onFail, {
       const own = /^\(\(([^()\s]+)\)\)$/.exec(String(item.string ?? "").trim());
       if (own) uids.add(own[1]);
       addUrls(item.string);
-      if (item.kind === "block" && item.target?.uid) addUrls(blockResolve(item.target.uid));
+      if (item.kind === "block" && item.target?.uid) addUrls(readBlock(item.target.uid));
       if (item.kind === "highlight" && item.highlight?.image === true) {
         if (typeof item.highlight.text === "string") addUrls(item.highlight.text);
-        else if (item.target?.uid) addUrls(blockResolve(item.target.uid));
+        else if (item.target?.uid) addUrls(readBlock(item.target.uid));
       }
     }
-    return { uids, urls };
+    const member = { uids, urls };
+    boardMemberCache = { items: b.items, size: b.items.size, member };
+    return member;
   };
   const LIKE_WAIT_MS = 3000;
   const hasImageRecord = (index, key) => {
     const rec = index?.records?.get?.(key);
     return Boolean(rec && (rec.failed || (Array.isArray(rec.palette) && rec.palette.length > 0)));
   };
-  const waitForImageRecords = (index, keys, { timeoutMs = LIKE_WAIT_MS, signal = null } = {}) => {
-    const pending = keys.filter((k) => !hasImageRecord(index, k));
+  const isLikeSourceReady = (index, key, { vectors = null, waitForVectors = false } = {}) => {
+    if (vectors && typeof vectors.rowIndex === "function" && vectors.rowIndex(key) >= 0) return true;
+    const rec = index?.records?.get?.(key);
+    if (rec?.failed) return true;
+    if (!waitForVectors || !imageVectorsOn() || !vectors) return hasImageRecord(index, key);
+    const st = index?.status?.();
+    if (st?.vectorUnavailable) return hasImageRecord(index, key);
+    if (hasImageRecord(index, key) && st && !st.busy && !(Number(st.vectorPending) || 0) && !(Number(st.pending) || 0)) return true;
+    return false;
+  };
+  const waitForImageRecords = (index, keys, { timeoutMs = LIKE_WAIT_MS, signal = null, vectors = null, waitForVectors = false } = {}) => {
+    const readyOne = (k) => isLikeSourceReady(index, k, { vectors, waitForVectors });
+    const pending = keys.filter((k) => !readyOne(k));
     if (!pending.length || disposed || signal?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       let done = false;
@@ -8414,13 +8505,49 @@ function buildBoardView(onFail, {
         resolve();
       };
       const check = () => {
-        if (disposed || signal?.aborted || pending.every((k) => hasImageRecord(index, k))) finish();
+        if (disposed || signal?.aborted || pending.every(readyOne)) finish();
       };
       likeRecordWaiters.add(check);
       signal?.addEventListener?.("abort", finish, { once: true });
       cancelTimer = timers.later(finish, timeoutMs);
       check();
     });
+  };
+  const bytesToDataUrl = (bytes, mime = "image/png") => {
+    if (!bytes || !bytes.length) return "";
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    const btoaFn = doc?.defaultView?.btoa || globalThis.btoa;
+    return typeof btoaFn === "function" ? `data:${mime};base64,${btoaFn(bin)}` : "";
+  };
+  const figureThumbSrc = async (raw) => {
+    if (typeof raw === "string") return raw;
+    if (raw instanceof Uint8Array) return bytesToDataUrl(raw);
+    if (raw instanceof ArrayBuffer) return bytesToDataUrl(new Uint8Array(raw));
+    if (raw && typeof raw.arrayBuffer === "function") {
+      try {
+        const buf = await raw.arrayBuffer();
+        return bytesToDataUrl(new Uint8Array(buf), raw.type || "image/png");
+      } catch { return ""; }
+    }
+    return "";
+  };
+  const attachFigureThumbs = async (rows, signal) => {
+    if (!Array.isArray(rows) || !rows.length) return rows;
+    if (!imgStore || typeof imgStore.getImage !== "function") return rows;
+    return Promise.all(rows.map(async (r) => {
+      if (!r || r.kind !== "figure" || r.thumb || !r.key) return r;
+      if (signal?.aborted || disposed) return r;
+      try {
+        const got = await imgStore.getImage(r.key);
+        const thumb = await figureThumbSrc(got);
+        return thumb ? { ...r, thumb } : r;
+      } catch {
+        return r;
+      }
+    }));
   };
   const searchImageCards = async ({
     text,
@@ -8468,18 +8595,45 @@ function buildBoardView(onFail, {
       const needMeta = imageFilterNeedsMeta(imgFilter);
       const needOnBoard = orphan === true;
       const signal = opts?.signal || null;
-      const { metaMap, onBoardSet } = await ensureImageBlockDetails(imgItems, { meta: needMeta, onBoard: needOnBoard }, signal);
-      if (signal?.aborted || disposed) return { images: [], figures: [] };
+      const epoch = imgDetailsEpoch;
+      let itemsForFilter = imgItems;
+      if (needOnBoard && (cleanTag || listDays > 0)) {
+        const fullImg = listImageBlocksCached("", 0);
+        const allByKey = new Map();
+        for (const fullItem of fullImg?.items || []) {
+          if (fullItem?.key && Array.isArray(fullItem.blocks) && fullItem.blocks.length) {
+            allByKey.set(fullItem.key, fullItem.blocks);
+          }
+        }
+        itemsForFilter = imgItems.map((item) => {
+          const fullBlocks = allByKey.get(item.key);
+          return fullBlocks ? { ...item, allBlocks: fullBlocks } : item;
+        });
+      }
+      const details = await ensureImageBlockDetails(itemsForFilter, { meta: needMeta, onBoard: needOnBoard }, signal);
+      if (!details.ok || signal?.aborted || disposed || epoch !== imgDetailsEpoch) return { images: [], figures: [] };
       const member = thisBoard === true ? boardImageMembership() : null;
-      imgItems = filterImageItems(imgItems, imgFilter, {
-        metaMap,
-        onBoardSet,
+      imgItems = filterImageItems(itemsForFilter, imgFilter, {
+        metaMap: details.metaMap,
+        onBoardSet: details.onBoardSet,
         boardUids: member?.uids || null,
         boardUrls: member?.urls || null,
       });
     }
+    const figBlockedByFilter = Boolean(
+      cleanTag
+      || cleanDays > 0
+      || orphan === true
+      || thisBoard === true
+      || String(under || "").trim()
+      || String(createdBy || "").trim()
+      || String(editedBy || "").trim()
+      || refs === true
+      || children === true
+      || highlights === true
+    );
     let preparedFig = null;
-    if (figures && typeof host?.listPdfBlocks === "function") {
+    if (figures && !figBlockedByFilter && typeof host?.listPdfBlocks === "function") {
       if (!imgStore) imgStore = createParseStore({ indexedDB: doc.defaultView?.indexedDB });
       const rawParts = await partsIndex().get();
       if (imgFigCache && imgFigCache.raw === rawParts) {
@@ -8522,6 +8676,7 @@ function buildBoardView(onFail, {
     } else if (!preparedImg?.feed?.length && !preparedFig?.feed?.length) {
       reportIndexStatus(index.status());
     }
+    const cap = Math.max(1, Math.floor(Number(limit) || 40));
     if (like) {
       const signal = opts?.signal || null;
       const excludeList = text ? splitImageQuery(text).exclude : [];
@@ -8553,7 +8708,7 @@ function buildBoardView(onFail, {
           likeCandidates,
           index.records,
           null,
-          limit,
+          cap + 1,
           {
             vectors: vStore,
             queryVector: qVec,
@@ -8562,9 +8717,15 @@ function buildBoardView(onFail, {
             ...(pages ? { pages } : {}),
           },
         );
-        const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
+        const hasMore = found.rows.length > cap;
+        const pageRows = hasMore ? found.rows.slice(0, cap) : found.rows;
+        const order = await attachFigureThumbs(pageRows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
+        if (signal?.aborted || disposed || !imageVectorsOn()) {
+          return { similar: true, order: [], images: [], figures: [] };
+        }
         return {
           similar: found.ok,
+          ...(hasMore ? { more: true } : {}),
           order,
           images: order.filter((r) => r.kind !== "figure"),
           figures: order.filter((r) => r.kind === "figure"),
@@ -8572,8 +8733,13 @@ function buildBoardView(onFail, {
       }
       const sourceKeys = (Array.isArray(like) ? like : [like]).filter((k) => typeof k === "string" && k);
       const uniqueSources = [...new Set(sourceKeys)];
+      const waitForVectors = Boolean(imageVectorsOn() && vStore && !index.status().vectorUnavailable);
       const unread = fromBoard
-        ? uniqueSources.filter((k) => !hasImageRecord(index, k) && !(vStore && vStore.rowIndex(k) >= 0))
+        ? uniqueSources.filter((k) => {
+            if (vStore && vStore.rowIndex(k) >= 0) return false;
+            if (index?.records?.get?.(k)?.failed) return false;
+            return waitForVectors ? true : !hasImageRecord(index, k);
+          })
         : [];
       if (unread.length) {
         const encrypted = host?.graphEncrypted?.() === true;
@@ -8622,7 +8788,7 @@ function buildBoardView(onFail, {
               }, TYPING_PAUSE_MS);
             }
           }
-          await waitForImageRecords(index, unread, { timeoutMs: LIKE_WAIT_MS, signal });
+          await waitForImageRecords(index, unread, { timeoutMs: LIKE_WAIT_MS, signal, vectors: vStore, waitForVectors });
           if (signal?.aborted || disposed) return { images: [], figures: [] };
           if (!imageVectorsOn()) vStore = null;
         }
@@ -8631,30 +8797,41 @@ function buildBoardView(onFail, {
         likeCandidates,
         index.records,
         sourceKeys.length === 1 ? sourceKeys[0] : sourceKeys,
-        limit,
+        cap + 1,
         {
           ...(vStore ? { vectors: vStore } : {}),
           ...(excludeList.length ? { exclude: excludeList } : {}),
           ...(pages ? { pages } : {}),
         },
       );
-      const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
+      const hasMore = found.rows.length > cap;
+      const pageRows = hasMore ? found.rows.slice(0, cap) : found.rows;
+      const order = await attachFigureThumbs(pageRows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
+      if (signal?.aborted || disposed) return { images: [], figures: [] };
       return {
         similar: found.ok,
         ...(found.failed ? { similarFailed: true } : {}),
+        ...(hasMore ? { more: true } : {}),
         order,
         images: order.filter((r) => r.kind !== "figure"),
         figures: order.filter((r) => r.kind === "figure"),
       };
     }
-    const litImages = searchImages(imgItems, index.records, { text }, limit);
-    const litFigures = searchImages(figItems, index.records, { text, pages }, limit);
+    const signal = opts?.signal || null;
+    const rawLitImages = searchImages(imgItems, index.records, { text }, cap + 1);
+    const rawLitFigures = searchImages(figItems, index.records, { text, pages }, cap + 1);
+    const moreLit = rawLitImages.length > cap || rawLitFigures.length > cap;
+    const litImages = rawLitImages.length > cap ? rawLitImages.slice(0, cap) : rawLitImages;
+    const litFigures = await attachFigureThumbs(
+      rawLitFigures.length > cap ? rawLitFigures.slice(0, cap) : rawLitFigures,
+      signal,
+    );
+    if (signal?.aborted || disposed) return { images: [], figures: [] };
     let meaning = null;
     maybeExpireTextUnavailable();
     const qText = meaningPrompt(text);
-    const { words } = splitImageQuery(qText);
+    const { words } = splitImageQuery(text);
     if (imageVectorsOn() && vStore && vStore.count() > 0 && qText && words.length > 0 && !textUnavailable && !index.status().vectorUnavailable) {
-      const signal = opts?.signal || null;
       const excludeKeys = new Set([...litImages, ...litFigures].map((r) => r.key));
       const allCandidates = figItems.length ? (imgItems.length ? imgItems.concat(figItems) : figItems) : imgItems;
       meaning = (async () => {
@@ -8666,17 +8843,23 @@ function buildBoardView(onFail, {
           ? await getNeutralVector(engine, vStore.modelKey || clipModelInfo()?.key || "", vStore.dim || 512, signal)
           : null;
         if (signal?.aborted || disposed || !imageVectorsOn()) return [];
-        return searchImagesByMeaning(
+        const rawRows = searchImagesByMeaning(
           allCandidates,
           index.records,
           { text, pages, queryVector: qVec, neutralVector, vectors: vStore, excludeKeys },
-          limit,
+          cap + 1,
         );
+        const moreMeaning = rawRows.length > cap;
+        const rows = moreMeaning ? rawRows.slice(0, cap) : rawRows;
+        const withThumbs = await attachFigureThumbs(rows, signal);
+        if (signal?.aborted || disposed || !imageVectorsOn()) return [];
+        return moreMeaning ? { rows: withThumbs, more: true } : withThumbs;
       })();
     }
     return {
       images: litImages,
       figures: litFigures,
+      ...(moreLit ? { more: true } : {}),
       ...(meaning ? { meaning } : {}),
     };
   };
@@ -8942,6 +9125,7 @@ function buildBoardView(onFail, {
         chrome.toolbar.setPanel(open);
         if (!open) {
           sendPending = null;
+          indexWorked = false;
           cancelImgEnqueue();
           abortViewClip();
           textDownload = null;
@@ -9411,30 +9595,15 @@ function buildBoardView(onFail, {
   const blockResolve = (uid) => {
     try { return host?.blockString?.(uid) ?? null; } catch { return null; }
   };
-  const imageTextResolve = (item, resolvedText) => {
+  const imageTextResolve = (item, resolvedText, resolveFn = blockResolve, preKeys = null) => {
     const records = imgIndex?.records;
     if (!records || !records.size || !item) return "";
+    const keys = Array.isArray(preKeys) ? preKeys : extractItemImageKeys(item, resolvedText, resolveFn);
+    if (!keys.length) return "";
     const texts = [];
-    const seen = new Set();
-    const addKey = (key) => {
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      const rec = records.get(key);
+    for (let i = 0; i < keys.length; i += 1) {
+      const rec = records.get(keys[i]);
       if (rec && !rec.failed && typeof rec.text === "string" && rec.text) texts.push(rec.text);
-    };
-    if (typeof item.key === "string") addKey(item.key);
-    const scan = (str) => {
-      if (typeof str !== "string" || !str) return;
-      for (const img of extractBlockImages(str)) addKey(img.url);
-    };
-    scan(item.string);
-    if (typeof resolvedText === "string") scan(resolvedText);
-    if (item.kind === "highlight" && item.highlight?.image === true) {
-      if (typeof item.highlight.text === "string") scan(item.highlight.text);
-      else if (item.target?.uid) scan(blockResolve(item.target.uid));
-    }
-    if (Array.isArray(item.content)) {
-      for (const kid of item.content) scan(kid?.[":block/string"] ?? kid?.string ?? "");
     }
     return texts.join("\n");
   };

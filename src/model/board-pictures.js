@@ -131,7 +131,6 @@ function lonePicture(string, getPageTitle) {
 export function pictureOf(item, resolve) {
   if (!item || typeof item !== "object") return null;
   if (item.type === "section" || SKIP_KINDS.has(item.kind)) return null;
-  if (contentHasImages(item.content)) return null;
   let raw = null;
   let knownPage = "";
   let sourceUid = item.uid;
@@ -240,11 +239,14 @@ export function cardLikeTarget(item, { resolve = null, records = null, isFailed 
 
 export function selectionLikeTargets(items, { resolve = null, records = null, isFailed = null } = {}) {
   const out = [];
+  const seen = new Set();
   for (const item of Array.isArray(items) ? items : []) {
     const pic = pictureOf(item, resolve);
-    if (!pic) continue;
+    if (!pic || !pic.url || seen.has(pic.url)) continue;
     if (recordIsFailed(pic.url, records, isFailed)) continue;
+    seen.add(pic.url);
     out.push(pic);
+    if (out.length > LIKE_MULTI_MAX) break;
   }
   return out;
 }

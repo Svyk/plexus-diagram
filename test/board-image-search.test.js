@@ -11,6 +11,7 @@ import test from "node:test";
 
 import { disposeSharedClipEngine, sharedClipEngine } from "../src/host/clip-web.js";
 import { DIAGRAM_DB, DIAGRAM_DB_VERSION, IMAGE_DB, STORE_IMAGE_INDEX, STORE_PARSE, STORE_PARSE_IMAGES, STORE_PARSE_INDEX } from "../src/host/diagram-db.js";
+import { sharedDeviceOcr } from "../src/host/device-ocr.js";
 import { IMAGE_INDEX_V, TYPING_PAUSE_MS } from "../src/host/image-index.js";
 import { disposeSharedImageVectorStore, sharedImageVectorStore } from "../src/host/image-vectors.js";
 import { createParseStore, imageKey } from "../src/host/parse-store.js";
@@ -351,15 +352,28 @@ test("WO-9a Items 4 & 14: 20,000-row list prepares once, uses searchText, delays
   await f.pumpIdle(5, 15);
   assert.ok(fetches.length > 0, "enqueue fires after TYPING_PAUSE_MS");
 
-  // Keystroke 2 on the SAME cached 20,000-row list: prepares nothing and schedules NO new enqueue!
+  // Keystroke 2 on the SAME cached 20,000-row list: prepares nothing, enqueues nothing, and does no per-item toLowerCase/join!
   const urlGetsBefore = urlGets;
-  f.typeQuery("FallbackCaption");
-  scheduledMs.length = 0;
-  await tick(FILTER_DEBOUNCE_MS + 60);
+  const origLower = String.prototype.toLowerCase;
+  const origJoin = Array.prototype.join;
+  let lowerCalls = 0;
+  let joinCalls = 0;
+  String.prototype.toLowerCase = function (...args) { lowerCalls += 1; return origLower.apply(this, args); };
+  Array.prototype.join = function (...args) { joinCalls += 1; return origJoin.apply(this, args); };
+  try {
+    f.typeQuery("FallbackCaption");
+    scheduledMs.length = 0;
+    await tick(FILTER_DEBOUNCE_MS + 60);
+  } finally {
+    String.prototype.toLowerCase = origLower;
+    Array.prototype.join = origJoin;
+  }
   assert.equal(listCalls, 2, "cached 20k list reused");
   assert.equal(searchTextReads, 2, "second keystroke prepares nothing");
   assert.equal(urlGets, urlGetsBefore, "second keystroke does not rebuild feed items");
   assert.equal(scheduledMs.includes(TYPING_PAUSE_MS), false, "second keystroke enqueues nothing");
+  assert.ok(lowerCalls < 200, `20k-row second keystroke must not lowercase per item (got ${lowerCalls})`);
+  assert.ok(joinCalls < 200, `20k-row second keystroke must not join per item (got ${joinCalls})`);
   const hits2 = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
   assert.equal(hits2.length, 1, "fallback search without searchText still matches row 1");
 
@@ -757,6 +771,7 @@ function installFakeBitmap(t, r = 20, g = 40, b = 220) {
     constructor(w, h) { this.width = w; this.height = h; }
     getContext() {
       return {
+        fillRect() {},
         drawImage() {},
         getImageData: () => ({ data: solidRgba(r, g, b) }),
       };
@@ -824,6 +839,11 @@ test("WO-10a R11a + R1: board-view indexes parsed PDF figure stored as data: URL
   assert.equal(harness.embeddedImages.length, 1, "figure must be embedded by CLIP");
   const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   assert.equal(vStore.has(figKey), true, "figure vector must be stored");
+  // SF 4: also verify the panel DOM actually renders the figure's data: URL crop inside the grid.
+  const panelList = f.view.root.querySelector(".pxd-panel__list");
+  assert.equal(panelList.classList.contains("pxd-panel__list--grid"), true, "figure search renders in grid mode");
+  const figThumb = f.view.root.querySelector(".pxd-panel__row--part .pxd-panel__thumb");
+  assert.equal(figThumb?.getAttribute("src"), pngDataUrl, "figure tile renders its data: URL crop");
 });
 
 test("WO-10a R11b + R6: cold start refreshes 'No matches' once background embedding finishes; keystroke abort keeps download progress", async (t) => {
@@ -1497,6 +1517,25 @@ test("WO-11c: closing the panel mid-read stops the old run; the next search read
   byAria("Has linked references").checked = true;
   await runTyped("pic", 250);
   assert.deepEqual(calls[1].uids.slice(0, 5), asked1.slice(0, 5), "next search reads from the start");
+  // SF 4: also verify queued runFilterBrowse stops when panel closes mid-slice.
+  const beforeBrowse = calls.length;
+  let closedBrowse = false;
+  const f3 = sliceFixture(t, {
+    count: 900,
+    onDetails: (n) => {
+      if (n === 1 && !closedBrowse) {
+        closedBrowse = true;
+        f3.f.click(f3.f.view.root.querySelector(".pxd-panel__close"));
+      }
+    },
+  });
+  const orphan3 = f3.f.view.root.querySelector(".pxd-panel__orphan-box");
+  orphan3.checked = true;
+  f3.f.dom.dispatch(orphan3, "change");
+  f3.f.dom.dispatch(orphan3, "change");
+  await tick(FILTER_DEBOUNCE_MS + 120);
+  assert.equal(f3.calls.length, 1, "queued runFilterBrowse aborts after first slice on panel close");
+  assert.equal(calls.length, beforeBrowse);
 });
 
 test("WO-12 Board: unread source enqueued first and compared on arrival; Like respects Not on any board", async (t) => {
@@ -1762,4 +1801,655 @@ test("WO-12 Board: Quick Look More like this and note card More like this (reusi
   assert.ok(harness.embeddedTexts.includes("Pine Forest nature"), "note card strips Roam/Markdown markup before embedQueryText");
   const noteRows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
   assert.equal(noteRows[0].dataset.string, "((u-forest))");
+});
+
+test("WO-14 S1 (MF1): parsed PDF figure crops render data: URL thumbnails in grid mode, missing crops render as name tiles, and only returned rows read crops", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 40, 120, 220);
+
+  const idb = fakeIDB();
+  const sha = "b".repeat(64);
+  const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  // Build 45 figures: c1 has crop + matches "alpha"; c2 has NO crop + matches "alpha"; c3 has crop + matches via CLIP meaning only; c4..c45 do not match "alpha".
+  const order = [];
+  const blocks = {};
+  for (let i = 1; i <= 45; i += 1) {
+    const id = `c${i}`;
+    order.push(id);
+    let text = `Figure ${i}: filler`;
+    if (i === 1) text = "Figure 1: alpha cropped chart";
+    else if (i === 2) text = "Figure 2: alpha missing crop";
+    else if (i === 3) text = "Figure 3: semantic diagram";
+    blocks[id] = { id, type: "figure", page: i, text };
+  }
+  const parseStore = createParseStore({ indexedDB: idb });
+  await parseStore.putParse({
+    sha256: sha,
+    url: "https://pdf.test/s1.pdf",
+    title: "S1 Paper",
+    engine: "builtin",
+    parseRev: PARSE_REV,
+    options: { ocr: "none", formula: false, tables: "builtin" },
+    pageCount: 45,
+    pages: order.map((_, idx) => ({ page: idx + 1 })),
+    order,
+    blocks,
+  });
+  await parseStore.indexUrl("https://pdf.test/s1.pdf", { sha256: sha, pageCount: 45 });
+  await parseStore.putImage(imageKey(sha, "c1"), pngDataUrl);
+  await parseStore.putImage(imageKey(sha, "c3"), pngDataUrl);
+  for (let i = 4; i <= 45; i += 1) {
+    await parseStore.putImage(imageKey(sha, `c${i}`), pngDataUrl);
+  }
+
+  // Seed vector store for c3 (semantic match for "mountain") and a source picture for More like this.
+  const srcUrl = "https://img.test/src-s1.png";
+  const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const v2 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
+  const v3 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 2 ? 1 : 0)));
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put(imageKey(sha, "c1"), v1);
+  await vStore.put(imageKey(sha, "c3"), v2);
+  await vStore.put(srcUrl, v2);
+
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  const idxStore = imgDb.stores.get(STORE_IMAGE_INDEX);
+  idxStore.set(imageKey(sha, "c1"), { palette: [{ hex: "#2078dc", share: 1 }], w: 400, h: 200, at: 1, v: IMAGE_INDEX_V });
+  idxStore.set(imageKey(sha, "c3"), { palette: [{ hex: "#2078dc", share: 1 }], w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idxStore.set(srcUrl, { palette: [{ hex: "#2078dc", share: 1 }], w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  makeBoardClipHarness({
+    onEmbedText: (text) => (text.toLowerCase().includes("mountain") ? v2 : v3),
+  });
+
+  // Spy on reads to STORE_PARSE_IMAGES inside fakeIDB.
+  const origDb = idb.dbs.get(DIAGRAM_DB);
+  const imgStoreMap = origDb?.stores?.get(STORE_PARSE_IMAGES);
+  let cropReads = 0;
+  if (imgStoreMap) {
+    const origGet = imgStoreMap.get.bind(imgStoreMap);
+    imgStoreMap.get = (k) => { cropReads += 1; return origGet(k); };
+  }
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-src", url: srcUrl, string: `![Source](${srcUrl})`, pageTitle: "P" }],
+      listPdfBlocks: () => [{ uid: "pdf-s1", url: "https://pdf.test/s1.pdf", string: "{{[[pdf]]: https://pdf.test/s1.pdf}}" }],
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  for (const b of [...f.view.root.querySelectorAll(".pxd-panel__type-box")]) {
+    if (b.dataset.type === "image" || b.dataset.type === "figure") {
+      b.checked = true;
+      f.dom.dispatch(b, "change");
+    }
+  }
+
+  // Let the checkbox-change browse settle before measuring reads for "alpha".
+  await tick(FILTER_DEBOUNCE_MS + 60);
+
+  // 1. Literal search "alpha" returns c1 (cropped) and c2 (missing crop) in grid mode, reading only 2 crops (not 45).
+  cropReads = 0;
+  f.typeQuery("alpha");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const results = f.view.root.querySelector(".pxd-panel__list");
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true, "figures stay in grid mode");
+  const figRows = [...results.querySelectorAll(".pxd-panel__row--part")];
+  assert.equal(figRows.length, 2, "both alpha figures render");
+  const c1Row = figRows.find((r) => r.dataset.part === "c1");
+  const c2Row = figRows.find((r) => r.dataset.part === "c2");
+  assert.ok(c1Row && c2Row);
+  assert.equal(c1Row.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl, "c1 renders data: URL thumbnail");
+  assert.equal(c1Row.classList.contains("pxd-panel__row--broken"), false);
+  assert.equal(c2Row.querySelector(".pxd-panel__thumb"), null, "c2 has no <img> when crop missing");
+  assert.equal(c2Row.classList.contains("pxd-panel__row--broken"), true, "c2 renders as name tile in grid");
+  assert.equal(c2Row.getAttribute("data-grid-name"), "Figure p. 2");
+  assert.ok(cropReads <= 4, `expected crops read only for returned rows (<= 4), got ${cropReads}`);
+
+  // 2. Meaning search "mountain" returns c3 as a ≈ figure with data: URL thumbnail in grid mode.
+  f.typeQuery("mountain");
+  await tick(FILTER_DEBOUNCE_MS + 80);
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true, "meaning figure stays in grid mode");
+  const c3Row = [...results.querySelectorAll(".pxd-panel__row--part")].find((r) => r.dataset.part === "c3");
+  assert.ok(c3Row, "c3 rendered as meaning figure");
+  assert.equal(c3Row.dataset.imgSem, "1");
+  assert.equal(c3Row.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl);
+
+  // 3. More like this from source picture returns c3 with data: URL thumbnail in grid mode.
+  f.typeQuery("Source");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const likeBtn = results.querySelector(".pxd-panel__row-like");
+  assert.ok(likeBtn, "source image has More like this button");
+  f.click(likeBtn);
+  await tick(80);
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true, "More like this with figure stays in grid mode");
+  const likeFig = [...results.querySelectorAll(".pxd-panel__row--part")].find((r) => r.dataset.part === "c3");
+  assert.ok(likeFig, "c3 returned in More like this");
+  assert.equal(likeFig.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl);
+});
+
+test("WO-14 S2 (MF2.1 + SF3c): cold-start colour search and empty-box filter browse refresh after indexing with image-vectors off", async (t) => {
+  installFakeBitmap(t, 220, 20, 20);
+  const redUrl = "https://cold.test/pic.png";
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url === redUrl) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  t.after(() => { globalThis.fetch = prevFetch; });
+
+  const idb = fakeIDB();
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false, "image-index-colors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-red", url: redUrl, string: `![Pic](${redUrl})`, name: "Pic", pageTitle: "P", edited: Date.now() }],
+      imageBlockDetails: () => ({ meta: new Map(), onBoard: new Set() }),
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const imgBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox.checked = true;
+  f.dom.dispatch(imgBox, "change");
+
+  // 1. Cold-start "red" with image-vectors off starts with "No matches", then refreshes to show redUrl after colour indexing.
+  f.typeQuery("red");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 0, "no matches before indexing");
+
+  await tick(TYPING_PAUSE_MS + 60);
+  await f.pumpIdle(12, 20);
+  await tick(360);
+  const rows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(rows.length, 1, "colour search refreshes after indexing finishes with vectors off");
+  assert.equal(rows[0].dataset.string, "((u-red))");
+
+  // 2. Empty-box filter browse (Not on any board) also receives refreshSearch("pictures") when indexing finishes.
+  const redUrl2 = "https://cold.test/pic2.png";
+  globalThis.fetch = async (url) => {
+    if (url === redUrl2) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  const f2 = makeBoardFixture({
+    idb: fakeIDB(),
+    settings: { "image-vectors": false, "image-index-colors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-red2", url: redUrl2, string: `![Pic2](${redUrl2})`, name: "Pic2", pageTitle: "P", edited: Date.now() }],
+      filterBrowse: () => ({ rows: [], queries: [] }),
+      imageBlockDetails: () => ({ meta: new Map(), onBoard: new Set() }),
+    },
+  });
+  t.after(() => f2.restore());
+  f2.openSearch();
+  const hideAll2 = f2.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll2) f2.click(hideAll2);
+  const imgBox2 = [...f2.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox2.checked = true;
+  f2.dom.dispatch(imgBox2, "change");
+  const orphanBox = f2.view.root.querySelector(".pxd-panel__orphan input");
+  orphanBox.checked = true;
+  f2.dom.dispatch(orphanBox, "change");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  // Initially rendered with 0 colour dots (unindexed).
+  const initialRow = f2.view.root.querySelector(".pxd-panel__row--image");
+  assert.ok(initialRow, "empty-box filter browse shows picture");
+  assert.equal(initialRow.querySelectorAll(".pxd-panel__dot").length, 0, "no colour dots before indexing");
+  await tick(TYPING_PAUSE_MS + 60);
+  await f2.pumpIdle(12, 20);
+  await tick(360);
+  const refreshedRow = f2.view.root.querySelector(".pxd-panel__row--image");
+  assert.ok(refreshedRow.querySelectorAll(".pxd-panel__dot").length >= 1, "empty-box filter browse refreshes with colour dots after indexing");
+});
+
+test("WO-14 S3 (MF4 + MF5): failed detail slice retries without returning orphans, queued browse aborts on close, Not on any board + tag/days checks all holding blocks, and filters hide figures", async (t) => {
+  const now = Date.now();
+  const oldTime = now - 30 * 24 * 60 * 60 * 1000;
+  const sharedUrl = "https://s3.test/shared.png";
+  const soloUrl = "https://s3.test/solo.png";
+
+  // 1. MF 4.1: throwing once from host.imageBlockDetails under Not on any board returns 0 rows and retries next search.
+  let throwOnce = true;
+  const detailCalls = [];
+  const f1 = makeBoardFixture({
+    idb: fakeIDB(),
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: (_q, opts) => {
+        if (opts?.tag === "inbox" || (opts?.days && opts.days <= 7)) {
+          return [
+            { uid: "u-note", url: sharedUrl, string: `![Shared](${sharedUrl}) #inbox`, name: "Shared", pageTitle: "Notes", edited: now, count: 1, blocks: [{ uid: "u-note", string: `![Shared](${sharedUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Shared", named: true }] },
+            { uid: "u-solo", url: soloUrl, string: `![Solo](${soloUrl}) #inbox`, name: "Solo", pageTitle: "Notes", edited: now, count: 1, blocks: [{ uid: "u-solo", string: `![Solo](${soloUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Solo", named: true }] },
+          ];
+        }
+        return [
+          {
+            uid: "u-note", url: sharedUrl, string: `![Shared](${sharedUrl}) #inbox`, name: "Shared", pageTitle: "Notes", edited: now, count: 2,
+            blocks: [
+              { uid: "u-note", string: `![Shared](${sharedUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Shared", named: true },
+              { uid: "u-board", string: `![Shared](${sharedUrl})`, pageTitle: "BoardPage", edited: oldTime, name: "Shared", named: true },
+            ],
+          },
+          { uid: "u-solo", url: soloUrl, string: `![Solo](${soloUrl}) #inbox`, name: "Solo", pageTitle: "Notes", edited: now, count: 1, blocks: [{ uid: "u-solo", string: `![Solo](${soloUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Solo", named: true }] },
+        ];
+      },
+      imageBlockDetails: (uids, opts) => {
+        detailCalls.push({ uids: [...uids], opts });
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error("transient Roam pull error");
+        }
+        const onBoard = new Set();
+        if (uids.includes("u-board")) onBoard.add("u-board");
+        return { meta: new Map(), onBoard };
+      },
+    },
+  });
+  t.after(() => f1.restore());
+  f1.openSearch();
+  const hideAll1 = f1.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll1) f1.click(hideAll1);
+  const imgBox1 = [...f1.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox1.checked = true;
+  f1.dom.dispatch(imgBox1, "change");
+  const orphan1 = f1.view.root.querySelector(".pxd-panel__orphan-box");
+  orphan1.checked = true;
+  f1.dom.dispatch(orphan1, "change");
+  f1.typeQuery("Shared");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  // First search failed slice -> must return 0 rows, NOT list u-board as orphan!
+  assert.equal(f1.view.root.querySelectorAll(".pxd-panel__row--image").length, 0, "failed detail slice produces no list");
+  assert.equal(detailCalls.length, 1);
+
+  // Next search retries the failed uids -> finds u-board is on a board, returns only u-solo!
+  f1.typeQuery("S");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(detailCalls.length, 2, "next search retries failed slice uids");
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-solo))"]);
+
+  // 2. MF 5.1: Not on any board + #tag (and Edited days) checks u-board from full list and excludes sharedUrl.
+  const tagInput = f1.view.root.querySelector(".pxd-panel__tag");
+  tagInput.value = "inbox";
+  f1.dom.dispatch(tagInput, "input");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-solo))"], "Not on any board + #tag excludes picture whose other block is on a board");
+
+  tagInput.value = "";
+  f1.dom.dispatch(tagInput, "input");
+  const daysInput = f1.view.root.querySelector(".pxd-panel__days");
+  daysInput.value = "7";
+  f1.dom.dispatch(daysInput, "input");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-solo))"], "Not on any board + Edited days excludes picture whose older block is on a board");
+
+  // 3. MF 4.3: two queued empty-box Not on any board filter browses on >400 pictures stop on panel.close() during slice 1.
+  const many = Array.from({ length: 850 }, (_, i) => ({
+    uid: `u-${i}`, url: `https://many.test/${i}.png`, string: `![P${i}](https://many.test/${i}.png)`, name: `P${i}`, pageTitle: "P", edited: now - i, count: 1,
+  }));
+  let sliceCount = 0;
+  let closeOnSlice = false;
+  const f2 = makeBoardFixture({
+    idb: fakeIDB(),
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: () => many,
+      filterBrowse: () => ({ rows: [], queries: [] }),
+      imageBlockDetails: (uids) => {
+        sliceCount += 1;
+        if (closeOnSlice && sliceCount === 1) {
+          f2.view.root.querySelector(".pxd-panel__close")?.click?.();
+        }
+        return { meta: new Map(), onBoard: new Set() };
+      },
+    },
+  });
+  t.after(() => f2.restore());
+  f2.openSearch();
+  const hideAll2 = f2.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll2) f2.click(hideAll2);
+  const imgBox2 = [...f2.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox2.checked = true;
+  f2.dom.dispatch(imgBox2, "change");
+  await tick(FILTER_DEBOUNCE_MS + 20);
+  closeOnSlice = true;
+  sliceCount = 0;
+  const orphan2 = f2.view.root.querySelector(".pxd-panel__orphan-box");
+  orphan2.checked = true;
+  f2.dom.dispatch(orphan2, "change");
+  // Queue a second empty-box filter browse before slice 1 yields.
+  f2.dom.dispatch(orphan2, "change");
+  await tick(FILTER_DEBOUNCE_MS + 120);
+  assert.equal(sliceCount, 1, "closing panel mid-slice-1 stops both the active and queued runFilterBrowse runs");
+
+  // 4. MF 5.2: Parsed PDFs only keeps figures in panel; direct searchImageCards with figures: true hides figures on any non-parsed filter.
+  const idb3 = fakeIDB();
+  const sha = "c".repeat(64);
+  const parseStore = createParseStore({ indexedDB: idb3 });
+  await parseStore.putParse({
+    sha256: sha,
+    url: "https://pdf.test/s3.pdf",
+    title: "S3 Paper",
+    engine: "builtin",
+    parseRev: PARSE_REV,
+    options: { ocr: "none", formula: false, tables: "builtin" },
+    pageCount: 2,
+    pages: [{ page: 1 }, { page: 2 }],
+    order: ["c1"],
+    blocks: { c1: { id: "c1", type: "figure", page: 2, text: "Figure 2: chart" } },
+  });
+  await parseStore.indexUrl("https://pdf.test/s3.pdf", { sha256: sha, pageCount: 2 });
+  const f3 = makeBoardFixture({
+    idb: idb3,
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listPdfBlocks: () => [{ uid: "pdf-s3", url: "https://pdf.test/s3.pdf", string: "{{[[pdf]]: https://pdf.test/s3.pdf}}" }],
+      listImageBlocks: () => [{ uid: "u-img", url: "https://s3.test/chart.png", string: "![chart](https://s3.test/chart.png)", name: "chart", pageTitle: "Other" }],
+      filterBrowse: () => ({ rows: [], queries: [] }),
+    },
+  });
+  t.after(() => f3.restore());
+  f3.openSearch();
+  const hideAll3 = f3.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll3) f3.click(hideAll3);
+  for (const b of [...f3.view.root.querySelectorAll(".pxd-panel__type-box")]) {
+    if (b.dataset.type === "image" || b.dataset.type === "figure") {
+      b.checked = true;
+      f3.dom.dispatch(b, "change");
+    }
+  }
+  f3.click(f3.view.root.querySelector(".pxd-panel__more-btn"));
+  const parsed3 = [...f3.view.root.querySelectorAll("input")].find((n) => n.getAttribute("aria-label") === "Parsed PDFs only");
+  parsed3.checked = true;
+  f3.dom.dispatch(parsed3, "change");
+  f3.typeQuery("chart");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const figRows3 = [...f3.view.root.querySelectorAll(".pxd-panel__row--part")];
+  assert.equal(figRows3.length, 1, "Parsed PDFs only returns parsed PDF figures");
+  assert.equal(
+    [...f3.view.root.querySelectorAll(".pxd-panel__row--image")].filter((r) => !r.classList.contains("pxd-panel__row--part")).length,
+    0,
+    "Parsed PDFs only drops graph images",
+  );
+  // Adding Under page hides figures.
+  const under3 = f3.view.root.querySelector(".pxd-panel__more-under");
+  under3.value = "Other";
+  f3.dom.dispatch(under3, "change");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(f3.view.root.querySelectorAll(".pxd-panel__row--part").length, 0, "Under page hides figures");
+});
+
+test("WO-14 S4 (MF6.2 + MF6.3): On this board caches membership with 0 Roam reads per keystroke, and open Find refreshes when OCR finishes", async (t) => {
+  // 1. MF 6.2: On this board with block-ref cards does 0 blockString reads on subsequent keystrokes.
+  let blockReads = 0;
+  const picUrl = "https://s4.test/onboard.png";
+  const blockMap = new Map([["ref-0", `![OnBoard](${picUrl})`]]);
+  const cards = [["c-0", "((ref-0))"]];
+  for (let i = 1; i <= 40; i += 1) {
+    blockMap.set(`ref-${i}`, `Note card ${i}`);
+    cards.push([`c-${i}`, `((ref-${i}))`]);
+  }
+  const f1 = makeBoardFixture({
+    idb: fakeIDB(),
+    cards,
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      blockString: (uid) => { blockReads += 1; return blockMap.get(uid) || null; },
+      listImageBlocks: () => [
+        { uid: "ref-0", url: picUrl, string: `![OnBoard](${picUrl})`, name: "OnBoard", pageTitle: "P", edited: 2000, count: 1 },
+        { uid: "off-1", url: "https://s4.test/off.png", string: "![Off](https://s4.test/off.png)", name: "Off", pageTitle: "P", edited: 1000, count: 1 },
+      ],
+    },
+  });
+  t.after(() => f1.restore());
+  f1.openSearch();
+  const hideAll1 = f1.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll1) f1.click(hideAll1);
+  const imgBox1 = [...f1.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox1.checked = true;
+  f1.dom.dispatch(imgBox1, "change");
+  f1.click(f1.view.root.querySelector(".pxd-panel__more-btn"));
+  const thisBoardBox = [...f1.view.root.querySelectorAll("input")].find((n) => n.getAttribute("aria-label") === "On this board");
+  thisBoardBox.checked = true;
+  f1.dom.dispatch(thisBoardBox, "change");
+  f1.typeQuery("O");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((ref-0))"]);
+
+  // Second and third keystrokes must perform ZERO Roam blockString reads.
+  const readsBeforeKeys = blockReads;
+  f1.typeQuery("On");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  f1.typeQuery("OnB");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  assert.equal(blockReads, readsBeforeKeys, "no Roam blockString reads on keystrokes under On this board");
+
+  // 2. MF 6.3: open Find bar with active query updates automatically when OCR finishes indexing.
+  installFakeBitmap(t, 120, 120, 120);
+  const ocrUrl = "https://s4.test/ocr-find.png";
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url === ocrUrl) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  const ocr = sharedDeviceOcr();
+  const prevOcrStatus = ocr.status;
+  const prevOcrRead = ocr.readImageText;
+  ocr.status = async () => ({ ready: true });
+  ocr.readImageText = async () => "cusum control chart";
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+    ocr.status = prevOcrStatus;
+    ocr.readImageText = prevOcrRead;
+  });
+
+  const f2 = makeBoardFixture({
+    idb: fakeIDB(),
+    cards: [["c-ocr", `![Diagram](${ocrUrl})`]],
+    settings: { "image-vectors": false, "image-read-text": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "c-ocr", url: ocrUrl, string: `![Diagram](${ocrUrl})`, name: "Diagram", pageTitle: "P", edited: 2000, count: 1 }],
+    },
+  });
+  t.after(() => f2.restore());
+  // Let hay finish initial build, trigger Add panel search so imgIndex enqueues after pause, and open Find with "cusum".
+  await f2.pumpIdle(6, 5);
+  f2.openSearch();
+  f2.typeQuery("Diagram");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  const findInput = f2.view.root.querySelector(".pxd-search__input");
+  assert.ok(findInput, "Find input present");
+  findInput.value = "cusum";
+  f2.dom.dispatch(findInput, "input");
+  await tick(40);
+  assert.equal(f2.view.root.querySelector(".pxd-search__count")?.textContent || "0", "0", "0 Find hits before OCR finishes");
+
+  // Wait for typing pause + background OCR -> open Find updates live without re-opening or clearing query.
+  await tick(TYPING_PAUSE_MS + 60);
+  await f2.pumpIdle(12, 20);
+  await tick(60);
+  assert.equal(f2.view.root.querySelector(".pxd-search__count")?.textContent, "1", "open Find refreshes live when OCR finishes");
+  assert.ok(f2.view.root.querySelector('[data-uid="c-ocr"]')?.classList?.contains?.("pxd-item--hit"));
+});
+
+test("WO-14 S5 (MF7): quoted colour word '\"blue\"' runs CLIP meaning search in board-view instead of re-parsing as colour-only", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  const idb = fakeIDB();
+  const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const picUrl = "https://s5.test/sky.png";
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put(picUrl, v1);
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(picUrl, { palette: [{ hex: "#dc2020", share: 1 }], w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const harness = makeBoardClipHarness({ onEmbedText: () => v1 });
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-sky", url: picUrl, string: `![Sky](${picUrl})`, name: "Sky", pageTitle: "P", edited: 2000, count: 1 }],
+    },
+  });
+  t.after(() => f.restore());
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const imgBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox.checked = true;
+  f.dom.dispatch(imgBox, "change");
+
+  f.typeQuery('"blue"');
+  await tick(FILTER_DEBOUNCE_MS + 80);
+  assert.ok(harness.embeddedTexts.includes("blue"), 'quoted "blue" runs CLIP text embedding');
+  const semRow = f.view.root.querySelector('[data-img-sem="1"]');
+  assert.ok(semRow, 'quoted "blue" renders ≈ meaning hit');
+  assert.equal(semRow.dataset.string, "((u-sky))");
+});
+
+test("WO-14 S7 (#3 + #4): More like this waits for source vector inside 3s when vectors are on, treats stored vector as ready, and vectorStore passes graph", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 220, 20, 20); // source is RED in colour
+
+  const idb = fakeIDB();
+  const srcUrl = "https://s7.test/unread-red.png";
+  const vecMatchUrl = "https://s7.test/blue-semmatch.png"; // BLUE in colour, but identical CLIP vector!
+  const colorMatchUrl = "https://s7.test/red-diffvec.png";  // RED in colour, orthogonal CLIP vector!
+  const vA = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const vB = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
+
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put(vecMatchUrl, vA);
+  await vStore.put(colorMatchUrl, vB);
+
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const bluePal = colorPalette(solidRgba(20, 40, 220));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(vecMatchUrl, { palette: bluePal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(colorMatchUrl, { palette: redPal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url === srcUrl) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  t.after(() => { globalThis.fetch = prevFetch; });
+
+  // Delay embedImage slightly so colour finishes well before vector — waitForImageRecords must wait for the vector!
+  makeBoardClipHarness({
+    onEmbedImage: async () => {
+      await tick(35);
+      return vA;
+    },
+  });
+
+  const f = makeBoardFixture({
+    idb,
+    cards: [["c-src", `![Src](${srcUrl})`]],
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listImageBlocks: () => [
+        { uid: "u-src", url: srcUrl, string: `![Src](${srcUrl})`, name: "Src", pageTitle: "P", edited: 3000, count: 1 },
+        { uid: "u-vec", url: vecMatchUrl, string: `![BlueVec](${vecMatchUrl})`, name: "BlueVec", pageTitle: "P", edited: 2000, count: 1 },
+        { uid: "u-col", url: colorMatchUrl, string: `![RedCol](${colorMatchUrl})`, name: "RedCol", pageTitle: "P", edited: 1000, count: 1 },
+      ],
+    },
+  });
+  t.after(() => f.restore());
+
+  // Right-click unread source card -> More like this. First painted list must rank u-vec first (by CLIP vector), NOT u-col (by colour).
+  const srcEl = f.view.root.querySelector('[data-uid="c-src"]');
+  srcEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(srcEl, "contextmenu", { button: 2, clientX: 60, clientY: 60 });
+  const likeItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(likeItem);
+  f.click(likeItem);
+  await f.pumpIdle(12, 15);
+  await tick(100);
+  const rows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].dataset.string, "((u-vec))", "first list ranked by CLIP vector, not colour");
+
+  // #4: vectorStore() in board-view.js passes graph to acquireSharedImageVectorStore.
+  const bvSrc = (await import("node:fs")).readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
+  const start = bvSrc.indexOf("acquireSharedImageVectorStore({");
+  assert.ok(start > 0);
+  assert.match(bvSrc.slice(start, start + 220), /\bgraph\b/);
+});
+
+test("WO-14 S8: end-to-end picture pagination beyond 40 works for colour search and Like: in board-view", async (t) => {
+  const idb = fakeIDB();
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  const idx = imgDb.stores.get(STORE_IMAGE_INDEX);
+  const list = [];
+  for (let i = 0; i < 55; i += 1) {
+    const url = `https://s8.test/r-${i}.png`;
+    list.push({ uid: `u-${i}`, url, string: `![Red ${i}](${url})`, name: `Red ${i}`, pageTitle: "P", edited: 5000 - i, count: 1 });
+    idx.set(url, { palette: redPal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V });
+  }
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false },
+    hostOverrides: { listImageBlocks: () => list },
+  });
+  t.after(() => f.restore());
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const imgBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox.checked = true;
+  f.dom.dispatch(imgBox, "change");
+
+  // Colour search "red": 40 + Show more -> 55 + no Show more.
+  f.typeQuery("red");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const results = f.view.root.querySelector(".pxd-panel__list");
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  const moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "colour search shows Show more past 40");
+  f.click(moreBtn);
+  await tick(40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 55);
+  assert.equal(results.querySelector(".pxd-panel__show-more"), null);
+
+  // Like: from first picture -> 40 + Show more -> 54 (excluding source) + no Show more.
+  const likeBtn = results.querySelector(".pxd-panel__row-like");
+  f.click(likeBtn);
+  await tick(60);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  const moreLikeBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreLikeBtn, "Like: shows Show more past 40");
+  f.click(moreLikeBtn);
+  await tick(40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 54);
+  assert.equal(results.querySelector(".pxd-panel__show-more"), null);
 });

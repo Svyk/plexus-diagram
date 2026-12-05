@@ -91,11 +91,12 @@ export function createPanelGrid({
   toggleIcon,
   loadEncryptedThumb,
   releaseRowThumb,
+  getActiveRow = null,
   defaultWidth = 340,
 } = {}) {
   let pref = loadGridPref(doc);
   let imageCount = 0;
-  let otherCount = 0;
+  let otherAnonCount = 0;
   let gridActive = false;
   let cachedWidth = 0;
   let cachedCols = 2;
@@ -105,8 +106,9 @@ export function createPanelGrid({
 
   const rowInfo = new Map();
   const activeTiles = new Map();
+  const otherRows = new Set();
 
-  const canGrid = () => imageCount > 0 && otherCount === 0;
+  const canGrid = () => imageCount > 0 && otherRows.size + otherAnonCount === 0;
 
   const paintToggle = () => {
     const show = canGrid();
@@ -140,6 +142,7 @@ export function createPanelGrid({
 
   const dropTileSrc = (state) => {
     const { rowEl, img, encUrl } = state.info;
+    if (!img) return;
     if (state.dropped && !img.getAttribute("src")) return;
     state.dropped = true;
     if (encUrl) releaseRowThumb?.(rowEl);
@@ -148,8 +151,9 @@ export function createPanelGrid({
 
   const restoreTileSrc = (state) => {
     if (!state.dropped) return;
-    state.dropped = false;
     const { rowEl, img, encUrl, plainSrc } = state.info;
+    if (!img) return;
+    state.dropped = false;
     clearBroken(rowEl);
     if (encUrl) {
       if (!img.getAttribute("src")) loadEncryptedThumb?.(rowEl, img, encUrl);
@@ -191,16 +195,18 @@ export function createPanelGrid({
     rowEl.style.gridRowEnd = `span ${span}`;
     rowEl.classList.toggle(SQUARE_CLASS, !size);
     paintSmall(info);
-    if (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0) {
+    if (!img || img.dataset?.encFailed === "1" || (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0)) {
       rowEl.classList.add(BROKEN_CLASS);
       rowEl.setAttribute("data-grid-name", info.label);
     }
-    img.removeAttribute("width");
-    img.removeAttribute("height");
+    if (img) {
+      img.removeAttribute("width");
+      img.removeAttribute("height");
+    }
     if (title) rowEl.setAttribute("title", title);
     const state = { info, dropped: false };
     activeTiles.set(rowEl, state);
-    obs?.observe?.(rowEl);
+    if (img) obs?.observe?.(rowEl);
   };
 
   const unapplyTileFromDom = (info) => {
@@ -210,8 +216,8 @@ export function createPanelGrid({
     rowEl.classList.remove(SQUARE_CLASS);
     rowEl.classList.remove(SMALL_CLASS);
     clearBroken(rowEl);
-    if (origW != null) img.setAttribute("width", origW);
-    if (origH != null) img.setAttribute("height", origH);
+    if (img && origW != null) img.setAttribute("width", origW);
+    if (img && origH != null) img.setAttribute("height", origH);
     if (hadTitle) rowEl.setAttribute("title", origTitle);
     else rowEl.removeAttribute("title");
   };
@@ -242,22 +248,21 @@ export function createPanelGrid({
     paintToggle();
   };
 
-  const addTile = (rowEl, { img, size = null, name = "", page = "", snippet = "", encUrl = "" } = {}) => {
-    if (disposed || !rowEl || !img) return;
-    if (imageCount === 0 && otherCount === 0) {
+  const addTile = (rowEl, { img = null, size = null, name = "", page = "", snippet = "", encUrl = "" } = {}) => {
+    if (disposed || !rowEl) return;
+    if (imageCount === 0 && otherRows.size === 0 && otherAnonCount === 0) {
       for (const child of results.children) {
         if (child === rowEl) continue;
         if (child.classList?.contains?.("pxd-panel__row") && !child.classList.contains("pxd-panel__row--image")) {
-          otherCount += 1;
-          break;
+          otherRows.add(child);
         }
       }
     }
     const hadTitle = rowEl.hasAttribute?.("title") === true;
     const origTitle = hadTitle ? rowEl.getAttribute("title") : null;
-    const origW = img.hasAttribute?.("width") ? img.getAttribute("width") : null;
-    const origH = img.hasAttribute?.("height") ? img.getAttribute("height") : null;
-    const plainSrc = encUrl ? "" : (img.getAttribute("src") || "");
+    const origW = img?.hasAttribute?.("width") ? img.getAttribute("width") : null;
+    const origH = img?.hasAttribute?.("height") ? img.getAttribute("height") : null;
+    const plainSrc = (!img || encUrl) ? "" : (img.getAttribute("src") || "");
     const known = size && Number(size.w) > 0 && Number(size.h) > 0 ? { w: Number(size.w), h: Number(size.h) } : null;
     const info = {
       rowEl,
@@ -290,11 +295,43 @@ export function createPanelGrid({
     applyTileToDom(info, ensureObserver());
   };
 
-  const noteOther = () => {
+  const noteOther = (rowEl = null) => {
     if (disposed) return;
-    otherCount += 1;
+    if (rowEl) {
+      if (otherRows.has(rowEl)) return;
+      otherRows.add(rowEl);
+    } else {
+      otherAnonCount += 1;
+    }
     if (gridActive) leaveGrid({ restore: true });
     else paintToggle();
+  };
+
+  const removeRow = (rowEl) => {
+    if (disposed || !rowEl) return;
+    const info = rowInfo.get(rowEl);
+    if (info) {
+      if (observer) {
+        try { observer.unobserve?.(rowEl); } catch { /* stub */ }
+      }
+      activeTiles.delete(rowEl);
+      rowInfo.delete(rowEl);
+      imageCount = Math.max(0, imageCount - 1);
+      unapplyTileFromDom(info);
+      if (!canGrid()) {
+        if (gridActive) leaveGrid({ restore: false });
+        else paintToggle();
+      }
+      return;
+    }
+    if (otherRows.delete(rowEl)) {
+      if (canGrid()) {
+        if (pref && !gridActive) enterGrid();
+        else paintToggle();
+      } else {
+        paintToggle();
+      }
+    }
   };
 
   const toggle = () => {
@@ -303,7 +340,21 @@ export function createPanelGrid({
     saveGridPref(doc, pref);
     if (pref) enterGrid();
     else leaveGrid({ restore: true });
+    const active = typeof getActiveRow === "function" ? getActiveRow() : null;
+    if (active && results.contains?.(active)) {
+      try { active.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+    }
   };
+
+  const markBroken = (rowEl) => {
+    if (disposed || !rowEl) return;
+    const info = rowInfo.get(rowEl);
+    if (!info || !gridActive) return;
+    rowEl.classList.add(BROKEN_CLASS);
+    rowEl.setAttribute("data-grid-name", info.label);
+  };
+
+  const isTileDropped = (rowEl) => Boolean(activeTiles.get(rowEl)?.dropped);
 
   const click = (event) => {
     const t = event?.target;
@@ -357,8 +408,9 @@ export function createPanelGrid({
       clearBroken(info.rowEl);
     }
     rowInfo.clear();
+    otherRows.clear();
     imageCount = 0;
-    otherCount = 0;
+    otherAnonCount = 0;
     gridActive = false;
     removeErrorListener();
     cachedWidth = 0;
@@ -377,6 +429,9 @@ export function createPanelGrid({
   return {
     addTile,
     noteOther,
+    removeRow,
+    markBroken,
+    isTileDropped,
     toggle,
     click,
     relayout,

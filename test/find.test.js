@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildBoard } from "../src/model/board.js";
-import { createHayIndex, findOnBoard } from "../src/model/find.js";
+import { createHayIndex, extractItemImageKeys, findOnBoard } from "../src/model/find.js";
 
 function block(uid, string, plexus, order, children = []) {
   return {
@@ -82,37 +82,127 @@ test("WO-11 Item 5: findOnBoard and createHayIndex find picture text on image, r
       block("plain0004", "Plain note without record", { ":x": 0, ":y": 200, ":w": 200, ":h": 80 }, 3),
     ],
   });
+  const nestedChild = buildBoard({
+    ":block/uid": "nestIMG1",
+    ":block/string": "{{[[diagram]]:NestedPics}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      block("nestPic01", "![Nested](https://x.test/nested.png)", { ":x": 0, ":y": 0, ":w": 200, ":h": 150 }, 0),
+    ],
+  });
+  const nested = [{ parentUid: "plain0004", board: nestedChild }];
   const resolve = (uid) => (uid === "srcBlk01" ? "![refpic](https://x.test/ref.png)" : null);
   const records = new Map([
     ["https://x.test/plot.png", { text: "CUSUM upper control limit" }],
     ["https://x.test/fig1.png", { text: "Shewhart sigma band" }],
   ]);
-  const imageText = (item, resolved) => {
-    const src = [item.string, resolved].filter(Boolean).join("\n");
-    const m = /https:\/\/\S+?(?=[)\s]|$)/.exec(src);
-    return m ? (records.get(m[0])?.text || "") : "";
+  const imageText = (item, resolved, resFn, preKeys) => {
+    const keys = Array.isArray(preKeys) ? preKeys : extractItemImageKeys(item, resolved, resFn);
+    return keys.map((k) => records.get(k)?.text || "").filter(Boolean).join("\n");
   };
 
   // Direct findOnBoard matches image card and figure card by OCR text; card without record is unaffected.
-  assert.deepEqual(findOnBoard(board, "cusum", [], resolve, imageText).map((h) => h.uid), ["imgCard01"]);
-  assert.deepEqual(findOnBoard(board, "shewhart", [], resolve, imageText).map((h) => h.uid), ["figCard03"]);
-  assert.deepEqual(findOnBoard(board, "plain note", [], resolve, imageText).map((h) => h.uid), ["plain0004"]);
+  assert.deepEqual(findOnBoard(board, "cusum", nested, resolve, imageText).map((h) => h.uid), ["imgCard01"]);
+  assert.deepEqual(findOnBoard(board, "shewhart", nested, resolve, imageText).map((h) => h.uid), ["figCard03"]);
+  assert.deepEqual(findOnBoard(board, "plain note", nested, resolve, imageText).map((h) => h.uid), ["plain0004"]);
 
-  // createHayIndex builds initial hay, then learns OCR text for refCard02 and refreshes on next Find open.
+  // createHayIndex builds initial hay, then learns OCR text for refCard02 and nested board picture and refreshes.
   const hay = createHayIndex({ resolve, imageText });
-  hay.note(board, []);
-  assert.equal(hay.step(), true);
+  hay.note(board, nested);
+  while (!hay.step()) { /* finish slices */ }
   assert.deepEqual(hay.find(board, "cusum").map((h) => h.uid), ["imgCard01"]);
   assert.deepEqual(hay.find(board, "viscosity"), []);
+  assert.deepEqual(hay.find(board, "nestedocr"), []);
   const buildsBefore = hay.stats().hayBuilds;
 
-  // Image index learns OCR text for the referenced picture block.
+  // Image index learns OCR text for the referenced picture block and the nested picture.
   records.set("https://x.test/ref.png", { text: "viscosity profile at 25C" });
+  records.set("https://x.test/nested.png", { text: "nestedocr label" });
   hay.refreshImages(board);
-  assert.equal(hay.stats().hayBuilds, buildsBefore + 1, "only the card whose picture text changed rebuilds");
+  assert.equal(hay.stats().hayBuilds, buildsBefore + 2, "only the cards whose picture text changed rebuild");
   assert.deepEqual(hay.find(board, "viscosity").map((h) => h.uid), ["refCard02"]);
+  assert.deepEqual(hay.find(board, "nestedocr").map((h) => [h.uid, h.focus, h.kind]), [["nestPic01", "plain0004", "nested"]]);
 
   // Calling refreshImages again with no new text rebuilds nothing.
   hay.refreshImages(board);
-  assert.equal(hay.stats().hayBuilds, buildsBefore + 1);
+  assert.equal(hay.stats().hayBuilds, buildsBefore + 2);
+});
+
+test("WO-14 S4 (MF6.3): refreshImages does zero work on picture-free boards, refreshes nested board picture OCR, and caches highlight ref resolves", () => {
+  // 1. Picture-free board: refreshImages does zero imageText calls and zero hayBuilds.
+  const plainBoard = buildBoard({
+    ":block/uid": "boardPLAIN",
+    ":block/string": "{{[[diagram]]:Plain}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": Array.from({ length: 50 }, (_, i) => block(`p-${i}`, `Plain note ${i}`, { ":x": i * 10, ":y": 0, ":w": 120, ":h": 60 }, i)),
+  });
+  let imageTextCalls = 0;
+  const hayPlain = createHayIndex({
+    resolve: () => null,
+    imageText: () => { imageTextCalls += 1; return ""; },
+  });
+  hayPlain.note(plainBoard, []);
+  assert.equal(hayPlain.step(), true);
+  assert.equal(imageTextCalls, 0, "picture-free cards never invoke imageText");
+  const plainBuilds = hayPlain.stats().hayBuilds;
+  assert.equal(hayPlain.refreshImages(plainBoard), false);
+  assert.equal(imageTextCalls, 0, "refreshImages on picture-free board invokes imageText 0 times");
+  assert.equal(hayPlain.stats().hayBuilds, plainBuilds);
+
+  // 2. Nested board with picture + highlight image card lacking highlight.text: refreshImages updates nestHay and caches resolve.
+  const child = buildBoard({
+    ":block/uid": "childPIC1",
+    ":block/string": "{{[[diagram]]:NestedPics}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      block("nestPic1", "![Chart](https://nest.test/c1.png)", { ":x": 0, ":y": 0, ":w": 200, ":h": 150 }, 0),
+      block("nestTxt2", "Ordinary nested note", { ":x": 220, ":y": 0, ":w": 200, ":h": 80 }, 1),
+    ],
+  });
+  const parent = buildBoard({
+    ":block/uid": "parentPIC",
+    ":block/string": "{{[[diagram]]:ParentPics}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      block("nestCard", "((childPIC1))", { ":x": 0, ":y": 0, ":w": 200, ":h": 150 }, 0),
+    ],
+  });
+  // Add a highlight image card lacking highlight.text onto parent.
+  parent.items.set("hlImg1", {
+    uid: "hlImg1",
+    kind: "highlight",
+    string: "((hlSrc1))",
+    target: { uid: "hlSrc1" },
+    highlight: { image: true },
+  });
+
+  let resolveCount = 0;
+  const resolve = (uid) => {
+    resolveCount += 1;
+    if (uid === "hlSrc1") return "![HL](https://hl.test/h1.png)";
+    return null;
+  };
+  const recs = new Map();
+  let picLookups = 0;
+  const imageText = (_item, _resolved, _resFn, preKeys) => {
+    picLookups += 1;
+    return (preKeys || []).map((k) => recs.get(k)?.text || "").filter(Boolean).join("\n");
+  };
+
+  const hay = createHayIndex({ resolve, imageText });
+  hay.note(parent, [{ parentUid: "nestCard", board: child }]);
+  while (!hay.step()) { /* finish slices */ }
+  assert.equal(hay.find(parent, "enzyme").length, 0);
+  assert.equal(hay.find(parent, "calibration").length, 0);
+  const resolvesAfterBuild = resolveCount;
+  picLookups = 0;
+
+  // OCR lands for both the nested picture and the highlight image.
+  recs.set("https://nest.test/c1.png", { text: "enzyme rate curve" });
+  recs.set("https://hl.test/h1.png", { text: "calibration drift" });
+  assert.equal(hay.refreshImages(parent), true);
+  assert.equal(resolveCount, resolvesAfterBuild, "highlight image refresh does not re-call uncached resolve");
+  assert.equal(picLookups, 2, "refreshImages only checks the 2 picture-bearing items (not plain nested notes)");
+  assert.deepEqual(hay.find(parent, "enzyme").map((h) => [h.uid, h.focus, h.kind]), [["nestPic1", "nestCard", "nested"]]);
+  assert.deepEqual(hay.find(parent, "calibration").map((h) => h.uid), ["hlImg1"]);
 });

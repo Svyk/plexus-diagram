@@ -144,6 +144,8 @@ const IMG_UNSIZED = {
   palette: ["#20a040"],
 };
 
+const PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 const FIG_WITH_THUMB = {
   key: "fig:1",
   kind: "figure",
@@ -153,7 +155,7 @@ const FIG_WITH_THUMB = {
   blockId: "f4",
   sha256: "abc123",
   engine: "builtin",
-  thumb: "https://x.test/fig4.png",
+  thumb: PNG_DATA_URL,
   w: 800,
   h: 400,
   palette: ["#2060e0"],
@@ -296,15 +298,27 @@ test("grid class applies for picture-only results (default or stored '1'), stays
   assert.equal(mixed.results.classList.contains(GRID_CLASS), false);
   assert.equal(q(mixed.root, ".pxd-panel__grid-btn").style.display, "none");
 
-  // 5. Figure without a thumbnail keeps list mode
+  // 5. Figure without a thumbnail stays in grid mode as a name tile, and keeps the list fallback in list mode
   const noThumb = setup({
     types: ["image", "figure"],
     on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [FIG_NO_THUMB] }) },
   });
   t.after(noThumb.restore);
   await search(noThumb, "fig");
+  assert.equal(noThumb.results.classList.contains(GRID_CLASS), true);
+  assert.notEqual(q(noThumb.root, ".pxd-panel__grid-btn").style.display, "none");
+  const figRow = [...noThumb.results.querySelectorAll(".pxd-panel__row--part")][0];
+  assert.ok(figRow, "figure row renders");
+  assert.equal(figRow.classList.contains("pxd-panel__row--image"), true);
+  assert.equal(figRow.classList.contains(BROKEN_CLASS), true, "missing-crop figure shows as name tile in grid");
+  assert.equal(figRow.getAttribute("data-grid-name"), "Figure p. 5");
+  assert.equal(figRow.querySelector(".pxd-panel__thumb"), null, "missing-crop figure has no <img>");
+  // Flip to list mode: broken tile marker clears and list fallback remains
+  noThumb.stub.dispatch(q(noThumb.root, ".pxd-panel__grid-btn"), "click");
   assert.equal(noThumb.results.classList.contains(GRID_CLASS), false);
-  assert.equal(q(noThumb.root, ".pxd-panel__grid-btn").style.display, "none");
+  assert.equal(figRow.classList.contains(BROKEN_CLASS), false);
+  assert.equal(figRow.getAttribute("data-grid-name"), null);
+  assert.match(figRow.textContent, /Figure 5 no thumb/);
 });
 
 test("toggle sits right of More, hides on mixed list, flips mode and persists; works when localStorage throws", async (t) => {
@@ -697,7 +711,7 @@ test("pdfTextRow tells the grid about itself", () => {
   const start = src.indexOf("const pdfTextRow = ");
   const end = src.indexOf("const partRow = ");
   assert.ok(start > 0 && end > start);
-  assert.match(src.slice(start, end), /if \(parent === results\) grid\.noteOther\(\);/);
+  assert.match(src.slice(start, end), /if \(parent === results\) grid\.noteOther\(/);
 });
 
 test("grid CSS sizes text items by themselves, hides the broken image, and keeps small pictures at their size", () => {
@@ -762,4 +776,73 @@ test("a picture that already failed is marked broken when the grid is entered", 
   assert.equal(a.getAttribute("data-grid-name"), "Small");
   assert.equal(b.classList.contains(BROKEN_CLASS), false);
   assert.equal(c.classList.contains(BROKEN_CLASS), false);
+});
+
+test("WO-14 S6 (SF1): failed .enc decrypt shows broken name tile, restore skips dropped tiles, and grid toggle scrolls activeRow into view", async (t) => {
+  const encImg = { ...IMG_WIDE, key: "enc-1", uid: "u-enc1", url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png.enc?alt=media", name: "SecretPlot" };
+  // 1. .enc thumbnail when canGetFile() is false marks broken tile in grid mode (not blank tile).
+  const f1 = setup({
+    types: ["image"],
+    host: { graphEncrypted: () => true, canGetFile: () => false },
+    on: { searchImages: async () => ({ images: [encImg], figures: [] }) },
+  });
+  t.after(f1.restore);
+  await search(f1, "SecretPlot");
+  const row1 = q(f1.results, ".pxd-panel__row--image");
+  assert.equal(row1.classList.contains(BROKEN_CLASS), true, "unavailable .enc shows fallback name tile");
+  assert.equal(row1.getAttribute("data-grid-name"), "SecretPlot");
+
+  // 2. .enc thumbnail when getFile resolves null marks broken tile asynchronously.
+  const f2 = setup({
+    types: ["image"],
+    host: { graphEncrypted: () => true, canGetFile: () => true, getFile: async () => null },
+    on: { searchImages: async () => ({ images: [encImg], figures: [] }) },
+  });
+  t.after(f2.restore);
+  await search(f2, "SecretPlot");
+  await new Promise((r) => setTimeout(r, 25));
+  const row2 = q(f2.results, ".pxd-panel__row--image");
+  assert.equal(row2.classList.contains(BROKEN_CLASS), true, "failed .enc decrypt shows fallback name tile");
+  assert.equal(row2.getAttribute("data-grid-name"), "SecretPlot");
+
+  // 3. restoreEncryptedThumbs skips tiles dropped by IntersectionObserver.
+  const { FakeIntersectionObserver, instances } = makeFakeIO();
+  const encImgA = { ...encImg, key: "enc-a", uid: "u-enca", url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fnear.png.enc?alt=media", name: "Near" };
+  const encImgB = { ...encImg, key: "enc-b", uid: "u-encb", url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Ffar.png.enc?alt=media", name: "Far" };
+  const f3 = setup({
+    types: ["image"],
+    io: FakeIntersectionObserver,
+    host: {
+      graphEncrypted: () => true,
+      canGetFile: () => true,
+      getFile: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+    },
+    on: { searchImages: async () => ({ images: [encImgA, encImgB], figures: [] }) },
+  });
+  t.after(f3.restore);
+  let seq3 = 0;
+  f3.stub.window.URL = {
+    createObjectURL: () => `blob:sf1-${seq3 += 1}`,
+    revokeObjectURL: () => {},
+  };
+  f3.panel.open("search");
+  await search(f3, "enc");
+  await new Promise((r) => setTimeout(r, 30));
+  const [rowA, rowB] = [...f3.results.querySelectorAll(".pxd-panel__row--image")];
+  instances.at(-1).trigger([{ target: rowB, isIntersecting: false }]);
+  const outlineBtn = [...f3.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "outline");
+  const searchBtn = [...f3.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "search");
+  f3.stub.dispatch(outlineBtn, "click");
+  assert.equal(rowA.querySelector(".pxd-panel__thumb").getAttribute("src"), null);
+  f3.stub.dispatch(searchBtn, "click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(rowA.querySelector(".pxd-panel__thumb").getAttribute("src"), "near tile restored on tab return");
+  assert.equal(rowB.querySelector(".pxd-panel__thumb").getAttribute("src"), null, "dropped far tile stays unloaded on tab return");
+
+  // 4. Toggling grid/list calls scrollIntoView({ block: 'nearest' }) on activeRow.
+  let scrolledArgs = null;
+  rowA.scrollIntoView = (arg) => { scrolledArgs = arg; };
+  f3.stub.dispatch(q(f3.root, ".pxd-panel__input"), "keydown", { key: "ArrowDown" });
+  f3.stub.dispatch(q(f3.root, ".pxd-panel__grid-btn"), "click");
+  assert.deepEqual(scrolledArgs, { block: "nearest" });
 });

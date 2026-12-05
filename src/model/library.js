@@ -315,9 +315,12 @@ function extractBlockImagesDetailed(string, { pageTitle = "" } = {}) {
       const fileName = urlFileName(url);
       out.push({ url, name: alt || pictureDisplayName(fileName, pageTitle, url), fileName, named: Boolean(alt) });
     } else if (m[4] !== undefined) {
+      const labelText = m[3] || "";
+      const wrapsPicture = labelText.includes("![");
+      if (wrapsPicture) out.push(...extractBlockImagesDetailed(labelText, { pageTitle }));
       const url = m[4].trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
-      const label = (m[3] || "").trim();
+      const label = wrapsPicture ? "" : labelText.trim();
       const fileName = urlFileName(url);
       out.push({ url, name: label || pictureDisplayName(fileName, pageTitle, url), fileName, named: Boolean(label) });
     } else if (m[5] !== undefined) {

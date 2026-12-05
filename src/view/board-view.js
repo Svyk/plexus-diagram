@@ -11618,7 +11618,23 @@ function buildBoardView(onFail, {
       }
       return;
     }
-    if (quicklook.isOpen()) return;
+    if (quicklook.isOpen()) {
+      const k = String(event.key || "");
+      if (k === "Escape" || (!event.metaKey && !event.ctrlKey && !event.altKey && k.toLowerCase() === "q")) {
+        event.preventDefault();
+        event.stopPropagation();
+        quicklook.close();
+      } else if (
+        ((event.metaKey || event.ctrlKey) && !event.altKey && k.toLowerCase() === "z")
+        || (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && k === "F10")
+        || k === " " || k === "Spacebar" || k === "ArrowUp" || k === "ArrowDown"
+        || k === "PageUp" || k === "PageDown" || k === "Home" || k === "End"
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     if (laterCtl.isOpen()) {
       if (event.key === "Escape") {
         event.preventDefault();

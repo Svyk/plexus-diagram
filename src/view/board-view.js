@@ -7981,6 +7981,8 @@ function buildBoardView(onFail, {
   let imgList = null;
   let imgFiltered = null;
   let imgFigCache = null;
+  const FIG_THUMB_CACHE_MAX = 80;
+  const figThumbCache = new Map();
   let priorityFeeds = null;
   let imgBlockMeta = null;
   let imgBlockMetaChecked = null;
@@ -7996,6 +7998,7 @@ function buildBoardView(onFail, {
     imgList = null;
     imgFiltered = null;
     imgFigCache = null;
+    figThumbCache.clear();
     priorityFeeds = null;
     imgBlockMeta = null;
     imgBlockMetaChecked = null;
@@ -8537,15 +8540,32 @@ function buildBoardView(onFail, {
     }
     return "";
   };
+  const rememberFigThumb = (key, thumb) => {
+    if (figThumbCache.has(key)) figThumbCache.delete(key);
+    figThumbCache.set(key, thumb);
+    while (figThumbCache.size > FIG_THUMB_CACHE_MAX) {
+      const oldest = figThumbCache.keys().next().value;
+      figThumbCache.delete(oldest);
+    }
+  };
   const attachFigureThumbs = async (rows, signal) => {
     if (!Array.isArray(rows) || !rows.length) return rows;
-    if (!imgStore || typeof imgStore.getImage !== "function") return rows;
+    const readCrop = imgStore
+      ? (typeof imgStore.peekImage === "function" ? imgStore.peekImage : typeof imgStore.getImage === "function" ? imgStore.getImage : null)
+      : null;
+    if (!readCrop) return rows;
+    const epoch = imgDetailsEpoch;
     return Promise.all(rows.map(async (r) => {
       if (!r || r.kind !== "figure" || r.thumb || !r.key) return r;
+      if (figThumbCache.has(r.key)) {
+        const cached = figThumbCache.get(r.key);
+        return cached ? { ...r, thumb: cached } : r;
+      }
       if (signal?.aborted || disposed) return r;
       try {
-        const got = await imgStore.getImage(r.key);
+        const got = await readCrop.call(imgStore, r.key);
         const thumb = await figureThumbSrc(got);
+        if (!disposed && epoch === imgDetailsEpoch) rememberFigThumb(r.key, thumb || "");
         return thumb ? { ...r, thumb } : r;
       } catch {
         return r;
@@ -13510,6 +13530,7 @@ function buildBoardView(onFail, {
       step(() => { imgClipLease?.release(); imgClipLease = null; });
       step(() => { imgVecLease?.release(); imgVecLease = null; });
       step(() => queryVecCache.clear());
+      step(() => figThumbCache.clear());
       step(() => { try { stopPdfTextFeed?.(); } catch { /* gone */ } stopPdfTextFeed = null; pdfText?.stop?.(); });
       step(() => pdfNames?.dispose());
       step(() => panel.dispose());

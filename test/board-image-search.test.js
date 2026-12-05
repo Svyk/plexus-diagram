@@ -2886,3 +2886,130 @@ test("WO-16b S3 (SF6): waitForImageRecords finishes as soon as source vector lan
   assert.ok(vStore.rowIndex(backlog1) >= 0, "backlog1 still received vector");
   assert.ok(vStore.rowIndex(backlog2) >= 0, "backlog2 still received vector");
 });
+
+test("WO-16b S5: attachFigureThumbs uses peekImage with no usage writes, caches up to 80 crops (including misses), and empties on panel close", async (t) => {
+  const idb = fakeIDB();
+  const sha = "sha-wo16b-s5";
+  const pdfUrl = "https://wo16b-s5.test/atlas.pdf";
+  const order = [];
+  const blocks = {};
+  const imageReads = new Map();
+  let metaWrites = 0;
+
+  // Build 95 figures: 0..39 ("batcha"), 40..79 ("batchb"), 80..94 ("batchc", with 80..82 also "chart"; fig-81 has no crop).
+  const parseStore = createParseStore({ indexedDB: idb, now: () => 100 });
+  for (let i = 0; i < 95; i += 1) {
+    const id = `fig-${i}`;
+    const tag = i < 40 ? "batcha" : i < 80 ? "batchb" : (i <= 82 ? "batchc chart" : "batchc");
+    order.push(id);
+    blocks[id] = { id, type: "figure", page: 1, caption: `${tag} item ${i}`, text: `${tag} item ${i}` };
+    if (i !== 81) {
+      await parseStore.putImage(imageKey(sha, id), `data:image/png;base64,AAA${i}`);
+    }
+  }
+  await parseStore.putParse({
+    schema: "pxd-parse/1",
+    rev: PARSE_REV,
+    sha256: sha,
+    engine: "builtin",
+    options: { ocr: "auto", formula: false },
+    order,
+    blocks,
+    pageCount: 1,
+  });
+  await parseStore.indexUrl(pdfUrl, { sha256: sha, pageCount: 1 });
+
+  // Instrument DIAGRAM_DB transactions to count STORE_PARSE_IMAGES reads and STORE_PARSE_INDEX writes.
+  const diagramDb = idb.dbs.get(DIAGRAM_DB);
+  const origTx = diagramDb.transaction.bind(diagramDb);
+  diagramDb.transaction = (name, mode) => {
+    const tx = origTx(name, mode);
+    const origOs = tx.objectStore.bind(tx);
+    tx.objectStore = () => {
+      const os = origOs();
+      if (name === STORE_PARSE_IMAGES) {
+        const origGet = os.get.bind(os);
+        os.get = (k) => {
+          imageReads.set(k, (imageReads.get(k) || 0) + 1);
+          return origGet(k);
+        };
+      }
+      if (name === STORE_PARSE_INDEX) {
+        const origPut = os.put.bind(os);
+        os.put = (v, k) => {
+          if (k === "__meta__") metaWrites += 1;
+          return origPut(v, k);
+        };
+      }
+      return os;
+    };
+    return tx;
+  };
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false, "image-index-colors": false },
+    hostOverrides: {
+      listPdfBlocks: () => [{ uid: "pdf-u1", url: pdfUrl, string: `{{[[pdf]]:${pdfUrl}}}`, title: "Atlas", pageTitle: "P", edited: 1000 }],
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const figBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "figure");
+  assert.ok(figBox, "Figure checkbox exists");
+  figBox.checked = true;
+  f.dom.dispatch(figBox, "change");
+  await tick(40);
+  imageReads.clear();
+  metaWrites = 0;
+
+  // 1. Type three letters matching the same 3 figures (fig-80, fig-81 [missing crop], fig-82).
+  // Each figure must be read from the store ONCE across all three searches, with ZERO __meta__ writes.
+  for (const q of ["ch", "cha", "char"]) {
+    f.typeQuery(q);
+    await tick(FILTER_DEBOUNCE_MS + 60);
+  }
+  const k80 = imageKey(sha, "fig-80");
+  const k81 = imageKey(sha, "fig-81");
+  const k82 = imageKey(sha, "fig-82");
+  assert.equal(imageReads.get(k80), 1, "fig-80 read once across three keystrokes");
+  assert.equal(imageReads.get(k81), 1, "missing crop fig-81 remembered and read only once");
+  assert.equal(imageReads.get(k82), 1, "fig-82 read once across three keystrokes");
+  assert.equal(metaWrites, 0, "no usage record (__meta__) writes from figure search path");
+
+  // 2. Closing the panel empties the figure thumb cache.
+  const closeBtn = f.view.root.querySelector(".pxd-panel__close");
+  f.click(closeBtn);
+  f.openSearch();
+  imageReads.clear();
+  f.typeQuery("char");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(imageReads.get(k80), 1, "fig-80 re-read after panel close emptied cache");
+  assert.equal(metaWrites, 0, "zero usage record writes after reopen");
+
+  // 3. Cap at 80 entries, oldest dropped first: start fresh, load 0..39 (40), 40..79 (80), then 80..94 (evicts 0..14).
+  f.click(closeBtn);
+  f.openSearch();
+  imageReads.clear();
+  f.typeQuery("batcha");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(imageReads.get(imageKey(sha, "fig-0")), 1, "fig-0 read once");
+  assert.equal(imageReads.get(imageKey(sha, "fig-39")), 1, "fig-39 read once");
+
+  f.typeQuery("batchb");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  f.typeQuery("batchc");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+
+  imageReads.clear();
+  f.typeQuery("batcha");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(imageReads.get(imageKey(sha, "fig-0")), 1, "oldest entry fig-0 was evicted past 80 cap");
+  assert.equal(imageReads.get(imageKey(sha, "fig-14")), 1, "15th oldest entry fig-14 was evicted past 80 cap");
+  assert.equal(imageReads.get(imageKey(sha, "fig-15")) || 0, 0, "fig-15 remained cached within 80 cap");
+  assert.equal(imageReads.get(imageKey(sha, "fig-39")) || 0, 0, "fig-39 remained cached within 80 cap");
+  assert.equal(metaWrites, 0, "still zero usage record writes after cap churn");
+});

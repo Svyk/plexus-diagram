@@ -740,11 +740,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     track(viewOffs, keyTarget, "keydown", (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        if (list.length > 1) {
-          step(event.key === "ArrowLeft" ? -1 : 1);
-          event.preventDefault?.();
-          event.stopPropagation?.();
-        }
+        if (list.length > 1) step(event.key === "ArrowLeft" ? -1 : 1);
+        event.preventDefault?.();
+        event.stopPropagation?.();
         return;
       }
       if (!viewState || !imgSize) return;
@@ -868,8 +866,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     listen(doc, "pointerdown", (event) => {
       if (node && !node.contains(event.target)) close();
     }, true);
-    const keyTarget = win || doc;
-    listen(keyTarget, "keydown", (event) => {
+    listen(doc, "keydown", (event) => {
       if (!node) return;
       if (event.key === "Escape") {
         event.preventDefault?.();

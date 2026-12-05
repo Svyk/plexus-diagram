@@ -153,7 +153,7 @@ An enhanced board keeps Roam's diagram controls and adds to them (the 1.3 native
 | Fold | Cmd/Ctrl+Alt+Enter folds or unfolds the selected cards |
 | Pin | Pin (context bar or menu) locks a card, section, or text in place |
 | Focus | F fades everything except the selection and its connections; Esc leaves |
-| Quick look | Q shows the selected card and its children in an overlay |
+| Quick look | Q shows the selected card and its children in an overlay. On a picture card it opens the picture viewer (see Pictures) |
 | Present | P steps through the sections in outline order (arrows or Space, Esc to exit) |
 | Mind map | M (Expand outline) on one note, block, or page card lays its children out as a mind map, up to 24 branches. The card menu has the same action |
 | Background | The Background button picks a pattern (dots, lines, grid, plain) and a tone for this board; Use as default saves it for every board. The Flat grey canvas replaces only the default pattern and tone, never a board's own |
@@ -329,6 +329,19 @@ Which one should I use?
 - It is a rough, photographed or handwritten scan, you will wait rather than pay, and it must stay on the Mac. Use High accuracy (local). Install with `--docling --vlm`. It is slower than the plain helper and needs about 8 GB of models.
 - It is a rough scan, a table the built-in parse missed, or a figure you want boxed. Use Cloud, LlamaParse. It is the main cloud read. Save a key in Engines (this device only). The route is a paired helper with the cloud engine, then your relay URL, then the hosted relay. Confirm in the outline before anything is sent. The sheet names LlamaParse, the region, the tier, the page count, and the estimate: pages × tier credits × $1.25/1000. Per 1,000 pages the tier is Fast $1.25, Cost-effective $3.75, Agentic $12.50, Agentic Plus $56.25. Agentic was 10 credits per page on 2026-10-09 without layout images. This read also asks LlamaParse to save layout images; whether that changes the credit count is not measured yet. A PDF longer than 10 pages defaults to this page. The same file with the same options is free if it was parsed in the last 48 hours.
 - You will not install a helper or a relay, and weaker tables are acceptable. Use Mistral OCR. Not live-tested yet (a workspace without billing returned 429 with 0 requests per minute). Save a Mistral key in Engines (this device only, never the graph). The browser calls Mistral directly. The confirm names Mistral OCR, the page count, and $4 / 1,000 pages, with the date that price was checked (2026-10-09). Outline → Read with Mistral OCR. LlamaParse stays first in that menu and stays the default.
+
+## Pictures
+
+The Add panel lists and searches the pictures in your graph, and a board has its own views for the pictures on it.
+
+| Do | How |
+|---|---|
+| Browse | In the Add panel's Search tab, tick only Image, or Figure for parsed PDF figures. Results show as a grid, newest first. The button beside More switches to a list. Show more adds 40. |
+| Search | Words match a picture's name and the text of its block and page. A colour swatch or a colour word filters by colour. `-word` leaves results out. `text:word` searches only text read inside pictures (Settings, Read text in images). With Search pictures by what they show on, words also match what a picture shows. |
+| Filter | Tag, days and every row under More narrow pictures too, including On this board and Not on any board. |
+| More like this | Hover a picture in the panel, right-click a picture card, or use the button in the viewer. Select 2 to 8 picture cards for More like these. Type `-word` to narrow the list. |
+| Gallery | More, Views, Gallery shows every picture on the board. Click a tile to open it in the viewer. Double-click to go to its card. |
+| Viewer | Q on a picture card. Scroll or pinch to zoom, drag to pan, double-click for fit or 100%, Left and Right step through the board's pictures. The footer has the picture's colours, any text read inside it, Copy image and More like this. |
 
 ## Office files and ebooks
 

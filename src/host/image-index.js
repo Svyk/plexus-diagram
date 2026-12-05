@@ -342,6 +342,7 @@ export function createImageIndex({
   const deletedKeys = new Set();
   const pendingVectorDeletes = new Set();
   const vectorSkipped = new Set();
+  const vectorFailed = new Set();
   let failedCount = 0;
   const failedStages = Object.create(null);
   let loaded = null;
@@ -355,7 +356,6 @@ export function createImageIndex({
   let activeVecRead = 0;
   let activeVector = 0;
   let activeVectorBlob = 0;
-  let vectorFailedCount = 0;
   let vectorUnavailable = "";
   let vectorUnavailableAt = 0;
   let vectorDownload = null;
@@ -469,6 +469,35 @@ export function createImageIndex({
     else delete failedStages[s];
   }
 
+  function recomputeFailedStats() {
+    failedCount = 0;
+    for (const k of Object.keys(failedStages)) delete failedStages[k];
+    for (const key of seenItems.keys()) {
+      const rec = records.get(key);
+      if (rec?.failed) addFailedStat(rec);
+    }
+  }
+
+  function pruneSeen(activeKeys) {
+    let changed = false;
+    for (const key of [...seenItems.keys()]) {
+      if (!activeKeys.has(key)) {
+        seenItems.delete(key);
+        seenBlocked.delete(key);
+        vectorFailed.delete(key);
+        vectorSkipped.delete(key);
+        changed = true;
+      }
+    }
+    for (const key of [...seenBlocked.keys()]) {
+      if (!activeKeys.has(key)) {
+        seenBlocked.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) recomputeFailedStats();
+  }
+
   function markFed(item) {
     const alreadyFed = seenItems.has(item.key);
     seenItems.set(item.key, item);
@@ -476,6 +505,8 @@ export function createImageIndex({
     if (!alreadyFed && rec?.failed) addFailedStat(rec);
     if (rec?.failed && rec.stage === "blocked" && !rec.proxied) {
       seenBlocked.set(item.key, item);
+    } else {
+      seenBlocked.delete(item.key);
     }
   }
 
@@ -490,7 +521,7 @@ export function createImageIndex({
     }
     records.set(key, next);
     if (tracked && next.failed) addFailedStat(next);
-    if (!next.failed) seenBlocked.delete(key);
+    if (!next.failed || next.stage !== "blocked" || next.proxied) seenBlocked.delete(key);
   }
 
   function readProxyUrl() {
@@ -506,27 +537,55 @@ export function createImageIndex({
   }
 
   const openDb = () => {
-    if (dead) return Promise.resolve(null);
+    if (dead || disposed) return Promise.resolve(null);
     if (!dbPromise) {
-      dbPromise = openImageDb(factory).then((db) => {
-        if (!db) dead = true;
+      const pending = openImageDb(factory).then((db) => {
+        if (!db) {
+          if (dbPromise === pending) dbPromise = null;
+          dead = true;
+          return null;
+        }
+        const evict = () => { if (dbPromise === pending) dbPromise = null; };
+        const prevVersion = db.onversionchange;
+        const prevClose = db.onclose;
+        try {
+          db.onversionchange = (event) => {
+            evict();
+            if (typeof prevVersion === "function") prevVersion(event);
+          };
+          db.onclose = (event) => {
+            evict();
+            if (typeof prevClose === "function") prevClose(event);
+          };
+        } catch { /* frozen */ }
         return db;
       });
+      dbPromise = pending;
     }
     return dbPromise;
   };
 
   async function withStore(mode, fn) {
-    if (dead) return { ok: false };
-    try {
-      const db = await openDb();
-      if (!db || typeof db.transaction !== "function") { dead = true; return { ok: false }; }
-      const store = db.transaction(STORE_IMAGE_INDEX, mode).objectStore(STORE_IMAGE_INDEX);
-      return await fn(store);
-    } catch {
-      dead = true;
-      return { ok: false };
+    if (dead || disposed) return { ok: false };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (dead || disposed) return { ok: false };
+      try {
+        const db = await openDb();
+        if (!db || typeof db.transaction !== "function") { dead = true; return { ok: false }; }
+        const store = db.transaction(STORE_IMAGE_INDEX, mode).objectStore(STORE_IMAGE_INDEX);
+        return await fn(store);
+      } catch {
+        if (attempt === 0 && !disposed) {
+          const old = dbPromise;
+          dbPromise = null;
+          if (old) old.then((db) => { try { db?.close?.(); } catch { /* gone */ } }, () => {});
+          continue;
+        }
+        dead = true;
+        return { ok: false };
+      }
     }
+    return { ok: false };
   }
 
   function applyLoadedRecord(key, val) {
@@ -626,6 +685,7 @@ export function createImageIndex({
     seenItems.delete(key);
     deleteEncBlob(key);
     vectorSkipped.delete(key);
+    vectorFailed.delete(key);
     purgeQueue(colorQ, key, (entry) => entry.item.key, (entry) => releaseSlot(entry.item.key, entry.token));
     purgeQueue(ocrQ, key, (entry) => entry.item.key, (entry) => releaseSlot(`t:${entry.item.key}`, entry.token));
     purgeQueue(vecQ, key, (entry) => entry.item.key, (entry) => releaseSlot(`v:${entry.item.key}`, entry.token));
@@ -679,7 +739,7 @@ export function createImageIndex({
       pending: colorQ.length + activeColor,
       vectorPending,
       vectorIndexed: usedVectors ? usedVectors.count() : 0,
-      vectorFailed: vectorFailedCount,
+      vectorFailed: vectorFailed.size,
       vectorUnavailable,
       vectorDownload: vectorDownload ? { ...vectorDownload } : null,
       textPending: ocrQ.length + activeOcr,
@@ -882,7 +942,8 @@ export function createImageIndex({
       // Bytes not stored yet (a figure not extracted), offline, or missing getFile: try again next time instead of waiting a week.
       if (!error?.skip) {
         const stage = FAILED_STAGES.includes(error?.stage) ? error.stage : "decode";
-        if (stage === "blocked") seenBlocked.set(item.key, item);
+        if (stage === "blocked" && !error?.proxied) seenBlocked.set(item.key, item);
+        else seenBlocked.delete(item.key);
         const failed = { failed: true, stage, reason: shortReason(error), at: now(), v: IMAGE_INDEX_V };
         if (error?.proxied) failed.proxied = true;
         await save(item.key, failed, { encrypted: item.encrypted });
@@ -1020,7 +1081,7 @@ export function createImageIndex({
       if (disposed || removed() || gen !== vectorGen || !wantVectors()) return;
       if (!error?.skip) {
         vectorSkipped.add(item.key);
-        vectorFailedCount += 1;
+        vectorFailed.add(item.key);
       }
     } finally {
       activeVecRead -= 1;
@@ -1085,7 +1146,7 @@ export function createImageIndex({
         clearVectorQueues();
       } else {
         vectorSkipped.add(item.key);
-        vectorFailedCount += 1;
+        vectorFailed.add(item.key);
       }
     } finally {
       releaseBlob();
@@ -1162,7 +1223,8 @@ export function createImageIndex({
   }
 
   // items: [{ key, url? , bytes?: () => Promise<Blob|ArrayBuffer|ArrayBufferView|string> }]. Skips what is already indexed.
-  async function enqueue(items) {
+  // When `replace: true`, the incoming list is the full active picture set and keys missing from it are pruned from seenItems/seenBlocked/failed stats.
+  async function enqueue(items, { replace = false } = {}) {
     if (disposed) return status();
     await load();
     if (disposed) return status();
@@ -1181,8 +1243,18 @@ export function createImageIndex({
     maybeExpireUnavailable();
     const vectorsOn = wantVectors() && !vectorUnavailable;
     if (!vectorsOn) vecStore = null;
+    const list = Array.isArray(items) ? items : [];
+    if (replace) {
+      const activeKeys = new Set();
+      for (const item of list) {
+        if (!item?.key || (!item.url && typeof item.bytes !== "function")) continue;
+        if (item.encrypted && typeof item.bytes !== "function") continue;
+        activeKeys.add(item.key);
+      }
+      pruneSeen(activeKeys);
+    }
     const t = now();
-    for (const item of Array.isArray(items) ? items : []) {
+    for (const item of list) {
       if (!item?.key || (!item.url && typeof item.bytes !== "function")) continue;
       if (item.encrypted && typeof item.bytes !== "function") continue;
       markFed(item);
@@ -1304,6 +1376,7 @@ export function createImageIndex({
     failedCount = 0;
     for (const k of Object.keys(failedStages)) delete failedStages[k];
     vectorSkipped.clear();
+    vectorFailed.clear();
     vectorDownload = null;
     const opened = dbPromise;
     dbPromise = null;

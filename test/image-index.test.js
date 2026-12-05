@@ -1394,18 +1394,37 @@ test("WO-9a Item 5 (MF 8): dispose stops paused jobs, stop() clears queues while
   });
   await idx.enqueue([
     { key: "https://x.test/a.png", url: "https://x.test/a.png" },
-    { key: "file:///tmp/b.png", url: "file:///tmp/b.png", path: "/tmp/b.png" },
+    { key: "https://x.test/b.png", url: "https://x.test/b.png" },
   ]);
   await new Promise((r) => setTimeout(r, 15));
+  assert.ok(idleWaiters.length >= 1, "colorJob must actually be parked in whenIdle() before dispose");
   idx.dispose();
   for (const fn of idleWaiters.splice(0)) fn();
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(fetchCount, 0);
   assert.equal(decodeCount, 0);
-  assert.equal(helperCount, 0);
   assert.equal(idx.records.size, 0);
   await idx.enqueue([{ key: "https://x.test/after.png", url: "https://x.test/after.png" }]);
   assert.equal(fetchCount, 0);
+
+  // Separate check with colors off so helperTextJob actually starts and parks in whenIdle() before dispose().
+  const helperIdleWaiters = [];
+  const idxHelper = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => helperIdleWaiters.push(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    helperText: async () => { helperCount += 1; return "text"; },
+    settings: { colors: () => false, readText: () => false },
+  });
+  await idxHelper.enqueue([{ key: "file:///tmp/b.png", url: "file:///tmp/b.png", path: "/tmp/b.png" }]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(helperIdleWaiters.length, 1, "helperTextJob must actually be parked in whenIdle() before dispose");
+  idxHelper.dispose();
+  for (const fn of helperIdleWaiters.splice(0)) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(helperCount, 0, "helperTextJob post-whenIdle disposed check stops helper call");
+  assert.equal(idxHelper.records.size, 0);
 
   // 2. stop() clears queued jobs while letting in-flight job finish; enqueue works again afterward.
   let releaseFirst;
@@ -2208,4 +2227,128 @@ test("WO-15 S4 (MF 5): .enc decrypt/decode failures stay in session memory and l
   assert.equal(idxReload.records.has(oldBad), false, "stored .enc decode failure ignored on load");
   assert.equal(idxReload.records.has(plainBad), true, "non-.enc decode failure still loads");
   idxReload.dispose();
+});
+
+test("WO-15 S6 (SF 1 & 2): replace-feed prunes failed/blocked/vectorFailed, remove decrements vectorFailed, and versionchange reopens DB once", async () => {
+  // 1. SF 1: remove() decrements vectorFailed; replace:true prunes removed failures & seenBlocked; proxied/dead items drop from seenBlocked.
+  const vecStore = createImageVectorStore({ indexedDB: fakeIDB(), dim: 4, modelKey: "m" });
+  let proxyOn = false;
+  let proxyFetches = 0;
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    proxyUrl: () => "https://proxy.test",
+    Image: fakeImageClass((u) => (u.includes("dead") ? "error" : "load")),
+    probeTimeoutMs: 20,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (u) => {
+      if (u.startsWith("https://proxy.test/")) {
+        proxyFetches += 1;
+        throw new TypeError("proxy blocked");
+      }
+      if (u.includes("vecfail") || u.includes("good")) {
+        return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) };
+      }
+      throw new TypeError("CORS");
+    },
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    vectors: () => vecStore,
+    clip: () => ({
+      embedImage: async () => { throw new Error("bad image tensor"); },
+      backends: () => ({ vision: "wasm" }),
+    }),
+    settings: { colors: () => true, vectors: () => true, proxyRead: () => proxyOn },
+  });
+
+  const blockedItem = { key: "https://example.com/blocked.png", url: "https://example.com/blocked.png" };
+  const deadItem = { key: "https://example.com/dead.png", url: "https://example.com/dead.png" };
+  const vecFailItem = { key: "https://example.com/vecfail.png", url: "https://example.com/vecfail.png" };
+  const goodItem = { key: "https://example.com/good.png", url: "https://example.com/good.png" };
+  await idx.enqueue([blockedItem, deadItem, vecFailItem]);
+  await settle(idx);
+  assert.equal(idx.status().failed, 2);
+  assert.deepEqual(idx.status().failedByStage, { blocked: 1, dead: 1 });
+  assert.equal(idx.status().vectorFailed, 1);
+
+  // remove(vecFailItem) decrements vectorFailed back to 0.
+  await idx.remove(vecFailItem.key);
+  assert.equal(idx.status().vectorFailed, 0, "remove() must decrement vectorFailed");
+
+  // Retry blocked through proxy -> fails with proxied:true -> dropped from seenBlocked, so a second retryBlocked() fetches 0 times.
+  proxyOn = true;
+  await idx.retryBlocked();
+  await settle(idx);
+  assert.equal(proxyFetches, 1);
+  assert.equal(idx.records.get(blockedItem.key)?.proxied, true);
+  await idx.retryBlocked();
+  await settle(idx);
+  assert.equal(proxyFetches, 1, "proxied blocked failure removed from seenBlocked");
+
+  // Full feed with replace:true containing only goodItem prunes deadItem & blockedItem from status().failed.
+  await idx.enqueue([goodItem], { replace: true });
+  await settle(idx);
+  assert.equal(idx.status().failed, 0, "replace:true prunes removed failed pictures from status().failed");
+  assert.deepEqual(idx.status().failedByStage, {});
+  idx.dispose();
+  vecStore.dispose();
+
+  // 2. SF 2: image-index.js evicts dbPromise on versionchange/close and retries once in withStore.
+  const idb2 = fakeIDB();
+  let opens = 0;
+  let failNextTx = false;
+  const origOpen = idb2.open.bind(idb2);
+  idb2.open = (...args) => {
+    opens += 1;
+    const req = origOpen(...args);
+    const prevSuccess = () => {
+      const db = req.result;
+      if (db && !db._wrapped) {
+        db._wrapped = true;
+        const origTx = db.transaction.bind(db);
+        db.transaction = (...txArgs) => {
+          if (failNextTx) {
+            failNextTx = false;
+            throw new Error("InvalidStateError: database closing");
+          }
+          return origTx(...txArgs);
+        };
+      }
+    };
+    const origDesc = Object.getOwnPropertyDescriptor(req, "onsuccess");
+    let userSuccess = origDesc?.value;
+    Object.defineProperty(req, "onsuccess", {
+      configurable: true,
+      get: () => userSuccess,
+      set: (fn) => {
+        userSuccess = (ev) => { prevSuccess(); fn?.(ev); };
+      },
+    });
+    return req;
+  };
+  const idxReopen = createImageIndex({
+    indexedDB: idb2,
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([1])]) }),
+    decode: async () => ({ rgba: solid(20, 120, 220), w: 200, h: 200 }),
+    settings: { colors: () => true },
+  });
+  await idxReopen.load();
+  const opensAfterLoad = opens;
+  // Trigger transaction throw on stale handle -> withStore must reopen once and succeed.
+  failNextTx = true;
+  await idxReopen.enqueue([{ key: "https://example.com/reopen.png", url: "https://example.com/reopen.png" }]);
+  await settle(idxReopen);
+  assert.equal(opens, opensAfterLoad + 1, "image-index must reopen DB once after transaction error");
+  assert.equal(idb2.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX).has("https://example.com/reopen.png"), true);
+  // Trigger onversionchange -> dbPromise evicted -> next write reopens cleanly without throwing.
+  const openBeforeVC = opens;
+  idb2.dbs.get(IMAGE_DB).onversionchange?.({ newVersion: 2 });
+  await idxReopen.enqueue([{ key: "https://example.com/after-vc.png", url: "https://example.com/after-vc.png" }]);
+  await settle(idxReopen);
+  assert.equal(opens, openBeforeVC + 1, "onversionchange evicts dbPromise so next write reopens cleanly");
+  assert.equal(idb2.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX).has("https://example.com/after-vc.png"), true);
+  idxReopen.dispose();
 });

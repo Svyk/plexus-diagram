@@ -392,6 +392,7 @@ export function acquireSharedImageVectorStore(options = {}) {
     release() {
       if (released) return;
       released = true;
+      if (sharedStore !== store) return;
       sharedStoreRefs = Math.max(0, sharedStoreRefs - 1);
       if (sharedStoreRefs === 0 && sharedStore) {
         const old = sharedStore;

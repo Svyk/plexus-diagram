@@ -429,7 +429,6 @@ test("panel: PDFs only with an empty box pages through librarySearch with Show m
     librarySearch(filter, limit) { asked.push(limit); return { rows: ALL.slice(0, limit), queries: [], total: ALL.length, more: ALL.length > limit }; },
   });
   t.after(f.restore);
-  f.stub.dispatch(q(f.root, ".pxd-panel__input"), "keydown", { key: "Enter" });
   await tick();
   assert.equal(rowStrings(f.root).length, 40);
   const more = () => q(f.root, ".pxd-panel__show-more");

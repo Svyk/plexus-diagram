@@ -3,17 +3,90 @@
 // events so the board underneath never reacts.
 
 import { boardPreview } from "../model/board.js";
+import { pictureOf, pictureResolver } from "../model/board-pictures.js";
+import { isEncryptedUploadUrl } from "../model/library.js";
 import { quickLookTitle, startPage } from "../model/card-face.js";
+import {
+  KEY_ZOOM_STEP,
+  canPan,
+  fitScale,
+  fitView,
+  panBy,
+  pictureTransform,
+  resizeView,
+  toggleFitActual,
+  wheelZoomFactor,
+  zoomAt,
+} from "../model/picture-view.js";
 import { flipStep } from "./pdf-flip.js";
 import { detectPdfjs, firstPageAllowed } from "./pdf-first-page.js";
 
 const DEPTH = 3;
 const LIMIT = 24;
 const STOP_EVENTS = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "wheel", "keydown", "keyup", "contextmenu"];
+const NAV_KEYS = new Set([" ", "Spacebar", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]);
+const isSwallowedOverlayKey = (event) => {
+  const key = String(event?.key || "");
+  if (NAV_KEYS.has(key)) return true;
+  if ((event?.metaKey || event?.ctrlKey) && !event?.altKey && key.toLowerCase() === "z") return true;
+  if (event?.shiftKey && !event?.metaKey && !event?.ctrlKey && !event?.altKey && key === "F10") return true;
+  return false;
+};
+
+// A text field (input, textarea, select, content-editable) the event came from, outside `container`.
+export const isOutsideTextField = (event, container) => {
+  const target = event?.target;
+  if (!target || typeof target !== "object") return false;
+  const tag = String(target.tagName || "").toLowerCase();
+  const text = tag === "input" || tag === "textarea" || tag === "select" || Boolean(target.isContentEditable)
+    || (typeof target.getAttribute === "function" && target.getAttribute("contenteditable") === "true");
+  if (!text) return false;
+  return !(container && typeof container.contains === "function" && container.contains(target));
+};
+
+// Scrolls `area` for a nav key and says whether the key was a scroll key it handled. Up/Down 40 px, Page keys and
+// Space 90% of the height (Shift+Space up), Home/End to the ends. Clamped like a browser would.
+export function scrollOverlayArea(area, event) {
+  const key = String(event?.key || "");
+  const height = Number(area?.clientHeight) || 0;
+  const max = Math.max(0, (Number(area?.scrollHeight) || 0) - height);
+  const top = Number(area.scrollTop) || 0;
+  const page = Math.round(height * 0.9);
+  let next = null;
+  if (key === "ArrowUp") next = top - 40;
+  else if (key === "ArrowDown") next = top + 40;
+  else if (key === "PageUp") next = top - page;
+  else if (key === "PageDown") next = top + page;
+  else if (key === " " || key === "Spacebar") next = top + (event.shiftKey ? -page : page);
+  else if (key === "Home") next = 0;
+  else if (key === "End") next = max;
+  if (next === null) return false;
+  area.scrollTop = Math.min(max, Math.max(0, next));
+  return true;
+}
 
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
 const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
+
+const hasClass = (el, cls) => Boolean(el?.classList?.contains?.(cls) || String(el?.className || "").split(/\s+/).includes(cls));
+
+// True while a Roam Blueprint overlay (lightbox, dialog, alert) covers the board from outside `.pxd-root`.
+export function hasOpenRoamOverlay(doc) {
+  const container = doc?.body || doc;
+  if (typeof container?.querySelectorAll !== "function") return false;
+  const nodes = container.querySelectorAll(".bp3-overlay.bp3-overlay-open, .bp3-overlay-backdrop, .bp3-dialog, .bp3-alert");
+  for (const el of nodes || []) {
+    if (!el || el.closest?.(".pxd-root")) continue;
+    if (hasClass(el, "bp3-toast-container") || el.closest?.(".bp3-toast-container")) continue;
+    if (el.hidden || el.style?.display === "none") continue;
+    const hostOverlay = el.closest?.(".bp3-overlay");
+    if (hostOverlay && (hostOverlay.hidden || hostOverlay.style?.display === "none" || !hasClass(hostOverlay, "bp3-overlay-open"))) continue;
+    if (hasClass(el, "bp3-overlay") && !el.querySelector?.(".bp3-overlay-backdrop, .bp3-dialog, .bp3-alert")) continue;
+    return true;
+  }
+  return false;
+}
 
 // A PDF card previews its own page: pdf.js draws the card's current page to the Quick Look width, with a themed
 // page pill (‹ N / M ›, arrow keys). Roam's reader (white toolbar, last page it showed, sideways scrollbar) is
@@ -21,11 +94,24 @@ const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
 export function createQuickLook({ doc = globalThis.document, root, host, timers, on = {}, win = doc?.defaultView || null, pdfLib = null } = {}) {
   let node = null;
   let pdfOff = null;
+  let imageOff = null;
   let roots = [];
   let current = null;
+  let prevFocus = null;
   let cancelPending = null;
   let disposed = false;
   const offs = [];
+
+  const focusEl = (target) => {
+    if (!target || typeof target.focus !== "function") return;
+    try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* stub */ } }
+  };
+
+  const keepFocusInside = () => {
+    if (!node) return;
+    const active = doc?.activeElement;
+    if (!active || !node.contains(active) || active.disabled) focusEl(node);
+  };
 
   const el = (tag, cls, parent, text) => {
     const n = doc.createElement(tag);
@@ -66,8 +152,13 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
 
   const close = () => {
     if (!node) return false;
+    const restore = prevFocus;
+    prevFocus = null;
+    const activeInside = Boolean(doc?.activeElement && node.contains(doc.activeElement));
     try { pdfOff?.(); } catch { /* already closed */ }
     pdfOff = null;
+    try { imageOff?.(); } catch { /* already closed */ }
+    imageOff = null;
     cancelPending?.();
     cancelPending = null;
     unmountRoots();
@@ -75,6 +166,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node = null;
     current = null;
     offs.splice(0).forEach((off) => off());
+    if (restore && restore !== doc?.body && (!doc?.contains || doc.contains(restore))) {
+      focusEl(restore);
+    } else if (activeInside) {
+      try { doc?.activeElement?.blur?.(); } catch { /* stub */ }
+    }
     on.close?.();
     return true;
   };
@@ -158,6 +254,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     }
     const onKey = (event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (isOutsideTextField(event, node)) return;
       if (step(event.key === "ArrowLeft" ? -1 : 1)) { event.preventDefault?.(); event.stopPropagation?.(); }
     };
     const keyTarget = win || doc;
@@ -198,7 +295,542 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     return true;
   };
 
-  const fill = (body, item) => {
+  const fillImage = (body, item, pic, headEls) => {
+    const { head, titleEl, dimsEl } = headEls;
+    let refsEl = headEls.refsEl;
+    let rawList = [];
+    try { rawList = on.pictures?.() || []; } catch { rawList = []; }
+    let list = Array.isArray(rawList) ? rawList.filter((p) => p && typeof p.url === "string" && p.url) : [];
+    let index = list.findIndex((p) => p.uid === pic.uid);
+    if (index < 0) {
+      list = [pic];
+      index = 0;
+    }
+    node.classList.add("pxd-quicklook--image");
+    const stage = el("div", "pxd-ql__image", body);
+    const foot = el("div", "pxd-ql__foot", node);
+    foot.hidden = true;
+    foot.setAttribute("hidden", "");
+
+    let pill = null;
+    let prev = null;
+    let next = null;
+    let pages = null;
+    if (list.length > 1) {
+      pill = doc.createElement("div");
+      pill.className = "pxd-ql__pill";
+      pill.setAttribute("role", "toolbar");
+      pill.setAttribute("aria-label", "Pictures");
+      prev = el("button", "pxd-ql__step", pill, "‹");
+      prev.type = "button";
+      prev.setAttribute("aria-label", "Previous picture");
+      pages = el("span", "pxd-ql__pages", pill, "");
+      next = el("button", "pxd-ql__step", pill, "›");
+      next.type = "button";
+      next.setAttribute("aria-label", "Next picture");
+    }
+
+    let live = true;
+    let seq = 0;
+    let objectUrl = null;
+    let loadedBlob = null;
+    let imgEl = null;
+    let imgSize = null;
+    let viewState = null;
+    let drag = null;
+    const viewOffs = [];
+    const imgOffs = [];
+    const footOffs = [];
+    const dragOffs = [];
+
+    const clearList = (arr) => arr.splice(0).forEach((off) => off());
+    const track = (arr, target, type, fn, opts) => {
+      target.addEventListener(type, fn, opts);
+      arr.push(() => target.removeEventListener(type, fn, opts));
+    };
+    const urlApi = () => win?.URL || globalThis.URL;
+    const navApi = () => win?.navigator || globalThis.navigator;
+    const revokeObjectUrl = () => {
+      if (!objectUrl) return;
+      try { urlApi()?.revokeObjectURL?.(objectUrl); } catch { /* gone */ }
+      objectUrl = null;
+    };
+    const endDrag = () => {
+      drag = null;
+      stage.classList.remove("pxd-ql__image--dragging");
+      clearList(dragOffs);
+    };
+    const stageSize = () => {
+      const r = stage.getBoundingClientRect?.();
+      const w = Number(r?.width) || Number(stage.clientWidth) || Math.round((Number(root?.clientWidth) || 800) * 0.9);
+      const h = Number(r?.height) || Number(stage.clientHeight) || Math.round((Number(root?.clientHeight) || 600) * 0.9);
+      return { width: Math.max(1, w), height: Math.max(1, h) };
+    };
+    const stagePoint = (event) => {
+      const r = stage.getBoundingClientRect?.() || { left: 0, top: 0 };
+      const sz = stageSize();
+      const cx = Number(event?.clientX);
+      const cy = Number(event?.clientY);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return { x: sz.width / 2, y: sz.height / 2 };
+      return { x: cx - (Number(r.left) || 0), y: cy - (Number(r.top) || 0) };
+    };
+    const applyTransform = () => {
+      if (!imgEl || !viewState || !imgSize) return;
+      imgEl.style.transform = pictureTransform(viewState);
+      stage.classList.toggle("pxd-ql__image--pan", canPan(viewState, imgSize, stageSize()));
+    };
+    const paintPill = () => {
+      if (!pill) return;
+      pages.textContent = `${index + 1} / ${list.length}`;
+      prev.disabled = index <= 0;
+      next.disabled = index >= list.length - 1;
+    };
+    const updateRefs = (entry) => {
+      const targetItem = entry.uid === item.uid ? item : on.itemOf?.(entry.uid) || null;
+      let refs = null;
+      if (targetItem) {
+        try { refs = on.getRefCount?.(targetItem); } catch { refs = null; }
+      }
+      if (typeof refs === "number" && refs > 0) {
+        if (!refsEl) refsEl = el("span", "pxd-ql__refs", head, String(refs));
+        else refsEl.textContent = String(refs);
+      } else if (refsEl) {
+        refsEl.remove();
+        refsEl = null;
+      }
+    };
+    const copyText = async (text, toastMsg) => {
+      const clip = navApi()?.clipboard;
+      if (typeof clip?.writeText !== "function") return false;
+      try {
+        await clip.writeText(text);
+        on.toast?.(toastMsg);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const canvasToPng = (canvas) => new Promise((resolve, reject) => {
+      if (typeof canvas?.toBlob !== "function") { reject(new Error("no toBlob")); return; }
+      canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("toBlob failed"))), "image/png");
+    });
+    const toPngBlob = async (blob) => {
+      if (String(blob?.type || "").toLowerCase() === "image/png") return blob;
+      const decode = win?.createImageBitmap || globalThis.createImageBitmap;
+      if (typeof decode === "function") {
+        let bmp = null;
+        try {
+          bmp = await decode(blob);
+          const w = Number(bmp?.width) || 0;
+          const h = Number(bmp?.height) || 0;
+          if (w > 0 && h > 0) {
+            const canvas = doc.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("no 2d context");
+            ctx.drawImage(bmp, 0, 0);
+            return await canvasToPng(canvas);
+          }
+        } catch {
+          // createImageBitmap rejects image/svg+xml in Chromium/Electron; fall through to the rendered <img>.
+        } finally {
+          try { bmp?.close?.(); } catch { /* done */ }
+        }
+      }
+      if (imgEl) {
+        const w = Number(imgEl.naturalWidth) || imgSize?.width || 0;
+        const h = Number(imgEl.naturalHeight) || imgSize?.height || 0;
+        if (w > 0 && h > 0) {
+          const canvas = doc.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("no 2d context");
+          ctx.drawImage(imgEl, 0, 0, w, h);
+          return await canvasToPng(canvas);
+        }
+      }
+      throw new Error("cannot decode image");
+    };
+    const copyImage = async (url, cachedBlob) => {
+      try {
+        const clip = navApi()?.clipboard;
+        const Item = win?.ClipboardItem || globalThis.ClipboardItem;
+        if (typeof clip?.write !== "function" || typeof Item !== "function") {
+          throw new Error("no image clipboard");
+        }
+        let blob = null;
+        if (isEncryptedUploadUrl(url)) {
+          blob = cachedBlob || (typeof host?.getFile === "function" ? await host.getFile(url) : null);
+        } else {
+          const fetchFn = win?.fetch || globalThis.fetch;
+          if (typeof fetchFn === "function") {
+            try {
+              const res = await fetchFn(url, { mode: "cors" });
+              if (res?.ok) blob = await res.blob();
+            } catch {
+              blob = null;
+            }
+          }
+          if (!blob && typeof on.proxyImage === "function") {
+            blob = await on.proxyImage(url);
+          }
+          if (!blob && typeof fetchFn !== "function") throw new Error("no fetch");
+        }
+        if (!blob) throw new Error("no bytes");
+        const png = await toPngBlob(blob);
+        await clip.write([new Item({ "image/png": png })]);
+        on.toast?.("Copied image");
+        return true;
+      } catch {
+        on.toast?.("Could not copy this picture");
+        return false;
+      }
+    };
+    const renderFoot = (entry, record) => {
+      clearList(footOffs);
+      foot.replaceChildren();
+      const okRecord = record && typeof record === "object" && !record.failed ? record : null;
+      const rawPalette = Array.isArray(okRecord?.palette) ? okRecord.palette : [];
+      const hexes = [];
+      for (const p of rawPalette) {
+        const hex = typeof p === "string" ? p.trim() : typeof p?.hex === "string" ? p.hex.trim() : "";
+        if (hex && !hexes.includes(hex)) hexes.push(hex);
+        if (hexes.length >= 5) break;
+      }
+      if (hexes.length) {
+        const wrap = el("div", "pxd-ql__swatches", foot);
+        for (const hex of hexes) {
+          const sw = el("button", "pxd-ql__swatch", wrap);
+          sw.type = "button";
+          sw.style.background = hex;
+          sw.setAttribute("data-hex", hex);
+          sw.setAttribute("title", hex);
+          sw.setAttribute("aria-label", `Copy ${hex}`);
+          track(footOffs, sw, "click", (event) => {
+            event.stopPropagation?.();
+            void copyText(hex, `Copied ${hex}`);
+          });
+        }
+      }
+      const actions = el("div", "pxd-ql__actions", foot);
+      const text = typeof okRecord?.text === "string" && okRecord.text.trim() ? okRecord.text : "";
+      if (text) {
+        const textBtn = el("button", "pxd-btn pxd-ql__copy-text", actions, "Copy text");
+        textBtn.type = "button";
+        track(footOffs, textBtn, "click", (event) => {
+          event.stopPropagation?.();
+          void copyText(text, "Copied text");
+        });
+      }
+      if (typeof on.moreLike === "function" && !record?.failed) {
+        const likeBtn = el("button", "pxd-btn pxd-ql__more-like", actions, "More like this");
+        likeBtn.type = "button";
+        track(footOffs, likeBtn, "click", (event) => {
+          event.stopPropagation?.();
+          close();
+          on.moreLike(entry);
+        });
+      }
+      const imgBtn = el("button", "pxd-btn pxd-ql__copy-image", actions, "Copy image");
+      imgBtn.type = "button";
+      track(footOffs, imgBtn, "click", (event) => {
+        event.stopPropagation?.();
+        void copyImage(entry.url, entry.url === list[index]?.url ? loadedBlob : null);
+      });
+      if (pill) foot.append(pill);
+      const hasContent = foot.childElementCount > 0;
+      foot.hidden = !hasContent;
+      if (hasContent) foot.removeAttribute("hidden");
+      else foot.setAttribute("hidden", "");
+      keepFocusInside();
+    };
+    let fitted = true;
+    let inFallback = false;
+    let fallbackBox = null;
+    const isFitted = (state, img, stg) => Boolean(state && img && Math.abs(state.scale - fitScale(img, stg)) < 1e-4);
+    const clearFallback = () => {
+      inFallback = false;
+      if (fallbackBox) {
+        unmountRoots();
+        fallbackBox.remove();
+        fallbackBox = null;
+      }
+      stage.hidden = false;
+      stage.removeAttribute("hidden");
+    };
+    const itemForEntry = (entry) => (entry.uid === item.uid ? item : on.itemOf?.(entry.uid))
+      || { uid: entry.uid, kind: "image", type: "card", string: `![${entry.name}](${entry.url})`, content: [], target: { kind: "self", uid: entry.uid } };
+    const fallback = (entry) => {
+      if (!live) return;
+      inFallback = true;
+      const targetItem = itemForEntry(entry);
+      if (list.length <= 1) {
+        try { imageOff?.(); } catch { /* already closed */ }
+        imageOff = null;
+        stage.remove();
+        foot.remove();
+        pill?.remove();
+        dimsEl?.remove();
+        node?.classList.remove("pxd-quicklook--image");
+        if (node) {
+          current = targetItem;
+          fillRoam(body, targetItem);
+        }
+        return;
+      }
+      endDrag();
+      clearList(imgOffs);
+      clearList(footOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+      stage.classList.remove("pxd-ql__image--pan");
+      stage.replaceChildren();
+      stage.hidden = true;
+      stage.setAttribute("hidden", "");
+      dimsEl.textContent = "";
+      dimsEl.hidden = true;
+      dimsEl.setAttribute("hidden", "");
+      unmountRoots();
+      fallbackBox?.remove();
+      fallbackBox = el("div", "pxd-ql__fallback", body);
+      foot.replaceChildren();
+      if (pill) {
+        foot.append(pill);
+        foot.hidden = false;
+        foot.removeAttribute("hidden");
+      } else {
+        foot.hidden = true;
+        foot.setAttribute("hidden", "");
+      }
+      keepFocusInside();
+      if (node) {
+        current = targetItem;
+        fillRoam(fallbackBox, targetItem);
+      }
+    };
+    const show = (nextIndex) => {
+      index = nextIndex;
+      const mine = ++seq;
+      const entry = list[index];
+      current = itemForEntry(entry);
+      clearFallback();
+      endDrag();
+      clearList(imgOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+      fitted = true;
+      stage.classList.remove("pxd-ql__image--pan");
+      stage.replaceChildren();
+      titleEl.textContent = entry.name || "Image";
+      dimsEl.textContent = "";
+      dimsEl.hidden = true;
+      dimsEl.setAttribute("hidden", "");
+      updateRefs(entry);
+      paintPill();
+      renderFoot(entry, null);
+      if (typeof on.imageInfo === "function") {
+        Promise.resolve()
+          .then(() => on.imageInfo(entry.url))
+          .then((rec) => {
+            if (!live || mine !== seq || inFallback) return;
+            if (rec) renderFoot(entry, rec);
+          })
+          .catch(() => {});
+      }
+      const mountImg = (src) => {
+        if (!live || mine !== seq) return;
+        const img = doc.createElement("img");
+        img.className = "pxd-ql__img";
+        img.alt = entry.name || "";
+        img.draggable = false;
+        img.style.visibility = "hidden";
+        imgEl = img;
+        const onLoad = () => {
+          if (!live || mine !== seq) return;
+          const nw = Number(img.naturalWidth) || 0;
+          const nh = Number(img.naturalHeight) || 0;
+          const sz = stageSize();
+          if (nw > 0 && nh > 0) {
+            dimsEl.textContent = `${nw} \u00d7 ${nh}`;
+            dimsEl.hidden = false;
+            dimsEl.removeAttribute("hidden");
+            imgSize = { width: nw, height: nh };
+            viewState = fitView(imgSize, sz);
+            fitted = true;
+            applyTransform();
+          } else {
+            const rw = Number(img.clientWidth) || Number(img.getBoundingClientRect?.()?.width) || sz.width || 300;
+            const rh = Number(img.clientHeight) || Number(img.getBoundingClientRect?.()?.height) || sz.height || 150;
+            if (rw > 0 && rh > 0) {
+              img.style.width = `${rw}px`;
+              img.style.height = `${rh}px`;
+              imgSize = { width: rw, height: rh };
+              viewState = fitView(imgSize, sz);
+              fitted = true;
+              applyTransform();
+            }
+          }
+          img.style.visibility = "";
+        };
+        const onError = () => {
+          if (!live || mine !== seq) return;
+          fallback(entry);
+        };
+        track(imgOffs, img, "load", onLoad);
+        track(imgOffs, img, "error", onError);
+        img.src = src;
+        img.setAttribute("src", src);
+        stage.append(img);
+        if (img.complete && Number(img.naturalWidth) > 0 && Number(img.naturalHeight) > 0) onLoad();
+      };
+      if (isEncryptedUploadUrl(entry.url)) {
+        if (typeof host?.getFile !== "function") {
+          fallback(entry);
+          return;
+        }
+        Promise.resolve()
+          .then(() => host.getFile(entry.url))
+          .then((file) => {
+            if (!live || mine !== seq) return;
+            if (!file) { fallback(entry); return; }
+            const objUrl = urlApi()?.createObjectURL?.(file);
+            if (!objUrl) { fallback(entry); return; }
+            objectUrl = objUrl;
+            loadedBlob = file;
+            mountImg(objUrl);
+          })
+          .catch(() => {
+            if (!live || mine !== seq) return;
+            fallback(entry);
+          });
+      } else {
+        mountImg(entry.url);
+      }
+    };
+    const step = (delta) => {
+      const to = index + delta;
+      if (to < 0 || to >= list.length) return false;
+      show(to);
+      return true;
+    };
+
+    const pointerTarget = win || doc;
+    track(viewOffs, stage, "wheel", (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!viewState || !imgSize) return;
+      const sz = stageSize();
+      const factor = wheelZoomFactor(event.deltaY, Boolean(event.ctrlKey));
+      viewState = zoomAt(viewState, viewState.scale * factor, stagePoint(event), imgSize, sz);
+      fitted = isFitted(viewState, imgSize, sz);
+      applyTransform();
+    }, { passive: false });
+    track(viewOffs, stage, "dblclick", (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!viewState || !imgSize) return;
+      const sz = stageSize();
+      viewState = toggleFitActual(viewState, stagePoint(event), imgSize, sz);
+      fitted = isFitted(viewState, imgSize, sz);
+      applyTransform();
+    });
+    track(viewOffs, stage, "pointerdown", (event) => {
+      if (event.button != null && event.button !== 0) return;
+      if (!viewState || !imgSize || !canPan(viewState, imgSize, stageSize())) return;
+      event.preventDefault?.();
+      endDrag();
+      drag = { id: event.pointerId, lastX: Number(event.clientX) || 0, lastY: Number(event.clientY) || 0 };
+      stage.classList.add("pxd-ql__image--dragging");
+      track(dragOffs, pointerTarget, "pointermove", (moveEv) => {
+        if (!drag) return;
+        if (drag.id != null && moveEv.pointerId != null && moveEv.pointerId !== drag.id) return;
+        const cx = Number(moveEv.clientX) || 0;
+        const cy = Number(moveEv.clientY) || 0;
+        const dx = cx - drag.lastX;
+        const dy = cy - drag.lastY;
+        drag.lastX = cx;
+        drag.lastY = cy;
+        viewState = panBy(viewState, dx, dy, imgSize, stageSize());
+        applyTransform();
+      });
+      track(dragOffs, pointerTarget, "pointerup", endDrag);
+      track(dragOffs, pointerTarget, "pointercancel", endDrag);
+    });
+    if (pill) {
+      for (const [button, delta] of [[prev, -1], [next, 1]]) {
+        track(viewOffs, button, "click", (event) => { event.stopPropagation?.(); step(delta); });
+      }
+    }
+    const keyTarget = win || doc;
+    track(viewOffs, keyTarget, "keydown", (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isOutsideTextField(event, node)) return;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (list.length > 1) step(event.key === "ArrowLeft" ? -1 : 1);
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        return;
+      }
+      if (!viewState || !imgSize) return;
+      const sz = stageSize();
+      const mid = { x: sz.width / 2, y: sz.height / 2 };
+      if (event.key === "+" || event.key === "=") {
+        viewState = zoomAt(viewState, viewState.scale * KEY_ZOOM_STEP, mid, imgSize, sz);
+        fitted = isFitted(viewState, imgSize, sz);
+        applyTransform();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      } else if (event.key === "-" || event.key === "_") {
+        viewState = zoomAt(viewState, viewState.scale / KEY_ZOOM_STEP, mid, imgSize, sz);
+        fitted = isFitted(viewState, imgSize, sz);
+        applyTransform();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      } else if (event.key === "0") {
+        viewState = fitView(imgSize, sz);
+        fitted = true;
+        applyTransform();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
+    }, true);
+    if (win) {
+      track(viewOffs, win, "resize", () => {
+        if (!viewState || !imgSize) return;
+        const sz = stageSize();
+        viewState = resizeView(viewState, imgSize, sz, { fitted });
+        fitted = fitted || isFitted(viewState, imgSize, sz);
+        applyTransform();
+      });
+    }
+
+    imageOff = () => {
+      live = false;
+      endDrag();
+      clearList(imgOffs);
+      clearList(footOffs);
+      clearList(viewOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+    };
+
+    show(index);
+    return true;
+  };
+
+  const fill = (body, item, pic, headEls) => {
+    if (pic && fillImage(body, item, pic, headEls)) return;
     if (item.kind === "pdf" && fillPdf(body, item, () => { if (node && current === item) fillRoam(body, item); })) return;
     fillRoam(body, item);
   };
@@ -243,28 +875,62 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
   };
 
   const open = (item) => {
-    if (disposed || !item) return false;
+    if (disposed || !item || hasOpenRoamOverlay(doc)) return false;
     close();
+    prevFocus = doc?.activeElement || null;
     current = item;
     node = el("div", "pxd-quicklook pxd-chrome", root);
+    node.tabIndex = -1;
+    node.setAttribute("tabindex", "-1");
     node.setAttribute("role", "dialog");
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
     const head = el("div", "pxd-ql__head", node);
+    const pic = pictureOf(item, pictureResolver(host));
     let shown = "";
-    try { shown = item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
-    el("div", "pxd-ql__title", head, item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));
+    try { shown = !pic && item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
+    const titleEl = el("div", "pxd-ql__title", head, pic ? pic.name : item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));
+    const dimsEl = pic ? el("span", "pxd-ql__dims", head, "") : null;
+    if (dimsEl) { dimsEl.hidden = true; dimsEl.setAttribute("hidden", ""); }
     let refs = null;
     try { refs = on.getRefCount?.(item); } catch { refs = null; }
-    if (typeof refs === "number" && refs > 0) el("span", "pxd-ql__refs", head, String(refs));
+    const refsEl = typeof refs === "number" && refs > 0 ? el("span", "pxd-ql__refs", head, String(refs)) : null;
     const body = el("div", "pxd-ql__body", node);
-    fill(body, item);
+    fill(body, item, pic, { head, titleEl, dimsEl, refsEl });
     listen(doc, "pointerdown", (event) => {
       if (node && !node.contains(event.target)) close();
     }, true);
+    const scrollAreaOf = () => {
+      if (!node) return null;
+      const fallback = node.querySelector(".pxd-ql__fallback");
+      if (fallback) return fallback;
+      if (node.classList.contains("pxd-quicklook--image")) return null;
+      if (node.classList.contains("pxd-quicklook--pdf")) return node.querySelector(".pxd-ql__pdf");
+      return node.querySelector(".pxd-ql__body");
+    };
     listen(doc, "keydown", (event) => {
-      if (event.key === "Escape" && node) { event.preventDefault?.(); event.stopPropagation?.(); close(); }
+      if (!node) return;
+      if (event.key !== "Escape" && isOutsideTextField(event, node)) return;
+      if (event.key === "Escape") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        close();
+        return;
+      }
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        close();
+        return;
+      }
+      if (isSwallowedOverlayKey(event)) {
+        const area = scrollAreaOf();
+        if (area && !event.metaKey && !event.ctrlKey && !event.altKey) scrollOverlayArea(area, event);
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
     }, true);
+    focusEl(node);
     return true;
   };
 

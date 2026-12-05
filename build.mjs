@@ -35,7 +35,7 @@ const anydocWasmExternal = {
 const depotSwaps = {
   name: "depot-swaps",
   setup(build) {
-    build.onResolve({ filter: /\/(anydoc|device-ocr|build-flavor|lexicon-cache|piece-loader)\.js$/ }, async (args) => {
+    build.onResolve({ filter: /\/(anydoc|device-ocr|clip-web|image-vectors|build-flavor|lexicon-cache|piece-loader)\.js$/ }, async (args) => {
       if (!args.importer) return undefined;
       const importer = args.importer.split("\\").join("/");
       if (!importer.includes("/src/") || importer.includes("/src/host/depot/")) return undefined;
@@ -129,12 +129,13 @@ export async function bundleEntry({
 
 // lexicon.js and words-from-ctc.js are plain text helpers the parse engine shares (ocr-lines.js); they carry no models or runtime.
 const DEPOT_SHARED_OCR = /^src\/model\/ocr\/(?:lexicon|words-from-ctc)\.js$/;
-const DEPOT_FORBIDDEN = /^(?:src\/host\/(?:anydoc|device-ocr|ocr-web|ocr-web-worker|ocr-ort)\.js|src\/model\/ocr\/|assets\/anydoc\/)/;
+const DEPOT_FORBIDDEN = /^(?:src\/host\/(?:anydoc|device-ocr|ocr-web|ocr-web-worker|ocr-ort|clip-web|clip-web-worker|clip-ort|image-vectors)\.js|src\/model\/(?:ocr|clip)\/|assets\/(?:anydoc|clip)\/)/;
+const DEPOT_FORBIDDEN_TEXT = ["plexus-diagram-vectors"];
 
 // The Depot bundle must not carry the OCR or anydoc code. Checked on the real inputs: the
 // changelog text is bundled too, so a string search of extension.js would hit its words.
-export async function depotForbiddenInputs(rootDirectory = defaultRoot) {
-  const result = await esbuild({ ...bundleBuildOptions({ rootDirectory, metafile: true, depot: true }) });
+export async function depotForbiddenInputs(rootDirectory = defaultRoot, entryPoint = "src/extension.js") {
+  const result = await esbuild({ ...bundleBuildOptions({ rootDirectory, entryPoint, metafile: true, depot: true }) });
   return Object.keys(result.metafile.inputs).filter((path) => DEPOT_FORBIDDEN.test(path) && !DEPOT_SHARED_OCR.test(path));
 }
 
@@ -159,14 +160,17 @@ export async function readCss(rootDirectory = defaultRoot) {
   return parts.join("\n");
 }
 
-export async function syncChangelogText(rootDirectory = defaultRoot) {
+export async function syncChangelogText(rootDirectory = defaultRoot, { write = true } = {}) {
   const root = resolve(rootDirectory);
   const text = await readFile(resolve(root, "CHANGELOG.md"), "utf8");
   const out = `// Generated from CHANGELOG.md. build.mjs rewrites this file.\nexport const changelogText = () => ${JSON.stringify(text)};\n`;
-  const path = resolve(root, "src/changelog-text.js");
-  let prev = "";
-  try { prev = await readFile(path, "utf8"); } catch { /* first build */ }
-  if (prev !== out) await writeFile(path, out, "utf8");
+  if (write) {
+    const path = resolve(root, "src/changelog-text.js");
+    let prev = "";
+    try { prev = await readFile(path, "utf8"); } catch { /* first build */ }
+    if (prev !== out) await writeFile(path, out, "utf8");
+  }
+  return out;
 }
 
 // The OCR worker is fetched from Pages and started from a blob URL, so the extension carries its
@@ -199,19 +203,65 @@ export function ocrWorkerAssetSource(text) {
 
 const OCR_WORKER_ASSET = "src/model/ocr/worker-asset.js";
 
-export async function syncOcrWorkerAsset(rootDirectory = defaultRoot) {
+export async function syncOcrWorkerAsset(rootDirectory = defaultRoot, { write = true } = {}) {
   const text = await bundleOcrWorker(rootDirectory);
   const out = ocrWorkerAssetSource(text);
-  const path = resolve(rootDirectory, OCR_WORKER_ASSET);
-  let prev = "";
-  try { prev = await readFile(path, "utf8"); } catch { /* first build */ }
-  if (prev !== out) await writeFile(path, out, "utf8");
+  if (write) {
+    const path = resolve(rootDirectory, OCR_WORKER_ASSET);
+    let prev = "";
+    try { prev = await readFile(path, "utf8"); } catch { /* first build */ }
+    if (prev !== out) await writeFile(path, out, "utf8");
+  }
+  return text;
+}
+
+// The CLIP worker is fetched from Pages and started from a blob URL, so the extension carries its
+// SHA-256. The worker bundle does not import this file, so the hash is not circular.
+export async function bundleClipWorker(rootDirectory = defaultRoot) {
+  const result = await esbuild({
+    absWorkingDir: resolve(rootDirectory),
+    entryPoints: ["src/host/clip-web-worker.js"],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    target: ["es2020"],
+    outfile: "clip-worker.js",
+    minify: false,
+    legalComments: "none",
+    logLevel: "silent",
+    plugins: [rejectRemoteImports],
+  });
+  const output = result.outputFiles.find((file) => file.path.endsWith("clip-worker.js"));
+  if (!output) throw new Error("esbuild did not emit clip-worker.js");
+  return output.text;
+}
+
+export function clipWorkerAssetSource(text) {
+  const bytes = Buffer.from(text, "utf8");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return `// Generated from src/host/clip-web-worker.js. build.mjs rewrites this file.\nexport const CLIP_WORKER = ${JSON.stringify({ file: "clip-worker.js", sha256, bytes: bytes.length })};\n`;
+}
+
+const CLIP_WORKER_ASSET = "src/model/clip/worker-asset.js";
+
+export async function syncClipWorkerAsset(rootDirectory = defaultRoot, { write = true } = {}) {
+  const text = await bundleClipWorker(rootDirectory);
+  const out = clipWorkerAssetSource(text);
+  if (write) {
+    const path = resolve(rootDirectory, CLIP_WORKER_ASSET);
+    let prev = "";
+    try { prev = await readFile(path, "utf8"); } catch { /* first build */ }
+    if (prev !== out) await writeFile(path, out, "utf8");
+  }
   return text;
 }
 
 export async function renderArtifacts(rootDirectory = defaultRoot, options = {}) {
-  await syncChangelogText(rootDirectory);
-  const ocrWorker = await syncOcrWorkerAsset(rootDirectory);
+  const write = options.write !== false;
+  const changelogText = await syncChangelogText(rootDirectory, { write });
+  const ocrWorker = await syncOcrWorkerAsset(rootDirectory, { write });
+  const clipWorker = await syncClipWorkerAsset(rootDirectory, { write });
   const packageMetadata = JSON.parse(await readFile(resolve(rootDirectory, "package.json"), "utf8"));
   const banner = artifactBanner(packageMetadata.version);
   const forbidden = await depotForbiddenInputs(rootDirectory);
@@ -220,17 +270,23 @@ export async function renderArtifacts(rootDirectory = defaultRoot, options = {})
   const depot = await renderBundle({ rootDirectory, banner, depot: true });
   const evaled = DEPOT_EVAL.filter((pattern) => depot.javascript.includes(pattern));
   if (evaled.length) throw new Error(`Depot build contains ${evaled.join(", ")}`);
+  const leaked = DEPOT_FORBIDDEN_TEXT.filter((pattern) => depot.javascript.includes(pattern));
+  if (leaked.length) throw new Error(`Depot build contains ${leaked.join(", ")}`);
   return {
     javascript: pages.javascript,
     depotJavascript: depot.javascript,
     css: pages.css,
     depotCss: depot.css,
+    changelogText,
     ocrWorker,
+    ocrWorkerAsset: ocrWorkerAssetSource(ocrWorker),
+    clipWorker,
+    clipWorkerAsset: clipWorkerAssetSource(clipWorker),
   };
 }
 
 export async function build(rootDirectory = defaultRoot, options = {}) {
-  const { javascript, depotJavascript, css, depotCss, ocrWorker } = await renderArtifacts(rootDirectory, options);
+  const { javascript, depotJavascript, css, depotCss, ocrWorker, clipWorker } = await renderArtifacts(rootDirectory, options);
   const deployDir = resolve(rootDirectory, "deploy");
   await Promise.all([
     writeFile(resolve(rootDirectory, "extension.js"), depotJavascript, "utf8"),
@@ -249,6 +305,7 @@ export async function build(rootDirectory = defaultRoot, options = {}) {
   ]);
   await copyAnydocAssets(rootDirectory, deployDir);
   await publishOcrAssets(rootDirectory, deployDir, ocrWorker);
+  await publishClipAssets(deployDir, clipWorker);
   // Source lives outside deploy/ because this function deletes deploy/ first.
   await cp(resolve(rootDirectory, "tools", "cloud-relay"), resolve(deployDir, "cloud-relay"), { recursive: true });
   process.stdout.write(`Built extension.js, extension.css, and ${deployDir}\n`);
@@ -285,8 +342,14 @@ async function publishOcrAssets(rootDirectory, deployDir, ocrWorker) {
   await writeFile(outfile, ocrWorker, "utf8");
 }
 
+async function publishClipAssets(deployDir, clipWorker) {
+  const outfile = resolve(deployDir, "assets/clip/clip-worker.js");
+  await mkdir(dirname(outfile), { recursive: true });
+  await writeFile(outfile, clipWorker, "utf8");
+}
+
 export async function verifyGeneratedArtifacts(rootDirectory = defaultRoot) {
-  const expected = await renderArtifacts(rootDirectory);
+  const expected = await renderArtifacts(rootDirectory, { write: false });
   const comparisons = [
     ["extension.js", expected.depotJavascript],
     ["extension.css", expected.depotCss],
@@ -297,7 +360,11 @@ export async function verifyGeneratedArtifacts(rootDirectory = defaultRoot) {
     ["deploy/LICENSE", await readFile(resolve(rootDirectory, "LICENSE"), "utf8")],
     ["deploy/helper/install.sh", await readFile(resolve(rootDirectory, HELPER_INSTALLER), "utf8")],
     ["deploy/.nojekyll", ""],
+    ["src/changelog-text.js", expected.changelogText],
+    ["src/model/ocr/worker-asset.js", expected.ocrWorkerAsset],
+    ["src/model/clip/worker-asset.js", expected.clipWorkerAsset],
     ["deploy/assets/ocr/ocr-worker.js", expected.ocrWorker],
+    ["deploy/assets/clip/clip-worker.js", expected.clipWorker],
   ];
   const drift = [];
   for (const [filename, expectedContent] of comparisons) {

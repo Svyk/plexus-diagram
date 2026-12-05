@@ -153,7 +153,7 @@ An enhanced board keeps Roam's diagram controls and adds to them (the 1.3 native
 | Fold | Cmd/Ctrl+Alt+Enter folds or unfolds the selected cards |
 | Pin | Pin (context bar or menu) locks a card, section, or text in place |
 | Focus | F fades everything except the selection and its connections; Esc leaves |
-| Quick look | Q shows the selected card and its children in an overlay |
+| Quick look | Q shows the selected card and its children in an overlay. On a picture card it opens the picture viewer (see Pictures) |
 | Present | P steps through the sections in outline order (arrows or Space, Esc to exit) |
 | Mind map | M (Expand outline) on one note, block, or page card lays its children out as a mind map, up to 24 branches. The card menu has the same action |
 | Background | The Background button picks a pattern (dots, lines, grid, plain) and a tone for this board; Use as default saves it for every board. The Flat grey canvas replaces only the default pattern and tone, never a board's own |
@@ -329,6 +329,19 @@ Which one should I use?
 - It is a rough, photographed or handwritten scan, you will wait rather than pay, and it must stay on the Mac. Use High accuracy (local). Install with `--docling --vlm`. It is slower than the plain helper and needs about 8 GB of models.
 - It is a rough scan, a table the built-in parse missed, or a figure you want boxed. Use Cloud, LlamaParse. It is the main cloud read. Save a key in Engines (this device only). The route is a paired helper with the cloud engine, then your relay URL, then the hosted relay. Confirm in the outline before anything is sent. The sheet names LlamaParse, the region, the tier, the page count, and the estimate: pages × tier credits × $1.25/1000. Per 1,000 pages the tier is Fast $1.25, Cost-effective $3.75, Agentic $12.50, Agentic Plus $56.25. Agentic was 10 credits per page on 2026-10-09 without layout images. This read also asks LlamaParse to save layout images; whether that changes the credit count is not measured yet. A PDF longer than 10 pages defaults to this page. The same file with the same options is free if it was parsed in the last 48 hours.
 - You will not install a helper or a relay, and weaker tables are acceptable. Use Mistral OCR. Not live-tested yet (a workspace without billing returned 429 with 0 requests per minute). Save a Mistral key in Engines (this device only, never the graph). The browser calls Mistral directly. The confirm names Mistral OCR, the page count, and $4 / 1,000 pages, with the date that price was checked (2026-10-09). Outline → Read with Mistral OCR. LlamaParse stays first in that menu and stays the default.
+
+## Pictures
+
+The Add panel lists and searches the pictures in your graph, and a board has its own views for the pictures on it.
+
+| Do | How |
+|---|---|
+| Browse | In the Add panel's Search tab, tick only Image, or Figure for parsed PDF figures. Results show as a grid, newest first. The button beside More switches to a list. Show more adds 40. |
+| Search | Words match a picture's name and the text of its block and page. A colour swatch or a colour word filters by colour. `-word` leaves results out. `text:word` searches only text read inside pictures (Settings, Read text in images). With Search pictures by what they show on, words also match what a picture shows. |
+| Filter | Tag, days and every row under More narrow pictures too, including On this board and Not on any board. |
+| More like this | Hover a picture in the panel, right-click a picture card, or use the button in the viewer. Select 2 to 8 picture cards for More like these. Type `-word` to narrow the list. |
+| Gallery | More, Views, Gallery shows every picture on the board. Click a tile to open it in the viewer. Double-click to go to its card. |
+| Viewer | Q on a picture card. Scroll or pinch to zoom, drag to pan, double-click for fit or 100%, Left and Right step through the board's pictures. The footer has the picture's colours, any text read inside it, Copy image and More like this. |
 
 ## Office files and ebooks
 
@@ -573,7 +586,9 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | PDF parse | Footnotes | Inline places each note after the paragraph that cites it. End places every note after the insert. |
 | PDF parse | PDF footnotes | Extension writes each note under the page's #footnotes block and links it with an alias, the format of the Footnotes extension (it works without the extension). Plain keeps (N) in the text with the notes as lines. Off keeps the PDF's own marks. |
 | Image search | Index image colours | On. While the board search panel lists Image or Figure cards, Plexus reads each picture once, in the background, to find its main colours so you can search by colour. Nothing leaves this device. |
+| Image search | Read pictures other sites block | Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent. |
 | Image search | Read text in images | Pages install only (the Depot build has no such row). Off. On lets the board search find words inside pictures, using the in-browser reading models. It only runs when those models are already on this device, never downloads them, and reads at most a few dozen pictures per session. |
+| Image search | Search pictures by what they show | Pages install only (the Depot build has no such row). Off. Downloads about 75 MB once (a model from Hugging Face and its runtime from jsDelivr), and 45 MB more the first time you search with words. It runs on this device. Pictures and searches are not sent anywhere. |
 | Performance | speed-flags | Hidden. Not a panel row. A JSON object, parsed by parseSpeedFlags. |
 
 ## Privacy
@@ -586,17 +601,19 @@ Plexus reads and writes your graph through Roam's extension API. Opening a board
 
 Keys you save in Engines (LlamaParse, Mistral) and the Parse helper token stay in this browser and are never written to the graph or its settings.
 
-On an encrypted graph, Roam gives extensions the decrypted data in your browser, as it does for every Roam Depot extension. Plexus sends it nowhere except in the cases below. Ask AI about a figure sends text only on an encrypted graph.
+On an encrypted graph, Roam gives extensions the decrypted data in your browser, as it does for every Roam Depot extension. Plexus sends it nowhere except in the cases below. Ask AI about a figure sends text only on an encrypted graph. For an encrypted upload (a picture whose address ends in `.enc`), only its colours and size are kept on this device; text read from it and its thumbnail stay in memory for the session and are cleared when the extension unloads. When **Search pictures by what they show** is on, each picture's vector is stored in this browser's IndexedDB (`plexus-diagram-vectors`) and never leaves the device.
 
 Each request below happens only in the case named, and goes only to the address named.
 
 | Request | Goes to | When |
 |---|---|---|
 | Files in your graph | The file's own address, usually Roam's file storage | A PDF on the board is downloaded (by Plexus or Roam's PDF reader) when an open board shows it without a cover, to draw one (Settings, Prepare PDF covers in the background, on); when a PDF source pin scrolls into view, to draw its crop (Settings, Inline region crops, on); when you open the Add panel, to search the board's PDFs by name and text (no setting turns this off); and when you open it in Quick Look, flip its card, open it in the reading pane, parse it or read its tables; a file-link card when you choose Convert to cards; a picture once to index its colours while board search lists Image or Figure cards (Settings, Index image colours, on) |
+| Blocked pictures | Roam's own CORS proxy (`roamAlphaAPI.constants.corsAnywhereProxyUrl`), then the picture's host | Only when you turn on Settings, Read pictures other sites block (off by default), and a picture's host blocks direct reading. Only the picture's `http`/`https` address is sent so its colours and text can be indexed; Roam uploads, local files, and `data:`/`blob:` addresses are never sent |
 | Uploads to your graph | Roam's file storage, through Roam's own upload | Pasting or dropping an image; turning on or refreshing Keep a static picture; after a helper, High accuracy or cloud read (Settings, Keep reads in the graph, on); the first time you ask AI about a figure with a model that can see images (Settings, Send figure images to AI, on) |
 | Local parse helper | `http://127.0.0.1:48765` on this computer, or the address in Settings | Only once you install and pair the helper: Set up and Pair in Engines, opening Parse, and parsing or reading a scan. The PDF goes to the helper on this computer |
 | Document converter (Pages install only) | `svyk.github.io/plexus-diagram` (this extension's own site) | The first time you drop a Word, PowerPoint, Excel, OpenDocument, CSV or EPUB file, choose Convert to cards, or pick Alternative read. Plexus downloads the converter, checks it against a pinned hash and keeps it in this browser. Your file is not sent |
 | In-browser reading (beta) (Pages install only) | `cdn.jsdelivr.net` (onnxruntime-web) and `www.modelscope.cn` (PP-OCRv5 models), plus `svyk.github.io/plexus-diagram` | Only when you press Download in Engines, or Read text on a scanned page before the models are here. About 39 MB once, hash-checked and kept in this browser. Pages are read in the browser and not sent |
+| Search pictures by what they show (Pages install only) | `cdn.jsdelivr.net` (onnxruntime-web) and `huggingface.co` (MobileCLIP S0 models), plus `svyk.github.io/plexus-diagram` | Only after you turn on Settings, Search pictures by what they show (off by default). About 45 MB for the picture model (plus the WebAssembly/WebGPU runtime, about 75 MB total) once, and about 45 MB more for the text model the first time you search with words; every file is hash-checked and kept in this browser. Pictures and searches run on this device and are never sent |
 | LlamaParse | Your paired helper, your relay URL, or the hosted relay `plexus-cloud-relay.svyk.workers.dev`, then LlamaParse (US or EU) | Only after you save a LlamaParse key and confirm the cost sheet for one read. The PDF and your key go to LlamaParse for that read |
 | Mistral OCR | `api.mistral.ai` | Only after you save a Mistral key and confirm the cost sheet for one read. The PDF and your key go to Mistral |
 | Helper install | `svyk.github.io/plexus-diagram/helper/install.sh` | Only when you run the install command yourself in Terminal. High accuracy then downloads its page models on its first read, on your Mac |

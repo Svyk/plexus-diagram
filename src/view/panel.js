@@ -5,7 +5,8 @@
 import { askAiIcon } from "./ask-icon.js";
 import { closeInfoTab, infoTabList, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
 import { mountTimeline } from "./timeline.js";
-import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, libraryCard, libraryFilterActive, queryTerms } from "../model/library.js";
+import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
+import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
 import { mergeSemantic } from "../model/semantic.js";
@@ -18,6 +19,9 @@ import { timeAgo } from "../model/changes.js";
 import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normalizeSort, SORTS, sortLabel } from "../model/search-sort.js";
 import { minimapSvg } from "./minimap-svg.js";
 import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBrowse } from "../model/filter-browse.js";
+import { DEPOT_BUILD } from "../host/build-flavor.js";
+import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
+import { createPanelGrid } from "./panel-grid.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -26,9 +30,17 @@ const BROWSE_SORTS = new Set(["edited", "created", "oldest", "title"]);
 const LIMIT = 40;
 // Semantic search waits for a pause in typing; keyword results never wait for it.
 export const SEMANTIC_PAUSE_MS = 300;
+export const THUMB_PAUSE_MS = 600;
 export const SEMANTIC_HINT = "Turn on Roam's semantic search: Settings → Graph → Semantic search";
+export const IMAGE_VECTORS_HINT = "Search pictures by what they show: Settings → Plexus Diagram";
 
-export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width } = {}) {
+function knownSize(item) {
+  const w = Number(item?.w);
+  const h = Number(item?.h);
+  return w > 0 && h > 0 ? { w, h } : null;
+}
+
+export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width, encThumbs = null } = {}) {
   const listeners = [];
   const listen = (el, type, fn, opts) => {
     el.addEventListener(type, fn, opts);
@@ -68,13 +80,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   publishWidth(parseFloat(panel.style.width) || PANEL_WIDTH_DEFAULT);
   const resize = el("div", "pxd-panel__resize", panel);
   resize.title = "Resize";
+  let grid = null;
   for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "keydown", "keyup"]) {
     listen(panel, type, (event) => {
       // The fullscreen editor is a real Roam block. Its keys have to reach Roam (undo, indent).
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
-      if (type === "click") { trailClick(event); changedClick(event); searchClick(event); }
+      if (type === "click") { if (grid?.click(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
       else if (type === "pointerdown") trailPointerDown(event);
       else if (type === "keydown") { trailKey(event); contentsKey(event); }
@@ -94,6 +107,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const w = nextPanelWidth(resizing.w, resizing.x - event.clientX);
     panel.style.width = `${w}px`;
     publishWidth(w);
+    grid?.relayout();
   });
   listen(resize, "pointerup", (event) => {
     if (!resizing) return;
@@ -101,6 +115,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     resizing = null;
     panel.style.width = `${next}px`;
     publishWidth(next);
+    grid?.relayout();
     on.rememberWidth?.(next);
   });
   const head = el("div", "pxd-panel__head", panel);
@@ -229,6 +244,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   moreBtn.setAttribute("aria-label", "More filters");
   moreBtn.setAttribute("aria-haspopup", "true");
   moreBtn.setAttribute("aria-expanded", "false");
+  const gridBtn = el("button", "pxd-btn pxd-panel__grid-btn", filters);
+  gridBtn.type = "button";
+  gridBtn.style.display = "none";
+  gridBtn.setAttribute("aria-label", "Show as grid");
+  gridBtn.setAttribute("title", "Show as grid");
+  const gridIcon = el("span", "bp3-icon bp3-icon-grid-view", gridBtn);
+  gridIcon.setAttribute("aria-hidden", "true");
   const morePop = el("div", "pxd-panel__type-pop pxd-panel__more-pop", filters);
   morePop.style.display = "none";
   morePop.setAttribute("role", "group");
@@ -549,6 +571,234 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("title", title);
   };
 
+  // Encrypted graphs: show cached in-memory thumbnails for .enc uploads, otherwise decrypt via host.getFile
+  // (at most 3 in flight, in row order), make a thumbnail and drop the decrypted File.
+  // Every object URL is revoked when its row is removed or the panel closes; the thumbnail cache stays for the session.
+  const THUMB_DECRYPT_MAX = 3;
+  const thumbCache = encThumbs || sharedEncThumbs();
+  const thumbInflight = new Map();
+  const thumbQueue = [];
+  const rowThumbs = new Map();
+  let thumbActive = 0;
+  let thumbGen = 0;
+  let thumbPauseTimer = null;
+  let thumbPaused = false;
+  let panelDisposed = false;
+
+  const urlApi = () => {
+    const winUrl = doc?.defaultView?.URL;
+    if (typeof winUrl?.createObjectURL === "function") return winUrl;
+    return typeof globalThis.URL?.createObjectURL === "function" ? globalThis.URL : null;
+  };
+  const revokeUrl = (objectUrl) => {
+    if (!objectUrl) return;
+    try { urlApi()?.revokeObjectURL?.(objectUrl); } catch { /* gone */ }
+  };
+  const releaseRowThumb = (rowEl) => {
+    const entry = rowThumbs.get(rowEl);
+    if (!entry) return;
+    entry.disposed = true;
+    rowThumbs.delete(rowEl);
+    if (entry.objectUrl) {
+      revokeUrl(entry.objectUrl);
+      entry.objectUrl = "";
+    }
+    if (entry.img) {
+      entry.img.removeAttribute("src");
+      entry.img.style.visibility = "hidden";
+    }
+  };
+  const releaseContainerThumbs = (container) => {
+    if (!rowThumbs.size) return;
+    for (const rowEl of [...rowThumbs.keys()]) {
+      if (!container || !rowEl.parentNode || rowEl.parentNode === container || container.contains?.(rowEl)) releaseRowThumb(rowEl);
+    }
+  };
+  const clearThumbRows = () => {
+    thumbGen += 1;
+    thumbQueue.length = 0;
+    thumbPauseTimer?.();
+    thumbPauseTimer = null;
+    thumbPaused = false;
+    for (const rowEl of [...rowThumbs.keys()]) releaseRowThumb(rowEl);
+  };
+  const rowKeys = new WeakMap();
+  let shownLiteralKeys = null;
+  let shownImgSemKeys = [];
+  let shownImgSemMore = false;
+  let shownRoamSemKeys = [];
+  const sameKeys = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((k, i) => k === b[i]);
+  const cardRowKey = (r) => `card:${r?.kind || ""}:${r?.string || ""}:${r?.url || ""}`;
+  const semRowKey = (r) => `sem:${r?.kind || ""}:${r?.string || ""}:${r?.url || ""}`;
+  const partRowKey = (p) => `part:${p?.kind || ""}:${p?.sha256 || ""}:${p?.blockId || ""}:${p?.page || 0}`;
+  const pdfHitKey = (h) => `pdftext:${h?.url || h?.hash || ""}:${h?.page || 0}:${h?.snippet?.before || ""}:${h?.snippet?.hit || ""}`;
+  const paletteKey = (pal) => (Array.isArray(pal) ? pal.map((p) => (typeof p === "string" ? p : (p?.hex || ""))).join(",") : "");
+  const imgRowId = (img) => `img:${img?.key || img?.url || ""}:${img?.uid || ""}`;
+  const figRowId = (p) => `fig:${p?.key || ""}:${p?.sha256 || ""}:${p?.blockId || ""}:${p?.page || 0}`;
+  const imgSemRowId = (item) => (item?.kind === "figure" ? `imgsem-${figRowId(item)}` : `imgsem-${imgRowId(item)}`);
+  const imgRowKey = (img) => `${imgRowId(img)}:${Number(img?.w) || 0}x${Number(img?.h) || 0}:${paletteKey(img?.palette)}:${img?.failed ? 1 : 0}:${img?.snippet || ""}`;
+  const figRowKey = (p) => `${figRowId(p)}:${Number(p?.w) || 0}x${Number(p?.h) || 0}:${paletteKey(p?.palette)}:${p?.failed ? 1 : 0}:${p?.thumb ? 1 : 0}:${p?.text || ""}`;
+  const imgSemRowKey = (item) => (item?.kind === "figure" ? `imgsem-${figRowKey(item)}` : `imgsem-${imgRowKey(item)}`);
+  const removeResultNode = (node) => {
+    if (!node) return;
+    releaseRowThumb(node);
+    grid?.removeRow?.(node);
+    node.remove();
+  };
+  const tagRow = (node, key) => { if (node && key) rowKeys.set(node, key); return node; };
+  const restoreScrollAndActive = (prevScroll, prevActiveKey) => {
+    const sh = Number(results.scrollHeight);
+    const ch = Number(results.clientHeight);
+    const maxScroll = Number.isFinite(sh) && Number.isFinite(ch) && sh > 0 ? Math.max(0, sh - ch) : prevScroll;
+    results.scrollTop = Math.max(0, Math.min(prevScroll, maxScroll));
+    if (prevActiveKey) {
+      const match = [...results.querySelectorAll(".pxd-panel__row")].find((n) => rowKeys.get(n) === prevActiveKey) || null;
+      activeRow = match;
+      if (activeRow) {
+        activeRow.classList.add("pxd-panel__row--active");
+        activeRow.setAttribute("aria-selected", "true");
+      }
+    } else {
+      activeRow = null;
+    }
+  };
+  const swapRefreshStart = (oldNodes, makeFirst) => {
+    const first = makeFirst();
+    for (const n of oldNodes) {
+      releaseRowThumb(n);
+      n.remove();
+    }
+    grid?.clear();
+    return first;
+  };
+  const clearResults = () => {
+    shownLiteralKeys = null;
+    shownImgSemKeys = [];
+    shownImgSemMore = false;
+    shownRoamSemKeys = [];
+    grid?.clear();
+    releaseContainerThumbs(results);
+    results.replaceChildren();
+  };
+  const decryptAndThumb = async (rawUrl) => {
+    if (panelDisposed) return null;
+    const file = await Promise.resolve().then(() => host.getFile(rawUrl)).catch(() => null);
+    if (!file || panelDisposed) return null;
+    let thumb = null;
+    try {
+      if (typeof thumbCache?.make === "function" && typeof thumbCache?.set === "function") {
+        thumb = thumbCache.get?.(rawUrl) || await thumbCache.make(file);
+        if (panelDisposed) return null;
+        if (thumb) thumb = thumbCache.set(rawUrl, thumb) || thumb;
+      } else {
+        thumb = await thumbCache?.putFromSource?.(rawUrl, file);
+        if (panelDisposed) {
+          thumbCache?.delete?.(rawUrl);
+          return null;
+        }
+      }
+    } catch { thumb = null; }
+    if (panelDisposed) return null;
+    return thumb || file;
+  };
+  const pumpThumbQueue = () => {
+    if (panelDisposed || thumbPaused) return;
+    while (thumbActive < THUMB_DECRYPT_MAX && thumbQueue.length) {
+      const job = thumbQueue.shift();
+      if (job.isGone()) continue;
+      const cached = thumbCache?.get?.(job.url);
+      if (cached) {
+        job.apply(cached);
+        continue;
+      }
+      const existing = thumbInflight.get(job.url);
+      if (existing) {
+        existing.then((blob) => { if (!job.isGone()) job.apply(blob); });
+        continue;
+      }
+      thumbActive += 1;
+      const pending = decryptAndThumb(job.url);
+      thumbInflight.set(job.url, pending);
+      pending.then((blob) => {
+        if (thumbInflight.get(job.url) === pending) thumbInflight.delete(job.url);
+        thumbActive = Math.max(0, thumbActive - 1);
+        if (!job.isGone()) job.apply(blob);
+        pumpThumbQueue();
+      });
+    }
+  };
+  const pauseThumbs = () => {
+    thumbPaused = true;
+    thumbPauseTimer?.();
+    thumbPauseTimer = timers.later(() => {
+      thumbPauseTimer = null;
+      thumbPaused = false;
+      pumpThumbQueue();
+    }, THUMB_PAUSE_MS);
+  };
+  const loadEncryptedThumb = (rowEl, img, rawUrl) => {
+    img.dataset.encSrc = rawUrl;
+    img.setAttribute("data-enc-src", rawUrl);
+    delete img.dataset.encFailed;
+    img.removeAttribute?.("data-enc-failed");
+    img.style.visibility = "hidden";
+    const markFailed = () => {
+      img.dataset.encFailed = "1";
+      img.setAttribute?.("data-enc-failed", "1");
+      grid?.markBroken?.(rowEl);
+    };
+    const apiUrl = urlApi();
+    if (!apiUrl) { markFailed(); return; }
+    const gen = thumbGen;
+    const entry = { url: rawUrl, img, objectUrl: "", disposed: false };
+    rowThumbs.set(rowEl, entry);
+    const isGone = () => entry.disposed || gen !== thumbGen || (rowEl.isConnected === false && root.isConnected !== false);
+    const apply = (blob) => {
+      if (isGone()) return;
+      if (!blob) { markFailed(); return; }
+      let objectUrl = "";
+      try { objectUrl = apiUrl.createObjectURL(blob); } catch { markFailed(); return; }
+      if (!objectUrl) { markFailed(); return; }
+      if (isGone()) { revokeUrl(objectUrl); return; }
+      delete img.dataset.encFailed;
+      img.removeAttribute?.("data-enc-failed");
+      rowEl.classList.remove("pxd-panel__row--broken");
+      rowEl.removeAttribute?.("data-grid-name");
+      entry.objectUrl = objectUrl;
+      img.setAttribute("src", objectUrl);
+      img.style.visibility = "";
+    };
+    const cached = thumbCache?.get?.(rawUrl);
+    if (cached) {
+      apply(cached);
+      return;
+    }
+    const canDecrypt = host?.canGetFile?.() !== false && typeof host?.getFile === "function";
+    if (!canDecrypt) { markFailed(); return; }
+    thumbQueue.push({ url: rawUrl, isGone, apply });
+    pumpThumbQueue();
+  };
+  const restoreEncryptedThumbs = () => {
+    if (host?.graphEncrypted?.() !== true) return;
+    for (const img of results.querySelectorAll(".pxd-panel__thumb")) {
+      const rawUrl = img.dataset?.encSrc || img.getAttribute("data-enc-src") || "";
+      if (!rawUrl || img.getAttribute("src")) continue;
+      const rowEl = img.closest?.(".pxd-panel__row") || img.parentNode;
+      if (rowEl && !rowThumbs.has(rowEl) && !grid?.isTileDropped?.(rowEl)) loadEncryptedThumb(rowEl, img, rawUrl);
+    }
+  };
+  grid = createPanelGrid({
+    doc,
+    panel,
+    results,
+    toggleBtn: gridBtn,
+    toggleIcon: gridIcon,
+    loadEncryptedThumb,
+    releaseRowThumb,
+    getActiveRow: () => activeRow,
+    defaultWidth: PANEL_WIDTH_DEFAULT,
+  });
+
   const row = (parent, card) => {
     const { string, label, text, kind, url, thumb, palette, likeKey, likeName } = card;
     const r = el("div", "pxd-panel__row", parent);
@@ -558,6 +808,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("data-string", string);
     if (card.semantic) {
       r.classList.add("pxd-panel__row--sem");
+      if (card.imgSemantic) {
+        r.dataset.imgSem = "1";
+        r.setAttribute("data-img-sem", "1");
+      }
       const sem = el("span", "pxd-panel__sem", r, "≈");
       sem.setAttribute("title", "Found by meaning");
       sem.setAttribute("aria-label", "Found by meaning");
@@ -571,15 +825,18 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       paintPdf(r, card, queryTerms(input.value));
     }
     if (label && !thumb && !r.pxdCard) el("span", "pxd-panel__row-label", r, label);
+    let thumbImg = null;
     if (thumb) {
       r.classList.add("pxd-panel__row--image");
       const img = el("img", "pxd-panel__thumb", r);
-      img.setAttribute("src", thumb);
+      thumbImg = img;
       img.setAttribute("alt", "");
       img.setAttribute("loading", "lazy");
       img.setAttribute("decoding", "async");
       img.setAttribute("width", "40");
       img.setAttribute("height", "40");
+      if (host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb)) loadEncryptedThumb(r, img, thumb);
+      else img.setAttribute("src", thumb);
     }
     let shown = text;
     if (kind === "pdf" && url) {
@@ -589,8 +846,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // paintPdf drew the title column.
     } else if (thumb) {
       const col = el("span", "pxd-panel__row-col", r);
-      el("span", `pxd-panel__row-text pxd-panel__row-text--${kind || "page"}`, col, shown);
-      if (card.snippet) paintSnippet(el("span", "pxd-panel__row-text pxd-panel__row-snip", col), partSnippet(card.snippet, input.value));
+      const title = el("span", `pxd-panel__row-text pxd-panel__row-text--${kind || "page"}`, col);
+      title.append(shown);
+      if (card.count > 1) {
+        const badge = el("span", "pxd-panel__row-count", title, ` ×${card.count}`);
+        badge.setAttribute("title", `In ${card.count} blocks`);
+      }
+      if (card.snippet) {
+        const q = splitImageQuery(input.value);
+        const snipNeedle = [...q.words, ...q.textOnly].join(" ");
+        paintSnippet(el("span", "pxd-panel__row-text pxd-panel__row-snip", col), partSnippet(card.snippet, snipNeedle));
+      }
       if (label) el("span", "pxd-panel__row-label pxd-panel__row-sub", col, label);
     } else {
       el("span", `pxd-panel__row-text pxd-panel__row-text--${kind || "page"}`, r, shown);
@@ -605,20 +871,51 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       r.classList.add("pxd-panel__row--on");
       el("span", "pxd-panel__row-on", r, "on board");
     }
-    listenRow(r, "click", (event) => { event.stopPropagation(); on.addBeside?.(string); r.classList.add("pxd-panel__row--on"); });
+    const sizeNow = () => {
+      const known = knownSize(card);
+      if (known || !thumbImg || !url) return known;
+      if (thumbImg.getAttribute?.("src") !== url) return null;
+      const w = Number(thumbImg.naturalWidth);
+      const h = Number(thumbImg.naturalHeight);
+      return w > 0 && h > 0 ? { w, h } : null;
+    };
+    listenRow(r, "click", (event) => {
+      event.stopPropagation();
+      const size = sizeNow();
+      if (size) on.addBeside?.(string, size);
+      else on.addBeside?.(string);
+      r.classList.add("pxd-panel__row--on");
+    });
     listenRow(r, "dragstart", (event) => {
       try {
-        event.dataTransfer?.setData?.(CARD_MIME, string);
+        const size = sizeNow();
+        const cardPayload = size ? JSON.stringify({ string, w: size.w, h: size.h }) : string;
+        event.dataTransfer?.setData?.(CARD_MIME, cardPayload);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       } catch { /* stub */ }
     });
+    if (parent === results) {
+      if (thumbImg) {
+        const enc = host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb);
+        grid.addTile(r, {
+          img: thumbImg,
+          size: knownSize(card),
+          name: shown,
+          page: /^in\s+/i.test(String(label || "")) ? label : "",
+          snippet: card.snippet || "",
+          encUrl: enc ? thumb : "",
+        });
+      } else {
+        grid.noteOther(r);
+      }
+    }
     return r;
   };
 
   function pictureUrl(value) {
     const s = String(value || "");
-    return /^(https?:|blob:|file:|\/)/.test(s) ? s : "";
+    return /^(https?:|blob:|file:|\/|data:image\/)/.test(s) ? s : "";
   }
 
   function paintSnippet(node, snip) {
@@ -647,6 +944,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       img.setAttribute("loading", "lazy");
     }
     r.setAttribute("title", PDF_TEXT_OPEN_TIP);
+    if (parent === results) grid.noteOther(r);
     if (hit.pdfUid) {
       r.setAttribute("draggable", "true");
       r.draggable = true;
@@ -684,6 +982,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.setAttribute("data-part", part.blockId);
     r.dataset.kind = part.kind;
     const head = el("div", "pxd-panel__part-head", r);
+    if (part.semantic) {
+      r.classList.add("pxd-panel__row--sem");
+      r.dataset.imgSem = "1";
+      r.setAttribute("data-img-sem", "1");
+      const sem = el("span", "pxd-panel__sem", head, "≈");
+      sem.setAttribute("title", "Found by meaning");
+      sem.setAttribute("aria-label", "Found by meaning");
+    }
     el("span", `pxd-panel__badge pxd-panel__badge--${part.kind}`, head, PART_LABELS[part.kind] || part.kind);
     el("span", "pxd-panel__row-label", head, `p. ${part.page} · ${part.docTitle || "PDF"}`);
     const chip = el("button", "pxd-panel__page-chip", head, `p. ${part.page}`);
@@ -716,17 +1022,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const body = el("span", "pxd-panel__row-text pxd-panel__row-text--part", r);
     paintSnippet(body, partSnippet(part.text, needle));
     const shot = pictureUrl(part.thumb);
+    let thumbImg = null;
+    if (part.kind === "figure") r.classList.add("pxd-panel__row--image");
     if (shot) {
       const img = el("img", "pxd-panel__thumb", r);
+      thumbImg = img;
       img.setAttribute("src", shot);
       img.setAttribute("alt", "");
+      img.setAttribute("loading", "lazy");
+      img.setAttribute("decoding", "async");
     }
     paletteDots(r, part.palette);
-    if (part.kind === "figure") likeButton(head, part.key, `Figure p. ${part.page}`);
+    if (part.kind === "figure" && !part.failed) likeButton(head, part.key, `Figure p. ${part.page}`);
+    const figSize = part.kind === "figure" ? knownSize(part) : null;
     const payload = {
       sha256: part.sha256, engine: part.engine || "builtin", optsHash: part.optsHash || "", ids: [part.blockId],
       pdfUid: part.pdfUid || "", pdfBlockUid: part.pdfUid || "",
       kind: part.kind === "table" || part.kind === "figure" || part.kind === "formula" ? part.kind : "blocks",
+      ...(figSize ? figSize : {}),
     };
     const textHit = part.kind !== "figure";
     if (textHit) r.setAttribute("title", PDF_TEXT_OPEN_TIP);
@@ -750,6 +1063,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       } catch { /* stub */ }
     });
+    if (parent === results) {
+      if (part.kind === "figure") {
+        grid.addTile(r, {
+          img: thumbImg,
+          size: figSize,
+          name: part.page ? `Figure p. ${part.page}` : "Figure",
+          page: part.docTitle || "",
+          snippet: part.text || "",
+        });
+      } else {
+        grid.noteOther(r);
+      }
+    }
     return r;
   };
 
@@ -768,32 +1094,134 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     likeText.textContent = like ? `Like: ${like.name}` : "";
   };
   const imageName = (img) => {
+    if (typeof img?.name === "string" && img.name.trim()) return img.name.trim();
     const alt = /!\[([^\]]*)\]/.exec(String(img?.string ?? ""));
     return (alt && alt[1].trim()) || String(img?.pageTitle || "").trim() || "image";
   };
-  // Similarity mode: the source's palette against every indexed image and figure, nearest first.
-  const runSimilar = async (id) => {
-    const wantImages = checked.has("image");
-    const wantFigures = checked.has("figure");
-    if (!wantImages && !wantFigures) { el("div", "pxd-panel__empty", results, "Turn on Image or Figure to compare"); return; }
+  const imageRowCard = (img) => {
+    const base = libraryCard({ kind: "block", uid: img.uid, string: img.string, pageTitle: img.pageTitle });
+    const url = img.url || base.url || "";
+    const thumb = img.thumb || url || base.thumb || "";
+    const text = img.name || base.text;
+    const count = Number(img.count) > 1 ? Math.floor(Number(img.count)) : 0;
+    const size = knownSize(img);
+    return {
+      ...base,
+      kind: "image",
+      text,
+      ...(url ? { url } : {}),
+      ...(thumb ? { thumb } : {}),
+      ...(count > 1 ? { count } : {}),
+      ...(size ? size : {}),
+      ...(img.semantic ? { semantic: true, imgSemantic: true } : {}),
+      palette: img.palette,
+      ...(img.failed ? {} : { likeKey: img.key, likeName: imageName(img) }),
+      snippet: img.snippet,
+    };
+  };
+  // Similarity mode: the source's vector or palette against every indexed image and figure, nearest first.
+  const runSimilar = async (id, { refresh = false } = {}) => {
+    if (typeof on.searchImages !== "function") return;
+    const paintLikeEmpty = (key, msg) => {
+      const nextKeys = [key];
+      if (refresh && sameKeys(shownLiteralKeys, nextKeys)) return;
+      const oldNodes = refresh ? [...results.children] : null;
+      if (!refresh) {
+        clearResults();
+        activeRow = null;
+      } else {
+        shownImgSemKeys = [];
+        shownImgSemMore = false;
+        shownRoamSemKeys = [];
+      }
+      if (refresh && oldNodes?.length) swapRefreshStart(oldNodes, () => el("div", "pxd-panel__empty", results, msg));
+      else el("div", "pxd-panel__empty", results, msg);
+      shownLiteralKeys = nextKeys;
+    };
+    let wantImages = checked.has("image");
+    let wantFigures = checked.has("figure");
+    if (!wantImages && !wantFigures) {
+      if (like.fromBoard) {
+        wantImages = true;
+        wantFigures = true;
+      } else {
+        paintLikeEmpty("__like_types__", "Turn on Image or Figure to compare");
+        return;
+      }
+    }
+    const filter = readFilter();
+    const normFilter = normalizeLibraryFilter(filter);
+    const metaActive = metaFilterActive(filter);
+    const metaFilter = normalizeMetaFilter(filter);
+    const pdfOnlyFilter = metaFilter.parsed || metaFilter.highlights;
+    const exclude = splitImageQuery(filter.text).exclude;
+    const runImg = wantImages && !pdfOnlyFilter;
+    const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
+    const base = {
+      like: like.source !== undefined ? like.source : like.key,
+      images: runImg,
+      figures: runFig,
+      ...(like.fromBoard ? { fromBoard: true } : {}),
+    };
+    if (filter.pages && String(filter.pages).trim()) base.pages = filter.pages;
+    if (exclude.length) base.exclude = exclude;
+    const imgQuery = buildImageQuery(base, normFilter, metaFilter, filter);
+    if (metaFilter.parsed) imgQuery.parsed = true;
+    if (metaFilter.highlights) imgQuery.highlights = true;
+    const imgAc = typeof AbortController === "function" ? new AbortController() : null;
+    imgMeaningAbort = imgAc;
     let found = null;
-    try { found = await Promise.resolve(on.searchImages({ like: like.key, images: wantImages, figures: wantFigures }, LIMIT)); } catch { found = null; }
+    try { found = await Promise.resolve(on.searchImages(imgQuery, browseLimit, imgAc ? { signal: imgAc.signal } : undefined)); } catch { found = null; }
     if (id !== queryId || !like) return;
-    results.replaceChildren();
-    if (found?.similar === false) { el("div", "pxd-panel__empty", results, "This image has no colours yet. Try again in a moment"); return; }
+    if (found?.similar === false) {
+      paintLikeEmpty(
+        found.similarFailed ? "__like_failed__" : "__like_waiting__",
+        found.similarFailed ? "This picture can't be read" : "This image has no colours yet. Try again in a moment",
+      );
+      return;
+    }
     const images = Array.isArray(found?.images) ? found.images : [];
     const figures = Array.isArray(found?.figures) ? found.figures : [];
-    if (!images.length && !figures.length) { el("div", "pxd-panel__empty", results, "No similar images"); return; }
-    const draw = (item, figure) => {
-      if (figure) partRow(results, item, "");
-      else row(results, { ...libraryCard({ kind: "block", uid: item.uid, string: item.string, pageTitle: item.pageTitle }), palette: item.palette, likeKey: item.key, likeName: imageName(item) });
-    };
+    if (!images.length && !figures.length) { paintLikeEmpty("__like_none__", "No similar images"); return; }
     const order = Array.isArray(found?.order) ? found.order : null;
-    if (order) order.forEach((item) => draw(item, item.kind === "figure"));
-    else { images.forEach((i) => draw(i, false)); figures.forEach((f) => draw(f, true)); }
+    const items = order
+      ? order.map((item) => ({ item, figure: item.kind === "figure" }))
+      : [...images.map((item) => ({ item, figure: false })), ...figures.map((item) => ({ item, figure: true }))];
+    const hasMore = found?.more === true;
+    const nextKeys = [
+      ...items.map(({ item, figure }) => (figure ? figRowKey(item) : imgRowKey(item))),
+      ...(hasMore ? ["__more__"] : []),
+    ];
+    if (refresh && sameKeys(shownLiteralKeys, nextKeys)) return;
+    const prevScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
+    const prevActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
+    const oldNodes = refresh ? [...results.children] : null;
+    if (!refresh) {
+      clearResults();
+      activeRow = null;
+    } else {
+      shownImgSemKeys = [];
+      shownImgSemMore = false;
+      shownRoamSemKeys = [];
+    }
+    const draw = ({ item, figure }) => (figure
+      ? tagRow(partRow(results, item, ""), figRowId(item))
+      : tagRow(row(results, imageRowCard(item)), imgRowId(item)));
+    if (refresh && oldNodes?.length) {
+      grid?.clear();
+      draw(items[0]);
+      for (const n of oldNodes) { releaseRowThumb(n); n.remove(); }
+      for (let i = 1; i < items.length; i += 1) draw(items[i]);
+    } else {
+      items.forEach(draw);
+    }
+    shownLiteralKeys = nextKeys;
+    showMoreRow({ more: hasMore });
+    if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
   };
   const startLike = (key, name) => {
-    like = { key, name: String(name || "image").slice(0, 40) };
+    if (related) { related = null; paintRelated(); }
+    like = { key, source: key, name: String(name || "image").slice(0, 40), fromBoard: false };
     paintLike();
     searchNow();
   };
@@ -826,10 +1254,53 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (t === meaningBox) { try { on.saveMeaning?.(meaningBox.checked); } catch { /* storage */ } searchNow(); }
   };
 
-  const semanticRowsFor = (raw, filter, parsedUrls = null) => {
+  const cardExcluded = (r, exclude) => {
+    if (!exclude?.length || !r) return false;
+    let shown = r.text;
+    if (r.kind === "pdf" && r.url) {
+      try { shown = on.pdfTitle?.(r.url) || r.text; } catch { shown = r.text; }
+    }
+    const hay = [shown, r.text, r.string, r.title].filter(Boolean).join("\n").toLowerCase();
+    return exclude.some((ex) => hay.includes(ex));
+  };
+  const partExcluded = (p, exclude) => {
+    if (!exclude?.length || !p) return false;
+    const hay = [p.text, p.docTitle].filter(Boolean).join("\n").toLowerCase();
+    return exclude.some((ex) => hay.includes(ex));
+  };
+  const pdfHitExcluded = (hit, exclude) => {
+    if (!exclude?.length || !hit) return false;
+    const snip = hit.snippet ? `${hit.snippet.before || ""}${hit.snippet.hit || ""}${hit.snippet.after || ""}` : "";
+    const hay = [hit.title, hit.text, snip].filter(Boolean).join("\n").toLowerCase();
+    return exclude.some((ex) => hay.includes(ex));
+  };
+  const buildImageQuery = (base, normFilter, metaFilter, filter) => {
+    const out = { ...base };
+    if (normFilter.tag) out.tag = normFilter.tag;
+    if (normFilter.days) {
+      out.days = normFilter.days;
+      if (metaFilter.dayMode === "created") out.dayMode = "created";
+    }
+    if (filter.orphan === true) out.orphan = true;
+    if (metaFilter.createdBy) out.createdBy = metaFilter.createdBy;
+    if (metaFilter.editedBy) out.editedBy = metaFilter.editedBy;
+    if (metaFilter.refs) out.refs = true;
+    if (metaFilter.children) out.children = true;
+    if (metaFilter.under) out.under = metaFilter.under;
+    if (metaFilter.thisBoard) out.thisBoard = true;
+    if (metaFilter.parsed) out.parsed = true;
+    if (metaFilter.highlights) out.highlights = true;
+    return out;
+  };
+  const nonParsedMetaActive = (metaFilter) => Boolean(
+    metaFilter.createdBy || metaFilter.editedBy || metaFilter.refs || metaFilter.children
+    || metaFilter.under || metaFilter.thisBoard || metaFilter.highlights
+  );
+  const semanticRowsFor = (raw, filter, parsedUrls = null, exclude = null) => {
     try {
       const rows = host?.semanticRows?.(raw, filter, LIMIT, { sort, parsedUrls, pdfList: typeof on.pdfList === "function" ? on.pdfList : null })?.rows || [];
-      return filter.thisBoard === true ? rows.filter((c) => on.isOnBoard?.(c.string)) : rows;
+      const kept = filter.thisBoard === true ? rows.filter((c) => on.isOnBoard?.(c.string)) : rows;
+      return exclude?.length ? kept.filter((c) => !cardExcluded(c, exclude)) : kept;
     } catch { return []; }
   };
   const wantNames = (cards, opts) => {
@@ -837,25 +1308,163 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (pdfs.length) { try { on.wantPdfNames?.(pdfs, opts); } catch { /* host */ } }
   };
   // Semantic hits below the keyword rows, deduped against them, each marked ≈.
-  const paintSemantic = (id, cards, keywordCards) => {
-    if (id !== queryId) return;
-    for (const n of [...results.querySelectorAll(".pxd-panel__row--sem, .pxd-panel__sem-head")]) n.remove();
+  const paintSemantic = (id, cards, keywordCards, { refresh = false, restore = null } = {}) => {
+    if (id !== queryId || panel.style.display === "none" || tab !== "search") return;
     const extra = mergeSemantic(keywordCards, cards, LIMIT);
+    const nextKeys = extra.map(semRowKey);
     results.dataset.semCount = String(extra.length);
     results.setAttribute("data-sem-count", String(extra.length));
-    if (!extra.length) return;
-    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) n.remove();
+    if (refresh && sameKeys(shownRoamSemKeys, nextKeys)) return;
+    const liveScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
+    const prevScroll = restore && Number(restore.scroll) > liveScroll ? Number(restore.scroll) : liveScroll;
+    const liveActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
+    const prevActiveKey = liveActiveKey || (restore && !activeRow ? (restore.activeKey || "") : "");
+    const oldNodes = [...results.querySelectorAll(".pxd-panel__row--sem, .pxd-panel__sem-head")]
+      .filter((n) => !(n.dataset?.imgSem || n.getAttribute?.("data-img-sem")));
+    if (!extra.length) {
+      for (const n of oldNodes) removeResultNode(n);
+      shownRoamSemKeys = [];
+      if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
+      return;
+    }
     el("div", "pxd-panel__sem-head", results, "By meaning");
-    extra.forEach((c) => row(results, c));
+    extra.forEach((c) => tagRow(row(results, c), semRowKey(c)));
+    for (const n of oldNodes) removeResultNode(n);
+    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) {
+      if (n.classList?.contains?.("pxd-panel__hint")) continue;
+      n.remove();
+    }
+    shownRoamSemKeys = nextKeys;
+    if (refresh) {
+      restoreScrollAndActive(prevScroll, prevActiveKey);
+      if (restore) {
+        if (activeRow && prevActiveKey && rowKeys.get(activeRow) === prevActiveKey) restore.activeKey = "";
+        if ((Number(results.scrollTop) || 0) >= Number(restore.scroll || 0)) restore.scroll = 0;
+      }
+    }
     wantNames(extra, { front: true });
   };
+  let imgMeaningAbort = null;
+  let imgHintShown = false;
+  const paintImageMeaning = (id, items, needle, literalKeys, hadImgGroup, { refresh = false, restore = null } = {}) => {
+    if (id !== queryId || panel.style.display === "none" || tab !== "search") return;
+    const list = Array.isArray(items) ? items : (Array.isArray(items?.rows) ? items.rows : []);
+    const wantMore = Boolean(!Array.isArray(items) && items?.more === true);
+    const seen = new Set(literalKeys || []);
+    const fresh = [];
+    for (const item of list) {
+      const key = item?.key || item?.url || item?.blockId || "";
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      fresh.push(item);
+    }
+    const nextKeys = fresh.map(imgSemRowKey);
+    const nextIds = fresh.map(imgSemRowId);
+    const syncMeaningMore = () => {
+      if (wantMore) {
+        if (!results.querySelector(".pxd-panel__show-more")) {
+          showMoreRow({ more: true, imgMore: true, before: results.querySelector(".pxd-panel__sem-head") });
+        } else if (pendingScroll != null) {
+          results.scrollTop = pendingScroll;
+          pendingScroll = null;
+        }
+      } else {
+        for (const btn of [...results.querySelectorAll('.pxd-panel__show-more[data-img-more="1"]')]) btn.remove();
+        if (pendingScroll != null) {
+          results.scrollTop = pendingScroll;
+          pendingScroll = null;
+        }
+      }
+      shownImgSemMore = wantMore;
+    };
+    if (refresh && sameKeys(shownImgSemKeys, nextKeys) && shownImgSemMore === wantMore) {
+      if (pendingScroll != null) { results.scrollTop = pendingScroll; pendingScroll = null; }
+      return;
+    }
+    const liveScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
+    const prevScroll = restore && Number(restore.scroll) > liveScroll ? Number(restore.scroll) : liveScroll;
+    const liveActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
+    const prevActiveKey = liveActiveKey || (restore && !activeRow ? (restore.activeKey || "") : "");
+    const oldSem = [...results.querySelectorAll('[data-img-sem="1"]')];
+    if (!fresh.length) {
+      if (!oldSem.length) {
+        syncMeaningMore();
+        return;
+      }
+      for (const n of oldSem) removeResultNode(n);
+      const remainingImages = [...results.querySelectorAll(".pxd-panel__row--image")];
+      if (!remainingImages.length) {
+        for (const g of [...results.querySelectorAll(".pxd-panel__group")]) {
+          if (g.textContent === "Images") g.remove();
+        }
+      }
+      const nonSemRows = [...results.querySelectorAll(".pxd-panel__row")].filter((n) => !(n.dataset?.imgSem || n.getAttribute?.("data-img-sem")));
+      if (!nonSemRows.length) el("div", "pxd-panel__empty", results, "No matches");
+      shownImgSemKeys = [];
+      syncMeaningMore();
+      if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
+      return;
+    }
+    const anchor = results.querySelector(".pxd-panel__show-more, .pxd-panel__sem-head");
+    const place = (node) => {
+      if (anchor && anchor.parentNode === results) results.insertBefore(node, anchor);
+      return node;
+    };
+    const isPrefix = refresh && oldSem.length > 0 && nextKeys.length > shownImgSemKeys.length
+      && shownImgSemKeys.every((k, i) => nextKeys[i] === k);
+    if (isPrefix) {
+      for (let i = shownImgSemKeys.length; i < fresh.length; i += 1) {
+        const item = fresh[i];
+        const node = item.kind === "figure"
+          ? partRow(results, { ...item, semantic: true }, needle)
+          : row(results, imageRowCard({ ...item, semantic: true }));
+        tagRow(node, nextIds[i]);
+        place(node);
+      }
+      shownImgSemKeys = nextKeys;
+      syncMeaningMore();
+      restoreScrollAndActive(prevScroll, prevActiveKey);
+      if (restore) {
+        if (activeRow && prevActiveKey && rowKeys.get(activeRow) === prevActiveKey) restore.activeKey = "";
+        if ((Number(results.scrollTop) || 0) >= Number(restore.scroll || 0)) restore.scroll = 0;
+      }
+      return;
+    }
+    const hasImgHeader = hadImgGroup || [...results.querySelectorAll(".pxd-panel__group")].some((g) => g.textContent === "Images");
+    if (!hasImgHeader) {
+      const head = el("div", "pxd-panel__group", results, "Images");
+      place(head);
+    }
+    for (let i = 0; i < fresh.length; i += 1) {
+      const item = fresh[i];
+      const node = item.kind === "figure"
+        ? partRow(results, { ...item, semantic: true }, needle)
+        : row(results, imageRowCard({ ...item, semantic: true }));
+      tagRow(node, nextIds[i]);
+      place(node);
+    }
+    for (const n of oldSem) removeResultNode(n);
+    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) {
+      if (n.classList?.contains?.("pxd-panel__hint")) continue;
+      n.remove();
+    }
+    shownImgSemKeys = nextKeys;
+    syncMeaningMore();
+    if (refresh) {
+      restoreScrollAndActive(prevScroll, prevActiveKey);
+      if (restore) {
+        if (activeRow && prevActiveKey && rowKeys.get(activeRow) === prevActiveKey) restore.activeKey = "";
+        if ((Number(results.scrollTop) || 0) >= Number(restore.scroll || 0)) restore.scroll = 0;
+      }
+    }
+  };
   // Parsed PDFs / PDFs with highlights apply to Meaning rows too: the host keeps only the PDF rows that pass.
-  const scheduleSemantic = (id, filter, keywordCards, parsedUrls = null) => {
+  const scheduleSemantic = (id, filter, keywordCards, parsedUrls = null, { exclude = null, refresh = false, restore = null } = {}) => {
     const text = String(filter.text || "").trim();
     const sem = on.semantic;
     if (!text || !meaningBox.checked || !semanticOn() || typeof host?.semanticRows !== "function" || typeof sem?.search !== "function") return;
     const cached = sem.peek?.(text);
-    if (cached) paintSemantic(id, semanticRowsFor(cached.data, filter, parsedUrls), keywordCards);
+    if (cached) paintSemantic(id, semanticRowsFor(cached.data, filter, parsedUrls, exclude), keywordCards, { refresh, restore });
     if (cached && !cached.stale) return;
     const wait = Math.max(0, SEMANTIC_PAUSE_MS - (Date.now() - lastInputAt));
     semTimer = timers.later(async () => {
@@ -864,17 +1473,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const t0 = Date.now();
       let raw = [];
       try {
-        raw = await sem.search(text, { onFresh: (data) => paintSemantic(id, semanticRowsFor(data, filter, parsedUrls), keywordCards) });
+        raw = await sem.search(text, { onFresh: (data) => paintSemantic(id, semanticRowsFor(data, filter, parsedUrls, exclude), keywordCards, { refresh, restore }) });
       } catch { raw = []; }
       if (id !== queryId) return;
       results.dataset.semMs = String(Date.now() - t0);
       results.setAttribute("data-sem-ms", String(Date.now() - t0));
-      paintSemantic(id, semanticRowsFor(raw, filter, parsedUrls), keywordCards);
+      paintSemantic(id, semanticRowsFor(raw, filter, parsedUrls, exclude), keywordCards, { refresh, restore });
     }, wait);
   };
   // "Find related": semantic search on a card's text, nothing typed.
   const runRelated = async (id) => {
-    results.replaceChildren();
+    clearResults();
     if (!semanticOn()) { el("div", "pxd-panel__empty pxd-panel__hint", results, SEMANTIC_HINT); return; }
     el("div", "pxd-panel__empty", results, "Finding related notes…");
     let raw = [];
@@ -884,7 +1493,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     results.dataset.semMs = String(Date.now() - t0);
     results.setAttribute("data-sem-ms", String(Date.now() - t0));
     const cards = semanticRowsFor(raw, { ...readFilter(), text: "" }).filter((c) => !related.exclude || c.string !== related.exclude);
-    results.replaceChildren();
+    clearResults();
     if (!cards.length) { el("div", "pxd-panel__empty", results, "No related notes"); return; }
     cards.forEach((c) => row(results, { ...c, semantic: false }));
     wantNames(cards, { front: true });
@@ -894,18 +1503,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let browseLimit = LIMIT;
   let pendingScroll = null;
   const showMoreRow = (pack) => {
-    if (pendingScroll != null) { results.scrollTop = pendingScroll; pendingScroll = null; }
+    const keepPending = pack?.keepPendingScroll === true;
+    if (pendingScroll != null && !keepPending) { results.scrollTop = pendingScroll; pendingScroll = null; }
     if (pack?.more !== true) return;
     const b = el("button", "pxd-btn pxd-panel__show-more", results, "Show more");
     b.type = "button";
+    if (pack.imgMore) {
+      b.dataset.imgMore = "1";
+      b.setAttribute("data-img-more", "1");
+    }
+    if (pack.before && pack.before.parentNode === results) results.insertBefore(b, pack.before);
     listenRow(b, "click", (event) => {
       event.stopPropagation();
       browseLimit += LIMIT;
       void runSearch({ quiet: true, more: true });
     });
   };
-  const runSearch = async ({ quiet = false, more = false } = {}) => {
-    if (!more) browseLimit = LIMIT;
+  const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
+    if (!more && !refresh) browseLimit = LIMIT;
     pendingScroll = more ? results.scrollTop : null;
     const filter = readFilter();
     paintMore();
@@ -914,51 +1529,85 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (results.dataset.browse) { delete results.dataset.browse; results.removeAttribute?.("data-browse"); }
     semTimer?.();
     semTimer = null;
-    if (!quiet || like || related) results.replaceChildren();
-    if (like) { await runSimilar(id); return; }
+    try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
+    imgMeaningAbort = null;
+    if ((!quiet && !refresh) || (like && !more && !refresh) || related) clearResults();
+    if (like) { await runSimilar(id, { refresh }); return; }
     if (related) { await runRelated(id); return; }
-    if (checked.size === 0) { results.replaceChildren(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
+    if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
+    const hasPages = Boolean(String(filter.pages || "").trim());
     // Browse lists pages by time or title only; "Most linked" and the like would need every page's numbers.
-    if (!libraryFilterActive(filter) && !metaFilterActive(filter) && BROWSE_SORTS.has(sort) && typeof host?.browse === "function") {
+    if (!libraryFilterActive(filter) && !metaFilterActive(filter) && !hasPages && BROWSE_SORTS.has(sort) && typeof host?.browse === "function") {
       let found = null;
       try { found = await Promise.resolve(host.browse(sort, LIMIT)); } catch { found = null; }
       if (id !== queryId) return;
-      results.replaceChildren();
+      clearResults();
       const list = Array.isArray(found?.rows) ? found.rows : [];
       if (!list.length) el("div", "pxd-panel__empty", results, "No pages");
-      list.forEach((r) => row(results, r));
+      list.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
       return;
     }
     // Empty box + filters: the filters browse the graph themselves (filter-browse.js).
-    if (wantsFilterBrowse(filter) && typeof host?.filterBrowse === "function") { await runFilterBrowse(id, filter, started); return; }
-    if (!libraryFilterActive(filter)) {
-      results.replaceChildren();
+    if (wantsFilterBrowse(filter) && typeof host?.filterBrowse === "function") { await runFilterBrowse(id, filter, started, { refresh }); return; }
+    if (!libraryFilterActive(filter) && !hasPages) {
+      clearResults();
       if (on.semantic && !semanticOn()) el("div", "pxd-panel__empty pxd-panel__hint", results, SEMANTIC_HINT);
       return;
     }
     let pack = null;
+    const libActive = libraryFilterActive(filter);
+    const normFilter = normalizeLibraryFilter(filter);
+    const metaActive = metaFilterActive(filter);
+    const metaFilter = normalizeMetaFilter(filter);
+    const pdfOnlyFilter = metaFilter.parsed || metaFilter.highlights;
+    const needle = String(filter.text || "").trim();
+    const parsedQuery = splitImageQuery(needle);
+    const exclude = parsedQuery.exclude;
+    const otherNeedle = positiveSearchText(needle);
+    const textOnlyQuery = parsedQuery.textOnly.length > 0 && !otherNeedle;
     const wantImages = typeof on.searchImages === "function" && checked.has("image");
     const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
-    const hostFilter = wantImages ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") } : filter;
+    // A saved filter of only "pdf" checks no part type, so the old gate never asked for page text.
+    // PDF on, with no part type picked, searches the text parts. Figures stay on the image path.
+    const textPartKinds = PARSE_PART_TYPES.filter((t) => t !== "figure");
+    const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
+    const allOn = checked.size === ALL_TYPES.length;
+    const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
+    const bodySearch = !textOnlyQuery && Boolean(otherNeedle) && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    let pdfHits = [];
+    if (bodySearch && wantPdfBody && typeof on.searchPdfText === "function") {
+      try {
+        const got = on.searchPdfText({ text: otherNeedle, pages: filter.pages }, LIMIT);
+        if (Array.isArray(got)) pdfHits = got;
+      } catch { pdfHits = []; }
+    }
+    const useImageSearch = wantImages && !pdfOnlyFilter && (libActive || !hasPages);
+    const stripImageFromHost = wantImages;
+    const hostTypes = stripImageFromHost ? ALL_TYPES.filter((t) => checked.has(t) && t !== "image") : filter.types;
+    const hostFilter = { ...filter, text: otherNeedle, types: hostTypes };
     try {
-      if (wantImages && !hostFilter.types.length) {
+      if (textOnlyQuery || (!libActive && hasPages) || (stripImageFromHost && !hostFilter.types.length)) {
         pack = { rows: [], queries: [] };
       } else if (typeof host?.librarySearch === "function") {
         pack = await Promise.resolve(host.librarySearch(hostFilter, browseLimit, { pdfMatch: on.pdfMatch, pdfList: on.pdfList, sort }));
       } else {
-        const q = String(filter.text || "").trim();
-        if (!q) return;
-        const [pages, blocks] = await Promise.all([
-          Promise.resolve(host?.searchPages?.(q, LIMIT) || []),
-          Promise.resolve(host?.searchBlocks?.(q, LIMIT) || []),
-        ]);
-        pack = {
-          rows: [
-            ...(pages || []).map((p) => ({ string: `[[${p.title}]]`, text: p.title, kind: "page", label: "page" })),
-            ...(blocks || []).map((b) => libraryCard({ kind: "block", uid: b.uid, string: b.string || "", pageTitle: b.pageTitle })),
-          ].slice(0, LIMIT),
-          queries: [],
-        };
+        const q = otherNeedle;
+        if (!q) {
+          if (!needle) return;
+          pack = { rows: [], queries: [] };
+        } else {
+          const [pages, blocks] = await Promise.all([
+            Promise.resolve(host?.searchPages?.(q, LIMIT) || []),
+            Promise.resolve(host?.searchBlocks?.(q, LIMIT) || []),
+          ]);
+          pack = {
+            rows: [
+              ...(pages || []).map((p) => ({ string: `[[${p.title}]]`, text: p.title, kind: "page", label: "page" })),
+              ...(blocks || []).map((b) => libraryCard({ kind: "block", uid: b.uid, string: b.string || "", pageTitle: b.pageTitle })),
+            ].slice(0, LIMIT),
+            queries: [],
+          };
+        }
       }
     } catch { /* search failed; show nothing */ }
     if (id !== queryId) return;
@@ -989,34 +1638,27 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const ok = new Set(pdfs.filter((_, i) => keep[i]));
       rows = rows.filter((r) => ok.has(r));
     }
+    if (exclude.length) rows = rows.filter((r) => !cardExcluded(r, exclude));
     let parts = [];
-    const needle = String(filter.text || "").trim();
-    // A saved filter of only "pdf" checks no part type, so the old gate never asked for page text.
-    // PDF on, with no part type picked, searches the text parts. Figures stay on the image path.
-    const textPartKinds = PARSE_PART_TYPES.filter((t) => t !== "figure");
-    const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
-    const allOn = checked.size === ALL_TYPES.length;
-    const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
-    const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && needle ? textPartKinds : []));
-    if (typeof on.searchParts === "function" && wantPdfBody
-      && (needle || kinds.length) && !filter.tag && !filter.days && filter.orphan !== true && !metaFilterActive(filter)) {
+    const figAllowed = !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
+    const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && (otherNeedle || hasPages) ? textPartKinds : []));
+    if (!textOnlyQuery && typeof on.searchParts === "function" && wantPdfBody
+      && (otherNeedle || kinds.length || hasPages) && figAllowed) {
       const t0 = Date.now();
-      try { parts = (await Promise.resolve(on.searchParts({ text: needle, kinds, pages: filter.pages }, LIMIT))) || []; } catch { parts = []; }
+      try { parts = (await Promise.resolve(on.searchParts({ text: otherNeedle, kinds, pages: filter.pages }, LIMIT))) || []; } catch { parts = []; }
       if (id !== queryId) return;
       results.dataset.partsMs = String(Date.now() - t0);
     }
+    if (exclude.length) parts = parts.filter((p) => !partExcluded(p, exclude));
     let found = { images: [], figures: [] };
-    const bodySearch = Boolean(needle) && !filter.tag && !filter.days && filter.orphan !== true && !metaFilterActive(filter);
-    if ((wantImages || wantFigures) && (needle || filter.types.length) && !filter.tag && !filter.days && filter.orphan !== true && !metaFilterActive(filter)) {
-      try { found = (await Promise.resolve(on.searchImages({ text: needle, images: wantImages, figures: wantFigures, pages: filter.pages }, LIMIT))) || found; } catch { /* keep none */ }
+    const runImg = useImageSearch;
+    const runFig = wantFigures && figAllowed;
+    if ((runImg || runFig) && (needle || hasPages || filter.types.length || normFilter.tag || normFilter.days || filter.orphan === true || metaActive)) {
+      const imgQuery = buildImageQuery({ text: needle, images: runImg, figures: runFig, pages: filter.pages }, normFilter, metaFilter, filter);
+      const imgAc = typeof AbortController === "function" ? new AbortController() : null;
+      imgMeaningAbort = imgAc;
+      try { found = (await Promise.resolve(on.searchImages(imgQuery, browseLimit, imgAc ? { signal: imgAc.signal } : undefined))) || found; } catch { /* keep none */ }
       if (id !== queryId) return;
-    }
-    let pdfHits = [];
-    if (bodySearch && wantPdfBody && typeof on.searchPdfText === "function") {
-      try {
-        const got = on.searchPdfText({ text: needle, pages: filter.pages }, LIMIT);
-        if (Array.isArray(got)) pdfHits = got;
-      } catch { pdfHits = []; }
     }
     const covered = new Set();
     for (const part of parts) {
@@ -1027,6 +1669,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     pdfHits = pdfHits.filter((hit) => {
       if (!hit) return false;
+      if (exclude.length && pdfHitExcluded(hit, exclude)) return false;
       const page = Number(hit.page) || 0;
       if (hit.url && covered.has(`${hit.url}\n${page}`)) return false;
       if (hit.hash && covered.has(`${hit.hash}\n${page}`)) return false;
@@ -1037,32 +1680,98 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const textParts = [];
     const figureParts = [];
     for (const part of parts) (part?.kind === "figure" ? figureParts : textParts).push(part);
-    results.replaceChildren();
-    activeRow = null;
+    const hasImgRows = Boolean(images.length || figureParts.length || figures.length);
+    const literalImgKeys = new Set();
+    images.forEach((img) => { if (img?.key || img?.url) literalImgKeys.add(img.key || img.url); });
+    figureParts.forEach((part) => { if (part?.key || part?.blockId) literalImgKeys.add(part.key || part.blockId); });
+    figures.forEach((part) => { if (part?.key || part?.blockId) literalImgKeys.add(part.key || part.blockId); });
+    const hasMore = pack?.more === true || found?.more === true;
+    const nextLiteralKeys = [
+      ...rows.map(cardRowKey),
+      ...textParts.map(partRowKey),
+      ...pdfHits.map(pdfHitKey),
+      ...images.map(imgRowKey),
+      ...figureParts.map(figRowKey),
+      ...figures.map(figRowKey),
+      ...(hasMore ? ["__more__"] : []),
+    ];
+    const partNeedle = otherNeedle || needle;
+    const figNeedle = [...parsedQuery.words, ...parsedQuery.textOnly].join(" ") || needle;
+    const semFilter = { ...filter, text: otherNeedle };
+    const handleMeaning = (restore = null) => {
+      if (found?.meaning && typeof found.meaning.then === "function") {
+        Promise.resolve(found.meaning).then((extra) => {
+          if (id !== queryId) return;
+          paintImageMeaning(id, extra, figNeedle, literalImgKeys, hasImgRows, { refresh, restore });
+        }, () => {});
+      } else if (refresh && shownImgSemKeys.length) {
+        paintImageMeaning(id, [], figNeedle, literalImgKeys, hasImgRows, { refresh: true, restore });
+      }
+    };
+    if (refresh && sameKeys(shownLiteralKeys, nextLiteralKeys)) {
+      if (!textOnlyQuery) scheduleSemantic(id, semFilter, rows, parsedUrls, { exclude, refresh: true });
+      handleMeaning();
+      return;
+    }
+    const prevScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
+    const prevActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
+    const hadImgHint = refresh && Boolean(results.querySelector(".pxd-panel__img-hint"));
+    const oldNodes = refresh ? [...results.children] : null;
+    if (!refresh) {
+      clearResults();
+      activeRow = null;
+    } else {
+      shownImgSemKeys = [];
+      shownImgSemMore = false;
+      shownRoamSemKeys = [];
+    }
     const anyHit = rows.length || textParts.length || pdfHits.length || images.length || figureParts.length || figures.length;
-    if (!anyHit) el("div", "pxd-panel__empty", results, "No matches");
     const group = (title) => el("div", "pxd-panel__group", results, title);
+    let swapped = !refresh || !oldNodes?.length;
+    const startWith = (makeFirst) => {
+      if (swapped) return makeFirst();
+      swapped = true;
+      return swapRefreshStart(oldNodes, makeFirst);
+    };
+    if (!anyHit) startWith(() => el("div", "pxd-panel__empty", results, "No matches"));
     if (rows.length) {
-      group("Cards");
-      rows.forEach((r) => row(results, r));
+      startWith(() => group("Cards"));
+      rows.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
     }
     if (textParts.length || pdfHits.length) {
-      group("PDF text");
-      textParts.forEach((part) => partRow(results, part, needle));
-      pdfHits.forEach((hit) => pdfTextRow(results, hit));
+      startWith(() => group("PDF text"));
+      textParts.forEach((part) => tagRow(partRow(results, part, partNeedle), partRowKey(part)));
+      pdfHits.forEach((hit) => tagRow(pdfTextRow(results, hit), pdfHitKey(hit)));
     }
-    if (images.length || figureParts.length || figures.length) {
-      group("Images");
-      images.forEach((img) => row(results, { ...libraryCard({ kind: "block", uid: img.uid, string: img.string, pageTitle: img.pageTitle }), palette: img.palette, likeKey: img.key, likeName: imageName(img), snippet: img.snippet }));
-      figureParts.forEach((part) => partRow(results, part, needle));
-      figures.forEach((part) => partRow(results, part, needle));
+    if (hasImgRows) {
+      startWith(() => group("Images"));
+      images.forEach((img) => tagRow(row(results, imageRowCard(img)), imgRowId(img)));
+      figureParts.forEach((part) => tagRow(partRow(results, part, figNeedle), figRowId(part)));
+      figures.forEach((part) => tagRow(partRow(results, part, figNeedle), figRowId(part)));
+      if (!DEPOT_BUILD && (!imgHintShown || hadImgHint) && typeof on.imageVectorsOn === "function" && !on.imageVectorsOn()
+        && parsedQuery.words.length > 0) {
+        imgHintShown = true;
+        el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__img-hint", results, IMAGE_VECTORS_HINT);
+      }
     }
-    showMoreRow(pack);
+    shownLiteralKeys = nextLiteralKeys;
+    const waitMeaningScroll = Boolean(pendingScroll != null && !anyHit && found?.meaning && typeof found.meaning.then === "function");
+    showMoreRow({ more: hasMore, keepPendingScroll: waitMeaningScroll });
+    let pendingRestore = null;
+    if (refresh) {
+      restoreScrollAndActive(prevScroll, prevActiveKey);
+      const scrollShort = (Number(results.scrollTop) || 0) < prevScroll;
+      const missingActive = Boolean(prevActiveKey) && !activeRow;
+      if (scrollShort || missingActive) {
+        pendingRestore = { scroll: scrollShort ? prevScroll : 0, activeKey: missingActive ? prevActiveKey : "" };
+      }
+    }
     results.dataset.paintMs = String(Date.now() - started);
     results.setAttribute("data-paint-ms", String(Date.now() - started));
     // The whole PDF list is read only when PDFs are what the user filters for.
     wantNames(rows, { front: true, all: checked.has("pdf") && checked.size < ALL_TYPES.length });
-    scheduleSemantic(id, filter, rows, parsedUrls);
+    if (!textOnlyQuery) scheduleSemantic(id, semFilter, rows, parsedUrls, { exclude, refresh, restore: pendingRestore });
+    handleMeaning(pendingRestore);
   };
 
   // The local parse store's PDF urls (Parsed PDFs). Null when the board does not say.
@@ -1070,29 +1779,102 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (typeof on.parsedUrls !== "function") return null;
     try { const got = await on.parsedUrls(); return got instanceof Set ? got : new Set(Array.isArray(got) ? got : []); } catch { return null; }
   };
-  const runFilterBrowse = async (id, filter, started) => {
+  const runFilterBrowse = async (id, filter, started, { refresh = false } = {}) => {
     const parsedUrls = filter.parsed ? await parsedSet() : null;
     if (id !== queryId) return;
+    const normFilter = normalizeLibraryFilter(filter);
+    const metaFilter = normalizeMetaFilter(filter);
+    const pdfOnlyFilter = metaFilter.parsed || metaFilter.highlights;
+    const wantImages = typeof on.searchImages === "function" && checked.has("image");
+    const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
+    const figAllowed = !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
+    const useImageSearch = wantImages && !pdfOnlyFilter;
+    const runFig = wantFigures && figAllowed;
+    const stripImageFromHost = wantImages;
+    const hostFilter = stripImageFromHost
+      ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") }
+      : filter;
     let pack = null;
     try {
-      pack = await Promise.resolve(host.filterBrowse(filter, browseLimit, {
-        sort,
-        parsedUrls,
-        pdfList: typeof on.pdfList === "function" ? on.pdfList : null,
-        keep: filter.thisBoard ? (s) => on.isOnBoard?.(s) === true : null,
-      }));
+      if (stripImageFromHost && !hostFilter.types.length) {
+        pack = { rows: [], queries: [] };
+      } else {
+        pack = await Promise.resolve(host.filterBrowse(hostFilter, browseLimit, {
+          sort,
+          parsedUrls,
+          pdfList: typeof on.pdfList === "function" ? on.pdfList : null,
+          keep: filter.thisBoard ? (s) => on.isOnBoard?.(s) === true : null,
+        }));
+      }
     } catch { pack = null; }
     if (id !== queryId) return;
+    let images = [];
+    let figures = [];
+    let found = null;
+    if (useImageSearch || runFig) {
+      const imgAc = typeof AbortController === "function" ? new AbortController() : null;
+      imgMeaningAbort = imgAc;
+      try {
+        found = await Promise.resolve(on.searchImages(buildImageQuery({
+          text: "",
+          images: useImageSearch,
+          figures: runFig,
+          pages: filter.pages,
+        }, normFilter, metaFilter, filter), browseLimit, imgAc ? { signal: imgAc.signal } : undefined));
+      } catch { found = null; }
+      if (id !== queryId) return;
+      images = Array.isArray(found?.images) ? found.images : [];
+      figures = Array.isArray(found?.figures) ? found.figures : [];
+    }
     const queries = Array.isArray(pack?.queries) ? pack.queries : [];
     const log = JSON.stringify(queries.map((q) => ({ name: q.name, ms: Math.round((Number(q.ms) || 0) * 10) / 10 })));
     results.dataset.queryLog = log;
     results.setAttribute("data-query-log", log);
-    results.replaceChildren();
     const rows = Array.isArray(pack?.rows) ? pack.rows : [];
-    if (pack?.defaulted && rows.length) el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__window", results, DEFAULT_WINDOW_NOTE);
-    if (!rows.length) el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec));
-    rows.forEach((r) => row(results, r));
-    showMoreRow(pack);
+    const hasMore = pack?.more === true || Boolean(found?.more === true);
+    const nextLiteralKeys = [
+      ...rows.map(cardRowKey),
+      ...images.map(imgRowKey),
+      ...figures.map(figRowKey),
+      ...(hasMore ? ["__more__"] : []),
+    ];
+    if (refresh && sameKeys(shownLiteralKeys, nextLiteralKeys)) return;
+    const prevScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
+    const prevActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
+    const oldNodes = refresh ? [...results.children] : null;
+    if (!refresh) clearResults();
+    else {
+      shownImgSemKeys = [];
+      shownRoamSemKeys = [];
+    }
+    let swapped = !refresh || !oldNodes?.length;
+    const startWith = (makeFirst) => {
+      if (swapped) return makeFirst();
+      swapped = true;
+      return swapRefreshStart(oldNodes, makeFirst);
+    };
+    if (pack?.defaulted && rows.length) startWith(() => el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__window", results, DEFAULT_WINDOW_NOTE));
+    if (!rows.length && !images.length && !figures.length) startWith(() => el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec)));
+    if (images.length || figures.length) {
+      if (rows.length) startWith(() => el("div", "pxd-panel__group", results, "Cards"));
+      rows.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+      startWith(() => el("div", "pxd-panel__group", results, "Images"));
+      images.forEach((img) => tagRow(row(results, imageRowCard(img)), imgRowId(img)));
+      figures.forEach((part) => tagRow(partRow(results, part, ""), figRowId(part)));
+    } else if (rows.length) {
+      if (!swapped) {
+        swapped = true;
+        grid?.clear();
+        tagRow(row(results, rows[0]), cardRowKey(rows[0]));
+        for (const n of oldNodes) { releaseRowThumb(n); n.remove(); }
+        for (let i = 1; i < rows.length; i += 1) tagRow(row(results, rows[i]), cardRowKey(rows[i]));
+      } else {
+        rows.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+      }
+    }
+    shownLiteralKeys = nextLiteralKeys;
+    showMoreRow({ more: hasMore });
+    if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
     results.dataset.browse = "filter";
     results.setAttribute("data-browse", "filter");
     results.dataset.paintMs = String(Date.now() - started);
@@ -1102,20 +1884,39 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
 
   let refreshTimer = null;
   const scheduleSearch = () => {
+    refreshTimer?.();
+    refreshTimer = null;
     debounce?.();
     debounce = timers.later(() => { debounce = null; void runSearch(); }, DEBOUNCE_MS);
   };
-  const searchNow = () => { debounce?.(); debounce = null; void runSearch(); };
+  const searchNow = () => {
+    refreshTimer?.();
+    refreshTimer = null;
+    debounce?.();
+    debounce = null;
+    void runSearch();
+  };
   // Filter changes (More, the days box) wait for a pause, so flipping several runs one search.
   const scheduleFilter = () => {
     paintMore();
+    refreshTimer?.();
+    refreshTimer = null;
     debounce?.();
     debounce = timers.later(() => { debounce = null; void runSearch(); }, FILTER_DEBOUNCE_MS);
   };
+  const isLikeExcludeOnly = (text) => {
+    const s = String(text || "").trim();
+    if (!s) return true;
+    const q = splitImageQuery(s);
+    if (q.words.length || q.colors.length || q.textOnly.length) return false;
+    const rest = s.replace(/-"[^"]*"|-#\[\[[^\]]*\]\]/g, "").trim();
+    return !rest || rest.split(/\s+/).every((tok) => tok.startsWith("-"));
+  };
   listen(input, "input", () => {
     lastInputAt = Date.now();
+    pauseThumbs();
     try { on.typing?.(); } catch { /* host */ }
-    if (like) { like = null; paintLike(); }
+    if (like && !isLikeExcludeOnly(input.value)) { like = null; paintLike(); }
     if (related) { related = null; paintRelated(); }
     paintSwatches();
     scheduleSearch();
@@ -1132,6 +1933,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (at >= 0) tokens.splice(at, 1); else tokens.push(name);
     input.value = tokens.join(" ");
     if (like) { like = null; paintLike(); }
+    if (related) { related = null; paintRelated(); }
     paintSwatches();
     searchNow();
   });
@@ -1216,10 +2018,26 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     });
   }
 
+  const clearSearchTimers = () => {
+    debounce?.();
+    debounce = null;
+    semTimer?.();
+    semTimer = null;
+    refreshTimer?.();
+    refreshTimer = null;
+    try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
+    imgMeaningAbort = null;
+  };
+
   const setTab = (next) => {
     setTypesOpen(false);
     setPopsOpen(null);
     if (tab === "info" && next !== "info") unmountInfo();
+    if (tab === "search" && next !== "search") {
+      clearSearchTimers();
+      queryId += 1;
+      clearThumbRows();
+    }
     tab = next;
     for (const [name, b] of Object.entries(tabButtons)) b.classList.toggle("pxd-panel__tab--on", tab === name);
     searchPane.style.display = tab === "search" ? "" : "none";
@@ -1230,6 +2048,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoPane.style.display = tab === "info" ? "" : "none";
     trailsPane.style.display = tab === "trails" ? "" : "none";
     changedPane.style.display = tab === "changed" ? "" : "none";
+    if (tab === "search" && panel.style.display !== "none") restoreEncryptedThumbs();
     if (tab === "changed") { on.loadChanged?.(); renderChanged(); }
     if (tab === "related") void loadRelated();
     if (tab === "boards") void loadBoards();
@@ -1469,8 +2288,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     else if (journalNext.contains?.(t)) stepJournal(1);
   });
   listen(addAll, "click", () => {
-    const strings = relatedRows.map((r) => r.string).filter((s) => !on.isOnBoard?.(s));
-    if (strings.length) on.addMany?.(strings);
+    const entries = relatedRows
+      .filter((r) => !on.isOnBoard?.(r.string))
+      .map((r) => {
+        const size = knownSize(r);
+        return size ? { string: r.string, w: size.w, h: size.h } : r.string;
+      });
+    if (entries.length) on.addMany?.(entries);
   });
 
   const loadRelated = async () => {
@@ -1490,8 +2314,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const t = rel.target || {};
       const string = t.kind === "page" ? `[[${t.title}]]` : `((${t.uid}))`;
       const text = rel.text || (t.kind === "page" ? t.title : t.uid) || "";
-      relatedRows.push({ string });
-      row(relatedList, { string, label: rel.relation || "related", text, kind: t.kind });
+      const size = knownSize(rel) || knownSize(t);
+      relatedRows.push(size ? { string, w: size.w, h: size.h } : { string });
+      row(relatedList, { string, label: rel.relation || "related", text, kind: t.kind, ...(size || {}) });
     }
     if (!list.length) el("div", "pxd-panel__empty", relatedList, "Nothing related yet");
     addAll.style.display = list.length ? "" : "none";
@@ -1796,28 +2621,110 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     void loadInfo();
   });
 
+  const FAILED_STAGE_LABELS = {
+    blocked: "blocked by the host site",
+    dead: "link no longer works",
+    http: "link no longer works",
+    decrypt: "could not be decrypted",
+    decode: "could not be opened",
+    fetch: "could not be opened",
+    palette: "could not be read for colour",
+  };
+  const FAILED_LABEL_ORDER = [
+    "blocked by the host site",
+    "link no longer works",
+    "could not be decrypted",
+    "could not be opened",
+    "could not be read for colour",
+    "could not be read",
+  ];
+  const failedTitle = (failed, byStage) => {
+    if (!failed) return "";
+    const counts = Object.create(null);
+    if (byStage && typeof byStage === "object") {
+      for (const [stage, raw] of Object.entries(byStage)) {
+        const n = Math.max(0, Math.floor(Number(raw) || 0));
+        if (n <= 0) continue;
+        const label = FAILED_STAGE_LABELS[stage] || "could not be read";
+        counts[label] = (counts[label] || 0) + n;
+      }
+    }
+    const parts = [];
+    for (const label of FAILED_LABEL_ORDER) {
+      if (counts[label] > 0) parts.push(`${counts[label]} ${label}`);
+    }
+    return parts.length ? parts.join(", ") : `${failed} unreadable`;
+  };
+
   const api = {
     el: panel,
     open(which = tab) {
+      const wasOpen = api.isOpen();
+      imgHintShown = false;
       paintMeaning();
       panel.style.display = "";
       root.setAttribute("data-pxd-panel-open", "");
       setTab(which);
-      on.opened?.(true);
+      if (tab === "search") grid?.relayout();
+      if (!wasOpen) on.opened?.(true);
+      if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
+        const filter = readFilter();
+        if (wantsFilterBrowse(filter) || libraryFilterActive(filter)) searchNow();
+      }
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },
     currentTab: () => tab,
-    setIndexing(n) {
-      const count = Math.max(0, Math.floor(Number(n) || 0));
-      indexNote.textContent = count ? `Indexing ${count} ${count === 1 ? "image" : "images"}…` : "";
-      indexNote.style.display = count ? "" : "none";
+    setIndexing(arg, extra) {
+      const info = arg && typeof arg === "object" ? arg : { pending: arg, ...(extra && typeof extra === "object" ? extra : {}) };
+      const count = Math.max(0, Math.floor(Number(info.pending) || 0))
+        + Math.max(0, Math.floor(Number(info.vectorPending) || 0));
+      const failed = Math.max(0, Math.floor(Number(info.failed) || 0));
+      const dl = info.vectorDownload && Number(info.vectorDownload.total) > 0 ? info.vectorDownload : null;
+      const unavail = typeof info.vectorUnavailable === "string" ? info.vectorUnavailable.trim() : "";
+      const bits = [];
+      if (dl) {
+        const loadedMb = Math.max(0, Math.round(Number(dl.loaded || 0) / 1_000_000));
+        const totalMb = Math.max(1, Math.round(Number(dl.total) / 1_000_000));
+        bits.push(`Getting picture model… ${loadedMb} / ${totalMb} MB`);
+      }
+      if (count) bits.push(`Indexing ${count} ${count === 1 ? "image" : "images"}…`);
+      if (unavail) bits.push("Picture model unavailable");
+      if (failed) bits.push(`${failed} unreadable`);
+      indexNote.textContent = bits.join(" · ");
+      indexNote.style.display = bits.length ? "" : "none";
+      const tip = [unavail, failedTitle(failed, info.failedByStage)].filter(Boolean).join(" · ");
+      if (tip) indexNote.setAttribute("title", tip);
+      else indexNote.removeAttribute("title");
     },
     refreshOutline() { if (api.isOpen() && tab === "outline") renderOutline(); },
-    refreshSearch() {
-      if (!api.isOpen() || tab !== "search" || !String(input.value || "").trim()) return;
+    refreshSearch(kind) {
+      if (!api.isOpen() || tab !== "search" || related) return;
+      if (like) {
+        if (kind === "pdf-text") return;
+        if (kind === "parts" && !checked.has("figure") && !like.fromBoard) return;
+      } else {
+        const filter = readFilter();
+        const hasQuery = Boolean(String(input.value || "").trim());
+        const hasPages = Boolean(String(filter.pages || "").trim());
+        if (!hasQuery && !hasPages && !wantsFilterBrowse(filter) && !libraryFilterActive(filter)) return;
+        if (kind) {
+          const allOn = checked.size === ALL_TYPES.length;
+          const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
+          const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
+          const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
+          if (kind === "pdf-text" && !wantPdfBody) return;
+          if (kind === "parts" && !wantPdfBody && !checked.has("figure")) return;
+          if (kind === "pictures" && !checked.has("image") && !checked.has("figure")) return;
+        }
+      }
       refreshTimer?.();
-      refreshTimer = timers.later(() => { refreshTimer = null; searchNow(); }, 300);
+      refreshTimer = timers.later(() => {
+        refreshTimer = null;
+        debounce?.();
+        debounce = null;
+        void runSearch({ refresh: true });
+      }, 300);
     },
     refreshBoards() { if (tab === "boards") void loadBoards(); },
     // PDF identities landed: rows repaint in place; a PDF the typed words now match brings a quiet re-search.
@@ -1847,6 +2754,38 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       api.open("search");
       searchNow();
     },
+    moreLike({ key = "", keys = null, noteText = "", name = "", fromBoard = true } = {}) {
+      if (typeof on.searchImages !== "function") return false;
+      const list = Array.isArray(keys) ? keys.filter((k) => typeof k === "string" && k) : [];
+      const text = typeof noteText === "string" ? noteText.trim().slice(0, 200) : "";
+      let source = null;
+      let label = String(name || "").replace(/\s+/g, " ").trim();
+      if (list.length > 1) {
+        source = list;
+        if (!label) label = `${list.length} pictures`;
+      } else if (list.length === 1 || (typeof key === "string" && key)) {
+        source = list.length === 1 ? list[0] : key;
+        if (!label) label = "image";
+      } else if (text) {
+        source = { kind: "note", text };
+        if (!label) label = text;
+      } else {
+        return false;
+      }
+      if (related) { related = null; paintRelated(); }
+      like = {
+        key: typeof source === "string" ? source : "",
+        source,
+        name: label.slice(0, 40),
+        fromBoard: Boolean(fromBoard),
+      };
+      input.value = "";
+      paintSwatches();
+      paintLike();
+      api.open("search");
+      searchNow();
+      return true;
+    },
     relatedQuery: () => related?.query || "",
     refreshChanged() { if (tab === "changed" && api.isOpen()) renderChanged(); },
     refreshTrails() {
@@ -1864,8 +2803,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     close() {
       setTypesOpen(false);
       // A quiet re-search waiting for a name or a refresh has nothing to show on a hidden panel.
-      refreshTimer?.();
-      refreshTimer = null;
+      clearSearchTimers();
+      queryId += 1;
+      clearThumbRows();
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
@@ -1891,9 +2831,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       cardTabs = next.tabs;
       cardCurrent = next.current;
       followInfoSelection = false;
+      const wasOpen = api.isOpen();
       panel.style.display = "";
       setTab("info");
-      on.opened?.(true);
+      if (!wasOpen) on.opened?.(true);
       renderCardTabs();
       void loadInfo();
       return cardTabs.map((t) => t.uid);
@@ -1907,11 +2848,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       }
     },
     dispose() {
-      debounce?.();
-      semTimer?.();
+      panelDisposed = true;
+      clearSearchTimers();
       underTimer?.();
+      underTimer = null;
       queryId += 1;
       journalId += 1;
+      grid?.dispose();
+      clearThumbRows();
       unmountInfo();
       listeners.splice(0).forEach((off) => off());
       rowOffs.splice(0).forEach((entry) => entry.off());

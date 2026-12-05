@@ -125,7 +125,7 @@ export function metaFilterHostActive(raw) {
 }
 export function metaFilterActive(raw) {
   const f = normalizeMetaFilter(raw);
-  return metaFilterHostActive(f) || f.parsed || f.highlights || f.thisBoard;
+  return metaFilterHostActive(raw) || f.parsed || f.highlights || f.thisBoard;
 }
 
 // Rows narrowed by their meta. `days` is the existing days box; with dayMode "created" it counts from creation, otherwise
@@ -160,6 +160,8 @@ export function narrowByMeta(rows, raw, { days = 0, now = Date.now() } = {}) {
 // Readwisenotes graph) the name is the title of the user's display page.
 const USER_PULL = "[:user/display-name {:user/display-page [:node/title]}]";
 export const META_PULL = `[:db/id :block/uid :create/time :edit/time :block/string {:create/user ${USER_PULL}} {:edit/user ${USER_PULL}} {(limit :block/children nil) [:db/id]}]`;
+// Picture-block filters only test "has a linked reference" and "has a child", so each is one limited pull, no count query.
+export const IMAGE_META_PULL = `[:block/uid :create/time {:create/user ${USER_PULL}} {:edit/user ${USER_PULL}} {(limit :block/children 1) [:db/id]} {(limit :block/_refs 1) [:db/id]}]`;
 export const META_REFS = "[:find ?b (count ?r) :in $ [?b ...] :where [?r :block/refs ?b]]";
 export const USER_NAME_QUERIES = Object.freeze([
   "[:find ?n :where [?x :user/display-name ?n]]",
@@ -203,9 +205,9 @@ export function createMetaCache(read, { ttl = META_TTL_MS, now = () => Date.now(
   };
 }
 
-const userName = (u) => {
+export const userName = (u) => {
   if (!u || typeof u !== "object") return "";
-  const n = u[":user/display-name"] ?? u[":user/display-page"]?.[":node/title"];
+  const n = u[":user/display-name"] || u[":user/display-page"]?.[":node/title"];
   return typeof n === "string" ? n : "";
 };
 

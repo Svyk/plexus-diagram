@@ -57,6 +57,9 @@ import { drawViewMap, minimapSvg, viewMapModel } from "./view/minimap-svg.js";
 import { boundsOf, buildBoard, worldRects } from "./model/board.js";
 import { createHelperClient } from "./host/parse-helper-client.js";
 import { closeDiagramDb } from "./host/diagram-db.js";
+import { clearSharedEncThumbs } from "./host/enc-thumbs.js";
+import { disposeSharedClipEngine } from "./host/clip-web.js";
+import { disposeSharedImageVectorStore } from "./host/image-vectors.js";
 import { createDocCache } from "./host/doc-cache.js";
 import { createParseStore } from "./host/parse-store.js";
 import { pieceLoadAll, pieceLog } from "./piece-loader.js";
@@ -671,6 +674,9 @@ export async function installPlexusDiagram({
     regionCrops.clear();
     pinPdfDocs.clear();
     closeDiagramDb(win.indexedDB ?? globalThis.indexedDB);
+    clearSharedEncThumbs();
+    disposeSharedClipEngine();
+    disposeSharedImageVectorStore();
     viewBoards.clear();
     pendingPin = null;
     resetCropUrls();
@@ -1954,6 +1960,13 @@ export async function installPlexusDiagram({
     for (const rec of [...mounts.values()]) {
       try {
         if (typeof rec.view?.setSettings === "function") rec.view.setSettings(settings);
+      } catch (error) {
+        console.warn("[plexus-diagram] Settings propagation failed", error);
+      }
+    }
+    for (const entry of [...alive]) {
+      try {
+        if (typeof entry.view?.setSettings === "function") entry.view.setSettings(settings);
       } catch (error) {
         console.warn("[plexus-diagram] Settings propagation failed", error);
       }
@@ -4284,6 +4297,13 @@ export async function installPlexusDiagram({
           unmount(rec);
           consider(native, { crumbs });
         }
+      } catch (error) {
+        console.warn("[plexus-diagram] Settings propagation failed", error);
+      }
+    }
+    for (const entry of [...alive]) {
+      try {
+        if (typeof entry.view?.setSettings === "function") entry.view.setSettings(settings);
       } catch (error) {
         console.warn("[plexus-diagram] Settings propagation failed", error);
       }

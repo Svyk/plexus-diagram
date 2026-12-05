@@ -438,6 +438,17 @@ export function createParseStore({ indexedDB: factory, now, docCap = PARSE_DOC_C
       }
     },
 
+    async peekImage(key) {
+      try {
+        if (!key) return null;
+        const record = await backend.get(STORE_PARSE_IMAGES, key);
+        if (!record || record.bytes == null) return null;
+        return record.bytes;
+      } catch {
+        return null;
+      }
+    },
+
     async getImage(key) {
       try {
         if (!key) return null;

@@ -2,7 +2,8 @@ import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
 import { isShowableCard, locateShowTarget } from "../model/deeplink.js";
 import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
 import {
-  blockDisplay,
+  IMAGE_LIST_PATTERN,
+  collectImageBlocks,
   isDailyTitle,
   libraryCap,
   libraryCard,
@@ -14,7 +15,7 @@ import {
   recentDailyTitles,
   wantsType,
 } from "../model/library.js";
-import { assembleMeta, createMetaCache, META_REFS, USER_NAME_QUERIES, metaFilterHostActive, narrowByMeta, sortNeedsMeta, sortRows } from "../model/search-sort.js";
+import { assembleMeta, createMetaCache, IMAGE_META_PULL, META_REFS, USER_NAME_QUERIES, userName, metaFilterHostActive, narrowByMeta, sortNeedsMeta, sortRows } from "../model/search-sort.js";
 import { splitNeighbors } from "../model/neighbors.js";
 import { linkedRefRows } from "../model/linked-cards.js";
 import { coverModel, pdfMacroUrl, pdfPagePlan } from "../model/pdf.js";
@@ -329,6 +330,11 @@ const BLOCK_KIND_PATTERNS = {
 };
 const DIAGRAM_STRING = /^\s*\{\{(?:\[\[)?diagram/i;
 const DIAGRAM_FIND = new RegExp(DIAGRAM_RE);
+// A picture block is on a board when it, a referencing block, or any ancestor of either is a board block.
+// Ancestors are pulled as ids and resolved once with IMAGE_ONBOARD_PARENTS_PULL so duplicated ancestor strings are not copied per ref.
+export const IMAGE_ONBOARD_PULL =
+  "[:block/uid :block/string {:block/parents [:db/id]} {(limit :block/_refs 500) [:block/string {:block/parents [:db/id]}]}]";
+export const IMAGE_ONBOARD_PARENTS_PULL = "[:db/id :block/string]";
 // Index lookup. A `[?t ...]` binding on :block/refs scans every refs datom in the graph.
 const STATS_PULL = `[:db/id {(limit :block/_refs nil) [:db/id {:block/parents [:db/id :block/string]}]} {(limit :block/_parents nil) [:db/id {:block/refs [:db/id]}]} {:block/_page [:db/id {:block/refs [:db/id]}]}]`;
 
@@ -3671,6 +3677,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       };
     },
 
+    canGetFile() {
+      return typeof api.file?.get === "function";
+    },
+
     // Bytes for a graph file. Encrypted graphs only decrypt through file.get; the URL itself taints a canvas.
     async getFile(url) {
       const get = api.file?.get;
@@ -4503,6 +4513,16 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       }
     },
 
+    // Roam's built-in CORS proxy URL (when exposed by roamAlphaAPI.constants), stripped of any trailing slash.
+    corsProxyUrl() {
+      try {
+        const raw = api.constants?.corsAnywhereProxyUrl;
+        return typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+      } catch {
+        return "";
+      }
+    },
+
     async uploadFile(file) {
       const upload = api.file?.upload;
       if (typeof upload !== "function") throw new Error("upload-unavailable");
@@ -4576,23 +4596,140 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return out;
     },
 
-    // Every image block in the graph, for the image index and image search. Read-only and capped.
-    listImageBlocks(limit = 2000) {
-      const rows = host.q(
-        `[:find ?u ?s ?t :in $ ?kind :where [?b :block/string ?s] [(re-pattern ?kind) ?kre] [(re-find ?kre ?s)]
- [?b :block/uid ?u] [?b :block/page ?p] [?p :node/title ?t]]`,
-        BLOCK_KIND_PATTERNS.image,
-      ) || [];
-      const out = [];
-      for (const [uid, string, pageTitle] of rows) {
-        if (typeof string !== "string" || !uid) continue;
-        if (typeof pageTitle === "string" && pageTitle.startsWith("roam/")) continue;
-        const shown = blockDisplay(string, "image");
-        if (!shown.url) continue;
-        out.push({ uid: String(uid), string, url: shown.url, name: shown.text, pageTitle: typeof pageTitle === "string" ? pageTitle : "" });
-        if (out.length >= limit) break;
+    // Every image block in the graph, for the image index and image search. Read-only, newest first, and capped.
+    listImageBlocks(limit = 20000, { tag = "", days = 0, now = Date.now() } = {}) {
+      const lim = Math.max(1, Math.floor(Number(limit) || 20000));
+      const f = normalizeLibraryFilter({ tag, days });
+      const since = f.days ? now - f.days * 86400000 : null;
+      const find = ["?u", "?s", "?t", "?e"];
+      const inputs = ["$", "?kind"];
+      const where = [];
+      const args = [IMAGE_LIST_PATTERN];
+      if (f.tag) {
+        inputs.push("?name");
+        args.push(f.tag);
+        where.push("[?tag :node/title ?name]", "[?b :block/refs ?tag]");
       }
-      return out;
+      where.push(
+        "[?b :block/string ?s]",
+        "[(re-pattern ?kind) ?kre]",
+        "[(re-find ?kre ?s)]",
+        "[?b :block/uid ?u]",
+        "[?b :block/page ?p]",
+        "[?p :node/title ?t]",
+      );
+      if (since != null) {
+        inputs.push("?since");
+        args.push(since);
+        where.push("[?b :edit/time ?e]", "[(> ?e ?since)]");
+      } else {
+        where.push("[(get-else $ ?b :edit/time 0) ?e]");
+      }
+      const rows = host.q(
+        `[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
+        ...args,
+      ) || [];
+      return collectImageBlocks(rows, { limit: lim, days: f.days, now });
+    },
+
+    // Block details (creator, editor, created time, linked refs, children) and/or on-board state for picture blocks.
+    // Read-only; bypasses shared metaCache so large picture lists cannot evict sort metadata.
+    imageBlockDetails(uids, { meta = true, onBoard = false } = {}) {
+      const unique = [];
+      const seen = new Set();
+      for (const raw of Array.isArray(uids) ? uids : []) {
+        const uid = typeof raw === "string" ? raw : "";
+        if (!uid || seen.has(uid)) continue;
+        seen.add(uid);
+        unique.push(uid);
+      }
+      const metaMap = new Map();
+      if (meta && unique.length) {
+        let nodes = [];
+        try {
+          const eids = unique.map((u) => [":block/uid", u]);
+          const raw = typeof data.pull_many === "function"
+            ? data.pull_many(IMAGE_META_PULL, eids)
+            : eids.map((e) => rawPull(IMAGE_META_PULL, e));
+          nodes = pullRows(raw) || [];
+        } catch { nodes = []; }
+        for (const node of nodes) {
+          const uid = node?.[":block/uid"];
+          if (typeof uid !== "string") continue;
+          const kids = listOf(node[":block/children"]);
+          const backs = listOf(node[":block/_refs"]);
+          metaMap.set(uid, {
+            created: Number(node[":create/time"]) || null,
+            createdBy: userName(node[":create/user"]),
+            editedBy: userName(node[":edit/user"]),
+            refs: backs.length ? 1 : 0,
+            children: kids.length ? 1 : 0,
+          });
+        }
+      }
+      const onBoardSet = new Set();
+      if (onBoard && unique.length) {
+        let nodes = [];
+        try {
+          const eids = unique.map((u) => [":block/uid", u]);
+          const raw = typeof data.pull_many === "function"
+            ? data.pull_many(IMAGE_ONBOARD_PULL, eids)
+            : eids.map((e) => rawPull(IMAGE_ONBOARD_PULL, e));
+          nodes = pullRows(raw) || [];
+        } catch { nodes = []; }
+        const uniqueParentEids = new Set();
+        const pendingByUid = [];
+        for (const node of nodes) {
+          const uid = node?.[":block/uid"];
+          if (typeof uid !== "string") continue;
+          if (isDiagramBlock(node)) { onBoardSet.add(uid); continue; }
+          const backs = listOf(node[":block/_refs"]);
+          if (backs.some(isDiagramBlock)) { onBoardSet.add(uid); continue; }
+          let inlineBoard = false;
+          const parentIds = [];
+          const collectParents = (rawParents) => {
+            for (const p of listOf(rawParents)) {
+              if (isDiagramBlock(p)) { inlineBoard = true; return; }
+              const id = refEid(p);
+              if (id != null) parentIds.push(id);
+            }
+          };
+          collectParents(node[":block/parents"]);
+          if (!inlineBoard) {
+            for (const r of backs) {
+              collectParents(r?.[":block/parents"]);
+              if (inlineBoard) break;
+            }
+          }
+          if (inlineBoard) {
+            onBoardSet.add(uid);
+          } else if (parentIds.length) {
+            for (const id of parentIds) uniqueParentEids.add(id);
+            pendingByUid.push([uid, parentIds]);
+          }
+        }
+        if (uniqueParentEids.size && pendingByUid.length) {
+          const parentEids = [...uniqueParentEids];
+          let parentNodes = [];
+          try {
+            const raw = typeof data.pull_many === "function"
+              ? data.pull_many(IMAGE_ONBOARD_PARENTS_PULL, parentEids)
+              : parentEids.map((id) => rawPull(IMAGE_ONBOARD_PARENTS_PULL, id));
+            parentNodes = pullRows(raw) || [];
+          } catch { parentNodes = []; }
+          const boardParentEids = new Set();
+          for (let i = 0; i < parentNodes.length; i += 1) {
+            const pNode = parentNodes[i];
+            if (!isDiagramBlock(pNode)) continue;
+            const id = refEid(pNode) ?? parentEids[i];
+            if (id != null) boardParentEids.add(id);
+          }
+          for (const [uid, parentIds] of pendingByUid) {
+            if (parentIds.some((id) => boardParentEids.has(id))) onBoardSet.add(uid);
+          }
+        }
+      }
+      return { meta: metaMap, onBoard: onBoardSet };
     },
 
     // Add-panel filters. Read-only. Each query is timed. Days and orphan never scan the graph alone.

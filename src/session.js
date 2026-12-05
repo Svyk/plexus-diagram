@@ -3,6 +3,7 @@ import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
+import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
 import { edgeMayTarget, endpointKindOf, imageSourceOf, regionCaption } from "./model/endpoints.js";
 import { planCopiedSource, planPinWrites, sourceAttrString } from "./model/pdf-pin.js";
@@ -683,6 +684,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return true;
   }
 
+  // In-memory fitted sizes from the one-shot picture auto-fit (never written on their own, so no undo step is added)
+  // and cards whose width the user explicitly resized in this session.
+  const autoFittedSizes = new Map();
+  const userResized = new Set();
+
   const rebuild = () => {
     rix = null;
     const flagOn = notedSpeedFlags().layoutPatch !== false;
@@ -745,6 +751,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (board && virtualAllowed && autoEnhanceOn() && !board.enhanced && !board.native) {
       board.enhanced = true;
       board.virtual = true;
+    }
+    if (board && autoFittedSizes.size) {
+      let cloned = null;
+      for (const [id, sz] of autoFittedSizes) {
+        const item = board.items.get(id);
+        if (!item || item.type !== "card" || item.pinned || item.collapsed) continue;
+        const stored = rawPlexus(id);
+        if (Number.isFinite(stored?.w) || Number.isFinite(stored?.h)) continue;
+        if (item.w === sz.w && item.h === sz.h) continue;
+        if (!cloned) cloned = new Map(board.items);
+        cloned.set(id, { ...item, w: sz.w, h: sz.h });
+      }
+      if (cloned) board = { ...board, items: cloned };
     }
     rects = board ? worldRects(board) : new Map();
     knownHighlights = new Set();
@@ -1537,6 +1556,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return ok;
   }
 
+  // Cards created in this session without an explicit stored size (w/h): eligible for a one-shot
+  // auto-fit once their lone picture finishes loading, until moved, resized, fitted, or deleted.
+  const autoSizePending = new Map();
+
   // The AI user a synchronous asUser(...) block is acting for (PXD-5). commit() reads it before any await, so every
   // op of that transaction carries it; undo and redo run the plain list and stay the human's.
   let actingUser = null;
@@ -1559,6 +1582,40 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       // The optimistic model already holds the change: read the board back from Roam.
       repull();
       return Promise.resolve(undefined);
+    }
+    const createdInTxn = new Set();
+    for (const op of list) {
+      if (op.op === "create") {
+        const p = op.props?.plexus;
+        if ((!p?.type || p.type === "card") && !Number.isFinite(p?.w) && !Number.isFinite(p?.h)) {
+          createdInTxn.add(op.uid);
+        }
+      }
+    }
+    for (const op of list) {
+      if (op.op === "delete") {
+        autoSizePending.delete(op.uid);
+      } else if (op.op === "string") {
+        autoFittedSizes.delete(op.uid);
+      } else if (!createdInTxn.has(op.uid) && autoSizePending.has(op.uid)) {
+        if (op.op === "move") {
+          autoSizePending.delete(op.uid);
+        } else if (op.op === "props") {
+          const prev = autoSizePending.get(op.uid);
+          const p = op.plexus;
+          if (Number.isFinite(p?.w) || Number.isFinite(p?.h)
+            || (Number.isFinite(p?.x) && p.x !== prev.x)
+            || (Number.isFinite(p?.y) && p.y !== prev.y)) {
+            autoSizePending.delete(op.uid);
+          }
+        }
+      }
+    }
+    for (const id of createdInTxn) {
+      const stored = rawPlexus(id);
+      if (Number.isFinite(stored?.w) || Number.isFinite(stored?.h)) continue;
+      const parent = ix().get(id)?.parent?.[UID] || uid;
+      autoSizePending.set(id, { parent, x: stored?.x, y: stored?.y });
     }
     for (const op of list) for (const [f, v] of fieldsOf(op)) ledger.expect(op.uid, f, v);
     publish();
@@ -1714,8 +1771,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { ...unknownKeys(base, EDGE_KEYS), ...serializeEdge(merged) };
   }
 
-  const clampSize = (type, w, h) => ({
-    w: Math.max(MIN_SIZES[type]?.w ?? 1, w),
+  const isLoneImageItem = (item) => Boolean(
+    item && item.type === "card"
+    && (item.kind === "image" || (item.kind === "block" && !item.kids && isLoneImageString(item.string, readBlock)))
+  );
+
+  const clampSize = (type, w, h, item = null) => ({
+    w: Math.max(isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[type]?.w ?? 1), w),
     h: Math.max(MIN_SIZES[type]?.h ?? 1, h),
   });
 
@@ -2445,6 +2507,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     commitMove(uids, dx, dy) {
       if (!board || (!dx && !dy)) return Promise.resolve();
+      for (const id of uids || []) autoSizePending.delete(id);
       const { remember, track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -2466,12 +2529,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const p = plan.get(id);
           const s = drops.snap.get(id);
           const at = (v, d) => (d ? round1(v + d) : v);
+          const stored = rawPlexus(id);
+          const fitted = !Number.isFinite(stored?.w) && !Number.isFinite(stored?.h) ? autoFittedSizes.get(id) : null;
+          const sizePatch = fitted ? { w: fitted.w, h: fitted.h } : null;
           if (p) {
             if (p.toParent !== item.parentUid) parents.push({ uid: id, from: item.parentUid, to: p.toParent });
             t.move(id, p.toParent, "last");
-            t.props(id, itemPlexus(id, { x: at(p.x, s?.dx), y: at(p.y, s?.dy) }));
+            t.props(id, itemPlexus(id, { x: at(p.x, s?.dx), y: at(p.y, s?.dy), ...sizePatch }));
           } else {
-            t.props(id, itemPlexus(id, { x: at(item.x + dx, s?.dx), y: at(item.y + dy, s?.dy) }));
+            t.props(id, itemPlexus(id, { x: at(item.x + dx, s?.dx), y: at(item.y + dy, s?.dy), ...sizePatch }));
           }
         }
         // PXD-11 value writes; their inverses go to track.undo for the custom undo of a big drag.
@@ -2496,6 +2562,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     commitRects(list) {
       if (!board || !list?.length) return Promise.resolve();
+      for (const r of list) {
+        if (!r?.uid) continue;
+        autoSizePending.delete(r.uid);
+        const cur = board.items.get(r.uid);
+        if (cur && Number.isFinite(r.w) && Math.round(r.w) !== Math.round(cur.w)) userResized.add(r.uid);
+      }
       const { track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -2507,7 +2579,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (!item || item.pinned) continue;
           fitTouched.push(r.uid);
           const parentRect = item.parentUid === uid ? { x: 0, y: 0 } : rects.get(item.parentUid) ?? { x: 0, y: 0 };
-          const size = clampSize(item.type, r.w ?? item.w, r.h ?? item.h);
+          const size = clampSize(item.type, r.w ?? item.w, r.h ?? item.h, item);
           t.props(r.uid, itemPlexus(r.uid, {
             x: round1(r.x - parentRect.x),
             y: round1(r.y - parentRect.y),
@@ -3090,6 +3162,59 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     layoutOf(id) {
       const p = readPlexus(rawNode(id)?.[PROPS]);
       return p && typeof p === "object" ? { ...p } : null;
+    },
+
+    // True when `id` was created in this session without an explicit stored size and has not since been moved or resized.
+    canAutoFitImage(id) {
+      const created = autoSizePending.get(id);
+      if (!created || !board) return false;
+      const item = board.items.get(id);
+      if (!item || item.type !== "card" || item.pinned || item.collapsed) {
+        autoSizePending.delete(id);
+        return false;
+      }
+      const stored = rawPlexus(id);
+      if (Number.isFinite(stored?.w) || Number.isFinite(stored?.h)) {
+        autoSizePending.delete(id);
+        return false;
+      }
+      const parentNow = ix().get(id)?.parent?.[UID] || uid;
+      if (parentNow !== created.parent || stored?.x !== created.x || stored?.y !== created.y) {
+        autoSizePending.delete(id);
+        return false;
+      }
+      return true;
+    },
+
+    consumeAutoFitImage(id) {
+      return autoSizePending.delete(id);
+    },
+
+    wasResized(id) {
+      return userResized.has(id);
+    },
+
+    // Applies the one-shot picture-shape fit in memory without writing to Roam or adding an undo step.
+    autoFitImage(id, measured) {
+      if (!id || !board || !session.canAutoFitImage(id)) return false;
+      const item = board.items.get(id);
+      if (!item || item.type === "section") return false;
+      const h = measured && typeof measured === "object" ? measured.h : measured;
+      const w = measured && typeof measured === "object" ? measured.w : undefined;
+      if (!Number.isFinite(h)) return false;
+      autoSizePending.delete(id);
+      const targetH = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
+      const hasW = Number.isFinite(w);
+      const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
+      const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
+      if (targetH === item.h && targetW === item.w) return false;
+      autoFittedSizes.set(id, { w: targetW, h: targetH });
+      const items = new Map(board.items);
+      items.set(id, { ...item, w: targetW, h: targetH });
+      board = { ...board, items };
+      rects = worldRects(board);
+      publish();
+      return true;
     },
 
     // PDF cards that link the PDF's page. Each row: { title, x, y, pageUid?, newPage?: true, url? }.
@@ -3948,7 +4073,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         for (const c of sameSizeRects(list, primaryUid, mode)) {
           const item = board.items.get(c.uid);
           if (item.pinned) continue;
-          const size = sectionFloor(c.uid, clampSize(item.type, c.w, c.h));
+          const size = sectionFloor(c.uid, clampSize(item.type, c.w, c.h, item));
           if (round1(size.w) === item.w && round1(size.h) === item.h) continue;
           t.props(c.uid, itemPlexus(c.uid, { w: round1(size.w), h: round1(size.h) }));
           changed.push(c.uid);
@@ -3962,6 +4087,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return txn((t) => {
         const changed = [];
         for (const id of new Set(uids ?? [])) {
+          userResized.delete(id);
           const item = board.items.get(id);
           if (!item || item.pinned) continue;
           const d = sectionFloor(id, defaultSizeFor(item));
@@ -3976,15 +4102,39 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
-    // Sets the height from measured content, shrinking as well as growing (growToFit only grows).
-    fitToContent(id, contentHeight) {
+    // Sets the height (and optional width for tall image cards) from measured content,
+    // shrinking as well as growing (growToFit only grows).
+    // Accepts (id, contentHeight), (id, { w, h }), or an array of { uid, h, w? } entries applied in one undo step.
+    fitToContent(idOrEntries, contentHeight) {
+      const entries = Array.isArray(idOrEntries)
+        ? idOrEntries
+        : (idOrEntries != null
+          ? [contentHeight && typeof contentHeight === "object"
+            ? { uid: idOrEntries, ...contentHeight }
+            : { uid: idOrEntries, h: contentHeight }]
+          : []);
+      if (!entries.length) return Promise.resolve(0);
+      for (const entry of entries) if (entry?.uid) autoSizePending.delete(entry.uid);
       return txn((t) => {
-        const item = board.items.get(id);
-        if (!item || item.type === "section" || !Number.isFinite(contentHeight)) return;
-        const target = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(contentHeight)));
-        if (target === item.h) return;
-        t.props(id, itemPlexus(id, { h: target }));
-        applyFit(t, [id]);
+        const changed = [];
+        for (const entry of entries) {
+          const id = entry?.uid;
+          const h = entry?.h;
+          const w = entry?.w;
+          const item = id ? board.items.get(id) : null;
+          if (!item || item.type === "section" || !Number.isFinite(h)) continue;
+          const targetH = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
+          const hasW = Number.isFinite(w);
+          const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
+          const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
+          if (targetH === item.h && (!hasW || targetW === item.w)) continue;
+          const needsW = !Number.isFinite(rawPlexus(id)?.w) && autoFittedSizes.has(id);
+          const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH } : { h: targetH };
+          t.props(id, itemPlexus(id, patch));
+          changed.push(id);
+        }
+        if (changed.length) applyFit(t, changed);
+        return changed.length;
       });
     },
 
@@ -4505,6 +4655,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       linkResolve = null;
       listeners.clear();
       ledger.clear();
+      autoSizePending.clear();
+      autoFittedSizes.clear();
+      userResized.clear();
       for (const fn of destroyHooks.splice(0)) {
         try { fn(); } catch (err) { console.error("[plexus session]", err); }
       }

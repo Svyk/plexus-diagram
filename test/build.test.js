@@ -12,6 +12,10 @@ import { bundleEntry, verifyGeneratedArtifacts } from "../build.mjs";
 const run = promisify(execFile);
 const root = new URL("../", import.meta.url);
 const rootPath = fileURLToPath(root);
+const repoCopyFilter = (source) => {
+  const name = basename(source);
+  return name !== ".git" && name !== "node_modules" && !name.startsWith(".depot-");
+};
 
 async function fixture(files) {
   const directory = await mkdtemp(resolve(tmpdir(), "roam-template-bundle-"));
@@ -111,7 +115,7 @@ test("build.sh performs a clean locked install and builds from another working d
   try {
     await cp(rootPath, checkout, {
       recursive: true,
-      filter: (source) => ![".git", "node_modules"].includes(basename(source)),
+      filter: repoCopyFilter,
     });
     await mkdir(elsewhere);
     const { stdout } = await run(resolve(checkout, "build.sh"), [], {
@@ -132,11 +136,46 @@ test("generated artifact verification detects drift", async () => {
   try {
     await cp(rootPath, copyPath, {
       recursive: true,
-      filter: (source) => ![".git", "node_modules"].includes(basename(source)),
+      filter: repoCopyFilter,
     });
     await writeFile(resolve(copyPath, "extension.js"), "// stale\n", "utf8");
     await assert.rejects(verifyGeneratedArtifacts(copyPath), /artifact drift/i);
   } finally {
+    await rm(temporaryParent, { recursive: true, force: true });
+  }
+});
+
+test("generated artifact verification fails on stale clip worker-asset.js without rewriting it", async () => {
+  const temporaryParent = await mkdtemp(resolve(tmpdir(), "roam-template-clip-drift-"));
+  const copyPath = resolve(temporaryParent, "repository");
+  try {
+    await cp(rootPath, copyPath, {
+      recursive: true,
+      filter: repoCopyFilter,
+    });
+    const assetPath = resolve(copyPath, "src/model/clip/worker-asset.js");
+    const stale = "// stale clip worker asset\nexport const CLIP_WORKER = { file: \"clip-worker.js\", sha256: \"0\", bytes: 0 };\n";
+    await writeFile(assetPath, stale, "utf8");
+    await assert.rejects(verifyGeneratedArtifacts(copyPath), /src\/model\/clip\/worker-asset\.js is stale/);
+    assert.equal(await readFile(assetPath, "utf8"), stale);
+  } finally {
+    await rm(temporaryParent, { recursive: true, force: true });
+  }
+});
+
+test("WO-10a R16: repo copy filter skips .depot-* probe files", async () => {
+  const probe = resolve(rootPath, `test/.depot-filter-check-${process.pid}.mjs`);
+  const temporaryParent = await mkdtemp(resolve(tmpdir(), "roam-template-depot-filter-"));
+  const copyPath = resolve(temporaryParent, "test");
+  await writeFile(probe, "export default 1;\n", "utf8");
+  try {
+    await cp(resolve(rootPath, "test"), copyPath, {
+      recursive: true,
+      filter: repoCopyFilter,
+    });
+    await assert.rejects(access(resolve(copyPath, `.depot-filter-check-${process.pid}.mjs`)));
+  } finally {
+    await rm(probe, { force: true });
     await rm(temporaryParent, { recursive: true, force: true });
   }
 });

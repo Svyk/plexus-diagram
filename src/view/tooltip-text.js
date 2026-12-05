@@ -107,6 +107,7 @@ export const TIP_TEXT = {
   "ctx.duplicate": e("Duplicate", "Make a copy of the selection next to it.", "⌘ D"),
   "ctx.send-to": e("Send to board", "Move the selection into another board."),
   "ctx.mindmap": e("Mind map", "Lay the card's children out as cards around it, with arrows."),
+  "ctx.more-like": e("More like this", "Find similar pictures in the Add panel."),
   "ctx.same-color": e("Select same color", "Select every card or section of this color."),
   "ctx.connected": e("Select connected", "Select the cards linked to this one by an arrow or a graph link."),
   "ctx.wrap": e("Wrap in section", "Put the selected cards in a new section.", "⌘ G"),

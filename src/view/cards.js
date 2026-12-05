@@ -7,6 +7,7 @@ import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
 import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
+import { imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
@@ -1402,6 +1403,8 @@ export function createItemRenderer({
     rec.pdfCoverOff = null;
     try { rec.hlHoverOff?.(); } catch { /* already off */ }
     rec.hlHoverOff = null;
+    try { rec.imgFitOff?.(); } catch { /* already off */ }
+    rec.imgFitOff = null;
     rec.pdfReader = null;
     if (!rec.roots?.length) return;
     for (const node of rec.roots) {
@@ -1813,12 +1816,15 @@ export function createItemRenderer({
       // A block-ref card's title lives in the referenced block; resolve it here so map LOD and collapsed cards keep a header.
       rec.refString = null;
       rec.refBoard = false;
+      rec.refImage = false;
       rec.regionImg = false;
       if (item.kind === "block" && item.target?.uid) {
         const refString = host?.blockString?.(item.target.uid);
         if (typeof refString === "string") {
           rec.refString = refString;
-          rec.refBoard = classifyString(refString).kind === "board";
+          const refKind = classifyString(refString).kind;
+          rec.refBoard = refKind === "board";
+          rec.refImage = refKind === "image";
           rec.regionImg = imageRegionString(refString);
         }
         if (rec.refBoard) rec.refTitle = boardLabel(rec.refString, (id) => host?.blockString?.(id));
@@ -1873,6 +1879,7 @@ export function createItemRenderer({
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
+      if (item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids))) cls.push("pxd-item--lone-image");
       if (item.look === "block") cls.push("pxd-card--block");
       const task = isTaskCard(item) ? taskMeta(item.string, item.content) : null;
       applyStatusVars(node, task?.status || "");
@@ -3411,6 +3418,7 @@ export function createItemRenderer({
   const setPeekBlocked = (on) => {
     peekBlocked = Boolean(on);
     if (peekBlocked) cancelCardPeek();
+    else flushDeferredAutoFit();
   };
 
   const openBoard = (uid) => { if (onOpenBoard) onOpenBoard(uid); else host?.openBlock?.(uid); };
@@ -4673,6 +4681,7 @@ export function createItemRenderer({
     e.rec.el.classList.remove("pxd-item--typing");
     onEditChange?.(null);
     holdForEdit(false);
+    flushDeferredAutoFit();
   };
   const focusSticky = async (uid) => {
     const rec = shells.get(uid);
@@ -5510,8 +5519,10 @@ export function createItemRenderer({
     } else if (item.type === "text") {
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
     } else if (item.kind === "image") {
-      budget.roots.push(renderRoot(el("div", "pxd-item__media", body), item.string, "pxd-rs", item.uid));
+      const media = el("div", "pxd-item__media", body);
+      budget.roots.push(renderRoot(media, item.string, "pxd-rs", item.uid));
       syncEndpointHits(rec, item.content);
+      watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
       mountBoardBody(body, item);
     } else if (item.kind === "page") {
@@ -5618,6 +5629,7 @@ export function createItemRenderer({
           const node = renderRoot(parent, refString, imageRef ? "pxd-rs" : "pxd-rs pxd-item__string", ref);
           rec.blockStringNode = node;
           budget.roots.push(node);
+          if (imageRef && !item.kids) watchLoneImageAutoFit(rec, item, parent);
         }
         const deep = Boolean(item.kids || imageRef || revealing(item));
         const tree = host?.pullTree?.(ref, deep ? CONTENT_DEPTH : 1, 200);
@@ -6549,10 +6561,45 @@ export function createItemRenderer({
       if (rec && r) position(rec, { x: r.x, y: r.y, w: r.w, h: r.h });
     }
   };
-  // World-unit height of a mounted card's header plus body content; null when there is nothing to measure.
-  const measureContent = (uid) => {
+  const isLoneImageCard = (rec, item) => {
+    if (!item || item.type !== "card") return false;
+    if (item.kind === "image") return true;
+    if (item.kind === "block" && item.target?.uid) {
+      if (item.kids) return false;
+      if (rec?.body?.classList?.contains?.(SOURCE_BODY)) return false;
+      let refStr = typeof rec.refString === "string" ? rec.refString : null;
+      if (refStr === null && typeof host?.blockString === "function") {
+        try { refStr = host.blockString(item.target.uid); } catch { refStr = null; }
+      }
+      return typeof refStr === "string" && classifyString(refStr).kind === "image";
+    }
+    return false;
+  };
+  // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
+  // null when there is nothing to measure.
+  const measureContent = (uid, opts = {}) => {
     const rec = shells.get(uid);
     if (!rec || rec.type === "section" || lod !== "detail" || !mounted.has(uid) || rec.bare) return null;
+    const item = lastBoard?.items.get(uid);
+    if (item?.collapsed) return null;
+    if (isLoneImageCard(rec, item)) {
+      const img = rec.body?.querySelector?.(".pxd-item__media img.rm-inline-img")
+        || rec.body?.querySelector?.(".pxd-item__media img")
+        || rec.body?.querySelector?.("img");
+      const natW = Number(img?.naturalWidth);
+      const natH = Number(img?.naturalHeight);
+      if (!(natW > 0) || !(natH > 0)) return null;
+      const styledW = parseFloat(rec.el?.style?.width);
+      const cardW = Number.isFinite(styledW) && styledW > 0 ? styledW : (Number(item?.w) || DEFAULT_SIZES.card.w);
+      const defaultW = Number(opts?.defaultW) || DEFAULT_SIZES.card.w;
+      const keepWidth = typeof opts?.keepWidth === "boolean"
+        ? opts.keepWidth
+        : (Math.round(cardW) !== Math.round(defaultW) || session?.wasResized?.(uid) === true);
+      // In detail view, an unfolded, non-bare lone-image card hides its header (display: none), so chromeY is border only.
+      const sized = imageCardSize(natW, natH, cardW, { keepWidth });
+      if (!sized) return null;
+      return sized.w !== cardW ? sized : sized.h;
+    }
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.
     const body = rec.body;
@@ -6563,6 +6610,68 @@ export function createItemRenderer({
     if (st && saved) { st.flex = saved.flex; st.height = saved.height; }
     const h = (Number(rec.header?.offsetHeight) || 0) + natural;
     return h > 0 ? h : null;
+  };
+
+  // One-shot auto-fit for a lone-picture card created in this session without known picture dimensions.
+  const autoFittedImages = new Set();
+  const deferredAutoFit = new Set();
+  const dropImageAutoFit = (rec) => {
+    try { rec?.imgFitOff?.(); } catch { /* already off */ }
+    if (rec) rec.imgFitOff = null;
+  };
+  const tryAutoFitImage = (uid) => {
+    if (disposed || !uid || autoFittedImages.has(uid)) return;
+    if (typeof session?.canAutoFitImage !== "function" || !session.canAutoFitImage(uid)) {
+      dropImageAutoFit(shells.get(uid));
+      deferredAutoFit.delete(uid);
+      return;
+    }
+    if (peekBlocked || editing) {
+      deferredAutoFit.add(uid);
+      return;
+    }
+    const rec = shells.get(uid);
+    if (!rec || !rec.el?.classList?.contains?.("pxd-item--lone-image")) return;
+    const measured = measureContent(uid, { keepWidth: false });
+    const ok = measured && typeof measured === "object"
+      ? Number.isFinite(measured.h) && measured.h > 0
+      : Number.isFinite(measured) && measured > 0;
+    if (!ok) return;
+    deferredAutoFit.delete(uid);
+    autoFittedImages.add(uid);
+    dropImageAutoFit(rec);
+    if (typeof session.autoFitImage === "function") {
+      session.autoFitImage(uid, measured);
+    } else {
+      session.consumeAutoFitImage?.(uid);
+      void session.fitToContent?.(uid, measured);
+    }
+  };
+  const flushDeferredAutoFit = () => {
+    if (disposed || peekBlocked || editing || !deferredAutoFit.size) return;
+    const list = [...deferredAutoFit];
+    deferredAutoFit.clear();
+    for (const uid of list) tryAutoFitImage(uid);
+  };
+  const watchLoneImageAutoFit = (rec, item, media) => {
+    dropImageAutoFit(rec);
+    if (!media || !item || !isLoneImageCard(rec, item)) return;
+    if (autoFittedImages.has(item.uid)) return;
+    if (typeof session?.canAutoFitImage !== "function" || !session.canAutoFitImage(item.uid)) return;
+    const uid = item.uid;
+    const onLoad = (event) => {
+      const target = event?.target;
+      if (target && String(target.tagName || "").toLowerCase() !== "img") return;
+      tryAutoFitImage(uid);
+    };
+    media.addEventListener("load", onLoad, true);
+    rec.imgFitOff = () => media.removeEventListener("load", onLoad, true);
+    const existing = media.querySelector?.("img.rm-inline-img") || media.querySelector?.("img");
+    if (existing && imageDecoded(existing)) {
+      Promise.resolve().then(() => {
+        if (!disposed) tryAutoFitImage(uid);
+      });
+    }
   };
 
   // ---------------------------------------------------------------- badges and focus (read-only, never touch the model)
@@ -7606,6 +7715,7 @@ export function createItemRenderer({
       }
     }
     holdForEdit(false);
+    flushDeferredAutoFit();
   };
 
   const autocompleteOpen = () => Boolean(doc.querySelector?.(".rm-autocomplete__results"));
@@ -7835,6 +7945,8 @@ export function createItemRenderer({
     tellPane({ open: false });
     if (freshTimer) { try { freshTimer(); } catch { /* already ran */ } freshTimer = null; }
     freshPending.clear();
+    autoFittedImages.clear();
+    deferredAutoFit.clear();
     try { pdfLiveOff?.(); } catch { /* already off */ }
     pdfLiveOff = null;
     pdfLiveUid = null;

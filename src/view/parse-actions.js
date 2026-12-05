@@ -58,7 +58,12 @@ function cropSize(doc, payload, blocks) {
   if (!blocks || blocks.length !== 1) return null;
   const block = blocks[0];
   if (block?.type !== "figure" && !(block?.type === "formula" && !block.latex)) return null;
-  const plan = copiedPartPlan({ block, doc, withSource: Boolean(payload?.withSource) });
+  const hasDim = (Array.isArray(block.bbox) && block.bbox.length >= 4)
+    || (Number(block.image?.w ?? block.w) > 0 && Number(block.image?.h ?? block.h) > 0);
+  const sizedBlock = !hasDim && Number(payload?.w) > 0 && Number(payload?.h) > 0
+    ? { ...block, w: Number(payload.w), h: Number(payload.h) }
+    : block;
+  const plan = copiedPartPlan({ block: sizedBlock, doc, withSource: Boolean(payload?.withSource) });
   return plan?.image && plan.size ? plan.size : null;
 }
 

@@ -208,6 +208,11 @@ export function figureCopySize(block, doc, { source = false } = {}) {
     if (bw > 0 && bh > 0) image = Math.round((FIGURE_COPY_W - FIGURE_COPY_PAD) * (bh / bw));
   }
   if (!(image > 0)) {
+    const pw = Number(block?.image?.w ?? block?.w);
+    const ph = Number(block?.image?.h ?? block?.h);
+    if (pw > 0 && ph > 0) image = Math.round((FIGURE_COPY_W - FIGURE_COPY_PAD) * (ph / pw));
+  }
+  if (!(image > 0)) {
     const url = String(block?.image?.url || block?.url || "").trim();
     image = url ? FIGURE_COPY_IMAGE_SLOT : FIGURE_COPY_IMAGE_MIN;
   } else image = Math.min(FIGURE_COPY_IMAGE_CAP, image);

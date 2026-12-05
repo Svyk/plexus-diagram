@@ -4,6 +4,7 @@ import test from "node:test";
 import { PALETTE } from "../src/model/schema.js";
 import { buildMenu, flattenMenu, MENU_KINDS } from "../src/view/menu-model.js";
 import { createMenu } from "../src/view/menu.js";
+import { TIP_TEXT } from "../src/view/tooltip-text.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const ids = (items) => items.filter((i) => !i.separator).map((i) => i.id);
@@ -514,4 +515,101 @@ test("ref arrows item: checked from the session, disabled with a hint on a big b
   const big = byId(buildMenu("board-menu", { refs: { on: false, big: true } }), "ref-arrows");
   assert.equal(big.disabled, true);
   assert.equal(big.hint, "Board is too big (over 400 items)");
+});
+
+test("WO-12: More like this / More like these rules, placement, tooltip, failed records, folded two-pic and note cards", () => {
+  const lonePic = { uid: "c1", type: "card", kind: "image", string: "![Lake](https://x.test/lake.png)" };
+  const refPic = { uid: "c2", type: "card", kind: "block", string: "((b1))", target: { kind: "block", uid: "b1" } };
+  const figCard = {
+    uid: "c3",
+    type: "card",
+    kind: "image",
+    string: "![Figure 2](https://x.test/fig2.png)",
+    content: [{ ":block/string": "Source:: ((pin1))" }],
+  };
+  const hlFigCard = {
+    uid: "c4",
+    type: "card",
+    kind: "highlight",
+    string: "((hl1))",
+    target: { kind: "block", uid: "hl1" },
+    highlight: { image: true, text: "![Figure 3](https://x.test/fig3.png) #h/yellow" },
+  };
+  const resolve = (uid) => (uid === "b1" ? "![Chart](https://x.test/chart.png)" : null);
+
+  for (const [label, item] of [
+    ["lone picture", lonePic],
+    ["picture block ref", refPic],
+    ["PDF figure", figCard],
+    ["PDF image highlight", hlFigCard],
+  ]) {
+    const menu = buildMenu("card", { item, resolve });
+    const entry = byId(menu, "more-like-this");
+    assert.ok(entry, `${label} gets More like this`);
+    assert.equal(entry.label, "More like this");
+    assert.equal(entry.hint, undefined, "no shortcut key");
+    const list = ids(menu);
+    assert.equal(list[list.indexOf("select-same-color") - 1], "more-like-this", `${label}: directly above Select same color`);
+  }
+
+  // Tooltip entry exists in the style of its neighbours, with no shortcut key.
+  assert.ok(TIP_TEXT["ctx.more-like"]);
+  assert.equal(TIP_TEXT["ctx.more-like"].name, "More like this");
+  assert.equal(TIP_TEXT["ctx.more-like"].key, undefined);
+  assert.ok(TIP_TEXT["ctx.more-like"].desc.length > 12);
+
+  // Failed record hides More like this.
+  const failedRecords = new Map([["https://x.test/lake.png", { failed: true, stage: "dead" }]]);
+  assert.equal(byId(buildMenu("card", { item: lonePic, records: failedRecords }), "more-like-this"), undefined);
+
+  // Folded cards with two pictures inline or a note with child pictures never get More like this.
+  // A lone-picture card with a child-block picture still gets More like this for its own picture.
+  const foldedInlineTwo = {
+    uid: "f1",
+    type: "card",
+    kind: "note",
+    collapsed: true,
+    string: "![a](https://x.test/a.png) ![b](https://x.test/b.png)",
+  };
+  const foldedChildTwo = {
+    uid: "f2",
+    type: "card",
+    kind: "image",
+    collapsed: true,
+    string: "![a](https://x.test/a.png)",
+    content: [{ ":block/string": "![b](https://x.test/b.png)" }],
+  };
+  const foldedNoteWithTwo = {
+    uid: "f3",
+    type: "card",
+    kind: "note",
+    collapsed: true,
+    string: "Gallery folder",
+    content: [{ ":block/string": "![a](https://x.test/a.png)" }, { ":block/string": "![b](https://x.test/b.png)" }],
+  };
+  for (const folded of [foldedInlineTwo, foldedNoteWithTwo]) {
+    assert.equal(byId(buildMenu("card", { item: folded, collapsed: true, imageVectors: true }), "more-like-this"), undefined);
+  }
+  assert.equal(byId(buildMenu("card", { item: foldedChildTwo, collapsed: true, imageVectors: true }), "more-like-this")?.label, "More like this");
+
+  // Plain note card: offered only when imageVectors is true (in Pages build); never when off.
+  const noteCard = { uid: "n1", type: "card", kind: "note", string: "**Red** sunset over [[Alpine Lake]]" };
+  assert.equal(byId(buildMenu("card", { item: noteCard, imageVectors: false }), "more-like-this"), undefined);
+  assert.equal(byId(buildMenu("card", { item: noteCard, imageVectors: true }), "more-like-this")?.label, "More like this");
+
+  // Multi-selection: 2 to 8 distinct picture cards get "More like these" (other selected cards ignored); 1 or 9 get nothing.
+  const makePic = (i) => ({ uid: `p${i}`, type: "card", kind: "image", string: `![P${i}](https://x.test/p${i}.png)` });
+  const dupPic = { uid: "p1-copy", type: "card", kind: "image", string: "![P1 copy](https://x.test/p1.png)" };
+  assert.equal(byId(buildMenu("multi", { count: 2, items: [makePic(1), dupPic] }), "more-like-these"), undefined, "duplicate picture URLs count once");
+  const twoPics = [makePic(1), makePic(2), noteCard];
+  assert.equal(byId(buildMenu("multi", { count: twoPics.length, items: twoPics }), "more-like-these")?.label, "More like these");
+  assert.equal(byId(buildMenu("multi", { count: 2, items: [makePic(1), noteCard] }), "more-like-these"), undefined);
+  const eightPics = Array.from({ length: 8 }, (_, i) => makePic(i + 1));
+  assert.equal(byId(buildMenu("multi", { count: 8, items: eightPics }), "more-like-these")?.label, "More like these");
+  assert.equal(byId(buildMenu("multi", { count: 9, items: [...eightPics, dupPic] }), "more-like-these")?.label, "More like these", "9 cards with 8 distinct URLs stay within limit");
+  const ninePics = Array.from({ length: 9 }, (_, i) => makePic(i + 1));
+  assert.equal(byId(buildMenu("multi", { count: 9, items: ninePics }), "more-like-these"), undefined);
+  // Failed picture card is not counted in multi-selection.
+  const oneGoodOneBad = [lonePic, makePic(2)];
+  assert.equal(byId(buildMenu("multi", { count: 2, items: oneGoodOneBad, records: failedRecords }), "more-like-these"), undefined);
 });

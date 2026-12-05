@@ -1,9 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## 3.42.0 — 2026-12-04
+
+Pictures are easier to find and use: a grid in the Add panel, every filter, More like this, a board Gallery and a full-size viewer. Other extensions can now write to a board.
 
 - **Other extensions can write a board.** `listBoards`, `addCards`, `addSection` and `connect` are on `window.PlexusDiagram`. Adding cards or a section is one undo step. Connecting several items is one undo step when the board groups writes, and one step per arrow when it does not.
 - **Expand with Compass.** A page or block card can pull its Compass neighbors onto the board, with labelled arrows. The whole action is one undo step when the board groups writes.
+- **Image search on encrypted graphs.** Roam uploads on end-to-end encrypted graphs now decrypt through Roam for both indexing and panel thumbnails. Unencrypted graphs are unchanged.
+- **Unreadable image count.** The Add panel footer shows how many images could not be indexed, with the reason breakdown on hover. Earlier failed entries retry once on load so decrypted uploads recover on their own.
+- **Faster image index load.** The image index now loads in one database read instead of one read per image.
+- **More graph images, newest first.** Image search now finds markdown image links and bare image URLs alongside `![](…)` embeds, lists every image in a multi-image block, and merges duplicate URLs under the most recently edited block with a quiet `×N` count. Browsing sorts newest first across up to 20,000 images before cutting to the top matches.
+- **Tag and day filters keep images.** Filtering by tag or edited days now narrows graph image rows instead of hiding them, while PDF figures stay out and Not on any board still excludes images.
+- **Distinguish blocked pictures from dead links.** When a direct fetch fails, image indexing checks whether the picture still loads in the browser, separating host-blocked pictures (`blocked by the host site`, retried after 7 days) from broken links (`link no longer works`, retried after 30 days).
+- **Read pictures other sites block.** New setting **Read pictures other sites block** (off by default) reads host-blocked `http`/`https` pictures through Roam's own proxy so their colours and text can be indexed, and retries previously blocked pictures right away. Roam uploads, local files, and `data:`/`blob:` addresses are never sent.
+- **In-memory thumbnails and text for encrypted uploads.** On encrypted graphs, only `.enc` uploads decrypt through Roam while plain uploads load directly. Panel rows decrypt at most three `.enc` thumbnails at a time in row order, cache 160 px WebP/JPEG thumbnails in memory across panel close and reopen, and drop the decrypted files; text read from `.enc` pictures also stays in memory only and is never written to disk.
+- **Cleaner image list and names.** Displayed filenames drop a trailing `.enc`, pictures with no alt text or filename take their page title instead of `Image`, and the image list skips `data:`, `blob:`, relative, and unparseable addresses.
+- **Search pictures by what they show (Pages install).** New opt-in setting **Search pictures by what they show** (off by default) embeds graph images and parsed PDF figures on this device with MobileCLIP S0 (WebGPU for pictures when available, WebAssembly otherwise), stores their vectors in this browser, appends meaning matches marked `≈` beneath literal image matches without blocking typing, and ranks **More like this** by visual similarity when vectors exist.
+- **Panel image adds keep the picture's shape.** Clicking or dragging an indexed image or PDF figure row from the Add panel now carries its stored dimensions so the new card lands at the picture's aspect ratio.
+- **Picture grid in the Add panel.** With only Image or Figure ticked, results show as a grid that keeps each picture's shape. The button beside **More** switches between grid and list, and **Show more** adds 40 at a time. A parsed PDF figure shows its stored crop, or its name when no crop is stored. The panel opens straight to the list when a type filter is remembered.
+- **Every filter works with pictures.** Tag, days, Under page, Created by, Edited by, Has linked references, Has children, On this board and Not on any board now narrow picture results. `-word` and `-"two words"` leave results out. `text:word` searches only the text read inside pictures and figures (Settings, Read text in images). A file name such as `IMG_2034.jpg` finds that file and no look-alikes.
+- **More like this.** A picture in the Add panel, a picture card's menu and the picture viewer each offer **More like this**. With 2 to 8 picture cards selected the menu offers **More like these**. Results follow the panel's filters, and typing `-word` narrows them. With Search pictures by what they show on, a text note card can find matching pictures too.
+- **Board Gallery.** **More**, Views, Gallery shows every picture on the board in a grid, including block references, PDF area highlights and encrypted uploads. Click a tile to open it in the viewer. Double-click to go to its card.
+- **Picture viewer.** Q on a picture card opens the picture at full size. Scroll or pinch to zoom, drag to pan, double-click for fit or 100%, and use Left and Right to step through the board's pictures. The footer shows the picture's colours and any text read inside it, with **Copy image** and **More like this**.
+- **Picture cards keep their shape.** A picture fills its card edge to edge. A small picture is no longer stretched to the card width, a tall one narrows to keep its shape, and a narrow picture card keeps its width when you change its height.
+- **Readable names for uploads.** A picture with only a machine-made file name shows its page title in the Add panel, the Gallery and the viewer. Searching the file name still finds it.
+- **Find on board reads pictures.** Find matches text read inside picture cards and PDF figure cards.
 
 ## 3.41.0 — 2026-11-10
 

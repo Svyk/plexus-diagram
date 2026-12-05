@@ -24,6 +24,7 @@ test("RF-1: the panel sits left of the rail (rail width plus gap), 8px from the 
   assert.match(rail, /\.pxd-root \{[^}]*--pxd-rail-w: 40px;[^}]*--pxd-panel-gap: 8px;[^}]*--pxd-panel-right: 8px;/);
   assert.match(rail, /\.pxd-root\.pxd-root--rail \{\s*--pxd-panel-right: calc\(8px \+ var\(--pxd-rail-w\) \+ var\(--pxd-panel-gap\)\);/);
   assert.match(rail, /\.pxd-root \.pxd-panel \{[^}]*right: var\(--pxd-panel-right\);/);
+  assert.match(rail, /\.pxd-root \.pxd-panel \{[^}]*background: var\(--pxd-bar-bg, var\(--pxd-card\)\);/);
   assert.match(rail, /\.pxd-root\[data-pxd-panel-open\] \.pxd-minimap \{\s*right: calc\(var\(--pxd-panel-right\) \+ var\(--pxd-panel-w, 340px\) \+ var\(--pxd-panel-gap\)\);/);
   const railBlock = /\.pxd-root \.pxd-rail \{[^}]*\}/.exec(rail)[0];
   assert.match(railBlock, /right: 8px;/, "the rail stays put");

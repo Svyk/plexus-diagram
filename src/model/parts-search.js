@@ -2,6 +2,7 @@
 // A search looks those rows up by gram. Nothing here touches IndexedDB or the graph.
 
 import { parsePageRange, queryTerms } from "./library.js";
+import { pictureSizeOf } from "./image-aspect.js";
 
 const PART_OF = { heading: "heading", para: "paragraph", list: "paragraph", footnote: "paragraph", code: "paragraph", table: "table", figure: "figure", formula: "formula", caption: "caption" };
 const SNIPPET_W = 120;
@@ -44,6 +45,7 @@ export function buildPartsIndex(doc, { url = "", docTitle = "", pdfUid = "" } = 
     if (cap && kind !== "caption" && !text.includes(cap)) text = text ? `${text} ${cap}` : cap;
     if (!text && kind === "figure") text = "Figure";
     if (!text) continue;
+    const dim = kind === "figure" ? pictureSizeOf(b) : null;
     rows.push({
       kind,
       page: Number(b.page) || 0,
@@ -56,6 +58,7 @@ export function buildPartsIndex(doc, { url = "", docTitle = "", pdfUid = "" } = 
       engine: doc?.engine || "",
       optsHash: doc?.optsHash || "",
       blockId: b.id ?? id,
+      ...(dim ? { w: dim.w, h: dim.h } : {}),
     });
   }
   return rows;

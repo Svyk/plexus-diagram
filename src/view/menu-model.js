@@ -2,6 +2,8 @@
 // component renders; item ids are the contract with the view, which maps them onto session calls.
 // No DOM here: everything is data so the ids, disabled and checked logic can be tested directly.
 
+import { DEPOT_BUILD } from "../host/build-flavor.js";
+import { LIKE_MULTI_MAX, LIKE_MULTI_MIN, cardLikeTarget, selectionLikeTargets } from "../model/board-pictures.js";
 import { FOLLOW_SECTION_CAP, followCapText } from "../model/follow.js";
 import { MIND_DEPTH_MAX, MIND_DEPTH_MIN, MIND_DIRECTIONS, MIND_SPACINGS, normalizeMindPreset } from "../model/mindmap.js";
 import { PALETTE, FONT_SIZES, DOCK_POSITIONS } from "../model/schema.js";
@@ -344,6 +346,14 @@ export function buildMenu(kind, ctx = {}) {
 
     case "card": {
       const folded = Boolean(c.collapsed);
+      const canLike = c.moreLike !== undefined
+        ? Boolean(c.moreLike)
+        : Boolean(item && cardLikeTarget(item, {
+            resolve: c.resolve,
+            records: c.records,
+            isFailed: c.isFailed,
+            vectorsOn: !DEPOT_BUILD && c.imageVectors === true,
+          }));
       const out = [
         make("edit", c.isBoard ? "Rename board" : "Edit", { hint: "Enter" }),
         make("open", c.isBoard ? "Open board" : "Open"),
@@ -375,6 +385,7 @@ export function buildMenu(kind, ctx = {}) {
         make("fit-height", "Fit height", { disabled: folded }),
         make("reset-size", "Reset size", { disabled: folded }),
         pinItem(Boolean(c.pinned)),
+        ...(canLike ? [make("more-like-this", "More like this")] : []),
         make("select-same-color", "Select same color"),
         make("select-connected", "Select connected"),
       ];
@@ -531,6 +542,12 @@ export function buildMenu(kind, ctx = {}) {
     case "multi": {
       const few = count !== null && count < 2;
       const statusItem = statusSubmenu(c);
+      const likePics = c.moreLikeCount !== undefined
+        ? Number(c.moreLikeCount)
+        : (Array.isArray(c.items)
+            ? selectionLikeTargets(c.items, { resolve: c.resolve, records: c.records, isFailed: c.isFailed }).length
+            : 0);
+      const canLikeMulti = likePics >= LIKE_MULTI_MIN && likePics <= LIKE_MULTI_MAX;
       return [
         make("copy", "Copy", { hint: "Cmd C" }),
         make("copy-png", "Copy selection as PNG"),
@@ -552,8 +569,10 @@ export function buildMenu(kind, ctx = {}) {
           disabled: few,
           children: [make("same-size:width", "Width"), make("same-size:height", "Height"), make("same-size:both", "Width and height")],
         }),
+        ...(c.canFitHeight ? [make("fit-height", "Fit height")] : []),
         foldItem(Boolean(c.anyCollapsed)),
         pinItem(Boolean(c.allPinned)),
+        ...(canLikeMulti ? [make("more-like-these", "More like these")] : []),
         sep(),
         ...(c.sectionPair ? [make("group-connect", "Connect sections")] : []),
         make("wrap-section", "Wrap in section", { hint: "Cmd G" }),

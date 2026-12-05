@@ -63,7 +63,7 @@ test("settings panel follows spec section 6 ids, defaults and row types", () => 
     "why-prompt", "resurface-intervals", "resurface", "regions-inline", "interop", "auto-enhance", "speed-log",
     "look-canvas", "look-sections", "look-highlights", "theme",
     "parse-helper-url", "parse-engine-default", "parse-formula", "parse-ocr", "parse-page-reader", "parse-auto-read", "keep-reads", "ask-figure-images", "ask-model", "link-answer-sources", "parse-link-safe", "parse-numbered", "parse-footnotes", "parse-footnote-format",
-    "image-index-colors", "image-read-text",
+    "image-index-colors", "image-proxy-read", "image-read-text", "image-vectors",
   ].sort());
   assert.equal(settingsDefaults()["auto-enhance"], false);
   assert.equal(settingsDefaults()["enter-in-card"], "newline");
@@ -187,9 +187,17 @@ test("UI-10: settings are grouped, described in plain language, and reset applie
     "parse-helper-url", "parse-engine-default", "parse-formula",
     "parse-ocr", "parse-page-reader", "parse-auto-read", "keep-reads", "ask-figure-images", "ask-model", "link-answer-sources", "parse-link-safe", "parse-numbered", "parse-footnotes", "parse-footnote-format",
   ]);
-  assert.deepEqual(members["Image search"], ["image-index-colors", "image-read-text"]);
+  assert.deepEqual(members["Image search"], ["image-index-colors", "image-proxy-read", "image-read-text", "image-vectors"]);
   assert.equal(defaults["image-index-colors"], true);
+  assert.equal(defaults["image-proxy-read"], false);
   assert.equal(defaults["image-read-text"], false);
+  assert.equal(defaults["image-vectors"], false);
+  const proxyRow = panel.settings.find((row) => row.id === "image-proxy-read");
+  assert.equal(proxyRow.name, "Read pictures other sites block");
+  assert.equal(proxyRow.action.type, "switch");
+  const vecRow = panel.settings.find((row) => row.id === "image-vectors");
+  assert.equal(vecRow.name, "Search pictures by what they show");
+  assert.equal(vecRow.action.type, "switch");
   assert.equal(defaults["better-tasks"], false);
   assert.equal(defaults["task-tool"], false);
   assert.equal(defaults.resurface, true);

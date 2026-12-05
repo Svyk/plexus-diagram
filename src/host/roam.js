@@ -322,7 +322,11 @@ export const NATIVE_PATTERN = `[:block/props
 
 const DIAGRAM_RE = "^\\{\\{(\\[\\[)?diagram";
 // Connection containers per pull_many in connectionRefsJob: the container, its board block and its edge blocks.
-const CONNECTION_PART = 40;
+// WS5: 15 containers per part keep each pull_many slice well under 8 ms on the stress graph.
+const CONNECTION_PART = 15;
+// WS5: every {{[[diagram]]}} block is a reverse ref of the "diagram" page; their "Connections" children are the
+// containers (live: 9 ms for 55 containers, against 95-141 ms for the :block/string scan of the query).
+const DIAGRAM_BOARDS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id :block/uid :block/string {(limit :block/children nil) [:db/id :block/string]}]}]";
 const CONNECTION_PULL = "[:db/id {:block/_children [:block/uid :block/string]} {(limit :block/children nil) [:block/uid :block/string]}]";
 const BLOCK_KIND_PATTERNS = {
   pdf: "\\{\\{(\\[\\[)?pdf(\\]\\])?:",
@@ -402,6 +406,12 @@ const PDF_PAGE_COUNTS_ALL_QUERY = `[:find ?u (count-distinct ?b) :where [?p :pdf
 // mount (a 71 ms query, 75-83 ms tasks).
 export const COVER_INDEX_URLS = 15;
 export const COVER_INDEX_MIN_MS = 2000;
+// WS5: the index lives this long (or 60x its own read time); a Plexus write on a PDF page or a highlight drops it.
+// At ~6 s it was read again inside bg:pdf-counts after nearly every edit (165-210 ms tasks).
+export const COVER_INDEX_TTL_MS = 60000;
+// WS5: PDF pages per highlight-count slice of the sliced warmer (~8 ms each on the stress graph).
+export const COVER_WARM_PAGES = 3;
+const PDF_PAGE_HIGHLIGHTS_PULL = "[:block/uid {:block/_page [:block/props]}]";
 const PDF_BLOCK_OUT_QUERY = `[:find ?u :in $ ?page ?url :where [?p :block/uid ?page] [?p :block/refs ?b] [?b :block/string ?s] [(clojure.string/includes? ?s ?url)] [?b :block/uid ?u]]`;
 const PDF_BLOCK_IN_QUERY = `[:find ?u :in $ ?page ?url :where [?p :block/uid ?page] [?b :block/refs ?p] [?b :block/string ?s] [(clojure.string/includes? ?s ?url)] [?b :block/uid ?u]]`;
 // The pdf block's pins container and its pins: two levels, nothing deeper.
@@ -1038,6 +1048,83 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     if (at === 0) primedProps.clear();
     for (let i = 0; i < ids.length; i += 1) primedProps.set(ids[i], { at: now, res: res[i] ?? null });
     return at + ids.length;
+  };
+  // WS5: [[page]] PDF checks read ahead of a build (title -> { at, value }), used by pdfOfPage for PRIMED_PROPS_MS.
+  // A big board's cold open made one pull per title (PDF_PAGE_PATTERN, then PDF_KIDS_PATTERN): ~370 of 934 pulls.
+  const primedPdfPages = new Map();
+  const PRIME_PDF_BATCH = 120;
+  // pullBoard primes the build only for a big board or one with this many ((ref)) and [[page]] targets.
+  const PRIME_BUILD_MIN = 48;
+  const freshPrimed = (map, key, now = Date.now()) => {
+    const hit = map.get(key);
+    return Boolean(hit && now - hit.at <= PRIMED_PROPS_MS);
+  };
+  // pdfOfPage's tail: the one-time macro repair and the pdf block's sorted children.
+  const finishPdfPage = (value, kids) => {
+    // A block an old upload left as `{{[[pdf]]: {{[[pdf]]: url}}}}` is rewritten once to the plain macro.
+    if (typeof value.string === "string" && /\{\{[^{}]*:\s*\{\{/.test(value.string) && !repairedPdfBlocks.has(value.pdfUid)) {
+      const fixed = pdfMacroUrl(value.string);
+      if (fixed) {
+        repairedPdfBlocks.add(value.pdfUid);
+        value.string = `{{[[pdf]]: ${fixed}}}`;
+        Promise.resolve(host.updateString(value.pdfUid, value.string)).catch(() => {});
+      }
+    }
+    const list = kids?.[":block/children"];
+    value.children = Array.isArray(list) ? list.slice().sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0)) : [];
+    return value;
+  };
+  // Titles [at, at + n) in two pull_many calls (live: 122 titles in 8.1 ms): the pages, then the kids of the pages
+  // that hold a pdf block. Every title is primed, a page without a PDF as null. Returns the next index.
+  const primePdfPagesPart = (titles, at, n) => {
+    if (typeof data.pull_many !== "function") return titles.length;
+    const end = Math.min(titles.length, at + n);
+    const names = [];
+    for (let i = at; i < end; i += 1) if (typeof titles[i] === "string" && titles[i]) names.push(titles[i]);
+    if (!names.length) return end;
+    const res = data.pull_many(PDF_PAGE_PATTERN, names.map((t) => [":node/title", t]));
+    if (!Array.isArray(res) || res.length !== names.length) return titles.length;
+    const values = names.map((_, i) => pdfOfPageNode(res[i]));
+    const withPdf = values.filter((v) => v?.pdfUid);
+    let kids = null;
+    if (withPdf.length) {
+      try { kids = data.pull_many(PDF_KIDS_PATTERN, withPdf.map((v) => [":block/uid", v.pdfUid])); } catch { kids = null; }
+      if (!Array.isArray(kids) || kids.length !== withPdf.length) kids = null;
+    }
+    const now = Date.now();
+    let k = 0;
+    for (let i = 0; i < names.length; i += 1) {
+      const value = values[i];
+      if (!value) { primedPdfPages.set(names[i], { at: now, value: null }); continue; }
+      // Kids unread: pdfOfPage reads this title itself.
+      if (!kids) continue;
+      primedPdfPages.set(names[i], { at: now, value: finishPdfPage(value, kids[k]) });
+      k += 1;
+    }
+    if (primedPdfPages.size > 4000) {
+      for (const [key, hit] of primedPdfPages) if (now - hit.at > PRIMED_PROPS_MS) primedPdfPages.delete(key);
+    }
+    return end;
+  };
+  // pullBoard with deferred refs: the build right after reads every ((ref)) string and props and every [[page]] PDF
+  // check. What a preread did not prime is primed here in a few pull_many calls instead of ~900 single pulls.
+  const primeForBuild = (found) => {
+    if (typeof data.pull_many !== "function" || !found) return;
+    const now = Date.now();
+    const uids = (found.uids || []).filter((u) => typeof u === "string" && u && !freshPrimed(primedProps, u, now));
+    if (uids.length) {
+      try {
+        const res = data.pull_many(BLOCK_PROPS_PATTERN, uids.map((u) => [":block/uid", u]));
+        if (Array.isArray(res) && res.length === uids.length) {
+          for (let i = 0; i < uids.length; i += 1) primedProps.set(uids[i], { at: now, res: res[i] ?? null });
+          stats.primedBuild = (stats.primedBuild || 0) + 1;
+        }
+      } catch { /* the build pulls one by one */ }
+    }
+    const titles = (found.titles || []).filter((t) => typeof t === "string" && t && !freshPrimed(primedPdfPages, t, now));
+    if (titles.length) {
+      try { primePdfPagesPart(titles, 0, titles.length); } catch { /* pdfOfPage pulls one by one */ }
+    }
   };
   // P9: offers a preread already took in (absorbed, split created and held): { node, found, stamp, at, split, trusted }.
   const adoptedTrees = new Map();
@@ -1997,7 +2084,12 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     burstMemo.set(key, { value, at: Date.now() });
     if (burstMemo.size > 2000) burstMemo.clear();
   };
-  dropBurst = () => burstMemo.clear(); // a write makes the 150 ms read memo stale
+  // WS5: linkedRefs answers for LINKED_MEMO_MS (key -> { at, refs }); a write clears them.
+  const linkedMemo = new Map();
+  const LINKED_MEMO_MS = 10000;
+  const LINKED_MEMO_MAX = 256;
+  // A write makes the 150 ms read memo stale, and the linked-ref memo and PDF read-aheads with it.
+  dropBurst = () => { burstMemo.clear(); linkedMemo.clear(); primedPdfPages.clear(); };
   const liveCached = (id) => {
     if (!id || !warm.has(id)) return null;
     const key = `b:${id}`;
@@ -2431,21 +2523,35 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   // Distinct urls asked recently; once a board asks for COVER_INDEX_URLS of them, covers come from coverIndex.
   let coverAsks = { at: 0, urls: new Set() };
   let coverIndex = null;
-  const coverIndexNow = () => {
-    const now = Date.now();
-    if (coverIndex && now - coverIndex.at < coverIndex.ttl) return coverIndex;
-    const t0 = Date.now();
+  const coverTtl = (ms) => Math.max(COVER_INDEX_TTL_MS, ms * 60);
+  const coverFresh = (now = Date.now()) => Boolean(coverIndex && now - coverIndex.at < coverIndex.ttl);
+  // A Plexus write that can change a PDF page's highlights or a page's pdf block drops the index.
+  const PDF_STRING_RE = /\{\{\s*(\[\[)?pdf(\]\])?\s*:/i;
+  let coverEpoch = 0;
+  const dropCoverIndex = () => { coverIndex = null; coverWarm = null; coverMemo = null; coverEpoch += 1; };
+  const coverReadPages = () => {
     const pages = new Map();
     for (const row of queryRows(host, PDF_PAGES_ALL_QUERY)) {
       if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || row[1] === "") continue;
       if (!pages.has(row[0])) pages.set(row[0], []);
       pages.get(row[0]).push({ uid: row[1], title: typeof row[2] === "string" ? row[2] : "", url: row[0] });
     }
+    return pages;
+  };
+  const coverReadCounts = () => {
     const counts = new Map();
     for (const row of queryRows(host, PDF_PAGE_COUNTS_ALL_QUERY)) {
       if (Array.isArray(row) && typeof row[0] === "string" && Number(row[1]) > 0) counts.set(row[0], Number(row[1]));
     }
-    coverIndex = { at: now, ttl: Math.max(COVER_INDEX_MIN_MS, (Date.now() - t0) * 40), pages, counts };
+    return counts;
+  };
+  const coverIndexNow = () => {
+    const now = Date.now();
+    if (coverIndex && now - coverIndex.at < coverIndex.ttl) return coverIndex;
+    const t0 = Date.now();
+    const pages = coverReadPages();
+    const counts = coverReadCounts();
+    coverIndex = { at: now, ttl: coverTtl(Date.now() - t0), pages, counts };
     noteCoverBoards();
     return coverIndex;
   };
@@ -2479,24 +2585,78 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     if (coverIndex && now - coverIndex.at < coverIndex.ttl) return true;
     if (i === 0 || !coverWarm) {
       const t0 = Date.now();
-      const pages = new Map();
-      for (const row of queryRows(host, PDF_PAGES_ALL_QUERY)) {
-        if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || row[1] === "") continue;
-        if (!pages.has(row[0])) pages.set(row[0], []);
-        pages.get(row[0]).push({ uid: row[1], title: typeof row[2] === "string" ? row[2] : "", url: row[0] });
-      }
+      const pages = coverReadPages();
       coverWarm = { at: now, pages, ms: Date.now() - t0 };
       return false;
     }
     const t0 = Date.now();
-    const counts = new Map();
-    for (const row of queryRows(host, PDF_PAGE_COUNTS_ALL_QUERY)) {
-      if (Array.isArray(row) && typeof row[0] === "string" && Number(row[1]) > 0) counts.set(row[0], Number(row[1]));
-    }
+    const counts = coverReadCounts();
     // A page change between the two reads is caught by the TTL like any other index change.
-    coverIndex = { at: coverWarm.at, ttl: Math.max(COVER_INDEX_MIN_MS, (coverWarm.ms + Date.now() - t0) * 40), pages: coverWarm.pages, counts };
+    coverIndex = { at: coverWarm.at, ttl: coverTtl(coverWarm.ms + Date.now() - t0), pages: coverWarm.pages, counts };
     coverWarm = null;
     return true;
+  };
+  // WS5: the cover index in small background parts. Step 0 reads the PDF pages (~47 ms); each later step counts the
+  // highlights of COVER_WARM_PAGES pages with one pull_many of their blocks' props (~8 ms). :block/_page has no
+  // (limit ...): :block/page is cardinality-one and DataScript throws. Without pull_many, or when it throws, the
+  // counts are the one PDF_PAGE_COUNTS_ALL_QUERY. step() is true when the index is set.
+  const coverWarmJob = ({ pagesPerStep = COVER_WARM_PAGES } = {}) => {
+    const per = Math.max(1, Math.floor(Number(pagesPerStep)) || COVER_WARM_PAGES);
+    let at0 = 0;
+    let pages = null;
+    let uids = null;
+    let i = 0;
+    let counts = null;
+    let ms = 0;
+    let done = false;
+    let epoch = coverEpoch;
+    const clock = () => Date.now();
+    const finish = () => {
+      // A PDF write during the job: start over, the pages read may be stale.
+      if (epoch !== coverEpoch) { pages = null; i = 0; return false; }
+      coverIndex = { at: at0, ttl: coverTtl(ms), pages, counts };
+      done = true;
+      return true;
+    };
+    return {
+      step() {
+        if (done) return true;
+        if (!pages && coverFresh()) { done = true; return true; }
+        const t0 = clock();
+        try {
+          if (!pages) {
+            at0 = t0;
+            epoch = coverEpoch;
+            ms = 0;
+            pages = coverReadPages();
+            const set = new Set();
+            for (const list of pages.values()) for (const page of list) set.add(page.uid);
+            uids = [...set];
+            counts = new Map();
+            return false;
+          }
+          if (typeof data.pull_many === "function" && i < uids.length) {
+            const part = uids.slice(i, i + per);
+            let nodes = null;
+            try { nodes = data.pull_many(PDF_PAGE_HIGHLIGHTS_PULL, part.map((u) => [":block/uid", u])); } catch { nodes = null; }
+            if (Array.isArray(nodes) && nodes.length === part.length) {
+              for (let k = 0; k < part.length; k += 1) {
+                let n = 0;
+                for (const block of nodes[k]?.[":block/_page"] || []) if (hasPdfHighlight(block?.[":block/props"])) n += 1;
+                if (n > 0) counts.set(part[k], n);
+              }
+              i += part.length;
+              return i >= uids.length ? finish() : false;
+            }
+          }
+          if (i < uids.length || typeof data.pull_many !== "function") counts = coverReadCounts();
+          return finish();
+        } finally {
+          ms += clock() - t0;
+        }
+      },
+      result: () => (done ? coverIndex : null),
+    };
   };
   const useCoverIndex = (url) => {
     const now = Date.now();
@@ -2834,6 +2994,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // A big board's first open reads them in idle slices too (PhD main board: 0.64 s inside the open).
       const refsLater = light && (deferRefs || big);
       if (!refsLater) pullRefs();
+      // A small board's build makes a few single pulls; its catch-up stays free of inline reads.
+      else if (!honored && (big || found.uids.length + found.titles.length >= PRIME_BUILD_MIN)) primeForBuild(found);
       boardCovers.set(uid, honored);
       // A keep-alive catch-up is light: the board shows at once. Badge and linked-ref
       // reads run when the browser is idle.
@@ -2943,6 +3105,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const covers = Number(opts.covers) >= COVER_INDEX_URLS || coverBoardList().includes(id);
       let stage = "read";
       let propAt = 0;
+      let pdfAt = 0;
       let coverPart = 0;
       return new Proxy(reader, {
         get(target, key) {
@@ -2958,6 +3121,15 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
               const uids = adoptedTrees.get(id)?.found?.uids || [];
               if (propAt < uids.length) {
                 try { propAt = primePropsPart(uids, propAt, PRIME_PROPS_BATCH); } catch { propAt = uids.length; }
+                return false;
+              }
+              stage = "pdfs";
+            }
+            if (stage === "pdfs") {
+              // WS5: the [[page]] PDF checks of the build, PRIME_PDF_BATCH titles per task.
+              const titles = adoptedTrees.get(id)?.found?.titles || [];
+              if (pdfAt < titles.length) {
+                try { pdfAt = primePdfPagesPart(titles, pdfAt, PRIME_PDF_BATCH); } catch { pdfAt = titles.length; }
                 return false;
               }
               stage = "covers";
@@ -3595,6 +3767,15 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (live && typeof live[":block/string"] === "string") return live[":block/string"];
       const hit = readBurst(id);
       if (hit !== MISS) return hit;
+      // WS5: a props read-ahead carries the string; it stays for blockProps (the model build asks both).
+      const primed = primedProps.get(id);
+      if (primed && Date.now() - primed.at <= PRIMED_PROPS_MS) {
+        const text = primed.res?.[":block/string"];
+        const value = typeof text === "string" ? text : null;
+        stats.primedStrings = (stats.primedStrings || 0) + 1;
+        writeBurst(id, value);
+        return value;
+      }
       const res = pull("[:block/string]", eidKey(uid));
       const value = typeof res?.[":block/string"] === "string" ? res[":block/string"] : null;
       writeBurst(id, value);
@@ -3619,13 +3800,29 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         missing.push(id);
       }
       if (!missing.length) return out;
-      let rows = [];
-      try {
-        const q = data.fast?.q ? data.fast.q.bind(data.fast) : data.q?.bind(data);
-        rows = q ? q("[:find ?u ?s :in $ [?u ...] :where [?b :block/uid ?u] [?b :block/string ?s]]", missing) || [] : [];
-      } catch { rows = []; }
-      const found = new Map();
-      for (const row of rows) if (Array.isArray(row) && typeof row[0] === "string") found.set(row[0], typeof row[1] === "string" ? row[1] : null);
+      // WS5: pull_many by uid (live: 0.5 ms) before the datalog query (100-217 ms even for two uids).
+      let found = null;
+      if (typeof data.pull_many === "function") {
+        try {
+          const nodes = data.pull_many("[:block/uid :block/string]", missing.map((u) => [":block/uid", u]));
+          if (Array.isArray(nodes)) {
+            found = new Map();
+            for (const node of nodes) {
+              if (typeof node?.[":block/uid"] !== "string") continue;
+              found.set(node[":block/uid"], typeof node[":block/string"] === "string" ? node[":block/string"] : null);
+            }
+          }
+        } catch { found = null; }
+      }
+      if (!found) {
+        let rows = [];
+        try {
+          const q = data.fast?.q ? data.fast.q.bind(data.fast) : data.q?.bind(data);
+          rows = q ? q("[:find ?u ?s :in $ [?u ...] :where [?b :block/uid ?u] [?b :block/string ?s]]", missing) || [] : [];
+        } catch { rows = []; }
+        found = new Map();
+        for (const row of rows) if (Array.isArray(row) && typeof row[0] === "string") found.set(row[0], typeof row[1] === "string" ? row[1] : null);
+      }
       for (const id of missing) {
         const value = found.has(id) ? found.get(id) : null;
         out.set(id, value);
@@ -3757,6 +3954,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (textAlign) block["text-align"] = textAlign;
       if (viewType) block["children-view-type"] = viewType;
       stats.writes++;
+      if (hasPdfHighlight(block.props) || PDF_STRING_RE.test(string)) dropCoverIndex();
       await mutate(() => data.block.create({ location: { "parent-uid": parentUid, order }, block }));
       noteWrite("create");
       return id;
@@ -3871,6 +4069,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     async updateString(uid, string, user) {
       stats.writes++;
+      if (PDF_STRING_RE.test(String(string ?? ""))) dropCoverIndex();
       const block = { uid, string };
       if (user && typeof user === "string") block["user-uid"] = user;
       await mutate(() => data.block.update({ block }));
@@ -3882,6 +4081,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       forgetUid(uid);
       const merged = mergePropsForWrite(host.pullProps(uid), plexus);
       stats.writes++;
+      if (hasPdfHighlight(merged)) dropCoverIndex();
       const block = { uid, props: merged };
       if (user && typeof user === "string") block["user-uid"] = user;
       await mutate(() => data.block.update({ block }));
@@ -3908,6 +4108,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     async deleteBlock(uid, user) {
       stats.writes++;
+      // The block may be a highlight or a page's pdf block; deletes are rare enough to drop the index every time.
+      dropCoverIndex();
       const block = { uid };
       if (user && typeof user === "string") block["user-uid"] = user;
       await mutate(() => data.block.delete({ block }));
@@ -4173,6 +4375,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return value;
     },
 
+    // WS5: the cover index warmed in background parts (bg:pdf-counts): job.step() is true when the index is set.
+    warmCoverIndexJob(opts) { return coverWarmJob(opts); },
+    coverIndexReady() { return coverFresh(); },
+    invalidateCoverIndex() { dropCoverIndex(); },
+
     // Read-only cover. :pdf/url is a page attribute. Highlight blocks sit anywhere on that page.
     pdfCover(string) {
       const url = pdfMacroUrl(string);
@@ -4213,23 +4420,23 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const key = `pdfpage:${name}`;
       const hit = readBurst(key);
       if (hit !== MISS) return hit;
+      // WS5: a build read-ahead (primePdfPagesPart) answers while it is fresh.
+      const primed = primedPdfPages.get(name);
+      if (primed) {
+        if (Date.now() - primed.at <= PRIMED_PROPS_MS) {
+          stats.primedPdfPages = (stats.primedPdfPages || 0) + 1;
+          writeBurst(key, primed.value);
+          return primed.value;
+        }
+        primedPdfPages.delete(name);
+      }
       let res = null;
       try { res = pull(PDF_PAGE_PATTERN, [":node/title", name]); } catch { res = null; }
       const value = pdfOfPageNode(res);
       if (value) {
-        // A block an old upload left as `{{[[pdf]]: {{[[pdf]]: url}}}}` is rewritten once to the plain macro.
-        if (typeof value.string === "string" && /\{\{[^{}]*:\s*\{\{/.test(value.string) && !repairedPdfBlocks.has(value.pdfUid)) {
-          const fixed = pdfMacroUrl(value.string);
-          if (fixed) {
-            repairedPdfBlocks.add(value.pdfUid);
-            value.string = `{{[[pdf]]: ${fixed}}}`;
-            Promise.resolve(host.updateString(value.pdfUid, value.string)).catch(() => {});
-          }
-        }
         let kids = null;
         try { kids = pull(PDF_KIDS_PATTERN, eidKey(value.pdfUid)); } catch { kids = null; }
-        const list = kids?.[":block/children"];
-        value.children = Array.isArray(list) ? list.slice().sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0)) : [];
+        finishPdfPage(value, kids);
       }
       writeBurst(key, value);
       return value;
@@ -4368,6 +4575,28 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             return true;
           }
           if (!ids) {
+            // WS5: the boards that ref the "diagram" page and their "Connections" children, in one pull.
+            let boards = null;
+            try { boards = rawPull(DIAGRAM_BOARDS_PULL, [":node/title", "diagram"]); } catch { boards = null; }
+            const answered = boards && typeof boards === "object" && !Array.isArray(boards)
+              && (Array.isArray(boards[":block/_refs"]) || (boards[":db/id"] != null && Object.keys(boards).length === 1));
+            if (answered) {
+              ids = [];
+              const seen = new Set();
+              for (const board of boards[":block/_refs"] || []) {
+                if (typeof board?.[":block/string"] !== "string" || !re.test(board[":block/string"])) continue;
+                for (const kid of board[":block/children"] || []) {
+                  const id = kid?.[":db/id"];
+                  if (kid?.[":block/string"] !== "Connections" || id == null || seen.has(id)) continue;
+                  seen.add(id);
+                  ids.push(id);
+                }
+              }
+              stats.chipsPulled = (stats.chipsPulled || 0) + 1;
+              if (ids.length) return false;
+              rows = [];
+              return true;
+            }
             let found = null;
             try { found = host.q(`[:find ?c :where [?c :block/string "Connections"]]`); } catch { found = null; }
             if (!Array.isArray(found)) {
@@ -5540,6 +5769,39 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           refs.push({ uid: id, string: String(row.string ?? ""), pageTitle: row.pageTitle || "" });
           if (refs.length >= cap) break;
         }
+        return refs;
+      }
+      if (cap === 0) return [];
+      const memoKey = `${pageTitle ? `p:${pageTitle}` : `b:${targetUid}`}|${cardUid}|${cap}`;
+      const memo = linkedMemo.get(memoKey);
+      if (memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
+      if (memo) linkedMemo.delete(memoKey);
+      // WS5: one reverse-ref pull (live: 1.0 ms, against 142 ms for the query on a heavy page). Two extra rows so the
+      // card and the target can be dropped and `cap` still filled. Only a pull that answered the pattern is used: one
+      // that carries :block/_refs, or a bare {:db/id} (an entity nothing refs). Anything else reads by the query.
+      let pulled = null;
+      try {
+        pulled = rawPull(
+          `[:db/id {(limit :block/_refs ${cap + 2}) [:block/uid :block/string {:block/page [:node/title]}]}]`,
+          pageTitle ? [":node/title", pageTitle] : [":block/uid", targetUid],
+        );
+      } catch { pulled = null; }
+      const answered = pulled && typeof pulled === "object" && !Array.isArray(pulled)
+        && (Array.isArray(pulled[":block/_refs"]) || (pulled[":db/id"] != null && Object.keys(pulled).length === 1));
+      if (answered) {
+        const refs = [];
+        const seen = new Set();
+        for (const node of pulled[":block/_refs"] || []) {
+          const uid = node?.[":block/uid"];
+          if (typeof uid !== "string" || !uid || uid === cardUid || (targetUid && uid === targetUid) || seen.has(uid)) continue;
+          seen.add(uid);
+          const title = pageNodeOf(node)?.[":node/title"];
+          refs.push({ uid, string: String(node[":block/string"] ?? ""), pageTitle: typeof title === "string" ? title : "" });
+          if (refs.length >= cap) break;
+        }
+        if (linkedMemo.size >= LINKED_MEMO_MAX) linkedMemo.delete(linkedMemo.keys().next().value);
+        linkedMemo.set(memoKey, { at: Date.now(), refs: refs.map((r) => ({ ...r })) });
+        stats.linkedPulls = (stats.linkedPulls || 0) + 1;
         return refs;
       }
       let rows = [];

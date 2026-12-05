@@ -74,22 +74,75 @@ export function compass(win) {
   return row("compass", "Compass", FOUND, flag || apiVersionText(api));
 }
 
-function styleText(doc) {
-  let text = "";
+const hasHighlighterText = (text) => typeof text === "string" && (text.includes('[data-tag^=".bg-"]') || text.includes("--cl-lh-"));
+
+// Plexus's own stylesheet never marks the highlighter.
+function ownSheet(node) {
   try {
-    const nodes = typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("style") : [];
-    for (const node of nodes || []) text += String(node?.textContent || "");
-  } catch { /* a hostile document stays undetected */ }
-  const sheets = doc?.styleSheets;
-  if (!sheets) return text;
-  for (const sheet of sheets) {
+    return Boolean(String(node?.id || "").includes("plexus") || node?.dataset?.plexus != null);
+  } catch { return false; }
+}
+
+// WS5: the stylesheet check without joining every rule of every sheet into one string (118-147 ms on Roam). First
+// the text of each <style> node, then only the sheets those did not cover: a <link>ed sheet, or a <style> whose rules
+// were added through the CSSOM (empty text). Each is checked rule by rule and the walk stops at the first match.
+// `sheetsPerStep` > 0 makes it resumable: step() checks the <style> text, then that many sheets per call.
+function styleScan(doc, { sheetsPerStep = 0 } = {}) {
+  const scanned = new Set();
+  let phase = "styles";
+  let sheets = null;
+  let si = 0;
+  let found = false;
+  const styles = () => {
     try {
+      const nodes = typeof doc?.querySelectorAll === "function" ? doc.querySelectorAll("style") : [];
+      for (const node of nodes || []) {
+        if (ownSheet(node)) { scanned.add(node); continue; }
+        const text = String(node?.textContent || "");
+        if (!text) continue; // CSSOM-built: its rules are read below
+        scanned.add(node);
+        if (hasHighlighterText(text)) return true;
+      }
+    } catch { /* a hostile document stays undetected */ }
+    return false;
+  };
+  const sheetHas = (sheet) => {
+    try {
+      const owner = sheet?.ownerNode;
+      if (owner && (scanned.has(owner) || ownSheet(owner))) return false;
       const rules = sheet?.cssRules || sheet?.rules;
-      if (!rules) continue;
-      for (const rule of rules) text += String(rule?.cssText || "");
+      if (!rules) return false;
+      for (const rule of rules) if (hasHighlighterText(String(rule?.cssText || ""))) return true;
     } catch { /* cross-origin sheet */ }
-  }
-  return text;
+    return false;
+  };
+  const step = () => {
+    if (phase === "done") return true;
+    if (phase === "styles") {
+      if (styles()) { found = true; phase = "done"; return true; }
+      try { sheets = doc?.styleSheets ? [...doc.styleSheets] : []; } catch { sheets = []; }
+      phase = "sheets";
+      if (sheetsPerStep > 0) {
+        if (si < sheets.length) return false;
+        phase = "done";
+        return true;
+      }
+    }
+    const end = sheetsPerStep > 0 ? Math.min(sheets.length, si + sheetsPerStep) : sheets.length;
+    for (; si < end; si += 1) {
+      if (sheetHas(sheets[si])) { found = true; phase = "done"; return true; }
+    }
+    if (si < sheets.length) return false;
+    phase = "done";
+    return true;
+  };
+  return { step, found: () => found };
+}
+
+function hasHighlighterStyle(doc) {
+  const scan = styleScan(doc);
+  while (!scan.step()) { /* one pass */ }
+  return scan.found();
 }
 
 function highlighterVars(win) {
@@ -112,15 +165,20 @@ function highlighterVars(win) {
   return false;
 }
 
-function highlighterMarker(win, styles = true) {
+function highlighterId(doc) {
+  try {
+    return Boolean(typeof doc?.querySelector === "function" && doc.querySelector('[id*="roam-extension-color-highlighter"]'));
+  } catch { return false; }
+}
+
+function highlighterMarker(win, styles = true, styleMarker) {
   const doc = win?.document;
   if (!doc) return false;
-  try {
-    if (typeof doc.querySelector === "function" && doc.querySelector('[id*="roam-extension-color-highlighter"]')) return true;
-  } catch { /* keep looking */ }
+  if (highlighterId(doc)) return true;
+  // A finished highlighterJob answers the stylesheet part.
+  if (typeof styleMarker === "boolean") return styleMarker;
   if (!styles) return false;
-  const text = styleText(doc);
-  return text.includes('[data-tag^=".bg-"]') || text.includes("--cl-lh-");
+  return hasHighlighterStyle(doc);
 }
 
 function highlighterGlobal(win) {
@@ -135,12 +193,43 @@ function highlighterGlobal(win) {
 // (--cl-lh-* / --cl-dk-* on body, or a [data-tag^=".bg-"] rule). A global is
 // accepted when a build exposes RoamColorHighlighter or colorHighlighter.
 // `styles: false` skips the stylesheet text (every rule of every sheet, ~80 ms on a big graph).
-export function highlighter(win, { styles = true } = {}) {
+// `styleMarker`: the stylesheet answer a highlighterJob already found (true / false), so the rows can be painted
+// without reading the sheets again.
+export function highlighter(win, { styles = true, styleMarker } = {}) {
   const global = highlighterGlobal(win);
   let marked = false;
-  try { marked = highlighterVars(win) || highlighterMarker(win, styles); } catch { marked = false; }
+  try { marked = highlighterVars(win) || highlighterMarker(win, styles, styleMarker); } catch { marked = false; }
   if (!global && !marked) return missing("highlighter", "Colour highlighter");
   return row("highlighter", "Colour highlighter", FOUND, plainVersion(global?.version));
+}
+
+// WS5: the stylesheet part of highlighter() as a background job (bg:detect was one 118-147 ms task). step() checks
+// the cheap signals and the <style> text first, then `sheetsPerStep` sheets per call; true when finished. result()
+// is the styleMarker to pass to highlighter() / integrations().
+export function highlighterJob(win, { sheetsPerStep = 1 } = {}) {
+  const doc = win?.document;
+  let quick = null;
+  let scan = null;
+  let marker = false;
+  let done = false;
+  return {
+    step() {
+      if (done) return true;
+      if (quick === null) {
+        try { quick = Boolean(highlighterGlobal(win)) || highlighterVars(win) || highlighterId(doc); } catch { quick = false; }
+        if (quick || !doc) { marker = false; done = true; return true; }
+        scan = styleScan(doc, { sheetsPerStep: Math.max(1, Math.floor(Number(sheetsPerStep)) || 1) });
+      }
+      let finished = true;
+      try { finished = scan.step(); } catch { finished = true; }
+      if (!finished) return false;
+      marker = scan.found();
+      done = true;
+      return true;
+    },
+    // The stylesheet marker; a global, the body vars or the extension's element already detect it without it.
+    result: () => (done ? (quick ? true : marker) : null),
+  };
 }
 
 export function integrations(win, opts) {

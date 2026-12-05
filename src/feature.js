@@ -103,7 +103,7 @@ function pullVia(host, pattern, entity) {
 import { bindErrorStats, bindSpeedFlagSource, clearErrorStats, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS } from "./settings.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./view/pdf-reader-dark.js";
 import { sampleRoam } from "./view/theme-follow.js";
-import { INTEGRATION_EVENTS } from "./model/detect.js";
+import { highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
@@ -4769,10 +4769,14 @@ export async function installPlexusDiagram({
   if (speedFlags().lateDetect === false) {
     try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }
   } else {
-    const cancelDetect = sharedBgBudget().idle(() => {
-      if (stopped) return;
-      try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }
-    }, { timeout: 5000, label: "detect" });
+    // WS5: the stylesheet read in parts of one sheet (bg:detect was one 118-147 ms task), then the rows paint once.
+    const detectJob = highlighterJob(win, { sheetsPerStep: 1 });
+    const cancelDetect = sharedBgBudget().run(() => {
+      if (stopped) return true;
+      if (!detectJob.step()) return false;
+      try { refreshIntegrations(win, { styleMarker: detectJob.result() }); } catch { /* settings panel may be absent */ }
+      return true;
+    }, { timeout: 5000, label: "detect", partMs: 4 });
     lifecycle.add(cancelDetect);
   }
   if (typeof win.addEventListener === "function") {

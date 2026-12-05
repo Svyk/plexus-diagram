@@ -21,6 +21,7 @@ export const POP_CLASS = "pxd-relpop";
 export const CRUMB_CLASS = "pxd-relcrumb";
 export const CRUMB_TIP = "Open the connection preview";
 export const SCAN_CAP = 60; // candidate rows examined per mutation batch
+const BODY_SCAN_PART = 400; // `.roam-block` elements looked at per part of the load job's body pass
 const NAME_MAX = 28;
 const BLOCK_MAX = 24;
 const MODEL_TTL_MS = 5000;
@@ -777,40 +778,64 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
   // Called for each node a mutation batch added. Cheap when no connection block exists in the graph.
   // WS4: a board under the node (.pxd-root: the body pass on reload walked a board's thousands of card rows) is
   // skipped, and its rows no longer use up SCAN_CAP before the outline's blocks are reached.
-  const scan = (node) => {
-    if (disposed || !cache.size() || !node || node.nodeType !== 1) return;
-    for (const chip of chips) if (chip.isConnected === false) chips.delete(chip);
-    if (node.classList?.contains(CHIP_CLASS) || node.classList?.contains(POP_CLASS)) return;
+  // WS5: the same pass as resumable parts. step(n) looks at n more `.roam-block` elements (all of them when n is
+  // missing) and is true when the pass is finished. scan() is one call of it; the load job's body pass runs in parts.
+  const scanJob = (node) => {
+    let phase = "start";
+    let list = null;
+    let li = 0;
+    let inBoard = null;
     const found = [];
-    if (node.classList?.contains("roam-block") && isInput(node)) found.push(node);
-    if (typeof node.querySelectorAll === "function") {
-      let boards = null;
-      try { boards = [...node.querySelectorAll(".pxd-root")]; } catch { boards = null; }
-      const inBoard = boards?.length
-        ? (el) => boards.some((b) => (typeof b.contains === "function" ? b.contains(el) : el.closest?.(".pxd-root") === b))
-        : null;
-      for (const el of node.querySelectorAll(BLOCK_SELECTOR)) {
-        if (!isInput(el) || inBoard?.(el)) continue;
-        found.push(el);
-        if (found.length >= SCAN_CAP) break;
+    const attachFound = () => {
+      for (const input of found.slice(0, SCAN_CAP)) {
+        const uid = uidFromElementId(input.id, cache.uids());
+        if (uid) { attach(input, uid); continue; }
+        if (input.closest?.(".pxd-root")) continue;
+        const ends = cache.endpointUids?.();
+        if (!ends?.size) continue;
+        const endUid = uidFromElementId(input.id, ends);
+        if (endUid) attachEndpoint(input, endUid);
       }
-    }
-    for (const input of found.slice(0, SCAN_CAP)) {
-      const uid = uidFromElementId(input.id, cache.uids());
-      if (uid) { attach(input, uid); continue; }
-      if (input.closest?.(".pxd-root")) continue;
-      const ends = cache.endpointUids?.();
-      if (!ends?.size) continue;
-      const endUid = uidFromElementId(input.id, ends);
-      if (endUid) attachEndpoint(input, endUid);
-    }
-    // A breadcrumb that arrives after its block.
-    if (node.classList?.contains("rm-zoom")) crumbFor(node);
-    else if (typeof node.querySelectorAll === "function") {
-      let n = 0;
-      for (const zoom of node.querySelectorAll(".rm-zoom")) { crumbFor(zoom); n += 1; if (n >= SCAN_CAP) break; }
-    }
+      // A breadcrumb that arrives after its block.
+      if (node.classList?.contains("rm-zoom")) crumbFor(node);
+      else if (typeof node.querySelectorAll === "function") {
+        let n = 0;
+        for (const zoom of node.querySelectorAll(".rm-zoom")) { crumbFor(zoom); n += 1; if (n >= SCAN_CAP) break; }
+      }
+    };
+    const step = (n = Infinity) => {
+      if (phase === "done") return true;
+      if (disposed || !cache.size() || !node || node.nodeType !== 1) { phase = "done"; return true; }
+      if (phase === "start") {
+        for (const chip of chips) if (chip.isConnected === false) chips.delete(chip);
+        if (node.classList?.contains(CHIP_CLASS) || node.classList?.contains(POP_CLASS)) { phase = "done"; return true; }
+        if (node.classList?.contains("roam-block") && isInput(node)) found.push(node);
+        if (typeof node.querySelectorAll === "function") {
+          let boards = null;
+          try { boards = [...node.querySelectorAll(".pxd-root")]; } catch { boards = null; }
+          inBoard = boards?.length
+            ? (el) => boards.some((b) => (typeof b.contains === "function" ? b.contains(el) : el.closest?.(".pxd-root") === b))
+            : null;
+          list = node.querySelectorAll(BLOCK_SELECTOR);
+        }
+        phase = "walk";
+      }
+      if (phase === "walk" && list) {
+        const end = Math.min(list.length, li + n);
+        for (; li < end && found.length < SCAN_CAP; li += 1) {
+          const el = list[li];
+          if (!isInput(el) || inBoard?.(el)) continue;
+          found.push(el);
+        }
+        if (li < list.length && found.length < SCAN_CAP) return false;
+      }
+      phase = "done";
+      attachFound();
+      return true;
+    };
+    return { step };
   };
+  const scan = (node) => { scanJob(node).step(); };
 
   // First load, and a pass over what is already on screen. WS4: with the host's rows job and idle callbacks, the load
   // runs as a background job in parts (bg:chips was one 411 ms task on reload); the body pass is its last part.
@@ -829,6 +854,7 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
     try { rowsJob = host.connectionRefsJob(); } catch { rowsJob = null; }
     const job = cache.loadJob(rowsJob);
     let loadedNow = false;
+    let bodyScan = null;
     const stop = sharedBgBudget().run(() => {
       if (disposed) return true;
       if (!loadedNow) {
@@ -836,8 +862,12 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
         loadedNow = true;
         return false;
       }
+      // WS5: the body pass looks at BODY_SCAN_PART blocks per part (a page with a big board open has thousands).
+      if (cache.size()) {
+        if (!bodyScan) bodyScan = scanJob(doc.body);
+        if (!bodyScan.step(BODY_SCAN_PART)) return false;
+      }
       if (loadStop === stop) loadStop = null;
-      if (cache.size()) scan(doc.body);
       return true;
     }, { label: "chips", partMs: 4 });
     loadStop = stop;

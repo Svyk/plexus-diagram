@@ -28,7 +28,7 @@ import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displa
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
-import { createHayIndex, findOnBoard } from "../model/find.js";
+import { createHayIndex, extractItemImageKeys, findOnBoard } from "../model/find.js";
 import { readMindPreset, writeMindPreset } from "../model/mindmap.js";
 import { attrLegend, parseAttrStyles, styleAttrLinks } from "../model/attr-styles.js";
 import { HIGHLIGHT_COLORS, highlightModel, noteActionPlan } from "../model/highlight.js";
@@ -7985,6 +7985,7 @@ function buildBoardView(onFail, {
   let imgBlockMetaChecked = null;
   let imgBlockOnBoard = null;
   let imgBlockOnBoardChecked = null;
+  let boardMemberCache = null;
   let imgDetailsEpoch = 0;
   let imgDetailsChain = Promise.resolve();
   let imgDetailsWake = null;
@@ -7998,6 +7999,7 @@ function buildBoardView(onFail, {
     imgBlockMetaChecked = null;
     imgBlockOnBoard = null;
     imgBlockOnBoardChecked = null;
+    boardMemberCache = null;
   };
   let stopImgEnqueue = null;
   let imgVecLease = null;
@@ -8011,6 +8013,7 @@ function buildBoardView(onFail, {
   let watchedTextPromise = null;
   let lastVectorIndexed = 0;
   let indexWorked = false;
+  let textWorked = false;
   const queryVecCache = new Map();
   const QUERY_VEC_CACHE_MAX = 20;
 
@@ -8259,10 +8262,25 @@ function buildBoardView(onFail, {
           } else if (indexed < lastVectorIndexed) {
             lastVectorIndexed = indexed;
           }
+          const textPending = Number(st?.textPending) || 0;
+          if (textPending > 0) textWorked = true;
+          let textDone = false;
+          if (textWorked && textPending === 0) {
+            textWorked = false;
+            textDone = true;
+          }
           if (st?.busy) indexWorked = true;
-          if (indexWorked && !st?.busy) {
+          const allDone = indexWorked && !st?.busy;
+          if (allDone) {
             indexWorked = false;
             try { panel?.refreshSearch?.("pictures"); } catch { /* panel gone */ }
+          }
+          if ((textDone || allDone) && searchQuery && !disposed) {
+            if (hay?.ready?.()) {
+              if (hay.refreshImages(board())) runSearchScan();
+            } else {
+              runSearchScan();
+            }
           }
         },
       });
@@ -8424,9 +8442,16 @@ function buildBoardView(onFail, {
   };
   const boardImageMembership = () => {
     const b = board();
+    if (!b?.items) return { uids: new Set(), urls: new Set() };
+    if (boardMemberCache && boardMemberCache.items === b.items && boardMemberCache.size === b.items.size) {
+      return boardMemberCache.member;
+    }
     const uids = new Set();
     const urls = new Set();
-    if (!b?.items) return { uids, urls };
+    const readBlock = (uid) => {
+      const ix = ensureHay();
+      return ix ? ix.blockText(uid) : blockResolve(uid);
+    };
     const addUrls = (str) => {
       if (typeof str !== "string" || !str) return;
       for (const img of extractBlockImages(str)) if (img.url) urls.add(img.url);
@@ -8438,13 +8463,15 @@ function buildBoardView(onFail, {
       const own = /^\(\(([^()\s]+)\)\)$/.exec(String(item.string ?? "").trim());
       if (own) uids.add(own[1]);
       addUrls(item.string);
-      if (item.kind === "block" && item.target?.uid) addUrls(blockResolve(item.target.uid));
+      if (item.kind === "block" && item.target?.uid) addUrls(readBlock(item.target.uid));
       if (item.kind === "highlight" && item.highlight?.image === true) {
         if (typeof item.highlight.text === "string") addUrls(item.highlight.text);
-        else if (item.target?.uid) addUrls(blockResolve(item.target.uid));
+        else if (item.target?.uid) addUrls(readBlock(item.target.uid));
       }
     }
-    return { uids, urls };
+    const member = { uids, urls };
+    boardMemberCache = { items: b.items, size: b.items.size, member };
+    return member;
   };
   const LIKE_WAIT_MS = 3000;
   const hasImageRecord = (index, key) => {
@@ -9535,30 +9562,15 @@ function buildBoardView(onFail, {
   const blockResolve = (uid) => {
     try { return host?.blockString?.(uid) ?? null; } catch { return null; }
   };
-  const imageTextResolve = (item, resolvedText) => {
+  const imageTextResolve = (item, resolvedText, resolveFn = blockResolve, preKeys = null) => {
     const records = imgIndex?.records;
     if (!records || !records.size || !item) return "";
+    const keys = Array.isArray(preKeys) ? preKeys : extractItemImageKeys(item, resolvedText, resolveFn);
+    if (!keys.length) return "";
     const texts = [];
-    const seen = new Set();
-    const addKey = (key) => {
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      const rec = records.get(key);
+    for (let i = 0; i < keys.length; i += 1) {
+      const rec = records.get(keys[i]);
       if (rec && !rec.failed && typeof rec.text === "string" && rec.text) texts.push(rec.text);
-    };
-    if (typeof item.key === "string") addKey(item.key);
-    const scan = (str) => {
-      if (typeof str !== "string" || !str) return;
-      for (const img of extractBlockImages(str)) addKey(img.url);
-    };
-    scan(item.string);
-    if (typeof resolvedText === "string") scan(resolvedText);
-    if (item.kind === "highlight" && item.highlight?.image === true) {
-      if (typeof item.highlight.text === "string") scan(item.highlight.text);
-      else if (item.target?.uid) scan(blockResolve(item.target.uid));
-    }
-    if (Array.isArray(item.content)) {
-      for (const kid of item.content) scan(kid?.[":block/string"] ?? kid?.string ?? "");
     }
     return texts.join("\n");
   };

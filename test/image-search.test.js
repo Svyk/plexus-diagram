@@ -323,3 +323,43 @@ test("WO-11c: filterImageItems On this board uses boardUids and boardUrls only",
   });
   assert.deepEqual(out.map((r) => r.uid), ["a", "b"]);
 });
+
+test("WO-14 S4 (MF6.1): searchImages does one pass over prepared items with no join/lowercase per item, and falls back to item.text without hay", () => {
+  let hayReads = 0;
+  let fieldReads = 0;
+  const items = Array.from({ length: 200 }, (_, i) => {
+    const hayVal = i === 10 ? "cat portrait\nlab" : `item_${i}\nnotes`;
+    const obj = { key: `k-${i}`, uid: `u-${i}` };
+    Object.defineProperty(obj, "hay", { enumerable: true, get() { hayReads += 1; return hayVal; } });
+    Object.defineProperty(obj, "name", { enumerable: true, get() { fieldReads += 1; return `Name ${i}`; } });
+    Object.defineProperty(obj, "string", { enumerable: true, get() { fieldReads += 1; return `![Name ${i}](https://x/${i}.png)`; } });
+    Object.defineProperty(obj, "pageTitle", { enumerable: true, get() { fieldReads += 1; return "Notes"; } });
+    return obj;
+  });
+
+  const origLower = String.prototype.toLowerCase;
+  const origJoin = Array.prototype.join;
+  let lowerCalls = 0;
+  let joinCalls = 0;
+  String.prototype.toLowerCase = function (...args) { lowerCalls += 1; return origLower.apply(this, args); };
+  Array.prototype.join = function (...args) { joinCalls += 1; return origJoin.apply(this, args); };
+  let found;
+  try {
+    found = searchImages(items, new Map(), { text: "cat -draft" }, 40);
+  } finally {
+    String.prototype.toLowerCase = origLower;
+    Array.prototype.join = origJoin;
+  }
+  assert.equal(found.length, 1);
+  assert.equal(found[0].key, "k-10");
+  assert.ok(hayReads <= items.length + 2, `expected <= ${items.length + 2} hay reads, got ${hayReads}`);
+  assert.ok(fieldReads <= 6, `expected <= 6 fallback field reads (only winning row), got ${fieldReads}`);
+  assert.ok(lowerCalls < 20, `expected < 20 toLowerCase calls on 200 items, got ${lowerCalls}`);
+  assert.ok(joinCalls < 20, `expected < 20 Array.join calls on 200 items, got ${joinCalls}`);
+
+  // Unprepared figure item without hay falls back to item.text.
+  const figNoHay = { key: "fig:1", kind: "figure", page: 2, text: "Figure 2: Enzyme kinetics curve" };
+  const figFound = searchImages([figNoHay], new Map(), { text: "kinetics" }, 40);
+  assert.equal(figFound.length, 1);
+  assert.equal(figFound[0].key, "fig:1");
+});

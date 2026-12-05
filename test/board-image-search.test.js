@@ -11,6 +11,7 @@ import test from "node:test";
 
 import { disposeSharedClipEngine, sharedClipEngine } from "../src/host/clip-web.js";
 import { DIAGRAM_DB, DIAGRAM_DB_VERSION, IMAGE_DB, STORE_IMAGE_INDEX, STORE_PARSE, STORE_PARSE_IMAGES, STORE_PARSE_INDEX } from "../src/host/diagram-db.js";
+import { sharedDeviceOcr } from "../src/host/device-ocr.js";
 import { IMAGE_INDEX_V, TYPING_PAUSE_MS } from "../src/host/image-index.js";
 import { disposeSharedImageVectorStore, sharedImageVectorStore } from "../src/host/image-vectors.js";
 import { createParseStore, imageKey } from "../src/host/parse-store.js";
@@ -757,6 +758,7 @@ function installFakeBitmap(t, r = 20, g = 40, b = 220) {
     constructor(w, h) { this.width = w; this.height = h; }
     getContext() {
       return {
+        fillRect() {},
         drawImage() {},
         getImageData: () => ({ data: solidRgba(r, g, b) }),
       };
@@ -2152,4 +2154,97 @@ test("WO-14 S3 (MF4 + MF5): failed detail slice retries without returning orphan
   f3.dom.dispatch(under3, "change");
   await tick(FILTER_DEBOUNCE_MS + 60);
   assert.equal(f3.view.root.querySelectorAll(".pxd-panel__row--part").length, 0, "Under page hides figures");
+});
+
+test("WO-14 S4 (MF6.2 + MF6.3): On this board caches membership with 0 Roam reads per keystroke, and open Find refreshes when OCR finishes", async (t) => {
+  // 1. MF 6.2: On this board with block-ref cards does 0 blockString reads on subsequent keystrokes.
+  let blockReads = 0;
+  const picUrl = "https://s4.test/onboard.png";
+  const blockMap = new Map([["ref-0", `![OnBoard](${picUrl})`]]);
+  const cards = [["c-0", "((ref-0))"]];
+  for (let i = 1; i <= 40; i += 1) {
+    blockMap.set(`ref-${i}`, `Note card ${i}`);
+    cards.push([`c-${i}`, `((ref-${i}))`]);
+  }
+  const f1 = makeBoardFixture({
+    idb: fakeIDB(),
+    cards,
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      blockString: (uid) => { blockReads += 1; return blockMap.get(uid) || null; },
+      listImageBlocks: () => [
+        { uid: "ref-0", url: picUrl, string: `![OnBoard](${picUrl})`, name: "OnBoard", pageTitle: "P", edited: 2000, count: 1 },
+        { uid: "off-1", url: "https://s4.test/off.png", string: "![Off](https://s4.test/off.png)", name: "Off", pageTitle: "P", edited: 1000, count: 1 },
+      ],
+    },
+  });
+  t.after(() => f1.restore());
+  f1.openSearch();
+  const hideAll1 = f1.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll1) f1.click(hideAll1);
+  const imgBox1 = [...f1.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox1.checked = true;
+  f1.dom.dispatch(imgBox1, "change");
+  f1.click(f1.view.root.querySelector(".pxd-panel__more-btn"));
+  const thisBoardBox = [...f1.view.root.querySelectorAll("input")].find((n) => n.getAttribute("aria-label") === "On this board");
+  thisBoardBox.checked = true;
+  f1.dom.dispatch(thisBoardBox, "change");
+  f1.typeQuery("O");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((ref-0))"]);
+
+  // Second and third keystrokes must perform ZERO Roam blockString reads.
+  const readsBeforeKeys = blockReads;
+  f1.typeQuery("On");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  f1.typeQuery("OnB");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  assert.equal(blockReads, readsBeforeKeys, "no Roam blockString reads on keystrokes under On this board");
+
+  // 2. MF 6.3: open Find bar with active query updates automatically when OCR finishes indexing.
+  installFakeBitmap(t, 120, 120, 120);
+  const ocrUrl = "https://s4.test/ocr-find.png";
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url === ocrUrl) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  const ocr = sharedDeviceOcr();
+  const prevOcrStatus = ocr.status;
+  const prevOcrRead = ocr.readImageText;
+  ocr.status = async () => ({ ready: true });
+  ocr.readImageText = async () => "cusum control chart";
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+    ocr.status = prevOcrStatus;
+    ocr.readImageText = prevOcrRead;
+  });
+
+  const f2 = makeBoardFixture({
+    idb: fakeIDB(),
+    cards: [["c-ocr", `![Diagram](${ocrUrl})`]],
+    settings: { "image-vectors": false, "image-read-text": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "c-ocr", url: ocrUrl, string: `![Diagram](${ocrUrl})`, name: "Diagram", pageTitle: "P", edited: 2000, count: 1 }],
+    },
+  });
+  t.after(() => f2.restore());
+  // Let hay finish initial build, trigger Add panel search so imgIndex enqueues after pause, and open Find with "cusum".
+  await f2.pumpIdle(6, 5);
+  f2.openSearch();
+  f2.typeQuery("Diagram");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  const findInput = f2.view.root.querySelector(".pxd-search__input");
+  assert.ok(findInput, "Find input present");
+  findInput.value = "cusum";
+  f2.dom.dispatch(findInput, "input");
+  await tick(40);
+  assert.equal(f2.view.root.querySelector(".pxd-search__count")?.textContent || "0", "0", "0 Find hits before OCR finishes");
+
+  // Wait for typing pause + background OCR -> open Find updates live without re-opening or clearing query.
+  await tick(TYPING_PAUSE_MS + 60);
+  await f2.pumpIdle(12, 20);
+  await tick(60);
+  assert.equal(f2.view.root.querySelector(".pxd-search__count")?.textContent, "1", "open Find refreshes live when OCR finishes");
+  assert.ok(f2.view.root.querySelector('[data-uid="c-ocr"]')?.classList?.contains?.("pxd-item--hit"));
 });

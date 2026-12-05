@@ -442,15 +442,36 @@ export function mergePalettes(palettes) {
   return out;
 }
 
-function itemSearchSource(item, recText, withTitle = true) {
-  const parts = [];
-  if (item?.hay) parts.push(String(item.hay));
-  if (item?.name) parts.push(String(item.name));
-  if (item?.string) parts.push(String(item.string));
-  if (item?.pageTitle) parts.push(String(item.pageTitle));
-  if (withTitle && item?.docTitle) parts.push(String(item.docTitle));
-  if (recText) parts.push(String(recText));
-  return parts.join("\n").toLowerCase();
+function itemBaseHay(item) {
+  if (!item) return "";
+  const h = item.hay;
+  if (typeof h === "string" && h) return h;
+  let out = "";
+  if (item.name) out = String(item.name);
+  if (item.text) out = out ? `${out}\n${item.text}` : String(item.text);
+  if (item.string) out = out ? `${out}\n${item.string}` : String(item.string);
+  if (item.pageTitle) out = out ? `${out}\n${item.pageTitle}` : String(item.pageTitle);
+  return out ? out.toLowerCase() : "";
+}
+
+function anyTermIn(terms, baseHay, recLower, titleLower) {
+  for (let i = 0; i < terms.length; i += 1) {
+    const t = terms[i];
+    if ((baseHay && baseHay.includes(t)) || (recLower && recLower.includes(t)) || (titleLower && titleLower.includes(t))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function allTermsIn(terms, baseHay, recLower) {
+  for (let i = 0; i < terms.length; i += 1) {
+    const t = terms[i];
+    if (!(baseHay && baseHay.includes(t)) && !(recLower && recLower.includes(t))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // items: [{ key, hay (lowercased name/caption), page?, ...passthrough }]. records: Map key -> index record.
@@ -460,6 +481,7 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
   const range = parsePageRange(pages);
   const hits = [];
   let seq = 0;
+  const needTextCheck = textOnly.length > 0 || exclude.length > 0 || words.length > 0;
   for (const item of Array.isArray(items) ? items : []) {
     seq += 1;
     if (range && !(item.page >= range.from && item.page <= range.to)) continue;
@@ -477,41 +499,49 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
       if (!all) continue;
     }
     const recText = ok && typeof rec.text === "string" ? rec.text : "";
+    let recLower = "";
+    if (needTextCheck && recText) recLower = recText.toLowerCase();
     if (textOnly.length) {
-      if (!recText) continue;
-      const recLower = recText.toLowerCase();
-      if (!textOnly.every((t) => recLower.includes(t))) continue;
+      if (!recLower) continue;
+      let matched = true;
+      for (let i = 0; i < textOnly.length; i += 1) {
+        if (!recLower.includes(textOnly[i])) { matched = false; break; }
+      }
+      if (!matched) continue;
     }
+    let baseHay = "";
+    if (exclude.length || words.length) baseHay = itemBaseHay(item);
     if (exclude.length) {
-      const fullLower = itemSearchSource(item, recText);
-      if (exclude.some((ex) => fullLower.includes(ex))) continue;
+      const titleLower = item.docTitle ? String(item.docTitle).toLowerCase() : "";
+      if (anyTermIn(exclude, baseHay, recLower, titleLower)) continue;
     }
     if (words.length) {
-      const wordLower = itemSearchSource(item, recText, false);
-      if (!words.every((w) => wordLower.includes(w))) continue;
+      if (!allTermsIn(words, baseHay, recLower)) continue;
     }
-    let source = "";
-    if (words.length) {
-      const base = item.hay || [item.name, item.string, item.pageTitle, item.docTitle].filter(Boolean).join("\n");
-      source = recText ? `${base}\n${recText}` : base;
-    } else if (textOnly.length) {
-      source = recText;
-    }
-    hits.push({ item, rec: ok ? rec : null, failed: Boolean(rec?.failed), score, seq, palette: ok ? rec.palette : null, source });
+    hits.push({ item, rec: ok ? rec : null, failed: Boolean(rec?.failed), score, seq, palette: ok ? rec.palette : null, recText });
   }
   hits.sort((a, b) => b.score - a.score || a.seq - b.seq);
   const snipQuery = words.length || textOnly.length ? [...words, ...textOnly].join(" ") : "";
-  return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, failed, palette, score, source }) => {
+  return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, failed, palette, score, recText }) => {
     const row = attachSize({
       ...item,
       palette: palette ? palette.slice(0, 3).map((p) => p.hex) : [],
       colorScore: score,
       ...(failed ? { failed: true } : {}),
     }, item, rec);
-    if (source && snipQuery) {
-      const snip = partSnippet(source, snipQuery);
-      const shown = `${snip.before}${snip.hit}${snip.after}`.trim();
-      if (shown) row.snippet = shown;
+    if (snipQuery) {
+      let source = "";
+      if (words.length) {
+        const base = item.hay || [item.name, item.text, item.string, item.pageTitle, item.docTitle].filter(Boolean).join("\n");
+        source = recText ? `${base}\n${recText}` : base;
+      } else if (textOnly.length) {
+        source = recText;
+      }
+      if (source) {
+        const snip = partSnippet(source, snipQuery);
+        const shown = `${snip.before}${snip.hit}${snip.after}`.trim();
+        if (shown) row.snippet = shown;
+      }
     }
     return row;
   });
@@ -564,14 +594,20 @@ export function searchImagesByMeaning(
       if (!all) continue;
     }
     const recText = ok && typeof rec.text === "string" ? rec.text : "";
+    let recLower = "";
+    if ((textOnly.length || exclude.length) && recText) recLower = recText.toLowerCase();
     if (textOnly.length) {
-      if (!recText) continue;
-      const recLower = recText.toLowerCase();
-      if (!textOnly.every((t) => recLower.includes(t))) continue;
+      if (!recLower) continue;
+      let matched = true;
+      for (let i = 0; i < textOnly.length; i += 1) {
+        if (!recLower.includes(textOnly[i])) { matched = false; break; }
+      }
+      if (!matched) continue;
     }
     if (exclude.length) {
-      const fullLower = itemSearchSource(item, recText);
-      if (exclude.some((ex) => fullLower.includes(ex))) continue;
+      const baseHay = itemBaseHay(item);
+      const titleLower = item.docTitle ? String(item.docTitle).toLowerCase() : "";
+      if (anyTermIn(exclude, baseHay, recLower, titleLower)) continue;
     }
     if (!eligibleByRow.has(rowIdx)) {
       eligibleByRow.set(rowIdx, { item, rec: ok ? rec : null, palette: ok ? rec.palette : null, colorScore: colorTotal, seq });
@@ -716,8 +752,10 @@ export function similarImages(
     const ok = Boolean(rec);
     const recText = ok && typeof rec.text === "string" ? rec.text : "";
     if (exclusions.length) {
-      const fullLower = itemSearchSource(item, recText);
-      if (exclusions.some((ex) => fullLower.includes(ex))) continue;
+      const baseHay = itemBaseHay(item);
+      const recLower = recText ? recText.toLowerCase() : "";
+      const titleLower = item.docTitle ? String(item.docTitle).toLowerCase() : "";
+      if (anyTermIn(exclusions, baseHay, recLower, titleLower)) continue;
     }
     const hasPalette = Boolean(ok && Array.isArray(rec.palette) && rec.palette.length);
     if (sourceHasVector) {

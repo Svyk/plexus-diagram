@@ -81,14 +81,30 @@ test("similarImages: nearest first, source and unindexed or failed items left ou
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const timers = { later: () => () => {}, frame: () => () => {} };
 
-function setup({ types = ["image", "figure"], on = {}, host = {} } = {}) {
+function makeTimers() {
+  const pending = new Set();
+  return {
+    later(fn) {
+      pending.add(fn);
+      return () => pending.delete(fn);
+    },
+    frame: () => () => {},
+    flush() {
+      const fns = [...pending];
+      pending.clear();
+      for (const fn of fns) fn();
+    },
+  };
+}
+
+function setup({ types = ["image", "figure"], on = {}, host = {}, timers: useTimers = timers } = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   const root = stub.document.createElement("div");
   root.className = "pxd-root";
   stub.document.body.append(root);
-  const panel = createPanel({ doc: stub.document, root, host, timers, on: { loadTypes: () => types, ...on } });
-  return { stub, restore, root, panel };
+  const panel = createPanel({ doc: stub.document, root, host, timers: useTimers, on: { loadTypes: () => types, ...on } });
+  return { stub, restore, root, panel, timers: useTimers };
 }
 const q = (root, sel) => root.querySelector(sel);
 const search = async (f, text) => {
@@ -296,6 +312,7 @@ test("WO-12 panel: api.moreLike opens Search, paints Like: 3 pictures, compares 
   const hostCalls = [];
   const f = setup({
     types: ["page"],
+    timers: makeTimers(),
     on: {
       searchImages: async (query, limit) => {
         calls.push([query, limit]);
@@ -312,7 +329,10 @@ test("WO-12 panel: api.moreLike opens Search, paints Like: 3 pictures, compares 
   f.panel.close();
   assert.equal(f.panel.isOpen(), false);
   const input = q(f.root, ".pxd-panel__input");
-  input.value = "atlas -draft";
+  input.value = "red atlas -draft";
+  f.stub.dispatch(input, "input");
+  const redSwatch = [...f.root.querySelectorAll("[data-color]")].find((b) => b.dataset.color === "red");
+  if (redSwatch) assert.equal(redSwatch.getAttribute("aria-pressed"), "true");
 
   const ok = f.panel.moreLike({ keys: ["https://x.test/1.png", "https://x.test/2.png", "https://x.test/3.png"] });
   assert.equal(ok, true);
@@ -320,15 +340,38 @@ test("WO-12 panel: api.moreLike opens Search, paints Like: 3 pictures, compares 
 
   assert.equal(f.panel.isOpen(), true);
   assert.equal(f.panel.currentTab(), "search");
+  assert.equal(input.value, "", "api.moreLike clears stale search box text");
+  if (redSwatch) assert.equal(redSwatch.getAttribute("aria-pressed"), "false", "api.moreLike repaints swatches");
   assert.notEqual(q(f.root, ".pxd-panel__like").style.display, "none");
   assert.equal(q(f.root, ".pxd-panel__like-text").textContent, "Like: 3 pictures");
 
   // Neither Image nor Figure checkbox was checked -> both are compared, checkboxes stay unchecked.
+  const firstQuery = calls.at(-1)[0];
+  assert.deepEqual(firstQuery.like, ["https://x.test/1.png", "https://x.test/2.png", "https://x.test/3.png"]);
+  assert.equal(firstQuery.images, true);
+  assert.equal(firstQuery.figures, true);
+  assert.equal(firstQuery.exclude, undefined, "stale exclude from before moreLike was cleared");
+
+  // Typing a lone "-" then "-draft" through the input event keeps Like: active and narrows results.
+  input.value = "-";
+  f.stub.dispatch(input, "input");
+  assert.notEqual(q(f.root, ".pxd-panel__like").style.display, "none", "lone '-' keeps Like: active");
+  input.value = "-draft";
+  f.stub.dispatch(input, "input");
+  f.timers.flush();
+  await tick(15);
+  assert.notEqual(q(f.root, ".pxd-panel__like").style.display, "none", "'-draft' keeps Like: active");
   const lastQuery = calls.at(-1)[0];
   assert.deepEqual(lastQuery.like, ["https://x.test/1.png", "https://x.test/2.png", "https://x.test/3.png"]);
-  assert.equal(lastQuery.images, true);
-  assert.equal(lastQuery.figures, true);
   assert.deepEqual(lastQuery.exclude, ["draft"]);
+
+  // Emptying the box keeps Like: active.
+  input.value = "";
+  f.stub.dispatch(input, "input");
+  f.timers.flush();
+  await tick(15);
+  assert.notEqual(q(f.root, ".pxd-panel__like").style.display, "none", "emptying box keeps Like: active");
+
   const boxes = [...f.root.querySelectorAll(".pxd-panel__type-box")];
   assert.equal(boxes.find((b) => b.dataset.type === "image").checked, false, "Image box unchanged");
   assert.equal(boxes.find((b) => b.dataset.type === "figure").checked, false, "Figure box unchanged");
@@ -341,4 +384,96 @@ test("WO-12 panel: api.moreLike opens Search, paints Like: 3 pictures, compares 
   await tick(15);
   assert.equal(q(f.root, ".pxd-panel__like").style.display, "none");
   assert.ok(hostCalls.length > beforeHost, "ordinary search ran after ×");
+});
+
+test("WO-16b S2 (MF4): Like: stays on for -word tokens and empty input, and exits on any non-exclude token", async (t) => {
+  const calls = [];
+  const f = setup({
+    timers: makeTimers(),
+    on: {
+      searchImages: async (query) => {
+        calls.push(query);
+        return query.like ? { similar: true, images: [IMG2], figures: [], order: [IMG2] } : { images: [IMG], figures: [] };
+      },
+      searchParts: async () => [],
+    },
+    host: { librarySearch: () => ({ rows: [], queries: [] }) },
+  });
+  t.after(f.restore);
+
+  f.panel.moreLike({ key: IMG.key, name: "Chart" });
+  await tick(15);
+  const input = q(f.root, ".pxd-panel__input");
+  const chip = q(f.root, ".pxd-panel__like");
+
+  for (const val of ["-", "-draft", "-draft -logo", '-"old map"', "-#[[Work]]", ""]) {
+    input.value = val;
+    f.stub.dispatch(input, "input");
+    assert.notEqual(chip.style.display, "none", `Like: stays on for ${JSON.stringify(val)}`);
+  }
+
+  input.value = "-draft atlas";
+  f.stub.dispatch(input, "input");
+  assert.equal(chip.style.display, "none", "positive word leaves Like: mode");
+});
+
+test("WO-16b S2 (SF7): refreshSearch('pictures') refreshes open Like: with empty box and no types ticked without repainting unchanged list or moving scroll", async (t) => {
+  let reply = { similar: false, images: [], figures: [] };
+  let searchCount = 0;
+  const f = setup({
+    types: [],
+    timers: makeTimers(),
+    on: {
+      searchImages: async () => {
+        searchCount += 1;
+        return reply;
+      },
+      searchParts: async () => [],
+    },
+    host: { librarySearch: () => ({ rows: [], queries: [] }) },
+  });
+  t.after(f.restore);
+
+  f.panel.moreLike({ noteText: "pine forest", name: "Pine forest", fromBoard: true });
+  await tick(20);
+  assert.equal(searchCount, 1);
+  const results = q(f.root, ".pxd-panel__list");
+  const hintNode = q(results, ".pxd-panel__empty");
+  assert.ok(hintNode && /no colours yet/i.test(hintNode.textContent), "initial waiting hint shown");
+
+  // Unchanged waiting hint: refreshSearch("pictures") runs, keeps the exact hint node untouched.
+  f.panel.refreshSearch("pictures");
+  f.timers.flush();
+  await tick(20);
+  assert.equal(searchCount, 2, "refreshSearch('pictures') re-ran Like: with empty box and no types ticked");
+  assert.equal(q(results, ".pxd-panel__empty"), hintNode, "unchanged waiting hint was not repainted or dropped");
+
+  // New result arrives -> Like: list paints rows.
+  reply = { similar: true, images: [IMG, IMG2], figures: [], order: [IMG, IMG2] };
+  f.panel.refreshSearch("pictures");
+  f.timers.flush();
+  await tick(20);
+  assert.equal(searchCount, 3);
+  const rowsBefore = [...results.querySelectorAll(".pxd-panel__row")];
+  assert.equal(rowsBefore.length, 2);
+  results.scrollTop = 120;
+
+  // Unchanged list -> exact same DOM nodes and scrollTop preserved.
+  f.panel.refreshSearch("pictures");
+  f.timers.flush();
+  await tick(20);
+  assert.equal(searchCount, 4);
+  const rowsSame = [...results.querySelectorAll(".pxd-panel__row")];
+  assert.equal(rowsSame.length, 2);
+  assert.equal(rowsSame[0], rowsBefore[0], "unchanged Like: list did not repaint DOM");
+  assert.equal(results.scrollTop, 120, "unchanged Like: list did not move scrollTop");
+
+  // Changed list (new match added) -> updates list and preserves scrollTop.
+  reply = { similar: true, images: [IMG, IMG2], figures: [FIG], order: [{ ...IMG, kind: "image" }, { ...IMG2, kind: "image" }, FIG] };
+  f.panel.refreshSearch("pictures");
+  f.timers.flush();
+  await tick(20);
+  assert.equal(searchCount, 5);
+  assert.equal(results.querySelectorAll(".pxd-panel__row").length, 3);
+  assert.equal(results.scrollTop, 120, "updated Like: list preserved scrollTop");
 });

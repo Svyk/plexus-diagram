@@ -454,6 +454,15 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
           void copyText(text, "Copied text");
         });
       }
+      if (typeof on.moreLike === "function" && !record?.failed) {
+        const likeBtn = el("button", "pxd-btn pxd-ql__more-like", actions, "More like this");
+        likeBtn.type = "button";
+        track(footOffs, likeBtn, "click", (event) => {
+          event.stopPropagation?.();
+          close();
+          on.moreLike(entry);
+        });
+      }
       const imgBtn = el("button", "pxd-btn pxd-ql__copy-image", actions, "Copy image");
       imgBtn.type = "button";
       track(footOffs, imgBtn, "click", (event) => {

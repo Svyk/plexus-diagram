@@ -168,3 +168,24 @@ test("auto-enhance seeds false on a fresh API, keeps a saved true or false, coer
   assert.equal(normalizeSetting("auto-enhance", "true"), true);
   assert.equal(normalizeSetting("auto-enhance", "false"), false);
 });
+
+test("WO-12 Depot bundle: More like this is absent for note cards, present for picture cards, and pulls in no vector code", async () => {
+  const source = [
+    'import { buildMenu, flattenMenu } from "./view/menu-model.js";',
+    'const note = { uid: "n1", type: "card", kind: "note", string: "Sunset over mountains" };',
+    'const pic = { uid: "p1", type: "card", kind: "image", string: "![Lake](https://x.test/lake.png)" };',
+    'const has = (m, id) => flattenMenu(m).some((row) => row.id === id);',
+    'export default { noteOn: has(buildMenu("card", { item: note, imageVectors: true }), "more-like-this"), picOn: has(buildMenu("card", { item: pic, imageVectors: true }), "more-like-this") };',
+  ].join("\n");
+  const depotText = await bundleSmall(source, true);
+  for (const marker of MARKERS) {
+    assert.equal(depotText.includes(marker), false, `${marker} must not appear in Depot menu bundle`);
+  }
+  const depot = await import(`data:text/javascript;base64,${Buffer.from(depotText).toString("base64")}`);
+  assert.equal(depot.default.noteOn, false, "Depot bundle must omit More like this on note cards");
+  assert.equal(depot.default.picOn, true, "Depot bundle keeps More like this on picture cards");
+
+  const pagesText = await bundleSmall(source, false);
+  const pages = await import(`data:text/javascript;base64,${Buffer.from(pagesText).toString("base64")}`);
+  assert.equal(pages.default.noteOn, true, "Pages bundle offers More like this on note cards when imageVectors is on");
+});

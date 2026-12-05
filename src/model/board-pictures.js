@@ -2,13 +2,42 @@
 
 import { worldRects } from "./board.js";
 import { extractBlockImages, isMachineFileName } from "./library.js";
+import { parseRegion } from "./regions.js";
 
 export const ROW_TOLERANCE = 24;
+export const LIKE_MULTI_MIN = 2;
+export const LIKE_MULTI_MAX = 8;
+export const NOTE_LIKE_MAX_CHARS = 200;
 
 const SKIP_KINDS = new Set(["section", "region", "region-ref", "drawing-ref", "pdf", "board", "page"]);
 const LONE_MD_IMG_RE = /^!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
 const LONE_MD_LINK_RE = /^\[([^\[\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
 const HIGHLIGHT_TAG_RE = /#h\/[A-Za-z]+/g;
+const STRUCTURAL_MACRO_RE = /^\s*\{\{\s*(?:\[\[(?:query|diagram|pdf|table|roam\/render)\]\]|(?:query|diagram|pdf|table|plexus-region|plexus-pin))\b/i;
+const MACRO_RE = /\{\{[^{}]*\}\}/g;
+const MD_IMG_RE = /!\[([^\]]*)\]\([^)]*\)/g;
+const MD_LINK_RE = /\[([^\]]+)\]\([^)]*\)/g;
+const URL_RE = /\bhttps?:\/\/\S+/gi;
+const BLOCK_REF_RE = /\(\([\w-]{1,64}\)\)/g;
+const HASH_PAGE_RE = /#\[\[([^\]]+)\]\]/g;
+const WIKI_PAGE_RE = /\[\[([^\]]+)\]\]/g;
+const HASH_TAG_RE = /(^|\s)#([^\s#[\]()]+)/g;
+const ATTR_COLON_RE = /::/g;
+const FORMAT_PAIR_RE = /\*\*|__|\^\^|~~|`/g;
+const FORMAT_EDGE_RE = /(^|\s)[*_]+(?=\S)|(?<=\S)[*_]+(?=\s|$)/g;
+const LINE_PREFIX_RE = /(^|\n)\s*(?:#{1,6}\s+|>\s+|[-*+]\s+)/g;
+
+function contentHasImages(content) {
+  if (!Array.isArray(content) || !content.length) return false;
+  for (const child of content) {
+    if (!child || typeof child !== "object") continue;
+    const str = child[":block/string"] ?? child.string ?? "";
+    if (typeof str === "string" && str && extractBlockImages(str).length > 0) return true;
+    const kids = child[":block/children"] ?? child.children;
+    if (contentHasImages(kids)) return true;
+  }
+  return false;
+}
 
 function readResolved(resolve, uid) {
   if (!uid || !resolve) return { string: null, pageTitle: "" };
@@ -102,6 +131,7 @@ function lonePicture(string, getPageTitle) {
 export function pictureOf(item, resolve) {
   if (!item || typeof item !== "object") return null;
   if (item.type === "section" || SKIP_KINDS.has(item.kind)) return null;
+  if (contentHasImages(item.content)) return null;
   let raw = null;
   let knownPage = "";
   let sourceUid = item.uid;
@@ -131,6 +161,92 @@ export function pictureOf(item, resolve) {
   const pic = lonePicture(raw, () => knownPage || readPageTitle(resolve, sourceUid));
   if (!pic) return null;
   return { uid: item.uid, url: pic.url, name: pic.name };
+}
+
+export function stripNoteMarkup(raw) {
+  let s = String(raw ?? "");
+  for (let i = 0; i < 3; i += 1) {
+    const next = s.replace(MACRO_RE, " ");
+    if (next === s) break;
+    s = next;
+  }
+  s = s
+    .replace(MD_IMG_RE, " ")
+    .replace(MD_LINK_RE, "$1")
+    .replace(URL_RE, " ")
+    .replace(BLOCK_REF_RE, " ")
+    .replace(HASH_PAGE_RE, "$1")
+    .replace(WIKI_PAGE_RE, "$1")
+    .replace(HASH_TAG_RE, "$1$2")
+    .replace(ATTR_COLON_RE, " ")
+    .replace(LINE_PREFIX_RE, "$1")
+    .replace(FORMAT_PAIR_RE, "")
+    .replace(FORMAT_EDGE_RE, (_, lead) => lead || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s.slice(0, NOTE_LIKE_MAX_CHARS).trim();
+}
+
+function firstWords(text, max = 40) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return (space >= 16 ? cut.slice(0, space) : cut).trim();
+}
+
+export function noteLikeText(item, resolve) {
+  if (!item || typeof item !== "object") return null;
+  if (item.type === "section") return null;
+  if (item.kind && item.kind !== "note" && item.kind !== "block") return null;
+  if (contentHasImages(item.content)) return null;
+  let raw = null;
+  if (item.kind === "block") {
+    const ref = item.target?.uid;
+    if (!ref || !resolve) return null;
+    raw = readResolved(resolve, ref).string;
+  } else {
+    raw = item.string;
+  }
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (extractBlockImages(trimmed).length > 0) return null;
+  if (parseRegion(trimmed) || STRUCTURAL_MACRO_RE.test(trimmed)) return null;
+  const text = stripNoteMarkup(trimmed);
+  if (!text) return null;
+  return { text, label: firstWords(text) };
+}
+
+function recordIsFailed(url, records, isFailed) {
+  if (!url) return false;
+  if (typeof isFailed === "function") {
+    try { if (isFailed(url) === true) return true; } catch { /* ignore */ }
+  }
+  return Boolean(records?.get?.(url)?.failed);
+}
+
+export function cardLikeTarget(item, { resolve = null, records = null, isFailed = null, vectorsOn = false } = {}) {
+  const pic = pictureOf(item, resolve);
+  if (pic) {
+    if (recordIsFailed(pic.url, records, isFailed)) return null;
+    return { kind: "picture", key: pic.url, url: pic.url, name: pic.name, uid: pic.uid };
+  }
+  if (!vectorsOn) return null;
+  const note = noteLikeText(item, resolve);
+  if (!note) return null;
+  return { kind: "note", text: note.text, label: note.label, uid: item?.uid };
+}
+
+export function selectionLikeTargets(items, { resolve = null, records = null, isFailed = null } = {}) {
+  const out = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const pic = pictureOf(item, resolve);
+    if (!pic) continue;
+    if (recordIsFailed(pic.url, records, isFailed)) continue;
+    out.push(pic);
+  }
+  return out;
 }
 
 const cmpUid = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

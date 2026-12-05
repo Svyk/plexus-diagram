@@ -1498,3 +1498,268 @@ test("WO-11c: closing the panel mid-read stops the old run; the next search read
   await runTyped("pic", 250);
   assert.deepEqual(calls[1].uids.slice(0, 5), asked1.slice(0, 5), "next search reads from the start");
 });
+
+test("WO-12 Board: unread source enqueued first and compared on arrival; Like respects Not on any board", async (t) => {
+  const realFetch = globalThis.fetch;
+  const realCreateBitmap = globalThis.createImageBitmap;
+  const freshUrl = "https://wo12.test/fresh-red.png";
+  const nearUrl = "https://wo12.test/near-red.png";
+  const farUrl = "https://wo12.test/far-blue.png";
+  const otherUnindexed = "https://wo12.test/unindexed-other.png";
+
+  const solid = (r, g, b) => {
+    const px = new Uint8ClampedArray(16 * 16 * 4);
+    for (let i = 0; i < px.length; i += 4) { px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; }
+    return colorPalette(px);
+  };
+
+  // Pre-seed near-red and far-blue in the index DB; fresh-red and unindexed-other are unread.
+  const idb = fakeIDB();
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(nearUrl, { palette: solid(220, 40, 40), w: 200, h: 150, at: Date.now(), v: IMAGE_INDEX_V });
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(farUrl, { palette: solid(30, 80, 220), w: 200, h: 150, at: Date.now(), v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const fetches = [];
+  let releaseFresh = null;
+  const fetchSpy = async (url) => {
+    fetches.push(url);
+    if (url === freshUrl) {
+      await new Promise((resolve) => { releaseFresh = resolve; });
+    }
+    return {
+      ok: true,
+      headers: { get: () => "image/png" },
+      blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+    };
+  };
+  globalThis.fetch = fetchSpy;
+  globalThis.createImageBitmap = async () => ({ width: 200, height: 150, close() {} });
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    globalThis.createImageBitmap = realCreateBitmap;
+  });
+
+  const rows = [
+    { uid: "u-other", string: `![Other](${otherUnindexed})`, url: otherUnindexed, name: "Other", pageTitle: "Lab", edited: 4000, count: 1 },
+    { uid: "u-near", string: `![Near red](${nearUrl})`, url: nearUrl, name: "Near red", pageTitle: "Lab", edited: 3000, count: 1 },
+    { uid: "u-far", string: `![Far blue](${farUrl})`, url: farUrl, name: "Far blue", pageTitle: "Lab", edited: 2000, count: 1 },
+  ];
+  const detailCalls = [];
+  const f = makeBoardFixture({
+    cards: [["c-fresh", `![Fresh red](${freshUrl})`]],
+    idb,
+    settings: { "image-vectors": false },
+    fetchImpl: fetchSpy,
+    hostOverrides: {
+      listImageBlocks: () => rows,
+      imageBlockDetails: (uids, opts) => {
+        detailCalls.push({ uids: [...uids], opts });
+        // Mark u-near as already on a board; u-far is not on any board.
+        return { meta: new Map(), onBoard: new Set(uids.filter((u) => u === "u-near")) };
+      },
+    },
+  });
+  t.after(f.restore);
+
+  const origCreate = f.dom.document.createElement.bind(f.dom.document);
+  f.dom.document.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      el.getContext = () => ({
+        drawImage() {},
+        fillRect() {},
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          for (let i = 0; i < data.length; i += 4) { data[i] = 225; data[i + 1] = 35; data[i + 2] = 35; data[i + 3] = 255; }
+          return { data, width: w, height: h };
+        },
+      });
+    }
+    return el;
+  };
+
+  // Right-click the unread card -> More like this.
+  const cardEl = f.view.root.querySelector('[data-uid="c-fresh"]');
+  assert.ok(cardEl);
+  cardEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(cardEl, "contextmenu", { button: 2, clientX: 80, clientY: 80 });
+  const likeItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(likeItem, "card menu offers More like this for lone picture card");
+  f.click(likeItem);
+
+  // Wait until fetchSpy sees freshUrl BEFORE otherUnindexed.
+  for (let i = 0; i < 20 && !releaseFresh; i += 1) {
+    f.dom.flushIdle();
+    await tick(10);
+  }
+  assert.equal(fetches[0], freshUrl, "unread source must be enqueued and fetched first");
+  assert.equal(f.view.root.querySelector(".pxd-panel__like-text").textContent, "Like: Fresh red");
+
+  // Release freshUrl fetch -> record arrives -> compared immediately, Near red ranks before Far blue.
+  releaseFresh();
+  await f.pumpIdle(8, 15);
+  const resRows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(resRows.length >= 2, true);
+  assert.equal(resRows[0].dataset.string, "((u-near))", "Near red ranks first after unread source arrives");
+  assert.equal(resRows.some((r) => r.dataset.string === "((u-far))"), true);
+
+  // Now check "Not on any board" filter in Like: mode -> u-near (on a board) drops out, u-far stays.
+  const orphanBox = f.view.root.querySelector(".pxd-panel__orphan-box");
+  orphanBox.checked = true;
+  f.dom.dispatch(orphanBox, "change");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const orphanRows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.deepEqual(orphanRows.map((r) => r.dataset.string), ["((u-far))"]);
+  assert.ok(detailCalls.some((c) => c.opts.onBoard === true), "Like mode uses ensureImageBlockDetails for Not on any board");
+});
+
+test("WO-12 Board: unread source still missing after 3 seconds shows 'This image has no colours yet. Try again in a moment'", async (t) => {
+  const realFetch = globalThis.fetch;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const stallUrl = "https://wo12.test/stalled.png";
+  const fetches = [];
+  const held3s = [];
+  globalThis.fetch = async (url) => {
+    fetches.push(url);
+    return new Promise(() => {}); // never resolves
+  };
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    if (ms === 3000) {
+      const entry = { fn, ms, cleared: false };
+      held3s.push(entry);
+      return entry;
+    }
+    return realSetTimeout(fn, ms, ...rest);
+  };
+  globalThis.clearTimeout = (id) => {
+    if (id && typeof id === "object" && "cleared" in id) { id.cleared = true; return; }
+    return realClearTimeout(id);
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  });
+
+  const f = makeBoardFixture({
+    cards: [["c-stall", `![Stalled](${stallUrl})`]],
+    settings: { "image-vectors": false },
+    fetchImpl: globalThis.fetch,
+    hostOverrides: { listImageBlocks: () => [] },
+  });
+  t.after(f.restore);
+
+  const cardEl = f.view.root.querySelector('[data-uid="c-stall"]');
+  cardEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(cardEl, "contextmenu", { button: 2, clientX: 80, clientY: 80 });
+  const likeItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(likeItem);
+  f.click(likeItem);
+
+  for (let i = 0; i < 20 && (!fetches.length || !held3s.length); i += 1) {
+    f.dom.flushIdle();
+    await tick(10);
+  }
+  assert.equal(fetches[0], stallUrl, "stalled source enqueued first");
+  assert.equal(held3s.length, 1, "waits with a 3000 ms timeout");
+  assert.equal(
+    f.view.root.querySelector(".pxd-panel__list .pxd-panel__empty")?.textContent ?? null,
+    null,
+    "still waiting before 3 seconds",
+  );
+
+  // Fire the 3-second timeout -> panel reports "This image has no colours yet. Try again in a moment".
+  held3s[0].fn();
+  await tick(20);
+  assert.match(
+    f.view.root.querySelector(".pxd-panel__list").textContent,
+    /This image has no colours yet\. Try again in a moment/,
+  );
+});
+
+test("WO-12 Board: Quick Look More like this and note card More like this (reusing embedQueryText) work end-to-end", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  const idb = fakeIDB();
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const pic1Url = "https://wo12n.test/lake.png";
+  const pic2Url = "https://wo12n.test/forest.png";
+  const pic3Url = "https://wo12n.test/both.png";
+  const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const v2 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
+  const v3 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 || i === 1 ? 1 : 0)));
+  await vStore.put(pic1Url, v1);
+  await vStore.put(pic2Url, v2);
+  await vStore.put(pic3Url, v3);
+
+  const harness = makeBoardClipHarness({
+    onEmbedText: (text) => (text.toLowerCase().includes("forest") ? v2 : v1),
+  });
+  const rows = [
+    { uid: "u-lake", string: `![Lake](${pic1Url})`, url: pic1Url, name: "Lake", pageTitle: "P", edited: 3000, count: 1 },
+    { uid: "u-forest", string: `![Forest](${pic2Url})`, url: pic2Url, name: "Forest", pageTitle: "P", edited: 2000, count: 1 },
+    { uid: "u-both", string: `![Lake forest](${pic3Url})`, url: pic3Url, name: "Lake forest", pageTitle: "P", edited: 1000, count: 1 },
+  ];
+  const f = makeBoardFixture({
+    cards: [
+      ["c-pic", `![Lake](${pic1Url})`],
+      ["c-pic2", `![Forest](${pic2Url})`],
+      ["c-note", "{{[[TODO]]}} **Pine** [[Forest]] #nature"],
+    ],
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: { listImageBlocks: () => rows },
+  });
+  t.after(f.restore);
+
+  // 1. Picture viewer (Q) -> More like this closes viewer and compares against Lake (returning Lake forest first, excluding Lake).
+  const picEl = f.view.root.querySelector('[data-uid="c-pic"]');
+  picEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(picEl, "pointerdown", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+  f.dom.dispatch(f.dom.document, "pointerup", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+  f.dom.flushFrames();
+  f.dom.document.activeElement = f.view.root;
+  f.dom.dispatch(f.view.root, "keydown", { key: "q", code: "KeyQ" });
+  f.dom.flushFrames();
+  await tick(20);
+  const qlLike = f.view.root.querySelector(".pxd-ql__more-like");
+  assert.ok(qlLike, "Quick Look shows More like this");
+  f.click(qlLike);
+  await tick(40);
+  assert.equal(f.view.root.querySelector(".pxd-quicklook"), null, "Quick Look closed");
+  assert.equal(f.view.root.querySelector(".pxd-panel__like-text").textContent, "Like: Lake");
+  assert.deepEqual([...f.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-both))", "((u-forest))"]);
+
+  // 2. Multi-select two picture cards -> right-click -> More like these paints Like: 2 pictures and excludes both sources.
+  const pic2El = f.view.root.querySelector('[data-uid="c-pic2"]');
+  pic2El._rect = { left: 340, top: 40, width: 240, height: 180, right: 580, bottom: 220, x: 340, y: 40 };
+  f.dom.dispatch(pic2El, "pointerdown", { button: 0, pointerId: 2, shiftKey: true, clientX: 360, clientY: 60 });
+  f.dom.dispatch(f.dom.document, "pointerup", { button: 0, pointerId: 2, shiftKey: true, clientX: 360, clientY: 60 });
+  f.dom.flushFrames();
+  f.dom.dispatch(pic2El, "contextmenu", { button: 2, clientX: 380, clientY: 80 });
+  const multiLike = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-these");
+  assert.ok(multiLike, "Multi-select menu offers More like these for 2 picture cards");
+  f.click(multiLike);
+  await tick(40);
+  assert.equal(f.view.root.querySelector(".pxd-panel__like-text").textContent, "Like: 2 pictures");
+  assert.deepEqual([...f.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-both))"]);
+
+  // 3. Note card right-click -> More like this embeds stripped text and ranks Forest first.
+  const noteEl = f.view.root.querySelector('[data-uid="c-note"]');
+  noteEl._rect = { left: 640, top: 40, width: 240, height: 180, right: 880, bottom: 220, x: 640, y: 40 };
+  f.dom.dispatch(noteEl, "contextmenu", { button: 2, clientX: 680, clientY: 80 });
+  const noteLike = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(noteLike, "Note card menu offers More like this when image-vectors is on");
+  f.click(noteLike);
+  await tick(80);
+  assert.equal(f.view.root.querySelector(".pxd-panel__like-text").textContent, "Like: Pine Forest nature");
+  assert.ok(harness.embeddedTexts.includes("Pine Forest nature"), "note card strips Roam/Markdown markup before embedQueryText");
+  const noteRows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(noteRows[0].dataset.string, "((u-forest))");
+});

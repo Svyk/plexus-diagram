@@ -35,6 +35,7 @@
 // Escape order: gesture, quick look, presentation, edit, focus, selection, popBoard, fullscreen.
 
 import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, MIN_SIZES, STICKY_SIZE } from "../model/schema.js";
+import { IMAGE_CARD_MIN_W } from "../model/image-aspect.js";
 import { clampPdfCard } from "../model/pdf.js";
 import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
 import { descendantsOf, findEdge, hitTest, itemsInPolygon, itemsInRect, outlineOrder, rowDroppable, topLevelOf, boundsOf } from "../model/board.js";
@@ -726,8 +727,12 @@ export function createInteractions({ actions, settings } = {}) {
       if (!item) return;
       const min = MIN_SIZES[item.type] || MIN_SIZES.card;
       const r0 = g.rect0;
+      const minW = item.type === "card"
+        && (item.kind === "image" || (item.kind === "block" && !item.kids && r0.w < min.w))
+        ? IMAGE_CARD_MIN_W
+        : min.w;
       const next = { uid: g.uid, x: r0.x, y: r0.y, w: r0.w, h: r0.h };
-      if (g.part === "corner" || g.part === "right") next.w = Math.max(min.w, r0.w + wdx);
+      if (g.part === "corner" || g.part === "right") next.w = Math.max(minW, r0.w + wdx);
       if (g.part === "corner" || g.part === "bottom") next.h = Math.max(min.h, r0.h + wdy);
       if (item.kind === "pdf") {
         const capped = clampPdfCard(next);

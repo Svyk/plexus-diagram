@@ -9,10 +9,11 @@ import { quickLookTitle, startPage } from "../model/card-face.js";
 import {
   KEY_ZOOM_STEP,
   canPan,
-  clampPan,
+  fitScale,
   fitView,
   panBy,
   pictureTransform,
+  resizeView,
   toggleFitActual,
   wheelZoomFactor,
   zoomAt,
@@ -23,6 +24,14 @@ import { detectPdfjs, firstPageAllowed } from "./pdf-first-page.js";
 const DEPTH = 3;
 const LIMIT = 24;
 const STOP_EVENTS = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "wheel", "keydown", "keyup", "contextmenu"];
+const NAV_KEYS = new Set([" ", "Spacebar", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]);
+const isSwallowedOverlayKey = (event) => {
+  const key = String(event?.key || "");
+  if (NAV_KEYS.has(key)) return true;
+  if ((event?.metaKey || event?.ctrlKey) && !event?.altKey && key.toLowerCase() === "z") return true;
+  if (event?.shiftKey && !event?.metaKey && !event?.ctrlKey && !event?.altKey && key === "F10") return true;
+  return false;
+};
 
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
@@ -56,9 +65,21 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
   let imageOff = null;
   let roots = [];
   let current = null;
+  let prevFocus = null;
   let cancelPending = null;
   let disposed = false;
   const offs = [];
+
+  const focusEl = (target) => {
+    if (!target || typeof target.focus !== "function") return;
+    try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* stub */ } }
+  };
+
+  const keepFocusInside = () => {
+    if (!node) return;
+    const active = doc?.activeElement;
+    if (!active || !node.contains(active) || active.disabled) focusEl(node);
+  };
 
   const el = (tag, cls, parent, text) => {
     const n = doc.createElement(tag);
@@ -99,6 +120,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
 
   const close = () => {
     if (!node) return false;
+    const restore = prevFocus;
+    prevFocus = null;
+    const activeInside = Boolean(doc?.activeElement && node.contains(doc.activeElement));
     try { pdfOff?.(); } catch { /* already closed */ }
     pdfOff = null;
     try { imageOff?.(); } catch { /* already closed */ }
@@ -110,6 +134,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node = null;
     current = null;
     offs.splice(0).forEach((off) => off());
+    if (restore && restore !== doc?.body && (!doc?.contains || doc.contains(restore))) {
+      focusEl(restore);
+    } else if (activeInside) {
+      try { doc?.activeElement?.blur?.(); } catch { /* stub */ }
+    }
     on.close?.();
     return true;
   };
@@ -356,30 +385,38 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       if (String(blob?.type || "").toLowerCase() === "image/png") return blob;
       const decode = win?.createImageBitmap || globalThis.createImageBitmap;
       if (typeof decode === "function") {
-        const bmp = await decode(blob);
+        let bmp = null;
         try {
+          bmp = await decode(blob);
           const w = Number(bmp?.width) || 0;
           const h = Number(bmp?.height) || 0;
-          if (!w || !h) throw new Error("empty bitmap");
+          if (w > 0 && h > 0) {
+            const canvas = doc.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("no 2d context");
+            ctx.drawImage(bmp, 0, 0);
+            return await canvasToPng(canvas);
+          }
+        } catch {
+          // createImageBitmap rejects image/svg+xml in Chromium/Electron; fall through to the rendered <img>.
+        } finally {
+          try { bmp?.close?.(); } catch { /* done */ }
+        }
+      }
+      if (imgEl) {
+        const w = Number(imgEl.naturalWidth) || imgSize?.width || 0;
+        const h = Number(imgEl.naturalHeight) || imgSize?.height || 0;
+        if (w > 0 && h > 0) {
           const canvas = doc.createElement("canvas");
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
           if (!ctx) throw new Error("no 2d context");
-          ctx.drawImage(bmp, 0, 0);
+          ctx.drawImage(imgEl, 0, 0, w, h);
           return await canvasToPng(canvas);
-        } finally {
-          try { bmp?.close?.(); } catch { /* done */ }
         }
-      }
-      if (imgEl && Number(imgEl.naturalWidth) > 0 && Number(imgEl.naturalHeight) > 0) {
-        const canvas = doc.createElement("canvas");
-        canvas.width = Number(imgEl.naturalWidth);
-        canvas.height = Number(imgEl.naturalHeight);
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("no 2d context");
-        ctx.drawImage(imgEl, 0, 0);
-        return await canvasToPng(canvas);
       }
       throw new Error("cannot decode image");
     };
@@ -474,24 +511,81 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       foot.hidden = !hasContent;
       if (hasContent) foot.removeAttribute("hidden");
       else foot.setAttribute("hidden", "");
+      keepFocusInside();
     };
+    let fitted = true;
+    let inFallback = false;
+    let fallbackBox = null;
+    const isFitted = (state, img, stg) => Boolean(state && img && Math.abs(state.scale - fitScale(img, stg)) < 1e-4);
+    const clearFallback = () => {
+      inFallback = false;
+      if (fallbackBox) {
+        unmountRoots();
+        fallbackBox.remove();
+        fallbackBox = null;
+      }
+      stage.hidden = false;
+      stage.removeAttribute("hidden");
+    };
+    const itemForEntry = (entry) => (entry.uid === item.uid ? item : on.itemOf?.(entry.uid))
+      || { uid: entry.uid, kind: "image", type: "card", string: `![${entry.name}](${entry.url})`, content: [], target: { kind: "self", uid: entry.uid } };
     const fallback = (entry) => {
       if (!live) return;
-      try { imageOff?.(); } catch { /* already closed */ }
-      imageOff = null;
-      stage.remove();
-      foot.remove();
-      pill?.remove();
-      dimsEl?.remove();
-      node?.classList.remove("pxd-quicklook--image");
-      const targetItem = (entry.uid === item.uid ? item : on.itemOf?.(entry.uid))
-        || { uid: entry.uid, kind: "image", type: "card", string: `![${entry.name}](${entry.url})`, content: [], target: { kind: "self", uid: entry.uid } };
-      if (node && current === item) fillRoam(body, targetItem);
+      inFallback = true;
+      const targetItem = itemForEntry(entry);
+      if (list.length <= 1) {
+        try { imageOff?.(); } catch { /* already closed */ }
+        imageOff = null;
+        stage.remove();
+        foot.remove();
+        pill?.remove();
+        dimsEl?.remove();
+        node?.classList.remove("pxd-quicklook--image");
+        if (node) {
+          current = targetItem;
+          fillRoam(body, targetItem);
+        }
+        return;
+      }
+      endDrag();
+      clearList(imgOffs);
+      clearList(footOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+      stage.classList.remove("pxd-ql__image--pan");
+      stage.replaceChildren();
+      stage.hidden = true;
+      stage.setAttribute("hidden", "");
+      dimsEl.textContent = "";
+      dimsEl.hidden = true;
+      dimsEl.setAttribute("hidden", "");
+      unmountRoots();
+      fallbackBox?.remove();
+      fallbackBox = el("div", "pxd-ql__fallback", body);
+      foot.replaceChildren();
+      if (pill) {
+        foot.append(pill);
+        foot.hidden = false;
+        foot.removeAttribute("hidden");
+      } else {
+        foot.hidden = true;
+        foot.setAttribute("hidden", "");
+      }
+      keepFocusInside();
+      if (node) {
+        current = targetItem;
+        fillRoam(fallbackBox, targetItem);
+      }
     };
     const show = (nextIndex) => {
       index = nextIndex;
       const mine = ++seq;
       const entry = list[index];
+      current = itemForEntry(entry);
+      clearFallback();
       endDrag();
       clearList(imgOffs);
       revokeObjectUrl();
@@ -499,6 +593,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       imgEl = null;
       imgSize = null;
       viewState = null;
+      fitted = true;
       stage.classList.remove("pxd-ql__image--pan");
       stage.replaceChildren();
       titleEl.textContent = entry.name || "Image";
@@ -512,7 +607,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         Promise.resolve()
           .then(() => on.imageInfo(entry.url))
           .then((rec) => {
-            if (!live || mine !== seq) return;
+            if (!live || mine !== seq || inFallback) return;
             if (rec) renderFoot(entry, rec);
           })
           .catch(() => {});
@@ -527,15 +622,28 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         imgEl = img;
         const onLoad = () => {
           if (!live || mine !== seq) return;
-          const w = Number(img.naturalWidth) || 0;
-          const h = Number(img.naturalHeight) || 0;
-          if (w > 0 && h > 0) {
-            dimsEl.textContent = `${w} \u00d7 ${h}`;
+          const nw = Number(img.naturalWidth) || 0;
+          const nh = Number(img.naturalHeight) || 0;
+          const sz = stageSize();
+          if (nw > 0 && nh > 0) {
+            dimsEl.textContent = `${nw} \u00d7 ${nh}`;
             dimsEl.hidden = false;
             dimsEl.removeAttribute("hidden");
-            imgSize = { width: w, height: h };
-            viewState = fitView(imgSize, stageSize());
+            imgSize = { width: nw, height: nh };
+            viewState = fitView(imgSize, sz);
+            fitted = true;
             applyTransform();
+          } else {
+            const rw = Number(img.clientWidth) || Number(img.getBoundingClientRect?.()?.width) || sz.width || 300;
+            const rh = Number(img.clientHeight) || Number(img.getBoundingClientRect?.()?.height) || sz.height || 150;
+            if (rw > 0 && rh > 0) {
+              img.style.width = `${rw}px`;
+              img.style.height = `${rh}px`;
+              imgSize = { width: rw, height: rh };
+              viewState = fitView(imgSize, sz);
+              fitted = true;
+              applyTransform();
+            }
           }
           img.style.visibility = "";
         };
@@ -586,15 +694,19 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       event.preventDefault?.();
       event.stopPropagation?.();
       if (!viewState || !imgSize) return;
+      const sz = stageSize();
       const factor = wheelZoomFactor(event.deltaY, Boolean(event.ctrlKey));
-      viewState = zoomAt(viewState, viewState.scale * factor, stagePoint(event), imgSize, stageSize());
+      viewState = zoomAt(viewState, viewState.scale * factor, stagePoint(event), imgSize, sz);
+      fitted = isFitted(viewState, imgSize, sz);
       applyTransform();
     }, { passive: false });
     track(viewOffs, stage, "dblclick", (event) => {
       event.preventDefault?.();
       event.stopPropagation?.();
       if (!viewState || !imgSize) return;
-      viewState = toggleFitActual(viewState, stagePoint(event), imgSize, stageSize());
+      const sz = stageSize();
+      viewState = toggleFitActual(viewState, stagePoint(event), imgSize, sz);
+      fitted = isFitted(viewState, imgSize, sz);
       applyTransform();
     });
     track(viewOffs, stage, "pointerdown", (event) => {
@@ -628,11 +740,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     track(viewOffs, keyTarget, "keydown", (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        if (list.length > 1) {
-          step(event.key === "ArrowLeft" ? -1 : 1);
-          event.preventDefault?.();
-          event.stopPropagation?.();
-        }
+        if (list.length > 1) step(event.key === "ArrowLeft" ? -1 : 1);
+        event.preventDefault?.();
+        event.stopPropagation?.();
         return;
       }
       if (!viewState || !imgSize) return;
@@ -640,16 +750,19 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       const mid = { x: sz.width / 2, y: sz.height / 2 };
       if (event.key === "+" || event.key === "=") {
         viewState = zoomAt(viewState, viewState.scale * KEY_ZOOM_STEP, mid, imgSize, sz);
+        fitted = isFitted(viewState, imgSize, sz);
         applyTransform();
         event.preventDefault?.();
         event.stopPropagation?.();
       } else if (event.key === "-" || event.key === "_") {
         viewState = zoomAt(viewState, viewState.scale / KEY_ZOOM_STEP, mid, imgSize, sz);
+        fitted = isFitted(viewState, imgSize, sz);
         applyTransform();
         event.preventDefault?.();
         event.stopPropagation?.();
       } else if (event.key === "0") {
         viewState = fitView(imgSize, sz);
+        fitted = true;
         applyTransform();
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -658,7 +771,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     if (win) {
       track(viewOffs, win, "resize", () => {
         if (!viewState || !imgSize) return;
-        viewState = clampPan(viewState, imgSize, stageSize());
+        const sz = stageSize();
+        viewState = resizeView(viewState, imgSize, sz, { fitted });
+        fitted = fitted || isFitted(viewState, imgSize, sz);
         applyTransform();
       });
     }
@@ -728,8 +843,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
   const open = (item) => {
     if (disposed || !item || hasOpenRoamOverlay(doc)) return false;
     close();
+    prevFocus = doc?.activeElement || null;
     current = item;
     node = el("div", "pxd-quicklook pxd-chrome", root);
+    node.tabIndex = -1;
+    node.setAttribute("tabindex", "-1");
     node.setAttribute("role", "dialog");
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
@@ -749,8 +867,25 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       if (node && !node.contains(event.target)) close();
     }, true);
     listen(doc, "keydown", (event) => {
-      if (event.key === "Escape" && node) { event.preventDefault?.(); event.stopPropagation?.(); close(); }
+      if (!node) return;
+      if (event.key === "Escape") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        close();
+        return;
+      }
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        close();
+        return;
+      }
+      if (isSwallowedOverlayKey(event)) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
     }, true);
+    focusEl(node);
     return true;
   };
 

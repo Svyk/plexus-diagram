@@ -19,7 +19,12 @@ import {
   zoomAt,
 } from "../src/model/picture-view.js";
 import { createQuickLook, hasOpenRoamOverlay } from "../src/view/quicklook.js";
+import { createHost } from "../src/host/roam.js";
+import { acquireSession, resetSessions } from "../src/session.js";
+import { mountBoardView } from "../src/view/board-view.js";
+import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const plexus = (o) => ({ plexus: o });
@@ -1046,4 +1051,425 @@ test("WO-14 S7 (#1 + #2): pictureOf keeps lone-picture card with child picture w
   const got = selectionLikeTargets(many, { resolve: res });
   assert.equal(got.length, LIKE_MULTI_MAX + 1);
   assert.equal(resolves, LIKE_MULTI_MAX + 1, "stops scanning as soon as > LIKE_MULTI_MAX distinct pictures are found");
+});
+
+test("WO-16a #6: Picture Viewer and Gallery swallow undo/menu/nav keys, keep own keys, restore focus, and leave no window listener when closed", async (t) => {
+  const stub = createDomStub({ width: 1000, height: 800 });
+  const restore = stub.install();
+  const doc = stub.document;
+  const win = stub.window;
+  const fake = createFakeRoam();
+  fake.trackUndo = true;
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedBoard({
+    uid: "boardK001",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "picA", string: "![Alpha](https://example.test/a.png)", props: { plexus: { x: 0, y: 0, w: 200, h: 200 } } },
+      { uid: "picB", string: "![Beta](https://example.test/b.png)", props: { plexus: { x: 260, y: 0, w: 200, h: 200 } } },
+    ],
+  });
+  const session = acquireSession("boardK001", { host, linkDelay: 0 });
+  const mount = doc.createElement("div");
+  mount.className = "pxd-mount";
+  doc.body.append(mount);
+  const outsideInput = doc.createElement("textarea");
+  outsideInput.className = "rm-block-input";
+  doc.body.append(outsideInput);
+
+  // Track keys that leak past capture to Roam (document bubble / window bubble).
+  const leaked = [];
+  const onRoamKey = (ev) => { leaked.push(`${ev.key}:${ev.defaultPrevented}`); };
+  doc.addEventListener("keydown", onRoamKey);
+  win.addEventListener("keydown", onRoamKey);
+
+  const view = mountBoardView({
+    session,
+    host: {
+      ...host,
+      renderString(el, s) { el.textContent = s; },
+      renderBlock() {},
+      renderPage() {},
+      unmount() {},
+    },
+    mountEl: mount,
+    settings: { get: () => undefined },
+    version: "3.41.0",
+    autofocus: true,
+  });
+  t.after(() => {
+    view.dispose();
+    resetSessions();
+    resetSharedBgBudget();
+    doc.removeEventListener("keydown", onRoamKey);
+    win.removeEventListener("keydown", onRoamKey);
+    restore();
+  });
+
+  stub.flushFrames();
+  await settle();
+  stub.flushIdle();
+  stub.flushFrames();
+  const root = view.root;
+  assert.ok(root);
+
+  // Count window keydown listeners while both viewer and Gallery are closed.
+  const winKeyCountClosed = win.listeners.get("keydown")?.size || 0;
+
+  // Move card once so session/Roam undo would visibly change x if Cmd+Z leaked.
+  await session.commitMove(["picA"], 40, 0);
+  assert.equal(session.board.items.get("picA").x, 40);
+
+  // Focus card A and select it.
+  const cardEl = root.querySelector('[data-uid="picA"]');
+  assert.ok(cardEl);
+  cardEl.focus();
+  view.controller.select(["picA"]);
+  assert.ok(doc.activeElement === cardEl, "cardEl has focus before opening viewer");
+
+  // 1. Open Picture Viewer with Q -> focus moves into .pxd-quicklook.
+  stub.dispatch(cardEl, "keydown", { key: "q" });
+  const qlNode = root.querySelector(".pxd-quicklook");
+  assert.ok(qlNode, "Q opens Quick Look");
+  assert.ok(doc.activeElement === qlNode, "Quick Look takes focus");
+  assert.equal(qlNode.tabIndex, -1);
+
+  const blockedKeys = [
+    { key: "z", metaKey: true },
+    { key: "z", ctrlKey: true },
+    { key: "z", metaKey: true, shiftKey: true },
+    { key: "z", ctrlKey: true, shiftKey: true },
+    { key: "F10", shiftKey: true },
+    { key: " " },
+    { key: "ArrowUp" },
+    { key: "ArrowDown" },
+    { key: "PageUp" },
+    { key: "PageDown" },
+    { key: "Home" },
+    { key: "End" },
+  ];
+  leaked.length = 0;
+  for (const init of blockedKeys) {
+    const ev = stub.dispatch(doc.activeElement, "keydown", init);
+    assert.equal(ev.defaultPrevented, true, `viewer prevents default for ${JSON.stringify(init)}`);
+    assert.equal(ev.propagationStopped, true, `viewer stops propagation for ${JSON.stringify(init)}`);
+  }
+  assert.deepEqual(leaked, [], "no blocked key leaks to Roam while viewer is open");
+  const menuAfterViewer = root.querySelector(".pxd-menu");
+  assert.ok(!menuAfterViewer || menuAfterViewer.hidden, "Shift+F10 did not open card menu");
+  assert.equal(session.board.items.get("picA").x, 40, "Cmd+Z did not undo while viewer is open");
+
+  // Viewer's own stepping and zoom keys still work, and disabling › at the end keeps focus inside viewer.
+  const [, nextBtn] = [...root.querySelectorAll(".pxd-ql__step")];
+  assert.ok(nextBtn, "found Next button");
+  nextBtn.focus();
+  nextBtn.click();
+  assert.equal(root.querySelector(".pxd-ql__title").textContent, "Beta", "clicking Next steps viewer");
+  assert.equal(nextBtn.disabled, true, "Next disabled on last picture");
+  assert.ok(qlNode.contains(doc.activeElement) && !doc.activeElement.disabled, "focus stays inside viewer when step button disables");
+  const stepBackEv = stub.dispatch(doc.activeElement, "keydown", { key: "ArrowLeft" });
+  assert.equal(stepBackEv.defaultPrevented, true);
+  assert.equal(root.querySelector(".pxd-ql__title").textContent, "Alpha", "ArrowLeft steps viewer back");
+  const stepEv = stub.dispatch(doc.activeElement, "keydown", { key: "ArrowRight" });
+  assert.equal(stepEv.defaultPrevented, true);
+  assert.equal(root.querySelector(".pxd-ql__title").textContent, "Beta", "ArrowRight steps viewer");
+  const img = root.querySelector(".pxd-ql__img");
+  img.naturalWidth = 400;
+  img.naturalHeight = 300;
+  stub.dispatch(img, "load");
+  const tfBefore = img.style.transform;
+  const plusEv = stub.dispatch(doc.activeElement, "keydown", { key: "+" });
+  assert.equal(plusEv.defaultPrevented, true);
+  assert.notEqual(img.style.transform, tfBefore, "+ zooms picture");
+  const zeroEv = stub.dispatch(doc.activeElement, "keydown", { key: "0" });
+  assert.equal(zeroEv.defaultPrevented, true);
+  assert.equal(img.style.transform, tfBefore, "0 resets zoom");
+
+  // Q closes Picture Viewer and restores focus to cardEl.
+  stub.dispatch(doc.activeElement, "keydown", { key: "q" });
+  assert.equal(root.querySelector(".pxd-quicklook"), null, "Q closes Picture Viewer");
+  assert.ok(doc.activeElement === cardEl, "focus returns to prior element after viewer closes");
+  assert.equal(win.listeners.get("keydown")?.size || 0, winKeyCountClosed, "no window listener left after viewer closes");
+
+  // 2. Open Gallery via More -> Views -> Gallery -> focus moves to Close button; blocked keys do not leak or open card menu.
+  const moreBtn = root.querySelector(".pxd-toolbar__more");
+  assert.ok(moreBtn, "found More button");
+  moreBtn.click();
+  const galleryItem = [...root.querySelectorAll(".pxd-menu__item")].find((b) => !b.classList.contains("pxd-menu__item--parent") && /gallery/i.test(b.textContent || ""));
+  assert.ok(galleryItem, "found Gallery menu item");
+  cardEl.focus();
+  galleryItem.click();
+  const laterBox = root.querySelector(".pxd-later");
+  assert.ok(laterBox && !laterBox.hidden, "Gallery opened");
+  const closeBtn = laterBox.querySelector(".pxd-later__close");
+  assert.ok(doc.activeElement === closeBtn, "Gallery focuses Close button");
+
+  leaked.length = 0;
+  for (const init of [...blockedKeys, { key: "ArrowLeft" }, { key: "ArrowRight" }]) {
+    const ev = stub.dispatch(doc.activeElement, "keydown", init);
+    assert.equal(ev.defaultPrevented, true, `Gallery prevents default for ${JSON.stringify(init)}`);
+    assert.equal(ev.propagationStopped, true, `Gallery stops propagation for ${JSON.stringify(init)}`);
+  }
+  // Even if focus were on a card underneath, Shift+F10 must not open the card menu while Gallery is open.
+  cardEl.focus();
+  const f10Ev = stub.dispatch(cardEl, "keydown", { key: "F10", shiftKey: true });
+  assert.equal(f10Ev.defaultPrevented, true);
+  assert.equal(f10Ev.propagationStopped, true);
+  closeBtn.focus();
+  assert.deepEqual(leaked, [], "no blocked key leaks to Roam while Gallery is open");
+  const menuAfterGallery = root.querySelector(".pxd-menu");
+  assert.ok(!menuAfterGallery || menuAfterGallery.hidden, "Shift+F10 did not open card menu in Gallery");
+  assert.equal(session.board.items.get("picA").x, 40, "Cmd+Z did not undo while Gallery is open");
+
+  // Escape closes Gallery and restores focus; no window listener stays attached.
+  stub.dispatch(doc.activeElement, "keydown", { key: "Escape" });
+  assert.equal(laterBox.hidden, true, "Escape closes Gallery");
+  assert.ok(doc.activeElement === cardEl, "focus returns to prior element after Gallery closes");
+  assert.equal(win.listeners.get("keydown")?.size || 0, winKeyCountClosed, "no window listener left after Gallery closes");
+
+  // 3. Single-picture viewer still swallows ArrowLeft / ArrowRight so they do not leak to Roam.
+  const rig1 = makeStageRig();
+  const singleCard = { uid: "s1", type: "card", kind: "image", string: "![Solo](https://example.test/solo.png)", content: [], target: { kind: "self", uid: "s1" } };
+  const ql1 = createQuickLook({ doc: rig1.doc, root: rig1.root, win: rig1.win, host: {}, on: { pictures: () => [{ uid: "s1", url: "https://example.test/solo.png", name: "Solo" }] } });
+  ql1.open(singleCard);
+  for (const key of ["ArrowLeft", "ArrowRight"]) {
+    const ev = rig1.stub.dispatch(rig1.doc.activeElement, "keydown", { key });
+    assert.equal(ev.defaultPrevented, true, `single-picture viewer prevents default for ${key}`);
+    assert.equal(ev.propagationStopped, true, `single-picture viewer stops propagation for ${key}`);
+  }
+  ql1.dispose();
+  assert.equal(rig1.stub.listenerCount(), 0);
+
+  // 4. When both are closed, typing in a Roam text box outside the board is unaffected.
+  leaked.length = 0;
+  outsideInput.focus();
+  const outEv = stub.dispatch(outsideInput, "keydown", { key: " " });
+  assert.equal(outEv.defaultPrevented, false, "outside text box Space is not prevented");
+  assert.equal(outEv.propagationStopped, false, "outside text box Space is not stopped");
+  assert.equal(leaked.length, 2, "outside key reaches Roam listeners normally");
+});
+
+test("WO-16a SF-1: window resize re-fits a fitted picture and clamps a zoomed picture inside new limits", () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const card = { uid: "r1", type: "card", kind: "image", string: "![Big](https://example.test/big.png)", content: [], target: { kind: "self", uid: "r1" } };
+  const ql = createQuickLook({ doc, root, win, host: {} });
+  ql.open(card);
+  const stage = root.querySelector(".pxd-ql__image");
+  const img = root.querySelector(".pxd-ql__img");
+  let stageRect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0 };
+  stage.getBoundingClientRect = () => stageRect;
+
+  img.naturalWidth = 1600;
+  img.naturalHeight = 1200;
+  stub.dispatch(img, "load");
+  assert.equal(img.style.transform, pictureTransform(fitView({ width: 1600, height: 1200 }, { width: 800, height: 600 })));
+
+  // Shrinking window re-fits a fitted picture (scale 0.5 -> 0.25).
+  stageRect = { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0 };
+  stub.dispatch(win, "resize");
+  assert.equal(img.style.transform, pictureTransform(fitView({ width: 1600, height: 1200 }, { width: 400, height: 300 })), "shrink re-fits fitted picture");
+
+  // Enlarging window re-fits a fitted picture (scale 0.25 -> 0.75).
+  stageRect = { left: 0, top: 0, width: 1200, height: 900, right: 1200, bottom: 900, x: 0, y: 0 };
+  stub.dispatch(win, "resize");
+  assert.equal(img.style.transform, pictureTransform(fitView({ width: 1600, height: 1200 }, { width: 1200, height: 900 })), "enlarge re-fits fitted picture");
+
+  // Zoom in at small stage (fitScale 0.25 -> zoom + to 0.3125), then enlarge stage (fitScale 0.75) -> scale rises to new fitScale floor.
+  stageRect = { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0 };
+  stub.dispatch(win, "resize");
+  stub.dispatch(win, "keydown", { key: "+" });
+  const zoomedScale = 0.25 * 1.25;
+  assert.ok(img.style.transform.includes(`scale(${zoomedScale})`), `zoomed to ${zoomedScale}: ${img.style.transform}`);
+  stageRect = { left: 0, top: 0, width: 1200, height: 900, right: 1200, bottom: 900, x: 0, y: 0 };
+  stub.dispatch(win, "resize");
+  assert.equal(img.style.transform, pictureTransform(fitView({ width: 1600, height: 1200 }, { width: 1200, height: 900 })), "zoomed picture below new fitScale clamps up to new fitScale");
+
+  // Zoom well above fitScale (scale = 1.5), then shrink stage -> scale stays 1.5 and pan stays inside new bounds.
+  stub.dispatch(win, "keydown", { key: "+" });
+  stub.dispatch(win, "keydown", { key: "+" });
+  stub.dispatch(win, "keydown", { key: "+" });
+  const tfBig = img.style.transform;
+  const scaleBeforeShrink = /scale\(([^)]+)\)/.exec(tfBig)?.[1];
+  stageRect = { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0 };
+  stub.dispatch(win, "resize");
+  assert.equal(/scale\(([^)]+)\)/.exec(img.style.transform)?.[1], scaleBeforeShrink, "zoomed-in picture keeps its scale when window shrinks");
+
+  ql.dispose();
+  assert.equal(stub.listenerCount(), 0);
+});
+
+test("WO-16a SF-2: Gallery Go to card for a picture inside a collapsed section lands on the section without unfolding it", async (t) => {
+  const stub = createDomStub({ width: 1000, height: 800 });
+  const restore = stub.install();
+  const doc = stub.document;
+  const win = stub.window;
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedBoard({
+    uid: "boardSec1",
+    props: { plexus: { v: 2 } },
+    children: [
+      {
+        uid: "secCol",
+        string: "Collapsed Section",
+        props: { plexus: { type: "section", x: 2000, y: 1500, w: 600, h: 1200, collapsed: true } },
+        children: [
+          { uid: "picInSec", string: "![Hidden](https://example.test/hidden.png)", props: { plexus: { x: 100, y: 1000, w: 200, h: 200 } } },
+        ],
+      },
+    ],
+  });
+  const session = acquireSession("boardSec1", { host, linkDelay: 0 });
+  const mount = doc.createElement("div");
+  mount.className = "pxd-mount";
+  doc.body.append(mount);
+  const view = mountBoardView({
+    session,
+    host: { ...host, renderString(el, s) { el.textContent = s; }, renderBlock() {}, renderPage() {}, unmount() {} },
+    mountEl: mount,
+    settings: { get: () => undefined },
+    version: "3.41.0",
+    autofocus: true,
+  });
+  t.after(() => {
+    view.dispose();
+    resetSessions();
+    resetSharedBgBudget();
+    restore();
+  });
+  stub.flushFrames();
+  await settle();
+  stub.flushIdle();
+  stub.flushFrames();
+
+  const root = view.root;
+  root.querySelector(".pxd-toolbar__more").click();
+  const galleryItem = [...root.querySelectorAll(".pxd-menu__item")].find((b) => !b.classList.contains("pxd-menu__item--parent") && /gallery/i.test(b.textContent || ""));
+  assert.ok(galleryItem);
+  galleryItem.click();
+  const tile = root.querySelector('.pxd-later__tile[data-uid="picInSec"]');
+  assert.ok(tile, "collapsed section picture appears in Gallery");
+  stub.dispatch(tile, "dblclick");
+  // Flush viewport animation frames.
+  for (let i = 0; i < 30; i += 1) stub.flushFrames();
+
+  assert.equal(session.board.items.get("secCol").collapsed, true, "section stays collapsed");
+  assert.deepEqual(view.controller.getSelection().items, ["secCol"], "selection lands on the visible collapsed section");
+  const vp = view.viewport();
+  // Section visible bar sits at y = 1500..1544 (center ~1522); hidden card sat at y = 2500..2700 (center 2600).
+  const centerWorldY = (400 - vp.y) / vp.zoom;
+  assert.ok(Math.abs(centerWorldY - 1522) < 250, `viewport centered on collapsed section bar (got worldY=${centerWorldY}), not hidden card at 2600`);
+});
+
+test("WO-16a SF-3: Copy image on SVG falls back to canvas when createImageBitmap rejects; sizeless SVG fits and centers", async () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const pngOut = { type: "image/png", size: 88, tag: "svg-png" };
+  let drawCalled = false;
+  const origCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      el.getContext = () => ({ drawImage: () => { drawCalled = true; } });
+      el.toBlob = (cb) => cb(pngOut);
+    }
+    return el;
+  };
+  win.createImageBitmap = async () => { throw new Error("DOMException: SVG not supported by createImageBitmap"); };
+  win.fetch = async () => ({ ok: true, blob: async () => ({ type: "image/svg+xml", size: 42 }) });
+
+  const card = { uid: "svg1", type: "card", kind: "image", string: "![Diagram](https://example.test/chart.svg)", content: [], target: { kind: "self", uid: "svg1" } };
+  const ql = createQuickLook({ doc, root, win, host: {}, on: { toast: (m) => rig.toasts.push(m) } });
+  ql.open(card);
+  const stage = root.querySelector(".pxd-ql__image");
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0 });
+  const img = root.querySelector(".pxd-ql__img");
+  // Sizeless SVG: naturalWidth === 0, naturalHeight === 0.
+  img.naturalWidth = 0;
+  img.naturalHeight = 0;
+  stub.dispatch(img, "load");
+
+  assert.ok(parseFloat(img.style.width) > 0 && parseFloat(img.style.height) > 0, "sizeless SVG gets explicit rendered box");
+  assert.ok(img.style.transform && img.style.transform.includes("translate("), "sizeless SVG receives fitted/centered transform");
+  assert.equal(root.querySelector(".pxd-ql__dims").hidden, true, "dims stay hidden when natural size is 0");
+  const tfFit = img.style.transform;
+  stub.dispatch(win, "keydown", { key: "+" });
+  assert.notEqual(img.style.transform, tfFit, "zoom works on sizeless SVG");
+
+  // Copy image falls back to imgEl canvas path when createImageBitmap throws on SVG.
+  root.querySelector(".pxd-ql__copy-image").click();
+  await settle();
+  assert.equal(drawCalled, true, "canvas fallback drew rendered SVG <img>");
+  assert.equal(rig.clipboardWrites.length, 1, "clipboard received re-encoded PNG");
+  assert.equal(rig.clipboardWrites[0][0].data["image/png"], pngOut);
+  assert.equal(rig.toasts.at(-1), "Copied image");
+
+  ql.dispose();
+  assert.equal(stub.listenerCount(), 0);
+});
+
+test("WO-16a SF-4: stepping onto a broken picture keeps step bar and renders async fallback blocks for the stepped card", async () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const p1 = { uid: "p1", url: "https://example.test/1.png", name: "Good 1" };
+  const p2 = { uid: "p2", url: "https://example.test/2-broken.png", name: "Broken 2" };
+  const p3 = { uid: "p3", url: "https://example.test/3.png", name: "Good 3" };
+  const items = new Map([
+    ["p1", { uid: "p1", type: "card", kind: "image", string: `![Good 1](${p1.url})`, content: [], target: { kind: "self", uid: "p1" } }],
+    ["p2", { uid: "p2", type: "card", kind: "image", string: `![Broken 2](${p2.url})`, content: [], target: { kind: "self", uid: "p2" } }],
+    ["p3", { uid: "p3", type: "card", kind: "image", string: `![Good 3](${p3.url})`, content: [], target: { kind: "self", uid: "p3" } }],
+  ]);
+  const rendered = [];
+  let resolveTree = null;
+  const host = {
+    renderString: (el, s) => { el.textContent = s; rendered.push(s); },
+    unmount() {},
+    pullTree: (uid) => new Promise((r) => {
+      if (uid === "p2") resolveTree = r;
+      else r([]);
+    }),
+  };
+  const ql = createQuickLook({
+    doc,
+    root,
+    win,
+    host,
+    on: {
+      pictures: () => [p1, p2, p3],
+      itemOf: (uid) => items.get(uid) || null,
+    },
+  });
+
+  ql.open(items.get("p1"));
+  stub.dispatch(win, "keydown", { key: "ArrowRight" });
+  assert.equal(root.querySelector(".pxd-ql__title").textContent, "Broken 2");
+
+  // Trigger broken image on stepped card p2.
+  const brokenImg = root.querySelector(".pxd-ql__img");
+  assert.ok(brokenImg);
+  stub.dispatch(brokenImg, "error");
+
+  // Step bar stays alive and shows 2 / 3.
+  const pill = root.querySelector(".pxd-ql__pill");
+  assert.ok(pill, "step bar survives broken picture");
+  assert.equal(root.querySelector(".pxd-ql__pages").textContent, "2 / 3");
+  assert.ok(rendered.includes(`![Broken 2](${p2.url})`), "fallback renders stepped card string");
+
+  // Async pullTree for stepped card p2 resolves -> children render!
+  assert.ok(resolveTree, "pullTree called for stepped card p2");
+  resolveTree([{ uid: "kid2", string: "Caption under broken picture", children: [] }]);
+  await settle();
+  assert.ok(rendered.includes("Caption under broken picture"), "async fallback children render for stepped card");
+
+  // Stepping right from broken p2 reaches working p3 cleanly.
+  stub.dispatch(win, "keydown", { key: "ArrowRight" });
+  assert.equal(root.querySelector(".pxd-ql__title").textContent, "Good 3");
+  assert.equal(root.querySelector(".pxd-ql__pages").textContent, "3 / 3");
+  const img3 = root.querySelector(".pxd-ql__img");
+  assert.ok(img3 && img3.src === p3.url, "working picture 3 mounts after stepping past broken picture 2");
+  assert.ok(root.querySelector(".pxd-ql__copy-image"), "footer actions restored on working picture 3");
+
+  ql.dispose();
+  assert.equal(stub.listenerCount(), 0);
 });

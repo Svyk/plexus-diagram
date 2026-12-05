@@ -287,6 +287,16 @@
   touch-action: none;
 }
 
+.pxd-root .pxd-quicklook .pxd-ql__image[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-quicklook .pxd-ql__fallback {
+  flex: 1 1 auto;
+  overflow: auto;
+  user-select: text;
+}
+
 .pxd-root .pxd-quicklook .pxd-ql__image.pxd-ql__image--pan {
   cursor: grab;
 }

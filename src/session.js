@@ -3,7 +3,7 @@ import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
-import { IMAGE_CARD_MIN_W } from "./model/image-aspect.js";
+import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
 import { edgeMayTarget, endpointKindOf, imageSourceOf, regionCaption } from "./model/endpoints.js";
 import { planCopiedSource, planPinWrites, sourceAttrString } from "./model/pdf-pin.js";
@@ -1771,8 +1771,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { ...unknownKeys(base, EDGE_KEYS), ...serializeEdge(merged) };
   }
 
-  const clampSize = (type, w, h) => ({
-    w: Math.max(MIN_SIZES[type]?.w ?? 1, w),
+  const isLoneImageItem = (item) => Boolean(
+    item && item.type === "card"
+    && (item.kind === "image" || (item.kind === "block" && !item.kids && isLoneImageString(item.string, readBlock)))
+  );
+
+  const clampSize = (type, w, h, item = null) => ({
+    w: Math.max(isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[type]?.w ?? 1), w),
     h: Math.max(MIN_SIZES[type]?.h ?? 1, h),
   });
 
@@ -2574,7 +2579,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (!item || item.pinned) continue;
           fitTouched.push(r.uid);
           const parentRect = item.parentUid === uid ? { x: 0, y: 0 } : rects.get(item.parentUid) ?? { x: 0, y: 0 };
-          const size = clampSize(item.type, r.w ?? item.w, r.h ?? item.h);
+          const size = clampSize(item.type, r.w ?? item.w, r.h ?? item.h, item);
           t.props(r.uid, itemPlexus(r.uid, {
             x: round1(r.x - parentRect.x),
             y: round1(r.y - parentRect.y),
@@ -3200,7 +3205,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       autoSizePending.delete(id);
       const targetH = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
       const hasW = Number.isFinite(w);
-      const minW = item.type === "card" ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
+      const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
       const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
       if (targetH === item.h && targetW === item.w) return false;
       autoFittedSizes.set(id, { w: targetW, h: targetH });
@@ -4068,7 +4073,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         for (const c of sameSizeRects(list, primaryUid, mode)) {
           const item = board.items.get(c.uid);
           if (item.pinned) continue;
-          const size = sectionFloor(c.uid, clampSize(item.type, c.w, c.h));
+          const size = sectionFloor(c.uid, clampSize(item.type, c.w, c.h, item));
           if (round1(size.w) === item.w && round1(size.h) === item.h) continue;
           t.props(c.uid, itemPlexus(c.uid, { w: round1(size.w), h: round1(size.h) }));
           changed.push(c.uid);
@@ -4083,7 +4088,6 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const changed = [];
         for (const id of new Set(uids ?? [])) {
           userResized.delete(id);
-          autoFittedSizes.delete(id);
           const item = board.items.get(id);
           if (!item || item.pinned) continue;
           const d = sectionFloor(id, defaultSizeFor(item));
@@ -4121,10 +4125,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (!item || item.type === "section" || !Number.isFinite(h)) continue;
           const targetH = Math.min(900, Math.max(MIN_SIZES[item.type]?.h ?? 1, Math.ceil(h)));
           const hasW = Number.isFinite(w);
-          const minW = item.type === "card" ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
+          const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
           const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
           if (targetH === item.h && (!hasW || targetW === item.w)) continue;
-          const patch = hasW && targetW !== item.w ? { w: targetW, h: targetH } : { h: targetH };
+          const needsW = !Number.isFinite(rawPlexus(id)?.w) && autoFittedSizes.has(id);
+          const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH } : { h: targetH };
           t.props(id, itemPlexus(id, patch));
           changed.push(id);
         }

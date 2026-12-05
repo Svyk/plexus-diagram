@@ -11,8 +11,13 @@ export const VECTOR_DB_VERSION = 1;
 export const STORE_IMAGE_VECTORS = "image-vectors";
 export const DEFAULT_VECTOR_DIM = 512;
 
-export function openVectorDb(factory, { capMs = 2000 } = {}) {
-  return openDb(factory, { name: VECTOR_DB, version: VECTOR_DB_VERSION, stores: [STORE_IMAGE_VECTORS], capMs });
+export function vectorDbName(graph = "") {
+  const g = String(graph ?? "").trim();
+  return g ? `${VECTOR_DB}:${g}` : VECTOR_DB;
+}
+
+export function openVectorDb(factory, { capMs = 2000, graph = "" } = {}) {
+  return openDb(factory, { name: vectorDbName(graph), version: VECTOR_DB_VERSION, stores: [STORE_IMAGE_VECTORS], capMs });
 }
 
 function requestResult(req) {
@@ -62,12 +67,15 @@ export function createImageVectorStore({
   indexedDB: factory = null,
   modelKey = "",
   dim = DEFAULT_VECTOR_DIM,
+  graph = "",
   now = () => Date.now(),
 } = {}) {
   if (!Number.isInteger(dim) || dim <= 0) {
     throw new RangeError(`dim must be a positive integer (got ${dim})`);
   }
   const activeModel = String(modelKey || "");
+  const activeGraph = String(graph ?? "").trim();
+  const dbName = vectorDbName(activeGraph);
   let backing = new Float32Array(0);
   let cap = 0;
   let size = 0;
@@ -139,7 +147,7 @@ export function createImageVectorStore({
   const open = () => {
     if (dead || disposed) return Promise.resolve(null);
     if (!dbPromise) {
-      const pending = openVectorDb(factory).then((db) => {
+      const pending = openVectorDb(factory, { graph: activeGraph }).then((db) => {
         if (!db) {
           if (dbPromise === pending) dbPromise = null;
           dead = true;
@@ -347,6 +355,8 @@ export function createImageVectorStore({
     grows: () => grows,
     version: () => changes,
     modelKey: activeModel,
+    graph: activeGraph,
+    dbName,
     dim,
     dispose,
   };
@@ -358,7 +368,8 @@ let sharedStoreRefs = 0;
 
 // One per window: board views share the vector matrix and IndexedDB handle, counted by active users.
 export function sharedImageVectorStore(options = {}) {
-  const key = `${String(options.modelKey || "")}:${Number(options.dim) || DEFAULT_VECTOR_DIM}`;
+  const activeGraph = String(options.graph ?? "").trim();
+  const key = `${activeGraph}\0${String(options.modelKey || "")}:${Number(options.dim) || DEFAULT_VECTOR_DIM}`;
   if (sharedStore && sharedStoreKey !== key) {
     const old = sharedStore;
     sharedStore = null;

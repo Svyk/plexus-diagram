@@ -1318,3 +1318,62 @@ test("WO-10d: bias table rebuilds after delete plus put leaves the row count unc
   assert.deepEqual(search(["B", "C"]).map((r) => r.key), ["C"]);
   store.dispose();
 });
+
+test("WO-15 S4 (MF 5): vectors are isolated per graph in plexus-diagram-vectors:<graph> and shared store keys by graph", async () => {
+  const idb = fakeIDB();
+  const makeVec = (qPart, nPart) => {
+    const v = new Float32Array(CLIP_DIM);
+    v[0] = qPart;
+    v[1] = nPart;
+    v[2] = Math.sqrt(Math.max(0, 1 - qPart * qPart - nPart * nPart));
+    return v;
+  };
+  const qVec = makeVec(1, 0);
+  const neutralVec = meanVector([makeVec(0, 1), makeVec(0, 1)], CLIP_DIM);
+
+  // Without graph option: keeps default database name "plexus-diagram-vectors".
+  const defaultStore = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  await defaultStore.load();
+  await defaultStore.put("default-k", makeVec(0.5, 0));
+  assert.equal(idb.dbs.has(VECTOR_DB), true);
+  defaultStore.dispose();
+
+  // Graph A: opens "plexus-diagram-vectors:graphA" and seeds low-bias vectors.
+  const storeA = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphA" });
+  await storeA.load();
+  for (let i = 0; i < 50; i += 1) {
+    await storeA.put(`a-${i}`, makeVec(0.1, -0.30));
+  }
+  assert.equal(idb.dbs.has(`${VECTOR_DB}:graphA`), true);
+  assert.equal(storeA.count(), 50);
+  storeA.dispose();
+
+  // Graph B on the same origin/IDB: starts empty (0 vectors, does not see Graph A's vectors or bias).
+  const storeB = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphB" });
+  await storeB.load();
+  assert.equal(idb.dbs.has(`${VECTOR_DB}:graphB`), true);
+  assert.equal(storeB.count(), 0, "Graph B must not see Graph A's vectors");
+
+  // One image in Graph B with dot=0.22, bias=0.15 must stay above 0.20 (not dragged below 0.20 by Graph A's meanBias=-0.30).
+  await storeB.put("b-1", makeVec(0.22, 0.15));
+  const foundB = searchImagesByMeaning(
+    [{ key: "b-1", hay: "diagram" }],
+    new Map(),
+    { text: "sunset", queryVector: qVec, neutralVector: neutralVec, vectors: storeB },
+  );
+  assert.deepEqual(foundB.map((r) => r.key), ["b-1"]);
+  storeB.dispose();
+
+  // acquireSharedImageVectorStore includes graph in its shared key and switches DB cleanly.
+  disposeSharedImageVectorStore();
+  const leaseA = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphA" });
+  await leaseA.store.load();
+  assert.equal(leaseA.store.count(), 50);
+  const leaseB = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphB" });
+  assert.notEqual(leaseB.store, leaseA.store, "different graphs must not share the same vector store");
+  await leaseB.store.load();
+  assert.equal(leaseB.store.count(), 1);
+  assert.equal(leaseB.store.has("b-1"), true);
+  leaseB.release();
+  disposeSharedImageVectorStore();
+});

@@ -2145,3 +2145,67 @@ test("WO-15 S3 (MF 4): isProxyableUrl allows public storage.googleapis.com and *
   assert.equal(isProxyableUrl("https://storage.googleapis.com/public-lab-bucket/secret.png.enc"), false);
   assert.equal(isProxyableUrl("https://my-blog.appspot.com/secret.png.enc"), false);
 });
+
+test("WO-15 S4 (MF 5): .enc decrypt/decode failures stay in session memory and legacy stored ones are ignored on load", async () => {
+  const idb = fakeIDB();
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2FgraphA%2Fpic.png.enc?alt=media";
+  const encDecodeUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2FgraphA%2Fbad.png.enc?alt=media";
+
+  // 1. Graph C (wrong password) hits decrypt + decode failures on an empty shared DB: kept in memory, NOT written to IDB.
+  const idxC = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    online: () => true,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => { throw new Error("corrupt decrypt"); },
+    settings: { colors: () => true },
+  });
+  await idxC.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: async () => null }),
+    imageFeedItem({ key: encDecodeUrl, url: encDecodeUrl }, { encrypted: true, getFile: async () => new Blob([new Uint8Array([1])]) }),
+  ]);
+  await settle(idxC);
+  assert.equal(idxC.records.get(encUrl)?.failed, true);
+  assert.equal(idxC.records.get(encUrl)?.stage, "decrypt");
+  assert.equal(idxC.records.get(encDecodeUrl)?.failed, true);
+  assert.equal(idxC.records.get(encDecodeUrl)?.stage, "decode");
+  assert.equal(idxC.status().failed, 2);
+  const storeMap = idb.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX);
+  assert.equal(storeMap.has(encUrl), false, ".enc decrypt failure must not be persisted to IDB");
+  assert.equal(storeMap.has(encDecodeUrl), false, ".enc decode failure must not be persisted to IDB");
+  idxC.dispose();
+
+  // 2. Graph A (right password) opens the same shared DB and indexes encUrl immediately without 7-day lockout.
+  const idxA = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    online: () => true,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    settings: { colors: () => true },
+  });
+  await idxA.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: async () => new Blob([new Uint8Array([1])]) }),
+  ]);
+  await settle(idxA);
+  assert.equal(idxA.status().failed, 0);
+  assert.equal(idxA.records.get(encUrl)?.failed, undefined);
+  assert.ok(Array.isArray(idxA.records.get(encUrl)?.palette));
+  idxA.dispose();
+
+  // 3. Legacy stored .enc decrypt/decode failures from an earlier build are ignored on load; non-.enc decode failures still load.
+  const oldDec = "https://firebasestorage.googleapis.com/v0/b/x/o/old-decrypt.png.enc?alt=media";
+  const oldBad = "https://firebasestorage.googleapis.com/v0/b/x/o/old-decode.png.enc?alt=media";
+  const plainBad = "https://example.com/corrupt.png";
+  storeMap.set(oldDec, { failed: true, stage: "decrypt", reason: "old", at: Date.now() });
+  storeMap.set(oldBad, { failed: true, stage: "decode", reason: "old", at: Date.now() });
+  storeMap.set(plainBad, { failed: true, stage: "decode", reason: "bad png", at: Date.now() });
+  const idxReload = createImageIndex({ indexedDB: idb, thumbs: null });
+  await idxReload.load();
+  assert.equal(idxReload.records.has(oldDec), false, "stored .enc decrypt failure ignored on load");
+  assert.equal(idxReload.records.has(oldBad), false, "stored .enc decode failure ignored on load");
+  assert.equal(idxReload.records.has(plainBad), true, "non-.enc decode failure still loads");
+  idxReload.dispose();
+});

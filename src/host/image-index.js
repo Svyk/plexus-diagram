@@ -265,6 +265,12 @@ function stripEncryptedText(key, record, encrypted) {
   return stored;
 }
 
+function isSessionOnlyEncFailure(key, record, encrypted = false) {
+  if (!record?.failed) return false;
+  if (!encrypted && !isEncryptedUploadUrl(key)) return false;
+  return record.stage === "decrypt" || record.stage === "decode";
+}
+
 function retryWaitMs(rec) {
   if (rec?.stage === "dead" || rec?.stage === "http") return DEAD_RETRY_MS;
   return RETRY_MS;
@@ -526,6 +532,7 @@ export function createImageIndex({
   function applyLoadedRecord(key, val) {
     if (disposed || !val || typeof val !== "object") return;
     if (records.has(key) || deletedKeys.has(key)) return;
+    if (isSessionOnlyEncFailure(key, val)) return;
     noteRecord(key, val);
   }
 
@@ -590,13 +597,13 @@ export function createImageIndex({
   async function save(key, record, { encrypted = false } = {}) {
     if (disposed) return;
     const prev = records.get(key);
-    const isEncKey = encrypted || isEncryptedUploadUrl(key);
-    if (isEncKey && prev && !prev.failed && Array.isArray(prev.palette) && record?.failed
-      && (record.stage === "decrypt" || record.stage === "decode")) {
+    const sessionOnly = isSessionOnlyEncFailure(key, record, encrypted);
+    if (sessionOnly && prev && !prev.failed && Array.isArray(prev.palette)) {
       return;
     }
     deletedKeys.delete(key);
     noteRecord(key, record);
+    if (sessionOnly) return;
     const stored = stripEncryptedText(key, record, encrypted);
     await withStore("readwrite", (store) => requestResult(store.put(stored, key)));
   }

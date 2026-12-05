@@ -13,6 +13,8 @@ import { becauseClause } from "./model/why.js";
 import { drawPreview, previewFont } from "./view/minimap-svg.js";
 import { createTooltip } from "./view/tooltip.js";
 import { tipEntry } from "./view/tooltip-text.js";
+import { sharedBgBudget } from "./bg-budget.js";
+import { notedSpeedFlags } from "./settings.js";
 
 export const CHIP_CLASS = "pxd-relchip";
 export const POP_CLASS = "pxd-relpop";
@@ -394,11 +396,64 @@ export function previewModel(board, edgeUid, { pad = 48, maxOthers = 24, blockTe
 
 // ---------------------------------------------------------------- uid cache
 
+// Rows put in the maps per part of loadJob.
+const INGEST_PART = 400;
+
 export function createConnectionCache({ host } = {}) {
   const boardOf = new Map(); // edge uid → board uid
   const ends = new Map(); // block uid → endpoint chip info
   let loaded = false;
+  const readRows = () => {
+    if (typeof host?.listConnectionRefs === "function") {
+      try { return { rows: host.listConnectionRefs() || [], refs: true }; } catch { return { rows: [], refs: true }; }
+    }
+    try { return { rows: host?.listConnectionBlocks?.() || [], refs: false }; } catch { return { rows: [], refs: false }; }
+  };
   return {
+    // WS4: load() in parts for a background job. step() does one part (the host's rows job a part at a time, then
+    // INGEST_PART rows, then the endpoint index) and is true once the cache holds what load() would have put there.
+    // The maps change only at the last part. `rowsJob`: host.connectionRefsJob(); without it the rows are one read.
+    loadJob(rowsJob = null) {
+      let phase = "rows";
+      let rows = null;
+      let refs = true;
+      let i = 0;
+      const nextBoardOf = new Map();
+      return {
+        step() {
+          if (phase === "done") return true;
+          if (phase === "rows") {
+            if (rowsJob && typeof host?.listConnectionRefs === "function") {
+              let done = true;
+              try { done = rowsJob.step() === true; } catch { done = true; }
+              if (!done) return false;
+              try { rows = rowsJob.result() || []; } catch { rows = []; }
+              refs = true;
+            } else ({ rows, refs } = readRows());
+            phase = "ingest";
+            return false;
+          }
+          if (phase === "ingest") {
+            const end = Math.min(rows.length, i + INGEST_PART);
+            for (; i < end; i += 1) {
+              const row = rows[i];
+              if (row?.[0] && row?.[1]) nextBoardOf.set(row[0], row[1]);
+            }
+            if (i < rows.length) return false;
+            phase = "ends";
+            return false;
+          }
+          const nextEnds = refs ? endpointIndex(rows) : new Map();
+          boardOf.clear();
+          ends.clear();
+          for (const [edgeUid, boardUid] of nextBoardOf) boardOf.set(edgeUid, boardUid);
+          for (const [uid, info] of nextEnds) ends.set(uid, info);
+          loaded = true;
+          phase = "done";
+          return true;
+        },
+      };
+    },
     load() {
       boardOf.clear();
       ends.clear();
@@ -720,6 +775,8 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
   };
 
   // Called for each node a mutation batch added. Cheap when no connection block exists in the graph.
+  // WS4: a board under the node (.pxd-root: the body pass on reload walked a board's thousands of card rows) is
+  // skipped, and its rows no longer use up SCAN_CAP before the outline's blocks are reached.
   const scan = (node) => {
     if (disposed || !cache.size() || !node || node.nodeType !== 1) return;
     for (const chip of chips) if (chip.isConnected === false) chips.delete(chip);
@@ -727,8 +784,13 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
     const found = [];
     if (node.classList?.contains("roam-block") && isInput(node)) found.push(node);
     if (typeof node.querySelectorAll === "function") {
+      let boards = null;
+      try { boards = [...node.querySelectorAll(".pxd-root")]; } catch { boards = null; }
+      const inBoard = boards?.length
+        ? (el) => boards.some((b) => (typeof b.contains === "function" ? b.contains(el) : el.closest?.(".pxd-root") === b))
+        : null;
       for (const el of node.querySelectorAll(BLOCK_SELECTOR)) {
-        if (!isInput(el)) continue;
+        if (!isInput(el) || inBoard?.(el)) continue;
         found.push(el);
         if (found.length >= SCAN_CAP) break;
       }
@@ -750,11 +812,35 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
     }
   };
 
-  // First load, and a pass over what is already on screen.
+  // First load, and a pass over what is already on screen. WS4: with the host's rows job and idle callbacks, the load
+  // runs as a background job in parts (bg:chips was one 411 ms task on reload); the body pass is its last part.
+  let loadStop = null;
   const start = () => {
-    cache.load();
-    if (!cache.size()) return;
-    scan(doc.body);
+    let sliced = typeof host?.connectionRefsJob === "function" && typeof win?.requestIdleCallback === "function";
+    try { if (notedSpeedFlags().bgBudget === false) sliced = false; } catch { /* default on */ }
+    if (!sliced) {
+      cache.load();
+      if (!cache.size()) return;
+      scan(doc.body);
+      return;
+    }
+    loadStop?.();
+    let rowsJob = null;
+    try { rowsJob = host.connectionRefsJob(); } catch { rowsJob = null; }
+    const job = cache.loadJob(rowsJob);
+    let loadedNow = false;
+    const stop = sharedBgBudget().run(() => {
+      if (disposed) return true;
+      if (!loadedNow) {
+        if (!job.step()) return false;
+        loadedNow = true;
+        return false;
+      }
+      if (loadStop === stop) loadStop = null;
+      if (cache.size()) scan(doc.body);
+      return true;
+    }, { label: "chips", partMs: 4 });
+    loadStop = stop;
   };
 
   const noteBoard = (board) => {
@@ -765,6 +851,8 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
 
   const dispose = () => {
     disposed = true;
+    loadStop?.();
+    loadStop = null;
     closePop();
     for (const chip of chips) chip.remove();
     chips.clear();

@@ -321,6 +321,9 @@ export const NATIVE_PATTERN = `[:block/props
  {:diagram/edges [{:diagram.edge/source [:db/id]} {:diagram.edge/target [:db/id]} :diagram.edge/data]}]`;
 
 const DIAGRAM_RE = "^\\{\\{(\\[\\[)?diagram";
+// Connection containers per pull_many in connectionRefsJob: the container, its board block and its edge blocks.
+const CONNECTION_PART = 40;
+const CONNECTION_PULL = "[:db/id {:block/_children [:block/uid :block/string]} {(limit :block/children nil) [:block/uid :block/string]}]";
 const BLOCK_KIND_PATTERNS = {
   pdf: "\\{\\{(\\[\\[)?pdf(\\]\\])?:",
   image: "!\\[[^\\]]*\\]\\(",
@@ -1090,8 +1093,20 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     derivedLive.set(uid, { stamp, badges: unpacked.badges, links: unpacked.links });
     return true;
   };
-  // Full links from a verified tree: the same reduce the session's link job does, in one pass.
-  function linksFromTree(uid, tree) {
+  // WS4: the badge keys the board's cards show (badgeKeyOf in the view); packDerived stores only these.
+  const cardBadgeKeys = (board) => {
+    if (!board?.items) return null;
+    const keys = new Set();
+    for (const item of board.items.values()) {
+      if (item.type !== "card" || !item.target) continue;
+      const t = item.target;
+      keys.add(t.kind === "page" ? `page:${t.title}` : `uid:${t.uid || item.uid}`);
+    }
+    return keys;
+  };
+  // Full links from a verified tree: the same reduce the session's link job does, in one pass. `out.keys` gets the
+  // card badge keys of the board it built.
+  function linksFromTree(uid, tree, out = null) {
     let board = null;
     try {
       board = buildBoard(tree, {
@@ -1104,6 +1119,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       });
     } catch { return []; }
     if (!board) return [];
+    if (out) out.keys = cardBadgeKeys(board);
     const resolved = new Map();
     const resolveOnce = (ref) => {
       const key = ref.title != null ? `title:${ref.title}` : `uid:${ref.uid}`;
@@ -1142,9 +1158,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (res instanceof Map) for (const [key, stat] of res) badges.set(key, stat);
     } catch { /* the check still verifies */ }
     let links = [];
-    try { links = linksFromTree(uid, tree) || []; } catch { links = []; }
+    const got = { keys: null };
+    try { links = linksFromTree(uid, tree, got) || []; } catch { links = []; }
     derivedLive.set(uid, { stamp: null, badges, links });
-    try { return packDerived(badges, links); } catch { return null; }
+    try { return packDerived(badges, links, { keys: got.keys }); } catch { return null; }
   }
   // PXD-1 (speed flag slicedDerived). A check that found the board unchanged marks it verified at once (its seeded
   // derived data was stored with this same stamp) and refreshes the badges and links in background parts of
@@ -1174,7 +1191,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           }
           if (stage === "pack") {
             live = job.result();
-            try { packed = packDerived(live.badges, live.links, { search: true }); } catch { packed = null; }
+            try { packed = packDerived(live.badges, live.links, { search: true, keys: live.keys }); } catch { packed = null; }
             stats.derivedPhases = job.parts.phases;
             stage = "put";
             return false;
@@ -1197,6 +1214,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     let found = null;
     let at = 0;
     let links = null;
+    const got = { keys: null };
     const badges = new Map();
     let cancel = null;
     const end = () => { if (rederives.get(uid) === cancel) rederives.delete(uid); return true; };
@@ -1215,14 +1233,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           return false;
         }
         if (links == null) {
-          try { links = linksFromTree(uid, tree) || []; } catch { links = []; }
+          try { links = linksFromTree(uid, tree, got) || []; } catch { links = []; }
           return false;
         }
         end();
         if (pageStampOf(uid) !== stamp) return true;
         derivedLive.set(uid, { stamp: null, badges, links });
         let packed = null;
-        try { packed = packDerived(badges, links); } catch { packed = null; }
+        try { packed = packDerived(badges, links, { keys: got.keys }); } catch { packed = null; }
         if (modelStore?.stampOf(uid) === stamp) void modelStore.putDerived(uid, stamp, packed);
         for (const fn of [...(derivedListeners.get(uid) || [])]) {
           try { fn(); } catch (error) { console.warn("[plexus-diagram] derived listener failed", error); }
@@ -1313,6 +1331,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     let refsN = KEEP_REFS_FIRST;
     const badges = new Map();
     let board = null;
+    let keys = null;
     let items = null;
     let boardEid = null;
     const resolved = new Map();
@@ -1490,6 +1509,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           });
         } catch { board = null; }
         if (!board) { phase = "done"; return true; }
+        keys = cardBadgeKeys(board);
         boardEid = resolveOnce({ uid });
         items = board.items.values();
         phase = "eids";
@@ -1557,7 +1577,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         if (spent > ph[2]) ph[2] = Math.round(spent * 10) / 10;
         return done;
       },
-      result: () => ({ badges, links }),
+      result: () => ({ badges, links, keys }),
       get phase() { return phase; },
       // True when the next part is one that cannot stop half way.
       get wholePart() { return phase === "board" || phase === "rows" || phase === "reduce" || phase === "status" || (phase === "stats" && !statsFailed && si < stale.length); },
@@ -1650,7 +1670,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           packed = null;
           if (job) {
             live = job.result();
-            try { packed = packDerived(live.badges, live.links, { search: true }); } catch { packed = null; }
+            try { packed = packDerived(live.badges, live.links, { search: true, keys: live.keys }); } catch { packed = null; }
             stats.keepParts = job.parts.n;
             stats.keepPartMaxMs = Math.round(job.parts.maxMs * 10) / 10;
             stats.keepPartMaxIn = job.parts.maxIn;
@@ -4328,6 +4348,63 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         typeof edgeString === "string" ? edgeString : "",
         parseBoardTitle(boardString) || "Untitled board",
       ]);
+    },
+
+    // WS4: listConnectionRefs in parts, for the chip layer's background load (bg:chips was one 411 ms task on reload):
+    // one query for the "Connections" containers alone, then their board and edges by pull_many, CONNECTION_PART
+    // containers per step. step() is true when result() holds the rows. Without pull_many it is the one query.
+    connectionRefsJob({ limit = 5000 } = {}) {
+      const re = new RegExp(DIAGRAM_RE);
+      const many = typeof data.pull_many === "function";
+      let ids = null;
+      let at = 0;
+      let rows = null;
+      const out = [];
+      return {
+        step() {
+          if (rows) return true;
+          if (!many) {
+            try { rows = host.listConnectionRefs({ limit }) || []; } catch { rows = []; }
+            return true;
+          }
+          if (!ids) {
+            let found = null;
+            try { found = host.q(`[:find ?c :where [?c :block/string "Connections"]]`); } catch { found = null; }
+            if (!Array.isArray(found)) {
+              try { rows = host.listConnectionRefs({ limit }) || []; } catch { rows = []; }
+              return true;
+            }
+            ids = [];
+            for (const row of found) {
+              const id = Array.isArray(row) ? row[0] : row;
+              if (id != null) ids.push(id);
+            }
+            return false;
+          }
+          const part = ids.slice(at, at + CONNECTION_PART);
+          at += part.length;
+          let nodes = [];
+          try { nodes = data.pull_many(CONNECTION_PULL, part) || []; } catch { nodes = []; }
+          for (const node of nodes) {
+            const ups = node?.[":block/_children"];
+            for (const up of Array.isArray(ups) ? ups : ups ? [ups] : []) {
+              const bs = up?.[":block/string"];
+              const bu = up?.[":block/uid"];
+              if (typeof bs !== "string" || typeof bu !== "string" || !re.test(bs)) continue;
+              for (const e of node?.[":block/children"] || []) {
+                const eu = e?.[":block/uid"];
+                const es = e?.[":block/string"];
+                if (typeof eu !== "string" || typeof es !== "string") continue;
+                out.push([eu, bu, es, parseBoardTitle(bs) || "Untitled board"]);
+              }
+            }
+          }
+          if (at < ids.length) return false;
+          rows = out.slice(0, limit);
+          return true;
+        },
+        result: () => rows,
+      };
     },
 
     // Card footer stats. One reverse-attribute pull for the resolved targets.

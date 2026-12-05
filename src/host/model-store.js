@@ -142,12 +142,17 @@ function clipId(value, max) {
 // search (PXD-26): the same result, found without stringifying the payload once per dropped link. Over the cap the
 // loop below drops one link and packs again, so a board whose badges alone are over it (the PhD main board: 28k
 // stat rows) stringified them once per link before giving up.
-export function packDerived(badges, links, { search = false } = {}) {
+// WS4: the stats cover every block of the board (28k rows on the PhD main board, 29k on KT_KHnsXe), but only a card's
+// own target shows a badge. `keys` (a Set of "page:Title" / "uid:x") keeps those, and a row of four zeros is never
+// stored: a card without a row reads as zeros (seedStoredBadges). Over the cap, every open recomputed it all.
+export function packDerived(badges, links, { search = false, keys = null } = {}) {
   const b = [];
   if (badges && typeof badges.forEach === "function") {
     badges.forEach((stat, key) => {
       if (!stat || typeof key !== "string") return;
+      if (keys && typeof keys.has === "function" && !keys.has(key)) return;
       const nums = [stat.refs | 0, stat.boards | 0, stat.open | 0, stat.done | 0];
+      if (!nums[0] && !nums[1] && !nums[2] && !nums[3]) return;
       if (key.startsWith("page:")) {
         const title = clipId(key.slice(5), DERIVED_TITLE);
         if (title) b.push(["p", title, ...nums]);

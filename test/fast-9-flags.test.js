@@ -91,6 +91,10 @@ const ALL_ON = {
   stepSettle: true,
   gestureJobs: true,
   layoutPatch: true,
+  boardPreviewCanvas: true,
+  fastPageRows: true,
+  fastPdfCounts: true,
+  fastStructuralPatch: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

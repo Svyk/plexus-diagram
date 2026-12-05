@@ -30,7 +30,7 @@ import {
 } from "./model/board.js";
 import { isTableRow } from "./model/table.js";
 import { bandIndexAt, bandRect, laneRow, laneRows, laneValueOf, laneView, planLaneDrop, shownBands, snapIntoBand } from "./model/attr-lanes.js";
-import { whyPlan } from "./model/why.js";
+import { readWhy, whyPlan } from "./model/why.js";
 import { isInlinePdfCard, pageCardString } from "./model/pdf-page.js";
 import { isOldTableCard } from "./model/table-captions.js";
 import { hasQueryMacro, planQueryFolds } from "./model/query-fold.js";
@@ -58,6 +58,7 @@ import {
   mergePropsForWrite,
   normalizeEdge,
   normalizeItemLayout,
+  parseEdgeLabel,
   plainKeys,
   readPlexus,
   semanticRef,
@@ -113,6 +114,14 @@ const LINK_CHUNK = 120;
 // still has room for another.
 const LINK_QUIET_MS = 1500;
 const LINK_PART = 100;
+// WS4 (speed flag fastStructuralPatch): the part size follows what the last read cost, aimed at this long a read.
+const LINK_PART_FIRST = 48;
+const LINK_PART_MIN = 24;
+const LINK_PART_TARGET_MS = 12;
+// The rows of the last full read stand in for a new one this long; an edit that only drops cards or adds note cards
+// reads the new cards' refs alone.
+const LINK_BASE_MS = 300000;
+const LINK_DELTA_MAX = 60;
 const DAILY_GAP = 20;
 const HIGHLIGHT_WATCH_CAP = 60;
 
@@ -613,11 +622,20 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   // PXD-34: a publish that only moved or resized cards patches those rects. A create or a delete never arms this,
   // so it still builds the whole tree. Type "card" is the default and is dropped on write; x/y/w/h are the layout.
+  // WS4: the tree a board was built from is kept as a plain copy (cloneTree, a few ms on the PhD main board) instead of
+  // a walk that stringified every block's props (130 ms per card move there). Props compare by reference, then
+  // structurally; only a block whose props really differ pays for the stringify.
   let treeId = null;
+  // The last buildBoard result before the session's own additions (follow pointer, virtual flags).
+  let builtTop = null;
   let layoutArmed = false;
   let skipLayoutOnce = false;
+  // A fresh read of the whole board (undo repull): the structural patch would keep cards built from older reads.
+  let structFresh = false;
   let booted = false;
   let layoutPatchHits = 0;
+  let structuralPatchHits = 0;
+  let lanesBound = false;
   const LAYOUT_POS = new Set(["x", "y", "w", "h"]);
   function propsBody(props) {
     if (props == null) return stable(null);
@@ -634,36 +652,65 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }
     return stable(plain);
   }
+  function sameJson(a, b) {
+    if (a === b) return true;
+    if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) if (!sameJson(a[i], b[i])) return false;
+      return true;
+    }
+    if (Array.isArray(b)) return false;
+    let n = 0;
+    for (const k in a) {
+      if (!Object.prototype.hasOwnProperty.call(b, k) || !sameJson(a[k], b[k])) return false;
+      n += 1;
+    }
+    for (const k in b) if (Object.prototype.hasOwnProperty.call(b, k)) n -= 1;
+    return n === 0;
+  }
+  // Props equal once layout (x/y/w/h, the default card type) is set aside: what propsBody compared, without it for
+  // the props that did not change.
+  function sameLayoutProps(a, b) {
+    if (a === b || (a == null && b == null)) return true;
+    if (sameJson(a, b)) return true;
+    return propsBody(a) === propsBody(b);
+  }
+  // kidsOf for reading only: the children array itself when it is already in order (it nearly always is).
+  const NO_KIDS = [];
+  function orderedKids(node) {
+    const kids = node?.[KIDS];
+    if (!Array.isArray(kids) || !kids.length) return NO_KIDS;
+    let last = -Infinity;
+    for (let i = 0; i < kids.length; i += 1) {
+      const o = kids[i]?.[ORD] ?? i;
+      if (typeof o !== "number" || !(o >= last)) return kidsOf(node);
+      last = o;
+    }
+    return kids;
+  }
   function captureTree(node) {
-    const walk = (n) => ({
-      uid: n[UID] ?? null,
-      string: n[STR] ?? "",
-      order: n[ORD] ?? null,
-      open: n[OPEN] !== false,
-      heading: n[":block/heading"] || 0,
-      props: propsBody(n[PROPS]),
-      kids: kidsOf(n).map(walk),
-    });
-    return walk(node);
+    return clone(node);
   }
   function sameLayoutTree(node, snap) {
     if (!node || !snap) return false;
-    if ((node[UID] ?? null) !== snap.uid) return false;
-    if ((node[STR] ?? "") !== snap.string) return false;
-    if ((node[ORD] ?? null) !== snap.order) return false;
-    if ((node[OPEN] !== false) !== snap.open) return false;
-    if ((node[":block/heading"] || 0) !== snap.heading) return false;
-    if (propsBody(node[PROPS]) !== snap.props) return false;
-    const kids = kidsOf(node);
-    if (kids.length !== snap.kids.length) return false;
-    for (let i = 0; i < kids.length; i++) if (!sameLayoutTree(kids[i], snap.kids[i])) return false;
+    if ((node[UID] ?? null) !== (snap[UID] ?? null)) return false;
+    if ((node[STR] ?? "") !== (snap[STR] ?? "")) return false;
+    if ((node[ORD] ?? null) !== (snap[ORD] ?? null)) return false;
+    if ((node[OPEN] !== false) !== (snap[OPEN] !== false)) return false;
+    if ((node[":block/heading"] || 0) !== (snap[":block/heading"] || 0)) return false;
+    if (!sameLayoutProps(node[PROPS], snap[PROPS])) return false;
+    const kids = orderedKids(node);
+    const was = orderedKids(snap);
+    if (kids.length !== was.length) return false;
+    for (let i = 0; i < kids.length; i++) if (!sameLayoutTree(kids[i], was[i])) return false;
     return true;
   }
   function patchLayout() {
     if (treeId == null || !sameLayoutTree(raw, treeId)) return false;
     const changed = new Map();
     const walk = (node) => {
-      for (const child of kidsOf(node)) {
+      for (const child of orderedKids(node)) {
         const item = board.items.get(child[UID]);
         if (item) {
           const layout = normalizeItemLayout(readPlexus(child[PROPS]));
@@ -684,57 +731,324 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return true;
   }
 
+  // WS4 (speed flag fastStructuralPatch). Every field buildBoard can read, children in order. `top`: the block is an
+  // item, so its own order (an insert renumbers its siblings) and its layout are set aside; `deep`: its children too.
+  function sameSubtree(a, b, top, deep) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    let n = 0;
+    for (const k in a) {
+      if (k === KIDS || k === PROPS || (top && k === ORD) || a[k] === undefined) continue;
+      if (!sameJson(a[k], b[k])) return false;
+      n += 1;
+    }
+    for (const k in b) {
+      if (k === KIDS || k === PROPS || (top && k === ORD) || b[k] === undefined) continue;
+      n -= 1;
+    }
+    if (n !== 0) return false;
+    if (top ? !sameLayoutProps(a[PROPS], b[PROPS]) : !sameJson(a[PROPS] ?? null, b[PROPS] ?? null)) return false;
+    if (!deep) return true;
+    const ka = orderedKids(a);
+    const kb = orderedKids(b);
+    if (ka.length !== kb.length) return false;
+    for (let i = 0; i < ka.length; i += 1) if (!sameSubtree(ka[i], kb[i], false, true)) return false;
+    return true;
+  }
+  const PATCH_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+  const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
+  // One card or text block built as buildBoard builds it, alone under a bare root: the item, null when the block is
+  // not an item, false when the block cannot be built apart from its siblings (a section, a marker, an auto-placed
+  // card, no stored order).
+  function synthItem(child, parentUid, depth) {
+    if (PATCH_MARKERS.has(readPlexus(child[PROPS])?.type)) return false;
+    if (typeof child[ORD] !== "number") return false;
+    let mini = null;
+    try { mini = buildBoard({ [UID]: uid, [STR]: "", [KIDS]: [child] }, boardOptions()); } catch { return false; }
+    if (!mini) return false;
+    const item = mini.items.get(child[UID]) ?? null;
+    if (!item) return mini.items.size ? false : null;
+    if (item.type === "section" || mini.items.size !== 1 || !item.hasLayout) return false;
+    item.parentUid = parentUid;
+    item.depth = depth;
+    return item;
+  }
+  // An item whose block is unchanged but for its layout and order: the same object when nothing it shows moved.
+  function reuseItem(prev, child, index, members) {
+    const layout = normalizeItemLayout(readPlexus(child[PROPS]));
+    const hasLayout = isFiniteNum(layout.x) && isFiniteNum(layout.y);
+    if (hasLayout !== prev.hasLayout) return null;
+    const size = DEFAULT_SIZES[prev.type];
+    if (!size) return null;
+    const x = hasLayout ? layout.x : prev.x;
+    const y = hasLayout ? layout.y : prev.y;
+    const w = layout.w ?? size.w;
+    const h = layout.h ?? size.h;
+    const order = child[ORD] ?? index;
+    const rev = outlineRev.get(prev.uid);
+    let same = x === prev.x && y === prev.y && w === prev.w && h === prev.h && order === prev.order && (!rev || rev === prev.outlineRev);
+    let ids = prev.members;
+    if (members) {
+      const next = members.map((m) => m.uid);
+      if (next.length !== ids.length || next.some((id, i) => id !== ids[i])) { same = false; ids = next; }
+    }
+    if (same) return prev;
+    return { ...prev, x, y, w, h, order, members: ids };
+  }
+  // Connections as buildBoard reads them, against the items already built.
+  function patchEdges(container, items) {
+    const edges = new Map();
+    if (!container) return edges;
+    for (const e of orderedKids(container)) {
+      const eplexus = readPlexus(e[PROPS]);
+      if (eplexus?.type !== "edge") continue;
+      const euid = e[UID];
+      const estring = e[STR] ?? "";
+      const n = normalizeEdge(eplexus);
+      const a = items.get(n.from);
+      const b = items.get(n.to);
+      const kids = orderedKids(e);
+      const why = readWhy(kids);
+      edges.set(euid, {
+        uid: euid,
+        string: estring,
+        ...n,
+        label: parseEdgeLabel(estring, n.fromBlock ? `((${n.fromBlock}))` : a ? semanticRef(a) : "", n.toBlock ? `((${n.toBlock}))` : b ? semanticRef(b) : ""),
+        why: why?.text || "",
+        whyUid: why?.uid || "",
+        whyKids: why ? (kids.find((c) => c[UID] === why.uid)?.[KIDS] || []).length : 0,
+        valid: Boolean(a && b),
+      });
+    }
+    for (const edge of edges.values()) {
+      const a = items.get(edge.from);
+      const b = items.get(edge.to);
+      const aEdge = !a ? edges.get(edge.from) : null;
+      const bEdge = !b ? edges.get(edge.to) : null;
+      const aOk = Boolean(a) || (aEdge && edgeMayTarget(aEdge, edges));
+      const bOk = Boolean(b) || (bEdge && edgeMayTarget(bEdge, edges));
+      const oneEdge = Boolean(aEdge) !== Boolean(bEdge);
+      edge.valid = Boolean(a && b) || (oneEdge && aOk && bOk);
+      if ((aEdge && !edgeMayTarget(aEdge, edges)) || (bEdge && !edgeMayTarget(bEdge, edges))) {
+        edge.valid = false;
+        edge.level = "blocked";
+      }
+      const srcRef = edge.fromBlock ? `((${edge.fromBlock}))` : a ? semanticRef(a) : aEdge ? `((${edge.from}))` : "";
+      const dstRef = edge.toBlock ? `((${edge.toBlock}))` : b ? semanticRef(b) : bEdge ? `((${edge.to}))` : "";
+      edge.label = parseEdgeLabel(edge.string, srcRef, dstRef);
+    }
+    return edges;
+  }
+  // A publish whose tree differs from the last build only in cards and text blocks (made, deleted, edited, moved
+  // within their parent, reordered) and in connections: the unchanged items are kept, each changed one is built
+  // alone, and the connections are read again when an item came or went. Anything else (a section made, deleted or
+  // retitled, a block moved to another parent, the board block or a container changed, an auto-placed card among
+  // changed siblings, a bound lane) builds the whole board. The result equals buildBoard(raw).
+  function structuralPatch() {
+    const snap = treeId;
+    const top = builtTop;
+    if (!snap || !top || !raw || !board || lanesBound || pendingPdfPages.size) return false;
+    if (!sameSubtree(raw, snap, false, false)) return false;
+    const boardKids = orderedKids(raw);
+    let containerUid = null;
+    let containerIndex = -1;
+    let snapshotsUid = null;
+    let regionsUid = null;
+    let trailsUid = null;
+    let pictureUid = null;
+    for (let index = 0; index < boardKids.length; index += 1) {
+      const child = boardKids[index];
+      const marker = readPlexus(child[PROPS])?.type;
+      if (containerUid === null && marker === "edges") { containerUid = child[UID]; containerIndex = index; }
+      if (snapshotsUid === null && marker === "snapshots") snapshotsUid = child[UID];
+      if (regionsUid === null && marker === "regions") regionsUid = child[UID];
+      if (trailsUid === null && marker === "trails") trailsUid = child[UID];
+      if (pictureUid === null && marker === "picture") pictureUid = child[UID];
+    }
+    if (containerUid !== top.containerUid || snapshotsUid !== top.snapshotsUid || regionsUid !== top.regionsUid
+      || trailsUid !== top.trailsUid || pictureUid !== top.pictureUid) return false;
+    const oldKids = orderedKids(snap);
+    const nowById = new Map();
+    for (const k of boardKids) nowById.set(k[UID], k);
+    const oldById = new Map();
+    for (const k of oldKids) oldById.set(k[UID], k);
+    for (const id of [snapshotsUid, regionsUid, trailsUid, pictureUid]) {
+      if (id != null && !sameSubtree(nowById.get(id), oldById.get(id), false, true)) return false;
+    }
+    if (regionsUid == null) {
+      const a = boardKids.find((c) => isContainerString(c[STR] ?? ""));
+      const b = oldKids.find((c) => isContainerString(c[STR] ?? ""));
+      if ((a?.[UID] ?? null) !== (b?.[UID] ?? null)) return false;
+      if (a && !sameSubtree(a, b, false, true)) return false;
+    }
+    const items = new Map();
+    const preorder = [];
+    let rebuilt = 0;
+    let membership = false;
+    const container = (id) => id === containerUid || id === snapshotsUid || id === regionsUid || id === trailsUid || id === pictureUid;
+    const walk = (kids, olds, parentUid, depth) => {
+      const oldMap = new Map();
+      for (const k of olds) oldMap.set(k[UID], k);
+      const seen = new Set();
+      const siblings = [];
+      let changed = false;
+      let loose = false;
+      for (const child of kids) {
+        const cuid = child[UID];
+        if (depth === 0 && container(cuid)) continue;
+        seen.add(cuid);
+        const old = oldMap.get(cuid);
+        const prev = board.items.get(cuid);
+        let item = null;
+        if (prev) {
+          if (!old || prev.parentUid !== parentUid || prev.depth !== depth) return null;
+          if (prev.laneView !== undefined || prev.laneMark !== undefined) return null;
+          if (prev.type === "section") {
+            if (!sameSubtree(child, old, true, false)) return null;
+            items.set(cuid, prev);
+            preorder.push(cuid);
+            const members = walk(orderedKids(child), orderedKids(old), cuid, depth + 1);
+            if (!members) return null;
+            item = reuseItem(prev, child, siblings.length, members);
+            if (!item) return null;
+            items.set(cuid, item);
+          } else if (sameSubtree(child, old, true, true)) {
+            item = reuseItem(prev, child, siblings.length, null);
+            if (!item) return null;
+          } else {
+            item = synthItem(child, parentUid, depth);
+            if (item === false) return null;
+            changed = true;
+            if (!item) { membership = true; continue; }
+            rebuilt += 1;
+          }
+          if (item !== prev && (item.x !== prev.x || item.y !== prev.y || item.w !== prev.w || item.h !== prev.h || item.order !== prev.order)) changed = true;
+        } else {
+          if (old && sameSubtree(child, old, true, true)) continue;
+          item = synthItem(child, parentUid, depth);
+          if (item === false) return null;
+          if (!item) continue;
+          changed = true;
+          membership = true;
+          rebuilt += 1;
+        }
+        if (!item.hasLayout) loose = true;
+        if (!items.has(cuid)) {
+          items.set(cuid, item);
+          preorder.push(cuid);
+        }
+        siblings.push(item);
+      }
+      for (const old of olds) {
+        const ouid = old[UID];
+        if (seen.has(ouid) || !board.items.has(ouid)) continue;
+        if (board.items.get(ouid).parentUid !== parentUid) continue;
+        changed = true;
+        membership = true;
+      }
+      if (changed && loose) return null;
+      return siblings;
+    };
+    const rootItems = walk(boardKids, oldKids, uid, 0);
+    if (!rootItems) return false;
+    // The walk visits exactly the blocks buildBoard visits; an item it did not reach is no item now (deleted, gone
+    // with its section, or moved into a card). A move to another parent failed above.
+    if (items.size !== board.items.size) membership = true;
+    else for (const id of board.items.keys()) if (!items.has(id)) { membership = true; break; }
+    let edges;
+    const now = containerUid != null ? nowById.get(containerUid) : null;
+    if (!membership && !rebuilt && (!now || sameSubtree(now, oldById.get(containerUid), false, true))) {
+      edges = new Map();
+      for (const [id, edge] of board.edges) edges.set(id, { ...edge });
+    } else {
+      edges = patchEdges(now, items);
+    }
+    const sections = preorder.filter((u) => items.get(u).type === "section");
+    const rest = preorder.filter((u) => items.get(u).type !== "section");
+    sections.sort((a, b) => items.get(a).depth - items.get(b).depth);
+    board = {
+      ...top,
+      items,
+      roots: rootItems.map((item) => item.uid),
+      order: [...sections, ...rest],
+      containerUid,
+      containerIndex,
+      childCount: boardKids.length,
+      edges,
+    };
+    return true;
+  }
+
   // In-memory fitted sizes from the one-shot picture auto-fit (never written on their own, so no undo step is added)
   // and cards whose width the user explicitly resized in this session.
   const autoFittedSizes = new Map();
   const userResized = new Set();
 
+  // The options every buildBoard here takes (the whole board, or one card built alone by structuralPatch).
+  const boardOptions = () => ({
+    resolve: (id) => {
+      try {
+        const text = host.blockString?.(id);
+        return typeof text === "string" ? text : null;
+      } catch {
+        return null;
+      }
+    },
+    propsOf: (id) => {
+      if (propsCache.has(id)) return propsCache.get(id);
+      const bag = host.blockProps(id);
+      propsCache.set(id, bag);
+      return bag;
+    },
+    knownHighlight: (id) => knownHighlights.has(id),
+    plexusApi: globalThis.window?.RoamPlexus ?? globalThis.RoamPlexus ?? null,
+    autoBoard: autoBoardOf,
+    pdfOfPage: (title) => {
+      const pending = pendingPdfPages.get(title) || null;
+      const miss = notPdfPages.get(title);
+      if (!pending && miss && Date.now() - miss < NOT_PDF_PAGE_MS) return null;
+      let live = null;
+      try { live = host.pdfOfPage?.(title) || null; } catch { live = null; }
+      if (live) { pendingPdfPages.delete(title); notPdfPages.delete(title); return live; }
+      if (!pending) notPdfPages.set(title, Date.now());
+      return pending;
+    },
+  });
+
   const rebuild = () => {
     rix = null;
-    const flagOn = notedSpeedFlags().layoutPatch !== false;
-    const wantPatch = flagOn && layoutArmed && !skipLayoutOnce && pendingPdfPages.size === 0;
+    const flags = notedSpeedFlags();
+    const flagOn = flags.layoutPatch !== false;
+    const structOn = flagOn && flags.fastStructuralPatch !== false;
+    const skip = skipLayoutOnce;
+    const wantPatch = flagOn && layoutArmed && !skip && pendingPdfPages.size === 0;
+    const structFull = structFresh || pendingPdfPages.size > 0;
     skipLayoutOnce = false;
+    structFresh = false;
     let patched = false;
     if (wantPatch) {
       layoutPatchHits += 1;
       if (treeId) patched = patchLayout();
     }
+    if (!patched && structOn && !skip && !structFull && treeId && board) {
+      let ok = false;
+      try { ok = structuralPatch(); } catch (err) { console.error("[plexus session] structural patch", err); ok = false; }
+      if (ok) {
+        patched = true;
+        structuralPatchHits += 1;
+        treeId = captureTree(raw);
+      }
+    }
     if (!patched) {
-    const plexusApi = globalThis.window?.RoamPlexus ?? globalThis.RoamPlexus ?? null;
-    board = raw ? buildBoard(raw, {
-      resolve: (id) => {
-        try {
-          const text = host.blockString?.(id);
-          return typeof text === "string" ? text : null;
-        } catch {
-          return null;
-        }
-      },
-      propsOf: (id) => {
-        if (propsCache.has(id)) return propsCache.get(id);
-        const bag = host.blockProps(id);
-        propsCache.set(id, bag);
-        return bag;
-      },
-      knownHighlight: (id) => knownHighlights.has(id),
-      plexusApi,
-      autoBoard: autoBoardOf,
-      pdfOfPage: (title) => {
-        const pending = pendingPdfPages.get(title) || null;
-        const miss = notPdfPages.get(title);
-        if (!pending && miss && Date.now() - miss < NOT_PDF_PAGE_MS) return null;
-        let live = null;
-        try { live = host.pdfOfPage?.(title) || null; } catch { live = null; }
-        if (live) { pendingPdfPages.delete(title); notPdfPages.delete(title); return live; }
-        if (!pending) notPdfPages.set(title, Date.now());
-        return pending;
-      },
-    }) : null;
-      if (flagOn && raw && board && (layoutArmed || !booted)) treeId = captureTree(raw);
-      if (!flagOn) treeId = null;
+      board = raw ? buildBoard(raw, boardOptions()) : null;
+      builtTop = board ? { ...board } : null;
+      // A board built without a fresh copy has none: a copy of an older tree must never be matched against it.
+      treeId = flagOn && raw && board && (layoutArmed || !booted || structOn) ? captureTree(raw) : null;
     }
     booted = true;
     annotateLanes(board);
+    lanesBound = false;
+    if (board) for (const item of board.items.values()) if (item.type === "section" && item.look === "lane" && item.laneAttr) { lanesBound = true; break; }
     if (board && outlineRev.size) {
       for (const [id, rev] of outlineRev) {
         const item = board.items.get(id);
@@ -997,6 +1311,40 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     });
   }
 
+  // diffBoards with one shortcut (speed flag fastStructuralPatch): an item or connection a patch kept is the same object
+  // in both boards, and an object always equals itself, so it is passed without stringifying it.
+  const sameJsonText = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const itemBody = (item) => {
+    const { content, ...rest } = item;
+    return rest;
+  };
+  function diffQuick(prev, next) {
+    if (!prev || !next) return diffBoards(prev, next);
+    let structural = prev.containerUid !== next.containerUid
+      || prev.items.size !== next.items.size
+      || prev.edges.size !== next.edges.size
+      || !sameJsonText(prev.roots, next.roots)
+      || !sameJsonText(prev.order, next.order)
+      || !sameJsonText(prev.views, next.views)
+      || !sameJsonText(prev.trails || [], next.trails || []);
+    const dirty = new Set();
+    if (prev.string !== next.string || !sameJsonText(prev.plexus, next.plexus)) dirty.add(next.uid);
+    for (const [id, item] of next.items) {
+      const old = prev.items.get(id);
+      if (old === item) continue;
+      if (!old) { structural = true; dirty.add(id); continue; }
+      if (old.parentUid !== item.parentUid || !sameJsonText(old.members, item.members)) structural = true;
+      if (old.string !== item.string || old.kind !== item.kind || old.parentUid !== item.parentUid || old.order !== item.order || !sameJsonText(itemBody(old), itemBody(item))) dirty.add(id);
+    }
+    for (const [id, edge] of next.edges) {
+      const old = prev.edges.get(id);
+      if (old === edge) continue;
+      if (!old) { structural = true; dirty.add(id); continue; }
+      if (!sameJsonText(old, edge)) dirty.add(id);
+    }
+    return { structural, dirty };
+  }
+
   const publish = () => {
     if (inPublish) return null;
     inPublish = true;
@@ -1005,7 +1353,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!board) return null;
       applyArrowCache(board);
       const prev = emitted;
-      let diff = diffBoards(prev, board);
+      const diffOf = notedSpeedFlags().fastStructuralPatch !== false ? diffQuick : diffBoards;
+      let diff = diffOf(prev, board);
       if (host.boardUnverified?.(uid) === true) {
         if (!arrowHeld) {
           arrowHeld = true;
@@ -1013,6 +1362,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             host.onBoardVerified?.(uid, () => {
               arrowHeld = false;
               arrowReady = false;
+              // Fresh reads behind every card: the whole board is built again, never patched.
+              skipLayoutOnce = true;
               if (!destroyed) publish();
             });
           } catch { /* listener */ }
@@ -1020,7 +1371,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       } else if (diff.structural || !arrowReady) {
         if (refreshArrowCache(board)) {
           applyArrowCache(board);
-          diff = diffBoards(prev, board);
+          diff = diffOf(prev, board);
         }
         arrowReady = true;
       }
@@ -1031,7 +1382,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const nextRefs = linkRefKey(board);
       if (nextRefs !== linkRefs) {
         linkRefs = nextRefs;
-        refreshLinks();
+        refreshLinks({ edit: true });
       }
       queueDependentDrops(prev, board);
       return diff;
@@ -1057,6 +1408,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     latest = null;
     raw = clone(fresh);
     propsCache.clear();
+    structFresh = true;
     publish();
   };
 
@@ -2173,7 +2525,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (typeof host.linkRows === "function") return host.linkRows(inputs.boardEid, inputs.eidSet, targets) || [];
     return host.q(linksQuery(), inputs.boardEid, inputs.eids, targets) || [];
   }
-  function finishLinkRows(inputs, rows) {
+  // The rows behind allLinks, the targets they were read for, and when the full read was.
+  let linkBase = null;
+  let linkFull = true;
+  function finishLinkRows(inputs, rows, at = now()) {
+    linkBase = { boardEid: inputs.boardEid, eidSet: inputs.eidSet, rows, at };
+    linkFull = false;
     const parentStrings = new Map();
     let budget = MAX_PARENT_STRINGS;
     for (const row of rows) {
@@ -2204,12 +2561,39 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     linkResolve = null;
     done?.();
   }
+  // An edit that only dropped cards and added cards that are their own blocks: the last rows, less the dropped cards',
+  // plus one read for the new ones. A note card sits under the board and refs from under the board are not links, so
+  // no row can start at it; rows only depend on which cards are on the board. Null: read everything.
+  function linkDelta(inputs) {
+    if (!inputs || !linkBase || !board || notedSpeedFlags().fastStructuralPatch === false) return null;
+    if (inputs.boardEid !== linkBase.boardEid || now() - linkBase.at > LINK_BASE_MS) return null;
+    const added = [];
+    for (const eid of inputs.eids) {
+      if (linkBase.eidSet.has(eid)) continue;
+      for (const id of inputs.eidToItems.get(eid) || []) if (board.items.get(id)?.target?.kind !== "self") return null;
+      added.push(eid);
+      if (added.length > LINK_DELTA_MAX) return null;
+    }
+    return { added };
+  }
   function runLinks() {
     linkTimer = null;
     linkIdleId = null;
     if (!destroyed) {
       let inputs = null;
       try { inputs = linkInputs(); } catch (err) { console.error("[plexus session] links", err); }
+      const delta = linkFull ? null : linkDelta(inputs);
+      if (delta) {
+        try {
+          const base = linkBase;
+          const rows = base.rows.filter((row) => inputs.eidSet.has(row[0]) && inputs.eidSet.has(row[1]));
+          if (delta.added.length) rows.push(...linkRows(inputs, delta.added));
+          finishLinkRows(inputs, rows, base.at);
+          recomputeLinks(false);
+        } catch (err) { console.error("[plexus session] links", err); }
+        finishLinks();
+        return;
+      }
       const ric = globalThis.requestIdleCallback;
       // A big board (PhD main board: ~1,000 card eids, one 1.7 s query) reads its link rows LINK_CHUNK targets
       // per idle slice; the links publish once, after the last slice.
@@ -2218,14 +2602,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const rows = [];
         let i = 0;
         let partMs = 25;
+        const adaptive = notedSpeedFlags().fastStructuralPatch !== false;
+        let part = adaptive ? LINK_PART_FIRST : LINK_PART;
         const clock = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
         linkJob = sharedBgBudget().run(() => {
           if (destroyed || epoch !== linkEpoch) { linkJob = null; finishLinks(); return true; }
           try {
             const t0 = clock();
-            rows.push(...linkRows(inputs, inputs.eids.slice(i, i + LINK_PART)));
-            partMs = (partMs + (clock() - t0)) / 2;
-            i += LINK_PART;
+            const n = part;
+            rows.push(...linkRows(inputs, inputs.eids.slice(i, i + n)));
+            const ms = clock() - t0;
+            partMs = (partMs + ms) / 2;
+            i += n;
+            if (adaptive) part = Math.max(LINK_PART_MIN, Math.min(LINK_PART, Math.round((n * LINK_PART_TARGET_MS) / Math.max(ms, 0.5))));
             if (i < inputs.eids.length) return false;
             finishLinkRows(inputs, rows);
             recomputeLinks(false);
@@ -2257,7 +2646,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       }
       try {
         if (inputs) finishLinkRows(inputs, linkRows(inputs, inputs.eids));
-        else allLinks = [];
+        else { allLinks = []; linkBase = null; linkFull = false; }
         recomputeLinks(false);
       } catch (err) { console.error("[plexus session] links", err); }
     }
@@ -2330,9 +2719,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }, linkDelay);
     linkTimer.unref?.();
   }
-  function refreshLinks() {
+  // `edit`: the board's cards changed under an edit, and the last rows may stand in (linkDelta). Any other refresh
+  // reads every card again.
+  function refreshLinks({ edit = false } = {}) {
     if (destroyed) return Promise.resolve();
     if (linkMode === "off") return Promise.resolve();
+    if (!edit) linkFull = true;
     if (!linkPromise) linkPromise = new Promise((resolve) => { linkResolve = resolve; });
     scheduleLinks();
     return linkPromise;
@@ -2501,9 +2893,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       recomputeLinks(true);
       if (mode !== "off" && !allLinks.length) refreshLinks();
     },
-    refreshLinks,
+    refreshLinks: () => refreshLinks(),
 
     layoutPatchHits() { return layoutPatchHits; },
+    structuralPatchHits() { return structuralPatchHits; },
 
     commitMove(uids, dx, dy) {
       if (!board || (!dx && !dy)) return Promise.resolve();

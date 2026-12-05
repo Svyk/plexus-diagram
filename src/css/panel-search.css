@@ -346,7 +346,16 @@ body.bt-theme-dark .pxd-root .pxd-panel__page-chip,
   overflow-wrap: normal;
 }
 
-.pxd-panel__more-check {
+.pxd-panel__more-check,
+.pxd-panel__more-pop .pxd-panel__orphan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 0;
+  padding: 3px 4px;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
   word-break: normal;
   overflow-wrap: normal;
 }

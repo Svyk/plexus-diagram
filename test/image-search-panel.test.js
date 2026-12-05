@@ -2003,3 +2003,26 @@ test("WO-16b S6: opening Search with Image-only remembered lists pictures withou
   assert.equal(allHostCalls, 0, "open with all types ticked ran no host search");
   assert.equal(fAll.root.querySelectorAll(".pxd-panel__row").length, 0);
 });
+
+test("WO-16b S7: Not on any board row in More list matches .pxd-panel__more-check style and keeps .pxd-panel__orphan-box", (t) => {
+  const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
+  const orphanRule = css.match(/\.pxd-panel__more-pop\s+\.pxd-panel__orphan\s*\{([^}]*)\}/);
+  assert.ok(orphanRule, "panel-search.css styles .pxd-panel__more-pop .pxd-panel__orphan");
+  const body = orphanRule[1];
+  assert.match(body, /gap:\s*6px/);
+  assert.match(body, /padding:\s*3px\s+4px/);
+  assert.match(body, /margin-left:\s*0/);
+  assert.match(body, /color:\s*(?:inherit|var\(--pxd-text\))/);
+  assert.match(body, /font-size:\s*inherit/);
+  assert.match(body, /cursor:\s*pointer/);
+  assert.match(body, /word-break:\s*normal/);
+  assert.match(body, /overflow-wrap:\s*normal/);
+
+  const f = setup({ types: null });
+  t.after(f.restore);
+  const morePop = q(f.root, ".pxd-panel__more-pop");
+  assert.ok(morePop, "More popover exists");
+  const orphanBox = morePop.querySelector(".pxd-panel__orphan-box");
+  assert.ok(orphanBox, "pxd-panel__orphan-box class kept on input inside More popover");
+  assert.equal(orphanBox.parentElement?.classList?.contains("pxd-panel__orphan"), true);
+});

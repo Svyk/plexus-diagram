@@ -617,19 +617,19 @@ test("WO-9a Item 12: two mounted board views share one CLIP engine and one vecto
   b.typeQuery("Cat");
   await tick(FILTER_DEBOUNCE_MS + 60);
 
-  const storeDuringBoth = sharedImageVectorStore({ indexedDB: sharedIdb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const storeDuringBoth = sharedImageVectorStore({ graph: "TestGraph", indexedDB: sharedIdb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await storeDuringBoth.put("https://x.test/cat.png", vec);
   assert.equal(storeDuringBoth.count(), 1);
 
   // Disposing Board A keeps the shared store alive for Board B.
   a.view.dispose();
-  const storeAfterA = sharedImageVectorStore({ indexedDB: sharedIdb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const storeAfterA = sharedImageVectorStore({ graph: "TestGraph", indexedDB: sharedIdb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   assert.equal(storeAfterA, storeDuringBoth, "shared vector store stays alive while Board B is mounted");
   assert.equal(storeAfterA.has("https://x.test/cat.png"), true);
 
   // Disposing Board B (the last board) disposes the shared store; next call gets a fresh instance.
   b.view.dispose();
-  const storeAfterAll = sharedImageVectorStore({ indexedDB: sharedIdb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const storeAfterAll = sharedImageVectorStore({ graph: "TestGraph", indexedDB: sharedIdb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   assert.notEqual(storeAfterAll, storeDuringBoth, "shared vector store disposed when last board view lets go");
   assert.equal(sharedClipEngine() !== null, true);
   disposeSharedClipEngine();
@@ -837,7 +837,7 @@ test("WO-10a R11a + R1: board-view indexes parsed PDF figure stored as data: URL
   assert.equal(rec.failed, undefined, `figure must not fail with invalid image bytes (got ${JSON.stringify(rec)})`);
   assert.ok(Array.isArray(rec.palette) && rec.palette.length >= 1);
   assert.equal(harness.embeddedImages.length, 1, "figure must be embedded by CLIP");
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   assert.equal(vStore.has(figKey), true, "figure vector must be stored");
   // SF 4: also verify the panel DOM actually renders the figure's data: URL crop inside the grid.
   const panelList = f.view.root.querySelector(".pxd-panel__list");
@@ -902,7 +902,7 @@ test("WO-10a R11b + R6: cold start refreshes 'No matches' once background embedd
   disposeSharedImageVectorStore();
 
   const idb2 = fakeIDB();
-  const vStore2 = sharedImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore2 = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore2.put("https://cold.test/mystery.png", makeBasisVec(0.32, 0.05));
   const harness2 = makeBoardClipHarness({ holdTextFetch: true });
 
@@ -949,7 +949,7 @@ test("WO-10a R11c + R3 + R10: setting off mid-await stops meaning search, suspen
 
   // 2. R11c + R3: turning image-vectors off mid-await (while embedText is pending) returns no meaning rows and cancels work
   const idb = fakeIDB();
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore.put("https://mid.test/a.png", makeBasisVec(0.32, 0));
   const harness = makeBoardClipHarness({ holdTextFetch: true });
   const rows = [{
@@ -1057,7 +1057,7 @@ test("WO-10a L4 + L5 + R12: board recovers from unavailable on online/toggle, em
   imgDb.stores.get(STORE_IMAGE_INDEX).set("https://c.test/red-cat.png", { palette: redPal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
   idb2.dbs.set(IMAGE_DB, imgDb);
 
-  const vStore2 = sharedImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore2 = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore2.put("https://c.test/placeholder.png", makeBasisVec(0.21, 0.85));
   await vStore2.put("https://c.test/black-cat.png", makeBasisVec(0.26, 0.10));
   await vStore2.put("https://c.test/red-cat.png", makeBasisVec(0.27, 0.10));
@@ -1363,7 +1363,7 @@ test("WO-11 Board meaning: filtered-out and excluded pictures never appear as â‰
   imgDb.createObjectStore(STORE_IMAGE_INDEX);
   idb.dbs.set(IMAGE_DB, imgDb);
 
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore.load();
   const labUrl = "https://wo11-sem.test/lab.png";
   const otherUrl = "https://wo11-sem.test/other.png";
@@ -1726,7 +1726,7 @@ test("WO-12 Board: Quick Look More like this and note card More like this (reusi
   disposeSharedImageVectorStore();
 
   const idb = fakeIDB();
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   const pic1Url = "https://wo12n.test/lake.png";
   const pic2Url = "https://wo12n.test/forest.png";
   const pic3Url = "https://wo12n.test/both.png";
@@ -1850,7 +1850,7 @@ test("WO-14 S1 (MF1): parsed PDF figure crops render data: URL thumbnails in gri
   const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
   const v2 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
   const v3 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 2 ? 1 : 0)));
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore.put(imageKey(sha, "c1"), v1);
   await vStore.put(imageKey(sha, "c3"), v2);
   await vStore.put(srcUrl, v2);
@@ -2294,7 +2294,7 @@ test("WO-14 S5 (MF7): quoted colour word '\"blue\"' runs CLIP meaning search in 
   const idb = fakeIDB();
   const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
   const picUrl = "https://s5.test/sky.png";
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore.put(picUrl, v1);
   const imgDb = makeDb();
   imgDb.version = 1;
@@ -2339,7 +2339,7 @@ test("WO-14 S7 (#3 + #4): More like this waits for source vector inside 3s when 
   const vA = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
   const vB = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
 
-  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   await vStore.put(vecMatchUrl, vA);
   await vStore.put(colorMatchUrl, vB);
 

@@ -144,6 +144,8 @@ const IMG_UNSIZED = {
   palette: ["#20a040"],
 };
 
+const PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 const FIG_WITH_THUMB = {
   key: "fig:1",
   kind: "figure",
@@ -153,7 +155,7 @@ const FIG_WITH_THUMB = {
   blockId: "f4",
   sha256: "abc123",
   engine: "builtin",
-  thumb: "https://x.test/fig4.png",
+  thumb: PNG_DATA_URL,
   w: 800,
   h: 400,
   palette: ["#2060e0"],
@@ -296,15 +298,27 @@ test("grid class applies for picture-only results (default or stored '1'), stays
   assert.equal(mixed.results.classList.contains(GRID_CLASS), false);
   assert.equal(q(mixed.root, ".pxd-panel__grid-btn").style.display, "none");
 
-  // 5. Figure without a thumbnail keeps list mode
+  // 5. Figure without a thumbnail stays in grid mode as a name tile, and keeps the list fallback in list mode
   const noThumb = setup({
     types: ["image", "figure"],
     on: { searchImages: async () => ({ images: [IMG_WIDE], figures: [FIG_NO_THUMB] }) },
   });
   t.after(noThumb.restore);
   await search(noThumb, "fig");
+  assert.equal(noThumb.results.classList.contains(GRID_CLASS), true);
+  assert.notEqual(q(noThumb.root, ".pxd-panel__grid-btn").style.display, "none");
+  const figRow = [...noThumb.results.querySelectorAll(".pxd-panel__row--part")][0];
+  assert.ok(figRow, "figure row renders");
+  assert.equal(figRow.classList.contains("pxd-panel__row--image"), true);
+  assert.equal(figRow.classList.contains(BROKEN_CLASS), true, "missing-crop figure shows as name tile in grid");
+  assert.equal(figRow.getAttribute("data-grid-name"), "Figure p. 5");
+  assert.equal(figRow.querySelector(".pxd-panel__thumb"), null, "missing-crop figure has no <img>");
+  // Flip to list mode: broken tile marker clears and list fallback remains
+  noThumb.stub.dispatch(q(noThumb.root, ".pxd-panel__grid-btn"), "click");
   assert.equal(noThumb.results.classList.contains(GRID_CLASS), false);
-  assert.equal(q(noThumb.root, ".pxd-panel__grid-btn").style.display, "none");
+  assert.equal(figRow.classList.contains(BROKEN_CLASS), false);
+  assert.equal(figRow.getAttribute("data-grid-name"), null);
+  assert.match(figRow.textContent, /Figure 5 no thumb/);
 });
 
 test("toggle sits right of More, hides on mixed list, flips mode and persists; works when localStorage throws", async (t) => {

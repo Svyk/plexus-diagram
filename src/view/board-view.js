@@ -8422,6 +8422,42 @@ function buildBoardView(onFail, {
       check();
     });
   };
+  const bytesToDataUrl = (bytes, mime = "image/png") => {
+    if (!bytes || !bytes.length) return "";
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    const btoaFn = doc?.defaultView?.btoa || globalThis.btoa;
+    return typeof btoaFn === "function" ? `data:${mime};base64,${btoaFn(bin)}` : "";
+  };
+  const figureThumbSrc = async (raw) => {
+    if (typeof raw === "string") return raw;
+    if (raw instanceof Uint8Array) return bytesToDataUrl(raw);
+    if (raw instanceof ArrayBuffer) return bytesToDataUrl(new Uint8Array(raw));
+    if (raw && typeof raw.arrayBuffer === "function") {
+      try {
+        const buf = await raw.arrayBuffer();
+        return bytesToDataUrl(new Uint8Array(buf), raw.type || "image/png");
+      } catch { return ""; }
+    }
+    return "";
+  };
+  const attachFigureThumbs = async (rows, signal) => {
+    if (!Array.isArray(rows) || !rows.length) return rows;
+    if (!imgStore || typeof imgStore.getImage !== "function") return rows;
+    return Promise.all(rows.map(async (r) => {
+      if (!r || r.kind !== "figure" || r.thumb || !r.key) return r;
+      if (signal?.aborted || disposed) return r;
+      try {
+        const got = await imgStore.getImage(r.key);
+        const thumb = await figureThumbSrc(got);
+        return thumb ? { ...r, thumb } : r;
+      } catch {
+        return r;
+      }
+    }));
+  };
   const searchImageCards = async ({
     text,
     images,
@@ -8562,7 +8598,10 @@ function buildBoardView(onFail, {
             ...(pages ? { pages } : {}),
           },
         );
-        const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
+        const order = await attachFigureThumbs(found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
+        if (signal?.aborted || disposed || !imageVectorsOn()) {
+          return { similar: true, order: [], images: [], figures: [] };
+        }
         return {
           similar: found.ok,
           order,
@@ -8638,7 +8677,8 @@ function buildBoardView(onFail, {
           ...(pages ? { pages } : {}),
         },
       );
-      const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
+      const order = await attachFigureThumbs(found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
+      if (signal?.aborted || disposed) return { images: [], figures: [] };
       return {
         similar: found.ok,
         ...(found.failed ? { similarFailed: true } : {}),
@@ -8647,14 +8687,15 @@ function buildBoardView(onFail, {
         figures: order.filter((r) => r.kind === "figure"),
       };
     }
+    const signal = opts?.signal || null;
     const litImages = searchImages(imgItems, index.records, { text }, limit);
-    const litFigures = searchImages(figItems, index.records, { text, pages }, limit);
+    const litFigures = await attachFigureThumbs(searchImages(figItems, index.records, { text, pages }, limit), signal);
+    if (signal?.aborted || disposed) return { images: [], figures: [] };
     let meaning = null;
     maybeExpireTextUnavailable();
     const qText = meaningPrompt(text);
     const { words } = splitImageQuery(qText);
     if (imageVectorsOn() && vStore && vStore.count() > 0 && qText && words.length > 0 && !textUnavailable && !index.status().vectorUnavailable) {
-      const signal = opts?.signal || null;
       const excludeKeys = new Set([...litImages, ...litFigures].map((r) => r.key));
       const allCandidates = figItems.length ? (imgItems.length ? imgItems.concat(figItems) : figItems) : imgItems;
       meaning = (async () => {
@@ -8666,12 +8707,15 @@ function buildBoardView(onFail, {
           ? await getNeutralVector(engine, vStore.modelKey || clipModelInfo()?.key || "", vStore.dim || 512, signal)
           : null;
         if (signal?.aborted || disposed || !imageVectorsOn()) return [];
-        return searchImagesByMeaning(
+        const rows = searchImagesByMeaning(
           allCandidates,
           index.records,
           { text, pages, queryVector: qVec, neutralVector, vectors: vStore, excludeKeys },
           limit,
         );
+        const withThumbs = await attachFigureThumbs(rows, signal);
+        if (signal?.aborted || disposed || !imageVectorsOn()) return [];
+        return withThumbs;
       })();
     }
     return {

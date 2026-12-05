@@ -888,7 +888,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
 
   function pictureUrl(value) {
     const s = String(value || "");
-    return /^(https?:|blob:|file:|\/)/.test(s) ? s : "";
+    return /^(https?:|blob:|file:|\/|data:image\/)/.test(s) ? s : "";
   }
 
   function paintSnippet(node, snip) {
@@ -996,8 +996,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     paintSnippet(body, partSnippet(part.text, needle));
     const shot = pictureUrl(part.thumb);
     let thumbImg = null;
+    if (part.kind === "figure") r.classList.add("pxd-panel__row--image");
     if (shot) {
-      if (part.kind === "figure") r.classList.add("pxd-panel__row--image");
       const img = el("img", "pxd-panel__thumb", r);
       thumbImg = img;
       img.setAttribute("src", shot);
@@ -1037,7 +1037,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       } catch { /* stub */ }
     });
     if (parent === results) {
-      if (part.kind === "figure" && thumbImg) {
+      if (part.kind === "figure") {
         grid.addTile(r, {
           img: thumbImg,
           size: figSize,

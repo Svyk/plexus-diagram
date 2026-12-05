@@ -1763,3 +1763,140 @@ test("WO-12 Board: Quick Look More like this and note card More like this (reusi
   const noteRows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
   assert.equal(noteRows[0].dataset.string, "((u-forest))");
 });
+
+test("WO-14 S1 (MF1): parsed PDF figure crops render data: URL thumbnails in grid mode, missing crops render as name tiles, and only returned rows read crops", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 40, 120, 220);
+
+  const idb = fakeIDB();
+  const sha = "b".repeat(64);
+  const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  // Build 45 figures: c1 has crop + matches "alpha"; c2 has NO crop + matches "alpha"; c3 has crop + matches via CLIP meaning only; c4..c45 do not match "alpha".
+  const order = [];
+  const blocks = {};
+  for (let i = 1; i <= 45; i += 1) {
+    const id = `c${i}`;
+    order.push(id);
+    let text = `Figure ${i}: filler`;
+    if (i === 1) text = "Figure 1: alpha cropped chart";
+    else if (i === 2) text = "Figure 2: alpha missing crop";
+    else if (i === 3) text = "Figure 3: semantic diagram";
+    blocks[id] = { id, type: "figure", page: i, text };
+  }
+  const parseStore = createParseStore({ indexedDB: idb });
+  await parseStore.putParse({
+    sha256: sha,
+    url: "https://pdf.test/s1.pdf",
+    title: "S1 Paper",
+    engine: "builtin",
+    parseRev: PARSE_REV,
+    options: { ocr: "none", formula: false, tables: "builtin" },
+    pageCount: 45,
+    pages: order.map((_, idx) => ({ page: idx + 1 })),
+    order,
+    blocks,
+  });
+  await parseStore.indexUrl("https://pdf.test/s1.pdf", { sha256: sha, pageCount: 45 });
+  await parseStore.putImage(imageKey(sha, "c1"), pngDataUrl);
+  await parseStore.putImage(imageKey(sha, "c3"), pngDataUrl);
+  for (let i = 4; i <= 45; i += 1) {
+    await parseStore.putImage(imageKey(sha, `c${i}`), pngDataUrl);
+  }
+
+  // Seed vector store for c3 (semantic match for "mountain") and a source picture for More like this.
+  const srcUrl = "https://img.test/src-s1.png";
+  const v1 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const v2 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
+  const v3 = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 2 ? 1 : 0)));
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put(imageKey(sha, "c1"), v1);
+  await vStore.put(imageKey(sha, "c3"), v2);
+  await vStore.put(srcUrl, v2);
+
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  const idxStore = imgDb.stores.get(STORE_IMAGE_INDEX);
+  idxStore.set(imageKey(sha, "c1"), { palette: [{ hex: "#2078dc", share: 1 }], w: 400, h: 200, at: 1, v: IMAGE_INDEX_V });
+  idxStore.set(imageKey(sha, "c3"), { palette: [{ hex: "#2078dc", share: 1 }], w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idxStore.set(srcUrl, { palette: [{ hex: "#2078dc", share: 1 }], w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  makeBoardClipHarness({
+    onEmbedText: (text) => (text.toLowerCase().includes("mountain") ? v2 : v3),
+  });
+
+  // Spy on reads to STORE_PARSE_IMAGES inside fakeIDB.
+  const origDb = idb.dbs.get(DIAGRAM_DB);
+  const imgStoreMap = origDb?.stores?.get(STORE_PARSE_IMAGES);
+  let cropReads = 0;
+  if (imgStoreMap) {
+    const origGet = imgStoreMap.get.bind(imgStoreMap);
+    imgStoreMap.get = (k) => { cropReads += 1; return origGet(k); };
+  }
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-src", url: srcUrl, string: `![Source](${srcUrl})`, pageTitle: "P" }],
+      listPdfBlocks: () => [{ uid: "pdf-s1", url: "https://pdf.test/s1.pdf", string: "{{[[pdf]]: https://pdf.test/s1.pdf}}" }],
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  for (const b of [...f.view.root.querySelectorAll(".pxd-panel__type-box")]) {
+    if (b.dataset.type === "image" || b.dataset.type === "figure") {
+      b.checked = true;
+      f.dom.dispatch(b, "change");
+    }
+  }
+
+  // Let the checkbox-change browse settle before measuring reads for "alpha".
+  await tick(FILTER_DEBOUNCE_MS + 60);
+
+  // 1. Literal search "alpha" returns c1 (cropped) and c2 (missing crop) in grid mode, reading only 2 crops (not 45).
+  cropReads = 0;
+  f.typeQuery("alpha");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const results = f.view.root.querySelector(".pxd-panel__list");
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true, "figures stay in grid mode");
+  const figRows = [...results.querySelectorAll(".pxd-panel__row--part")];
+  assert.equal(figRows.length, 2, "both alpha figures render");
+  const c1Row = figRows.find((r) => r.dataset.part === "c1");
+  const c2Row = figRows.find((r) => r.dataset.part === "c2");
+  assert.ok(c1Row && c2Row);
+  assert.equal(c1Row.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl, "c1 renders data: URL thumbnail");
+  assert.equal(c1Row.classList.contains("pxd-panel__row--broken"), false);
+  assert.equal(c2Row.querySelector(".pxd-panel__thumb"), null, "c2 has no <img> when crop missing");
+  assert.equal(c2Row.classList.contains("pxd-panel__row--broken"), true, "c2 renders as name tile in grid");
+  assert.equal(c2Row.getAttribute("data-grid-name"), "Figure p. 2");
+  assert.ok(cropReads <= 4, `expected crops read only for returned rows (<= 4), got ${cropReads}`);
+
+  // 2. Meaning search "mountain" returns c3 as a ≈ figure with data: URL thumbnail in grid mode.
+  f.typeQuery("mountain");
+  await tick(FILTER_DEBOUNCE_MS + 80);
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true, "meaning figure stays in grid mode");
+  const c3Row = [...results.querySelectorAll(".pxd-panel__row--part")].find((r) => r.dataset.part === "c3");
+  assert.ok(c3Row, "c3 rendered as meaning figure");
+  assert.equal(c3Row.dataset.imgSem, "1");
+  assert.equal(c3Row.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl);
+
+  // 3. More like this from source picture returns c3 with data: URL thumbnail in grid mode.
+  f.typeQuery("Source");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const likeBtn = results.querySelector(".pxd-panel__row-like");
+  assert.ok(likeBtn, "source image has More like this button");
+  f.click(likeBtn);
+  await tick(80);
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true, "More like this with figure stays in grid mode");
+  const likeFig = [...results.querySelectorAll(".pxd-panel__row--part")].find((r) => r.dataset.part === "c3");
+  assert.ok(likeFig, "c3 returned in More like this");
+  assert.equal(likeFig.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl);
+});

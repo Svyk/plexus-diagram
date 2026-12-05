@@ -140,6 +140,7 @@ export function createPanelGrid({
 
   const dropTileSrc = (state) => {
     const { rowEl, img, encUrl } = state.info;
+    if (!img) return;
     if (state.dropped && !img.getAttribute("src")) return;
     state.dropped = true;
     if (encUrl) releaseRowThumb?.(rowEl);
@@ -148,8 +149,9 @@ export function createPanelGrid({
 
   const restoreTileSrc = (state) => {
     if (!state.dropped) return;
-    state.dropped = false;
     const { rowEl, img, encUrl, plainSrc } = state.info;
+    if (!img) return;
+    state.dropped = false;
     clearBroken(rowEl);
     if (encUrl) {
       if (!img.getAttribute("src")) loadEncryptedThumb?.(rowEl, img, encUrl);
@@ -191,16 +193,18 @@ export function createPanelGrid({
     rowEl.style.gridRowEnd = `span ${span}`;
     rowEl.classList.toggle(SQUARE_CLASS, !size);
     paintSmall(info);
-    if (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0) {
+    if (!img || (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0)) {
       rowEl.classList.add(BROKEN_CLASS);
       rowEl.setAttribute("data-grid-name", info.label);
     }
-    img.removeAttribute("width");
-    img.removeAttribute("height");
+    if (img) {
+      img.removeAttribute("width");
+      img.removeAttribute("height");
+    }
     if (title) rowEl.setAttribute("title", title);
     const state = { info, dropped: false };
     activeTiles.set(rowEl, state);
-    obs?.observe?.(rowEl);
+    if (img) obs?.observe?.(rowEl);
   };
 
   const unapplyTileFromDom = (info) => {
@@ -210,8 +214,8 @@ export function createPanelGrid({
     rowEl.classList.remove(SQUARE_CLASS);
     rowEl.classList.remove(SMALL_CLASS);
     clearBroken(rowEl);
-    if (origW != null) img.setAttribute("width", origW);
-    if (origH != null) img.setAttribute("height", origH);
+    if (img && origW != null) img.setAttribute("width", origW);
+    if (img && origH != null) img.setAttribute("height", origH);
     if (hadTitle) rowEl.setAttribute("title", origTitle);
     else rowEl.removeAttribute("title");
   };
@@ -242,8 +246,8 @@ export function createPanelGrid({
     paintToggle();
   };
 
-  const addTile = (rowEl, { img, size = null, name = "", page = "", snippet = "", encUrl = "" } = {}) => {
-    if (disposed || !rowEl || !img) return;
+  const addTile = (rowEl, { img = null, size = null, name = "", page = "", snippet = "", encUrl = "" } = {}) => {
+    if (disposed || !rowEl) return;
     if (imageCount === 0 && otherCount === 0) {
       for (const child of results.children) {
         if (child === rowEl) continue;
@@ -255,9 +259,9 @@ export function createPanelGrid({
     }
     const hadTitle = rowEl.hasAttribute?.("title") === true;
     const origTitle = hadTitle ? rowEl.getAttribute("title") : null;
-    const origW = img.hasAttribute?.("width") ? img.getAttribute("width") : null;
-    const origH = img.hasAttribute?.("height") ? img.getAttribute("height") : null;
-    const plainSrc = encUrl ? "" : (img.getAttribute("src") || "");
+    const origW = img?.hasAttribute?.("width") ? img.getAttribute("width") : null;
+    const origH = img?.hasAttribute?.("height") ? img.getAttribute("height") : null;
+    const plainSrc = (!img || encUrl) ? "" : (img.getAttribute("src") || "");
     const known = size && Number(size.w) > 0 && Number(size.h) > 0 ? { w: Number(size.w), h: Number(size.h) } : null;
     const info = {
       rowEl,

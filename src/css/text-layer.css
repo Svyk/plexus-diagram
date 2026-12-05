@@ -128,6 +128,7 @@
   transition: none;
 }
 
-.pxd-root.pxd-root--pdf-drag:has(.pxd-ghost--blocked) {
+/* pxd-root--pdf-blocked follows the ghost's blocked zone (drag-ghost.js); no root :has(). */
+.pxd-root.pxd-root--pdf-drag.pxd-root--pdf-blocked {
   cursor: not-allowed;
 }

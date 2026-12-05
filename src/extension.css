@@ -391,7 +391,9 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   box-shadow: var(--pxd-shadow);
   pointer-events: auto;
   cursor: default;
-  contain: layout;
+  /* style: counters and quotes stay inside the card, so a card edit never restyles the board for them. No paint:
+     ports, grips, badges and titles draw outside the box. */
+  contain: layout style;
 }
 
 .pxd-item--card {
@@ -403,7 +405,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
-  contain: layout;
+  contain: layout style;
 }
 
 .pxd-item--selected {
@@ -923,7 +925,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   border-radius: 10px;
   background: var(--pxd-fill, transparent);
   pointer-events: none;
-  contain: layout;
+  contain: layout style;
 }
 
 .pxd-section--selected {
@@ -2383,6 +2385,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   background-color: var(--pxd-surface);
   background-image: radial-gradient(circle, var(--pxd-grid-dot) 1px, transparent 1.3px);
   background-size: 12px 12px;
+  contain: layout style;
 }
 
 .pxd-board-preview__canvas {
@@ -2391,6 +2394,12 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   top: 0;
   width: 100%;
   height: 100%;
+}
+
+.pxd-board-preview__canvas-el {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .pxd-root .pxd-board-preview__edges {

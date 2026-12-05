@@ -78,10 +78,11 @@
   margin-top: calc(var(--pxd-fstabs-h, 28px) + 8px);
 }
 
-.pxd-root.pxd-root--fstabs:not(:has(.pxd-fstab)) > .pxd-toolbar,
-.pxd-root.pxd-root--fstabs:not(:has(.pxd-fstab)) > .pxd-rail,
-.pxd-root.pxd-root--fstabs:not(:has(.pxd-fstab)) > .pxd-props,
-.pxd-root.pxd-root--fstabs:not(:has(.pxd-fstab)) > .pxd-legend,
-.pxd-root.pxd-root--fstabs:not(:has(.pxd-fstab)) > .pxd-panel {
+/* pxd-root--has-fstabs is set by paintTabStrip (board-view.js) when the strip holds tabs; no root :has(). */
+.pxd-root.pxd-root--fstabs:not(.pxd-root--has-fstabs) > .pxd-toolbar,
+.pxd-root.pxd-root--fstabs:not(.pxd-root--has-fstabs) > .pxd-rail,
+.pxd-root.pxd-root--fstabs:not(.pxd-root--has-fstabs) > .pxd-props,
+.pxd-root.pxd-root--fstabs:not(.pxd-root--has-fstabs) > .pxd-legend,
+.pxd-root.pxd-root--fstabs:not(.pxd-root--has-fstabs) > .pxd-panel {
   margin-top: 0;
 }

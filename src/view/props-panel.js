@@ -55,10 +55,17 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
   head.setAttribute("aria-expanded", collapsed ? "false" : "true");
   const body = el("div", "pxd-props__body", panel);
 
+  // The legend moves aside for an open panel. A root class, not .pxd-root:has(.pxd-props…): that selector was
+  // checked on every DOM change inside the board (stress board: the slowest Plexus selector, 25 ms).
+  const paintOpen = () => {
+    const open = !collapsed && !panel.hidden;
+    if (root?.classList?.contains?.("pxd-root--props-open") !== open) root?.classList?.toggle?.("pxd-root--props-open", open);
+  };
   const paintCollapsed = () => {
     panel.classList.toggle("pxd-props--collapsed", collapsed);
     body.style.display = collapsed ? "none" : "";
     head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    paintOpen();
   };
 
   // The toolbar height comes from a ResizeObserver: offsetHeight here forced a layout of the whole board on every
@@ -87,6 +94,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     return toolbarH;
   };
   const place = () => {
+    paintOpen();
     const h = toolbarHeight();
     const top = `${8 + (h ? h + 6 : 44)}px`;
     if (panel.style.top !== top) panel.style.top = top;
@@ -272,6 +280,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     refresh,
     place,
     isCollapsed: () => collapsed,
+    isOpen: () => !collapsed && !panel.hidden,
     dispose() {
       listeners.splice(0).forEach((off) => off());
       bodyOffs.splice(0).forEach((off) => off());
@@ -279,6 +288,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
       resize = null;
       observed = null;
       panel.remove();
+      root?.classList?.remove?.("pxd-root--props-open");
     },
   };
 }

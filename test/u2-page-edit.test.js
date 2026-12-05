@@ -232,7 +232,7 @@ test("U2: an empty tab strip is hidden and the bar token is opaque in light and 
   const ext = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8");
   const chrome = readFileSync(new URL("../src/css/bar-fill.css", import.meta.url), "utf8");
   assert.match(tabs, /\.pxd-fstabs:empty \{[^}]*display:\s*none/);
-  assert.match(tabs, /:not\(:has\(\.pxd-fstab\)\)[^{]*\{[^}]*margin-top:\s*0/);
+  assert.match(tabs, /:not\(\.pxd-root--has-fstabs\)[^{]*\{[^}]*margin-top:\s*0/);
   assert.match(tabs, /\.pxd-fstabs \{[^}]*background:\s*var\(--pxd-bar-bg\)/);
   assert.match(ext, /\.pxd-root \{[^}]*--pxd-bar-bg:\s*var\(--pxd-card\)/);
   assert.match(ext, /\.pxd-root--dark \{[^}]*--pxd-bar-bg:\s*var\(--pxd-card\)/);

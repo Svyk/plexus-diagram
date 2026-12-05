@@ -128,7 +128,8 @@
   max-width: calc(100% - 160px);
 }
 
-.pxd-root:has(.pxd-props:not(.pxd-props--collapsed):not([hidden])) .pxd-legend {
+/* pxd-root--props-open comes from props-panel.js: a root :has() re-ran on every board mutation (stress board: 25 ms). */
+.pxd-root.pxd-root--props-open .pxd-legend {
   left: 240px;
   max-width: calc(100% - 304px);
 }
@@ -137,6 +138,6 @@
   left: 152px;
 }
 
-.pxd-root.pxd-root--docked.pxd-root--dock-left:has(.pxd-props:not(.pxd-props--collapsed):not([hidden])) .pxd-legend {
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--props-open .pxd-legend {
   left: 296px;
 }

@@ -174,9 +174,12 @@ export function createDragGhost({
   const timing = { frames: 0, total: 0, max: 0 };
   let painted = { x: NaN, y: NaN, sx: NaN, sy: NaN, zone: "" };
 
+  // The host mirrors the blocked zone as a class: .pxd-root--pdf-drag.pxd-root--pdf-blocked replaced a root :has().
   const paintZone = () => {
+    const blockedNow = zone === "blocked" || zone === "out";
     node.classList.toggle("pxd-ghost--board", zone === "board");
-    node.classList.toggle("pxd-ghost--blocked", zone === "blocked" || zone === "out");
+    node.classList.toggle("pxd-ghost--blocked", blockedNow);
+    host?.classList?.toggle?.("pxd-root--pdf-blocked", blockedNow);
   };
   paintZone();
   node.style.transformOrigin = "0 0";
@@ -246,6 +249,7 @@ export function createDragGhost({
   };
   const fadeOut = (cls) => {
     stop();
+    host?.classList?.remove?.("pxd-root--pdf-blocked");
     if (foot) { try { foot.remove(); } catch { /* gone */ } foot = null; }
     node.classList.add(cls);
     const kill = () => { try { node.remove(); } catch { /* gone */ } };

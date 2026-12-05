@@ -416,6 +416,6 @@ test("a left dock offsets the Properties panel like the legend, and the chosen o
   const legend = legends[legends.length - 1];
   assert.ok(legend, "last left-dock legend rule");
   assert.match(legend.body, /left:\s*152px/);
-  assert.ok(rulesOf(rail).some((r) => r.selectors.some((sel) => sel.includes("pxd-root--dock-left") && sel.includes(".pxd-legend") && sel.includes(":has(.pxd-props:not(.pxd-props--collapsed)")) && /left:\s*296px/.test(r.body)));
+  assert.ok(rulesOf(rail).some((r) => r.selectors.some((sel) => sel.includes("pxd-root--dock-left") && sel.includes(".pxd-legend") && sel.includes(".pxd-root--props-open")) && /left:\s*296px/.test(r.body)));
   assert.ok(rulesOf(block22(css)).some((r) => r.selectors.some((x) => x.includes(".pxd-dock__chosen"))));
 });

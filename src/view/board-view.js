@@ -1427,7 +1427,14 @@ function buildBoardView(onFail, {
   let lastPointer = null; // last pointer position in client coords, converted with a fresh measure() at paste time
   let backVisible = false;
   let badgeTimer = null;
-  const badgeCache = new Map(); // key -> { at, stats }
+  // key -> { at, stats }. Every write bumps badgeRev, so badgeStatsByUid (read by each snapshot capture) can reuse its
+  // map until a count changes (stress board: a 1,570-item walk on every capture, up to 365 ms in a drag pan).
+  let badgeRev = 0;
+  const badgeCache = new (class BadgeCache extends Map {
+    set(key, value) { badgeRev += 1; return super.set(key, value); }
+    delete(key) { badgeRev += 1; return super.delete(key); }
+    clear() { badgeRev += 1; super.clear(); }
+  })();
   const badgePending = new Set(); // keys with a stats query queued or running
   let resumeTimer = null;
   let settleTimer = null;
@@ -4096,18 +4103,54 @@ function buildBoardView(onFail, {
   // Button zoom, Fit, and present steps ease the world transform. Pan and wheel do not:
   // a transition on every pointer frame would lag the camera.
   let zoomOff = null;
+  // WS2: the eased transform runs on its own compositor layer. Without will-change Chromium re-rastered the board's
+  // tiles on every transition frame (stress board, 13 zoom clicks: 11,511 raster tasks, 15 s of GPU tasks). A burst of
+  // clicks keeps one layer: it goes when the last animation has ended and its settle is done, not between clicks.
+  let zoomLayer = false;
+  let zoomLayerWait = null;
+  const worldLayerStyle = () => (worldLayer() || zoomLayer ? "transform" : "");
+  const dropZoomLayer = () => {
+    zoomLayerWait?.();
+    zoomLayerWait = null;
+    if (!zoomLayer) return;
+    zoomLayer = false;
+    world.style.willChange = worldLayerStyle();
+  };
+  const releaseZoomLayerSoon = () => {
+    zoomLayerWait?.();
+    zoomLayerWait = null;
+    if (!zoomLayer || zoomOff || disposed) return;
+    if (settleTimer || settleJob || gesturing) {
+      zoomLayerWait = timers.later(() => { zoomLayerWait = null; releaseZoomLayerSoon(); }, RESUME_MS);
+      return;
+    }
+    dropZoomLayer();
+  };
   const clearZoomAnim = () => {
     if (zoomOff) { zoomOff(); zoomOff = null; }
     setRootFlag("zooming", false);
+    dropZoomLayer();
   };
   const armZoomAnim = () => {
     const ms = motionProfile(currentMotion()).zoomMs;
-    clearZoomAnim();
-    if (ms <= 0) return;
+    if (zoomOff) { zoomOff(); zoomOff = null; }
+    if (ms <= 0) {
+      setRootFlag("zooming", false);
+      dropZoomLayer();
+      return;
+    }
     setRootFlag("zooming", true);
+    zoomLayerWait?.();
+    zoomLayerWait = null;
+    if (!zoomLayer) {
+      zoomLayer = true;
+      world.style.willChange = "transform";
+    }
     zoomOff = timers.later(() => {
       zoomOff = null;
-      if (!disposed) setRootFlag("zooming", false);
+      if (disposed) return;
+      setRootFlag("zooming", false);
+      releaseZoomLayerSoon();
     }, ms);
   };
   const animateViewport = (next) => { armZoomAnim(); setViewport(next); };
@@ -4368,15 +4411,23 @@ function buildBoardView(onFail, {
     applyBadges();
   };
   // Last known counts per card uid, for the open snapshot.
+  let badgeMemo = null;
+  const badgeMemoStats = { builds: 0, hits: 0 };
   const badgeStatsByUid = () => {
-    const out = new Map();
     const b = board();
-    if (!b) return out;
+    if (!b) return new Map();
+    if (badgeMemo && badgeMemo.board === b && badgeMemo.rev === badgeRev) {
+      badgeMemoStats.hits += 1;
+      return badgeMemo.map;
+    }
+    const out = new Map();
     for (const item of b.items.values()) {
       if (item.type !== "card" || !item.target) continue;
       const hit = badgeCache.get(badgeKeyOf(item));
       if (hit?.stats) out.set(item.uid, hit.stats);
     }
+    badgeMemoStats.builds += 1;
+    badgeMemo = { board: b, rev: badgeRev, map: out };
     return out;
   };
   const scheduleBadges = (ms = 0) => {
@@ -4978,7 +5029,7 @@ function buildBoardView(onFail, {
     if (wheelLayer) {
       wheelLayer = false;
       zoomWheel = false;
-      world.style.willChange = "";
+      world.style.willChange = worldLayerStyle();
       propsPanel.place();
     }
     syncShellHold();
@@ -4997,6 +5048,7 @@ function buildBoardView(onFail, {
     pdfFlip?.settle?.();
     scheduleSharpCovers();
     considerCoverWarm();
+    releaseZoomLayerSoon();
     if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } }
   };
   // stepSettle on: the camera, the grid and the wheel layer end here. Level of detail, attach, badges, thumbnails
@@ -5009,7 +5061,7 @@ function buildBoardView(onFail, {
     if (wheelLayer) {
       wheelLayer = false;
       zoomWheel = false;
-      world.style.willChange = "";
+      world.style.willChange = worldLayerStyle();
       propsPanel.place();
     }
     syncShellHold();
@@ -5029,6 +5081,7 @@ function buildBoardView(onFail, {
       () => scheduleSharpCovers(),
       () => considerCoverWarm(),
       () => { if (!gesturing && !wheelLayer) propsPanel.place(); },
+      () => releaseZoomLayerSoon(),
       () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
     ]);
     // The edge slice is queued inside the parts above. This render has to follow it, or it parks every far edge.
@@ -9892,7 +9945,7 @@ function buildBoardView(onFail, {
     // its persistence and Cmd+1..9 do not depend on the strip being painted.
     if (!isFullscreen || setting("show-board-trail", false) !== true || !Array.isArray(tabs) || tabs.length < 2) {
       dropTabStrip();
-      root.classList.remove("pxd-root--fstabs");
+      root.classList.remove("pxd-root--fstabs", "pxd-root--has-fstabs");
       root.style.setProperty("--pxd-tabs-h", "0px");
       return;
     }
@@ -9933,6 +9986,8 @@ function buildBoardView(onFail, {
       x.setAttribute("aria-label", `Close ${tab.title || "board"}`);
       x.setAttribute("data-uid", tab.uid);
     }
+    // tabs.css reserves the strip's row on this class (it was .pxd-root--fstabs:not(:has(.pxd-fstab))).
+    root.classList.toggle("pxd-root--has-fstabs", tabs.length > 0);
     const h = Math.round(Number(tabStrip.offsetHeight) || 0);
     root.style.setProperty("--pxd-tabs-h", `${h > 0 ? h : 0}px`);
   };
@@ -10154,7 +10209,7 @@ function buildBoardView(onFail, {
       guardSelection(gesturing && Boolean(ctl.gestureKind?.()));
       if (!gesturing) { hitShield.drop(); endUnderlay(); }
       setRootFlag("gesturing", gesturing);
-      world.style.willChange = worldLayer() ? "transform" : "";
+      world.style.willChange = worldLayerStyle();
       syncShellHold();
       if (gesturing) {
         gestureSnap = gestureKey();
@@ -11332,7 +11387,7 @@ function buildBoardView(onFail, {
     zoomWheel = Boolean(event.ctrlKey || event.metaKey || setting("wheel", "pan") === "zoom");
     if (openedBurst) {
       wheelLayer = true;
-      world.style.willChange = worldLayer() ? "transform" : "";
+      world.style.willChange = worldLayerStyle();
       syncShellHold();
     }
     const handled = ctl.handle(normalize(event, "wheel"));
@@ -11343,7 +11398,7 @@ function buildBoardView(onFail, {
       // repainted every shell and edge (PhD main board at map zoom: ~60% of a pan). The settle drops the layer.
       if (!wheelLayer && !gesturing) {
         wheelLayer = true;
-        world.style.willChange = worldLayer() ? "transform" : "";
+        world.style.willChange = worldLayerStyle();
       }
       syncShellHold();
       // Pan bursts only: a zoom burst re-tiers the board under the cursor, and the hover change the shield causes at
@@ -11353,7 +11408,7 @@ function buildBoardView(onFail, {
       settle();
     } else if (openedBurst) {
       wheelLayer = false;
-      world.style.willChange = worldLayer() ? "transform" : "";
+      world.style.willChange = worldLayerStyle();
       syncShellHold();
     }
     return handled;
@@ -11555,35 +11610,96 @@ function buildBoardView(onFail, {
   // Header text is replaced when the card body mounts, so the button stays on the card.
   // `changed` is the set of item uids this sync touched (null: all). The highlight count is a graph read, so a
   // button that is already there is refreshed only when its card changed.
+  // WS2: each count is a graph query (host.pdfCover). On a big board a structural edit or the PDF title tail asked for
+  // every PDF at once (stress board: 123 queries, a 144 ms task). With more than PDF_COUNT_SYNC_MAX buttons to fill,
+  // the counts run on the shared background budget, PDF_COUNT_PART a part, and a new button shows the last known
+  // count meanwhile. Small boards, bgBudget off and fastPdfCounts off keep the one synchronous pass.
+  const PDF_COUNT_SYNC_MAX = 6;
+  const PDF_COUNT_BUILD_MAX = 8;
+  const PDF_COUNT_PART = 5;
+  const pdfCountCache = new Map(); // pdf item uid -> last count read
+  let pdfCountJob = null;
+  const pdfCountQueue = new Set();
+  const pdfCountStats = { queries: 0, jobs: 0, parts: 0 };
+  const slicePdfCounts = () => {
+    try {
+      const f = notedSpeedFlags();
+      return f.fastPdfCounts !== false && f.bgBudget !== false;
+    } catch { return false; }
+  };
+  const readPdfCount = (item) => {
+    let count = 0;
+    pdfCountStats.queries += 1;
+    try { count = Number(host?.pdfCover?.(pdfSourceOf(item))?.count) || 0; } catch { count = 0; }
+    pdfCountCache.set(item.uid, count);
+    return count;
+  };
+  const queuePdfCounts = (uids) => {
+    for (const uid of uids) pdfCountQueue.add(uid);
+    if (pdfCountJob || !pdfCountQueue.size) return;
+    pdfCountStats.jobs += 1;
+    pdfCountJob = timers.bgRun((deadline) => {
+      if (disposed) { pdfCountJob = null; pdfCountQueue.clear(); return true; }
+      const b = board();
+      let n = 0;
+      for (const uid of pdfCountQueue) {
+        if (n >= PDF_COUNT_PART) break;
+        if (n > 0 && typeof deadline?.timeRemaining === "function" && deadline.timeRemaining() <= 0) break;
+        pdfCountQueue.delete(uid);
+        const item = b?.items.get(uid);
+        if (item?.kind !== "pdf") continue;
+        const have = itemsR.shellOf?.(uid)?.querySelector?.(".pxd-pdf-highlights");
+        if (!have) continue;
+        setHighlightCount(have, readPdfCount(item));
+        n += 1;
+      }
+      pdfCountStats.parts += 1;
+      if (pdfCountQueue.size) return false;
+      pdfCountJob = null;
+      return true;
+    }, { partMs: 4, label: "pdf-counts" });
+  };
   const refreshPdfHighlightCounts = () => {
     const b = board();
     if (!b) return;
+    const due = [];
     for (const item of b.items.values()) {
       if (item?.kind !== "pdf") continue;
       const have = itemsR.shellOf?.(item.uid)?.querySelector?.(".pxd-pdf-highlights");
-      if (!have) continue;
-      let count = 0;
-      try { count = Number(host?.pdfCover?.(pdfSourceOf(item))?.count) || 0; } catch { count = 0; }
-      setHighlightCount(have, count);
+      if (have) due.push([item, have]);
+    }
+    if (due.length > PDF_COUNT_SYNC_MAX && slicePdfCounts()) {
+      queuePdfCounts(due.map(([item]) => item.uid));
+      return;
+    }
+    for (const [item, have] of due) {
+      pdfCountQueue.delete(item.uid);
+      setHighlightCount(have, readPdfCount(item));
     }
   };
   const ensurePdfHighlightButtons = (changed = null) => {
     if (disposed) return;
     const b = board();
     if (!b) return;
+    const need = [];
     for (const item of b.items.values()) {
       if (item?.kind !== "pdf") continue;
       const shell = itemsR.shellOf?.(item.uid);
       if (!shell) continue;
       const have = shell.querySelector?.(".pxd-pdf-highlights");
       if (have && changed && !changed.has(item.uid)) continue;
-      let count = 0;
-      try { count = Number(host?.pdfCover?.(pdfSourceOf(item))?.count) || 0; } catch { count = 0; }
-      if (have) { setHighlightCount(have, count); continue; }
+      need.push([item, shell, have]);
+    }
+    // A full pass (open, structural edit) on a board with many PDF shells reads no counts in this frame.
+    const deferCounts = changed === null && need.length > PDF_COUNT_BUILD_MAX && slicePdfCounts();
+    for (const [item, shell, have] of need) {
+      const count = deferCounts ? (pdfCountCache.get(item.uid) ?? 0) : readPdfCount(item);
+      if (have) { if (!deferCounts) setHighlightCount(have, count); continue; }
       const btn = pdfHighlightButton(doc, () => openHighlightPicker(item, btn), count);
       btn.classList.add("pxd-hl-add");
       shell.append(btn);
     }
+    if (deferCounts) queuePdfCounts(need.map(([item]) => item.uid));
   };
   const dropEffectFor = (effectAllowed) => {
     const a = String(effectAllowed || "uninitialized");
@@ -12326,6 +12442,35 @@ function buildBoardView(onFail, {
   let firstPainted = false;
   // R4: the camera last written to the world transform, i.e. the one the next painted frame shows.
   let paintedVp = null;
+  // WS2: the edge uids the last edge render saw on the board, so a local render can name the edges added since.
+  const LOCAL_EDGE_MAX = 32;
+  let renderedEdgeUids = null;
+  let renderedEdgeBoard = null;
+  const edgeRenderStats = { renders: 0, local: 0, lastPart: 0 };
+  const noteRenderedEdges = (b) => {
+    renderedEdgeBoard = b?.uid || null;
+    renderedEdgeUids = new Set(b?.edges?.keys?.() || []);
+  };
+  const localEdgeRender = (b) => {
+    if (!renderedEdgeUids || renderedEdgeBoard !== b.uid || b.edges.size <= EDGE_SLICE) return null;
+    const named = dirty.items.size + dirty.edges.size;
+    if (named > LOCAL_EDGE_MAX) return null;
+    const part = new Set();
+    for (const uid of b.edges.keys()) if (!renderedEdgeUids.has(uid)) part.add(uid);
+    if (part.size > LOCAL_EDGE_MAX) return null;
+    for (const uid of dirty.edges) if (b.edges.has(uid)) part.add(uid);
+    if (dirty.items.size) {
+      for (const uid of edgesTouching(b, dirty.items)) part.add(uid);
+      // A container a card joined or left may change its frame: edges drawn to it move with it.
+      const ups = new Set();
+      for (const uid of dirty.items) {
+        let p = b.items.get(uid)?.parentUid;
+        while (p && p !== b.uid && !ups.has(p)) { ups.add(p); p = b.items.get(p)?.parentUid; }
+      }
+      if (ups.size) for (const e of b.edges.values()) if (ups.has(e.from) || ups.has(e.to)) part.add(e.uid);
+    }
+    return part;
+  };
   const renderFrame = () => {
     if (disposed || suspended) return;
     const b = board();
@@ -12403,6 +12548,12 @@ function buildBoardView(onFail, {
         // paintEdge, so dash and color never reached the DOM until a full render.
         const links = paintedLinks();
         let part = dirty.all || dirty.structural || (dirty.links && !dirty.edges.size) ? null : dirty.edges;
+        // WS2: one card or edge added, removed or reparented on a big board re-placed every edge (stress board,
+        // 2,116 edges: a 200 ms frame per add). The edges it can move are the dirty ones, the ones touching the dirty
+        // items (and their members), the ones on their containers, and any edge added since the last render.
+        // A removed edge needs no name: render() drops every element whose edge left the board.
+        const local = part === null && dirty.structural && !dirty.all && !dirty.links && localEdgeRender(b);
+        if (local) part = local;
         // A dirty set bigger than one slice still splits (a zoom settle). The first render has no dirty
         // set. Only an overview-fast open places one slice of it. Detail zoom places every edge here.
         const sliceSource = part || (queuedOverview() && b.edges.size > EDGE_SLICE ? b.edges.keys() : null);
@@ -12413,6 +12564,10 @@ function buildBoardView(onFail, {
           part = slice;
         }
         edgesR.render({ board: b, rects: shown, links, coveredEdges: session.coveredEdges || new Set(), selection, zoom: vp.zoom, dirty: part, view: size.width ? visibleWorldRect(vp, size, ATTACH_MARGIN) : null, skipLinks: edgeSlicing && !dirty.links, drawn: endpointReady, parkCap: stepOn() ? 400 : null });
+        edgeRenderStats.renders += 1;
+        if (local) { edgeRenderStats.local += 1; edgeRenderStats.lastPart = local.size; }
+        else edgeRenderStats.lastPart = part ? part.size : b.edges.size;
+        noteRenderedEdges(b);
         paintLegend();
         if (suggestMode !== "off") refreshSuggest();
       }
@@ -12430,6 +12585,7 @@ function buildBoardView(onFail, {
     let zoomStep = false;
     if (dirty.viewport) {
       zoomStep = stepOn() && !gesturing && !wheelLayer && paintedVp != null && paintedVp.zoom !== vp.zoom;
+      const stepOut = zoomStep && vp.zoom < paintedVp.zoom;
       world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
       paintedVp = { x: vp.x, y: vp.y, zoom: vp.zoom };
       // Big boards keep far shells and edges out of the DOM: put back what this camera brings near.
@@ -12438,6 +12594,9 @@ function buildBoardView(onFail, {
         if (edgeRest) itemsR.reveal?.(visibleWorldRect(vp, size, ATTACH_MARGIN));
         else revealNear();
       } else if (!zoomStep && size.width) showUnderlay();
+      // WS2: a button zoom-out on a big board brings unattached cards into view before the settle attaches them.
+      // The underlay paints their fills; it is drawn again only when the camera leaves what it covers.
+      else if (stepOut && size.width && itemsR.isVirtual?.()) showUnderlay();
       // Roam Caret re-places its caret when a field on the board is focused and the camera moves.
       const focused = doc.activeElement;
       if (focused?.tagName === "TEXTAREA" && root.contains(focused)) {
@@ -12512,7 +12671,8 @@ function buildBoardView(onFail, {
     if (itemsChanged && !gesturing) {
       scheduleContent();
       updateBackToContent();
-      panel.refreshOutline();
+      // The outline is only rebuilt for an open panel on its outline tab; opening it renders it then.
+      if (panel.isOpen?.() !== false) panel.refreshOutline();
       if (dirty.all || dirty.structural) scheduleBadges(50);
     }
     if (edgesDue || itemsChanged || itemsMoveEdges) {
@@ -13421,6 +13581,15 @@ function buildBoardView(onFail, {
       return { timers: timers.count(), listeners: listeners.length + (captured ? 3 : 0), observers: observers.length, mounted: itemsR.mountedCount(), shells: itemsR.shellCount(), edgePlacements: edgesR.placements?.() ?? 0, edgesAttached: edgesR.attachedCount?.() ?? 0, coverRepaints: coverRepaintUids.length, coverRepaintUids: coverRepaintUids.slice(), coverRepaintCalls };
     },
     searchStats() { return { scans: searchScans, keys: searchKeys }; },
+    // WS2 probe: local edge renders, the PDF count job, the badge memo and the zoom layer.
+    ws2Stats() {
+      return {
+        edges: { ...edgeRenderStats },
+        pdfCounts: { ...pdfCountStats, queued: pdfCountQueue.size, running: Boolean(pdfCountJob) },
+        badges: { ...badgeMemoStats, rev: badgeRev },
+        zoomLayer,
+      };
+    },
     // E probe (perf2): what the view shows for the cards in the camera right now. A card is painted by its attached
     // shell or by a box on the underlay; `missing` cards show nothing (a blank or partial frame when > 0).
     paintAudit() {
@@ -13492,7 +13661,7 @@ function buildBoardView(onFail, {
       // Each step stands alone. A throw used to set disposed and skip the body popover and the window listeners.
       step(() => perfLog?.cancelPan?.());
       step(() => { sidebarGen += 1; sidebarWake?.(); sidebarWake = null; dropSidebarChips(); });
-      step(() => { dropTabStrip(); root.classList.remove("pxd-root--fstabs"); });
+      step(() => { dropTabStrip(); root.classList.remove("pxd-root--fstabs", "pxd-root--has-fstabs"); });
       step(() => closeLinksMenu());
       step(() => closeOutsideMenu());
       step(() => { whyPop?.close(); whyPop = null; });

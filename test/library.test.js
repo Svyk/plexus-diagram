@@ -716,6 +716,25 @@ test("WO-15 S1: picture regexes avoid ReDoS and prose swallowing, support apostr
   }
 });
 
+test("WO-15b: a picture wrapped in a link is found, and plain links are unchanged", () => {
+  const badge = "[![Build status](https://x.test/badge.svg)](https://x.test/ci)";
+  assert.deepEqual(extractBlockImages(badge), [{ url: "https://x.test/badge.svg", name: "Build status" }]);
+  assert.deepEqual(extractBlockImages("[![Cover](https://x.test/a.png)](https://x.test/b.png)"), [
+    { url: "https://x.test/a.png", name: "Cover" },
+    { url: "https://x.test/b.png", name: "b.png" },
+  ]);
+  assert.deepEqual(
+    extractBlockImages("Top [![One](https://x.test/1.svg)](https://x.test/ci) middle [![Two](https://x.test/2.svg)](https://x.test/ci2) end."),
+    [{ url: "https://x.test/1.svg", name: "One" }, { url: "https://x.test/2.svg", name: "Two" }],
+  );
+  assert.deepEqual(extractBlockImages("[Plot [1]](/Users/me/plot.png)"), [{ url: "/Users/me/plot.png", name: "Plot [1]" }]);
+  assert.deepEqual(extractBlockImages("[label](https://x.test/c.png)"), [{ url: "https://x.test/c.png", name: "label" }]);
+  const got = collectImageBlocks([["w1", badge, "Page", 1000]]);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].uid, "w1");
+  assert.ok(got[0].searchText.includes("badge.svg"));
+});
+
 test("WO-15 S5 (MF 6): collectImageBlocks caps blocks at 100 and searchText at 16384 (named first), and sorts null edited times stably", () => {
   const url = "https://x.test/icon.png";
   const rows = [];

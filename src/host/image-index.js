@@ -132,8 +132,12 @@ export function isProxyableUrl(url) {
     return !isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4]));
   }
   if (host === "firebasestorage.googleapis.com" || host.endsWith(".firebasestorage.googleapis.com")) return false;
-  if (host === "storage.googleapis.com" || host.endsWith(".storage.googleapis.com")) return false;
-  if (host === "appspot.com" || host.endsWith(".appspot.com")) return false;
+  const roamBucket = "firescript-577a2.appspot.com";
+  if (host.includes(roamBucket)) return false;
+  let path = u.pathname || "";
+  if (path.toLowerCase().includes(roamBucket)) return false;
+  try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+  if (path.toLowerCase().includes(roamBucket)) return false;
   return true;
 }
 

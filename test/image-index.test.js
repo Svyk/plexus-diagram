@@ -1168,9 +1168,9 @@ test("WO-9a Item 2 (MF 4): isProxyableUrl table-driven guard and fetchViaProxy M
     ["http://[::ffff:192.168.1.1]/a.png", false],
     // Roam uploads and .enc
     ["https://firebasestorage.googleapis.com/v0/b/x/o/a.png", false],
-    ["https://storage.googleapis.com/my-bucket/a.png", false],
-    ["https://my-bucket.storage.googleapis.com/a.png", false],
-    ["https://my-roam.appspot.com/a.png", false],
+    ["https://storage.googleapis.com/firescript-577a2.appspot.com/a.png", false],
+    ["https://firescript-577a2.appspot.com.storage.googleapis.com/a.png", false],
+    ["https://firescript-577a2.appspot.com/a.png", false],
     ["https://cdn.example/secret.png.enc", false],
     // Non-http(s)
     ["file:///Users/me/pic.png", false],
@@ -2127,4 +2127,21 @@ test("WO-15 S2 (MF 3): load() racing remove() does not resurrect, off-mode remov
   await settle(idxBad);
   assert.equal(bytesCalls, 1, "must not immediately retry versioned invalid-image-bytes failure within RETRY_MS");
   idxBad.dispose();
+});
+
+test("WO-15 S3 (MF 4): isProxyableUrl allows public storage.googleapis.com and *.appspot.com while refusing Roam bucket, firebasestorage, and .enc", () => {
+  // Public GCS and App Engine images are allowed through the CORS proxy.
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/public-lab-bucket/fig1.png"), true);
+  assert.equal(isProxyableUrl("https://public-lab-bucket.storage.googleapis.com/fig1.png"), true);
+  assert.equal(isProxyableUrl("https://my-blog.appspot.com/chart.png"), true);
+
+  // Roam's own uploads and .enc addresses are always refused.
+  assert.equal(isProxyableUrl("https://firebasestorage.googleapis.com/v0/b/x/o/a.png"), false);
+  assert.equal(isProxyableUrl("https://sub.firebasestorage.googleapis.com/v0/b/x/o/a.png"), false);
+  assert.equal(isProxyableUrl("https://firescript-577a2.appspot.com/imgs/a.png"), false);
+  assert.equal(isProxyableUrl("https://firescript-577a2.appspot.com.storage.googleapis.com/imgs/a.png"), false);
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/firescript-577a2.appspot.com/imgs/a.png"), false);
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/download/storage/v1/b/FIRESCRIPT-577A2.APPSPOT.COM/o/a.png"), false);
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/public-lab-bucket/secret.png.enc"), false);
+  assert.equal(isProxyableUrl("https://my-blog.appspot.com/secret.png.enc"), false);
 });

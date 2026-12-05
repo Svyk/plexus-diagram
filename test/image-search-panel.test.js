@@ -1734,3 +1734,75 @@ test("WO-14 S3 (MF4.3 + MF5.2): runFilterBrowse passes AbortSignal, Parsed PDFs 
   assert.equal(calls.length, beforeOrphan, "non-parsed filter alongside Parsed PDFs only suppresses searchImages");
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 0);
 });
+
+test("WO-14 S6 (SF2 + SF3a + SF3b): picture snippet strips text:/-word, swatch click clears Related, and empty-box pages filter searches parts and figures", async (t) => {
+  const longText = `${"alpha beta gamma ".repeat(8)}cusum threshold reached here`;
+  const partsCalls = [];
+  const imgCalls = [];
+  let relatedCalls = 0;
+  let hostCalls = 0;
+  const f = setup({
+    types: undefined,
+    on: {
+      loadTypes: () => null,
+      searchImages: async (query) => {
+        imgCalls.push(query);
+        return {
+          images: query.images ? [{ ...IMG, key: "u1", uid: "u1", url: "https://x.test/pic.png", name: "pic", snippet: longText }] : [],
+          figures: query.figures ? [{ ...FIG, key: "f1", page: 4 }] : [],
+        };
+      },
+      searchParts: async (query) => {
+        partsCalls.push(query);
+        return [{ kind: "paragraph", page: 5, text: "Page 5 body", docTitle: "Paper", blockId: "p5", sha256: "s1" }];
+      },
+      semantic: {
+        enabled: () => true,
+        search: async () => { relatedCalls += 1; return []; },
+      },
+    },
+    host: {
+      librarySearch: () => { hostCalls += 1; return { rows: [], queries: [] }; },
+      semanticRows: () => ({ rows: [] }),
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+
+  // 1. SF 2: text:cusum highlights "cusum" past char 96 instead of searching for literal "text:cusum".
+  await search(f, "text:cusum");
+  const mark = f.root.querySelector(".pxd-panel__row-snip mark");
+  assert.ok(mark, "text:cusum highlights matched OCR word");
+  assert.equal(mark.textContent.toLowerCase(), "cusum");
+
+  // chart -draft must not highlight "draft"
+  await search(f, "gamma -cusum");
+  const marks2 = [...f.root.querySelectorAll(".pxd-panel__row-snip mark")].map((m) => m.textContent.toLowerCase());
+  assert.ok(marks2.includes("gamma"));
+  assert.equal(marks2.includes("cusum"), false);
+
+  // 2. SF 3a: clicking a colour swatch while Related to: is active clears Related and searches by colour.
+  f.panel.findRelated({ query: "some note", label: "Note" });
+  await tick(10);
+  const relBefore = relatedCalls;
+  const redSwatch = f.root.querySelector('.pxd-panel__swatch[data-color="red"]');
+  f.stub.dispatch(redSwatch, "click");
+  await tick(10);
+  assert.equal(relatedCalls, relBefore, "swatch click does not re-run Related");
+  assert.equal(imgCalls.at(-1).text, "red", "swatch click searches pictures by colour");
+
+  // 3. SF 3b: with All types checked and empty search box, entering 3-8 in pagesInput searches parts and figures (not librarySearch).
+  q(f.root, ".pxd-panel__input").value = "";
+  const pagesInput = q(f.root, ".pxd-panel__pages");
+  pagesInput.value = "3-8";
+  const hostBefore = hostCalls;
+  const partsBefore = partsCalls.length;
+  await search(f, "");
+  assert.equal(hostCalls, hostBefore, "empty-box pages query skips librarySearch");
+  assert.equal(partsCalls.length, partsBefore + 1, "empty-box pages query calls searchParts");
+  assert.equal(partsCalls.at(-1).pages, "3-8");
+  assert.equal(imgCalls.at(-1).figures, true);
+  assert.equal(imgCalls.at(-1).images, false, "empty-box pages query does not dump all graph images");
+  assert.equal(imgCalls.at(-1).pages, "3-8");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 2, "renders part and figure rows for pages 3-8");
+});

@@ -91,6 +91,7 @@ export function createPanelGrid({
   toggleIcon,
   loadEncryptedThumb,
   releaseRowThumb,
+  getActiveRow = null,
   defaultWidth = 340,
 } = {}) {
   let pref = loadGridPref(doc);
@@ -194,7 +195,7 @@ export function createPanelGrid({
     rowEl.style.gridRowEnd = `span ${span}`;
     rowEl.classList.toggle(SQUARE_CLASS, !size);
     paintSmall(info);
-    if (!img || (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0)) {
+    if (!img || img.dataset?.encFailed === "1" || (img.hasAttribute?.("src") === true && img.complete === true && Number(img.naturalWidth) === 0)) {
       rowEl.classList.add(BROKEN_CLASS);
       rowEl.setAttribute("data-grid-name", info.label);
     }
@@ -339,7 +340,21 @@ export function createPanelGrid({
     saveGridPref(doc, pref);
     if (pref) enterGrid();
     else leaveGrid({ restore: true });
+    const active = typeof getActiveRow === "function" ? getActiveRow() : null;
+    if (active && results.contains?.(active)) {
+      try { active.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+    }
   };
+
+  const markBroken = (rowEl) => {
+    if (disposed || !rowEl) return;
+    const info = rowInfo.get(rowEl);
+    if (!info || !gridActive) return;
+    rowEl.classList.add(BROKEN_CLASS);
+    rowEl.setAttribute("data-grid-name", info.label);
+  };
+
+  const isTileDropped = (rowEl) => Boolean(activeTiles.get(rowEl)?.dropped);
 
   const click = (event) => {
     const t = event?.target;
@@ -415,6 +430,8 @@ export function createPanelGrid({
     addTile,
     noteOther,
     removeRow,
+    markBroken,
+    isTileDropped,
     toggle,
     click,
     relayout,

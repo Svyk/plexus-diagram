@@ -352,15 +352,28 @@ test("WO-9a Items 4 & 14: 20,000-row list prepares once, uses searchText, delays
   await f.pumpIdle(5, 15);
   assert.ok(fetches.length > 0, "enqueue fires after TYPING_PAUSE_MS");
 
-  // Keystroke 2 on the SAME cached 20,000-row list: prepares nothing and schedules NO new enqueue!
+  // Keystroke 2 on the SAME cached 20,000-row list: prepares nothing, enqueues nothing, and does no per-item toLowerCase/join!
   const urlGetsBefore = urlGets;
-  f.typeQuery("FallbackCaption");
-  scheduledMs.length = 0;
-  await tick(FILTER_DEBOUNCE_MS + 60);
+  const origLower = String.prototype.toLowerCase;
+  const origJoin = Array.prototype.join;
+  let lowerCalls = 0;
+  let joinCalls = 0;
+  String.prototype.toLowerCase = function (...args) { lowerCalls += 1; return origLower.apply(this, args); };
+  Array.prototype.join = function (...args) { joinCalls += 1; return origJoin.apply(this, args); };
+  try {
+    f.typeQuery("FallbackCaption");
+    scheduledMs.length = 0;
+    await tick(FILTER_DEBOUNCE_MS + 60);
+  } finally {
+    String.prototype.toLowerCase = origLower;
+    Array.prototype.join = origJoin;
+  }
   assert.equal(listCalls, 2, "cached 20k list reused");
   assert.equal(searchTextReads, 2, "second keystroke prepares nothing");
   assert.equal(urlGets, urlGetsBefore, "second keystroke does not rebuild feed items");
   assert.equal(scheduledMs.includes(TYPING_PAUSE_MS), false, "second keystroke enqueues nothing");
+  assert.ok(lowerCalls < 200, `20k-row second keystroke must not lowercase per item (got ${lowerCalls})`);
+  assert.ok(joinCalls < 200, `20k-row second keystroke must not join per item (got ${joinCalls})`);
   const hits2 = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
   assert.equal(hits2.length, 1, "fallback search without searchText still matches row 1");
 
@@ -826,6 +839,11 @@ test("WO-10a R11a + R1: board-view indexes parsed PDF figure stored as data: URL
   assert.equal(harness.embeddedImages.length, 1, "figure must be embedded by CLIP");
   const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
   assert.equal(vStore.has(figKey), true, "figure vector must be stored");
+  // SF 4: also verify the panel DOM actually renders the figure's data: URL crop inside the grid.
+  const panelList = f.view.root.querySelector(".pxd-panel__list");
+  assert.equal(panelList.classList.contains("pxd-panel__list--grid"), true, "figure search renders in grid mode");
+  const figThumb = f.view.root.querySelector(".pxd-panel__row--part .pxd-panel__thumb");
+  assert.equal(figThumb?.getAttribute("src"), pngDataUrl, "figure tile renders its data: URL crop");
 });
 
 test("WO-10a R11b + R6: cold start refreshes 'No matches' once background embedding finishes; keystroke abort keeps download progress", async (t) => {
@@ -1499,6 +1517,25 @@ test("WO-11c: closing the panel mid-read stops the old run; the next search read
   byAria("Has linked references").checked = true;
   await runTyped("pic", 250);
   assert.deepEqual(calls[1].uids.slice(0, 5), asked1.slice(0, 5), "next search reads from the start");
+  // SF 4: also verify queued runFilterBrowse stops when panel closes mid-slice.
+  const beforeBrowse = calls.length;
+  let closedBrowse = false;
+  const f3 = sliceFixture(t, {
+    count: 900,
+    onDetails: (n) => {
+      if (n === 1 && !closedBrowse) {
+        closedBrowse = true;
+        f3.f.click(f3.f.view.root.querySelector(".pxd-panel__close"));
+      }
+    },
+  });
+  const orphan3 = f3.f.view.root.querySelector(".pxd-panel__orphan-box");
+  orphan3.checked = true;
+  f3.f.dom.dispatch(orphan3, "change");
+  f3.f.dom.dispatch(orphan3, "change");
+  await tick(FILTER_DEBOUNCE_MS + 120);
+  assert.equal(f3.calls.length, 1, "queued runFilterBrowse aborts after first slice on panel close");
+  assert.equal(calls.length, beforeBrowse);
 });
 
 test("WO-12 Board: unread source enqueued first and compared on arrival; Like respects Not on any board", async (t) => {

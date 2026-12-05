@@ -777,3 +777,72 @@ test("a picture that already failed is marked broken when the grid is entered", 
   assert.equal(b.classList.contains(BROKEN_CLASS), false);
   assert.equal(c.classList.contains(BROKEN_CLASS), false);
 });
+
+test("WO-14 S6 (SF1): failed .enc decrypt shows broken name tile, restore skips dropped tiles, and grid toggle scrolls activeRow into view", async (t) => {
+  const encImg = { ...IMG_WIDE, key: "enc-1", uid: "u-enc1", url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fa.png.enc?alt=media", name: "SecretPlot" };
+  // 1. .enc thumbnail when canGetFile() is false marks broken tile in grid mode (not blank tile).
+  const f1 = setup({
+    types: ["image"],
+    host: { graphEncrypted: () => true, canGetFile: () => false },
+    on: { searchImages: async () => ({ images: [encImg], figures: [] }) },
+  });
+  t.after(f1.restore);
+  await search(f1, "SecretPlot");
+  const row1 = q(f1.results, ".pxd-panel__row--image");
+  assert.equal(row1.classList.contains(BROKEN_CLASS), true, "unavailable .enc shows fallback name tile");
+  assert.equal(row1.getAttribute("data-grid-name"), "SecretPlot");
+
+  // 2. .enc thumbnail when getFile resolves null marks broken tile asynchronously.
+  const f2 = setup({
+    types: ["image"],
+    host: { graphEncrypted: () => true, canGetFile: () => true, getFile: async () => null },
+    on: { searchImages: async () => ({ images: [encImg], figures: [] }) },
+  });
+  t.after(f2.restore);
+  await search(f2, "SecretPlot");
+  await new Promise((r) => setTimeout(r, 25));
+  const row2 = q(f2.results, ".pxd-panel__row--image");
+  assert.equal(row2.classList.contains(BROKEN_CLASS), true, "failed .enc decrypt shows fallback name tile");
+  assert.equal(row2.getAttribute("data-grid-name"), "SecretPlot");
+
+  // 3. restoreEncryptedThumbs skips tiles dropped by IntersectionObserver.
+  const { FakeIntersectionObserver, instances } = makeFakeIO();
+  const encImgA = { ...encImg, key: "enc-a", uid: "u-enca", url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fnear.png.enc?alt=media", name: "Near" };
+  const encImgB = { ...encImg, key: "enc-b", uid: "u-encb", url: "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Ffar.png.enc?alt=media", name: "Far" };
+  const f3 = setup({
+    types: ["image"],
+    io: FakeIntersectionObserver,
+    host: {
+      graphEncrypted: () => true,
+      canGetFile: () => true,
+      getFile: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+    },
+    on: { searchImages: async () => ({ images: [encImgA, encImgB], figures: [] }) },
+  });
+  t.after(f3.restore);
+  let seq3 = 0;
+  f3.stub.window.URL = {
+    createObjectURL: () => `blob:sf1-${seq3 += 1}`,
+    revokeObjectURL: () => {},
+  };
+  f3.panel.open("search");
+  await search(f3, "enc");
+  await new Promise((r) => setTimeout(r, 30));
+  const [rowA, rowB] = [...f3.results.querySelectorAll(".pxd-panel__row--image")];
+  instances.at(-1).trigger([{ target: rowB, isIntersecting: false }]);
+  const outlineBtn = [...f3.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "outline");
+  const searchBtn = [...f3.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "search");
+  f3.stub.dispatch(outlineBtn, "click");
+  assert.equal(rowA.querySelector(".pxd-panel__thumb").getAttribute("src"), null);
+  f3.stub.dispatch(searchBtn, "click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(rowA.querySelector(".pxd-panel__thumb").getAttribute("src"), "near tile restored on tab return");
+  assert.equal(rowB.querySelector(".pxd-panel__thumb").getAttribute("src"), null, "dropped far tile stays unloaded on tab return");
+
+  // 4. Toggling grid/list calls scrollIntoView({ block: 'nearest' }) on activeRow.
+  let scrolledArgs = null;
+  rowA.scrollIntoView = (arg) => { scrolledArgs = arg; };
+  f3.stub.dispatch(q(f3.root, ".pxd-panel__input"), "keydown", { key: "ArrowDown" });
+  f3.stub.dispatch(q(f3.root, ".pxd-panel__grid-btn"), "click");
+  assert.deepEqual(scrolledArgs, { block: "nearest" });
+});

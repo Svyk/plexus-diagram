@@ -737,19 +737,31 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const loadEncryptedThumb = (rowEl, img, rawUrl) => {
     img.dataset.encSrc = rawUrl;
     img.setAttribute("data-enc-src", rawUrl);
+    delete img.dataset.encFailed;
+    img.removeAttribute?.("data-enc-failed");
     img.style.visibility = "hidden";
+    const markFailed = () => {
+      img.dataset.encFailed = "1";
+      img.setAttribute?.("data-enc-failed", "1");
+      grid?.markBroken?.(rowEl);
+    };
     const apiUrl = urlApi();
-    if (!apiUrl) return;
+    if (!apiUrl) { markFailed(); return; }
     const gen = thumbGen;
     const entry = { url: rawUrl, img, objectUrl: "", disposed: false };
     rowThumbs.set(rowEl, entry);
     const isGone = () => entry.disposed || gen !== thumbGen || (rowEl.isConnected === false && root.isConnected !== false);
     const apply = (blob) => {
-      if (!blob || isGone()) return;
+      if (isGone()) return;
+      if (!blob) { markFailed(); return; }
       let objectUrl = "";
-      try { objectUrl = apiUrl.createObjectURL(blob); } catch { return; }
-      if (!objectUrl) return;
+      try { objectUrl = apiUrl.createObjectURL(blob); } catch { markFailed(); return; }
+      if (!objectUrl) { markFailed(); return; }
       if (isGone()) { revokeUrl(objectUrl); return; }
+      delete img.dataset.encFailed;
+      img.removeAttribute?.("data-enc-failed");
+      rowEl.classList.remove("pxd-panel__row--broken");
+      rowEl.removeAttribute?.("data-grid-name");
       entry.objectUrl = objectUrl;
       img.setAttribute("src", objectUrl);
       img.style.visibility = "";
@@ -760,7 +772,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       return;
     }
     const canDecrypt = host?.canGetFile?.() !== false && typeof host?.getFile === "function";
-    if (!canDecrypt) return;
+    if (!canDecrypt) { markFailed(); return; }
     thumbQueue.push({ url: rawUrl, isGone, apply });
     pumpThumbQueue();
   };
@@ -770,7 +782,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const rawUrl = img.dataset?.encSrc || img.getAttribute("data-enc-src") || "";
       if (!rawUrl || img.getAttribute("src")) continue;
       const rowEl = img.closest?.(".pxd-panel__row") || img.parentNode;
-      if (rowEl && !rowThumbs.has(rowEl)) loadEncryptedThumb(rowEl, img, rawUrl);
+      if (rowEl && !rowThumbs.has(rowEl) && !grid?.isTileDropped?.(rowEl)) loadEncryptedThumb(rowEl, img, rawUrl);
     }
   };
   grid = createPanelGrid({
@@ -781,6 +793,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     toggleIcon: gridIcon,
     loadEncryptedThumb,
     releaseRowThumb,
+    getActiveRow: () => activeRow,
     defaultWidth: PANEL_WIDTH_DEFAULT,
   });
 
@@ -837,7 +850,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         const badge = el("span", "pxd-panel__row-count", title, ` ×${card.count}`);
         badge.setAttribute("title", `In ${card.count} blocks`);
       }
-      if (card.snippet) paintSnippet(el("span", "pxd-panel__row-text pxd-panel__row-snip", col), partSnippet(card.snippet, input.value));
+      if (card.snippet) {
+        const q = splitImageQuery(input.value);
+        const snipNeedle = [...q.words, ...q.textOnly].join(" ");
+        paintSnippet(el("span", "pxd-panel__row-text pxd-panel__row-snip", col), partSnippet(card.snippet, snipNeedle));
+      }
       if (label) el("span", "pxd-panel__row-label pxd-panel__row-sub", col, label);
     } else {
       el("span", `pxd-panel__row-text pxd-panel__row-text--${kind || "page"}`, r, shown);
@@ -1437,8 +1454,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (like) { await runSimilar(id); return; }
     if (related) { await runRelated(id); return; }
     if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
+    const hasPages = Boolean(String(filter.pages || "").trim());
     // Browse lists pages by time or title only; "Most linked" and the like would need every page's numbers.
-    if (!libraryFilterActive(filter) && !metaFilterActive(filter) && BROWSE_SORTS.has(sort) && typeof host?.browse === "function") {
+    if (!libraryFilterActive(filter) && !metaFilterActive(filter) && !hasPages && BROWSE_SORTS.has(sort) && typeof host?.browse === "function") {
       let found = null;
       try { found = await Promise.resolve(host.browse(sort, LIMIT)); } catch { found = null; }
       if (id !== queryId) return;
@@ -1450,12 +1468,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     // Empty box + filters: the filters browse the graph themselves (filter-browse.js).
     if (wantsFilterBrowse(filter) && typeof host?.filterBrowse === "function") { await runFilterBrowse(id, filter, started, { refresh }); return; }
-    if (!libraryFilterActive(filter)) {
+    if (!libraryFilterActive(filter) && !hasPages) {
       clearResults();
       if (on.semantic && !semanticOn()) el("div", "pxd-panel__empty pxd-panel__hint", results, SEMANTIC_HINT);
       return;
     }
     let pack = null;
+    const libActive = libraryFilterActive(filter);
     const normFilter = normalizeLibraryFilter(filter);
     const metaActive = metaFilterActive(filter);
     const metaFilter = normalizeMetaFilter(filter);
@@ -1481,12 +1500,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         if (Array.isArray(got)) pdfHits = got;
       } catch { pdfHits = []; }
     }
-    const useImageSearch = wantImages && !pdfOnlyFilter;
+    const useImageSearch = wantImages && !pdfOnlyFilter && (libActive || !hasPages);
     const stripImageFromHost = wantImages;
     const hostTypes = stripImageFromHost ? ALL_TYPES.filter((t) => checked.has(t) && t !== "image") : filter.types;
     const hostFilter = { ...filter, text: otherNeedle, types: hostTypes };
     try {
-      if (textOnlyQuery || (stripImageFromHost && !hostFilter.types.length)) {
+      if (textOnlyQuery || (!libActive && hasPages) || (stripImageFromHost && !hostFilter.types.length)) {
         pack = { rows: [], queries: [] };
       } else if (typeof host?.librarySearch === "function") {
         pack = await Promise.resolve(host.librarySearch(hostFilter, browseLimit, { pdfMatch: on.pdfMatch, pdfList: on.pdfList, sort }));
@@ -1541,9 +1560,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (exclude.length) rows = rows.filter((r) => !cardExcluded(r, exclude));
     let parts = [];
     const figAllowed = !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
-    const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && otherNeedle ? textPartKinds : []));
+    const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && (otherNeedle || hasPages) ? textPartKinds : []));
     if (!textOnlyQuery && typeof on.searchParts === "function" && wantPdfBody
-      && (otherNeedle || kinds.length) && figAllowed) {
+      && (otherNeedle || kinds.length || hasPages) && figAllowed) {
       const t0 = Date.now();
       try { parts = (await Promise.resolve(on.searchParts({ text: otherNeedle, kinds, pages: filter.pages }, LIMIT))) || []; } catch { parts = []; }
       if (id !== queryId) return;
@@ -1553,7 +1572,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     let found = { images: [], figures: [] };
     const runImg = useImageSearch;
     const runFig = wantFigures && figAllowed;
-    if ((runImg || runFig) && (needle || filter.types.length || normFilter.tag || normFilter.days || filter.orphan === true || metaActive)) {
+    if ((runImg || runFig) && (needle || hasPages || filter.types.length || normFilter.tag || normFilter.days || filter.orphan === true || metaActive)) {
       const imgQuery = buildImageQuery({ text: needle, images: runImg, figures: runFig, pages: filter.pages }, normFilter, metaFilter, filter);
       const imgAc = typeof AbortController === "function" ? new AbortController() : null;
       imgMeaningAbort = imgAc;
@@ -1821,6 +1840,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (at >= 0) tokens.splice(at, 1); else tokens.push(name);
     input.value = tokens.join(" ");
     if (like) { like = null; paintLike(); }
+    if (related) { related = null; paintRelated(); }
     paintSwatches();
     searchNow();
   });
@@ -2585,7 +2605,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (!api.isOpen() || tab !== "search" || like || related) return;
       const filter = readFilter();
       const hasQuery = Boolean(String(input.value || "").trim());
-      if (!hasQuery && !wantsFilterBrowse(filter) && !libraryFilterActive(filter)) return;
+      const hasPages = Boolean(String(filter.pages || "").trim());
+      if (!hasQuery && !hasPages && !wantsFilterBrowse(filter) && !libraryFilterActive(filter)) return;
       if (kind) {
         const allOn = checked.size === ALL_TYPES.length;
         const wantFigures = typeof on.searchImages === "function" && checked.has("figure");

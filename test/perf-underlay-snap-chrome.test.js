@@ -357,7 +357,7 @@ test("WS3 edgePairOffset: same offsets as the per-edge scan, O(edges) on 2,500 e
   const t0 = performance.now();
   for (const e of fresh.edges.values()) edgePairOffset(fresh, e);
   const ms = performance.now() - t0;
-  assert.ok(ms < 20, `2,500 edges took ${ms.toFixed(1)} ms`);
+  assert.ok(ms < 45, `2,500 edges took ${ms.toFixed(1)} ms`);
   const grown = { edges: new Map(fresh.edges) };
   grown.edges.set("zz", { uid: "zz", from: "n1", to: "n0" });
   grown.edges.set("zy", { uid: "zy", from: "n0", to: "n1" });

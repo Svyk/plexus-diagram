@@ -11727,6 +11727,7 @@ function buildBoardView(onFail, {
   // Wall clock for one part of counts, and the most cover-index warm steps one count job waits for.
   const PDF_COUNT_MS = 4;
   const PDF_WARM_MAX = 4;
+  const PDF_WARM_JOB_MAX = 200;
   const pdfCountCache = new Map(); // pdf item uid -> last count read
   let pdfCountJob = null;
   const pdfCountQueue = new Set();
@@ -11749,20 +11750,41 @@ function buildBoardView(onFail, {
     if (pdfCountJob || !pdfCountQueue.size) return;
     pdfCountStats.jobs += 1;
     let warmSteps = 0;
+    let warmJob = null;
+    let warmDone = false;
     pdfCountJob = timers.bgRun((deadline) => {
       if (disposed) { pdfCountJob = null; pdfCountQueue.clear(); return true; }
-      // WS6: a count can be the read that builds the whole cover index (coverIndexNow, 165 ms in one part). When the
-      // host can build it in steps, this job takes one step a turn first; the counts then read the warm index.
-      // warmCoverIndexJob() returns true once the index is warm. A host that never says so is read after PDF_WARM_MAX.
-      if (warmSteps < PDF_WARM_MAX && typeof host?.warmCoverIndexJob === "function") {
-        let warm = true;
-        try { warm = host.warmCoverIndexJob() === true; } catch { warm = true; }
-        if (!warm) {
+      // WS5+WS6: a count can be the read that builds the whole cover index (coverIndexNow, 165 ms in one part). When
+      // the host can build it in steps, this job takes one step a turn first; the counts then read the warm index.
+      // Handles both { step() } job objects (WS5 roam.js) and boolean-returning warmers (stubs).
+      if (!warmDone && typeof host?.warmCoverIndexJob === "function") {
+        if (typeof host.coverIndexReady === "function" && host.coverIndexReady() === true) {
+          warmDone = true;
+        } else {
+          let warm = true;
+          let cap = PDF_WARM_MAX;
+          try {
+            if (warmJob) {
+              cap = PDF_WARM_JOB_MAX;
+              warm = warmJob.step() === true;
+            } else {
+              const res = host.warmCoverIndexJob();
+              if (res && typeof res.step === "function") {
+                warmJob = res;
+                cap = PDF_WARM_JOB_MAX;
+                warm = warmJob.step() === true;
+              } else {
+                warm = res === true;
+              }
+            }
+          } catch { warm = true; }
           warmSteps += 1;
-          pdfCountStats.parts += 1;
-          return false;
+          if (!warm && warmSteps < cap) {
+            pdfCountStats.parts += 1;
+            return false;
+          }
+          warmDone = true;
         }
-        warmSteps = PDF_WARM_MAX;
       }
       const t0 = perfNow();
       const b = board();

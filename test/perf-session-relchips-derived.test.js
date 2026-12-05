@@ -120,19 +120,21 @@ test("WS4: create, connect, delete and undo patch the board, and the patched boa
   }
 });
 
-test("WS4: a new card patches the board without building it (no ref lookups), a new section still builds", { timeout: 60000 }, async () => {
+test("WS4+WS7: a new card and a new section patch the board without building it (no ref lookups)", { timeout: 60000 }, async () => {
   const run = open(null);
   try {
     const before = run.session.structuralPatchHits();
     const made = await run.session.createCard({ x: 20000, y: 20000, string: "New" });
     await settle();
     assert.equal(run.lookups(), 0, "the ((outsideref)) card was not resolved again");
-    assert.ok(run.session.structuralPatchHits() > before);
+    const afterCard = run.session.structuralPatchHits();
+    assert.ok(afterCard > before);
     assert.equal(run.session.board.items.get(made)?.string, "New");
     run.reset();
     const section = await run.session.createSection({ rect: { x: 30000, y: 30000, w: 400, h: 300 }, title: "Far" });
     await settle();
-    assert.ok(run.lookups() > 0, "a section builds the board");
+    assert.equal(run.lookups(), 0, "WS7: a new section also patches without rebuilding the whole board");
+    assert.ok(run.session.structuralPatchHits() > afterCard);
     assert.equal(run.session.board.items.get(section)?.title, "Far");
   } finally {
     run.session.release?.();

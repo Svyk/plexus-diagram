@@ -324,15 +324,6 @@ function detach(idx, uid) {
   return hit;
 }
 
-function attach(parentNode, node, order) {
-  const kids = kidsOf(parentNode);
-  if (order === "first") kids.unshift(node);
-  else if (order === "last" || typeof order !== "number") kids.push(node);
-  else kids.splice(Math.max(0, Math.min(order, kids.length)), 0, node);
-  kids.forEach((k, i) => { k[ORD] = i; });
-  parentNode[KIDS] = kids;
-}
-
 function findChild(root, uid) {
   const stack = [root];
   while (stack.length) {
@@ -474,6 +465,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let emitted = null;
   let dropQueued = false;
   let rix = null;
+  // WS7: the objects of `raw` (blocks and children arrays) made since the last build. Only these are written in place;
+  // see the raw tree helpers.
+  let owned = new WeakSet();
+  // A tree from the host (open, echo, repull) replaces the model: always a private copy, since the host keeps its
+  // trees (split-watch seeds, cache entries) and writes some of them in place (patchTreeString).
+  const adoptRaw = (tree) => {
+    raw = tree;
+    rix = null;
+    owned = new WeakSet();
+  };
 
   const highlightWatches = new Map();
   // Props reads for highlight targets, dropped whenever a highlight watch fires. A plain ref never lands here.
@@ -689,10 +690,14 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }
     return kids;
   }
+  // WS7: raw is copy-on-write (see the raw tree helpers): once a board is built from it no block of it is written in
+  // place, so the tree itself is the snapshot. Unchanged subtrees stay the same object in both, and the compares below
+  // pass them on identity.
   function captureTree(node) {
-    return clone(node);
+    return node;
   }
   function sameLayoutTree(node, snap) {
+    if (node === snap) return Boolean(node);
     if (!node || !snap) return false;
     if ((node[UID] ?? null) !== (snap[UID] ?? null)) return false;
     if ((node[STR] ?? "") !== (snap[STR] ?? "")) return false;
@@ -773,6 +778,51 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     item.depth = depth;
     return item;
   }
+  // WS7: a section's own fields as buildBoard builds them, from its block with the children set aside (they are walked
+  // on their own) under a root with the board's props (section defaults). False when that cannot stand in for the full
+  // build: not a stored section (a heading section needs its children), no stored order or place, a bound lane.
+  function synthSection(child, parentUid, depth) {
+    if (readPlexus(child[PROPS])?.type !== "section" || typeof child[ORD] !== "number") return false;
+    let mini = null;
+    try {
+      mini = buildBoard({ [UID]: uid, [STR]: "", [PROPS]: raw?.[PROPS], [KIDS]: [{ ...child, [KIDS]: [] }] }, boardOptions());
+    } catch { return false; }
+    const item = mini?.items.get(child[UID]);
+    if (!item || item.type !== "section" || mini.items.size !== 1 || !item.hasLayout) return false;
+    if (item.look === "lane" && item.laneAttr) return false;
+    item.parentUid = parentUid;
+    item.depth = depth;
+    return item;
+  }
+  // buildBoard's autoPlace (src/model/board.js), run again over a sibling list the patch changed: blocks with no stored
+  // x/y go in columns of AUTO_ROWS to the right of their placed siblings, in sibling order. A loose item that lands
+  // elsewhere is replaced by a copy. test/perf-wave2-session.test.js holds the result equal to buildBoard.
+  const AUTO_GAP = 40;
+  const AUTO_OFFSET = 48;
+  const AUTO_ROWS = 4;
+  function placeLoose(siblings, items) {
+    let box = null;
+    for (const s of siblings) if (s.hasLayout) box = box ? unionRect(box, s) : { x: s.x, y: s.y, w: s.w, h: s.h };
+    const startX = box ? box.x + box.w + AUTO_OFFSET : 0;
+    const startY = box ? box.y : 0;
+    let colX = startX;
+    let colW = 0;
+    let y = startY;
+    let n = 0;
+    for (let i = 0; i < siblings.length; i += 1) {
+      const item = siblings[i];
+      if (item.hasLayout) continue;
+      if (n > 0 && n % AUTO_ROWS === 0) { colX += colW + AUTO_GAP; colW = 0; y = startY; }
+      if (item.x !== colX || item.y !== y) {
+        const copy = { ...item, x: colX, y };
+        siblings[i] = copy;
+        items.set(copy.uid, copy);
+      }
+      y += item.h + AUTO_GAP;
+      colW = Math.max(colW, item.w);
+      n += 1;
+    }
+  }
   // An item whose block is unchanged but for its layout and order: the same object when nothing it shows moved.
   function reuseItem(prev, child, index, members) {
     const layout = normalizeItemLayout(readPlexus(child[PROPS]));
@@ -839,11 +889,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }
     return edges;
   }
-  // A publish whose tree differs from the last build only in cards and text blocks (made, deleted, edited, moved
-  // within their parent, reordered) and in connections: the unchanged items are kept, each changed one is built
-  // alone, and the connections are read again when an item came or went. Anything else (a section made, deleted or
-  // retitled, a block moved to another parent, the board block or a container changed, an auto-placed card among
-  // changed siblings, a bound lane) builds the whole board. The result equals buildBoard(raw).
+  // A publish whose tree differs from the last build only in items (made, deleted, edited, moved within their parent,
+  // reordered; a section's header alone, WS7) and in connections: the unchanged items are kept, each changed one is
+  // built alone, auto-placed siblings are placed again, and the connections are read again when an item came or went.
+  // Anything else (a block moved to another parent, the board block or a container changed, a heading section or a
+  // card turned section, a bound lane) builds the whole board. The result equals buildBoard(raw).
   function structuralPatch() {
     const snap = treeId;
     const top = builtTop;
@@ -904,12 +954,20 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (!old || prev.parentUid !== parentUid || prev.depth !== depth) return null;
           if (prev.laneView !== undefined || prev.laneMark !== undefined) return null;
           if (prev.type === "section") {
-            if (!sameSubtree(child, old, true, false)) return null;
-            items.set(cuid, prev);
+            // WS7: a retitled, recoloured, folded or restyled section builds its header alone; its members are
+            // walked as before, so the unchanged ones are kept.
+            let head = prev;
+            if (!sameSubtree(child, old, true, false)) {
+              head = synthSection(child, parentUid, depth);
+              if (!head || head.hasLayout !== prev.hasLayout) return null;
+              changed = true;
+              rebuilt += 1;
+            }
+            items.set(cuid, head);
             preorder.push(cuid);
             const members = walk(orderedKids(child), orderedKids(old), cuid, depth + 1);
             if (!members) return null;
-            item = reuseItem(prev, child, siblings.length, members);
+            item = head === prev ? reuseItem(prev, child, siblings.length, members) : { ...head, members: members.map((m) => m.uid) };
             if (!item) return null;
             items.set(cuid, item);
           } else if (sameSubtree(child, old, true, true)) {
@@ -925,9 +983,22 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (item !== prev && (item.x !== prev.x || item.y !== prev.y || item.w !== prev.w || item.h !== prev.h || item.order !== prev.order)) changed = true;
         } else {
           if (old && sameSubtree(child, old, true, true)) continue;
-          item = synthItem(child, parentUid, depth);
-          if (item === false) return null;
-          if (!item) continue;
+          if (readPlexus(child[PROPS])?.type === "section") {
+            // WS7: a new section, its header alone, then its blocks. A block that was an item anywhere else fails
+            // in that walk (a move to another parent builds the whole board).
+            item = synthSection(child, parentUid, depth);
+            if (!item) return null;
+            items.set(cuid, item);
+            preorder.push(cuid);
+            const members = walk(orderedKids(child), old ? orderedKids(old) : NO_KIDS, cuid, depth + 1);
+            if (!members) return null;
+            item = { ...item, members: members.map((m) => m.uid) };
+            items.set(cuid, item);
+          } else {
+            item = synthItem(child, parentUid, depth);
+            if (item === false) return null;
+            if (!item) continue;
+          }
           changed = true;
           membership = true;
           rebuilt += 1;
@@ -946,7 +1017,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         changed = true;
         membership = true;
       }
-      if (changed && loose) return null;
+      // WS7: blocks with no stored place sit where buildBoard's autoPlace puts them, after the placed siblings.
+      if (changed && loose) placeLoose(siblings, items);
       return siblings;
     };
     const rootItems = walk(boardKids, oldKids, uid, 0);
@@ -1016,7 +1088,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   });
 
   const rebuild = () => {
-    rix = null;
+    // The index stays: every write keeps it in step (raw tree helpers), and a tree from the host resets it (adoptRaw).
     const flags = notedSpeedFlags();
     const flagOn = flags.layoutPatch !== false;
     const structOn = flagOn && flags.fastStructuralPatch !== false;
@@ -1045,6 +1117,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       // A board built without a fresh copy has none: a copy of an older tree must never be matched against it.
       treeId = flagOn && raw && board && (layoutArmed || !booted || structOn) ? captureTree(raw) : null;
     }
+    // The board (and treeId) now share every block of raw: the next write copies its path again.
+    owned = new WeakSet();
     booted = true;
     annotateLanes(board);
     lanesBound = false;
@@ -1226,29 +1300,146 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     });
     return at >= 0 ? at : "last";
   };
+  // WS7: copy-on-write. A block the board (or treeId) may share is never written in place: a write copies the blocks
+  // on the path from the board root down to the block it changes, with their children arrays, and every other subtree
+  // stays the same object in raw and in treeId. Objects made since the last build are in `owned` and are written in
+  // place, so a transaction of many writes copies each path once. The index follows each copy, so no write walks the
+  // whole tree. Nothing outside this section writes a block of raw.
+  const ownCopy = (node) => {
+    const copy = { ...node };
+    owned.add(copy);
+    return copy;
+  };
+  // The children array of a writable block, itself writable.
+  const ownKids = (node) => {
+    const kids = node[KIDS];
+    if (Array.isArray(kids) && owned.has(kids)) return kids;
+    const next = Array.isArray(kids) ? kids.slice() : [];
+    owned.add(next);
+    node[KIDS] = next;
+    return next;
+  };
+  // `copy` took the place of `old` under `parent`: its entry, and its children's parent.
+  const reindex = (copy, parent, old) => {
+    if (!rix) return;
+    rix.set(copy[UID], { node: copy, parent });
+    const kids = copy[KIDS];
+    if (!Array.isArray(kids)) return;
+    for (const k of kids) {
+      const hit = k ? rix.get(k[UID]) : null;
+      if (hit && hit.node === k && hit.parent === old) rix.set(k[UID], { node: k, parent: copy });
+    }
+  };
+  const indexSubtree = (node, parent) => {
+    if (!rix || !node) return;
+    rix.set(node[UID], { node, parent });
+    for (const k of node[KIDS] ?? []) indexSubtree(k, node);
+  };
+  const unindex = (node) => {
+    if (!rix || !node) return;
+    const hit = rix.get(node[UID]);
+    if (hit && hit.node === node) rix.delete(node[UID]);
+    for (const k of node[KIDS] ?? []) unindex(k);
+  };
+  // The block `id` of raw, writable: null when raw does not hold it.
+  function rawWrite(id) {
+    if (!raw) return null;
+    const idx = ix();
+    if (id === uid) {
+      if (!owned.has(raw)) {
+        const old = raw;
+        raw = ownCopy(old);
+        reindex(raw, null, old);
+      }
+      return raw;
+    }
+    const hit = idx.get(id);
+    if (!hit) return null;
+    const chain = [];
+    let cur = hit.node;
+    for (let guard = idx.size + 1; cur && cur !== raw && guard > 0; guard -= 1) {
+      chain.push(cur);
+      cur = idx.get(cur[UID])?.parent ?? null;
+    }
+    if (cur !== raw) return null;
+    let parent = rawWrite(uid);
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      let node = chain[i];
+      if (!owned.has(node)) {
+        const kids = ownKids(parent);
+        const at = kids.indexOf(node);
+        if (at < 0) return null;
+        const copy = ownCopy(node);
+        kids[at] = copy;
+        reindex(copy, parent, node);
+        node = copy;
+      }
+      parent = node;
+    }
+    return parent;
+  }
+  // attach() on a writable parent: siblings whose order changes are copied first. Returns the block as placed.
+  function rawAttach(parent, node, order) {
+    const kids = kidsOf(parent);
+    if (order === "first") kids.unshift(node);
+    else if (order === "last" || typeof order !== "number") kids.push(node);
+    else kids.splice(Math.max(0, Math.min(order, kids.length)), 0, node);
+    let placed = node;
+    for (let i = 0; i < kids.length; i += 1) {
+      let k = kids[i];
+      if (k[ORD] === i) continue;
+      if (!owned.has(k)) {
+        const copy = ownCopy(k);
+        kids[i] = copy;
+        if (k === node) placed = copy;
+        else reindex(copy, parent, k);
+        k = copy;
+      }
+      k[ORD] = i;
+    }
+    owned.add(kids);
+    parent[KIDS] = kids;
+    reindex(placed, parent, node);
+    return placed;
+  }
+  // detach() for raw: the block leaves its parent's children (siblings keep their order numbers) and is returned.
+  function rawDetach(id) {
+    const hit = ix().get(id);
+    if (!hit?.parent) return null;
+    const parent = rawWrite(hit.parent === raw ? uid : hit.parent[UID]);
+    if (!parent) return null;
+    const node = rix.get(id)?.node ?? hit.node;
+    const kids = ownKids(parent);
+    const at = kids.indexOf(node);
+    if (at >= 0) kids.splice(at, 1);
+    rix.set(id, { node, parent: null });
+    return node;
+  }
   const rawInsert = (parentUid, node, order) => {
-    const parent = rawNode(parentUid);
+    const parent = rawWrite(parentUid);
     if (!parent) return;
-    attach(parent, node, order);
-    rix = null;
+    const placed = rawAttach(parent, node, order);
+    for (const k of placed[KIDS] ?? []) indexSubtree(k, placed);
   };
   const rawMove = (id, parentUid, order) => {
-    const hit = ix().get(id);
-    if (!hit?.parent) return;
-    detach(ix(), id);
-    rix = null;
-    const parent = rawNode(parentUid);
-    if (parent) attach(parent, hit.node, order);
-    rix = null;
+    const node = rawDetach(id);
+    if (!node) return;
+    const parent = rawWrite(parentUid);
+    if (parent) rawAttach(parent, node, order);
+    else unindex(node);
   };
-  const rawDelete = (id) => { detach(ix(), id); rix = null; };
+  const rawDelete = (id) => { unindex(rawDetach(id)); };
   const rawProps = (id, plexus) => {
-    const node = rawNode(id);
+    const node = rawWrite(id);
     if (node) node[PROPS] = mergePropsForWrite(node[PROPS], plexus);
   };
   const rawString = (id, string) => {
-    const node = rawNode(id);
+    const node = rawWrite(id);
     if (node) node[STR] = string;
+  };
+  const rawOpen = (id, open) => {
+    const node = rawWrite(id);
+    if (node) node[OPEN] = open;
   };
 
   // An edge that was on the board and then vanished takes the edges that used it as an
@@ -1406,7 +1597,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // A watch snapshot still waiting for its frame was taken before this read: applied after it, it would put back
     // what an undo just took away (the cards of an undone Place all came back until Roam's next echo).
     latest = null;
-    raw = clone(fresh);
+    adoptRaw(clone(fresh));
     propsCache.clear();
     structFresh = true;
     publish();
@@ -1530,11 +1721,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   const flush = () => {
     scheduled = false;
     if (destroyed || pausedHolds >= holders || !latest) return;
+    // The host's tree is copied: the split watch keeps its seeds and patches strings in place, and rebase writes the
+    // copy. Our own writes never touch it after that (copy-on-write).
     const incoming = clone(latest);
     latest = null;
     const prev = raw;
-    raw = rebase(incoming);
-    rix = null;
+    adoptRaw(rebase(incoming));
     const typed = editingUid ? typingFlush(prev, raw, editingUid) : null;
     if (typed) {
       if (typed.dirty) {
@@ -1579,8 +1771,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!item || !canPatchString(item, string)) return;
         if (item.string === string) return;
         writeItemString(item, string);
-        const node = ix().get(itemUid)?.node;
-        if (node) node[STR] = string;
+        rawString(itemUid, string);
         noteLocalEdit();
         emit("change", { structural: false, dirty: new Set([itemUid]) });
       });
@@ -1869,7 +2060,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }
     if (collapseOutline() && raw?.[OPEN] !== false) {
       ops.push({ op: "open", uid, open: false });
-      raw[OPEN] = false;
+      rawOpen(uid, false);
     }
   }
 
@@ -2048,6 +2239,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const node = { [UID]: newUid, [STR]: string, [ORD]: 0, [KIDS]: [] };
         if (plexus) node[PROPS] = { plexus: plainKeys(plexus) };
         if (open !== undefined) node[OPEN] = open;
+        owned.add(node);
+        owned.add(node[KIDS]);
         rawInsert(parent, node, ord);
         ops.push({ op: "create", uid: newUid, parent, order: ord, string, props: plexus ? { plexus } : undefined, open });
         return newUid;
@@ -2075,10 +2268,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         ops.push({ op: "string", uid: id, string });
       },
       open(id, value) {
-        const node = rawNode(id);
-        if (!node) return;
+        if (!rawNode(id)) return;
         const next = value !== false;
-        node[OPEN] = next;
+        rawOpen(id, next);
         ops.push({ op: "open", uid: id, open: next });
       },
       // A page outside the board. Nothing in the board tree changes.
@@ -3963,7 +4155,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if ((node[OPEN] !== false) === open) continue;
         ops.push({ op: "open", uid: id, open });
         back.push({ op: "open", uid: id, open: !open });
-        node[OPEN] = open;
+        rawOpen(id, open);
       }
       if (!ops.length) return none;
       const custom = {
@@ -3983,7 +4175,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!node) return Promise.resolve(false);
       const next = open !== false;
       if ((node[OPEN] !== false) === next) return Promise.resolve(false);
-      node[OPEN] = next;
+      rawOpen(id, next);
       const stamp = stampList();
       publish();
       const write = async () => {

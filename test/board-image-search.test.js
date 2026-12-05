@@ -1917,7 +1917,7 @@ test("WO-14 S2 (MF2.1 + SF3c): cold-start colour search and empty-box filter bro
     settings: { "image-vectors": false, "image-index-colors": true },
     hostOverrides: {
       listImageBlocks: () => [{ uid: "u-red", url: redUrl, string: `![Pic](${redUrl})`, name: "Pic", pageTitle: "P", edited: Date.now() }],
-      imageBlockDetails: async () => ({ meta: new Map(), onBoard: new Set() }),
+      imageBlockDetails: () => ({ meta: new Map(), onBoard: new Set() }),
     },
   });
   t.after(() => f.restore());
@@ -1953,7 +1953,7 @@ test("WO-14 S2 (MF2.1 + SF3c): cold-start colour search and empty-box filter bro
     hostOverrides: {
       listImageBlocks: () => [{ uid: "u-red2", url: redUrl2, string: `![Pic2](${redUrl2})`, name: "Pic2", pageTitle: "P", edited: Date.now() }],
       filterBrowse: () => ({ rows: [], queries: [] }),
-      imageBlockDetails: async () => ({ meta: new Map(), onBoard: new Set() }),
+      imageBlockDetails: () => ({ meta: new Map(), onBoard: new Set() }),
     },
   });
   t.after(() => f2.restore());
@@ -1976,4 +1976,180 @@ test("WO-14 S2 (MF2.1 + SF3c): cold-start colour search and empty-box filter bro
   await tick(360);
   const refreshedRow = f2.view.root.querySelector(".pxd-panel__row--image");
   assert.ok(refreshedRow.querySelectorAll(".pxd-panel__dot").length >= 1, "empty-box filter browse refreshes with colour dots after indexing");
+});
+
+test("WO-14 S3 (MF4 + MF5): failed detail slice retries without returning orphans, queued browse aborts on close, Not on any board + tag/days checks all holding blocks, and filters hide figures", async (t) => {
+  const now = Date.now();
+  const oldTime = now - 30 * 24 * 60 * 60 * 1000;
+  const sharedUrl = "https://s3.test/shared.png";
+  const soloUrl = "https://s3.test/solo.png";
+
+  // 1. MF 4.1: throwing once from host.imageBlockDetails under Not on any board returns 0 rows and retries next search.
+  let throwOnce = true;
+  const detailCalls = [];
+  const f1 = makeBoardFixture({
+    idb: fakeIDB(),
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: (_q, opts) => {
+        if (opts?.tag === "inbox" || (opts?.days && opts.days <= 7)) {
+          return [
+            { uid: "u-note", url: sharedUrl, string: `![Shared](${sharedUrl}) #inbox`, name: "Shared", pageTitle: "Notes", edited: now, count: 1, blocks: [{ uid: "u-note", string: `![Shared](${sharedUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Shared", named: true }] },
+            { uid: "u-solo", url: soloUrl, string: `![Solo](${soloUrl}) #inbox`, name: "Solo", pageTitle: "Notes", edited: now, count: 1, blocks: [{ uid: "u-solo", string: `![Solo](${soloUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Solo", named: true }] },
+          ];
+        }
+        return [
+          {
+            uid: "u-note", url: sharedUrl, string: `![Shared](${sharedUrl}) #inbox`, name: "Shared", pageTitle: "Notes", edited: now, count: 2,
+            blocks: [
+              { uid: "u-note", string: `![Shared](${sharedUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Shared", named: true },
+              { uid: "u-board", string: `![Shared](${sharedUrl})`, pageTitle: "BoardPage", edited: oldTime, name: "Shared", named: true },
+            ],
+          },
+          { uid: "u-solo", url: soloUrl, string: `![Solo](${soloUrl}) #inbox`, name: "Solo", pageTitle: "Notes", edited: now, count: 1, blocks: [{ uid: "u-solo", string: `![Solo](${soloUrl}) #inbox`, pageTitle: "Notes", edited: now, name: "Solo", named: true }] },
+        ];
+      },
+      imageBlockDetails: (uids, opts) => {
+        detailCalls.push({ uids: [...uids], opts });
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error("transient Roam pull error");
+        }
+        const onBoard = new Set();
+        if (uids.includes("u-board")) onBoard.add("u-board");
+        return { meta: new Map(), onBoard };
+      },
+    },
+  });
+  t.after(() => f1.restore());
+  f1.openSearch();
+  const hideAll1 = f1.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll1) f1.click(hideAll1);
+  const imgBox1 = [...f1.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox1.checked = true;
+  f1.dom.dispatch(imgBox1, "change");
+  const orphan1 = f1.view.root.querySelector(".pxd-panel__orphan-box");
+  orphan1.checked = true;
+  f1.dom.dispatch(orphan1, "change");
+  f1.typeQuery("Shared");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  // First search failed slice -> must return 0 rows, NOT list u-board as orphan!
+  assert.equal(f1.view.root.querySelectorAll(".pxd-panel__row--image").length, 0, "failed detail slice produces no list");
+  assert.equal(detailCalls.length, 1);
+
+  // Next search retries the failed uids -> finds u-board is on a board, returns only u-solo!
+  f1.typeQuery("S");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(detailCalls.length, 2, "next search retries failed slice uids");
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-solo))"]);
+
+  // 2. MF 5.1: Not on any board + #tag (and Edited days) checks u-board from full list and excludes sharedUrl.
+  const tagInput = f1.view.root.querySelector(".pxd-panel__tag");
+  tagInput.value = "inbox";
+  f1.dom.dispatch(tagInput, "input");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-solo))"], "Not on any board + #tag excludes picture whose other block is on a board");
+
+  tagInput.value = "";
+  f1.dom.dispatch(tagInput, "input");
+  const daysInput = f1.view.root.querySelector(".pxd-panel__days");
+  daysInput.value = "7";
+  f1.dom.dispatch(daysInput, "input");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.deepEqual([...f1.view.root.querySelectorAll(".pxd-panel__row--image")].map((r) => r.dataset.string), ["((u-solo))"], "Not on any board + Edited days excludes picture whose older block is on a board");
+
+  // 3. MF 4.3: two queued empty-box Not on any board filter browses on >400 pictures stop on panel.close() during slice 1.
+  const many = Array.from({ length: 850 }, (_, i) => ({
+    uid: `u-${i}`, url: `https://many.test/${i}.png`, string: `![P${i}](https://many.test/${i}.png)`, name: `P${i}`, pageTitle: "P", edited: now - i, count: 1,
+  }));
+  let sliceCount = 0;
+  let closeOnSlice = false;
+  const f2 = makeBoardFixture({
+    idb: fakeIDB(),
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: () => many,
+      filterBrowse: () => ({ rows: [], queries: [] }),
+      imageBlockDetails: (uids) => {
+        sliceCount += 1;
+        if (closeOnSlice && sliceCount === 1) {
+          f2.view.root.querySelector(".pxd-panel__close")?.click?.();
+        }
+        return { meta: new Map(), onBoard: new Set() };
+      },
+    },
+  });
+  t.after(() => f2.restore());
+  f2.openSearch();
+  const hideAll2 = f2.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll2) f2.click(hideAll2);
+  const imgBox2 = [...f2.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox2.checked = true;
+  f2.dom.dispatch(imgBox2, "change");
+  await tick(FILTER_DEBOUNCE_MS + 20);
+  closeOnSlice = true;
+  sliceCount = 0;
+  const orphan2 = f2.view.root.querySelector(".pxd-panel__orphan-box");
+  orphan2.checked = true;
+  f2.dom.dispatch(orphan2, "change");
+  // Queue a second empty-box filter browse before slice 1 yields.
+  f2.dom.dispatch(orphan2, "change");
+  await tick(FILTER_DEBOUNCE_MS + 120);
+  assert.equal(sliceCount, 1, "closing panel mid-slice-1 stops both the active and queued runFilterBrowse runs");
+
+  // 4. MF 5.2: Parsed PDFs only keeps figures in panel; direct searchImageCards with figures: true hides figures on any non-parsed filter.
+  const idb3 = fakeIDB();
+  const sha = "c".repeat(64);
+  const parseStore = createParseStore({ indexedDB: idb3 });
+  await parseStore.putParse({
+    sha256: sha,
+    url: "https://pdf.test/s3.pdf",
+    title: "S3 Paper",
+    engine: "builtin",
+    parseRev: PARSE_REV,
+    options: { ocr: "none", formula: false, tables: "builtin" },
+    pageCount: 2,
+    pages: [{ page: 1 }, { page: 2 }],
+    order: ["c1"],
+    blocks: { c1: { id: "c1", type: "figure", page: 2, text: "Figure 2: chart" } },
+  });
+  await parseStore.indexUrl("https://pdf.test/s3.pdf", { sha256: sha, pageCount: 2 });
+  const f3 = makeBoardFixture({
+    idb: idb3,
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listPdfBlocks: () => [{ uid: "pdf-s3", url: "https://pdf.test/s3.pdf", string: "{{[[pdf]]: https://pdf.test/s3.pdf}}" }],
+      listImageBlocks: () => [{ uid: "u-img", url: "https://s3.test/chart.png", string: "![chart](https://s3.test/chart.png)", name: "chart", pageTitle: "Other" }],
+      filterBrowse: () => ({ rows: [], queries: [] }),
+    },
+  });
+  t.after(() => f3.restore());
+  f3.openSearch();
+  const hideAll3 = f3.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll3) f3.click(hideAll3);
+  for (const b of [...f3.view.root.querySelectorAll(".pxd-panel__type-box")]) {
+    if (b.dataset.type === "image" || b.dataset.type === "figure") {
+      b.checked = true;
+      f3.dom.dispatch(b, "change");
+    }
+  }
+  f3.click(f3.view.root.querySelector(".pxd-panel__more-btn"));
+  const parsed3 = [...f3.view.root.querySelectorAll("input")].find((n) => n.getAttribute("aria-label") === "Parsed PDFs only");
+  parsed3.checked = true;
+  f3.dom.dispatch(parsed3, "change");
+  f3.typeQuery("chart");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const figRows3 = [...f3.view.root.querySelectorAll(".pxd-panel__row--part")];
+  assert.equal(figRows3.length, 1, "Parsed PDFs only returns parsed PDF figures");
+  assert.equal(
+    [...f3.view.root.querySelectorAll(".pxd-panel__row--image")].filter((r) => !r.classList.contains("pxd-panel__row--part")).length,
+    0,
+    "Parsed PDFs only drops graph images",
+  );
+  // Adding Under page hides figures.
+  const under3 = f3.view.root.querySelector(".pxd-panel__more-under");
+  under3.value = "Other";
+  f3.dom.dispatch(under3, "change");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(f3.view.root.querySelectorAll(".pxd-panel__row--part").length, 0, "Under page hides figures");
 });

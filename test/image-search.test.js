@@ -283,6 +283,11 @@ test("WO-11 filterImageItems: multi-block narrowing, Not on any board, On this b
   // Not on any board drops shared when ANY holding block (even u-old) is on a board.
   const orphans = filterImageItems([shared, solo], { orphan: true }, { onBoardSet: new Set(["u-old"]) });
   assert.deepEqual(orphans.map((r) => r.uid), ["u-solo"]);
+  // No on-board answer under Not on any board returns nothing (never unfiltered rows).
+  assert.deepEqual(filterImageItems([shared, solo], { orphan: true }, { onBoardSet: null }), []);
+  // allBlocks lets Not on any board check all holding blocks even when item.blocks is narrowed by tag/days.
+  const narrowed = { ...shared, blocks: [shared.blocks[1]], allBlocks: shared.blocks };
+  assert.deepEqual(filterImageItems([narrowed, solo], { orphan: true }, { onBoardSet: new Set(["u-old"]) }).map((r) => r.uid), ["u-solo"]);
 
   // On this board matches a holding block uid OR a board card displaying the same URL.
   const onBoardByUid = filterImageItems([shared, solo], { thisBoard: true }, { boardUids: new Set(["u-old"]), boardUrls: new Set() });

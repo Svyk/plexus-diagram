@@ -1371,19 +1371,21 @@ test("WO-11 Item 1: Not on any board, Under page, Created by, Has linked referen
   assertPictureRow("orphan + under empty box");
   assert.ok(!browseCalls.at(-1).types.includes("image"));
 
-  // Parsed PDFs only and Has highlights: no picture rows, searchImages skipped for graph images.
+  // Parsed PDFs only keeps figures (dropping graph images); Has highlights hides both graph images and figures.
   orphanBox.checked = false;
   underInput.value = "";
   parsedBox.checked = true;
   const beforeParsed = imgCalls.length;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeParsed, "Parsed PDFs only must not call searchImages");
-  assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 0);
+  assert.equal(imgCalls.length, beforeParsed + 1, "Parsed PDFs only calls searchImages for figures only");
+  assert.deepEqual(imgCalls.at(-1), { text: "chart", images: false, figures: true, pages: "", parsed: true });
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1, "Parsed PDFs only renders figure row");
   parsedBox.checked = false;
 
+  const beforeHighlights = imgCalls.length;
   highlightsBox.checked = true;
   await search(f, "chart");
-  assert.equal(imgCalls.length, beforeParsed, "Has highlights must not call searchImages");
+  assert.equal(imgCalls.length, beforeHighlights, "Has highlights must not call searchImages");
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 0);
 });
 
@@ -1682,4 +1684,53 @@ test("WO-14 S2 (MF3): leaving Search cancels timers/decrypts so Boards loads and
   resolveEncSearch();
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(created.length, 1, "in-flight encrypted search does not allocate blob URLs on hidden tab");
+});
+
+test("WO-14 S3 (MF4.3 + MF5.2): runFilterBrowse passes AbortSignal, Parsed PDFs only keeps figures (empty box, words, pages, colours) while other filters hide figures", async (t) => {
+  const calls = [];
+  const f = setup({
+    types: ["image", "figure"],
+    on: {
+      searchImages: async (query, limit, opts) => {
+        calls.push({ query, signal: opts?.signal || null });
+        return {
+          images: query.images ? [{ ...IMG, key: "u1", url: "https://x.test/pic.png", name: "pic" }] : [],
+          figures: query.figures ? [{ ...FIG, key: "f1" }] : [],
+        };
+      },
+    },
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      filterBrowse: () => ({ rows: [], queries: [] }),
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+  f.stub.dispatch(q(f.root, ".pxd-panel__more-btn"), "click");
+  const byAria = (label) => [...f.root.querySelectorAll("input, select")].find((n) => n.getAttribute("aria-label") === label);
+  const parsedBox = byAria("Parsed PDFs only");
+  const orphanBox = q(f.root, ".pxd-panel__orphan-box");
+  const pagesInput = q(f.root, ".pxd-panel__pages");
+
+  // 1. Empty-box Parsed PDFs only keeps figures, drops graph images, and passes an AbortSignal.
+  parsedBox.checked = true;
+  await search(f, "");
+  assert.equal(calls.at(-1).query.images, false);
+  assert.equal(calls.at(-1).query.figures, true);
+  assert.equal(calls.at(-1).query.parsed, true);
+  assert.ok(calls.at(-1).signal && typeof calls.at(-1).signal.aborted === "boolean", "runFilterBrowse passes AbortSignal");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1);
+
+  // 2. Parsed PDFs only combined with typed words, pages and colour word keeps figures.
+  pagesInput.value = "1-5";
+  await search(f, "blue revenue");
+  assert.deepEqual(calls.at(-1).query, { text: "blue revenue", images: false, figures: true, pages: "1-5", parsed: true });
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 1);
+
+  // 3. Adding Not on any board alongside Parsed PDFs only hides figures.
+  orphanBox.checked = true;
+  const beforeOrphan = calls.length;
+  await search(f, "revenue");
+  assert.equal(calls.length, beforeOrphan, "non-parsed filter alongside Parsed PDFs only suppresses searchImages");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 0);
 });

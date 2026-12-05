@@ -1121,7 +1121,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const pdfOnlyFilter = metaFilter.parsed || metaFilter.highlights;
     const exclude = splitImageQuery(filter.text).exclude;
     const runImg = wantImages && !pdfOnlyFilter;
-    const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
     const base = {
       like: like.source !== undefined ? like.source : like.key,
       images: runImg,
@@ -1223,8 +1223,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (metaFilter.children) out.children = true;
     if (metaFilter.under) out.under = metaFilter.under;
     if (metaFilter.thisBoard) out.thisBoard = true;
+    if (metaFilter.parsed) out.parsed = true;
+    if (metaFilter.highlights) out.highlights = true;
     return out;
   };
+  const nonParsedMetaActive = (metaFilter) => Boolean(
+    metaFilter.createdBy || metaFilter.editedBy || metaFilter.refs || metaFilter.children
+    || metaFilter.under || metaFilter.thisBoard || metaFilter.highlights
+  );
   const semanticRowsFor = (raw, filter, parsedUrls = null, exclude = null) => {
     try {
       const rows = host?.semanticRows?.(raw, filter, LIMIT, { sort, parsedUrls, pdfList: typeof on.pdfList === "function" ? on.pdfList : null })?.rows || [];
@@ -1534,9 +1540,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     if (exclude.length) rows = rows.filter((r) => !cardExcluded(r, exclude));
     let parts = [];
+    const figAllowed = !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
     const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && otherNeedle ? textPartKinds : []));
     if (!textOnlyQuery && typeof on.searchParts === "function" && wantPdfBody
-      && (otherNeedle || kinds.length) && !filter.tag && !filter.days && filter.orphan !== true && !metaActive) {
+      && (otherNeedle || kinds.length) && figAllowed) {
       const t0 = Date.now();
       try { parts = (await Promise.resolve(on.searchParts({ text: otherNeedle, kinds, pages: filter.pages }, LIMIT))) || []; } catch { parts = []; }
       if (id !== queryId) return;
@@ -1545,7 +1552,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (exclude.length) parts = parts.filter((p) => !partExcluded(p, exclude));
     let found = { images: [], figures: [] };
     const runImg = useImageSearch;
-    const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    const runFig = wantFigures && figAllowed;
     if ((runImg || runFig) && (needle || filter.types.length || normFilter.tag || normFilter.days || filter.orphan === true || metaActive)) {
       const imgQuery = buildImageQuery({ text: needle, images: runImg, figures: runFig, pages: filter.pages }, normFilter, metaFilter, filter);
       const imgAc = typeof AbortController === "function" ? new AbortController() : null;
@@ -1676,7 +1683,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const metaFilter = normalizeMetaFilter(filter);
     const pdfOnlyFilter = metaFilter.parsed || metaFilter.highlights;
     const wantImages = typeof on.searchImages === "function" && checked.has("image");
+    const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
+    const figAllowed = !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
     const useImageSearch = wantImages && !pdfOnlyFilter;
+    const runFig = wantFigures && figAllowed;
     const stripImageFromHost = wantImages;
     const hostFilter = stripImageFromHost
       ? { ...filter, types: ALL_TYPES.filter((t) => checked.has(t) && t !== "image") }
@@ -1696,18 +1706,22 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     } catch { pack = null; }
     if (id !== queryId) return;
     let images = [];
-    if (useImageSearch) {
+    let figures = [];
+    if (useImageSearch || runFig) {
       let found = null;
+      const imgAc = typeof AbortController === "function" ? new AbortController() : null;
+      imgMeaningAbort = imgAc;
       try {
         found = await Promise.resolve(on.searchImages(buildImageQuery({
           text: "",
-          images: true,
-          figures: false,
+          images: useImageSearch,
+          figures: runFig,
           pages: filter.pages,
-        }, normFilter, metaFilter, filter), LIMIT));
+        }, normFilter, metaFilter, filter), LIMIT, imgAc ? { signal: imgAc.signal } : undefined));
       } catch { found = null; }
       if (id !== queryId) return;
       images = Array.isArray(found?.images) ? found.images : [];
+      figures = Array.isArray(found?.figures) ? found.figures : [];
     }
     const queries = Array.isArray(pack?.queries) ? pack.queries : [];
     const log = JSON.stringify(queries.map((q) => ({ name: q.name, ms: Math.round((Number(q.ms) || 0) * 10) / 10 })));
@@ -1717,6 +1731,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const nextLiteralKeys = [
       ...rows.map(cardRowKey),
       ...images.map(imgRowKey),
+      ...figures.map(figRowKey),
       ...(pack?.more === true ? ["__more__"] : []),
     ];
     if (refresh && sameKeys(shownLiteralKeys, nextLiteralKeys)) return;
@@ -1735,12 +1750,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       return swapRefreshStart(oldNodes, makeFirst);
     };
     if (pack?.defaulted && rows.length) startWith(() => el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__window", results, DEFAULT_WINDOW_NOTE));
-    if (!rows.length && !images.length) startWith(() => el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec)));
-    if (images.length) {
+    if (!rows.length && !images.length && !figures.length) startWith(() => el("div", "pxd-panel__empty", results, browseEmptyText(pack?.spec)));
+    if (images.length || figures.length) {
       if (rows.length) startWith(() => el("div", "pxd-panel__group", results, "Cards"));
       rows.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
       startWith(() => el("div", "pxd-panel__group", results, "Images"));
       images.forEach((img) => tagRow(row(results, imageRowCard(img)), imgRowId(img)));
+      figures.forEach((part) => tagRow(partRow(results, part, ""), figRowId(part)));
     } else if (rows.length) {
       if (!swapped) {
         swapped = true;

@@ -7985,8 +7985,12 @@ function buildBoardView(onFail, {
   let imgBlockMetaChecked = null;
   let imgBlockOnBoard = null;
   let imgBlockOnBoardChecked = null;
+  let imgDetailsEpoch = 0;
+  let imgDetailsChain = Promise.resolve();
+  let imgDetailsWake = null;
   const resetImageCaches = () => {
     imgDetailsEpoch += 1;
+    imgDetailsWake?.();
     imgList = null;
     imgFiltered = null;
     imgFigCache = null;
@@ -8315,59 +8319,106 @@ function buildBoardView(onFail, {
   };
   const IMAGE_META_SLICE = 400;
   const IMAGE_ONBOARD_SLICE = 400;
-  let imgDetailsEpoch = 0;
-  let imgDetailsChain = Promise.resolve();
-  let imgDetailsWake = null;
-  const imageDetailsYield = () => new Promise((resolve) => {
+  const imageDetailsYield = (signal) => new Promise((resolve) => {
     let cancel = null;
-    const done = () => { imgDetailsWake = null; resolve(); };
-    imgDetailsWake = () => { if (cancel) cancel(); done(); };
+    const done = () => {
+      if (imgDetailsWake === wake) imgDetailsWake = null;
+      signal?.removeEventListener?.("abort", wake);
+      resolve();
+    };
+    const wake = () => { if (cancel) cancel(); done(); };
+    imgDetailsWake = wake;
+    signal?.addEventListener?.("abort", wake, { once: true });
     cancel = timers.later(done, 0);
   });
-  const readImageBlockDetails = async (items, { meta, onBoard }, signal) => {
-    const current = () => ({ metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard });
-    if ((!meta && !onBoard) || !items.length || typeof host?.imageBlockDetails !== "function") return current();
+  const readImageBlockDetails = async (items, { meta, onBoard }, signal, epoch) => {
+    if (disposed || signal?.aborted || epoch !== imgDetailsEpoch) {
+      return { ok: false, metaMap: null, onBoardSet: null };
+    }
+    if ((!meta && !onBoard) || !items.length) {
+      return { ok: true, metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
+    }
+    if (typeof host?.imageBlockDetails !== "function") {
+      return { ok: false, metaMap: null, onBoardSet: null };
+    }
     const needMetaUids = [];
     const needOnBoardUids = [];
-    const seen = new Set();
+    const seenMeta = new Set();
+    const seenOnBoard = new Set();
     for (const item of items) {
-      const blocks = Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }];
-      for (const b of blocks) {
-        const uid = b?.uid;
-        if (!uid || seen.has(uid)) continue;
-        seen.add(uid);
-        if (meta && !imgBlockMetaChecked?.has(uid)) needMetaUids.push(uid);
-        if (onBoard && !imgBlockOnBoardChecked?.has(uid)) needOnBoardUids.push(uid);
+      if (meta) {
+        const blocks = Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }];
+        for (const b of blocks) {
+          const uid = b?.uid;
+          if (!uid || seenMeta.has(uid)) continue;
+          seenMeta.add(uid);
+          if (!imgBlockMetaChecked?.has(uid)) needMetaUids.push(uid);
+        }
+      }
+      if (onBoard) {
+        const blocks = Array.isArray(item.allBlocks) && item.allBlocks.length
+          ? item.allBlocks
+          : (Array.isArray(item.blocks) && item.blocks.length ? item.blocks : [{ uid: item.uid }]);
+        for (const b of blocks) {
+          const uid = b?.uid;
+          if (!uid || seenOnBoard.has(uid)) continue;
+          seenOnBoard.add(uid);
+          if (!imgBlockOnBoardChecked?.has(uid)) needOnBoardUids.push(uid);
+        }
       }
     }
     const slices = [];
     for (let i = 0; i < needMetaUids.length; i += IMAGE_META_SLICE) slices.push({ kind: "meta", uids: needMetaUids.slice(i, i + IMAGE_META_SLICE) });
     for (let i = 0; i < needOnBoardUids.length; i += IMAGE_ONBOARD_SLICE) slices.push({ kind: "onBoard", uids: needOnBoardUids.slice(i, i + IMAGE_ONBOARD_SLICE) });
-    const epoch = imgDetailsEpoch;
+    let failed = false;
     for (let i = 0; i < slices.length; i += 1) {
+      if (disposed || signal?.aborted || epoch !== imgDetailsEpoch) {
+        return { ok: false, metaMap: null, onBoardSet: null };
+      }
       const { kind, uids } = slices[i];
       let got = null;
       try { got = host.imageBlockDetails(uids, { meta: kind === "meta", onBoard: kind === "onBoard" }); } catch { got = null; }
       if (kind === "meta") {
-        if (!imgBlockMeta) imgBlockMeta = new Map();
-        if (!imgBlockMetaChecked) imgBlockMetaChecked = new Set();
-        if (got?.meta instanceof Map) for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
-        for (const uid of uids) imgBlockMetaChecked.add(uid);
+        if (got?.meta instanceof Map) {
+          if (!imgBlockMeta) imgBlockMeta = new Map();
+          if (!imgBlockMetaChecked) imgBlockMetaChecked = new Set();
+          for (const [uid, m] of got.meta.entries()) imgBlockMeta.set(uid, m);
+          for (const uid of uids) imgBlockMetaChecked.add(uid);
+        } else {
+          failed = true;
+          break;
+        }
       } else {
-        if (!imgBlockOnBoard) imgBlockOnBoard = new Set();
-        if (!imgBlockOnBoardChecked) imgBlockOnBoardChecked = new Set();
-        if (got?.onBoard instanceof Set) for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
-        for (const uid of uids) imgBlockOnBoardChecked.add(uid);
+        if (got?.onBoard instanceof Set) {
+          if (!imgBlockOnBoard) imgBlockOnBoard = new Set();
+          if (!imgBlockOnBoardChecked) imgBlockOnBoardChecked = new Set();
+          for (const uid of got.onBoard) imgBlockOnBoard.add(uid);
+          for (const uid of uids) imgBlockOnBoardChecked.add(uid);
+        } else {
+          failed = true;
+          break;
+        }
       }
-      if (i === slices.length - 1 || signal?.aborted || disposed) break;
-      await imageDetailsYield();
-      if (epoch !== imgDetailsEpoch || disposed) break;
+      if (i === slices.length - 1) break;
+      if (signal?.aborted || disposed || epoch !== imgDetailsEpoch) {
+        return { ok: false, metaMap: null, onBoardSet: null };
+      }
+      await imageDetailsYield(signal);
+      if (signal?.aborted || disposed || epoch !== imgDetailsEpoch) {
+        return { ok: false, metaMap: null, onBoardSet: null };
+      }
     }
-    return current();
+    if (failed || disposed || signal?.aborted || epoch !== imgDetailsEpoch) {
+      return { ok: false, metaMap: null, onBoardSet: null };
+    }
+    if (meta && !imgBlockMeta) imgBlockMeta = new Map();
+    if (onBoard && !imgBlockOnBoard) imgBlockOnBoard = new Set();
+    return { ok: true, metaMap: imgBlockMeta, onBoardSet: imgBlockOnBoard };
   };
   // Serialized: a call that arrives mid-read waits, then reads only what is still unchecked.
   const ensureImageBlockDetails = (items, opts = {}, signal = null) => {
-    const run = imgDetailsChain.then(() => readImageBlockDetails(items, opts, signal));
+    const epoch = imgDetailsEpoch;
+    const run = imgDetailsChain.then(() => readImageBlockDetails(items, opts, signal, epoch));
     imgDetailsChain = run.catch(() => {});
     return run;
   };
@@ -8505,18 +8556,45 @@ function buildBoardView(onFail, {
       const needMeta = imageFilterNeedsMeta(imgFilter);
       const needOnBoard = orphan === true;
       const signal = opts?.signal || null;
-      const { metaMap, onBoardSet } = await ensureImageBlockDetails(imgItems, { meta: needMeta, onBoard: needOnBoard }, signal);
-      if (signal?.aborted || disposed) return { images: [], figures: [] };
+      const epoch = imgDetailsEpoch;
+      let itemsForFilter = imgItems;
+      if (needOnBoard && (cleanTag || listDays > 0)) {
+        const fullImg = listImageBlocksCached("", 0);
+        const allByKey = new Map();
+        for (const fullItem of fullImg?.items || []) {
+          if (fullItem?.key && Array.isArray(fullItem.blocks) && fullItem.blocks.length) {
+            allByKey.set(fullItem.key, fullItem.blocks);
+          }
+        }
+        itemsForFilter = imgItems.map((item) => {
+          const fullBlocks = allByKey.get(item.key);
+          return fullBlocks ? { ...item, allBlocks: fullBlocks } : item;
+        });
+      }
+      const details = await ensureImageBlockDetails(itemsForFilter, { meta: needMeta, onBoard: needOnBoard }, signal);
+      if (!details.ok || signal?.aborted || disposed || epoch !== imgDetailsEpoch) return { images: [], figures: [] };
       const member = thisBoard === true ? boardImageMembership() : null;
-      imgItems = filterImageItems(imgItems, imgFilter, {
-        metaMap,
-        onBoardSet,
+      imgItems = filterImageItems(itemsForFilter, imgFilter, {
+        metaMap: details.metaMap,
+        onBoardSet: details.onBoardSet,
         boardUids: member?.uids || null,
         boardUrls: member?.urls || null,
       });
     }
+    const figBlockedByFilter = Boolean(
+      cleanTag
+      || cleanDays > 0
+      || orphan === true
+      || thisBoard === true
+      || String(under || "").trim()
+      || String(createdBy || "").trim()
+      || String(editedBy || "").trim()
+      || refs === true
+      || children === true
+      || highlights === true
+    );
     let preparedFig = null;
-    if (figures && typeof host?.listPdfBlocks === "function") {
+    if (figures && !figBlockedByFilter && typeof host?.listPdfBlocks === "function") {
       if (!imgStore) imgStore = createParseStore({ indexedDB: doc.defaultView?.indexedDB });
       const rawParts = await partsIndex().get();
       if (imgFigCache && imgFigCache.raw === rawParts) {

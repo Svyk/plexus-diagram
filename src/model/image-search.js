@@ -155,6 +155,7 @@ export function filterImageItems(
   const createdDays = filter.dayMode === "created" ? Math.max(0, Math.floor(Number(filter.days) || 0)) : 0;
   const createdSince = createdDays > 0 ? now - createdDays * DAY_MS : null;
   const orphan = filter.orphan === true;
+  if (orphan && typeof onBoardSet?.has !== "function") return [];
   const thisBoard = filter.thisBoard === true;
   const hasBlockFilter = Boolean(createdBy || editedBy || under || refs || children || createdSince != null);
 
@@ -189,7 +190,8 @@ export function filterImageItems(
     const allBlocks = Array.isArray(item.blocks) && item.blocks.length
       ? item.blocks
       : [{ uid: item.uid, string: item.string, pageTitle: item.pageTitle, edited: item.edited, name: item.name, named: true }];
-    if (orphan && allBlocks.some((b) => b.uid && onBoardSet?.has?.(b.uid))) continue;
+    const onBoardBlocks = Array.isArray(item.allBlocks) && item.allBlocks.length ? item.allBlocks : allBlocks;
+    if (orphan && onBoardBlocks.some((b) => b.uid && onBoardSet.has(b.uid))) continue;
     if (thisBoard && !onThisBoard(item, allBlocks)) continue;
     if (!hasBlockFilter) {
       out.push({ item, idx });

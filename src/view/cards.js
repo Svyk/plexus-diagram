@@ -34,7 +34,7 @@ import { imageRegionRows, regionBadge } from "../model/region-menu.js";
 import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
-import { clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
+import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
 import { notedSpeedFlags, parseSpeedFlags, SETTING_IDS } from "../settings.js";
@@ -755,6 +755,7 @@ export function createItemRenderer({
   };
   taskBlockOn = (item) => Boolean(bt?.available?.()) && isTaskCard(item);
   let pdfOpenUid = null;
+  let pdfClampKey = "";
   let pdfLiveUid = null;
   // P32-5: the one PDF card that shows Roam's reader inside the card. Only the menu sets it.
   let inlineUid = null;
@@ -981,7 +982,7 @@ export function createItemRenderer({
     anchor: menuAnchor,
   });
 
-  const later = (fn, ms) => (timers?.later ? timers.later(fn, ms) : (() => { const t = setTimeout(fn, ms); return () => clearTimeout(t); })());
+  const later = (fn, ms, label) => (timers?.later ? timers.later(fn, ms, label) : (() => { const t = setTimeout(fn, ms); return () => clearTimeout(t); })());
   const idle = (fn, soon = false) => {
     if (timers?.idle) return timers.idle(fn);
     // A busy Roam can starve idle callbacks for hundreds of ms. Visible page rows ask for a plain task instead:
@@ -1262,8 +1263,13 @@ export function createItemRenderer({
 
   // WS1: the last linked-refs read per target. On a big board the mount paints from it (or 0) and reads Roam in the
   // background, so an uncached datalog query never runs inside a card mount. Small boards read in the mount.
+  // WS8: an entry is { at, refs }. Within LINKED_FRESH_MS a remount (pan back, zoom out and in) paints from it and reads
+  // nothing; an older entry still paints first and is read again. Cleared on dispose and on a board switch; an edit
+  // (a sync with dirty uids, expireContent) moves the epoch, so every entry paints first and is read again.
   const linkedMemo = new Map();
+  let linkedEpoch = 0;
   const LINKED_MEMO_MAX = 400;
+  const LINKED_FRESH_MS = 15000;
   const linkedKeyOf = (item) => `${item?.target?.kind || item?.kind || ""}\u0000${item?.target?.title || item?.title || ""}\u0000${item?.target?.uid || item?.uid || ""}`;
   const readLinked = (item) => {
     let refs = [];
@@ -1273,13 +1279,20 @@ export function createItemRenderer({
     } catch { refs = []; }
     const key = linkedKeyOf(item);
     linkedMemo.delete(key);
-    linkedMemo.set(key, refs);
+    linkedMemo.set(key, { at: now(), epoch: linkedEpoch, refs });
     if (linkedMemo.size > LINKED_MEMO_MAX) linkedMemo.delete(linkedMemo.keys().next().value);
     return refs;
   };
+  const freshLinked = (item) => {
+    const hit = linkedMemo.get(linkedKeyOf(item));
+    return hit && hit.epoch === linkedEpoch && now() - hit.at < LINKED_FRESH_MS ? hit.refs : null;
+  };
   const mountLinkedRefs = (body, rec, item) => {
     const deferRead = virtual() && (typeof timers?.bgIdle === "function" || typeof timers?.idle === "function");
-    let refs = deferRead ? (linkedMemo.get(linkedKeyOf(item)) || []) : readLinked(item);
+    const fresh = freshLinked(item);
+    let refs = fresh || (deferRead ? (linkedMemo.get(linkedKeyOf(item))?.refs || []) : readLinked(item));
+    // A pending background read: a click on the toggle reads now, so the drawer never opens on stale rows.
+    let readPending = false;
     const offs = [];
     const on = (node, type, fn) => {
       node.addEventListener(type, fn);
@@ -1306,6 +1319,11 @@ export function createItemRenderer({
       event.stopPropagation();
       event.preventDefault();
       const open = toggle.getAttribute("aria-expanded") !== "true";
+      if (open && readPending) {
+        try { cancelRead?.(); } catch { /* already ran */ }
+        cancelRead = null;
+        run();
+      }
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
       wrap.classList.toggle("pxd-refs--open", open);
       setHidden(list, !open);
@@ -1313,20 +1331,22 @@ export function createItemRenderer({
       filled = true;
       for (const ref of refs) addRefRow(list, rec, ref, on);
     });
-    if (!deferRead) return;
-    const run = () => {
+    if (!deferRead || fresh) return;
+    function run() {
       cancelRead = null;
+      readPending = false;
       if (disposed || rec.refOff !== refOff) return;
-      const fresh = readLinked(item);
-      const same = fresh.length === refs.length && fresh.every((ref, i) => ref?.uid === refs[i]?.uid);
-      refs = fresh;
+      const got = readLinked(item);
+      const same = got.length === refs.length && got.every((ref, i) => ref?.uid === refs[i]?.uid);
+      refs = got;
       if (same) return;
       toggle.textContent = linkedRefLabel(refs.length);
       toggle.setAttribute("aria-label", toggle.textContent);
       if (!filled) return;
       list.replaceChildren();
       for (const ref of refs) addRefRow(list, rec, ref, on);
-    };
+    }
+    readPending = true;
     cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs") : timers.idle(run);
     if (typeof cancelRead !== "function") cancelRead = null;
   };
@@ -2183,6 +2203,10 @@ export function createItemRenderer({
   // this many shells. A frozen clock never expires PUMP_MS, so the cap is what ends the chunk.
   const OPEN_CHUNK = 30;
   const PUMP_MS = 12;
+  // WS8: a background chunk (bgRun "shells") stops after 4 ms of builds, a frame chunk after 8 ms. Live sidebar-open had
+  // one 161 ms bg:shells chunk: heavy shells (board previews, PDF covers) all inside the 12 ms check.
+  const PUMP_BG_MS = 4;
+  const PUMP_FRAME_MS = 8;
   // In-view shells still queued after the open pass, and who waits for them.
   let pendingView = null;
   const viewWaiters = [];
@@ -2409,7 +2433,8 @@ export function createItemRenderer({
     const t0 = now();
     const built = [];
     let taken = 0;
-    while (shellQueue.length && taken < limit && (taken === 0 || now() - t0 < PUMP_MS)) {
+    const budgetMs = Math.min(PUMP_MS, priority ? PUMP_FRAME_MS : PUMP_BG_MS);
+    while (shellQueue.length && taken < limit && (taken === 0 || now() - t0 < budgetMs)) {
       if (priority && priorityLeft <= 0) break;
       const uid = shellQueue.shift();
       taken += 1;
@@ -2593,6 +2618,7 @@ export function createItemRenderer({
     try { virtualOff = speedOf().virtualShells === false; } catch { virtualOff = false; }
     lastBoard = board;
     if (prevBoardUid && board?.uid && prevBoardUid !== board.uid) {
+      linkedMemo.clear();
       cardFocus.clear();
       revealCards.clear();
       hotRow = null;
@@ -2600,10 +2626,20 @@ export function createItemRenderer({
     }
     lastRects = rects;
     coverShift = null;
+    if (structural || (changed != null && (changed.size ?? changed.length ?? 1) > 0)) linkedEpoch += 1;
     // A highlight card placed, removed or changed moves its PDF's page chips and count, though the PDF card itself did not change.
     // WS1: a structural edit that leaves every highlight as it was (a note card added or deleted, an edge) dirties no PDF.
     const hlKeys = new Map();
-    for (const [uid, item] of board?.items || []) if (item?.kind === "highlight") hlKeys.set(uid, highlightKeyOf(item));
+    // WS8: PDF cards drawn smaller than their stored rect (clampPdfCard), so hasOpenPdfReader() answers without a loop.
+    let clampKey = "";
+    for (const [uid, item] of board?.items || []) {
+      if (item?.kind === "highlight") hlKeys.set(uid, highlightKeyOf(item));
+      else if (item?.kind === "pdf") {
+        const r = rects?.get?.(uid);
+        if (r && (Number(r.w) > PDF_CARD_MAX || Number(r.h) > PDF_CARD_MAX)) clampKey += `${uid}:${r.w}x${r.h};`;
+      }
+    }
+    pdfClampKey = clampKey;
     let hlChanged = hlKeys.size !== lastHighlightKeys.size;
     if (!hlChanged) for (const [uid, key] of hlKeys) if (lastHighlightKeys.get(uid) !== key) { hlChanged = true; break; }
     lastHighlightKeys = hlKeys;
@@ -4698,7 +4734,7 @@ export function createItemRenderer({
     };
     const onWatch = () => {
       if (pending) return;
-      pending = later(refresh, PAGE_REFRESH_MS);
+      pending = later(refresh, PAGE_REFRESH_MS, "page-refresh");
     };
     slot.fns.add(onWatch);
     watchedTitles.set(item.title, (watchedTitles.get(item.title) || 0) + 1);
@@ -4826,6 +4862,23 @@ export function createItemRenderer({
   };
   // The open reader uses the card's own box, capped at PDF_CARD_MAX. Culling uses that box.
   const drawnRect = (uid, rect) => shownRect(uid, rect);
+  // WS8: O(1) probe for the view's paintRects. drawnRect differs from a card's own rect only for a PDF card past
+  // PDF_CARD_MAX (pdfClampKey, from the last sync); the open reader (pane or inline) counts too, so the answer stays
+  // conservative if the reader box ever grows past the card. The rev moves whenever either input changes.
+  let pdfReaderRev = 0;
+  let pdfReaderSig = "";
+  const openReaderUid = () => {
+    if (inlineUid && pdfReaderBox(inlineUid)) return inlineUid;
+    if (pdfOpenUid && pdfReaderBox(pdfOpenUid)) return pdfOpenUid;
+    return "";
+  };
+  const readerState = () => {
+    const open = openReaderUid();
+    const r = open ? lastRects?.get(open) : null;
+    const sig = `${open}|${r ? `${r.w}x${r.h}` : ""}|${pdfClampKey}`;
+    if (sig !== pdfReaderSig) { pdfReaderSig = sig; pdfReaderRev += 1; }
+    return open !== "" || pdfClampKey !== "";
+  };
   const pdfSourceOf = (item) => {
     if (item?.target?.kind === "block") {
       const text = host?.blockString?.(item.target.uid);
@@ -5464,7 +5517,7 @@ export function createItemRenderer({
     const list = freshPending.get(ref) || [];
     list.push({ rec, item });
     freshPending.set(ref, list);
-    if (!freshTimer) freshTimer = later(flushFresh, BLOCK_REFRESH_MS);
+    if (!freshTimer) freshTimer = later(flushFresh, BLOCK_REFRESH_MS, "checkBlockRefFresh");
   };
   // A highlight card shows its note (PDFH-5). The shared block watch also carries children, so
   // an edit to the note repaints just that box.
@@ -6062,6 +6115,7 @@ export function createItemRenderer({
     }, { label: "body:slow", partMs: 1000 });
   };
   const timedMount = (uid) => {
+    inViewRows.delete(uid);
     if (!heavyNow && quietBodies() && slowBodies.has(uid) && wanted.has(uid) && !mounted.has(uid) && editing?.uid !== uid) {
       queueHeavy(uid);
       return true;
@@ -6091,8 +6145,25 @@ export function createItemRenderer({
     evict();
     return true;
   };
+  // WS8: a big board with a body still due inside the view (inViewRows, set by fillContent) pumps in a plain task, one
+  // CHUNK_MS slice at a time, instead of waiting on requestIdleCallback, which a busy Roam starves for hundreds of ms
+  // (live move/trackpad: 868 ms from in view to readable). Margin bodies keep the idle callback.
+  const inViewRows = new Set();
+  const contentSoon = (fn) => {
+    const deadline = { timeRemaining: () => CHUNK_MS, didTimeout: true };
+    if (typeof timers?.later === "function") return timers.later(() => fn(deadline), 0, "content-soon");
+    const t = setTimeout(() => fn(deadline), 0);
+    return () => clearTimeout(t);
+  };
   contentSched = createRowScheduler({
-    idle: (fn) => (timers?.idle ? timers.idle(fn, "content") : idle(fn)),
+    idle: (fn) => {
+      if (inViewRows.size && virtual()) {
+        let soon = true;
+        try { soon = speedOf().contentSoon !== false; } catch { soon = true; }
+        if (soon) return contentSoon(fn);
+      }
+      return timers?.idle ? timers.idle(fn, "content") : idle(fn);
+    },
     now,
     budgetMs: CHUNK_MS,
     render: (uid) => timedMount(uid),
@@ -6357,6 +6428,7 @@ export function createItemRenderer({
       mountContent(rec, item);
     }
   };
+  const MARGIN_NEAR = 1e15;
   const fillContent = ({ visibleRect, attachRect = null, zoom = zoomCache, tier = null, dirty = null } = {}) => {
     zoomCache = zoom;
     // Bodies mount within visibleRect (a screen around the view); shells join the DOM within the tighter attachRect.
@@ -6407,18 +6479,33 @@ export function createItemRenderer({
     for (const uid of shells.keys()) if (!next.has(uid)) contentSched.want(uid, false);
     // null dirty is the first open: every visible body mounts once. A later diff remounts only its uids.
     const dirtyKnown = dirty != null && typeof dirty.has === "function";
+    // WS8: bodies inside attachRect (the view plus a little) go first, light then heavy, nearest first; the margin of
+    // visibleRect follows in one bucket by distance. Before, every light margin body mounted ahead of a heavy one in view.
+    const inView = attachRect && attachRect !== visibleRect ? attachRect : null;
+    inViewRows.clear();
     for (const uid of next) {
       const rec = shells.get(uid);
       const item = lastBoard.items.get(uid);
       if (!rec || !item) continue;
-      const heavy = cardHeavy(item, rec);
-      const near = centreDist(uid, visibleRect);
+      let heavy = cardHeavy(item, rec);
+      let near = centreDist(uid, visibleRect);
+      let inside = false;
+      if (inView) {
+        const r = drawnRect(uid, lastRects.get(uid));
+        inside = Boolean(r && rectsIntersect(r, inView));
+        if (!inside) {
+          heavy = true;
+          near += MARGIN_NEAR;
+        }
+      }
       if (contentSched.isDone(uid)) {
         if (mounted.has(uid)) continue;
         if (dirtyKnown && !dirty.has(uid)) continue;
+        if (inside) inViewRows.add(uid);
         contentSched.reopen(uid, { heavy, near, wanted: true });
         continue;
       }
+      if (inside && !mounted.has(uid)) inViewRows.add(uid);
       contentSched.place(uid, { heavy, near, wanted: true });
     }
     if (!paused && contentSched.pending() > 0) armFrames();
@@ -8079,6 +8166,7 @@ export function createItemRenderer({
     cancelFreezeFrame();
     stopShellBg();
     tellPane({ open: false });
+    linkedMemo.clear();
     if (freshTimer) { try { freshTimer(); } catch { /* already ran */ } freshTimer = null; }
     freshPending.clear();
     autoFittedImages.clear();
@@ -8314,6 +8402,8 @@ export function createItemRenderer({
       return rec.thumbed === true;
     },
     drawnRect: (uid, rect) => drawnRect(uid, rect ?? lastRects?.get(uid)) ?? null,
+    hasOpenPdfReader: () => readerState(),
+    openPdfRev: () => { readerState(); return pdfReaderRev; },
     measureRow,
     foldedChild,
     setKidsTarget,
@@ -8345,6 +8435,7 @@ export function createItemRenderer({
       }
     },
     expireContent(uids) {
+      if (uids?.length) linkedEpoch += 1;
       for (const uid of uids || []) {
         const rec = shells.get(uid);
         if (!rec || editing?.uid === uid) continue;

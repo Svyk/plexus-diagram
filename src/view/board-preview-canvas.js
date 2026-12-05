@@ -3,6 +3,7 @@
 // section frames with a title strip, connection hairlines, then cards with their palette tint and a clipped title.
 // Returns null when the document has no real 2D canvas (Node DOM stubs): the caller builds the DOM thumbnail instead.
 import { PALETTE } from "../model/schema.js";
+import { CANVAS_GEN } from "../model/boardsnap.js";
 
 export const TINY_MINI_PX = 28;
 const TITLE_FONT_PX = 9;
@@ -225,6 +226,8 @@ export function renderBoardPreviewCanvas({ doc, holder, preview, item, host = nu
     ctx.restore();
   }
   for (const r of preview.rects) if (r.type !== "section") drawMini(r);
+  // WS8: mark the draw so a snapshot capture encodes this canvas once per draw, not once per capture.
+  canvas[CANVAS_GEN] = (Number(canvas[CANVAS_GEN]) || 0) + 1;
   holder.append(canvas);
   return canvas;
 }

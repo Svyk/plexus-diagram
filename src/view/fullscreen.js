@@ -104,18 +104,36 @@ export function applyFullscreenChrome(mount, on, root = globalThis.document) {
     return () => {};
   }
   let alive = true;
+  // WS3: a write only when the value differs from the inline style already there. Rewriting the same seven properties
+  // on each observer callback and frame of a sidebar slide invalidated the mount's style every time.
+  const put = (name, value) => { if (mount.style[name] !== value) mount.style[name] = value; };
+  let roPlaced = false;
   const place = () => {
     if (!alive || !mount?.style) return;
     const box = fullscreenInsets(root);
-    mount.style.top = `${box.top}px`;
-    mount.style.left = `${box.left}px`;
-    mount.style.right = `${box.right}px`;
-    mount.style.bottom = `${box.bottom}px`;
-    mount.style.width = "auto";
-    mount.style.height = "auto";
-    mount.style.minHeight = "0";
+    put("top", `${box.top}px`);
+    put("left", `${box.left}px`);
+    put("right", `${box.right}px`);
+    put("bottom", `${box.bottom}px`);
+    put("width", "auto");
+    put("height", "auto");
+    // "0px", the form the browser reads back, so an unchanged value compares equal.
+    put("minHeight", "0px");
   };
-  const placeAfterAnim = () => { place(); raf(() => { place(); raf(place); }); };
+  // One frame callback at a time: the article class observer, the mount fallback and the after-animation passes share
+  // it. `frames` more passes run on the frames after (a sidebar slide moves the article for a couple of frames).
+  let pending = null;
+  let more = 0;
+  const tick = () => {
+    pending = null;
+    if (!alive) return;
+    place();
+    if (more > 0) { more -= 1; pending = raf(tick); }
+  };
+  const schedule = (frames = 0) => {
+    more = Math.max(more, frames);
+    if (!pending) pending = raf(tick);
+  };
   const disconnects = [];
   const article = root?.querySelector?.(".rm-article-wrapper");
   const sidebar = firstMatch(root, SIDEBAR_SELECTORS);
@@ -123,10 +141,11 @@ export function applyFullscreenChrome(mount, on, root = globalThis.document) {
   const RO = globalThis.ResizeObserver;
   // POL-5. With a ResizeObserver the first place() runs in its first callback, after the browser's own
   // layout and before paint. A place() here would force a whole-page layout in the middle of the mount.
+  // Its callback places at once (layout is clean then: no forced layout), whatever the number of targets that moved.
   let observed = false;
   if (typeof RO === "function") {
     try {
-      const ro = new RO(() => place());
+      const ro = new RO(() => { roPlaced = true; place(); });
       // Border box: Roam narrows the article for a docked panel (Live AI's chat) through its padding, and the
       // content box stays the same width, so a default observer never fires when the panel closes.
       if (article) { ro.observe(article, { box: "border-box" }); observed = true; }
@@ -139,15 +158,24 @@ export function applyFullscreenChrome(mount, on, root = globalThis.document) {
   const MO = globalThis.MutationObserver;
   if (typeof MO === "function" && article) {
     try {
-      const mo = new MO(() => placeAfterAnim());
+      // A class change on the article (sidebar toggles): the observer follows the size; the frames after the change
+      // catch a move with no resize. Without an observer it places at once as well, as before.
+      const mo = new MO(() => { if (!observed) place(); schedule(1); });
       mo.observe(article, { attributes: true, attributeFilter: ["class"] });
       disconnects.push(() => mo.disconnect());
     } catch { /* stub */ }
   }
-  const cancel = raf(place);
+  // Mount pass. With an observer it waits a frame and places only if the observer has not: a frame callback reads
+  // layout before the browser's own layout, which was the 94-115 ms forced layout of fullscreen-in.
+  let fallback = null;
+  if (observed) fallback = raf(() => { fallback = raf(() => { fallback = null; if (alive && !roPlaced) place(); }); });
+  else schedule(0);
   return () => {
     alive = false;
-    cancel();
+    pending?.();
+    pending = null;
+    fallback?.();
+    fallback = null;
     disconnects.forEach((d) => d());
   };
 }

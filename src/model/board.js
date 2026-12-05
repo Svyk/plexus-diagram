@@ -491,13 +491,57 @@ export function sectionNoteUid(board, sectionUid) {
 
 // Rects the view paints and hit-tests. Hidden members and section notes are omitted. A collapsed
 // section keeps its stored origin and width and uses COLLAPSED_SECTION_H. `stored` is not mutated.
+// WS3: the result is kept per `stored` Map and handed back while the board and the stored rects still read the same
+// (paintRects() asked for it many times a frame: 281 ms self time in a small drag-pan on a 1,570-item board). The
+// check reads every rect and the anchor fields of every item, so a Map or an item changed in place recomputes.
+// Callers treat the result as read-only.
+const displayMemo = new WeakMap();
+
 export function displayRects(board, stored) {
   const base = stored ?? (board ? worldRects(board) : new Map());
   if (!board) return new Map(base);
+  const keyed = stored != null && typeof stored === "object";
+  if (keyed) {
+    const memo = displayMemo.get(stored);
+    if (memo && displayMemoFresh(memo, board, stored)) return memo.out;
+  }
+  const out = computeDisplayRects(board, base);
+  if (keyed && typeof base.values === "function") displayMemo.set(stored, displayMemoOf(board, base, out));
+  return out;
+}
+
+function computeDisplayRects(board, base) {
+  const items = board.items;
+  let folded = false;
+  for (const item of items.values()) if (item?.type === "section" && item.collapsed) { folded = true; break; }
+  // uid -> whether it or an ancestor is a collapsed section (walk stops at the board). Only built when one is.
+  const under = folded ? new Map() : null;
+  const foldedAtOrAbove = (start) => {
+    const path = [];
+    let walk = start;
+    let hit = false;
+    while (walk && walk !== board.uid) {
+      const known = under.get(walk);
+      if (known !== undefined) { hit = known; break; }
+      const item = items.get(walk);
+      if (!item) break;
+      path.push(walk);
+      if (item.type === "section" && item.collapsed) { hit = true; break; }
+      walk = item.parentUid;
+      if (path.length > items.size) break;
+    }
+    for (const uid of path) under.set(uid, hit);
+    return hit;
+  };
   const out = new Map();
   for (const [uid, r] of base) {
-    if (!r || anchorUid(board, uid) !== uid) continue;
-    const item = board.items.get(uid);
+    if (!r) continue;
+    const item = items.get(uid);
+    if (item) {
+      // anchorUid(board, uid) !== uid: a section note folds into its section, a member into its collapsed ancestor.
+      if (item.type === "text" && item.look === "section-note" && items.get(item.parentUid)?.type === "section") continue;
+      if (folded && item.parentUid !== board.uid && foldedAtOrAbove(item.parentUid)) continue;
+    }
     const next = item?.type === "section" && item.collapsed
       ? { x: r.x, y: r.y, w: r.w, h: COLLAPSED_SECTION_H }
       : item?.type === "card" && item.collapsed
@@ -509,6 +553,51 @@ export function displayRects(board, stored) {
     out.set(uid, next);
   }
   return out;
+}
+
+function displayMemoOf(board, base, out) {
+  const n = base.size;
+  const nums = new Float64Array(n * 4);
+  const rects = new Array(n);
+  let i = 0;
+  for (const r of base.values()) {
+    rects[i] = r;
+    if (r) { nums[i * 4] = r.x; nums[i * 4 + 1] = r.y; nums[i * 4 + 2] = r.w; nums[i * 4 + 3] = r.h; }
+    i += 1;
+  }
+  const m = board.items.size;
+  const refs = new Array(m);
+  const fields = new Array(m * 6);
+  let j = 0;
+  for (const item of board.items.values()) {
+    refs[j] = item;
+    const k = j * 6;
+    fields[k] = item?.type; fields[k + 1] = item?.collapsed; fields[k + 2] = item?.look;
+    fields[k + 3] = item?.min; fields[k + 4] = item?.shape; fields[k + 5] = item?.parentUid;
+    j += 1;
+  }
+  return { board, items: board.items, uid: board.uid, n, m, nums, rects, refs, fields, out };
+}
+
+function displayMemoFresh(memo, board, stored) {
+  if (memo.board !== board || memo.items !== board.items || memo.uid !== board.uid) return false;
+  if (memo.n !== stored.size || memo.m !== board.items.size) return false;
+  const { nums, rects, refs, fields } = memo;
+  let i = 0;
+  for (const r of stored.values()) {
+    if (r !== rects[i]) return false;
+    if (r && (r.x !== nums[i * 4] || r.y !== nums[i * 4 + 1] || r.w !== nums[i * 4 + 2] || r.h !== nums[i * 4 + 3])) return false;
+    i += 1;
+  }
+  let j = 0;
+  for (const item of board.items.values()) {
+    if (item !== refs[j]) return false;
+    const k = j * 6;
+    if (item && (item.type !== fields[k] || item.collapsed !== fields[k + 1] || item.look !== fields[k + 2]
+      || item.min !== fields[k + 3] || item.shape !== fields[k + 4] || item.parentUid !== fields[k + 5])) return false;
+    j += 1;
+  }
+  return true;
 }
 
 // The visible item an end attaches to. A card on this board sticks to itself (a stored home is ignored,

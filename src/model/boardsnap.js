@@ -52,13 +52,17 @@ const TRANSIENT = new Set([
 const ROOT_TRANSIENT = new Set(["pxd-root--gesturing", "pxd-root--editing", "pxd-root--searching", "pxd-root--focus", "pxd-root--present"]);
 
 export function fnv(text) {
-  let h = 0x811c9dc5;
-  const s = String(text ?? "");
+  return (fnvStep(0x811c9dc5, String(text ?? "")) >>> 0).toString(36);
+}
+
+// One step of the same hash over `s`: fnv(a + b) === fnvStep(fnvStep(basis, a), b), so a long text is hashed without
+// joining it first.
+function fnvStep(h, s) {
   for (let i = 0; i < s.length; i += 1) {
     h ^= s.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
-  return (h >>> 0).toString(36);
+  return h;
 }
 
 const strOf = (node) => String(node?.[":block/string"] ?? node?.string ?? "");
@@ -80,28 +84,104 @@ function contentText(nodes, depth = 0, out = []) {
   return out;
 }
 
+// WS3: itemSig is kept per item object while every field it reads is the same (boardStamp signed 1,570 items per call). The
+// typing path patches an item in place (string, content), so the fields are compared, not only the object.
+const sigMemo = new WeakMap();
+const sameContent = (memo, content) => {
+  if (memo.content !== content) return false;
+  if (!Array.isArray(content)) return true;
+  const kids = memo.kids;
+  if (kids.length !== content.length) return false;
+  for (let i = 0; i < kids.length; i += 1) {
+    const node = content[i];
+    if (node !== kids[i] || strOf(node) !== memo.strs[i]) return false;
+  }
+  return true;
+};
 // Everything a card face is drawn from that the board model knows. A face
 // whose sig no longer matches is not shown.
 export function itemSig(item) {
   if (!item) return "";
-  return fnv(JSON.stringify([
+  const target = item.target;
+  const memo = typeof item === "object" ? sigMemo.get(item) : null;
+  if (memo && memo.type === item.type && memo.kind === item.kind && memo.string === item.string && memo.title === item.title
+    && memo.collapsed === item.collapsed && memo.color === item.color && memo.fill === item.fill && memo.target === target
+    && memo.tuid === target?.uid && memo.ttitle === target?.title && sameContent(memo, item.content)) return memo.sig;
+  const sig = fnv(JSON.stringify([
     item.type, item.kind, item.string ?? "", item.title ?? "", Boolean(item.collapsed), item.color ?? "",
-    item.fill ?? "", item.target?.uid ?? "", item.target?.title ?? "", contentText(item.content),
+    item.fill ?? "", target?.uid ?? "", target?.title ?? "", contentText(item.content),
   ]));
+  if (typeof item === "object") {
+    const kids = Array.isArray(item.content) ? item.content.slice() : [];
+    sigMemo.set(item, {
+      type: item.type, kind: item.kind, string: item.string, title: item.title, collapsed: item.collapsed, color: item.color,
+      fill: item.fill, target, tuid: target?.uid, ttitle: target?.title, content: item.content, kids, strs: kids.map(strOf), sig,
+    });
+  }
+  return sig;
 }
 
-// Version stamp of the whole board: layout plus every item sig plus edges.
+// Version stamp of the whole board: layout plus every item sig plus edges. Hashed part by part (same value as hashing
+// the parts joined by newlines), with no joined text. Each part's text is kept on its rect (or edge) object while the
+// values in it are the same: formatting 3,700 parts was most of what was left after the item sigs.
+const partMemo = new WeakMap();
 export function boardStamp(board, rects = null) {
   if (!board?.items) return "";
-  const parts = [];
+  let h = 0x811c9dc5;
+  let first = true;
+  const add = (part) => {
+    if (!first) h = fnvStep(h, "\n");
+    first = false;
+    h = fnvStep(h, part);
+  };
   for (const uid of board.order || board.items.keys()) {
     const item = board.items.get(uid);
     if (!item) continue;
     const r = rects?.get?.(uid) || item;
-    parts.push(`${uid}|${r.x},${r.y},${r.w},${r.h}|${item.parentUid ?? ""}|${itemSig(item)}`);
+    const parent = item.parentUid ?? "";
+    const sig = itemSig(item);
+    const keep = typeof r === "object";
+    let m = keep ? partMemo.get(r) : null;
+    if (!m || m.uid !== uid || m.x !== r.x || m.y !== r.y || m.w !== r.w || m.h !== r.h || m.parent !== parent || m.sig !== sig) {
+      m = { uid, x: r.x, y: r.y, w: r.w, h: r.h, parent, sig, part: `${uid}|${r.x},${r.y},${r.w},${r.h}|${parent}|${sig}` };
+      if (keep) partMemo.set(r, m);
+    }
+    add(m.part);
   }
-  for (const edge of board.edges?.values?.() || []) parts.push(`e:${edge.uid}|${edge.from}|${edge.to}|${edge.label ?? ""}`);
-  return fnv(parts.join("\n"));
+  for (const edge of board.edges?.values?.() || []) {
+    const label = edge.label ?? "";
+    let m = typeof edge === "object" ? partMemo.get(edge) : null;
+    if (!m || m.uid !== edge.uid || m.from !== edge.from || m.to !== edge.to || m.label !== label) {
+      m = { uid: edge.uid, from: edge.from, to: edge.to, label, part: `e:${edge.uid}|${edge.from}|${edge.to}|${label}` };
+      if (typeof edge === "object") partMemo.set(edge, m);
+    }
+    add(m.part);
+  }
+  return (h >>> 0).toString(36);
+}
+
+// Reciprocal pair split (the edge layer's 18 px): +offset for the lower uid of an A→B / B→A pair, -offset for the
+// other, 0 for an edge with no reverse twin. The reverse-pair index is built once per edges Map (and size), so a pass over
+// every edge is O(edges); the scan per edge was O(edges²) (2,116 edges: 4.5M checks per sketch capture).
+const pairIndex = new WeakMap();
+export function edgePairOffset(board, edge, offset = 18) {
+  const edges = board?.edges;
+  if (!edges || typeof edges.values !== "function" || typeof edges !== "object" || !edge) return 0;
+  let index = pairIndex.get(edges);
+  if (!index || index.size !== edges.size) {
+    index = { size: edges.size, pairs: new Map() };
+    for (const e of edges.values()) {
+      const key = `${e.from}\0${e.to}`;
+      const list = index.pairs.get(key);
+      if (list) list.push(e); else index.pairs.set(key, [e]);
+    }
+    pairIndex.set(edges, index);
+  }
+  for (const other of index.pairs.get(`${edge.to}\0${edge.from}`) || []) {
+    // A twin changed in place since the index was built is checked again here.
+    if (other.uid !== edge.uid && other.from === edge.to && other.to === edge.from) return edge.uid < other.uid ? offset : -offset;
+  }
+  return 0;
 }
 
 // Cells of a Roam {{[[table]]}} card: each row is a chain of first children.
@@ -130,11 +210,27 @@ function plainCell(text) {
     .slice(0, 80);
 }
 
+// WS3: a snapshot reads the same few dozen class strings thousands of times (one per shell and face node); the split
+// and the per-name regex were 55-78 ms of a capture. Kept per drop set, bounded; each call gets its own copy.
+const CLEAN_CACHE_MAX = 512;
+const cleanCache = new WeakMap();
 export function cleanClasses(value, drop = TRANSIENT) {
+  const raw = String(value || "");
+  let cache = null;
+  if (drop && typeof drop === "object") {
+    cache = cleanCache.get(drop);
+    if (!cache) { cache = new Map(); cleanCache.set(drop, cache); }
+    const hit = cache.get(raw);
+    if (hit && hit.size === drop.size) return hit.names.slice();
+  }
   const out = [];
-  for (const name of String(value || "").split(/\s+/)) {
+  for (const name of raw.split(/\s+/)) {
     if (!name || !CLASS_RE.test(name) || drop.has(name)) continue;
     out.push(name);
+  }
+  if (cache && raw.length <= 1024) {
+    if (cache.size >= CLEAN_CACHE_MAX) cache.clear();
+    cache.set(raw, { size: drop.size, names: out.slice() });
   }
   return out;
 }
@@ -187,13 +283,23 @@ export function captureFace(el, { thumbs = null, skip = null, maxNodes = FACE_MA
   return walk(el, budget, thumbs, skip, 0, false);
 }
 
+// WS3: the PNG of a canvas that marks its draws (`__pxdDrawGen`, the minimap) is encoded once per draw. A canvas with
+// no mark is encoded every time (nothing says when it was drawn). toDataURL was 215 ms of a reload capture.
+export const CANVAS_GEN = "__pxdDrawGen";
+const canvasUrls = new WeakMap();
 function canvasFace(el, thumbs) {
   if (!thumbs || typeof el.toDataURL !== "function") return null;
   const w = Number(el.width) || 0;
   const h = Number(el.height) || 0;
   if (!w || !h || w * h > 400 * 400) return null;
   let url = "";
-  try { url = el.toDataURL("image/png"); } catch { return null; }
+  const gen = el[CANVAS_GEN];
+  const kept = typeof gen === "number" ? canvasUrls.get(el) : null;
+  if (kept && kept.gen === gen && kept.w === w && kept.h === h) url = kept.url;
+  else {
+    try { url = el.toDataURL("image/png"); } catch { return null; }
+    if (typeof gen === "number" && typeof el === "object") canvasUrls.set(el, { gen, w, h, url });
+  }
   const src = imageSrc(url, thumbs);
   if (!src) return null;
   const node = { t: "img", s: src, a: { width: String(w), height: String(h) } };

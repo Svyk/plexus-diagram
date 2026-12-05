@@ -28,7 +28,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   let lastUids = null;
   let drawn = null;
   // Probe (E3): bitmap redraws and reallocations (each one is a raster and an upload in the browser).
-  const counts = { draws: 0, resizes: 0 };
+  const counts = { draws: 0, resizes: 0, measures: 0 };
 
   const colors = () => {
     if (colorCache) return colorCache;
@@ -223,6 +223,15 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   const titleLines = new Map();
   const TITLE_LINE_MAX = 2000;
   const cacheTitles = () => { try { return notedSpeedFlags().stepSettle !== false; } catch { return false; } };
+  // WS3: each zoom step is a new map font, so the line cache missed on every step and the fitting ran measureText in a
+  // word loop and a binary search for up to 400 titles (paintTitles: 452 ms self time in a zoom-button burst). With
+  // stepSettle on, a text's width is estimated from per-character advances measured once per font family (normalised
+  // to 1 px of font size); only a width within EST_SLACK of the limit is measured for real, so a line breaks where the
+  // measured fit would have broken it. Text with combining marks, joiners or astral characters is always measured.
+  const EST_SLACK = 0.04;
+  const ADVANCE_MAX = 4096;
+  const advancesByFamily = new Map();
+  const ESTIMATE_OFF = /[\u0300-\u036f\u200b-\u200f\u20d0-\u20ff\ufe00-\ufe0f\ud800-\udfff]/;
   const paintTitles = (ctx, { items, c, tier, zoom, view }) => {
     const font = tier === "map" ? lodFonts(zoom).map : 13;
     const lines = tier === "map" ? 3 : 1;
@@ -231,10 +240,43 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     if (tier === "detail") paintGreek(ctx, { items, c, tier, font, lines, lineH, bodyOnly: true });
     ctx.font = `600 ${font}px ${c.family}`;
     ctx.textBaseline = "top";
+    const cached = cacheTitles();
+    const canMeasure = typeof ctx.measureText === "function";
+    const measure = (text) => { counts.measures += 1; return ctx.measureText(text).width; };
+    let advances = null;
+    if (cached && canMeasure) {
+      advances = advancesByFamily.get(c.family);
+      if (!advances) { advances = new Map(); advancesByFamily.set(c.family, advances); }
+    }
+    // Width of `text` at this font from the advances (a new character is measured once).
+    const estimate = (text) => {
+      let w = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        const ch = text[i];
+        let a = advances.get(ch);
+        if (a === undefined) {
+          a = measure(ch) / font;
+          if (!Number.isFinite(a) || a < 0) a = 0.55;
+          if (advances.size >= ADVANCE_MAX) advances.clear();
+          advances.set(ch, a);
+        }
+        w += a;
+      }
+      return w * font;
+    };
+    // Whether `text` fits `width`: measured when there is no estimate or the estimate is near the limit.
+    const fits = (text, width) => {
+      if (!canMeasure) return true;
+      if (!advances || ESTIMATE_OFF.test(text)) return measure(text) <= width;
+      const e = estimate(text);
+      if (e <= width * (1 - EST_SLACK)) return true;
+      if (e > width * (1 + EST_SLACK)) return false;
+      return measure(text) <= width;
+    };
     const fit = (text, width) => {
-      if (typeof ctx.measureText !== "function" || ctx.measureText(text).width <= width) return text;
+      if (fits(text, width)) return text;
       let lo = 0, hi = text.length;
-      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ctx.measureText(`${text.slice(0, mid)}…`).width <= width) lo = mid; else hi = mid - 1; }
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(`${text.slice(0, mid)}…`, width)) lo = mid; else hi = mid - 1; }
       return `${text.slice(0, lo)}…`;
     };
     const layout = (title, width, room) => {
@@ -244,7 +286,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       let line = "";
       for (let i = 0; i < words.length && row < room; i += 1) {
         const next = line ? `${line} ${words[i]}` : words[i];
-        if (!line || typeof ctx.measureText !== "function" || ctx.measureText(next).width <= width) { line = next; continue; }
+        if (!line || fits(next, width)) { line = next; continue; }
         const last = row === room - 1;
         out.push(last ? fit(`${line} ${words.slice(i).join(" ")}`, width) : line);
         row += 1;
@@ -255,7 +297,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       return out;
     };
     const laidOut = (title, width, room) => {
-      if (!cacheTitles()) return layout(title, width, room);
+      if (!cached) return layout(title, width, room);
       const key = `${font}|${Math.round(width)}|${room}|${title}`;
       const hit = titleLines.get(key);
       if (hit) return hit;

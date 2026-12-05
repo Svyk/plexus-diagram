@@ -9,6 +9,7 @@ import { buildColorPicker } from "./color-picker.js";
 import { placeNearAnchor } from "./avoid.js";
 import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
+import { CANVAS_GEN } from "../model/boardsnap.js";
 
 const CTX_GAP = 12;
 // A card's connect port reaches 6 px past its edge and the bar's hover bridge 14 px past the bar, so a bar above a
@@ -381,20 +382,49 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let activeTool = "select";
   let activeLocked = false;
   const px = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  const layoutDock = () => {
+  // WS3: the last measured indicator box and what it was measured under. A scheduled pass (tool switch, tier flip,
+  // resize) reuses it while nothing that moves the dock changed: its own ResizeObserver marks the dock dirty when the
+  // board, the dock or its bar change size, and dockSig() covers the classes, tool set and options. Reading
+  // clientWidth/offset boxes in a frame callback right after the board's writes was a forced layout (151 ms on a
+  // click on empty board, 69 ms in a wheel zoom). An explicit layoutDock() (hover, tests) always measures.
+  let dockDirty = true;
+  let dockRoLive = false;
+  let dockSigLast = "";
+  let dockBoxLast = null;
+  let indLast = "";
+  const dockSig = () => {
+    let sig = `${activeTool}|${palette.style.display}|${dockOptions.style.display}|${String(palette.className).replace("pxd-palette--tight", "")}|`;
+    for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense") sig += `${name},`;
+    for (const [id, b] of paletteButtons) if (b.style.display === "none") sig += `-${id}`;
+    return sig;
+  };
+  const paintIndicator = (box) => {
+    const visible = Boolean(box) && box.w > 0;
+    dockIndicator.classList.toggle("pxd-dock__indicator--locked", activeLocked);
+    dockIndicator.classList.toggle("pxd-dock__indicator--idle", !visible);
+    if (!visible) return;
+    const key = `${box.x},${box.y},${box.w},${box.h}`;
+    if (key === indLast && dockIndicator.style.getPropertyValue?.("--pxd-ind-x")) return;
+    indLast = key;
+    dockIndicator.style.setProperty("--pxd-ind-x", `${box.x}px`);
+    dockIndicator.style.setProperty("--pxd-ind-y", `${box.y}px`);
+    dockIndicator.style.setProperty("--pxd-ind-w", `${box.w}px`);
+    dockIndicator.style.setProperty("--pxd-ind-h", `${box.h}px`);
+  };
+  const layoutDock = ({ reuse = false } = {}) => {
+    const sig = dockSig();
+    if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
+    if (!reuse) dockNatural.clear();
     fitDock();
     const b = paletteButtons.get(activeTool);
     // Read the box before any indicator write. Interleaving offset reads with setProperty forced a layout
     // per property (the go-live frame that was entirely style and layout).
     const box = b ? { x: px(b.offsetLeft), y: px(b.offsetTop), w: px(b.offsetWidth), h: px(b.offsetHeight) } : null;
     const visible = Boolean(box) && box.w > 0;
-    dockIndicator.classList.toggle("pxd-dock__indicator--locked", activeLocked);
-    dockIndicator.classList.toggle("pxd-dock__indicator--idle", !visible);
-    if (!visible) return;
-    dockIndicator.style.setProperty("--pxd-ind-x", `${box.x}px`);
-    dockIndicator.style.setProperty("--pxd-ind-y", `${box.y}px`);
-    dockIndicator.style.setProperty("--pxd-ind-w", `${box.w}px`);
-    dockIndicator.style.setProperty("--pxd-ind-h", `${box.h}px`);
+    dockSigLast = sig;
+    dockBoxLast = visible ? box : null;
+    dockDirty = !visible;
+    paintIndicator(box);
   };
   // One row inside the board. When the tools do not fit: labels, separators and tool options go first, then the
   // trailing tools move behind a "…" button that opens them as a menu (the active tool stays in the row).
@@ -404,6 +434,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let dockMore = null;
   let dockMenu = null;
   let dockFitKey = "";
+  // WS3: natural (not overflowed, not tight) size of each tool and of the options strip, per orientation and look.
+  // A refit with them known reads nothing after its writes: the board's size (one read) and the cached sizes decide.
+  const dockNatural = new Map();
+  let dockNaturalSig = "";
   const closeDockMenu = () => {
     dockMenu?.remove();
     dockMenu = null;
@@ -417,26 +451,47 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       : px(palette.clientWidth) || px(palette.offsetWidth);
     if (!(avail > 0) || palette.style.display === "none") return;
     const tools = [...paletteButtons].filter(([, b]) => b.style.display !== "none");
-    const key = `${vertical}|${avail}|${activeTool}|${tools.length}|${root.classList.contains("pxd-root--dock-labels")}|${root.classList.contains("pxd-root--dense")}`;
+    const labels = root.classList.contains("pxd-root--dock-labels");
+    const dense = root.classList.contains("pxd-root--dense");
+    const key = `${vertical}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
     if (key === dockFitKey) return;
     dockFitKey = key;
     closeDockMenu();
-    palette.classList.remove("pxd-palette--tight");
-    for (const [, b] of paletteButtons) b.classList.remove("pxd-dock__btn--overflow");
+    let look = `${vertical}|${labels}|${dense}`;
+    for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock-")) look += `|${name}`;
+    if (look !== dockNaturalSig) { dockNatural.clear(); dockNaturalSig = look; }
+    const optKey = `opt:${activeTool}|${dockOptions.style.display}`;
+    let btnW = tools.map(([id]) => dockNatural.get(id));
+    let optW = dockNatural.get(optKey);
+    const size = (node) => px(vertical ? node.offsetHeight : node.offsetWidth);
+    if (!(btnW.every((n) => n > 0) && optW !== undefined)) {
+      // Unknown sizes: back to the natural row, then measure (one layout, after these writes).
+      palette.classList.remove("pxd-palette--tight");
+      for (const [, b] of paletteButtons) b.classList.remove("pxd-dock__btn--overflow");
+      dockMore?.remove();
+      dockMore = null;
+      btnW = tools.map(([id, b]) => {
+        const n = size(b);
+        if (n > 0) dockNatural.set(id, n);
+        return n || 36;
+      });
+      optW = size(dockOptions);
+      if (btnW.length && tools.every(([id]) => dockNatural.has(id))) dockNatural.set(optKey, optW);
+    }
+    const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
+    const full = natural + (optW ? optW + DOCK_GAP : 0)
+      + paletteBar.querySelectorAll(".pxd-dock__sep").length * (1 + DOCK_GAP);
+    const tight = tools.length > 0 && full > avail;
+    const keepAt = tools.findIndex(([id]) => id === activeTool);
+    const hidden = tight ? dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt }) : [];
+    const gone = hidden.map((i) => tools[i]);
+    const goneIds = new Set(gone.map(([id]) => id));
+    // Writes only from here.
+    palette.classList.toggle("pxd-palette--tight", tight);
+    for (const [id, b] of paletteButtons) b.classList.toggle("pxd-dock__btn--overflow", goneIds.has(id));
     dockMore?.remove();
     dockMore = null;
-    const size = (node) => px(vertical ? node.offsetHeight : node.offsetWidth);
-    const btnW = tools.map(([, b]) => size(b) || 36);
-    const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
-    const full = natural + (size(dockOptions) ? size(dockOptions) + DOCK_GAP : 0)
-      + paletteBar.querySelectorAll(".pxd-dock__sep").length * (1 + DOCK_GAP);
-    if (!tools.length || full <= avail) return;
-    palette.classList.add("pxd-palette--tight");
-    const keepAt = tools.findIndex(([id]) => id === activeTool);
-    const hidden = dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt });
-    if (!hidden.length) return;
-    const gone = hidden.map((i) => tools[i]);
-    for (const [, b] of gone) b.classList.add("pxd-dock__btn--overflow");
+    if (!gone.length) return;
     dockMore = iconButton(paletteBar, "pxd-palette__btn pxd-dock__btn pxd-dock__more", "more", "More tools", "More tools", () => {
       if (dockMenu) { closeDockMenu(); return; }
       dockMenu = el("div", "pxd-dock__more-menu", paletteBar);
@@ -458,10 +513,22 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (dockFrame) return;
     // A frame callback that runs immediately (tests) clears dockFrame before this assignment returns.
     let ran = false;
-    const handle = timers.frame(() => { ran = true; dockFrame = null; layoutDock(); });
+    const handle = timers.frame(() => { ran = true; dockFrame = null; layoutDock({ reuse: true }); });
     dockFrame = ran ? null : handle;
   };
   listen(palette, "pointerenter", () => layoutDock());
+  {
+    const RO = doc.defaultView?.ResizeObserver || globalThis.ResizeObserver;
+    if (typeof RO === "function") {
+      try {
+        const ro = new RO(() => { dockRoLive = true; dockDirty = true; scheduleDock(); });
+        ro.observe(root);
+        ro.observe(palette);
+        ro.observe(paletteBar);
+        listeners.push(() => ro.disconnect());
+      } catch { /* no observer: every scheduled pass measures */ }
+    }
+  }
   let pendingMap = {};
   const paintPending = () => {
     const mine = pendingMap[activeTool] || {};
@@ -1255,6 +1322,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const sc = computeScale(rects, size, vp);
     mmScale = sc;
     g.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
+    // A new draw generation, so a snapshot encodes the minimap's pixels once per draw (boardsnap canvasFace).
+    canvas[CANVAS_GEN] = (canvas[CANVAS_GEN] || 0) + 1;
     if (!sc) return;
     const colors = mmColors();
     for (const uid of board.order) {

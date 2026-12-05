@@ -464,7 +464,7 @@ test("PXD-34: a layout publish skips buildBoard, and a new block does not", { ti
   let addHits = -1;
   let moveHits = 0;
   try {
-    noteSpeedFlags({ layoutPatch: false });
+    noteSpeedFlags({ layoutPatch: false, fastStructuralPatch: false });
     const off = open();
     try {
       await off.session.commitMove(["bc00000"], 30, 10);
@@ -478,7 +478,7 @@ test("PXD-34: a layout publish skips buildBoard, and a new block does not", { ti
       off.session.release?.();
       resetSessions();
     }
-    noteSpeedFlags({ layoutPatch: true });
+    noteSpeedFlags({ layoutPatch: true, fastStructuralPatch: false });
     const on = open();
     try {
       await on.session.commitMove(["bc00000"], 30, 10);
@@ -506,7 +506,7 @@ test("PXD-34: a layout publish skips buildBoard, and a new block does not", { ti
       on.session.release?.();
       resetSessions();
     }
-    noteSpeedFlags({ layoutPatch: true });
+    noteSpeedFlags({ layoutPatch: true, fastStructuralPatch: false });
     const add = open();
     try {
       const made = await add.session.createCard({ x: 20000, y: 20000, string: "PXD-BENCH add" });

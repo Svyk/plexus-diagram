@@ -122,7 +122,8 @@ test("a flush with no relevant change makes no extra host reads", async () => {
   await fake.flush();
   assert.equal(reads.pull, 0);
   assert.equal(reads.q, 0);
-  assert.equal(strings(), 4);
+  // WS4 fastStructuralPatch reuses unchanged cards without re-reading every ref target's blockString.
+  assert.equal(strings(), 0);
 });
 
 test("a typing flush on the edited card does not call buildBoard", async () => {

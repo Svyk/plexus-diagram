@@ -5,6 +5,7 @@
 // so those rects share an origin. Fullscreen drops that border.
 
 import { boundsOf, displayRects, routedEdge } from "../model/board.js";
+import { edgePairOffset } from "../model/boardsnap.js";
 import { center, edgePath, fitViewport, invZoom, lodFonts, lodTier, screenPx, worldToScreen } from "../model/geometry.js";
 import { PALETTE, cssColor, hexColor } from "../model/schema.js";
 import { routeAround } from "../model/section6.js";
@@ -171,16 +172,6 @@ export function createSketchStore({ storage = globalThis.localStorage, graph = "
   };
 }
 
-// Reciprocal pair split, the same 18px the edge layer uses.
-function pairOffset(board, edge) {
-  for (const other of board.edges.values()) {
-    if (other.uid !== edge.uid && other.from === edge.to && other.to === edge.from) {
-      return edge.uid < other.uid ? PAIR_OFFSET : -PAIR_OFFSET;
-    }
-  }
-  return 0;
-}
-
 function edgePathOf(board, edge, rects) {
   const routed = routedEdge(board, edge, rects);
   if (!routed) return null;
@@ -200,7 +191,7 @@ function edgePathOf(board, edge, rects) {
     fromSide: edge.fromSide,
     toSide: edge.toSide,
     route: edge.route,
-    offset: pairOffset(board, edge),
+    offset: edgePairOffset(board, edge, PAIR_OFFSET),
     via,
   });
   return geo?.d || null;

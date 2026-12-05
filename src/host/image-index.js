@@ -327,11 +327,15 @@ export function createImageIndex({
   const ocrQ = [];
   const vecQ = [];
   const vecReadyQ = [];
-  const queued = new Set();
+  const queued = new Map();
+  const idleSlots = new Map();
+  const deletedKeys = new Set();
+  const pendingVectorDeletes = new Set();
   const vectorSkipped = new Set();
   let failedCount = 0;
   const failedStages = Object.create(null);
   let loaded = null;
+  let loadDone = false;
   let dbPromise = null;
   let dead = !factory;
   let pausedUntil = 0;
@@ -386,6 +390,26 @@ export function createImageIndex({
     encBlobs.set(key, { blob, size });
     encBlobsBytes += size;
     return true;
+  }
+
+  function claimSlot(slotKey) {
+    const token = Symbol(slotKey);
+    queued.set(slotKey, token);
+    return token;
+  }
+
+  function releaseSlot(slotKey, token) {
+    if (token !== undefined && queued.get(slotKey) === token) queued.delete(slotKey);
+    if (token !== undefined && idleSlots.get(slotKey) === token) idleSlots.delete(slotKey);
+  }
+
+  async function waitIdleForSlot(slotKey, token) {
+    idleSlots.set(slotKey, token);
+    try {
+      await whenIdle();
+    } finally {
+      if (idleSlots.get(slotKey) === token) idleSlots.delete(slotKey);
+    }
   }
 
   function purgeQueue(q, key, getKey = (entry) => entry.key, onDrop = null) {
@@ -495,59 +519,64 @@ export function createImageIndex({
     }
   }
 
+  function applyLoadedRecord(key, val) {
+    if (disposed || !val || typeof val !== "object") return;
+    if (records.has(key) || deletedKeys.has(key)) return;
+    noteRecord(key, val);
+  }
+
   // Reads the whole store once in one readonly transaction; later calls share the result.
   function load() {
     if (!loaded) {
       loaded = (async () => {
-        await withStore("readonly", async (store) => {
-          if (typeof store.getAll === "function" && typeof store.getAllKeys === "function") {
-            const [keys, vals] = await Promise.all([
-              requestResult(store.getAllKeys()),
-              requestResult(store.getAll()),
-            ]);
-            if (keys?.ok && vals?.ok && Array.isArray(keys.result) && Array.isArray(vals.result)) {
-              const n = Math.min(keys.result.length, vals.result.length);
-              for (let i = 0; i < n; i += 1) {
-                const key = keys.result[i];
-                const val = vals.result[i];
-                if (val && typeof val === "object" && !records.has(key)) noteRecord(key, val);
+        try {
+          await withStore("readonly", async (store) => {
+            if (typeof store.getAll === "function" && typeof store.getAllKeys === "function") {
+              const [keys, vals] = await Promise.all([
+                requestResult(store.getAllKeys()),
+                requestResult(store.getAll()),
+              ]);
+              if (keys?.ok && vals?.ok && Array.isArray(keys.result) && Array.isArray(vals.result)) {
+                const n = Math.min(keys.result.length, vals.result.length);
+                for (let i = 0; i < n; i += 1) applyLoadedRecord(keys.result[i], vals.result[i]);
+                return { ok: true };
+              }
+            }
+            if (typeof store.openCursor === "function") {
+              return new Promise((resolve) => {
+                try {
+                  const req = store.openCursor();
+                  req.onsuccess = () => {
+                    const cursor = req.result;
+                    if (!cursor) { resolve({ ok: true }); return; }
+                    applyLoadedRecord(cursor.key, cursor.value);
+                    cursor.continue();
+                  };
+                  req.onerror = (event) => {
+                    try { event?.preventDefault?.(); } catch { /* ignore */ }
+                    resolve({ ok: false });
+                  };
+                } catch {
+                  resolve({ ok: false });
+                }
+              });
+            }
+            if (typeof store.getAllKeys === "function" && typeof store.get === "function") {
+              const keys = await requestResult(store.getAllKeys());
+              if (keys?.ok && Array.isArray(keys.result)) {
+                const gets = await Promise.all(keys.result.map((key) => requestResult(store.get(key))));
+                for (let i = 0; i < keys.result.length; i += 1) {
+                  applyLoadedRecord(keys.result[i], gets[i]?.ok ? gets[i].result : null);
+                }
               }
               return { ok: true };
             }
-          }
-          if (typeof store.openCursor === "function") {
-            return new Promise((resolve) => {
-              try {
-                const req = store.openCursor();
-                req.onsuccess = () => {
-                  const cursor = req.result;
-                  if (!cursor) { resolve({ ok: true }); return; }
-                  const val = cursor.value;
-                  if (val && typeof val === "object" && !records.has(cursor.key)) noteRecord(cursor.key, val);
-                  cursor.continue();
-                };
-                req.onerror = (event) => {
-                  try { event?.preventDefault?.(); } catch { /* ignore */ }
-                  resolve({ ok: false });
-                };
-              } catch {
-                resolve({ ok: false });
-              }
-            });
-          }
-          if (typeof store.getAllKeys === "function" && typeof store.get === "function") {
-            const keys = await requestResult(store.getAllKeys());
-            if (keys?.ok && Array.isArray(keys.result)) {
-              const gets = await Promise.all(keys.result.map((key) => requestResult(store.get(key))));
-              for (let i = 0; i < keys.result.length; i += 1) {
-                const val = gets[i]?.ok ? gets[i].result : null;
-                if (val && typeof val === "object" && !records.has(keys.result[i])) noteRecord(keys.result[i], val);
-              }
-            }
-            return { ok: true };
-          }
-          return { ok: false };
-        });
+            return { ok: false };
+          });
+        } finally {
+          loadDone = true;
+          deletedKeys.clear();
+        }
         return records;
       })();
     }
@@ -562,30 +591,50 @@ export function createImageIndex({
       && (record.stage === "decrypt" || record.stage === "decode")) {
       return;
     }
+    deletedKeys.delete(key);
     noteRecord(key, record);
     const stored = stripEncryptedText(key, record, encrypted);
     await withStore("readwrite", (store) => requestResult(store.put(stored, key)));
   }
 
+  async function drainPendingVectorDeletes(vecStore) {
+    if (!vecStore || !pendingVectorDeletes.size) return;
+    const keys = [...pendingVectorDeletes];
+    pendingVectorDeletes.clear();
+    for (const k of keys) {
+      try { await vecStore.delete?.(k); } catch { /* ignore */ }
+    }
+  }
+
   async function remove(key) {
     if (!key) return false;
     removeGen.set(key, (removeGen.get(key) || 0) + 1);
+    if (!loadDone) deletedKeys.add(key);
     const had = records.has(key);
     noteRecord(key, null);
     seenItems.delete(key);
     deleteEncBlob(key);
     vectorSkipped.delete(key);
-    purgeQueue(colorQ, key);
-    purgeQueue(ocrQ, key);
-    purgeQueue(vecQ, key);
-    purgeQueue(vecReadyQ, key, (entry) => entry.item.key, (entry) => { entry.blob = null; });
+    purgeQueue(colorQ, key, (entry) => entry.item.key, (entry) => releaseSlot(entry.item.key, entry.token));
+    purgeQueue(ocrQ, key, (entry) => entry.item.key, (entry) => releaseSlot(`t:${entry.item.key}`, entry.token));
+    purgeQueue(vecQ, key, (entry) => entry.item.key, (entry) => releaseSlot(`v:${entry.item.key}`, entry.token));
+    purgeQueue(vecReadyQ, key, (entry) => entry.item.key, (entry) => {
+      releaseSlot(`v:${entry.item.key}`, entry.token);
+      entry.blob = null;
+    });
     queued.delete(key);
     queued.delete(`t:${key}`);
     queued.delete(`v:${key}`);
+    idleSlots.delete(key);
+    idleSlots.delete(`t:${key}`);
+    idleSlots.delete(`v:${key}`);
     try { thumbs?.delete?.(key); } catch { /* ignore */ }
     const vecStore = usedVectors || (wantVectors() ? getVectors() : null);
     if (vecStore) {
+      pendingVectorDeletes.delete(key);
       try { await vecStore.delete?.(key); } catch { /* ignore */ }
+    } else {
+      pendingVectorDeletes.add(key);
     }
     await withStore("readwrite", (store) => requestResult(store.delete(key)));
     progress();
@@ -598,9 +647,9 @@ export function createImageIndex({
   const totalBlobsHeld = () => activeColor + activeOcr + vectorBlobsHeld();
 
   function clearVectorQueues() {
-    for (const item of vecQ) queued.delete(`v:${item.key}`);
+    for (const entry of vecQ) releaseSlot(`v:${entry.item.key}`, entry.token);
     for (const entry of vecReadyQ) {
-      queued.delete(`v:${entry.item.key}`);
+      releaseSlot(`v:${entry.item.key}`, entry.token);
       entry.blob = null;
     }
     vecQ.length = 0;
@@ -608,8 +657,8 @@ export function createImageIndex({
   }
 
   function status() {
-    const helperQueued = ocrQ.some((item) => helperPath(item));
-    const textRuns = helperQueued || (ocrQ.length > 0 && wantText() && !ocrBlocked && ocrDone < ocrCap);
+    const helperQueued = ocrQ.some((entry) => helperPath(entry.item));
+    const textRuns = helperQueued || (ocrQ.length > 0 && Boolean(ocr) && wantText() && !ocrBlocked && ocrDone < ocrCap);
     const colorRuns = colorQ.length > 0 && wantColors();
     const vectorPending = wantVectors() && !vectorUnavailable
       ? (vecQ.length + vecReadyQ.length + activeVecRead + activeVector)
@@ -766,14 +815,15 @@ export function createImageIndex({
     } catch { /* thumbnail failure must not fail indexing */ }
   }
 
-  async function colorJob(item) {
+  async function colorJob(entry) {
+    const { item, token } = entry;
     activeColor += 1;
     const myStop = stopGen;
     const myRemove = removeGen.get(item.key) || 0;
     const removed = () => (removeGen.get(item.key) || 0) !== myRemove;
     try {
-      await whenIdle();
-      if (disposed || removed()) return;
+      await waitIdleForSlot(item.key, token);
+      if (disposed || removed() || myStop !== stopGen) return;
       const { blob, proxied } = await loadBlobWithMeta(item);
       if (disposed || removed()) return;
       await whenIdle();
@@ -812,8 +862,8 @@ export function createImageIndex({
       if (myStop === stopGen && wantVectors() && !vectorUnavailable && !vectorSkipped.has(item.key)) {
         const store = getVectors();
         if (store && !store.has(item.key) && !queued.has(`v:${item.key}`)) {
-          queued.add(`v:${item.key}`);
-          vecReadyQ.push({ item, blob });
+          const vToken = claimSlot(`v:${item.key}`);
+          vecReadyQ.push({ item, blob, token: vToken });
         }
       }
     } catch (error) {
@@ -822,13 +872,13 @@ export function createImageIndex({
       if (!error?.skip) {
         const stage = FAILED_STAGES.includes(error?.stage) ? error.stage : "decode";
         if (stage === "blocked") seenBlocked.set(item.key, item);
-        const failed = { failed: true, stage, reason: shortReason(error), at: now() };
+        const failed = { failed: true, stage, reason: shortReason(error), at: now(), v: IMAGE_INDEX_V };
         if (error?.proxied) failed.proxied = true;
         await save(item.key, failed, { encrypted: item.encrypted });
       }
     } finally {
       activeColor -= 1;
-      queued.delete(item.key);
+      releaseSlot(item.key, token);
       if (!disposed) {
         progress();
         schedulePump(0);
@@ -840,13 +890,15 @@ export function createImageIndex({
     return Boolean(item?.path) && typeof helperText === "function";
   }
 
-  async function helperTextJob(item) {
+  async function helperTextJob(entry) {
+    const { item, token } = entry;
     activeOcr += 1;
+    const myStop = stopGen;
     const myRemove = removeGen.get(item.key) || 0;
     const removed = () => (removeGen.get(item.key) || 0) !== myRemove;
     try {
-      await whenIdle();
-      if (disposed || removed()) return;
+      await waitIdleForSlot(`t:${item.key}`, token);
+      if (disposed || removed() || myStop !== stopGen) return;
       let got = null;
       try {
         got = await helperText(item.path);
@@ -867,7 +919,7 @@ export function createImageIndex({
       }
     } finally {
       activeOcr -= 1;
-      queued.delete(`t:${item.key}`);
+      releaseSlot(`t:${item.key}`, token);
       if (!disposed) {
         progress();
         schedulePump(0);
@@ -875,21 +927,23 @@ export function createImageIndex({
     }
   }
 
-  async function ocrJob(item) {
+  async function ocrJob(entry) {
+    const { item, token } = entry;
     if (disposed) {
-      queued.delete(`t:${item.key}`);
+      releaseSlot(`t:${item.key}`, token);
       deleteEncBlob(item.key);
       return;
     }
-    if (helperPath(item)) return helperTextJob(item);
+    if (helperPath(item)) return helperTextJob(entry);
     activeOcr += 1;
     let counted = false;
+    const myStop = stopGen;
     const myRemove = removeGen.get(item.key) || 0;
     const removed = () => (removeGen.get(item.key) || 0) !== myRemove;
     const sharedBlob = takeEncBlob(item.key);
     try {
-      await whenIdle();
-      if (disposed || removed()) return;
+      await waitIdleForSlot(`t:${item.key}`, token);
+      if (disposed || removed() || myStop !== stopGen) return;
       const existing = records.get(item.key) || {};
       if (existing.w && existing.h && (existing.w < OCR_MIN_W || existing.h < OCR_MIN_H)) {
         if (!existing.failed) {
@@ -926,7 +980,7 @@ export function createImageIndex({
         if (ocrDone >= ocrCap) clearEncBlobs();
       }
       activeOcr -= 1;
-      queued.delete(`t:${item.key}`);
+      releaseSlot(`t:${item.key}`, token);
       if (!disposed) {
         progress();
         schedulePump(0);
@@ -934,7 +988,8 @@ export function createImageIndex({
     }
   }
 
-  async function vecReadJob(item) {
+  async function vecReadJob(entry) {
+    const { item, token } = entry;
     activeVecRead += 1;
     let handed = false;
     const gen = vectorGen;
@@ -942,13 +997,13 @@ export function createImageIndex({
     const myRemove = removeGen.get(item.key) || 0;
     const removed = () => (removeGen.get(item.key) || 0) !== myRemove;
     try {
-      await whenIdle();
+      await waitIdleForSlot(`v:${item.key}`, token);
       if (disposed || removed() || gen !== vectorGen || myStop !== stopGen || !wantVectors() || vectorUnavailable) return;
       const blob = await loadBlob(item);
       if (disposed || removed() || gen !== vectorGen || myStop !== stopGen || !wantVectors() || vectorUnavailable) return;
       await cacheEncryptedThumb(item, blob);
       if (disposed || removed() || gen !== vectorGen || myStop !== stopGen || !wantVectors() || vectorUnavailable) return;
-      vecReadyQ.push({ item, blob });
+      vecReadyQ.push({ item, blob, token });
       handed = true;
     } catch (error) {
       if (disposed || removed() || gen !== vectorGen || !wantVectors()) return;
@@ -958,7 +1013,7 @@ export function createImageIndex({
       }
     } finally {
       activeVecRead -= 1;
-      if (!handed) queued.delete(`v:${item.key}`);
+      if (!handed) releaseSlot(`v:${item.key}`, token);
       if (!disposed) {
         progress();
         schedulePump(0);
@@ -967,7 +1022,7 @@ export function createImageIndex({
   }
 
   async function vectorJob(entry) {
-    const { item } = entry;
+    const { item, token } = entry;
     let blob = entry.blob;
     entry.blob = null;
     activeVector += 1;
@@ -985,7 +1040,7 @@ export function createImageIndex({
     const removed = () => (removeGen.get(item.key) || 0) !== myRemove;
     const callSignal = vecController.signal;
     try {
-      await whenIdle();
+      await waitIdleForSlot(`v:${item.key}`, token);
       if (disposed || removed() || gen !== vectorGen || !wantVectors() || vectorUnavailable) return;
       const engine = getClip();
       const store = getVectors();
@@ -1006,6 +1061,7 @@ export function createImageIndex({
       releaseBlob();
       vectorDownload = null;
       if (disposed || removed() || gen !== vectorGen || !wantVectors()) return;
+      pendingVectorDeletes.delete(item.key);
       await store.put(item.key, vec);
     } catch (error) {
       releaseBlob();
@@ -1023,7 +1079,7 @@ export function createImageIndex({
     } finally {
       releaseBlob();
       activeVector -= 1;
-      queued.delete(`v:${item.key}`);
+      releaseSlot(`v:${item.key}`, token);
       if (!disposed) {
         progress();
         schedulePump(0);
@@ -1035,6 +1091,32 @@ export function createImageIndex({
     pumpTimer = false;
     if (disposed) return;
     if (paused()) { schedulePump(pausedUntil - now() + 10); return; }
+    let pruned = false;
+    if (!wantColors() && colorQ.length > 0) {
+      for (const entry of colorQ) releaseSlot(entry.item.key, entry.token);
+      colorQ.length = 0;
+      pruned = true;
+    }
+    if ((!wantVectors() || vectorUnavailable) && (vecQ.length > 0 || vecReadyQ.length > 0)) {
+      clearVectorQueues();
+      pruned = true;
+    }
+    if ((!ocr || !wantText() || ocrBlocked || ocrDone >= ocrCap) && ocrQ.length > 0) {
+      let write = 0;
+      for (let i = 0; i < ocrQ.length; i += 1) {
+        const entry = ocrQ[i];
+        if (helperPath(entry.item)) {
+          ocrQ[write] = entry;
+          write += 1;
+        } else {
+          releaseSlot(`t:${entry.item.key}`, entry.token);
+          deleteEncBlob(entry.item.key);
+          pruned = true;
+        }
+      }
+      ocrQ.length = write;
+    }
+    if (pruned) progress();
     // Vector embeddings start as soon as a blob is ready and the worker is idle (not waiting for colorQ to drain).
     if (wantVectors() && !vectorUnavailable && !activeVector && vecReadyQ.length > 0) {
       void vectorJob(vecReadyQ.shift());
@@ -1044,9 +1126,9 @@ export function createImageIndex({
     }
     // Text comes after colour and one at a time, only with models already on this device.
     const nextText = ocrQ[0];
-    const helperNext = helperPath(nextText);
+    const helperNext = nextText ? helperPath(nextText.item) : false;
     if (!activeColor && !colorQ.length && !activeOcr && nextText
-      && (helperNext || (wantText() && !ocrBlocked && ocrDone < ocrCap && totalBlobsHeld() < MAX_VECTOR_BLOBS))) {
+      && (helperNext || (ocr && wantText() && !ocrBlocked && ocrDone < ocrCap && totalBlobsHeld() < MAX_VECTOR_BLOBS))) {
       void ocrJob(ocrQ.shift());
     }
     // Already-paletted pictures waiting for vectors read ahead at most MAX_VECTOR_BLOBS total blobs.
@@ -1078,8 +1160,12 @@ export function createImageIndex({
     let vecStore = null;
     if (wantVectors() && !vectorUnavailable) {
       vecStore = getVectors();
-      if (vecStore) await vecStore.load();
-      if (disposed) return status();
+      if (vecStore) {
+        await vecStore.load();
+        if (disposed) return status();
+        await drainPendingVectorDeletes(vecStore);
+        if (disposed) return status();
+      }
     }
     maybeExpireUnavailable();
     const vectorsOn = wantVectors() && !vectorUnavailable;
@@ -1095,27 +1181,25 @@ export function createImageIndex({
       // retry both straight away. Blocked records retry at once when Roam's proxy setting turns on.
       if (rec?.failed && rec.stage) {
         const retryForProxy = rec.stage === "blocked" && !rec.proxied && canProxyUrl(item.url);
-        const retryForInvalidBytes = rec.stage === "fetch" && rec.reason === "invalid image bytes";
+        const retryForInvalidBytes = !rec.v && rec.stage === "fetch" && rec.reason === "invalid image bytes";
         if (!retryForProxy && !retryForInvalidBytes && t - (rec.at || 0) < retryWaitMs(rec)) continue;
       }
       let queuedColor = false;
       if (!fresh) {
         if (wantColors() && !queued.has(item.key)) {
-          queued.add(item.key);
-          colorQ.push(item);
+          colorQ.push({ item, token: claimSlot(item.key) });
           queuedColor = true;
         }
       }
       if (vectorsOn && vecStore && !queuedColor && !queued.has(item.key) && !(rec?.failed)
         && !vectorSkipped.has(item.key) && !vecStore.has(item.key) && !queued.has(`v:${item.key}`)) {
-        queued.add(`v:${item.key}`);
-        vecQ.push(item);
+        vecQ.push({ item, token: claimSlot(`v:${item.key}`) });
       }
       const needText = (!rec || rec.text === undefined) && !(rec?.failed);
       const viaHelper = helperPath(item);
       if (needText && (viaHelper || (ocr && wantText())) && !queued.has(`t:${item.key}`)) {
         const small = !viaHelper && rec && rec.w && rec.h && (rec.w < OCR_MIN_W || rec.h < OCR_MIN_H);
-        if (!small) { queued.add(`t:${item.key}`); ocrQ.push(item); }
+        if (!small) ocrQ.push({ item, token: claimSlot(`t:${item.key}`) });
       }
     }
     progress();
@@ -1125,10 +1209,13 @@ export function createImageIndex({
 
   function stop() {
     stopGen += 1;
+    for (const entry of colorQ) releaseSlot(entry.item.key, entry.token);
     colorQ.length = 0;
+    for (const entry of ocrQ) releaseSlot(`t:${entry.item.key}`, entry.token);
     ocrQ.length = 0;
     clearVectorQueues();
-    queued.clear();
+    for (const [slotKey, token] of [...idleSlots.entries()]) releaseSlot(slotKey, token);
+    idleSlots.clear();
     clearEncBlobs();
     if (!disposed) progress();
     return status();
@@ -1137,6 +1224,8 @@ export function createImageIndex({
   function cancelVectors({ cancelEngine = true, resetUnavailable = false } = {}) {
     vectorGen += 1;
     clearVectorQueues();
+    for (const k of [...queued.keys()]) if (k.startsWith("v:")) queued.delete(k);
+    for (const k of [...idleSlots.keys()]) if (k.startsWith("v:")) idleSlots.delete(k);
     vectorDownload = null;
     if (resetUnavailable || !wantVectors()) {
       vectorUnavailable = "";
@@ -1165,6 +1254,7 @@ export function createImageIndex({
     if (!wantVectors() || vectorUnavailable) return status();
     const items = [...seenItems.values()];
     if (!items.length) {
+      if (pendingVectorDeletes.size > 0) return enqueue([]);
       progress();
       return status();
     }
@@ -1193,6 +1283,9 @@ export function createImageIndex({
     ocrQ.length = 0;
     clearVectorQueues();
     queued.clear();
+    idleSlots.clear();
+    deletedKeys.clear();
+    pendingVectorDeletes.clear();
     clearEncBlobs();
     seenBlocked.clear();
     seenItems.clear();

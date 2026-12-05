@@ -9,10 +9,11 @@ import { quickLookTitle, startPage } from "../model/card-face.js";
 import {
   KEY_ZOOM_STEP,
   canPan,
-  clampPan,
+  fitScale,
   fitView,
   panBy,
   pictureTransform,
+  resizeView,
   toggleFitActual,
   wheelZoomFactor,
   zoomAt,
@@ -384,30 +385,38 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       if (String(blob?.type || "").toLowerCase() === "image/png") return blob;
       const decode = win?.createImageBitmap || globalThis.createImageBitmap;
       if (typeof decode === "function") {
-        const bmp = await decode(blob);
+        let bmp = null;
         try {
+          bmp = await decode(blob);
           const w = Number(bmp?.width) || 0;
           const h = Number(bmp?.height) || 0;
-          if (!w || !h) throw new Error("empty bitmap");
+          if (w > 0 && h > 0) {
+            const canvas = doc.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("no 2d context");
+            ctx.drawImage(bmp, 0, 0);
+            return await canvasToPng(canvas);
+          }
+        } catch {
+          // createImageBitmap rejects image/svg+xml in Chromium/Electron; fall through to the rendered <img>.
+        } finally {
+          try { bmp?.close?.(); } catch { /* done */ }
+        }
+      }
+      if (imgEl) {
+        const w = Number(imgEl.naturalWidth) || imgSize?.width || 0;
+        const h = Number(imgEl.naturalHeight) || imgSize?.height || 0;
+        if (w > 0 && h > 0) {
           const canvas = doc.createElement("canvas");
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
           if (!ctx) throw new Error("no 2d context");
-          ctx.drawImage(bmp, 0, 0);
+          ctx.drawImage(imgEl, 0, 0, w, h);
           return await canvasToPng(canvas);
-        } finally {
-          try { bmp?.close?.(); } catch { /* done */ }
         }
-      }
-      if (imgEl && Number(imgEl.naturalWidth) > 0 && Number(imgEl.naturalHeight) > 0) {
-        const canvas = doc.createElement("canvas");
-        canvas.width = Number(imgEl.naturalWidth);
-        canvas.height = Number(imgEl.naturalHeight);
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("no 2d context");
-        ctx.drawImage(imgEl, 0, 0);
-        return await canvasToPng(canvas);
       }
       throw new Error("cannot decode image");
     };
@@ -504,23 +513,79 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       else foot.setAttribute("hidden", "");
       keepFocusInside();
     };
+    let fitted = true;
+    let inFallback = false;
+    let fallbackBox = null;
+    const isFitted = (state, img, stg) => Boolean(state && img && Math.abs(state.scale - fitScale(img, stg)) < 1e-4);
+    const clearFallback = () => {
+      inFallback = false;
+      if (fallbackBox) {
+        unmountRoots();
+        fallbackBox.remove();
+        fallbackBox = null;
+      }
+      stage.hidden = false;
+      stage.removeAttribute("hidden");
+    };
+    const itemForEntry = (entry) => (entry.uid === item.uid ? item : on.itemOf?.(entry.uid))
+      || { uid: entry.uid, kind: "image", type: "card", string: `![${entry.name}](${entry.url})`, content: [], target: { kind: "self", uid: entry.uid } };
     const fallback = (entry) => {
       if (!live) return;
-      try { imageOff?.(); } catch { /* already closed */ }
-      imageOff = null;
-      stage.remove();
-      foot.remove();
-      pill?.remove();
-      dimsEl?.remove();
-      node?.classList.remove("pxd-quicklook--image");
-      const targetItem = (entry.uid === item.uid ? item : on.itemOf?.(entry.uid))
-        || { uid: entry.uid, kind: "image", type: "card", string: `![${entry.name}](${entry.url})`, content: [], target: { kind: "self", uid: entry.uid } };
-      if (node && current === item) fillRoam(body, targetItem);
+      inFallback = true;
+      const targetItem = itemForEntry(entry);
+      if (list.length <= 1) {
+        try { imageOff?.(); } catch { /* already closed */ }
+        imageOff = null;
+        stage.remove();
+        foot.remove();
+        pill?.remove();
+        dimsEl?.remove();
+        node?.classList.remove("pxd-quicklook--image");
+        if (node) {
+          current = targetItem;
+          fillRoam(body, targetItem);
+        }
+        return;
+      }
+      endDrag();
+      clearList(imgOffs);
+      clearList(footOffs);
+      revokeObjectUrl();
+      loadedBlob = null;
+      imgEl = null;
+      imgSize = null;
+      viewState = null;
+      stage.classList.remove("pxd-ql__image--pan");
+      stage.replaceChildren();
+      stage.hidden = true;
+      stage.setAttribute("hidden", "");
+      dimsEl.textContent = "";
+      dimsEl.hidden = true;
+      dimsEl.setAttribute("hidden", "");
+      unmountRoots();
+      fallbackBox?.remove();
+      fallbackBox = el("div", "pxd-ql__fallback", body);
+      foot.replaceChildren();
+      if (pill) {
+        foot.append(pill);
+        foot.hidden = false;
+        foot.removeAttribute("hidden");
+      } else {
+        foot.hidden = true;
+        foot.setAttribute("hidden", "");
+      }
+      keepFocusInside();
+      if (node) {
+        current = targetItem;
+        fillRoam(fallbackBox, targetItem);
+      }
     };
     const show = (nextIndex) => {
       index = nextIndex;
       const mine = ++seq;
       const entry = list[index];
+      current = itemForEntry(entry);
+      clearFallback();
       endDrag();
       clearList(imgOffs);
       revokeObjectUrl();
@@ -528,6 +593,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       imgEl = null;
       imgSize = null;
       viewState = null;
+      fitted = true;
       stage.classList.remove("pxd-ql__image--pan");
       stage.replaceChildren();
       titleEl.textContent = entry.name || "Image";
@@ -541,7 +607,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         Promise.resolve()
           .then(() => on.imageInfo(entry.url))
           .then((rec) => {
-            if (!live || mine !== seq) return;
+            if (!live || mine !== seq || inFallback) return;
             if (rec) renderFoot(entry, rec);
           })
           .catch(() => {});
@@ -556,15 +622,28 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
         imgEl = img;
         const onLoad = () => {
           if (!live || mine !== seq) return;
-          const w = Number(img.naturalWidth) || 0;
-          const h = Number(img.naturalHeight) || 0;
-          if (w > 0 && h > 0) {
-            dimsEl.textContent = `${w} \u00d7 ${h}`;
+          const nw = Number(img.naturalWidth) || 0;
+          const nh = Number(img.naturalHeight) || 0;
+          const sz = stageSize();
+          if (nw > 0 && nh > 0) {
+            dimsEl.textContent = `${nw} \u00d7 ${nh}`;
             dimsEl.hidden = false;
             dimsEl.removeAttribute("hidden");
-            imgSize = { width: w, height: h };
-            viewState = fitView(imgSize, stageSize());
+            imgSize = { width: nw, height: nh };
+            viewState = fitView(imgSize, sz);
+            fitted = true;
             applyTransform();
+          } else {
+            const rw = Number(img.clientWidth) || Number(img.getBoundingClientRect?.()?.width) || sz.width || 300;
+            const rh = Number(img.clientHeight) || Number(img.getBoundingClientRect?.()?.height) || sz.height || 150;
+            if (rw > 0 && rh > 0) {
+              img.style.width = `${rw}px`;
+              img.style.height = `${rh}px`;
+              imgSize = { width: rw, height: rh };
+              viewState = fitView(imgSize, sz);
+              fitted = true;
+              applyTransform();
+            }
           }
           img.style.visibility = "";
         };
@@ -615,15 +694,19 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       event.preventDefault?.();
       event.stopPropagation?.();
       if (!viewState || !imgSize) return;
+      const sz = stageSize();
       const factor = wheelZoomFactor(event.deltaY, Boolean(event.ctrlKey));
-      viewState = zoomAt(viewState, viewState.scale * factor, stagePoint(event), imgSize, stageSize());
+      viewState = zoomAt(viewState, viewState.scale * factor, stagePoint(event), imgSize, sz);
+      fitted = isFitted(viewState, imgSize, sz);
       applyTransform();
     }, { passive: false });
     track(viewOffs, stage, "dblclick", (event) => {
       event.preventDefault?.();
       event.stopPropagation?.();
       if (!viewState || !imgSize) return;
-      viewState = toggleFitActual(viewState, stagePoint(event), imgSize, stageSize());
+      const sz = stageSize();
+      viewState = toggleFitActual(viewState, stagePoint(event), imgSize, sz);
+      fitted = isFitted(viewState, imgSize, sz);
       applyTransform();
     });
     track(viewOffs, stage, "pointerdown", (event) => {
@@ -669,16 +752,19 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       const mid = { x: sz.width / 2, y: sz.height / 2 };
       if (event.key === "+" || event.key === "=") {
         viewState = zoomAt(viewState, viewState.scale * KEY_ZOOM_STEP, mid, imgSize, sz);
+        fitted = isFitted(viewState, imgSize, sz);
         applyTransform();
         event.preventDefault?.();
         event.stopPropagation?.();
       } else if (event.key === "-" || event.key === "_") {
         viewState = zoomAt(viewState, viewState.scale / KEY_ZOOM_STEP, mid, imgSize, sz);
+        fitted = isFitted(viewState, imgSize, sz);
         applyTransform();
         event.preventDefault?.();
         event.stopPropagation?.();
       } else if (event.key === "0") {
         viewState = fitView(imgSize, sz);
+        fitted = true;
         applyTransform();
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -687,7 +773,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     if (win) {
       track(viewOffs, win, "resize", () => {
         if (!viewState || !imgSize) return;
-        viewState = clampPan(viewState, imgSize, stageSize());
+        const sz = stageSize();
+        viewState = resizeView(viewState, imgSize, sz, { fitted });
+        fitted = fitted || isFitted(viewState, imgSize, sz);
         applyTransform();
       });
     }

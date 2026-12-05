@@ -562,10 +562,12 @@ test("WO-3a Gallery: click opens Quick Look (preserves scroll on close), Enter o
   rig.later.open("gallery");
   body.scrollTop = 180;
 
-  // Click tile 0 -> Quick Look opens on that card; board underneath never receives the click.
+  // Click tile 0 (real detail: 1 click through 200 ms timer) -> Quick Look opens on that card; board underneath never receives the click.
   const tiles = rig.root.querySelectorAll(".pxd-later__tile");
-  rig.stub.dispatch(tiles[0], "click");
-  assert.equal(ql.isOpen(), true, "click opens Quick Look");
+  rig.stub.dispatch(tiles[0], "click", { detail: 1 });
+  assert.equal(ql.isOpen(), false, "single click waits for 200 ms double-click window");
+  rig.stub.flushTimers();
+  assert.equal(ql.isOpen(), true, "click opens Quick Look after timer");
   assert.equal(rig.root.querySelector(".pxd-ql__title").textContent, "First");
   assert.equal(rootClicks, 0, "board underneath did not see click");
 
@@ -637,8 +639,13 @@ test("WO-3a Gallery: empty state, removing last failed tile shows empty state, d
 
   const overlaysCss = readFileSync("src/css/overlays.css", "utf8");
   const focusCss = readFileSync("src/css/focus.css", "utf8");
-  const qlZ = Number(/\.pxd-root \.pxd-quicklook \{[^}]*z-index:\s*(\d+)/.exec(overlaysCss)?.[1] || 0);
-  const laterZ = Number(/\.pxd-root \.pxd-later,[^}]*z-index:\s*(\d+)/.exec(overlaysCss)?.[1] || 0);
+  const qlMatch = /\.pxd-root \.pxd-quicklook \{[^}]*z-index:\s*(\d+)/.exec(overlaysCss);
+  const laterMatch = /\.pxd-root \.pxd-later,[^}]*z-index:\s*(\d+)/.exec(overlaysCss);
+  assert.ok(qlMatch, "Quick Look z-index rule must exist");
+  assert.ok(laterMatch, "Gallery z-index rule must exist");
+  const qlZ = Number(qlMatch[1]);
+  const laterZ = Number(laterMatch[1]);
+  assert.ok(qlZ > 0 && laterZ > 0, `z-indexes must be positive (${qlZ}, ${laterZ})`);
   assert.ok(qlZ > laterZ, `Quick Look z-index (${qlZ}) must sit above Gallery (${laterZ})`);
   assert.match(focusCss, /\.pxd-root \.pxd-later__tile:focus-visible/);
 });

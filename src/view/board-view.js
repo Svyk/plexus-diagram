@@ -12003,9 +12003,24 @@ function buildBoardView(onFail, {
       if (item && item.type !== "section") quicklook.open(item);
     },
     onGoToCard: (uid) => {
-      if (!board()?.items?.has?.(uid)) return;
-      ctl.select([uid]);
-      fitSelection([uid]);
+      const b = board();
+      if (!b?.items?.has?.(uid)) return;
+      let target = uid;
+      let walk = uid;
+      while (walk && walk !== b.uid) {
+        const it = b.items.get(walk);
+        if (!it) break;
+        if (it.type === "section" && it.collapsed) target = it.uid;
+        walk = it.parentUid;
+      }
+      ctl.select([target]);
+      const shown = target !== uid ? displayRects(b, rects()).get(target) : null;
+      if (shown) {
+        itemsR.ensureShell?.(target);
+        fitTo(shown, { maxZoom: 1 });
+      } else {
+        fitSelection([target]);
+      }
     },
     isQuickLookOpen: () => quicklook.isOpen(),
   });

@@ -49,6 +49,18 @@ export function clampPan(state, image, stage) {
   return { scale, x, y };
 }
 
+// Re-fits a fitted picture on stage resize, or clamps a zoomed picture to the new [fitScale, MAX_ZOOM] and pan limits.
+export function resizeView(state, image, stage, { fitted = false } = {}) {
+  if (fitted) return fitView(image, stage);
+  const img = dim(image);
+  const stg = dim(stage);
+  const min = fitScale(img, stg);
+  const cur = Number.isFinite(state?.scale) && state.scale > 0 ? state.scale : min;
+  if (cur <= min + 1e-4) return fitView(img, stg);
+  const scale = clamp(cur, min, MAX_ZOOM);
+  return clampPan({ scale, x: state?.x, y: state?.y }, img, stg);
+}
+
 // Zooms to nextScale (clamped to [fitScale, MAX_ZOOM]) while keeping the stage point stationary.
 export function zoomAt(state, nextScale, point, image, stage) {
   const img = dim(image);

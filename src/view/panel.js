@@ -2667,6 +2667,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       setTab(which);
       if (tab === "search") grid?.relayout();
       if (!wasOpen) on.opened?.(true);
+      if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
+        const filter = readFilter();
+        if (wantsFilterBrowse(filter) || libraryFilterActive(filter)) searchNow();
+      }
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },

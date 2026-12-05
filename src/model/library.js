@@ -102,7 +102,7 @@ export function editedSince(edited, days, now = Date.now()) {
 const PDF_BLOCK_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:/i;
 const DIAGRAM_BLOCK_RE = /^\s*\{\{\s*(?:\[\[)?diagram(?:\]\])?(?:[\s:}]|$)/i;
 const CODE_SPAN_RE = /```[\s\S]*?(?:```|$)|``[\s\S]*?``|`[^`]*`/g;
-const IMAGE_RE = /!\[(?:\[\[[^\]]*\]\]|[^\[\]])*\]\(\s*(?:[^()\s`]|\([^()\s`]*\))+(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)/;
+const IMAGE_RE = /!\[(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*\]\(\s*(?:[^()\s`]|\([^()\s`]*\))+(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/;
 const WEB_RE = /^(?:\[[^\]]*\]\(\s*https?:\/\/[^\s)]+\s*\)|https?:\/\/\S+)$/i;
 
 // What a block string is: region, pin, pdf, image, web link, or a plain block.
@@ -162,13 +162,13 @@ export function narrowLibrary(rows, filter, now = Date.now()) {
 }
 
 const PDF_URL_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:\s*(https?:\/\/[^\s}]+)/i;
-const IMAGE_PARTS_RE = /!\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)/;
+const IMAGE_PARTS_RE = /!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\.enc)?$/i;
-const BLOCK_IMAGE_RE = /!\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)|\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)|((?:https?|file):\/\/(?:[^\s()\]"'<>}`]|\([^\s()\]"'<>}`]*\))+)/gi;
+const BLOCK_IMAGE_RE = /!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)|\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)|((?:https?|file):\/\/(?:[^\s()\]"<>}`]|\([^\s()\]"<>}`]*\))+)/gi;
 
 // Single datalog regex for listImageBlocks: markdown images, bare/linked http(s)/file image URLs, and slash-path image links.
 export const IMAGE_LIST_PATTERN =
-  "(?i)!\\[(?:\\[\\[[^\\]]*\\]\\]|[^\\[\\]])*\\]\\(|(?:https?|file)://(?:[^\\s()\\]\"'<>}?#`]|\\([^\\s()\\]\"'<>}?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;:!`]|\\.(?:[.,;:!?\\s)\\]\"'<>}`]|$)|$)|\\]\\(\\s*/(?:[^\\s()?#`]|\\([^\\s()?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
+  "(?i)!\\[(?:\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\]|[^\\[\\]])*\\]\\(|(?:https?|file)://(?:[^\\s()\\]\"<>}?#`]|\\([^\\s()\\]\"<>}?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;:!`]|\\.(?:[.,;:!?\\s)\\]\"'<>}`]|$)|$)|\\]\\(\\s*/(?:[^\\s()?#`]|\\([^\\s()?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
 
 export function localImagePath(url) {
   const raw = String(url ?? "").trim();
@@ -319,7 +319,7 @@ function extractBlockImagesDetailed(string, { pageTitle = "" } = {}) {
       const fileName = urlFileName(url);
       out.push({ url, name: label || pictureDisplayName(fileName, pageTitle, url), fileName, named: Boolean(label) });
     } else if (m[5] !== undefined) {
-      const url = m[5].replace(/[.,;:!?]+$/, "").trim();
+      const url = m[5].replace(/[.,;:!?']+$/, "").trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const fileName = urlFileName(url);
       out.push({ url, name: pictureDisplayName(fileName, pageTitle, url), fileName, named: false });

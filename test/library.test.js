@@ -630,3 +630,88 @@ test("WO-11d: host.imageBlockDetails reads on-board state with one pull and no d
   assert.deepEqual([...got.onBoard].sort(), ["direct", "plain", "viaRef"]);
   assert.equal(got.meta.size, 0);
 });
+
+test("WO-15 S1: picture regexes avoid ReDoS and prose swallowing, support apostrophes and single brackets, and keep matching existing forms", () => {
+  const re = new RegExp(IMAGE_LIST_PATTERN.replace(/^\(\?i\)/, ""), "i");
+
+  // 1. 8,000-character unclosed link must return in under 1 second (no cubic backtracking).
+  const unclosed = "![a](https://x.com/a.png" + " ".repeat(3000) + "title".repeat(1000);
+  const t0 = performance.now();
+  const extractedUnclosed = extractBlockImages(unclosed);
+  const kindUnclosed = blockKind(unclosed);
+  const dispUnclosed = blockDisplay(unclosed, "image");
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 1000, `unclosed link took ${elapsed.toFixed(1)} ms`);
+  assert.deepEqual(extractedUnclosed, [{ url: "https://x.com/a.png", name: "a.png" }]);
+  assert.equal(kindUnclosed, "block");
+  assert.equal(dispUnclosed.url, "");
+
+  // 2. Unquoted prose after a non-link paren must not swallow an image inside it.
+  assert.deepEqual(
+    extractBlockImages("Notes [1](draft: see ![Diagram](https://x.test/d.png) for v2)"),
+    [{ url: "https://x.test/d.png", name: "Diagram" }],
+  );
+
+  // 3. Apostrophes in Roam .enc and Wikimedia URLs match in IMAGE_LIST_PATTERN and extractBlockImages; trailing quotes strip on bare URLs.
+  const apostropheCases = [
+    [
+      "[Chart](https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2FSvy's%20Chart.png.enc?alt=media)",
+      "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2FSvy's%20Chart.png.enc?alt=media",
+      "Chart",
+    ],
+    [
+      "https://upload.wikimedia.org/wikipedia/commons/Euler's_formula.svg",
+      "https://upload.wikimedia.org/wikipedia/commons/Euler's_formula.svg",
+      "Euler's_formula.svg",
+    ],
+    [
+      "See 'https://x.test/quoted.png'.",
+      "https://x.test/quoted.png",
+      "quoted.png",
+    ],
+  ];
+  for (const [text, url, name] of apostropheCases) {
+    assert.ok(re.test(text), `IMAGE_LIST_PATTERN should match: ${text}`);
+    assert.deepEqual(extractBlockImages(text), [{ url, name }], `extractBlockImages: ${text}`);
+  }
+
+  // 4. Single brackets inside alt/label text match in IMAGE_LIST_PATTERN, extractBlockImages, blockKind, and blockDisplay.
+  const medium = "![Plot [1]](https://miro.medium.com/v2/resize:fit:1400/0*bnacOUByRU-sWEI2)";
+  assert.ok(re.test(medium), "IMAGE_LIST_PATTERN matches single-bracket alt");
+  assert.deepEqual(extractBlockImages(medium), [
+    { url: "https://miro.medium.com/v2/resize:fit:1400/0*bnacOUByRU-sWEI2", name: "Plot [1]" },
+  ]);
+  assert.equal(blockKind(medium), "image");
+  assert.equal(blockDisplay(medium).text, "Plot [1]");
+  assert.equal(blockDisplay(medium).url, "https://miro.medium.com/v2/resize:fit:1400/0*bnacOUByRU-sWEI2");
+
+  const localSingle = "[Plot [1]](/Users/me/plot.png)";
+  assert.ok(re.test(localSingle), "IMAGE_LIST_PATTERN matches single-bracket slash-path link");
+  assert.deepEqual(extractBlockImages(localSingle), [{ url: "/Users/me/plot.png", name: "Plot [1]" }]);
+
+  // 5. Table of existing strings that must keep matching.
+  const keepMatching = [
+    ["![alt](https://x.test/pic)", [{ url: "https://x.test/pic", name: "alt" }]],
+    ["[label](https://x.test/pic.png)", [{ url: "https://x.test/pic.png", name: "label" }]],
+    ["https://x.test/bare.png", [{ url: "https://x.test/bare.png", name: "bare.png" }]],
+    [
+      "![](https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fscan.png.enc?alt=media&token=abc-123)",
+      [{ url: "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fscan.png.enc?alt=media&token=abc-123", name: "scan.png" }],
+    ],
+    ["![See [[Lab]] notes](https://x.test/lab)", [{ url: "https://x.test/lab", name: "See [[Lab]] notes" }]],
+    ["![Caption](https://x.test/a.png \"Figure 1\")", [{ url: "https://x.test/a.png", name: "Caption" }]],
+    ["[Label](https://x.test/b.png 'Figure 2')", [{ url: "https://x.test/b.png", name: "Label" }]],
+    [
+      "![One](https://x.test/1.png) and ![Two](https://x.test/2.png)",
+      [{ url: "https://x.test/1.png", name: "One" }, { url: "https://x.test/2.png", name: "Two" }],
+    ],
+    [
+      "Before ![Mid](https://x.test/mid.png) and the sentence goes on after it (with notes).",
+      [{ url: "https://x.test/mid.png", name: "Mid" }],
+    ],
+  ];
+  for (const [text, expected] of keepMatching) {
+    assert.ok(re.test(text), `IMAGE_LIST_PATTERN must keep matching: ${text}`);
+    assert.deepEqual(extractBlockImages(text), expected, `extractBlockImages must keep matching: ${text}`);
+  }
+});

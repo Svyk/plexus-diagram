@@ -25,6 +25,7 @@ import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { mountBoardView, planDroppedCards } from "../src/view/board-view.js";
 import { createItemRenderer } from "../src/view/cards.js";
+import { createInteractions } from "../src/view/interactions.js";
 import { buildMenu, flattenMenu } from "../src/view/menu-model.js";
 import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -1437,4 +1438,169 @@ test("WO-10b #8: handleParseDrop uses payload.w and payload.h for a dragged PDF 
   assert.notEqual(expected.h, fallback.h);
   assert.equal(inserted[0].w, expected.w);
   assert.equal(inserted[0].h, expected.h);
+});
+
+test("WO-16a #1: narrow lone-picture card keeps width through height resize, right drag, and Same size; other cards keep 200 px min", async () => {
+  const fake = createFakeRoam();
+  fake.trackUndo = true;
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedPage({
+    title: "Pics",
+    children: [{ uid: "srcRefImg", string: "![](https://files.test/sq150.png)" }],
+  });
+  fake.seedBoard({
+    uid: "board0001",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "imgNarrow", string: "![](https://files.test/small.png)", props: { plexus: { x: 0, y: 0, w: 120, h: 166 } } },
+      { uid: "refNarrow", string: "((srcRefImg))", props: { plexus: { x: 200, y: 0, w: 152, h: 152 } } },
+      { uid: "noteCard1", string: "Plain note", props: { plexus: { x: 400, y: 0, w: 280, h: 300 } } },
+    ],
+  });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  const previews = [];
+  let pendingCommit = Promise.resolve();
+  const ctl = createInteractions({
+    actions: {
+      board: () => session.board,
+      rects: () => session.rects,
+      viewport: () => ({ x: 0, y: 0, zoom: 1 }),
+      size: () => ({ w: 900, h: 600 }),
+      previewRects: (list) => { previews.push(list.map((r) => ({ ...r }))); },
+      commitRects: (list) => { pendingCommit = session.commitRects(list); return pendingCommit; },
+    },
+  });
+
+  const dragResize = async (uid, part, dx, dy) => {
+    const r = session.rects.get(uid);
+    previews.length = 0;
+    const start = { x: r.x + r.w, y: r.y + r.h };
+    ctl.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: start, world: start, target: { kind: "grip", uid, part } });
+    const end = { x: start.x + dx, y: start.y + dy };
+    ctl.handle({ type: "pointermove", pointerId: 1, screen: end, world: end, target: { kind: "canvas" } });
+    ctl.handle({ type: "pointerup", button: 0, pointerId: 1, screen: end, world: end, target: { kind: "canvas" } });
+    await pendingCommit;
+    return previews[previews.length - 1]?.[0];
+  };
+
+  // 1. Height resize on 120px lone-picture card keeps width 120; undo restores exact prior size.
+  const p1 = await dragResize("imgNarrow", "bottom", 0, 60);
+  assert.equal(p1.w, 120, "height drag preview keeps 120px width");
+  assert.equal(session.board.items.get("imgNarrow").w, 120, "commitRects keeps 120px width on height resize");
+  assert.equal(session.board.items.get("imgNarrow").h, 226);
+  await session.undo();
+  assert.equal(session.board.items.get("imgNarrow").w, 120);
+  assert.equal(session.board.items.get("imgNarrow").h, 166);
+
+  // 2. Dragging right handle wider by 5px on 120px direct image card widens smoothly to 125 (not 200).
+  const p2 = await dragResize("imgNarrow", "right", 5, 0);
+  assert.equal(p2.w, 125, "right drag preview widens from 120 to 125 without jumping to 200");
+  assert.equal(session.board.items.get("imgNarrow").w, 125, "commitRects stores 125");
+  await session.undo();
+  assert.equal(session.board.items.get("imgNarrow").w, 120);
+
+  // 3. Dragging right handle wider by 5px on 152px ((uid)) lone-image card widens to 157 (not 200).
+  const p3 = await dragResize("refNarrow", "right", 5, 0);
+  assert.equal(p3.w, 157, "ref lone-image card right drag preview widens from 152 to 157");
+  assert.equal(session.board.items.get("refNarrow").w, 157, "commitRects stores 157 for ref lone-image card");
+  await session.undo();
+  assert.equal(session.board.items.get("refNarrow").w, 152);
+
+  // 4. Regular note card still enforces the 200px minimum width.
+  const p4 = await dragResize("noteCard1", "right", -150, 0);
+  assert.equal(p4.w, 200, "note card preview stops at 200px");
+  assert.equal(session.board.items.get("noteCard1").w, 200, "note card commit stops at 200px");
+  await session.undo();
+  assert.equal(session.board.items.get("noteCard1").w, 280);
+
+  // 5. Same size -> Height keeps narrow picture card's 120px width; one undo restores exact prior size.
+  fake.clearLog();
+  await session.sameSize(["imgNarrow", "noteCard1"], "noteCard1", "height");
+  assert.equal(fake.writesLog().length, 1, "Same size -> Height is one write");
+  assert.equal(session.board.items.get("imgNarrow").w, 120, "Same size -> Height keeps 120px width");
+  assert.equal(session.board.items.get("imgNarrow").h, 300);
+  await session.undo();
+  assert.equal(session.board.items.get("imgNarrow").w, 120);
+  assert.equal(session.board.items.get("imgNarrow").h, 166);
+
+  // 6. Same size -> Width from narrow picture card still clamps regular note card to 200px, while lone-image ref can match 120px.
+  await session.sameSize(["imgNarrow", "noteCard1", "refNarrow"], "imgNarrow", "width");
+  assert.equal(session.board.items.get("noteCard1").w, 200, "non-image card keeps 200px minimum in Same size");
+  assert.equal(session.board.items.get("refNarrow").w, 120, "lone-image ref card can narrow to 120px in Same size");
+  await session.undo();
+  assert.equal(session.board.items.get("noteCard1").w, 280);
+  assert.equal(session.board.items.get("refNarrow").w, 152);
+});
+
+test("WO-16a #2: Fit height and Reset size + undo preserve auto-fitted narrow picture card width", async () => {
+  const fake = createFakeRoam();
+  fake.trackUndo = true;
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedPage({
+    title: "Pics",
+    children: [{ uid: "srcSq1", string: "![](https://files.test/sq.png)" }],
+  });
+  fake.seedBoard({ uid: "board0001", props: { plexus: { v: 2 } }, children: [] });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  const imgs = new Map();
+  const f = mountFixture({
+    session,
+    hostOverrides: {
+      blockString: (uid) => host.blockString(uid),
+      renderString(el, text) {
+        const img = f.stub.document.createElement("img");
+        img.className = "rm-inline-img";
+        img.naturalWidth = 0;
+        img.naturalHeight = 0;
+        el.append(img);
+        imgs.set(text, img);
+      },
+    },
+  });
+  try {
+    await f.flush();
+    const [uid] = await session.addRefCards([{ string: "((srcSq1))", x: 100, y: 100 }]);
+    await f.flush();
+    const img = imgs.get("![](https://files.test/sq.png)");
+    assert.ok(img);
+
+    // One-shot auto-fit sizes 150x150 picture to 152x152 in memory (no stored w/h).
+    img.naturalWidth = 150;
+    img.naturalHeight = 150;
+    f.stub.dispatch(img, "load");
+    await f.flush();
+    assert.equal(session.board.items.get(uid).w, 152);
+    assert.equal(session.board.items.get(uid).h, 152);
+    assert.equal(fake.props(uid).plexus.w, undefined);
+    assert.equal(fake.props(uid).plexus.h, undefined);
+
+    // (a) Target picture changes to 150x220 -> Fit height writes both w and h (keeps 152, does not snap to 280).
+    img.naturalHeight = 220;
+    fake.clearLog();
+    f.view.controller.handle({ type: "dblclick", button: 0, screen: { x: 0, y: 0 }, world: { x: 0, y: 0 }, target: { kind: "grip", uid, part: "bottom" } });
+    await f.flush();
+    assert.equal(fake.writesLog().length, 1, "Fit height is one write");
+    assert.equal(session.board.items.get(uid).w, 152, "Fit height keeps auto-fitted width 152");
+    assert.equal(session.board.items.get(uid).h, 222);
+    assert.equal(fake.props(uid).plexus.w, 152, "Roam props persist width alongside height");
+    await session.undo();
+    await f.flush();
+    assert.equal(session.board.items.get(uid).w, 152, "undo after Fit height restores 152 width");
+    assert.equal(session.board.items.get(uid).h, 152, "undo after Fit height restores 152 height");
+
+    // (b) Reset size -> 280x160 in one write; Cmd+Z undo returns exact prior auto-fitted size 152x152.
+    fake.clearLog();
+    await session.resetSize([uid]);
+    await f.flush();
+    assert.equal(fake.writesLog().length, 1, "Reset size is one write");
+    assert.equal(session.board.items.get(uid).w, 280);
+    assert.equal(session.board.items.get(uid).h, 160);
+    await session.undo();
+    await f.flush();
+    assert.equal(session.board.items.get(uid).w, 152, "undo after Reset size restores exact prior fitted width 152");
+    assert.equal(session.board.items.get(uid).h, 152, "undo after Reset size restores exact prior fitted height 152");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
 });

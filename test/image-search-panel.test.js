@@ -1194,6 +1194,7 @@ test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unch
   });
   t.after(fImg.restore);
   fImg.panel.open("search");
+  imgSearchCalls = 0;
   await search(fImg, "diagram");
   assert.equal(imgSearchCalls, 1);
   const firstRowBefore = q(fImg.root, ".pxd-panel__row");
@@ -1265,6 +1266,7 @@ test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unch
   });
   t.after(fPdf.restore);
   fPdf.panel.open("search");
+  pdfHostCalls = 0;
   await search(fPdf, "diagram");
   assert.equal(pdfHostCalls, 1);
   const pdfResults = q(fPdf.root, ".pxd-panel__list");
@@ -1619,6 +1621,7 @@ test("WO-14 S2 (MF3): leaving Search cancels timers/decrypts so Boards loads and
   t.after(f1.restore);
   f1.panel.open("search");
   assert.deepEqual(openedCalls, [true]);
+  searchCalls = 0;
 
   const input1 = q(f1.root, ".pxd-panel__input");
   input1.value = "alpha";
@@ -1940,4 +1943,86 @@ test("WO-14 S9: More filter labels never break inside words and selects shrink w
   assert.match(selectRule[1], /overflow:\s*hidden/);
   assert.match(selectRule[1], /text-overflow:\s*ellipsis/);
   assert.match(selectRule[1], /white-space:\s*nowrap/);
+});
+
+test("WO-16b S6: opening Search with Image-only remembered lists pictures without typing, all types runs no search, reopen keeps rows", async (t) => {
+  // 1. Image-only remembered: opening Search from closed runs searchImages once and lists pictures.
+  const imgCalls = [];
+  const fImg = setup({
+    types: ["image"],
+    on: {
+      searchImages: async (query) => {
+        imgCalls.push(query);
+        return {
+          images: [
+            { key: "https://s6.test/a.png", url: "https://s6.test/a.png", uid: "u-a", string: "![A](https://s6.test/a.png)", name: "A", pageTitle: "P" },
+            { key: "https://s6.test/b.png", url: "https://s6.test/b.png", uid: "u-b", string: "![B](https://s6.test/b.png)", name: "B", pageTitle: "P" },
+          ],
+          figures: [],
+        };
+      },
+      searchParts: async () => [],
+    },
+    host: { librarySearch: () => ({ rows: [], queries: [] }) },
+  });
+  t.after(fImg.restore);
+
+  assert.equal(fImg.panel.isOpen(), false);
+  fImg.panel.open("search");
+  await tick(20);
+  assert.equal(imgCalls.length, 1, "open with Image-only remembered ran searchImages once");
+  assert.equal(imgCalls[0].images, true);
+  assert.equal(fImg.root.querySelectorAll(".pxd-panel__row--image").length, 2, "pictures listed without typing");
+
+  // Reopening a panel that still shows rows keeps those rows and calls searchImages no further time.
+  fImg.panel.close();
+  fImg.panel.open("search");
+  await tick(20);
+  assert.equal(imgCalls.length, 1, "reopen with existing rows did not re-run searchImages");
+  assert.equal(fImg.root.querySelectorAll(".pxd-panel__row--image").length, 2, "existing rows kept on reopen");
+
+  // 2. All types remembered (loadTypes returns null -> all types checked) and no filter: opening runs no search and reads nothing.
+  let allImgCalls = 0;
+  let allHostCalls = 0;
+  const fAll = setup({
+    types: null,
+    on: {
+      searchImages: async () => { allImgCalls += 1; return { images: [], figures: [] }; },
+      searchParts: async () => [],
+    },
+    host: {
+      librarySearch: () => { allHostCalls += 1; return { rows: [], queries: [] }; },
+      filterBrowse: () => { allHostCalls += 1; return { rows: [], queries: [] }; },
+    },
+  });
+  t.after(fAll.restore);
+
+  fAll.panel.open("search");
+  await tick(20);
+  assert.equal(allImgCalls, 0, "open with all types ticked ran no searchImages");
+  assert.equal(allHostCalls, 0, "open with all types ticked ran no host search");
+  assert.equal(fAll.root.querySelectorAll(".pxd-panel__row").length, 0);
+});
+
+test("WO-16b S7: Not on any board row in More list matches .pxd-panel__more-check style and keeps .pxd-panel__orphan-box", (t) => {
+  const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
+  const orphanRule = css.match(/\.pxd-panel__more-pop\s+\.pxd-panel__orphan\s*\{([^}]*)\}/);
+  assert.ok(orphanRule, "panel-search.css styles .pxd-panel__more-pop .pxd-panel__orphan");
+  const body = orphanRule[1];
+  assert.match(body, /gap:\s*6px/);
+  assert.match(body, /padding:\s*3px\s+4px/);
+  assert.match(body, /margin-left:\s*0/);
+  assert.match(body, /color:\s*(?:inherit|var\(--pxd-text\))/);
+  assert.match(body, /font-size:\s*inherit/);
+  assert.match(body, /cursor:\s*pointer/);
+  assert.match(body, /word-break:\s*normal/);
+  assert.match(body, /overflow-wrap:\s*normal/);
+
+  const f = setup({ types: null });
+  t.after(f.restore);
+  const morePop = q(f.root, ".pxd-panel__more-pop");
+  assert.ok(morePop, "More popover exists");
+  const orphanBox = morePop.querySelector(".pxd-panel__orphan-box");
+  assert.ok(orphanBox, "pxd-panel__orphan-box class kept on input inside More popover");
+  assert.equal(orphanBox.parentElement?.classList?.contains("pxd-panel__orphan"), true);
 });

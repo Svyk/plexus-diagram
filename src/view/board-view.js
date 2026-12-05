@@ -7981,6 +7981,9 @@ function buildBoardView(onFail, {
   let imgList = null;
   let imgFiltered = null;
   let imgFigCache = null;
+  const FIG_THUMB_CACHE_MAX = 80;
+  const figThumbCache = new Map();
+  let priorityFeeds = null;
   let imgBlockMeta = null;
   let imgBlockMetaChecked = null;
   let imgBlockOnBoard = null;
@@ -7995,6 +7998,8 @@ function buildBoardView(onFail, {
     imgList = null;
     imgFiltered = null;
     imgFigCache = null;
+    figThumbCache.clear();
+    priorityFeeds = null;
     imgBlockMeta = null;
     imgBlockMetaChecked = null;
     imgBlockOnBoard = null;
@@ -8483,10 +8488,11 @@ function buildBoardView(onFail, {
     if (vectors && typeof vectors.rowIndex === "function" && vectors.rowIndex(key) >= 0) return true;
     const rec = index?.records?.get?.(key);
     if (rec?.failed) return true;
-    if (!waitForVectors || !imageVectorsOn() || !vectors) return hasImageRecord(index, key);
+    const colorsOn = readSetting("image-index-colors") !== false;
+    if (!waitForVectors || !imageVectorsOn() || !vectors) return colorsOn ? hasImageRecord(index, key) : true;
     const st = index?.status?.();
-    if (st?.vectorUnavailable) return hasImageRecord(index, key);
-    if (hasImageRecord(index, key) && st && !st.busy && !(Number(st.vectorPending) || 0) && !(Number(st.pending) || 0)) return true;
+    if (st?.vectorUnavailable) return colorsOn ? hasImageRecord(index, key) : true;
+    if ((!colorsOn || hasImageRecord(index, key)) && st && !st.busy && !(Number(st.vectorPending) || 0) && !(Number(st.pending) || 0)) return true;
     return false;
   };
   const waitForImageRecords = (index, keys, { timeoutMs = LIKE_WAIT_MS, signal = null, vectors = null, waitForVectors = false } = {}) => {
@@ -8534,15 +8540,32 @@ function buildBoardView(onFail, {
     }
     return "";
   };
+  const rememberFigThumb = (key, thumb) => {
+    if (figThumbCache.has(key)) figThumbCache.delete(key);
+    figThumbCache.set(key, thumb);
+    while (figThumbCache.size > FIG_THUMB_CACHE_MAX) {
+      const oldest = figThumbCache.keys().next().value;
+      figThumbCache.delete(oldest);
+    }
+  };
   const attachFigureThumbs = async (rows, signal) => {
     if (!Array.isArray(rows) || !rows.length) return rows;
-    if (!imgStore || typeof imgStore.getImage !== "function") return rows;
+    const readCrop = imgStore
+      ? (typeof imgStore.peekImage === "function" ? imgStore.peekImage : typeof imgStore.getImage === "function" ? imgStore.getImage : null)
+      : null;
+    if (!readCrop) return rows;
+    const epoch = imgDetailsEpoch;
     return Promise.all(rows.map(async (r) => {
       if (!r || r.kind !== "figure" || r.thumb || !r.key) return r;
+      if (figThumbCache.has(r.key)) {
+        const cached = figThumbCache.get(r.key);
+        return cached ? { ...r, thumb: cached } : r;
+      }
       if (signal?.aborted || disposed) return r;
       try {
-        const got = await imgStore.getImage(r.key);
+        const got = await readCrop.call(imgStore, r.key);
         const thumb = await figureThumbSrc(got);
+        if (!disposed && epoch === imgDetailsEpoch) rememberFigThumb(r.key, thumb || "");
         return thumb ? { ...r, thumb } : r;
       } catch {
         return r;
@@ -8570,14 +8593,18 @@ function buildBoardView(onFail, {
     parsed = false,
     highlights = false,
   }, limit, opts = {}) => {
+    const signal = opts?.signal || null;
+    if (signal?.aborted || disposed) return { images: [], figures: [] };
     const index = imageIndex();
     await index.load();
+    if (signal?.aborted || disposed) return { images: [], figures: [] };
     let vStore = null;
     if (imageVectorsOn()) {
       persistStorageOnce();
       vStore = vectorStore();
       if (vStore) {
         await vStore.load();
+        if (signal?.aborted || disposed) return { images: [], figures: [] };
         if (vStore.count() > lastVectorIndexed) lastVectorIndexed = vStore.count();
       }
       if (!imageVectorsOn()) vStore = null;
@@ -8594,7 +8621,6 @@ function buildBoardView(onFail, {
     if (imgItems.length && imageFilterActive(imgFilter)) {
       const needMeta = imageFilterNeedsMeta(imgFilter);
       const needOnBoard = orphan === true;
-      const signal = opts?.signal || null;
       const epoch = imgDetailsEpoch;
       let itemsForFilter = imgItems;
       if (needOnBoard && (cleanTag || listDays > 0)) {
@@ -8636,6 +8662,7 @@ function buildBoardView(onFail, {
     if (figures && !figBlockedByFilter && typeof host?.listPdfBlocks === "function") {
       if (!imgStore) imgStore = createParseStore({ indexedDB: doc.defaultView?.indexedDB });
       const rawParts = await partsIndex().get();
+      if (signal?.aborted || disposed) return { images: [], figures: [] };
       if (imgFigCache && imgFigCache.raw === rawParts) {
         preparedFig = imgFigCache;
       } else {
@@ -8678,7 +8705,6 @@ function buildBoardView(onFail, {
     }
     const cap = Math.max(1, Math.floor(Number(limit) || 40));
     if (like) {
-      const signal = opts?.signal || null;
       const excludeList = text ? splitImageQuery(text).exclude : [];
       if (Array.isArray(exclude)) {
         for (const ex of exclude) {
@@ -8754,24 +8780,44 @@ function buildBoardView(onFail, {
           if (hit) priorityFeed.push(hit);
         }
         if (priorityFeed.length) {
+          if (signal?.aborted || disposed) return { images: [], figures: [] };
           cancelImgEnqueue();
           index.pause(0);
+          if (!priorityFeeds) priorityFeeds = new Map();
+          for (const f of priorityFeed) priorityFeeds.set(f.key, f);
           const unreadSet = new Set(unread);
-          if (index.status().pending > 0) {
+          const stBefore = index.status();
+          const hasQueued = (Number(stBefore?.pending) || 0) > 0
+            || (Number(stBefore?.vectorPending) || 0) > 0
+            || (Number(stBefore?.textPending) || 0) > 0;
+          if (hasQueued) {
             index.stop();
             const rest = [];
+            const seenRest = new Set(unreadSet);
+            const pushFeed = (feed) => {
+              if (!Array.isArray(feed)) return;
+              for (const f of feed) {
+                if (!f?.key || seenRest.has(f.key)) continue;
+                seenRest.add(f.key);
+                rest.push(f);
+              }
+            };
             if (preparedImg?.feed?.length) {
               preparedImg.enqueued = true;
-              for (const f of preparedImg.feed) if (!unreadSet.has(f.key)) rest.push(f);
+              pushFeed(preparedImg.feed);
             }
             if (preparedFig?.feed?.length) {
               preparedFig.enqueued = true;
-              for (const f of preparedFig.feed) if (!unreadSet.has(f.key)) rest.push(f);
+              pushFeed(preparedFig.feed);
             }
+            if (imgList?.enqueued && imgList !== preparedImg) pushFeed(imgList.feed);
+            if (imgFiltered?.prepared?.enqueued && imgFiltered.prepared !== preparedImg) pushFeed(imgFiltered.prepared.feed);
+            if (imgFigCache?.enqueued && imgFigCache !== preparedFig) pushFeed(imgFigCache.feed);
+            if (priorityFeeds) pushFeed([...priorityFeeds.values()]);
             await index.enqueue([...priorityFeed, ...rest]);
           } else {
             await index.enqueue(priorityFeed);
-            if (needImgEnqueue || needFigEnqueue) {
+            if (!signal?.aborted && !disposed && (needImgEnqueue || needFigEnqueue)) {
               stopImgEnqueue = timers.later(() => {
                 stopImgEnqueue = null;
                 if (disposed) return;
@@ -8788,6 +8834,7 @@ function buildBoardView(onFail, {
               }, TYPING_PAUSE_MS);
             }
           }
+          if (signal?.aborted || disposed) return { images: [], figures: [] };
           await waitForImageRecords(index, unread, { timeoutMs: LIKE_WAIT_MS, signal, vectors: vStore, waitForVectors });
           if (signal?.aborted || disposed) return { images: [], figures: [] };
           if (!imageVectorsOn()) vStore = null;
@@ -8817,7 +8864,6 @@ function buildBoardView(onFail, {
         figures: order.filter((r) => r.kind === "figure"),
       };
     }
-    const signal = opts?.signal || null;
     const rawLitImages = searchImages(imgItems, index.records, { text }, cap + 1);
     const rawLitFigures = searchImages(figItems, index.records, { text, pages }, cap + 1);
     const moreLit = rawLitImages.length > cap || rawLitFigures.length > cap;
@@ -9461,6 +9507,7 @@ function buildBoardView(onFail, {
       },
       moreLike: (entry) => {
         if (!entry?.url || disposed) return;
+        laterCtl.close();
         panel.moreLike?.({ key: entry.url, name: entry.name || "Image", fromBoard: true });
       },
       toast: (message) => { if (!disposed) toast(message); },
@@ -13075,6 +13122,8 @@ function buildBoardView(onFail, {
       if (disposed || suspended) return;
       suspended = true;
       hitShield.drop();
+      try { quicklook.close(); } catch { /* gone */ }
+      try { laterCtl.close(); } catch { /* gone */ }
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
       suspendedBoard = board();
       if (frameHandle) { const cancel = frameHandle; frameHandle = null; cancel(); }
@@ -13520,6 +13569,7 @@ function buildBoardView(onFail, {
       step(() => { imgClipLease?.release(); imgClipLease = null; });
       step(() => { imgVecLease?.release(); imgVecLease = null; });
       step(() => queryVecCache.clear());
+      step(() => figThumbCache.clear());
       step(() => { try { stopPdfTextFeed?.(); } catch { /* gone */ } stopPdfTextFeed = null; pdfText?.stop?.(); });
       step(() => pdfNames?.dispose());
       step(() => panel.dispose());

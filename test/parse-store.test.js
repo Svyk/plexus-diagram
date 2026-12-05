@@ -186,3 +186,49 @@ test("a dead IndexedDB open falls back to memory", async () => {
   const hash = saved.optsHash;
   assert.equal((await store.getParse("m", "builtin", hash)).sha256, "m");
 });
+
+test("WO-16b S5: peekImage returns the same bytes as getImage without writing or updating LRU order", async () => {
+  const writes = [];
+  const indexedDB = fakeIDB();
+  const rawOpen = indexedDB.open.bind(indexedDB);
+  indexedDB.open = (name, version) => {
+    const req = rawOpen(name, version);
+    queueMicrotask(() => {
+      const db = req.result;
+      if (db && !db._spied) {
+        db._spied = true;
+        const origTx = db.transaction.bind(db);
+        db.transaction = (storeName, mode) => {
+          if (mode === "readwrite") writes.push(storeName);
+          return origTx(storeName, mode);
+        };
+      }
+    });
+    return req;
+  };
+
+  const store = createParseStore({ indexedDB, now: () => 10, imageCap: 10 });
+  const k1 = imageKey("sha", "f1");
+  const k2 = imageKey("sha", "f2");
+  const k3 = imageKey("sha", "f3");
+  await store.putImage(k1, new Uint8Array([1, 2, 3, 4, 5]));
+  await store.putImage(k2, new Uint8Array([6, 7, 8, 9, 10]));
+
+  writes.length = 0;
+  const peeked = await store.peekImage(k1);
+  assert.deepEqual([...peeked], [1, 2, 3, 4, 5]);
+  assert.equal(await store.peekImage("missing-key"), null);
+  assert.equal(await store.peekImage(""), null);
+  assert.deepEqual(writes, [], "peekImage performed zero readwrite transactions");
+
+  // Because peekImage did not touch LRU order, inserting k3 (5 bytes, cap 10) evicts k1, keeping k2.
+  await store.putImage(k3, new Uint8Array([11, 12, 13, 14, 15]));
+  assert.equal(await store.peekImage(k1), null, "k1 was still oldest and got evicted");
+  assert.deepEqual([...(await store.peekImage(k2))], [6, 7, 8, 9, 10], "k2 remained");
+
+  // Memory fallback also supports peekImage.
+  const mem = createParseStore({ now: () => 1 });
+  await mem.putImage("mk", "data:image/png;base64,AA==");
+  assert.equal(await mem.peekImage("mk"), "data:image/png;base64,AA==");
+  assert.equal(await mem.peekImage("nope"), null);
+});

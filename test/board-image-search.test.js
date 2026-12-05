@@ -2453,3 +2453,563 @@ test("WO-14 S8: end-to-end picture pagination beyond 40 works for colour search 
   assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 54);
   assert.equal(results.querySelector(".pxd-panel__show-more"), null);
 });
+
+test("WO-16b S1 (MF3): More like this from Quick Look opened inside Gallery closes Gallery before opening Add panel", async (t) => {
+  const idb = fakeIDB();
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  const idx = imgDb.stores.get(STORE_IMAGE_INDEX);
+  const url1 = "https://wo16b-s1.test/one.png";
+  const url2 = "https://wo16b-s1.test/two.png";
+  idx.set(url1, { palette: redPal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V });
+  idx.set(url2, { palette: redPal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const f = makeBoardFixture({
+    idb,
+    cards: [
+      ["c-1", `![One](${url1})`],
+      ["c-2", `![Two](${url2})`],
+    ],
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: () => [
+        { uid: "u-1", url: url1, string: `![One](${url1})`, name: "One", pageTitle: "P", edited: 2000, count: 1 },
+        { uid: "u-2", url: url2, string: `![Two](${url2})`, name: "Two", pageTitle: "P", edited: 1000, count: 1 },
+      ],
+    },
+  });
+  t.after(() => f.restore());
+
+  // Open Gallery via canvas context menu -> Views -> Gallery.
+  const stage = f.view.root.querySelector(".pxd-stage") || f.view.root;
+  f.dom.dispatch(stage, "contextmenu", { button: 2, clientX: 500, clientY: 400 });
+  const viewsItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "views");
+  assert.ok(viewsItem, "canvas context menu has Views");
+  f.dom.dispatch(viewsItem, "pointerover");
+  const galleryItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "gallery");
+  assert.ok(galleryItem, "Views submenu has Gallery");
+  f.click(galleryItem);
+
+  const laterBox = f.view.root.querySelector(".pxd-later");
+  assert.ok(laterBox && !laterBox.hidden, "Gallery is open");
+
+  // Click a tile in Gallery to open Quick Look.
+  const tile = laterBox.querySelector(".pxd-later__tile");
+  assert.ok(tile, "Gallery rendered a picture tile");
+  f.dom.dispatch(tile, "click");
+  await tick(20);
+  const qlLike = f.view.root.querySelector(".pxd-ql__more-like");
+  assert.ok(qlLike, "Quick Look opened with More like this button");
+
+  // Click More like this: closes viewer, closes Gallery, opens Add panel in Like: mode.
+  f.click(qlLike);
+  await tick(40);
+  assert.equal(f.view.root.querySelector(".pxd-quicklook"), null, "Quick Look closed");
+  assert.equal(laterBox.hidden, true, "Gallery closed before Add panel opened");
+  const panelEl = f.view.root.querySelector(".pxd-panel");
+  assert.ok(panelEl && !panelEl.hidden, "Add panel is open");
+  assert.equal(f.view.root.querySelector(".pxd-panel__like-text").textContent, "Like: One");
+});
+
+test("WO-16b S1 (MF8): suspend() closes open Gallery and Quick Look, releasing observers, blob URLs, and key handlers", async (t) => {
+  const createdUrls = [];
+  const revokedUrls = [];
+  const roInstances = [];
+  const ioInstances = [];
+  let blobSeq = 0;
+
+  const stub = createDomStub();
+  const restoreStub = stub.install();
+  t.after(restoreStub);
+
+  stub.window.URL = {
+    createObjectURL: () => {
+      const u = `blob:wo16b-${++blobSeq}`;
+      createdUrls.push(u);
+      return u;
+    },
+    revokeObjectURL: (u) => { revokedUrls.push(u); },
+  };
+  stub.window.ResizeObserver = class FakeRO {
+    constructor(cb) { this.cb = cb; this.disconnected = false; this.targets = new Set(); roInstances.push(this); }
+    observe(el) { this.targets.add(el); }
+    disconnect() { this.disconnected = true; this.targets.clear(); }
+  };
+  stub.window.IntersectionObserver = class FakeIO {
+    constructor(cb) { this.cb = cb; this.disconnected = false; this.targets = new Set(); ioInstances.push(this); }
+    observe(el) { this.targets.add(el); this.cb([{ target: el, isIntersecting: true }]); }
+    unobserve(el) { this.targets.delete(el); }
+    disconnect() { this.disconnected = true; this.targets.clear(); }
+  };
+
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/roam/o/pic.png.enc?alt=media";
+  const f = makeBoardFixture({
+    stub,
+    cards: [["c-enc", `![Secret](${encUrl})`], ["c-enc2", `![Secret2](${encUrl.replace("pic.png", "pic2.png")})`]],
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      getFile: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+    },
+  });
+  t.after(() => f.restore());
+
+  // 1. Open Gallery with .enc tiles -> creates observers + blob: URLs; suspend() closes Gallery and cleans all up.
+  const roBefore = roInstances.length;
+  const ioBefore = ioInstances.length;
+  const stage = f.view.root.querySelector(".pxd-stage") || f.view.root;
+  f.dom.dispatch(stage, "contextmenu", { button: 2, clientX: 500, clientY: 400 });
+  const viewsItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "views");
+  f.dom.dispatch(viewsItem, "pointerover");
+  const galleryItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "gallery");
+  f.click(galleryItem);
+  await tick(30);
+
+  const laterBox = f.view.root.querySelector(".pxd-later");
+  assert.equal(laterBox.hidden, false, "Gallery open");
+  assert.ok(createdUrls.length >= 1, "Gallery created .enc blob: URL");
+  const galleryRos = roInstances.slice(roBefore);
+  const galleryIos = ioInstances.slice(ioBefore);
+  assert.ok(galleryRos.length >= 1, "Gallery created ResizeObserver");
+  assert.ok(galleryIos.length >= 1, "Gallery created IntersectionObserver");
+
+  f.view.suspend();
+  await tick(10);
+
+  assert.equal(laterBox.hidden, true, "suspend() closed Gallery");
+  for (const u of createdUrls) assert.ok(revokedUrls.includes(u), `Gallery blob: URL ${u} revoked on suspend()`);
+  for (const io of galleryIos) assert.equal(io.disconnected, true, "Gallery IntersectionObserver disconnected on suspend()");
+  for (const ro of galleryRos) assert.equal(ro.disconnected, true, "Gallery ResizeObserver disconnected on suspend()");
+  const docEsc = stub.dispatch(stub.document, "keydown", { key: "Escape" });
+  assert.equal(docEsc.defaultPrevented, false, "Escape not swallowed after Gallery closed by suspend()");
+
+  // 2. Resume, open Quick Look on .enc picture -> creates blob: URL & captures window keys; suspend() closes Quick Look and releases all.
+  f.view.resume();
+  const cardEl = f.view.root.querySelector('[data-uid="c-enc"]');
+  cardEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(cardEl, "pointerdown", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+  f.dom.dispatch(f.dom.document, "pointerup", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+  f.dom.flushFrames();
+  f.dom.document.activeElement = f.view.root;
+  f.dom.dispatch(f.view.root, "keydown", { key: "q", code: "KeyQ" });
+  await tick(30);
+
+  assert.ok(f.view.root.querySelector(".pxd-quicklook"), "Quick Look open");
+  const qlCreatedCount = createdUrls.length;
+  assert.ok(qlCreatedCount >= 2, "Quick Look created .enc blob: URL");
+  const keyWhileOpen = stub.dispatch(stub.window, "keydown", { key: "ArrowRight" });
+  assert.equal(keyWhileOpen.defaultPrevented, true, "Quick Look captures ArrowRight while open");
+
+  f.view.suspend();
+  await tick(10);
+
+  assert.equal(f.view.root.querySelector(".pxd-quicklook"), null, "suspend() closed Quick Look");
+  for (const u of createdUrls) assert.ok(revokedUrls.includes(u), `Quick Look blob: URL ${u} revoked on suspend()`);
+  for (const key of ["ArrowLeft", "ArrowRight", "+", "=", "-", "_", "0", "Escape"]) {
+    const evWin = stub.dispatch(stub.window, "keydown", { key });
+    const evDoc = stub.dispatch(stub.document, "keydown", { key });
+    assert.equal(evWin.defaultPrevented, false, `window ${key} not swallowed after suspend()`);
+    assert.equal(evDoc.defaultPrevented, false, `document ${key} not swallowed after suspend()`);
+  }
+});
+
+test("WO-16b S3 (MF5a): priority More like this on unread source reads source first without dropping previously queued imgList", async (t) => {
+  const idb = fakeIDB();
+  const urlA = "https://wo16b-s3.test/a.png";
+  const urlB = "https://wo16b-s3.test/b.png";
+  const urlC = "https://wo16b-s3.test/c.png";
+  const urlSrc = "https://wo16b-s3.test/src.png";
+  const readOrder = [];
+  let gateOpen = false;
+  let releaseGate = null;
+  const gate = new Promise((r) => { releaseGate = () => { gateOpen = true; r(); }; });
+
+  const fetchSpy = async (url) => {
+    readOrder.push(url);
+    if (!gateOpen && url !== urlSrc) {
+      await gate;
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "image/png" },
+      blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+    };
+  };
+  const prevFetch = globalThis.fetch;
+  const prevBitmap = globalThis.createImageBitmap;
+  globalThis.fetch = fetchSpy;
+  globalThis.createImageBitmap = async () => ({ width: 200, height: 150, close() {} });
+  t.after(() => { globalThis.fetch = prevFetch; globalThis.createImageBitmap = prevBitmap; });
+
+  const allBlocks = [
+    { uid: "u-a", url: urlA, string: `![Alpha](${urlA})`, name: "Alpha", pageTitle: "P", edited: 4000, count: 1 },
+    { uid: "u-b", url: urlB, string: `![Beta](${urlB})`, name: "Beta", pageTitle: "P", edited: 3000, count: 1 },
+    { uid: "u-c", url: urlC, string: `![Gamma](${urlC})`, name: "Gamma", pageTitle: "P", edited: 2000, count: 1 },
+    { uid: "u-src", url: urlSrc, string: `![Source](${urlSrc})`, name: "Source", pageTitle: "P", edited: 1000, count: 1 },
+  ];
+
+  const f = makeBoardFixture({
+    idb,
+    fetchImpl: fetchSpy,
+    cards: [["c-src", `![Source](${urlSrc})`]],
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: (_limit, opts) => (opts?.tag ? [allBlocks[3]] : allBlocks),
+    },
+  });
+  t.after(() => f.restore());
+  const origCreate = f.dom.document.createElement.bind(f.dom.document);
+  f.dom.document.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      el.getContext = () => ({
+        drawImage() {},
+        fillRect() {},
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          for (let i = 0; i < data.length; i += 4) data.set([200, 40, 40, 255], i);
+          return { data, width: w, height: h };
+        },
+      });
+    }
+    return el;
+  };
+
+  // 1. Open Search with no tag filter so full imgList (a, b, c, src) is enqueued.
+  f.openSearch();
+  f.selectImageTypeOnly();
+  f.typeQuery("alpha");
+  await tick(FILTER_DEBOUNCE_MS + TYPING_PAUSE_MS + 100);
+  await f.pumpIdle(4, 15);
+  // First image is paused at gate; b, c, src are still waiting in queue.
+  assert.ok(readOrder.length >= 1, "background queue started");
+
+  // 2. Apply #focus tag filter (so preparedImg only has u-src) and trigger More like this on unread c-src.
+  const tagInput = f.view.root.querySelector(".pxd-panel__tag");
+  assert.ok(tagInput, "tag filter input exists");
+  tagInput.value = "focus";
+  f.dom.dispatch(tagInput, "input");
+
+  const srcEl = f.view.root.querySelector('[data-uid="c-src"]');
+  srcEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(srcEl, "contextmenu", { button: 2, clientX: 60, clientY: 60 });
+  const likeItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(likeItem, "card menu offers More like this");
+  f.click(likeItem);
+  await tick(30);
+
+  // Release gate so queued images can complete.
+  releaseGate();
+  await f.pumpIdle(30, 15);
+  await tick(120);
+
+  // Source was read ahead of the remaining backlog, AND every earlier picture (a, b, c) was still read!
+  const imgDb = idb.dbs.get(IMAGE_DB);
+  const recs = imgDb?.stores?.get(STORE_IMAGE_INDEX);
+  assert.ok(recs?.get(urlSrc)?.palette?.length > 0, "priority source was indexed");
+  assert.ok(recs?.get(urlA)?.palette?.length > 0, "previously queued urlA was still indexed");
+  assert.ok(recs?.get(urlB)?.palette?.length > 0, "previously queued urlB was still indexed");
+  assert.ok(recs?.get(urlC)?.palette?.length > 0, "previously queued urlC was still indexed");
+});
+
+test("WO-16b S3 (MF5b): aborted searchImageCards after async load awaits returns empty and touches neither queue", async (t) => {
+  const idb = fakeIDB();
+  let releaseOpen = null;
+  let delayedOnce = false;
+  const delayedIdb = {
+    dbs: idb.dbs,
+    open(name, version) {
+      if (!delayedOnce && name === IMAGE_DB) {
+        delayedOnce = true;
+        const req = {};
+        new Promise((r) => { releaseOpen = r; }).then(() => {
+          let db = idb.dbs.get(name);
+          if (!db) { db = makeDb(); idb.dbs.set(name, db); }
+          req.result = db;
+          if (version > db.version) { db.version = version; req.onupgradeneeded?.(); }
+          req.onsuccess?.();
+        });
+        return req;
+      }
+      return idb.open(name, version);
+    },
+  };
+
+  const fetchedUrls = [];
+  const fetchSpy = async (url) => {
+    fetchedUrls.push(url);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "image/png" },
+      blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+    };
+  };
+  const prevFetch = globalThis.fetch;
+  const prevBitmap = globalThis.createImageBitmap;
+  globalThis.fetch = fetchSpy;
+  globalThis.createImageBitmap = async () => ({ width: 200, height: 150, close() {} });
+  t.after(() => { globalThis.fetch = prevFetch; globalThis.createImageBitmap = prevBitmap; });
+
+  const url1 = "https://wo16b-s3-abort.test/one.png";
+  const f = makeBoardFixture({
+    idb: delayedIdb,
+    fetchImpl: fetchSpy,
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-1", url: url1, string: `![One](${url1})`, name: "One", pageTitle: "P", edited: 2000, count: 1 }],
+    },
+  });
+  t.after(() => f.restore());
+
+  // Open Search and start a query -> pauses at index.load() (delayed IDB open).
+  f.openSearch();
+  f.selectImageTypeOnly();
+  f.typeQuery("one");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.ok(releaseOpen, "searchImageCards paused inside index.load()");
+
+  // Close panel (aborts the in-flight search's AbortSignal), then release index.load().
+  const closeBtn = f.view.root.querySelector(".pxd-panel__close");
+  assert.ok(closeBtn, "panel close button exists");
+  f.click(closeBtn);
+  releaseOpen();
+  await tick(TYPING_PAUSE_MS + 100);
+  await f.pumpIdle(6, 15);
+
+  // Because the request was aborted while awaiting index.load(), it must NOT have scheduled/started background enqueue.
+  assert.equal(fetchedUrls.length, 0, "aborted search after index.load() did not enqueue background fetches");
+});
+
+test("WO-16b S3 (SF6): waitForImageRecords finishes as soon as source vector lands even with image-index-colors off and vecQ backlog", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+
+  const idb = fakeIDB();
+  const vStore = sharedImageVectorStore({ graph: "TestGraph", indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  const srcUrl = "https://wo16b-s3-nocolor.test/src.png";
+  const matchUrl = "https://wo16b-s3-nocolor.test/match.png";
+  const backlog1 = "https://wo16b-s3-nocolor.test/b1.png";
+  const backlog2 = "https://wo16b-s3-nocolor.test/b2.png";
+  const vecA = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const vecB = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
+  await vStore.put(matchUrl, vecA);
+
+  let releaseBacklog = null;
+  const backlogGate = new Promise((r) => { releaseBacklog = r; });
+  let gatedOnce = false;
+  const embedOrder = [];
+  makeBoardClipHarness({
+    onEmbedImage: async (blob) => {
+      if (blob?._tag) embedOrder.push(blob._tag);
+      if (blob?._tag === "b1" && !gatedOnce) {
+        gatedOnce = true;
+        await backlogGate;
+      }
+      if (blob?._tag === "b2") await tick(400);
+      return blob?._tag === "src" ? vecA : vecB;
+    },
+  });
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "image/png" },
+    blob: async () => {
+      const b = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+      b._tag = url.includes("src") ? "src" : url.includes("b1") ? "b1" : "b2";
+      return b;
+    },
+  });
+  t.after(() => { globalThis.fetch = prevFetch; });
+
+  const stub = createDomStub();
+  const restoreStub = stub.install();
+  t.after(restoreStub);
+
+  const list = [
+    { uid: "u-b1", url: backlog1, string: `![B1](${backlog1})`, name: "B1", pageTitle: "P", edited: 4000, count: 1 },
+    { uid: "u-b2", url: backlog2, string: `![B2](${backlog2})`, name: "B2", pageTitle: "P", edited: 3000, count: 1 },
+    { uid: "u-match", url: matchUrl, string: `![Match](${matchUrl})`, name: "Match", pageTitle: "P", edited: 2000, count: 1 },
+    { uid: "u-src", url: srcUrl, string: `![Src](${srcUrl})`, name: "Src", pageTitle: "P", edited: 1000, count: 1 },
+  ];
+
+  const f = makeBoardFixture({
+    stub,
+    idb,
+    cards: [["c-src", `![Src](${srcUrl})`]],
+    settings: { "image-vectors": true, "image-index-colors": false },
+    hostOverrides: { listImageBlocks: () => list },
+  });
+  t.after(() => f.restore());
+
+  // Enqueue backlog into vecQ with colors OFF (so status().pending === 0, status().vectorPending > 0).
+  f.openSearch();
+  f.selectImageTypeOnly();
+  f.typeQuery("b1");
+  await tick(FILTER_DEBOUNCE_MS + TYPING_PAUSE_MS + 100);
+  await f.pumpIdle(6, 15);
+  assert.equal(gatedOnce, true, "vecQ backlog started before More like this");
+
+  // Trigger More like this on unread c-src while b1 is held.
+  const started = Date.now();
+  const srcEl = f.view.root.querySelector('[data-uid="c-src"]');
+  srcEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(srcEl, "contextmenu", { button: 2, clientX: 60, clientY: 60 });
+  const likeItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(likeItem);
+  f.click(likeItem);
+
+  // Release backlog gate quickly; src must be prioritised ahead of b2 and finish quickly.
+  await tick(20);
+  releaseBacklog();
+  for (let i = 0; i < 40; i += 1) {
+    await f.pumpIdle(1, 15);
+    if (f.view.root.querySelectorAll(".pxd-panel__row--image").length > 0) break;
+  }
+  const elapsed = Date.now() - started;
+  const rows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.ok(rows.length >= 1, "Like: painted matching rows with colors off");
+  assert.equal(rows[0].dataset.string, "((u-match))", "ranked matchUrl first by vector");
+  assert.ok(elapsed < 1500, `waitForImageRecords finished quickly (${elapsed} ms), not stalling 3s`);
+
+  // Backlog images still get vectors in the same session, and src was embedded ahead of b2.
+  await f.pumpIdle(30, 20);
+  await tick(100);
+  assert.ok(embedOrder.indexOf("src") >= 0 && embedOrder.indexOf("b2") >= 0, "both src and b2 embedded");
+  assert.ok(embedOrder.indexOf("src") < embedOrder.indexOf("b2"), `src embedded ahead of b2 (${embedOrder.join(",")})`);
+  assert.ok(vStore.rowIndex(backlog1) >= 0, "backlog1 still received vector");
+  assert.ok(vStore.rowIndex(backlog2) >= 0, "backlog2 still received vector");
+});
+
+test("WO-16b S5: attachFigureThumbs uses peekImage with no usage writes, caches up to 80 crops (including misses), and empties on panel close", async (t) => {
+  const idb = fakeIDB();
+  const sha = "sha-wo16b-s5";
+  const pdfUrl = "https://wo16b-s5.test/atlas.pdf";
+  const order = [];
+  const blocks = {};
+  const imageReads = new Map();
+  let metaWrites = 0;
+
+  // Build 95 figures: 0..39 ("batcha"), 40..79 ("batchb"), 80..94 ("batchc", with 80..82 also "chart"; fig-81 has no crop).
+  const parseStore = createParseStore({ indexedDB: idb, now: () => 100 });
+  for (let i = 0; i < 95; i += 1) {
+    const id = `fig-${i}`;
+    const tag = i < 40 ? "batcha" : i < 80 ? "batchb" : (i <= 82 ? "batchc chart" : "batchc");
+    order.push(id);
+    blocks[id] = { id, type: "figure", page: 1, caption: `${tag} item ${i}`, text: `${tag} item ${i}` };
+    if (i !== 81) {
+      await parseStore.putImage(imageKey(sha, id), `data:image/png;base64,AAA${i}`);
+    }
+  }
+  await parseStore.putParse({
+    schema: "pxd-parse/1",
+    rev: PARSE_REV,
+    sha256: sha,
+    engine: "builtin",
+    options: { ocr: "auto", formula: false },
+    order,
+    blocks,
+    pageCount: 1,
+  });
+  await parseStore.indexUrl(pdfUrl, { sha256: sha, pageCount: 1 });
+
+  // Instrument DIAGRAM_DB transactions to count STORE_PARSE_IMAGES reads and STORE_PARSE_INDEX writes.
+  const diagramDb = idb.dbs.get(DIAGRAM_DB);
+  const origTx = diagramDb.transaction.bind(diagramDb);
+  diagramDb.transaction = (name, mode) => {
+    const tx = origTx(name, mode);
+    const origOs = tx.objectStore.bind(tx);
+    tx.objectStore = () => {
+      const os = origOs();
+      if (name === STORE_PARSE_IMAGES) {
+        const origGet = os.get.bind(os);
+        os.get = (k) => {
+          imageReads.set(k, (imageReads.get(k) || 0) + 1);
+          return origGet(k);
+        };
+      }
+      if (name === STORE_PARSE_INDEX) {
+        const origPut = os.put.bind(os);
+        os.put = (v, k) => {
+          if (k === "__meta__") metaWrites += 1;
+          return origPut(v, k);
+        };
+      }
+      return os;
+    };
+    return tx;
+  };
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false, "image-index-colors": false },
+    hostOverrides: {
+      listPdfBlocks: () => [{ uid: "pdf-u1", url: pdfUrl, string: `{{[[pdf]]:${pdfUrl}}}`, title: "Atlas", pageTitle: "P", edited: 1000 }],
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const figBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "figure");
+  assert.ok(figBox, "Figure checkbox exists");
+  figBox.checked = true;
+  f.dom.dispatch(figBox, "change");
+  await tick(40);
+  imageReads.clear();
+  metaWrites = 0;
+
+  // 1. Type three letters matching the same 3 figures (fig-80, fig-81 [missing crop], fig-82).
+  // Each figure must be read from the store ONCE across all three searches, with ZERO __meta__ writes.
+  for (const q of ["ch", "cha", "char"]) {
+    f.typeQuery(q);
+    await tick(FILTER_DEBOUNCE_MS + 60);
+  }
+  const k80 = imageKey(sha, "fig-80");
+  const k81 = imageKey(sha, "fig-81");
+  const k82 = imageKey(sha, "fig-82");
+  assert.equal(imageReads.get(k80), 1, "fig-80 read once across three keystrokes");
+  assert.equal(imageReads.get(k81), 1, "missing crop fig-81 remembered and read only once");
+  assert.equal(imageReads.get(k82), 1, "fig-82 read once across three keystrokes");
+  assert.equal(metaWrites, 0, "no usage record (__meta__) writes from figure search path");
+
+  // 2. Closing the panel empties the figure thumb cache.
+  const closeBtn = f.view.root.querySelector(".pxd-panel__close");
+  f.click(closeBtn);
+  f.openSearch();
+  imageReads.clear();
+  f.typeQuery("char");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(imageReads.get(k80), 1, "fig-80 re-read after panel close emptied cache");
+  assert.equal(metaWrites, 0, "zero usage record writes after reopen");
+
+  // 3. Cap at 80 entries, oldest dropped first: start fresh, load 0..39 (40), 40..79 (80), then 80..94 (evicts 0..14).
+  f.click(closeBtn);
+  f.openSearch();
+  imageReads.clear();
+  f.typeQuery("batcha");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(imageReads.get(imageKey(sha, "fig-0")), 1, "fig-0 read once");
+  assert.equal(imageReads.get(imageKey(sha, "fig-39")), 1, "fig-39 read once");
+
+  f.typeQuery("batchb");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  f.typeQuery("batchc");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+
+  imageReads.clear();
+  f.typeQuery("batcha");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  assert.equal(imageReads.get(imageKey(sha, "fig-0")), 1, "oldest entry fig-0 was evicted past 80 cap");
+  assert.equal(imageReads.get(imageKey(sha, "fig-14")), 1, "15th oldest entry fig-14 was evicted past 80 cap");
+  assert.equal(imageReads.get(imageKey(sha, "fig-15")) || 0, 0, "fig-15 remained cached within 80 cap");
+  assert.equal(imageReads.get(imageKey(sha, "fig-39")) || 0, 0, "fig-39 remained cached within 80 cap");
+  assert.equal(metaWrites, 0, "still zero usage record writes after cap churn");
+});

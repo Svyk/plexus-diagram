@@ -1120,8 +1120,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     };
   };
   // Similarity mode: the source's vector or palette against every indexed image and figure, nearest first.
-  const runSimilar = async (id) => {
+  const runSimilar = async (id, { refresh = false } = {}) => {
     if (typeof on.searchImages !== "function") return;
+    const paintLikeEmpty = (key, msg) => {
+      const nextKeys = [key];
+      if (refresh && sameKeys(shownLiteralKeys, nextKeys)) return;
+      const oldNodes = refresh ? [...results.children] : null;
+      if (!refresh) {
+        clearResults();
+        activeRow = null;
+      } else {
+        shownImgSemKeys = [];
+        shownImgSemMore = false;
+        shownRoamSemKeys = [];
+      }
+      if (refresh && oldNodes?.length) swapRefreshStart(oldNodes, () => el("div", "pxd-panel__empty", results, msg));
+      else el("div", "pxd-panel__empty", results, msg);
+      shownLiteralKeys = nextKeys;
+    };
     let wantImages = checked.has("image");
     let wantFigures = checked.has("figure");
     if (!wantImages && !wantFigures) {
@@ -1129,7 +1145,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         wantImages = true;
         wantFigures = true;
       } else {
-        el("div", "pxd-panel__empty", results, "Turn on Image or Figure to compare");
+        paintLikeEmpty("__like_types__", "Turn on Image or Figure to compare");
         return;
       }
     }
@@ -1157,22 +1173,51 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     let found = null;
     try { found = await Promise.resolve(on.searchImages(imgQuery, browseLimit, imgAc ? { signal: imgAc.signal } : undefined)); } catch { found = null; }
     if (id !== queryId || !like) return;
-    clearResults();
     if (found?.similar === false) {
-      el("div", "pxd-panel__empty", results, found.similarFailed ? "This picture can't be read" : "This image has no colours yet. Try again in a moment");
+      paintLikeEmpty(
+        found.similarFailed ? "__like_failed__" : "__like_waiting__",
+        found.similarFailed ? "This picture can't be read" : "This image has no colours yet. Try again in a moment",
+      );
       return;
     }
     const images = Array.isArray(found?.images) ? found.images : [];
     const figures = Array.isArray(found?.figures) ? found.figures : [];
-    if (!images.length && !figures.length) { el("div", "pxd-panel__empty", results, "No similar images"); return; }
-    const draw = (item, figure) => {
-      if (figure) partRow(results, item, "");
-      else row(results, imageRowCard(item));
-    };
+    if (!images.length && !figures.length) { paintLikeEmpty("__like_none__", "No similar images"); return; }
     const order = Array.isArray(found?.order) ? found.order : null;
-    if (order) order.forEach((item) => draw(item, item.kind === "figure"));
-    else { images.forEach((i) => draw(i, false)); figures.forEach((f) => draw(f, true)); }
-    showMoreRow({ more: found?.more === true });
+    const items = order
+      ? order.map((item) => ({ item, figure: item.kind === "figure" }))
+      : [...images.map((item) => ({ item, figure: false })), ...figures.map((item) => ({ item, figure: true }))];
+    const hasMore = found?.more === true;
+    const nextKeys = [
+      ...items.map(({ item, figure }) => (figure ? figRowKey(item) : imgRowKey(item))),
+      ...(hasMore ? ["__more__"] : []),
+    ];
+    if (refresh && sameKeys(shownLiteralKeys, nextKeys)) return;
+    const prevScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
+    const prevActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
+    const oldNodes = refresh ? [...results.children] : null;
+    if (!refresh) {
+      clearResults();
+      activeRow = null;
+    } else {
+      shownImgSemKeys = [];
+      shownImgSemMore = false;
+      shownRoamSemKeys = [];
+    }
+    const draw = ({ item, figure }) => (figure
+      ? tagRow(partRow(results, item, ""), figRowId(item))
+      : tagRow(row(results, imageRowCard(item)), imgRowId(item)));
+    if (refresh && oldNodes?.length) {
+      grid?.clear();
+      draw(items[0]);
+      for (const n of oldNodes) { releaseRowThumb(n); n.remove(); }
+      for (let i = 1; i < items.length; i += 1) draw(items[i]);
+    } else {
+      items.forEach(draw);
+    }
+    shownLiteralKeys = nextKeys;
+    showMoreRow({ more: hasMore });
+    if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
   };
   const startLike = (key, name) => {
     if (related) { related = null; paintRelated(); }
@@ -1486,8 +1531,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     semTimer = null;
     try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
     imgMeaningAbort = null;
-    if ((!quiet && !refresh) || (like && !more) || related) clearResults();
-    if (like) { await runSimilar(id); return; }
+    if ((!quiet && !refresh) || (like && !more && !refresh) || related) clearResults();
+    if (like) { await runSimilar(id, { refresh }); return; }
     if (related) { await runRelated(id); return; }
     if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
     const hasPages = Boolean(String(filter.pages || "").trim());
@@ -1859,11 +1904,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     debounce?.();
     debounce = timers.later(() => { debounce = null; void runSearch(); }, FILTER_DEBOUNCE_MS);
   };
+  const isLikeExcludeOnly = (text) => {
+    const s = String(text || "").trim();
+    if (!s) return true;
+    const q = splitImageQuery(s);
+    if (q.words.length || q.colors.length || q.textOnly.length) return false;
+    const rest = s.replace(/-"[^"]*"|-#\[\[[^\]]*\]\]/g, "").trim();
+    return !rest || rest.split(/\s+/).every((tok) => tok.startsWith("-"));
+  };
   listen(input, "input", () => {
     lastInputAt = Date.now();
     pauseThumbs();
     try { on.typing?.(); } catch { /* host */ }
-    if (like) { like = null; paintLike(); }
+    if (like && !isLikeExcludeOnly(input.value)) { like = null; paintLike(); }
     if (related) { related = null; paintRelated(); }
     paintSwatches();
     scheduleSearch();
@@ -2614,6 +2667,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       setTab(which);
       if (tab === "search") grid?.relayout();
       if (!wasOpen) on.opened?.(true);
+      if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
+        const filter = readFilter();
+        if (wantsFilterBrowse(filter) || libraryFilterActive(filter)) searchNow();
+      }
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },
@@ -2642,19 +2699,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     refreshOutline() { if (api.isOpen() && tab === "outline") renderOutline(); },
     refreshSearch(kind) {
-      if (!api.isOpen() || tab !== "search" || like || related) return;
-      const filter = readFilter();
-      const hasQuery = Boolean(String(input.value || "").trim());
-      const hasPages = Boolean(String(filter.pages || "").trim());
-      if (!hasQuery && !hasPages && !wantsFilterBrowse(filter) && !libraryFilterActive(filter)) return;
-      if (kind) {
-        const allOn = checked.size === ALL_TYPES.length;
-        const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
-        const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
-        const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
-        if (kind === "pdf-text" && !wantPdfBody) return;
-        if (kind === "parts" && !wantPdfBody && !checked.has("figure")) return;
-        if (kind === "pictures" && !checked.has("image") && !checked.has("figure")) return;
+      if (!api.isOpen() || tab !== "search" || related) return;
+      if (like) {
+        if (kind === "pdf-text") return;
+        if (kind === "parts" && !checked.has("figure") && !like.fromBoard) return;
+      } else {
+        const filter = readFilter();
+        const hasQuery = Boolean(String(input.value || "").trim());
+        const hasPages = Boolean(String(filter.pages || "").trim());
+        if (!hasQuery && !hasPages && !wantsFilterBrowse(filter) && !libraryFilterActive(filter)) return;
+        if (kind) {
+          const allOn = checked.size === ALL_TYPES.length;
+          const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
+          const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
+          const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
+          if (kind === "pdf-text" && !wantPdfBody) return;
+          if (kind === "parts" && !wantPdfBody && !checked.has("figure")) return;
+          if (kind === "pictures" && !checked.has("image") && !checked.has("figure")) return;
+        }
       }
       refreshTimer?.();
       refreshTimer = timers.later(() => {
@@ -2717,6 +2779,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         name: label.slice(0, 40),
         fromBoard: Boolean(fromBoard),
       };
+      input.value = "";
+      paintSwatches();
       paintLike();
       api.open("search");
       searchNow();

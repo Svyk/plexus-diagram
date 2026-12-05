@@ -520,10 +520,29 @@ test("ref arrows item: checked from the session, disabled with a hint on a big b
 test("WO-12: More like this / More like these rules, placement, tooltip, failed records, folded two-pic and note cards", () => {
   const lonePic = { uid: "c1", type: "card", kind: "image", string: "![Lake](https://x.test/lake.png)" };
   const refPic = { uid: "c2", type: "card", kind: "block", string: "((b1))", target: { kind: "block", uid: "b1" } };
-  const figCard = { uid: "c3", type: "card", kind: "note", string: "[Figure 2](https://x.test/fig2.png)" };
+  const figCard = {
+    uid: "c3",
+    type: "card",
+    kind: "image",
+    string: "![Figure 2](https://x.test/fig2.png)",
+    content: [{ ":block/string": "Source:: ((pin1))" }],
+  };
+  const hlFigCard = {
+    uid: "c4",
+    type: "card",
+    kind: "highlight",
+    string: "((hl1))",
+    target: { kind: "block", uid: "hl1" },
+    highlight: { image: true, text: "![Figure 3](https://x.test/fig3.png) #h/yellow" },
+  };
   const resolve = (uid) => (uid === "b1" ? "![Chart](https://x.test/chart.png)" : null);
 
-  for (const [label, item] of [["lone picture", lonePic], ["picture block ref", refPic], ["PDF figure", figCard]]) {
+  for (const [label, item] of [
+    ["lone picture", lonePic],
+    ["picture block ref", refPic],
+    ["PDF figure", figCard],
+    ["PDF image highlight", hlFigCard],
+  ]) {
     const menu = buildMenu("card", { item, resolve });
     const entry = byId(menu, "more-like-this");
     assert.ok(entry, `${label} gets More like this`);

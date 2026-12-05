@@ -252,6 +252,7 @@ test("a PDF named later that matches the typed words brings a quiet re-search", 
   });
   t.after(f.restore);
   f.panel.open("search");
+  searches = 0;
   await type(f, "spore");
   assert.equal(searches, 1);
   named = true;

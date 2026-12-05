@@ -97,6 +97,8 @@ test("typing with the PDF filter calls q() and pull() only on the first search",
   });
   const f = mount(env, parts);
   t.after(() => { parts.dispose(); f.restore(); });
+  await tick();
+  f.searches.length = 0;
   const input = f.root.querySelector(".pxd-panel__input");
   const type = async (text) => {
     input.value = text;

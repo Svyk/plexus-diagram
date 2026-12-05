@@ -10,8 +10,8 @@ export const LIKE_MULTI_MAX = 8;
 export const NOTE_LIKE_MAX_CHARS = 200;
 
 const SKIP_KINDS = new Set(["section", "region", "region-ref", "drawing-ref", "pdf", "board", "page"]);
-const LONE_MD_IMG_RE = /^!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
-const LONE_MD_LINK_RE = /^\[([^\[\]]*)\]\(\s*([^)\s]+)[^)]*\)$/;
+const LONE_MD_IMG_RE = /^!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)$/;
+const LONE_MD_LINK_RE = /^\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)$/;
 const HIGHLIGHT_TAG_RE = /#h\/[A-Za-z]+/g;
 const STRUCTURAL_MACRO_RE = /^\s*\{\{\s*(?:\[\[(?:query|diagram|pdf|table|roam\/render)\]\]|(?:query|diagram|pdf|table|plexus-region|plexus-pin))\b/i;
 const MACRO_RE = /\{\{[^{}]*\}\}/g;
@@ -130,7 +130,7 @@ function lonePicture(string, getPageTitle) {
 
 export function pictureOf(item, resolve) {
   if (!item || typeof item !== "object") return null;
-  if (item.type === "section" || SKIP_KINDS.has(item.kind)) return null;
+  if ((item.type && item.type !== "card") || SKIP_KINDS.has(item.kind)) return null;
   let raw = null;
   let knownPage = "";
   let sourceUid = item.uid;
@@ -196,7 +196,7 @@ function firstWords(text, max = 40) {
 
 export function noteLikeText(item, resolve) {
   if (!item || typeof item !== "object") return null;
-  if (item.type === "section") return null;
+  if ((item.type && item.type !== "card") || item.tableUid) return null;
   if (item.kind && item.kind !== "note" && item.kind !== "block") return null;
   if (contentHasImages(item.content)) return null;
   let raw = null;

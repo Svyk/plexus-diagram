@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { colorPalette, paletteDistance, rgbToOklab, oklabToHex } from "../src/model/color.js";
-import { similarImages } from "../src/model/image-search.js";
+import { mergePalettes, similarImages } from "../src/model/image-search.js";
 import { createPanel } from "../src/view/panel.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { budgetMessage, measureBudget } from "./fixtures/speed.js";
@@ -213,4 +213,132 @@ test("no button without a search hook, and figure rows also offer Chart to table
   assert.equal(btn.getAttribute("aria-label"), "Chart to table");
   b.stub.dispatch(btn, "click");
   assert.deepEqual(charted, ["f2"]);
+});
+
+test("WO-12 similarImages: mean-vector multi-source, source exclusion, palette merge fallback, failed records, queryVector, -word exclusion", () => {
+  const dim = 4;
+  const norm = (arr) => {
+    const len = Math.hypot(...arr);
+    return new Float32Array(arr.map((x) => x / len));
+  };
+  const makeVecStore = (entries) => {
+    const byKey = new Map(entries.map(([k], i) => [k, i]));
+    const mat = new Float32Array(entries.length * dim);
+    entries.forEach(([, v], i) => mat.set(v, i * dim));
+    return {
+      dim,
+      rowIndex: (k) => (byKey.has(k) ? byKey.get(k) : -1),
+      matrix: () => mat,
+      count: () => entries.length,
+      version: () => 1,
+    };
+  };
+
+  // Source A along axis 0, Source B along axis 1 -> normalized mean is (1, 1, 0, 0) / sqrt(2).
+  // Candidate "both" aligns with (1, 1, 0, 0) (cosine ~1.0); "onlyA" aligns with (1, 0, 0, 0) (cosine ~0.707);
+  // "other" aligns with (0, 0, 1, 0) (cosine 0).
+  const vStore = makeVecStore([
+    ["srcA", norm([1, 0, 0, 0])],
+    ["srcB", norm([0, 1, 0, 0])],
+    ["both", norm([1, 1, 0, 0])],
+    ["onlyA", norm([1, 0.05, 0, 0])],
+    ["other", norm([0, 0, 1, 0])],
+    ["bad", norm([1, 1, 0, 0])],
+    ["draft", norm([1, 1, 0, 0])],
+  ]);
+  const records = new Map([
+    ["srcA", { palette: RED }],
+    ["srcB", { palette: BLUE }],
+    ["both", { palette: [entry(224, 32, 32, 0.35), entry(32, 96, 224, 0.35), entry(255, 255, 255, 0.3)] }],
+    ["onlyA", { palette: RED }],
+    ["other", { palette: DARK }],
+    ["bad", { failed: true }],
+    ["draft", { palette: RED, text: "draft copy" }],
+  ]);
+  const items = [
+    { key: "srcA", uid: "a", name: "A" },
+    { key: "srcB", uid: "b", name: "B" },
+    { key: "onlyA", uid: "c", name: "Only A" },
+    { key: "other", uid: "d", name: "Other" },
+    { key: "both", uid: "e", name: "Both" },
+    { key: "bad", uid: "f", name: "Bad" },
+    { key: "draft", uid: "g", name: "Draft" },
+  ];
+
+  const vecOut = similarImages(items, records, ["srcA", "srcB"], 40, { vectors: vStore, exclude: ["draft"] });
+  assert.equal(vecOut.ok, true);
+  assert.deepEqual(vecOut.rows.map((r) => r.key), ["both", "onlyA", "other"]);
+  assert.ok(vecOut.rows[0].similarity > vecOut.rows[1].similarity, "picture near both sources ranks above one near only one");
+
+  // Palette merge fallback when one source has no vector: srcB lacks a vector in partialStore.
+  const partialStore = makeVecStore([
+    ["srcA", norm([1, 0, 0, 0])],
+    ["both", norm([0, 0, 1, 0])],
+    ["onlyA", norm([1, 0, 0, 0])],
+  ]);
+  const merged = mergePalettes([RED, BLUE]);
+  assert.ok(Math.abs(merged.reduce((s, e) => s + e.weight, 0) - 1) < 1e-9, "merged palette weights sum to 1");
+  const palOut = similarImages(items, records, ["srcA", "srcB"], 40, { vectors: partialStore, exclude: ["draft"] });
+  assert.equal(palOut.ok, true);
+  // Under merged RED+BLUE palette, "both" (half red, half blue) is closer than "onlyA" (all red) and "other" (dark).
+  assert.equal(palOut.rows[0].key, "both");
+  assert.equal(palOut.rows.some((r) => r.key === "srcA" || r.key === "srcB" || r.key === "bad"), false);
+
+  // Query vector (note card text embedding) ranks nearest first and leaves out failed records.
+  const noteOut = similarImages(items, records, null, 40, { vectors: vStore, queryVector: norm([0, 0, 1, 0]) });
+  assert.equal(noteOut.ok, true);
+  assert.equal(noteOut.rows[0].key, "other");
+  assert.equal(noteOut.rows.some((r) => r.key === "bad"), false);
+});
+
+test("WO-12 panel: api.moreLike opens Search, paints Like: 3 pictures, compares both kinds when neither checked without changing boxes, × restores search", async (t) => {
+  const calls = [];
+  const hostCalls = [];
+  const f = setup({
+    types: ["page"],
+    on: {
+      searchImages: async (query, limit) => {
+        calls.push([query, limit]);
+        return { similar: true, images: [IMG2], figures: [FIG], order: [{ ...IMG2, kind: "image" }, FIG] };
+      },
+      searchParts: async () => [],
+    },
+    host: {
+      librarySearch: (filter) => { hostCalls.push(filter); return { rows: [], queries: [] }; },
+    },
+  });
+  t.after(f.restore);
+
+  f.panel.close();
+  assert.equal(f.panel.isOpen(), false);
+  const input = q(f.root, ".pxd-panel__input");
+  input.value = "atlas -draft";
+
+  const ok = f.panel.moreLike({ keys: ["https://x.test/1.png", "https://x.test/2.png", "https://x.test/3.png"] });
+  assert.equal(ok, true);
+  await tick(15);
+
+  assert.equal(f.panel.isOpen(), true);
+  assert.equal(f.panel.currentTab(), "search");
+  assert.notEqual(q(f.root, ".pxd-panel__like").style.display, "none");
+  assert.equal(q(f.root, ".pxd-panel__like-text").textContent, "Like: 3 pictures");
+
+  // Neither Image nor Figure checkbox was checked -> both are compared, checkboxes stay unchecked.
+  const lastQuery = calls.at(-1)[0];
+  assert.deepEqual(lastQuery.like, ["https://x.test/1.png", "https://x.test/2.png", "https://x.test/3.png"]);
+  assert.equal(lastQuery.images, true);
+  assert.equal(lastQuery.figures, true);
+  assert.deepEqual(lastQuery.exclude, ["draft"]);
+  const boxes = [...f.root.querySelectorAll(".pxd-panel__type-box")];
+  assert.equal(boxes.find((b) => b.dataset.type === "image").checked, false, "Image box unchanged");
+  assert.equal(boxes.find((b) => b.dataset.type === "figure").checked, false, "Figure box unchanged");
+  assert.equal(boxes.find((b) => b.dataset.type === "page").checked, true, "Page box unchanged");
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row").length, 2);
+
+  // × restores the ordinary search.
+  const beforeHost = hostCalls.length;
+  f.stub.dispatch(q(f.root, ".pxd-panel__like-x"), "click");
+  await tick(15);
+  assert.equal(q(f.root, ".pxd-panel__like").style.display, "none");
+  assert.ok(hostCalls.length > beforeHost, "ordinary search ran after ×");
 });

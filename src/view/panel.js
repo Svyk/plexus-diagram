@@ -1092,13 +1092,43 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       snippet: img.snippet,
     };
   };
-  // Similarity mode: the source's palette against every indexed image and figure, nearest first.
+  // Similarity mode: the source's vector or palette against every indexed image and figure, nearest first.
   const runSimilar = async (id) => {
-    const wantImages = checked.has("image");
-    const wantFigures = checked.has("figure");
-    if (!wantImages && !wantFigures) { el("div", "pxd-panel__empty", results, "Turn on Image or Figure to compare"); return; }
+    if (typeof on.searchImages !== "function") return;
+    let wantImages = checked.has("image");
+    let wantFigures = checked.has("figure");
+    if (!wantImages && !wantFigures) {
+      if (like.fromBoard) {
+        wantImages = true;
+        wantFigures = true;
+      } else {
+        el("div", "pxd-panel__empty", results, "Turn on Image or Figure to compare");
+        return;
+      }
+    }
+    const filter = readFilter();
+    const normFilter = normalizeLibraryFilter(filter);
+    const metaActive = metaFilterActive(filter);
+    const metaFilter = normalizeMetaFilter(filter);
+    const pdfOnlyFilter = metaFilter.parsed || metaFilter.highlights;
+    const exclude = splitImageQuery(filter.text).exclude;
+    const runImg = wantImages && !pdfOnlyFilter;
+    const runFig = wantFigures && !normFilter.tag && !normFilter.days && filter.orphan !== true && !metaActive;
+    const base = {
+      like: like.source !== undefined ? like.source : like.key,
+      images: runImg,
+      figures: runFig,
+      ...(like.fromBoard ? { fromBoard: true } : {}),
+    };
+    if (filter.pages && String(filter.pages).trim()) base.pages = filter.pages;
+    if (exclude.length) base.exclude = exclude;
+    const imgQuery = buildImageQuery(base, normFilter, metaFilter, filter);
+    if (metaFilter.parsed) imgQuery.parsed = true;
+    if (metaFilter.highlights) imgQuery.highlights = true;
+    const imgAc = typeof AbortController === "function" ? new AbortController() : null;
+    imgMeaningAbort = imgAc;
     let found = null;
-    try { found = await Promise.resolve(on.searchImages({ like: like.key, images: wantImages, figures: wantFigures }, LIMIT)); } catch { found = null; }
+    try { found = await Promise.resolve(on.searchImages(imgQuery, LIMIT, imgAc ? { signal: imgAc.signal } : undefined)); } catch { found = null; }
     if (id !== queryId || !like) return;
     clearResults();
     if (found?.similar === false) {
@@ -1117,7 +1147,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     else { images.forEach((i) => draw(i, false)); figures.forEach((f) => draw(f, true)); }
   };
   const startLike = (key, name) => {
-    like = { key, name: String(name || "image").slice(0, 40) };
+    if (related) { related = null; paintRelated(); }
+    like = { key, source: key, name: String(name || "image").slice(0, 40), fromBoard: false };
     paintLike();
     searchNow();
   };
@@ -2520,6 +2551,36 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       input.value = "";
       api.open("search");
       searchNow();
+    },
+    moreLike({ key = "", keys = null, noteText = "", name = "", fromBoard = true } = {}) {
+      if (typeof on.searchImages !== "function") return false;
+      const list = Array.isArray(keys) ? keys.filter((k) => typeof k === "string" && k) : [];
+      const text = typeof noteText === "string" ? noteText.trim().slice(0, 200) : "";
+      let source = null;
+      let label = String(name || "").replace(/\s+/g, " ").trim();
+      if (list.length > 1) {
+        source = list;
+        if (!label) label = `${list.length} pictures`;
+      } else if (list.length === 1 || (typeof key === "string" && key)) {
+        source = list.length === 1 ? list[0] : key;
+        if (!label) label = "image";
+      } else if (text) {
+        source = { kind: "note", text };
+        if (!label) label = text;
+      } else {
+        return false;
+      }
+      if (related) { related = null; paintRelated(); }
+      like = {
+        key: typeof source === "string" ? source : "",
+        source,
+        name: label.slice(0, 40),
+        fromBoard: Boolean(fromBoard),
+      };
+      paintLike();
+      api.open("search");
+      searchNow();
+      return true;
     },
     relatedQuery: () => related?.query || "",
     refreshChanged() { if (tab === "changed" && api.isOpen()) renderChanged(); },

@@ -186,7 +186,7 @@ import { findShortcut } from "./shortcuts.js";
 import { applyStatusPicks, buildMenu } from "./menu-model.js";
 import { statusApi, statusPalette } from "../model/status-tags.js";
 import { createQuickLook, hasOpenRoamOverlay } from "./quicklook.js";
-import { boardPictures, pictureResolver } from "../model/board-pictures.js";
+import { LIKE_MULTI_MAX, LIKE_MULTI_MIN, boardPictures, cardLikeTarget, pictureResolver, selectionLikeTargets } from "../model/board-pictures.js";
 import { boardCramped, freeBoardArea, pdfDockLift } from "../model/card-face.js";
 import { createPresenter } from "./present.js";
 import { createClipboardIO, dragHasImages, filesFromDataTransfer, pdfFilesFromDataTransfer, writeClipboard } from "./clipboard-io.js";
@@ -6318,7 +6318,7 @@ function buildBoardView(onFail, {
           followed: Boolean(item.src) && followKeys.has(item.src),
           left: Boolean(followCtl?.left?.().includes(item.uid)),
         } : null;
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), follow, item, regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -6347,6 +6347,9 @@ function buildBoardView(onFail, {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
         return {
           ...(items.some(isTaskItem) ? { statusTags, status: "" } : {}),
+          items,
+          resolve: pictureResolver(host),
+          records: imgIndex?.records || null,
           count: items.length,
           refCards: refCardCount(items.map((i) => i.uid)),
           allPinned: items.length > 0 && items.every((i) => i.pinned),
@@ -7226,6 +7229,35 @@ function buildBoardView(onFail, {
       case "select-all-in-section": {
         const all = item ? sectionAllUids(b, item.uid) : [];
         if (all.length) ctl.select(all);
+        break;
+      }
+      case "more-like-this": {
+        if (!item) break;
+        const target = cardLikeTarget(item, {
+          resolve: pictureResolver(host),
+          records: imgIndex?.records || null,
+          vectorsOn: imageVectorsOn(),
+        });
+        if (!target) break;
+        if (target.kind === "picture") {
+          panel.moreLike?.({ key: target.url, name: target.name, fromBoard: true });
+        } else if (target.kind === "note") {
+          panel.moreLike?.({ noteText: target.text, name: target.label, fromBoard: true });
+        }
+        break;
+      }
+      case "more-like-these": {
+        const selItems = uids.map((u) => b.items.get(u)).filter(Boolean);
+        const pics = selectionLikeTargets(selItems, {
+          resolve: pictureResolver(host),
+          records: imgIndex?.records || null,
+        });
+        if (pics.length < LIKE_MULTI_MIN || pics.length > LIKE_MULTI_MAX) break;
+        panel.moreLike?.({
+          keys: pics.map((p) => p.url),
+          name: `${pics.length} pictures`,
+          fromBoard: true,
+        });
         break;
       }
       case "select-same-color": {
@@ -8195,6 +8227,7 @@ function buildBoardView(onFail, {
     }
   };
 
+  const likeRecordWaiters = new Set();
   const imageIndex = () => {
     if (!imgIndex) {
       ensureOnlineListener();
@@ -8214,6 +8247,7 @@ function buildBoardView(onFail, {
         },
         onProgress: (st) => {
           reportIndexStatus(st);
+          for (const wake of [...likeRecordWaiters]) wake();
           const indexed = Number(st?.vectorIndexed) || 0;
           if (indexed > lastVectorIndexed) {
             lastVectorIndexed = indexed;
@@ -8360,12 +8394,42 @@ function buildBoardView(onFail, {
     }
     return { uids, urls };
   };
+  const LIKE_WAIT_MS = 3000;
+  const hasImageRecord = (index, key) => {
+    const rec = index?.records?.get?.(key);
+    return Boolean(rec && (rec.failed || (Array.isArray(rec.palette) && rec.palette.length > 0)));
+  };
+  const waitForImageRecords = (index, keys, { timeoutMs = LIKE_WAIT_MS, signal = null } = {}) => {
+    const pending = keys.filter((k) => !hasImageRecord(index, k));
+    if (!pending.length || disposed || signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      let cancelTimer = null;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        likeRecordWaiters.delete(check);
+        if (cancelTimer) cancelTimer();
+        signal?.removeEventListener?.("abort", finish);
+        resolve();
+      };
+      const check = () => {
+        if (disposed || signal?.aborted || pending.every((k) => hasImageRecord(index, k))) finish();
+      };
+      likeRecordWaiters.add(check);
+      signal?.addEventListener?.("abort", finish, { once: true });
+      cancelTimer = timers.later(finish, timeoutMs);
+      check();
+    });
+  };
   const searchImageCards = async ({
     text,
     images,
     figures,
     pages,
     like,
+    fromBoard = false,
+    exclude = null,
     tag = "",
     days = 0,
     dayMode = "edited",
@@ -8459,13 +8523,120 @@ function buildBoardView(onFail, {
       reportIndexStatus(index.status());
     }
     if (like) {
+      const signal = opts?.signal || null;
+      const excludeList = text ? splitImageQuery(text).exclude : [];
+      if (Array.isArray(exclude)) {
+        for (const ex of exclude) {
+          const clean = String(ex ?? "").trim().toLowerCase();
+          if (clean && !excludeList.includes(clean)) excludeList.push(clean);
+        }
+      }
       const likeCandidates = figItems.length ? (imgItems.length ? imgItems.concat(figItems) : figItems) : imgItems;
+      if (like && typeof like === "object" && !Array.isArray(like) && like.kind === "note") {
+        const noteText = String(like.text || "").trim().slice(0, 200);
+        maybeExpireTextUnavailable();
+        if (!noteText || !imageVectorsOn() || !vStore || vStore.count() === 0 || textUnavailable || index.status().vectorUnavailable) {
+          return { similar: true, order: [], images: [], figures: [] };
+        }
+        const qVec = await embedQueryText(noteText, signal);
+        if (!qVec || signal?.aborted || disposed || !imageVectorsOn()) {
+          return { similar: true, order: [], images: [], figures: [] };
+        }
+        const engine = clipEngine();
+        const neutralVector = engine
+          ? await getNeutralVector(engine, vStore.modelKey || clipModelInfo()?.key || "", vStore.dim || 512, signal)
+          : null;
+        if (signal?.aborted || disposed || !imageVectorsOn()) {
+          return { similar: true, order: [], images: [], figures: [] };
+        }
+        const found = similarImages(
+          likeCandidates,
+          index.records,
+          null,
+          limit,
+          {
+            vectors: vStore,
+            queryVector: qVec,
+            neutralVector,
+            ...(excludeList.length ? { exclude: excludeList } : {}),
+            ...(pages ? { pages } : {}),
+          },
+        );
+        const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
+        return {
+          similar: found.ok,
+          order,
+          images: order.filter((r) => r.kind !== "figure"),
+          figures: order.filter((r) => r.kind === "figure"),
+        };
+      }
+      const sourceKeys = (Array.isArray(like) ? like : [like]).filter((k) => typeof k === "string" && k);
+      const uniqueSources = [...new Set(sourceKeys)];
+      const unread = fromBoard
+        ? uniqueSources.filter((k) => !hasImageRecord(index, k) && !(vStore && vStore.rowIndex(k) >= 0))
+        : [];
+      if (unread.length) {
+        const encrypted = host?.graphEncrypted?.() === true;
+        const getFile = encrypted && host?.canGetFile?.() !== false && typeof host?.getFile === "function"
+          ? (url) => host.getFile(url)
+          : null;
+        const figByKey = new Map((preparedFig?.feed || []).map((f) => [f.key, f]));
+        const imgByKey = new Map((preparedImg?.feed || []).map((f) => [f.key, f]));
+        const priorityFeed = [];
+        for (const k of unread) {
+          const hit = figByKey.get(k) || imgByKey.get(k) || imageFeedItem({ key: k, url: k }, { encrypted, getFile });
+          if (hit) priorityFeed.push(hit);
+        }
+        if (priorityFeed.length) {
+          cancelImgEnqueue();
+          index.pause(0);
+          const unreadSet = new Set(unread);
+          if (index.status().pending > 0) {
+            index.stop();
+            const rest = [];
+            if (preparedImg?.feed?.length) {
+              preparedImg.enqueued = true;
+              for (const f of preparedImg.feed) if (!unreadSet.has(f.key)) rest.push(f);
+            }
+            if (preparedFig?.feed?.length) {
+              preparedFig.enqueued = true;
+              for (const f of preparedFig.feed) if (!unreadSet.has(f.key)) rest.push(f);
+            }
+            await index.enqueue([...priorityFeed, ...rest]);
+          } else {
+            await index.enqueue(priorityFeed);
+            if (needImgEnqueue || needFigEnqueue) {
+              stopImgEnqueue = timers.later(() => {
+                stopImgEnqueue = null;
+                if (disposed) return;
+                const batch = [];
+                if (needImgEnqueue && !preparedImg.enqueued) {
+                  preparedImg.enqueued = true;
+                  for (const f of preparedImg.feed) if (!unreadSet.has(f.key)) batch.push(f);
+                }
+                if (needFigEnqueue && !preparedFig.enqueued) {
+                  preparedFig.enqueued = true;
+                  for (const f of preparedFig.feed) if (!unreadSet.has(f.key)) batch.push(f);
+                }
+                if (batch.length) void index.enqueue(batch);
+              }, TYPING_PAUSE_MS);
+            }
+          }
+          await waitForImageRecords(index, unread, { timeoutMs: LIKE_WAIT_MS, signal });
+          if (signal?.aborted || disposed) return { images: [], figures: [] };
+          if (!imageVectorsOn()) vStore = null;
+        }
+      }
       const found = similarImages(
         likeCandidates,
         index.records,
-        like,
+        sourceKeys.length === 1 ? sourceKeys[0] : sourceKeys,
         limit,
-        vStore ? { vectors: vStore } : undefined,
+        {
+          ...(vStore ? { vectors: vStore } : {}),
+          ...(excludeList.length ? { exclude: excludeList } : {}),
+          ...(pages ? { pages } : {}),
+        },
       );
       const order = found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" }));
       return {
@@ -9103,6 +9274,10 @@ function buildBoardView(onFail, {
         const winFetch = doc.defaultView?.fetch?.bind?.(doc.defaultView) || globalThis.fetch?.bind?.(globalThis);
         const got = await fetchViaProxy(url, { proxyUrl, fetch: winFetch });
         return got.ok ? got.blob : null;
+      },
+      moreLike: (entry) => {
+        if (!entry?.url || disposed) return;
+        panel.moreLike?.({ key: entry.url, name: entry.name || "Image", fromBoard: true });
       },
       toast: (message) => { if (!disposed) toast(message); },
     },

@@ -951,3 +951,57 @@ test("WO-10c #2: pictureOf uses the page title for a Roam upload id with an unde
   const card = { uid: "c9", type: "card", kind: "block", string: "((t1))", target: { kind: "block", uid: "t1" } };
   assert.equal(pictureOf(card, resolve)?.name, "Validation Notes");
 });
+
+test("WO-12 viewer: More like this button sits in foot left of Copy image, closes viewer, starts action for showing picture, hides on failed record", async () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const pic1 = { uid: "p1", url: "https://example.test/one.png", name: "First lake" };
+  const pic2 = { uid: "p2", url: "https://example.test/two.png", name: "Second ridge" };
+  const card1 = { uid: "p1", type: "card", kind: "image", string: `![First lake](${pic1.url})`, content: [], target: { kind: "self", uid: "p1" } };
+  const picked = [];
+  let recordByUrl = {
+    [pic1.url]: { palette: [{ hex: "#123456" }] },
+    [pic2.url]: { palette: [{ hex: "#654321" }] },
+  };
+  const ql = createQuickLook({
+    doc,
+    root,
+    win,
+    host: {},
+    on: {
+      pictures: () => [pic1, pic2],
+      imageInfo: async (url) => recordByUrl[url] || null,
+      moreLike: (entry) => picked.push({ entry, stillOpen: ql.isOpen() }),
+    },
+  });
+
+  ql.open(card1);
+  await settle();
+  const actions = root.querySelector(".pxd-ql__actions");
+  const kids = [...actions.children];
+  const likeBtn = actions.querySelector(".pxd-ql__more-like");
+  const copyBtn = actions.querySelector(".pxd-ql__copy-image");
+  assert.ok(likeBtn, "More like this button present in foot");
+  assert.equal(likeBtn.textContent, "More like this");
+  assert.ok(kids.indexOf(likeBtn) < kids.indexOf(copyBtn), "More like this sits left of Copy image");
+
+  // Step to second picture, then click More like this -> viewer closes and reports pic2.
+  stub.dispatch(win, "keydown", { key: "ArrowRight" });
+  await settle();
+  const likeBtn2 = root.querySelector(".pxd-ql__more-like");
+  assert.ok(likeBtn2);
+  likeBtn2.click();
+  assert.equal(ql.isOpen(), false, "viewer closed on click");
+  assert.equal(picked.length, 1);
+  assert.equal(picked[0].stillOpen, false, "viewer was already closed when on.moreLike ran");
+  assert.deepEqual(picked[0].entry, pic2);
+
+  // Failed record omits More like this in the foot.
+  recordByUrl = { [pic1.url]: { failed: true, stage: "dead" } };
+  ql.open(card1);
+  await settle();
+  assert.equal(root.querySelector(".pxd-ql__more-like"), null, "failed record hides More like this");
+  ql.close();
+  ql.dispose();
+  assert.equal(stub.listenerCount(), 0);
+});

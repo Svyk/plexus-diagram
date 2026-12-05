@@ -375,6 +375,71 @@ function scoreNearestRows(vectors, sourceRow, eligibleByRow) {
   return scored;
 }
 
+function scoreNearestVector(vectors, queryVector, eligibleByRow, neutralVector = null) {
+  if (!eligibleByRow.size) return [];
+  const matrix = typeof vectors.matrix === "function" ? vectors.matrix() : null;
+  if (!matrix || !matrix.length) return [];
+  const dim = Number(vectors.dim) || queryVector.length || 512;
+  const q = normalizeQueryVector(queryVector, dim);
+  if (!q) return [];
+  const rowCount = Math.floor(matrix.length / dim);
+  const biasInfo = neutralVector ? getMatrixBiases(vectors, matrix, rowCount, dim, neutralVector) : null;
+  const biases = biasInfo ? biasInfo.biases : null;
+  const meanBias = biasInfo ? biasInfo.meanBias : 0;
+  const scored = [];
+  for (const idx of eligibleByRow.keys()) {
+    if (idx < 0 || idx >= rowCount) continue;
+    const off = idx * dim;
+    let dot = 0;
+    for (let i = 0; i < dim; i += 1) dot += q[i] * matrix[off + i];
+    const score = biases ? dot - MEANING_BIAS_WEIGHT * (biases[idx] - meanBias) : dot;
+    scored.push({ index: idx, score });
+  }
+  scored.sort((a, b) => (b.score - a.score) || (a.index - b.index));
+  return scored;
+}
+
+// Merge several palettes: each source contributes equal total weight; matching colours sum weights; renormalized to 1.
+export function mergePalettes(palettes) {
+  const list = Array.isArray(palettes) ? palettes : [];
+  const buckets = new Map();
+  for (const palette of list) {
+    if (!Array.isArray(palette) || !palette.length) continue;
+    let sum = 0;
+    const clean = [];
+    for (const entry of palette) {
+      const w = Number(entry?.weight);
+      const lab = entry?.lab;
+      if (!(w > 0) || !Number.isFinite(w) || !Array.isArray(lab) || lab.length < 3) continue;
+      if (!Number.isFinite(lab[0]) || !Number.isFinite(lab[1]) || !Number.isFinite(lab[2])) continue;
+      sum += w;
+      clean.push({
+        hex: typeof entry.hex === "string" ? entry.hex.trim() : "",
+        lab: [lab[0], lab[1], lab[2]],
+        weight: w,
+      });
+    }
+    if (!(sum > 0)) continue;
+    for (const entry of clean) {
+      const normW = entry.weight / sum;
+      const key = entry.hex ? entry.hex.toLowerCase() : entry.lab.join(",");
+      const prev = buckets.get(key);
+      if (prev) prev.weight += normW;
+      else buckets.set(key, { hex: entry.hex, lab: entry.lab, weight: normW });
+    }
+  }
+  if (!buckets.size) return [];
+  let total = 0;
+  for (const b of buckets.values()) total += b.weight;
+  if (!(total > 0)) return [];
+  const out = [];
+  for (const b of buckets.values()) {
+    out.push({ hex: b.hex, lab: b.lab, weight: b.weight / total });
+  }
+  out.sort((a, b) => b.weight - a.weight);
+  return out;
+}
+
 function itemSearchSource(item, recText, withTitle = true) {
   const parts = [];
   if (item?.hay) parts.push(String(item.hay));
@@ -534,17 +599,105 @@ export function searchImagesByMeaning(
   }, item, rec));
 }
 
-// "More like this": when the source has a vector, candidates with a vector rank first by cosine (best first),
-// followed by candidates without a vector ranked by palette distance. When the source has no vector, palette
-// distance is used unchanged. Returns { ok: false, failed: true, rows: [] } when the source record failed,
-// or { ok: false, rows: [] } when the source has neither yet.
-export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, { vectors = null } = {}) {
-  const source = records?.get?.(sourceKey) || null;
-  if (source?.failed) return { ok: false, failed: true, rows: [] };
-  const sourceHasPalette = Boolean(source && Array.isArray(source.palette) && source.palette.length);
-  const sourceRow = vectors && typeof vectors.rowIndex === "function" ? vectors.rowIndex(sourceKey) : -1;
-  const sourceHasVector = sourceRow >= 0;
+// "More like this": accepts one source key, an array of source keys (mean unit vector or merged palette), or an
+// explicit queryVector (e.g. a note card's text embedding). When every valid source has a vector, candidates with a
+// vector rank first by cosine (best first), followed by candidates without a vector ranked by palette distance. When
+// any source lacks a vector, palette distance (merged across sources) is used. Supports -word exclusions and page
+// ranges. Returns { ok: false, failed: true, rows: [] } when all sources failed, or { ok: false, rows: [] } when
+// no usable vector or palette is available yet.
+export function similarImages(
+  items,
+  records,
+  sourceKey,
+  limit = SIMILAR_LIMIT,
+  {
+    vectors = null,
+    queryVector = null,
+    neutralVector = null,
+    text = "",
+    exclude = null,
+    pages = "",
+    excludeKeys = null,
+  } = {},
+) {
+  const sourceKeys = Array.isArray(sourceKey)
+    ? [...new Set(sourceKey.filter((k) => typeof k === "string" && k))]
+    : (typeof sourceKey === "string" && sourceKey ? [sourceKey] : []);
+  const excluded = new Set(sourceKeys);
+  if (excludeKeys instanceof Set || Array.isArray(excludeKeys)) {
+    for (const k of excludeKeys) if (k) excluded.add(k);
+  }
+
+  let sourceRow = -1;
+  let sourceVec = null;
+  let sourcePalette = null;
+
+  if (queryVector) {
+    const dim = Number(vectors?.dim) || queryVector.length || 512;
+    sourceVec = vectors && typeof vectors.rowIndex === "function"
+      ? normalizeQueryVector(queryVector, dim)
+      : null;
+    if (!sourceVec) return { ok: false, rows: [] };
+  } else {
+    if (!sourceKeys.length) return { ok: false, rows: [] };
+    const validKeys = [];
+    let failedCount = 0;
+    for (const k of sourceKeys) {
+      const rec = records?.get?.(k) || null;
+      if (rec?.failed) {
+        failedCount += 1;
+        continue;
+      }
+      validKeys.push(k);
+    }
+    if (!validKeys.length) {
+      return failedCount > 0 ? { ok: false, failed: true, rows: [] } : { ok: false, rows: [] };
+    }
+    const palettes = [];
+    for (const k of validKeys) {
+      const rec = records?.get?.(k) || null;
+      if (rec && Array.isArray(rec.palette) && rec.palette.length) palettes.push(rec.palette);
+    }
+    if (palettes.length === 1) sourcePalette = palettes[0];
+    else if (palettes.length > 1) sourcePalette = mergePalettes(palettes);
+
+    if (vectors && typeof vectors.rowIndex === "function") {
+      if (validKeys.length === 1) {
+        const idx = vectors.rowIndex(validKeys[0]);
+        if (idx >= 0) sourceRow = idx;
+      } else if (typeof vectors.matrix === "function") {
+        const matrix = vectors.matrix();
+        const dim = Number(vectors.dim) || 512;
+        const rowCount = matrix ? Math.floor(matrix.length / dim) : 0;
+        const unitVecs = [];
+        let allHaveVec = true;
+        for (const k of validKeys) {
+          const idx = vectors.rowIndex(k);
+          if (idx < 0 || idx >= rowCount) { allHaveVec = false; break; }
+          const u = normalizeQueryVector(matrix.subarray(idx * dim, (idx + 1) * dim), dim);
+          if (!u) { allHaveVec = false; break; }
+          unitVecs.push(u);
+        }
+        if (allHaveVec && unitVecs.length === validKeys.length) {
+          const avg = meanVector(unitVecs, dim);
+          sourceVec = normalizeQueryVector(avg, dim);
+        }
+      }
+    }
+  }
+
+  const sourceHasVector = sourceRow >= 0 || Boolean(sourceVec);
+  const sourceHasPalette = Boolean(sourcePalette && sourcePalette.length);
   if (!sourceHasVector && !sourceHasPalette) return { ok: false, rows: [] };
+
+  const exclusions = text ? splitImageQuery(text).exclude : [];
+  if (Array.isArray(exclude)) {
+    for (const ex of exclude) {
+      const clean = String(ex ?? "").trim().toLowerCase();
+      if (clean && !exclusions.includes(clean)) exclusions.push(clean);
+    }
+  }
+  const range = parsePageRange(pages);
 
   const cap = Math.max(1, Math.floor(Number(limit) || SIMILAR_LIMIT));
   const vecEligible = new Map();
@@ -553,10 +706,17 @@ export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, 
 
   for (const item of Array.isArray(items) ? items : []) {
     seq += 1;
-    if (!item?.key || item.key === sourceKey) continue;
+    if (!item?.key || excluded.has(item.key)) continue;
+    const isFigure = item.kind === "figure" || item.page != null;
+    if (range && isFigure && !(item.page >= range.from && item.page <= range.to)) continue;
     const rec = records?.get?.(item.key) || null;
     if (rec?.failed) continue;
     const ok = Boolean(rec);
+    const recText = ok && typeof rec.text === "string" ? rec.text : "";
+    if (exclusions.length) {
+      const fullLower = itemSearchSource(item, recText);
+      if (exclusions.some((ex) => fullLower.includes(ex))) continue;
+    }
     const hasPalette = Boolean(ok && Array.isArray(rec.palette) && rec.palette.length);
     if (sourceHasVector) {
       const rowIdx = vectors.rowIndex(item.key);
@@ -568,7 +728,7 @@ export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, 
       }
     }
     if (sourceHasPalette && hasPalette) {
-      const distance = paletteDistance(source.palette, rec.palette);
+      const distance = paletteDistance(sourcePalette, rec.palette);
       if (Number.isFinite(distance)) {
         palHits.push({ item, rec, distance, seq, palette: rec.palette });
       }
@@ -577,7 +737,9 @@ export function similarImages(items, records, sourceKey, limit = SIMILAR_LIMIT, 
 
   const out = [];
   if (sourceHasVector && vecEligible.size) {
-    const scored = scoreNearestRows(vectors, sourceRow, vecEligible);
+    const scored = sourceRow >= 0
+      ? scoreNearestRows(vectors, sourceRow, vecEligible)
+      : scoreNearestVector(vectors, sourceVec, vecEligible, queryVector ? neutralVector : null);
     const rankedVec = scored
       .map((hit) => ({ ...vecEligible.get(hit.index), score: hit.score }))
       .sort((a, b) => (b.score - a.score) || (a.seq - b.seq));

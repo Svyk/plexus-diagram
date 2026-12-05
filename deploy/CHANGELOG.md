@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## 3.42.0 — 2026-12-04
+
+Pictures are easier to find and use: a grid in the Add panel, every filter, More like this, a board Gallery and a full-size viewer. Other extensions can now write to a board.
 
 - **Other extensions can write a board.** `listBoards`, `addCards`, `addSection` and `connect` are on `window.PlexusDiagram`. Adding cards or a section is one undo step. Connecting several items is one undo step when the board groups writes, and one step per arrow when it does not.
 - **Expand with Compass.** A page or block card can pull its Compass neighbors onto the board, with labelled arrows. The whole action is one undo step when the board groups writes.

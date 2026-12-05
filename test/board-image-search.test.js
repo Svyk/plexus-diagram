@@ -2453,3 +2453,164 @@ test("WO-14 S8: end-to-end picture pagination beyond 40 works for colour search 
   assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 54);
   assert.equal(results.querySelector(".pxd-panel__show-more"), null);
 });
+
+test("WO-16b S1 (MF3): More like this from Quick Look opened inside Gallery closes Gallery before opening Add panel", async (t) => {
+  const idb = fakeIDB();
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  const idx = imgDb.stores.get(STORE_IMAGE_INDEX);
+  const url1 = "https://wo16b-s1.test/one.png";
+  const url2 = "https://wo16b-s1.test/two.png";
+  idx.set(url1, { palette: redPal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V });
+  idx.set(url2, { palette: redPal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const f = makeBoardFixture({
+    idb,
+    cards: [
+      ["c-1", `![One](${url1})`],
+      ["c-2", `![Two](${url2})`],
+    ],
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      listImageBlocks: () => [
+        { uid: "u-1", url: url1, string: `![One](${url1})`, name: "One", pageTitle: "P", edited: 2000, count: 1 },
+        { uid: "u-2", url: url2, string: `![Two](${url2})`, name: "Two", pageTitle: "P", edited: 1000, count: 1 },
+      ],
+    },
+  });
+  t.after(() => f.restore());
+
+  // Open Gallery via canvas context menu -> Views -> Gallery.
+  const stage = f.view.root.querySelector(".pxd-stage") || f.view.root;
+  f.dom.dispatch(stage, "contextmenu", { button: 2, clientX: 500, clientY: 400 });
+  const viewsItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "views");
+  assert.ok(viewsItem, "canvas context menu has Views");
+  f.dom.dispatch(viewsItem, "pointerover");
+  const galleryItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "gallery");
+  assert.ok(galleryItem, "Views submenu has Gallery");
+  f.click(galleryItem);
+
+  const laterBox = f.view.root.querySelector(".pxd-later");
+  assert.ok(laterBox && !laterBox.hidden, "Gallery is open");
+
+  // Click a tile in Gallery to open Quick Look.
+  const tile = laterBox.querySelector(".pxd-later__tile");
+  assert.ok(tile, "Gallery rendered a picture tile");
+  f.dom.dispatch(tile, "click");
+  await tick(20);
+  const qlLike = f.view.root.querySelector(".pxd-ql__more-like");
+  assert.ok(qlLike, "Quick Look opened with More like this button");
+
+  // Click More like this: closes viewer, closes Gallery, opens Add panel in Like: mode.
+  f.click(qlLike);
+  await tick(40);
+  assert.equal(f.view.root.querySelector(".pxd-quicklook"), null, "Quick Look closed");
+  assert.equal(laterBox.hidden, true, "Gallery closed before Add panel opened");
+  const panelEl = f.view.root.querySelector(".pxd-panel");
+  assert.ok(panelEl && !panelEl.hidden, "Add panel is open");
+  assert.equal(f.view.root.querySelector(".pxd-panel__like-text").textContent, "Like: One");
+});
+
+test("WO-16b S1 (MF8): suspend() closes open Gallery and Quick Look, releasing observers, blob URLs, and key handlers", async (t) => {
+  const createdUrls = [];
+  const revokedUrls = [];
+  const roInstances = [];
+  const ioInstances = [];
+  let blobSeq = 0;
+
+  const stub = createDomStub();
+  const restoreStub = stub.install();
+  t.after(restoreStub);
+
+  stub.window.URL = {
+    createObjectURL: () => {
+      const u = `blob:wo16b-${++blobSeq}`;
+      createdUrls.push(u);
+      return u;
+    },
+    revokeObjectURL: (u) => { revokedUrls.push(u); },
+  };
+  stub.window.ResizeObserver = class FakeRO {
+    constructor(cb) { this.cb = cb; this.disconnected = false; this.targets = new Set(); roInstances.push(this); }
+    observe(el) { this.targets.add(el); }
+    disconnect() { this.disconnected = true; this.targets.clear(); }
+  };
+  stub.window.IntersectionObserver = class FakeIO {
+    constructor(cb) { this.cb = cb; this.disconnected = false; this.targets = new Set(); ioInstances.push(this); }
+    observe(el) { this.targets.add(el); this.cb([{ target: el, isIntersecting: true }]); }
+    unobserve(el) { this.targets.delete(el); }
+    disconnect() { this.disconnected = true; this.targets.clear(); }
+  };
+
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/roam/o/pic.png.enc?alt=media";
+  const f = makeBoardFixture({
+    stub,
+    cards: [["c-enc", `![Secret](${encUrl})`], ["c-enc2", `![Secret2](${encUrl.replace("pic.png", "pic2.png")})`]],
+    settings: { "image-vectors": false },
+    hostOverrides: {
+      getFile: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+    },
+  });
+  t.after(() => f.restore());
+
+  // 1. Open Gallery with .enc tiles -> creates observers + blob: URLs; suspend() closes Gallery and cleans all up.
+  const roBefore = roInstances.length;
+  const ioBefore = ioInstances.length;
+  const stage = f.view.root.querySelector(".pxd-stage") || f.view.root;
+  f.dom.dispatch(stage, "contextmenu", { button: 2, clientX: 500, clientY: 400 });
+  const viewsItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "views");
+  f.dom.dispatch(viewsItem, "pointerover");
+  const galleryItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "gallery");
+  f.click(galleryItem);
+  await tick(30);
+
+  const laterBox = f.view.root.querySelector(".pxd-later");
+  assert.equal(laterBox.hidden, false, "Gallery open");
+  assert.ok(createdUrls.length >= 1, "Gallery created .enc blob: URL");
+  const galleryRos = roInstances.slice(roBefore);
+  const galleryIos = ioInstances.slice(ioBefore);
+  assert.ok(galleryRos.length >= 1, "Gallery created ResizeObserver");
+  assert.ok(galleryIos.length >= 1, "Gallery created IntersectionObserver");
+
+  f.view.suspend();
+  await tick(10);
+
+  assert.equal(laterBox.hidden, true, "suspend() closed Gallery");
+  for (const u of createdUrls) assert.ok(revokedUrls.includes(u), `Gallery blob: URL ${u} revoked on suspend()`);
+  for (const io of galleryIos) assert.equal(io.disconnected, true, "Gallery IntersectionObserver disconnected on suspend()");
+  for (const ro of galleryRos) assert.equal(ro.disconnected, true, "Gallery ResizeObserver disconnected on suspend()");
+  const docEsc = stub.dispatch(stub.document, "keydown", { key: "Escape" });
+  assert.equal(docEsc.defaultPrevented, false, "Escape not swallowed after Gallery closed by suspend()");
+
+  // 2. Resume, open Quick Look on .enc picture -> creates blob: URL & captures window keys; suspend() closes Quick Look and releases all.
+  f.view.resume();
+  const cardEl = f.view.root.querySelector('[data-uid="c-enc"]');
+  cardEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(cardEl, "pointerdown", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+  f.dom.dispatch(f.dom.document, "pointerup", { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+  f.dom.flushFrames();
+  f.dom.document.activeElement = f.view.root;
+  f.dom.dispatch(f.view.root, "keydown", { key: "q", code: "KeyQ" });
+  await tick(30);
+
+  assert.ok(f.view.root.querySelector(".pxd-quicklook"), "Quick Look open");
+  const qlCreatedCount = createdUrls.length;
+  assert.ok(qlCreatedCount >= 2, "Quick Look created .enc blob: URL");
+  const keyWhileOpen = stub.dispatch(stub.window, "keydown", { key: "ArrowRight" });
+  assert.equal(keyWhileOpen.defaultPrevented, true, "Quick Look captures ArrowRight while open");
+
+  f.view.suspend();
+  await tick(10);
+
+  assert.equal(f.view.root.querySelector(".pxd-quicklook"), null, "suspend() closed Quick Look");
+  for (const u of createdUrls) assert.ok(revokedUrls.includes(u), `Quick Look blob: URL ${u} revoked on suspend()`);
+  for (const key of ["ArrowLeft", "ArrowRight", "+", "=", "-", "_", "0", "Escape"]) {
+    const evWin = stub.dispatch(stub.window, "keydown", { key });
+    const evDoc = stub.dispatch(stub.document, "keydown", { key });
+    assert.equal(evWin.defaultPrevented, false, `window ${key} not swallowed after suspend()`);
+    assert.equal(evDoc.defaultPrevented, false, `document ${key} not swallowed after suspend()`);
+  }
+});

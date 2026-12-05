@@ -9461,6 +9461,7 @@ function buildBoardView(onFail, {
       },
       moreLike: (entry) => {
         if (!entry?.url || disposed) return;
+        laterCtl.close();
         panel.moreLike?.({ key: entry.url, name: entry.name || "Image", fromBoard: true });
       },
       toast: (message) => { if (!disposed) toast(message); },
@@ -13036,6 +13037,8 @@ function buildBoardView(onFail, {
       if (disposed || suspended) return;
       suspended = true;
       hitShield.drop();
+      try { quicklook.close(); } catch { /* gone */ }
+      try { laterCtl.close(); } catch { /* gone */ }
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
       suspendedBoard = board();
       if (frameHandle) { const cancel = frameHandle; frameHandle = null; cancel(); }

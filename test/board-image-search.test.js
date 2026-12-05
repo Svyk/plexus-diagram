@@ -2325,3 +2325,78 @@ test("WO-14 S5 (MF7): quoted colour word '\"blue\"' runs CLIP meaning search in 
   assert.ok(semRow, 'quoted "blue" renders ≈ meaning hit');
   assert.equal(semRow.dataset.string, "((u-sky))");
 });
+
+test("WO-14 S7 (#3 + #4): More like this waits for source vector inside 3s when vectors are on, treats stored vector as ready, and vectorStore passes graph", async (t) => {
+  t.after(() => { disposeSharedClipEngine(); disposeSharedImageVectorStore(); });
+  disposeSharedClipEngine();
+  disposeSharedImageVectorStore();
+  installFakeBitmap(t, 220, 20, 20); // source is RED in colour
+
+  const idb = fakeIDB();
+  const srcUrl = "https://s7.test/unread-red.png";
+  const vecMatchUrl = "https://s7.test/blue-semmatch.png"; // BLUE in colour, but identical CLIP vector!
+  const colorMatchUrl = "https://s7.test/red-diffvec.png";  // RED in colour, orthogonal CLIP vector!
+  const vA = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 0 ? 1 : 0)));
+  const vB = normalizeVector(new Float32Array(CLIP_DIM).map((_, i) => (i === 1 ? 1 : 0)));
+
+  const vStore = sharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, dim: CLIP_MODEL_INFO.dim });
+  await vStore.put(vecMatchUrl, vA);
+  await vStore.put(colorMatchUrl, vB);
+
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const bluePal = colorPalette(solidRgba(20, 40, 220));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(vecMatchUrl, { palette: bluePal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  imgDb.stores.get(STORE_IMAGE_INDEX).set(colorMatchUrl, { palette: redPal, w: 300, h: 300, at: 1, v: IMAGE_INDEX_V });
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url === srcUrl) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  t.after(() => { globalThis.fetch = prevFetch; });
+
+  // Delay embedImage slightly so colour finishes well before vector — waitForImageRecords must wait for the vector!
+  makeBoardClipHarness({
+    onEmbedImage: async () => {
+      await tick(35);
+      return vA;
+    },
+  });
+
+  const f = makeBoardFixture({
+    idb,
+    cards: [["c-src", `![Src](${srcUrl})`]],
+    settings: { "image-vectors": true },
+    hostOverrides: {
+      listImageBlocks: () => [
+        { uid: "u-src", url: srcUrl, string: `![Src](${srcUrl})`, name: "Src", pageTitle: "P", edited: 3000, count: 1 },
+        { uid: "u-vec", url: vecMatchUrl, string: `![BlueVec](${vecMatchUrl})`, name: "BlueVec", pageTitle: "P", edited: 2000, count: 1 },
+        { uid: "u-col", url: colorMatchUrl, string: `![RedCol](${colorMatchUrl})`, name: "RedCol", pageTitle: "P", edited: 1000, count: 1 },
+      ],
+    },
+  });
+  t.after(() => f.restore());
+
+  // Right-click unread source card -> More like this. First painted list must rank u-vec first (by CLIP vector), NOT u-col (by colour).
+  const srcEl = f.view.root.querySelector('[data-uid="c-src"]');
+  srcEl._rect = { left: 40, top: 40, width: 240, height: 180, right: 280, bottom: 220, x: 40, y: 40 };
+  f.dom.dispatch(srcEl, "contextmenu", { button: 2, clientX: 60, clientY: 60 });
+  const likeItem = [...f.view.root.querySelectorAll(".pxd-menu__item")].find((r) => r.dataset.id === "more-like-this");
+  assert.ok(likeItem);
+  f.click(likeItem);
+  await f.pumpIdle(12, 15);
+  await tick(100);
+  const rows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].dataset.string, "((u-vec))", "first list ranked by CLIP vector, not colour");
+
+  // #4: vectorStore() in board-view.js passes graph to acquireSharedImageVectorStore.
+  const bvSrc = (await import("node:fs")).readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
+  const start = bvSrc.indexOf("acquireSharedImageVectorStore({");
+  assert.ok(start > 0);
+  assert.match(bvSrc.slice(start, start + 220), /\bgraph\b/);
+});

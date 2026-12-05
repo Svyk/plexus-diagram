@@ -8076,6 +8076,7 @@ function buildBoardView(onFail, {
         indexedDB: doc.defaultView?.indexedDB,
         modelKey: info.key,
         dim: info.dim,
+        graph,
       });
     }
     return imgVecLease.store;
@@ -8478,8 +8479,19 @@ function buildBoardView(onFail, {
     const rec = index?.records?.get?.(key);
     return Boolean(rec && (rec.failed || (Array.isArray(rec.palette) && rec.palette.length > 0)));
   };
-  const waitForImageRecords = (index, keys, { timeoutMs = LIKE_WAIT_MS, signal = null } = {}) => {
-    const pending = keys.filter((k) => !hasImageRecord(index, k));
+  const isLikeSourceReady = (index, key, { vectors = null, waitForVectors = false } = {}) => {
+    if (vectors && typeof vectors.rowIndex === "function" && vectors.rowIndex(key) >= 0) return true;
+    const rec = index?.records?.get?.(key);
+    if (rec?.failed) return true;
+    if (!waitForVectors || !imageVectorsOn() || !vectors) return hasImageRecord(index, key);
+    const st = index?.status?.();
+    if (st?.vectorUnavailable) return hasImageRecord(index, key);
+    if (hasImageRecord(index, key) && st && !st.busy && !(Number(st.vectorPending) || 0) && !(Number(st.pending) || 0)) return true;
+    return false;
+  };
+  const waitForImageRecords = (index, keys, { timeoutMs = LIKE_WAIT_MS, signal = null, vectors = null, waitForVectors = false } = {}) => {
+    const readyOne = (k) => isLikeSourceReady(index, k, { vectors, waitForVectors });
+    const pending = keys.filter((k) => !readyOne(k));
     if (!pending.length || disposed || signal?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       let done = false;
@@ -8493,7 +8505,7 @@ function buildBoardView(onFail, {
         resolve();
       };
       const check = () => {
-        if (disposed || signal?.aborted || pending.every((k) => hasImageRecord(index, k))) finish();
+        if (disposed || signal?.aborted || pending.every(readyOne)) finish();
       };
       likeRecordWaiters.add(check);
       signal?.addEventListener?.("abort", finish, { once: true });
@@ -8717,8 +8729,13 @@ function buildBoardView(onFail, {
       }
       const sourceKeys = (Array.isArray(like) ? like : [like]).filter((k) => typeof k === "string" && k);
       const uniqueSources = [...new Set(sourceKeys)];
+      const waitForVectors = Boolean(imageVectorsOn() && vStore && !index.status().vectorUnavailable);
       const unread = fromBoard
-        ? uniqueSources.filter((k) => !hasImageRecord(index, k) && !(vStore && vStore.rowIndex(k) >= 0))
+        ? uniqueSources.filter((k) => {
+            if (vStore && vStore.rowIndex(k) >= 0) return false;
+            if (index?.records?.get?.(k)?.failed) return false;
+            return waitForVectors ? true : !hasImageRecord(index, k);
+          })
         : [];
       if (unread.length) {
         const encrypted = host?.graphEncrypted?.() === true;
@@ -8767,7 +8784,7 @@ function buildBoardView(onFail, {
               }, TYPING_PAUSE_MS);
             }
           }
-          await waitForImageRecords(index, unread, { timeoutMs: LIKE_WAIT_MS, signal });
+          await waitForImageRecords(index, unread, { timeoutMs: LIKE_WAIT_MS, signal, vectors: vStore, waitForVectors });
           if (signal?.aborted || disposed) return { images: [], figures: [] };
           if (!imageVectorsOn()) vStore = null;
         }

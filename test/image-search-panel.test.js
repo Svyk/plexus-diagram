@@ -1925,3 +1925,19 @@ test("WO-14 S8: picture pagination (word, meaning, filter browse, Like:) adds 40
   await tick(20);
   assert.equal(limitsSeen.at(-1).limit, 40, "new Like: resets limit to 40");
 });
+
+test("WO-14 S9: More filter labels never break inside words and selects shrink with ellipsis", () => {
+  const css = readFileSync(new URL("../src/css/panel-search.css", import.meta.url), "utf8");
+  const labelRule = css.match(/\.pxd-panel__more-label\s*\{([^}]*)\}/);
+  assert.ok(labelRule, "missing .pxd-panel__more-label rule");
+  assert.match(labelRule[1], /flex:\s*0\s+0\s+auto/);
+  assert.match(labelRule[1], /white-space:\s*nowrap/);
+  assert.match(labelRule[1], /word-break:\s*normal/);
+  assert.match(labelRule[1], /overflow-wrap:\s*normal/);
+  const selectRule = css.match(/\.pxd-panel__more-select\s*,\s*\.pxd-panel__more-under\s*\{([^}]*)\}/);
+  assert.ok(selectRule, "missing .pxd-panel__more-select rule");
+  assert.match(selectRule[1], /min-width:\s*0/);
+  assert.match(selectRule[1], /overflow:\s*hidden/);
+  assert.match(selectRule[1], /text-overflow:\s*ellipsis/);
+  assert.match(selectRule[1], /white-space:\s*nowrap/);
+});

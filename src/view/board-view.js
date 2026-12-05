@@ -11618,6 +11618,16 @@ function buildBoardView(onFail, {
       }
       return;
     }
+    if (quicklook.isOpen()) return;
+    if (laterCtl.isOpen()) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        laterCtl.close();
+        noteOverlayClosed();
+      }
+      return;
+    }
     const cardHost = doc.activeElement?.closest?.(".pxd-item, .pxd-section");
     const chord = { key: event.key, code: event.code, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, ctrl: event.ctrlKey };
     if (cardHost && root.contains(cardHost) && findShortcut(chord, "view")?.action === "cardMenu") {
@@ -11647,9 +11657,7 @@ function buildBoardView(onFail, {
     // Escape closes the Background popover before the controller's chain (selection, up a level, fullscreen) runs.
     if (event.key === "Escape" && chrome.popover.isOpen()) { chrome.popover.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === "Escape" && chrome.changelog?.isOpen()) { chrome.changelog.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
-    if (quicklook.isOpen() && event.key !== "Escape" && String(event.key).toLowerCase() !== "q") return;
-    if (!quicklook.isOpen() && !event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q" && hasOpenRoamOverlay(doc)) return;
-    if (laterCtl.isOpen() && !quicklook.isOpen() && event.key !== "Escape") return;
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q" && hasOpenRoamOverlay(doc)) return;
     if (presenter.isActive() && !["Escape", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "PageDown", "PageUp", " ", "p", "P"].includes(event.key)) return;
     // A live reader takes Escape before the board chain (selection, up a level, board fullscreen).
     if (consumePdfEscape()) return;

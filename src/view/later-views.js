@@ -81,6 +81,21 @@ export function mountLater({
   const knownAspects = new Map();
   let prevGalleryKey = null;
   let docEscapeOff = null;
+  let prevFocus = null;
+
+  const NAV_KEYS = new Set([" ", "Spacebar", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]);
+  const isSwallowedOverlayKey = (event) => {
+    const key = String(event?.key || "");
+    if (NAV_KEYS.has(key)) return true;
+    if ((event?.metaKey || event?.ctrlKey) && !event?.altKey && key.toLowerCase() === "z") return true;
+    if (event?.shiftKey && !event?.metaKey && !event?.ctrlKey && !event?.altKey && key === "F10") return true;
+    return false;
+  };
+
+  const focusEl = (target) => {
+    if (!target || typeof target.focus !== "function") return;
+    try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* stub */ } }
+  };
 
   const tileListen = (el, type, fn) => {
     el.addEventListener(type, fn);
@@ -146,6 +161,9 @@ export function mountLater({
 
   const closeState = () => {
     if (!mode) return false;
+    const restore = prevFocus;
+    prevFocus = null;
+    const activeInside = Boolean(doc?.activeElement && box.contains(doc.activeElement));
     mode = null;
     box.hidden = true;
     box.classList.remove("pxd-later--gallery");
@@ -156,22 +174,41 @@ export function mountLater({
     body.style.minHeight = "";
     body.replaceChildren();
     detachDocEscape();
+    if (restore && restore !== doc?.body && (!doc?.contains || doc.contains(restore))) {
+      focusEl(restore);
+    } else if (activeInside) {
+      try { doc?.activeElement?.blur?.(); } catch { /* stub */ }
+    }
     return true;
   };
 
   const onDocKeyDown = (event) => {
-    if (!mode || event.key !== "Escape") return;
+    if (!mode) return;
     if (isQuickLookOpen?.() || root?.querySelector?.(".pxd-quicklook")) return;
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    closeState();
-    onClose?.();
+    if (event.key === "Escape") {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      closeState();
+      onClose?.();
+      return;
+    }
+    if (isSwallowedOverlayKey(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+    }
   };
 
   const attachDocEscape = () => {
-    if (docEscapeOff || !doc?.addEventListener) return;
-    doc.addEventListener("keydown", onDocKeyDown);
-    docEscapeOff = () => doc.removeEventListener("keydown", onDocKeyDown);
+    if (docEscapeOff) return;
+    const keyTarget = win || doc;
+    box.addEventListener("keydown", stop);
+    box.addEventListener("keyup", stop);
+    keyTarget?.addEventListener?.("keydown", onDocKeyDown, true);
+    docEscapeOff = () => {
+      box.removeEventListener("keydown", stop);
+      box.removeEventListener("keyup", stop);
+      keyTarget?.removeEventListener?.("keydown", onDocKeyDown, true);
+    };
   };
 
   listen(close, "click", (event) => {
@@ -589,7 +626,9 @@ export function mountLater({
   return {
     open(next) {
       if (!TITLES[next]) return false;
+      const wasOpen = Boolean(mode);
       const switching = mode !== next;
+      if (!wasOpen) prevFocus = doc?.activeElement || null;
       mode = next;
       title.textContent = TITLES[next];
       box.classList.toggle("pxd-later--gallery", mode === "gallery");
@@ -600,6 +639,7 @@ export function mountLater({
       }
       attachDocEscape();
       paint({ isRefresh: false });
+      focusEl(close);
       return true;
     },
     close() {

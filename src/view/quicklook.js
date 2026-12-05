@@ -23,6 +23,14 @@ import { detectPdfjs, firstPageAllowed } from "./pdf-first-page.js";
 const DEPTH = 3;
 const LIMIT = 24;
 const STOP_EVENTS = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "wheel", "keydown", "keyup", "contextmenu"];
+const NAV_KEYS = new Set([" ", "Spacebar", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]);
+const isSwallowedOverlayKey = (event) => {
+  const key = String(event?.key || "");
+  if (NAV_KEYS.has(key)) return true;
+  if ((event?.metaKey || event?.ctrlKey) && !event?.altKey && key.toLowerCase() === "z") return true;
+  if (event?.shiftKey && !event?.metaKey && !event?.ctrlKey && !event?.altKey && key === "F10") return true;
+  return false;
+};
 
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
@@ -56,9 +64,21 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
   let imageOff = null;
   let roots = [];
   let current = null;
+  let prevFocus = null;
   let cancelPending = null;
   let disposed = false;
   const offs = [];
+
+  const focusEl = (target) => {
+    if (!target || typeof target.focus !== "function") return;
+    try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* stub */ } }
+  };
+
+  const keepFocusInside = () => {
+    if (!node) return;
+    const active = doc?.activeElement;
+    if (!active || !node.contains(active) || active.disabled) focusEl(node);
+  };
 
   const el = (tag, cls, parent, text) => {
     const n = doc.createElement(tag);
@@ -99,6 +119,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
 
   const close = () => {
     if (!node) return false;
+    const restore = prevFocus;
+    prevFocus = null;
+    const activeInside = Boolean(doc?.activeElement && node.contains(doc.activeElement));
     try { pdfOff?.(); } catch { /* already closed */ }
     pdfOff = null;
     try { imageOff?.(); } catch { /* already closed */ }
@@ -110,6 +133,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node = null;
     current = null;
     offs.splice(0).forEach((off) => off());
+    if (restore && restore !== doc?.body && (!doc?.contains || doc.contains(restore))) {
+      focusEl(restore);
+    } else if (activeInside) {
+      try { doc?.activeElement?.blur?.(); } catch { /* stub */ }
+    }
     on.close?.();
     return true;
   };
@@ -474,6 +502,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       foot.hidden = !hasContent;
       if (hasContent) foot.removeAttribute("hidden");
       else foot.setAttribute("hidden", "");
+      keepFocusInside();
     };
     const fallback = (entry) => {
       if (!live) return;
@@ -728,8 +757,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
   const open = (item) => {
     if (disposed || !item || hasOpenRoamOverlay(doc)) return false;
     close();
+    prevFocus = doc?.activeElement || null;
     current = item;
     node = el("div", "pxd-quicklook pxd-chrome", root);
+    node.tabIndex = -1;
+    node.setAttribute("tabindex", "-1");
     node.setAttribute("role", "dialog");
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
@@ -748,9 +780,27 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     listen(doc, "pointerdown", (event) => {
       if (node && !node.contains(event.target)) close();
     }, true);
-    listen(doc, "keydown", (event) => {
-      if (event.key === "Escape" && node) { event.preventDefault?.(); event.stopPropagation?.(); close(); }
+    const keyTarget = win || doc;
+    listen(keyTarget, "keydown", (event) => {
+      if (!node) return;
+      if (event.key === "Escape") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        close();
+        return;
+      }
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q") {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        close();
+        return;
+      }
+      if (isSwallowedOverlayKey(event)) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
     }, true);
+    focusEl(node);
     return true;
   };
 

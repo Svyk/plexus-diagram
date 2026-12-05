@@ -1900,3 +1900,80 @@ test("WO-14 S1 (MF1): parsed PDF figure crops render data: URL thumbnails in gri
   assert.ok(likeFig, "c3 returned in More like this");
   assert.equal(likeFig.querySelector(".pxd-panel__thumb")?.getAttribute("src"), pngDataUrl);
 });
+
+test("WO-14 S2 (MF2.1 + SF3c): cold-start colour search and empty-box filter browse refresh after indexing with image-vectors off", async (t) => {
+  installFakeBitmap(t, 220, 20, 20);
+  const redUrl = "https://cold.test/pic.png";
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url === redUrl) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  t.after(() => { globalThis.fetch = prevFetch; });
+
+  const idb = fakeIDB();
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false, "image-index-colors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-red", url: redUrl, string: `![Pic](${redUrl})`, name: "Pic", pageTitle: "P", edited: Date.now() }],
+      imageBlockDetails: async () => ({ meta: new Map(), onBoard: new Set() }),
+    },
+  });
+  t.after(() => f.restore());
+
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const imgBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox.checked = true;
+  f.dom.dispatch(imgBox, "change");
+
+  // 1. Cold-start "red" with image-vectors off starts with "No matches", then refreshes to show redUrl after colour indexing.
+  f.typeQuery("red");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  assert.equal(f.view.root.querySelectorAll(".pxd-panel__row--image").length, 0, "no matches before indexing");
+
+  await tick(TYPING_PAUSE_MS + 60);
+  await f.pumpIdle(12, 20);
+  await tick(360);
+  const rows = [...f.view.root.querySelectorAll(".pxd-panel__row--image")];
+  assert.equal(rows.length, 1, "colour search refreshes after indexing finishes with vectors off");
+  assert.equal(rows[0].dataset.string, "((u-red))");
+
+  // 2. Empty-box filter browse (Not on any board) also receives refreshSearch("pictures") when indexing finishes.
+  const redUrl2 = "https://cold.test/pic2.png";
+  globalThis.fetch = async (url) => {
+    if (url === redUrl2) return { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) };
+    return { ok: false, status: 404 };
+  };
+  const f2 = makeBoardFixture({
+    idb: fakeIDB(),
+    settings: { "image-vectors": false, "image-index-colors": true },
+    hostOverrides: {
+      listImageBlocks: () => [{ uid: "u-red2", url: redUrl2, string: `![Pic2](${redUrl2})`, name: "Pic2", pageTitle: "P", edited: Date.now() }],
+      filterBrowse: () => ({ rows: [], queries: [] }),
+      imageBlockDetails: async () => ({ meta: new Map(), onBoard: new Set() }),
+    },
+  });
+  t.after(() => f2.restore());
+  f2.openSearch();
+  const hideAll2 = f2.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll2) f2.click(hideAll2);
+  const imgBox2 = [...f2.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox2.checked = true;
+  f2.dom.dispatch(imgBox2, "change");
+  const orphanBox = f2.view.root.querySelector(".pxd-panel__orphan input");
+  orphanBox.checked = true;
+  f2.dom.dispatch(orphanBox, "change");
+  await tick(FILTER_DEBOUNCE_MS + 40);
+  // Initially rendered with 0 colour dots (unindexed).
+  const initialRow = f2.view.root.querySelector(".pxd-panel__row--image");
+  assert.ok(initialRow, "empty-box filter browse shows picture");
+  assert.equal(initialRow.querySelectorAll(".pxd-panel__dot").length, 0, "no colour dots before indexing");
+  await tick(TYPING_PAUSE_MS + 60);
+  await f2.pumpIdle(12, 20);
+  await tick(360);
+  const refreshedRow = f2.view.root.querySelector(".pxd-panel__row--image");
+  assert.ok(refreshedRow.querySelectorAll(".pxd-panel__dot").length >= 1, "empty-box filter browse refreshes with colour dots after indexing");
+});

@@ -711,7 +711,7 @@ test("pdfTextRow tells the grid about itself", () => {
   const start = src.indexOf("const pdfTextRow = ");
   const end = src.indexOf("const partRow = ");
   assert.ok(start > 0 && end > start);
-  assert.match(src.slice(start, end), /if \(parent === results\) grid\.noteOther\(\);/);
+  assert.match(src.slice(start, end), /if \(parent === results\) grid\.noteOther\(/);
 });
 
 test("grid CSS sizes text items by themselves, hides the broken image, and keeps small pictures at their size", () => {

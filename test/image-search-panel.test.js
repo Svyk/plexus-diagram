@@ -639,7 +639,7 @@ test("WO-2b Section 5b: panel image row with stored size lands with picture shap
   t.after(f.restore);
 
   await search(f, "");
-  const imgRows = f.root.querySelectorAll(".pxd-panel__row--image");
+  const imgRows = [...f.root.querySelectorAll(".pxd-panel__row--image")].filter((r) => !r.classList.contains("pxd-panel__row--part"));
   assert.equal(imgRows.length, 2);
 
   // 1. Click sized image row -> passes (string, { w, h }) -> stacks to tall picture shape
@@ -1455,4 +1455,231 @@ test("WO-11 Items 2 & 3: -word drops non-image rows in panel with positive words
   assert.equal(pdfTextCalls.length, beforePdfText, "text:-only query skips searchPdfText");
   assert.equal(imgCalls.at(-1).text, "text:cusum");
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--image").length, 1);
+});
+
+test("WO-14 S2 (MF2.2 + MF2.3): refresh repaints indexed fields, keeps grid in sync on meaning removal, and preserves ≈ selection and scroll", async (t) => {
+  const realTimers = {
+    later: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+    frame: (fn) => { const id = setTimeout(fn, 0); return () => clearTimeout(id); },
+  };
+  // 1. MF 2.2: palette/size/snippet/failed updates repaint even when identity is unchanged, keeping activeRow.
+  let imgState = { ...IMG, key: "u1", uid: "u1", url: "https://x.test/chart.png", name: "chart", palette: [], w: 0, h: 0, snippet: "", failed: false };
+  const f1 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: { searchImages: async () => ({ images: [imgState], figures: [] }) },
+  });
+  t.after(f1.restore);
+  f1.panel.open("search");
+  const input1 = q(f1.root, ".pxd-panel__input");
+  await search(f1, "chart");
+  let rowEl = f1.root.querySelector(".pxd-panel__row--image");
+  assert.equal(rowEl.querySelectorAll(".pxd-panel__dot").length, 0);
+  assert.equal(rowEl.classList.contains("pxd-panel__row--square"), true);
+  assert.ok(rowEl.querySelector(".pxd-panel__row-like"), "More like this shown before failure");
+  // Select the row via ArrowDown
+  f1.stub.dispatch(input1, "keydown", { key: "ArrowDown" });
+  assert.equal(rowEl.classList.contains("pxd-panel__row--active"), true);
+
+  // Indexing completes: palette + 800x400 + snippet land
+  imgState = { ...imgState, palette: ["#dc2020"], w: 800, h: 400, snippet: "chart axis cusum" };
+  f1.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  rowEl = f1.root.querySelector(".pxd-panel__row--image");
+  assert.equal(rowEl.querySelectorAll(".pxd-panel__dot").length, 1, "colour dot painted on refresh");
+  assert.equal(rowEl.classList.contains("pxd-panel__row--square"), false, "known size clears square class");
+  assert.match(rowEl.textContent, /chart axis cusum/, "snippet painted on refresh");
+  assert.equal(rowEl.classList.contains("pxd-panel__row--active"), true, "activeRow preserved across indexed-field repaint");
+
+  // Marking failed hides More like this
+  imgState = { ...imgState, failed: true };
+  f1.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  rowEl = f1.root.querySelector(".pxd-panel__row--image");
+  assert.equal(rowEl.querySelector(".pxd-panel__row-like"), null, "failed item hides More like this after refresh");
+
+  // 2. MF 2.3a: meaning-only picture rows refreshing to [] leaves grid mode and removes orphaned Images header.
+  let semItems = [{ ...IMG, key: "u-sem", uid: "u-sem", url: "https://x.test/sem.png", name: "sem" }];
+  const f2 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: { searchImages: async () => ({ images: [], figures: [], meaning: Promise.resolve(semItems) }) },
+  });
+  t.after(f2.restore);
+  f2.panel.open("search");
+  await search(f2, "mountain");
+  await new Promise((r) => setTimeout(r, 20));
+  const results2 = f2.root.querySelector(".pxd-panel__list");
+  assert.equal(results2.classList.contains("pxd-panel__list--grid"), true);
+  semItems = [];
+  f2.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(results2.classList.contains("pxd-panel__list--grid"), false, "exits grid when meaning rows drop to []");
+  assert.equal(f2.root.querySelector(".pxd-panel__grid-btn").style.display, "none", "hides grid toggle when empty");
+  assert.equal(results2.querySelector(".pxd-panel__group"), null, "removes orphaned Images group header");
+  assert.match(results2.textContent, /No matches/);
+
+  // 3. MF 2.3b: Roam semantic note rows refreshing to [] below literal picture rows re-enters grid mode.
+  let roamSemRows = [{ string: "((n1))", text: "note hit", kind: "block", label: "in P", semantic: true }];
+  const f3 = setup({
+    types: ["block", "image"],
+    timers: realTimers,
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      semanticRows: (raw) => ({ rows: raw }),
+    },
+    on: {
+      searchImages: async () => ({ images: [{ ...IMG, key: "u-lit", uid: "u-lit", url: "https://x.test/lit.png", name: "lit" }], figures: [] }),
+      semantic: {
+        enabled: () => true,
+        peek: () => ({ data: roamSemRows, stale: false }),
+        search: async () => roamSemRows,
+      },
+    },
+  });
+  t.after(f3.restore);
+  f3.panel.open("search");
+  await search(f3, "lit");
+  const results3 = f3.root.querySelector(".pxd-panel__list");
+  assert.equal(results3.classList.contains("pxd-panel__list--grid"), false, "Roam semantic note disables grid");
+  roamSemRows = [];
+  f3.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(results3.classList.contains("pxd-panel__list--grid"), true, "clearing Roam semantic notes re-enters grid");
+  assert.notEqual(f3.root.querySelector(".pxd-panel__grid-btn").style.display, "none");
+
+  // 4. MF 2.3c: literal row added during refresh preserves ≈ selection and scrollTop once meaning settles.
+  let litRows = [{ ...IMG, key: "u-a", uid: "u-a", url: "https://x.test/a.png", name: "a" }];
+  const semRows4 = [{ ...IMG, key: "u-b", uid: "u-b", url: "https://x.test/b.png", name: "b" }];
+  let releaseMeaning = null;
+  let holdMeaning = false;
+  const f4 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: {
+      searchImages: async () => ({
+        images: litRows,
+        figures: [],
+        meaning: holdMeaning ? new Promise((res) => { releaseMeaning = () => res(semRows4); }) : Promise.resolve(semRows4),
+      }),
+    },
+  });
+  t.after(f4.restore);
+  f4.panel.open("search");
+  const input4 = q(f4.root, ".pxd-panel__input");
+  await search(f4, "a");
+  await new Promise((r) => setTimeout(r, 20));
+  const results4 = f4.root.querySelector(".pxd-panel__list");
+  // ArrowDown twice: first selects literal u-a, second selects ≈ u-b.
+  f4.stub.dispatch(input4, "keydown", { key: "ArrowDown" });
+  f4.stub.dispatch(input4, "keydown", { key: "ArrowDown" });
+  const semRowBefore = results4.querySelector('[data-img-sem="1"]');
+  assert.equal(semRowBefore.classList.contains("pxd-panel__row--active"), true);
+  // Simulate scroll clamping while meaning is absent (short literal list).
+  Object.defineProperty(results4, "clientHeight", { configurable: true, get: () => 100 });
+  Object.defineProperty(results4, "scrollHeight", {
+    configurable: true,
+    get: () => (results4.querySelector('[data-img-sem="1"]') ? 400 : 150),
+  });
+  results4.scrollTop = 220;
+
+  holdMeaning = true;
+  litRows = [...litRows, { ...IMG, key: "u-c", uid: "u-c", url: "https://x.test/c.png", name: "c" }];
+  f4.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  // Literal rows repainted; meaning not yet resolved -> scroll clamped to 50.
+  assert.equal(results4.scrollTop, 50);
+  releaseMeaning();
+  await new Promise((r) => setTimeout(r, 20));
+  const semRowAfter = results4.querySelector('[data-img-sem="1"]');
+  assert.equal(semRowAfter.classList.contains("pxd-panel__row--active"), true, "≈ selection restored after literal+meaning refresh");
+  assert.equal(results4.scrollTop, 220, "scrollTop restored after meaning settles");
+});
+
+test("WO-14 S2 (MF3): leaving Search cancels timers/decrypts so Boards loads and hidden tabs leak no blob URLs; open while open skips on.opened(true)", async (t) => {
+  const realTimers = {
+    later: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+    frame: (fn) => { const id = setTimeout(fn, 0); return () => clearTimeout(id); },
+  };
+  // 1. Type in Search then click Boards within 150ms -> Boards finishes loading (not stuck on Loading boards...).
+  let searchCalls = 0;
+  let resolveBoards = null;
+  const openedCalls = [];
+  const f1 = setup({
+    types: ["image"],
+    timers: realTimers,
+    on: {
+      opened: (v) => openedCalls.push(v),
+      searchImages: async () => { searchCalls += 1; return { images: [], figures: [] }; },
+      listBoards: () => new Promise((res) => { resolveBoards = () => res([{ uid: "b1", title: "Board One", count: 3 }]); }),
+    },
+  });
+  t.after(f1.restore);
+  f1.panel.open("search");
+  assert.deepEqual(openedCalls, [true]);
+
+  const input1 = q(f1.root, ".pxd-panel__input");
+  input1.value = "alpha";
+  f1.stub.dispatch(input1, "input");
+  const boardsBtn = [...f1.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "boards");
+  f1.stub.dispatch(boardsBtn, "click");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(searchCalls, 0, "Search debounce cancelled on tab switch");
+  resolveBoards();
+  await new Promise((r) => setTimeout(r, 20));
+  const boardsPane = f1.root.querySelector(".pxd-panel__boards");
+  assert.match(boardsPane.textContent, /Board One/, "Boards tab finished loading");
+
+  // 2. open() while already open must not call on.opened(true) again.
+  f1.panel.open("search");
+  f1.panel.open("related");
+  assert.deepEqual(openedCalls, [true], "on.opened(true) fires only on closed -> open transition");
+
+  // 3. In-flight encrypted search + already-painted encrypted blobs are cleared when switching to Journal.
+  const created = [];
+  const revoked = [];
+  const prevUrl = globalThis.URL;
+  const fakeUrl = {
+    createObjectURL: () => { const u = `blob:test-${created.length + 1}`; created.push(u); return u; },
+    revokeObjectURL: (u) => { revoked.push(u); },
+  };
+  let resolveEncSearch = null;
+  let holdEnc = false;
+  const encImg = { ...IMG, key: "u-enc", uid: "u-enc", url: "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fa.png.enc?alt=media", name: "secret" };
+  const f2 = setup({
+    types: ["image"],
+    timers: realTimers,
+    host: {
+      graphEncrypted: () => true,
+      canGetFile: () => true,
+      getFile: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+    },
+    on: {
+      searchImages: () => (holdEnc
+        ? new Promise((res) => { resolveEncSearch = () => res({ images: [encImg], figures: [] }); })
+        : Promise.resolve({ images: [encImg], figures: [] })),
+    },
+  });
+  t.after(() => { globalThis.URL = prevUrl; f2.restore(); });
+  f2.stub.window.URL = fakeUrl;
+  globalThis.URL = fakeUrl;
+  f2.panel.open("search");
+
+  await search(f2, "secret");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(created.length, 1, "painted encrypted thumb created 1 blob URL");
+
+  // Start a second encrypted search, then immediately switch to Journal before it settles.
+  holdEnc = true;
+  const input2 = q(f2.root, ".pxd-panel__input");
+  input2.value = "secret2";
+  f2.stub.dispatch(input2, "keydown", { key: "Enter" });
+  await new Promise((r) => setTimeout(r, 10));
+  const journalBtn = [...f2.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "journal");
+  f2.stub.dispatch(journalBtn, "click");
+  assert.deepEqual(revoked, created, "existing encrypted blob URLs revoked on tab switch");
+
+  resolveEncSearch();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(created.length, 1, "in-flight encrypted search does not allocate blob URLs on hidden tab");
 });

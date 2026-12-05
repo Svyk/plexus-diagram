@@ -95,7 +95,7 @@ export function createPanelGrid({
 } = {}) {
   let pref = loadGridPref(doc);
   let imageCount = 0;
-  let otherCount = 0;
+  let otherAnonCount = 0;
   let gridActive = false;
   let cachedWidth = 0;
   let cachedCols = 2;
@@ -105,8 +105,9 @@ export function createPanelGrid({
 
   const rowInfo = new Map();
   const activeTiles = new Map();
+  const otherRows = new Set();
 
-  const canGrid = () => imageCount > 0 && otherCount === 0;
+  const canGrid = () => imageCount > 0 && otherRows.size + otherAnonCount === 0;
 
   const paintToggle = () => {
     const show = canGrid();
@@ -248,12 +249,11 @@ export function createPanelGrid({
 
   const addTile = (rowEl, { img = null, size = null, name = "", page = "", snippet = "", encUrl = "" } = {}) => {
     if (disposed || !rowEl) return;
-    if (imageCount === 0 && otherCount === 0) {
+    if (imageCount === 0 && otherRows.size === 0 && otherAnonCount === 0) {
       for (const child of results.children) {
         if (child === rowEl) continue;
         if (child.classList?.contains?.("pxd-panel__row") && !child.classList.contains("pxd-panel__row--image")) {
-          otherCount += 1;
-          break;
+          otherRows.add(child);
         }
       }
     }
@@ -294,11 +294,43 @@ export function createPanelGrid({
     applyTileToDom(info, ensureObserver());
   };
 
-  const noteOther = () => {
+  const noteOther = (rowEl = null) => {
     if (disposed) return;
-    otherCount += 1;
+    if (rowEl) {
+      if (otherRows.has(rowEl)) return;
+      otherRows.add(rowEl);
+    } else {
+      otherAnonCount += 1;
+    }
     if (gridActive) leaveGrid({ restore: true });
     else paintToggle();
+  };
+
+  const removeRow = (rowEl) => {
+    if (disposed || !rowEl) return;
+    const info = rowInfo.get(rowEl);
+    if (info) {
+      if (observer) {
+        try { observer.unobserve?.(rowEl); } catch { /* stub */ }
+      }
+      activeTiles.delete(rowEl);
+      rowInfo.delete(rowEl);
+      imageCount = Math.max(0, imageCount - 1);
+      unapplyTileFromDom(info);
+      if (!canGrid()) {
+        if (gridActive) leaveGrid({ restore: false });
+        else paintToggle();
+      }
+      return;
+    }
+    if (otherRows.delete(rowEl)) {
+      if (canGrid()) {
+        if (pref && !gridActive) enterGrid();
+        else paintToggle();
+      } else {
+        paintToggle();
+      }
+    }
   };
 
   const toggle = () => {
@@ -361,8 +393,9 @@ export function createPanelGrid({
       clearBroken(info.rowEl);
     }
     rowInfo.clear();
+    otherRows.clear();
     imageCount = 0;
-    otherCount = 0;
+    otherAnonCount = 0;
     gridActive = false;
     removeErrorListener();
     cachedWidth = 0;
@@ -381,6 +414,7 @@ export function createPanelGrid({
   return {
     addTile,
     noteOther,
+    removeRow,
     toggle,
     click,
     relayout,

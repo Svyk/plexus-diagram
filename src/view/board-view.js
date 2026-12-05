@@ -8006,7 +8006,7 @@ function buildBoardView(onFail, {
   let activeTextEmbeds = 0;
   let watchedTextPromise = null;
   let lastVectorIndexed = 0;
-  let vectorGrew = false;
+  let indexWorked = false;
   const queryVecCache = new Map();
   const QUERY_VEC_CACHE_MAX = 20;
 
@@ -8251,12 +8251,13 @@ function buildBoardView(onFail, {
           const indexed = Number(st?.vectorIndexed) || 0;
           if (indexed > lastVectorIndexed) {
             lastVectorIndexed = indexed;
-            vectorGrew = true;
+            indexWorked = true;
           } else if (indexed < lastVectorIndexed) {
             lastVectorIndexed = indexed;
           }
-          if (vectorGrew && !st?.busy) {
-            vectorGrew = false;
+          if (st?.busy) indexWorked = true;
+          if (indexWorked && !st?.busy) {
+            indexWorked = false;
             try { panel?.refreshSearch?.("pictures"); } catch { /* panel gone */ }
           }
         },
@@ -8986,6 +8987,7 @@ function buildBoardView(onFail, {
         chrome.toolbar.setPanel(open);
         if (!open) {
           sendPending = null;
+          indexWorked = false;
           cancelImgEnqueue();
           abortViewClip();
           textDownload = null;

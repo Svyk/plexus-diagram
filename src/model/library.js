@@ -13,6 +13,8 @@ export const PARSE_PART_TYPES = ["paragraph", "table", "figure", "caption", "hea
 const BOUNDED_TYPES = ["board", "daily", "pdf", "image", "web", "region", "pin"];
 const TYPE_SET = new Set(LIBRARY_TYPES.filter((t) => t !== "all"));
 const LIBRARY_CAP = 80;
+const IMAGE_BLOCKS_MAX = 100;
+const IMAGE_SEARCH_TEXT_MAX = 16384;
 const DAY_MS = 86400000;
 const MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December";
 const DAILY_RE = new RegExp(`^(${MONTHS}) (\\d{1,2})(st|nd|rd|th), (\\d{4})$`);
@@ -102,7 +104,7 @@ export function editedSince(edited, days, now = Date.now()) {
 const PDF_BLOCK_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:/i;
 const DIAGRAM_BLOCK_RE = /^\s*\{\{\s*(?:\[\[)?diagram(?:\]\])?(?:[\s:}]|$)/i;
 const CODE_SPAN_RE = /```[\s\S]*?(?:```|$)|``[\s\S]*?``|`[^`]*`/g;
-const IMAGE_RE = /!\[(?:\[\[[^\]]*\]\]|[^\[\]])*\]\(\s*(?:[^()\s`]|\([^()\s`]*\))+(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)/;
+const IMAGE_RE = /!\[(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*\]\(\s*(?:[^()\s`]|\([^()\s`]*\))+(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/;
 const WEB_RE = /^(?:\[[^\]]*\]\(\s*https?:\/\/[^\s)]+\s*\)|https?:\/\/\S+)$/i;
 
 // What a block string is: region, pin, pdf, image, web link, or a plain block.
@@ -162,13 +164,13 @@ export function narrowLibrary(rows, filter, now = Date.now()) {
 }
 
 const PDF_URL_RE = /\{\{(?:\[\[)?pdf(?:\]\])?:\s*(https?:\/\/[^\s}]+)/i;
-const IMAGE_PARTS_RE = /!\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)/;
+const IMAGE_PARTS_RE = /!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\.enc)?$/i;
-const BLOCK_IMAGE_RE = /!\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)|\[((?:\[\[[^\]]*\]\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:[^()]|\([^()]*\))*)?\s*\)|((?:https?|file):\/\/(?:[^\s()\]"'<>}`]|\([^\s()\]"'<>}`]*\))+)/gi;
+const BLOCK_IMAGE_RE = /!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)|\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)|((?:https?|file):\/\/(?:[^\s()\]"<>}`]|\([^\s()\]"<>}`]*\))+)/gi;
 
 // Single datalog regex for listImageBlocks: markdown images, bare/linked http(s)/file image URLs, and slash-path image links.
 export const IMAGE_LIST_PATTERN =
-  "(?i)!\\[(?:\\[\\[[^\\]]*\\]\\]|[^\\[\\]])*\\]\\(|(?:https?|file)://(?:[^\\s()\\]\"'<>}?#`]|\\([^\\s()\\]\"'<>}?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;:!`]|\\.(?:[.,;:!?\\s)\\]\"'<>}`]|$)|$)|\\]\\(\\s*/(?:[^\\s()?#`]|\\([^\\s()?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
+  "(?i)!\\[(?:\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\]|[^\\[\\]])*\\]\\(|(?:https?|file)://(?:[^\\s()\\]\"<>}?#`]|\\([^\\s()\\]\"<>}?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)\\]\"'<>},;:!`]|\\.(?:[.,;:!?\\s)\\]\"'<>}`]|$)|$)|\\]\\(\\s*/(?:[^\\s()?#`]|\\([^\\s()?#`]*\\))+\\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\\.enc)?(?:[?#\\s)]|$)";
 
 export function localImagePath(url) {
   const raw = String(url ?? "").trim();
@@ -319,7 +321,7 @@ function extractBlockImagesDetailed(string, { pageTitle = "" } = {}) {
       const fileName = urlFileName(url);
       out.push({ url, name: label || pictureDisplayName(fileName, pageTitle, url), fileName, named: Boolean(label) });
     } else if (m[5] !== undefined) {
-      const url = m[5].replace(/[.,;:!?]+$/, "").trim();
+      const url = m[5].replace(/[.,;:!?']+$/, "").trim();
       if (!url || !isListableImageUrl(url) || !hasImageExtension(url)) continue;
       const fileName = urlFileName(url);
       out.push({ url, name: pictureDisplayName(fileName, pageTitle, url), fileName, named: false });
@@ -333,11 +335,51 @@ export function extractBlockImages(string, opts) {
   return extractBlockImagesDetailed(string, opts).map(({ url, name }) => ({ url, name }));
 }
 
+function buildImageSearchText(entry, allBlocks) {
+  const seen = new Set();
+  const parts = [];
+  let total = 0;
+  const add = (raw) => {
+    if (!raw || seen.has(raw) || total >= IMAGE_SEARCH_TEXT_MAX) return;
+    const sep = parts.length ? 1 : 0;
+    const room = IMAGE_SEARCH_TEXT_MAX - total - sep;
+    if (room <= 0) {
+      total = IMAGE_SEARCH_TEXT_MAX;
+      return;
+    }
+    const piece = raw.length <= room ? raw : raw.slice(0, room);
+    if (seen.has(piece)) {
+      total = IMAGE_SEARCH_TEXT_MAX;
+      return;
+    }
+    seen.add(piece);
+    parts.push(piece);
+    total += sep + piece.length;
+  };
+  for (const b of allBlocks) {
+    if (b.named) add(b.name);
+    if (total >= IMAGE_SEARCH_TEXT_MAX) break;
+  }
+  for (const cap of entry.namedParts) {
+    add(cap);
+    if (total >= IMAGE_SEARCH_TEXT_MAX) break;
+  }
+  for (const b of allBlocks) {
+    add(b.name);
+    add(b.fileName);
+    add(b.string);
+    add(b.pageTitle);
+    if (total >= IMAGE_SEARCH_TEXT_MAX) break;
+  }
+  return parts.join("\n");
+}
+
 // Datalog rows [uid, string, pageTitle, edited] -> deduplicated newest-first image list, capped after sorting.
 export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.now() } = {}) {
   const lim = Math.max(1, Math.floor(Number(limit) || 20000));
   const byUrl = new Map();
   let seq = 0;
+  let blockSeq = 0;
   for (const rec of Array.isArray(rows) ? rows : []) {
     const uid = rec?.[0];
     const string = rec?.[1];
@@ -352,6 +394,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
     for (const img of extractBlockImagesDetailed(string, { pageTitle: titleStr })) {
       const prev = byUrl.get(img.url);
       const nextTime = edited ?? -Infinity;
+      blockSeq += 1;
       const blockInfo = {
         uid: uidStr,
         string,
@@ -360,14 +403,12 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
         name: img.name,
         fileName: img.fileName,
         named: img.named,
+        _seq: blockSeq,
       };
       if (!prev) {
         seq += 1;
-        const parts = new Set();
-        if (img.name) parts.add(img.name);
-        if (img.fileName) parts.add(img.fileName);
-        if (string) parts.add(string);
-        if (titleStr) parts.add(titleStr);
+        const namedParts = new Set();
+        if (img.named && img.name) namedParts.add(img.name);
         byUrl.set(img.url, {
           uid: uidStr,
           string,
@@ -379,7 +420,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
           edited,
           uids: new Set([uidStr]),
           blocks: new Map([[uidStr, blockInfo]]),
-          parts,
+          namedParts,
           seq,
         });
       } else {
@@ -391,10 +432,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
           prevBlock.name = img.name;
           prevBlock.named = true;
         }
-        if (img.name) prev.parts.add(img.name);
-        if (img.fileName) prev.parts.add(img.fileName);
-        if (string) prev.parts.add(string);
-        if (titleStr) prev.parts.add(titleStr);
+        if (img.named && img.name) prev.namedParts.add(img.name);
         const prevTime = prev.edited ?? -Infinity;
         if (nextTime > prevTime) {
           prev.uid = uidStr;
@@ -412,7 +450,13 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
   }
   const list = [];
   for (const entry of byUrl.values()) {
-    const blocks = [...entry.blocks.values()].sort((a, b) => (b.edited ?? -Infinity) - (a.edited ?? -Infinity));
+    const allBlocks = [...entry.blocks.values()].sort((a, b) => {
+      const at = a.edited ?? -Infinity;
+      const bt = b.edited ?? -Infinity;
+      if (bt !== at) return bt - at;
+      return a._seq - b._seq;
+    });
+    const blocks = allBlocks.slice(0, IMAGE_BLOCKS_MAX).map(({ _seq, ...b }) => b);
     list.push({
       uid: entry.uid,
       string: entry.string,
@@ -422,7 +466,7 @@ export function collectImageBlocks(rows, { limit = 20000, days = 0, now = Date.n
       edited: entry.edited,
       count: entry.uids.size,
       blocks,
-      searchText: [...entry.parts].join("\n"),
+      searchText: buildImageSearchText(entry, allBlocks),
       _seq: entry.seq,
     });
   }

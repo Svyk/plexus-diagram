@@ -28,6 +28,7 @@ import {
   localImagePath,
 } from "../src/host/image-index.js";
 import { createHost } from "../src/host/roam.js";
+import { createImageVectorStore } from "../src/host/image-vectors.js";
 import { colorPalette, colorQuery, colorScore } from "../src/model/color.js";
 import { searchImages } from "../src/model/image-search.js";
 
@@ -1167,9 +1168,9 @@ test("WO-9a Item 2 (MF 4): isProxyableUrl table-driven guard and fetchViaProxy M
     ["http://[::ffff:192.168.1.1]/a.png", false],
     // Roam uploads and .enc
     ["https://firebasestorage.googleapis.com/v0/b/x/o/a.png", false],
-    ["https://storage.googleapis.com/my-bucket/a.png", false],
-    ["https://my-bucket.storage.googleapis.com/a.png", false],
-    ["https://my-roam.appspot.com/a.png", false],
+    ["https://storage.googleapis.com/firescript-577a2.appspot.com/a.png", false],
+    ["https://firescript-577a2.appspot.com.storage.googleapis.com/a.png", false],
+    ["https://firescript-577a2.appspot.com/a.png", false],
     ["https://cdn.example/secret.png.enc", false],
     // Non-http(s)
     ["file:///Users/me/pic.png", false],
@@ -1393,18 +1394,37 @@ test("WO-9a Item 5 (MF 8): dispose stops paused jobs, stop() clears queues while
   });
   await idx.enqueue([
     { key: "https://x.test/a.png", url: "https://x.test/a.png" },
-    { key: "file:///tmp/b.png", url: "file:///tmp/b.png", path: "/tmp/b.png" },
+    { key: "https://x.test/b.png", url: "https://x.test/b.png" },
   ]);
   await new Promise((r) => setTimeout(r, 15));
+  assert.ok(idleWaiters.length >= 1, "colorJob must actually be parked in whenIdle() before dispose");
   idx.dispose();
   for (const fn of idleWaiters.splice(0)) fn();
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(fetchCount, 0);
   assert.equal(decodeCount, 0);
-  assert.equal(helperCount, 0);
   assert.equal(idx.records.size, 0);
   await idx.enqueue([{ key: "https://x.test/after.png", url: "https://x.test/after.png" }]);
   assert.equal(fetchCount, 0);
+
+  // Separate check with colors off so helperTextJob actually starts and parks in whenIdle() before dispose().
+  const helperIdleWaiters = [];
+  const idxHelper = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => helperIdleWaiters.push(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    helperText: async () => { helperCount += 1; return "text"; },
+    settings: { colors: () => false, readText: () => false },
+  });
+  await idxHelper.enqueue([{ key: "file:///tmp/b.png", url: "file:///tmp/b.png", path: "/tmp/b.png" }]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(helperIdleWaiters.length, 1, "helperTextJob must actually be parked in whenIdle() before dispose");
+  idxHelper.dispose();
+  for (const fn of helperIdleWaiters.splice(0)) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(helperCount, 0, "helperTextJob post-whenIdle disposed check stops helper call");
+  assert.equal(idxHelper.records.size, 0);
 
   // 2. stop() clears queued jobs while letting in-flight job finish; enqueue works again afterward.
   let releaseFirst;
@@ -1747,4 +1767,588 @@ test("WO-10a R19: encBlobs drops decrypted blobs over 4 MB and caps total held b
   assert.equal(heldOnce, 7, "at most 7 x 4 MB fit alongside 1 KB under 32 MB total");
   assert.equal(redecrypted, 2, "blobs beyond 32 MB total must re-decrypt in ocrJob");
   idx.dispose();
+});
+
+test("WO-15 S2 (MF 2): pump() clears disabled colorQ, blocked non-helper ocrQ, and disabled vecReadyQ without stalling", async () => {
+  // Stall 1: turning colors off while colorQ is non-empty must drain vecQ and end not busy.
+  const idb1 = fakeIDB();
+  const palettedKey = "https://x.test/paletted.png";
+  const pal = [{ hex: "#cc2222", lab: [50, 50, 30], weight: 1 }];
+  {
+    const seed = createImageIndex({ indexedDB: idb1, thumbs: null });
+    await seed.load();
+    await new Promise((r) => {
+      const req = idb1.open(IMAGE_DB, 1);
+      req.onsuccess = () => {
+        const put = req.result.transaction(STORE_IMAGE_INDEX, "readwrite").objectStore(STORE_IMAGE_INDEX)
+          .put({ palette: pal, w: 100, h: 100, at: 1000, v: IMAGE_INDEX_V }, palettedKey);
+        put.onsuccess = r;
+      };
+    });
+    seed.dispose();
+  }
+  let colorsOn = true;
+  let startedColor = 0;
+  let releaseColor;
+  const holdColor = new Promise((r) => { releaseColor = r; });
+  const embedded1 = [];
+  const vecStore1 = createImageVectorStore({ indexedDB: fakeIDB(), dim: 4, modelKey: "m" });
+  const idx1 = createImageIndex({
+    indexedDB: idb1,
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (u) => {
+      if (u !== palettedKey) {
+        startedColor += 1;
+        if (startedColor === 1) colorsOn = false;
+        await holdColor;
+      }
+      return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) };
+    },
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    vectors: () => vecStore1,
+    clip: () => ({ embedImage: async () => { embedded1.push(1); return new Float32Array([1, 0, 0, 0]); } }),
+    settings: { colors: () => colorsOn, vectors: () => true },
+  });
+  await idx1.enqueue([
+    { key: "https://x.test/c1.png", url: "https://x.test/c1.png" },
+    { key: "https://x.test/c2.png", url: "https://x.test/c2.png" },
+    { key: "https://x.test/c3.png", url: "https://x.test/c3.png" },
+    { key: palettedKey, url: palettedKey },
+  ]);
+  for (let i = 0; i < 40 && startedColor < 1; i += 1) await new Promise((r) => setTimeout(r, 2));
+  releaseColor();
+  await settle(idx1);
+  assert.equal(idx1.status().busy, false);
+  assert.equal(idx1.status().pending, 0);
+  assert.equal(idx1.status().vectorPending, 0);
+  assert.equal(vecStore1.has(palettedKey), true, "paletted item embedded after colorQ cleared");
+  assert.equal(idx1.records.has("https://x.test/c3.png"), false, "unstarted color item pruned");
+  idx1.dispose();
+  vecStore1.dispose();
+
+  // Stall 2: ocrBlocked on https1 must not block local helperPath item behind https2.
+  const idb2 = fakeIDB();
+  const helperCalls = [];
+  const idx2 = createImageIndex({
+    indexedDB: idb2,
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([1])]) }),
+    decode: async () => ({ rgba: solid(20, 120, 220), w: 400, h: 300 }),
+    decodeFull: async () => ({ rgb: new Uint8Array(3), width: 1, height: 1, w: 400, h: 300 }),
+    ocr: { readImageText: async () => null },
+    helperText: async (p) => { helperCalls.push(p); return "ok"; },
+    settings: { colors: () => true, readText: () => true },
+  });
+  await idx2.enqueue([
+    { key: "https://x.test/o1.png", url: "https://x.test/o1.png" },
+    { key: "https://x.test/o2.png", url: "https://x.test/o2.png" },
+    { key: "file:///tmp/local.png", url: "file:///tmp/local.png", path: "/tmp/local.png" },
+  ]);
+  await settle(idx2);
+  assert.equal(idx2.status().busy, false);
+  assert.equal(idx2.status().textPending, 0);
+  assert.deepEqual(helperCalls, ["/tmp/local.png"]);
+  assert.equal(idx2.records.get("file:///tmp/local.png")?.text, "ok");
+  idx2.dispose();
+
+  // Stall 3: turning vectors off while vecReadyQ holds MAX_VECTOR_BLOBS (4) must release blobs and unblock colorQ.
+  let vecOn = true;
+  let releaseFirstEmbed;
+  let embedCalls = 0;
+  const firstEmbed = new Promise((r) => { releaseFirstEmbed = r; });
+  const vecStore3 = createImageVectorStore({ indexedDB: fakeIDB(), dim: 4, modelKey: "m" });
+  const idx3 = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([1])]) }),
+    decode: async () => ({ rgba: solid(30, 200, 30), w: 200, h: 200 }),
+    vectors: () => vecStore3,
+    clip: () => ({
+      embedImage: async () => {
+        embedCalls += 1;
+        if (embedCalls === 1) await firstEmbed;
+        return new Float32Array([1, 0, 0, 0]);
+      },
+    }),
+    settings: { colors: () => true, vectors: () => vecOn },
+  });
+  await idx3.enqueue([
+    { key: "https://x.test/v1.png", url: "https://x.test/v1.png" },
+    { key: "https://x.test/v2.png", url: "https://x.test/v2.png" },
+    { key: "https://x.test/v3.png", url: "https://x.test/v3.png" },
+    { key: "https://x.test/v4.png", url: "https://x.test/v4.png" },
+    { key: "https://x.test/v5.png", url: "https://x.test/v5.png" },
+    { key: "https://x.test/v6.png", url: "https://x.test/v6.png" },
+  ]);
+  for (let i = 0; i < 60 && (embedCalls < 1 || idx3.records.size < 4); i += 1) await new Promise((r) => setTimeout(r, 5));
+  // Turn vectors off WITHOUT calling cancelVectors(); release blocked embed.
+  vecOn = false;
+  releaseFirstEmbed();
+  await settle(idx3);
+  assert.equal(idx3.status().busy, false);
+  assert.equal(idx3.status().pending, 0);
+  assert.equal(idx3.status().vectorPending, 0);
+  assert.equal(idx3.records.size, 6, "all 6 items paletted after vecReadyQ cleared");
+  idx3.dispose();
+  vecStore3.dispose();
+});
+
+test("WO-15 S2 (MF 2): queued claim tokens prevent duplicate jobs across remove/stop+re-enqueue, and stop() halts idle-parked jobs", async () => {
+  // 1. remove() + re-enqueue while vectorJob #1 awaits embedImage must not allow a third duplicate embed.
+  let releaseEmbed1;
+  const embed1Hold = new Promise((r) => { releaseEmbed1 = r; });
+  let embedCalls = 0;
+  const vecStore = createImageVectorStore({ indexedDB: fakeIDB(), dim: 4, modelKey: "m" });
+  const itemK1 = { key: "https://x.test/k1.png", url: "https://x.test/k1.png" };
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([1])]) }),
+    decode: async () => ({ rgba: solid(200, 40, 40), w: 200, h: 200 }),
+    vectors: () => vecStore,
+    clip: () => ({
+      embedImage: async () => {
+        embedCalls += 1;
+        if (embedCalls === 1) await embed1Hold;
+        return new Float32Array([1, 0, 0, 0]);
+      },
+    }),
+    settings: { colors: () => true, vectors: () => true },
+  });
+  await idx.enqueue([itemK1]);
+  for (let i = 0; i < 60 && embedCalls < 1; i += 1) await new Promise((r) => setTimeout(r, 2));
+  assert.equal(embedCalls, 1);
+  await idx.remove(itemK1.key);
+  await idx.enqueue([itemK1]);
+  // Let colorJob #2 finish and queue vectorJob #2 into vecReadyQ while #1 still holds activeVector.
+  for (let i = 0; i < 60 && !idx.records.has(itemK1.key); i += 1) await new Promise((r) => setTimeout(r, 2));
+  releaseEmbed1();
+  await new Promise((r) => setTimeout(r, 2));
+  await idx.enqueue([itemK1]);
+  await settle(idx);
+  assert.equal(embedCalls, 2, "removed #1 + one replacement #2 only (no duplicate #3)");
+  assert.equal(vecStore.has(itemK1.key), true);
+  idx.dispose();
+  vecStore.dispose();
+
+  // 2. stop() + re-enqueue while colorJob #1 is in flight must not start a duplicate fetch.
+  let releaseFetch;
+  const fetchHold = new Promise((r) => { releaseFetch = r; });
+  let fetches = 0;
+  const idx2 = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => {
+      fetches += 1;
+      await fetchHold;
+      return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) };
+    },
+    decode: async () => ({ rgba: solid(40, 200, 40), w: 200, h: 200 }),
+    settings: { colors: () => true },
+  });
+  await idx2.enqueue([itemK1]);
+  for (let i = 0; i < 40 && fetches < 1; i += 1) await new Promise((r) => setTimeout(r, 2));
+  idx2.stop();
+  await idx2.enqueue([itemK1]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetches, 1, "no duplicate fetch while pre-stop colorJob is in flight");
+  releaseFetch();
+  await settle(idx2);
+  assert.equal(fetches, 1);
+  assert.equal(idx2.status().busy, false);
+  idx2.dispose();
+
+  // 3. Jobs parked in whenIdle() must not start after stop().
+  const idleWaiters = [];
+  let idleFetches = 0;
+  let idleHelper = 0;
+  let idleOcr = 0;
+  const idx3 = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => idleWaiters.push(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => { idleFetches += 1; return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) }; },
+    decode: async () => ({ rgba: solid(20, 20, 220), w: 300, h: 300 }),
+    decodeFull: async () => ({ rgb: new Uint8Array(3), width: 1, height: 1, w: 300, h: 300 }),
+    ocr: { readImageText: async () => { idleOcr += 1; return "txt"; } },
+    helperText: async () => { idleHelper += 1; return "hlp"; },
+    settings: { colors: () => true, readText: () => true },
+  });
+  // Case 3a: colorJob parked in whenIdle
+  await idx3.enqueue([{ key: "https://x.test/p1.png", url: "https://x.test/p1.png" }]);
+  await new Promise((r) => setTimeout(r, 15));
+  idx3.stop();
+  for (const fn of idleWaiters.splice(0)) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(idleFetches, 0, "colorJob parked in whenIdle stopped");
+  assert.equal(idx3.status().busy, false);
+
+  // Case 3b: helperTextJob parked in whenIdle (colors off so ocrQ runs directly)
+  const idleWaitersH = [];
+  const idxH = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => idleWaitersH.push(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    helperText: async () => { idleHelper += 1; return "hlp"; },
+    settings: { colors: () => false, readText: () => false },
+  });
+  await idxH.enqueue([{ key: "file:///tmp/p2.png", url: "file:///tmp/p2.png", path: "/tmp/p2.png" }]);
+  await new Promise((r) => setTimeout(r, 15));
+  idxH.stop();
+  for (const fn of idleWaitersH.splice(0)) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(idleHelper, 0, "helperTextJob parked in whenIdle stopped");
+  assert.equal(idxH.status().busy, false);
+
+  // Case 3c: ocrJob parked in whenIdle
+  const idleWaitersO = [];
+  const idxO = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    idle: (fn) => idleWaitersO.push(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => { idleFetches += 1; return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) }; },
+    decodeFull: async () => ({ rgb: new Uint8Array(3), width: 1, height: 1, w: 300, h: 300 }),
+    ocr: { readImageText: async () => { idleOcr += 1; return "txt"; } },
+    settings: { colors: () => false, readText: () => true },
+  });
+  await idxO.enqueue([{ key: "https://x.test/p3.png", url: "https://x.test/p3.png" }]);
+  await new Promise((r) => setTimeout(r, 15));
+  idxO.stop();
+  for (const fn of idleWaitersO.splice(0)) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(idleFetches, 0, "ocrJob parked in whenIdle stopped before fetch");
+  assert.equal(idleOcr, 0, "ocrJob parked in whenIdle stopped before OCR");
+  assert.equal(idxO.status().busy, false);
+
+  idx3.dispose();
+  idxH.dispose();
+  idxO.dispose();
+});
+
+test("WO-15 S2 (MF 3): load() racing remove() does not resurrect, off-mode remove deletes vector on resume, invalid bytes obeys cooldown", async () => {
+  // 1. load() racing remove("k1") must not resurrect "k1".
+  const backing = new Map([["k1", { palette: [{ hex: "#112233", lab: [20, 0, -10], weight: 1 }], w: 10, h: 10, at: 1, v: IMAGE_INDEX_V }]]);
+  let releaseLoad;
+  const slowFactory = {
+    open() {
+      const req = {};
+      queueMicrotask(() => {
+        req.result = {
+          version: 1,
+          objectStoreNames: { contains: () => true },
+          transaction(_name, mode) {
+            return {
+              objectStore() {
+                return {
+                  getAllKeys() {
+                    const r = {};
+                    const snap = [...backing.keys()];
+                    if (mode === "readonly") {
+                      releaseLoad = () => { r.result = snap; r.onsuccess?.(); };
+                    } else {
+                      queueMicrotask(() => { r.result = snap; r.onsuccess?.(); });
+                    }
+                    return r;
+                  },
+                  getAll() {
+                    const r = {};
+                    const snap = [...backing.values()];
+                    queueMicrotask(() => { r.result = snap; r.onsuccess?.(); });
+                    return r;
+                  },
+                  delete(k) {
+                    const r = {};
+                    queueMicrotask(() => { backing.delete(k); r.onsuccess?.(); });
+                    return r;
+                  },
+                };
+              },
+            };
+          },
+          close() {},
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  const idxRace = createImageIndex({ indexedDB: slowFactory, thumbs: null });
+  const loadP = idxRace.load();
+  for (let i = 0; i < 20 && !releaseLoad; i += 1) await new Promise((r) => setTimeout(r, 1));
+  await idxRace.remove("k1");
+  releaseLoad();
+  await loadP;
+  assert.equal(idxRace.records.has("k1"), false, "deleted record must not resurrect when load() resolves");
+  idxRace.dispose();
+
+  // 2. remove("k1") while image-vectors is off deletes the vector once vectors turn on and resumeVectors() runs, without opening DB while off.
+  const sharedVecIdb = fakeIDB();
+  const vecSeed = createImageVectorStore({ indexedDB: sharedVecIdb, dim: 4, modelKey: "m" });
+  await vecSeed.load();
+  await vecSeed.put("k1", new Float32Array([1, 0, 0, 0]));
+  vecSeed.dispose();
+
+  let vecOn = false;
+  let createdVecStore = null;
+  const idxOff = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    vectors: () => {
+      createdVecStore = createImageVectorStore({ indexedDB: sharedVecIdb, dim: 4, modelKey: "m" });
+      return createdVecStore;
+    },
+    settings: { colors: () => true, vectors: () => vecOn },
+  });
+  await idxOff.remove("k1");
+  assert.equal(createdVecStore, null, "VECTOR_DB must not be opened while image-vectors is off");
+  vecOn = true;
+  await idxOff.resumeVectors();
+  assert.ok(createdVecStore, "vector store created when vectors turned on");
+  assert.equal(idxOff.records.has("k1"), false);
+  assert.equal(createdVecStore.has("k1"), false, "pending vector delete drained on resumeVectors()");
+  idxOff.dispose();
+  createdVecStore.dispose();
+
+  // 3. New "invalid image bytes" failure carries v: IMAGE_INDEX_V and obeys RETRY_MS cooldown.
+  let t = 1_000_000;
+  let bytesCalls = 0;
+  const idxBad = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    now: () => t,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    settings: { colors: () => true },
+  });
+  const badItem = { key: "fig-bad", bytes: async () => { bytesCalls += 1; return "data:image/png;base64,%%%"; } };
+  await idxBad.enqueue([badItem]);
+  await settle(idxBad);
+  assert.equal(bytesCalls, 1);
+  assert.equal(idxBad.records.get("fig-bad")?.failed, true);
+  assert.equal(idxBad.records.get("fig-bad")?.reason, "invalid image bytes");
+  assert.equal(idxBad.records.get("fig-bad")?.v, IMAGE_INDEX_V);
+
+  t += 100;
+  await idxBad.enqueue([badItem]);
+  await settle(idxBad);
+  assert.equal(bytesCalls, 1, "must not immediately retry versioned invalid-image-bytes failure within RETRY_MS");
+  idxBad.dispose();
+});
+
+test("WO-15 S3 (MF 4): isProxyableUrl allows public storage.googleapis.com and *.appspot.com while refusing Roam bucket, firebasestorage, and .enc", () => {
+  // Public GCS and App Engine images are allowed through the CORS proxy.
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/public-lab-bucket/fig1.png"), true);
+  assert.equal(isProxyableUrl("https://public-lab-bucket.storage.googleapis.com/fig1.png"), true);
+  assert.equal(isProxyableUrl("https://my-blog.appspot.com/chart.png"), true);
+
+  // Roam's own uploads and .enc addresses are always refused.
+  assert.equal(isProxyableUrl("https://firebasestorage.googleapis.com/v0/b/x/o/a.png"), false);
+  assert.equal(isProxyableUrl("https://sub.firebasestorage.googleapis.com/v0/b/x/o/a.png"), false);
+  assert.equal(isProxyableUrl("https://firescript-577a2.appspot.com/imgs/a.png"), false);
+  assert.equal(isProxyableUrl("https://firescript-577a2.appspot.com.storage.googleapis.com/imgs/a.png"), false);
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/firescript-577a2.appspot.com/imgs/a.png"), false);
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/download/storage/v1/b/FIRESCRIPT-577A2.APPSPOT.COM/o/a.png"), false);
+  assert.equal(isProxyableUrl("https://storage.googleapis.com/public-lab-bucket/secret.png.enc"), false);
+  assert.equal(isProxyableUrl("https://my-blog.appspot.com/secret.png.enc"), false);
+});
+
+test("WO-15 S4 (MF 5): .enc decrypt/decode failures stay in session memory and legacy stored ones are ignored on load", async () => {
+  const idb = fakeIDB();
+  const encUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2FgraphA%2Fpic.png.enc?alt=media";
+  const encDecodeUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2FgraphA%2Fbad.png.enc?alt=media";
+
+  // 1. Graph C (wrong password) hits decrypt + decode failures on an empty shared DB: kept in memory, NOT written to IDB.
+  const idxC = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    online: () => true,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => { throw new Error("corrupt decrypt"); },
+    settings: { colors: () => true },
+  });
+  await idxC.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: async () => null }),
+    imageFeedItem({ key: encDecodeUrl, url: encDecodeUrl }, { encrypted: true, getFile: async () => new Blob([new Uint8Array([1])]) }),
+  ]);
+  await settle(idxC);
+  assert.equal(idxC.records.get(encUrl)?.failed, true);
+  assert.equal(idxC.records.get(encUrl)?.stage, "decrypt");
+  assert.equal(idxC.records.get(encDecodeUrl)?.failed, true);
+  assert.equal(idxC.records.get(encDecodeUrl)?.stage, "decode");
+  assert.equal(idxC.status().failed, 2);
+  const storeMap = idb.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX);
+  assert.equal(storeMap.has(encUrl), false, ".enc decrypt failure must not be persisted to IDB");
+  assert.equal(storeMap.has(encDecodeUrl), false, ".enc decode failure must not be persisted to IDB");
+  idxC.dispose();
+
+  // 2. Graph A (right password) opens the same shared DB and indexes encUrl immediately without 7-day lockout.
+  const idxA = createImageIndex({
+    indexedDB: idb,
+    thumbs: null,
+    online: () => true,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    settings: { colors: () => true },
+  });
+  await idxA.enqueue([
+    imageFeedItem({ key: encUrl, url: encUrl }, { encrypted: true, getFile: async () => new Blob([new Uint8Array([1])]) }),
+  ]);
+  await settle(idxA);
+  assert.equal(idxA.status().failed, 0);
+  assert.equal(idxA.records.get(encUrl)?.failed, undefined);
+  assert.ok(Array.isArray(idxA.records.get(encUrl)?.palette));
+  idxA.dispose();
+
+  // 3. Legacy stored .enc decrypt/decode failures from an earlier build are ignored on load; non-.enc decode failures still load.
+  const oldDec = "https://firebasestorage.googleapis.com/v0/b/x/o/old-decrypt.png.enc?alt=media";
+  const oldBad = "https://firebasestorage.googleapis.com/v0/b/x/o/old-decode.png.enc?alt=media";
+  const plainBad = "https://example.com/corrupt.png";
+  storeMap.set(oldDec, { failed: true, stage: "decrypt", reason: "old", at: Date.now() });
+  storeMap.set(oldBad, { failed: true, stage: "decode", reason: "old", at: Date.now() });
+  storeMap.set(plainBad, { failed: true, stage: "decode", reason: "bad png", at: Date.now() });
+  const idxReload = createImageIndex({ indexedDB: idb, thumbs: null });
+  await idxReload.load();
+  assert.equal(idxReload.records.has(oldDec), false, "stored .enc decrypt failure ignored on load");
+  assert.equal(idxReload.records.has(oldBad), false, "stored .enc decode failure ignored on load");
+  assert.equal(idxReload.records.has(plainBad), true, "non-.enc decode failure still loads");
+  idxReload.dispose();
+});
+
+test("WO-15 S6 (SF 1 & 2): replace-feed prunes failed/blocked/vectorFailed, remove decrements vectorFailed, and versionchange reopens DB once", async () => {
+  // 1. SF 1: remove() decrements vectorFailed; replace:true prunes removed failures & seenBlocked; proxied/dead items drop from seenBlocked.
+  const vecStore = createImageVectorStore({ indexedDB: fakeIDB(), dim: 4, modelKey: "m" });
+  let proxyOn = false;
+  let proxyFetches = 0;
+  const idx = createImageIndex({
+    indexedDB: fakeIDB(),
+    thumbs: null,
+    proxyUrl: () => "https://proxy.test",
+    Image: fakeImageClass((u) => (u.includes("dead") ? "error" : "load")),
+    probeTimeoutMs: 20,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async (u) => {
+      if (u.startsWith("https://proxy.test/")) {
+        proxyFetches += 1;
+        throw new TypeError("proxy blocked");
+      }
+      if (u.includes("vecfail") || u.includes("good")) {
+        return { ok: true, blob: async () => new Blob([new Uint8Array([1])]) };
+      }
+      throw new TypeError("CORS");
+    },
+    decode: async () => ({ rgba: solid(224, 32, 32), w: 200, h: 200 }),
+    vectors: () => vecStore,
+    clip: () => ({
+      embedImage: async () => { throw new Error("bad image tensor"); },
+      backends: () => ({ vision: "wasm" }),
+    }),
+    settings: { colors: () => true, vectors: () => true, proxyRead: () => proxyOn },
+  });
+
+  const blockedItem = { key: "https://example.com/blocked.png", url: "https://example.com/blocked.png" };
+  const deadItem = { key: "https://example.com/dead.png", url: "https://example.com/dead.png" };
+  const vecFailItem = { key: "https://example.com/vecfail.png", url: "https://example.com/vecfail.png" };
+  const goodItem = { key: "https://example.com/good.png", url: "https://example.com/good.png" };
+  await idx.enqueue([blockedItem, deadItem, vecFailItem]);
+  await settle(idx);
+  assert.equal(idx.status().failed, 2);
+  assert.deepEqual(idx.status().failedByStage, { blocked: 1, dead: 1 });
+  assert.equal(idx.status().vectorFailed, 1);
+
+  // remove(vecFailItem) decrements vectorFailed back to 0.
+  await idx.remove(vecFailItem.key);
+  assert.equal(idx.status().vectorFailed, 0, "remove() must decrement vectorFailed");
+
+  // Retry blocked through proxy -> fails with proxied:true -> dropped from seenBlocked, so a second retryBlocked() fetches 0 times.
+  proxyOn = true;
+  await idx.retryBlocked();
+  await settle(idx);
+  assert.equal(proxyFetches, 1);
+  assert.equal(idx.records.get(blockedItem.key)?.proxied, true);
+  await idx.retryBlocked();
+  await settle(idx);
+  assert.equal(proxyFetches, 1, "proxied blocked failure removed from seenBlocked");
+
+  // Full feed with replace:true containing only goodItem prunes deadItem & blockedItem from status().failed.
+  await idx.enqueue([goodItem], { replace: true });
+  await settle(idx);
+  assert.equal(idx.status().failed, 0, "replace:true prunes removed failed pictures from status().failed");
+  assert.deepEqual(idx.status().failedByStage, {});
+  idx.dispose();
+  vecStore.dispose();
+
+  // 2. SF 2: image-index.js evicts dbPromise on versionchange/close and retries once in withStore.
+  const idb2 = fakeIDB();
+  let opens = 0;
+  let failNextTx = false;
+  const origOpen = idb2.open.bind(idb2);
+  idb2.open = (...args) => {
+    opens += 1;
+    const req = origOpen(...args);
+    const prevSuccess = () => {
+      const db = req.result;
+      if (db && !db._wrapped) {
+        db._wrapped = true;
+        const origTx = db.transaction.bind(db);
+        db.transaction = (...txArgs) => {
+          if (failNextTx) {
+            failNextTx = false;
+            throw new Error("InvalidStateError: database closing");
+          }
+          return origTx(...txArgs);
+        };
+      }
+    };
+    const origDesc = Object.getOwnPropertyDescriptor(req, "onsuccess");
+    let userSuccess = origDesc?.value;
+    Object.defineProperty(req, "onsuccess", {
+      configurable: true,
+      get: () => userSuccess,
+      set: (fn) => {
+        userSuccess = (ev) => { prevSuccess(); fn?.(ev); };
+      },
+    });
+    return req;
+  };
+  const idxReopen = createImageIndex({
+    indexedDB: idb2,
+    thumbs: null,
+    idle: (fn) => setImmediate(fn),
+    later: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    fetch: async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([1])]) }),
+    decode: async () => ({ rgba: solid(20, 120, 220), w: 200, h: 200 }),
+    settings: { colors: () => true },
+  });
+  await idxReopen.load();
+  const opensAfterLoad = opens;
+  // Trigger transaction throw on stale handle -> withStore must reopen once and succeed.
+  failNextTx = true;
+  await idxReopen.enqueue([{ key: "https://example.com/reopen.png", url: "https://example.com/reopen.png" }]);
+  await settle(idxReopen);
+  assert.equal(opens, opensAfterLoad + 1, "image-index must reopen DB once after transaction error");
+  assert.equal(idb2.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX).has("https://example.com/reopen.png"), true);
+  // Trigger onversionchange -> dbPromise evicted -> next write reopens cleanly without throwing.
+  const openBeforeVC = opens;
+  idb2.dbs.get(IMAGE_DB).onversionchange?.({ newVersion: 2 });
+  await idxReopen.enqueue([{ key: "https://example.com/after-vc.png", url: "https://example.com/after-vc.png" }]);
+  await settle(idxReopen);
+  assert.equal(opens, openBeforeVC + 1, "onversionchange evicts dbPromise so next write reopens cleanly");
+  assert.equal(idb2.dbs.get(IMAGE_DB).stores.get(STORE_IMAGE_INDEX).has("https://example.com/after-vc.png"), true);
+  idxReopen.dispose();
 });

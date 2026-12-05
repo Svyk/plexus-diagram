@@ -1055,21 +1055,26 @@ test("WO-10a R4: delete() during load() does not resurrect; index.remove() purge
   assert.equal(store.has("k1"), false, "deleted key must not be resurrected when load() resolves");
   store.dispose();
 
-  // 2. image-index.js: remove() before first enqueue still deletes vector from store
+  // 2. image-index.js: cold remove() before store2.load() and before first enqueue() deletes vector from IDB and prevents resurrection on later load()
   const idb2 = fakeIDB();
   idb2.seed(VECTOR_DB, VECTOR_DB_VERSION, {
     [STORE_IMAGE_VECTORS]: [["pre-k", { m: CLIP_MODEL_INFO.key, v: vecAt(0.4) }]],
   });
+  idb2.seed("plexus-diagram-images", IMAGE_DB_VERSION, {
+    "image-index": [["pre-k", { palette: colorPalette(solidSample(200, 40, 40).rgba), w: 200, h: 200, at: 1, v: IMAGE_INDEX_V }]],
+  });
   const store2 = createImageVectorStore({ indexedDB: idb2, modelKey: CLIP_MODEL_INFO.key });
-  await store2.load();
-  assert.equal(store2.has("pre-k"), true);
   const idxBefore = createImageIndex({
     indexedDB: idb2,
     vectors: () => store2,
     settings: { colors: () => true, vectors: () => true },
   });
   await idxBefore.remove("pre-k");
-  assert.equal(store2.has("pre-k"), false, "remove() must delete vector even before first enqueue()");
+  await store2.load();
+  await idxBefore.load();
+  assert.equal(store2.has("pre-k"), false, "cold remove() before first enqueue() must delete vector and prevent load() resurrection");
+  assert.equal(idxBefore.records.has("pre-k"), false, "cold remove() before first enqueue() must delete index record");
+  assert.equal(idb2.dbs.get(VECTOR_DB).stores.get(STORE_IMAGE_VECTORS).has("pre-k"), false);
   idxBefore.dispose();
   store2.dispose();
 
@@ -1140,30 +1145,62 @@ test("WO-10a R5: 20,000 x 512 load allocates exact capacity, normalizes once, an
   assert.ok(Math.abs(v0[0] - 0.6) < 1e-5);
   assert.ok(Math.abs(v0[1] - 0.8) < 1e-5);
 
-  // Poison an ineligible row with NaN and pass a throwing rank stub: scoring 5 eligible rows must NOT scan the matrix!
+  // Verify scoring 5 eligible rows does NOT touch ineligible rows (5..19999) in store.matrix().
   const mat = store.matrix();
-  mat[(N - 1) * CLIP_DIM] = NaN;
+  const eligibleBound = 5 * CLIP_DIM;
+  const guardedMatrix = new Proxy(mat, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string") {
+        const idx = Number(prop);
+        if (Number.isInteger(idx) && idx >= eligibleBound) {
+          throw new Error(`must not read ineligible matrix index ${idx}`);
+        }
+      }
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+  const guardedStore = { ...store, matrix: () => guardedMatrix };
   const five = [0, 1, 2, 3, 4].map((i) => ({ key: `k-${i}`, hay: `img ${i}` }));
   const qVec = new Float32Array(CLIP_DIM);
   qVec[0] = 0.6;
   qVec[1] = 0.8;
-  const throwingRank = {
-    topRows() { throw new Error("must not call rank.topRows over whole matrix"); },
-    nearestRows() { throw new Error("must not call rank.nearestRows over whole matrix"); },
-  };
 
-  const meaning = searchImagesByMeaning(five, new Map(), {
+  const meaningNoBias = searchImagesByMeaning(five, new Map(), {
     text: "chart",
     queryVector: qVec,
-    vectors: store,
-    rank: throwingRank,
+    vectors: guardedStore,
   });
-  assert.equal(meaning.length, 5);
-  assert.ok(meaning[0].meaningScore > 0.99);
+  assert.equal(meaningNoBias.length, 5);
+  assert.ok(meaningNoBias[0].meaningScore > 0.99);
 
-  const sim = similarImages(five, new Map(), "k-0", 40, { vectors: store, rank: throwingRank });
+  const sim = similarImages(five, new Map(), "k-0", 40, { vectors: guardedStore });
   assert.equal(sim.ok, true);
   assert.equal(sim.rows.length, 4);
+
+  // Production path with neutralVector: first call builds bias cache over the clean matrix;
+  // a second query reuses the cached biases without rescanning ineligible rows.
+  const neutralVec = new Float32Array(CLIP_DIM);
+  neutralVec[2] = 1;
+  const meaningWithBias1 = searchImagesByMeaning(five, new Map(), {
+    text: "chart",
+    queryVector: qVec,
+    neutralVector: neutralVec,
+    vectors: store,
+  });
+  assert.equal(meaningWithBias1.length, 5);
+  assert.ok(Number.isFinite(meaningWithBias1[0].meaningScore) && meaningWithBias1[0].meaningScore > 0.99);
+
+  // Poison ineligible row AFTER bias cache is warm: cached query must still read only rows 0..4.
+  mat[(N - 1) * CLIP_DIM] = NaN;
+  const meaningWithBias2 = searchImagesByMeaning(five, new Map(), {
+    text: "diagram",
+    queryVector: qVec,
+    neutralVector: neutralVec,
+    vectors: store,
+  });
+  assert.equal(meaningWithBias2.length, 5);
+  assert.ok(Number.isFinite(meaningWithBias2[0].meaningScore) && meaningWithBias2[0].meaningScore > 0.99);
   store.dispose();
 });
 
@@ -1317,4 +1354,86 @@ test("WO-10d: bias table rebuilds after delete plus put leaves the row count unc
   assert.equal(store.count(), 2);
   assert.deepEqual(search(["B", "C"]).map((r) => r.key), ["C"]);
   store.dispose();
+});
+
+test("WO-15 S4 (MF 5): vectors are isolated per graph in plexus-diagram-vectors:<graph> and shared store keys by graph", async () => {
+  const idb = fakeIDB();
+  const makeVec = (qPart, nPart) => {
+    const v = new Float32Array(CLIP_DIM);
+    v[0] = qPart;
+    v[1] = nPart;
+    v[2] = Math.sqrt(Math.max(0, 1 - qPart * qPart - nPart * nPart));
+    return v;
+  };
+  const qVec = makeVec(1, 0);
+  const neutralVec = meanVector([makeVec(0, 1), makeVec(0, 1)], CLIP_DIM);
+
+  // Without graph option: keeps default database name "plexus-diagram-vectors".
+  const defaultStore = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key });
+  await defaultStore.load();
+  await defaultStore.put("default-k", makeVec(0.5, 0));
+  assert.equal(idb.dbs.has(VECTOR_DB), true);
+  defaultStore.dispose();
+
+  // Graph A: opens "plexus-diagram-vectors:graphA" and seeds low-bias vectors.
+  const storeA = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphA" });
+  await storeA.load();
+  for (let i = 0; i < 50; i += 1) {
+    await storeA.put(`a-${i}`, makeVec(0.1, -0.30));
+  }
+  assert.equal(idb.dbs.has(`${VECTOR_DB}:graphA`), true);
+  assert.equal(storeA.count(), 50);
+  storeA.dispose();
+
+  // Graph B on the same origin/IDB: starts empty (0 vectors, does not see Graph A's vectors or bias).
+  const storeB = createImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphB" });
+  await storeB.load();
+  assert.equal(idb.dbs.has(`${VECTOR_DB}:graphB`), true);
+  assert.equal(storeB.count(), 0, "Graph B must not see Graph A's vectors");
+
+  // One image in Graph B with dot=0.22, bias=0.15 must stay above 0.20 (not dragged below 0.20 by Graph A's meanBias=-0.30).
+  await storeB.put("b-1", makeVec(0.22, 0.15));
+  const foundB = searchImagesByMeaning(
+    [{ key: "b-1", hay: "diagram" }],
+    new Map(),
+    { text: "sunset", queryVector: qVec, neutralVector: neutralVec, vectors: storeB },
+  );
+  assert.deepEqual(foundB.map((r) => r.key), ["b-1"]);
+  storeB.dispose();
+
+  // acquireSharedImageVectorStore includes graph in its shared key and switches DB cleanly.
+  disposeSharedImageVectorStore();
+  const leaseA = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphA" });
+  await leaseA.store.load();
+  assert.equal(leaseA.store.count(), 50);
+  const leaseB = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: CLIP_MODEL_INFO.key, graph: "graphB" });
+  assert.notEqual(leaseB.store, leaseA.store, "different graphs must not share the same vector store");
+  await leaseB.store.load();
+  assert.equal(leaseB.store.count(), 1);
+  assert.equal(leaseB.store.has("b-1"), true);
+  leaseB.release();
+  disposeSharedImageVectorStore();
+});
+
+test("WO-15 S6 (SF 3): releasing a stale shared vector store lease does not decrement or dispose the current shared store", async () => {
+  const idb = fakeIDB();
+  disposeSharedImageVectorStore();
+
+  // Case 1: swap by modelKey (or graph), then release the old lease -> new store must stay alive.
+  const oldLease = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: "model-1", graph: "g1" });
+  const newLease = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: "model-2", graph: "g1" });
+  assert.notEqual(oldLease.store, newLease.store);
+  oldLease.release();
+  assert.equal(await newLease.store.put("still-alive", vecAt(0.2)), true, "releasing old lease must not dispose swapped store");
+  newLease.release();
+
+  // Case 2: disposeSharedImageVectorStore(), acquire a fresh store, then release the stale lease -> fresh store must stay alive.
+  const staleLease = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: "model-2", graph: "g1" });
+  disposeSharedImageVectorStore();
+  const freshLease = acquireSharedImageVectorStore({ indexedDB: idb, modelKey: "model-2", graph: "g1" });
+  assert.notEqual(staleLease.store, freshLease.store);
+  staleLease.release();
+  assert.equal(await freshLease.store.put("fresh-alive", vecAt(0.3)), true, "releasing pre-dispose lease must not dispose fresh store");
+  freshLease.release();
+  disposeSharedImageVectorStore();
 });

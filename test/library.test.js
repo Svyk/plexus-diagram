@@ -21,9 +21,9 @@ import {
   pictureDisplayName,
   recentDailyTitles,
 } from "../src/model/library.js";
-import { createHost, IMAGE_ONBOARD_PULL } from "../src/host/roam.js";
+import { createHost, IMAGE_ONBOARD_PULL, IMAGE_ONBOARD_PARENTS_PULL } from "../src/host/roam.js";
 import { dailyPageTitle } from "../src/model/schema.js";
-import { IMAGE_META_PULL } from "../src/model/search-sort.js";
+import { IMAGE_META_PULL, userName } from "../src/model/search-sort.js";
 
 const NOW = Date.parse("2026-10-01T19:00:00Z");
 const DAY = 86400000;
@@ -629,4 +629,205 @@ test("WO-11d: host.imageBlockDetails reads on-board state with one pull and no d
   assert.deepEqual(patterns, [IMAGE_ONBOARD_PULL]);
   assert.deepEqual([...got.onBoard].sort(), ["direct", "plain", "viaRef"]);
   assert.equal(got.meta.size, 0);
+});
+
+test("WO-15 S1: picture regexes avoid ReDoS and prose swallowing, support apostrophes and single brackets, and keep matching existing forms", () => {
+  const re = new RegExp(IMAGE_LIST_PATTERN.replace(/^\(\?i\)/, ""), "i");
+
+  // 1. 8,000-character unclosed link must return in under 1 second (no cubic backtracking).
+  const unclosed = "![a](https://x.com/a.png" + " ".repeat(3000) + "title".repeat(1000);
+  const t0 = performance.now();
+  const extractedUnclosed = extractBlockImages(unclosed);
+  const kindUnclosed = blockKind(unclosed);
+  const dispUnclosed = blockDisplay(unclosed, "image");
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 1000, `unclosed link took ${elapsed.toFixed(1)} ms`);
+  assert.deepEqual(extractedUnclosed, [{ url: "https://x.com/a.png", name: "a.png" }]);
+  assert.equal(kindUnclosed, "block");
+  assert.equal(dispUnclosed.url, "");
+
+  // 2. Unquoted prose after a non-link paren must not swallow an image inside it.
+  assert.deepEqual(
+    extractBlockImages("Notes [1](draft: see ![Diagram](https://x.test/d.png) for v2)"),
+    [{ url: "https://x.test/d.png", name: "Diagram" }],
+  );
+
+  // 3. Apostrophes in Roam .enc and Wikimedia URLs match in IMAGE_LIST_PATTERN and extractBlockImages; trailing quotes strip on bare URLs.
+  const apostropheCases = [
+    [
+      "[Chart](https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2FSvy's%20Chart.png.enc?alt=media)",
+      "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2FSvy's%20Chart.png.enc?alt=media",
+      "Chart",
+    ],
+    [
+      "https://upload.wikimedia.org/wikipedia/commons/Euler's_formula.svg",
+      "https://upload.wikimedia.org/wikipedia/commons/Euler's_formula.svg",
+      "Euler's_formula.svg",
+    ],
+    [
+      "See 'https://x.test/quoted.png'.",
+      "https://x.test/quoted.png",
+      "quoted.png",
+    ],
+  ];
+  for (const [text, url, name] of apostropheCases) {
+    assert.ok(re.test(text), `IMAGE_LIST_PATTERN should match: ${text}`);
+    assert.deepEqual(extractBlockImages(text), [{ url, name }], `extractBlockImages: ${text}`);
+  }
+
+  // 4. Single brackets inside alt/label text match in IMAGE_LIST_PATTERN, extractBlockImages, blockKind, and blockDisplay.
+  const medium = "![Plot [1]](https://miro.medium.com/v2/resize:fit:1400/0*bnacOUByRU-sWEI2)";
+  assert.ok(re.test(medium), "IMAGE_LIST_PATTERN matches single-bracket alt");
+  assert.deepEqual(extractBlockImages(medium), [
+    { url: "https://miro.medium.com/v2/resize:fit:1400/0*bnacOUByRU-sWEI2", name: "Plot [1]" },
+  ]);
+  assert.equal(blockKind(medium), "image");
+  assert.equal(blockDisplay(medium).text, "Plot [1]");
+  assert.equal(blockDisplay(medium).url, "https://miro.medium.com/v2/resize:fit:1400/0*bnacOUByRU-sWEI2");
+
+  const localSingle = "[Plot [1]](/Users/me/plot.png)";
+  assert.ok(re.test(localSingle), "IMAGE_LIST_PATTERN matches single-bracket slash-path link");
+  assert.deepEqual(extractBlockImages(localSingle), [{ url: "/Users/me/plot.png", name: "Plot [1]" }]);
+
+  // 5. Table of existing strings that must keep matching.
+  const keepMatching = [
+    ["![alt](https://x.test/pic)", [{ url: "https://x.test/pic", name: "alt" }]],
+    ["[label](https://x.test/pic.png)", [{ url: "https://x.test/pic.png", name: "label" }]],
+    ["https://x.test/bare.png", [{ url: "https://x.test/bare.png", name: "bare.png" }]],
+    [
+      "![](https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fscan.png.enc?alt=media&token=abc-123)",
+      [{ url: "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fscan.png.enc?alt=media&token=abc-123", name: "scan.png" }],
+    ],
+    ["![See [[Lab]] notes](https://x.test/lab)", [{ url: "https://x.test/lab", name: "See [[Lab]] notes" }]],
+    ["![Caption](https://x.test/a.png \"Figure 1\")", [{ url: "https://x.test/a.png", name: "Caption" }]],
+    ["[Label](https://x.test/b.png 'Figure 2')", [{ url: "https://x.test/b.png", name: "Label" }]],
+    [
+      "![One](https://x.test/1.png) and ![Two](https://x.test/2.png)",
+      [{ url: "https://x.test/1.png", name: "One" }, { url: "https://x.test/2.png", name: "Two" }],
+    ],
+    [
+      "Before ![Mid](https://x.test/mid.png) and the sentence goes on after it (with notes).",
+      [{ url: "https://x.test/mid.png", name: "Mid" }],
+    ],
+  ];
+  for (const [text, expected] of keepMatching) {
+    assert.ok(re.test(text), `IMAGE_LIST_PATTERN must keep matching: ${text}`);
+    assert.deepEqual(extractBlockImages(text), expected, `extractBlockImages must keep matching: ${text}`);
+  }
+});
+
+test("WO-15 S5 (MF 6): collectImageBlocks caps blocks at 100 and searchText at 16384 (named first), and sorts null edited times stably", () => {
+  const url = "https://x.test/icon.png";
+  const rows = [];
+  // Oldest block has an explicit named caption that must survive the 16,384-char cap.
+  rows.push(["u-named", `![Architecture overview](${url})`, "OldPage", 1]);
+  // Add 5,000 rows sharing the same URL with 300-char strings (newest has edited = 5000).
+  for (let i = 2; i <= 5000; i += 1) {
+    rows.push([`u-${i}`, `![](${url}) block-${i} ${"x".repeat(280)}`, `Page-${i}`, i]);
+  }
+  const got = collectImageBlocks(rows);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].count, 5000, "full count preserved");
+  assert.equal(got[0].blocks.length, 100, "blocks capped at 100 newest");
+  assert.equal(got[0].blocks[0].uid, "u-5000", "newest block first");
+  assert.equal(got[0].blocks[99].uid, "u-4901", "100th newest block last");
+  assert.ok(got[0].searchText.length <= 16384, `searchText capped at 16384 (got ${got[0].searchText.length})`);
+  assert.ok(got[0].searchText.startsWith("Architecture overview"), "explicit named caption comes first");
+  assert.ok(got[0].searchText.includes("block-5000"), "newest block included after named captions");
+
+  // Null edited times must not produce NaN in blocks sort; insertion order is preserved among null ties.
+  const nullRows = [
+    ["n-1", `![](${url}) first`, "P1", null],
+    ["n-2", `![](${url}) second`, "P2", null],
+    ["n-3", `![](${url}) dated`, "P3", 100],
+    ["n-4", `![](${url}) third`, "P4", null],
+  ];
+  const nullGot = collectImageBlocks(nullRows);
+  assert.deepEqual(nullGot[0].blocks.map((b) => b.uid), ["n-3", "n-1", "n-2", "n-4"]);
+});
+
+test("WO-15 S5 (MF 6): IMAGE_ONBOARD_PULL caps _refs at 500, deduplicates ancestor pulls, handles single objects/array-like/own strings, and userName falls back on empty string", () => {
+  // 1. Pattern checks: bounded _refs (500), ancestors pulled by :db/id only, own :block/string included.
+  assert.match(IMAGE_ONBOARD_PULL, /\(limit :block\/_refs 500\)/);
+  assert.ok(!IMAGE_ONBOARD_PULL.includes(":block/parents [:block/string]"), "ancestors pulled as ids, not strings");
+  assert.equal(IMAGE_ONBOARD_PARENTS_PULL, "[:db/id :block/string]");
+
+  // 2. Two-step deduplicated ancestor pull + single-object pull shapes + array-like pull_many + own-string board + null entry + empty display-name.
+  const calls = [];
+  let qCalls = 0;
+  const toArrayLike = (arr) => {
+    const obj = { length: arr.length };
+    arr.forEach((v, i) => { obj[i] = v; });
+    return obj;
+  };
+  const metaNodes = {
+    u1: {
+      ":block/uid": "u1",
+      ":create/time": 500,
+      ":create/user": { ":user/display-name": "", ":user/display-page": { ":node/title": "Ann" } },
+      ":edit/user": { ":user/display-name": "", ":user/display-page": { ":node/title": "Bo" } },
+      ":block/children": { ":db/id": 1 },
+      ":block/_refs": { ":db/id": 2 },
+    },
+  };
+  const onboardNodes = {
+    u1: {
+      ":block/uid": "u1",
+      ":block/string": "![](https://x.test/a.png)",
+      ":block/parents": { ":db/id": 10 },
+      ":block/_refs": { ":db/id": 2, ":block/string": "((u1))", ":block/parents": { ":db/id": 99 } },
+    },
+    u2: {
+      ":block/uid": "u2",
+      ":block/string": "![](https://x.test/b.png)",
+      ":block/parents": [{ ":db/id": 10 }, { ":db/id": 20 }],
+      ":block/_refs": [
+        { ":block/string": "ref 1", ":block/parents": [{ ":db/id": 10 }, { ":db/id": 20 }] },
+        { ":block/string": "ref 2", ":block/parents": [{ ":db/id": 10 }] },
+      ],
+    },
+    "u-self": {
+      ":block/uid": "u-self",
+      ":block/string": "{{[[diagram]]}} ![](https://x.test/c.png)",
+    },
+    "u-ref-self": {
+      ":block/uid": "u-ref-self",
+      ":block/string": "![](https://x.test/d.png)",
+      ":block/_refs": { ":block/string": "{{diagram}} ((u-ref-self))" },
+    },
+  };
+  const parentStrings = {
+    10: { ":db/id": 10, ":block/string": "plain page" },
+    20: { ":db/id": 20, ":block/string": "ordinary parent" },
+    99: { ":db/id": 99, ":block/string": "{{diagram}}" },
+  };
+  const host = createHost({
+    api: {
+      data: {
+        pull_many(pattern, eids) {
+          calls.push({ pattern, eids });
+          if (pattern === IMAGE_META_PULL) return toArrayLike(eids.map(([, u]) => metaNodes[u] || null));
+          if (pattern === IMAGE_ONBOARD_PULL) return toArrayLike(eids.map(([, u]) => onboardNodes[u] || null));
+          if (pattern === IMAGE_ONBOARD_PARENTS_PULL) return toArrayLike(eids.map((id) => parentStrings[id] || null));
+          return [];
+        },
+        q() { qCalls += 1; return []; },
+      },
+    },
+  });
+
+  const got = host.imageBlockDetails(["u1", "u2", "u-self", "u-ref-self", "gone"], { meta: true, onBoard: true });
+  assert.equal(qCalls, 0, "no datalog queries");
+  assert.deepEqual(got.meta.get("u1"), { created: 500, createdBy: "Ann", editedBy: "Bo", refs: 1, children: 1 });
+  assert.equal(got.meta.has("gone"), false);
+  assert.deepEqual([...got.onBoard].sort(), ["u-ref-self", "u-self", "u1"]);
+
+  // Second on-board pull_many receives deduplicated ancestor ids [10, 99, 20] once.
+  const parentPulls = calls.filter((c) => c.pattern === IMAGE_ONBOARD_PARENTS_PULL);
+  assert.equal(parentPulls.length, 1);
+  assert.deepEqual([...parentPulls[0].eids].sort((a, b) => a - b), [10, 20, 99]);
+
+  // Direct userName check on empty display-name.
+  assert.equal(userName({ ":user/display-name": "", ":user/display-page": { ":node/title": "Ann" } }), "Ann");
+  assert.equal(userName({ ":user/display-name": "Svy", ":user/display-page": { ":node/title": "Ann" } }), "Svy");
 });

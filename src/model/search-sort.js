@@ -207,7 +207,7 @@ export function createMetaCache(read, { ttl = META_TTL_MS, now = () => Date.now(
 
 export const userName = (u) => {
   if (!u || typeof u !== "object") return "";
-  const n = u[":user/display-name"] ?? u[":user/display-page"]?.[":node/title"];
+  const n = u[":user/display-name"] || u[":user/display-page"]?.[":node/title"];
   return typeof n === "string" ? n : "";
 };
 

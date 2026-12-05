@@ -330,8 +330,11 @@ const BLOCK_KIND_PATTERNS = {
 };
 const DIAGRAM_STRING = /^\s*\{\{(?:\[\[)?diagram/i;
 const DIAGRAM_FIND = new RegExp(DIAGRAM_RE);
-// A picture block is on a board when an ancestor, or an ancestor of a block that references it, is a board block.
-export const IMAGE_ONBOARD_PULL = "[:block/uid {:block/parents [:block/string]} {(limit :block/_refs nil) [{:block/parents [:block/string]}]}]";
+// A picture block is on a board when it, a referencing block, or any ancestor of either is a board block.
+// Ancestors are pulled as ids and resolved once with IMAGE_ONBOARD_PARENTS_PULL so duplicated ancestor strings are not copied per ref.
+export const IMAGE_ONBOARD_PULL =
+  "[:block/uid :block/string {:block/parents [:db/id]} {(limit :block/_refs 500) [:block/string {:block/parents [:db/id]}]}]";
+export const IMAGE_ONBOARD_PARENTS_PULL = "[:db/id :block/string]";
 // Index lookup. A `[?t ...]` binding on :block/refs scans every refs datom in the graph.
 const STATS_PULL = `[:db/id {(limit :block/_refs nil) [:db/id {:block/parents [:db/id :block/string]}]} {(limit :block/_parents nil) [:db/id {:block/refs [:db/id]}]} {:block/_page [:db/id {:block/refs [:db/id]}]}]`;
 
@@ -4645,19 +4648,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         let nodes = [];
         try {
           const eids = unique.map((u) => [":block/uid", u]);
-          nodes = (typeof data.pull_many === "function" ? data.pull_many(IMAGE_META_PULL, eids) : eids.map((e) => rawPull(IMAGE_META_PULL, e))) || [];
+          const raw = typeof data.pull_many === "function"
+            ? data.pull_many(IMAGE_META_PULL, eids)
+            : eids.map((e) => rawPull(IMAGE_META_PULL, e));
+          nodes = pullRows(raw) || [];
         } catch { nodes = []; }
         for (const node of nodes) {
           const uid = node?.[":block/uid"];
           if (typeof uid !== "string") continue;
-          const kids = node[":block/children"];
-          const backs = node[":block/_refs"];
+          const kids = listOf(node[":block/children"]);
+          const backs = listOf(node[":block/_refs"]);
           metaMap.set(uid, {
             created: Number(node[":create/time"]) || null,
             createdBy: userName(node[":create/user"]),
             editedBy: userName(node[":edit/user"]),
-            refs: Array.isArray(backs) && backs.length ? 1 : 0,
-            children: Array.isArray(kids) && kids.length ? 1 : 0,
+            refs: backs.length ? 1 : 0,
+            children: kids.length ? 1 : 0,
           });
         }
       }
@@ -4666,14 +4672,61 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         let nodes = [];
         try {
           const eids = unique.map((u) => [":block/uid", u]);
-          nodes = (typeof data.pull_many === "function" ? data.pull_many(IMAGE_ONBOARD_PULL, eids) : eids.map((e) => rawPull(IMAGE_ONBOARD_PULL, e))) || [];
+          const raw = typeof data.pull_many === "function"
+            ? data.pull_many(IMAGE_ONBOARD_PULL, eids)
+            : eids.map((e) => rawPull(IMAGE_ONBOARD_PULL, e));
+          nodes = pullRows(raw) || [];
         } catch { nodes = []; }
-        const boardAncestor = (list) => Array.isArray(list) && list.some((p) => typeof p?.[":block/string"] === "string" && DIAGRAM_FIND.test(p[":block/string"]));
+        const uniqueParentEids = new Set();
+        const pendingByUid = [];
         for (const node of nodes) {
           const uid = node?.[":block/uid"];
           if (typeof uid !== "string") continue;
-          const backs = node[":block/_refs"];
-          if (boardAncestor(node[":block/parents"]) || (Array.isArray(backs) && backs.some((r) => boardAncestor(r?.[":block/parents"])))) onBoardSet.add(uid);
+          if (isDiagramBlock(node)) { onBoardSet.add(uid); continue; }
+          const backs = listOf(node[":block/_refs"]);
+          if (backs.some(isDiagramBlock)) { onBoardSet.add(uid); continue; }
+          let inlineBoard = false;
+          const parentIds = [];
+          const collectParents = (rawParents) => {
+            for (const p of listOf(rawParents)) {
+              if (isDiagramBlock(p)) { inlineBoard = true; return; }
+              const id = refEid(p);
+              if (id != null) parentIds.push(id);
+            }
+          };
+          collectParents(node[":block/parents"]);
+          if (!inlineBoard) {
+            for (const r of backs) {
+              collectParents(r?.[":block/parents"]);
+              if (inlineBoard) break;
+            }
+          }
+          if (inlineBoard) {
+            onBoardSet.add(uid);
+          } else if (parentIds.length) {
+            for (const id of parentIds) uniqueParentEids.add(id);
+            pendingByUid.push([uid, parentIds]);
+          }
+        }
+        if (uniqueParentEids.size && pendingByUid.length) {
+          const parentEids = [...uniqueParentEids];
+          let parentNodes = [];
+          try {
+            const raw = typeof data.pull_many === "function"
+              ? data.pull_many(IMAGE_ONBOARD_PARENTS_PULL, parentEids)
+              : parentEids.map((id) => rawPull(IMAGE_ONBOARD_PARENTS_PULL, id));
+            parentNodes = pullRows(raw) || [];
+          } catch { parentNodes = []; }
+          const boardParentEids = new Set();
+          for (let i = 0; i < parentNodes.length; i += 1) {
+            const pNode = parentNodes[i];
+            if (!isDiagramBlock(pNode)) continue;
+            const id = refEid(pNode) ?? parentEids[i];
+            if (id != null) boardParentEids.add(id);
+          }
+          for (const [uid, parentIds] of pendingByUid) {
+            if (parentIds.some((id) => boardParentEids.has(id))) onBoardSet.add(uid);
+          }
         }
       }
       return { meta: metaMap, onBoard: onBoardSet };

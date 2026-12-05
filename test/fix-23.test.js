@@ -502,28 +502,27 @@ test("WO-3a Gallery: .enc tiles load via host.getFile only near viewport, max 3 
   rig.stub.dispatch(img0, "load");
   assert.ok(rig.revokedUrls.includes(initialThumbUrl), "replaced thumbnail URL revoked");
 
-  // Repaint (refresh) revokes all active object URLs and disconnects old observer.
-  const beforeRefreshCreated = rig.createdUrls.map((c) => c.url);
+  // Refresh with an unchanged picture list keeps active object URLs and observer intact.
+  const fullUrl1 = img0.src;
+  const startedBeforeRefresh = startedUrls.length;
   rig.later.refresh();
-  for (const u of beforeRefreshCreated) {
-    assert.ok(rig.revokedUrls.includes(u), `object URL ${u} revoked on repaint`);
-  }
-  assert.equal(ioInstances[0].disconnected, true);
+  assert.ok(!rig.revokedUrls.includes(fullUrl1), "active object URL survives unchanged refresh");
+  assert.equal(ioInstances[0].disconnected, false, "observer stays connected on unchanged refresh");
+  assert.equal(startedUrls.length, startedBeforeRefresh, "no re-decryption on unchanged refresh");
 
-  // Resolve remaining old-generation promises -> must NOT leak new object URLs.
-  const countAfterRefresh = rig.createdUrls.length;
+  // Close revokes every active object URL, disconnects the observer, and ignores stale in-flight reads.
+  const allCreatedBeforeClose = rig.createdUrls.map((c) => c.url);
+  rig.later.close();
+  assert.equal(ioInstances[0].disconnected, true, "observer disconnected on close");
+  for (const u of allCreatedBeforeClose) {
+    assert.ok(rig.revokedUrls.includes(u), `object URL ${u} revoked on close`);
+  }
+  const countAfterClose = rig.createdUrls.length;
   for (const [k, res] of pending) {
     if (k !== u1) res({ size: 400, type: "image/png" });
   }
   await flushMicrotasks();
-  assert.equal(rig.createdUrls.length, countAfterRefresh, "stale reads after repaint create no object URLs");
-
-  // Close revokes every object URL created during the current paint.
-  const allCreated = rig.createdUrls.map((c) => c.url);
-  rig.later.close();
-  for (const u of allCreated) {
-    assert.ok(rig.revokedUrls.includes(u), `object URL ${u} revoked on close`);
-  }
+  assert.equal(rig.createdUrls.length, countAfterClose, "stale reads after close create no object URLs");
 });
 
 test("WO-3a Gallery: click opens Quick Look (preserves scroll on close), Enter opens Quick Look, dblclick closes and goes to card, Escape respects Quick Look, failed tile removed", (t) => {
@@ -642,4 +641,92 @@ test("WO-3a Gallery: empty state, removing last failed tile shows empty state, d
   const laterZ = Number(/\.pxd-root \.pxd-later,[^}]*z-index:\s*(\d+)/.exec(overlaysCss)?.[1] || 0);
   assert.ok(qlZ > laterZ, `Quick Look z-index (${qlZ}) must sit above Gallery (${laterZ})`);
   assert.match(focusCss, /\.pxd-root \.pxd-later__tile:focus-visible/);
+});
+
+test("WO-16a #7: Gallery refresh with unchanged list keeps DOM, focus, pending click and .enc blob URLs; list diff keeps surviving tiles", async (t) => {
+  const encUrl1 = "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fkeep1.enc?alt=media";
+  const encUrl2 = "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fdrop2.enc?alt=media";
+  const encUrl3 = "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2Fg%2Fadd3.enc?alt=media";
+  const makeBoard = (children) => buildBoard(blk("bg7", "{{[[diagram]]:Enc}}", plexus({ v: 2 }), children));
+
+  const b1 = makeBoard([
+    blk("e1", `![Keep one](${encUrl1})`, plexus({ x: 0, y: 0, w: 200, h: 200 })),
+    blk("e2", `![Drop two](${encUrl2})`, plexus({ x: 240, y: 0, w: 200, h: 200 })),
+    blk("txt1", "Unrelated note", plexus({ x: 500, y: 0, w: 200, h: 100 })),
+  ]);
+
+  const getFileCalls = [];
+  const opened = [];
+  const host = {
+    getFile: async (url) => {
+      getFileCalls.push(url);
+      return { size: 300, type: "image/png", url };
+    },
+  };
+
+  const rig = makeGalleryRig(b1, {
+    host,
+    IntersectionObserver: null,
+    onOpenCard: (uid) => opened.push(uid),
+    clickDelayMs: 200,
+  });
+  t.after(() => { rig.later.dispose(); rig.restore(); });
+
+  rig.later.open("gallery");
+  await flushMicrotasks();
+  assert.deepEqual(getFileCalls, [encUrl1, encUrl2], "initial open decrypts both .enc tiles once");
+
+  const tile0Before = rig.root.querySelector('[data-uid="e1"]');
+  const tile1Before = rig.root.querySelector('[data-uid="e2"]');
+  assert.ok(tile0Before && tile1Before);
+  const url0Before = tile0Before.querySelector("img").src;
+  const url1Before = tile1Before.querySelector("img").src;
+  assert.ok(url0Before.startsWith("blob:gal-"));
+  assert.ok(url1Before.startsWith("blob:gal-"));
+
+  // Focus tile 0, start a real single-click (200 ms timer), then fire an unrelated board change (and alt rename).
+  tile0Before.focus();
+  rig.stub.dispatch(tile0Before, "click", { detail: 1 });
+  const b1Renamed = makeBoard([
+    blk("e1", `![Keep one renamed](${encUrl1})`, plexus({ x: 0, y: 0, w: 200, h: 200 })),
+    blk("e2", `![Drop two](${encUrl2})`, plexus({ x: 240, y: 0, w: 200, h: 200 })),
+    blk("txt1", "Unrelated note edited", plexus({ x: 500, y: 40, w: 200, h: 100 })),
+  ]);
+  rig.setBoard(b1Renamed);
+  rig.later.refresh();
+  await flushMicrotasks();
+
+  assert.ok(rig.root.querySelector('[data-uid="e1"]') === tile0Before, "tile DOM node survives unchanged refresh");
+  assert.ok(rig.stub.document.activeElement === tile0Before, "focus survives unchanged refresh");
+  assert.equal(rig.revokedUrls.length, 0, "no blob URL revoked on unchanged refresh");
+  assert.deepEqual(getFileCalls, [encUrl1, encUrl2], "no tile re-decrypted on unchanged refresh");
+  assert.equal(tile0Before.getAttribute("title"), "Keep one renamed", "title updates in place");
+  assert.equal(tile0Before.querySelector("img").getAttribute("alt"), "Keep one renamed", "alt updates in place");
+
+  // Pending 200 ms click survived the refresh and fires now.
+  rig.stub.flushTimers();
+  assert.deepEqual(opened, ["e1"], "pending single click survives unchanged refresh");
+
+  // Now change the picture list: remove e2, keep e1, add e3.
+  const b2 = makeBoard([
+    blk("e1", `![Keep one renamed](${encUrl1})`, plexus({ x: 0, y: 0, w: 200, h: 200 })),
+    blk("e3", `![Added three](${encUrl3})`, plexus({ x: 240, y: 0, w: 200, h: 200 })),
+  ]);
+  rig.setBoard(b2);
+  rig.later.refresh();
+  await flushMicrotasks();
+
+  assert.ok(rig.root.querySelector('[data-uid="e1"]') === tile0Before, "surviving tile DOM node kept on list diff");
+  assert.ok(rig.stub.document.activeElement === tile0Before, "focus on surviving tile kept on list diff");
+  assert.equal(rig.root.querySelector('[data-uid="e2"]'), null, "removed tile is gone");
+  assert.ok(rig.root.querySelector('[data-uid="e3"]'), "added tile is mounted");
+  assert.ok(!rig.revokedUrls.includes(url0Before), "surviving tile blob URL not revoked");
+  assert.ok(rig.revokedUrls.includes(url1Before), "removed tile blob URL is revoked");
+  assert.deepEqual(getFileCalls, [encUrl1, encUrl2, encUrl3], "only the newly added tile is decrypted");
+
+  rig.later.close();
+  assert.ok(rig.revokedUrls.includes(url0Before), "close revokes surviving tile blob URL");
+  assert.equal(rig.stub.listenerCount() > 0, true);
+  rig.later.dispose();
+  assert.equal(rig.stub.listenerCount(), 0, "dispose leaves zero leaked listeners");
 });

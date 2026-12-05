@@ -9,6 +9,8 @@ import {
   NATIVE_SWATCHES, hexColor, shadeHex, styleColor, normalizeSectionDefaults, cssColor,
   DEFAULT_BOARD_CARD, UNTITLED_BOARD, boardString, isUntitledBoard, setBoardTitle, withBoardMarker,
 } from "../src/model/schema.js";
+import { noteLikeText, pictureOf } from "../src/model/board-pictures.js";
+import { extractBlockImages } from "../src/model/library.js";
 
 test("plainKeys strips one leading colon at every depth and keeps values", () => {
   const out = plainKeys({ ":plexus": { ":x": -1.5, ":list": [{ ":a": 1 }, 2], ":flag": true, "::odd": 1 }, ":n": null });
@@ -313,4 +315,87 @@ test("dailyPageTitle uses English month names and ordinal suffixes", () => {
   assert.equal(t(2026, 9, 29), "September 29th, 2026");
   assert.equal(t(2026, 1, 31), "January 31st, 2026");
   assert.equal(t(2026, 12, 23), "December 23rd, 2026");
+});
+
+test("WO-16b S4 (MF9): lone-picture detection in schema.js and board-pictures.js matches library.js without backtracking", () => {
+  const mdImages = [
+    ["plain image", "![Cell](https://x.test/cell.png)", "https://x.test/cell.png", true],
+    ["balanced parens in URL", "![](https://upload.wikimedia.org/wikipedia/commons/1/1a/Cell_(biology).png)", "https://upload.wikimedia.org/wikipedia/commons/1/1a/Cell_(biology).png", true],
+    ["multiple balanced parens in URL", "![Cell](https://x.test/a_(1)_(2).png)", "https://x.test/a_(1)_(2).png", true],
+    ["[[page]] in alt text", "![[[Cell]]](https://x.test/cell.png)", "https://x.test/cell.png", true],
+    ["text around [[page]] in alt", "![See [[Cell]] diagram](https://x.test/cell.png)", "https://x.test/cell.png", true],
+    ["single brackets in alt text", "![[fig 1]](https://x.test/fig1.png)", "https://x.test/fig1.png", true],
+    ["double-quoted title", '![Cell](https://x.test/cell.png "Cell diagram")', "https://x.test/cell.png", true],
+    ["single-quoted title", "![Cell](https://x.test/cell.png 'Cell diagram')", "https://x.test/cell.png", true],
+    ["combined [[page]], parens, title", '![[[Cell]] [a]](https://x.test/Cell_(biology).png "Bio")', "https://x.test/Cell_(biology).png", true],
+    ["unbalanced paren in URL", "![Cell](https://x.test/Cell_(biology.png)", null, false],
+    ["extra trailing text", "![Cell](https://x.test/cell.png) caption", null, false],
+    ["two images", "![A](https://x.test/a.png) ![B](https://x.test/b.png)", null, false],
+    ["empty URL", "![]()", null, false],
+  ];
+
+  for (const [label, str, expectedUrl, expectImage] of mdImages) {
+    const lib = extractBlockImages(str);
+    const cls = classifyString(str);
+    const pic = pictureOf({ uid: "c1", type: "card", kind: cls.kind, string: str });
+    if (expectImage) {
+      assert.equal(lib.length, 1, `library.js accepts ${label}`);
+      assert.equal(lib[0].url, expectedUrl, `library.js url for ${label}`);
+      assert.equal(cls.kind, "image", `classifyString accepts ${label}`);
+      assert.ok(pic, `pictureOf accepts ${label}`);
+      assert.equal(pic.url, expectedUrl, `pictureOf url for ${label}`);
+    } else {
+      assert.notEqual(cls.kind, "image", `classifyString rejects ${label}`);
+      assert.equal(pic, null, `pictureOf rejects ${label}`);
+    }
+  }
+
+  const mdLinks = [
+    ["link with balanced parens", "[Cell](https://upload.wikimedia.org/wikipedia/commons/1/1a/Cell_(biology).png)", "https://upload.wikimedia.org/wikipedia/commons/1/1a/Cell_(biology).png", true],
+    ["link with [[page]] label", "[[[Cell]]](https://x.test/cell.png)", "https://x.test/cell.png", true],
+    ["link with [fig 1] label and title", '[[fig 1]](https://x.test/fig1.png "Figure 1")', "https://x.test/fig1.png", true],
+    ["link with extra text", "[Cell](https://x.test/cell.png) note", null, false],
+  ];
+
+  for (const [label, str, expectedUrl, expectPic] of mdLinks) {
+    const lib = extractBlockImages(str);
+    const pic = pictureOf({ uid: "c1", type: "card", kind: "note", string: str });
+    if (expectPic) {
+      assert.equal(lib.length, 1, `library.js accepts ${label}`);
+      assert.equal(lib[0].url, expectedUrl, `library.js url for ${label}`);
+      assert.ok(pic, `pictureOf accepts ${label}`);
+      assert.equal(pic.url, expectedUrl, `pictureOf url for ${label}`);
+    } else {
+      assert.equal(pic, null, `pictureOf rejects ${label}`);
+    }
+  }
+
+  // Adversarial 8,000-character unclosed inputs must return well under 1 second.
+  const hostile = [
+    `![${"a".repeat(8000)}`,
+    `![${"[a".repeat(4000)}`,
+    `![${"[a]".repeat(3000)}`,
+    `![a](${"(a".repeat(4000)}`,
+    `[${"[a]".repeat(3000)}`,
+  ];
+  for (const bad of hostile) {
+    const t0 = performance.now();
+    assert.equal(classifyString(bad).kind, "note");
+    assert.equal(pictureOf({ uid: "c1", type: "card", kind: "note", string: bad }), null);
+    assert.ok(performance.now() - t0 < 1000, "adversarial 8,000-char input returned in under 1s");
+  }
+});
+
+test("WO-16b S4 (SF5): pictureOf and noteLikeText reject non-card types, and noteLikeText rejects caption table cards", () => {
+  const textWithPic = { uid: "t1", type: "text", kind: "note", string: "https://x.test/photo.png" };
+  const textWithMdPic = { uid: "t2", type: "text", kind: "image", string: "![Photo](https://x.test/photo.png)" };
+  const textNote = { uid: "t3", type: "text", kind: "note", string: "Sticky note about cells" };
+  const captionTable = { uid: "c-tbl", type: "card", kind: "note", string: "Quarterly revenue table", tableUid: "tbl-child-1" };
+  const normalCard = { uid: "c-ok", type: "card", kind: "note", string: "Notes about mitochondria" };
+
+  assert.equal(pictureOf(textWithPic), null, "pictureOf rejects type: 'text' bare URL");
+  assert.equal(pictureOf(textWithMdPic), null, "pictureOf rejects type: 'text' markdown image");
+  assert.equal(noteLikeText(textNote), null, "noteLikeText rejects type: 'text'");
+  assert.equal(noteLikeText(captionTable), null, "noteLikeText rejects caption table card (tableUid)");
+  assert.ok(noteLikeText(normalCard), "noteLikeText still accepts ordinary note card");
 });

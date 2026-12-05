@@ -349,6 +349,8 @@ function isSingleWikiRef(s) {
   return depth === 0;
 }
 
+const LONE_MD_IMG_RE = /^!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)$/;
+
 export function classifyString(s) {
   const t = String(s ?? "").trim();
   if (isSingleWikiRef(t)) return { kind: "page", title: t.slice(2, -2) };
@@ -359,7 +361,7 @@ export function classifyString(s) {
   if (block) return { kind: "block", refUid: block[1] };
   if (/^\{\{(\[\[)?diagram/i.test(t)) return { kind: "board" };
   if (/^\{\{\s*(?:\[\[pdf\]\]|pdf)\s*:/.test(t)) return { kind: "pdf" };
-  if (/^!\[[^\]]*\]\([^)]*\)$/.test(t)) return { kind: "image" };
+  if (LONE_MD_IMG_RE.test(t)) return { kind: "image" };
   if (isContainerString(t)) return { kind: "regions" };
   if (parseRegion(t)) return { kind: "region" };
   return { kind: "note" };

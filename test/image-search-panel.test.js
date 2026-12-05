@@ -1806,3 +1806,122 @@ test("WO-14 S6 (SF2 + SF3a + SF3b): picture snippet strips text:/-word, swatch c
   assert.equal(imgCalls.at(-1).pages, "3-8");
   assert.equal(f.root.querySelectorAll(".pxd-panel__row--part").length, 2, "renders part and figure rows for pages 3-8");
 });
+
+test("WO-14 S8: picture pagination (word, meaning, filter browse, Like:) adds 40 per Show more, keeps grid & scroll, preserves size on refresh, resets on new query/filter/Like", async (t) => {
+  const realTimers = {
+    later: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+    frame: (fn) => { const id = setTimeout(fn, 0); return () => clearTimeout(id); },
+  };
+  const all95 = Array.from({ length: 95 }, (_, i) => ({
+    ...IMG,
+    key: `u-${i}`,
+    uid: `u-${i}`,
+    url: `https://p8.test/${i}.png`,
+    string: `![Pic ${i}](https://p8.test/${i}.png)`,
+    name: `Pic ${i}`,
+  }));
+  const limitsSeen = [];
+  let mode = "literal";
+  const f = setup({
+    types: ["image"],
+    timers: realTimers,
+    host: {
+      librarySearch: () => ({ rows: [], queries: [] }),
+      filterBrowse: () => ({ rows: [], queries: [] }),
+    },
+    on: {
+      searchImages: async (query, limit) => {
+        limitsSeen.push({ query, limit });
+        if (query.like) {
+          const slice = all95.slice(0, limit);
+          return { similar: true, order: slice, images: slice, figures: [], more: all95.length > limit };
+        }
+        if (mode === "meaning") {
+          const slice = all95.slice(0, limit);
+          return { images: [], figures: [], meaning: Promise.resolve({ rows: slice, more: all95.length > limit }) };
+        }
+        const slice = all95.slice(0, limit);
+        return { images: slice, figures: [], more: all95.length > limit };
+      },
+    },
+  });
+  t.after(f.restore);
+  f.panel.open("search");
+  const results = q(f.root, ".pxd-panel__list");
+
+  // 1. Word search: 40 -> click Show more -> 80 -> click Show more -> 95 (button gone), scroll preserved, grid kept.
+  await search(f, "pic");
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true);
+  let moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders after 40th picture");
+  assert.equal(moreBtn.classList.contains("pxd-panel__row--image"), false, "Show more is not a tile");
+  results.scrollTop = 650;
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+  assert.equal(results.scrollTop, 650, "Show more click preserves scrollTop");
+  assert.equal(results.classList.contains("pxd-panel__list--grid"), true);
+
+  // Refresh keeps expanded size (80, not back to 40).
+  f.panel.refreshSearch("pictures");
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(limitsSeen.at(-1).limit, 80, "refresh keeps expanded browseLimit");
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+
+  // Second Show more loads remaining 15 -> 95 total, Show more disappears.
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn);
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 95);
+  assert.equal(results.querySelector(".pxd-panel__show-more"), null, "Show more hidden when no more rows");
+
+  // New query resets limit back to 40.
+  await search(f, "other");
+  assert.equal(limitsSeen.at(-1).limit, 40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+
+  // 2. Meaning search: Show more loads 80 and preserves scrollTop.
+  mode = "meaning";
+  await search(f, "forest");
+  await tick(20);
+  assert.equal(results.querySelectorAll('[data-img-sem="1"]').length, 40);
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders for meaning search > 40");
+  results.scrollTop = 420;
+  f.stub.dispatch(moreBtn, "click");
+  await tick(30);
+  assert.equal(results.querySelectorAll('[data-img-sem="1"]').length, 80);
+  assert.equal(results.scrollTop, 420, "meaning Show more preserves scrollTop");
+
+  // 3. Filter browse: Show more loads 80, filter change resets to 40.
+  mode = "literal";
+  const orphanBox = q(f.root, ".pxd-panel__orphan-box");
+  orphanBox.checked = true;
+  await search(f, "");
+  assert.equal(limitsSeen.at(-1).limit, 40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders for picture filter browse");
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+  orphanBox.checked = false;
+
+  // 4. Like: list: Show more loads 80 and preserves scrollTop; new Like: resets to 40.
+  f.panel.moreLike({ key: "src-1", name: "Source 1" });
+  await tick(20);
+  assert.equal(limitsSeen.at(-1).limit, 40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "Show more renders for Like: list > 40");
+  results.scrollTop = 310;
+  f.stub.dispatch(moreBtn, "click");
+  await tick(20);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 80);
+  assert.equal(results.scrollTop, 310, "Like: Show more preserves scrollTop");
+  f.panel.moreLike({ key: "src-2", name: "Source 2" });
+  await tick(20);
+  assert.equal(limitsSeen.at(-1).limit, 40, "new Like: resets limit to 40");
+});

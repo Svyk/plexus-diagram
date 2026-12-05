@@ -2400,3 +2400,56 @@ test("WO-14 S7 (#3 + #4): More like this waits for source vector inside 3s when 
   assert.ok(start > 0);
   assert.match(bvSrc.slice(start, start + 220), /\bgraph\b/);
 });
+
+test("WO-14 S8: end-to-end picture pagination beyond 40 works for colour search and Like: in board-view", async (t) => {
+  const idb = fakeIDB();
+  const redPal = colorPalette(solidRgba(220, 20, 20));
+  const imgDb = makeDb();
+  imgDb.version = 1;
+  imgDb.createObjectStore(STORE_IMAGE_INDEX);
+  const idx = imgDb.stores.get(STORE_IMAGE_INDEX);
+  const list = [];
+  for (let i = 0; i < 55; i += 1) {
+    const url = `https://s8.test/r-${i}.png`;
+    list.push({ uid: `u-${i}`, url, string: `![Red ${i}](${url})`, name: `Red ${i}`, pageTitle: "P", edited: 5000 - i, count: 1 });
+    idx.set(url, { palette: redPal, w: 300, h: 200, at: 1, v: IMAGE_INDEX_V });
+  }
+  idb.dbs.set(IMAGE_DB, imgDb);
+
+  const f = makeBoardFixture({
+    idb,
+    settings: { "image-vectors": false },
+    hostOverrides: { listImageBlocks: () => list },
+  });
+  t.after(() => f.restore());
+  f.openSearch();
+  const hideAll = f.view.root.querySelector(".pxd-panel__type-none");
+  if (hideAll) f.click(hideAll);
+  const imgBox = [...f.view.root.querySelectorAll(".pxd-panel__type-box")].find((b) => b.dataset.type === "image");
+  imgBox.checked = true;
+  f.dom.dispatch(imgBox, "change");
+
+  // Colour search "red": 40 + Show more -> 55 + no Show more.
+  f.typeQuery("red");
+  await tick(FILTER_DEBOUNCE_MS + 60);
+  const results = f.view.root.querySelector(".pxd-panel__list");
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  const moreBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreBtn, "colour search shows Show more past 40");
+  f.click(moreBtn);
+  await tick(40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 55);
+  assert.equal(results.querySelector(".pxd-panel__show-more"), null);
+
+  // Like: from first picture -> 40 + Show more -> 54 (excluding source) + no Show more.
+  const likeBtn = results.querySelector(".pxd-panel__row-like");
+  f.click(likeBtn);
+  await tick(60);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 40);
+  const moreLikeBtn = results.querySelector(".pxd-panel__show-more");
+  assert.ok(moreLikeBtn, "Like: shows Show more past 40");
+  f.click(moreLikeBtn);
+  await tick(40);
+  assert.equal(results.querySelectorAll(".pxd-panel__row--image").length, 54);
+  assert.equal(results.querySelector(".pxd-panel__show-more"), null);
+});

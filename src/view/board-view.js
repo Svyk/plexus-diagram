@@ -8676,6 +8676,7 @@ function buildBoardView(onFail, {
     } else if (!preparedImg?.feed?.length && !preparedFig?.feed?.length) {
       reportIndexStatus(index.status());
     }
+    const cap = Math.max(1, Math.floor(Number(limit) || 40));
     if (like) {
       const signal = opts?.signal || null;
       const excludeList = text ? splitImageQuery(text).exclude : [];
@@ -8707,7 +8708,7 @@ function buildBoardView(onFail, {
           likeCandidates,
           index.records,
           null,
-          limit,
+          cap + 1,
           {
             vectors: vStore,
             queryVector: qVec,
@@ -8716,12 +8717,15 @@ function buildBoardView(onFail, {
             ...(pages ? { pages } : {}),
           },
         );
-        const order = await attachFigureThumbs(found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
+        const hasMore = found.rows.length > cap;
+        const pageRows = hasMore ? found.rows.slice(0, cap) : found.rows;
+        const order = await attachFigureThumbs(pageRows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
         if (signal?.aborted || disposed || !imageVectorsOn()) {
           return { similar: true, order: [], images: [], figures: [] };
         }
         return {
           similar: found.ok,
+          ...(hasMore ? { more: true } : {}),
           order,
           images: order.filter((r) => r.kind !== "figure"),
           figures: order.filter((r) => r.kind === "figure"),
@@ -8793,26 +8797,35 @@ function buildBoardView(onFail, {
         likeCandidates,
         index.records,
         sourceKeys.length === 1 ? sourceKeys[0] : sourceKeys,
-        limit,
+        cap + 1,
         {
           ...(vStore ? { vectors: vStore } : {}),
           ...(excludeList.length ? { exclude: excludeList } : {}),
           ...(pages ? { pages } : {}),
         },
       );
-      const order = await attachFigureThumbs(found.rows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
+      const hasMore = found.rows.length > cap;
+      const pageRows = hasMore ? found.rows.slice(0, cap) : found.rows;
+      const order = await attachFigureThumbs(pageRows.map((r) => (r.kind === "figure" ? r : { ...r, kind: "image" })), signal);
       if (signal?.aborted || disposed) return { images: [], figures: [] };
       return {
         similar: found.ok,
         ...(found.failed ? { similarFailed: true } : {}),
+        ...(hasMore ? { more: true } : {}),
         order,
         images: order.filter((r) => r.kind !== "figure"),
         figures: order.filter((r) => r.kind === "figure"),
       };
     }
     const signal = opts?.signal || null;
-    const litImages = searchImages(imgItems, index.records, { text }, limit);
-    const litFigures = await attachFigureThumbs(searchImages(figItems, index.records, { text, pages }, limit), signal);
+    const rawLitImages = searchImages(imgItems, index.records, { text }, cap + 1);
+    const rawLitFigures = searchImages(figItems, index.records, { text, pages }, cap + 1);
+    const moreLit = rawLitImages.length > cap || rawLitFigures.length > cap;
+    const litImages = rawLitImages.length > cap ? rawLitImages.slice(0, cap) : rawLitImages;
+    const litFigures = await attachFigureThumbs(
+      rawLitFigures.length > cap ? rawLitFigures.slice(0, cap) : rawLitFigures,
+      signal,
+    );
     if (signal?.aborted || disposed) return { images: [], figures: [] };
     let meaning = null;
     maybeExpireTextUnavailable();
@@ -8830,20 +8843,23 @@ function buildBoardView(onFail, {
           ? await getNeutralVector(engine, vStore.modelKey || clipModelInfo()?.key || "", vStore.dim || 512, signal)
           : null;
         if (signal?.aborted || disposed || !imageVectorsOn()) return [];
-        const rows = searchImagesByMeaning(
+        const rawRows = searchImagesByMeaning(
           allCandidates,
           index.records,
           { text, pages, queryVector: qVec, neutralVector, vectors: vStore, excludeKeys },
-          limit,
+          cap + 1,
         );
+        const moreMeaning = rawRows.length > cap;
+        const rows = moreMeaning ? rawRows.slice(0, cap) : rawRows;
         const withThumbs = await attachFigureThumbs(rows, signal);
         if (signal?.aborted || disposed || !imageVectorsOn()) return [];
-        return withThumbs;
+        return moreMeaning ? { rows: withThumbs, more: true } : withThumbs;
       })();
     }
     return {
       images: litImages,
       figures: litFigures,
+      ...(moreLit ? { more: true } : {}),
       ...(meaning ? { meaning } : {}),
     };
   };

@@ -625,6 +625,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const rowKeys = new WeakMap();
   let shownLiteralKeys = null;
   let shownImgSemKeys = [];
+  let shownImgSemMore = false;
   let shownRoamSemKeys = [];
   const sameKeys = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((k, i) => k === b[i]);
   const cardRowKey = (r) => `card:${r?.kind || ""}:${r?.string || ""}:${r?.url || ""}`;
@@ -673,6 +674,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const clearResults = () => {
     shownLiteralKeys = null;
     shownImgSemKeys = [];
+    shownImgSemMore = false;
     shownRoamSemKeys = [];
     grid?.clear();
     releaseContainerThumbs(results);
@@ -1153,7 +1155,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const imgAc = typeof AbortController === "function" ? new AbortController() : null;
     imgMeaningAbort = imgAc;
     let found = null;
-    try { found = await Promise.resolve(on.searchImages(imgQuery, LIMIT, imgAc ? { signal: imgAc.signal } : undefined)); } catch { found = null; }
+    try { found = await Promise.resolve(on.searchImages(imgQuery, browseLimit, imgAc ? { signal: imgAc.signal } : undefined)); } catch { found = null; }
     if (id !== queryId || !like) return;
     clearResults();
     if (found?.similar === false) {
@@ -1170,6 +1172,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const order = Array.isArray(found?.order) ? found.order : null;
     if (order) order.forEach((item) => draw(item, item.kind === "figure"));
     else { images.forEach((i) => draw(i, false)); figures.forEach((f) => draw(f, true)); }
+    showMoreRow({ more: found?.more === true });
   };
   const startLike = (key, name) => {
     if (related) { related = null; paintRelated(); }
@@ -1301,6 +1304,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const paintImageMeaning = (id, items, needle, literalKeys, hadImgGroup, { refresh = false, restore = null } = {}) => {
     if (id !== queryId || panel.style.display === "none" || tab !== "search") return;
     const list = Array.isArray(items) ? items : (Array.isArray(items?.rows) ? items.rows : []);
+    const wantMore = Boolean(!Array.isArray(items) && items?.more === true);
     const seen = new Set(literalKeys || []);
     const fresh = [];
     for (const item of list) {
@@ -1311,14 +1315,37 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     const nextKeys = fresh.map(imgSemRowKey);
     const nextIds = fresh.map(imgSemRowId);
-    if (refresh && sameKeys(shownImgSemKeys, nextKeys)) return;
+    const syncMeaningMore = () => {
+      if (wantMore) {
+        if (!results.querySelector(".pxd-panel__show-more")) {
+          showMoreRow({ more: true, imgMore: true, before: results.querySelector(".pxd-panel__sem-head") });
+        } else if (pendingScroll != null) {
+          results.scrollTop = pendingScroll;
+          pendingScroll = null;
+        }
+      } else {
+        for (const btn of [...results.querySelectorAll('.pxd-panel__show-more[data-img-more="1"]')]) btn.remove();
+        if (pendingScroll != null) {
+          results.scrollTop = pendingScroll;
+          pendingScroll = null;
+        }
+      }
+      shownImgSemMore = wantMore;
+    };
+    if (refresh && sameKeys(shownImgSemKeys, nextKeys) && shownImgSemMore === wantMore) {
+      if (pendingScroll != null) { results.scrollTop = pendingScroll; pendingScroll = null; }
+      return;
+    }
     const liveScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
     const prevScroll = restore && Number(restore.scroll) > liveScroll ? Number(restore.scroll) : liveScroll;
     const liveActiveKey = refresh && activeRow && results.contains?.(activeRow) ? (rowKeys.get(activeRow) || "") : "";
     const prevActiveKey = liveActiveKey || (restore && !activeRow ? (restore.activeKey || "") : "");
     const oldSem = [...results.querySelectorAll('[data-img-sem="1"]')];
     if (!fresh.length) {
-      if (!oldSem.length) return;
+      if (!oldSem.length) {
+        syncMeaningMore();
+        return;
+      }
       for (const n of oldSem) removeResultNode(n);
       const remainingImages = [...results.querySelectorAll(".pxd-panel__row--image")];
       if (!remainingImages.length) {
@@ -1329,6 +1356,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const nonSemRows = [...results.querySelectorAll(".pxd-panel__row")].filter((n) => !(n.dataset?.imgSem || n.getAttribute?.("data-img-sem")));
       if (!nonSemRows.length) el("div", "pxd-panel__empty", results, "No matches");
       shownImgSemKeys = [];
+      syncMeaningMore();
       if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
       return;
     }
@@ -1349,6 +1377,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         place(node);
       }
       shownImgSemKeys = nextKeys;
+      syncMeaningMore();
       restoreScrollAndActive(prevScroll, prevActiveKey);
       if (restore) {
         if (activeRow && prevActiveKey && rowKeys.get(activeRow) === prevActiveKey) restore.activeKey = "";
@@ -1375,6 +1404,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       n.remove();
     }
     shownImgSemKeys = nextKeys;
+    syncMeaningMore();
     if (refresh) {
       restoreScrollAndActive(prevScroll, prevActiveKey);
       if (restore) {
@@ -1428,10 +1458,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let browseLimit = LIMIT;
   let pendingScroll = null;
   const showMoreRow = (pack) => {
-    if (pendingScroll != null) { results.scrollTop = pendingScroll; pendingScroll = null; }
+    const keepPending = pack?.keepPendingScroll === true;
+    if (pendingScroll != null && !keepPending) { results.scrollTop = pendingScroll; pendingScroll = null; }
     if (pack?.more !== true) return;
     const b = el("button", "pxd-btn pxd-panel__show-more", results, "Show more");
     b.type = "button";
+    if (pack.imgMore) {
+      b.dataset.imgMore = "1";
+      b.setAttribute("data-img-more", "1");
+    }
+    if (pack.before && pack.before.parentNode === results) results.insertBefore(b, pack.before);
     listenRow(b, "click", (event) => {
       event.stopPropagation();
       browseLimit += LIMIT;
@@ -1450,7 +1486,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     semTimer = null;
     try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
     imgMeaningAbort = null;
-    if ((!quiet && !refresh) || like || related) clearResults();
+    if ((!quiet && !refresh) || (like && !more) || related) clearResults();
     if (like) { await runSimilar(id); return; }
     if (related) { await runRelated(id); return; }
     if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
@@ -1576,7 +1612,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const imgQuery = buildImageQuery({ text: needle, images: runImg, figures: runFig, pages: filter.pages }, normFilter, metaFilter, filter);
       const imgAc = typeof AbortController === "function" ? new AbortController() : null;
       imgMeaningAbort = imgAc;
-      try { found = (await Promise.resolve(on.searchImages(imgQuery, LIMIT, imgAc ? { signal: imgAc.signal } : undefined))) || found; } catch { /* keep none */ }
+      try { found = (await Promise.resolve(on.searchImages(imgQuery, browseLimit, imgAc ? { signal: imgAc.signal } : undefined))) || found; } catch { /* keep none */ }
       if (id !== queryId) return;
     }
     const covered = new Set();
@@ -1604,6 +1640,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     images.forEach((img) => { if (img?.key || img?.url) literalImgKeys.add(img.key || img.url); });
     figureParts.forEach((part) => { if (part?.key || part?.blockId) literalImgKeys.add(part.key || part.blockId); });
     figures.forEach((part) => { if (part?.key || part?.blockId) literalImgKeys.add(part.key || part.blockId); });
+    const hasMore = pack?.more === true || found?.more === true;
     const nextLiteralKeys = [
       ...rows.map(cardRowKey),
       ...textParts.map(partRowKey),
@@ -1611,7 +1648,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       ...images.map(imgRowKey),
       ...figureParts.map(figRowKey),
       ...figures.map(figRowKey),
-      ...(pack?.more === true ? ["__more__"] : []),
+      ...(hasMore ? ["__more__"] : []),
     ];
     const partNeedle = otherNeedle || needle;
     const figNeedle = [...parsedQuery.words, ...parsedQuery.textOnly].join(" ") || needle;
@@ -1640,6 +1677,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       activeRow = null;
     } else {
       shownImgSemKeys = [];
+      shownImgSemMore = false;
       shownRoamSemKeys = [];
     }
     const anyHit = rows.length || textParts.length || pdfHits.length || images.length || figureParts.length || figures.length;
@@ -1672,7 +1710,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       }
     }
     shownLiteralKeys = nextLiteralKeys;
-    showMoreRow(pack);
+    const waitMeaningScroll = Boolean(pendingScroll != null && !anyHit && found?.meaning && typeof found.meaning.then === "function");
+    showMoreRow({ more: hasMore, keepPendingScroll: waitMeaningScroll });
     let pendingRestore = null;
     if (refresh) {
       restoreScrollAndActive(prevScroll, prevActiveKey);
@@ -1726,8 +1765,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (id !== queryId) return;
     let images = [];
     let figures = [];
+    let found = null;
     if (useImageSearch || runFig) {
-      let found = null;
       const imgAc = typeof AbortController === "function" ? new AbortController() : null;
       imgMeaningAbort = imgAc;
       try {
@@ -1736,7 +1775,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
           images: useImageSearch,
           figures: runFig,
           pages: filter.pages,
-        }, normFilter, metaFilter, filter), LIMIT, imgAc ? { signal: imgAc.signal } : undefined));
+        }, normFilter, metaFilter, filter), browseLimit, imgAc ? { signal: imgAc.signal } : undefined));
       } catch { found = null; }
       if (id !== queryId) return;
       images = Array.isArray(found?.images) ? found.images : [];
@@ -1747,11 +1786,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     results.dataset.queryLog = log;
     results.setAttribute("data-query-log", log);
     const rows = Array.isArray(pack?.rows) ? pack.rows : [];
+    const hasMore = pack?.more === true || Boolean(found?.more === true);
     const nextLiteralKeys = [
       ...rows.map(cardRowKey),
       ...images.map(imgRowKey),
       ...figures.map(figRowKey),
-      ...(pack?.more === true ? ["__more__"] : []),
+      ...(hasMore ? ["__more__"] : []),
     ];
     if (refresh && sameKeys(shownLiteralKeys, nextLiteralKeys)) return;
     const prevScroll = refresh ? (Number(results.scrollTop) || 0) : 0;
@@ -1788,7 +1828,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       }
     }
     shownLiteralKeys = nextLiteralKeys;
-    showMoreRow(pack);
+    showMoreRow({ more: hasMore });
     if (refresh) restoreScrollAndActive(prevScroll, prevActiveKey);
     results.dataset.browse = "filter";
     results.setAttribute("data-browse", "filter");

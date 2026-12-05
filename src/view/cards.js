@@ -48,6 +48,8 @@ import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from 
 import { blockUidFromNode } from "./editor-keys.js";
 import { quietTextarea } from "./quiet-textarea.js";
 import { CARD_REFS_MAX } from "../model/card-refs.js";
+import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
+import { isPlainRowString } from "../model/plain-row.js";
 import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LEAVE_MS, peekAllowed } from "../model/card-children.js";
 
 const SIDES = ["top", "right", "bottom", "left"];
@@ -739,6 +741,18 @@ export function createItemRenderer({
     }
     return parseSpeedFlags(speedSettings);
   };
+  // WS1 flags (boardPreviewCanvas, fastPageRows) default on. Until settings.js lists a name, parseSpeedFlags drops it,
+  // so the raw settings value is read for an explicit false.
+  const flagOff = (name) => {
+    let flags = null;
+    try { flags = speedOf(); } catch { flags = null; }
+    if (flags && Object.prototype.hasOwnProperty.call(flags, name)) return flags[name] === false;
+    let raw = speedSettings;
+    if (raw && typeof raw === "object" && Object.prototype.hasOwnProperty.call(raw, SETTING_IDS.speedFlags)) raw = raw[SETTING_IDS.speedFlags];
+    if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch { raw = null; } }
+    const v = raw && typeof raw === "object" ? raw[name] : undefined;
+    return v === false || v === "false";
+  };
   taskBlockOn = (item) => Boolean(bt?.available?.()) && isTaskCard(item);
   let pdfOpenUid = null;
   let pdfLiveUid = null;
@@ -1246,18 +1260,38 @@ export function createItemRenderer({
     });
   };
 
-  const mountLinkedRefs = (body, rec, item) => {
+  // WS1: the last linked-refs read per target. On a big board the mount paints from it (or 0) and reads Roam in the
+  // background, so an uncached datalog query never runs inside a card mount. Small boards read in the mount.
+  const linkedMemo = new Map();
+  const LINKED_MEMO_MAX = 400;
+  const linkedKeyOf = (item) => `${item?.target?.kind || item?.kind || ""}\u0000${item?.target?.title || item?.title || ""}\u0000${item?.target?.uid || item?.uid || ""}`;
+  const readLinked = (item) => {
     let refs = [];
     try {
       const got = host?.linkedRefs?.(item, { limit: LINKED_REF_CAP });
       if (Array.isArray(got)) refs = got.slice(0, LINKED_REF_CAP);
     } catch { refs = []; }
+    const key = linkedKeyOf(item);
+    linkedMemo.delete(key);
+    linkedMemo.set(key, refs);
+    if (linkedMemo.size > LINKED_MEMO_MAX) linkedMemo.delete(linkedMemo.keys().next().value);
+    return refs;
+  };
+  const mountLinkedRefs = (body, rec, item) => {
+    const deferRead = virtual() && (typeof timers?.bgIdle === "function" || typeof timers?.idle === "function");
+    let refs = deferRead ? (linkedMemo.get(linkedKeyOf(item)) || []) : readLinked(item);
     const offs = [];
     const on = (node, type, fn) => {
       node.addEventListener(type, fn);
       offs.push(() => node.removeEventListener(type, fn));
     };
-    rec.refOff = () => { for (const off of offs.splice(0)) off(); };
+    let cancelRead = null;
+    const refOff = () => {
+      for (const off of offs.splice(0)) off();
+      try { cancelRead?.(); } catch { /* already ran */ }
+      cancelRead = null;
+    };
+    rec.refOff = refOff;
     const wrap = el("div", "pxd-refs", body);
     const toggle = el("button", "pxd-refs__toggle", wrap);
     toggle.type = "button";
@@ -1279,6 +1313,22 @@ export function createItemRenderer({
       filled = true;
       for (const ref of refs) addRefRow(list, rec, ref, on);
     });
+    if (!deferRead) return;
+    const run = () => {
+      cancelRead = null;
+      if (disposed || rec.refOff !== refOff) return;
+      const fresh = readLinked(item);
+      const same = fresh.length === refs.length && fresh.every((ref, i) => ref?.uid === refs[i]?.uid);
+      refs = fresh;
+      if (same) return;
+      toggle.textContent = linkedRefLabel(refs.length);
+      toggle.setAttribute("aria-label", toggle.textContent);
+      if (!filled) return;
+      list.replaceChildren();
+      for (const ref of refs) addRefRow(list, rec, ref, on);
+    };
+    cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs") : timers.idle(run);
+    if (typeof cancelRead !== "function") cancelRead = null;
   };
 
   // One log per uid for the life of this renderer. A later content pass must not log again.
@@ -2162,8 +2212,12 @@ export function createItemRenderer({
     if (!active || typeof active.closest !== "function") return null;
     return active.closest(".pxd-item[data-uid], .pxd-section[data-uid]")?.getAttribute?.("data-uid") || null;
   };
-  const keepAttached = (uid, rec, active) => rec.type === "section" || uid === selectedPrimary || rec.hover
-    || editing?.uid === uid || mounted.has(uid) || uid === active;
+  // WS1: at detail zoom a big board lets far sections leave the DOM like cards (46 frames stayed attached miles away).
+  // A board card's body is a thumbnail with no Roam root, so a mounted one may detach too (20 stayed at 107%).
+  const sectionPinned = () => !virtual() || lod !== "detail";
+  const liveBody = (uid, rec) => mounted.has(uid) && !rec.refBoard && lastBoard?.items.get(uid)?.kind !== "board";
+  const keepAttached = (uid, rec, active) => (rec.type === "section" && sectionPinned()) || uid === selectedPrimary || rec.hover
+    || editing?.uid === uid || liveBody(uid, rec) || uid === active;
   const farRect = () => (cullRect ? { x: cullRect.x - cullRect.w * 0.125, y: cullRect.y - cullRect.h * 0.125, w: cullRect.w * 1.25, h: cullRect.h * 1.25 } : null);
   const nearView = (uid, rect = cullRect) => {
     if (canvasCards() && !keepOnCanvas(lastBoard?.items.get(uid))) return false;
@@ -2523,6 +2577,12 @@ export function createItemRenderer({
     noteShells();
     return rec.el;
   };
+  let lastHighlightKeys = new Map();
+  const highlightKeyOf = (item) => {
+    let hl = "";
+    try { hl = JSON.stringify(item.highlight ?? null); } catch { hl = ""; }
+    return `${item.string ?? ""}\u0000${item.color ?? ""}\u0000${item.target?.uid ?? ""}\u0000${item.parentUid ?? ""}\u0000${hl}`;
+  };
   // view: a screen around the camera (which shells to build first, which bodies are offscreen). attachView: the tighter
   // rect a big board's shells attach within.
   const sync = ({ board, rects, dirty: changed = null, structural = false, view = null, attachView = null }) => {
@@ -2541,9 +2601,15 @@ export function createItemRenderer({
     lastRects = rects;
     coverShift = null;
     // A highlight card placed, removed or changed moves its PDF's page chips and count, though the PDF card itself did not change.
+    // WS1: a structural edit that leaves every highlight as it was (a note card added or deleted, an edge) dirties no PDF.
+    const hlKeys = new Map();
+    for (const [uid, item] of board?.items || []) if (item?.kind === "highlight") hlKeys.set(uid, highlightKeyOf(item));
+    let hlChanged = hlKeys.size !== lastHighlightKeys.size;
+    if (!hlChanged) for (const [uid, key] of hlKeys) if (lastHighlightKeys.get(uid) !== key) { hlChanged = true; break; }
+    lastHighlightKeys = hlKeys;
     let dirty = changed;
     if (dirty != null) {
-      let touched = structural;
+      let touched = hlChanged;
       if (!touched) for (const uid of dirty) if (board.items.get(uid)?.kind === "highlight") { touched = true; break; }
       if (touched) {
         dirty = new Set(dirty);
@@ -3430,12 +3496,34 @@ export function createItemRenderer({
   // the item count and, while untitled, a name field. `openUid` is the board the Open button navigates to.
   const mountBoardBody = (body, item, { openUid = item.uid } = {}) => {
     const innerW = Math.max(1, (Number(item.w) || 0) - 24);
-    const preview = boardPreview(item, { aspect: innerW / Math.max(40, (Number(item.h) || 0) - HEADER_H - META_H) });
+    const innerH = Math.max(40, (Number(item.h) || 0) - HEADER_H - META_H);
+    const preview = boardPreview(item, { aspect: innerW / innerH });
     const wrap = el("div", "pxd-item__board", body);
     const holder = el("div", "pxd-board-preview", wrap);
+    const refTitle = (r) => {
+      let title = r.title;
+      if (!title && r.ref) {
+        const text = host?.blockString?.(r.ref);
+        if (typeof text === "string") title = firstLine(text).slice(0, REF_TITLE_MAX);
+      }
+      if (!title && r.kind === "image") title = "Image";
+      return title || "";
+    };
+    // WS1: one <canvas> instead of a div per item and an SVG line per edge. No 2D context (Node stubs) or the flag
+    // off builds the DOM thumbnail below.
+    let painted = null;
+    if (!preview.empty && !flagOff("boardPreviewCanvas")) {
+      const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
+      try {
+        painted = renderBoardPreviewCanvas({
+          doc, holder, preview, item, host, root: boardRoot(), dpr: Math.min(ratio, 2),
+          size: { w: innerW, h: innerH }, titleOf: refTitle,
+        });
+      } catch { painted = null; }
+    }
     if (preview.empty) {
       el("div", "pxd-board-preview__empty", holder).textContent = "Empty board";
-    } else {
+    } else if (!painted) {
       const canvas = el("div", "pxd-board-preview__canvas", holder);
       const pct = (n) => `${Math.round(n * 10000) / 100}%`;
       const addMini = (r) => {
@@ -3450,12 +3538,7 @@ export function createItemRenderer({
         mini.style.width = pct(r.w);
         mini.style.height = pct(r.h);
         // Ref and image cards have no text of their own: use the referenced block's first line, or the kind.
-        let title = r.title;
-        if (!title && r.ref) {
-          const text = host?.blockString?.(r.ref);
-          if (typeof text === "string") title = firstLine(text).slice(0, REF_TITLE_MAX);
-        }
-        if (!title && r.kind === "image") title = "Image";
+        const title = refTitle(r);
         if (title) el("div", "pxd-mini__title", mini).textContent = title;
       };
       // Sections first, then the connection hairlines, then cards on top (rects arrive sections-first).
@@ -3594,7 +3677,9 @@ export function createItemRenderer({
     if (rec.mountStat && rec.mountStat.firstLiveMs === null) rec.mountStat.firstLiveMs = Math.round(now() - rec.mountStat.at);
     onPageLayout?.(rec.uid);
   };
-  const addPlainRow = (rec, line, string, uid) => {
+  // `soon`: a first-screen row on a big board. It is wanted at once (idle slices upgrade it) instead of waiting for the
+  // observer's first report.
+  const addPlainRow = (rec, line, string, uid, soon = false) => {
     if (!rec.rowTable) return;
     holdHeight(line, KID_ROW_H);
     const heavy = isHeavyRow(string);
@@ -3603,9 +3688,28 @@ export function createItemRenderer({
     plain.setAttribute("data-pxd-plain", uid);
     rec.rowTable.set(uid, { line, plain, string, heavy });
     const io = heavy ? rec.rowIOHeavy : rec.rowIO;
-    rec.rowSched.add(uid, { heavy, wanted: !io });
+    rec.rowSched.add(uid, { heavy, wanted: !io || (soon && !heavy) });
     io?.observe(plain);
   };
+  // WS1 (fastPageRows): a row Roam would render as the same text is that text. No Roam root, no scheduler row.
+  const fastRowsOn = () => !flagOff("fastPageRows");
+  // Big boards only: a small board's rows stay Roam renders at first paint (UX3 A2).
+  const staticRowsOn = () => virtual() && fastRowsOn();
+  const addStaticRow = (line, string) => {
+    holdHeight(line, KID_ROW_H);
+    const node = el("div", "pxd-block__text pxd-block__plain pxd-block__plain--static", line);
+    node.textContent = string;
+    return node;
+  };
+  // WS1: on a big board the first screen of a page card paints plain at once and upgrades in budgeted idle slices; a
+  // synchronous Roam render per first-screen row was a 111-136 ms task per page card mount. Small boards, and either
+  // flag off, keep the live first screen.
+  const progressiveRows = () => {
+    if (!virtual() || !fastRowsOn()) return false;
+    try { return speedOf().budgetedMount !== false; } catch { return false; }
+  };
+  const liveRowsFor = (rec) => (progressiveRows() ? 0 : firstScreenRows(rec));
+  const soonRowsFor = (rec) => (progressiveRows() ? firstScreenRows(rec) : 0);
   // EK-4: a page card that carries a block arrow re-measures its rows whenever its content changes size (a chart or an
   // image above the row loads late, a row upgrades, a fold opens). One ResizeObserver per such card, batched to a frame.
   const layoutSet = new Set();
@@ -3739,6 +3843,8 @@ export function createItemRenderer({
       holdHeight(row, embedBoxFor(uid).h);
       const root = renderRoot(line, s, "pxd-rs pxd-block__text", uid);
       if (root.classList?.contains("pxd-embed-live") || root.querySelector?.(".pxd-rs__live")) b.roots.push(root);
+    } else if (staticRowsOn() && isPlainRowString(s)) {
+      addStaticRow(line, s);
     } else if (b.live > 0 && !isHeavyRow(s)) {
       // UX3 A2: the first screen of rows is Roam's rendering at first paint, not stripped text waiting for an upgrade.
       b.live -= 1;
@@ -3746,8 +3852,9 @@ export function createItemRenderer({
       b.roots.push(renderRowRoot(line, s, "pxd-rs pxd-block__text", uid));
     } else {
       holdHeight(line, KID_ROW_H);
-      addPlainRow(rec, line, s, uid);
+      addPlainRow(rec, line, s, uid, (b.soon || 0) > 0);
     }
+    if (b.soon > 0) b.soon -= 1;
     if (!hasKids) return row;
     const wrap = el("div", "pxd-block__children", row);
     let filled = !folded;
@@ -3832,6 +3939,14 @@ export function createItemRenderer({
   };
   const patchRowString = (rec, prow, spec) => {
     const line = childWithClass(prow, "pxd-row");
+    const still = line ? childWithClass(line, "pxd-block__plain--static") : null;
+    if (still) {
+      if (fastRowsOn() && isPlainRowString(spec.string)) {
+        if (still.textContent !== spec.string) still.textContent = spec.string;
+        return;
+      }
+      still.remove();
+    }
     const entry = rec.rowTable?.get(spec.uid);
     if (entry?.plain?.isConnected !== false && entry?.plain) {
       const heavy = isHeavyRow(spec.string);
@@ -4087,7 +4202,7 @@ export function createItemRenderer({
       rec.pageUid = p?.uid || rec.pageUid || null;
       rec.pageKey = `focus:${focusUid}`;
       paintCrumb(holder, { uid: rec.uid, string: rec.pageTitle, title: rec.pageTitle, kind: "page" }, focused.trail);
-      const b = { n: 0, more: 0, roots: [], live: firstScreenRows(rec) };
+      const b = { n: 0, more: 0, roots: [], live: liveRowsFor(rec), soon: soonRowsFor(rec) };
       renderOutline(holder, [focused.block], b, rec);
       markZoomed(holder.querySelector?.(`[data-pxd-row="${focusUid}"]`)?.parentElement);
       rec.pageRoots = [...b.roots];
@@ -4115,7 +4230,7 @@ export function createItemRenderer({
     }
     rec.pageUid = p.uid || null;
     rec.pageKey = pageKeyOf(p.blocks);
-    const b = { n: 0, more: 0, roots: [], live: firstScreenRows(rec) };
+    const b = { n: 0, more: 0, roots: [], live: liveRowsFor(rec), soon: soonRowsFor(rec) };
     renderOutline(holder, p.blocks || [], b, rec);
     if (!b.n) el("div", "pxd-item__placeholder", holder).textContent = "Empty page";
     if (b.more) moreRow(holder, b.more, rec.pageTitle, rec.pageUid);
@@ -6222,6 +6337,26 @@ export function createItemRenderer({
       paintOneOffscreen(uid, rec, visibleRect);
     }
   };
+  // WS1: a canvas thumbnail holds the theme colours it was drawn with. A theme switch redraws the mounted ones on the
+  // next content pass (the DOM thumbnail followed the CSS variables by itself).
+  const repaintStaleThumbs = (uids) => {
+    let key = null;
+    for (const uid of uids) {
+      if (!mounted.has(uid) || editing?.uid === uid) continue;
+      const rec = shells.get(uid);
+      const item = lastBoard?.items.get(uid);
+      if (!rec?.body || !item || (item.kind !== "board" && !rec.refBoard)) continue;
+      const drawn = rec.body.querySelector?.("canvas.pxd-board-preview__canvas-el");
+      if (!drawn) continue;
+      if (key === null) key = previewThemeKey(doc, boardRoot());
+      if (drawn.__pxdThemeKey === key) continue;
+      dropRowOffs(rec);
+      unmountRoots(rec);
+      clearBody(rec);
+      rec.contentKey = null;
+      mountContent(rec, item);
+    }
+  };
   const fillContent = ({ visibleRect, attachRect = null, zoom = zoomCache, tier = null, dirty = null } = {}) => {
     zoomCache = zoom;
     // Bodies mount within visibleRect (a screen around the view); shells join the DOM within the tighter attachRect.
@@ -6259,6 +6394,7 @@ export function createItemRenderer({
       for (const [uid] of ranked.slice(0, LRU_CAP)) next.add(uid);
     }
     wanted = next;
+    repaintStaleThumbs(next);
     if (lod === "detail") {
       for (const uid of next) {
         if (mounted.has(uid)) continue;

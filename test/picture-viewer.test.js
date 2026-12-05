@@ -1473,3 +1473,154 @@ test("WO-16a SF-4: stepping onto a broken picture keeps step bar and renders asy
   ql.dispose();
   assert.equal(stub.listenerCount(), 0);
 });
+
+async function mountGalleryRig(t) {
+  const stub = createDomStub({ width: 1000, height: 800 });
+  const restore = stub.install();
+  const doc = stub.document;
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Svy" });
+  fake.seedBoard({
+    uid: "boardK001",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "picA", string: "![Alpha](https://example.test/a.png)", props: { plexus: { x: 0, y: 0, w: 200, h: 200 } } },
+    ],
+  });
+  const session = acquireSession("boardK001", { host, linkDelay: 0 });
+  const mount = doc.createElement("div");
+  mount.className = "pxd-mount";
+  doc.body.append(mount);
+  const outside = doc.createElement("textarea");
+  doc.body.append(outside);
+  const view = mountBoardView({
+    session,
+    host: { ...host, renderString(el, s) { el.textContent = s; }, renderBlock() {}, renderPage() {}, unmount() {} },
+    mountEl: mount,
+    settings: { get: () => undefined },
+    version: "3.41.0",
+    autofocus: true,
+  });
+  t.after(() => {
+    view.dispose();
+    resetSessions();
+    resetSharedBgBudget();
+    restore();
+  });
+  stub.flushFrames();
+  await settle();
+  stub.flushIdle();
+  stub.flushFrames();
+  const root = view.root;
+  const cardEl = root.querySelector('[data-uid="picA"]');
+  return { stub, doc, root, view, outside, cardEl };
+}
+
+test("WO-16c #1: keys typed in a text field outside the Gallery or the viewer are left alone", async (t) => {
+  const { stub, doc, root, view, outside, cardEl } = await mountGalleryRig(t);
+  const reached = [];
+  const onBubble = (ev) => { reached.push(ev.key); };
+  doc.addEventListener("keydown", onBubble);
+  t.after(() => doc.removeEventListener("keydown", onBubble));
+
+  root.querySelector(".pxd-toolbar__more").click();
+  const galleryItem = [...root.querySelectorAll(".pxd-menu__item")].find((b) => !b.classList.contains("pxd-menu__item--parent") && /gallery/i.test(b.textContent || ""));
+  cardEl.focus();
+  galleryItem.click();
+  const box = root.querySelector(".pxd-later");
+  assert.ok(box && !box.hidden, "Gallery opened");
+  outside.focus();
+  for (const init of [{ key: " " }, { key: "ArrowDown" }, { key: "Home" }, { key: "z", metaKey: true }]) {
+    reached.length = 0;
+    const ev = stub.dispatch(outside, "keydown", init);
+    assert.equal(ev.defaultPrevented, false, `Gallery leaves ${JSON.stringify(init)} alone in a text field`);
+    assert.deepEqual(reached, [init.key], `${JSON.stringify(init)} reaches the document in the bubble phase`);
+  }
+  stub.dispatch(box.querySelector(".pxd-later__close"), "keydown", { key: "Escape" });
+  assert.equal(box.hidden, true, "Escape still closes the Gallery");
+
+  // Viewer: q in an outside input does not close it; q on the viewer does.
+  cardEl.focus();
+  view.controller.select(["picA"]);
+  stub.dispatch(cardEl, "keydown", { key: "q" });
+  const ql = root.querySelector(".pxd-quicklook");
+  assert.ok(ql, "viewer open");
+  const input = doc.createElement("input");
+  doc.body.append(input);
+  input.focus();
+  reached.length = 0;
+  const qEv = stub.dispatch(input, "keydown", { key: "q" });
+  assert.ok(root.querySelector(".pxd-quicklook"), "viewer stays open when q is typed in an outside input");
+  assert.equal(qEv.defaultPrevented, false);
+  assert.deepEqual(reached, ["q"]);
+  stub.dispatch(ql, "keydown", { key: "q" });
+  assert.equal(root.querySelector(".pxd-quicklook"), null, "q on the viewer still closes it");
+});
+
+test("WO-16c #2: Gallery scroll keys scroll the body in place and are still prevented", async (t) => {
+  const { stub, root, cardEl } = await mountGalleryRig(t);
+  root.querySelector(".pxd-toolbar__more").click();
+  const galleryItem = [...root.querySelectorAll(".pxd-menu__item")].find((b) => !b.classList.contains("pxd-menu__item--parent") && /gallery/i.test(b.textContent || ""));
+  cardEl.focus();
+  galleryItem.click();
+  const box = root.querySelector(".pxd-later");
+  const body = box.querySelector(".pxd-later__body");
+  body._rect = { left: 0, top: 0, width: 500, height: 400, right: 500, bottom: 400, x: 0, y: 0 };
+  body.scrollHeight = 2000;
+  body.scrollTop = 0;
+  const press = (init) => {
+    const ev = stub.dispatch(box.querySelector(".pxd-later__close"), "keydown", init);
+    assert.equal(ev.defaultPrevented, true, `${JSON.stringify(init)} prevented`);
+    assert.equal(ev.propagationStopped, true);
+  };
+  press({ key: "PageDown" });
+  assert.equal(body.scrollTop, 360, "Page Down moves 90% of the body height");
+  press({ key: "ArrowDown" });
+  assert.equal(body.scrollTop, 400, "Arrow Down moves 40");
+  press({ key: " " });
+  assert.equal(body.scrollTop, 760);
+  press({ key: " ", shiftKey: true });
+  assert.equal(body.scrollTop, 400, "Shift+Space goes up");
+  press({ key: "ArrowUp" });
+  assert.equal(body.scrollTop, 360);
+  press({ key: "PageUp" });
+  assert.equal(body.scrollTop, 0);
+  press({ key: "End" });
+  assert.equal(body.scrollTop, 1600, "End goes to the bottom");
+  press({ key: "Home" });
+  assert.equal(body.scrollTop, 0, "Home goes to the top");
+  press({ key: "z", metaKey: true });
+  assert.equal(body.scrollTop, 0, "Cmd+Z scrolls nothing");
+});
+
+test("WO-16c #3: viewer scroll keys scroll a text preview; a picture on the stage scrolls nothing", () => {
+  const rig = makeStageRig();
+  const { stub, doc, root, win } = rig;
+  const textItem = { uid: "t1", type: "card", kind: "text", string: "Long note", content: [], target: { kind: "self", uid: "t1" } };
+  const ql = createQuickLook({ doc, root, win, host: { renderString: (el, s) => { el.textContent = s; }, unmount() {}, pullTree: () => [] }, on: {} });
+  ql.open(textItem);
+  const body = root.querySelector(".pxd-ql__body");
+  body._rect = { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0 };
+  body.scrollHeight = 1500;
+  body.scrollTop = 0;
+  const ev = stub.dispatch(doc.activeElement, "keydown", { key: "PageDown" });
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(body.scrollTop, 270, "Page Down scrolls the text preview by 90%");
+  stub.dispatch(doc.activeElement, "keydown", { key: "End" });
+  assert.equal(body.scrollTop, 1200);
+  ql.dispose();
+
+  const pic = { uid: "p1", url: "https://example.test/1.png", name: "One" };
+  const picItem = { uid: "p1", type: "card", kind: "image", string: `![One](${pic.url})`, content: [], target: { kind: "self", uid: "p1" } };
+  const ql2 = createQuickLook({ doc, root, win, host: {}, on: { pictures: () => [pic] } });
+  ql2.open(picItem);
+  const body2 = root.querySelector(".pxd-ql__body");
+  body2._rect = { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0 };
+  body2.scrollHeight = 1500;
+  body2.scrollTop = 0;
+  const ev2 = stub.dispatch(doc.activeElement, "keydown", { key: "PageDown" });
+  assert.equal(ev2.defaultPrevented, true, "Page Down is still prevented on a picture");
+  assert.equal(body2.scrollTop, 0, "nothing scrolls on the picture stage");
+  ql2.dispose();
+  assert.equal(stub.listenerCount(), 0);
+});

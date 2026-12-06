@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.45.0 — 2026-12-05
+
+Makes the right-hand toolbar respond instantly on large boards and brings full Roam-outline writing polish to page cards.
+
+- **Instant right-rail hover and clicks on big boards.** Sweeping toward the right-hand toolbar (`.pxd-rail`) or any board chrome now drops the big-board hit shield immediately using cached chrome zones, rail buttons show crisp hover/active feedback with a 250 ms warm tooltip window when gliding between controls, and any chrome button pressed while the shield is up reliably fires its click exactly once.
+- **Roam-outline writing inside page cards.** Page cards now inherit the Roam outline geometry (`.pxd-item--ol`) in both rest and edit modes: every bullet stays visible with a 4 px text gap, fold carets hang cleanly to the left without clipping or horizontal scroll, nested blocks indent 20 px with a single aligned thread line, connect ports hide while editing, and 48 px of breathing room sits below the last block.
+- **Steady scroll, caret, empty pages, and edit-exit link guard.** Double-clicking an empty page card activates Roam's start-writing prompt on the first try, entering or leaving edit preserves scroll position and avoids resetting Roam's caret placement, tall paragraphs scroll by caret line rather than the full paragraph box, and clicking a `[[link]]` or block pin on another card while editing exits edit cleanly without navigating off the board.
+
 ## 3.44.0 — 2026-12-05
 
 Fixes the blank fullscreen regression from 3.43.0 and delivers a third wave of stress-board performance gains across zooming, table cards, cold opens, and editing.

@@ -2078,6 +2078,8 @@ export function createItemRenderer({
           later(() => rec.el.classList.remove("pxd-item--kids-anim"), PEEK_ANIM_MS + 20);
         }
         rec.kidsOn = kidsOn;
+      } else if (item.kind === "page" && speedOf().roamOutline !== false) {
+        cls.push("pxd-item--ol");
       }
       if (rec.bare && !rec.faced) cls.push("pxd-item--bare");
       if (rec.thumbed) cls.push("pxd-item--thumb");

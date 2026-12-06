@@ -417,3 +417,11 @@ test("PCW-3: typing on line 1 of a tall block does not scroll its top out of the
     await h.r.exitEdit({ silent: true });
   } finally { h.done(); }
 });
+
+test("PCW-1: page cards receive pxd-item--ol by default so outline edit CSS actually matches", () => {
+  const h = harness({ pageBlocks: tree(2) });
+  try {
+    assert.equal(h.shell().classList.contains("pxd-item--page"), true);
+    assert.equal(h.shell().classList.contains("pxd-item--ol"), true, "page cards must carry pxd-item--ol when roamOutline is enabled");
+  } finally { h.done(); }
+});

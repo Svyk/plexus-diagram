@@ -304,10 +304,17 @@
    rules win over it in outline cards (the default). The rest page row is 22px with no padding (KID_ROW_H), so the
    editor takes those two tokens from the editor box; every other number is the shared token.
    Room under the last block so the caret never writes against the card's bottom edge. */
+/* Move the body's 12px left padding onto the editor scroller so a level-0 fold caret hanging 12px left of the bullet
+   sits inside the scrollport instead of being clipped by overflow:auto. Text stays at the exact same x as at rest. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body {
+  padding-left: 0;
+}
+
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit {
   --pxd-ol-row: 22px;
   --pxd-ol-pad: 0px;
   box-sizing: border-box;
+  padding-left: var(--pxd-ol-caret);
   padding-bottom: 48px;
 }
 

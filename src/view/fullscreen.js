@@ -85,18 +85,38 @@ const coverOn = () => { try { return notedSpeedFlags().fsCover !== false; } catc
 const hasClass = (body, name) => Boolean(body?.classList?.contains?.(name));
 const setClass = (body, name, on) => body?.classList?.toggle?.(name, Boolean(on));
 const backdrops = new WeakMap();
+// Roam wraps the entire workspace (including .roam-article and .pxd-mount--fullscreen) inside `#app` which sets
+// `isolation: isolate; z-index: 0`. Appending the backdrop to `document.body` placed its z-index 18 in the root
+// stacking context above `#app` (z-index 0), blanking out the fullscreen board. Hosting the backdrop inside `#app`
+// keeps it in the exact same stacking context as `.pxd-mount--fullscreen` (z-index 19 > 18) while sitting above
+// `.roam-article` (z-index auto) and surviving React re-renders of `.roam-article`.
+function backdropHost(root) {
+  if (!root) return null;
+  let app = null;
+  try { app = root.querySelector?.("#app") || null; } catch { app = null; }
+  if (app && typeof app.append === "function") return app;
+  return root.body || null;
+}
 function backdropOf(root, make) {
-  const body = root?.body;
-  if (!body) return null;
+  const host = backdropHost(root);
+  if (!host) return null;
   const have = backdrops.get(root);
-  if (have && (have.parentNode === body || have.parentNode === undefined)) return have;
-  if (!make || typeof root.createElement !== "function" || typeof body.append !== "function") return null;
+  const parent = have?.parentNode ?? have?.parentElement;
+  if (have && (parent === host || parent === undefined)) return have;
+  if (have) {
+    try {
+      if (typeof have.remove === "function") have.remove();
+      else have.parentNode?.removeChild?.(have);
+    } catch { /* gone */ }
+    backdrops.delete(root);
+  }
+  if (!make || typeof root.createElement !== "function" || typeof host.append !== "function") return null;
   let el = null;
   try {
     el = root.createElement("div");
     el.className = FS_BACKDROP_CLASS;
     el.setAttribute?.("aria-hidden", "true");
-    body.append(el);
+    host.append(el);
   } catch { return null; }
   backdrops.set(root, el);
   return el;

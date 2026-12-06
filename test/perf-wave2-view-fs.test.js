@@ -481,3 +481,25 @@ test("WS6 gesture: a pan marks only the selected shell and the hovered one, and 
     assert.deepEqual(marked(), [], "cleared at the end");
   } finally { m.done(); }
 });
+
+test("WS6 fullscreen backdrop mounts inside Roam #app stacking context when present", () => {
+  const stub = createDomStub();
+  const doc = stub.document;
+  const app = doc.createElement("div");
+  app.id = "app";
+  doc.body.append(app);
+  const article = doc.createElement("div");
+  article.className = "rm-article-wrapper";
+  article.getBoundingClientRect = () => ({ top: 45, left: 232, right: 1200, bottom: 800, width: 968, height: 755 });
+  app.append(article);
+  const mount = doc.createElement("div");
+  article.append(mount);
+  const stop = applyFullscreenChrome(mount, true, doc);
+  const back = fsBackdrop(doc);
+  assert.ok(back, "backdrop created");
+  assert.equal(back.parentNode ?? back.parentElement, app, "backdrop sits inside #app (same stacking context as .pxd-mount--fullscreen)");
+  assert.ok(back.classList.contains(FS_BACKDROP_ON));
+  stop();
+  applyFullscreenChrome(mount, false, doc);
+  assert.equal(fsBackdrop(doc), null, "backdrop removed on fullscreen exit");
+});

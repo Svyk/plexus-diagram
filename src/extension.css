@@ -296,6 +296,7 @@ html:not(.rm-sidecar) .pxd-fs-backdrop.pxd-fs-backdrop--on {
   pointer-events: none;
 }
 
+html:not(.rm-sidecar) > body.bp3-dark > #app > .pxd-fs-backdrop.pxd-fs-backdrop--on,
 html:not(.rm-sidecar) > body.bp3-dark > .pxd-fs-backdrop.pxd-fs-backdrop--on {
   background-color: #182026;
 }

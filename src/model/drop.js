@@ -25,11 +25,14 @@ export const CARD_MIME = "application/x-plexus-card";
 export const PARSE_MIME = "application/x-plexus-parse";
 export const PARSE_MISSING_TOAST = "Parse result not found; parse the PDF again";
 export const TEXT_CARD_MAX = 4000;
+export const SELECTION_MIME = "application/x-plexus-selection";
+const SELECTION_MAX_UIDS = 5;
+const SELECTION_UID = /^[\w-]{1,64}$/;
 const MAX_DROP = 50;
 const URL_LINE = /^(?:https?|roam):\/\//i;
 const APP_URL = /#\/app\/([^/?#]+)(?:\/page\/([\w-]+))?/;
 
-export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office: allowOffice = true } = {}) {
+export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office: allowOffice = true, selection = null, altKey = false } = {}) {
   if (!dataTransfer) return [];
   const take = (type) => {
     try { return String(dataTransfer.getData?.(type) || ""); } catch { return ""; }
@@ -64,6 +67,12 @@ export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office:
   const tokens = (text) => text.split(/\s+/).filter((t) => /^[\w-]+$/.test(t));
   let uids = tokens(take("roam/block-uid-list-only-parents"));
   if (!uids.length) uids = tokens(take("roam/block-uid-list"));
+  if (!uids.length) {
+    // A highlighted passage wins over the links inside it: a sentence holding [[Page]] stays one card.
+    const sel = selectionOf(take(SELECTION_MIME), selection, take("text/plain"));
+    const entry = sel ? selectionDropEntry(sel, { altKey }) : null;
+    if (entry) return [entry];
+  }
   if (!uids.length) {
     for (const type of ["roam/roam-uri-list", "text/uri-list", "text/plain"]) {
       for (const raw of take(type).split(/\r?\n/)) {
@@ -121,6 +130,61 @@ export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office:
     if (typeof string === "string" && string.trim()) return [{ string }];
   }
   return [];
+}
+
+const normSpace = (text) => String(text || "").replace(/\s+/g, " ").trim();
+
+function selectionOf(raw, fallback, plain) {
+  const own = String(raw || "").trim();
+  if (own) {
+    try {
+      const parsed = JSON.parse(own);
+      if (parsed && typeof parsed === "object" && typeof parsed.text === "string" && parsed.text.trim()) return parsed;
+    } catch { /* not ours */ }
+    return null;
+  }
+  if (!fallback || typeof fallback !== "object" || typeof fallback.text !== "string" || !fallback.text.trim()) return null;
+  // A stale in-memory selection must not hijack an unrelated drop.
+  if (String(plain || "").trim() && normSpace(plain) !== normSpace(fallback.text)) return null;
+  return fallback;
+}
+
+function selectionUids(sourceUids) {
+  const list = Array.isArray(sourceUids) ? sourceUids : sourceUids == null ? [] : [sourceUids];
+  const out = [];
+  for (const raw of list) {
+    const uid = typeof raw === "string" ? raw.trim() : "";
+    if (SELECTION_UID.test(uid) && !out.includes(uid)) out.push(uid);
+    if (out.length >= SELECTION_MAX_UIDS) break;
+  }
+  return out;
+}
+
+function canWrapFullAlias(text) {
+  return !/[\n[\]`]|\*\*|__|\^\^|~~|\{\{|\}\}|\(\(|\)\)/.test(text);
+}
+
+// A highlighted passage from a Roam block. Default: the text plus a native Roam alias back to the
+// source, `text [*](((uid)))` (or [1] [2] … for several blocks). mode "alias" wraps the whole text
+// when Roam's alias parser can take it, else falls back to the default.
+export function formatSelectionCard(text, sourceUids, { mode = "text-alias" } = {}) {
+  let clean = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!clean) return "";
+  if (clean.length > TEXT_CARD_MAX) clean = `${clean.slice(0, TEXT_CARD_MAX - 1).trimEnd()}…`;
+  const uids = selectionUids(sourceUids);
+  if (!uids.length) return clean;
+  if (mode === "alias" && uids.length === 1 && canWrapFullAlias(clean)) return `[${clean}](((${uids[0]})))`;
+  if (uids.length === 1) return `${clean} [*](((${uids[0]})))`;
+  return `${clean} ${uids.map((u, i) => `[${i + 1}](((${u})))`).join(" ")}`;
+}
+
+export function selectionDropEntry(payload, { altKey = false } = {}) {
+  if (!payload || typeof payload !== "object") return null;
+  const listed = Array.isArray(payload.sourceUids) ? payload.sourceUids : payload.sourceUids == null ? [] : [payload.sourceUids];
+  const sourceUids = selectionUids([...listed, payload.sourceBlockUid]);
+  const string = formatSelectionCard(payload.text, sourceUids, { mode: altKey ? "alias" : "text-alias" });
+  if (!string) return null;
+  return { string, fromSelection: true, sourceUids };
 }
 
 // U3/U5. A text payload ({ kind: "text", text, page, pdfUid, quote }) becomes one note card: the text on

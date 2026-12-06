@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.46.0 — 2026-12-05
+
+Adds Noteey-style bullet tear-off dragging and Heptabase-style passage highlighting & card-to-card extraction with full `roam-extension-color-highlighter` syntax compatibility.
+
+- **Tear-off bullet drag.** Grab any bullet handle inside a note, block-ref, or page card and drag it onto the canvas (past 6 px) to spawn a linked card in one undo step — defaulting to **Move** on note cards and **`((ref))`** on page/block cards, with a live `Option`/`Alt` toggle mid-drag, card-shaped preview ghost, dashed tether line, and an automatic faint dashed `"derived from"` arrow back to the source card (anchored to the source row for `((ref))`). Single-clicking a bullet still focuses the row as before.
+- **Floating Color Highlighter & Extract pill while editing long blocks.** Selecting text inside an editing card's textarea opens a floating toolbar with 7 `roam-extension-color-highlighter` swatches (`yellow`, `blue`, `green`, `orange`, `red`, `fuchsia`, `teal`), **Highlight** (writes native `^^...^^` for yellow and `#c:<color> ^^...^^` for colors), and **Extract card** (highlights the source passage, spawns a color-tinted atomic card, and draws a faint dashed `"derived from"` arrow in one undo step).
+- **Direct `.rm-highlight` drag-out and batch extraction.** Drag any existing highlighted passage directly off a resting card onto the canvas to extract it with its Color Highlighter color, or right-click a card/row to **Extract highlights (N)** into a neat column of color-coded linked cards or **Tear off block**. Also recognizes Color Highlighter v7 `#.bg-` / `#.box-` block tags in `highlighterTags` and `rewriteBgTag`.
+- **CI stability.** Sets `NODE_OPTIONS=--max-old-space-size=4096` in GitHub Actions workflows so Node 20 runners no longer hit memory limits on the 1,560-card undo suite.
+
 ## 3.45.0 — 2026-12-05
 
 Makes the right-hand toolbar respond instantly on large boards and brings full Roam-outline writing polish to page cards.

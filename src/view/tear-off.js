@@ -170,6 +170,8 @@ export function createTearOff({
 
   const activate = (d, x, y) => {
     d.active = true;
+    // Notify the view first so transient hover chrome (such as the card toolbar) closes before blockedRects runs.
+    try { onDragChange?.(true); } catch { /* view hook */ }
     d.rootRect = rectOf(root) || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     d.sourceRect = rectOf(d.cardEl);
     let blocked = [];
@@ -195,7 +197,6 @@ export function createTearOff({
     d.line.setAttribute("y1", String(d.ay - d.ty));
     paintMode(d);
     paintMove(d, x, y);
-    try { onDragChange?.(true); } catch { /* view hook */ }
   };
 
   const endDrag = () => {

@@ -10995,7 +10995,7 @@ function buildBoardView(onFail, {
       onBoardPointerDown(down);
       if (up) onDocUp(up);
     },
-    onDragChange: (active) => { if (active) itemsR.setHover(null); },
+    onDragChange: (active) => { if (active) { hideHover(); chrome.ctx.hide(); chromeZoneCache = null; itemsR.setHover(null); } },
   });
 
   // ------------------------------------------------------------ DOM events → controller

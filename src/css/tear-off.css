@@ -178,9 +178,10 @@
 
 .pxd-root .pxd-extract-pill .pxd-extract-pill__btn--primary {
   background: var(--pxd-accent);
-  color: #fff;
+  color: var(--pxd-surface, #fff);
+  font-weight: 600;
 }
 
 .pxd-root .pxd-extract-pill .pxd-extract-pill__btn--primary:hover {
-  background: color-mix(in srgb, var(--pxd-accent) 85%, #000);
+  filter: brightness(0.92);
 }

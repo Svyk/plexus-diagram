@@ -665,9 +665,47 @@ test("view: a tap on a highlight selects the card, a double-click edits it, a dr
     assert.equal(extract[0].passages[0].color, "teal");
     assert.equal(f.mutations.filter((m) => m[0] === "commitMove").length, 0, "the card itself did not move");
 
-    f.stub.dispatch(hl, "dblclick", { clientX: 60, clientY: 30 });
+    f.stub.dispatch(hl, "dblclick", { clientX: 60, y: 30, clientY: 30 });
     await tick();
     f.stub.flushFrames();
     assert.equal(card.classList.contains("pxd-item--editing"), true, "double-click on a highlight still edits");
   } finally { f.view.dispose(); f.restore(); }
+});
+
+test("tear-off drag calls onDragChange(true) before blockedRects so transient card toolbars never block drops", async () => {
+  const { document: doc } = createDomStub();
+  const root = doc.createElement("div");
+  root._rect = { left: 0, top: 0, width: 1000, height: 800, right: 1000, bottom: 800 };
+  const card = doc.createElement("div");
+  card.className = "pxd-item";
+  card._rect = { left: 200, top: 200, width: 260, height: 160, right: 460, bottom: 360 };
+  const bullet = doc.createElement("button");
+  bullet.className = "pxd-outline__bullet";
+  bullet._rect = { left: 210, top: 240, width: 16, height: 16, right: 226, bottom: 256 };
+  card.append(bullet);
+  root.append(card);
+  doc.body.append(root);
+
+  let ctxOpen = true;
+  const order = [];
+  const torn = [];
+  const t = createTearOff({
+    doc,
+    root,
+    session: { tearOffBlock(o) { torn.push(o); return Promise.resolve({ cardUid: "kid00001", mode: o.mode }); } },
+    onDragChange(active) { order.push(`drag:${active}`); if (active) ctxOpen = false; },
+    blockedRects() {
+      order.push("blocked");
+      return ctxOpen ? [{ left: 180, top: 120, width: 320, height: 50, right: 500, bottom: 170 }] : [];
+    },
+  });
+  try {
+    t.bulletDown({ button: 0, pointerId: 1, clientX: 218, clientY: 248 }, { cardUid: "c1", rowUid: "r1", cardKind: "note", text: "Bullet", bulletEl: bullet });
+    doc.dispatchEvent({ type: "pointermove", pointerId: 1, clientX: 280, clientY: 145 });
+    assert.deepEqual(order, ["drag:true", "blocked"], "transient chrome closes before blockedRects is read");
+    assert.equal(root.querySelector(".pxd-tear-ghost").classList.contains("pxd-tear-ghost--cancel"), false);
+    doc.dispatchEvent({ type: "pointerup", pointerId: 1, clientX: 280, clientY: 145 });
+    await tick();
+    assert.equal(torn.length, 1);
+  } finally { t.dispose(); }
 });

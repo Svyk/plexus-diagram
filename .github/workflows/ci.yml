@@ -22,6 +22,8 @@ jobs:
       - name: Install pinned build dependency
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build and test
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run check
       - name: Verify generated artifacts are current
         run: git diff --exit-code -- extension.js extension.css deploy

@@ -286,6 +286,102 @@ export function cloneTree(v) {
 const clone = (v) => (v == null ? v : cloneTree(v));
 const round1 = (n) => Math.round(n * 10) / 10;
 
+// WS11: a host value (`a`, as cloneTree would copy it: undefined and functions dropped, undefined array slots null)
+// equals an owned value `b`.
+function sameHostValue(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      const x = a[i];
+      if (x === undefined ? b[i] !== null : !sameHostValue(x, b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  let n = 0;
+  for (const k in a) {
+    const x = a[k];
+    if (x === undefined || typeof x === "function") continue;
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !sameHostValue(x, b[k])) return false;
+    n += 1;
+  }
+  for (const k in b) if (Object.prototype.hasOwnProperty.call(b, k) && b[k] !== undefined) n -= 1;
+  return n === 0;
+}
+
+// WS11: a tree from the host (`incoming`) as an owned tree that shares every unchanged subtree with `base` (an owned,
+// copy-on-write tree). Equal to clone(incoming) by value; `base` itself when nothing differs. `incoming` is never kept
+// by reference (the host may write it later). Each block and children array made here goes in `fresh` when given.
+export function mergeIncoming(incoming, base, fresh = null) {
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) return clone(incoming);
+  if (!base || typeof base !== "object" || Array.isArray(base) || incoming[UID] !== base[UID]) return clone(incoming);
+  let ownSame = true;
+  let n = 0;
+  for (const k in incoming) {
+    if (k === KIDS) continue;
+    const x = incoming[k];
+    if (x === undefined || typeof x === "function") continue;
+    n += 1;
+    if (!Object.prototype.hasOwnProperty.call(base, k) || !sameHostValue(x, base[k])) { ownSame = false; break; }
+  }
+  if (ownSame) {
+    for (const k in base) if (k !== KIDS && Object.prototype.hasOwnProperty.call(base, k) && base[k] !== undefined) n -= 1;
+    ownSame = n === 0;
+  }
+  const incKids = incoming[KIDS];
+  const baseKids = base[KIDS];
+  let kidsSame;
+  let mergedKids;
+  if (Array.isArray(incKids)) {
+    const list = Array.isArray(baseKids) ? baseKids : null;
+    const aligned = list && list.length === incKids.length;
+    let byUid = null;
+    kidsSame = Boolean(aligned);
+    mergedKids = new Array(incKids.length);
+    for (let i = 0; i < incKids.length; i += 1) {
+      const child = incKids[i];
+      if (child === undefined) { mergedKids[i] = null; kidsSame = false; continue; }
+      if (!child || typeof child !== "object") { mergedKids[i] = child; kidsSame = false; continue; }
+      let match = null;
+      if (list) {
+        const id = child[UID];
+        if (aligned && list[i] && list[i][UID] === id) match = list[i];
+        else if (id != null) {
+          if (!byUid) {
+            byUid = new Map();
+            for (const b of list) if (b && typeof b === "object" && b[UID] != null) byUid.set(b[UID], b);
+          }
+          match = byUid.get(id) ?? null;
+        }
+      }
+      const merged = match ? mergeIncoming(child, match, fresh) : clone(child);
+      mergedKids[i] = merged;
+      if (kidsSame && merged !== list[i]) kidsSame = false;
+    }
+  } else {
+    kidsSame = incKids === undefined || typeof incKids === "function" ? baseKids === undefined : sameHostValue(incKids, baseKids);
+  }
+  if (ownSame && kidsSame) return base;
+  const out = {};
+  for (const k in incoming) {
+    const x = incoming[k];
+    if (x === undefined || typeof x === "function") continue;
+    if (k === KIDS) {
+      if (mergedKids) {
+        fresh?.add(mergedKids);
+        out[k] = mergedKids;
+      } else out[k] = x !== null && typeof x === "object" ? cloneTree(x) : x;
+      continue;
+    }
+    // An equal field keeps the owned value (props compare by reference first downstream).
+    out[k] = x !== null && typeof x === "object" ? (sameHostValue(x, base[k]) ? base[k] : cloneTree(x)) : x;
+  }
+  fresh?.add(out);
+  return out;
+}
+
 function sortKeys(v) {
   if (Array.isArray(v)) return v.map(sortKeys);
   if (v && typeof v === "object") {
@@ -313,15 +409,6 @@ function indexTree(root) {
   };
   if (root) walk(root, null);
   return map;
-}
-
-function detach(idx, uid) {
-  const hit = idx.get(uid);
-  if (!hit?.parent) return null;
-  const kids = hit.parent[KIDS] ?? [];
-  const at = kids.indexOf(hit.node);
-  if (at >= 0) kids.splice(at, 1);
-  return hit;
 }
 
 function findChild(root, uid) {
@@ -627,6 +714,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // a walk that stringified every block's props (130 ms per card move there). Props compare by reference, then
   // structurally; only a block whose props really differ pays for the stringify.
   let treeId = null;
+  // WS11: the raw the current board was built from (raw changes identity on every write, so equal means unchanged).
+  let builtFrom = null;
+  let echoSkips = 0;
   // The last buildBoard result before the session's own additions (follow pointer, virtual flags).
   let builtTop = null;
   let layoutArmed = false;
@@ -1119,6 +1209,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }
     // The board (and treeId) now share every block of raw: the next write copies its path again.
     owned = new WeakSet();
+    builtFrom = raw;
     booted = true;
     annotateLanes(board);
     lanesBound = false;
@@ -1590,13 +1681,24 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     disposeHighlightWatches();
     emit("gone", { uid });
   };
-  const repull = () => {
+  // `patch` (undo, redo; speed flag fastStructuralPatch): the read shares every unchanged block with raw, and the
+  // publish patches only what the undo changed (structuralPatch still builds the whole board when it must). Without it
+  // (failures, external refresh) the whole board is built again from the read.
+  const repull = ({ patch = false } = {}) => {
     if (destroyed) return;
     const fresh = host.pullBoard(uid, { light: true });
     if (!fresh) { markGone(); return; }
     // A watch snapshot still waiting for its frame was taken before this read: applied after it, it would put back
     // what an undo just took away (the cards of an undone Place all came back until Roam's next echo).
     latest = null;
+    if (patch && raw && board && notedSpeedFlags().fastStructuralPatch !== false) {
+      const merged = mergeIncoming(fresh, raw);
+      if (merged === raw && builtFrom === raw && emitted === board && !skipLayoutOnce && pendingPdfPages.size === 0) return;
+      if (merged !== raw) adoptRaw(merged);
+      propsCache.clear();
+      publish();
+      return;
+    }
     adoptRaw(clone(fresh));
     propsCache.clear();
     structFresh = true;
@@ -1604,55 +1706,171 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   };
 
   // ---- echo rebase ----
-  function rebase(incoming) {
+  // WS11: `incoming` may share blocks with raw and treeId (mergeIncoming). `fresh` holds the blocks and children arrays
+  // made for it, which are written in place; any other block is copied first, with the path above it (null: every block
+  // of `incoming` is its own). Returns the tree to adopt: `incoming`, or a copy of its root.
+  function rebase(incoming, fresh = null) {
     const tracked = ledger.tracked();
     if (!tracked.length) return incoming;
     const ours = ix();
     const inc = indexTree(incoming);
     const incUid = incoming[UID];
+    let root = incoming;
+    const mine = (x) => !fresh || fresh.has(x);
+    const copyNode = (node) => {
+      const copy = { ...node };
+      fresh?.add(copy);
+      return copy;
+    };
+    const writableKids = (node) => {
+      const kids = node[KIDS];
+      if (Array.isArray(kids) && mine(kids)) return kids;
+      const next = Array.isArray(kids) ? kids.slice() : [];
+      fresh?.add(next);
+      node[KIDS] = next;
+      return next;
+    };
+    const relink = (copy, parent, old) => {
+      inc.set(copy[UID], { node: copy, parent });
+      const kids = copy[KIDS];
+      if (!Array.isArray(kids)) return;
+      for (const k of kids) {
+        const hit = k ? inc.get(k[UID]) : null;
+        if (hit && hit.node === k && hit.parent === old) inc.set(k[UID], { node: k, parent: copy });
+      }
+    };
+    // The block `id` of the incoming tree, writable; null when it is not in that tree.
+    const writable = (id) => {
+      if (id === incUid) {
+        if (!mine(root)) {
+          const old = root;
+          root = copyNode(old);
+          relink(root, null, old);
+        }
+        return root;
+      }
+      const hit = inc.get(id);
+      if (!hit) return null;
+      const chain = [];
+      let cur = hit.node;
+      for (let guard = inc.size + 1; cur && cur !== root && guard > 0; guard -= 1) {
+        chain.push(cur);
+        cur = inc.get(cur[UID])?.parent ?? null;
+      }
+      if (cur !== root) return null;
+      let parent = writable(incUid);
+      for (let i = chain.length - 1; i >= 0; i -= 1) {
+        let node = chain[i];
+        if (!mine(node)) {
+          const kids = writableKids(parent);
+          const at = kids.indexOf(node);
+          if (at < 0) return null;
+          const copy = copyNode(node);
+          kids[at] = copy;
+          relink(copy, parent, node);
+          node = copy;
+        }
+        parent = node;
+      }
+      return parent;
+    };
+    // The block leaves its parent's children in the incoming tree (the parent made writable first).
+    const detachInc = (id) => {
+      const hit = inc.get(id);
+      if (!hit?.parent) return null;
+      const parent = writable(hit.parent[UID]);
+      if (!parent) return null;
+      const node = inc.get(id)?.node ?? hit.node;
+      const kids = writableKids(parent);
+      const at = kids.indexOf(node);
+      if (at >= 0) kids.splice(at, 1);
+      return { node, parent };
+    };
     for (const [id, field] of tracked) {
       if (field === "parent") {
-        const mine = ours.get(id);
+        const mineHit = ours.get(id);
         const theirs = inc.get(id);
-        const myParent = mine?.parent?.[UID] ?? "";
+        const myParent = mineHit?.parent?.[UID] ?? "";
         const theirParent = theirs?.parent?.[UID] ?? "";
         if (ledger.accept(id, "parent", theirParent)) continue;
         if (myParent === theirParent) continue;
-        if (!mine) {
-          detach(inc, id);
+        if (!mineHit) {
+          detachInc(id);
           inc.delete(id);
         } else if (!theirs) {
-          const target = myParent === incUid ? incoming : inc.get(myParent)?.node;
+          if (myParent !== incUid && !inc.get(myParent)) continue;
+          const target = writable(myParent);
           if (!target) continue;
-          const node = { ...mine.node, [KIDS]: [] };
-          target[KIDS] = [...(target[KIDS] ?? []), node];
+          const node = { ...mineHit.node, [KIDS]: [] };
+          fresh?.add(node);
+          fresh?.add(node[KIDS]);
+          writableKids(target).push(node);
           inc.set(id, { node, parent: target });
         } else {
-          const target = myParent === incUid ? incoming : inc.get(myParent)?.node;
+          if (myParent !== incUid && !inc.get(myParent)) continue;
+          const left = detachInc(id);
+          const target = writable(myParent);
           if (!target) continue;
-          detach(inc, id);
-          theirs.node[ORD] = mine.node[ORD];
-          target[KIDS] = [...(target[KIDS] ?? []), theirs.node];
-          inc.set(id, { node: theirs.node, parent: target });
+          let node = left ? left.node : inc.get(id).node;
+          if (!mine(node)) {
+            const old = node;
+            node = copyNode(old);
+            relink(node, target, old);
+          }
+          node[ORD] = mineHit.node[ORD];
+          writableKids(target).push(node);
+          inc.set(id, { node, parent: target });
         }
       } else if (field === "props") {
         const theirs = inc.get(id);
-        const mine = ours.get(id);
+        const mineHit = ours.get(id);
         if (!theirs) continue;
         const theirPlexus = readPlexus(theirs.node[PROPS]);
         if (ledger.accept(id, "props", stable(theirPlexus))) continue;
-        if (!mine) continue;
-        const myPlexus = readPlexus(mine.node[PROPS]);
-        theirs.node[PROPS] = mergePropsForWrite(theirs.node[PROPS], myPlexus);
+        if (!mineHit) continue;
+        const myPlexus = readPlexus(mineHit.node[PROPS]);
+        const next = mergePropsForWrite(theirs.node[PROPS], myPlexus);
+        if (sameJson(next, theirs.node[PROPS] ?? null)) continue;
+        const node = writable(id);
+        if (node) node[PROPS] = next;
       } else if (field === "string") {
         const theirs = inc.get(id);
-        const mine = ours.get(id);
+        const mineHit = ours.get(id);
         if (!theirs) continue;
         if (ledger.accept(id, "string", theirs.node[STR] ?? "")) continue;
-        if (mine) theirs.node[STR] = mine.node[STR] ?? "";
+        if (mineHit) {
+          const next = mineHit.node[STR] ?? "";
+          if ((theirs.node[STR] ?? "") === next && Object.prototype.hasOwnProperty.call(theirs.node, STR)) continue;
+          const node = writable(id);
+          if (node) node[STR] = next;
+        }
       }
     }
-    return incoming;
+    return root;
+  }
+
+  // WS11: an echo equal to raw. The ledger takes each tracked value as rebase would; true when rebase would write
+  // nothing (raw already holds every pending value), so the echo needs no rebuild at all.
+  function settleExactEcho() {
+    const tracked = ledger.tracked();
+    if (!tracked.length) return true;
+    const idx = ix();
+    // Nothing is accepted unless every entry passes: a failed check falls through to rebase, which accepts them.
+    for (const [id, field] of tracked) {
+      const node = idx.get(id)?.node;
+      if (!node) continue;
+      // A rewrite that only drops the colons of pulled keys changes nothing a reader sees (readPlexus, plainKeys).
+      if (field === "props" && !sameJson(mergePropsForWrite(node[PROPS], readPlexus(node[PROPS])), plainKeys(node[PROPS] ?? {}))) return false;
+      if (field === "string" && !Object.prototype.hasOwnProperty.call(node, STR)) return false;
+    }
+    for (const [id, field] of tracked) {
+      const hit = idx.get(id);
+      if (field === "parent") ledger.accept(id, "parent", hit?.parent?.[UID] ?? "");
+      else if (!hit) continue;
+      else if (field === "props") ledger.accept(id, "props", stable(readPlexus(hit.node[PROPS])));
+      else if (field === "string") ledger.accept(id, "string", hit.node[STR] ?? "");
+    }
+    return true;
   }
 
   // ---- watch ----
@@ -1723,10 +1941,22 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (destroyed || pausedHolds >= holders || !latest) return;
     // The host's tree is copied: the split watch keeps its seeds and patches strings in place, and rebase writes the
     // copy. Our own writes never touch it after that (copy-on-write).
-    const incoming = clone(latest);
+    // WS11 (speed flag fastStructuralPatch): only what differs from raw is copied; the rest stays raw's blocks, so
+    // rebase copies before it writes one, and the patch below passes them on identity.
+    const share = raw && notedSpeedFlags().fastStructuralPatch !== false;
+    const fresh = share ? new WeakSet() : null;
+    const incoming = share ? mergeIncoming(latest, raw, fresh) : clone(latest);
     latest = null;
     const prev = raw;
-    adoptRaw(rebase(incoming));
+    // Roam echoed exactly what the board shows (our own write coming back): settle the ledger, nothing to build. A
+    // forced read (highlight colours, skipLayoutOnce) still publishes.
+    if (incoming === raw && builtFrom === raw && emitted === board && board && !skipLayoutOnce && pendingPdfPages.size === 0
+      && settleExactEcho()) {
+      echoSkips += 1;
+      return;
+    }
+    const next = rebase(incoming, fresh);
+    if (next !== raw) adoptRaw(next);
     const typed = editingUid ? typingFlush(prev, raw, editingUid) : null;
     if (typed) {
       if (typed.dirty) {
@@ -3089,6 +3319,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     layoutPatchHits() { return layoutPatchHits; },
     structuralPatchHits() { return structuralPatchHits; },
+    echoSkips() { return echoSkips; },
 
     commitMove(uids, dx, dy) {
       if (!board || (!dx && !dy)) return Promise.resolve();
@@ -5084,7 +5315,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     async undo() {
       try {
         await queue.run(async () => { ledger.clear(); await host.undo(); });
-        repull();
+        repull({ patch: true });
         republishOutline();
       } catch (err) { handleFailure(err); }
     },
@@ -5115,7 +5346,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           return true;
         });
         if (!undone) return false;
-        repull();
+        repull({ patch: true });
         republishOutline();
         return true;
       } catch (err) { handleFailure(err); return false; }
@@ -5124,7 +5355,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     async redo() {
       try {
         await queue.run(async () => { ledger.clear(); await host.redo(); });
-        repull();
+        repull({ patch: true });
         republishOutline();
       } catch (err) { handleFailure(err); }
     },

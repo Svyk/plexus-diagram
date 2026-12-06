@@ -1624,8 +1624,8 @@ export function createItemRenderer({
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
-    const wrap = el("div", "roam-table", fit);
-    const table = el("table", "rm-table", wrap);
+    const wrap = el("div", "rm-table", fit);
+    const table = el("table", "", wrap);
     const tbody = el("tbody", "", table);
     let width = 0;
     for (const cells of rows) width = Math.max(width, cells.length);
@@ -1635,8 +1635,9 @@ export function createItemRenderer({
         const td = el("td", "", tr);
         td.setAttribute("data-row", String(r));
         td.setAttribute("data-col", String(c));
+        const box = el("div", "rm-table__cell", td);
         const cell = rows[r][c];
-        if (cell) td.textContent = cell.string;
+        if (cell) el("span", "", box).textContent = cell.string;
       }
     }
     forgetTableCells(uid);
@@ -6273,9 +6274,14 @@ export function createItemRenderer({
   // (live move/trackpad: 868 ms from in view to readable). Margin bodies keep the idle callback.
   const inViewRows = new Set();
   const contentSoon = (fn) => {
-    const deadline = { timeRemaining: () => CHUNK_MS, didTimeout: true };
-    if (typeof timers?.later === "function") return timers.later(() => fn(deadline), 0, "content-soon");
-    const t = setTimeout(() => fn(deadline), 0);
+    // Space slices by one 60 Hz frame (16 ms) with a real timeRemaining countdown so wheel-zoom frames always paint
+    // between mounts instead of stacking back-to-back 0 ms timers before composite.
+    const run = () => {
+      const t0 = now();
+      fn({ timeRemaining: () => Math.max(0, CHUNK_MS - (now() - t0)), didTimeout: false });
+    };
+    if (typeof timers?.later === "function") return timers.later(run, 16, "content-soon");
+    const t = setTimeout(run, 16);
     return () => clearTimeout(t);
   };
   contentSched = createRowScheduler({

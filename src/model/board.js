@@ -687,6 +687,44 @@ function displayMemoFresh(memo, board, stored) {
   return true;
 }
 
+// Per-pass O(1) resolver: validates section folds once, builds the anchor map once when any section is collapsed,
+// and resolves any uid or edge endpoint in one Map read instead of scanning every section per call (devwave3
+// move/zoom-btn: sectionMemoOf + anchorUid was 495 ms across edge passes).
+export function anchorLookup(board) {
+  const items = board?.items;
+  if (!items) return (uid) => uid;
+  const memo = sectionMemoOf(board);
+  if (!memo.anyCollapsed) {
+    return (uid) => {
+      const start = items.get(uid);
+      if (start && start.type === "text" && start.look === "section-note") {
+        const parent = items.get(start.parentUid);
+        if (parent?.type === "section") return parent.uid;
+      }
+      return uid;
+    };
+  }
+  if (!memo.anchors || memo.boardUid !== board.uid) buildAnchors(board, memo);
+  return (uid) => {
+    const start = items.get(uid);
+    if (!start) return uid;
+    if (memo.seen.get(uid) !== start) buildAnchors(board, memo);
+    return memo.anchors.get(uid) ?? uid;
+  };
+}
+
+export function edgeAnchorLookup(board) {
+  const items = board?.items;
+  if (!items) return (uid) => uid;
+  const resolve = anchorLookup(board);
+  return (uid, home) => {
+    if (items.has(uid)) return resolve(uid);
+    const card = home?.cardUid;
+    if (card && items.has(card)) return resolve(card);
+    return uid;
+  };
+}
+
 // The visible item an end attaches to. A card on this board sticks to itself (a stored home is ignored,
 // so moving the card back out draws the arrow at the card again). A card that lives inside a board card
 // on this board sticks to that board card, or to the section it is folded into.
@@ -699,21 +737,22 @@ export function edgeAnchor(board, uid, home) {
 
 // Endpoints after collapse. Null when both ends land on the same visible item (no loop on the section
 // or on a board card that holds one end and is the other end).
-export function routedEdge(board, edge, rects) {
+export function routedEdge(board, edge, rects, resolveAnchor = null) {
   if (!board || !edge) return null;
   const fromOn = board.items.has(edge.from);
   const toOn = board.items.has(edge.to);
   const fromHome = !fromOn && edge.homeFrom?.cardUid ? edge.homeFrom : null;
   const toHome = !toOn && edge.homeTo?.cardUid ? edge.homeTo : null;
-  const from = edgeAnchor(board, edge.from, fromHome);
-  const to = edgeAnchor(board, edge.to, toHome);
+  const anchorOf = resolveAnchor || edgeAnchorLookup(board);
+  const from = anchorOf(edge.from, fromHome);
+  const to = anchorOf(edge.to, toHome);
   if (!from || !to || from === to) return null;
   const a = rects?.get(from);
   const b = rects?.get(to);
   if (!a || !b) return null;
   const out = { from, to, a, b };
-  if (fromHome && anchorUid(board, fromHome.cardUid) === from) out.fromHome = fromHome;
-  if (toHome && anchorUid(board, toHome.cardUid) === to) out.toHome = toHome;
+  if (fromHome && anchorOf(fromHome.cardUid) === from) out.fromHome = fromHome;
+  if (toHome && anchorOf(toHome.cardUid) === to) out.toHome = toHome;
   return out;
 }
 

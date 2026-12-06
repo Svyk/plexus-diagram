@@ -416,7 +416,7 @@ test("big board: bodies in view mount first, through a plain task; the margin fo
     h.show({ x: -1000, y: -1000, w: 4000, h: 3000 }, { attachRect: { x: -100, y: -100, w: 500, h: 400 } });
     const soon = h.laterQueue.filter((row) => row.label === "content-soon");
     assert.equal(soon.length, 1, "an in-view body pumps in a plain task");
-    assert.equal(soon[0].ms, 0);
+    assert.equal(soon[0].ms, 16);
     h.runLater((row) => row.label === "content-soon");
     const order = h.r.mountedUids();
     assert.equal(order[0], "heavyIn01", `the heavy in-view card mounts before light margin cards: ${order}`);

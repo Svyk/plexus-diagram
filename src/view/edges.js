@@ -5,7 +5,7 @@
 
 import { createBucketHost } from "./buckets.js";
 import { shownEdgeLabel } from "../model/arrow-home.js";
-import { edgeAnchor, routedEdge } from "../model/board.js";
+import { edgeAnchor, edgeAnchorLookup, routedEdge } from "../model/board.js";
 import { edgeMayTarget, regionInnerEnd } from "../model/endpoints.js";
 import { arrowHeadPath, arrowSize, blockAnchor, blockInner, center, edgePath, rowEndPath, screenPx, sidePoint } from "../model/geometry.js";
 import { routeAround } from "../model/section6.js";
@@ -107,13 +107,21 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     view = widen(keep, 0.125);
     try { return !edgeNear(board, edge, rects); } finally { view = keep; }
   };
+  // Per-pass O(1) anchor resolver (set by render/cull/reveal/flushWaiting/resizeHeads so sectionMemoOf runs once per pass).
+  let activeAnchor = null;
+  const withAnchor = (board, fn) => {
+    const prev = activeAnchor;
+    activeAnchor = board ? edgeAnchorLookup(board) : null;
+    try { return fn(); } finally { activeAnchor = prev; }
+  };
+  const resolveEnd = (board, uid, home) => (activeAnchor ? activeAnchor(uid, home) : edgeAnchor(board, uid, home));
   // C2: at the overview canvas tier every edge is a hairline on the view's canvas; only a pinned one is DOM.
   let canvasTier = () => false;
   const edgeNear = (board, edge, rects) => {
     if (canvasTier()) return false;
     if (!view) return true;
-    const a = rects.get(edgeAnchor(board, edge.from, edge.homeFrom));
-    const b = rects.get(edgeAnchor(board, edge.to, edge.homeTo));
+    const a = rects.get(resolveEnd(board, edge.from, edge.homeFrom));
+    const b = rects.get(resolveEnd(board, edge.to, edge.homeTo));
     if (!a || !b) return true;
     const meets = (r) => r.x < view.x + view.w && r.x + r.w > view.x && r.y < view.y + view.h && r.y + r.h > view.y;
     if (meets(a) || meets(b)) return true;
@@ -260,7 +268,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       const stub = { x: targetGeo.mid.x, y: targetGeo.mid.y, w: 0, h: 0 };
       const itemUid = fromEdge ? edge.to : edge.from;
       const itemHome = fromEdge ? edge.homeTo : edge.homeFrom;
-      const itemRect = rects.get(edgeAnchor(board, itemUid, itemHome));
+      const itemRect = rects.get(resolveEnd(board, itemUid, itemHome));
       if (!itemRect) return null;
       const a = fromEdge ? stub : itemRect;
       const b = toEdge ? stub : itemRect;
@@ -310,7 +318,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       geo.toInner = toReady || (toInnerSpec ? blockInner(toInnerSpec) : null);
       return geo;
     }
-    const routed = routedEdge(board, edge, rects);
+    const routed = routedEdge(board, edge, rects, activeAnchor);
     if (!routed) return null;
     let via = edge.via;
     let around;
@@ -807,18 +815,50 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     const dim = dimmed(link);
     const dash = link.dash === "solid" || link.dash === "dashed" || link.dash === "dotted" ? ` pxd-link--${link.dash}` : "";
     const tree = link.kind === "tree" ? " pxd-link--tree" : "";
-    setClass(rec.g, `pxd-link pxd-c-${link.color || "gray"}${dash}${tree}${selected ? " pxd-link--selected" : ""}${dim ? " pxd-edge--dim" : ""}`);
-    rec.label.className = `pxd-label pxd-label--link pxd-c-${link.color || "gray"}${selected ? " pxd-label--selected" : ""}${dim ? " pxd-label--dim" : ""}`;
-    rec.label.textContent = link.labels?.[0] || (link.kind === "tree" ? "" : "mentions");
-    if (!a || !b) { rec.g.setAttribute("display", "none"); rec.label.style.display = "none"; return; }
-    rec.g.removeAttribute("display");
-    rec.label.style.display = "";
-    const geo = edgePath({ a, b, route: "curve" });
-    rec.geo = geo;
-    rec.hit.setAttribute("d", geo.d);
-    rec.line.setAttribute("d", geo.d);
-    rec.head.setAttribute("d", arrowHeadPath(geo.end, geo.endAngle, arrowSize(zoom, 1) * 0.8));
-    rec.label.style.transform = `translate(${geo.mid.x}px, ${geo.mid.y}px) translate(-50%, -50%)`;
+    const gCls = `pxd-link pxd-c-${link.color || "gray"}${dash}${tree}${selected ? " pxd-link--selected" : ""}${dim ? " pxd-edge--dim" : ""}`;
+    const lCls = `pxd-label pxd-label--link pxd-c-${link.color || "gray"}${selected ? " pxd-label--selected" : ""}${dim ? " pxd-label--dim" : ""}`;
+    const text = link.labels?.[0] || (link.kind === "tree" ? "" : "mentions");
+    const headSz = arrowSize(zoom, 1) * 0.8;
+    const headKey = Math.round(headSz * 100);
+    if (!a || !b) {
+      if (rec.hidden && rec.gCls === gCls && rec.lCls === lCls && rec.text === text) return;
+      rec.hidden = true;
+      rec.gCls = gCls;
+      rec.lCls = lCls;
+      rec.text = text;
+      rec.geomKey = "";
+      rec.headKey = -1;
+      setClass(rec.g, gCls);
+      rec.label.className = lCls;
+      rec.label.textContent = text;
+      rec.g.setAttribute("display", "none");
+      rec.label.style.display = "none";
+      return;
+    }
+    const geomKey = `${a.x},${a.y},${a.w},${a.h}|${b.x},${b.y},${b.w},${b.h}`;
+    if (rec.hidden === false && rec.gCls === gCls && rec.lCls === lCls && rec.text === text && rec.geomKey === geomKey && rec.geo) {
+      if (rec.headKey === headKey) return;
+      rec.headKey = headKey;
+      rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, headSz));
+      return;
+    }
+    if (rec.gCls !== gCls) { setClass(rec.g, gCls); rec.gCls = gCls; }
+    if (rec.lCls !== lCls) { rec.label.className = lCls; rec.lCls = lCls; }
+    if (rec.text !== text) { rec.label.textContent = text; rec.text = text; }
+    if (rec.hidden !== false) { rec.g.removeAttribute("display"); rec.label.style.display = ""; rec.hidden = false; }
+    if (rec.geomKey !== geomKey || !rec.geo) {
+      const geo = edgePath({ a, b, route: "curve" });
+      rec.geo = geo;
+      rec.geomKey = geomKey;
+      rec.hit.setAttribute("d", geo.d);
+      rec.line.setAttribute("d", geo.d);
+      rec.label.style.transform = `translate(${geo.mid.x}px, ${geo.mid.y}px) translate(-50%, -50%)`;
+      rec.headKey = -1;
+    }
+    if (rec.headKey !== headKey) {
+      rec.headKey = headKey;
+      rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, headSz));
+    }
   };
 
   const removeEdge = (uid) => {
@@ -848,7 +888,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   const boxMeets = (r, box) => r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y;
   const endHolds = (board, uid, home) => {
     if (typeof drawnFn !== "function") return false;
-    const anchor = edgeAnchor(board, uid, home);
+    const anchor = resolveEnd(board, uid, home);
     if (drawnFn(anchor)) return false;
     if (!view) return true;
     const rect = lastPass?.rects?.get(anchor);
@@ -873,7 +913,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   // skipLinks: a continuation frame of a sliced settle; the links were placed with the first slice.
   // parkCap (PXD-29): this frame parks at most that many far edges. The settle's slices park the rest.
   // Null keeps the old walk, which removed every far edge in the one frame.
-  const render = ({ board, rects, links = [], coveredEdges = new Set(), selection = {}, zoom = 1, dirty = null, view: near = undefined, skipLinks = false, drawn = undefined, parkCap = null }) => {
+  const render = ({ board, rects, links = [], coveredEdges = new Set(), selection = {}, zoom = 1, dirty = null, view: near = undefined, skipLinks = false, drawn = undefined, parkCap = null }) => withAnchor(board, () => {
     zoomCache = zoom;
     if (near !== undefined) view = near;
     if (drawn !== undefined) drawnFn = drawn;
@@ -928,7 +968,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       }
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
-  };
+  });
 
   // C3 (UX4, speed flag zoomHeads): a settle at a new zoom step changes only what the zoom sizes: arrow and link heads,
   // the label cut-off, and the screen-pixel pieces of block-end edges. The path, classes and label stay as they are.
@@ -937,7 +977,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   // at the new zoom when it comes back (zoomCache).
   // near: the settled camera's attach rect. On a virtual board an edge far from it is only marked stale (the settle's cull
   // parks it, and reveal or cull places it whole when it comes back); a zoom-in to detail left ~2,000 such heads to write.
-  const resizeHeads = (zoom, near = null) => {
+  const resizeHeads = (zoom, near = null) => withAnchor(lastPass?.board, () => {
     zoomCache = zoom;
     const again = [];
     const board = lastPass?.board;
@@ -955,29 +995,35 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, size));
       if (rec.dir === "two") rec.tail.setAttribute("d", arrowHeadPath(rec.geo.start, rec.geo.startAngle + Math.PI, size));
     }
+    const linkHeadSz = arrowSize(zoom, 1) * 0.8;
+    const linkHeadKey = Math.round(linkHeadSz * 100);
     for (const rec of linkEls.values()) {
       if (!rec.geo || rec.g.getAttribute("display") === "none") continue;
-      rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, arrowSize(zoom, 1) * 0.8));
+      if (rec.headKey === linkHeadKey) continue;
+      rec.headKey = linkHeadKey;
+      rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, linkHeadSz));
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
     return again;
-  };
+  });
 
   // Shells that landed after the open. Only the edges that were waiting are placed.
   const flushWaiting = () => {
     if (!lastPass || !waiting.size) return 0;
     const { board, rects, coveredEdges, selection } = lastPass;
-    let n = 0;
-    for (const uid of [...waiting]) {
-      const edge = board.edges.get(uid);
-      if (!edge) { waiting.delete(uid); continue; }
-      if (!endsReady(board, edge)) continue;
-      if (view && virtualEdges(board) && !edgeNear(board, edge, rects)) continue;
-      waiting.delete(uid);
-      showEdge(board, edge, rects, zoomCache, coveredEdges, selection);
-      n += 1;
-    }
-    return n;
+    return withAnchor(board, () => {
+      let n = 0;
+      for (const uid of [...waiting]) {
+        const edge = board.edges.get(uid);
+        if (!edge) { waiting.delete(uid); continue; }
+        if (!endsReady(board, edge)) continue;
+        if (view && virtualEdges(board) && !edgeNear(board, edge, rects)) continue;
+        waiting.delete(uid);
+        showEdge(board, edge, rects, zoomCache, coveredEdges, selection);
+        n += 1;
+      }
+      return n;
+    });
   };
 
   // A gesture frame: build or attach edges coming into `rect`, at most `budget` per frame. Parking waits for render.
@@ -986,21 +1032,23 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     view = rect;
     const { board, rects, coveredEdges, selection } = lastPass;
     if (!virtualEdges(board)) return 0;
-    let n = 0;
-    for (const edge of board.edges.values()) {
-      if (n >= budget) break;
-      const rec = edgeEls.get(edge.uid);
-      if (rec && !rec.parked) continue;
-      if (!endsReady(board, edge)) { waiting.add(edge.uid); continue; }
-      if (!edgeNear(board, edge, rects)) continue;
-      const live = rec || buildEdge(edge);
-      if (rec) unparkEdge(live);
-      live.stale = false;
-      paintEdge(board, edge, live, { covered: coveredEdges.has(edge.uid), selected: selection.edge === edge.uid });
-      placeEdge(board, edge, live, rects, zoomCache);
-      n += 1;
-    }
-    return n;
+    return withAnchor(board, () => {
+      let n = 0;
+      for (const edge of board.edges.values()) {
+        if (n >= budget) break;
+        const rec = edgeEls.get(edge.uid);
+        if (rec && !rec.parked) continue;
+        if (!endsReady(board, edge)) { waiting.add(edge.uid); continue; }
+        if (!edgeNear(board, edge, rects)) continue;
+        const live = rec || buildEdge(edge);
+        if (rec) unparkEdge(live);
+        live.stale = false;
+        paintEdge(board, edge, live, { covered: coveredEdges.has(edge.uid), selected: selection.edge === edge.uid });
+        placeEdge(board, edge, live, rects, zoomCache);
+        n += 1;
+      }
+      return n;
+    });
   };
 
   // A settled camera after a pointer or wheel-zoom gesture: park what left the view, put back what came near.
@@ -1014,55 +1062,57 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     view = rect;
     const { board, rects, coveredEdges, selection } = lastPass;
     if (!virtualEdges(board)) return 0;
-    const t0 = ms < Infinity ? now() : 0;
-    let built = 0;
-    let left = 0;
-    let parks = budget < Infinity ? PARK_SLICE : Infinity;
-    const park = (rec, uid) => {
-      if (rec.parked) return;
-      if (deferPark() === true) { parkLater(uid, rec); return; }
-      if (parks <= 0) { left += 1; return; }
-      parks -= 1;
-      parkEdge(rec);
-    };
-    for (const edge of board.edges.values()) {
-      const rec = edgeEls.get(edge.uid);
-      if (!endsReady(board, edge)) {
-        waiting.add(edge.uid);
-        if (rec && !rec.parked) hideEdge(rec);
-        continue;
-      }
-      // Map zoom does not treat a cover box as drawn, so a zoom into overview can make the
-      // whole waiting set ready at once. Leave those for the sliced render. A far one is parked
-      // so flushWaiting does not walk it on every shell.
-      if (waiting.has(edge.uid)) {
-        const pinnedWait = selection.edge === edge.uid || editingLabel?.uid === edge.uid;
-        const waitNear = pinnedWait || (rec && !rec.parked ? !edgeFar(board, edge, rects) : edgeNear(board, edge, rects));
-        if (!waitNear) {
-          if (rec && !rec.parked && parks <= 0 && deferPark() !== true) { left += 1; continue; }
-          waiting.delete(edge.uid);
-          if (rec) park(rec, edge.uid);
+    return withAnchor(board, () => {
+      const t0 = ms < Infinity ? now() : 0;
+      let built = 0;
+      let left = 0;
+      let parks = budget < Infinity ? PARK_SLICE : Infinity;
+      const park = (rec, uid) => {
+        if (rec.parked) return;
+        if (deferPark() === true) { parkLater(uid, rec); return; }
+        if (parks <= 0) { left += 1; return; }
+        parks -= 1;
+        parkEdge(rec);
+      };
+      for (const edge of board.edges.values()) {
+        const rec = edgeEls.get(edge.uid);
+        if (!endsReady(board, edge)) {
+          waiting.add(edge.uid);
+          if (rec && !rec.parked) hideEdge(rec);
+          continue;
         }
-        continue;
+        // Map zoom does not treat a cover box as drawn, so a zoom into overview can make the
+        // whole waiting set ready at once. Leave those for the sliced render. A far one is parked
+        // so flushWaiting does not walk it on every shell.
+        if (waiting.has(edge.uid)) {
+          const pinnedWait = selection.edge === edge.uid || editingLabel?.uid === edge.uid;
+          const waitNear = pinnedWait || (rec && !rec.parked ? !edgeFar(board, edge, rects) : edgeNear(board, edge, rects));
+          if (!waitNear) {
+            if (rec && !rec.parked && parks <= 0 && deferPark() !== true) { left += 1; continue; }
+            waiting.delete(edge.uid);
+            if (rec) park(rec, edge.uid);
+          }
+          continue;
+        }
+        waiting.delete(edge.uid);
+        const pinned = selection.edge === edge.uid || editingLabel?.uid === edge.uid;
+        const near = pinned || (rec && !rec.parked ? !edgeFar(board, edge, rects) : edgeNear(board, edge, rects));
+        if (!near) {
+          if (rec) park(rec, edge.uid);
+          continue;
+        }
+        parkDue.delete(edge.uid);
+        if (rec && !rec.parked && !rec.stale) continue;
+        if (!pinned && (built >= budget || (t0 && built % 16 === 0 && built && now() - t0 > ms))) { left += 1; continue; }
+        const live = rec || buildEdge(edge);
+        if (rec?.parked) unparkEdge(live);
+        live.stale = false;
+        paintEdge(board, edge, live, { covered: coveredEdges.has(edge.uid), selected: selection.edge === edge.uid });
+        placeEdge(board, edge, live, rects, zoomCache);
+        if (!pinned) built += 1;
       }
-      waiting.delete(edge.uid);
-      const pinned = selection.edge === edge.uid || editingLabel?.uid === edge.uid;
-      const near = pinned || (rec && !rec.parked ? !edgeFar(board, edge, rects) : edgeNear(board, edge, rects));
-      if (!near) {
-        if (rec) park(rec, edge.uid);
-        continue;
-      }
-      parkDue.delete(edge.uid);
-      if (rec && !rec.parked && !rec.stale) continue;
-      if (!pinned && (built >= budget || (t0 && built % 16 === 0 && built && now() - t0 > ms))) { left += 1; continue; }
-      const live = rec || buildEdge(edge);
-      if (rec?.parked) unparkEdge(live);
-      live.stale = false;
-      paintEdge(board, edge, live, { covered: coveredEdges.has(edge.uid), selected: selection.edge === edge.uid });
-      placeEdge(board, edge, live, rects, zoomCache);
-      if (!pinned) built += 1;
-    }
-    return left;
+      return left;
+    });
   };
 
   // Re-place only the given edges (drag preview): rects may be an override map.

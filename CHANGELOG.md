@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.44.0 — 2026-12-05
+
+Fixes the blank fullscreen regression from 3.43.0 and delivers a third wave of stress-board performance gains across zooming, table cards, cold opens, and editing.
+
+- **Fullscreen backdrop fix.** The fullscreen backdrop now mounts inside Roam's `#app` stacking context instead of `document.body`, so it sits beneath `.pxd-mount--fullscreen` rather than painting over the board in both light and dark modes.
+- **Static plain-text table cards on big boards (`fastTableCards`).** Read-only plain-text `{{[[table]]}}` cards render directly with Roam's native `.rm-table` structure without mounting live Roam block editors, and upgrade seamlessly to live editing on click.
+- **Faster zooming and edge passes.** Per-pass memoized folded-section anchor lookup (`edgeAnchorLookup`), memoized link placement, frame-paced in-view card mounting, and SVG-layer skipping in `sidebarPdfDirty` cut button-zoom worst stalls by 51% (and 75% vs 3.43.0 on dense table clusters), trackpad stalls by 61%, and eliminate wheel-zoom frame starvation.
+- **Faster host queries, theme sync, and thumbnails.** Comment thread reads and derived link lookups now use reverse-reference pulls (80× and 7× faster than Datalog scans on large graphs), PDF dark-mode sync uses a background-only theme probe ignoring Plexus's own classes, and table thumbnails render one per background step.
+- **Zero-clone echo settlement and incremental undo/redo.** Exact-echo session flushes share the existing tree without cloning or rebuilding, undo/redo patches incrementally instead of rebuilding the whole board, context-bar ref-count misses load in the background, PDF-only title/cover updates repaint only PDF cards in budgeted slices, and non-virtual shell chunks attach and size only their own shells.
+
 ## 3.43.0 — 2026-12-05
 
 Large boards feel smooth to open, pan, zoom, and edit — approaching small-board responsiveness even past 1,500 cards and 2,100 arrows.

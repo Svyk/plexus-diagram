@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { resetSharedBgBudget } from "../src/bg-budget.js";
-import { anchorUid, buildBoard, edgeAnchor, hasCollapsedSection, routedEdge, worldRects } from "../src/model/board.js";
+import { anchorUid, buildBoard, edgeAnchor, edgeAnchorLookup, hasCollapsedSection, routedEdge, worldRects } from "../src/model/board.js";
+import { sidebarPdfDirty } from "../src/view/sidebar-pdf.js";
 import { bigBoardTree } from "../src/model/stress-board.js";
 import { noteSpeedFlags } from "../src/settings.js";
 import { mountBoardView } from "../src/view/board-view.js";
@@ -249,7 +250,7 @@ test("WS10 onParsedTitle / onReadingChange: a big board never repaints every she
 test("WS10 cover changes: sharp cover, dropped cover and cover title take the budgeted PDF repaint on a big board", () => {
   assert.match(viewSrc, /failed: false \}\)\) return;\n\s*\/\/ WS10[^\n]*\n\s*if \(bigPdfRepaint\(\)\) pdfTitlesSoon\(\);/);
   assert.match(block("const dropCover = (url) => {"), /if \(bigPdfRepaint\(\)\) pdfTitlesSoon\(\);\n\s*else itemsR\.repaintStyles\(\);/);
-  assert.match(block("const refreshCoverTitle = (url, record) => {"), /if \(bigPdfRepaint\(\)\) \{ pdfTitlesSoon\(\); return true; \}/);
+  assert.match(block("const refreshCoverTitle = (url, record) => {"), /if \(bigPdfRepaint\(\)\) pdfTitlesSoon\(\);\n\s*else itemsR\.repaintStyles\(\);/);
   // Every remaining whole-board repaint is a theme flip, a settings change, the small-board path or the bgBudget-off
   // fallback.
   const calls = [...viewSrc.matchAll(/itemsR\??\.repaintStyles\??\.?\(/g)].length;
@@ -265,4 +266,47 @@ test("WS10 scheduleDock: a tier flip lays out the dock only when overview is on 
   for (const l of gated) assert.match(l, /=== "overview" \|\| tier === "overview"\) chrome\.toolbar\.scheduleDock\?\.\(\);/);
   // The other callers: resize observers and the reader opening or closing.
   assert.equal(flips.length - gated.length, 3, flips.join("\n"));
+});
+
+test("WS10+ edgeAnchorLookup matches edgeAnchor across folds and avoids per-edge section scans", () => {
+  const raw = {
+    ":block/uid": "root00001",
+    ":block/string": "{{[[diagram]]}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      {
+        ":block/uid": "sec000001",
+        ":block/string": "Folded",
+        ":block/order": 0,
+        ":block/props": { ":plexus": { ":type": "section", ":x": 0, ":y": 0, ":w": 400, ":h": 300, ":collapsed": true } },
+        ":block/children": [
+          { ":block/uid": "card00001", ":block/string": "Inside", ":block/order": 0, ":block/props": { ":plexus": { ":x": 20, ":y": 40, ":w": 160, ":h": 80 } } },
+        ],
+      },
+      { ":block/uid": "card00002", ":block/string": "Outside", ":block/order": 1, ":block/props": { ":plexus": { ":x": 600, ":y": 40, ":w": 160, ":h": 80 } } },
+    ],
+  };
+  const board = buildBoard(raw);
+  const rects = worldRects(board);
+  const resolve = edgeAnchorLookup(board);
+  assert.equal(resolve("card00001"), edgeAnchor(board, "card00001"));
+  assert.equal(resolve("card00001"), "sec000001");
+  assert.equal(resolve("card00002"), "card00002");
+  const edge = { uid: "e1", from: "card00001", to: "card00002" };
+  assert.deepEqual(routedEdge(board, edge, rects, resolve), routedEdge(board, edge, rects));
+});
+
+test("sidebarPdfDirty skips board SVG/edge/label mutations without querying sidebars", () => {
+  let queried = 0;
+  const fakeDoc = {
+    getElementById() { queried += 1; return null; },
+    getElementsByClassName() { queried += 1; return []; },
+  };
+  const records = [
+    { target: { ownerSVGElement: {} }, addedNodes: [], removedNodes: [] },
+    { target: { tagName: "svg" }, addedNodes: [], removedNodes: [] },
+    { target: { className: "pxd-labels" }, addedNodes: [], removedNodes: [] },
+  ];
+  assert.equal(sidebarPdfDirty(records, false, fakeDoc), false);
+  assert.equal(queried, 0);
 });

@@ -127,8 +127,12 @@ test("a plain table card on a big board draws a static table with no renderBlock
     assert.equal(stat.getAttribute("data-pxd-table-uid"), "table0001");
     assert.equal(stat.querySelector(".pxd-rs__live"), null);
     assert.deepEqual(h.calls, []);
+    const wrap = stat.querySelector(".rm-table");
+    assert.equal(wrap?.tagName, "DIV", "Roam .rm-table wrapper div");
+    assert.ok(wrap?.querySelector("table"), "table nested inside .rm-table");
     const tds = stat.querySelectorAll(".rm-table td");
     assert.equal(tds.length, 9);
+    assert.ok(tds[0].querySelector(".rm-table__cell"), "Roam .rm-table__cell wrapper");
     assert.equal(tds[0].textContent, "Name");
     assert.equal(tds[4].textContent, "0.5%");
     assert.equal(tds[5].getAttribute("data-row"), "1");

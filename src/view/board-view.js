@@ -24,7 +24,7 @@ import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpa
 import { bindingLabel, parseBinding } from "../model/bucket.js";
 import { rewriteBgTag } from "../model/highlighter.js";
 import { boardContents } from "../model/contents.js";
-import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
+import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
@@ -3435,8 +3435,8 @@ function buildBoardView(onFail, {
     const face = coverFaces.get(url);
     if (disposed || !face || face.state !== "ready" || !record) return false;
     coverFaces.set(url, { ...face, ...titleFace(record) });
-    if (bigPdfRepaint()) { pdfTitlesSoon(); return true; }
-    itemsR.repaintStyles();
+    if (bigPdfRepaint()) pdfTitlesSoon();
+    else itemsR.repaintStyles();
     if (typeof record.pageTitle === "string" && record.pageTitle) {
       try { readPane?.refreshCards?.(); } catch { /* switcher */ }
     }
@@ -5077,11 +5077,12 @@ function buildBoardView(onFail, {
     const attach = visibleWorldRect(vp, size, ATTACH_MARGIN);
     const view = { x: attach.x - attach.w / 8, y: attach.y - attach.h / 8, w: attach.w * 1.25, h: attach.h * 1.25 };
     const pr = paintRects();
+    const anchorOf = edgeAnchorLookup(b);
     const out = new Set();
     for (const e of b.edges.values()) {
       if (e.fromBlock || e.toBlock) { out.add(e.uid); continue; }
-      const a = pr.get(edgeAnchor(b, e.from, e.homeFrom));
-      const c = pr.get(edgeAnchor(b, e.to, e.homeTo));
+      const a = pr.get(anchorOf(e.from, e.homeFrom));
+      const c = pr.get(anchorOf(e.to, e.homeTo));
       // An end with no rect never counts as far (edgeNear): keep it named.
       if (!a || !c) { if (edgesR.edgeShown(e.uid) || a || c) out.add(e.uid); continue; }
       const x0 = Math.min(a.x, c.x);

@@ -15,13 +15,27 @@ const sidebars = (doc) => {
 const isSidebar = (node) => node?.id === "right-sidebar" || Boolean(node?.classList?.contains?.("rm-right-sidebar"));
 const holdsPdf = (node) => Boolean(node?.matches?.(PDF) || node?.querySelector?.(PDF));
 
+// SVG elements and pure edge/label layers inside a board can never be or hold a Roam sidebar or PDF container.
+const isBoardGraphics = (node) => {
+  if (!node) return false;
+  if (node.ownerSVGElement || node.tagName === "svg" || node.tagName === "SVG") return true;
+  const cls = typeof node.className === "string" ? node.className : "";
+  return Boolean(cls && /\bpxd-(edges|labels|label)\b/.test(cls));
+};
+
 // True when these MutationRecords may have changed whether the sidebar holds a PDF. A record inside the board
-// costs one contains() per sidebar.
+// costs one contains() per sidebar; board SVG/label batches skip the lookup entirely and repeated targets check once.
 export function sidebarPdfDirty(records, marked, doc = globalThis.document) {
-  const bars = sidebars(doc);
+  let bars = null;
+  const seenTargets = new Set();
   for (const record of records || []) {
     const target = record.target;
-    if (bars.some((bar) => bar === target || bar.contains?.(target))) return true;
+    if (isBoardGraphics(target)) continue;
+    if (!bars) bars = sidebars(doc);
+    if (!seenTargets.has(target)) {
+      seenTargets.add(target);
+      if (bars.some((bar) => bar === target || bar.contains?.(target))) return true;
+    }
     for (const node of record.addedNodes || []) {
       if (node.nodeType === 1 && (isSidebar(node) || (bars.length && bars.some((bar) => node.contains?.(bar))))) return true;
     }

@@ -389,6 +389,27 @@ export function pageEditWindowId(editor) {
   return marked ? String(marked) : "";
 }
 
+// The block uid of a Roam editing input (block-input-<window>-body-outline-<page>-<uid>). Uids may hold "-", so with
+// `known` every suffix after a "-" is tried, shortest first; without it a Roam 9-character tail wins.
+export function blockUidOfInput(el, { known = null, fallback = "" } = {}) {
+  const id = String(el?.id || el?.getAttribute?.("id") || "");
+  const prefix = "block-input-";
+  if (id.startsWith(prefix)) {
+    const rest = id.slice(prefix.length);
+    const tails = [];
+    for (let i = rest.length - 1; i > 0; i -= 1) if (rest[i] === "-" && i < rest.length - 1) tails.push(rest.slice(i + 1));
+    if (typeof known === "function") {
+      for (const tail of tails) {
+        try { if (known(tail)) return tail; } catch { /* keep looking */ }
+      }
+    }
+    const nine = /-([A-Za-z0-9_-]{9})$/.exec(rest);
+    if (nine) return nine[1];
+    if (tails.length) return tails[0];
+  }
+  return fallback || "";
+}
+
 // The body's used font is the rest size (13px, or 14px on a block-look card, or a custom size).
 // Reading the textarea would compound: its font is already the screen size.
 function restFontPx(node) {
@@ -810,6 +831,8 @@ export function createItemRenderer({
   adoptShell = null,
   tableThumb = null,
   onTableShown = null,
+  onBulletPointerDown = null,
+  bulletClickSuppressed = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -3158,6 +3181,16 @@ export function createItemRenderer({
     stopEvent(event);
     event.preventDefault?.();
   };
+  // A press on a bullet may become a tear-off drag (view/tear-off.js). A plain click still focuses the row.
+  const bulletDown = (event, cardUid, rowUid, text, bulletEl) => {
+    if (typeof onBulletPointerDown !== "function" || !cardUid || !rowUid || editing?.uid === cardUid) return;
+    const cardKind = lastBoard?.items?.get?.(cardUid)?.kind || "";
+    try { onBulletPointerDown(event, { cardUid, rowUid, cardKind, text: String(text || ""), bulletEl }); } catch { /* the click still works */ }
+  };
+  const bulletTorn = () => {
+    if (typeof bulletClickSuppressed !== "function") return false;
+    try { return bulletClickSuppressed() === true; } catch { return false; }
+  };
   const renderBlocks = (parent, blocks, depth, budget, opts = {}) => {
     const viewOnly = opts.viewOnly === true;
     const cardUid = opts.cardUid || "";
@@ -3218,10 +3251,15 @@ export function createItemRenderer({
       const bulletRec = shells.get(cardUid);
       const onBullet = (event) => {
         stopPress(event);
+        if (bulletTorn()) return;
         if (cardUid && rowUid) focusInside(cardUid, rowUid);
       };
       const onBulletOver = () => { if (cardUid && rowUid) hotRow = { card: cardUid, uid: rowUid }; };
-      for (const type of ["pointerdown", "mousedown", "dblclick"]) bindTracked(bulletRec, bullet, type, stopPress);
+      for (const type of ["mousedown", "dblclick"]) bindTracked(bulletRec, bullet, type, stopPress);
+      bindTracked(bulletRec, bullet, "pointerdown", (event) => {
+        stopPress(event);
+        if (!viewOnly) bulletDown(event, cardUid, rowUid, s, bullet);
+      });
       bindTracked(bulletRec, bullet, "click", onBullet);
       bindTracked(bulletRec, bullet, "pointerover", onBulletOver);
       const posterCount = embedSplit(String(s || ""), embedOptsFor(rowUid)).posters.length;
@@ -4019,10 +4057,15 @@ export function createItemRenderer({
     focusBullet.setAttribute("aria-label", "Focus block");
     const onFocusClick = (event) => {
       stopPress(event);
+      if (bulletTorn()) return;
       focusInside(rec.uid, uid);
     };
     const onFocusOver = () => { hotRow = { card: rec.uid, uid }; };
-    for (const type of ["pointerdown", "mousedown", "dblclick"]) bindTracked(rec, focusBullet, type, stopPress);
+    for (const type of ["mousedown", "dblclick"]) bindTracked(rec, focusBullet, type, stopPress);
+    bindTracked(rec, focusBullet, "pointerdown", (event) => {
+      stopPress(event);
+      bulletDown(event, rec.uid, uid, s, focusBullet);
+    });
     bindTracked(rec, focusBullet, "click", onFocusClick);
     bindTracked(rec, focusBullet, "pointerover", onFocusOver);
     const posters = embedSplit(s, embedOptsFor(uid)).posters;

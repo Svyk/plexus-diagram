@@ -22,7 +22,7 @@ import { DRAWING_DROP_TOAST, drawingRefString, droppedDrawingUids } from "../mod
 import { annotatePlan } from "../model/annotate.js";
 import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpand } from "../model/compass-expand.js";
 import { bindingLabel, parseBinding } from "../model/bucket.js";
-import { rewriteBgTag } from "../model/highlighter.js";
+import { extractHighlights, rewriteBgTag } from "../model/highlighter.js";
 import { boardContents } from "../model/contents.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
@@ -92,6 +92,7 @@ import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName,
 import { createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
+import { createTearOff } from "./tear-off.js";
 import { createReadPane, highlightDropPlan, originBeside, placeDecision, readerJumpPlan } from "./read-pane.js";
 import { createPageChips } from "./page-chips.js";
 import { SIDEBAR_WAIT_MS, jumpSidebarPdf, pdfTargetsMatch, sidebarPageEl, sidebarPdfContainer, waitForSidebarPdf, watchNodeGone } from "./pin-reveal.js";
@@ -1425,6 +1426,9 @@ function buildBoardView(onFail, {
   let presentSet = null;
   let sendPending = null; // uids waiting for a target board picked in the Boards tab
   let menuCtx = null;
+  // WS-D: bullet tear-off, highlight drag-out and the selection pill (view/tear-off.js). Built once ctl exists.
+  let tearOff = null;
+  let lastMenuRowUid = null;
   let regionMark = null;
   let lastPayload = null; // last copy payload, so a menu paste can restore the plexus items
   let lastPointer = null; // last pointer position in client coords, converted with a fresh measure() at paste time
@@ -1986,7 +1990,10 @@ function buildBoardView(onFail, {
     },
     tableThumb,
     onTableShown,
+    onBulletPointerDown: (event, info) => tearOff?.bulletDown(event, info),
+    bulletClickSuppressed: () => tearOff?.clickSuppressed() === true,
     onEditChange: (uid) => {
+      tearOff?.editChanged(uid);
       setRootFlag("editing", Boolean(uid));
       session.setEditing?.(uid || null);
       if (!uid && grown.size) { liveRects = null; resetGrown(); } // the edit ended: the commit (growToFit) takes over
@@ -6215,6 +6222,29 @@ function buildBoardView(onFail, {
       else toast("Nothing to expand");
     }).catch(() => {});
   };
+  const extractCardHighlights = (item, rowUid) => {
+    const passages = collectCardHighlights(item, { rowUid });
+    if (!passages.length) { toast("No highlights on this card"); return; }
+    Promise.resolve(session.extractPassages?.({ sourceCardUid: item.uid, passages })).then((res) => {
+      if (disposed) return;
+      const ids = (res?.cards || []).map((c) => c?.cardUid).filter(Boolean);
+      if (!ids.length) return;
+      ctl.select(ids);
+      toast(`Extracted ${ids.length} ${ids.length === 1 ? "highlight" : "highlights"}`, true);
+    }).catch(() => { if (!disposed) toast("Couldn't extract the highlights"); });
+  };
+  const tearOffRow = (item, rowUid, alt) => {
+    const base = item.kind === "note" ? "move" : "ref";
+    const mode = alt ? (base === "move" ? "ref" : "move") : base;
+    const src = rects().get(item.uid) || { x: 0, y: 0, w: 0, h: 0 };
+    let blockText = "";
+    try { blockText = host?.blockString?.(rowUid) ?? ""; } catch { blockText = ""; }
+    Promise.resolve(session.tearOffBlock?.({ sourceCardUid: item.uid, blockUid: rowUid, mode, x: src.x + src.w + 72, y: src.y, blockText })).then((res) => {
+      if (disposed || !res?.cardUid) return;
+      ctl.select([res.cardUid]);
+      toast((res.mode || mode) === "ref" ? "Torn off as ((ref))" : "Torn off block", true);
+    }).catch(() => { if (!disposed) toast("Couldn't tear off that block"); });
+  };
   const spreadChildren = (uid) => {
     Promise.resolve(session.spreadChildren?.(uid)).then((res) => {
       if (disposed || !res || typeof res !== "object") return;
@@ -6500,7 +6530,52 @@ function buildBoardView(onFail, {
   };
   const trailRows = (b) => (b?.trails || []).map((t) => ({ uid: t.uid, name: t.name }));
   const anydocHost = createAnydocHost();
-  const menuContext = (kind, uid) => {
+  // Every highlighted passage on a card (or on one row of it): the note's own string and children, a block card's
+  // target and children, a page card's outline. Blocks without ^^ are skipped before any parse.
+  const HIGHLIGHT_WALK_MAX = 2000;
+  const collectCardHighlights = (item, { rowUid = null } = {}) => {
+    const out = [];
+    if (!item || item.type !== "card") return out;
+    let seen = 0;
+    const take = (uid, string) => {
+      const text = typeof string === "string" ? string : "";
+      if (!uid || !text.includes("^^")) return;
+      for (const h of extractHighlights(text)) out.push({ text: h.text, color: h.color, sourceBlockUid: uid });
+    };
+    const walk = (kids) => {
+      for (const k of kids || []) {
+        if (seen >= HIGHLIGHT_WALK_MAX) return;
+        seen += 1;
+        take(k?.[":block/uid"] ?? k?.uid ?? "", k?.[":block/string"] ?? k?.string ?? "");
+        walk(k?.[":block/children"] ?? k?.children);
+      }
+    };
+    const tree = (uid) => {
+      try { return host?.pullTree?.(uid, 8, HIGHLIGHT_WALK_MAX) || []; } catch { return []; }
+    };
+    const stringOf = (uid) => {
+      try { return host?.blockString?.(uid) ?? ""; } catch { return ""; }
+    };
+    if (rowUid && rowUid !== item.uid) {
+      take(rowUid, stringOf(rowUid));
+      if (out.length) return out;
+    }
+    if (item.kind === "note") {
+      take(item.uid, item.string || "");
+      walk(item.content);
+    } else if (item.kind === "block" && item.target?.uid) {
+      take(item.target.uid, stringOf(item.target.uid));
+      walk(tree(item.target.uid));
+    } else if (item.kind === "page") {
+      let pageUid = item.target?.uid || "";
+      if (!pageUid && item.target?.title) {
+        try { pageUid = host?.pageUid?.(item.target.title) || ""; } catch { pageUid = ""; }
+      }
+      if (pageUid) walk(tree(pageUid));
+    }
+    return out;
+  };
+  const menuContext = (kind, uid, extra = {}) => {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
@@ -6538,7 +6613,10 @@ function buildBoardView(onFail, {
           followed: Boolean(item.src) && followKeys.has(item.src),
           left: Boolean(followCtl?.left?.().includes(item.uid)),
         } : null;
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        const rowUid = extra?.rowUid && extra.rowUid !== item?.uid ? extra.rowUid : null;
+        const highlightCount = item?.type === "card" ? collectCardHighlights(item, { rowUid }).length : 0;
+        const tearRow = rowUid && item?.type === "card" ? { rowUid, rowDefaultMode: item.kind === "note" ? "move" : "ref" } : {};
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -6584,9 +6662,12 @@ function buildBoardView(onFail, {
   };
   const openMenuAt = (kind, uid, client, world) => {
     if (!board()) return false;
-    const items = buildMenu(kind, menuContext(kind, uid));
+    // The row under a right-click, taken once so a keyboard or toolbar menu never reuses a stale one.
+    const rowUid = kind === "card" && uid && lastMenuRowUid && lastMenuRowUid !== uid ? lastMenuRowUid : null;
+    lastMenuRowUid = null;
+    const items = buildMenu(kind, menuContext(kind, uid, { rowUid }));
     const ok = menu.open({ x: client.x, y: client.y, items });
-    if (ok) menuCtx = { kind, uid, world, selection: selection.items.slice() };
+    if (ok) menuCtx = { kind, uid, world, selection: selection.items.slice(), rowUid };
     return ok;
   };
   const createAt = async (type, world) => {
@@ -7375,6 +7456,9 @@ function buildBoardView(onFail, {
       case "unpin": void session.setPinned?.(uids, false); break;
       case "mind-map": if (item) expandOutline(item.uid); break;
       case "spread-children": if (item) spreadChildren(item.uid); break;
+      case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
+      case "tear-off-row":
+      case "tear-off-row-alt": if (item && mc.rowUid) tearOffRow(item, mc.rowUid, head === "tear-off-row-alt"); break;
       case "neighbors": {
         if (!item || !arg) break;
         let titles = [];
@@ -10893,6 +10977,26 @@ function buildBoardView(onFail, {
 
   const ctl = createInteractions({ actions, settings: settingsProxy });
   ctl.setTool("select");
+  tearOff = createTearOff({
+    doc,
+    root,
+    session,
+    host,
+    viewport: () => vp,
+    blockedRects: () => { measure(); return chromeZones(); },
+    select: (ids) => ctl.select(ids),
+    toast: (message, undo) => toast(message, undo === true),
+    editingUid: () => itemsR.editingUid(),
+    itemOf: (uid) => board()?.items.get(uid) ?? null,
+    // A highlight press that never moved is an ordinary press and release on the card.
+    onTap: (down, up) => {
+      if (disposed || !down) return;
+      down.__pxdTearTap = true;
+      onBoardPointerDown(down);
+      if (up) onDocUp(up);
+    },
+    onDragChange: (active) => { if (active) itemsR.setHover(null); },
+  });
 
   // ------------------------------------------------------------ DOM events → controller
   const targetOf = (t) => {
@@ -11249,6 +11353,12 @@ function buildBoardView(onFail, {
     // Interact is on: this click belongs to the reader. preventDefault or stopPropagation would block page nav.
     if (pdfClickShield(event.target)) return;
     else if (root.querySelector?.(".pxd-pdf-live")) itemsR.endPdfInteract();
+    // A highlight drag-out owns its press; a tap on it comes back through here with __pxdTearTap.
+    if (tearOff?.ownsPress(event) && !event.__pxdTearTap) {
+      event.stopPropagation?.();
+      event.preventDefault?.();
+      return;
+    }
     // The linked-references drawer drags a mention out. preventDefault would cancel that drag and move the card.
     if (event.target?.closest?.(".pxd-refs")) {
       event.stopPropagation();
@@ -11328,11 +11438,15 @@ function buildBoardView(onFail, {
     // so that mousedown never starts, without a second listener on the root.
     if (stealPinPress(event)) return;
     if (leavesBoardPointer(event.target) || inReaderText(event.target)) return;
+    // A highlighted passage on a resting card drags out as its own card (view/tear-off.js).
+    if (ctl.getTool() === "select" && !inRoamTable(event.target) && tearOff?.highlightDown(event)) return;
     const item = event.target?.closest?.(".pxd-item");
     if (!item || !root.contains(item)) return;
     const uid = item.getAttribute?.("data-uid") || item.dataset?.uid;
     if (!uid || itemsR.editingUid?.() === uid) return;
     if (event.target?.closest?.(GRAB_SKIP)) return;
+    // A bullet drag tears the block off (cards.js hands it to view/tear-off.js); it must not move the card too.
+    if (tearOff && event.target?.closest?.(".pxd-outline__bullet") && !event.target.closest(".pxd-link-peek")) return;
     // Connect from a cell, row, region, or pin starts immediately. A card move still waits for 4px.
     if (ctl.getTool() === "connect") {
       const endUid = endpointUnderPointer(event.target, (node) => {
@@ -11626,8 +11740,10 @@ function buildBoardView(onFail, {
     if (event.defaultPrevented) return;
     const native = event.target?.closest?.(NATIVE_MENU_TARGETS);
     if (native && native.closest?.(".pxd-item__body")) return;
+    lastMenuRowUid = event.target?.closest?.("[data-pxd-row]")?.getAttribute?.("data-pxd-row") || null;
     measure();
     const handled = ctl.handle(normalize(event, "contextmenu"));
+    lastMenuRowUid = null;
     if (handled) event.preventDefault?.();
   };
   listen(root, "contextmenu", onRootContextMenu);
@@ -11745,6 +11861,7 @@ function buildBoardView(onFail, {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
+    if (tearOff?.dragging()) return;
     if (gesturing) markGestureShells();
     if (event.target?.closest?.(".pxd-chrome")) {
       // A shield left up from a sweep never stays over chrome the pointer reached.
@@ -14026,6 +14143,7 @@ function buildBoardView(onFail, {
       step(() => frameHandle?.());
       step(() => badgeTimer?.());
       step(() => menu.dispose());
+      step(() => { tearOff?.dispose(); tearOff = null; });
       step(() => quicklook.dispose());
       step(() => presenter.dispose());
       step(() => clip.dispose());

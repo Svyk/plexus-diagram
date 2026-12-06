@@ -404,6 +404,11 @@ export function buildMenu(kind, ctx = {}) {
         out.push(mindPresetMenu());
       }
       if (c.canSpread) out.push(make("spread-children", "Spread children as cards"));
+      if (c.highlightCount > 0) out.push(make("extract-highlights", `Extract highlights (${c.highlightCount})`));
+      if (c.rowUid && c.rowUid !== c.item?.uid) {
+        out.push(make("tear-off-row", c.rowDefaultMode === "move" ? "Tear off block (Move)" : "Tear off block as ((ref))"));
+        out.push(make("tear-off-row-alt", c.rowDefaultMode === "move" ? "Tear off block as ((ref))" : "Move block out as card"));
+      }
       if (c.isQuery) {
         out.push(make("query-results", "Add results as cards"));
         out.push(make("query-filter", c.filtering ? "Stop filtering" : "Use as filter", { checked: Boolean(c.filtering) }));

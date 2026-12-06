@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.48.0 — 2026-12-06
+
+Fixes card text loss on indent/exit and off-board root-`Tab` reparenting, delivers zero-shift click-to-edit and immediate typing on new cards, and eliminates overview/map panning stutters on 1,500+ card boards.
+
+- **Never lose typed text on `Shift+Enter`, fast `Escape`, or edit exit.** `Shift+Enter` (`addCardChild`) now atomically writes unsaved editor text into the card's block (or referenced target block on block-ref cards) in the same undo transaction before creating the child block, guards rapid double-presses and fresh-card exits, and `exitEdit` / `dispose` blur and flush any still-unsaved Roam block textarea via a fresh Datascript read (`blockStrings({ fresh: true })`).
+- **Keep cards on the board when pressing `Tab` on the root block.** `Tab` and `Shift+Tab` on a card's or sticky note's root block are now blocked from reparenting the card under a sibling block off the whiteboard, while `Tab` inside nested child bullets, zoomed-in child views, page cards, and CodeMirror code blocks stays with Roam.
+- **Zero-shift click-to-edit & immediate new-card typing.** Off-100% zoom editing now matches the card's actual rest font size and line-height ratio (`--pxd-ol-lh` / computed `line-height`) so multi-line cards stay locked to the exact pixel when entering edit (0.0 px shift at 88% zoom), empty cards drop `"Empty card"` immediately on edit entry, context bars hide on frame 0, and type-ahead flushes on the first frame the textarea focuses rather than waiting for Roam's hydrate-quiet window.
+- **Smooth 60 FPS overview & map panning on huge boards.** Overview canvas (`18%`) no longer leaks `text`/`image`/`pdf`/`highlight` DOM shells (`65 → 0`) or leaves derived `.pxd-link` SVG groups live in the DOM (`190 → 0`, parked immediately on tier flip and painted as faint hairlines under explicit edges on the overview bitmap), and raising the gesture underlay cap to `4096 px` with `0.75×` padding and wider `1.8×` map-tier detach hysteresis cuts pan redraws and frame spikes (`18%` overview pan at 16.6 ms p50 / 19.0 ms max, `28%` map pan max frame down from 57.5 ms to 35.4 ms with zero bitmap reallocations).
+
 ## 3.47.0 — 2026-12-06
 
 Adds drag-to-board extraction for highlighted text from Roam's right sidebar and outline, and stops card editing on inline big boards from fighting Roam Caret.

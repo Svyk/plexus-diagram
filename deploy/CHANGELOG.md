@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.43.0 — 2026-12-05
+
+Large boards feel smooth to open, pan, zoom, and edit — approaching small-board responsiveness even past 1,500 cards and 2,100 arrows.
+
+- **Smoother panning, trackpad navigation, and zooming.** Nested board previews now draw on a single canvas and detach off-screen, plain page rows render without live Roam roots on big boards, button zoom keeps a GPU compositor layer across click bursts, and root `:has()` and gesture style invalidations are replaced with scoped classes. On the 1,570-item stress board (3-round A/B vs 3.42.0): trackpad stall time fell from 17,115 ms to 259 ms (-98.5%), wheel pan / small drag-pan / empty clicks dropped to 0 ms stalls at 60 FPS (18.5 ms max frame), overview drag-pan stalls fell from 2,533 ms to 199 ms (-92.1%), and zoom-button stalls fell from 5,237 ms to 969 ms (-81.5%).
+- **Faster cold open and background reads.** Cold opens batch-prime block strings and PDF page metadata via `pull_many` (cutting `queriesBeforeLive` from 1,029 to 222), hot block-string refreshes and linked-reference reads switched from Datalog scans to direct index pulls (100–217 ms to <1 ms), connection chips and colour-highlighter detection run in sliced background steps, and post-live reload stall time dropped from 2,452 ms to 301 ms (-87.7%) with zero Plexus long tasks.
+- **Snappier editing and fullscreen toggles.** Copy-on-write board-tree updates and section-aware structural patching avoid cloning or rebuilding the full 28,000-block tree on card and section edits, local edge rendering stays active alongside link updates, PDF highlight counts warm in slices and skip non-PDF edits, and fullscreen toggles use a non-inherited backdrop instead of restyling the entire page.
+- **Kill switches.** New hidden speed flags `boardPreviewCanvas`, `fastPageRows`, `fastPdfCounts`, `fastStructuralPatch`, and `contentSoon` (all on by default) restore 3.42.0 behaviour per feature if needed.
+
 ## 3.42.0 — 2026-12-04
 
 Pictures are easier to find and use: a grid in the Add panel, every filter, More like this, a board Gallery and a full-size viewer. Other extensions can now write to a board.

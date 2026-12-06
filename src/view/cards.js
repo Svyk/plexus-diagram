@@ -416,6 +416,52 @@ const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
 const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 
+// WS12: the rows of a {{[[table]]}} block as [[{ uid, string }]], from its pulled children, when the whole table is
+// plain text Roam would draw unchanged. Each child is a row; the row block is column 1, its one child column 2, and
+// so on. A cell with two or more children (a row span), a cell with markup, an empty or oversized table: null.
+export const STATIC_TABLE_ROWS = 60;
+export const STATIC_TABLE_COLS = 12;
+const STATIC_TABLE_PULL = STATIC_TABLE_ROWS * (STATIC_TABLE_COLS + 1) + 1;
+const countTableNodes = (kids) => {
+  let n = 0;
+  const stack = Array.isArray(kids) ? [...kids] : [];
+  while (stack.length && n < STATIC_TABLE_PULL) {
+    const node = stack.pop();
+    n += 1;
+    const next = childKids(node);
+    if (Array.isArray(next)) for (const k of next) stack.push(k);
+  }
+  return n;
+};
+const sortedKids = (node) => {
+  const kids = childKids(node);
+  if (!Array.isArray(kids) || kids.length < 2) return Array.isArray(kids) ? kids : [];
+  return kids
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => (a.c?.[":block/order"] ?? a.i) - (b.c?.[":block/order"] ?? b.i) || a.i - b.i)
+    .map(({ c }) => c);
+};
+export function staticTableRows(kids, { rows: maxRows = STATIC_TABLE_ROWS, cols: maxCols = STATIC_TABLE_COLS } = {}) {
+  const rowNodes = sortedKids({ children: kids });
+  if (!rowNodes.length || rowNodes.length > maxRows) return null;
+  const out = [];
+  for (const row of rowNodes) {
+    const cells = [];
+    for (let cell = row; cell; ) {
+      if (cells.length >= maxCols) return null;
+      const s = childString(cell);
+      if (typeof s !== "string" || !isPlainRowString(s)) return null;
+      cells.push({ uid: String(childUid(cell) || ""), string: s });
+      const next = childKids(cell);
+      if (!Array.isArray(next) || next.length === 0) break;
+      if (next.length > 1) return null;
+      cell = next[0];
+    }
+    out.push(cells);
+  }
+  return out;
+}
+
 const childProps = (c) => c?.[":block/props"] ?? c?.props;
 
 const KIDS_KINDS = ["note", "block"];
@@ -1556,6 +1602,66 @@ export function createItemRenderer({
     if (budget) budget.roots.push(node);
     return node;
   };
+  // WS12 (speed flag fastTableCards): on a big board a plain-text table draws as a static <table> from the pulled
+  // children instead of Roam renderBlock (dev343 KT_KHnsXe: mountTableHost 200-741 ms per zoom or pan, plus Roam's
+  // own layout and a forced offsetHeight). The cells keep data-row / data-col (base 0) under .rm-table and the host
+  // keeps data-pxd-table, so cell arrows resolve them as they resolve a native Roam table. A click or double click
+  // inside swaps in the live table at the same place; that table uid stays live until the board is disposed.
+  const upgradedTables = new Set();
+  const bigBoard = () => (lastBoard?.items?.size || 0) > VIRTUAL_MIN;
+  const fastTablesOn = () => !flagOff("fastTableCards");
+  const staticTableOf = (tableUid, cardUid, kids) => {
+    if (!tableUid || !bigBoard() || !fastTablesOn()) return null;
+    if (upgradedTables.has(String(tableUid))) return null;
+    if (editing?.uid && (editing.uid === cardUid || editing.uid === tableUid)) return null;
+    if (!Array.isArray(kids) || !kids.length) return null;
+    const rows = staticTableRows(kids);
+    return rows && rows.length ? rows : null;
+  };
+  const mountStaticTable = (parent, uid, rows, budget, cls = "") => {
+    const node = el("div", "pxd-roam-table pxd-roam-table--static", parent);
+    for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
+    node.setAttribute("data-pxd-table", String(uid));
+    node.setAttribute("data-pxd-table-uid", String(uid));
+    const fit = el("div", "pxd-roam-table__fit", node);
+    const wrap = el("div", "roam-table", fit);
+    const table = el("table", "rm-table", wrap);
+    const tbody = el("tbody", "", table);
+    let width = 0;
+    for (const cells of rows) width = Math.max(width, cells.length);
+    for (let r = 0; r < rows.length; r += 1) {
+      const tr = el("tr", "", tbody);
+      for (let c = 0; c < width; c += 1) {
+        const td = el("td", "", tr);
+        td.setAttribute("data-row", String(r));
+        td.setAttribute("data-col", String(c));
+        const cell = rows[r][c];
+        if (cell) td.textContent = cell.string;
+      }
+    }
+    forgetTableCells(uid);
+    const upgrade = () => {
+      if (disposed || node.__pxdUpgraded || !node.isConnected) return;
+      node.__pxdUpgraded = true;
+      upgradedTables.add(String(uid));
+      const host = node.parentElement || parent;
+      const live = mountTableHost(host, uid, budget);
+      for (const name of String(cls || "").split(/\s+/)) if (name) live.classList.add(name);
+      try { host.insertBefore(live, node); } catch { /* stays at the end */ }
+      node.remove();
+    };
+    node.addEventListener("click", upgrade);
+    node.addEventListener("dblclick", upgrade);
+    return node;
+  };
+  // The table host for a card body or a row: static when staticTableOf allows it, else the live Roam table.
+  const mountTableCard = (parent, tableUid, budget, { cardUid = "", kids = null, cls = "" } = {}) => {
+    const rows = staticTableOf(tableUid, cardUid, kids);
+    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls);
+    const node = mountTableHost(parent, tableUid, budget);
+    for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
+    return node;
+  };
   const renderRowRoot = (parent, string, cls, uid) => {
     if (isRoamTableString(string)) {
       const node = mountTableHost(parent, uid);
@@ -2424,6 +2530,7 @@ export function createItemRenderer({
   // At most `limit` shells and about PUMP_MS. A priority chunk also stops when the priority prefix is gone,
   // so the far cards stay on the background budget. Returns true when the queue is empty.
   // While a burst holds shells, the chunk does nothing and the queue stays for the settle.
+  let placeLater = false;
   const pumpChunk = ({ limit = 40, priority = false } = {}) => {
     const onCanvas = canvasCards();
     if (shellsHeld || (onCanvas && !canvasPrebuild())) return false;
@@ -2456,9 +2563,21 @@ export function createItemRenderer({
       for (const rec of built) if (keepAttached(rec.uid, rec, active) || nearView(rec.uid)) attachShell(rec);
       if (built.length && lastContent) for (const rec of built) if (isAttached(rec)) paintOneOffscreen(rec.uid, rec, lastContent.visibleRect);
     } else {
-      if (taken) placeShells();
+      // WS12: only this chunk's shells go in, each at its board-order place, and only they take an offscreen size.
+      // placeShells re-appended every shell and paintOffscreen walked every shell on each chunk (dev343
+      // open/sidebar-open: one bg:shells chunk of 138-163 ms).
+      // A shell adopted from the snapshot is already in the layer, maybe out of board order: one full place puts it
+      // right once the queue is empty.
+      for (const rec of built) {
+        if (isAttached(rec)) placeLater = true;
+        else attachShell(rec);
+      }
+      if (placeLater && !shellQueue.length) {
+        placeLater = false;
+        placeShells();
+      }
       // A shell built after the open pass still needs its offscreen size. The next gesture must not be the first paint.
-      if (taken && lastContent) paintOffscreen(lastContent.visibleRect);
+      if (built.length && lastContent) for (const rec of built) paintOneOffscreen(rec.uid, rec, lastContent.visibleRect);
     }
     if (pendingView && !pendingView.size) viewBuilt();
     if (!shellQueue.length) { if (onCanvas) coverHeld = false; else noteOverviewQueue(); }
@@ -3015,7 +3134,7 @@ export function createItemRenderer({
       budget.n += 1;
       const rowUid = childUid(b);
       if (isRoamTableString(s)) {
-        mountTableHost(parent, rowUid, budget);
+        mountTableCard(parent, rowUid, budget, { cardUid, kids: childKids(b) });
         continue;
       }
       const row = el("div", "pxd-block pxd-outline", parent);
@@ -5784,10 +5903,14 @@ export function createItemRenderer({
         budget.roots.push(mountQuery(body, ref, refString));
       } else if (isRoamTableString(refString)) {
         rec.el.classList.add("pxd-item--roam-table");
-        mountTableHost(body, ref, budget);
+        // WS12: a static table needs every cell, so the pull is deep only when a static draw is possible at all.
+        // One level past the column cap and one node past the cell cap, so a wider or cut-off table reads as too big.
+        const deepKids = bigBoard() && fastTablesOn() && !upgradedTables.has(String(ref)) ? host?.pullTree?.(ref, STATIC_TABLE_COLS + 1, STATIC_TABLE_PULL) : null;
+        const whole = Array.isArray(deepKids) && countTableNodes(deepKids) < STATIC_TABLE_PULL;
+        mountTableCard(body, ref, budget, { cardUid: item.uid, kids: whole ? deepKids : null });
         rec.kidCount = 0;
         rec.kidRows = 0;
-        const kids = host?.pullTree?.(ref, 1, 40);
+        const kids = Array.isArray(deepKids) ? deepKids : host?.pullTree?.(ref, 1, 40);
         if (Array.isArray(kids)) paintPinChip(body, kids);
       } else {
         rec.blockStringNode = null;
@@ -5854,7 +5977,7 @@ export function createItemRenderer({
       budget.roots.push(mountQuery(body, item.uid, item.string));
     } else if (tableUidOf(item)) {
       rec.el.classList.add("pxd-item--roam-table");
-      mountTableHost(body, tableUidOf(item), budget);
+      mountTableCard(body, tableUidOf(item), budget, { cardUid: item.uid, kids: item.content });
       armLayoutWatch(rec);
       if (typeof onTableShown === "function") { try { onTableShown(item); } catch { /* thumbs are optional */ } }
       rec.kidCount = 0;
@@ -8161,6 +8284,7 @@ export function createItemRenderer({
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    upgradedTables.clear();
     markEditingBody(false);
     freezeGen += 1;
     cancelFreezeFrame();

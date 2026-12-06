@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createHitShield, SHIELD_CLASS } from "../src/view/hit-shield.js";
+import { activeTextFieldInside, createHitShield, SHIELD_CLASS } from "../src/view/hit-shield.js";
 
 const fakeEl = (doc, tag) => {
   const listeners = new Map();
@@ -210,4 +210,66 @@ test("a release dragged off the chrome button, or a canvas press, clicks nothing
   assert.equal(s.docCount("pointerup"), 0);
   assert.equal(s.btn.listenerCount("click"), 0);
   assert.equal(s.btn.clicks, 0);
+});
+
+// Caret vs shield (2026-12-06): a shield over a focused field hides it from Roam Caret's elementFromPoint probe.
+const focusSetup = () => {
+  const s = setup();
+  const inside = new Set();
+  s.root.contains = (node) => inside.has(node);
+  const field = (tag, attrs = {}) => {
+    const el = fakeEl(s.doc, tag);
+    el.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+    return el;
+  };
+  return { ...s, inside, field };
+};
+
+test("a focused text field inside the board keeps the shield down and drops one that is up", () => {
+  const s = focusSetup();
+  const shield = createHitShield({ doc: s.doc, root: s.root, later: s.later });
+  const fields = [s.field("textarea"), s.field("input"), s.field("div", { contenteditable: "true" }), Object.assign(s.field("span"), { isContentEditable: true })];
+  for (const f of fields) {
+    s.doc.activeElement = null;
+    assert.equal(shield.raise(), true);
+    s.inside.add(f);
+    s.doc.activeElement = f;
+    assert.equal(activeTextFieldInside(s.doc, s.root), true, f.tagName);
+    assert.equal(shield.raise(), false, `${f.tagName} focused: no shield`);
+    assert.equal(shield.isUp(), false, "the raised shield is dropped");
+    assert.equal(s.doc.body.children.length, 0);
+  }
+});
+
+test("a shield move while a field inside the board has focus drops it, even with a button held", () => {
+  const s = focusSetup();
+  let swept = 0;
+  const shield = createHitShield({ doc: s.doc, root: s.root, later: s.later, onSweep: () => { swept += 1; return true; } });
+  shield.raise();
+  const ta = s.field("textarea");
+  s.inside.add(ta);
+  s.doc.activeElement = ta;
+  shield.element().fire("pointermove", { buttons: 1 });
+  assert.equal(shield.isUp(), false);
+  assert.equal(swept, 0, "no sweep runs");
+});
+
+test("a focused field outside the board, or a focused non-text element inside it, still raises", () => {
+  const s = focusSetup();
+  const shield = createHitShield({ doc: s.doc, root: s.root, later: s.later });
+  s.doc.activeElement = s.field("textarea");
+  assert.equal(shield.raise(), true, "Roam's own editor outside the board");
+  shield.drop();
+  const btn = s.field("button");
+  s.inside.add(btn);
+  s.doc.activeElement = btn;
+  assert.equal(shield.raise(), true, "a focused button on the board");
+  shield.drop();
+  s.doc.activeElement = s.root;
+  assert.equal(shield.raise(), true, "the focused board root");
+  // A root with no contains (a bare stub) never counts a field as inside.
+  const bare = setup();
+  bare.doc.activeElement = fakeEl(bare.doc, "textarea");
+  assert.equal(activeTextFieldInside(bare.doc, bare.root), false);
+  assert.equal(createHitShield({ ...bare }).raise(), true);
 });

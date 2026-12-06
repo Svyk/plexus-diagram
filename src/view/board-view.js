@@ -1942,6 +1942,8 @@ function buildBoardView(onFail, {
     () => root.remove(),
   );
   let itemsR = null;
+  // Assigned with the sweep below; entering an edit drops a shield a sweep left up over the field.
+  let dropSweepShield = () => {};
   let openPinFromChip = () => false;
   let notePdfMeta = () => "";
   // The first-page identity's title for a PDF url, from the identity cache ("" until it is loaded and known).
@@ -1993,6 +1995,7 @@ function buildBoardView(onFail, {
     onBulletPointerDown: (event, info) => tearOff?.bulletDown(event, info),
     bulletClickSuppressed: () => tearOff?.clickSuppressed() === true,
     onEditChange: (uid) => {
+      if (uid) dropSweepShield();
       tearOff?.editChanged(uid);
       setRootFlag("editing", Boolean(uid));
       session.setEditing?.(uid || null);
@@ -11554,9 +11557,11 @@ function buildBoardView(onFail, {
     const t = event.target;
     if (!t?.closest || !t.closest(".pxd-item") || t.closest(".pxd-item--editing")) return false;
     const api = host?.api;
-    const page = t.closest("[data-link-uid]");
-    const block = t.closest(".rm-block-ref[data-uid]");
-    const uid = page?.getAttribute("data-link-uid") || block?.getAttribute("data-uid");
+    // A block alias ([text](((uid)))) is an a.rm-alias--block carrying the block's uid in data-link-uid.
+    const blockAlias = t.closest(".rm-alias--block[data-link-uid]");
+    const page = blockAlias ? null : t.closest("[data-link-uid]");
+    const block = blockAlias || t.closest(".rm-block-ref[data-uid]");
+    const uid = page?.getAttribute("data-link-uid") || block?.getAttribute("data-link-uid") || block?.getAttribute("data-uid");
     if (!uid) return false;
     let pinJump = null;
     if (block && !page) {
@@ -11650,11 +11655,18 @@ function buildBoardView(onFail, {
   let sweepKey = "";
   let sweepRest = null;
   const HOVER_REST_MS = 80;
+  // A card, label or title being edited: the shield over the field hides it from Roam Caret's elementFromPoint probe,
+  // which then drops its caret on every pointer move.
+  const isAnyEditing = () => {
+    if (itemsR.isEditing?.() || edgesR.isEditingLabel?.()) return true;
+    const active = doc?.activeElement;
+    return Boolean(active && root?.contains?.(active) && isTextEntryTarget(active));
+  };
   const hitShield = createHitShield({
     doc,
     root,
     // Big boards only: on a normal board the raise and drop cost a 55-80 ms frame per pan and save nothing.
-    enabled: () => { try { return notedSpeedFlags().hitShield !== false && Boolean(itemsR.isBig?.() ?? itemsR.isVirtual?.()); } catch { return false; } },
+    enabled: () => { try { return notedSpeedFlags().hitShield !== false && Boolean(itemsR.isBig?.() ?? itemsR.isVirtual?.()) && !isAnyEditing(); } catch { return false; } },
     later: (fn, ms) => timers.later(fn, ms),
     onSweep: (event) => sweepPointer(event),
     onWheel: (event) => (disposed || suspended ? false : wheelBurst(event)),
@@ -11814,12 +11826,17 @@ function buildBoardView(onFail, {
     }
     return false;
   };
-  const dropSweepShield = () => {
+  dropSweepShield = () => {
     if (sweepRest) { sweepRest(); sweepRest = null; }
     try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
     hitShield.drop();
   };
   const sweepMove = (event) => {
+    if (isAnyEditing()) {
+      dropSweepShield();
+      itemsR.setHover(null);
+      return false;
+    }
     const b = board();
     const itemCount = b?.items?.size || 0;
     const key = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
@@ -11854,7 +11871,10 @@ function buildBoardView(onFail, {
     return true;
   };
   sweepPointer = (event) => {
-    if (!gestureJobsOn() || event?.buttons) return false;
+    if (!gestureJobsOn() || event?.buttons || isAnyEditing()) {
+      if (isAnyEditing()) dropSweepShield();
+      return false;
+    }
     return sweepMove(event);
   };
   listen(root, "pointermove", (event) => {
@@ -11862,6 +11882,8 @@ function buildBoardView(onFail, {
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
     if (tearOff?.dragging()) return;
+    const editing = isAnyEditing();
+    if (editing && (hitShield.isUp() || sweepRest)) dropSweepShield();
     if (gesturing) markGestureShells();
     if (event.target?.closest?.(".pxd-chrome")) {
       // A shield left up from a sweep never stays over chrome the pointer reached.
@@ -11872,7 +11894,9 @@ function buildBoardView(onFail, {
     }
     // The sweep is the big-board cost. A normal board still builds the card and shows the toolbar on this move.
     if (gestureJobsOn() && !event.buttons && gestureBoardBig()) {
-      sweepMove(event);
+      // Editing on a big board: no sweep and no hover toolbar while the pointer crosses other cards.
+      if (editing) itemsR.setHover(null);
+      else sweepMove(event);
       return;
     }
     if (sweepRest) { sweepRest(); sweepRest = null; }

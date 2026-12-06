@@ -9,6 +9,22 @@ const CLICK_WAIT_MS = 600;
 const CLICK_SLOP = 12;
 const CHROME_CONTROL = ".pxd-chrome button, .pxd-chrome a, .pxd-chrome [role='button']";
 
+// A text field inside the board has focus (a card's textarea, a label or title input). The shield over it hides the
+// field from elementFromPoint, which caret extensions (Roam Caret) read to decide the field is covered.
+export function activeTextFieldInside(doc, root) {
+  const active = doc?.activeElement;
+  if (!active || !root) return false;
+  let inside = active === root;
+  if (!inside && typeof root.contains === "function") {
+    try { inside = Boolean(root.contains(active)); } catch { inside = false; }
+  }
+  if (!inside) return false;
+  const tag = String(active.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return true;
+  if (active.isContentEditable === true) return true;
+  try { return active.getAttribute?.("contenteditable") === "true"; } catch { return false; }
+}
+
 export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled = () => true, later } = {}) {
   let el = null;
   let up = false;
@@ -106,6 +122,7 @@ export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled 
     // The cursor moved: the next events must reach what is under it. A drag (a button held) keeps the shield: the
     // board raises it on every drag move, and dropping it here rebuilt it per move.
     el.addEventListener("pointermove", (event) => {
+      if (!enabled() || activeTextFieldInside(doc, root)) { drop(); return; }
       if (event?.buttons) return;
       let swept = false;
       try { swept = onSweep?.(event) === true; } catch { swept = false; }
@@ -133,7 +150,7 @@ export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled 
 
   // Put the layer up (or keep it up) for a gesture in progress. Cheap when already up.
   const raise = () => {
-    if (!enabled()) { drop(); return false; }
+    if (!enabled() || activeTextFieldInside(doc, root)) { drop(); return false; }
     if (up) { armSafety(); return true; }
     if (!doc?.body || doc.fullscreenElement) return false;
     const rect = visibleRect();

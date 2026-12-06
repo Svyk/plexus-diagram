@@ -135,7 +135,6 @@
   top: 0;
   bottom: 0;
   width: var(--pxd-ol-rail-w);
-  border-radius: 1px;
   background: var(--pxd-ol-rail-color);
   pointer-events: none;
 }
@@ -312,6 +311,13 @@
 /* Roam's own textarea carries the same 4px above and below as the view row (`.rm-block-input` padding), so a block does
    not shift when it becomes active. card-edit.css zeroes that padding; give it back in outline cards, times the zoom. */
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--editing:not(.pxd-item--page):not(.pxd-item--text) > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) textarea:is(.rm-block-input, .rm-block__input) {
+  padding-top: calc(var(--pxd-ol-pad) * var(--pxd-ed-z, 1)) !important;
+  padding-bottom: calc(var(--pxd-ol-pad) * var(--pxd-ed-z, 1)) !important;
+}
+
+/* Unfocused child view divs (.rm-block__input) also need the 4px padding back over card-edit.css's padding:0, so child
+   rows stay vertically centered with their bullets and match rest rows without shifting on edit entry. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing:not(.pxd-item--page):not(.pxd-item--text) > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) :is(.rm-block__input, .rm-block__input--view) {
   padding-top: calc(var(--pxd-ol-pad) * var(--pxd-ed-z, 1)) !important;
   padding-bottom: calc(var(--pxd-ol-pad) * var(--pxd-ed-z, 1)) !important;
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.49.0 — 2026-12-06
+
+Adds an indented left rail for card children, Roam-style child zoom-in inside cards, zero-remount `Shift+Enter` child creation, and edit-entry type-ahead buffering.
+
+- **Indented left rail for card children.** Level-1 children inside note and block-ref cards now sit `14 px` in (`7 px` rail indent + `7 px` inner gap) along a continuous `1.5 px` vertical left rail with `5 px` breathing room below the parent text, matching pixel-for-pixel between rest and edit across every zoom level (`0.0 px` shift at 100% and 88% zoom, centered child bullets, seamless sibling rails, page cards untouched, zero `:has()` selectors or extra wrapper DOM nodes).
+- **Roam-style child zoom-in inside cards.** Clicking any child bullet zooms the card onto that block without duplicating the parent's full prose above the breadcrumb: a sleek single-line top breadcrumb bar (`←`, clickable ancestor buttons, `›` separators, right-aligned `Esc` pill) sits flush across the card's top edge above a promoted bullet-free `15 px` semibold focal block whose grandchildren hang on the same left rail — preserved identically in edit mode at every zoom (`13.2 px` focal / `12.32 px` children at 88% zoom), with safe fallback to the whole card if the focused child is deleted.
+- **Zero-remount `Shift+Enter` (~63 ms) and held type-ahead.** Pressing `Shift+Enter` on a card's root block now focuses the newly created child inside the already-mounted Roam block editor (`focusChildInPlace`) instead of unmounting and remounting the editor (dropping child-ready latency from ~250–400 ms to ~63 ms), while holding keystrokes off the parent textarea during the brief write/mount window and replaying them directly into the child (with automatic fallback to remount if needed).
+- **Zero dropped keys when double-clicking existing cards & instant off-zoom child rescaling.** Double-clicking or pressing `Enter` on an existing note or block-ref card now arms type-ahead buffering during Roam's ~100 ms editor mount gap so fast keystrokes never trigger board shortcuts (`f`, `h`, `r`, `t`, `n`) or get lost, and focusing a child `<textarea>` mid-edit off 100% zoom rescales immediately via a scoped editor `focusin` handler.
+
 ## 3.48.0 — 2026-12-06
 
 Fixes card text loss on indent/exit and off-board root-`Tab` reparenting, delivers zero-shift click-to-edit and immediate typing on new cards, and eliminates overview/map panning stutters on 1,500+ card boards.

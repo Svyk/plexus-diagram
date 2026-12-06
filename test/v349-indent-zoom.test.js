@@ -542,3 +542,55 @@ test("v3.49 E: focusing a newly mounted child textarea off zoom 1 rescales it im
     f.restore();
   }
 });
+
+test("v3.49 F (live regressions): paintShell preserves focused/focusedit, xfade pins empty row 1 to 0px, and outer Roam .rm-block-children never clobbers focal font off zoom 1", async () => {
+  // 1. CSS: xfade focusedit grid must size rows explicitly so empty row 1 cannot stretch and shove the crumb down.
+  const xfadeBody = ".pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body";
+  assert.equal(decl(xfadeBody, "grid-template-rows"), "auto auto minmax(0, 1fr)");
+
+  // 2. Live DOM inside an outer .rm-block-children (just like a board rendered on a Roam page).
+  const f = mount({
+    cards: [{
+      uid: "cardF0001",
+      string: "Parent",
+      plexus: { ":kids": true, ":h": 220 },
+      children: [{ uid: "childF001", string: "Focal child", children: [{ uid: "grandF001", string: "Grandchild" }] }],
+    }],
+    zoom: 0.88,
+    host: roamHost({ rendered: [], kidsOf: (uid) => (uid === "childF001" ? ["grandF001"] : []) }),
+  });
+  try {
+    const outerKids = f.stub.document.createElement("div");
+    outerKids.className = "rm-block-children";
+    f.stub.document.body.append(outerKids);
+    outerKids.append(f.view.root);
+
+    await show(f);
+    assert.equal(f.view.focusInside("cardF0001", "childF001"), true);
+    const card = f.view.root.querySelector("[data-uid=cardF0001]");
+    assert.equal(card.classList.contains("pxd-item--focused"), true);
+
+    // Selection/re-sync runs paintShell -> must NOT strip pxd-item--focused.
+    await show(f);
+    assert.equal(card.classList.contains("pxd-item--focused"), true, "paintShell keeps pxd-item--focused");
+
+    // Enter focused edit off zoom 1: focal textarea stays 15*0.88=13.2px, child stays 14*0.88=12.32px.
+    const focalText = card.querySelector("[data-pxd-row=childF001] .pxd-block__text");
+    focalText.style.setProperty("font-size", "15px");
+    f.stub.dispatch(focalText, "dblclick", { clientX: 40, clientY: 50 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--focusedit"), true);
+    await show(f);
+    assert.equal(card.classList.contains("pxd-item--focusedit"), true, "paintShell keeps pxd-item--focusedit");
+
+    const editor = card.querySelector(".pxd-item__editor");
+    const focalTa = editor.querySelector("#block-input-WIN1-body-outline-page0001-childF001");
+    const grandEl = editor.querySelector("#block-input-WIN1-body-outline-page0001-grandF001");
+    assert.ok(focalTa && grandEl);
+    assert.ok(Math.abs(parseFloat(focalTa.style["font-size"]) - 15 * 0.88) < 0.01, `focal stays 13.2px (${focalTa.style["font-size"]})`);
+    assert.ok(Math.abs(parseFloat(grandEl.style["font-size"]) - 14 * 0.88) < 0.01, `grandchild stays 12.32px (${grandEl.style["font-size"]})`);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

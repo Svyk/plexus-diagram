@@ -468,9 +468,13 @@ function scaleCardEditor(editor, zoom, rest = null) {
   if (on && kid > 0 && kid !== type.fontPx) {
     const z = Number(zoom) || 1;
     const ratio = Number(type.lineRatio) > 0 ? Number(type.lineRatio) : REST_LINE;
-    for (const node of editor.querySelectorAll?.(".rm-block-children textarea, .rm-block-children .rm-block__input") || []) {
-      node.style?.setProperty?.("font-size", `${kid * z}px`, "important");
-      node.style?.setProperty?.("line-height", `${kid * ratio * z}px`, "important");
+    // Scope to .rm-block-children strictly inside the card editor: the board itself sits inside Roam's outer page
+    // .rm-block-children, so editor.querySelectorAll(".rm-block-children textarea") would also match the top focal block.
+    for (const kids of editor.querySelectorAll?.(".rm-block-children") || []) {
+      for (const node of kids.querySelectorAll?.("textarea, .rm-block__input") || []) {
+        node.style?.setProperty?.("font-size", `${kid * z}px`, "important");
+        node.style?.setProperty?.("line-height", `${kid * ratio * z}px`, "important");
+      }
     }
   }
   return on;
@@ -2077,7 +2081,7 @@ export function createItemRenderer({
     rec.el.classList.remove("pxd-sticky--picking");
   };
 
-  const TRANSIENT_CLASSES = ["pxd-item--offscreen", "pxd-item--future", "pxd-item--fresh", "pxd-item--pulse", "pxd-item--flash", "pxd-item--roam-table", "pxd-item--into", "pxd-item--pdf-bar"];
+  const TRANSIENT_CLASSES = ["pxd-item--offscreen", "pxd-item--future", "pxd-item--fresh", "pxd-item--pulse", "pxd-item--flash", "pxd-item--roam-table", "pxd-item--into", "pxd-item--pdf-bar", "pxd-item--xfade"];
   // PXD-9: cards whose block left the board's followed source. A mark only; the card stays until the user acts.
   let followLeft = null;
   let filterCardUid = null;
@@ -2124,7 +2128,10 @@ export function createItemRenderer({
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
     if (rec.selected) cls.push(item.type === "section" ? "pxd-section--selected" : "pxd-item--selected");
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
-    if (editing?.uid === item.uid) cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
+    if (editing?.uid === item.uid) {
+      cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
+      if (editing.focusUid) cls.push("pxd-item--focusedit");
+    }
     if (isSticky(item) && item.min) cls.push("pxd-item--min");
     if (item.pinned) cls.push(item.type === "section" ? "pxd-section--pinned" : "pxd-item--pinned");
     if (item.landmark) {
@@ -2147,9 +2154,11 @@ export function createItemRenderer({
           later(() => rec.el.classList.remove("pxd-item--kids-anim"), PEEK_ANIM_MS + 20);
         }
         rec.kidsOn = kidsOn;
+        if (cardFocus.get(item.uid) && !rec.peekOpen) cls.push("pxd-item--focused");
       } else if (item.kind === "page" && speedOf().roamOutline !== false) {
         cls.push("pxd-item--ol");
       }
+      if (rec.kidsBtn) cls.push("pxd-item--kidpill");
       if (rec.bare && !rec.faced) cls.push("pxd-item--bare");
       if (rec.thumbed) cls.push("pxd-item--thumb");
       if (rec.refBoard) cls.push("pxd-item--wb");

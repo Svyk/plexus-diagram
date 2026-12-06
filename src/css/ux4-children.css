@@ -2,18 +2,28 @@
 
 /* B1. A card focused on a child edits that block, as Roam edits a zoomed block. The crumb stays above the editor, so
    the static layer and the editor share the third grid row and the focused rows do not move. Since v3.49 the card's
-   own text is not drawn under a focus (the crumb names it); row 1 stays for a card that still has one. */
+   own text is not drawn under a focus (the crumb names it); explicit row sizing keeps the empty row 1 at 0px instead
+   of stretching and shoving the crumb down under a double-click during the cross-fade. */
+.pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
 .pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body > .pxd-item__string {
   grid-area: 1 / 1;
 }
 
 .pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body > .pxd-focus__crumb {
   grid-area: 2 / 1;
+  align-self: start;
 }
 
 .pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body > .pxd-item__ghost,
 .pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body > .pxd-item__editor {
   grid-area: 3 / 1;
+}
+
+.pxd-root .pxd-item.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not([style*="--pxd-ed-z"]) {
+  min-height: 0;
 }
 
 /* Off zoom 1 the editor is absolutely placed at the body's padding edge. --pxd-focus-top is where the rows start. */

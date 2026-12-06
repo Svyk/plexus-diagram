@@ -294,7 +294,8 @@ export async function installPlexusDiagram({
   let settings = readSettings(extensionAPI);
   const syncPdfReaderDark = () => {
     let background = "";
-    try { background = sampleRoam(doc).background; } catch { background = ""; }
+    // WS9: background only. The full sample probes every page ref and border (625 ms forced style on a big page).
+    try { background = sampleRoam(doc, { backgroundOnly: true }).background; } catch { background = ""; }
     applyPdfReaderDark(doc, active() && pdfReaderDarkOn(settings[SETTING_IDS.pdfReaderDark], doc, background));
   };
   // Hidden speed-flags. The panel never lists this id, so the next gate re-reads the store.
@@ -1081,22 +1082,71 @@ export async function installPlexusDiagram({
     const dark = isDarkTheme(rec);
     return snapStore.thumb(thumbKeyOf(item, dark)) || null;
   }
-  const thumbAsked = new Set();
+  // WS9: table thumbnails wait in one queue (by key) and render one per background step, so the browser paints
+  // between two toDataURL calls (separate idle callbacks ran back to back: 205-254 ms bursts on a cold open).
+  const tableThumbQueue = new Map(); // key -> { rec, item, dark }
+  let tableThumbJob = null;
+  const renderOneTableThumb = () => {
+    for (const [key, job] of tableThumbQueue) {
+      tableThumbQueue.delete(key);
+      if (stopped || snapStore.thumb(key)) continue;
+      const { rec, item, dark } = job;
+      let url = "";
+      try { url = renderTableThumb(doc, tableGrid(item), { dark, ...thumbBox(item) }); } catch { url = ""; }
+      if (url && snapStore.putThumb(key, url)) {
+        try { rec.view?.repaintThumb?.(item.uid); } catch { /* the card mounted its table meanwhile */ }
+        scheduleSnap(rec);
+      }
+      return true;
+    }
+    return false;
+  };
+  const stopTableThumbs = () => {
+    try { tableThumbJob?.(); } catch { /* gone */ }
+    tableThumbJob = null;
+    tableThumbQueue.clear();
+  };
+  lifecycle.add(stopTableThumbs);
+  const startTableThumbs = () => {
+    if (tableThumbJob || stopped || !tableThumbQueue.size) return;
+    if (notedSpeedFlags().bgBudget !== false && typeof (win.requestIdleCallback ?? globalThis.requestIdleCallback) === "function") {
+      let rendered = false;
+      const job = sharedBgBudget().run(() => {
+        rendered = false;
+        if (stopped) { if (tableThumbJob === job) tableThumbJob = null; return true; }
+        try { rendered = renderOneTableThumb(); } catch { rendered = true; }
+        if (tableThumbQueue.size) return false;
+        if (tableThumbJob === job) tableThumbJob = null;
+        return true;
+      }, { label: "table-thumbs", timeout: 2000, partMs: () => (rendered ? Infinity : 4) });
+      tableThumbJob = job;
+      return;
+    }
+    const step = () => {
+      tableThumbJob = null;
+      if (stopped) return;
+      try { renderOneTableThumb(); } catch { /* that entry is gone from the queue */ }
+      if (tableThumbQueue.size) arm();
+    };
+    const arm = () => {
+      const id = runIdle(step);
+      tableThumbJob = () => {
+        if (typeof id === "function") { id(); return; }
+        const cic = win.cancelIdleCallback ?? globalThis.cancelIdleCallback;
+        if (typeof (win.requestIdleCallback ?? globalThis.requestIdleCallback) === "function" && typeof cic === "function") {
+          try { cic(id); } catch { /* gone */ }
+        } else clearTimeout(id);
+      };
+    };
+    arm();
+  };
   function tableShown(rec, item) {
     if (!snapAllowed() || !item?.uid) return;
     const dark = isDarkTheme(rec);
     const key = thumbKeyOf(item, dark);
-    if (!key || snapStore.thumb(key) || thumbAsked.has(key)) return;
-    thumbAsked.add(key);
-    runIdle(() => {
-      thumbAsked.delete(key);
-      if (stopped || snapStore.thumb(key)) return;
-      let url = "";
-      try { url = renderTableThumb(doc, tableGrid(item), { dark, ...thumbBox(item) }); } catch { url = ""; }
-      if (!url || !snapStore.putThumb(key, url)) return;
-      try { rec.view?.repaintThumb?.(item.uid); } catch { /* the card mounted its table meanwhile */ }
-      scheduleSnap(rec);
-    });
+    if (!key || snapStore.thumb(key) || tableThumbQueue.has(key)) return;
+    tableThumbQueue.set(key, { rec, item, dark });
+    startTableThumbs();
   }
   // One snapshot per mount kind: a sidebar copy has its own width, chrome and camera.
   // The main copy's key is the bare uid; another kind falls back to it, cards only.
@@ -4650,7 +4700,29 @@ export async function installPlexusDiagram({
   }, 60000);
 
   if (doc && typeof globalThis.MutationObserver === "function") {
-    const onThemeClass = () => { if (!stopped) syncPdfReaderDark(); };
+    // WS9: Plexus's own pxd-* classes (has-board, fullscreen, pdf-reader-dark) do not change the theme; only a change
+    // to the other classes re-samples, once per frame.
+    const themeClassSig = () => {
+      const strip = (node) => String(typeof node?.className === "string" ? node.className : "").replace(/\bpxd-[^\s]+/g, " ").replace(/\s+/g, " ").trim();
+      return `${strip(doc.documentElement)}|${strip(doc.body)}`;
+    };
+    let lastThemeSig = themeClassSig();
+    let themeFrame = null;
+    const onThemeClass = () => {
+      if (stopped) return;
+      const sig = themeClassSig();
+      if (sig === lastThemeSig) return;
+      lastThemeSig = sig;
+      const raf = win.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+      if (typeof raf !== "function") { syncPdfReaderDark(); return; }
+      if (themeFrame != null) return;
+      themeFrame = raf(() => { themeFrame = null; if (!stopped) syncPdfReaderDark(); });
+    };
+    lifecycle.add(() => {
+      if (themeFrame == null) return;
+      try { (win.cancelAnimationFrame ?? globalThis.cancelAnimationFrame)?.(themeFrame); } catch { /* gone */ }
+      themeFrame = null;
+    });
     if (doc.documentElement) lifecycle.observer(new MutationObserver(guardCallback("observer", onThemeClass)), doc.documentElement, { attributes: true, attributeFilter: ["class"] });
     if (doc.body) lifecycle.observer(new MutationObserver(guardCallback("observer", onThemeClass)), doc.body, { attributes: true, attributeFilter: ["class"] });
     lifecycle.add(() => applyPdfReaderDark(doc, false));

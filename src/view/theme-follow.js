@@ -23,18 +23,20 @@ function readProp(style, name) {
   return "";
 }
 
-function computed(doc, el, name) {
-  if (!el) return "";
+// One getComputedStyle per element: styleOf(d, el) returns a reader of that element's style.
+function styleOf(doc, el) {
+  if (!el) return () => "";
+  let style = null;
   try {
     const view = doc?.defaultView;
     const fn = view && typeof view.getComputedStyle === "function"
       ? view.getComputedStyle.bind(view)
       : (typeof globalThis.getComputedStyle === "function" ? globalThis.getComputedStyle : null);
-    if (!fn) return "";
-    return readProp(fn(el), name);
+    style = fn ? fn(el) : null;
   } catch {
-    return "";
+    style = null;
   }
+  return (name) => (style ? readProp(style, name) : "");
 }
 
 // A transparent layer (Roam's .roam-body-main is often rgba(0,0,0,0)) is not a colour.
@@ -67,36 +69,49 @@ export function hostDark(doc, background) {
   return Boolean(color && luminance(color) < 0.4);
 }
 
-export function sampleRoam(doc) {
+// backgroundOnly: the page background and dark flag only (one or two style reads, no link or border probes), for
+// callers that need nothing else (the PDF reader's dark mode on every Roam class change).
+export function sampleRoam(doc, { backgroundOnly = false } = {}) {
   const d = doc || globalThis.document;
   if (!d || typeof d.querySelector !== "function") {
     return { background: "", text: "", muted: "", border: "", link: "", dark: false };
   }
   let main = null;
+  try { main = d.querySelector(".roam-body-main") || d.body; } catch { main = d.body || null; }
+  const mainStyle = styleOf(d, main);
+  const bodyStyle = main === d.body ? mainStyle : styleOf(d, d.body);
+  if (backgroundOnly) {
+    const background = opaqueColor(mainStyle("background-color")) || opaqueColor(bodyStyle("background-color"));
+    return { background, text: "", muted: "", border: "", link: "", dark: hostDark(d, background) };
+  }
   let article = null;
   let link = null;
   let block = null;
-  try { main = d.querySelector(".roam-body-main") || d.body; } catch { main = d.body || null; }
   try { article = d.querySelector(".roam-article") || main; } catch { article = main; }
   // A link inside a real Roam block, outside any board: the colour an edited card row shows.
   try {
-    // querySelectorAll returns document order, so try each selector in priority order.
+    // querySelectorAll returns document order, so try each selector in priority order. No array copy: the last
+    // selector matches every page ref of the page (tens of thousands on a big graph page).
     for (const sel of [".roam-article .rm-block__input .rm-page-ref--link", ".roam-article .rm-page-ref--link", ".rm-page-ref"]) {
-      link = [...d.querySelectorAll(sel)].find((n) => !n.closest?.(".pxd-root")) || null;
+      for (const n of d.querySelectorAll(sel)) {
+        if (!n.closest?.(".pxd-root")) { link = n; break; }
+      }
       if (link) break;
     }
   } catch { link = null; }
   try { block = d.querySelector(".roam-block-container") || article; } catch { block = article; }
-  const background = opaqueColor(computed(d, main, "background-color"))
-    || opaqueColor(computed(d, d.body, "background-color"))
-    || opaqueColor(computed(d, article, "background-color"));
-  const text = opaqueColor(computed(d, article, "color")) || opaqueColor(computed(d, d.body, "color"));
+  const articleStyle = article === main ? mainStyle : article === d.body ? bodyStyle : styleOf(d, article);
+  const blockStyle = block === article ? articleStyle : styleOf(d, block);
+  const background = opaqueColor(mainStyle("background-color"))
+    || opaqueColor(bodyStyle("background-color"))
+    || opaqueColor(articleStyle("background-color"));
+  const text = opaqueColor(articleStyle("color")) || opaqueColor(bodyStyle("color"));
   // Roam's default border-color is currentColor on a 0px border. That is the text, not a rule.
-  const borderPx = Number.parseFloat(computed(d, block, "border-top-width")) || Number.parseFloat(computed(d, article, "border-top-width")) || 0;
+  const borderPx = Number.parseFloat(blockStyle("border-top-width")) || Number.parseFloat(articleStyle("border-top-width")) || 0;
   const border = borderPx > 0
-    ? (opaqueColor(computed(d, block, "border-top-color")) || opaqueColor(computed(d, article, "border-top-color")))
+    ? (opaqueColor(blockStyle("border-top-color")) || opaqueColor(articleStyle("border-top-color")))
     : "";
-  const linkColor = link ? opaqueColor(computed(d, link, "color")) : "";
+  const linkColor = link ? opaqueColor(styleOf(d, link)("color")) : "";
   return {
     background,
     text,

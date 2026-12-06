@@ -418,6 +418,34 @@ const PDF_BLOCK_IN_QUERY = `[:find ?u :in $ ?page ?url :where [?p :block/uid ?pa
 const PDF_KIDS_PATTERN = `[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order :block/props
  {(limit :block/children nil) [:block/uid :block/string :block/order :block/props]}]}]`;
 const LINK_REFS_QUERY = "[:find ?b ?src :in $ [?b ...] :where [?src :block/refs ?b]]";
+// WS9: the same pairs from the targets' reverse refs (live: 3.2 ms instead of 22.8 ms per 60 targets).
+const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id]}]";
+// Roam answers a reverse-ref pull with :block/_refs, or with {:db/id n} alone when nothing refs the entity.
+const refsPullShaped = (nd) => Boolean(nd) && typeof nd === "object" && !Array.isArray(nd)
+  && (":block/_refs" in nd || (":db/id" in nd && Object.keys(nd).length === 1));
+// [target, src] pairs for LINK_REFS_QUERY from one pull_many, or null when the answer is not Roam's shape.
+function linkPairsByPull(pullMany, targets) {
+  let nodes = null;
+  try { nodes = pullMany(LINK_REFS_PULL, targets); } catch { return null; }
+  if (!Array.isArray(nodes) || nodes.length !== targets.length) return null;
+  for (const nd of nodes) if (nd != null && !refsPullShaped(nd)) return null;
+  const seen = new Set();
+  const pairs = [];
+  nodes.forEach((nd, i) => {
+    if (!nd) return;
+    const b = nd[":db/id"] ?? targets[i];
+    const refs = nd[":block/_refs"];
+    for (const ref of Array.isArray(refs) ? refs : refs ? [refs] : []) {
+      const src = ref?.[":db/id"];
+      if (src == null) continue;
+      const key = `${b}|${src}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push([b, src]);
+    }
+  });
+  return pairs;
+}
 const LINK_SRC_PATTERN = "[:db/id :block/uid :block/string {:block/page [:db/id]} {:block/parents [:db/id]} {:block/_children [:block/string]}]";
 const OUTLINE_KIDS_PATTERN = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/open :block/order]}]";
 const PDF_PAGE_PATTERN = "[:block/uid :node/title {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
@@ -1037,7 +1065,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const offeredTrees = new Map();
   // P9: block props read ahead of an acquire (uid -> { at, res }), used by blockProps for PRIMED_PROPS_MS.
   const primedProps = new Map();
-  const PRIMED_PROPS_MS = 3000;
+  // WS9: whether data.pull answers LINK_REFS_PULL in Roam's shape (null until a linkRows call decides).
+  let linkPullOk = null;
+  // WS9: a cold reload takes 4-5 s from preread to build; 3 s let the read-ahead lapse. A write clears it (dropBurst).
+  const PRIMED_PROPS_MS = 10000;
+  const PRIMED_PDF_MS = 3000;
   const PRIME_PROPS_BATCH = 400;
   const primePropsPart = (uids, at, n) => {
     const ids = uids.slice(at, at + n);
@@ -1049,7 +1081,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     for (let i = 0; i < ids.length; i += 1) primedProps.set(ids[i], { at: now, res: res[i] ?? null });
     return at + ids.length;
   };
-  // WS5: [[page]] PDF checks read ahead of a build (title -> { at, value }), used by pdfOfPage for PRIMED_PROPS_MS.
+  // WS5: [[page]] PDF checks read ahead of a build (title -> { at, value }), used by pdfOfPage for PRIMED_PDF_MS.
   // A big board's cold open made one pull per title (PDF_PAGE_PATTERN, then PDF_KIDS_PATTERN): ~370 of 934 pulls.
   const primedPdfPages = new Map();
   const PRIME_PDF_BATCH = 120;
@@ -1057,7 +1089,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const PRIME_BUILD_MIN = 48;
   const freshPrimed = (map, key, now = Date.now()) => {
     const hit = map.get(key);
-    return Boolean(hit && now - hit.at <= PRIMED_PROPS_MS);
+    return Boolean(hit && now - hit.at <= (map === primedPdfPages ? PRIMED_PDF_MS : PRIMED_PROPS_MS));
   };
   // pdfOfPage's tail: the one-time macro repair and the pdf block's sorted children.
   const finishPdfPage = (value, kids) => {
@@ -1102,7 +1134,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       k += 1;
     }
     if (primedPdfPages.size > 4000) {
-      for (const [key, hit] of primedPdfPages) if (now - hit.at > PRIMED_PROPS_MS) primedPdfPages.delete(key);
+      for (const [key, hit] of primedPdfPages) if (now - hit.at > PRIMED_PDF_MS) primedPdfPages.delete(key);
     }
     return end;
   };
@@ -2089,7 +2121,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const LINKED_MEMO_MS = 10000;
   const LINKED_MEMO_MAX = 256;
   // A write makes the 150 ms read memo stale, and the linked-ref memo and PDF read-aheads with it.
-  dropBurst = () => { burstMemo.clear(); linkedMemo.clear(); primedPdfPages.clear(); };
+  dropBurst = () => { burstMemo.clear(); linkedMemo.clear(); primedPdfPages.clear(); primedProps.clear(); };
   const liveCached = (id) => {
     if (!id || !warm.has(id)) return null;
     const key = `b:${id}`;
@@ -4315,7 +4347,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     // source's parent string fifth (null at the top of a page), so the caller needs no parentString read.
     linkRows(boardEid, eids, targets) {
       if (typeof data.pull_many !== "function") return host.q(linksQuery(), boardEid, [...eids], targets) || [];
-      const pairs = host.q(LINK_REFS_QUERY, targets) || [];
+      // WS9: the reverse-ref pull once this host's pull is known to answer :block/_refs (one small pull decides it).
+      if (linkPullOk == null && targets.length && typeof data.pull === "function") {
+        let probe = null;
+        try { probe = data.pull(LINK_REFS_PULL, targets[0]); } catch { probe = null; }
+        linkPullOk = probe == null ? null : refsPullShaped(probe);
+      }
+      const byPull = linkPullOk ? linkPairsByPull((pattern, ids) => data.pull_many(pattern, ids), targets) : null;
+      const pairs = byPull || host.q(LINK_REFS_QUERY, targets) || [];
       if (!pairs.length) return [];
       const srcs = [...new Set(pairs.map((p) => p[1]))];
       const info = new Map();
@@ -4423,7 +4462,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // WS5: a build read-ahead (primePdfPagesPart) answers while it is fresh.
       const primed = primedPdfPages.get(name);
       if (primed) {
-        if (Date.now() - primed.at <= PRIMED_PROPS_MS) {
+        if (Date.now() - primed.at <= PRIMED_PDF_MS) {
           stats.primedPdfPages = (stats.primedPdfPages || 0) + 1;
           writeBurst(key, primed.value);
           return primed.value;

@@ -24,7 +24,7 @@ import { highlightNote } from "../model/highlight.js";
 import { paletteEntries, paletteVars, statusApi, statusLook, statusPalette } from "../model/status-tags.js";
 import { openStatusChooser } from "./task-popover.js";
 import { nudgeEditorMenus, registerEditorMenus } from "./editor-menus.js";
-import { applyEditorCounterScale } from "./editor-scale.js";
+import { applyEditorCounterScale, REST_LINE } from "./editor-scale.js";
 import { UNMOUNT_GRACE_MS, intrinsicSize, shellOffscreen, unmountDue } from "./offscreen.js";
 import { isStructuralString, parseRegion } from "../model/regions.js";
 import { endpointHitsOf } from "../model/endpoints.js";
@@ -424,10 +424,41 @@ function restFontPx(node) {
   return 14;
 }
 
+// The rest text's font and line ratio. The ratio is --pxd-ol-lh on a Roam-outline card (1.5), else the card string's
+// computed line-height over its font (1.4). A hard 1.4 made an outline card's lines 2.5 px shorter per line in edit at
+// 88%. Never the textarea: its line-height is already the screen size. Stubs with no computed values get REST_LINE.
+const cssNumber = (cs, prop, name) => {
+  const n = parseFloat(cs?.[prop] || cs?.getPropertyValue?.(name) || "");
+  return n > 0 && Number.isFinite(n) ? n : 0;
+};
+function restTypography(body, card = body?.parentElement) {
+  let fontPx = restFontPx(body);
+  let lineRatio = REST_LINE;
+  try {
+    const view = body?.ownerDocument?.defaultView || globalThis;
+    const str = body?.querySelector?.(".pxd-item__string, .pxd-item__text") || null;
+    const ss = str ? view?.getComputedStyle?.(str) : null;
+    const strFont = cssNumber(ss, "fontSize", "font-size");
+    if (strFont > 0) fontPx = strFont;
+    const cs = card ? view?.getComputedStyle?.(card) : null;
+    const ol = parseFloat(cs?.getPropertyValue?.("--pxd-ol-lh") || "");
+    if (ol > 0 && Number.isFinite(ol)) lineRatio = ol;
+    else if (ss) {
+      const raw = String(ss.lineHeight || ss.getPropertyValue?.("line-height") || "").trim();
+      const line = cssNumber(ss, "lineHeight", "line-height");
+      if (line > 0 && /px$/i.test(raw) && fontPx > 0) lineRatio = line / fontPx;
+      else if (line > 0 && /^[0-9.]+$/.test(raw)) lineRatio = line;
+    }
+  } catch { /* computed style */ }
+  return { fontPx, lineRatio };
+}
+
 // Page edit stays in world px, the same size as the rows it replaces. Note editors keep the counter-scale.
-function scaleCardEditor(editor, zoom) {
+// `rest` is the typography read when the edit began; the rest string has left the body by a later rescale.
+function scaleCardEditor(editor, zoom, rest = null) {
   if (editor?.classList?.contains("pxd-page-edit")) return false;
-  return applyEditorCounterScale(editor, zoom, restFontPx(editor?.parentElement), true);
+  const type = rest || restTypography(editor?.parentElement);
+  return applyEditorCounterScale(editor, zoom, type.fontPx, true, type.lineRatio);
 }
 
 function nextFrame() {
@@ -2403,10 +2434,20 @@ export function createItemRenderer({
   // WS1: at detail zoom a big board lets far sections leave the DOM like cards (46 frames stayed attached miles away).
   // A board card's body is a thumbnail with no Roam root, so a mounted one may detach too (20 stayed at 107%).
   const sectionPinned = () => !virtual() || lod !== "detail";
-  const liveBody = (uid, rec) => mounted.has(uid) && !rec.refBoard && lastBoard?.items.get(uid)?.kind !== "board";
+  // W4: on the overview canvas tier a mounted body does not pin its shell. The canvas draws those cards; pinning them
+  // kept 65 shells attached after a 1 s pan at 18% and redrew the whole canvas 8 times a second.
+  const liveBody = (uid, rec) => mounted.has(uid) && !rec.refBoard && lastBoard?.items.get(uid)?.kind !== "board" && !canvasCards();
   const keepAttached = (uid, rec, active) => (rec.type === "section" && sectionPinned()) || uid === selectedPrimary || rec.hover
     || editing?.uid === uid || liveBody(uid, rec) || uid === active;
-  const farRect = () => (cullRect ? { x: cullRect.x - cullRect.w * 0.125, y: cullRect.y - cullRect.h * 0.125, w: cullRect.w * 1.25, h: cullRect.h * 1.25 } : null);
+  // Detach box. W4: a pan back and forth at map zoom re-attached the shells it had just passed with a 1.25x box; the
+  // cull keeps 1.8x while few shells are attached (FAR_WIDE_MAX). detachFar, the trim before a tier flip, stays tight.
+  const FAR_WIDE_MAX = 450;
+  let attachedSeen = 0;
+  const farRect = (wide = false) => {
+    if (!cullRect) return null;
+    const m = wide && attachedSeen <= FAR_WIDE_MAX ? 0.4 : 0.125;
+    return { x: cullRect.x - cullRect.w * m, y: cullRect.y - cullRect.h * m, w: cullRect.w * (1 + 2 * m), h: cullRect.h * (1 + 2 * m) };
+  };
   const nearView = (uid, rect = cullRect) => {
     if (canvasCards() && !keepOnCanvas(lastBoard?.items.get(uid))) return false;
     if (!rect) return true;
@@ -2465,15 +2506,18 @@ export function createItemRenderer({
     const frag = typeof doc.createDocumentFragment === "function";
     const sectionEls = [];
     const itemEls = [];
+    let placed = 0;
     for (const uid of lastBoard?.order || []) {
       const rec = shells.get(uid);
       if (!rec?.el) continue;
       if (extra?.has(rec) || keepAttached(uid, rec, active) || nearView(uid)) {
         freshen(rec);
+        placed += 1;
         if (frag) (rec.type === "section" ? sectionEls : itemEls).push(rec.el);
         else layerOf(rec).append(rec.el);
       } else if (isAttached(rec)) { rec.el.remove(); noteCanvasDetach(); }
     }
+    attachedSeen = placed;
     sectionsHost.appendAll(sectionEls);
     itemsHost.appendAll(itemEls);
     sectionsHost.prune();
@@ -2489,15 +2533,18 @@ export function createItemRenderer({
     const active = activeShellUid();
     let add = [];
     // Detaching uses a wider box than attaching, so shells on the border do not flip in and out on every settle.
-    const far = farRect();
+    const far = farRect(true);
     let removed = 0;
+    let staying = 0;
     for (const [uid, rec] of shells) {
       if (!rec.el) continue;
       const on = isAttached(rec);
       const want = keepAttached(uid, rec, active) || nearView(uid, on ? far : cullRect);
       if (want && !on) add.push(rec);
       else if (!want && on && !reveal) { rec.el.remove(); removed += 1; }
+      else if (on) staying += 1;
     }
+    attachedSeen = staying + add.length;
     // E2 (perf2): on the overview canvas tier a detached card is a box on the canvas. The canvas was drawn while
     // these shells were still attached (the tier flips in the camera frame, the detach is the settle's content
     // pass), so they showed nothing until the next redraw: draw it again in this task, before the frame paints.
@@ -5031,7 +5078,7 @@ export function createItemRenderer({
     holdForEdit(false);
     flushDeferredAutoFit();
   };
-  const focusSticky = async (uid) => {
+  const focusSticky = async (uid, onReady = null) => {
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item) return false;
@@ -5048,6 +5095,10 @@ export function createItemRenderer({
     if (disposed || rec.editor !== editor) return false;
     const input = editor.querySelector?.("textarea") || editor.querySelector?.(".rm-block__input") || editor.querySelector?.(".rm-block-text");
     if (input) focusRoamInput(input);
+    if (typeof onReady === "function") {
+      const ta = String(input?.tagName || "").toLowerCase() === "textarea" ? input : editor.querySelector?.("textarea") || null;
+      try { onReady(ta); } catch { /* caller */ }
+    }
     return true;
   };
 
@@ -6284,7 +6335,7 @@ export function createItemRenderer({
     rec.contentKey = null;
     mounted.delete(uid);
     contentSched?.drop(uid);
-    if (virtual() && isAttached(rec) && !keepAttached(uid, rec, activeShellUid()) && !nearView(uid, farRect())) { rec.el.remove(); noteCanvasDetach(); }
+    if (virtual() && isAttached(rec) && !keepAttached(uid, rec, activeShellUid()) && !nearView(uid, farRect(true))) { rec.el.remove(); noteCanvasDetach(); }
   };
 
   // One card body is one scheduler row. Already mounted bodies return done so renderBlock is not called again.
@@ -6655,10 +6706,15 @@ export function createItemRenderer({
       }
     } else {
       // map / overview LOD: section titles, text items and board thumbnails, including whiteboard-shortcut cards (plain divs) stay rendered; card bodies unmount later
+      // W4: on the overview canvas tier the canvas draws text, images, PDF covers and highlights. Mounting their bodies
+      // there pinned their shells in the DOM over it; only sections and board cards mount.
+      const onCanvas = canvasCards();
       for (const [uid, rec] of shells) {
         const r = drawnRect(uid, lastRects.get(uid));
         const kind = lastBoard.items.get(uid)?.kind;
-        const keep = rec.type === "section" || rec.type === "text" || rec.refBoard || rec.regionImg || kind === "board" || kind === "image" || kind === "pdf" || kind === "highlight";
+        const keep = onCanvas
+          ? rec.type === "section" || rec.refBoard || kind === "board" || (rec.type === "text" && isAttached(rec))
+          : rec.type === "section" || rec.type === "text" || rec.refBoard || rec.regionImg || kind === "board" || kind === "image" || kind === "pdf" || kind === "highlight";
         if (keep && r && rectsIntersect(r, visibleRect)) next.add(uid);
       }
     }
@@ -6799,7 +6855,7 @@ export function createItemRenderer({
       closePeek();
       refreshRegionLayers();
     }
-    if (editing?.editor) scaleCardEditor(editing.editor, zoomCache);
+    if (editing?.editor) scaleCardEditor(editing.editor, zoomCache, editing.rest);
     if (zoomCache !== prevZoom) for (const rec of shells.values()) if (rec.stickyLive && rec.editor && rec.editor !== editing?.editor) applyEditorCounterScale(rec.editor, zoomCache);
   };
 
@@ -7826,7 +7882,8 @@ export function createItemRenderer({
     return true;
   };
 
-  const enterEdit = async (uid, { row = "", offset } = {}) => {
+  // onReady(input) runs once, as soon as the editor's input has focus and the caret: before Roam's hydrate-quiet wait.
+  const enterEdit = async (uid, { row = "", offset, onReady = null } = {}) => {
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || rec.type === "section" || item.kind === "board" || item.kind === "drawing-ref" || rec.refBoard) return false;
@@ -7845,7 +7902,7 @@ export function createItemRenderer({
         if (Number.isFinite(n)) caretOff = n;
       }
     }
-    if (isSticky(item)) return focusSticky(uid);
+    if (isSticky(item)) return focusSticky(uid, onReady);
     // P32-5: with the reading pane, a PDF card never edits in place. The editor would mount Roam's reader
     // inside the card (the huge page on select). Open, Enter and the Open pill go to the pane instead.
     if (item.kind === "pdf" && onReadPane) return false;
@@ -7912,6 +7969,13 @@ export function createItemRenderer({
     const contentH = boxHeight(rec.body);
     const lockH = pageEdit ? 0 : (boxHeight(rec.el) || contentH || Number(rec.rect?.h) || 0);
     const reduced = prefersReducedMotion();
+    // Read while the rest string is still in the body: the editor's line-height must be the rest line-height.
+    const rest = pageEdit ? null : restTypography(rec.body, rec.el);
+    // An empty card shows only "Empty card". Cross-fading it behind the editor left the word under the caret for
+    // EDIT_FADE_MS while typing; it leaves at once instead.
+    const emptyRest = !pageEdit && !rec.body?.querySelector?.(".pxd-item__string")
+      && (Boolean(rec.body?.querySelector?.(".pxd-item__placeholder"))
+        || (item.kind === "note" && !String(item.string || "").trim() && !(item.content || []).length && !(Number(item.childCount) > 0)));
     // PG-3: where the clicked row sits in the card, so the editor can put the same block back under the pointer.
     const clickedRow = caretRow ? rec.body.querySelector?.(`[data-pxd-row="${caretRow}"]`) : null;
     const rowOffset = clickedRow
@@ -8004,7 +8068,21 @@ export function createItemRenderer({
     }
     // Rule 19.1: stop pointer/wheel at the overlay boundary BEFORE the synthetic focus click.
     for (const type of EDITOR_STOPPED) editor.addEventListener(type, stopEvent);
-    editing = { uid, rec, editor, targetUid, focusUid, item, ready: false, fadeCancel: null, releaseCancel: null };
+    const currentEdit = { uid, rec, editor, targetUid, focusUid, item, rest, ready: false, fadeCancel: null, releaseCancel: null, dirty: new Map() };
+    editing = currentEdit;
+    // Every input event on a Roam block textarea marks it as typed in (ignoring embedded widget textareas).
+    // exitEdit writes only those, and only when Datascript is still behind after blur.
+    const dirty = currentEdit.dirty;
+    const isRoamTextarea = (node) => Boolean(
+      node && String(node.tagName || "").toLowerCase() === "textarea" && typeof node.value === "string"
+      && (node.classList?.contains?.("rm-block__input") || node.classList?.contains?.("rm-block-input") || String(node.id || "").startsWith("block-input-"))
+    );
+    const onEditInput = (event) => {
+      const target = event?.target;
+      if (isRoamTextarea(target)) dirty.set(target, target.value);
+    };
+    editor.addEventListener("input", onEditInput, true);
+    editor.__pxdInputOff = () => editor.removeEventListener("input", onEditInput, true);
     markEditingBody(true);
     if (pageEdit) {
       const h = rec.el.style?.height || (Number(rec.rect?.h) > 0 ? `${Math.round(Number(rec.rect.h))}px` : "");
@@ -8016,7 +8094,7 @@ export function createItemRenderer({
     renderBadges(rec);
     syncKidsBadge(rec, item);
     if (lockH > 0) rec.el.style.minHeight = `${lockH}px`;
-    if (pageEdit || reduced) dropStaticLayer(rec);
+    if (pageEdit || reduced || emptyRest) dropStaticLayer(rec);
     else rec.el.classList.add("pxd-item--xfade");
     lastOutsideDown = -Infinity;
     attachFocusGuard();
@@ -8038,10 +8116,10 @@ export function createItemRenderer({
     // zoom counter-scale, so it never holds the card open; only exitEdit releases the lock. A page editor stays
     // in world px (PGE-2), the same size as the rows it replaces.
     // Page cards skip the cross-fade. The outline and the editor would not match, and the fade is the delay.
-    if (!pageEdit && !reduced) {
-      editing.fadeCancel = later(() => {
-        if (editing?.uid !== uid) return;
-        editing.fadeCancel = null;
+    if (!pageEdit && !reduced && !emptyRest) {
+      currentEdit.fadeCancel = later(() => {
+        if (editing !== currentEdit) return;
+        currentEdit.fadeCancel = null;
         rec.el.classList.remove("pxd-item--xfade");
         dropStaticLayer(rec);
       }, EDIT_FADE_MS);
@@ -8049,12 +8127,19 @@ export function createItemRenderer({
     let input = null;
     let early = null;
     let kept = false;
+    let readyFired = false;
+    const fireReady = (node) => {
+      if (readyFired || typeof onReady !== "function" || editing !== currentEdit) return;
+      readyFired = true;
+      const ta = String(node?.tagName || "").toLowerCase() === "textarea" ? node : editor.querySelector?.("textarea") || null;
+      try { onReady(ta); } catch { /* caller */ }
+    };
     let placedScroll = null;
     // PCW-3: Roam already put the caret (setBlockFocusAndSelection, or the textarea its empty-page prompt made).
     let placed = false;
     if (pageEdit) {
       input = await waitPageInput(editor, caretRow, uid);
-      if (disposed || editing?.uid !== uid) return false;
+      if (disposed || editing !== currentEdit) return false;
       // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
       if (prevScroll > 0) editor.scrollTop = prevScroll;
       if (input && rowOffset !== null) {
@@ -8086,14 +8171,14 @@ export function createItemRenderer({
           } catch { /* api */ }
           if (res && typeof res.then === "function") {
             try { await Promise.race([res, frameOrSoon()]); } catch { /* api */ }
-            if (disposed || editing?.uid !== uid) return false;
+            if (disposed || editing !== currentEdit) return false;
           }
           // Roam focuses the textarea within a frame or two. Only when it did not does the synthetic click run.
           for (let i = 0; i < 3; i += 1) {
             if (pageFocusLanded(editor, caretRow)) { placed = true; break; }
             if (i === 2) break;
             await frameOrSoon();
-            if (disposed || editing?.uid !== uid) return false;
+            if (disposed || editing !== currentEdit) return false;
           }
         }
       } else if (input && caretOff == null && pageFocusLanded(editor, "")) {
@@ -8107,7 +8192,7 @@ export function createItemRenderer({
       // taken again if Roam replaced the input meanwhile.
       const noteRow = caretRow || row || focusUid;
       early = await waitNoteInput(editor, uid, noteRow);
-      if (disposed || editing?.uid !== uid) return false;
+      if (disposed || editing !== currentEdit) return false;
       // The click on the row's view did not land (Roam focused another block): ask Roam for the row, as page cards do.
       if (noteRow && caretOff != null && early && !String(early.id || "").endsWith(`-${noteRow}`)) {
         const win = pageEditWindowId(editor);
@@ -8120,15 +8205,16 @@ export function createItemRenderer({
         }
       }
       if (early) {
-        scaleCardEditor(editor, zoomCache);
+        scaleCardEditor(editor, zoomCache, rest);
         focusRoamInput(early);
         if (caretOff != null && typeof early.setSelectionRange === "function") {
           try { early.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
         }
-        editing.ready = true;
+        currentEdit.ready = true;
+        fireReady(early);
       }
       await waitHydrateQuiet(editor, HYDRATE_CAP_MS);
-      if (disposed || editing?.uid !== uid) return false;
+      if (disposed || editing !== currentEdit) return false;
       if (rowOffset !== null) {
         for (const node of editor.querySelectorAll?.(".rm-block__input") || []) {
           if (String(node.id || node.getAttribute?.("id") || "").endsWith(`-${noteRow}`)) { input = node; break; }
@@ -8154,7 +8240,7 @@ export function createItemRenderer({
         return;
       }
     };
-    scaleCardEditor(editor, zoomCache);
+    scaleCardEditor(editor, zoomCache, rest);
     if (input && !placed) focusRoamInput(input);
     if (input && !placed && pageEdit && caretOff != null && typeof input.setSelectionRange === "function") {
       try { input.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
@@ -8166,20 +8252,94 @@ export function createItemRenderer({
     // Roam writes an explicit textarea height when a note editor focuses. Apply the counter-scale again
     // after that, and once more on the next frame, so the screen font is not clipped. Page edit skips it.
     // The synthetic click lands at the textarea's left edge, so the range is set again after it.
-    scaleCardEditor(editor, zoomCache);
+    scaleCardEditor(editor, zoomCache, rest);
     placeNoteCaret();
     frameLater(() => {
-      if (editing?.uid !== uid) return;
-      scaleCardEditor(editor, zoomCache);
+      if (editing !== currentEdit) return;
+      scaleCardEditor(editor, zoomCache, rest);
       if (!pageEdit) {
         fitEditorText(editor);
         placeNoteCaret();
       }
       if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
     });
-    if (editing?.uid === uid && editor.contains?.(doc.activeElement)) editing.ready = true;
-    if (editing?.uid === uid) nudgeEditorMenus(doc);
+    if (editing === currentEdit && editor.contains?.(doc.activeElement)) {
+      currentEdit.ready = true;
+      fireReady(doc.activeElement);
+    }
+    if (editing === currentEdit && !readyFired) fireReady(input);
+    if (editing === currentEdit) nudgeEditorMenus(doc);
     return true;
+  };
+
+  // The block a textarea in the editor edits: Roam's block-input id, else the nearest uid-bearing node inside the
+  // editor (never the card shell above it), else the block the editor was mounted on (never on a page card or inside
+  // .rm-block-children, so a child/widget textarea can never overwrite the card root or [[Page]] string).
+  const UID_ID = /^[A-Za-z0-9_-]{9,15}$/;
+  const UID_DATA = /^[A-Za-z0-9_-]{5,15}$/;
+  const typedBlockUid = (ta, e) => {
+    const id = String(ta?.id || ta?.getAttribute?.("id") || "");
+    if (id.startsWith("block-input-")) {
+      return blockUidOfInput(ta, { known: (u) => { try { return host?.blockString?.(u) != null; } catch { return false; } } });
+    }
+    for (let node = ta?.parentElement; node && node !== e.editor; node = node.parentElement) {
+      if (node.classList?.contains?.("rm-block-children")) return "";
+      const own = String(node.id || "");
+      if (UID_ID.test(own)) return own;
+      const data = String(node.getAttribute?.("data-uid") || "");
+      if (UID_DATA.test(data)) return data;
+    }
+    if (e.item?.kind === "page") return "";
+    return e.focusUid || e.targetUid || "";
+  };
+  // Typing the user did that Roam has not stored yet (its save is debounced). Blur first, so Roam saves the normal way;
+  // read Datascript fresh (blockStrings { fresh: true }) and write only what is still behind. A textarea with no input
+  // event is never written, so a stub's empty value or a block Roam just re-rendered cannot overwrite stored text.
+  const flushTyped = (e) => {
+    const editor = e?.editor;
+    const dirty = e?.dirty;
+    if (!editor || !dirty?.size) return { promise: null, rootString: null };
+    const live = [];
+    for (const ta of dirty.keys()) {
+      if (!editor.contains?.(ta) || typeof ta.value !== "string") continue;
+      live.push([ta, ta.value, typedBlockUid(ta, e)]);
+    }
+    dirty.clear();
+    const active = doc.activeElement;
+    if (active && active !== doc.body && editor.contains?.(active)) {
+      try { active.blur?.(); } catch { /* blur */ }
+    }
+    let rootString = null;
+    if (e.targetUid === e.uid && !e.focusUid) {
+      for (const [, value, blockUid] of live) {
+        if (blockUid === e.uid) rootString = value;
+      }
+    }
+    if ((typeof host?.blockStrings !== "function" && typeof host?.blockString !== "function") || typeof host?.updateString !== "function") {
+      return { promise: null, rootString };
+    }
+    const uids = [...new Set(live.map(([, , u]) => u).filter(Boolean))];
+    let freshMap = null;
+    if (uids.length && typeof host?.blockStrings === "function") {
+      try { freshMap = host.blockStrings(uids, { fresh: true }); } catch { freshMap = null; }
+    }
+    const toWrite = [];
+    for (const [, value, blockUid] of live) {
+      if (!blockUid) continue;
+      let stored = freshMap && typeof freshMap.get === "function" ? freshMap.get(blockUid) : undefined;
+      if (typeof stored !== "string" && typeof host?.blockString === "function") {
+        try { stored = host.blockString(blockUid); } catch { stored = null; }
+      }
+      if (typeof stored !== "string" || stored === value) continue;
+      toWrite.push([blockUid, value]);
+    }
+    if (!toWrite.length) return { promise: null, rootString };
+    try { host.invalidateUndo?.(); } catch { /* undo */ }
+    const writes = [];
+    for (const [blockUid, value] of toWrite) {
+      try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
+    }
+    return { promise: writes.length ? Promise.all(writes) : null, rootString };
   };
 
   const exitEdit = async ({ silent = false } = {}) => {
@@ -8205,11 +8365,13 @@ export function createItemRenderer({
     const { rec, editor, uid, item } = e;
     // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
     const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
+    const flush = flushTyped(e);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
     editor.__pxdBulletOff?.();
     editor.__pxdCaretOff?.();
+    editor.__pxdInputOff?.();
     markEditingBody(false);
     dropStaticLayer(rec);
     for (const node of rec.headRoots || []) {
@@ -8226,7 +8388,10 @@ export function createItemRenderer({
     mounted.delete(uid);
     if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
     if (!silent && !disposed) {
-      const live = lastBoard?.items.get(uid) || item;
+      const baseLive = lastBoard?.items.get(uid) || item;
+      const live = baseLive && flush.rootString != null && e.targetUid === uid && !e.focusUid
+        ? { ...baseLive, string: flush.rootString }
+        : baseLive;
       if (live && shells.has(uid)) {
         mountContent(rec, live);
         paintShell(rec, live);
@@ -8250,6 +8415,7 @@ export function createItemRenderer({
     }
     holdForEdit(false);
     flushDeferredAutoFit();
+    if (flush.promise) await flush.promise;
   };
 
   const autocompleteOpen = () => Boolean(doc.querySelector?.(".rm-autocomplete__results"));
@@ -8504,9 +8670,11 @@ export function createItemRenderer({
       clearEditFade(e);
       editing = null;
       detachFocusGuard();
+      try { flushTyped(e); } catch { /* host gone */ }
       for (const type of EDITOR_STOPPED) e.editor.removeEventListener(type, stopEvent);
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();
+      e.editor.__pxdInputOff?.();
       e.rec.ghost?.remove();
       e.rec.ghost = null;
       try { host?.unmount?.(e.editor); } catch { /* not mounted */ }
@@ -8596,6 +8764,7 @@ export function createItemRenderer({
     enterEdit,
     exitEdit,
     editingUid: () => editing?.uid ?? null,
+    editingRootUid: () => (!editing || editing.focusUid || editing.sticky || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
     isEditing: () => Boolean(editing),
     recoverFocus,
     autocompleteOpen,
@@ -8649,11 +8818,14 @@ export function createItemRenderer({
       const active = activeShellUid();
       const far = farRect();
       let removed = 0;
+      let staying = 0;
       for (const [uid, rec] of shells) {
-        if (!isAttached(rec) || keepAttached(uid, rec, active) || nearView(uid, far)) continue;
+        if (!isAttached(rec)) continue;
+        if (keepAttached(uid, rec, active) || nearView(uid, far)) { staying += 1; continue; }
         rec.el.remove();
         removed += 1;
       }
+      attachedSeen = staying;
       if (removed) noteCanvasDetach();
       return removed;
     },
@@ -8666,16 +8838,19 @@ export function createItemRenderer({
       const cx = rect.x + rect.w / 2;
       const cy = rect.y + rect.h / 2;
       const list = [];
+      let pinned = 0;
       for (const [uid, rec] of shells) {
-        if (!isAttached(rec) || keepAttached(uid, rec, active)) continue;
+        if (!isAttached(rec)) continue;
+        if (keepAttached(uid, rec, active)) { pinned += 1; continue; }
         const r = drawnRect(uid, lastRects?.get(uid));
         list.push([rec, r ? (r.x + r.w / 2 - cx) ** 2 + (r.y + r.h / 2 - cy) ** 2 : Infinity]);
       }
-      if (list.length <= n) return 0;
+      if (list.length <= n) { attachedSeen = pinned + list.length; return 0; }
       list.sort((a, b) => a[1] - b[1]);
       for (let i = n; i < list.length; i += 1) list[i][0].el.remove();
       cullRect = rect;
       attachLeft = list.length - n;
+      attachedSeen = pinned + n;
       noteCanvasDetach();
       return list.length - n;
     },

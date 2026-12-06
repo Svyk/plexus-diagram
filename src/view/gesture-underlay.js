@@ -6,12 +6,15 @@ import { notedSpeedFlags } from "../settings.js";
 // attach in the gesture frames, 33 ms). Items that are not in the DOM yet show as plain boxes and their edges as
 // hairlines on one canvas inside the world, drawn once when the gesture starts; the world transform carries it.
 // The settle attaches the real shells over the boxes.
-const MAX_SIDE = 2048;
+// W4-A: 4,096 (was 2,048). On a 1,567 px Retina view at map zoom 0.28 the view alone was ~1,960 bitmap px, so the
+// pad collapsed to VIEW_PAD_MIN and a pan left the window every ~200 px (7-8 full redraws a second). The pixel ratio
+// stays capped at 1.25, so a bitmap is at most 4,096 x 4,096 and on a 16:10 view usually far less.
+const MAX_SIDE = 4096;
 // E2-1 (perf2): with `view`, only a window around the view is drawn (the view plus VIEW_PAD of it on each side), so the
 // bitmap keeps the zoom's resolution: a whole PhD board at zoom 0.3 is ~5,000 screen px across, and capped at
 // MAX_SIDE it was upscaled 2.5x (blurry blocks while zooming toward the map tier). covers() tells the view when the
 // camera has left that window or zoomed past what the bitmap can show sharply, and it draws again (fills only).
-const VIEW_PAD = 0.5;
+const VIEW_PAD = 0.75;
 const VIEW_PAD_MIN = 0.15;
 const REUSE_MIN = 0.3;
 const SHARP_UPSCALE = 1.35;
@@ -19,6 +22,24 @@ const SHARP_UPSCALE = 1.35;
 const TITLE_MIN_PX = 8;
 const TITLE_MAX_CARDS = 400;
 const PALETTE = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink"];
+
+const centreOf = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+// Link descriptors to [x1, y1, x2, y2] segments; one that is neither shape, or not finite, is dropped.
+function linkSegments(links) {
+  if (!Array.isArray(links) || !links.length) return [];
+  const out = [];
+  for (const link of links) {
+    let seg = null;
+    if (Array.isArray(link)) {
+      const [a, b] = link;
+      if (a && b) seg = [...centreOf(a), ...centreOf(b)];
+    } else if (link && typeof link === "object" && "x1" in link) {
+      seg = [link.x1, link.y1, link.x2, link.y2];
+    }
+    if (seg && seg.every(Number.isFinite)) out.push(seg);
+  }
+  return out;
+}
 
 export function createGestureUnderlay({ doc, world, root, before = null } = {}) {
   let canvas = null;
@@ -77,17 +98,24 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
 
   const hide = () => {
     shown = false;
+    drawn = null;
+    lastItems = [];
+    lastUids = null;
     if (canvas && canvas.style.display !== "none") canvas.style.display = "none";
   };
 
   // items: [{ uid, rect }] that have no shell in the DOM; edges: [[rectA, rectB]] for edges not in the DOM.
   // styled + tier (E, styledUnderlay): the boxes are drawn the way the cards look on that tier, so a shell that
   // attaches over its box does not change colour (the plain grey boxes read as cards vanishing on a coloured board).
-  const draw = ({ items = [], edges = [], zoom = 1, dpr = 1, styled = false, tier = "overview", view = null } = {}) => {
-    if (!items.length && !edges.length) { hide(); return 0; }
+  // links (W4-A): derived links that are not in the DOM, as [rectA, rectB] (centre to centre, like edges) or
+  // { x1, y1, x2, y2 } in world px. Painted as faint hairlines under the edges.
+  const draw = ({ items = [], edges = [], links = [], zoom = 1, dpr = 1, styled = false, tier = "overview", view = null } = {}) => {
+    let segs = linkSegments(links);
+    if (!items.length && !edges.length && !segs.length) { hide(); return 0; }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const { rect: r } of items) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
     for (const [a, b] of edges) for (const r of [a, b]) { x0 = Math.min(x0, r.x + r.w / 2); y0 = Math.min(y0, r.y + r.h / 2); x1 = Math.max(x1, r.x + r.w / 2); y1 = Math.max(y1, r.y + r.h / 2); }
+    for (const [ax, ay, bx, by] of segs) { x0 = Math.min(x0, ax, bx); y0 = Math.min(y0, ay, by); x1 = Math.max(x1, ax, bx); y1 = Math.max(y1, ay, by); }
     const want = zoom * Math.min(dpr, 1.25);
     // E2-1: a board bigger than the bitmap at this zoom draws the window around the view only.
     const windowed = Boolean(view) && ((x1 - x0) * want > MAX_SIDE || (y1 - y0) * want > MAX_SIDE);
@@ -105,11 +133,22 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     const scale = Math.max(0.01, Math.min(want, MAX_SIDE / w, MAX_SIDE / h));
     // E3-1: a bitmap that already holds this window at this scale is reused (the window grows to fill it, which only
     // covers more). Reallocating a 2,048 px bitmap at each zoom step was a fresh texture each time.
+    // W4-A: within a pixel counts (a windowed bitmap is ~MAX_SIDE / want world px at every zoom, and ceil made it
+    // 3,500 one step and 3,501 the next: a reallocation per zoom step).
     let reuse = false;
-    if (canvas && canvas.width >= w * scale && canvas.height >= h * scale && w * scale * h * scale >= REUSE_MIN * canvas.width * canvas.height) {
+    if (canvas && canvas.width + 1 >= w * scale && canvas.height + 1 >= h * scale && w * scale * h * scale >= REUSE_MIN * canvas.width * canvas.height) {
       reuse = true;
       const gw = canvas.width / scale - w, gh = canvas.height / scale - h;
       x0 -= gw / 2; y0 -= gh / 2; w += gw; h += gh;
+    }
+    // W4-A: a whole-board bitmap that has to grow (a zoom-in) grows by two sharp steps at once, so the next redraw
+    // reuses it. With MAX_SIDE 4,096 a board stays whole through more zoom steps, each one a reallocation.
+    if (!reuse && canvas && !windowed && (w * scale > canvas.width || h * scale > canvas.height)) {
+      const g = Math.min(SHARP_UPSCALE * SHARP_UPSCALE, MAX_SIDE / (w * scale), MAX_SIDE / (h * scale));
+      if (g > 1) {
+        const gw = w * (g - 1), gh = h * (g - 1);
+        x0 -= gw / 2; y0 -= gh / 2; w += gw; h += gh;
+      }
     }
     if (windowed) {
       const box = { x: x0, y: y0, w, h };
@@ -118,6 +157,9 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
         const ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2;
         return Math.max(ax, bx) >= box.x && Math.min(ax, bx) <= box.x + box.w && Math.max(ay, by) >= box.y && Math.min(ay, by) <= box.y + box.h;
       });
+      segs = segs.filter(([ax, ay, bx, by]) => Math.max(ax, bx) >= box.x && Math.min(ax, bx) <= box.x + box.w && Math.max(ay, by) >= box.y && Math.min(ay, by) <= box.y + box.h);
+      // W4-A: nothing in the window. A blank bitmap would be a raster and an upload for nothing.
+      if (!items.length && !edges.length && !segs.length) { hide(); return 0; }
     }
     // Colours before the canvas exists. getComputedStyle after create/insert/size forced layout in the shell frame.
     const c = styled ? paletteColors() : colors();
@@ -127,7 +169,12 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       canvas.setAttribute("aria-hidden", "true");
       world.insertBefore(canvas, (typeof before === "function" ? before() : before) || world.firstChild);
     }
-    const bw = reuse ? canvas.width : Math.max(1, Math.ceil(w * scale)), bh = reuse ? canvas.height : Math.max(1, Math.ceil(h * scale));
+    const bw = reuse ? canvas.width : Math.min(MAX_SIDE, Math.max(1, Math.ceil(w * scale - 1e-9)));
+    const bh = reuse ? canvas.height : Math.min(MAX_SIDE, Math.max(1, Math.ceil(h * scale - 1e-9)));
+    if (!reuse) {
+      const gw = bw / scale - w, gh = bh / scale - h;
+      x0 -= gw / 2; y0 -= gh / 2; w += gw; h += gh;
+    }
     if (canvas.width !== bw || canvas.height !== bh) counts.resizes += 1;
     if (canvas.width !== bw) canvas.width = bw;
     if (canvas.height !== bh) canvas.height = bh;
@@ -136,7 +183,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     try { ctx = canvas.getContext?.("2d") || null; } catch { ctx = null; }
     if (!ctx) { hide(); return 0; }
     try {
-      paint(ctx, { items, edges, c, scale, x0, y0, bw, bh, styled, tier, zoom, view });
+      paint(ctx, { items, edges, links: segs, c, scale, x0, y0, bw, bh, w, h, styled, tier, zoom, view });
     } catch {
       // A context that cannot draw shows nothing, the way the board looked before the underlay.
       hide();
@@ -158,7 +205,8 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     // and redrawing it each frame gains nothing.
     if (zoom * Math.min(dpr, 1.25) > drawn.want * SHARP_UPSCALE) return false;
     if (drawn.whole) return true;
-    return view.x >= drawn.x && view.y >= drawn.y && view.x + view.w <= drawn.x + drawn.w && view.y + view.h <= drawn.y + drawn.h;
+    const eps = 0.5 / drawn.scale;
+    return view.x >= drawn.x - eps && view.y >= drawn.y - eps && view.x + view.w <= drawn.x + drawn.w + eps && view.y + view.h <= drawn.y + drawn.h + eps;
   };
   // The uids of the boxes on the canvas now (the paint audit).
   const drawnUids = () => {
@@ -170,14 +218,14 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   // C2, the overview tier: items [{ uid, rect, color, dim, hit, selected }] (cards with no shell in the DOM), edges
   // [[rectA, rectB]] (edges not in the DOM). One fill per colour group, one stroke per outline kind, hairline edges.
   // look (E3-4): the tier the zoom shows; map or detail draws the card look (fill, border, radius, titles).
-  const drawOverview = ({ items = [], edges = [], zoom = 1, dpr = 1, view = null, look = "overview" } = {}) => {
-    if (!items.length && !edges.length) { hide(); return 0; }
-    return draw({ items, edges, zoom, dpr, styled: true, tier: look === "map" || look === "detail" ? look : "overview", view });
+  const drawOverview = ({ items = [], edges = [], links = [], zoom = 1, dpr = 1, view = null, look = "overview" } = {}) => {
+    if (!items.length && !edges.length && !links?.length) { hide(); return 0; }
+    return draw({ items, edges, links, zoom, dpr, styled: true, tier: look === "map" || look === "detail" ? look : "overview", view });
   };
 
   // Map and detail tiers: a card is --pxd-card under its palette fill, with a 1px border in its line colour
   // (--pxd-border-strong for an uncoloured card) and an 8px radius (extension.css .pxd-item).
-  const paintCards = (ctx, { items, c, scale, tier = "detail", zoom = 1, view = null }) => {
+  const paintCards = (ctx, { items, c, scale, tier = "detail", zoom = 1, view = null, win = null }) => {
     const round = typeof ctx.roundRect === "function";
     const shape = (r) => { if (round) ctx.roundRect(r.x, r.y, r.w, r.h, 8); else ctx.rect(r.x, r.y, r.w, r.h); };
     ctx.globalAlpha = 1;
@@ -211,7 +259,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       for (const r of rects) shape(r);
       ctx.stroke();
     }
-    paintTitles(ctx, { items, c, tier, zoom, view });
+    paintTitles(ctx, { items, c, tier, zoom, view, win });
     ctx.lineWidth = 1 / scale;
   };
   // The card header a shell shows on this tier (extension.css): 600 weight, 12 px side and 6 px top padding, the
@@ -232,7 +280,9 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   const ADVANCE_MAX = 4096;
   const advancesByFamily = new Map();
   const ESTIMATE_OFF = /[\u0300-\u036f\u200b-\u200f\u20d0-\u20ff\ufe00-\ufe0f\ud800-\udfff]/;
-  const paintTitles = (ctx, { items, c, tier, zoom, view }) => {
+  // win (W4-A): the drawn window. Cards in the view get their titles first, then the ones in the pad around it (up to
+  // TITLE_MAX_CARDS), so a card that slides in from the pad during a pan is not a blank box until the settle.
+  const paintTitles = (ctx, { items, c, tier, zoom, view, win = null }) => {
     const font = tier === "map" ? lodFonts(zoom).map : 13;
     const lines = tier === "map" ? 3 : 1;
     const lineH = font * 1.2;
@@ -306,22 +356,30 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       titleLines.set(key, out);
       return out;
     };
+    const meets = (r, box) => r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y;
     let n = 0;
-    for (const item of items) {
-      if (item.cover) continue;
-      const title = String(item.title || "").trim();
-      if (!title) continue;
-      const r = item.rect;
-      if (view && !(r.x < view.x + view.w && r.x + r.w > view.x && r.y < view.y + view.h && r.y + r.h > view.y)) continue;
-      if (++n > TITLE_MAX_CARDS) break;
-      const width = r.w - 24;
-      if (width <= font) continue;
-      const name = item.color && c.texts?.[item.color] ? item.color : "";
-      ctx.fillStyle = name ? c.texts[name] : c.text;
-      const room = Math.max(1, Math.min(lines, Math.floor((r.h - 12) / lineH)));
-      const drawn = laidOut(title, width, room);
-      for (let row = 0; row < drawn.length; row += 1) ctx.fillText(drawn[row], r.x + 12, r.y + 6 + row * lineH);
-    }
+    // One pass: false when TITLE_MAX_CARDS is reached.
+    const pass = (inPass) => {
+      for (const item of items) {
+        if (item.cover) continue;
+        const title = String(item.title || "").trim();
+        if (!title) continue;
+        const r = item.rect;
+        if (!inPass(r)) continue;
+        if (++n > TITLE_MAX_CARDS) return false;
+        const width = r.w - 24;
+        if (width <= font) continue;
+        const name = item.color && c.texts?.[item.color] ? item.color : "";
+        ctx.fillStyle = name ? c.texts[name] : c.text;
+        const room = Math.max(1, Math.min(lines, Math.floor((r.h - 12) / lineH)));
+        const drawn = laidOut(title, width, room);
+        for (let row = 0; row < drawn.length; row += 1) ctx.fillText(drawn[row], r.x + 12, r.y + 6 + row * lineH);
+      }
+      return true;
+    };
+    if (!view) { pass(() => true); return; }
+    if (!pass((r) => meets(r, view))) return;
+    if (win) pass((r) => !meets(r, view) && meets(r, win));
   };
 
   const paintGreek = (ctx, { items, c, tier, font, lines, lineH, bodyOnly = false }) => {
@@ -415,10 +473,22 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       ctx.restore?.();
     }
   };
-  const paint = (ctx, { items, edges, c, scale, x0, y0, bw, bh, styled = false, tier = "overview", zoom = 1, view = null }) => {
+  const paint = (ctx, { items, edges, links = [], c, scale, x0, y0, bw, bh, w = bw / scale, h = bh / scale, styled = false, tier = "overview", zoom = 1, view = null }) => {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, bw, bh);
     ctx.setTransform(scale, 0, 0, scale, -x0 * scale, -y0 * scale);
+    // W4-A: derived links under the edges, fainter (.pxd-link__line is a 1.25 px dashed --pxd-line at 0.8).
+    if (links.length) {
+      ctx.strokeStyle = c.line;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = Math.max(1 / scale, 0.75);
+      ctx.beginPath();
+      for (const [ax, ay, bx, by] of links) {
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+    }
     if (edges.length) {
       ctx.strokeStyle = c.line;
       ctx.globalAlpha = 0.55;
@@ -432,7 +502,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     }
     ctx.globalAlpha = 1;
     if (styled && tier === "overview") { paintStyled(ctx, { items, c, scale }); paintCovers(ctx, items); return; }
-    if (styled) { paintCards(ctx, { items, c, scale, tier, zoom, view }); paintCovers(ctx, items); return; }
+    if (styled) { paintCards(ctx, { items, c, scale, tier, zoom, view, win: { x: x0, y: y0, w, h } }); paintCovers(ctx, items); return; }
     ctx.fillStyle = c.card;
     for (const { rect: r } of items) ctx.fillRect(r.x, r.y, r.w, r.h);
   };
@@ -441,6 +511,9 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     try { canvas?.remove?.(); } catch { /* gone */ }
     canvas = null;
     shown = false;
+    drawn = null;
+    lastItems = [];
+    lastUids = null;
   };
   const dropColors = () => { colorCache = null; };
 

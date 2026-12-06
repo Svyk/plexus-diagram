@@ -4508,12 +4508,25 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // Shift+Enter on the card's top block. The child, the unfold, and any fit land in one native
     // undo group, so an earlier move stays on the stack. A block card's child is created under the
     // referenced block, which is the outline the card shows.
-    addCardChild(id) {
+    // opts.string is the open editor's text. Roam saves it on a debounce, so typing right before Shift+Enter
+    // was lost when the editor unmounted. It is written in the same transaction, before the child.
+    addCardChild(id, opts = {}) {
       const item = board?.items.get(id);
       if (!item || item.type !== "card" || (item.kind !== "note" && item.kind !== "block")) return Promise.resolve(null);
+      const parent = item.kind === "block" && item.target?.uid ? item.target.uid : id;
+      if (opts?.blockUid && opts.blockUid !== parent) return Promise.resolve(null);
       const beforeOpen = rawNode(id)?.[OPEN] !== false;
+      const live = typeof opts?.string === "string" ? opts.string : null;
       return txn((t) => {
-        const parent = item.kind === "block" && item.target?.uid ? item.target.uid : id;
+        if (live !== null) {
+          let stored = null;
+          try { stored = host.blockStrings?.([parent], { fresh: true })?.get(parent); } catch { stored = null; }
+          if (typeof stored !== "string") {
+            try { stored = host.blockString?.(parent); } catch { stored = null; }
+          }
+          if (typeof stored !== "string") stored = parent === id ? String(item.string ?? "") : null;
+          if (live !== stored) t.string(parent, live);
+        }
         const childUid = t.create({ parent, string: "" });
         if (!item.kids) {
           const plan = kidsHeightPlan({ on: true, h: item.h, extraH: CHILD_GROW_H, memory: kidsMemory.get(id) });

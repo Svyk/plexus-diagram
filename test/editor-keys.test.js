@@ -16,15 +16,24 @@ test("ED-6: with the child setting, Enter on the root stays with Roam", () => {
   assert.equal(at({ enterMode: "child", selectionStart: 4, selectionEnd: 4 }).type, "roam");
 });
 
-test("ED-6: Enter in a child, Tab, and Cmd+Enter stay with Roam", () => {
+test("ED-6: Enter in a child, Tab in a child, and Cmd+Enter stay with Roam", () => {
   assert.equal(at({ isRoot: false }).type, "roam");
-  assert.equal(at({ key: "Tab" }).type, "roam");
-  assert.equal(at({ key: "Tab", shift: true }).type, "roam");
+  assert.equal(at({ key: "Tab", isRoot: false }).type, "roam");
+  assert.equal(at({ key: "Tab", shift: true, isRoot: false }).type, "roam");
   assert.equal(at({ meta: true }).type, "roam");
   assert.equal(at({ ctrl: true }).type, "roam");
   assert.equal(at({ shift: true }).type, "make-child");
   assert.equal(at({ shift: true, isRoot: false }).type, "roam");
   assert.equal(at({ autocomplete: true }).type, "roam");
+});
+
+test("W4: Tab and Shift+Tab on the card's own block are held back, so Roam cannot indent the card off the board", () => {
+  assert.deepEqual(at({ key: "Tab" }), { type: "block-root-tab" });
+  assert.deepEqual(at({ key: "Tab", shift: true }), { type: "block-root-tab" });
+  assert.equal(at({ key: "Tab", alt: true }).type, "roam");
+  assert.equal(at({ key: "Tab", meta: true }).type, "roam");
+  assert.equal(at({ key: "Tab", ctrl: true }).type, "roam");
+  assert.equal(at({ key: "Tab", autocomplete: true }).type, "roam", "the autocomplete popup keeps Tab");
 });
 
 test("ED-6: Backspace in an empty fresh root deletes the card", () => {

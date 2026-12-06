@@ -197,6 +197,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     // Derived links touching the moving set are re-placed every frame too (all of them): same layer.
     const links = [];
     for (const rec of linkEls.values()) {
+      if (rec.parked) continue;
       if (!moving.has(rec.from) && !moving.has(rec.to)) continue;
       links.push(rec);
       cross.append(rec.g);
@@ -217,6 +218,10 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     if (!drag) return;
     const { layer, recs, cross, crossing, links } = drag;
     drag = null;
+    if (lastPass && ctx) {
+      if (ctx.board) lastPass.board = ctx.board;
+      if (ctx.rects) lastPass.rects = ctx.rects;
+    }
     for (const rec of crossing || []) if (!rec.parked && edgeEls.has(rec.uid) && rec.g.parentElement === cross) edgeHost.append(rec.g);
     for (const rec of links || []) if (rec.g.parentElement === cross) edgeHost.append(rec.g);
     cross?.remove();
@@ -877,6 +882,53 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     rec.label.remove();
     linkEls.delete(key);
   };
+  // W4-A: at the overview canvas tier a derived link is a hairline on the view's canvas (linkShown false), like an
+  // edge. Only the selected one stays in the DOM. The group and label leave the DOM whole and come back in the order
+  // of the last links list; the record keeps its link, so leaving the tier needs no render.
+  let lastLinks = [];
+  let linkTier = false;
+  const linkPinned = (key) => pickedLink === key;
+  const parkLink = (rec) => {
+    if (rec.parked) return;
+    rec.parked = true;
+    rec.g.remove();
+    rec.label.remove();
+  };
+  const showLink = (link, rec, rects, zoom) => {
+    if (rec.parked) {
+      rec.parked = false;
+      edgeHost?.append(rec.g);
+      labelHost?.append(rec.label);
+    }
+    placeLink(link, rec, rects, zoom, linkPinned(link.key));
+  };
+  // A tier flip outside render (the settle's cull, reveal, a zoom step): park every unpinned link, or put them all back.
+  const syncLinks = () => {
+    let on = false;
+    try { on = canvasTier() === true; } catch { on = false; }
+    if (on === linkTier) return 0;
+    linkTier = on;
+    let n = 0;
+    if (on) {
+      for (const [key, rec] of linkEls) if (!rec.parked && !linkPinned(key)) { parkLink(rec); n += 1; }
+      return n;
+    }
+    const rects = lastPass?.rects;
+    if (!rects) return 0;
+    for (const link of lastLinks) {
+      let rec = linkEls.get(link.key);
+      if (rec && !rec.parked) {
+        rec.link = link;
+        placeLink(link, rec, rects, zoomCache, linkPinned(link.key));
+        continue;
+      }
+      if (!rec) rec = buildLink(link);
+      rec.link = link;
+      showLink(link, rec, rects, zoomCache);
+      n += 1;
+    }
+    return n;
+  };
 
   // Full or partial render. `dirty` = Set of edge uids to repaint; null = all.
   let lastPass = null;
@@ -918,6 +970,9 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     if (near !== undefined) view = near;
     if (drawn !== undefined) drawnFn = drawn;
     lastPass = { board, rects, coveredEdges, selection };
+    pickedEdge = selection.edge || null;
+    pickedLink = selection.link || null;
+    selectionReady = true;
     const virt = Boolean(view) && virtualEdges(board);
     let parksLeft = parkCap == null ? Infinity : parkCap;
     for (const uid of [...waiting]) if (!board.edges.has(uid)) waiting.delete(uid);
@@ -962,10 +1017,24 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     if (!skipLinks) {
       const keys = new Set(links.map((l) => l.key));
       for (const key of [...linkEls.keys()]) if (!keys.has(key)) removeLink(key);
+      lastLinks = links;
+      let onTier = false;
+      try { onTier = canvasTier() === true; } catch { onTier = false; }
+      linkTier = onTier;
       for (const link of links) {
-        const rec = linkEls.get(link.key) || buildLink(link);
-        placeLink(link, rec, rects, zoom, selection.link === link.key);
+        let rec = linkEls.get(link.key);
+        if (onTier && !linkPinned(link.key)) {
+          // Not built at this tier: the canvas paints it, and leaving the tier builds it (syncLinks).
+          if (rec) { rec.link = link; parkLink(rec); }
+          continue;
+        }
+        if (!rec) rec = buildLink(link);
+        rec.link = link;
+        if (rec.parked) showLink(link, rec, rects, zoom);
+        else placeLink(link, rec, rects, zoom, selection.link === link.key);
       }
+    } else {
+      syncLinks();
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
   });
@@ -979,6 +1048,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   // parks it, and reveal or cull places it whole when it comes back); a zoom-in to detail left ~2,000 such heads to write.
   const resizeHeads = (zoom, near = null) => withAnchor(lastPass?.board, () => {
     zoomCache = zoom;
+    syncLinks();
     const again = [];
     const board = lastPass?.board;
     const far = near && board && virtualEdges(board) ? lastPass.rects : null;
@@ -998,7 +1068,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     const linkHeadSz = arrowSize(zoom, 1) * 0.8;
     const linkHeadKey = Math.round(linkHeadSz * 100);
     for (const rec of linkEls.values()) {
-      if (!rec.geo || rec.g.getAttribute("display") === "none") continue;
+      if (rec.parked || !rec.geo || rec.g.getAttribute("display") === "none") continue;
       if (rec.headKey === linkHeadKey) continue;
       rec.headKey = linkHeadKey;
       rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, linkHeadSz));
@@ -1030,6 +1100,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   const reveal = (rect, budget = 80) => {
     if (!rect || !lastPass) return 0;
     view = rect;
+    syncLinks();
     const { board, rects, coveredEdges, selection } = lastPass;
     if (!virtualEdges(board)) return 0;
     return withAnchor(board, () => {
@@ -1060,6 +1131,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   const cull = (rect, { budget = Infinity, ms = Infinity } = {}) => {
     if (!rect || !lastPass) return 0;
     view = rect;
+    syncLinks();
     const { board, rects, coveredEdges, selection } = lastPass;
     if (!virtualEdges(board)) return 0;
     return withAnchor(board, () => {
@@ -1126,6 +1198,10 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     else if (!drag.links.includes(rec)) drag.links.push(rec);
   };
   const update = ({ board, edgeUids, rects, zoom = zoomCache, linkKeys = null, links = [] }) => {
+    if (lastPass) {
+      if (board) lastPass.board = board;
+      if (rects) lastPass.rects = rects;
+    }
     for (const uid of edgeUids) {
       const edge = board.edges.get(uid);
       const rec = edgeEls.get(uid);
@@ -1137,8 +1213,10 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       for (const link of links) {
         if (!linkKeys.has(link.key)) continue;
         const rec = linkEls.get(link.key);
-        if (rec) toCross(rec);
-        if (rec) placeLink(link, rec, rects, zoom, rec.g.getAttribute("class")?.includes("--selected"));
+        if (rec) rec.link = link;
+        if (!rec || rec.parked) continue;
+        toCross(rec);
+        placeLink(link, rec, rects, zoom, rec.g.getAttribute("class")?.includes("--selected"));
       }
     }
   };
@@ -1170,9 +1248,10 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     const cur = String(rec.g.getAttribute("class") || "");
     const base = cur.replace(/\s*pxd-link--selected/g, "");
     const next = on ? `${base} pxd-link--selected` : base;
-    if (cur !== next) setClass(rec.g, next);
+    if (cur !== next) { setClass(rec.g, next); rec.gCls = ""; }
     if (Boolean(rec.label.classList.contains("pxd-label--selected")) !== on) {
       rec.label.classList.toggle("pxd-label--selected", on);
+      rec.lCls = "";
     }
   };
   const setSelection = ({ edge = null, link = null } = {}) => {
@@ -1182,6 +1261,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     selectionReady = true;
     pickedEdge = edge;
     pickedLink = link;
+    if (lastPass) lastPass.selection = { ...lastPass.selection, edge, link };
     if (prevEdge !== edge) {
       if (prevEdge) markEdge(prevEdge, false);
       if (edge) markEdge(edge, true);
@@ -1189,6 +1269,23 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     if (prevLink !== link) {
       if (prevLink) markLink(prevLink, false);
       if (link) markLink(link, true);
+      // W4-A: at the canvas tier only the selected link is in the DOM.
+      if (linkTier) {
+        const prevRec = prevLink ? linkEls.get(prevLink) : null;
+        if (prevRec && !prevRec.parked) parkLink(prevRec);
+        let rec = link ? linkEls.get(link) : null;
+        if (!rec && link && lastPass?.rects) {
+          const desc = lastLinks.find((l) => l.key === link);
+          if (desc) {
+            rec = buildLink(desc);
+            rec.link = desc;
+            placeLink(desc, rec, lastPass.rects, zoomCache, true);
+          }
+        } else if (rec?.parked && rec.link && lastPass?.rects) {
+          showLink(rec.link, rec, lastPass.rects, zoomCache);
+          markLink(link, true);
+        }
+      }
     }
   };
 
@@ -1391,6 +1488,14 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     endDrag(null);
     for (const uid of [...edgeEls.keys()]) removeEdge(uid);
     for (const key of [...linkEls.keys()]) removeLink(key);
+    lastLinks = [];
+    linkTier = false;
+    lastPass = null;
+    pickedEdge = null;
+    pickedLink = null;
+    selectionReady = false;
+    edgeHost?.prune?.();
+    labelHost?.prune?.();
     setTempWire(null);
     setGuides([]);
     setMarquee(null);
@@ -1422,8 +1527,12 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   };
   // The gesture underlay draws a hairline for every edge that is not in the DOM.
   const edgeShown = (uid) => { const rec = edgeEls.get(uid); return Boolean(rec && !rec.parked); };
+  // W4-A: the same for a derived link (by key): false while it is parked at the canvas tier or not built.
+  const linkShown = (key) => { const rec = linkEls.get(key); return Boolean(rec && !rec.parked); };
   return {
     edgeShown,
+    linkShown,
+    syncLinks,
     isVirtual: (board) => virtualEdges(board),
     setCanvasTier: (on) => { canvasTier = typeof on === "function" ? on : () => Boolean(on); },
     render,

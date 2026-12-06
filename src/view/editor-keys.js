@@ -1,7 +1,8 @@
 // Keys while a card's Roam editor is focused.
 // A native Roam diagram node is one block: Enter adds a line to it. That is the
 // default here too. The "child" setting hands Enter to Roam, which makes a child
-// of the card inside this embed. Tab, Shift+Tab, and Cmd+Enter stay with Roam.
+// of the card inside this embed. Cmd+Enter stays with Roam, and so do Tab and Shift+Tab on a child.
+// Tab on the card's own block would indent the card under the card above it, off the board.
 
 const UID = /^[A-Za-z0-9_-]{9,15}$/;
 // Older graphs and imports have shorter uids. Only trusted where the string can
@@ -56,6 +57,7 @@ const inside = (node, ancestor) => {
 export function inputBlockRole(node, rootUid) {
   const uid = blockUidFromNode(node);
   const editor = node?.closest?.(".pxd-item__editor") || null;
+  if (editor?.classList?.contains?.("pxd-page-edit") || node?.closest?.(".pxd-item--focusedit")) return { role: "child", uid };
   const nest = node?.closest?.(".rm-block-children") || null;
   if (nest && inside(nest, editor)) return { role: "child", uid };
   if (uid && rootUid && uid !== rootUid) return { role: "child", uid };
@@ -78,6 +80,7 @@ export function editorKeyAction({
 } = {}) {
   if (autocomplete) return { type: "roam" };
   const mod = Boolean(meta || ctrl);
+  if (key === "Tab" && !alt && !meta && !ctrl && isRoot) return { type: "block-root-tab" };
   if (key === "Tab" && !alt) return { type: "roam" };
   if (key === "Enter" && mod && !shift && !alt) return { type: "roam" };
   // Shift+Enter on the card's top block makes a child. Inside a nested block it stays

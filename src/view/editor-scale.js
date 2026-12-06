@@ -22,18 +22,21 @@ export function restCounterScale(zoom, cssFont = REST_FONT_PX, lineRatio = REST_
   return { z: scale, screenFont: base * scale, screenLine: base * line * scale };
 }
 
-export function editorCounterScale(zoom, baseFont = 14) {
+// lineRatio is the rest text's line-height over its font: 1.4 on a plain string, 1.5 on a Roam-outline card.
+export function editorCounterScale(zoom, baseFont = 14, lineRatio = REST_LINE) {
   const z = Number(zoom);
   if (!(z > 0) || !Number.isFinite(z) || nearOne(z)) return null;
   const font = Number(baseFont);
   const base = font > 0 && Number.isFinite(font) ? font : 14;
+  const ratio = Number(lineRatio);
+  const line = ratio > 0 && Number.isFinite(ratio) ? ratio : REST_LINE;
   return {
     z,
     width: `${z * 100}%`,
     height: `${z * 100}%`,
     transform: `scale(${1 / z})`,
     fontPx: base * z,
-    linePx: base * REST_LINE * z,
+    linePx: base * line * z,
   };
 }
 
@@ -43,10 +46,10 @@ const paint = (style, name, value) => {
   else style.removeProperty?.(name);
 };
 
-export function applyEditorCounterScale(editor, zoom, baseFont = 14, paintLine = false) {
+export function applyEditorCounterScale(editor, zoom, baseFont = 14, paintLine = false, lineRatio = REST_LINE) {
   const style = editor?.style;
   if (!style?.setProperty) return false;
-  const next = editorCounterScale(zoom, baseFont);
+  const next = editorCounterScale(zoom, baseFont, lineRatio);
   const body = editor.parentElement;
   if (!next) {
     for (const name of ["position", "left", "top", "width", "height", "transform", "transform-origin"]) paint(style, name, "");

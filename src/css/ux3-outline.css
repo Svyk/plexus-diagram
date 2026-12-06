@@ -271,3 +271,217 @@
 .pxd-root .pxd-item.pxd-item--ol .pxd-row__fold {
   z-index: 1;
 }
+
+/* PCW-1. Page rows at rest on the editor's numbers: no flex gap between the fold, bullet and text, and the fold
+   caret hangs left of the bullet (Roam's place for it), so a row with children starts its text where a row without
+   does: 16px bullet + 4px gap. The fold shows on row hover and stays visible on a folded row. 19.5px is the page
+   card's 13px font times 1.5 (the fold's own font is 10px, so 1em would be wrong here). */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page .pxd-row {
+  position: relative;
+  gap: 0;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page .pxd-row > .pxd-row__fold {
+  position: absolute;
+  left: calc(-1 * var(--pxd-ol-caret));
+  top: 0;
+  width: var(--pxd-ol-caret);
+  height: 19.5px;
+  line-height: 19.5px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page .pxd-row:hover > .pxd-row__fold,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page .pxd-row > .pxd-row__fold[aria-expanded="false"],
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page .pxd-row > .pxd-row__fold:focus-visible {
+  opacity: 0.85;
+}
+
+/* PCW-1. The page editor (host.renderPage, world px, no 1/zoom counter-scale) on the resting page row: the bullet
+   visible in a 16px box, 4px to the text, 20px per level, the 1px thread line under the parent's bullet, the fold
+   caret hanging left of the bullet. page-edit.css keeps the legacy gutter for cards without .pxd-item--ol; these
+   rules win over it in outline cards (the default). The rest page row is 22px with no padding (KID_ROW_H), so the
+   editor takes those two tokens from the editor box; every other number is the shared token.
+   Room under the last block so the caret never writes against the card's bottom edge. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit {
+  --pxd-ol-row: 22px;
+  --pxd-ol-pad: 0px;
+  box-sizing: border-box;
+  padding-bottom: 48px;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0 !important;
+  min-height: var(--pxd-ol-row) !important;
+  overflow: visible;
+}
+
+/* The controls are in the row's flow (not absolute over the text): 16px box + 4px margin = the text's 20px inset. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) {
+  position: relative !important;
+  left: auto;
+  top: auto;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--pxd-ol-bullet) !important;
+  width: var(--pxd-ol-bullet) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: calc(var(--pxd-ol-lh) * 1em);
+  margin-top: var(--pxd-ol-pad) !important;
+  margin-right: var(--pxd-ol-gap) !important;
+  margin-bottom: 0 !important;
+  margin-left: 0 !important;
+  padding: 0 !important;
+  font-size: inherit !important;
+  overflow: visible !important;
+  z-index: 1;
+}
+
+/* The fold caret hangs in the 12px left of the bullet: it never takes the bullet's width or pushes it out. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) > :is(.block-expand, .rm-caret) {
+  position: absolute !important;
+  left: calc(-1 * var(--pxd-ol-caret));
+  top: 0;
+  flex: none !important;
+  width: var(--pxd-ol-caret) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible !important;
+}
+
+/* A build that puts the caret beside the controls instead of inside them: same place. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.block-expand, .rm-caret, .rm-block__toggle) {
+  position: absolute !important;
+  left: calc(-1 * var(--pxd-ol-caret));
+  top: var(--pxd-ol-pad);
+  flex: none !important;
+  width: var(--pxd-ol-caret) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: calc(var(--pxd-ol-row) - 2 * var(--pxd-ol-pad)) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible !important;
+  z-index: 1;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) .rm-caret {
+  flex: none !important;
+  width: var(--pxd-ol-caret) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main .rm-caret {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 120ms;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main:hover .rm-caret,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main .rm-caret.rm-caret-closed {
+  opacity: 0.85;
+}
+
+/* The bullet: visible on every row, nested rows included, still Roam's handle for drag, the bullet menu and zoom. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) .rm-bullet {
+  visibility: visible !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--pxd-ol-bullet);
+  width: var(--pxd-ol-bullet) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: calc(var(--pxd-ol-lh) * 1em);
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  cursor: grab;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) .rm-bullet__inner {
+  width: var(--pxd-ol-dot) !important;
+  height: var(--pxd-ol-dot) !important;
+  margin: 0 !important;
+  border-radius: 50%;
+  background-color: var(--pxd-muted);
+  opacity: 0.72 !important;
+  transition: opacity 120ms;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main:hover > :is(.controls, .rm-block__controls) .rm-bullet__inner {
+  opacity: 1 !important;
+}
+
+/* Roam's closed bullet: the dot with a soft ring, as at rest. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-bullet--closed .rm-bullet__inner {
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 30%, transparent);
+}
+
+/* The text starts after the controls' 16px + 4px; no second inset. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
+  padding: var(--pxd-ol-pad) 0 !important;
+  min-height: var(--pxd-ol-row) !important;
+  line-height: var(--pxd-ol-lh) !important;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > .rm-autocomplete__wrapper {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+/* Children: 20px per level, no border (the thread line is Roam's multibar, moved under the parent's bullet). */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children {
+  position: relative;
+  margin: 0 0 0 var(--pxd-ol-indent) !important;
+  padding: 0 !important;
+  border-left: 0 !important;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children.rm-level-0 {
+  margin-left: 0 !important;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children > .rm-multibar {
+  position: absolute !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: calc(var(--pxd-ol-bullet) / 2 - var(--pxd-ol-indent)) !important;
+  width: var(--pxd-ol-line) !important;
+  height: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: var(--pxd-border) !important;
+  pointer-events: none;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children.rm-level-0 > .rm-multibar {
+  display: none !important;
+}

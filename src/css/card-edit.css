@@ -71,3 +71,10 @@
   width: calc(var(--pxd-ed-z) * 100% - 24px * var(--pxd-ed-z)) !important;
   height: calc(var(--pxd-ed-z) * 100% - 20px * var(--pxd-ed-z)) !important;
 }
+
+/* PCW-1. The four connect ports sit on the card's border. While a card is being written in they overlapped the
+   text, the caret and the bottom edge; they come back when the edit ends. Grips stay. */
+.pxd-root .pxd-item.pxd-item--editing > :is(.pxd-ports, .pxd-handles) > .pxd-port {
+  opacity: 0;
+  pointer-events: none;
+}

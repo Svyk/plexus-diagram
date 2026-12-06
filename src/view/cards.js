@@ -232,10 +232,42 @@ function pageCaretChrome(node) {
   let el = node?.nodeType === 1 ? node : node?.parentElement;
   while (el && el.nodeType === 1) {
     if (el.classList?.contains("pxd-row__fold") || el.classList?.contains("pxd-row__more") || el.classList?.contains("pxd-grip") || el.classList?.contains("pxd-port")) return true;
+    if (el.classList?.contains("pxd-outline__bullet") || el.classList?.contains("pxd-outline__caret")) return true;
     if (el.hasAttribute?.("data-pxd-row")) return false;
     el = el.parentElement;
   }
   return false;
+}
+
+// PCW-3. The screen band [top, bottom] of a textarea's caret line, estimated from the text before the caret: the
+// visual line count is the box height over the line height, and the caret's line is its logical line when nothing
+// wraps, else its share of the characters. Null for a short (one or two line) box, where the box is the line.
+export function textareaCaretBand(doc, active, rect) {
+  if (!active || !rect || String(active.tagName || "").toUpperCase() !== "TEXTAREA") return null;
+  if (typeof active.selectionStart !== "number") return null;
+  const height = Number(rect.height) || 0;
+  if (!(height > 44)) return null;
+  const rectTop = Number(rect.top) || 0;
+  const rectBottom = Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : rectTop + height;
+  let style = null;
+  try { style = doc?.defaultView?.getComputedStyle?.(active) || null; } catch { style = null; }
+  const layoutH = Number(active.offsetHeight) || 0;
+  const scale = layoutH > 0 ? height / layoutH : 1;
+  const lhPx = parseFloat(style?.lineHeight);
+  const lh = (Number.isFinite(lhPx) && lhPx > 0 ? lhPx : 19.5) * scale;
+  const padTop = (parseFloat(style?.paddingTop) || 0) * scale;
+  const padBottom = (parseFloat(style?.paddingBottom) || 0) * scale;
+  const value = String(active.value ?? "");
+  const sel = Math.max(0, Math.min(value.length, active.selectionStart));
+  const lines = Math.max(1, Math.round(Math.max(lh, height - padTop - padBottom) / lh));
+  const logicalTotal = value.split("\n").length;
+  const logicalBefore = value.slice(0, sel).split("\n").length - 1;
+  const line = lines <= logicalTotal
+    ? Math.min(lines - 1, logicalBefore)
+    : Math.min(lines - 1, Math.floor((sel / Math.max(1, value.length)) * lines));
+  const top = Math.max(rectTop, Math.min(rectBottom - lh, rectTop + padTop + line * lh));
+  const bottom = Math.min(rectBottom, top + lh);
+  return { top, bottom };
 }
 
 function pageCaretSize(node) {
@@ -7521,17 +7553,76 @@ export function createItemRenderer({
     }
     return editor.querySelector?.(".rm-block__input") || editor.querySelector?.("textarea") || null;
   };
+  // PCW-2. An empty page renders Roam's "Click here to start writing" prompt, not a block input. It only makes the
+  // first block when clicked, so a double-click on an empty page card used to need a second click to get a caret.
+  const EMPTY_PAGE_TEXT = "click here to start writing";
+  const emptyPagePrompt = (editor) => {
+    if (!editor || editor.querySelector?.(".rm-block__input") || editor.querySelector?.("textarea")) return null;
+    let found = null;
+    if (String(editor.textContent || "").toLowerCase().includes("start writing")) {
+      const stack = Array.from(editor.children || []).reverse();
+      let seen = 0;
+      while (stack.length && seen < 600) {
+        const node = stack.pop();
+        if (node?.nodeType !== 1) continue;
+        seen += 1;
+        const hint = String(node.getAttribute?.("data-placeholder") || "").toLowerCase();
+        if (hint.includes("start writing") || String(node.textContent || "").trim().toLowerCase().startsWith(EMPTY_PAGE_TEXT)) found = node;
+        const kids = node.children ? Array.from(node.children) : [];
+        for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+      }
+    }
+    if (found) return found;
+    for (const sel of ["#rm-first-block-input", ".rm-empty-page"]) {
+      try {
+        const hit = editor.querySelector?.(sel);
+        if (hit) return hit;
+      } catch { /* selector */ }
+    }
+    return null;
+  };
   // Page cards focus the clicked row on the first frame its input exists. They do not wait for hydrate-quiet.
   const waitPageInput = async (editor, row, uid) => {
     const start = now();
     let input = pageInput(editor, row);
+    let prompted = false;
     while (!input && now() - start < PAGE_FOCUS_MS) {
+      if (!prompted) {
+        const prompt = emptyPagePrompt(editor);
+        if (prompt) {
+          prompted = true;
+          focusRoamInput(prompt);
+          input = pageInput(editor, row);
+          if (input) break;
+        }
+      }
       await new Promise((resolve) => { frameLater(resolve); });
       if (disposed || editing?.uid !== uid) return null;
       input = pageInput(editor, row);
     }
     return input || editor.querySelector?.(".rm-block__input") || editor.querySelector?.("textarea") || null;
   };
+  // PCW-3. Roam's setBlockFocusAndSelection focuses the row's textarea at the caret. A synthetic click after it put the
+  // caret back at the start and let the browser's focus scroll move the card. True once a textarea in the editor
+  // (the asked row's, when the id says) has focus.
+  const pageFocusLanded = (editor, row) => {
+    const active = doc.activeElement;
+    if (!active || !editor?.contains?.(active)) return false;
+    if (String(active.tagName || "").toUpperCase() !== "TEXTAREA") return false;
+    const id = String(active.id || "");
+    return !row || !id || id.endsWith(`-${row}`);
+  };
+  // One frame, or 32 ms when frames are not running (a hidden tab), whichever comes first.
+  const frameOrSoon = () => new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    frameLater(finish);
+    if (typeof globalThis.setTimeout === "function") globalThis.setTimeout(finish, 32);
+  });
 
   const NOTE_INPUT_MS = 400;
   const noteInput = (editor) => editor.querySelector?.("textarea") || null;
@@ -7771,6 +7862,8 @@ export function createItemRenderer({
     }
     // Measure before any mount. A 0 box (stub, detached) falls back to the stored card height.
     const pageEdit = item.kind === "page";
+    // PCW-3: the resting outline's scroll, read before its rows leave the body. The editor opens at the same place.
+    const prevScroll = pageEdit ? Math.max(0, Number(rec.body?.scrollTop) || 0) : 0;
     const contentH = boxHeight(rec.body);
     const lockH = pageEdit ? 0 : (boxHeight(rec.el) || contentH || Number(rec.rect?.h) || 0);
     const reduced = prefersReducedMotion();
@@ -7845,9 +7938,14 @@ export function createItemRenderer({
         if (!box || !row || !(box.height > 0)) return;
         const z = zoomCache || 1;
         const pad = 8;
+        // PCW-3: a tall block (a long paragraph) is kept in view by its caret's line, not its whole box. Keeping the
+        // whole box in view scrolled the card on every key, even with the caret on the paragraph's first line.
+        const band = textareaCaretBand(doc, active, row);
+        const top = band ? band.top : Number(row.top);
+        const bottom = band ? band.bottom : Number(row.bottom);
         let delta = 0;
-        if (row.bottom > box.bottom - pad) delta = Math.min(row.bottom - box.bottom + pad, row.top - box.top - pad);
-        else if (row.top < box.top + pad) delta = row.top - box.top - pad;
+        if (bottom > box.bottom - pad) delta = Math.min(bottom - box.bottom + pad, top - box.top - pad);
+        else if (top < box.top + pad) delta = top - box.top - pad;
         if (!delta) return;
         scroller.scrollTop = Math.max(0, (Number(scroller.scrollTop) || 0) + delta / z);
       };
@@ -7907,26 +8005,55 @@ export function createItemRenderer({
     let early = null;
     let kept = false;
     let placedScroll = null;
+    // PCW-3: Roam already put the caret (setBlockFocusAndSelection, or the textarea its empty-page prompt made).
+    let placed = false;
     if (pageEdit) {
       input = await waitPageInput(editor, caretRow, uid);
       if (disposed || editing?.uid !== uid) return false;
+      // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
+      if (prevScroll > 0) editor.scrollTop = prevScroll;
       if (input && rowOffset !== null) {
         const inputOffset = (Number(input.getBoundingClientRect?.().top) || 0) - (Number(rec.body.getBoundingClientRect?.().top) || 0);
         placedScroll = pageEditScrollTop(editor.scrollTop, inputOffset, rowOffset, zoomCache);
         editor.scrollTop = placedScroll;
+      } else if (!caretRow) {
+        placedScroll = prevScroll;
+        // Enter or a header double-click on a scrolled card: the caret goes to the first block in view, not to the
+        // first block of the page (focusing that one scrolled the card back to the top).
+        if (prevScroll > 0 && input) {
+          const top = Number(editor.getBoundingClientRect?.().top) || 0;
+          for (const node of editor.querySelectorAll?.(".rm-block__input") || []) {
+            if ((Number(node.getBoundingClientRect?.().top) || 0) >= top) { input = node; break; }
+          }
+        }
       }
       // The window id comes from an input inside this editor, so the caret hits the embed, not the outline.
       if (input && caretOff != null && caretRow) {
         const win = pageEditWindowId(editor);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
+          let res = null;
           try {
-            place({
+            res = place({
               location: { "block-uid": caretRow, "window-id": win },
               selection: { start: caretOff, end: caretOff },
             });
           } catch { /* api */ }
+          if (res && typeof res.then === "function") {
+            try { await Promise.race([res, frameOrSoon()]); } catch { /* api */ }
+            if (disposed || editing?.uid !== uid) return false;
+          }
+          // Roam focuses the textarea within a frame or two. Only when it did not does the synthetic click run.
+          for (let i = 0; i < 3; i += 1) {
+            if (pageFocusLanded(editor, caretRow)) { placed = true; break; }
+            if (i === 2) break;
+            await frameOrSoon();
+            if (disposed || editing?.uid !== uid) return false;
+          }
         }
+      } else if (input && caretOff == null && pageFocusLanded(editor, "")) {
+        const active = doc.activeElement;
+        if (active === input || input.contains?.(active)) placed = true;
       }
     } else {
       // FIX-CARD-1: the editor takes focus on the first frame its input exists. The old order waited for Roam's
@@ -7983,8 +8110,8 @@ export function createItemRenderer({
       }
     };
     scaleCardEditor(editor, zoomCache);
-    if (input) focusRoamInput(input);
-    if (input && pageEdit && caretOff != null && typeof input.setSelectionRange === "function") {
+    if (input && !placed) focusRoamInput(input);
+    if (input && !placed && pageEdit && caretOff != null && typeof input.setSelectionRange === "function") {
       try { input.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
     }
     placeNoteCaret();
@@ -8031,6 +8158,8 @@ export function createItemRenderer({
     clearEditFade(e);
     detachFocusGuard();
     const { rec, editor, uid, item } = e;
+    // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
+    const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
@@ -8058,6 +8187,14 @@ export function createItemRenderer({
         paintShell(rec, live);
         mounted.set(uid, now());
         renderBadges(rec);
+        if (editScroll > 0 && rec.body) {
+          rec.body.scrollTop = editScroll;
+          // Rows that paint on the next frame make the body tall enough; a scroll clamped short is set again then.
+          frameLater(() => {
+            if (disposed || shells.get(uid) !== rec || rec.el.classList.contains("pxd-item--editing") || !rec.body) return;
+            if ((Number(rec.body.scrollTop) || 0) < editScroll - 1) rec.body.scrollTop = editScroll;
+          });
+        }
       }
       onEditChange?.(null);
       const need = contentH + (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;

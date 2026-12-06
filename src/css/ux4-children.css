@@ -1,7 +1,8 @@
 /* UX4 lane B. Card children: focus edit (B1). */
 
-/* B1. A card focused on a child edits that block, as Roam edits a zoomed block. The card's own text and the crumb stay
-   above the editor, so the static layer and the editor share the third grid row and the focused rows do not move. */
+/* B1. A card focused on a child edits that block, as Roam edits a zoomed block. The crumb stays above the editor, so
+   the static layer and the editor share the third grid row and the focused rows do not move. Since v3.49 the card's
+   own text is not drawn under a focus (the crumb names it); row 1 stays for a card that still has one. */
 .pxd-item.pxd-item--editing.pxd-item--focusedit.pxd-item--xfade > .pxd-item__body > .pxd-item__string {
   grid-area: 1 / 1;
 }
@@ -21,62 +22,17 @@
   height: calc(var(--pxd-ed-z) * 100% - (var(--pxd-focus-top, 10px) + 10px) * var(--pxd-ed-z)) !important;
 }
 
-/* The focused block is a depth-1 row in display: bullet with the zoomed ring, children one indent in. The editor's
-   top block takes the same geometry instead of the card's own bullet-less top row. */
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-main {
-  position: relative;
-}
-
+/* v3.49 zoom-in. The focused block is the card's heading in display (no bullet, the focal size, semibold), so the
+   editor's top block is the same: no controls, the same font and weight. Its children take the level-1 rail from
+   ux3-outline.css, as the display's do. Child rows are outside the top block's .rm-block-main, so they keep the
+   card's own size and weight (off zoom 1, cards.js paints their screen font from the rest child rows). */
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-main > :is(.controls, .rm-block__controls) {
-  display: flex !important;
-  position: relative;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 calc(var(--pxd-ol-bullet) * var(--pxd-ed-z, 1));
-  width: calc(var(--pxd-ol-bullet) * var(--pxd-ed-z, 1)) !important;
-  min-width: 0 !important;
-  max-width: none !important;
-  height: calc(var(--pxd-ol-lh) * 14px * var(--pxd-ed-z, 1));
-  margin-top: calc(var(--pxd-ol-pad) * var(--pxd-ed-z, 1)) !important;
-  margin-right: calc(var(--pxd-ol-gap) * var(--pxd-ed-z, 1)) !important;
-  margin-bottom: 0 !important;
-  margin-left: 0 !important;
-  padding: 0 !important;
-  font-size: inherit !important;
-  overflow: visible;
-}
-
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-main > :is(.controls, .rm-block__controls) :is(.block-expand, .rm-caret) {
   display: none !important;
 }
 
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-main .rm-bullet {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: calc(var(--pxd-ol-bullet) * var(--pxd-ed-z, 1)) !important;
-  min-width: 0 !important;
-  height: calc(var(--pxd-ol-lh) * 14px * var(--pxd-ed-z, 1));
-  margin: 0 !important;
-  padding: 0 !important;
-  visibility: visible;
-}
-
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-main .rm-bullet__inner {
-  width: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
-  height: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
-  margin: 0 !important;
-  border-radius: 50%;
-  background-color: var(--pxd-muted);
-  box-shadow: 0 0 0 calc(3px * var(--pxd-ed-z, 1)) color-mix(in srgb, var(--pxd-muted) 30%, transparent);
-}
-
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-children {
-  margin-left: calc(var(--pxd-ol-indent) * var(--pxd-ed-z, 1)) !important;
-}
-
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-children > .rm-multibar {
-  display: block !important;
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing.pxd-item--focusedit > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-main :is(textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view) {
+  font-size: calc(var(--pxd-ol-focal) * var(--pxd-ed-z, 1));
+  font-weight: 600;
 }
 
 /* B5. Roam's Reference Path draws a ::before box on every ancestor .rm-block-main of the block being edited. A card

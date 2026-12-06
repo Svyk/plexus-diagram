@@ -431,12 +431,15 @@ const cssNumber = (cs, prop, name) => {
   const n = parseFloat(cs?.[prop] || cs?.getPropertyValue?.(name) || "");
   return n > 0 && Number.isFinite(n) ? n : 0;
 };
-function restTypography(body, card = body?.parentElement) {
+// v3.49: `focal` names the zoomed-in block's text. Under a child focus it is the card's top row (no card string).
+// First in document order under the zoomed row: its own line comes before its children.
+const FOCAL_TEXT = ".pxd-outline--zoomed .pxd-outline__line .pxd-block__text";
+function restTypography(body, card = body?.parentElement, focal = false) {
   let fontPx = restFontPx(body);
   let lineRatio = REST_LINE;
   try {
     const view = body?.ownerDocument?.defaultView || globalThis;
-    const str = body?.querySelector?.(".pxd-item__string, .pxd-item__text") || null;
+    const str = (focal ? body?.querySelector?.(FOCAL_TEXT) : null) || body?.querySelector?.(".pxd-item__string, .pxd-item__text") || null;
     const ss = str ? view?.getComputedStyle?.(str) : null;
     const strFont = cssNumber(ss, "fontSize", "font-size");
     if (strFont > 0) fontPx = strFont;
@@ -455,10 +458,22 @@ function restTypography(body, card = body?.parentElement) {
 
 // Page edit stays in world px, the same size as the rows it replaces. Note editors keep the counter-scale.
 // `rest` is the typography read when the edit began; the rest string has left the body by a later rescale.
+// v3.49: under a child focus the top block is the focal size and its children are not (rest.kidFontPx). The counter-
+// scale paints one screen font on every input; the child rows get theirs back here.
 function scaleCardEditor(editor, zoom, rest = null) {
   if (editor?.classList?.contains("pxd-page-edit")) return false;
   const type = rest || restTypography(editor?.parentElement);
-  return applyEditorCounterScale(editor, zoom, type.fontPx, true, type.lineRatio);
+  const on = applyEditorCounterScale(editor, zoom, type.fontPx, true, type.lineRatio);
+  const kid = Number(type.kidFontPx);
+  if (on && kid > 0 && kid !== type.fontPx) {
+    const z = Number(zoom) || 1;
+    const ratio = Number(type.lineRatio) > 0 ? Number(type.lineRatio) : REST_LINE;
+    for (const node of editor.querySelectorAll?.(".rm-block-children textarea, .rm-block-children .rm-block__input") || []) {
+      node.style?.setProperty?.("font-size", `${kid * z}px`, "important");
+      node.style?.setProperty?.("line-height", `${kid * ratio * z}px`, "important");
+    }
+  }
+  return on;
 }
 
 function nextFrame() {
@@ -2362,6 +2377,10 @@ export function createItemRenderer({
     rec.el.remove();
     shells.delete(uid);
     mounted.delete(uid);
+    // The item left the board: its session-only zoom-in goes with it.
+    cardFocus.delete(uid);
+    revealCards.delete(uid);
+    if (hotRow?.card === uid) hotRow = null;
   };
 
   // Structural or partial sync from the model.
@@ -3324,14 +3343,49 @@ export function createItemRenderer({
   };
   // UX3 A4: the focused block's bullet carries Roam's zoomed ring, on note and page cards alike.
   const markZoomed = (row) => { row?.classList?.add("pxd-outline--zoomed"); };
+  // v3.49: the card shows the class while it is zoomed in on a child (the crumb is its top row, the block its heading).
+  const syncFocused = (rec) => {
+    if (!rec?.el) return;
+    const on = Boolean(rec.uid && cardFocus.get(rec.uid)) && !rec.peekOpen;
+    if (rec.el.classList.contains("pxd-item--focused") !== on) rec.el.classList.toggle("pxd-item--focused", on);
+  };
+  // The focused block for a note or block card. A focus whose block is gone (deleted, moved off the card) is dropped,
+  // so the card draws its own text and rows instead of an empty zoom. Unknown blocks (no pull yet) keep the focus.
+  const focusHitOf = (item, blocks) => {
+    const focusUid = cardFocus.get(item?.uid) || "";
+    if (!focusUid || !Array.isArray(blocks)) return null;
+    const hit = findBlock(blocks, focusUid, outlineRead);
+    if (hit) return hit;
+    cardFocus.delete(item.uid);
+    if (hotRow?.card === item.uid) hotRow = null;
+    return null;
+  };
+  // One step back toward the card (the crumb's back arrow and Esc key, as the Escape key). An open editor closes first.
+  const stepBackFrom = (cardUid) => {
+    if (disposed || !cardUid) return;
+    if (editing?.uid === cardUid && !editing.sticky) {
+      void exitEdit().then(() => { if (!disposed) stepFocus(cardUid); });
+      return;
+    }
+    stepFocus(cardUid);
+  };
   const paintCrumb = (parent, item, trail) => {
     const crumb = el("div", "pxd-focus__crumb", parent);
+    const crumbRec = shells.get(item.uid);
+    const onBack = (event) => {
+      stopPress(event);
+      stepBackFrom(item.uid);
+    };
+    const back = el("span", "pxd-focus__back", crumb);
+    back.textContent = "\u2190";
+    back.setAttribute("aria-hidden", "true");
+    back.title = "Back (Esc)";
     const addBtn = (label, focusId) => {
       const btn = el("button", "", crumb);
       btn.type = "button";
       btn.textContent = label;
+      btn.title = label;
       btn.setAttribute("data-pxd-focus", focusId || "card");
-      const crumbRec = shells.get(item.uid);
       const onCrumb = (event) => {
         stopPress(event);
         if (editing?.uid === item.uid && !editing.sticky) {
@@ -3341,6 +3395,7 @@ export function createItemRenderer({
         if (!focusId) {
           cardFocus.delete(item.uid);
           revealCards.delete(item.uid);
+          if (hotRow?.card === item.uid) hotRow = null;
           const rec = shells.get(item.uid);
           if (rec?.peekOpen) rerenderPeek(rec);
           else if (rec) {
@@ -3356,23 +3411,37 @@ export function createItemRenderer({
     };
     addBtn(cardLabelOf(item), "");
     for (const step of trail || []) {
-      crumb.append(doc.createTextNode(" \u203A "));
+      const sep = el("span", "pxd-focus__sep", crumb);
+      sep.textContent = "\u203A";
+      sep.setAttribute("aria-hidden", "true");
       addBtn(step.label || "block", step.uid);
+    }
+    const esc = el("span", "pxd-focus__esc", crumb);
+    esc.textContent = "Esc";
+    esc.setAttribute("aria-hidden", "true");
+    esc.title = "Back one level";
+    for (const node of [back, esc]) {
+      for (const type of ["pointerdown", "mousedown", "dblclick"]) bindTracked(crumbRec, node, type, stopPress);
+      bindTracked(crumbRec, node, "click", onBack);
     }
     return crumb;
   };
-  const paintCardKids = (body, item, budget, blocks, viewOnly = false) => {
+  // Returns true when the card drew a zoomed-in block (crumb + that block) instead of its whole outline.
+  const paintCardKids = (body, item, budget, blocks, viewOnly = false, known = undefined) => {
     let list = blocks || [];
     const focusUid = cardFocus.get(item?.uid) || "";
+    let zoomed = false;
     if (focusUid) {
-      const hit = findBlock(list, focusUid, outlineRead);
+      const hit = known !== undefined ? known : findBlock(list, focusUid, outlineRead);
       if (hit) {
         paintCrumb(body, item, hit.trail);
         list = [hit.block];
+        zoomed = true;
       }
     }
     renderBlocks(body, list, 1, budget, { viewOnly, cardUid: item?.uid || "" });
-    if (focusUid) markZoomed(body.querySelector?.(`.pxd-block[data-pxd-row="${focusUid}"]`));
+    if (zoomed) markZoomed(body.querySelector?.(`.pxd-block[data-pxd-row="${focusUid}"]`));
+    return zoomed;
   };
   const remountCard = (rec) => {
     const item = lastBoard?.items.get(rec?.uid);
@@ -3550,17 +3619,20 @@ export function createItemRenderer({
     }
     return out;
   };
-  const stepFocus = () => {
+  const stepFocus = (only = null) => {
     if (disposed || cardFocus.size === 0) return false;
+    if (only && !cardFocus.has(only)) return false;
     const preferred = hotRow?.card && cardFocus.has(hotRow.card) ? hotRow.card : null;
-    const cardUid = preferred || cardFocus.keys().next().value;
+    const cardUid = (typeof only === "string" && only) || preferred || cardFocus.keys().next().value;
     const blockUid = cardFocus.get(cardUid);
     if (!cardUid || !blockUid) return false;
     const item = lastBoard?.items.get(cardUid);
     const rec = shells.get(cardUid);
     const pageList = rec?.pageBlocks;
+    const refList = rec?.refBlocks;
     const contentList = Array.isArray(item?.content) ? item.content : [];
-    const list = Array.isArray(pageList) && pageList.length ? pageList : contentList;
+    const list = Array.isArray(pageList) && pageList.length ? pageList
+      : Array.isArray(refList) && refList.length ? refList : contentList;
     const hit = findBlock(list, blockUid, outlineRead);
     const step = focusStep(hit?.trail);
     if (step.uid) return focusInside(cardUid, step.uid);
@@ -6053,13 +6125,18 @@ export function createItemRenderer({
       } else {
         rec.blockStringNode = null;
         const imageRef = typeof refString === "string" && classifyString(refString).kind === "image";
-        if (typeof refString === "string" && refString.trim()) {
-          const parent = imageRef ? el("div", "pxd-item__media", body) : body;
+        // v3.49: a zoomed-in block card draws the crumb and the block, not the target's text above them. The rows come
+        // from the pull; if the focused block is not in it, the text goes in first after all.
+        const focusWait = !imageRef && Boolean(cardFocus.get(item.uid)) && Boolean(item.kids || revealing(item));
+        const putString = (into, before = null) => {
+          const parent = imageRef ? el("div", "pxd-item__media", into) : into;
           const node = renderRoot(parent, refString, imageRef ? "pxd-rs" : "pxd-rs pxd-item__string", ref);
+          if (before && node && node.parentNode === into && before !== node) into.insertBefore(node, before);
           rec.blockStringNode = node;
-          budget.roots.push(node);
           if (imageRef && !item.kids) watchLoneImageAutoFit(rec, item, parent);
-        }
+          return node;
+        };
+        if (typeof refString === "string" && refString.trim() && !focusWait) budget.roots.push(putString(body));
         const deep = Boolean(item.kids || imageRef || revealing(item));
         const tree = host?.pullTree?.(ref, deep ? CONTENT_DEPTH : 1, 200);
         const apply = (blocks, sync = false) => {
@@ -6069,12 +6146,20 @@ export function createItemRenderer({
           if (!refString?.trim() && !blocks?.length) el("div", "pxd-item__placeholder", body).textContent = "Empty card";
           rec.kidCount = visibleKids(blocks).length;
           rec.kidRows = kidRowsOf(blocks);
+          rec.refBlocks = Array.isArray(blocks) ? blocks : null;
           if (imageRef) syncEndpointHits(rec, blocks);
           if (item.kids || revealing(item)) {
             const b = { n: 0, roots: [] };
-            paintCardKids(body, item, b, blocks || []);
+            const keyed = rec.contentKey === contentKeyFor(item);
+            const focusHit = focusWait ? focusHitOf(item, blocks) : null;
+            if (focusWait && !focusHit && typeof refString === "string" && refString.trim()) {
+              b.roots.push(putString(body, body.firstChild));
+              if (keyed) rec.contentKey = contentKeyFor(item);
+            }
+            paintCardKids(body, item, b, blocks || [], false, focusWait ? focusHit : undefined);
             if (sync) budget.roots.push(...b.roots);
             else rec.roots.push(...b.roots);
+            syncFocused(rec);
           }
           if (!sync) syncKidsBadge(rec, item);
           if (!body.querySelector?.(".pxd-chip--source")) {
@@ -6122,10 +6207,13 @@ export function createItemRenderer({
       rec.kidRows = 0;
       paintPinChip(body, item.content);
     } else {
-      if (item.string?.trim()) budget.roots.push(taskBlockOn(item) ? mountTaskLine(body, item) : renderRoot(body, item.string, "pxd-rs pxd-item__string", item.uid));
+      // v3.49: zoomed in on a child, the crumb names the card, so its own text is not drawn above the block again.
+      const showKids = Boolean(item.kids || revealing(item));
+      const focusHit = showKids ? focusHitOf(item, item.content || []) : null;
+      if (item.string?.trim() && !focusHit) budget.roots.push(taskBlockOn(item) ? mountTaskLine(body, item) : renderRoot(body, item.string, "pxd-rs pxd-item__string", item.uid));
       rec.kidCount = visibleKids(item.content).length;
       rec.kidRows = kidRowsOf(item.content);
-      if (item.kids || revealing(item)) paintCardKids(body, item, budget, item.content || []);
+      if (showKids) paintCardKids(body, item, budget, item.content || [], false, focusHit);
       if (!item.string?.trim() && !(item.content || []).length) {
         el("div", "pxd-item__placeholder", body).textContent = "Empty card";
       }
@@ -6290,6 +6378,7 @@ export function createItemRenderer({
     try {
       reserveCardHeight(rec, item);
       mountContentBody(rec, item);
+      syncFocused(rec);
       syncKidsBadge(rec, item);
       // Big boards watch their cards' contents only while the card is mounted.
       if (rec.type !== "section" && !rec.contentUnwatch && typeof host?.watchContent === "function") {
@@ -7979,7 +8068,13 @@ export function createItemRenderer({
     const lockH = pageEdit ? 0 : (boxHeight(rec.el) || contentH || Number(rec.rect?.h) || 0);
     const reduced = prefersReducedMotion();
     // Read while the rest string is still in the body: the editor's line-height must be the rest line-height.
-    const rest = pageEdit ? null : restTypography(rec.body, rec.el);
+    const rest = pageEdit ? null : restTypography(rec.body, rec.el, Boolean(focusUid));
+    // v3.49: zoomed in, the top block is the focal size; its child rows keep the card's size (read from a rest row).
+    if (rest && focusUid) {
+      const kidText = rec.body?.querySelector?.(".pxd-outline--zoomed .pxd-block__children .pxd-block__text");
+      const kidPx = kidText ? restFontPx(kidText) : restFontPx(rec.body);
+      if (kidPx > 0 && kidPx !== rest.fontPx) rest.kidFontPx = kidPx;
+    }
     // An empty card shows only "Empty card". Cross-fading it behind the editor left the word under the caret for
     // EDIT_FADE_MS while typing; it leaves at once instead.
     const emptyRest = !pageEdit && !rec.body?.querySelector?.(".pxd-item__string")
@@ -8090,8 +8185,20 @@ export function createItemRenderer({
       const target = event?.target;
       if (isRoamTextarea(target)) dirty.set(target, target.value);
     };
+    const onEditFocusIn = (event) => {
+      const target = event?.target;
+      if (pageEdit || editing !== currentEdit || zoomCache === 1) return;
+      if (String(target?.tagName || "").toLowerCase() === "textarea") {
+        scaleCardEditor(editor, zoomCache, rest);
+        fitEditorText(editor);
+      }
+    };
     editor.addEventListener("input", onEditInput, true);
-    editor.__pxdInputOff = () => editor.removeEventListener("input", onEditInput, true);
+    editor.addEventListener("focusin", onEditFocusIn, true);
+    editor.__pxdInputOff = () => {
+      editor.removeEventListener("input", onEditInput, true);
+      editor.removeEventListener("focusin", onEditFocusIn, true);
+    };
     markEditingBody(true);
     if (pageEdit) {
       const h = rec.el.style?.height || (Number(rec.rect?.h) > 0 ? `${Math.round(Number(rec.rect.h))}px` : "");
@@ -8231,6 +8338,13 @@ export function createItemRenderer({
         if (input) {
           const delta = (Number(input.getBoundingClientRect?.().top) || 0) - (Number(rec.body.getBoundingClientRect?.().top) || 0) - rowOffset;
           if (delta && rec.body) rec.body.scrollTop = Math.max(0, (Number(rec.body.scrollTop) || 0) + delta / (zoomCache || 1));
+        }
+      }
+      // v3.49: the asked-for row's input first. The first .rm-block__input is the top block's view div, and focusing it
+      // pulled the caret off a row (Shift+Enter's new child) that already had it.
+      if (!input && noteRow) {
+        for (const node of editor.querySelectorAll?.(".rm-block__input, textarea") || []) {
+          if (String(node.id || node.getAttribute?.("id") || "").endsWith(`-${noteRow}`)) { input = node; break; }
         }
       }
       if (!input) input = editor.querySelector?.(".rm-block__input") || editor.querySelector?.("textarea");
@@ -8425,6 +8539,74 @@ export function createItemRenderer({
     holdForEdit(false);
     flushDeferredAutoFit();
     if (flush.promise) await flush.promise;
+  };
+
+  // v3.49: Shift+Enter made a child under the block being edited. Roam's renderBlock is live, so the new block shows up
+  // in the open editor: focus it there instead of closing and remounting the whole editor (a 250-400 ms stall that
+  // also dropped the keys typed meanwhile). False when the block does not show up in time (a collapsed parent, an
+  // editor that does not follow Datascript); the caller then reopens the editor on the child.
+  const focusChildInPlace = async (uid, childUid, { onReady = null, timeoutMs = 240 } = {}) => {
+    const e = editing;
+    if (disposed || !e || e.uid !== uid || e.sticky || e.tableCaption || e.item?.kind === "page" || !childUid || !e.editor) return false;
+    const { rec, editor } = e;
+    // The child must be visible in the open editor even on a card whose rows are hidden at rest.
+    if (rec?.el?.classList?.contains("pxd-item--kidsoff")) rec.el.classList.remove("pxd-item--kidsoff");
+    const tail = `-${childUid}`;
+    const find = () => {
+      let viewHit = null;
+      for (const node of editor.querySelectorAll?.("textarea, .rm-block__input, [id^='block-input-']") || []) {
+        if (!String(node.id || node.getAttribute?.("id") || "").endsWith(tail)) continue;
+        if (String(node.tagName || "").toLowerCase() === "textarea") return node;
+        if (!viewHit) viewHit = node;
+      }
+      if (viewHit) return viewHit;
+      const box = editor.querySelector?.(`[data-uid="${childUid}"]`);
+      return box?.querySelector?.("textarea") || box?.querySelector?.(".rm-block__input") || null;
+    };
+    const frames = Math.max(2, Math.ceil((Number(timeoutMs) || 0) / 16));
+    const start = now();
+    let askedAt = -1;
+    let clicked = false;
+    for (let i = 0; i <= frames; i += 1) {
+      if (disposed || editing !== e) return false;
+      const node = find();
+      if (node && String(node.tagName || "").toLowerCase() === "textarea") {
+        if (doc.activeElement !== node) focusRoamInput(node);
+        const end = String(node.value ?? "").length;
+        if (typeof node.setSelectionRange === "function") {
+          try { node.setSelectionRange(end, end); } catch { /* range */ }
+        }
+        scaleCardEditor(editor, zoomCache, e.rest);
+        fitEditorText(editor);
+        e.ready = true;
+        try { onReady?.(node); } catch { /* caller */ }
+        // Buffered typeAhead text may have wrapped to another line inside onReady: refit immediately.
+        scaleCardEditor(editor, zoomCache, e.rest);
+        fitEditorText(editor);
+        // Roam writes the textarea's height as it focuses; the counter-scale goes on again after that.
+        frameLater(() => {
+          if (editing !== e) return;
+          scaleCardEditor(editor, zoomCache, e.rest);
+          fitEditorText(editor);
+        });
+        return true;
+      }
+      if (node && !clicked) {
+        // Roam's view div: ask Roam for the block in this editor's window and give it 2 frames before clicking.
+        const win = pageEditWindowId(editor);
+        const place = host?.api?.ui?.setBlockFocusAndSelection;
+        if (askedAt < 0 && win && typeof place === "function") {
+          askedAt = i;
+          try { place({ location: { "block-uid": childUid, "window-id": win }, selection: { start: 0, end: 0 } }); } catch { /* api */ }
+        } else if (askedAt < 0 || i - askedAt >= 2) {
+          clicked = true;
+          focusRoamInput(node);
+        }
+      }
+      if (i === frames || now() - start > timeoutMs) break;
+      await new Promise((resolve) => { frameLater(resolve); });
+    }
+    return false;
   };
 
   const autocompleteOpen = () => Boolean(doc.querySelector?.(".rm-autocomplete__results"));
@@ -8772,6 +8954,7 @@ export function createItemRenderer({
     followRefRows,
     enterEdit,
     exitEdit,
+    focusChildInPlace,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
     isEditing: () => Boolean(editing),

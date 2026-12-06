@@ -16,11 +16,14 @@ const isEditable = (node) => {
 };
 
 // isTarget(node) says whether node is the new card's live editor input (a textarea inside this board's card editor).
+// arm({ hold }) names an input that still has focus but must not take the keys (v3.49: the parent block's textarea while
+// Shift+Enter writes and mounts the new child). Keys typed there are kept and go to the next target instead.
 export function createTypeAhead({ doc, isTarget, later, armMs = ARM_MS } = {}) {
   let armed = false;
   let buffer = "";
   let stopTimer = null;
   let last = null;
+  let hold = null;
   const ups = new Set();
   // Chrome sends one insertText as both beforeinput and textInput on a focusable div, and only textInput on the body.
   // The second of a pair with the same text is the same insertion.
@@ -35,12 +38,14 @@ export function createTypeAhead({ doc, isTarget, later, armMs = ARM_MS } = {}) {
     armed = false;
     buffer = "";
     last = null;
+    hold = null;
     clearTimer();
   };
-  const arm = () => {
+  const arm = (opts = null) => {
     armed = true;
     buffer = "";
     last = null;
+    hold = opts?.hold || null;
     clearTimer();
     if (typeof later === "function") stopTimer = later(cancel, armMs);
   };
@@ -71,7 +76,7 @@ export function createTypeAhead({ doc, isTarget, later, armMs = ARM_MS } = {}) {
   // Replays the buffer into target and disarms. Returns the text that was replayed.
   const flush = (target) => {
     if (!armed) return "";
-    if (!target || !isTarget?.(target)) return "";
+    if (!target || target === hold || !isTarget?.(target)) return "";
     const text = buffer;
     cancel();
     if (text) insert(target, text);
@@ -84,7 +89,7 @@ export function createTypeAhead({ doc, isTarget, later, armMs = ARM_MS } = {}) {
     const target = event.target;
     const active = doc?.activeElement;
     const entry = isEditable(target) ? target : isEditable(active) ? active : null;
-    if (entry) {
+    if (entry && entry !== hold) {
       // The card's textarea is live: put the earlier keys in first, then let this one through.
       if (isTarget?.(entry)) flush(entry);
       else cancel(); // some other input: never capture there
@@ -117,7 +122,7 @@ export function createTypeAhead({ doc, isTarget, later, armMs = ARM_MS } = {}) {
   const takeInput = (event) => {
     if (!armed || !event) return false;
     const target = event.target;
-    if (isEditable(target)) {
+    if (isEditable(target) && target !== hold) {
       if (isTarget?.(target)) flush(target);
       else cancel();
       return false;
@@ -136,7 +141,7 @@ export function createTypeAhead({ doc, isTarget, later, armMs = ARM_MS } = {}) {
   // textInput, window capture. The only event an insertText gets when focus fell back to the body (a menu closed).
   const takeText = (event) => {
     if (!armed || !event) return false;
-    if (isEditable(event.target)) return false;
+    if (isEditable(event.target) && event.target !== hold) return false;
     const data = String(event.data ?? "");
     if (!data) return false;
     if (fresh("text", data)) buffer += data;

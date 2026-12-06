@@ -226,17 +226,21 @@ function px(value, z = 1, font = 14) {
 const D = ".pxd-root .pxd-item.pxd-item--ol";
 const E = ".pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit)";
 
+// v3.49 Option A: a level-1 row sits on the rail, margin-left (rail) + padding-left (rail to bullet) in from the body.
+const L1 = `${D}:not(.pxd-item--focused):not(.pxd-item--page) > .pxd-item__body > .pxd-block`;
 function displayTextX(depth) {
+  const rail = px(decl(L1, "margin-left")) + px(decl(L1, "padding-left"));
   const indent = px(decl(`${D} .pxd-block__children`, "margin-left"));
   const bullet = px(decl(`${D} .pxd-outline__bullet`, "width"));
   const gap = px(decl(`${D} .pxd-outline__bullet`, "margin-right"));
   assert.equal(decl(`${D} .pxd-outline__caret`, "position"), "absolute", "the display caret hangs outside the text column");
-  return (depth - 1) * indent + bullet + gap;
+  return rail + (depth - 1) * indent + bullet + gap;
 }
 
 // The editor is laid out at screen size (z times) and scaled back by 1/z, so world x = screen x / z.
 function editTextX(depth, z) {
-  const top = px(decl(`${E} > .rm-api-render--block > .roam-block-container > .rm-block-children`, "margin-left"), z);
+  const topSel = `${E} > .rm-api-render--block > .roam-block-container > .rm-block-children`;
+  const top = px(decl(topSel, "margin-left"), z) + px(decl(topSel, "padding-left"), z);
   const nested = px(decl(`${E} .rm-block-children`, "margin-left"), z);
   const controls = `${E} .rm-block-children .rm-block-main > :is(.controls, .rm-block__controls)`;
   const bullet = px(decl(controls, "width"), z);
@@ -281,7 +285,13 @@ test("A1: the row pitch, bullet box and thread line are the same in display and 
     assert.equal(line, editLine);
     assert.equal(px(decl(`${D} .pxd-block__children::before`, "width")), 1);
     assert.equal(px(decl(`${E} .rm-block-children > .rm-multibar`, "width"), z) / z, 1);
-    assert.equal(decl(`${E} > .rm-api-render--block > .roam-block-container > .rm-block-children > .rm-multibar`, "display"), "none");
+    // v3.49 Option A: the card's level-1 rail, at the same x and width in both.
+    const topBar = `${E} > .rm-api-render--block > .roam-block-container > .rm-block-children > .rm-multibar`;
+    assert.equal(decl(topBar, "display"), "block");
+    const restRail = px(decl(L1, "margin-left")) + px(decl(`${L1}::before`, "left"));
+    const editRail = (px(decl(`${E} > .rm-api-render--block > .roam-block-container > .rm-block-children`, "margin-left"), z) + px(decl(topBar, "left"), z)) / z;
+    assert.ok(Math.abs(restRail - editRail) < 0.01, `rail x ${restRail} vs ${editRail}`);
+    assert.ok(Math.abs(px(decl(`${L1}::before`, "width")) - px(decl(topBar, "width"), z) / z) < 0.01);
     // Bullet centre sits under the parent text start: indent == bullet + gap.
     assert.equal(px(TOKENS["--pxd-ol-indent"]), px(TOKENS["--pxd-ol-bullet"]) + px(TOKENS["--pxd-ol-gap"]));
     assert.equal(line, px(TOKENS["--pxd-ol-bullet"]) / 2 - px(TOKENS["--pxd-ol-indent"]));

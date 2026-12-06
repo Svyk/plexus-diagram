@@ -10178,6 +10178,10 @@ function buildBoardView(onFail, {
       itemsR.ensureShell?.(uid);
       // Editing at map zoom is unreadable: bring the card to a working zoom first.
       if (tier !== "detail") { fitSelection([uid]); applyLod(); }
+      // v3.49: an existing note or block card (double-click, Enter) has no textarea for ~100 ms while Roam mounts the
+      // editor; keys typed then went to board shortcuts (h, r, t, n). Keep them for the textarea, as for a new card.
+      const armedHere = !typeAhead.isArmed() && armsOnEdit(uid);
+      if (armedHere) typeAhead.arm();
       // Keys typed ahead go in the frame the textarea takes focus. flush() is a no-op once it has replayed.
       const onReady = (input) => {
         try { opts?.onReady?.(input); } catch { /* caller */ }
@@ -10187,6 +10191,8 @@ function buildBoardView(onFail, {
       if (ok) {
         chrome.ctx.hide();
         typeAhead.flush(doc.activeElement);
+        // The edit opened but no card textarea has focus: stop holding keys so they reach whatever has it.
+        if (armedHere && typeAhead.isArmed()) typeAhead.cancel();
       } else {
         typeAhead.cancel();
         if (!disposed && !itemsR.isEditing()) { dirty.selection = true; schedule(); }
@@ -10195,6 +10201,15 @@ function buildBoardView(onFail, {
     } finally {
       enteringEdit = Math.max(0, enteringEdit - 1);
     }
+  };
+  // Only note and block cards edit in a Roam textarea mounted after the gesture. Not when a card textarea already has
+  // focus (moving between rows), not page cards, stickies, tables or images.
+  const armsOnEdit = (uid) => {
+    const item = board()?.items.get(uid);
+    if (!item || item.type !== "card" || (item.kind !== "note" && item.kind !== "block")) return false;
+    const active = doc.activeElement;
+    if (String(active?.tagName || "").toLowerCase() === "textarea" && root.contains?.(active)) return false;
+    return true;
   };
   // Cards/text created by a gesture and left empty are removed on edit exit (no junk cards).
   const freshItems = new Set();
@@ -12658,17 +12673,38 @@ function buildBoardView(onFail, {
               try { stored = host?.blockString?.(parentUid); } catch { stored = null; }
             }
             if (typeof stored !== "string") stored = parentUid === cardUid ? String(item.string ?? "") : null;
+            // v3.49: keys typed while the child is written and mounted are kept for the child's textarea. The parent's
+            // textarea still has focus meanwhile, so it is held: nothing typed now lands in the parent.
+            const armedHere = !typeAhead.isArmed();
+            if (armedHere) typeAhead.arm({ hold: ta });
+            const dropKeys = () => { if (armedHere) typeAhead.cancel(); };
+            const onReady = (input) => { typeAhead.flush(input || doc.activeElement); };
             const made = draft !== stored ? session.addCardChild?.(cardUid, { string: draft, blockUid: parentUid }) : session.addCardChild?.(cardUid);
             void Promise.resolve(made).then(async (child) => {
               if (!child) {
+                dropKeys();
                 if (wasFresh && !disposed && itemsR.editingUid?.() === cardUid) freshItems.add(cardUid);
                 return;
               }
-              if (disposed || itemsR.editingUid?.() !== cardUid) return;
+              if (disposed || itemsR.editingUid?.() !== cardUid) { dropKeys(); return; }
+              // Roam's editor is live: the new block shows up in it, and focusing it there skips the remount.
+              let inPlace = false;
+              try { inPlace = (await itemsR.focusChildInPlace?.(cardUid, child, { onReady })) === true; } catch { inPlace = false; }
+              if (disposed) { dropKeys(); return; }
+              if (inPlace) {
+                typeAhead.flush(doc.activeElement);
+                if (armedHere && typeAhead.isArmed()) typeAhead.cancel();
+                return;
+              }
+              if (itemsR.editingUid?.() !== cardUid) { dropKeys(); return; }
               await exitEdit();
-              if (disposed || itemsR.isEditing()) return;
-              await itemsR.enterEdit(cardUid, { row: child });
-            }).finally(() => {
+              if (disposed || itemsR.isEditing()) { dropKeys(); return; }
+              const ok = await itemsR.enterEdit(cardUid, { row: child, onReady });
+              if (ok) {
+                typeAhead.flush(doc.activeElement);
+                if (armedHere && typeAhead.isArmed()) typeAhead.cancel();
+              } else dropKeys();
+            }).catch(() => { dropKeys(); }).finally(() => {
               if (makingChildFor === cardUid) makingChildFor = null;
             });
             return;

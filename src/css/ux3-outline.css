@@ -15,6 +15,15 @@
   --pxd-ol-lh: 1.5;
   --pxd-ol-dot: 5px;
   --pxd-ol-line: 1px;
+  /* v3.49 Option A: level-1 rows sit one rail in from the card's own block. The rail is 7px in, the bullet box 7px
+     past it (14px in all), and the first child row keeps 5px under the block above it. */
+  --pxd-ol-rail-indent: 7px;
+  --pxd-ol-rail-gap: 7px;
+  --pxd-ol-rail-w: 1.5px;
+  --pxd-ol-rail-top: 5px;
+  --pxd-ol-rail-color: color-mix(in srgb, var(--pxd-text) 16%, var(--pxd-border));
+  /* The zoomed-in (focused) block is the card's heading, as Roam shows a zoomed block: no bullet, 15px, semibold. */
+  --pxd-ol-focal: 15px;
 }
 
 /* Display rows. */
@@ -106,6 +115,60 @@
   line-height: var(--pxd-ol-lh);
 }
 
+/* v3.49 Option A. Level-1 rows hang off a rail under the card's own block. No wrapper: each row draws its piece of
+   the rail, and adjacent rows (margin 0) join into one line. The fold caret (12px left of the line) still sits inside
+   the 14px inset, and a level-2 thread line (8px - 20px from its children box) lands on the level-1 bullet's centre. */
+.pxd-root .pxd-item.pxd-item--ol:not(.pxd-item--focused):not(.pxd-item--page) > .pxd-item__body > .pxd-block {
+  position: relative;
+  margin-left: var(--pxd-ol-rail-indent);
+  padding-left: var(--pxd-ol-rail-gap);
+}
+
+.pxd-root .pxd-item.pxd-item--ol:not(.pxd-item--focused):not(.pxd-item--page) > .pxd-item__body > :is(.pxd-item__string, .pxd-item__taskline) + .pxd-block {
+  margin-top: var(--pxd-ol-rail-top);
+}
+
+.pxd-root .pxd-item.pxd-item--ol:not(.pxd-item--focused):not(.pxd-item--page) > .pxd-item__body > .pxd-block::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--pxd-ol-rail-w);
+  border-radius: 1px;
+  background: var(--pxd-ol-rail-color);
+  pointer-events: none;
+}
+
+/* v3.49 zoom-in. The focused block is the card's heading (the crumb above it names its parents): no bullet or caret,
+   the focal size and weight, and its children on the same rail as a card's level-1 rows. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--focused:not(.pxd-item--page) > .pxd-item__body > .pxd-outline--zoomed > .pxd-outline__line > :is(.pxd-outline__bullet, .pxd-outline__caret) {
+  display: none;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--focused:not(.pxd-item--page) > .pxd-item__body > .pxd-outline--zoomed > .pxd-outline__line > .pxd-block__text {
+  font-size: var(--pxd-ol-focal);
+  font-weight: 600;
+  line-height: var(--pxd-ol-lh);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--focused:not(.pxd-item--page) > .pxd-item__body > .pxd-outline--zoomed > .pxd-block__children {
+  margin-left: var(--pxd-ol-rail-indent);
+  padding-left: var(--pxd-ol-rail-gap);
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--focused:not(.pxd-item--page) > .pxd-item__body > .pxd-outline--zoomed > .pxd-block__children > .pxd-block:first-child {
+  margin-top: var(--pxd-ol-rail-top);
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--focused:not(.pxd-item--page) > .pxd-item__body > .pxd-outline--zoomed > .pxd-block__children::before {
+  left: 0;
+  width: var(--pxd-ol-rail-w);
+  border-radius: 1px;
+  background: var(--pxd-ol-rail-color);
+}
+
 /* Editor rows: Roam's `.roam-block` box (min-height 1.5em + 8px, 4px above and below). The editor is laid out at
    screen size under a 1/zoom counter-scale, so the em part scales with the font but the px parts must be multiplied
    by --pxd-ed-z (the zoom; unset at zoom 1) to stay 29 x zoom on screen. */
@@ -143,7 +206,15 @@
 }
 
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-children {
-  margin-left: 0 !important;
+  margin-left: calc(var(--pxd-ol-rail-indent) * var(--pxd-ed-z, 1)) !important;
+  padding-left: calc(var(--pxd-ol-rail-gap) * var(--pxd-ed-z, 1)) !important;
+}
+
+/* v3.49 Option A in the editor: the 5px above the first level-1 row is on that row, not on the children box, so a
+   block with no children yet (Roam may still render an empty box) adds no height. The margin collapses through the
+   box's top, so the rail below starts at the first row, as at rest. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-children > :is(.roam-block-container:first-child, .rm-multibar + .roam-block-container) {
+  margin-top: calc(var(--pxd-ol-rail-top) * var(--pxd-ed-z, 1)) !important;
 }
 
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) .rm-block-children .rm-block-main {
@@ -216,7 +287,15 @@
 }
 
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) > .rm-api-render--block > .roam-block-container > .rm-block-children > .rm-multibar {
-  display: none !important;
+  display: block !important;
+  left: 0 !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  min-height: 0 !important;
+  width: calc(var(--pxd-ol-rail-w) * var(--pxd-ed-z, 1)) !important;
+  border-radius: 1px;
+  background: var(--pxd-ol-rail-color) !important;
+  pointer-events: none;
 }
 
 /* The display text is Roam's own row: a 1.5 line with 4px above and below (min-height 1.5em + 8px, 29px at 14px). At

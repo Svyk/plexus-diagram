@@ -1997,7 +1997,14 @@ function buildBoardView(onFail, {
     onBulletPointerDown: (event, info) => tearOff?.bulletDown(event, info),
     bulletClickSuppressed: () => tearOff?.clickSuppressed() === true,
     onEditChange: (uid) => {
-      if (uid) dropSweepShield();
+      if (uid) {
+        dropSweepShield();
+        // A double click edits through the renderer: the bar goes in the same frame.
+        try { cancelHoverGrace(); hoverUid = null; chrome.ctx.hide(); chromeZoneCache = null; } catch { /* chrome not built yet */ }
+      } else {
+        swallowEnterUp = false;
+        swallowTabUp = false;
+      }
       tearOff?.editChanged(uid);
       setRootFlag("editing", Boolean(uid));
       session.setEditing?.(uid || null);
@@ -4357,6 +4364,8 @@ function buildBoardView(onFail, {
     if (next !== was && size.width && styledUnderlay()) itemsR.detachFar?.(visibleWorldRect(vp, size, ATTACH_MARGIN));
     tier = next;
     paintTier();
+    // The edge layer parks its links on the canvas tier and puts them back off it, in this flip (no render waits).
+    if (tier !== was && edgesR.syncLinks?.()) ovDirty = true;
     paintInvZoom();
     // A tier held through a big-board gesture flips here, with what the frame-time flip does besides painting.
     if (tier !== was) {
@@ -4818,6 +4827,11 @@ function buildBoardView(onFail, {
   let ovModel = null;
   let ovRects = null;
   let ovAttached = -1;
+  // W4-C: derived links ride the canvas too. session.links is replaced on every change; the legend's hidden names and
+  // the attr styles filter them. (Not dirty.links: every settle sets it, and a pan must not redraw.)
+  let ovLinkSrc = null;
+  let ovLinkKey = "";
+  let ovLinks = 0;
   let ovDraws = 0;
   let ovItems = 0;
   let canvasSearch = null;
@@ -4835,7 +4849,10 @@ function buildBoardView(onFail, {
     // of the key (selection changes, the other way a card attaches here, set ovDirty themselves).
     const model = rects();
     const attached = itemsR.attachedCount?.() ?? 0;
-    if (b !== ovModel || model !== ovRects || attached !== ovAttached) ovDirty = true;
+    const linkSrc = session.links || null;
+    let linkKey = "";
+    try { if (linkSrc?.length) linkKey = [...hiddenAttrs].join("\u0001"); } catch { linkKey = ""; }
+    if (b !== ovModel || model !== ovRects || attached !== ovAttached || linkSrc !== ovLinkSrc || linkKey !== ovLinkKey) ovDirty = true;
     const sharp = !size.width || underlay.covers(visibleWorldRect(vp, size, 0), vp.zoom, win?.devicePixelRatio || 1);
     // E3-4: the boxes take the look of the tier this zoom shows, also inside a burst (the tier itself flips at the
     // settle). At 0.3 the canvas drew flat overview blocks with no titles until the settle, then the map shells landed
@@ -4848,6 +4865,8 @@ function buildBoardView(onFail, {
     ovModel = b;
     ovRects = model;
     ovAttached = attached;
+    ovLinkSrc = linkSrc;
+    ovLinkKey = linkKey;
     const r = paintRects();
     const sel = new Set(selection.items);
     const items = [];
@@ -4866,12 +4885,22 @@ function buildBoardView(onFail, {
       const a = r.get(e.from), c = r.get(e.to);
       if (a && c) edges.push([a, c]);
     }
+    // The links the edge layer parked on this tier (all but a selected one), after the legend's filter.
+    const links = [];
+    let linkList = [];
+    try { if (linkSrc?.length) linkList = paintedLinks(); } catch { linkList = []; }
+    for (const l of linkList) {
+      if (edgesR.linkShown?.(l.key)) continue;
+      const a = r.get(l.from), c = r.get(l.to);
+      if (a && c) links.push([a, c]);
+    }
     underlayDrawn = true;
     underlayKind = "overview";
     coverUids = new Set();
     ovDraws += 1;
     ovItems = items.length;
-    underlay.drawOverview({ items, edges, zoom: vp.zoom, dpr: win?.devicePixelRatio || 1, view: underlayView(), look });
+    ovLinks = links.length;
+    underlay.drawOverview({ items, edges, links, zoom: vp.zoom, dpr: win?.devicePixelRatio || 1, view: underlayView(), look });
     return true;
   };
   // C1. The settle after a fit or a zoom out on a big board attached every near shell and edge in one task (PhD MAIN
@@ -10135,17 +10164,37 @@ function buildBoardView(onFail, {
   };
 
   // ------------------------------------------------------------ editing
+  let enteringEdit = 0;
+  let makingChildFor = null;
   const enterEdit = async (uid, opts) => {
-    ctl.select([uid]);
-    itemsR.ensureShell?.(uid);
-    // Editing at map zoom is unreadable: bring the card to a working zoom first.
-    if (tier !== "detail") { fitSelection([uid]); applyLod(); }
-    const ok = await itemsR.enterEdit(uid, opts);
-    if (ok) {
-      chrome.ctx.hide();
-      typeAhead.flush(doc.activeElement);
-    } else typeAhead.cancel();
-    return ok;
+    // The bar goes on the press, not after Roam's hydrate wait.
+    cancelHoverGrace();
+    hoverUid = null;
+    chrome.ctx.hide();
+    chromeZoneCache = null;
+    enteringEdit += 1;
+    try {
+      ctl.select([uid]);
+      itemsR.ensureShell?.(uid);
+      // Editing at map zoom is unreadable: bring the card to a working zoom first.
+      if (tier !== "detail") { fitSelection([uid]); applyLod(); }
+      // Keys typed ahead go in the frame the textarea takes focus. flush() is a no-op once it has replayed.
+      const onReady = (input) => {
+        try { opts?.onReady?.(input); } catch { /* caller */ }
+        typeAhead.flush(input || doc.activeElement);
+      };
+      const ok = await itemsR.enterEdit(uid, { ...(opts || {}), onReady });
+      if (ok) {
+        chrome.ctx.hide();
+        typeAhead.flush(doc.activeElement);
+      } else {
+        typeAhead.cancel();
+        if (!disposed && !itemsR.isEditing()) { dirty.selection = true; schedule(); }
+      }
+      return ok;
+    } finally {
+      enteringEdit = Math.max(0, enteringEdit - 1);
+    }
   };
   // Cards/text created by a gesture and left empty are removed on edit exit (no junk cards).
   const freshItems = new Set();
@@ -12299,7 +12348,10 @@ function buildBoardView(onFail, {
   };
   let outsideQuiet = null;
   let swallowEnterUp = false;
+  let swallowTabUp = false;
   const onKeyDown = (event) => {
+    if (event.key === "Enter") swallowEnterUp = false;
+    if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
     // True when this Escape is the reader's, and the side effect has already run. Native fullscreen
     // returns true without preventDefault so the browser can leave fullscreen and the card stays up.
@@ -12512,8 +12564,9 @@ function buildBoardView(onFail, {
         }
         if (itemsR.isEditing()) {
           const editUid = itemsR.editingUid();
+          const rootUid = itemsR.editingRootUid ? itemsR.editingRootUid() : editUid;
           const ta = String(event.target?.tagName || "").toLowerCase() === "textarea" ? event.target : doc.activeElement;
-          const role = inputBlockRole(ta, editUid);
+          const role = inputBlockRole(ta, rootUid);
           if (role.role === "child" && role.uid) {
             cardUid = editUid || cardUid;
             blockUid = role.uid;
@@ -12544,9 +12597,11 @@ function buildBoardView(onFail, {
     if (inputFocused && itemsR.isEditing()) {
       if (event.target?.closest?.(".pxd-table-caption")) return;
       const ta = String(event.target?.tagName || "").toLowerCase() === "textarea" ? event.target : doc.activeElement;
-      if (ta && String(ta.tagName || "").toLowerCase() === "textarea") {
+      if (ta && String(ta.tagName || "").toLowerCase() === "textarea" && !ta.closest?.(".CodeMirror, .rm-code-block")) {
         const uid = itemsR.editingUid();
-        const role = inputBlockRole(ta, uid);
+        // The card's own block: a block-ref card edits its target, and a page card or a zoomed-in child has none.
+        const rootUid = itemsR.editingRootUid ? itemsR.editingRootUid() : uid;
+        const role = inputBlockRole(ta, rootUid);
         const action = editorKeyAction({
           key: event.key,
           shift: event.shiftKey,
@@ -12554,7 +12609,7 @@ function buildBoardView(onFail, {
           ctrl: event.ctrlKey,
           alt: event.altKey,
           autocomplete: itemsR.autocompleteOpen(),
-          isRoot: role.role === "root",
+          isRoot: Boolean(rootUid) && role.role === "root",
           fresh: freshItems.has(uid),
           value: ta.value || "",
           selectionStart: Number.isFinite(ta.selectionStart) ? ta.selectionStart : 0,
@@ -12572,18 +12627,52 @@ function buildBoardView(onFail, {
           swallowEnterUp = true;
           return;
         }
-        if (action.type === "make-child") {
+        // Tab on the card's own block would indent the card under the block above it, off the board.
+        if (action.type === "block-root-tab") {
           event.preventDefault();
           event.stopPropagation();
           event.stopImmediatePropagation?.();
-          swallowEnterUp = true;
-          const cardUid = uid;
-          void session.addCardChild?.(cardUid).then(async (child) => {
-            if (!child || disposed) return;
-            await exitEdit();
-            await itemsR.enterEdit(cardUid, { row: child });
-          });
+          swallowTabUp = true;
           return;
+        }
+        if (action.type === "make-child") {
+          const cardUid = uid;
+          const item = board()?.items.get(cardUid);
+          // Only note and block cards have child outlines; stickies/text/image/highlight keep Roam's soft newline.
+          const canAddChild = item?.type === "card" && (item.kind === "note" || item.kind === "block");
+          if (canAddChild) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            swallowEnterUp = true;
+            if (makingChildFor === cardUid) return;
+            makingChildFor = cardUid;
+            // Clear fresh before awaiting so early Escape while addCardChild is in-flight cannot delete the card.
+            const wasFresh = freshItems.delete(cardUid);
+            // Text typed since the last save rides with the child write: the re-render would show the saved string.
+            const parentUid = item.kind === "block" && item.target?.uid ? item.target.uid : cardUid;
+            const draft = ta.value || "";
+            let stored = null;
+            try { stored = host?.blockStrings?.([parentUid], { fresh: true })?.get(parentUid); } catch { stored = null; }
+            if (typeof stored !== "string") {
+              try { stored = host?.blockString?.(parentUid); } catch { stored = null; }
+            }
+            if (typeof stored !== "string") stored = parentUid === cardUid ? String(item.string ?? "") : null;
+            const made = draft !== stored ? session.addCardChild?.(cardUid, { string: draft, blockUid: parentUid }) : session.addCardChild?.(cardUid);
+            void Promise.resolve(made).then(async (child) => {
+              if (!child) {
+                if (wasFresh && !disposed && itemsR.editingUid?.() === cardUid) freshItems.add(cardUid);
+                return;
+              }
+              if (disposed || itemsR.editingUid?.() !== cardUid) return;
+              await exitEdit();
+              if (disposed || itemsR.isEditing()) return;
+              await itemsR.enterEdit(cardUid, { row: child });
+            }).finally(() => {
+              if (makingChildFor === cardUid) makingChildFor = null;
+            });
+            return;
+          }
         }
         if (action.type === "delete-card") {
           event.preventDefault();
@@ -12634,6 +12723,12 @@ function buildBoardView(onFail, {
     if (typeAhead.takeUp(event)) return;
     if (swallowEnterUp && event.key === "Enter") {
       swallowEnterUp = false;
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      return;
+    }
+    if (swallowTabUp && event.key === "Tab") {
+      swallowTabUp = false;
       event.stopPropagation();
       event.stopImmediatePropagation?.();
       return;
@@ -13046,9 +13141,12 @@ function buildBoardView(onFail, {
     // A zoom that crosses a tier still flips here, so search lands on the detail cover in that frame. Attach, the
     // grid, the zoom label, the minimap and the panel wait for the settle, which the next press cancels.
     let zoomStep = false;
+    let flippedToOverview = false;
     if (dirty.viewport) {
       zoomStep = stepOn() && !gesturing && !wheelLayer && paintedVp != null && paintedVp.zoom !== vp.zoom;
       const stepOut = zoomStep && vp.zoom < paintedVp.zoom;
+      const nextTier = lodTier(vp.zoom, tier, { threshold: mapThreshold() });
+      const willFlipToOverview = nextTier !== tier && !deferReveal() && nextTier === "overview";
       world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
       paintedVp = { x: vp.x, y: vp.y, zoom: vp.zoom };
       // Big boards keep far shells and edges out of the DOM: put back what this camera brings near.
@@ -13059,7 +13157,9 @@ function buildBoardView(onFail, {
       } else if (!zoomStep && size.width) showUnderlay();
       // WS2: a button zoom-out on a big board brings unattached cards into view before the settle attaches them.
       // The underlay paints their fills; it is drawn again only when the camera leaves what it covers.
-      else if (stepOut && size.width && itemsR.isVirtual?.()) showUnderlay();
+      // When this frame flips directly to the overview canvas tier, skip the throwaway burst raster and let
+      // paintOverviewCanvas draw boxes + edges + parked links in one pass below.
+      else if (stepOut && !willFlipToOverview && size.width && itemsR.isVirtual?.()) showUnderlay();
       // Roam Caret re-places its caret when a field on the board is focused and the camera moves.
       const focused = doc.activeElement;
       if (focused?.tagName === "TEXTAREA" && root.contains(focused)) {
@@ -13069,15 +13169,14 @@ function buildBoardView(onFail, {
         itemsR.setZoom(vp.zoom);
         if (!gesturing) paintInvZoom(); // the resume path (applyLod) paints it once the gesture ends
       }
-      // The tier still flips in this frame when the zoom crosses it. Search, outline and Enter land on the detail
-      // cover in the same frame. A zoom step that stays in the tier does not flip.
-      const nextTier = lodTier(vp.zoom, tier, { threshold: mapThreshold() });
       // On a big board a mid-burst flip restyled every attached shell (PhD main board: 117-175 ms frames, twice in a
       // zoom from overview to detail); the shells scale with the world until the settle flips the tier.
       if (nextTier !== tier && !deferReveal()) {
         const prevTier = tier;
         tier = nextTier;
+        flippedToOverview = prevTier !== "overview" && tier === "overview";
         paintTier();
+        if (edgesR.syncLinks?.()) ovDirty = true;
         pdfFlip?.setLod?.(tier);
         if (prevTier === "overview" || tier === "overview") chrome.toolbar.scheduleDock?.();
         if (prevTier !== "detail" && tier === "detail" && size.width) itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0));
@@ -13109,7 +13208,7 @@ function buildBoardView(onFail, {
       syncPdfFlip();
       edgesR.setSelection({ edge: selection.edge, link: selection.link });
       if (suggestMode !== "off" && selection.items.join("|") !== suggestSelKey) refreshSuggest();
-      if (!gesturing && !itemsR.isEditing()) showCtx(); else chrome.ctx.hide();
+      if (!gesturing && !itemsR.isEditing() && !enteringEdit) showCtx(); else chrome.ctx.hide();
       scheduleLift();
       syncProps();
       if (lensTag && dirty.structural) rebuildLens();
@@ -13148,7 +13247,7 @@ function buildBoardView(onFail, {
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {
       if (dirty.selection) ovDirty = true;
-      if (!wheelLayer && !zoomStep) paintOverviewCanvas({ band: false });
+      if (!wheelLayer && (!zoomStep || flippedToOverview)) paintOverviewCanvas({ band: false });
     }
     dirty.minimap = false;
     dirty.viewport = false;
@@ -14088,7 +14187,7 @@ function buildBoardView(onFail, {
       return { budgets: sliceLog.slice(), shells: sliceShells };
     },
     overviewCanvasStats() {
-      return { on: overviewCanvasOn(), draws: ovDraws, items: ovItems, shown: underlay.isShown() && underlayKind === "overview" };
+      return { on: overviewCanvasOn(), draws: ovDraws, items: ovItems, links: ovLinks, shown: underlay.isShown() && underlayKind === "overview" };
     },
     // P32 live probes: cover source (pdf.js or hidden reader) and the pane's fit path. Read-only.
     pdfProbe() {

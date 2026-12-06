@@ -5091,14 +5091,23 @@ export function createItemRenderer({
     }
     const editor = rec.editor;
     if (!editor) return false;
+    let readyFired = false;
+    const fireReady = (node) => {
+      if (readyFired || typeof onReady !== "function" || disposed || rec.editor !== editor) return;
+      readyFired = true;
+      const ta = String(node?.tagName || "").toLowerCase() === "textarea" ? node : editor.querySelector?.("textarea") || null;
+      try { onReady(ta); } catch { /* caller */ }
+    };
+    const early = editor.querySelector?.("textarea") || editor.querySelector?.(".rm-block__input") || editor.querySelector?.(".rm-block-text");
+    if (early) {
+      focusRoamInput(early);
+      fireReady(early);
+    }
     await waitHydrateQuiet(editor, HYDRATE_CAP_MS);
     if (disposed || rec.editor !== editor) return false;
     const input = editor.querySelector?.("textarea") || editor.querySelector?.(".rm-block__input") || editor.querySelector?.(".rm-block-text");
-    if (input) focusRoamInput(input);
-    if (typeof onReady === "function") {
-      const ta = String(input?.tagName || "").toLowerCase() === "textarea" ? input : editor.querySelector?.("textarea") || null;
-      try { onReady(ta); } catch { /* caller */ }
-    }
+    if (input && !editor.contains?.(doc.activeElement)) focusRoamInput(input);
+    fireReady(input);
     return true;
   };
 
@@ -8764,7 +8773,7 @@ export function createItemRenderer({
     enterEdit,
     exitEdit,
     editingUid: () => editing?.uid ?? null,
-    editingRootUid: () => (!editing || editing.focusUid || editing.sticky || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
+    editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
     isEditing: () => Boolean(editing),
     recoverFocus,
     autocompleteOpen,

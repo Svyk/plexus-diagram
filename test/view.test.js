@@ -2582,7 +2582,8 @@ test("Enter on a card's root adds a line and writes nothing; Shift+Enter asks fo
     assert.equal(shifted.defaultPrevented, true, "Shift+Enter on the card's top block makes a child");
     f.stub.dispatch(ta, "keyup", { key: "Enter", shiftKey: true });
     assert.deepEqual(roamSaw, ["up:a"], "Roam never sees Shift+Enter");
-    assert.deepEqual(f.session.mutations.filter((m) => m[0] === "addCardChild"), [["addCardChild", "cardAAAA1"]]);
+    // The editor holds "test", the saved string is "Alpha\nbody line": the unsaved text rides with the child write.
+    assert.deepEqual(f.session.mutations.filter((m) => m[0] === "addCardChild"), [["addCardChild", "cardAAAA1", { string: "test", blockUid: "cardAAAA1" }]]);
     assert.equal(created.length, 0, "the view asks the session; it does not call host.createBlock");
     assert.equal(updates.length, 0);
   } finally {
@@ -2591,7 +2592,7 @@ test("Enter on a card's root adds a line and writes nothing; Shift+Enter asks fo
   }
 });
 
-test("ED-6: with Enter set to child, Enter, Tab, and Cmd+Enter stay with Roam while the card is editing", async () => {
+test("ED-6: with Enter set to child, Enter, child Tab, and Cmd+Enter stay with Roam; Tab on the card's own block does not", async () => {
   const created = [];
   const updates = [];
   const f = mountFixture({
@@ -2642,9 +2643,19 @@ test("ED-6: with Enter set to child, Enter, Tab, and Cmd+Enter stay with Roam wh
     assert.equal(nested.defaultPrevented, false);
     assert.equal(created.length, 0);
     const sel = f.view.state().selection.slice();
+    const roamSaw = [];
+    editor.addEventListener("keydown", (e) => roamSaw.push(`${e.shiftKey ? "S-" : ""}${e.key}`));
     const tab = f.stub.dispatch(ta, "keydown", { key: "Tab" });
-    assert.equal(tab.defaultPrevented, false);
+    assert.equal(tab.defaultPrevented, true, "Tab on the card's block would indent the card off the board");
+    const untab = f.stub.dispatch(ta, "keydown", { key: "Tab", shiftKey: true });
+    assert.equal(untab.defaultPrevented, true, "Shift+Tab on the card's block would outdent it off the board");
+    assert.deepEqual(roamSaw, [], "Roam never sees Tab on the card's block");
     assert.deepEqual(f.view.state().selection, sel);
+    const childTab = f.stub.dispatch(cta, "keydown", { key: "Tab" });
+    assert.equal(childTab.defaultPrevented, false, "Tab on a child bullet indents it in Roam");
+    const childUntab = f.stub.dispatch(cta, "keydown", { key: "Tab", shiftKey: true });
+    assert.equal(childUntab.defaultPrevented, false, "Shift+Tab on a child bullet outdents it in Roam");
+    assert.deepEqual(roamSaw, ["Tab", "S-Tab"]);
     const todo = f.stub.dispatch(ta, "keydown", { key: "Enter", metaKey: true });
     assert.equal(todo.defaultPrevented, false);
     assert.equal(created.length, 0);

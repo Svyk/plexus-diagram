@@ -77,6 +77,7 @@ import {
   FOOTNOTES_HEADER, FOOTNOTE_CAP, WRITE_BUDGET, footnoteFormat, hasFootnoteTokens, planFootnotes, plainFootnotes, prepareTable,
 } from "./model/footnotes.js";
 import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
+import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
 import { SHAPES } from "./model/shapes.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
@@ -2840,6 +2841,72 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return t.create({ parent, string, plexus: serializeItemLayout(layout) });
   };
 
+  // Tear-off and extract: a stored palette name, a hex, or a Color Highlighter name (fuchsia is pink).
+  const cardColorOf = (color) => styleColor(color) || highlighterPaletteColor(color) || null;
+  const placedLayout = (string, x, y, size, into, color) => {
+    const w = Number.isFinite(size?.w) ? size.w : DEFAULT_SIZES.card.w;
+    const h = Number.isFinite(size?.h) ? size.h : DEFAULT_SIZES.card.h;
+    const parent = into && board.items.get(into)?.type === "section" ? into
+      : containerAt(board, { x: x + w / 2, y: y + h / 2 }, { rects });
+    const rel = toRelative(board, parent, { x, y }, rects);
+    const layout = withCardLook({ x: rel.x, y: rel.y }, string);
+    if (Number.isFinite(size?.w)) layout.w = size.w;
+    if (Number.isFinite(size?.h)) layout.h = size.h;
+    const c = cardColorOf(color);
+    if (c) layout.color = c;
+    return { parent, layout };
+  };
+  // True when `ancestor` holds `id` somewhere above it in the board's raw tree.
+  const rawUnder = (id, ancestor) => {
+    let hit = ix().get(id);
+    for (let guard = 0; hit?.parent && guard < 10000; guard += 1) {
+      const pid = hit.parent[UID];
+      if (pid === ancestor) return true;
+      if (pid === uid) return false;
+      hit = ix().get(pid);
+    }
+    return false;
+  };
+  // A block outside the board as a raw node (colon keys), from a pull or a caller's tree.
+  const rawSnapshot = (tree, id, text) => {
+    const conv = (n, depth) => {
+      if (!n || typeof n !== "object" || depth > 64) return null;
+      const nodeUid = n[UID] ?? n.uid;
+      if (typeof nodeUid !== "string" || !nodeUid) return null;
+      const node = { [UID]: nodeUid, [STR]: String(n[STR] ?? n.string ?? ""), [ORD]: Number.isFinite(n[ORD] ?? n.order) ? (n[ORD] ?? n.order) : 0, [KIDS]: [] };
+      const props = n[PROPS] ?? n.props;
+      if (props && typeof props === "object") node[PROPS] = props;
+      const open = n[OPEN] ?? n.open;
+      if (typeof open === "boolean") node[OPEN] = open;
+      const heading = n[":block/heading"] ?? n.heading;
+      if (heading != null) node[":block/heading"] = heading;
+      const kids = n[KIDS] ?? n.children;
+      if (Array.isArray(kids)) {
+        const sorted = kids.slice().sort((a, b) => ((a?.[ORD] ?? a?.order ?? 0) - (b?.[ORD] ?? b?.order ?? 0)));
+        for (const k of sorted) {
+          const kid = conv(k, depth + 1);
+          if (kid) { kid[ORD] = node[KIDS].length; node[KIDS].push(kid); }
+        }
+      }
+      return node;
+    };
+    let source = tree;
+    if (!source) {
+      try {
+        source = host.pull?.("[:block/uid :block/string :block/order :block/open :block/heading :block/props {(limit :block/children nil) ...}]", [":block/uid", id]);
+      } catch { source = null; }
+    }
+    const node = conv(source, 0);
+    if (node && node[UID] === id) return node;
+    return { [UID]: id, [STR]: String(text || ""), [ORD]: 0, [KIDS]: [] };
+  };
+  const DERIVED_EDGE = { dir: "one", dash: "dashed", weight: 1, color: "gray" };
+  const derivedEdge = (t, from, to, label, toBlock) => {
+    const props = serializeEdge({ from, to, ...DERIVED_EDGE, ...(toBlock ? { toBlock } : {}) });
+    const container = ensureContainer(t);
+    return t.create({ parent: container, order: "last", string: edgeStringFor(from, to, "one", label, undefined, props.toBlock), plexus: props });
+  };
+
   const defaultSizeFor = (item) => {
     if (item.type === "section") return DEFAULT_SIZES.section;
     if (item.type === "text") return DEFAULT_SIZES.text;
@@ -4985,7 +5052,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
-    addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock } = {}) {
+    addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock, dash, color, weight } = {}) {
       return txn((t) => {
         if (!from || !to || from === to) return null;
         const fromItem = board.items.has(from);
@@ -4998,11 +5065,128 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!toItem && !(toEdge && edgeMayTarget(toEdge, board.edges))) return null;
         if (fromEdge) fromBlock = undefined;
         if (toEdge) toBlock = undefined;
-        const props = serializeEdge({ from, to, dir, fromSide, toSide, fromBlock, toBlock });
+        const props = serializeEdge({ from, to, dir, fromSide, toSide, fromBlock, toBlock, dash, color, weight });
         const existing = [...board.edges.values()].find((e) => e.from === from && e.to === to && (e.fromBlock ?? "") === (props.fromBlock ?? "") && (e.toBlock ?? "") === (props.toBlock ?? ""));
         if (existing && existing.dir === dir) return existing.uid;
         const container = ensureContainer(t);
         return t.create({ parent: container, order: "last", string: edgeStringFor(from, to, dir, label, props.fromBlock, props.toBlock), plexus: props });
+      });
+    },
+
+    // Takes one bullet off a card onto the board in one undo step. "move" moves the block itself (its uid and
+    // children stay); "ref" leaves it and adds a ((uid)) card. The default is "move" for a row inside the source
+    // card on this board and "ref" for anything else (a page or ref card's bullet). A faint dashed "derived from"
+    // arrow goes back to the source card, to the row itself when the row stays there.
+    tearOffBlock(opts = {}) {
+      const o = opts && typeof opts === "object" ? opts : {};
+      const { sourceCardUid, blockUid, mode, x, y, w, h, into, color, label = "derived from", connect = true, blockText = "", blockTree = null } = o;
+      if (!board || destroyed || gone || !sourceCardUid || !blockUid || !board.items.has(sourceCardUid)
+        || blockUid === sourceCardUid || blockUid === uid) return Promise.resolve(null);
+      const inBoard = ix().has(blockUid) && !board.items.has(blockUid) && rawUnder(blockUid, sourceCardUid);
+      const effectiveMode = mode === "move" || mode === "ref" ? mode : inBoard ? "move" : "ref";
+      if (effectiveMode === "move" && board.items.has(blockUid)) return Promise.resolve(null);
+      const px = Number.isFinite(x) ? x : 0;
+      const py = Number.isFinite(y) ? y : 0;
+      return txn((t) => {
+        let cardUid;
+        if (effectiveMode === "move") {
+          const known = rawNode(blockUid);
+          const string = known ? String(known[STR] ?? "") : "";
+          let snap = null;
+          if (!known) snap = rawSnapshot(blockTree, blockUid, blockText);
+          const { parent, layout } = placedLayout(known ? string : snap[STR], px, py, { w, h }, into, color);
+          const order = insertOrder(parent);
+          if (snap) {
+            // Shown at once: the block joins the optimistic tree, and Roam gets a real move (same uid, same children).
+            owned.add(snap);
+            owned.add(snap[KIDS]);
+            rawInsert(parent, snap, order);
+          }
+          t.move(blockUid, parent, order);
+          t.props(blockUid, serializeItemLayout(layout));
+          cardUid = blockUid;
+        } else {
+          const string = `((${blockUid}))`;
+          const { parent, layout } = placedLayout(string, px, py, { w, h }, into, color);
+          cardUid = t.create({ parent, string, plexus: serializeItemLayout(layout) });
+        }
+        applyFit(t, [cardUid]);
+        let edgeUid = null;
+        if (connect !== false) {
+          t.sync();
+          edgeUid = derivedEdge(t, cardUid, sourceCardUid, label, effectiveMode === "ref" ? blockUid : undefined);
+        }
+        return { cardUid, edgeUid: edgeUid ?? null, mode: effectiveMode };
+      });
+    },
+
+    // Highlighted passages to cards in one undo step: the source block rewrites (highlight markers), the cards
+    // (tinted by their highlight colour), and a faint dashed "derived from" arrow from each card to the source.
+    extractPassages(opts = {}) {
+      const o = opts && typeof opts === "object" ? opts : {};
+      const { sourceCardUid, sourceBlockUid, passages, x, y, into, label = "derived from", connect = true } = o;
+      const gap = Number.isFinite(o.gap) ? o.gap : 24;
+      const cardWidth = Number.isFinite(o.cardWidth) ? o.cardWidth : 280;
+      const cardHeight = Number.isFinite(o.cardHeight) ? o.cardHeight : 140;
+      const empty = { cards: [], count: 0 };
+      if (!board || destroyed || gone || !sourceCardUid || !board.items.has(sourceCardUid)) return Promise.resolve(empty);
+      const all = (Array.isArray(passages) ? passages : passages && typeof passages === "object" ? [passages] : [])
+        .filter((p) => p && typeof p === "object" && typeof p.text === "string" && p.text.trim());
+      if (!all.length) return Promise.resolve(empty);
+      const linked = connect !== false;
+      // Writes per passage: the card, its arrow, and the first rewrite of each block. The Connections container is one
+      // more when the board has none. Linked batches stop at PIN_BATCH like a pin batch.
+      const hasContainer = Boolean(board.containerUid) || kidsOf(raw).some((k) => readPlexus(k[PROPS])?.type === "edges");
+      const budget = BULK_CARD_CAP - (linked && !hasContainer ? 1 : 0);
+      const most = linked ? PIN_BATCH : BULK_CARD_CAP;
+      const seen = new Set();
+      let used = 0;
+      let fit = 0;
+      for (const p of all) {
+        const rw = p.rewriteBlock;
+        const fresh = rw && typeof rw.uid === "string" && rw.uid && typeof rw.nextString === "string" && !seen.has(rw.uid);
+        const cost = (linked ? 2 : 1) + (fresh ? 1 : 0);
+        if (fit >= most || used + cost > budget) break;
+        used += cost;
+        fit += 1;
+        if (fresh) seen.add(rw.uid);
+      }
+      const list = capBulk(all, emit, fit);
+      if (!list.length) return Promise.resolve(empty);
+      const rewrites = new Map();
+      for (const p of list) {
+        const rw = p.rewriteBlock;
+        if (rw && typeof rw.uid === "string" && rw.uid && typeof rw.nextString === "string") rewrites.set(rw.uid, rw.nextString);
+      }
+      const src = rects.get(sourceCardUid) ?? { x: 0, y: 0, w: 0, h: 0 };
+      const top = Number.isFinite(x) && Number.isFinite(y);
+      const baseX = top ? x : src.x + src.w + 72;
+      let nextY = top ? y : src.y;
+      const target = board.items.get(sourceCardUid)?.target;
+      const ownUid = target && target.kind !== "page" ? target.uid : null;
+      return txn((t) => {
+        for (const [bUid, nextString] of rewrites) t.string(bUid, nextString);
+        const made = [];
+        for (const p of list) {
+          const text = p.text.trim();
+          const size = { w: Number.isFinite(p.w) ? p.w : cardWidth, h: Number.isFinite(p.h) ? p.h : cardHeight };
+          const px = Number.isFinite(p.x) ? p.x : baseX;
+          const py = Number.isFinite(p.y) ? p.y : nextY;
+          nextY += size.h + gap;
+          const { parent, layout } = placedLayout(text, px, py, size, p.into || into, p.color);
+          const cardUid = t.create({ parent, string: text, plexus: serializeItemLayout(layout) });
+          made.push({ cardUid, edgeUid: null, text, color: layout.color ?? null, row: p.sourceBlockUid || sourceBlockUid || null });
+        }
+        applyFit(t, made.map((m) => m.cardUid));
+        if (linked) {
+          t.sync();
+          for (const m of made) {
+            const toBlock = m.row && m.row !== sourceCardUid && m.row !== ownUid ? m.row : undefined;
+            m.edgeUid = derivedEdge(t, m.cardUid, sourceCardUid, label, toBlock);
+          }
+        }
+        const cards = made.map(({ cardUid, edgeUid, text, color }) => ({ cardUid, edgeUid, text, color }));
+        return { cards, count: cards.length };
       });
     },
 

@@ -15,6 +15,7 @@ import {
   SKETCH_ROOT_BORDER,
 } from "./view/sketch.js";
 import { isTextEntryTarget } from "./view/cards.js";
+import { createSidebarDrag } from "./view/sidebar-drag.js";
 import { createBoardSnapStore } from "./host/boardsnap-store.js";
 import { createModelStore } from "./host/model-store.js";
 import { armSnapGestures, captureBoardSnap, createBoardSnapCapture, paintBoardSnap, removeBoardSnap, resolveSnapViewport } from "./view/boardsnap-paint.js";
@@ -263,6 +264,9 @@ export async function installPlexusDiagram({
   const perfLog = createPerfLog();
   perfLog.bind(host.stats);
   const shiftWatch = createShiftWatch();
+  // One capture-phase drag listener for the extension, not one per board (FAST-1 listener budget).
+  const sidebarDrag = doc ? createSidebarDrag({ doc, host }) : null;
+  if (sidebarDrag) lifecycle.add(() => sidebarDrag.dispose());
   // Same graph string the viewport store uses. host.graph wins when a test or host sets it.
   const graphKey = () => {
     if (typeof host.graph === "string" && host.graph) return host.graph;
@@ -1843,6 +1847,7 @@ export async function installPlexusDiagram({
       onSettled: () => scheduleSnap(owner.rec),
       tableThumb: (item) => tableThumbFor(owner.rec, item),
       onTableShown: (item) => tableShown(owner.rec, item),
+      sidebarDrag,
       ...extra,
       host,
       session: rec0.session,

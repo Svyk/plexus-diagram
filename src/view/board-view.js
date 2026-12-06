@@ -93,6 +93,7 @@ import { createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from ".
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
 import { createTearOff } from "./tear-off.js";
+import { selectionFromDocument } from "./sidebar-drag.js";
 import { createReadPane, highlightDropPlan, originBeside, placeDecision, readerJumpPlan } from "./read-pane.js";
 import { createPageChips } from "./page-chips.js";
 import { SIDEBAR_WAIT_MS, jumpSidebarPdf, pdfTargetsMatch, sidebarPageEl, sidebarPdfContainer, waitForSidebarPdf, watchNodeGone } from "./pin-reveal.js";
@@ -1040,6 +1041,7 @@ function buildBoardView(onFail, {
   onTableShown = null,
   onFirstPaint = null,
   onSettled = null,
+  sidebarDrag = null,
   createImageBitmap: createBitmap = null,
 } = {}) {
   const doc = globalThis.document;
@@ -12200,7 +12202,15 @@ function buildBoardView(onFail, {
       return;
     }
     const resolveUid = (u) => (host?.cardStringForUid ? host.cardStringForUid(u) : `((${u}))`);
-    const list = parseDropPayload(event.dataTransfer, { resolveUid, graph: host?.graph || "", office: Boolean(anydocHost) });
+    const knownBlock = typeof host?.blockString === "function" ? (u) => host.blockString(u) != null : null;
+    const selection = sidebarDrag?.consume?.(event.dataTransfer) || selectionFromDocument(doc, { known: knownBlock });
+    const list = parseDropPayload(event.dataTransfer, {
+      resolveUid,
+      graph: host?.graph || "",
+      office: Boolean(anydocHost),
+      selection,
+      altKey: Boolean(event.altKey),
+    });
     if (!list.length) return;
     if (list.every((row) => row.office)) {
       list.forEach((row, index) => runOffice(row.office, { x: p.x, y: p.y + index * 184 }));
@@ -12249,12 +12259,14 @@ function buildBoardView(onFail, {
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
     const fromReader = Boolean(doc.activeElement?.closest?.(".pxd-read"));
     const made = session.addRefCards?.(planned);
-    const same = planned.length === list.length && planned.every((row, i) => row.string === list[i].string);
+    const fromSelection = list.length === 1 && list[0].fromSelection === true;
+    const same = !fromSelection && planned.length === list.length && planned.every((row, i) => row.string === list[i].string);
     const offer = same ? dropNamespace(list.map((x) => x.string)) : null;
     Promise.resolve(made).then((uids) => {
       if (Array.isArray(uids) && uids.length) {
         ctl.select(uids);
         if (fromReader) focusBoardAfterInsert();
+        if (fromSelection && !disposed) toast("Added linked card", true);
       }
       if (!offer || !Array.isArray(uids) || disposed) return;
       const mine = offer.indexes.map((i) => uids[i]).filter(Boolean);

@@ -17,6 +17,7 @@ export function cleanText(s) {
   return String(s)
     .replace(/\{\{[^}]*\}\}/g, "")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\(\(\([\w-]+\)\)\)/g, "$1")
     .replace(/\[([^\]]*)\]\(([^)]*)\)/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\^\^([^^]+)\^\^/g, "$1")

@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.47.0 — 2026-12-06
+
+Adds drag-to-board extraction for highlighted text from Roam's right sidebar and outline, and stops card editing on inline big boards from fighting Roam Caret.
+
+- **Drag highlighted text from Roam's sidebar or outline onto the board.** Highlight any passage inside a Roam block (rendered view or editing `<textarea>`, single block or across multiple blocks) and drag it onto a Plexus canvas to create a card holding only what you highlighted with a native Roam block alias back to the source (`<text> [*](((uid)))`, or `[1] [2] …` across multiple blocks). Hold `Option`/`Alt` on drop to wrap clean single-block selections as a full Roam block alias (`[<text>](((uid)))`), with automatic fallback if brackets or markup would break Roam's parser. Preserves links inside highlighted sentences, leaves bullet drags unchanged, and shows an undoable toast.
+- **Steady Roam Caret while editing on inline big boards.** The big-board hit shield (`div.pxd-hit-shield`) now stays down whenever a card, edge label, section title, or any text input inside the board is focused, and drops immediately when entering edit mode — preventing `elementFromPoint` occlusion that caused Roam Caret (`Roam-cursor-smith`) to flash back to the browser's native caret on pointer movement.
+- **Block alias navigation and clean plain-text titles.** Clicking a Roam block alias (`.rm-alias--block[data-link-uid]`) on a resting card now opens the referenced block (`openBlock`, or `Shift`-click for a sidebar block window) instead of treating it as a page, and `plainText` / `cleanText` strip `[label](((uid)))` aliases cleanly without trailing `))`.
+
 ## 3.46.0 — 2026-12-05
 
 Adds Noteey-style bullet tear-off dragging and Heptabase-style passage highlighting & card-to-card extraction with full `roam-extension-color-highlighter` syntax compatibility.

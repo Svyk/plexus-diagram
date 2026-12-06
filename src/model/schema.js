@@ -448,6 +448,7 @@ export function plainText(s, max = 200) {
   }
   let t = raw;
   t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  t = t.replace(/\[([^[\]]*)\]\(\(\([\w-]+\)\)\)/g, "$1");
   t = t.replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1");
   t = t.replace(/\(\([\w-]+\)\)/g, "");
   t = t.replace(/\{\{[^}]*\}\}/g, "");

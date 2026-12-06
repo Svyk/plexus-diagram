@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { buildBoard, worldRects } from "../src/model/board.js";
 import { SELECTION_MIME, formatSelectionCard, parseDropPayload, selectionDropEntry } from "../src/model/drop.js";
+import { plainText } from "../src/model/schema.js";
+import { cleanText } from "../src/model/semantic.js";
+import { mountBoardView } from "../src/view/board-view.js";
 import { blockUidForNode, createSidebarDrag, selectionFromDocument } from "../src/view/sidebar-drag.js";
+import { createDomStub } from "./fixtures/dom-stub.js";
 
 // Minimal DOM: elements with tag, id, classes, attributes, children; closest / querySelectorAll
 // understand compound selectors made of tag, .class, [attr] and [attr^='prefix'], comma lists.
@@ -414,4 +419,132 @@ test("drag: end to end through parseDropPayload with the in-memory capture", () 
   const drop = dataTransfer({ "text/plain": "Use [[Tri-O]] at 70%" });
   const selection = drag.consume(drop);
   assert.deepEqual(parseDropPayload(drop, { resolveUid, selection }), [{ string: "Use [[Tri-O]] at 70% [*](((Lt0J2BE8_)))", fromSelection: true, sourceUids: ["Lt0J2BE8_"] }]);
+});
+
+test("selection: a focused textarea elsewhere does not hijack a rendered sidebar selection drag", () => {
+  const other = el("textarea", { id: "block-input-main-body-outline-p-other1111", value: "stale textarea selection" });
+  other.selectionStart = 0;
+  other.selectionEnd = 14;
+  const side = sidebarBlock("sideUID01", "fresh sidebar highlight");
+  const doc = fakeDoc({ text: "fresh sidebar highlight", range: fakeRange({ start: side.text, end: side.text, common: side.text }), activeElement: other });
+  assert.deepEqual(selectionFromDocument(doc, { target: side.text }), {
+    text: "fresh sidebar highlight",
+    sourceUids: ["sideUID01"],
+    sourceBlockUid: "sideUID01",
+  });
+});
+
+test("selection: dragging an unselected link elsewhere while stale text stays selected is ignored", () => {
+  const side = sidebarBlock("sideUID01", "old highlighted passage");
+  const link = el("a", { attrs: { href: "https://example.com" } });
+  const doc = {
+    activeElement: null,
+    getSelection: () => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "old highlighted passage",
+      getRangeAt: () => fakeRange({ start: side.text, end: side.text, common: side.text }),
+      containsNode: (node) => node === side.text,
+    }),
+  };
+  assert.equal(selectionFromDocument(doc, { target: link }), null);
+  assert.deepEqual(selectionFromDocument(doc, { target: side.text }), {
+    text: "old highlighted passage",
+    sourceUids: ["sideUID01"],
+    sourceBlockUid: "sideUID01",
+  });
+});
+
+test("board-view integration: dragging highlighted sidebar text onto the canvas spawns a linked card", async () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  stub.localStorage.setItem("plexus-diagram:vp:Svy:board0001", JSON.stringify({ x: 0, y: 0, zoom: 1 }));
+  const board = buildBoard({
+    ":block/uid": "board0001",
+    ":block/string": "{{[[diagram]]:Test}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [],
+  });
+  const calls = [];
+  const session = {
+    uid: board.uid,
+    board,
+    rects: worldRects(board),
+    links: [],
+    coveredEdges: new Set(),
+    busy: false,
+    on: () => () => {},
+    release() {},
+    setLinkMode() {},
+    addRefCards(list) { calls.push(list); return Promise.resolve(["cardNEW01"]); },
+  };
+  const host = {
+    graph: "Svy",
+    renderString() {}, renderBlock() {}, renderPage() {}, unmount() {},
+    pagePreview: () => null, pullTree: () => [], blockString: () => null, pageUid: () => null,
+    openBlock() {}, openInSidebar() {}, searchPages: () => [], searchBlocks: () => [], related: () => [],
+    cardStringForUid: resolveUid,
+  };
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const sidebarDrag = createSidebarDrag({ doc: stub.document, host });
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "3.47.0", sidebarDrag });
+  try {
+    // Build a Roam #right-sidebar block outside .pxd-root
+    const sidebar = stub.document.createElement("div");
+    sidebar.setAttribute("id", "right-sidebar");
+    const container = stub.document.createElement("div");
+    container.className = "roam-block-container";
+    container.setAttribute("data-block-uid", "Lt0J2BE8_");
+    const input = stub.document.createElement("div");
+    input.className = "rm-block__input roam-block";
+    input.setAttribute("id", "block-input-sidebar-outline-12-02-2024-Lt0J2BE8_");
+    const span = stub.document.createElement("span");
+    span.textContent = "Weak peracetic acid inactivates Cronobacter";
+    input.append(span);
+    container.append(input);
+    sidebar.append(container);
+    stub.document.body.append(sidebar);
+
+    let selText = "peracetic acid inactivates Cronobacter";
+    let collapsed = false;
+    stub.document.getSelection = () => ({
+      isCollapsed: collapsed,
+      rangeCount: collapsed ? 0 : 1,
+      toString: () => (collapsed ? "" : selText),
+      getRangeAt: () => ({ startContainer: span, endContainer: span, commonAncestorContainer: span }),
+      containsNode: (n) => !collapsed && n === span,
+    });
+
+    // Default drop: Roam Text + Alias (`text [*](((uid)))`), simulating Chromium refusing setData AND selection clearing before drop.
+    const startDt = dataTransfer({}, { setThrows: true });
+    stub.dispatch(span, "dragstart", { dataTransfer: startDt });
+    collapsed = true;
+    const dropDt = dataTransfer({ "text/plain": selText });
+    stub.dispatch(view.root, "drop", { clientX: 400, clientY: 300, dataTransfer: dropDt });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0].string, "peracetic acid inactivates Cronobacter [*](((Lt0J2BE8_)))");
+    assert.ok(view.root.querySelector(".pxd-toast")?.textContent?.includes("Added linked card"));
+
+    // Option/Alt drop: Roam full block alias (`[text](((uid)))`).
+    collapsed = false;
+    selText = "peracetic acid";
+    stub.dispatch(span, "dragstart", { dataTransfer: dataTransfer({}, { setThrows: true }) });
+    stub.dispatch(view.root, "drop", { clientX: 420, clientY: 320, altKey: true, dataTransfer: dataTransfer({ "text/plain": selText }) });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1][0].string, "[peracetic acid](((Lt0J2BE8_)))");
+  } finally {
+    sidebarDrag.dispose();
+    view.dispose();
+    restore();
+  }
+});
+
+test("plainText and cleanText strip Roam block aliases without leaving trailing parens", () => {
+  assert.equal(plainText("[Peracetic acid](((eXjCJP0a4)))"), "Peracetic acid");
+  assert.equal(plainText("Inactivates spores [*](((eXjCJP0a4)))"), "Inactivates spores *");
+  assert.equal(cleanText("[Peracetic acid](((eXjCJP0a4)))"), "Peracetic acid");
+  assert.equal(cleanText("Inactivates spores [*](((eXjCJP0a4)))"), "Inactivates spores *");
 });

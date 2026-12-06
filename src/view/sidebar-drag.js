@@ -41,11 +41,20 @@ function textFieldSelection(el, known) {
 }
 
 export function selectionFromDocument(doc, { target = null, known = null } = {}) {
-  const field = textFieldSelection(elemOf(target), known) || textFieldSelection(doc?.activeElement, known);
+  const targetEl = elemOf(target);
+  const active = doc?.activeElement || null;
+  const activeOwnsTarget = Boolean(active && (!targetEl || targetEl === active || active.contains?.(targetEl)));
+  const field = textFieldSelection(targetEl, known) || (activeOwnsTarget ? textFieldSelection(active, known) : null);
   if (field) return field;
   let sel = null;
   try { sel = doc?.getSelection?.() || null; } catch { sel = null; }
   if (!sel || sel.isCollapsed || !(sel.rangeCount > 0)) return null;
+  // Dragging an unselected link/node while stale text sits highlighted elsewhere must not hijack that drag.
+  if (target && typeof sel.containsNode === "function") {
+    let insideSel = true;
+    try { insideSel = sel.containsNode(target, true); } catch { insideSel = true; }
+    if (!insideSel) return null;
+  }
   const rawText = String(sel.toString() || "");
   if (!rawText.trim()) return null;
   let range = null;

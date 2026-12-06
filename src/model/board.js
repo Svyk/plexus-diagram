@@ -459,51 +459,110 @@ export const STICKY_HEADER_H = 28;
 
 // The item a connection should attach to. A section-note sticks to its section. Anything inside a
 // collapsed section sticks to the outermost collapsed section. A visible item sticks to itself.
-// WS6: edgeAnchor ran this walk for both ends of every edge each render (118 ms self time in a stress-board zoom-btn
-// run). With no collapsed section there is nothing to fold into, so the walk is skipped. hasCollapsedSection keeps the
-// board's section objects per items Map and reads their `collapsed` each call, so a section folded in place counts.
+// WS6 skipped the parent walk when no section is collapsed. WS10: a board with a collapsed section (the stress board
+// has some) still walked for both ends of every edge each render (anchorUid + edgeAnchor 493 ms self time in a
+// zoom-btn run). The anchors are now worked out once per items Map and fold state, in one memoized pass, and a call is
+// a Map read.
 export function anchorUid(board, uid) {
   const start = board?.items.get(uid);
   if (!start) return uid;
-  let cur = uid;
-  if (start.type === "text" && start.look === "section-note") {
-    const parent = board.items.get(start.parentUid);
-    if (parent?.type === "section") cur = parent.uid;
+  const memo = sectionMemoOf(board);
+  if (!memo.anyCollapsed) {
+    if (start.type === "text" && start.look === "section-note") {
+      const parent = board.items.get(start.parentUid);
+      if (parent?.type === "section") return parent.uid;
+    }
+    return uid;
   }
-  if (!hasCollapsedSection(board)) return cur;
-  let collapsed = null;
-  let walk = cur;
-  while (walk && walk !== board.uid) {
-    const item = board.items.get(walk);
-    if (!item) break;
-    if (item.type === "section" && item.collapsed) collapsed = item.uid;
-    walk = item.parentUid;
-  }
-  return collapsed || cur;
+  if (!memo.anchors || memo.boardUid !== board.uid || memo.seen.get(uid) !== start) buildAnchors(board, memo);
+  return memo.anchors.get(uid) ?? uid;
 }
 
-// The section items of a board's items Map, listed once per Map and size. A section object replaced in the Map, or a
-// Map that grew or shrank, lists them again; `collapsed` is read live, so folding one in place is seen at once.
+// Per items Map: its section items (listed again when the Map grows or shrinks or a section object is replaced), their
+// `collapsed` flags as last read, and the anchors worked out under those flags. Every call reads each section's
+// `collapsed`, so a section folded or unfolded in place drops the anchors. Keyed by the Map, so a board copy that
+// shares it (`{ ...board }`) reuses the list instead of scanning every item again.
 const sectionMemo = new WeakMap();
 
-function sectionsOf(board) {
+function sectionMemoOf(board) {
   const items = board.items;
-  let memo = sectionMemo.get(board);
-  if (memo && memo.items === items && memo.size === items.size && memo.sections.every((s) => items.get(s.uid) === s && s.type === "section")) {
-    return memo.sections;
+  let memo = sectionMemo.get(items);
+  if (memo && memo.size === items.size) {
+    const { sections, flags } = memo;
+    let same = true;
+    for (let i = 0; i < sections.length; i += 1) {
+      const s = sections[i];
+      if (items.get(s.uid) !== s || s.type !== "section") { same = false; break; }
+    }
+    if (same) {
+      let changed = false;
+      let any = false;
+      for (let i = 0; i < sections.length; i += 1) {
+        const c = sections[i].collapsed ? 1 : 0;
+        if (c !== flags[i]) { flags[i] = c; changed = true; }
+        if (c) any = true;
+      }
+      if (changed) { memo.anyCollapsed = any; memo.anchors = null; memo.seen = null; }
+      return memo;
+    }
   }
   const sections = [];
   for (const item of items.values()) if (item?.type === "section") sections.push(item);
-  memo = { items, size: items.size, sections };
-  sectionMemo.set(board, memo);
-  return sections;
+  const flags = new Uint8Array(sections.length);
+  let any = false;
+  for (let i = 0; i < sections.length; i += 1) if (sections[i].collapsed) { flags[i] = 1; any = true; }
+  memo = { size: items.size, sections, flags, anyCollapsed: any, boardUid: null, anchors: null, seen: null };
+  sectionMemo.set(items, memo);
+  return memo;
+}
+
+// One pass over the items: uid -> anchor for every item whose anchor is not itself, and uid -> item as read (a call
+// whose item was replaced in the Map builds again). The outermost collapsed section at or above each uid is memoized,
+// so the pass is O(items) whatever the nesting.
+function buildAnchors(board, memo) {
+  const items = board.items;
+  const outer = new Map(); // uid -> outermost collapsed section at or above it, "" for none
+  const foldOf = (from) => {
+    const path = [];
+    let walk = from;
+    let above = "";
+    while (walk && walk !== board.uid) {
+      const known = outer.get(walk);
+      if (known !== undefined) { above = known; break; }
+      const item = items.get(walk);
+      if (!item) break;
+      path.push(item);
+      walk = item.parentUid;
+      if (path.length > items.size) break;
+    }
+    for (let i = path.length - 1; i >= 0; i -= 1) {
+      const item = path[i];
+      if (!above && item.type === "section" && item.collapsed) above = item.uid;
+      outer.set(item.uid, above);
+    }
+    return above;
+  };
+  const anchors = new Map();
+  const seen = new Map();
+  for (const [uid, item] of items) {
+    seen.set(uid, item);
+    if (!item) continue;
+    let cur = uid;
+    if (item.type === "text" && item.look === "section-note") {
+      const parent = items.get(item.parentUid);
+      if (parent?.type === "section") cur = parent.uid;
+    }
+    const anchor = foldOf(cur) || cur;
+    if (anchor !== uid) anchors.set(uid, anchor);
+  }
+  memo.boardUid = board.uid;
+  memo.anchors = anchors;
+  memo.seen = seen;
 }
 
 export function hasCollapsedSection(board) {
   if (!board?.items) return false;
-  const sections = sectionsOf(board);
-  for (let i = 0; i < sections.length; i += 1) if (sections[i].collapsed) return true;
-  return false;
+  return sectionMemoOf(board).anyCollapsed;
 }
 
 // First direct text child whose look is section-note. That block is the section's description line.

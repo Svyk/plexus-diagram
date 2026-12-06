@@ -1882,6 +1882,16 @@ function buildBoardView(onFail, {
   let coverPaintAt = 0;
   let coverWarmWait = null;
   let readingCard = "";
+  // WS10: the items Map whose PDF titles a reading change last read (big boards read them once per Map).
+  let readingTitlesFor = null;
+  // WS10: past 400 items a PDF-only change (title, reading card, cover) repaints only the PDF cards, in budgeted parts.
+  const bigPdfRepaint = () => (board()?.items?.size || 0) > 400 && notedSpeedFlags().bgBudget !== false;
+  // repaintPdfTitlesSoon is defined further down; a call before that (none expected) repaints every shell.
+  const pdfTitlesSoon = () => {
+    try { repaintPdfTitlesSoon(); } catch {
+      try { itemsR?.repaintStyles?.(); } catch { /* paint */ }
+    }
+  };
   const coverFaces = new Map();
   const coverGen = new Map();
   const flashedMarks = [];
@@ -2364,17 +2374,28 @@ function buildBoardView(onFail, {
     onClose: () => { itemsR?.closeEmbed?.(); },
     onSwitch: (uid) => { itemsR?.openPdf?.(uid); },
     onSnapshot: (liveEl, info) => takeCoverSnapshot(liveEl, info),
+    // WS10: on a big board a reading change repaints the two cards whose reading class flips, not every shell (a
+    // whole-board repaint was 315 ms on the stress board), and the PDF titles are read once per items Map.
     onReadingChange: (uid) => {
       const next = typeof uid === "string" ? uid : "";
       if (next === readingCard) return;
+      const prev = readingCard;
       readingCard = next;
-      if (next && !disposed) {
-        for (const it of board()?.items.values() || []) {
+      const big = bigPdfRepaint();
+      const items = board()?.items;
+      if (next && !disposed && !(big && items && readingTitlesFor === items)) {
+        readingTitlesFor = items || null;
+        for (const it of items?.values() || []) {
           if (it?.kind !== "pdf") continue;
           try { pdfDisplayTitle(it); } catch { /* title */ }
         }
       }
-      if (!disposed) itemsR.repaintStyles({ highlighter: false });
+      if (!disposed) {
+        if (big) {
+          const uids = [prev, next].filter((u) => u && items?.has(u));
+          if (uids.length) { try { itemsR.repaintItems(uids); } catch { /* paint */ } }
+        } else itemsR.repaintStyles({ highlighter: false });
+      }
       if (!disposed) { try { chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.(); } catch { /* chrome */ } }
     },
     onParsedTitle: (url, title, lines) => {
@@ -2382,6 +2403,9 @@ function buildBoardView(onFail, {
       if (Array.isArray(lines)) parsedEvidence.set(url, { pageTitle: title, lines });
       if (parsedTitles.get(url) === title) return;
       parsedTitles.set(url, title);
+      // WS10: a big board repaints the PDF cards in budgeted parts (repaintPdfTitlesSoon, which also refreshes the
+      // switcher) instead of every shell in this task.
+      if (bigPdfRepaint()) { pdfTitlesSoon(); return; }
       try { itemsR?.repaintStyles?.(); } catch { /* paint */ }
       try { readPane?.refreshCards?.(); } catch { /* switcher */ }
     },
@@ -3378,7 +3402,9 @@ function buildBoardView(onFail, {
       // be queued again, or each new blob rebuilds the card and drops the flipper.
       const drawn = Number(result.w) > 0 ? Number(result.w) : 0;
       if (!sharpStore.commit(picked.url, token, { src, w: Math.max(drawn, picked.maxW), h: result.h || 0, failed: false })) return;
-      try { itemsR?.repaintStyles?.(); } catch { /* paint */ }
+      // WS10: a sharp cover only changes PDF cards; a big board repaints those in budgeted parts.
+      if (bigPdfRepaint()) pdfTitlesSoon();
+      else { try { itemsR?.repaintStyles?.(); } catch { /* paint */ } }
       try { syncPdfFlip?.(); } catch { /* flip follows the new paper */ }
       scheduleSharpCovers();
     }).catch(() => {
@@ -3399,7 +3425,9 @@ function buildBoardView(onFail, {
     if (!key) return;
     coverFaces.delete(key);
     coverGen.set(key, (coverGen.get(key) || 0) + 1);
-    if (!disposed) itemsR.repaintStyles();
+    if (disposed) return;
+    if (bigPdfRepaint()) pdfTitlesSoon();
+    else itemsR.repaintStyles();
   };
   // A title-only pass leaves the images alone: merge the new title into the ready face so the cover stays
   // painted (dropCover would show the skeleton until the store read finishes).
@@ -3407,6 +3435,7 @@ function buildBoardView(onFail, {
     const face = coverFaces.get(url);
     if (disposed || !face || face.state !== "ready" || !record) return false;
     coverFaces.set(url, { ...face, ...titleFace(record) });
+    if (bigPdfRepaint()) { pdfTitlesSoon(); return true; }
     itemsR.repaintStyles();
     if (typeof record.pageTitle === "string" && record.pageTitle) {
       try { readPane?.refreshCards?.(); } catch { /* switcher */ }
@@ -4316,7 +4345,9 @@ function buildBoardView(onFail, {
     // A tier held through a big-board gesture flips here, with what the frame-time flip does besides painting.
     if (tier !== was) {
       pdfFlip?.setLod?.(tier);
-      chrome.toolbar.scheduleDock?.();
+      // WS10: the dock only changes on the overview tier (chrome.css hides its buttons there), so a detail/map flip
+      // does not lay it out again.
+      if (was === "overview" || tier === "overview") chrome.toolbar.scheduleDock?.();
       if (was !== "detail" && tier === "detail" && size.width) itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0));
       // C2: the queue that waited on the overview canvas builds the new view first, nearest the centre.
       if (was === "overview" && size.width) itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0), { nearest: true });
@@ -5327,12 +5358,41 @@ function buildBoardView(onFail, {
     const rect = toScreenRect(bounds);
     return { kind: "items", rect, cards: cardsNear(rect, new Set(selection.items)) };
   };
+  // WS10: on a big board a cache miss here was a synchronous host.cardStats inside renderFrame -> showCtx (243 ms when
+  // a new card was selected on the stress board). It now reads in the background and shows the bar again when the
+  // card is still the one selected and has refs. Small boards and bgBudget off keep the synchronous read.
+  const refPending = new Set();
+  const refCountSoon = (item, key) => {
+    if (refPending.has(key)) return;
+    refPending.add(key);
+    const target = badgeTargetOf(item);
+    const uid = item.uid;
+    timers.bgIdle(() => {
+      refPending.delete(key);
+      if (disposed) return;
+      let hit = badgeCache.get(key);
+      if (!hit) {
+        let res;
+        try { res = host.cardStats([target], { boardUid }); } catch { return; }
+        const stats = (res instanceof Map ? res.get(key) : res?.[key]) || { refs: 0, boards: 0, open: 0, done: 0 };
+        hit = { at: Date.now(), stats };
+        badgeCache.set(key, hit);
+      }
+      if (!(Number(hit.stats?.refs) > 0)) return;
+      if (selection.edge || selection.link || selection.items.length !== 1 || selection.items[0] !== uid) return;
+      try { showCtx(); } catch { /* chrome */ }
+    }, "ctx-refs");
+  };
   const refCountOf = (item) => {
     if (!item || item.type !== "card") return 0;
     const key = badgeKeyOf(item);
     const hit = badgeCache.get(key);
     if (hit) return Number(hit.stats?.refs) || 0;
     if (typeof host?.cardStats !== "function") return 0;
+    if ((board()?.items?.size || 0) > 400 && notedSpeedFlags().bgBudget !== false) {
+      refCountSoon(item, key);
+      return 0;
+    }
     let res;
     try { res = host.cardStats([badgeTargetOf(item)], { boardUid }); } catch { return 0; }
     const stats = (res instanceof Map ? res.get(key) : res?.[key]) || { refs: 0, boards: 0, open: 0, done: 0 };
@@ -12794,7 +12854,7 @@ function buildBoardView(onFail, {
         tier = nextTier;
         paintTier();
         pdfFlip?.setLod?.(tier);
-        chrome.toolbar.scheduleDock?.();
+        if (prevTier === "overview" || tier === "overview") chrome.toolbar.scheduleDock?.();
         if (prevTier !== "detail" && tier === "detail" && size.width) itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0));
         if (prevTier === "overview" && size.width) itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0), { nearest: true });
       }

@@ -1374,6 +1374,9 @@ function buildBoardView(onFail, {
   }
   let size = { width: 0, height: 0 };
   let rootRect = { left: 0, top: 0, width: 0, height: 0 };
+  // Screen rects of the visible board chrome (rail, bars, panels) with an approach halo, read at most once per sweep
+  // key or second. A sweep over them drops the hit shield so hover and clicks reach the chrome at once.
+  let chromeZoneCache = null;
   let disposed = false;
   let inputProfile = null;
   let disposing = false;
@@ -1911,6 +1914,7 @@ function buildBoardView(onFail, {
     try { box = viewport.getBoundingClientRect?.(); } catch { box = null; }
     try { bar = root.querySelector?.(".pxd-toolbar")?.getBoundingClientRect?.() || null; } catch { bar = null; }
     rootRect = { left: r.left || 0, top: r.top || 0, width: r.width || 0, height: r.height || 0 };
+    chromeZoneCache = null;
     size = { width: rootRect.width, height: rootRect.height };
     root.classList.toggle("pxd-root--narrow", size.width > 0 && size.width < 560);
     readPane?.layout?.(size.width);
@@ -4166,7 +4170,7 @@ function buildBoardView(onFail, {
   }
   function hideHover() {
     cancelHoverGrace();
-    if (hoverUid) { hoverUid = null; chrome.ctx.hide(); }
+    if (hoverUid) { hoverUid = null; chrome.ctx.hide(); chromeZoneCache = null; }
   }
   const markViewport = () => { dirty.viewport = true; schedule(); };
   const markAll = () => { dirty.all = true; dirty.structural = true; schedule(); };
@@ -11209,6 +11213,30 @@ function buildBoardView(onFail, {
     if (event.target?.closest?.(tablePressSkip)) return;
     event.preventDefault();
   };
+  // A press that only ends an edit (editing card A, the press lands on card B or the canvas) owns its click: a
+  // [[link]] under it must not navigate off the board on the pointerup or the click that follows.
+  let editExitHold = 0;
+  const holdEditExitClick = () => {
+    const token = ++editExitHold;
+    suppressClick = true;
+    const release = () => { if (token === editExitHold) suppressClick = false; };
+    const onUp = () => {
+      doc.removeEventListener?.("pointerup", onUp, true);
+      doc.removeEventListener?.("pointercancel", onUp, true);
+      timers.later(release, 0);
+    };
+    doc.addEventListener?.("pointerup", onUp, true);
+    doc.addEventListener?.("pointercancel", onUp, true);
+    // A pointerup that never arrives must not leave every later click swallowed; a press still held keeps it.
+    const fallback = () => {
+      if (token !== editExitHold || disposed) return;
+      if (ctl.isGesturing()) { timers.later(fallback, 1000); return; }
+      doc.removeEventListener?.("pointerup", onUp, true);
+      doc.removeEventListener?.("pointercancel", onUp, true);
+      release();
+    };
+    timers.later(fallback, 1000);
+  };
   let onBoardPointerDown;
   listen(root, "pointerdown", onBoardPointerDown = (event) => {
     lastPointerTarget = event.target || null;
@@ -11232,6 +11260,7 @@ function buildBoardView(onFail, {
     const ev = normalize(event, "pointerdown");
     const editingUid = itemsR.editingUid();
     const native = nativeClickKind(event.target);
+    if (editingUid && !(ev.target.kind === "item" && ev.target.uid === editingUid) && native !== "image") holdEditExitClick();
     // Keep Roam's block handlers out of the overlay. Cancelling pointerdown also suppresses the compat
     // mousedown that Roam's page refs navigate on, so a drag that starts on a [[link]] moves the card.
     // An image must keep its click so Roam can open the viewer. A ref is opened from pointerup.
@@ -11443,6 +11472,8 @@ function buildBoardView(onFail, {
   let stealPinPress = () => false;
   stealPinPress = (event) => {
     if (event.button != null && event.button !== 0) return false;
+    // While a card is being edited, a press on a pin elsewhere only ends the edit (onBoardPointerDown holds its click).
+    if (itemsR.editingUid?.()) return false;
     const block = event.target?.closest?.(".rm-block-ref[data-uid]");
     if (!block || !event.target?.closest?.(".pxd-item") || event.target?.closest?.(".pxd-item--editing")) return false;
     const uid = block.getAttribute?.("data-uid") || "";
@@ -11613,6 +11644,7 @@ function buildBoardView(onFail, {
       return { kind: "items", rect, cards: cardsNear(rect, new Set([it.uid])) };
     };
     chrome.ctx.show(it.kind === "board" ? "board" : "card", cardModel(it), anchor);
+    chromeZoneCache = null;
   };
   const showHover = (uid) => {
     if (gesturing || itemsR.isEditing()) { cancelHoverGrace(); hoverUid = null; return; }
@@ -11638,18 +11670,55 @@ function buildBoardView(onFail, {
     if (!it) { if (hoverUid) { hoverUid = null; chrome.ctx.hide(); } return; }
     openHover(it);
   };
+  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-fstabs";
+  const CHROME_ZONE_STALE_MS = 1000;
+  const chromeZones = () => {
+    const now = perfNow();
+    if (chromeZoneCache && chromeZoneCache.key === sweepKey && now - chromeZoneCache.at < CHROME_ZONE_STALE_MS) return chromeZoneCache.zones;
+    const zones = [];
+    let nodes = [];
+    try { nodes = root.querySelectorAll?.(CHROME_ZONES) || []; } catch { nodes = []; }
+    const rootRight = (rootRect.left || 0) + (rootRect.width || 0);
+    for (const node of nodes) {
+      let r = null;
+      try { r = node.getBoundingClientRect?.(); } catch { r = null; }
+      if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+      const right = r.right ?? r.left + r.width;
+      const bottom = r.bottom ?? r.top + r.height;
+      // The rail's halo runs to the board's right edge: the pointer slammed right never raises the shield.
+      if (node.classList?.contains("pxd-rail")) zones.push({ left: r.left - 14, top: r.top - 8, right: Math.max(right, rootRight) + 8, bottom: bottom + 8 });
+      else zones.push({ left: r.left - 6, top: r.top - 6, right: right + 6, bottom: bottom + 6 });
+    }
+    chromeZoneCache = { key: sweepKey, at: now, zones };
+    return zones;
+  };
+  const pointInChrome = (x, y) => {
+    for (const z of chromeZones()) {
+      if (x >= z.left && x <= z.right && y >= z.top && y <= z.bottom) return true;
+    }
+    return false;
+  };
+  const dropSweepShield = () => {
+    if (sweepRest) { sweepRest(); sweepRest = null; }
+    try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+    hitShield.drop();
+  };
   const sweepMove = (event) => {
+    const b = board();
+    const itemCount = b?.items?.size || 0;
+    const key = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
+    if (sweepKey !== key) { sweepKey = key; sweepRects = null; }
+    // Onto the rail or other chrome (or its approach halo): the shield must not sit over it.
+    if (pointInChrome(event.clientX || 0, event.clientY || 0)) {
+      dropSweepShield();
+      itemsR.setHover(null);
+      return false;
+    }
     let big = false;
     try { big = notedSpeedFlags().hitShield !== false && Boolean(itemsR.isBig?.()); } catch { big = false; }
     if (big) hitShield.raise();
     try { sharedBgBudget().hold(sweepHoldKey, true); } catch { /* budget */ }
-    const b = board();
-    const itemCount = b?.items?.size || 0;
-    const key = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
-    if (!sweepRects || sweepKey !== key) {
-      sweepKey = key;
-      sweepRects = paintRects();
-    }
+    if (!sweepRects) sweepRects = paintRects();
     const screen = { x: (event.clientX || 0) - (rootRect.left || 0), y: (event.clientY || 0) - (rootRect.top || 0) };
     const hit = b ? hitTest(b, screenToWorld(vp, screen), sweepRects) : null;
     const item = hit?.part === "body" ? b.items.get(hit.uid) : null;
@@ -11666,11 +11735,11 @@ function buildBoardView(onFail, {
       if (nextLift !== liftHoverUid) { liftHoverUid = nextLift; scheduleLift(); }
       showHover(uid);
     }, HOVER_REST_MS);
+    return true;
   };
   sweepPointer = (event) => {
     if (!gestureJobsOn() || event?.buttons) return false;
-    sweepMove(event);
-    return true;
+    return sweepMove(event);
   };
   listen(root, "pointermove", (event) => {
     tablePointer = inRoamTable(event.target) ? event.target : null;
@@ -11678,6 +11747,8 @@ function buildBoardView(onFail, {
     lastPointerTarget = event.target || null;
     if (gesturing) markGestureShells();
     if (event.target?.closest?.(".pxd-chrome")) {
+      // A shield left up from a sweep never stays over chrome the pointer reached.
+      if (hitShield.isUp() || sweepRest) dropSweepShield();
       // The bar, its bridge and its popovers count as the card: hovering them keeps the toolbar.
       if (hoverPending && event.target.closest(".pxd-ctx")) cancelHoverGrace();
       return;

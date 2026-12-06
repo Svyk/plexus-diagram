@@ -5,6 +5,9 @@
 // after it is tested first. A fixed layer at the top is hit first: 0.1 ms. Nothing renders in it.
 export const SHIELD_CLASS = "pxd-hit-shield";
 const SAFETY_MS = 1500;
+const CLICK_WAIT_MS = 600;
+const CLICK_SLOP = 12;
+const CHROME_CONTROL = ".pxd-chrome button, .pxd-chrome a, .pxd-chrome [role='button']";
 
 export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled = () => true, later } = {}) {
   let el = null;
@@ -51,6 +54,44 @@ export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled 
     try { el?.remove?.(); } catch { /* gone */ }
   };
 
+  const armChromeClick = (control, down) => {
+    let clicked = false;
+    let timer = null;
+    const onClick = () => { clicked = true; };
+    const cleanup = () => {
+      try { control.removeEventListener?.("click", onClick, { capture: true }); } catch { /* gone */ }
+      try { doc.removeEventListener?.("pointerup", onUp, true); } catch { /* gone */ }
+      stopTimer();
+    };
+    const after = (fn, ms) => (typeof later === "function" ? later(fn, ms) : setTimeout(fn, ms));
+    const stopTimer = () => {
+      if (typeof timer === "function") { try { timer(); } catch { /* cleared */ } }
+      else if (timer != null) clearTimeout(timer);
+      timer = null;
+    };
+    // Released on the control (or within a small slop of the press): click it after the release's own click had
+    // its turn, so a browser that does deliver the native click to the control is not clicked twice.
+    const onUp = (release) => {
+      try { doc.removeEventListener?.("pointerup", onUp, true); } catch { /* gone */ }
+      stopTimer();
+      if (clicked || control.isConnected === false) { cleanup(); return; }
+      let under = null;
+      try { under = doc.elementFromPoint?.(release?.clientX, release?.clientY) || null; } catch { under = null; }
+      const inside = Boolean(under) && (under === control || Boolean(control.contains?.(under)));
+      const near = Math.hypot((release?.clientX || 0) - (down?.clientX || 0), (release?.clientY || 0) - (down?.clientY || 0)) <= CLICK_SLOP;
+      if (!inside && !near) { cleanup(); return; }
+      timer = after(() => {
+        timer = null;
+        const skip = clicked || control.isConnected === false;
+        cleanup();
+        if (!skip) { try { control.click?.(); } catch { /* the control's own handler failed */ } }
+      }, 0);
+    };
+    control.addEventListener?.("click", onClick, { capture: true, once: true });
+    doc.addEventListener?.("pointerup", onUp, true);
+    timer = after(cleanup, CLICK_WAIT_MS);
+  };
+
   const build = () => {
     el = doc.createElement("div");
     el.className = SHIELD_CLASS;
@@ -81,6 +122,11 @@ export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled 
       try { target = doc.elementFromPoint(event.clientX, event.clientY); } catch { target = null; }
       if (!target) return;
       try { onPress?.(target, event); } catch { /* the press is lost, as without the shield it would not be */ }
+      // The real pointerdown went to the shield, now removed, so the browser sends the click to a common ancestor,
+      // never to the button under it. Chrome buttons act on click: deliver it on release, once.
+      let control = null;
+      try { control = target.closest?.(CHROME_CONTROL) || (target.closest?.(".pxd-chrome") ? target : null); } catch { control = null; }
+      if (control) armChromeClick(control, event);
     });
     el.addEventListener("contextmenu", () => drop());
   };

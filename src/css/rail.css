@@ -54,6 +54,26 @@
   white-space: nowrap;
 }
 
+/* Hover answers on the first move over a rail control: no transition, no wait for the tooltip. */
+.pxd-root .pxd-rail__btn:hover,
+.pxd-root .pxd-rail .pxd-rail__zoom:hover,
+.pxd-root .pxd-rail .pxd-rail__badge:hover {
+  border-color: var(--pxd-border-strong);
+  background: var(--pxd-hover, rgba(127, 127, 127, 0.14));
+  background: color-mix(in srgb, var(--pxd-text) 10%, transparent);
+  color: var(--pxd-text);
+  cursor: pointer;
+  transition: none;
+}
+
+.pxd-root .pxd-rail__btn:active,
+.pxd-root .pxd-rail .pxd-rail__zoom:active,
+.pxd-root .pxd-rail .pxd-rail__badge:active {
+  background: var(--pxd-hover, rgba(127, 127, 127, 0.22));
+  background: color-mix(in srgb, var(--pxd-text) 18%, transparent);
+  transition: none;
+}
+
 .pxd-root .pxd-legend {
   position: absolute;
   top: 8px;

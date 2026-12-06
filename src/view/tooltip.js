@@ -8,6 +8,8 @@ const GAP = 8;
 const MARGIN = 4;
 const DELAYS = { instant: 0, "350 ms": 350, "800 ms": 800 };
 const ID = "pxd-tooltip";
+// Gliding between neighbouring controls crosses the gap between them; the next one shows at once within this window.
+const WARM_MS = 250;
 
 export function tooltipDelay(value) {
   return Object.hasOwn(DELAYS, value) ? DELAYS[value] : DELAYS["350 ms"];
@@ -70,6 +72,7 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
   let current = null; // the control the visible tooltip describes
   let pending = null; // { target, cancel }
   let dismiss = [];
+  let warmUntil = 0;
 
   const enabled = () => read("tooltips") !== false;
   const delay = () => tooltipDelay(read("tooltip-delay"));
@@ -128,6 +131,7 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
   };
 
   const hide = () => {
+    warmUntil = 0;
     pending?.cancel?.();
     pending = null;
     for (const off of dismiss.splice(0)) off();
@@ -175,7 +179,7 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
       if (info) target.title = info.key ? `${info.name} (${[].concat(info.key).join(" ")}). ${info.desc}` : `${info.name}. ${info.desc}`;
       return;
     }
-    const wait = current ? 0 : delay();
+    const wait = (current || Date.now() < warmUntil) ? 0 : delay();
     if (wait <= 0) { show(target); return; }
     const cancel = timers?.later ? timers.later(() => show(target), wait) : (() => { const t = setTimeout(() => show(target), wait); return () => clearTimeout(t); })();
     pending = { target, cancel };
@@ -193,7 +197,7 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     const to = event.relatedTarget;
     if (to && from.contains?.(to)) return;
     if (pending?.target === from) { pending.cancel?.(); pending = null; }
-    if (current === from) hide();
+    if (current === from) { hide(); warmUntil = Date.now() + WARM_MS; }
   });
   on(root, "focusin", (event) => {
     const target = closest(event.target);

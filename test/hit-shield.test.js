@@ -107,3 +107,107 @@ test("a move with a button held (a drag) keeps the shield up; a plain move still
   shield.element().fire("pointermove", { buttons: 0 });
   assert.equal(shield.isUp(), false, "a hover move drops it");
 });
+
+// Rail clicks (2026-12-05): the real pointerdown lands on the shield, which the press removes, so the browser never
+// sends the click to the chrome button under it. The shield delivers that click on release, once.
+const chromeSetup = () => {
+  const s = setup();
+  const docListeners = new Map();
+  s.doc.addEventListener = (type, fn) => { if (!docListeners.has(type)) docListeners.set(type, new Set()); docListeners.get(type).add(fn); };
+  s.doc.removeEventListener = (type, fn) => { docListeners.get(type)?.delete(fn); };
+  s.docFire = (type, event) => { for (const fn of [...(docListeners.get(type) || [])]) fn(event); };
+  s.docCount = (type) => docListeners.get(type)?.size || 0;
+  const mkNode = (cls, parent, tag = "div") => {
+    const own = new Map();
+    const node = {
+      tagName: tag.toUpperCase(), cls, parent, isConnected: true, clicks: 0,
+      matches(sel) {
+        return sel.split(",").some((part) => {
+          const p = part.trim();
+          if (p === ".pxd-chrome") return cls.split(" ").includes("pxd-chrome");
+          if (p.startsWith(".pxd-chrome ")) {
+            const leaf = p.slice(".pxd-chrome ".length);
+            let inChrome = false;
+            for (let a = parent; a; a = a.parent) if (a.cls?.split(" ").includes("pxd-chrome")) inChrome = true;
+            if (!inChrome) return false;
+            if (leaf === "button") return tag === "button";
+            if (leaf === "a") return tag === "a";
+            return false;
+          }
+          return false;
+        });
+      },
+      closest(sel) { for (let n = node; n; n = n.parent) if (n.matches?.(sel)) return n; return null; },
+      contains(other) { for (let n = other; n; n = n.parent) if (n === node) return true; return false; },
+      addEventListener(type, fn) { if (!own.has(type)) own.set(type, new Set()); own.get(type).add(fn); },
+      removeEventListener(type, fn) { own.get(type)?.delete(fn); },
+      listenerCount: (type) => own.get(type)?.size || 0,
+      fireClick() { for (const fn of [...(own.get("click") || [])]) fn({ type: "click" }); },
+      click() { node.clicks += 1; node.fireClick(); },
+    };
+    return node;
+  };
+  const rail = mkNode("pxd-rail pxd-chrome", null);
+  const btn = mkNode("pxd-rail__btn", rail, "button");
+  const icon = mkNode("pxd-icon", btn, "svg");
+  const canvas = mkNode("pxd-viewport", null);
+  return { ...s, rail, btn, icon, canvas };
+};
+
+test("a chrome button pressed through the shield is clicked once on release", () => {
+  const s = chromeSetup();
+  const pressed = [];
+  const shield = createHitShield({ doc: s.doc, root: s.root, later: s.later, onPress: (t) => pressed.push(t) });
+  s.doc.elementFromPoint = () => s.icon;
+  shield.raise();
+  shield.element().fire("pointerdown", { clientX: 1360, clientY: 30 });
+  assert.equal(shield.isUp(), false);
+  assert.deepEqual(pressed, [s.icon], "the press still reaches the element under the shield");
+  assert.equal(s.btn.clicks, 0, "no click before the release");
+  s.docFire("pointerup", { clientX: 1361, clientY: 31 });
+  assert.equal(s.btn.clicks, 0, "the click waits for the release's own click to have its turn");
+  for (const t of s.timers.filter((x) => x.live)) { t.live = false; t.fn(); }
+  assert.equal(s.btn.clicks, 1);
+  assert.equal(s.docCount("pointerup"), 0, "the release listener is gone");
+  assert.equal(s.btn.listenerCount("click"), 0, "the click probe is gone");
+  s.docFire("pointerup", { clientX: 1361, clientY: 31 });
+  for (const t of s.timers.filter((x) => x.live)) { t.live = false; t.fn(); }
+  assert.equal(s.btn.clicks, 1, "a later release clicks nothing");
+});
+
+test("a native click that does reach the chrome button is not doubled", () => {
+  const s = chromeSetup();
+  const shield = createHitShield({ doc: s.doc, root: s.root, later: s.later });
+  s.doc.elementFromPoint = () => s.btn;
+  shield.raise();
+  shield.element().fire("pointerdown", { clientX: 1360, clientY: 30 });
+  s.docFire("pointerup", { clientX: 1360, clientY: 30 });
+  s.btn.fireClick();
+  for (const t of s.timers.filter((x) => x.live)) { t.live = false; t.fn(); }
+  assert.equal(s.btn.clicks, 0, "the browser's own click was the only one");
+});
+
+test("a release dragged off the chrome button, or a canvas press, clicks nothing", () => {
+  const s = chromeSetup();
+  const shield = createHitShield({ doc: s.doc, root: s.root, later: s.later });
+  s.doc.elementFromPoint = () => s.btn;
+  shield.raise();
+  shield.element().fire("pointerdown", { clientX: 1360, clientY: 30 });
+  s.doc.elementFromPoint = () => s.canvas;
+  s.docFire("pointerup", { clientX: 1200, clientY: 300 });
+  for (const t of s.timers.filter((x) => x.live)) { t.live = false; t.fn(); }
+  assert.equal(s.btn.clicks, 0);
+  s.doc.elementFromPoint = () => s.canvas;
+  shield.raise();
+  shield.element().fire("pointerdown", { clientX: 400, clientY: 300 });
+  assert.equal(s.docCount("pointerup"), 0, "a canvas press arms no release listener");
+  // A release that never comes is cleaned up by the safety timer.
+  s.doc.elementFromPoint = () => s.btn;
+  shield.raise();
+  shield.element().fire("pointerdown", { clientX: 1360, clientY: 30 });
+  assert.equal(s.docCount("pointerup"), 1);
+  for (const t of s.timers.filter((x) => x.live)) { t.live = false; t.fn(); }
+  assert.equal(s.docCount("pointerup"), 0);
+  assert.equal(s.btn.listenerCount("click"), 0);
+  assert.equal(s.btn.clicks, 0);
+});

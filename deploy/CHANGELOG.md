@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.1 — 2026-12-07
+
+- **Undo stays undone.** Undoing a card text edit right after leaving the card no longer brings the text back when you open the next card, and the card shows the undone text at once.
+
 ## 3.54.0 — 2026-12-07
 
 Editing and moving around boards, after a study of how Heptabase does both, with each idea reworked for Roam. Cards make room as they grow, fit their text, and keep a height you set; a board finder opens from a hover; a block on several boards lets you pick one.

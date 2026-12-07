@@ -4,14 +4,14 @@ Measured 2026-12-07. The size gate fails when an artifact is at or over its budg
 
 | artifact | bytes | budget |
 | --- | ---: | --- |
-| extension.js | 2677502 | 921600 (900 KB) |
-| extension.css | 276374 | 92160 (90 KB) |
+| extension.js | 2679358 | 921600 (900 KB) |
+| extension.css | 276546 | 92160 (90 KB) |
 
-Start code in extension.js: 2053938 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
+Start code in extension.js: 2055794 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
 
 | piece | code bytes | CSS bytes | stored bytes |
 | --- | ---: | ---: | ---: |
-| changelog | 167060 | 0 | 81884 |
+| changelog | 167077 | 0 | 81884 |
 | parse | 545846 | 20959 | 275616 |
 | read | 82964 | 18660 | 44436 |
 | ai | 110354 | 13590 | 61424 |
@@ -27,14 +27,14 @@ Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 | bytes | module |
 | ---: | --- |
 | 623801 | `<stdin>` |
-| 300790 | `src/view/board-view.js` |
-| 192283 | `src/view/cards.js` |
-| 121005 | `src/host/roam.js` |
+| 300880 | `src/view/board-view.js` |
+| 192673 | `src/view/cards.js` |
+| 121825 | `src/host/roam.js` |
 | 108559 | `src/session.js` |
-| 93229 | `src/feature.js` |
+| 93283 | `src/feature.js` |
 | 49419 | `src/view/chrome.js` |
 | 36659 | `src/view/edges.js` |
-| 31940 | `src/view/interactions.js` |
+| 31991 | `src/view/interactions.js` |
 | 29886 | `src/settings.js` |
 | 26995 | `src/view/tooltip-text.js` |
 | 25746 | `src/model/board.js` |

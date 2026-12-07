@@ -1,0 +1,241 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
+import { createHost } from "../src/host/roam.js";
+import { createAtlasIndex } from "../src/model/atlas-index.js";
+import {
+  CARD_KEYS, createAtlasActions, insertOrderOf, LABELS, plexusForBoard, plexusForPage,
+} from "../src/model/atlas-actions.js";
+
+const NESTED_PLEXUS = { v: 2, x: 10, y: 20, w: 300, h: 200, color: "teal", src: "page:abc", head: "h1", day: "2026-12-01", bg: "dots", pinned: true, follow: { kind: "page", uid: "zz" }, unknownKey: "keep" };
+
+function seed(fake) {
+  fake.seedPage({ title: "diagram", uid: "diagramPg" });
+  fake.seedPage({
+    title: "Reading list",
+    uid: "rlPage001",
+    children: [
+      { uid: "rlIntro01", string: "intro" },
+      {
+        uid: "brdRead01",
+        string: "{{[[diagram]]:Reading list}}",
+        props: { plexus: { v: 2 } },
+        children: [
+          { uid: "card0001", string: "a card", props: { plexus: { x: 0, y: 0, w: 200, h: 100 } } },
+          { uid: "brdNest01", string: "{{[[diagram]]:Nested}}", props: { plexus: NESTED_PLEXUS }, children: [{ uid: "nestKid1", string: "inside" }] },
+          { uid: "conn0001", string: "Connections", props: { plexus: { type: "edges" } } },
+        ],
+      },
+      { uid: "rlOutro1", string: "outro" },
+    ],
+  });
+  fake.seedPage({
+    title: "Brownies",
+    uid: "brwPage01",
+    children: [
+      { uid: "brdBrown1", string: "{{[[diagram]]:Brownies}}", props: { plexus: { v: 2, bg: "grid" } } },
+      { uid: "brdEmpty1", string: "{{[[diagram]]}}", children: [{ uid: "emptyKid", string: "a note" }] },
+      { uid: "brdRestr1", string: "{{[[diagram]]:Restored}}", props: { plexus: { native: true } } },
+      { uid: "brdFollw1", string: "{{[[diagram]]:Follows}}", props: { plexus: { v: 2, follow: { kind: "page", uid: "pg1" } } } },
+      { uid: "plainBlk1", string: "{{[[diagram]]:Plain}}" },
+    ],
+  });
+  fake.seedBoard({
+    uid: "brdNatve1",
+    string: "{{[[diagram]]:Native}}",
+    parent: "brwPage01",
+    children: [{ uid: "natKid01", string: "node" }],
+    diagram: { nodes: [{ id: 1, blockUid: "natKid01", data: JSON.stringify({ position: { x: 0, y: 0 } }) }], edges: [] },
+  });
+}
+
+async function setup({ settings = {}, minis = false } = {}) {
+  const fake = createFakeRoam({ pullMany: true });
+  seed(fake);
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  const timers = { idle: (fn) => { fn(); return () => {}; } };
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  await index.refresh();
+  if (minis) index.ensureMinis(index.entries().map((e) => e.uid));
+  const touched = [];
+  const touch = index.touch;
+  index.touch = (uid) => { touched.push(uid); touch(uid); };
+  const actions = createAtlasActions({ host, index, settings });
+  fake.clearLog();
+  return { fake, host, index, actions, touched };
+}
+
+const writes = (fake) => fake.writesLog().map((e) => (e[0] === "update" ? ["update", e[1], e[2].props ? { plexus: e[2].props.plexus ?? null } : { open: e[2].open }] : e));
+const snapshot = (fake, uids) => Object.fromEntries(uids.map((u) => [u, { ...fake.block(u), children: undefined }]));
+
+test("leaving keys: to a board only x, y and the follow-origin keys change; to a page every card key goes", () => {
+  const onBoard = plexusForBoard(NESTED_PLEXUS, { x: 512.04, y: -3 });
+  assert.deepEqual(onBoard, { v: 2, x: 512, y: -3, w: 300, h: 200, color: "teal", bg: "dots", pinned: true, follow: { kind: "page", uid: "zz" }, unknownKey: "keep" });
+  assert.deepEqual(plexusForBoard(null, { x: 0, y: 0 }), { x: 0, y: 0, w: 320, h: 220 });
+  const off = plexusForPage(NESTED_PLEXUS);
+  assert.deepEqual(off, { plexus: { v: 2, bg: "dots", follow: { kind: "page", uid: "zz" }, unknownKey: "keep" }, changed: true });
+  assert.deepEqual(plexusForPage({ x: 1, y: 2 }), { plexus: null, changed: true });
+  assert.deepEqual(plexusForPage({ v: 2 }), { plexus: { v: 2 }, changed: false });
+  assert.deepEqual(plexusForPage(null), { plexus: null, changed: false });
+  for (const k of ["x", "y", "w", "h", "color", "collapsed", "pinned", "kids", "look", "fontSize", "textColor", "align", "fill", "border", "landmark", "glyph", "size"]) assert.ok(CARD_KEYS.includes(k), k);
+});
+
+test("insertOrderOf puts a new child before the Connections, snapshots, regions or trails container", () => {
+  const k = (uid, order, type) => ({ ":block/uid": uid, ":block/order": order, ...(type ? { ":block/props": { ":plexus": { ":type": type } } } : {}) });
+  assert.equal(insertOrderOf([k("a", 0), k("c", 2, "edges"), k("b", 1)]), 2);
+  assert.equal(insertOrderOf([k("a", 0), k("t", 1, "trails")]), 1);
+  assert.equal(insertOrderOf([k("a", 0)]), "last");
+  assert.equal(insertOrderOf([]), "last");
+});
+
+test("canDrop answers from the index: targets, refusals and labels", async () => {
+  const { actions } = await setup({ minis: true });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "board", uid: "brdBrown1" }), { ok: true, label: "Move into Brownies" });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "board", uid: "brdNest01" }), { ok: false, label: "" });
+  assert.deepEqual(actions.canDrop("brdRead01", { type: "board", uid: "brdNest01" }), { ok: false, label: LABELS.intoItself });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "board", uid: "brdFollw1" }), { ok: false, label: LABELS.follows });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "board", uid: "brdNatve1" }), { ok: false, label: LABELS.convertFirst });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "board", uid: "brdRestr1" }), { ok: false, label: LABELS.convertFirst });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "board", uid: "brdRead01" }), { ok: false, label: "Already in Reading list" });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "page", uid: "brwPage01" }), { ok: true, label: "Move to page Brownies" });
+  assert.deepEqual(actions.canDrop("brdBrown1", { type: "page", uid: "brwPage01" }), { ok: false, label: "Already on Brownies" });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "out" }), { ok: true, label: "Move out to Reading list" });
+  assert.deepEqual(actions.canDrop("brdBrown1", { type: "out" }), { ok: false, label: "" });
+  for (const type of ["year", "month", "namespace", "recent"]) assert.equal(actions.canDrop("brdNest01", { type }).ok, false);
+});
+
+test("drop on a v2 board: one move before nothing (last), one props write with the new spot; Undo restores exactly", async () => {
+  const { fake, index, actions, touched } = await setup();
+  const before = snapshot(fake, ["brdNest01"]);
+  const res = await actions.move("brdNest01", { type: "board", uid: "brdBrown1" });
+  assert.equal(res.ok, true);
+  assert.equal(res.label, "Moved into Brownies");
+  assert.deepEqual(writes(fake), [
+    ["move", "brdNest01", "brdBrown1", "last"],
+    ["update", "brdNest01", { plexus: { v: 2, x: 0, y: 0, w: 300, h: 200, color: "teal", bg: "dots", pinned: true, follow: { kind: "page", uid: "zz" }, unknownKey: "keep" } }],
+  ]);
+  assert.equal(fake.block("brdNest01").parent, "brdBrown1");
+  assert.deepEqual(fake.children("brdNest01"), ["nestKid1"], "children ride along");
+  assert.equal(index.get("brdNest01").parentUid, "brdBrown1");
+  assert.equal(index.get("brdNest01").parent, "brdBrown1");
+  assert.deepEqual(touched.sort(), ["brdBrown1", "brdRead01"]);
+  fake.clearLog();
+  await res.undo();
+  assert.deepEqual(writes(fake).map((w) => w[0]), ["move", "update"]);
+  assert.deepEqual(snapshot(fake, ["brdNest01"]), before);
+  assert.deepEqual(fake.props("brdNest01").plexus, NESTED_PLEXUS);
+  assert.deepEqual(fake.children("brdRead01"), ["card0001", "brdNest01", "conn0001"], "back at its order");
+  assert.equal(index.get("brdNest01").parentUid, "brdRead01");
+  fake.clearLog();
+  await res.undo();
+  assert.equal(writes(fake).length, 0, "a second undo writes nothing");
+});
+
+test("drop on a board with content: inserted before its Connections, placed right of its content", async () => {
+  const { fake, actions } = await setup();
+  await actions.move("brdBrown1", { type: "board", uid: "brdRead01" });
+  const log = writes(fake);
+  // card0001 (0,0,200x100) and brdNest01 (10,20,300x200): bounds x 0..310, so x = 310 + 48.
+  assert.deepEqual(log[0], ["move", "brdBrown1", "brdRead01", 2]);
+  assert.deepEqual(log[1], ["update", "brdBrown1", { plexus: { v: 2, bg: "grid", x: 358, y: 0, w: 320, h: 220 } }]);
+  assert.deepEqual(fake.children("brdRead01"), ["card0001", "brdNest01", "brdBrown1", "conn0001"]);
+});
+
+test("drop on an empty diagram that is not v2: stamp, collapse, move, props; Undo leaves no plexus key and reopens", async () => {
+  const { fake, actions } = await setup();
+  const res = await actions.move("brdNest01", { type: "board", uid: "brdEmpty1" });
+  assert.equal(res.ok, true);
+  const log = writes(fake);
+  assert.deepEqual(log.slice(0, 3), [
+    ["update", "brdEmpty1", { plexus: { v: 2 } }],
+    ["update", "brdEmpty1", { open: false }],
+    ["move", "brdNest01", "brdEmpty1", "last"],
+  ]);
+  assert.equal(log.length, 4);
+  assert.equal(log[3][1], "brdNest01");
+  // The empty board's one note was auto-placed: the spot is right of it.
+  assert.ok(log[3][2].plexus.x > 0);
+  await res.undo();
+  assert.equal(fake.props("brdEmpty1").plexus, undefined, "no plexus key, never native: true");
+  assert.equal(fake.block("brdEmpty1").open, true);
+  assert.equal(fake.block("brdNest01").parent, "brdRead01");
+  assert.deepEqual(fake.props("brdNest01").plexus, NESTED_PLEXUS);
+});
+
+test("collapse-outline off: an empty target is stamped but not collapsed (3 writes)", async () => {
+  const { fake, actions } = await setup({ settings: { "collapse-outline": false } });
+  await actions.move("brdNest01", { type: "board", uid: "brdEmpty1" });
+  assert.deepEqual(writes(fake).map((w) => w[0]), ["update", "move", "update"]);
+  assert.equal(fake.block("brdEmpty1").open, true);
+});
+
+test("refusals write nothing: Roam shapes found by the read, restored, follow, itself, a board inside it, gone", async () => {
+  const { fake, actions } = await setup();
+  // The index has not read brdNatve1's thumbnail yet, so canDrop lets it through; the read refuses.
+  assert.equal(actions.canDrop("brdNest01", { type: "board", uid: "brdNatve1" }).ok, true);
+  assert.deepEqual(await actions.move("brdNest01", { type: "board", uid: "brdNatve1" }), { ok: false, label: LABELS.convertFirst });
+  assert.deepEqual(await actions.move("brdNest01", { type: "board", uid: "brdRestr1" }), { ok: false, label: LABELS.convertFirst });
+  assert.deepEqual(await actions.move("brdNest01", { type: "board", uid: "brdFollw1" }), { ok: false, label: LABELS.follows });
+  assert.deepEqual(await actions.move("brdRead01", { type: "board", uid: "brdNest01" }), { ok: false, label: LABELS.intoItself });
+  assert.equal((await actions.move("brdNest01", { type: "board", uid: "brdNest01" })).ok, false);
+  fake.dropTree("plainBlk1");
+  assert.deepEqual(await actions.move("plainBlk1", { type: "page", uid: "rlPage001" }), { ok: false, label: LABELS.gone });
+  assert.equal(writes(fake).length, 0);
+});
+
+test("a stale index does not let a board into one inside it: the read's ancestors decide", async () => {
+  const { fake, index, actions } = await setup();
+  // Outline moved brdBrown1 under brdNest01 behind the index's back; the index still has it on Brownies.
+  await fake.api.data.block.move({ location: { "parent-uid": "brdNest01", order: "last" }, block: { uid: "brdBrown1" } });
+  fake.clearLog();
+  assert.equal(index.get("brdBrown1").ancestors.includes("brdNest01"), false);
+  assert.deepEqual(await actions.move("brdNest01", { type: "board", uid: "brdBrown1" }), { ok: false, label: LABELS.intoItself });
+  assert.equal(writes(fake).length, 0);
+});
+
+test("drop on a page: move to its end and strip every card key; Undo restores parent, order and props", async () => {
+  const { fake, index, actions, touched } = await setup();
+  const res = await actions.move("brdNest01", { type: "page", uid: "brwPage01" });
+  assert.equal(res.label, "Moved to page Brownies");
+  assert.deepEqual(writes(fake), [
+    ["move", "brdNest01", "brwPage01", "last"],
+    ["update", "brdNest01", { plexus: { v: 2, bg: "dots", follow: { kind: "page", uid: "zz" }, unknownKey: "keep" } }],
+  ]);
+  assert.equal(index.get("brdNest01").pageTitle, "Brownies");
+  assert.equal(index.get("brdNest01").root, null);
+  assert.deepEqual(touched, ["brdRead01"]);
+  await res.undo();
+  assert.deepEqual(fake.props("brdNest01").plexus, NESTED_PLEXUS);
+  assert.equal(fake.block("brdNest01").parent, "brdRead01");
+  assert.equal(fake.block("brdNest01").order, 1);
+  assert.equal(index.get("brdNest01").pageTitle, "Reading list");
+});
+
+test("drop on a page with no card keys to strip is one write", async () => {
+  const { fake, actions } = await setup();
+  const res = await actions.move("brdBrown1", { type: "page", uid: "rlPage001" });
+  assert.deepEqual(writes(fake), [["move", "brdBrown1", "rlPage001", "last"]]);
+  fake.clearLog();
+  await res.undo();
+  assert.deepEqual(writes(fake), [["move", "brdBrown1", "brwPage01", 0]]);
+  assert.deepEqual(fake.children("brwPage01").slice(0, 2), ["brdBrown1", "brdEmpty1"]);
+});
+
+test("move out: the block becomes the next sibling of its root board, card keys stripped; Undo puts it back inside", async () => {
+  const { fake, index, actions } = await setup();
+  const res = await actions.move("brdNest01", { type: "out" });
+  assert.equal(res.label, "Moved out to Reading list");
+  assert.deepEqual(writes(fake), [
+    ["move", "brdNest01", "rlPage001", 2],
+    ["update", "brdNest01", { plexus: { v: 2, bg: "dots", follow: { kind: "page", uid: "zz" }, unknownKey: "keep" } }],
+  ]);
+  assert.deepEqual(fake.children("rlPage001"), ["rlIntro01", "brdRead01", "brdNest01", "rlOutro1"]);
+  const e = index.get("brdNest01");
+  assert.equal(e.parentUid, "rlPage001");
+  assert.equal(e.root, null);
+  assert.deepEqual(e.orderPath, [2]);
+  await res.undo();
+  assert.deepEqual(fake.children("brdRead01"), ["card0001", "brdNest01", "conn0001"]);
+  assert.deepEqual(fake.props("brdNest01").plexus, NESTED_PLEXUS);
+  assert.equal(index.get("brdNest01").root, "brdRead01");
+});

@@ -155,14 +155,14 @@ test("with office false a dropped file, a uri and a block ref give no office row
   assert.equal(parseDropPayload(dropBlock, { resolveUid, office: false }).some((row) => row.office), false);
 });
 
-test("auto-enhance seeds false on a fresh API, keeps a saved true or false, coerces strings", async () => {
+test("auto-enhance seeds true on a fresh API, keeps a saved true or false, coerces strings", async () => {
   const seed = async (saved) => {
     const store = new Map(saved === undefined ? [] : [["auto-enhance", saved]]);
     await initializeSettings({ settings: { get: (id) => store.get(id) ?? null, set: async (id, v) => { store.set(id, v); } } });
     return store.get("auto-enhance");
   };
-  assert.equal(settingsDefaults()["auto-enhance"], false);
-  assert.equal(await seed(undefined), false);
+  assert.equal(settingsDefaults()["auto-enhance"], true);
+  assert.equal(await seed(undefined), true);
   assert.equal(await seed(true), true);
   assert.equal(await seed(false), false);
   assert.equal(normalizeSetting("auto-enhance", "true"), true);

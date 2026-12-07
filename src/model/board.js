@@ -874,7 +874,7 @@ const PREVIEW_TITLE = 40;
 // Thumbnail of a nested board card: the child's items as fractions of a padded frame around their bounds.
 // Built from the card's already pulled subtree, so it needs no extra read. `bounds` stays the unpadded
 // absolute child bounds (moveIntoBoard uses it); `rects`/`edges` are relative to the drawn frame.
-export function boardPreview(item, { max = 60, aspect = null, pad = 0.12 } = {}) {
+export function boardPreview(item, { max = 60, maxEdges = Infinity, aspect = null, pad = 0.12 } = {}) {
   const empty = { count: 0, aspect: 1.6, rects: [], edges: [], bounds: null, empty: true };
   const child = buildBoard({
     ":block/uid": item?.uid,
@@ -915,9 +915,14 @@ export function boardPreview(item, { max = 60, aspect = null, pad = 0.12 } = {})
   }
   const edges = [];
   for (const e of child.edges.values()) {
+    if (edges.length >= maxEdges) break;
     if (!e.valid) continue;
-    const a = centerOf(world.get(e.from));
-    const b = centerOf(world.get(e.to));
+    // An arrow that ends on an arrow is valid but has no rect: it is left out of the thumbnail.
+    const ra = world.get(e.from);
+    const rb = world.get(e.to);
+    if (!ra || !rb) continue;
+    const a = centerOf(ra);
+    const b = centerOf(rb);
     edges.push({ x1: (a.x - fx) / w, y1: (a.y - fy) / h, x2: (b.x - fx) / w, y2: (b.y - fy) / h });
   }
   return { count: child.items.size, aspect: target, rects, edges, bounds, empty: false };

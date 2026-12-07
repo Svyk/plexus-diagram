@@ -85,7 +85,7 @@ export const SETTING_IDS = Object.freeze({
 
 const DEFAULTS = Object.freeze({
   [SETTING_IDS.enabled]: true,
-  [SETTING_IDS.autoEnhance]: false,
+  [SETTING_IDS.autoEnhance]: true,
   [SETTING_IDS.fullscreenOnZoom]: true,
   [SETTING_IDS.graphLinks]: "all",
   [SETTING_IDS.attrStyles]: "",
@@ -521,7 +521,7 @@ const SETTING_ROWS = {
   [STATUS_IDS.compass]: () => statusSettingRow(STATUS_IDS.compass, "Compass"),
   [STATUS_IDS.highlighter]: () => statusSettingRow(STATUS_IDS.highlighter, "Colour highlighter"),
   [SETTING_IDS.enabled]: () => switchRow(SETTING_IDS.enabled, "Enabled", "Turn the diagram overlay on or off."),
-  [SETTING_IDS.autoEnhance]: () => switchRow(SETTING_IDS.autoEnhance, "Every diagram is a Plexus board", "On: every {{[[diagram]]}} opens as a Plexus board. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus."),
+  [SETTING_IDS.autoEnhance]: () => switchRow(SETTING_IDS.autoEnhance, "Every diagram is a Plexus board", "On (the default): every {{[[diagram]]}} opens as a Plexus board. Nothing is saved until you change the board; a diagram with Roam shapes keeps Roam's view with an Open as Plexus board button. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus."),
   [SETTING_IDS.fullscreenOnZoom]: () => switchRow(SETTING_IDS.fullscreenOnZoom, "Fullscreen on zoom", "Open a diagram full screen when you zoom into its block. Esc leaves it."),
   [SETTING_IDS.graphLinks]: () => selectRow(SETTING_IDS.graphLinks, "Graph links", "Show lines between cards that share a page reference or an attribute.", ["all", "attributes", "off"]),
   [SETTING_IDS.attrStyles]: () => inputRow(SETTING_IDS.attrStyles, "Attribute styles", "One JSON object. Each attribute name gets a palette color and a line: solid, dashed, or dotted."),

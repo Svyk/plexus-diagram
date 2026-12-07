@@ -47,19 +47,23 @@ The build Roam Depot installs (`extension.js` at the repo root) leaves out In-br
 - **Keep a static picture** (board menu) is opt-in per board. It writes the PNG export as the first child of the board block, so readers without Plexus (public graphs, Roam Publish) see the board when they expand that block (Roam shows them an empty native diagram above it). It refreshes only by hand: **Refresh static picture** in the menu, the camera button in the toolbar, or **Plexus: Refresh static picture**. The picture is light, at most 4096 px on its longest side, and the old file stays in Roam's storage, as it does when you delete any image block, so undo still shows it. It is not Snapshots, which save layouts.
 - **Plexus: Restore native diagram** gives the block back to Roam's React Flow view. Content is not deleted.
 - Opening a board's block page (zoomed in) shows it full screen. **Plexus: Fullscreen this diagram** does the same from anywhere.
+- Going to a diagram always opens it full screen on its own block page, whatever Fullscreen on zoom says: from the map, Trails, Show on board, a saved view chip, an image or PDF pin that points at a board, the Boards panel, a board card's Open own page, **Plexus: New whiteboard here**, and opening a nested board from a board that is shown inline on a page. A board you read inline on a page, a daily note or in linked references stays inline, and so does the right sidebar.
 
 Boards enhanced with 0.6 upgrade to the 1.0 format once, the first time they are opened.
 
 ## All diagrams (the Atlas)
 
-**Plexus Diagrams** in Roam's left sidebar, under All Pages, opens a map of every diagram in the graph over the main area. A **Plexus Diagrams** button at the end of the left-hand group of Roam's top bar opens it too, and shows pressed while the map is open, so it is one click away with the left sidebar collapsed. Roam's top bar and both sidebars stay usable. Every board's toolbar has an **All diagrams** button as its first control, and **Plexus: All diagrams** is in the command palette, so it can take a hotkey.
+**Plexus Diagrams** in Roam's left sidebar, under All Pages, opens a map of every diagram in the graph over the main area. A **Plexus Diagrams** button at the end of the left-hand group of Roam's top bar opens it too, and shows pressed while the map is open, so it is one click away with the left sidebar collapsed. Roam's top bar and both sidebars stay usable. Every board's toolbar has an **All diagrams** button as its first control; it opens the map where that board's tile is, with the tile focused. **Plexus: All diagrams** is in the command palette, so it can take a hotkey. The entry, the button and the command open the top level, **All diagrams**.
 
-- Each diagram is a tile with a small drawing of its cards, sections and arrows. Tiles sit under their page; daily pages group by year and month, and namespaced pages by namespace. Boards inside a board sit inside its tile. **Recent** lists the boards you opened last.
-- Click a tile to open that board full screen. The tile grows into the board, and Back brings the map back with that tile focused. Cmd/Ctrl-click or Shift-click opens it in the right sidebar; Alt-click goes to its block in the page.
-- Type to search titles, pages and dates (`dec 2026`). Arrows move between tiles, Enter opens, Esc clears the search and then closes the map.
-- Drag a tile onto another board to move it in, onto a page to move it there, or onto empty space inside its board to move it out. One Undo is offered for 10 seconds. Diagrams that still have Roam's own shapes cannot take a board until they are converted.
-- **New diagram** adds an Untitled board at the end of today's daily page and opens it.
-- Opening the map reads the graph and writes nothing. It is built in memory once per session, after the first board on the page has loaded; nothing is stored on the device. Settings, **Plexus Diagrams in the left sidebar**, removes the entry, and **Plexus Diagrams button in the top bar** removes the button; either, both or neither can be on.
+- Each diagram is a tile with a small drawing of its cards, sections and arrows. Daily pages group by year and month, and boards inside a board sit inside its tile. **Recent** lists the boards you opened last.
+- Pages nest by their titles, the way Roam's namespaces do: `Projects/Alpha` is inside `Projects`. At the top level a page with up to six diagrams and nothing under it shows its tiles; a bigger page, or one with pages under it, is a card with up to four previews and its counts (`14 diagrams · 5 sub-pages`). A namespace with no page of its own is dashed.
+- Click a page card, a chip or a page header to open that page inside the map. It shows the page's diagrams, then its sub-pages as cards, then the sub-pages with no diagram yet as small chips (24, then `+ N more`). The title becomes a breadcrumb (`All diagrams › Projects › Alpha`); click a crumb to go back to that page. Shift- or Cmd/Ctrl-click a page opens it in the right sidebar; Alt-click, or **Open page** in the toolbar, opens it in Roam's page view (**Create & open page** for a namespace).
+- **New sub-page** (inside a page) makes a page under it, or opens it when it already exists. **New diagram** adds an Untitled board at the end of the page you are in, making the page first for a namespace, and opens it; at the top level it uses today's daily page. There is no New page at the top level: make the page in Roam, then use the **Go to <page>** chip, which enters the page Roam shows under the map.
+- Click a tile to open that board full screen. The tile grows into the board, and Back brings the map back on the page it was on, with that tile focused. Cmd/Ctrl-click or Shift-click opens it in the right sidebar; Alt-click goes to its block in the page.
+- Back and Forward walk the pages you visited in the map. Esc clears the search, then goes up one page, then closes the map at the top. The close button, the sidebar entry and the top bar button close the map in one step from any page.
+- Type to search titles, pages and dates (`dec 2026`). The search keeps its text from page to page; inside a page it counts the matches there and in the whole graph. Arrows move between tiles, page cards and chips, and Enter opens the focused one.
+- Drag a tile onto another board to move it in, onto a page (a page card, a chip or a crumb) to move it there, or onto empty space inside its board to move it out. Dropping on a namespace makes its page. One Undo is offered for 10 seconds. Diagrams that still have Roam's own shapes cannot take a board until they are converted.
+- Opening the map, and moving between its pages, reads the graph and writes nothing; only New sub-page, New diagram, Create & open page and a move write. It is built in memory once per session, after the first board on the page has loaded; nothing is stored on the device. Settings, **Plexus Diagrams in the left sidebar**, removes the entry, and **Plexus Diagrams button in the top bar** removes the button; either, both or neither can be on.
 
 **Plexus: Convert all Roam diagrams to Plexus boards** (Commands sheet) converts every diagram that is not a Plexus board yet. It first shows how many diagrams it found (with shapes, empty), how many writes it will make and how long that takes, and what it skips (diagrams you restored to Roam's view on purpose). It then converts one diagram at a time, about 600 writes a minute so Roam's sync keeps up, and **Stop** finishes the one in hand and leaves the rest. Roam's own diagram data is not touched: **Plexus: Restore native diagram** still works on each board.
 
@@ -73,7 +77,7 @@ Every command starts with **Plexus:**, and most act on the board you are on, so 
 |---|---|
 | Plexus: Commands… | Opens a sheet with every command below and keeps the block you had focused |
 | Plexus: New whiteboard here | Creates `{{[[diagram]]:Untitled board}}` under the focused block and opens it |
-| Plexus: All diagrams | Opens the map of every diagram, or closes it. See [All diagrams](#all-diagrams-the-atlas) |
+| Plexus: All diagrams | Opens the map of every diagram at the top level, or closes it. See [All diagrams](#all-diagrams-the-atlas) |
 
 **Slash menu and the Commands sheet.** Type `/` in a block and then the name, or pick it in Plexus: Commands…:
 
@@ -556,7 +560,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Connections | Ask why on a new connection | After you draw a connection, open the why field. |
 | Board | Enabled | Turn the diagram overlay on or off. |
 | Board | Every diagram is a Plexus board | On by default. On: every `{{[[diagram]]}}` opens as a Plexus board, and a diagram with native shapes gets an Open as Plexus board button. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus. |
-| Board | Fullscreen on zoom | Open a diagram full screen when you zoom into its block. Esc leaves it. |
+| Board | Fullscreen on zoom | Open a diagram full screen when you zoom into its block with Roam's own bullet zoom. Going to a diagram from the map, Trails, the Boards panel and the other Plexus paths always opens it full screen. Esc leaves it. |
 | Board | Plexus Diagrams in the left sidebar | On by default. Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; Plexus: All diagrams does too. |
 | Board | Plexus Diagrams button in the top bar | On by default. Show a Plexus Diagrams button at the end of the left-hand group of Roam's top bar. It opens the map of every diagram, like the left sidebar entry; either, both or neither can be on. |
 | Board | Mouse wheel | Pan or zoom. Pinch still zooms. |

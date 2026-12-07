@@ -59,6 +59,7 @@ import {
   normalizeEdge,
   normalizeItemLayout,
   parseEdgeLabel,
+  relabelEdgeString,
   plainKeys,
   readPlexus,
   semanticRef,
@@ -5283,7 +5284,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!edge) return;
         const plan = whyPlan({ label, why, prevLabel: edge.label || "", prevWhy: edge.why || "" });
         for (const step of plan) {
-          if (step.op === "label") t.string(id, edgeStringFor(edge.from, edge.to, edge.dir, step.label, edge.fromBlock, edge.toBlock));
+          // Fix R4 (live L2): only the label changes; both ends stay exactly as stored.
+          if (step.op === "label") t.string(id, relabelEdgeString(edge.string, step.label) ?? edgeStringFor(edge.from, edge.to, edge.dir, step.label, edge.fromBlock, edge.toBlock));
           else if (step.op === "why") {
             if (edge.whyUid) t.string(edge.whyUid, step.text);
             else t.create({ parent: id, order: "first", string: step.text });
@@ -5422,7 +5424,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const merged = normalizeEdge(next);
         const blocksChanged = (merged.fromBlock ?? "") !== (edge.fromBlock ?? "") || (merged.toBlock ?? "") !== (edge.toBlock ?? "");
         if (rest.dir !== undefined && rest.dir !== edge.dir || label !== undefined && label !== edge.label || blocksChanged || nextFrom !== edge.from || nextTo !== edge.to) {
-          t.string(id, edgeStringFor(nextFrom, nextTo, dir, nextLabel, merged.fromBlock, merged.toBlock));
+          // Fix R4 (live L2): a label-only change keeps both stored ends byte for byte.
+          const endsKept = !blocksChanged && nextFrom === edge.from && nextTo === edge.to && dir === edge.dir;
+          const kept = endsKept ? relabelEdgeString(edge.string, nextLabel) : null;
+          t.string(id, kept ?? edgeStringFor(nextFrom, nextTo, dir, nextLabel, merged.fromBlock, merged.toBlock));
         }
       });
     },

@@ -507,3 +507,27 @@ test("layout time: a root of 300 diagrams", () => {
   console.log(`# layout: root of 300 diagrams ${best.toFixed(2)} ms`);
   assert.ok(best < 12, `root layout took ${best.toFixed(2)} ms`);
 });
+
+test("root rule 2 counts nested boards: one board holding 6 nested boards is a stack, holding 5 a container", () => {
+  const page = (title, uid, nested) => [
+    board(`${uid}-top`, { pageUid: uid, pageTitle: title }),
+    ...Array.from({ length: nested }, (_, i) => board(`${uid}-n${i}`, { parent: `${uid}-top`, pageUid: uid, pageTitle: title, orderPath: [0, i] })),
+  ];
+  const list = [...page("Projects/Alpha", "pa", 6), ...page("Beta", "pb", 5)];
+  const root = layoutAtlas(list);
+  const alpha = root.byId.get("stack:Projects/Alpha");
+  assert.ok(alpha, "a page whose one board holds 6 boards folds into a stack");
+  assert.equal(alpha.type, "stack");
+  assert.equal(alpha.diagrams, 7);
+  assert.equal(root.byId.get("page:pa"), undefined, "no page container with all its tiles");
+  assert.equal(root.tileOf.has("pa-n0"), false);
+  assert.equal(root.byId.get("page:pb").type, "container", "1 board and 5 nested ones stay a container");
+  assert.ok(root.tileOf.has("pb-n4"));
+  assert.equal(levelOfDiagram(list, "pa-n3"), "Projects/Alpha", "a nested board of the folded page is in the page's level");
+  assert.equal(levelOfDiagram(list, "pa-top"), "Projects/Alpha");
+  assert.equal(levelOfDiagram(list, "pb-n3"), null, "the container page's nested board shows at the root");
+  const level = layoutAtlas(list, { level: "Projects/Alpha" });
+  assert.deepEqual(childIds(level, "section:diagrams"), ["board:pa-top"], "the board is a container in the level");
+  assert.deepEqual(childIds(level, "board:pa-top"), ["tile:pa-top", ...[0, 1, 2, 3, 4, 5].map((i) => `tile:pa-n${i}`)]);
+  assert.ok(level.tileOf.has("pa-n3"));
+});

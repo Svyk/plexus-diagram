@@ -227,12 +227,16 @@ function pageTree(byUid, parentOf, created) {
 
 const sortedKids = (n) => [...n.kids.values()].sort((a, b) => cmpText(a.name, b.name));
 
+// Root rule 2 (section 4): no kid, at least one own diagram, and at most PAGE_OPEN_MAX diagrams on the page,
+// counting the boards nested inside its boards (`total`).
+const smallLeaf = (n) => !n.kids.size && n.own.length > 0 && n.total <= PAGE_OPEN_MAX;
+
 // Root rules 1 and 2 (section 4): skip an empty link, then a small leaf is a page container, the rest a stack.
+// `levelOfDiagram` answers through this too, so the root and the level a diagram opens at stay in step.
 function rootItem(top) {
   let n = top;
   while (!n.own.length && n.kids.size === 1 && !n.madeBelow) n = n.kids.values().next().value;
-  const container = !n.kids.size && n.own.length > 0 && n.own.length <= PAGE_OPEN_MAX;
-  return { node: n, container };
+  return { node: n, container: smallLeaf(n) };
 }
 
 // Up to four diagrams for a stack's mosaic: the page's own top-level diagrams in outline order, then the

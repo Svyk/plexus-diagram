@@ -140,9 +140,13 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, mar
     top = Math.max(hi, Math.min(top, Math.max(hi, maxTop)));
     return { ...b, left, top };
   };
+  // Fix L3 O-L3-1: the bar never lands on the card it belongs to. A spot beside a neighbour was slid back inside the
+  // bounds and over the anchor (card top + 16 px), so the click meant to start editing hit the bar.
+  const self = anchor.w > 0 && anchor.h > 0 ? { left: anchor.x, top: anchor.y, right: anchor.x + anchor.w, bottom: anchor.y + anchor.h } : null;
+  const onSelf = (b) => Boolean(self) && overlaps(box(b), self);
   const clear = (b) => {
     const c = slide(b, false);
-    if (!c || !fits(c) || hits(c, softList) || hits(c, hardList)) return null;
+    if (!c || !fits(c) || hits(c, softList) || hits(c, hardList) || onSelf(c)) return null;
     return c;
   };
   const midX = anchor.x + anchor.w / 2;
@@ -170,6 +174,11 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, mar
       const hit = clear(c);
       if (hit) return hit;
     }
+  }
+  // Nothing is clear: over a neighbour rather than over the anchor (with no room above, that is below the card).
+  for (const c of primary) {
+    const k = slide(c, true);
+    if (k && fits(k) && !hits(k, hardList) && !onSelf(k)) return { ...k, where: "fallback" };
   }
   for (const c of primary) {
     const k = slide(c, true);

@@ -1196,6 +1196,32 @@ test("clipboard: a full-screen board under the open Atlas takes no cut, copy or 
   }
 });
 
+test("keyboard: a full-screen board leaves keys and the clipboard alone while focus is in a modal dialog outside it (R3-C3)", async () => {
+  const f = mountFixture({ viewOptions: { autofocus: false, fullscreen: true } });
+  try {
+    await f.flush();
+    f.view.controller.select(["cardAAAA1"]);
+    const dialog = f.stub.document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    const btn = f.stub.document.createElement("button");
+    dialog.append(btn);
+    f.stub.document.body.append(dialog);
+    btn.focus();
+    f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    f.stub.dispatch(f.stub.document, "paste", { clipboardData: clipboardData({ "text/plain": "x" }) });
+    await tick();
+    assert.deepEqual(f.session.mutations, [], "nothing deleted or pasted behind the dialog");
+    btn.blur?.();
+    dialog.remove();
+    f.stub.document.body.focus?.();
+    f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    assert.deepEqual(f.session.mutations[0]?.slice(0, 2), ["deleteItems", ["cardAAAA1"]], "without the dialog the full-screen board owns the cut");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
 test("clipboard: an upload-unavailable host explains itself and adds no card; a failed upload does too", async () => {
   const f = mountFixture({ hostOverrides: { uploadFile: async () => { throw new Error("upload-unavailable"); } } });
   try {

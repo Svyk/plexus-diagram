@@ -12475,6 +12475,9 @@ function buildBoardView(onFail, {
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
     const active = doc.activeElement;
+    // A modal dialog outside this board (Convert all) has the keys.
+    const modal = active?.closest?.('[aria-modal="true"]');
+    if (modal && !root.contains(modal)) return false;
     const activeRoot = active?.closest?.(".pxd-root");
     if (activeRoot) return activeRoot === root;
     if (pointerBoard) return pointerBoard === root;

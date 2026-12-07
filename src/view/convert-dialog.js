@@ -14,15 +14,17 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
     parent?.append(node);
     return node;
   };
-  const on = (node, type, fn) => {
-    node.addEventListener(type, fn);
-    offs.push(() => node.removeEventListener(type, fn));
+  const on = (node, type, fn, capture = false) => {
+    node.addEventListener(type, fn, capture);
+    offs.push(() => node.removeEventListener(type, fn, capture));
   };
 
   const root = el("div", "pxd-atlas-convert pxd-tokens");
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-modal", "true");
   root.setAttribute("aria-label", "Convert Roam diagrams to Plexus boards");
+  // The last place focus can rest in the dialog while no control takes it (Stopping: Stop is disabled).
+  root.tabIndex = -1;
   const box = el("div", "pxd-atlas-convert__box", root);
   el("div", "pxd-atlas-convert__title", box, "Convert Roam diagrams to Plexus boards");
   const body = el("div", "pxd-atlas-convert__body", box);
@@ -45,6 +47,16 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
   };
   setLines(["Reading the diagrams…"]);
 
+  // Focus stays on a visible control inside the dialog while it is open, so its keys never reach what is behind it.
+  const usable = (btn) => btn.style.display !== "none" && !btn.disabled;
+  const keepFocus = () => {
+    if (closed) return;
+    const active = doc.activeElement;
+    if ((active === goBtn || active === cancelBtn) && usable(active)) return;
+    const next = [goBtn, cancelBtn].find(usable) || root;
+    try { next.focus?.(); } catch { /* focus */ }
+  };
+
   const close = () => {
     if (closed) return;
     closed = true;
@@ -60,6 +72,7 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
       phase = "stopping";
       cancelBtn.disabled = true;
       cancelBtn.textContent = "Stopping…";
+      keepFocus();
       onStop();
       return;
     }
@@ -72,6 +85,7 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
     goBtn.style.display = "none";
     cancelBtn.textContent = "Stop";
     bar.style.display = "";
+    keepFocus();
     onConvert();
   });
   on(root, "keydown", (event) => {
@@ -81,7 +95,22 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
       close();
     }
   });
+  // Esc anywhere while the dialog is open is the dialog's (capture: before a board or the Atlas behind it).
+  const win = doc.defaultView || globalThis.window;
+  if (win) {
+    on(win, "keydown", (event) => {
+      if (event.key !== "Escape" || !(phase === "plan" || phase === "ready" || phase === "done")) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      close();
+    }, true);
+  }
+  // A press on the dialog's own background keeps focus where it is.
+  on(root, "mousedown", (event) => {
+    if (!event.target?.closest?.("button")) event.preventDefault?.();
+  });
   (mount || doc.body).append(root);
+  keepFocus();
 
   return {
     root,
@@ -98,6 +127,7 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
         ]);
         cancelBtn.textContent = "Close";
         goBtn.style.display = "none";
+        keepFocus();
         return;
       }
       phase = "ready";
@@ -129,6 +159,7 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
       ]);
       cancelBtn.disabled = false;
       cancelBtn.textContent = "Close";
+      keepFocus();
     },
     fail(message) {
       if (closed) return;
@@ -137,6 +168,7 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
       cancelBtn.disabled = false;
       cancelBtn.textContent = "Close";
       goBtn.style.display = "none";
+      keepFocus();
     },
     close,
   };

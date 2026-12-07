@@ -130,7 +130,14 @@ test("the setting off removes the entry; dispose leaves no node and no listener"
     const s = sidebar(t.stub);
     const before = t.stub.listenerCount();
     t.tab.ensure();
-    assert.equal(t.stub.listenerCount() - before, 4, "click, keydown, pointerenter, pointerleave");
+    assert.equal(t.stub.listenerCount() - before, 3, "closed and idle: click, keydown, pointerenter (spec 2)");
+    t.stub.dispatch(t.tab.node(), "pointerenter", {});
+    assert.equal(t.stub.listenerCount() - before, 4, "pointerleave only while the hover timer runs");
+    t.stub.dispatch(t.tab.node(), "pointerleave", {});
+    assert.equal(t.stub.listenerCount() - before, 3);
+    t.stub.dispatch(t.tab.node(), "pointerenter", {});
+    t.stub.flushTimers();
+    assert.equal(t.stub.listenerCount() - before, 3, "and it goes when the timer fires");
     t.setEnabled(false);
     assert.equal(t.tab.ensure(), false);
     assert.equal(s.content.querySelector(`.${NAV_CLASS}`), null);

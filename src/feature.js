@@ -49,7 +49,7 @@ import { boardsFromRefs, PIN_BOARDS_QUERY, pinOpenFallback, pinOpenPlan, pinPdfU
 import { pdfMacroUrl } from "./model/pdf.js";
 import { mountPdfPin } from "./view/pdf-pin-view.js";
 import { boardPath } from "./model/board-path.js";
-import { boardLabel, classifyString, firstLine, parseBoardRef, parseBoardTitle, readPlexus } from "./model/schema.js";
+import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
 import { parseTrailBlock, renderTrailStrip, trailStrip } from "./model/trails.js";
 import { eachRegionButton, openRegionCrop, openRegionView, regionUidForButton, resetCropUrls } from "./view/region-crop.js";
 import { chromeObstacles } from "./view/avoid.js";
@@ -95,6 +95,11 @@ import {
   writeEnhancedUidCache,
 } from "./discovery.js";
 import { guardCallback } from "./guard.js";
+import { createAtlasShell } from "./atlas-shell.js";
+import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
+import { runConvertAll } from "./model/convert-run.js";
+import { createConvertDialog } from "./view/convert-dialog.js";
+import { createSyncHold } from "./host/sync-hold.js";
 
 // Plexus reads through the host cache when it has one; Roam's global pull is left as Roam made it.
 function pullVia(host, pattern, entity) {
@@ -339,6 +344,8 @@ export async function installPlexusDiagram({
   const mountFail = new Map(); // uid -> { n, until } after a thrown mount; not retried every reconcile tick
   const autoCache = new Map(); // uid -> { kind: "virtual" | "convert" | null, at } (auto-enhance decision, one read per TTL)
   const virtualUids = new Set(); // uids shown as a board with no :plexus written yet
+  // The Atlas controller (src/atlas-shell.js), made at the end of install. Its lazy parts wait for first use.
+  let atlasShell = null;
   const convertButtons = new Map(); // native element -> { el, uid }
   const legacyUids = readLegacyEnhanced(host);
   const guardUids = new Set([...readEnhancedUidCache(storage), ...legacyUids]);
@@ -733,6 +740,7 @@ export async function installPlexusDiagram({
     autoCache.delete(uid);
     virtualUids.delete(uid);
     syncGuard();
+    atlasShell?.touchAll();
   }
 
   function markNative(uid) {
@@ -743,6 +751,7 @@ export async function installPlexusDiagram({
     virtualUids.delete(uid);
     syncGuard();
     dropBoardCards(uid);
+    atlasShell?.touchAll();
   }
 
   // Auto-enhance decision for a diagram that is not a v2 board: "virtual", "convert", or null. Read once per TTL.
@@ -835,6 +844,7 @@ export async function installPlexusDiagram({
 
   function setFullscreen(rec, next) {
     rec.fullscreen = Boolean(next);
+    if (rec.fullscreen && !isSecondaryMount(rec)) atlasShell?.noteOpened(currentUid(rec));
     try {
       rec.view?.setFullscreen?.(rec.fullscreen);
     } catch (error) {
@@ -1336,6 +1346,7 @@ export async function installPlexusDiagram({
   // Queries are host reads between mount start and that paint.
   function notePaint(rec, snap) {
     if (rec.openT0 == null || rec.openPaint) return;
+    atlasShell?.boardPainted(currentUid(rec));
     const queries = readsNow() - (rec.openReads0 || 0);
     const t0 = rec.openT0;
     rec.openSnap = snap;
@@ -1857,6 +1868,8 @@ export async function installPlexusDiagram({
       fullscreen: rec0.fullscreen,
       version: badge,
       onRequestFullscreen: (want) => setFullscreen(owner.rec, want === undefined ? !owner.rec.fullscreen : want),
+      onAllDiagrams: () => atlasShell?.toggle({ focusUid: currentUid(owner.rec) }),
+      isAtlasOpen: () => atlasShell?.isOpen() === true,
       crumbs: rec0.crumbs.slice(),
       routeUid: rec0.uid,
       autofocus,
@@ -2031,12 +2044,15 @@ export async function installPlexusDiagram({
   function watchRec(rec) {
     const session = rec.session;
     const offGone = session.on?.("gone", () => {
+      atlasShell?.touchAll();
       dropBoardCards(session.board?.uid || currentUid(rec));
       if (currentUid(rec) !== rec.uid) popSilent(rec);
       else unmount(rec);
     });
     const offChange = session.on?.("change", (diff) => {
       if (diff?.structural) pathCache.clear();
+      atlasShell?.touch(session.board?.uid || currentUid(rec));
+      if (diff?.structural) atlasShell?.touchAll();
       scheduleSketch(rec);
       if (diff?.structural && session.board) {
         relChips.noteBoard(session.board);
@@ -2678,6 +2694,7 @@ export async function installPlexusDiagram({
       recByMount.set(mountEl, rec);
       viewportWatch?.observe(mountEl);
       applyVisibility(rec, sidebarWindows(), false);
+      atlasShell?.boardMounted(uid);
       publicEmit("mount", { boardUid: uid });
       return rec;
     }
@@ -2691,11 +2708,13 @@ export async function installPlexusDiagram({
       if (currentUid(rec) === uid) migrateLegacy(rec);
     };
     let deferred = false;
+    // A board opened from an Atlas tile goes full screen once even with Fullscreen on zoom off (Atlas section 5).
+    const forcedFull = !isSecondaryMount(rec) && atlasShell?.takeForcedFullscreen(uid) === true;
     try {
       if (!claimAlive(rec, uid, native)) {
         openStart(rec, "main");
         // Only the main window's copy goes fullscreen; a sidebar copy of the same board would cover it.
-        rec.fullscreen = settings[SETTING_IDS.fullscreenOnZoom] !== false
+        rec.fullscreen = (settings[SETTING_IDS.fullscreenOnZoom] !== false || forcedFull)
           && !routeLeftZoomedDiagram(uid) && !isSecondaryMount(rec);
         if (rec.fullscreen) rec.openKind = "fullscreen";
         const painted = paintSnapFor(rec, null);
@@ -2722,8 +2741,10 @@ export async function installPlexusDiagram({
         }
       } else {
         // A kept board left fullscreen when its page went away; a zoomed return puts it back.
-        const wantFull = settings[SETTING_IDS.fullscreenOnZoom] !== false && !routeLeftZoomedDiagram(uid) && !isSecondaryMount(rec);
+        const wantFull = (settings[SETTING_IDS.fullscreenOnZoom] !== false || forcedFull) && !routeLeftZoomedDiagram(uid) && !isSecondaryMount(rec);
         if (wantFull !== Boolean(rec.fullscreen)) setFullscreen(rec, wantFull);
+        // An adopted board is already painted: the Atlas cover can go.
+        atlasShell?.boardPainted(uid);
       }
     } catch (error) {
       noteMountFail(uid, error);
@@ -2736,6 +2757,8 @@ export async function installPlexusDiagram({
     recByMount.set(mountEl, rec);
     viewportWatch?.observe(mountEl);
     if (!deferred) applyVisibility(rec, sidebarWindows(), false);
+    atlasShell?.boardMounted(uid);
+    if (!routeLeftZoomedDiagram(uid) && !isSecondaryMount(rec)) atlasShell?.noteOpened(uid);
     publicEmit("mount", { boardUid: uid });
     return rec;
   }
@@ -3788,6 +3811,8 @@ export async function installPlexusDiagram({
 
   function reconcile() {
     if (stopped) return;
+    if (active()) atlasShell?.reconcile();
+    else atlasShell?.tab.remove();
     ensureSidebarWatch();
     const windows = sidebarWindows();
     for (const rec of [...mounts.values()]) {
@@ -3826,9 +3851,16 @@ export async function installPlexusDiagram({
   }
 
   function onHash(event) {
+    atlasShell?.hashchange();
     rememberPin(hashFromUrl(event?.newURL) || event?.newURL || "");
     const target = pxdTarget(hashFromUrl(event?.newURL));
     if (target?.cardUid && showStash.peek(target.cardUid)) applyShowAll();
+    onNavigate();
+  }
+
+  // Atlas section 5 step 10: an Atlas open or close on the same hash is not a navigation.
+  function onPopstate(event) {
+    if (atlasShell?.popstate(event)) return;
     onNavigate();
   }
 
@@ -3934,6 +3966,94 @@ export async function installPlexusDiagram({
     await host.openBlock(uid);
   }
 
+  // Atlas New diagram (section 5): an Untitled board as the last block of today's daily page.
+  async function createAtlasBoard() {
+    const pageUid = await host.ensurePage(dailyPageTitle(new Date()));
+    if (!pageUid) return null;
+    const uid = host.generateUid();
+    await host.createBlock({
+      parentUid: pageUid,
+      order: "last",
+      uid,
+      string: boardString(UNTITLED_BOARD),
+      props: { plexus: { v: 2 } },
+      open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
+    });
+    markEnhanced(uid);
+    return uid;
+  }
+
+  // After an Atlas move and after its Undo: paths changed, so the crumbs of mounted boards are read again.
+  function refreshCrumbsAfterMove() {
+    pathCache.clear();
+    for (const rec of mounts.values()) {
+      const uid = currentUid(rec);
+      if (!uid || !rec.view?.setCrumbs) continue;
+      rec.crumbs = trailFor(uid, rec.crumbs);
+      try { rec.view.setCrumbs(rec.crumbs.slice()); } catch { /* the view keeps the path it painted */ }
+    }
+  }
+
+  function allDiagramsCommand() {
+    atlasShell?.toggle();
+  }
+
+  // Convert all (Atlas section 9): plan, the counts dialog, then one diagram at a time through Enhance.
+  let convertAllDialog = null;
+  async function convertAllCommand() {
+    if (!atlasShell || convertAllDialog?.isOpen()) return;
+    let stop = false;
+    let running = false;
+    let plan = null;
+    const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+    const dialog = createConvertDialog({
+      doc,
+      onConvert: () => { void run(); },
+      onStop: () => { stop = true; },
+      onClose: () => {
+        stop = true;
+        if (convertAllDialog === dialog) convertAllDialog = null;
+      },
+    });
+    convertAllDialog = dialog;
+    const run = async () => {
+      if (running || !plan) return;
+      running = true;
+      const result = await runConvertAll({
+        items: plan.items,
+        pacer: createPacer({ sleep }),
+        hold: createSyncHold({ doc }),
+        shouldStop: () => stop || stopped,
+        convert: async (uid) => {
+          const session = acquireSession(uid, { host, settings: liveSettings });
+          try { await session.enhance(); } finally { session.release(); }
+        },
+        onConverted: (uid) => markEnhanced(uid),
+        onProgress: (p) => dialog.progress(p),
+      });
+      if (stopped) return;
+      reconcile();
+      void atlasShell?.index()?.refresh?.();
+      dialog.finish({ ...result, skipped: plan.skipped.length });
+    };
+    try {
+      if (!atlasShell.ensure()) return;
+      const index = atlasShell.index();
+      await index.refresh();
+      const collapseOutline = settings[SETTING_IDS.collapseOutline] !== false;
+      plan = await planConvertAll({
+        entries: index.entries(),
+        planFor: (entry) => planConvertOne(host, entry.uid, { collapseOutline, virtual: virtualUids.has(entry.uid) }),
+        yieldNow: () => sleep(0),
+        now: perfNow,
+      });
+      dialog.setPlan(plan);
+    } catch (error) {
+      dialog.fail("Could not read the diagrams.");
+      console.warn("[plexus-diagram] Convert all failed", error);
+    }
+  }
+
   function fullscreenCommand(context) {
     const uid = resolveBoardUid(context);
     const recs = [...mounts.values()].filter((rec) => !uid || rec.uid === uid);
@@ -4023,6 +4143,7 @@ export async function installPlexusDiagram({
   ];
   // Sheet only: no slash command and no palette entry (PF-1).
   const sheetOnlyActions = [
+    ["Plexus: All diagrams", allDiagramsCommand],
     ["Plexus: Add page…", addPageCommand],
     ["Plexus: New drawing here", newDrawingCommand],
     ["Plexus: Resurface here", resurfaceCommand],
@@ -4033,6 +4154,7 @@ export async function installPlexusDiagram({
     ["Plexus: Unfold sections", unfoldSectionsCommand],
     ["Plexus: Find related to the selected card", findRelatedCommand],
     ["Plexus: Toggle ref arrows", toggleRefArrowsCommand],
+    ["Plexus: Convert all Roam diagrams to Plexus boards", convertAllCommand],
   ];
 
   function runCommand(label, fn) {
@@ -4136,6 +4258,10 @@ export async function installPlexusDiagram({
     await lifecycle.command(extensionAPI.ui.commandPalette, {
       label: "Plexus: New whiteboard here",
       callback: runCommand("Plexus: New whiteboard here", newWhiteboardCommand),
+    });
+    await lifecycle.command(extensionAPI.ui.commandPalette, {
+      label: "Plexus: All diagrams",
+      callback: runCommand("Plexus: All diagrams", allDiagramsCommand),
     });
     if (extensionAPI.ui?.slashCommand?.addCommand) {
       for (const [label, fn] of sheetActions) {
@@ -4676,6 +4802,8 @@ export async function installPlexusDiagram({
       if (!uid) return null;
       return acquireSession(uid, { host, settings: liveSettings });
     },
+    // The Atlas controller, for the live scenario (tools/live/stress/scenarios/atlas.mjs).
+    atlas: () => atlasShell,
   };
   win.__plexusDiagram = api;
   lifecycle.add(installBoardRules(api, win));
@@ -4685,6 +4813,34 @@ export async function installPlexusDiagram({
   });
 
   syncGuard();
+  atlasShell = createAtlasShell({
+    doc,
+    win,
+    host,
+    storage,
+    graph: () => host.graph || graphFromHash(),
+    settings: () => settings,
+    flags: () => speedFlags(),
+    known: () => [...guardUids, ...virtualUids],
+    perf: (evt) => { openPerf.atlas = evt; },
+    idle: (fn) => sharedBgBudget().idle(fn, { timeout: 2000, label: "atlas" }),
+    hashUid: () => pageUidFromHash(win.location?.hash || ""),
+    onScreenUid: () => {
+      const zoomed = diagramUidFromLocation();
+      if (!zoomed) return null;
+      for (const rec of mounts.values()) if (rec.uid === zoomed && !isSecondaryMount(rec)) return zoomed;
+      return null;
+    },
+    createBoard: createAtlasBoard,
+    convertOne: (uid) => enhanceCommand({}, uid),
+    onMoved: refreshCrumbsAfterMove,
+  });
+  atlasShell.load();
+  lifecycle.add(() => {
+    convertAllDialog?.close();
+    atlasShell?.dispose();
+    atlasShell = null;
+  });
   await registerCommands();
   // Read the connection-block uids once the page has settled, off the install path.
   lifecycle.timeout(() => {
@@ -4882,7 +5038,7 @@ export async function installPlexusDiagram({
     lifecycle.add(() => syncBoardClass(doc, false));
     lifecycle.add(() => { try { doc.body?.classList?.remove?.("pxd-has-fullscreen"); } catch { /* gone */ } });
     lifecycle.event(win, "hashchange", onHash);
-    lifecycle.event(win, "popstate", onNavigate);
+    lifecycle.event(win, "popstate", onPopstate);
   }
   bindErrorStats(host.stats);
   lifecycle.add(() => clearErrorStats());

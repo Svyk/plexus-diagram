@@ -44,10 +44,13 @@ export function createAtlasTab({
   let hoverTimer = null;
   const offs = [];
 
+  // pointerleave is attached only while a hover timer runs: closed and idle, the entry has three listeners (spec 2).
+  const onLeave = () => cancelHover();
   const cancelHover = () => {
     if (hoverTimer == null) return;
     win?.clearTimeout?.(hoverTimer);
     hoverTimer = null;
+    node?.removeEventListener?.("pointerleave", onLeave);
   };
   const on = (type, fn) => {
     node.addEventListener(type, fn);
@@ -91,9 +94,13 @@ export function createAtlasTab({
     });
     on("pointerenter", () => {
       cancelHover();
-      hoverTimer = win?.setTimeout?.(() => { hoverTimer = null; onIntent(); }, hoverMs) ?? null;
+      hoverTimer = win?.setTimeout?.(() => {
+        hoverTimer = null;
+        node?.removeEventListener?.("pointerleave", onLeave);
+        onIntent();
+      }, hoverMs) ?? null;
+      if (hoverTimer != null) node.addEventListener("pointerleave", onLeave);
     });
-    on("pointerleave", cancelHover);
   }
 
   function remove() {

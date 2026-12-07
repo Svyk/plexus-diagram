@@ -16,7 +16,7 @@ import { analyseTrace } from "./lib/trace-analyse.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SCENARIO_FILES = ["move", "open", "edit", "idle"];
+const SCENARIO_FILES = ["move", "open", "edit", "idle", "atlas"];
 const PX = "window.__pxdStress";
 
 const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout"]);

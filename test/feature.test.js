@@ -509,7 +509,7 @@ test("commands register in palette and slash, the context menu gets Enhance, and
   try {
     await t.install();
     const labels = ["Plexus: Enhance this diagram", "Plexus: New whiteboard here", "Plexus: Restore native diagram", "Plexus: Fullscreen this diagram", "Plexus: Export board as SVG", "Plexus: Export board as JSON Canvas", "Plexus: Refresh static picture", "Plexus: Copy board as text", "Plexus: Parse PDF"];
-    assert.deepEqual([...t.commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here"]);
+    assert.deepEqual([...t.commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
     assert.deepEqual([...t.commands.slash.keys()], labels);
     assert.deepEqual([...t.commands.context.keys()], ["Plexus: Enhance", "Show on board", "Add to board…", "Plexus: Mark image region", "Plexus: Parse PDF"]);
     const context = t.commands.context.get("Plexus: Enhance");
@@ -528,7 +528,7 @@ test("commands register in palette and slash, the context menu gets Enhance, and
     assert.equal(t.commands.slash.get("Plexus: Parse PDF").callback({ "block-uid": "plain" }), "");
     await t.lifecycle.dispose();
     assert.equal(t.commands.palette.size + t.commands.slash.size + t.commands.context.size, 0);
-    assert.equal(t.commands.removed.length, 16);
+    assert.equal(t.commands.removed.length, 17);
   } finally {
     t.restore();
   }
@@ -971,6 +971,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Export board as JSON Canvas",
       "Refresh static picture",
       "Copy board as text",
+      "All diagrams",
       "Add page…",
       "New drawing here",
       "Resurface here",
@@ -981,6 +982,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Unfold sections",
       "Find related to the selected card",
       "Toggle ref arrows",
+      "Convert all Roam diagrams to Plexus boards",
     ]);
     t.env.focused = null;
     const row = t.doc.querySelectorAll(".pxd-commands__row").find((node) => node.textContent === "Enhance this diagram");

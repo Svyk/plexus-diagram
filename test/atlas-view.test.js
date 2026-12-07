@@ -1689,3 +1689,36 @@ test("R3-B B7: `+ N more` folds again after a close: a reopen at the same level 
     assert.ok(t.view.nodeScreenRect("chip:more"));
   } finally { t.restore(); }
 });
+
+test("R3-B B8: a move that finishes after the Atlas closed shows no toast; toast() while closed is inert", async () => {
+  let finish = null;
+  const actions = {
+    canDrop: () => ({ ok: true, label: "Move" }),
+    move: () => new Promise((resolve) => { finish = resolve; }),
+  };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.win, "pointermove", t.at(b));
+    t.fire(t.win, "pointerup", t.at(b));
+    assert.equal(typeof finish, "function", "the move started");
+    t.view.hide();
+    finish({ ok: true, label: "Moved into b", undo: async () => {} });
+    await flush(t);
+    const toast = t.root.querySelector(".pxd-atlas__toast");
+    t.view.show({});
+    assert.equal(toast.style.display, "none", "no stale Moved … Undo on the next open");
+    assert.equal(toast.querySelector(".pxd-atlas__toast-action"), null);
+    t.view.hide();
+    const handle = t.view.toast({ message: "late", action: { label: "Undo", run: () => {} } });
+    handle.update("later");
+    assert.equal(typeof handle.close, "function");
+    t.view.show({});
+    assert.equal(toast.style.display, "none", "a toast asked for while closed never shows");
+    assert.equal(toast.textContent, "");
+  } finally { t.restore(); }
+});

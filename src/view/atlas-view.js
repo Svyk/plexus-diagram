@@ -1341,7 +1341,7 @@ export function createAtlasView({
     if (!actions?.move) return;
     let res;
     try { res = await actions.move(uid, target); } catch (error) { res = { ok: false, label: String(error?.message || "Move failed") }; }
-    if (destroyed) return;
+    if (destroyed || !api.isOpen()) return;
     if (res?.ok) {
       api.toast({
         message: res.label || "Moved",
@@ -2027,6 +2027,8 @@ export function createAtlasView({
       else invalidate();
     },
     toast({ message = "", action = null, ms = TOAST_MS } = {}) {
+      // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.
+      if (destroyed || !api.isOpen()) return { update() {}, close() {} };
       toastSeq += 1;
       const seq = toastSeq;
       cancel(toastTimer);

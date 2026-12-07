@@ -226,6 +226,10 @@ export function createAtlasView({
   let preZoomCam = null;
   let focusId = null;
   let markId = null;
+  // show({ focusUid }) for a tile the layout does not have yet (New diagram, then Back before the index read the
+  // board): { uid, level }, applied once on the next layout at that level that has the tile. Dropped on any other
+  // focus change, a level change and hide().
+  let pendingFocus = null;
   let hoverId = null;
   let hoverPart = null;
   let hoverText = "";
@@ -632,12 +636,27 @@ export function createAtlasView({
         const cold = !camSet;
         relayout(!cold);
         if (cold) chooseFirstCamera();
+        applyPendingFocus();
         invalidate();
         settleSoon();
       }
       return;
     }
     if (open) invalidate();
+  }
+
+  function applyPendingFocus() {
+    const p = pendingFocus;
+    if (!p || entering || p.level !== level || !layout) return;
+    const target = layout.tileOf.get(p.uid);
+    if (!target) return;
+    pendingFocus = null;
+    focusId = target.id;
+    markId = target.id;
+    if (!tileVisible(target)) {
+      fitted = false;
+      setCam(centreOn(target), { animate: true });
+    }
   }
 
   // ---------------------------------------------------------------- search (section 9)
@@ -655,6 +674,7 @@ export function createAtlasView({
   function searchNow({ move = true } = {}) {
     const words = prepareQuery(search.value);
     const changed = words.join(" ") !== queryWords.join(" ");
+    if (changed) pendingFocus = null;
     queryWords = words;
     if (changed && level && open) {
       let kids = [];
@@ -1027,6 +1047,7 @@ export function createAtlasView({
   // the level just left.
   function arrive(next, prev, { up = false } = {}) {
     entering = null;
+    pendingFocus = null;
     level = next;
     enteredExists = level == null ? null : hasName(level);
     camAnim?.resolve?.();
@@ -1069,6 +1090,7 @@ export function createAtlasView({
   // Open at another level: entering eases into the clicked card first; going up eases out on arrival.
   function switchLevel(next, { fromId = null } = {}) {
     const prev = level;
+    pendingFocus = null;
     saveLevelState();
     levelSeq += 1;
     const up = prev != null && (next == null || prev.startsWith(`${next}/`));
@@ -1429,12 +1451,14 @@ export function createAtlasView({
     // The second click of a double-click that entered a level lands on the new layout: it does nothing.
     if (p && guarded(p)) return;
     if (n.type === "stack" || n.type === "chip") {
+      pendingFocus = null;
       focusId = n.id;
       invalidate();
       pageGesture(n, ev, p);
       return;
     }
     if (n.type === "tile") {
+      pendingFocus = null;
       focusId = n.id;
       invalidate();
       if (ev.altKey) onGoTo(n.uid);
@@ -1473,11 +1497,15 @@ export function createAtlasView({
     const hit = layout ? hitTest(layout, w.x, w.y) : null;
     const n = hit?.node;
     if (n?.type === "tile") {
+      pendingFocus = null;
       focusId = n.id;
       invalidate();
       openMenu(n, p);
     } else if (n && (n.type === "stack" || (n.type === "chip" && n.role !== "more") || (n.role === "page" && n.fullTitle && hit.part === "header"))) {
-      if (n.type !== "container") focusId = n.id;
+      if (n.type !== "container") {
+        pendingFocus = null;
+        focusId = n.id;
+      }
       invalidate();
       openPageMenu(n, p);
     } else {
@@ -1515,6 +1543,7 @@ export function createAtlasView({
   };
   const moveFocus = (dir) => {
     if (!layout) return;
+    pendingFocus = null;
     let from = layout.byId.get(focusId);
     if (!from) {
       const view = { x: -cam.tx / cam.zoom, y: -cam.ty / cam.zoom, w: size.w / cam.zoom, h: size.h / cam.zoom };
@@ -1771,6 +1800,7 @@ export function createAtlasView({
           coldCam = { ...cam };
         }
         const target = focusUid ? layout.tileOf.get(focusUid) : null;
+        pendingFocus = focusUid && !target ? { uid: focusUid, level } : null;
         if (target) {
           focusId = target.id;
           markId = target.id;
@@ -1816,6 +1846,7 @@ export function createAtlasView({
         slide = null;
         autopan = null;
         gesture = null;
+        pendingFocus = null;
         refreshing = false;
         for (const id of [...timers]) cancel(id);
         settleTimer = null;
@@ -1859,6 +1890,7 @@ export function createAtlasView({
       const n = layout?.tileOf?.get(uid);
       if (!open || !n) return Promise.resolve();
       if (!preZoomCam) preZoomCam = { ...cam };
+      pendingFocus = null;
       focusId = n.id;
       const thumb = { x: n.rect.x, y: n.rect.y, w: n.rect.w, h: THUMB_H };
       const to = fitCamera(thumb, size, { margin: 0, top: 0, maxZoom: MAX_ZOOM });
@@ -1867,6 +1899,7 @@ export function createAtlasView({
     focusTile(uid) {
       const n = layout?.tileOf?.get(uid);
       if (!n) return;
+      pendingFocus = null;
       focusId = n.id;
       if (open && !tileVisible(n)) setCam(centreOn(n), { animate: true });
       else invalidate();

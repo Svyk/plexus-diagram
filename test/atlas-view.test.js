@@ -1052,3 +1052,73 @@ test("New sub-page: a long prefix keeps its end visible: the text sits in an inn
     assert.match(inner, /unicode-bidi:\s*plaintext/, `${file}: and is isolated from the box`);
   }
 });
+
+test("show({ focusUid }) for a board the index has not read yet focuses its tile on the next membership change, once", async () => {
+  const t = levelSetup();
+  try {
+    t.view.show({ level: "Work" });
+    await flush(t);
+    t.view.hide();
+    // New diagram made the board and opened it; Back lands on the level before the index has read the board.
+    t.view.show({ focusUid: "nw", level: "Work", back: true });
+    assert.equal(t.view.level(), "Work");
+    assert.notEqual(t.view.stats().focusId, "tile:nw");
+    const cam0 = t.view.stats().camera;
+    t.index.list.push(entry("nw", { title: "Untitled", pageUid: "wk", pageTitle: "Work", orderPath: [9] }));
+    t.index.emit({ membership: true });
+    assert.equal(t.view.stats().focusId, "tile:nw", "the pending focus lands on the new tile");
+    assert.deepEqual(t.view.stats().camera, cam0, "no camera jump while the tile is on screen");
+    t.key("ArrowLeft");
+    const moved = t.view.stats().focusId;
+    assert.notEqual(moved, "tile:nw");
+    t.index.list.push(entry("nx", { title: "Other", pageUid: "wk", pageTitle: "Work", orderPath: [10] }));
+    t.index.emit({ membership: true });
+    assert.equal(t.view.stats().focusId, moved, "applied once only");
+  } finally { t.restore(); }
+});
+
+test("a pending focus is dropped when the user moves focus, the level changes, or the Atlas hides", async () => {
+  const add = (t, uid) => {
+    t.index.list.push(entry(uid, { title: "Untitled", pageUid: "wk", pageTitle: "Work", orderPath: [9] }));
+    t.index.emit({ membership: true });
+  };
+  for (const how of ["key", "level", "hide"]) {
+    const t = levelSetup();
+    try {
+      t.view.show({ level: "Work" });
+      await flush(t);
+      t.view.show({ focusUid: "nw", level: "Work" });
+      if (how === "key") {
+        t.key("ArrowRight");
+        const moved = t.view.stats().focusId;
+        add(t, "nw");
+        assert.equal(t.view.stats().focusId, moved, `${how}: the user's focus stays`);
+      } else {
+        if (how === "level") t.view.show({ level: "Solo" });
+        else t.view.hide();
+        add(t, "nw");
+        t.view.show({ level: "Work" });
+        assert.notEqual(t.view.stats().focusId, "tile:nw", `${how}: the pending focus is gone`);
+        add(t, "nz");
+        assert.notEqual(t.view.stats().focusId, "tile:nw", `${how}: and stays gone`);
+      }
+    } finally { t.restore(); }
+  }
+});
+
+test("a pending focus is dropped when the view changes level itself (Esc up, then click back in), with no show", async () => {
+  const t = setup({ list: LV(), names: LV_NAMES() });
+  try {
+    t.view.show({ level: "Work" });
+    await flush(t);
+    t.view.show({ focusUid: "nw", level: "Work" });
+    t.key("Escape");
+    assert.equal(t.view.level(), null);
+    click(t, t.view.nodeScreenRect("stack:Work"));
+    await flush(t);
+    assert.equal(t.view.level(), "Work");
+    t.index.list.push(entry("nw", { title: "Untitled", pageUid: "wk", pageTitle: "Work", orderPath: [9] }));
+    t.index.emit({ membership: true });
+    assert.notEqual(t.view.stats().focusId, "tile:nw");
+  } finally { t.restore(); }
+});

@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.54.0 — 2026-12-07
+
+Editing and moving around boards, after a study of how Heptabase does both, with each idea reworked for Roam. Cards make room as they grow, fit their text, and keep a height you set; a board finder opens from a hover; Back walks the boards you opened in place.
+
+- **A growing card makes room.** When a card grows at the end of an edit, the cards it would cover glide down or right, never up or left. A column moves as one, so edges that lined up stay lined up, and pinned cards are left alone. One Undo puts the growth and every move back. Pushing no longer depends on Auto-fit sections.
+- **Cards fit their text.** A card you have not sized by hand grows or shrinks to its text when you finish an edit, and only if you changed something; closing a card without typing writes nothing. Cards on boards made before this release grow but never shrink. Fit height and Reset size make a card automatic again.
+- **Fixed height.** Drag a card's height and it keeps it: the bottom grip shows a pin dot ("Fixed height · double-click to fit"), and text that does not fit fades at the bottom edge and scrolls while you edit. Double-click the bottom grip to fit it again. You can also resize the card you are editing without leaving the edit.
+- **Click the selected card to edit.** A click on the text of the one selected card opens it with the caret where you clicked; the pointer turns into a text cursor wherever a click would edit. New setting, Edit with one click (this device, off): the first click on a card's text edits it. Dragging still moves the card.
+- **Typing in Japanese, Chinese or Korean** no longer adds lines, ends edits, deletes cards or submits fields while a candidate is still being chosen.
+- **Board finder.** Rest on Plexus Diagrams in the left sidebar, or on the top bar button, and a finder opens: search, your recent boards, and every diagram as a tree by page and namespace, with nested boards under their board and the board you are on marked. Arrow keys, Enter and Esc work; Open map opens the full map. It reads nothing from the graph while the map's index is warm, and does not take the cursor from a block you are typing in.
+- **Pick a board.** When a block is on several boards, Show on board and the `+N` chip under the block list them, with each board's page, when you last visited it, and a small preview when the map has one. The Info tab marks the board you are on.
+- **Zoom and fit.** Zoom keys keep the selected card where it is on screen. On a board too large to fit, Fit all shows its busiest area, with a Fit all action for the whole board.
+- **Arrow labels in place.** Double-click an arrow to edit its label right on the arrow, in a pill that stays readable at any zoom. Enter saves, Esc puts it back. Boards that ask why on new connections still open the why note.
+- **Drag preview from the Add panel.** Dragging a row shows the card you will get, at its real size, where it will land, and the section it will join lights up.
+- **Rename the board you are in.** Double-click its crumb, or click the pencil, to rename it in place. One Undo restores the name.
+- **Back and Forward through nested boards.** The browser's Back and Forward and the mouse back button now step through boards you opened in place, each with its camera, before leaving the page.
+- **Popups keep their keys.** While a Plexus popup has the focus, keys never act on the board or the map behind it.
+
 ## 3.53.0 — 2026-12-07
 
 Pages open inside the map. A click on a page in Plexus Diagrams no longer leaves for Roam's page view: the map shows that page's diagrams and the pages under it, so pages and diagrams nest the way Roam's namespaces do (`Projects/Alpha` sits inside `Projects`). A diagram always opens full screen.

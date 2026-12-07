@@ -4,7 +4,7 @@
 
 Adds a Plexus Diagrams button to Roam's top bar, so the map of every diagram is one click away with the left sidebar collapsed.
 
-- **Plexus Diagrams button in the top bar.** An icon button with the Plexus glyph at the end of the left-hand group of Roam's top bar, after the back and forward arrows and after other extensions' buttons there. It looks like its neighbours in light and dark themes, opens and closes the map like the left sidebar entry (click, Enter or Space; resting on it warms the map up), and shows pressed while the map is open, however the map is closed. It stays in place when the left sidebar opens or closes and when other extensions add buttons, with no observer and no polling.
+- **Plexus Diagrams button in the top bar.** An icon button with the Plexus glyph at the end of the left-hand group of Roam's top bar, after the back and forward arrows and after other extensions' buttons there. It looks like its neighbours in light and dark themes, opens and closes the map like the left sidebar entry (click, Enter or Space; resting on it warms the map up), and shows pressed while the map is open, however the map is closed. It stays in place when the left sidebar opens or closes and when other extensions add buttons, with no observer and no polling. Turning Plexus off removes it and the sidebar entry at once and closes an open map.
 - **Setting.** Plexus Diagrams button in the top bar (on). It is separate from Plexus Diagrams in the left sidebar: either, both or neither can be on.
 
 ## 3.51.0 — 2026-12-06

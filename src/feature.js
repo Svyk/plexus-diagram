@@ -3370,8 +3370,8 @@ export async function installPlexusDiagram({
     }
     if (target.kind === "board") {
       revealMain(target.boardUid);
-      // The stash applies when the board mounts on its zoomed route; a board already there takes it now.
-      if (openDiagram(target.boardUid).rec) applyShowAll();
+      // The stash applies when the board mounts on its zoomed route; a board already there takes it once it shows it.
+      if (openDiagram(target.boardUid).rec) waitZoomedMount(target.boardUid, null, 160, (rec) => { if (rec) applyShowAll(); });
       return;
     }
     const shown = imageRegionFrac(region);
@@ -3386,8 +3386,8 @@ export async function installPlexusDiagram({
       return;
     }
     revealMain(boardUid);
-    // The stash applies when the board mounts on its zoomed route; a board already there takes it now.
-    if (openDiagram(boardUid).rec) applyShowAll();
+    // The stash applies when the board mounts on its zoomed route; a board already there takes it once it shows it.
+    if (openDiagram(boardUid).rec) waitZoomedMount(boardUid, null, 160, (rec) => { if (rec) applyShowAll(); });
   }
 
   function loadViewBoard(region) {
@@ -4629,11 +4629,13 @@ export async function installPlexusDiagram({
   // ---- levels section 10: a diagram always opens full screen ----------------------------------------------
 
   // A primary main-window mount showing `uid` (as its root or a nested board) whose route is zoomed on its root.
-  // `skip` holds the mounts that were there before a navigation; `live` asks for a view that is up.
-  function zoomedMount(uid, skip = null, live = false) {
+  // `skip` holds the mounts that were there before a navigation; `live` asks for a view that is up; `exact` for a
+  // mount that shows `uid` now, not a root mount showing a nested board in place.
+  function zoomedMount(uid, skip = null, live = false, exact = false) {
     for (const rec of mounts.values()) {
       if (!rec || rec.dormant || !mountConnected(rec) || (live && !rec.view)) continue;
       if (rec.uid !== uid && currentUid(rec) !== uid) continue;
+      if (exact && currentUid(rec) !== uid) continue;
       if (skip?.has(rec) || isSecondaryMount(rec) || routeLeftZoomedDiagram(rec.uid)) continue;
       return rec;
     }
@@ -4644,7 +4646,7 @@ export async function installPlexusDiagram({
   // their board, until Roam takes the page down; none of them is ever the answer.
   function waitZoomedMount(uid, stale, left, done) {
     if (stopped) { done(null); return; }
-    const rec = zoomedMount(uid, stale, true);
+    const rec = zoomedMount(uid, stale, true, true);
     if (rec || left <= 0) { done(rec); return; }
     lifecycle.timeout(() => waitZoomedMount(uid, stale, left - 1, done), 50);
   }
@@ -4665,6 +4667,8 @@ export async function installPlexusDiagram({
     if (stopped || !uid) return { rec: null, stale: null };
     const rec = zoomedMount(uid);
     if (rec) {
+      // A root mount showing a nested board in place goes back to `uid` (followExternal did this before 3.53.0).
+      if (currentUid(rec) !== uid) visit(rec, pathFor(uid));
       if (!rec.fullscreen) setFullscreen(rec, true);
       return { rec, stale: null };
     }

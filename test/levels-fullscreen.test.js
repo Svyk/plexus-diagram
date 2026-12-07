@@ -96,7 +96,7 @@ async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted
     acquireSession: (uid) => ({ uid, board, release() {}, on: () => () => {} }),
     storage: { getItem: () => null, setItem() {} },
     mountView: (args) => {
-      const view = { args, full: [], shows: [], dispose() {}, setFullscreen(on) { this.full.push(on); }, applyShow(spec) { this.shows.push(spec); } };
+      const view = { args, full: [], shows: [], focused: [], dispose() {}, setFullscreen(on) { this.full.push(on); }, applyShow(spec) { this.shows.push(spec); }, focusUid(uid) { this.focused.push(uid); } };
       views.push(view);
       return view;
     },
@@ -243,5 +243,75 @@ test("R6: a card on an inline board that opens a board nested in another root bo
     assert.deepEqual(t.calls.openBlock, [ROOT], "the nested board's own root is zoomed, not the inline board");
     assert.equal(t.atlas().takeForcedFullscreen(ROOT), true);
     assert.deepEqual(inline.full, [], "the inline board is left as it is");
+  } finally { await t.dispose(); }
+});
+
+test("R3-C2: opening the root board from a nested board shown in place goes back to the root, then aims at it", async () => {
+  const ROOT = "rootRRR01";
+  const NEST = "nestCCC01";
+  const ancestors = {
+    [NEST]: {
+      ":block/uid": NEST,
+      ":block/string": "{{[[diagram]]:Nest}}",
+      ":block/parents": [
+        { ":block/uid": "pageOTHER2", ":block/string": "" },
+        { ":block/uid": ROOT, ":block/string": "{{[[diagram]]:Root}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/parents": [{ ":db/id": 1 }] },
+      ],
+    },
+  };
+  const strings = { [ROOT]: "{{[[diagram]]:Root}}", [NEST]: "{{[[diagram]]:Nest}}" };
+  const t = await setup({ hash: `#/app/Svy/page/${ROOT}`, strings, enhanced: [BOARD, ROOT, NEST], ancestors });
+  try {
+    boardNative(t.dom, t.app, ROOT);
+    await t.settle();
+    const first = t.views.at(-1);
+    assert.equal(first.args.session.uid, ROOT);
+    first.args.onOpenBoard(NEST);
+    await t.settle();
+    assert.equal(t.views.at(-1).args.session.uid, NEST, "the nested board is shown in place");
+    assert.deepEqual(t.calls.openBlock, []);
+    const opened = globalThis.window.PlexusDiagram.open(ROOT, { card: "card1" });
+    await t.settle();
+    assert.equal(await opened, true);
+    const shown = t.views.at(-1);
+    assert.equal(shown.args.session.uid, ROOT, "the mount went back to the root board");
+    assert.deepEqual(shown.focused, ["card1"], "the card is focused on the root board");
+    assert.deepEqual(t.views.filter((v) => v.args.session.uid === NEST).flatMap((v) => v.focused), [], "never on the nested board");
+    assert.deepEqual(t.calls.openBlock, [], "no navigation: the zoomed mount is reused");
+  } finally { await t.dispose(); }
+});
+
+test("R3-C2: a saved view chip for the root board, clicked while a nested board is shown in place, shows the view on the root", async () => {
+  const ROOT = "rootRRR01";
+  const NEST = "nestCCC01";
+  const ancestors = {
+    [NEST]: {
+      ":block/uid": NEST,
+      ":block/string": "{{[[diagram]]:Nest}}",
+      ":block/parents": [
+        { ":block/uid": "pageOTHER2", ":block/string": "" },
+        { ":block/uid": ROOT, ":block/string": "{{[[diagram]]:Root}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/parents": [{ ":db/id": 1 }] },
+      ],
+    },
+  };
+  const strings = {
+    [ROOT]: "{{[[diagram]]:Root}}",
+    [NEST]: "{{[[diagram]]:Nest}}",
+    regVIEW01: `{{[[plexus-region]]: k=view d=${ROOT} v=0,0,80,40 ids=card1}}`,
+  };
+  const t = await setup({ hash: `#/app/Svy/page/${ROOT}`, strings, enhanced: [BOARD, ROOT, NEST], ancestors });
+  try {
+    boardNative(t.dom, t.app, ROOT);
+    await t.settle();
+    t.views.at(-1).args.onOpenBoard(NEST);
+    await t.settle();
+    assert.equal(t.views.at(-1).args.session.uid, NEST);
+    await t.click(t.buttons.view);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await t.settle();
+    const shown = t.views.at(-1);
+    assert.equal(shown.args.session.uid, ROOT, "the mount went back to the root board");
+    assert.deepEqual(shown.shows.map((s) => s.kind), ["view"], "the saved view is shown on the root board");
+    assert.deepEqual(t.calls.openBlock, []);
   } finally { await t.dispose(); }
 });

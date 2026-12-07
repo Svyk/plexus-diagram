@@ -216,6 +216,7 @@ import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../mo
 import { commentTargetUid } from "../model/comments.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
 import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js";
+import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -361,11 +362,12 @@ function nativeClickKind(node) {
 }
 
 // E2. A press on a card's own letters, where a click can put the caret. Refs, links, checkboxes, pictures, buttons,
-// grips and child rows are not text. An empty card's body counts, so a click there can start typing.
-const CARD_TEXT = ".pxd-item__string, .pxd-rs";
-const NOT_CARD_TEXT = "a, button, input, img, .pxd-task-check, .pxd-grip, .pxd-port, .pxd-row-port, .pxd-item__header, .pxd-item__editor";
+// grips, child rows, the linked references drawer and a rendered query are not text. An empty card's body counts, so
+// a click there can start typing. Only on a shell that paintShell marked as tap-editable (TAP_EDIT_CLASS), the same
+// class the text cursor keys on.
 export function cardTextHit(node, card) {
   if (!node || typeof node.closest !== "function" || !card) return false;
+  if (!card.classList?.contains?.(TAP_EDIT_CLASS)) return false;
   if (nativeClickKind(node) || node.closest(NOT_CARD_TEXT)) return false;
   if (node.closest(CARD_TEXT)) return true;
   return Boolean(card.classList?.contains?.("pxd-item--empty")) && Boolean(node.closest(".pxd-item__body"));
@@ -10800,7 +10802,6 @@ function buildBoardView(onFail, {
     fitSelection,
     onSelection: (sel) => {
       selection = { items: sel.items || [], edge: sel.edge || null, link: sel.link || null, region: sel.region || null };
-      setRootFlag("single", selection.items.length === 1 && !selection.edge && !selection.link);
       dirty.selection = true;
       panel.setSelection(singleItem());
       syncRegionMarks();
@@ -13708,7 +13709,7 @@ function buildBoardView(onFail, {
     if (dirty.viewport && !gesturing && liftedUids.size + (liftHoverUid ? 1 : 0) + selection.items.length > 0) liftBurst = true;
     const selectedEdgeDirty = Boolean(selection.edge && edgesDue && (dirty.all || dirty.structural || dirty.edges.has(selection.edge)));
     if (dirty.selection || itemsChanged) {
-      itemsR.setSelection(selection.items);
+      itemsR.setSelection(selection.items, { solo: selection.items.length === 1 && !selection.edge && !selection.link });
       if (gesturing) markGestureShells();
       syncPdfFlip();
       edgesR.setSelection({ edge: selection.edge, link: selection.link });

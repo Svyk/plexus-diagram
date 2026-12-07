@@ -33,6 +33,7 @@ import { regionRefModel } from "../model/region-card.js";
 import { imageRegionRows, regionBadge } from "../model/region-menu.js";
 import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
+import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
@@ -2188,6 +2189,10 @@ export function createItemRenderer({
     else if (isSticky(item)) cls.push("pxd-item--sticky");
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
     if (rec.selected) cls.push(item.type === "section" ? "pxd-section--selected" : "pxd-item--selected");
+    if (rec.solo && item.type !== "section") cls.push(SOLO_CLASS);
+    const loneImage = item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids));
+    // E2: a tap on this card's text can edit it (the text cursor and cardTextHit both key on the class).
+    if (tapEditItem(item) && !loneImage) cls.push(TAP_EDIT_CLASS);
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
@@ -2232,7 +2237,7 @@ export function createItemRenderer({
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
-      if (item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids))) cls.push("pxd-item--lone-image");
+      if (loneImage) cls.push("pxd-item--lone-image");
       if (item.look === "block") cls.push("pxd-card--block");
       const task = isTaskCard(item) ? taskMeta(item.string, item.content) : null;
       applyStatusVars(node, task?.status || "");
@@ -7574,9 +7579,11 @@ export function createItemRenderer({
     if (heavies.length === 1) openEmbed(heavies[0], { implicit: true });
   };
 
-  const setSelection = (uids) => {
+  const setSelection = (uids, { solo = false } = {}) => {
     const list = Array.isArray(uids) ? uids : [];
     const set = new Set(list);
+    // E2: only the one selected card is marked solo, so a selection change restyles one or two shells, not the board.
+    const soloUid = solo && list.length === 1 ? list[0] : null;
     // C2: at the canvas tier the selected card is a real shell (it moves, resizes and edits like one).
     if (canvasCards() && list.length && !shells.has(list[list.length - 1])) ensureShell(list[list.length - 1]);
     let primary = null;
@@ -7590,6 +7597,11 @@ export function createItemRenderer({
       if (Boolean(rec.selected) !== on) {
         rec.selected = on;
         rec.el.classList.toggle(rec.type === "section" ? "pxd-section--selected" : "pxd-item--selected", on);
+      }
+      const isSolo = uid === soloUid && rec.type !== "section";
+      if (Boolean(rec.solo) !== isSolo) {
+        rec.solo = isSolo;
+        rec.el.classList.toggle(SOLO_CLASS, isSolo);
       }
       const tab = uid === primary ? 0 : -1;
       if (rec.tabStop !== tab) {

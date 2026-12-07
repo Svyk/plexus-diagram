@@ -12,15 +12,19 @@
   }
 }
 
-/* E2. Where a click would start an edit, the card's text shows the text cursor: on the one selected card, and on every
-   card with "Edit with one click". The rest of the card keeps its own cursor, so the pointer says what a click does. */
-.pxd-root[data-tool="select"][data-pxd-single] .pxd-item--selected:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs),
-.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs) {
+/* E2. Where a click would start an edit, the card's text shows the text cursor: on the one selected card (solo), and
+   with "Edit with one click" on every card that is not part of a multi-selection. Select tool only. The shell classes
+   and the part lists come from src/view/tap-edit.js, the same ones the click path uses (a test keeps them in step).
+   Classes on the shell, not flags on the root, so a selection change restyles one card. */
+.pxd-root[data-tool="select"] .pxd-item--tapedit.pxd-item--solo:not(.pxd-item--editing) :is(.pxd-item__string, .pxd-rs):not(.pxd-refs *, .pxd-item__query, .pxd-item__query *, .pxd-qc *),
+.pxd-root[data-tool="select"] .pxd-item--tapedit.pxd-item--solo.pxd-item--empty:not(.pxd-item--editing) .pxd-item__body,
+.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item--tapedit:not(.pxd-item--selected):not(.pxd-item--editing) :is(.pxd-item__string, .pxd-rs):not(.pxd-refs *, .pxd-item__query, .pxd-item__query *, .pxd-qc *),
+.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item--tapedit.pxd-item--empty:not(.pxd-item--selected):not(.pxd-item--editing) .pxd-item__body {
   cursor: text;
 }
 
-.pxd-root[data-tool="select"][data-pxd-single] .pxd-item--selected:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs) :is(a, .rm-page-ref, .rm-block-ref, [data-link-uid], .pxd-task-check, img),
-.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs) :is(a, .rm-page-ref, .rm-block-ref, [data-link-uid], .pxd-task-check, img) {
+.pxd-root[data-tool="select"] .pxd-item--tapedit.pxd-item--solo:not(.pxd-item--editing) :is(.pxd-item__string, .pxd-rs) :is(a, button, input, label, img, .check-container, .pxd-task-check, .rm-page-ref, .rm-block-ref, [data-link-uid]),
+.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item--tapedit:not(.pxd-item--selected):not(.pxd-item--editing) :is(.pxd-item__string, .pxd-rs) :is(a, button, input, label, img, .check-container, .pxd-task-check, .rm-page-ref, .rm-block-ref, [data-link-uid]) {
   cursor: pointer;
 }
 

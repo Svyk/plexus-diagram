@@ -1461,3 +1461,39 @@ test("R1: search in a level draws matching stacks and chips undimmed and a match
     assert.ok(drawn.some((d) => d[0] === "1"), "the matching stack carries its count");
   } finally { t.restore(); }
 });
+
+// ---------------------------------------------------------------- R3-B: fixes from the final review, slice B
+
+test("R3-B B1: inside the 100 ms fade the view takes no input: Esc reopens nothing, typing stays with the board, a press starts no gesture", () => {
+  const moves = [];
+  const actions = { canDrop: () => ({ ok: true, label: "Move" }), move: async (uid, target) => { moves.push([uid, target]); return { ok: true }; } };
+  const t = levelSetup({ setup: { flags: { atlasMotion: true }, actions } });
+  try {
+    t.view.show({ level: "Work" });
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.focus();
+    assert.equal(t.doc.activeElement, search);
+    const wo = t.view.tileScreenRect("wo");
+    t.view.hide({ fade: true });
+    assert.notEqual(t.doc.activeElement, search, "focus is not left inside the fading Atlas");
+    const esc = t.key("Escape");
+    assert.equal(esc.defaultPrevented, false);
+    assert.deepEqual(logOf(t, "level"), [], "Esc in the fade asks for no level");
+    assert.deepEqual(logOf(t, "close"), [], "and closes nothing");
+    const typed = t.key("n");
+    assert.equal(typed.defaultPrevented, false, "a printable key belongs to the board");
+    assert.equal(search.value, "");
+    t.key("Enter");
+    t.fire(t.canvas, "pointerdown", t.at(wo));
+    t.fire(t.win, "pointerup", t.at(wo));
+    t.fire(t.canvas, "pointerdown", t.at(wo));
+    t.fire(t.win, "pointermove", { clientX: t.at(wo).clientX + 300, clientY: t.at(wo).clientY });
+    t.fire(t.win, "pointerup", { clientX: t.at(wo).clientX + 300, clientY: t.at(wo).clientY });
+    assert.deepEqual(logOf(t, "open"), [], "no click and no Enter open a tile");
+    const wheel = t.fire(t.canvas, "wheel", { deltaY: 40, clientX: 600, clientY: 400 });
+    assert.equal(wheel.defaultPrevented, false);
+    t.stub.flushTimers();
+    assert.deepEqual(moves, []);
+    assert.equal(t.stub.listenerCount(), 0);
+  } finally { t.restore(); }
+});

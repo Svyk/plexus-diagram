@@ -619,7 +619,7 @@ export function createAtlasView({
     settleTimer = later(() => { settleTimer = null; requestMinis(); }, SETTLE_MS);
   }
   function refreshOpen() {
-    if (!open || refreshing || typeof index?.refresh !== "function") return;
+    if (!live() || refreshing || typeof index?.refresh !== "function") return;
     refreshing = true;
     stats.refreshCalls += 1;
     let done;
@@ -634,7 +634,7 @@ export function createAtlasView({
     if (change?.membership || change?.names) {
       layoutDirty = true;
       layoutGen += 1;
-      if (open) {
+      if (live()) {
         const cold = !camSet;
         relayout(!cold);
         if (cold) chooseFirstCamera();
@@ -644,7 +644,7 @@ export function createAtlasView({
       }
       return;
     }
-    if (open) invalidate();
+    if (live()) invalidate();
   }
 
   function applyPendingFocus() {
@@ -1413,7 +1413,11 @@ export function createAtlasView({
 
   // ---------------------------------------------------------------- input handlers
   const stop = (ev) => ev.stopPropagation?.();
+  // From the moment a fade begins the board under the Atlas has the input: every handler stands down.
+  const live = () => open && fadeTimer == null && !destroyed;
+  const stopLive = (ev) => { if (live()) stop(ev); };
   const onPointerDown = (ev) => {
+    if (!live()) return;
     stop(ev);
     finishEntry();
     if (ev.button !== 0) return;
@@ -1427,9 +1431,9 @@ export function createAtlasView({
     if (doc.activeElement === search && !search.value) search.blur?.();
   };
   // Not on pointerdown: a cancelled pointerdown drops the mousedown that Blueprint closes its popovers on.
-  const onCanvasMouseDown = (ev) => { if (ev.button === 0) ev.preventDefault?.(); };
+  const onCanvasMouseDown = (ev) => { if (live() && ev.button === 0) ev.preventDefault?.(); };
   const onPointerMove = (ev) => {
-    if (!open) return;
+    if (!live()) return;
     const p = local(ev);
     const g = gesture;
     if (!g) {
@@ -1468,7 +1472,7 @@ export function createAtlasView({
   };
   const onPointerUp = (ev) => {
     const g = gesture;
-    if (!g) return;
+    if (!g || !live()) return;
     if (g.kind === "drag") {
       g.p = local(ev);
       updateDrag();
@@ -1513,6 +1517,7 @@ export function createAtlasView({
     setCam(fitRect(n.rect, 1.5), { animate: true });
   };
   const onDblClick = (ev) => {
+    if (!live()) return;
     stop(ev);
     const p = local(ev);
     if (guarded(p)) return;
@@ -1528,6 +1533,7 @@ export function createAtlasView({
     setCam(fitAll(), { animate: true });
   };
   const onContextMenu = (ev) => {
+    if (!live()) return;
     stop(ev);
     ev.preventDefault?.();
     finishEntry();
@@ -1553,6 +1559,7 @@ export function createAtlasView({
     }
   };
   const onWheel = (ev) => {
+    if (!live()) return;
     stop(ev);
     ev.preventDefault?.();
     finishEntry();
@@ -1600,7 +1607,7 @@ export function createAtlasView({
     else invalidate();
   };
   const onKey = (ev) => {
-    if (!open || destroyed) return;
+    if (!live()) return;
     const t = ev.target;
     // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
     // else clears the search): with a query typed the focus stays in the box.
@@ -1669,6 +1676,7 @@ export function createAtlasView({
     try { search.focus({ preventScroll: true }); } catch { search.focus?.(); }
   };
   const onSearchKey = (ev) => {
+    if (!live()) return;
     ev.stopPropagation?.();
     if (ev.key === "Escape") {
       ev.preventDefault?.();
@@ -1708,6 +1716,7 @@ export function createAtlasView({
   };
 
   const onChip = (ev) => {
+    if (!live()) return;
     finishEntry();
     const n = layout?.byId?.get(ev.currentTarget?.dataset?.region);
     if (!n) return;
@@ -1716,12 +1725,14 @@ export function createAtlasView({
     setCam(fitRect(rect, 1), { animate: true });
   };
   const onFit = () => {
+    if (!live()) return;
     finishEntry();
     fitted = true;
     setCam(fitAll(), { animate: true });
   };
   // Clicks inside the overlay: the menu's items and the toast's action are delegated here, and nothing reaches Roam.
   const onRootClick = (ev) => {
+    if (!live()) return;
     stop(ev);
     const item = ev.target?.closest?.(".pxd-atlas__menu-item");
     if (item && menu?.contains(item)) {
@@ -1773,7 +1784,7 @@ export function createAtlasView({
     }
   };
   const onRootInput = (ev) => {
-    if (pop && ev.target === pop.input) popoverInput();
+    if (live() && pop && ev.target === pop.input) popoverInput();
   };
 
   const attach = () => {
@@ -1782,23 +1793,24 @@ export function createAtlasView({
     listen(canvas, "dblclick", onDblClick);
     listen(canvas, "contextmenu", onContextMenu);
     listen(canvas, "wheel", onWheel, { passive: false });
-    listen(root, "pointerdown", stop);
+    listen(root, "pointerdown", stopLive);
     listen(root, "click", onRootClick);
     listen(root, "input", onRootInput);
-    listen(root, "dblclick", stop);
-    listen(root, "contextmenu", stop);
-    listen(root, "wheel", stop);
+    listen(root, "dblclick", stopLive);
+    listen(root, "contextmenu", stopLive);
+    listen(root, "wheel", stopLive);
     listen(root, "pointerenter", onEnter);
     listen(root, "pointerleave", onLeave);
     listen(search, "input", () => {
+      if (!live()) return;
       finishEntry();
       searchNow();
     });
     listen(search, "keydown", onSearchKey);
     for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
     listen(fitBtn, "click", onFit);
-    listen(newBtn, "click", () => onNew({ pageTitle: shownLevel() }));
-    listen(closeBtn, "click", () => onClose());
+    listen(newBtn, "click", () => { if (live()) onNew({ pageTitle: shownLevel() }); });
+    listen(closeBtn, "click", () => { if (live()) onClose(); });
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
     listen(win, "keydown", onKey, true);
@@ -1958,6 +1970,7 @@ export function createAtlasView({
       if (!open) return;
       if (fade && motionOn()) {
         root.classList.add("pxd-atlas--fading");
+        try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
         cancel(fadeTimer);
         fadeTimer = later(finishHide, FADE_MS);
       } else finishHide();

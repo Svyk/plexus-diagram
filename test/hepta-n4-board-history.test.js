@@ -205,8 +205,9 @@ test("N4 popstate claims only our token, on the hash it was made on", () => {
   assert.equal(bh.current(st({ ...mk("m9", 2), t: "old" })), false);
 });
 
-test("N4 inPlaceHistory is a hidden speed flag, on by default", () => {
-  assert.equal(defaultSpeedFlags().inPlaceHistory, true);
+test("N4 inPlaceHistory is a hidden speed flag, off by default (Fix R4, live L2 F-N4-1)", () => {
+  assert.equal(defaultSpeedFlags().inPlaceHistory, false);
+  assert.equal(parseSpeedFlags('{"inPlaceHistory":true}').inPlaceHistory, true);
   assert.equal(parseSpeedFlags('{"inPlaceHistory":false}').inPlaceHistory, false);
   // The flag's effect on a mounted board is tested in feature.test.js ("inPlaceHistory off leaves history alone").
 });

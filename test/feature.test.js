@@ -1509,7 +1509,9 @@ function n4History(t) {
   return h;
 }
 const n4Pos = (h) => h.state?.pxdBoard?.pos ?? null;
-const N4_THREE = { ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1", "leafCCC01"] };
+// Fix R4: inPlaceHistory is off by default; these tests turn it on.
+const N4_ON = { ...ZOOMED_A.settings, "speed-flags": '{"inPlaceHistory":true}' };
+const N4_THREE = { ...ZOOMED_A, settings: N4_ON, enhanced: ["boardAAA1", "childBBB1", "leafCCC01"] };
 const n4Install = async (t) => {
   addNative(t.doc, "boardAAA1");
   t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
@@ -1898,7 +1900,7 @@ test("Fix R3 must-fix 1: two Backs while the page comes back: the returning boar
 });
 
 test("Fix R3 must-fix 1: an entry of this page load that no mount claims is not a navigation (no forced full screen)", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/boardAAA1" }, async (t) => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/boardAAA1", settings: { "speed-flags": '{"inPlaceHistory":true}' } }, async (t) => {
     const h = n4History(t);
     addNative(t.doc, "boardAAA1");
     t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");

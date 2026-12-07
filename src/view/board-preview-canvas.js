@@ -141,6 +141,24 @@ export function renderBoardPreviewCanvas({ doc, holder, preview, item, host = nu
   if (typeof ctx.setTransform === "function") ctx.setTransform(scale, 0, 0, scale, 0, 0);
   else if (typeof ctx.scale === "function") ctx.scale(scale, scale);
   ctx.clearRect?.(0, 0, innerW, innerH);
+  drawBoardPreview(ctx, preview, { x: 0, y: 0, w: innerW, h: innerH }, theme, { host, titleOf });
+  // WS8: mark the draw so a snapshot capture encodes this canvas once per draw, not once per capture.
+  canvas[CANVAS_GEN] = (Number(canvas[CANVAS_GEN]) || 0) + 1;
+  holder.append(canvas);
+  return canvas;
+}
+
+// The thumbnail itself, drawn into any 2D context inside `box` (context units). Nested board cards and the
+// Atlas share it. `opts.host` resolves a ref card's title (nested board cards only; the Atlas passes none, so
+// a frame makes no Roam read). `opts.plain` draws plain rects (fillRect/strokeRect), `opts.titles: false` skips
+// every title, `opts.edges: false` skips the connection hairlines.
+export function drawBoardPreview(ctx, preview, box, theme, opts = {}) {
+  if (!ctx || !preview?.rects || !box) return;
+  const { host = null, titleOf = null, plain = false, titles = true, edges = true } = opts || {};
+  const ox = Number(box.x) || 0;
+  const oy = Number(box.y) || 0;
+  const innerW = Math.max(1, Number(box.w) || 1);
+  const innerH = Math.max(1, Number(box.h) || 1);
   const font = `600 ${TITLE_FONT_PX}px ${theme.font}`;
   const boldFont = `700 ${TITLE_FONT_PX}px ${theme.font}`;
   const titleFor = (r) => {
@@ -154,17 +172,17 @@ export function renderBoardPreviewCanvas({ doc, holder, preview, item, host = nu
     }
     return r.kind === "image" ? "Image" : "";
   };
-  const paletteOf = (r) => (PALETTE.includes(r.color) ? theme.colors[r.color] : null);
+  const paletteOf = (r) => (PALETTE.includes(r.color) ? theme.colors?.[r.color] : null);
   // Half-pixel offsets keep the 1 px border crisp at 1x and 2x.
-  const box = (r) => {
-    const x = Math.round(r.x * innerW) + 0.5;
-    const y = Math.round(r.y * innerH) + 0.5;
+  const boxOf = (r) => {
+    const x = Math.round(ox + r.x * innerW) + 0.5;
+    const y = Math.round(oy + r.y * innerH) + 0.5;
     const w = Math.max(1, Math.round(r.w * innerW) - 1);
     const h = Math.max(1, Math.round(r.h * innerH) - 1);
     return { x, y, w, h };
   };
   const drawTitle = (r, b, pal, section) => {
-    if (r.w * innerW < TINY_MINI_PX) return;
+    if (!titles || r.w * innerW < TINY_MINI_PX) return;
     const title = titleFor(r);
     if (!title) return;
     ctx.save();
@@ -178,12 +196,33 @@ export function renderBoardPreviewCanvas({ doc, holder, preview, item, host = nu
     if (text) ctx.fillText(text, b.x + TITLE_PAD_X, b.y + 1 + TITLE_LINE_PX / 2);
     ctx.restore();
   };
+  const drawPlain = (r, b, pal, section) => {
+    if (section) {
+      ctx.fillStyle = pal?.fill || SECTION_FILL;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+    } else {
+      ctx.fillStyle = theme.card;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      if (pal?.fill) {
+        ctx.fillStyle = pal.fill;
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+      }
+    }
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = pal?.line || theme.line;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+  };
   const drawMini = (r) => {
-    const b = box(r);
+    const b = boxOf(r);
     const pal = paletteOf(r);
     const section = r.type === "section";
     if (r.type === "text") {
       drawTitle(r, b, pal, false);
+      return;
+    }
+    if (plain) {
+      drawPlain(r, b, pal, section);
+      drawTitle(r, b, pal, section);
       return;
     }
     roundRect(ctx, b.x, b.y, b.w, b.h, 2);
@@ -201,7 +240,7 @@ export function renderBoardPreviewCanvas({ doc, holder, preview, item, host = nu
     ctx.lineWidth = 1;
     ctx.strokeStyle = pal?.line || theme.line;
     ctx.stroke();
-    if (section && r.w * innerW >= TINY_MINI_PX && b.h > TITLE_LINE_PX + 2) {
+    if (titles && section && r.w * innerW >= TINY_MINI_PX && b.h > TITLE_LINE_PX + 2) {
       ctx.beginPath();
       const y = b.y + TITLE_LINE_PX + 2;
       ctx.moveTo(b.x, y);
@@ -212,22 +251,18 @@ export function renderBoardPreviewCanvas({ doc, holder, preview, item, host = nu
   };
   // Sections first, then the hairlines, then the cards on top (rects arrive sections-first).
   for (const r of preview.rects) if (r.type === "section") drawMini(r);
-  if (preview.edges?.length) {
+  if (edges && preview.edges?.length) {
     ctx.save();
     ctx.globalAlpha = 0.75;
     ctx.lineWidth = 1;
     ctx.strokeStyle = theme.edge;
     ctx.beginPath();
     for (const e of preview.edges) {
-      ctx.moveTo(e.x1 * innerW, e.y1 * innerH);
-      ctx.lineTo(e.x2 * innerW, e.y2 * innerH);
+      ctx.moveTo(ox + e.x1 * innerW, oy + e.y1 * innerH);
+      ctx.lineTo(ox + e.x2 * innerW, oy + e.y2 * innerH);
     }
     ctx.stroke();
     ctx.restore();
   }
   for (const r of preview.rects) if (r.type !== "section") drawMini(r);
-  // WS8: mark the draw so a snapshot capture encodes this canvas once per draw, not once per capture.
-  canvas[CANVAS_GEN] = (Number(canvas[CANVAS_GEN]) || 0) + 1;
-  holder.append(canvas);
-  return canvas;
 }

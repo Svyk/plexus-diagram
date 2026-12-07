@@ -234,8 +234,8 @@ test("U2: an empty tab strip is hidden and the bar token is opaque in light and 
   assert.match(tabs, /\.pxd-fstabs:empty \{[^}]*display:\s*none/);
   assert.match(tabs, /:not\(\.pxd-root--has-fstabs\)[^{]*\{[^}]*margin-top:\s*0/);
   assert.match(tabs, /\.pxd-fstabs \{[^}]*background:\s*var\(--pxd-bar-bg\)/);
-  assert.match(ext, /\.pxd-root \{[^}]*--pxd-bar-bg:\s*var\(--pxd-card\)/);
-  assert.match(ext, /\.pxd-root--dark \{[^}]*--pxd-bar-bg:\s*var\(--pxd-card\)/);
+  assert.match(ext, /\.pxd-root,\s*\.pxd-tokens \{[^}]*--pxd-bar-bg:\s*var\(--pxd-card\)/);
+  assert.match(ext, /\.pxd-root--dark,[^{]*\.pxd-tokens\.pxd-tokens--dark \{[^}]*--pxd-bar-bg:\s*var\(--pxd-card\)/);
   assert.match(ext, /prefers-color-scheme:\s*dark\)[\s\S]*?--pxd-bar-bg:\s*var\(--pxd-card\)/);
   assert.match(ext, /\.pxd-toolbar \{[^}]*background:\s*var\(--pxd-bar-bg\)/);
   assert.match(chrome, /\.pxd-root\.pxd-root \.pxd-toolbar \{[^}]*background:\s*var\(--pxd-bar-bg\)/);

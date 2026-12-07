@@ -1,0 +1,259 @@
+/* ------------------------------------------------------------------ Atlas (all diagrams map) */
+/* The root carries `pxd-atlas pxd-tokens`: the token rules in extension.css give it the board's light and dark
+   colours. Rules are scoped under `.pxd-atlas.pxd-tokens` so Roam's and Blueprint's element rules
+   (`.bp3-dark button`, `svg:not(:root)`, input styles) do not win. Nothing here is global. */
+
+.pxd-atlas.pxd-tokens {
+  position: fixed;
+  z-index: 25;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  font-size: 13px;
+  line-height: 1.4;
+  contain: layout style paint;
+  opacity: 1;
+  transition: opacity 100ms ease-out;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pxd-atlas.pxd-tokens.pxd-atlas--fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-atlas.pxd-tokens {
+    transition: none;
+  }
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  touch-action: none;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 10px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__title {
+  flex: none;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__search {
+  flex: 1 1 160px;
+  box-sizing: border-box;
+  min-width: 120px;
+  max-width: 320px;
+  height: 28px;
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 7px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__search:focus {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__search::placeholder {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__count {
+  flex: none;
+  min-width: 64px;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__chips {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip,
+.pxd-atlas.pxd-tokens button.pxd-atlas__btn {
+  box-sizing: border-box;
+  flex: none;
+  height: 28px;
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 7px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip {
+  border-radius: 14px;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip:hover,
+.pxd-atlas.pxd-tokens button.pxd-atlas__btn:hover {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__new {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip:focus-visible,
+.pxd-atlas.pxd-tokens button.pxd-atlas__btn:focus-visible,
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item:focus-visible,
+.pxd-atlas.pxd-tokens button.pxd-atlas__toast-action:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+.pxd-atlas.pxd-tokens svg.pxd-atlas__icon {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__menu {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item {
+  box-sizing: border-box;
+  height: 30px;
+  margin: 0;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__toast {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__toast-action {
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: none;
+}

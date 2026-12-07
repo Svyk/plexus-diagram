@@ -378,7 +378,7 @@ test("TB-8: dark carries the active dock tool as a border and a dot, in all five
   assert.match(darkBlocks[0].body, /--pxd-bar-line:\s*var\(--pxd-border-strong\)/);
   const guard = ext.slice(ext.indexOf("@media (prefers-color-scheme: dark)"));
   assert.match(guard, /--pxd-dock-pill-border:\s*var\(--pxd-accent\)/);
-  const light = rulesOf(ext).find((r) => r.selectors.length === 1 && r.selectors[0] === ".pxd-root" && r.body.includes("--pxd-dock-pill-bg"));
+  const light = rulesOf(ext).find((r) => r.selectors.join(",") === ".pxd-root,.pxd-tokens" && r.body.includes("--pxd-dock-pill-bg"));
   assert.match(light.body, /--pxd-dock-pill-bg:\s*var\(--pxd-accent-soft\)/);
   assert.match(light.body, /--pxd-dock-pill-border:\s*transparent/);
   const css = await read("chrome.css");

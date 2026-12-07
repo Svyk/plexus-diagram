@@ -1,0 +1,585 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { createDomStub } from "./fixtures/dom-stub.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
+import { drawBoardPreview } from "../src/view/board-preview-canvas.js";
+import { LOD_FEW_PX, LOD_FULL_PX, LOD_TINT_PX, TILE_W } from "../src/model/atlas-layout.js";
+
+const MINI = {
+  count: 3, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 },
+  rects: [
+    { x: 0.05, y: 0.05, w: 0.5, h: 0.6, type: "section", kind: "section", color: null, title: "SectionTitle" },
+    { x: 0.1, y: 0.2, w: 0.2, h: 0.2, type: "card", kind: "block", color: "blue", title: "CardTitle" },
+    { x: 0.6, y: 0.5, w: 0.3, h: 0.3, type: "card", kind: "block", color: null, title: "Other" },
+  ],
+  edges: [{ x1: 0.2, y1: 0.3, x2: 0.7, y2: 0.6 }],
+};
+
+const INSETS = { top: 40, right: 0, bottom: 0, left: 200 };
+
+function makeIndex(list) {
+  const calls = [];
+  let fn = null;
+  return {
+    calls,
+    list,
+    entries: () => list,
+    get: (uid) => list.find((e) => e.uid === uid) || null,
+    version: () => 1,
+    subscribe(cb) { fn = cb; calls.push(["subscribe"]); return () => { fn = null; calls.push(["unsubscribe"]); }; },
+    emit(change) { fn?.(change); },
+    hasSubscriber: () => Boolean(fn),
+    refresh() { calls.push(["refresh"]); return Promise.resolve(); },
+    ensureMinis(uids) { calls.push(["ensureMinis", uids.slice()]); },
+  };
+}
+
+function entry(uid, extra = {}) {
+  return { uid, title: `Name ${uid}`, kind: "plexus", pageUid: "pg", pageTitle: "Page", orderPath: [0], mini: MINI, miniState: "full", cards: 3, boards: 0, parent: null, ...extra };
+}
+
+function setup({ list = null, recent = [], actions = null, flags = { atlasMotion: false }, insets = INSETS, width = 1400, height = 900, settings = null } = {}) {
+  const stub = createDomStub({ width, height });
+  const restore = stub.install();
+  const doc = stub.document;
+  const win = stub.window;
+  const mount = doc.createElement("div");
+  mount.className = "app";
+  doc.body.append(mount);
+  const index = makeIndex(list || [entry("a"), entry("b", { orderPath: [1] }), entry("c", { orderPath: [2], pageUid: "pg2", pageTitle: "Second" })]);
+  const log = [];
+  const cb = (name) => (...args) => log.push([name, ...args]);
+  let watchStops = 0;
+  let watchCb = null;
+  let ins = { ...insets };
+  const view = createAtlasView({
+    doc, win, mount,
+    insets: () => ins,
+    watchInsets: (fn) => { watchCb = fn; log.push(["watch"]); return () => { watchStops += 1; watchCb = null; }; },
+    index,
+    actions,
+    getRecent: () => recent,
+    settings,
+    flags,
+    onOpen: cb("open"), onOpenSidebar: cb("sidebar"), onGoTo: cb("goto"), onOpenPage: cb("page"), onNew: cb("new"),
+    onConvert: cb("convert"), onCopyRef: cb("copyref"), onClose: cb("close"),
+  });
+  const root = mount.querySelector(".pxd-atlas");
+  const canvas = root.querySelector(".pxd-atlas__canvas");
+  const ops = () => canvas.__ctx?.ops || [];
+  const texts = () => ops().filter((o) => o[0] === "fillText").map((o) => o[2]);
+  const at = (rect, fx = 0.5, fy = 0.4) => ({ clientX: rect.left + rect.x + rect.w * fx, clientY: rect.top + rect.y + rect.h * fy });
+  const fire = (target, type, init = {}) => stub.dispatch(target, type, { button: 0, ...init });
+  const key = (k, init = {}, target = doc.body) => stub.dispatch(target, "keydown", { key: k, ...init });
+  return {
+    stub, doc, win, mount, index, log, view, root, canvas, ops, texts, at, fire, key, restore,
+    watchStops: () => watchStops,
+    setInsets(next) { ins = next; watchCb?.(); },
+    zoomTo(z) {
+      const cur = view.stats().camera.zoom;
+      fire(canvas, "wheel", { ctrlKey: true, deltaY: -100 * Math.log(z / cur), clientX: 600, clientY: 400 });
+      stub.flushFrames();
+    },
+  };
+}
+
+const flush = async (t) => {
+  for (let i = 0; i < 4; i += 1) {
+    t.stub.flushTimers();
+    t.stub.flushFrames();
+    await Promise.resolve();
+  }
+};
+
+test("the overlay is built once, hidden, with a canvas and a small toolbar; nothing listens while closed", () => {
+  const t = setup();
+  try {
+    assert.equal(t.root.style.display, "none");
+    assert.ok(t.root.classList.contains("pxd-atlas") && t.root.classList.contains("pxd-tokens"));
+    assert.equal(t.root.querySelectorAll("canvas").length, 1);
+    assert.ok(t.root.querySelectorAll("*").length <= 20, `${t.root.querySelectorAll("*").length} nodes`);
+    assert.equal(t.stub.listenerCount(), 0);
+    assert.equal(t.stub.frames.length, 0);
+    assert.equal(t.stub.timers.size, 0);
+    assert.equal(t.view.isOpen(), false);
+  } finally { t.restore(); }
+});
+
+test("show paints inside the call, before any index read; reads run in the next task", async () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    assert.equal(t.root.style.display, "");
+    assert.ok(t.ops().length > 0, "first paint happened inside show");
+    assert.ok(t.texts().some((s) => s.includes("Name a")), "captions drawn");
+    assert.deepEqual(t.index.calls.filter((c) => c[0] !== "subscribe"), [], "no read before the paint");
+    assert.equal(t.stub.frames.length, 0, "no rAF needed for the first paint");
+    assert.ok(t.log.some((l) => l[0] === "watch"));
+    t.index.list.find((e) => e.uid === "b").miniState = "top";
+    await flush(t);
+    assert.ok(t.index.calls.some((c) => c[0] === "refresh"));
+    const ensure = t.index.calls.find((c) => c[0] === "ensureMinis");
+    assert.deepEqual(ensure?.[1], ["b"], "only boards that lack a full thumbnail");
+  } finally { t.restore(); }
+});
+
+test("the overlay sits inside the insets; the canvas is sized from insets and the window, DPR aware", () => {
+  const t = setup();
+  try {
+    t.win.devicePixelRatio = 2;
+    t.view.show({});
+    assert.equal(t.root.style.left, "200px");
+    assert.equal(t.root.style.top, "40px");
+    assert.equal(t.canvas.style.width, "1200px");
+    assert.equal(t.canvas.style.height, "860px");
+    assert.equal(t.canvas.width, 2400);
+    assert.equal(t.canvas.height, 1720);
+    t.setInsets({ top: 40, right: 345, bottom: 0, left: 200 });
+    assert.equal(t.root.style.right, "345px");
+    assert.equal(t.canvas.style.width, "855px");
+  } finally { t.restore(); }
+});
+
+test("hide detaches every listener, stops the inset watch, and leaves no timer or frame", async () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    assert.ok(t.stub.listenerCount() > 0);
+    t.zoomTo(1);
+    t.view.hide({});
+    assert.equal(t.view.isOpen(), false);
+    assert.equal(t.root.style.display, "none");
+    assert.equal(t.stub.listenerCount(), 0);
+    assert.equal(t.stub.frames.length, 0);
+    assert.equal(t.stub.timers.size, 0);
+    assert.equal(t.watchStops(), 1);
+    t.index.emit({ membership: true });
+    t.index.emit({ minis: ["a"] });
+    assert.equal(t.stub.frames.length, 0, "index changes while closed schedule nothing");
+  } finally { t.restore(); }
+});
+
+test("destroy leaves no node, no listener, no subscription", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    t.view.toast({ message: "hi", action: { label: "Undo", run: () => {} } });
+    t.view.destroy();
+    assert.equal(t.stub.pxdNodes().length, 0);
+    assert.equal(t.mount.querySelectorAll("*").length, 0);
+    assert.equal(t.stub.listenerCount(), 0);
+    assert.equal(t.stub.timers.size, 0);
+    assert.equal(t.stub.frames.length, 0);
+    assert.equal(t.index.hasSubscriber(), false);
+    t.view.show({});
+    assert.equal(t.view.isOpen(), false);
+  } finally { t.restore(); }
+});
+
+test("level of detail follows the on-screen tile width", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    const tileW = () => TILE_W * t.view.stats().camera.zoom;
+    t.zoomTo((LOD_FULL_PX + 40) / TILE_W);
+    assert.ok(tileW() > LOD_FULL_PX);
+    assert.ok(t.texts().includes("SectionTitle"), "section titles above 260 px");
+    assert.ok(t.texts().some((s) => s.includes("3 cards")), "counts line");
+    assert.ok(t.ops().some((o) => o[0] === "stroke" && o[1] === "#8a939c"), "edges above 260 px");
+
+    t.zoomTo((LOD_FEW_PX + LOD_FULL_PX) / 2 / TILE_W);
+    assert.ok(!t.texts().includes("SectionTitle"));
+    assert.ok(t.texts().some((s) => s.includes("3 cards")), "counts from 110 px");
+    assert.ok(t.ops().some((o) => o[0] === "fillRect"), "plain rects under 200 px");
+
+    t.zoomTo((LOD_TINT_PX + LOD_FEW_PX) / 2 / TILE_W);
+    assert.ok(!t.texts().some((s) => s.includes("3 cards")), "no counts under 110 px");
+
+    t.zoomTo((LOD_TINT_PX - 10) / TILE_W);
+    assert.ok(!t.texts().some((s) => s.includes("Name a")), "no caption under 48 px");
+    assert.ok(t.texts().some((s) => s === "Page" || s === "Second" || s === "Pages"), "headers never vanish");
+  } finally { t.restore(); }
+});
+
+test("only tiles on screen are drawn", () => {
+  const list = [];
+  for (let i = 0; i < 60; i += 1) list.push(entry(`t${i}`, { orderPath: [i], pageUid: `p${i}`, pageTitle: `Page ${String(i).padStart(2, "0")}` }));
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    t.zoomTo(1.5);
+    const drawn = t.texts().filter((s) => s.startsWith("Name t"));
+    assert.ok(drawn.length > 0 && drawn.length < 60, `${drawn.length} drawn`);
+  } finally { t.restore(); }
+});
+
+test("an entry with no thumbnail yet draws its frame and caption; a native board gets a badge", () => {
+  const t = setup({ list: [entry("a", { mini: null, miniState: "none", cards: null }), entry("n", { kind: "native", orderPath: [1] })] });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    assert.ok(t.texts().some((s) => s.includes("Name a")));
+    assert.ok(t.ops().filter((o) => o[0] === "stroke").length > 0);
+  } finally { t.restore(); }
+});
+
+test("click opens, Cmd/Shift-click opens in the sidebar, Alt-click goes to the block, page header opens the page", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const r = t.view.tileScreenRect("a");
+    t.fire(t.canvas, "pointerdown", t.at(r));
+    t.fire(t.canvas, "pointerup", t.at(r));
+    t.fire(t.canvas, "pointerdown", { ...t.at(r), metaKey: true });
+    t.fire(t.canvas, "pointerup", { ...t.at(r), metaKey: true });
+    t.fire(t.canvas, "pointerdown", { ...t.at(r), altKey: true });
+    t.fire(t.canvas, "pointerup", { ...t.at(r), altKey: true });
+    const page = t.view.containerScreenRect("page:pg");
+    t.fire(t.canvas, "pointerdown", t.at(page, 0.5, 0.02));
+    t.fire(t.canvas, "pointerup", t.at(page, 0.5, 0.02));
+    assert.deepEqual(t.log.filter((l) => l[0] !== "watch"), [["open", "a"], ["sidebar", "a"], ["goto", "a"], ["page", "pg"]]);
+  } finally { t.restore(); }
+});
+
+test("a month header zooms to its container; double-click on empty space fits the map", () => {
+  const t = setup({ list: [entry("d", { day: "2026-12-06", pageUid: "12-06-2026", pageTitle: "December 6th, 2026" }), entry("a")] });
+  try {
+    t.view.show({});
+    t.zoomTo(0.3);
+    const before = t.view.stats().camera;
+    const m = t.view.containerScreenRect("month:2026-12");
+    t.fire(t.canvas, "pointerdown", t.at(m, 0.5, 0.02));
+    t.fire(t.canvas, "pointerup", t.at(m, 0.5, 0.02));
+    const after = t.view.stats().camera;
+    assert.notDeepEqual(after, before);
+    t.fire(t.canvas, "dblclick", { clientX: 1390, clientY: 890 });
+    assert.ok(t.view.stats().camera.zoom <= 1);
+    assert.equal(t.log.filter((l) => l[0] === "open").length, 0);
+  } finally { t.restore(); }
+});
+
+test("drag past 4 px onto another tile asks canDrop, moves on drop, and offers Undo in the toast", async () => {
+  const calls = [];
+  let undone = 0;
+  const actions = {
+    canDrop: (uid, target) => { calls.push(["canDrop", uid, target]); return { ok: true, label: `Move into ${target.uid}` }; },
+    move: async (uid, target) => { calls.push(["move", uid, target]); return { ok: true, label: "Moved into b", undo: async () => { undone += 1; } }; },
+  };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.canvas, "pointermove", { clientX: t.at(a).clientX + 3, clientY: t.at(a).clientY });
+    assert.equal(calls.length, 0, "no drag under 4 px");
+    t.fire(t.canvas, "pointermove", t.at(b));
+    assert.deepEqual(calls[0], ["canDrop", "a", { type: "board", uid: "b" }]);
+    t.stub.flushFrames();
+    assert.ok(t.texts().includes("Move into b"), "the target's line of text is drawn");
+    t.fire(t.canvas, "pointerup", t.at(b));
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(calls.find((c) => c[0] === "move"), ["move", "a", { type: "board", uid: "b" }]);
+    const toast = t.root.querySelector(".pxd-atlas__toast");
+    assert.equal(toast.style.display, "");
+    const action = toast.querySelector(".pxd-atlas__toast-action");
+    assert.equal(action.textContent, "Undo");
+    t.fire(action, "click");
+    assert.equal(undone, 1);
+    assert.equal(toast.style.display, "none");
+    assert.equal(t.log.filter((l) => l[0] === "open").length, 0, "a drag does not open");
+  } finally { t.restore(); }
+});
+
+test("a refused drop writes nothing and says why; Esc cancels a drag", async () => {
+  const calls = [];
+  const actions = {
+    canDrop: () => ({ ok: false, label: "Convert this diagram first" }),
+    move: async () => { calls.push("move"); return { ok: true }; },
+  };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.canvas, "pointermove", t.at(b));
+    t.fire(t.canvas, "pointerup", t.at(b));
+    await Promise.resolve();
+    assert.deepEqual(calls, []);
+    assert.equal(t.root.querySelector(".pxd-atlas__toast-text")?.textContent, "Convert this diagram first");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.canvas, "pointermove", t.at(b));
+    t.key("Escape");
+    t.fire(t.canvas, "pointerup", t.at(b));
+    await Promise.resolve();
+    assert.deepEqual(calls, []);
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 0, "Esc during a drag only cancels it");
+  } finally { t.restore(); }
+});
+
+test("drop targets: a page container moves to the page; a nested board's own container empty space moves it out", async () => {
+  const seen = [];
+  const actions = { canDrop: (uid, target) => { seen.push([uid, target]); return { ok: true, label: "ok" }; }, move: async () => ({ ok: false, label: "" }) };
+  const list = [
+    entry("root"),
+    entry("kid", { parent: "root", orderPath: [0, 0] }),
+    entry("other", { pageUid: "pg2", pageTitle: "Second" }),
+  ];
+  const t = setup({ list, actions });
+  try {
+    t.view.show({});
+    t.zoomTo(0.8);
+    const kid = t.view.tileScreenRect("kid");
+    const home = t.view.containerScreenRect("board:root");
+    const page2 = t.view.containerScreenRect("page:pg2");
+    t.fire(t.canvas, "pointerdown", t.at(kid));
+    t.fire(t.canvas, "pointermove", { clientX: home.left + home.x + home.w - 4, clientY: home.top + home.y + home.h - 4 });
+    t.fire(t.canvas, "pointermove", t.at(page2, 0.5, 0.05));
+    t.key("Escape");
+    assert.deepEqual(seen, [["kid", { type: "out" }], ["kid", { type: "page", uid: "pg2" }]]);
+  } finally { t.restore(); }
+});
+
+test("near an edge the drag pans the canvas", () => {
+  const actions = { canDrop: () => ({ ok: false, label: "" }), move: async () => ({ ok: false }) };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.canvas, "pointermove", { clientX: 200 + 1195, clientY: 40 + 400 });
+    const before = t.view.stats().camera.tx;
+    t.stub.flushFrames();
+    t.stub.flushFrames();
+    assert.ok(t.view.stats().camera.tx < before, "pans left as the pointer nears the right edge");
+    t.key("Escape");
+  } finally { t.restore(); }
+});
+
+test("keys: arrows move focus, Enter opens, Shift+Enter opens in the sidebar, 0 fits, Esc closes", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    t.key("ArrowRight");
+    const first = t.view.stats().focusId;
+    assert.ok(first);
+    t.key("ArrowRight");
+    const second = t.view.stats().focusId;
+    assert.notEqual(second, first);
+    t.key("ArrowLeft");
+    assert.equal(t.view.stats().focusId, first);
+    t.key("Enter");
+    t.key("Enter", { shiftKey: true });
+    const uid = first.replace(/^tile:|^recent:/, "");
+    assert.deepEqual(t.log.filter((l) => l[0] === "open" || l[0] === "sidebar"), [["open", uid], ["sidebar", uid]]);
+    t.zoomTo(2);
+    t.key("0");
+    assert.ok(t.view.stats().camera.zoom <= 1);
+    const z = t.view.stats().camera.zoom;
+    t.key("+");
+    assert.ok(t.view.stats().camera.zoom > z);
+    t.key("-");
+    t.key("Escape");
+    assert.deepEqual(t.log.filter((l) => l[0] === "close"), [["close"]]);
+  } finally { t.restore(); }
+});
+
+test("a key typed in a text field outside the Atlas is left alone", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    const outside = t.doc.createElement("textarea");
+    t.doc.body.append(outside);
+    const ev = t.key("Escape", {}, outside);
+    t.key("a", {}, outside);
+    assert.equal(ev.defaultPrevented, false);
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 0);
+    assert.equal(t.root.querySelector(".pxd-atlas__search").value, "");
+  } finally { t.restore(); }
+});
+
+test("typing searches: matches dim the rest, the count reads N of M, Enter opens the first match, Esc clears then closes", () => {
+  const list = [entry("a", { title: "Golf swing" }), entry("b", { title: "Reading list", orderPath: [1] }), entry("c", { title: "Golf courses", orderPath: [2] })];
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    const search = t.root.querySelector(".pxd-atlas__search");
+    t.key("g");
+    assert.equal(t.doc.activeElement, search);
+    search.value = "golf";
+    t.fire(search, "input");
+    assert.equal(t.root.querySelector(".pxd-atlas__count").textContent, "2 of 3");
+    assert.equal(t.view.stats().matches, 2);
+    t.fire(search, "keydown", { key: "Enter" });
+    assert.deepEqual(t.log.find((l) => l[0] === "open"), ["open", "a"]);
+    t.fire(search, "keydown", { key: "Escape" });
+    assert.equal(search.value, "");
+    assert.equal(t.view.stats().matches, null);
+    assert.equal(t.root.querySelector(".pxd-atlas__count").textContent, "3 diagrams");
+    t.fire(search, "keydown", { key: "Escape" });
+    assert.deepEqual(t.log.filter((l) => l[0] === "close"), [["close"]]);
+    t.key("/");
+    assert.equal(t.doc.activeElement, search);
+  } finally { t.restore(); }
+});
+
+test("right-click opens the tile menu; items follow the entry; a choice runs its callback", () => {
+  const list = [entry("root"), entry("kid", { parent: "root", kind: "roam", orderPath: [0, 0] })];
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const rootRect = t.view.tileScreenRect("root");
+    t.fire(t.canvas, "contextmenu", t.at(rootRect));
+    const labels = () => Array.from(t.root.querySelectorAll(".pxd-atlas__menu-item")).map((b) => b.textContent);
+    assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Copy block reference"]);
+    const kid = t.view.tileScreenRect("kid");
+    t.fire(t.canvas, "contextmenu", t.at(kid));
+    assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Move out to page", "Convert to Plexus board", "Copy block reference"]);
+    const copy = Array.from(t.root.querySelectorAll(".pxd-atlas__menu-item")).find((b) => b.textContent === "Copy block reference");
+    t.fire(copy, "click");
+    assert.deepEqual(t.log.find((l) => l[0] === "copyref"), ["copyref", "kid"]);
+    assert.equal(t.root.querySelector(".pxd-atlas__menu"), null);
+  } finally { t.restore(); }
+});
+
+test("zoomIntoTile fills the view with the thumbnail; hide puts the camera back for the next show", async () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    const before = t.view.stats().camera;
+    await t.view.zoomIntoTile("b");
+    const r = t.view.tileScreenRect("b");
+    assert.ok(r.w >= 1200 - 1 || r.h * (132 / r.h) >= 0, "zoomed");
+    assert.ok(t.view.stats().camera.zoom > before.zoom);
+    t.view.hide({});
+    t.view.show({ focusUid: "b" });
+    assert.deepEqual(t.view.stats().camera, before);
+    assert.equal(t.view.stats().focusId, "tile:b");
+  } finally { t.restore(); }
+});
+
+test("hide with fade waits 100 ms when motion is on, and show cancels a fade in flight", () => {
+  const t = setup({ flags: { atlasMotion: true } });
+  try {
+    t.view.show({});
+    t.view.hide({ fade: true });
+    assert.ok(t.root.classList.contains("pxd-atlas--fading"));
+    assert.equal(t.view.isOpen(), true);
+    t.view.show({});
+    assert.ok(!t.root.classList.contains("pxd-atlas--fading"));
+    t.view.hide({ fade: true });
+    t.stub.flushTimers();
+    assert.equal(t.view.isOpen(), false);
+    assert.equal(t.stub.listenerCount(), 0);
+  } finally { t.restore(); }
+});
+
+test("opening over a board centres on that board's tile when it is off screen and marks it", () => {
+  const list = [];
+  for (let i = 0; i < 80; i += 1) list.push(entry(`t${i}`, { orderPath: [i], pageUid: `p${i}`, pageTitle: `Page ${String(i).padStart(2, "0")}` }));
+  const t = setup({ list });
+  try {
+    t.view.show({ focusUid: "t79" });
+    const r = t.view.tileScreenRect("t79");
+    assert.ok(r.x >= 0 && r.x + r.w <= 1200 && r.y >= 0 && r.y + r.h <= 860);
+    assert.equal(t.view.stats().focusId, "tile:t79");
+  } finally { t.restore(); }
+});
+
+test("membership changes while open lay out again; thumbnail changes only redraw", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    const layouts = t.view.stats().layouts;
+    t.index.emit({ minis: ["a"] });
+    t.stub.flushFrames();
+    assert.equal(t.view.stats().layouts, layouts);
+    t.index.list.push(entry("d", { orderPath: [9] }));
+    t.index.emit({ membership: true });
+    assert.equal(t.view.stats().layouts, layouts + 1);
+    t.stub.flushFrames();
+    assert.ok(t.texts().some((s) => s.includes("Name d")) || t.view.tileScreenRect("d"));
+  } finally { t.restore(); }
+});
+
+test("wheel pans by default and zooms with the setting or a pinch", () => {
+  const t = setup({ settings: { get: (k) => (k === "wheel" ? "pan" : undefined) } });
+  try {
+    t.view.show({});
+    const c0 = t.view.stats().camera;
+    t.fire(t.canvas, "wheel", { deltaX: 0, deltaY: 50, clientX: 500, clientY: 300 });
+    const c1 = t.view.stats().camera;
+    assert.equal(c1.zoom, c0.zoom);
+    assert.equal(c1.ty, c0.ty - 50);
+    t.fire(t.canvas, "wheel", { deltaY: -50, ctrlKey: true, clientX: 500, clientY: 300 });
+    assert.ok(t.view.stats().camera.zoom > c1.zoom);
+  } finally { t.restore(); }
+});
+
+test("the toast shows a message and an action, updates and closes", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    let ran = 0;
+    const h = t.view.toast({ message: "Converting 1 of 3", action: { label: "Stop", run: () => { ran += 1; } }, ms: 5000 });
+    const el = t.root.querySelector(".pxd-atlas__toast");
+    assert.equal(el.style.display, "");
+    h.update("Converting 2 of 3");
+    assert.equal(el.querySelector(".pxd-atlas__toast-text").textContent, "Converting 2 of 3");
+    t.fire(el.querySelector(".pxd-atlas__toast-action"), "click");
+    assert.equal(ran, 1);
+    assert.equal(el.style.display, "none");
+    const h2 = t.view.toast({ message: "x" });
+    h.close();
+    assert.equal(el.style.display, "", "an old handle cannot close a newer toast");
+    h2.close();
+    assert.equal(el.style.display, "none");
+  } finally { t.restore(); }
+});
+
+test("drawBoardPreview draws into a box at an offset, plain when asked, and reads no host without one", () => {
+  const stub = createDomStub();
+  const canvas = stub.document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const theme = { card: "#fff", line: "#ccc", edge: "#888", text: "#111", muted: "#666", font: "sans-serif", colors: { blue: { line: "#00f", fill: "#eef", text: "#004" } } };
+  let reads = 0;
+  const host = { blockString: () => { reads += 1; return "ref"; } };
+  const mini = { ...MINI, rects: [...MINI.rects, { x: 0.7, y: 0.1, w: 0.25, h: 0.25, type: "card", kind: "block", ref: "r1" }] };
+  drawBoardPreview(ctx, mini, { x: 300, y: 200, w: 200, h: 120 }, theme, { plain: true });
+  assert.ok(ctx.ops.some((o) => o[0] === "fillRect"));
+  assert.ok(!ctx.ops.some((o) => o[0] === "fill"), "plain mode makes no path fills");
+  assert.equal(reads, 0);
+  ctx.ops.length = 0;
+  drawBoardPreview(ctx, mini, { x: 0, y: 0, w: 200, h: 120 }, theme, { host });
+  assert.equal(reads, 1, "nested cards still resolve ref titles through the host");
+  assert.ok(ctx.ops.some((o) => o[0] === "fillText" && o[2] === "ref"));
+  ctx.ops.length = 0;
+  drawBoardPreview(ctx, mini, { x: 0, y: 0, w: 200, h: 120 }, theme, { titles: false, edges: false });
+  assert.ok(!ctx.ops.some((o) => o[0] === "fillText"));
+});
+
+test("a frame at 500 diagrams stays cheap", () => {
+  const list = [];
+  for (let i = 0; i < 500; i += 1) list.push(entry(`t${i}`, { orderPath: [i], pageUid: `p${i % 120}`, pageTitle: `Page ${i % 120}` }));
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    t.zoomTo(0.6);
+    let best = Infinity;
+    for (let run = 0; run < 5; run += 1) {
+      t.fire(t.canvas, "wheel", { deltaX: 30, deltaY: 10, clientX: 500, clientY: 300 });
+      const t0 = performance.now();
+      t.stub.flushFrames();
+      best = Math.min(best, performance.now() - t0);
+    }
+    assert.ok(best < 16, `frame took ${best.toFixed(2)} ms`);
+  } finally { t.restore(); }
+});

@@ -5,7 +5,10 @@
 
 .pxd-atlas.pxd-tokens {
   position: fixed;
-  z-index: 25;
+  /* The full-screen board's layer (.pxd-mount--fullscreen in extension.css): under Blueprint's inline popover
+     z-index of 20, so Roam's calendar and Find or Create results open above the Atlas. It still covers a
+     full-screen board because it comes later in the tree. */
+  z-index: 19;
   box-sizing: border-box;
   overflow: hidden;
   background: var(--pxd-surface);

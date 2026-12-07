@@ -235,12 +235,19 @@ Node: `{ id, type: "tile" | "container", role, rect, uid?, key?, depth, title?, 
 ## 5. The view
 
 `src/view/atlas-view.js`, `src/css/atlas.css` (classes `.pxd-atlas*`). Built once (at prewarm or first
-use), kept attached, shown and hidden with `display`. Never re-parented.
+use), kept attached, shown and hidden with `display`. Not moved while open, but `show()` appends the root again
+when it is detached or its parent is not the element the mount rule picks now: the mount is Roam's
+`.roam-body-main`, which Roam may rebuild.
 
 - A fixed overlay over the main area inside the insets full-screen boards use (`fullscreenInsets`,
-  `src/view/fullscreen.js:47`): Roam's top bar and both sidebars stay usable. Mounted inside `#app`
-  (fallback `document.body`) at `z-index: 25`: above a full-screen board (19), below Roam's top bar (80)
-  and the hover-out left sidebar (999). `contain: layout style paint`.
+  `src/view/fullscreen.js:47`): Roam's top bar and both sidebars stay usable. Mounted as the last child of
+  `.roam-body-main` (fallbacks `#app`, then `document.body`; `atlasMountOf` in `src/atlas-shell.js`). Roam's
+  only handler on that chain is `.roam-body-main`'s `onMouseEnter`, which slides the hover-out left sidebar
+  back; a root outside it (the first build appended to `#app`) never fired it, so the sidebar stayed over the
+  Atlas. At `z-index: 19`, the full-screen board's layer: under Blueprint's inline popover z-index of 20, so
+  Roam's calendar and Find or Create results open above it (25 put them under it). It still covers a
+  full-screen board, which sits earlier in the tree inside `.rm-article-wrapper`, and stays below Roam's top
+  bar (80) and the hover-out left sidebar (999). `contain: layout style paint`.
 - The insets are measured on show. While open, one `ResizeObserver` on the main column follows the right
   sidebar opening and window resizes; it is disconnected on hide.
 - Colours come from the board theme. In `src/extension.css` the `.pxd-root` rule at `:27` holds custom

@@ -45,6 +45,13 @@ export function willPaintEntry(entry, { autoEnhance = true } = {}) {
   return autoEnhance !== false;
 }
 
+// Where the Atlas root lives: the last child of Roam's main column, so a pointer leaving the hover-out left sidebar
+// onto the Atlas enters `.roam-body-main` and Roam's onMouseEnter there slides the sidebar back. Fallbacks for a
+// document without it.
+export function atlasMountOf(doc) {
+  return doc?.querySelector?.(".roam-body-main") || doc?.getElementById?.("app") || doc?.body || null;
+}
+
 export function createAtlasShell({
   doc = globalThis.document,
   win = globalThis.window,
@@ -141,7 +148,7 @@ export function createAtlasShell({
     view = make.view({
       doc,
       win,
-      mount: doc.getElementById?.("app") || doc.body,
+      mount: () => atlasMountOf(doc),
       insets: () => fullscreenInsets(doc),
       watchInsets,
       index,

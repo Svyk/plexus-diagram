@@ -146,7 +146,16 @@ export function createAtlasView({
   const toastEl = el("div", "pxd-atlas__toast", root);
   toastEl.setAttribute("role", "status");
   toastEl.style.display = "none";
-  (mount || doc.body)?.append?.(root);
+  // `mount` is an element or a function that picks one now (the shell's mount rule). show() appends the root again
+  // when Roam has rebuilt that element or the root was detached.
+  const mountEl = () => {
+    try { return (typeof mount === "function" ? mount() : mount) || doc.body || null; } catch { return doc.body || null; }
+  };
+  const attachRoot = () => {
+    const parent = mountEl();
+    if (parent && (!root.isConnected || root.parentElement !== parent)) parent.append?.(root);
+  };
+  attachRoot();
 
   // ---------------------------------------------------------------- state
   let destroyed = false;
@@ -1048,6 +1057,7 @@ export function createAtlasView({
       fadeTimer = null;
       root.classList.remove("pxd-atlas--fading");
       open = true;
+      attachRoot();
       if (root.style.display !== "") root.style.display = "";
       measure();
       applyTheme();

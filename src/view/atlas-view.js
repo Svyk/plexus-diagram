@@ -35,6 +35,8 @@ const isTextField = (t) => {
   if (typeof t.getAttribute === "function" && t.getAttribute("contenteditable") === "true") return true;
   return Boolean(t.closest?.("[contenteditable=\"true\"]"));
 };
+// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals.
+const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal";
 
 const ease = (t) => 1 - (1 - t) ** 3;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -768,8 +770,9 @@ export function createAtlasView({
     camAnim = null;
     gesture = { kind: "press", start: p, p, hit: layout ? hitTest(layout, w.x, w.y) : null, last: p };
     if (doc.activeElement === search && !search.value) search.blur?.();
-    ev.preventDefault?.();
   };
+  // Not on pointerdown: a cancelled pointerdown drops the mousedown that Blueprint closes its popovers on.
+  const onCanvasMouseDown = (ev) => { if (ev.button === 0) ev.preventDefault?.(); };
   const onPointerMove = (ev) => {
     if (!open) return;
     const p = local(ev);
@@ -912,7 +915,7 @@ export function createAtlasView({
     if (!open || destroyed) return;
     const t = ev.target;
     if (t === search) return;
-    if (!root.contains(t) && isTextField(t)) return;
+    if (!root.contains(t) && (isTextField(t) || t?.closest?.(BP_LAYER))) return;
     const key = ev.key;
     if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
     const handled = () => {
@@ -1019,11 +1022,11 @@ export function createAtlasView({
 
   const attach = () => {
     listen(canvas, "pointerdown", onPointerDown);
+    listen(canvas, "mousedown", onCanvasMouseDown);
     listen(canvas, "dblclick", onDblClick);
     listen(canvas, "contextmenu", onContextMenu);
     listen(canvas, "wheel", onWheel, { passive: false });
     listen(root, "pointerdown", stop);
-    listen(root, "mousedown", stop);
     listen(root, "click", onRootClick);
     listen(root, "dblclick", stop);
     listen(root, "contextmenu", stop);

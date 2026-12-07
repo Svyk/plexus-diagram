@@ -4466,6 +4466,7 @@ export async function installPlexusDiagram({
     }
     syncGuard();
     if (!active()) {
+      atlasShell?.deactivate();
       for (const rec of [...mounts.values()]) unmount(rec);
       return;
     }

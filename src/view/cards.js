@@ -7047,7 +7047,9 @@ export function createItemRenderer({
       closePeek();
       refreshRegionLayers();
     }
-    if (editing?.editor) scaleCardEditor(editing.editor, zoomCache, editing.rest);
+    // Fix L3 D-L3-3: at zoom 1 the counter-scale takes the textarea's height off, and a settle (a grip drag's too) sets
+    // the zoom again: a three-line note was left one row high. Fit it to its text again, as enterEdit does.
+    if (editing?.editor && scaleCardEditor(editing.editor, zoomCache, editing.rest) === false && !editing.editor.classList?.contains("pxd-page-edit")) fitEditorText(editing.editor);
     if (zoomCache !== prevZoom) for (const rec of shells.values()) if (rec.stickyLive && rec.editor && rec.editor !== editing?.editor) applyEditorCounterScale(rec.editor, zoomCache);
   };
 

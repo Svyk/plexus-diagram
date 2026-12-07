@@ -3604,3 +3604,81 @@ test("Fix R3 live L1 (E4): a double-click on an arrow end drawn on a nested boar
     f.restore();
   }
 });
+
+test("Fix R4 must-fix 2: an arrow end on a nested board card's header edits the label, not the board", async () => {
+  const opened = [];
+  const extraEdge = {
+    ":block/uid": "edgeNB0002",
+    ":block/string": "((cardAAAA1)) → leads to → [[Roadmap]]",
+    ":block/order": 2,
+    ":block/props": { ":plexus": { ":type": "edge", ":from": "cardAAAA1", ":to": "nbCard001" } },
+    ":block/children": [],
+  };
+  const f = mountFixture({ extraChildren: boardCardChildren(), extraEdges: [extraEdge], viewOptions: { onOpenBoard: (uid) => opened.push(uid) } });
+  try {
+    await f.flush();
+    await tick(5);
+    f.stub.flushIdle();
+    const card = f.view.root.querySelector("[data-uid=nbCard001]");
+    const header = card.querySelector(".pxd-item__header");
+    const edgeEl = [...f.view.root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeNB0002");
+    assert.ok(header && edgeEl, "board card header and arrow");
+    const under = edgeEl.querySelector(".pxd-edge__hit") || edgeEl;
+    f.stub.document.elementsFromPoint = () => [header, card, under];
+    f.stub.dispatch(header, "dblclick", { clientX: 510, clientY: 300 });
+    await tick();
+    f.stub.flushFrames();
+    assert.deepEqual(opened, [], "the board stays closed");
+    assert.equal(f.view.root.querySelector(".pxd-label--editing")?.getAttribute("data-uid"), "edgeNB0002");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R4 must-fix 2: a double-click on a card's text over an arrow end edits the card only", async () => {
+  const f = mountFixture();
+  try {
+    await f.flush();
+    const root = f.view.root;
+    const alpha = root.querySelector("[data-uid=cardAAAA1]");
+    const text = alpha.querySelector(".pxd-item__string");
+    const edgeEl = [...root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeFFFF6");
+    assert.ok(text && edgeEl, "card text and its arrow");
+    const under = edgeEl.querySelector(".pxd-edge__hit") || edgeEl;
+    f.stub.document.elementsFromPoint = () => [text, alpha, under];
+    f.stub.dispatch(text, "dblclick", { clientX: 50, clientY: 50 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.equal(root.querySelector(".pxd-label--editing"), null, "no label pill");
+    assert.ok(alpha.classList.contains("pxd-item--editing"), "the card edits");
+    // The card being edited keeps a double-click inside it, wherever it lands.
+    f.stub.dispatch(alpha, "dblclick", { clientX: 50, clientY: 50 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.equal(root.querySelector(".pxd-label--editing"), null, "still no label pill");
+    assert.ok(alpha.classList.contains("pxd-item--editing"));
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R4 must-fix 2: double-clicking an arrow while a card is edited closes that edit before the label pill opens", async () => {
+  const f = mountFixture();
+  try {
+    await f.flush();
+    const root = f.view.root;
+    const beta = root.querySelector("[data-uid=cardBBBB2]");
+    f.stub.document.elementsFromPoint = () => [];
+    f.stub.dispatch(beta, "dblclick", { clientX: 50, clientY: 50 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.ok(beta.classList.contains("pxd-item--editing"), "editing");
+    const edgeEl = [...root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeFFFF6");
+    f.stub.dispatch(edgeEl.querySelector(".pxd-edge__hit") || edgeEl, "dblclick", { clientX: 300, clientY: 60 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.equal(beta.classList.contains("pxd-item--editing"), false, "the card edit closed");
+    assert.equal(root.querySelector(".pxd-label--editing")?.getAttribute("data-uid"), "edgeFFFF6", "the label pill is open");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

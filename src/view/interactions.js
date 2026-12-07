@@ -1071,7 +1071,13 @@ export function createInteractions({ actions, settings } = {}) {
       return;
     }
     if (t.kind === "section-title" && t.uid) { selectItems([t.uid]); call("renameSection", t.uid); return; }
-    if ((t.kind === "label" || t.kind === "edge") && t.uid) { selectEdge(t.uid); call("editLabel", t.uid); return; }
+    if ((t.kind === "label" || t.kind === "edge") && t.uid) {
+      // Fix R4: an open card edit closes first, so the label pill never opens over a live editor.
+      if (editingUid()) call("exitEdit");
+      selectEdge(t.uid);
+      call("editLabel", t.uid);
+      return;
+    }
     if (t.kind === "section-border" || t.kind === "port" || t.kind === "link") return;
     if (state.tool !== "select") return;
     const d = DEFAULT_SIZES.card;

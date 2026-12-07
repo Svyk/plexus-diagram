@@ -11507,11 +11507,15 @@ function buildBoardView(onFail, {
   // Fix R3 (live L1, E4): edges and labels sit under the cards, so an arrow's end drawn on its card (a nested board
   // card holding the moved end) catches no double-click: the card does. A double-click on a card looks under it at the
   // point for an arrow, or its label, that ends on that card, and edits that label instead.
+  // Fix R4: a page card's header still renames the page; a board card's header has no double-click of its own, so an
+  // arrow end there is found too. Text and rows stay with the card, as does the card being edited.
   const edgeUnderCard = (event, target) => {
-    if (target?.kind !== "item" || !target.uid || target.part === "header" || typeof doc.elementsFromPoint !== "function") return null;
+    if (target?.kind !== "item" || !target.uid || typeof doc.elementsFromPoint !== "function") return null;
+    if (target.text || target.row || itemsR?.editingUid?.() === target.uid) return null;
+    const b = board();
+    if (target.part === "header" && b?.items.get(target.uid)?.kind === "page") return null;
     let stack = null;
     try { stack = doc.elementsFromPoint(event.clientX || 0, event.clientY || 0); } catch { return null; }
-    const b = board();
     const touches = (uid) => {
       const e = uid ? b?.edges.get(uid) : null;
       return Boolean(e && [e.from, e.to, e.homeFrom?.cardUid, e.homeTo?.cardUid].includes(target.uid));

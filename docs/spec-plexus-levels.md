@@ -169,6 +169,12 @@ of the level just left (or on the first card below it when that level was skippe
 plain fit) and eases out to the parent's camera. With `atlasMotion` off or reduced motion: one
 frame, no ease. Wheel and pinch never change level.
 
+Input during the 160 ms enter ease: Esc or Back returns to the place being left, at the camera it
+had, with the clicked card focused. Any other input (a pointer press, the wheel, a key, typing in
+search, a toolbar button) finishes the entry first and then acts in the new level. Closing the Atlas
+inside the ease keeps the camera the place being left had; a level never stores a camera from the
+middle of an ease.
+
 **Cameras.** The view keeps a camera and a focused node per level for the session. A level seen for
 the first time is fitted. Coming back to a level (crumb, Esc, Back, returning from a board) restores
 its camera and focus.

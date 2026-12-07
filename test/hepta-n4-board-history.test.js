@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { applyJump, BOARD_STATE_KEY, createBoardHistory, jumpDest, jumpPlan } from "../src/model/board-history.js";
 import { defaultSpeedFlags, parseSpeedFlags } from "../src/settings.js";
 
@@ -163,7 +162,86 @@ test("N4 popstate claims only our token, on the hash it was made on", () => {
 test("N4 inPlaceHistory is a hidden speed flag, on by default", () => {
   assert.equal(defaultSpeedFlags().inPlaceHistory, true);
   assert.equal(parseSpeedFlags('{"inPlaceHistory":false}').inPlaceHistory, false);
-  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
-  assert.match(src, /enabled: \(\) => speedFlags\(\)\.inPlaceHistory !== false/);
-  assert.doesNotMatch(src, /label: "Plexus: [^"]*[Hh]istory/, "no palette command");
+  // The flag's effect on a mounted board is tested in feature.test.js ("inPlaceHistory off leaves history alone").
+});
+
+// A browser whose back() only queues: history.state stays on the entry being left until flush() runs the traversals
+// and their popstates, as Chromium does a task later.
+function lazyHistory(onPop) {
+  const h = fakeHistory();
+  const queued = [];
+  h.go = (n) => queued.push(n);
+  h.back = () => h.go(-1);
+  h.forward = () => h.go(1);
+  h.flush = () => {
+    for (const n of queued.splice(0)) {
+      const to = h.index + n;
+      if (to < 0 || to >= h.entries.length) continue;
+      h.index = to;
+      onPop({ state: h.state });
+    }
+  };
+  return h;
+}
+
+test("Fix BC N4: two toolbar Backs before the first popstate queue two backs, and both landings are ours", () => {
+  const pops = [];
+  let bh = null;
+  const h = lazyHistory((event) => pops.push(bh.popstate(event)));
+  bh = make(h);
+  bh.pushed("m1", 1);
+  bh.pushed("m1", 2);
+  assert.equal(bh.stepped("m1", 2, 1), "back");
+  assert.equal(h.index, 2, "the browser has not moved yet");
+  assert.equal(bh.stepped("m1", 1, 0), "back", "the second Back starts from the first one's landing, not from history.state");
+  assert.deepEqual(bh.pending("m1"), [1, 0]);
+  assert.deepEqual(h.entries.map((e) => mark(e).pos), [0, 1, 2], "no entry re-stamped");
+  h.flush();
+  assert.deepEqual(pops, [{ id: "m1", pos: 1, own: true }, { id: "m1", pos: 0, own: true }]);
+  assert.deepEqual(bh.pending("m1"), []);
+});
+
+test("Fix BC N4: a step that is not a Back while backs are on their way is synced once they land", () => {
+  const pops = [];
+  let bh = null;
+  const h = lazyHistory((event) => pops.push(bh.popstate(event)));
+  bh = make(h);
+  bh.pushed("m1", 1);
+  bh.pushed("m1", 2);
+  assert.equal(bh.stepped("m1", 2, 1), "back");
+  // A crumb click straight to the root and a push to a new board, both before the landing.
+  assert.equal(bh.stepped("m1", 1, 0), "back");
+  assert.equal(bh.pushed("m1", 1), true);
+  assert.equal(h.entries.length, 3, "nothing written while the backs are on their way");
+  h.flush();
+  assert.deepEqual(pops.map((p) => p.own), [true, true]);
+  assert.equal(h.index, 1, "the owed push went on top of the landing");
+  assert.deepEqual(h.entries.map((e) => mark(e).pos), [0, 1]);
+});
+
+test("Fix BC N4: a landing that is not the queued one is not ours, and the queue waits for its own", () => {
+  const pops = [];
+  let bh = null;
+  const h = lazyHistory((event) => pops.push(bh.popstate(event)));
+  bh = make(h);
+  bh.pushed("m1", 1);
+  bh.pushed("m1", 2);
+  bh.stepped("m1", 2, 1);
+  assert.deepEqual(bh.popstate({ state: { [BOARD_STATE_KEY]: { t: "tok", id: "m1", pos: 2, hash: HASH } } }), { id: "m1", pos: 2, own: false });
+  assert.deepEqual(bh.pending("m1"), [1]);
+  bh.forget("m1");
+  assert.deepEqual(bh.pending("m1"), [], "an unmounted board's queue goes with it");
+});
+
+test("Fix BC N4: stale() is an entry from before a reload on the hash on screen; resync() marks the entry on screen", () => {
+  const h = fakeHistory();
+  const bh = make(h);
+  const st = (m) => ({ state: { [BOARD_STATE_KEY]: m } });
+  assert.equal(bh.stale(st({ t: "old", id: "m1", pos: 0, hash: HASH })), true);
+  assert.equal(bh.stale(st({ t: "tok", id: "m1", pos: 0, hash: HASH })), false, "ours is not stale");
+  assert.equal(bh.stale(st({ t: "old", id: "m1", pos: 0, hash: "#/app/G/page/OTHER" })), false, "another page is a navigation");
+  assert.equal(bh.stale({ state: null }), false);
+  assert.equal(bh.resync("m1", 3), true);
+  assert.deepEqual(mark(h.entries[0]), { t: "tok", id: "m1", pos: 3, hash: HASH });
+  assert.equal(h.entries.length, 1, "a resync pushes nothing");
 });

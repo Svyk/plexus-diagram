@@ -53,8 +53,12 @@ export function createBoardHistory({
   token = makeBoardToken(),
   enabled = () => true,
 } = {}) {
-  // A back() we made, per mount id: the position its popstate lands on.
+  // Per mount id, the backs we asked for and the browser has not delivered yet: the positions their popstates land
+  // on, in order. history.back() is asynchronous: until its popstate runs, history.state is still the entry it
+  // leaves, so the queue (not history.state) says where the browser is headed.
   const expects = new Map();
+  // Per mount id, a step made while backs were still on their way: its target position, synced once they land.
+  const owed = new Map();
   const on = () => Boolean(history) && enabled() !== false;
   const markOf = (state) => {
     const m = plain(plain(state)?.[BOARD_STATE_KEY]);
@@ -73,13 +77,15 @@ export function createBoardHistory({
   const call = (fn) => {
     try { fn(); return true; } catch { return false; }
   };
+  const queueOf = (id) => expects.get(id) || [];
 
   // After a push committed: the entry on screen becomes position pos − 1 of mount `id` and a new entry pos goes on top.
   function pushed(id, pos) {
     if (!on() || typeof id !== "string" || !Number.isInteger(pos) || pos < 1) return false;
+    // Backs still on their way would land on entries this push replaces: sync once they are in.
+    if (queueOf(id).length) { owed.set(id, pos); return true; }
     const cur = history.state;
     if (atlasEntry(cur)) return false;
-    expects.delete(id);
     return call(() => {
       const m = markOf(cur);
       if (!m || m.id !== id || m.pos !== pos - 1) put("replaceState", stamp(cur, id, pos - 1));
@@ -90,17 +96,31 @@ export function createBoardHistory({
   // After a step the toolbar, a key or a crumb made, from position `from` to `to`. One step back on our own entry
   // moves the browser back too (its popstate is then ours and changes nothing); a step forward pushes (the browser's
   // forward entries may be the Atlas's by now); anything else marks the entry on screen with the new position.
+  // Two quick Backs: the second sees the first one's landing still queued, so it asks for one more back() instead of
+  // marking the entry the browser is leaving.
   function stepped(id, from, to) {
     if (!on() || typeof id !== "string" || !Number.isInteger(from) || !Number.isInteger(to) || from === to) return "none";
+    const queue = queueOf(id);
+    if (queue.length) {
+      // The browser will be on the last queued landing: one more step back from there is one more back().
+      if (!owed.has(id) && queue[queue.length - 1] === from && to === from - 1 && typeof history.back === "function") {
+        queue.push(to);
+        if (call(() => history.back())) return "back";
+        queue.pop();
+      }
+      owed.set(id, to);
+      return "later";
+    }
     const cur = history.state;
     if (atlasEntry(cur)) return "none";
     const m = markOf(cur);
     const synced = m && m.id === id && m.pos === from;
     if (synced && to === from - 1 && typeof history.back === "function") {
-      expects.set(id, to);
-      return call(() => history.back()) ? "back" : "none";
+      expects.set(id, [to]);
+      if (call(() => history.back())) return "back";
+      expects.delete(id);
+      return "none";
     }
-    expects.delete(id);
     if (to > from) {
       return call(() => {
         if (!synced) put("replaceState", stamp(cur, id, from));
@@ -111,19 +131,58 @@ export function createBoardHistory({
   }
 
   // A popstate on one of our entries for this page: { id, pos, own } (own: the landing of a back() we made), else
-  // null and the event is an ordinary navigation.
+  // null and the event is an ordinary navigation. The last queued landing pays a step owed meanwhile.
   function popstate(event) {
     if (!on()) return null;
     const m = markOf(event?.state);
     if (!m || m.hash !== hash()) return null;
-    const want = expects.get(m.id);
-    expects.delete(m.id);
-    return { id: m.id, pos: m.pos, own: want === m.pos };
+    const queue = queueOf(m.id);
+    const own = queue.length > 0 && queue[0] === m.pos;
+    if (own) queue.shift();
+    if (!queue.length) {
+      expects.delete(m.id);
+      if (owed.has(m.id)) {
+        const to = owed.get(m.id);
+        owed.delete(m.id);
+        if (own && to !== m.pos) stepped(m.id, m.pos, to);
+      }
+    }
+    return { id: m.id, pos: m.pos, own };
+  }
+
+  // An entry stamped by an earlier load of this page (a reload made a new token), on the hash on screen: moving onto
+  // it is not a navigation (Atlas section 5 step 10 does the same for its entries).
+  function stale(event) {
+    const m = plain(plain(event?.state)?.[BOARD_STATE_KEY]);
+    return Boolean(m && m.t !== token && typeof m.hash === "string" && m.hash === hash());
+  }
+
+  // A board on screen changed position without a step the browser knows (a nested board deleted under it): the
+  // entry on screen takes the new position.
+  function resync(id, pos) {
+    if (!on() || typeof id !== "string" || !Number.isInteger(pos) || pos < 0) return false;
+    if (queueOf(id).length) { owed.set(id, pos); return true; }
+    const cur = history.state;
+    if (atlasEntry(cur)) return false;
+    const m = markOf(cur);
+    if (m && m.id === id && m.pos === pos) return true;
+    return call(() => put("replaceState", stamp(cur, id, pos)));
   }
 
   function forget(id) {
     expects.delete(id);
+    owed.delete(id);
   }
 
-  return { token, pushed, stepped, popstate, forget, mark: () => (history ? markOf(history.state) : null) };
+  return {
+    token,
+    pushed,
+    stepped,
+    popstate,
+    stale,
+    resync,
+    forget,
+    pending: (id) => queueOf(id).slice(),
+    mark: () => (history ? markOf(history.state) : null),
+  };
 }

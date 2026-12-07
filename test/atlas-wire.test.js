@@ -347,7 +347,8 @@ test("feature wiring: forced full screen in both mount branches, cover on paint 
   assert.equal(src.split("settings[SETTING_IDS.fullscreenOnZoom] !== false || forcedFull").length - 1, 2, "fresh mount and claimAlive adopt");
   assert.match(src, /function notePaint\(rec, snap\) \{\n[^\n]*\n\s*atlasShell\?\.boardPainted\(currentUid\(rec\)\);/);
   assert.match(src, /An adopted board is already painted[^\n]*\n\s*atlasShell\?\.boardPainted\(uid\);/);
-  assert.match(src, /function onPopstate\(event\) \{\n\s*if \(atlasShell\?\.popstate\(event\)\) return;\n\s*if \(boardPopstate\(event\)\) return;\n\s*onNavigate\(\);/);
+  // Fix BC: an in-place entry from before a reload on the same hash is not a navigation either (feature.test.js).
+  assert.match(src, /function onPopstate\(event\) \{\n\s*if \(atlasShell\?\.popstate\(event\)\) return;\n\s*if \(boardPopstate\(event\)\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(boardHistory\.stale\(event\)\) return;\n\s*onNavigate\(\);/);
   assert.match(src, /lifecycle\.event\(win, "popstate", onPopstate\)/);
   assert.match(src, /function onHash\(event\) \{\n\s*atlasShell\?\.hashchange\(\);/);
   assert.match(src, /function refreshCrumbsAfterMove\(\) \{\n\s*pathCache\.clear\(\);/);

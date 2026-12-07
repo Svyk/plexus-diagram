@@ -334,8 +334,8 @@ export async function installPlexusDiagram({
   // N4: the browser's Back and Forward (and a mouse's back button) through boards opened in place.
   const boardHistory = createBoardHistory({
     history: win.history ?? null,
-    href: () => globalThis.location?.href ?? "",
-    hash: () => globalThis.location?.hash ?? "",
+    href: () => win.location?.href ?? globalThis.location?.href ?? "",
+    hash: () => win.location?.hash ?? globalThis.location?.hash ?? "",
     enabled: () => speedFlags().inPlaceHistory !== false,
   });
   let historySeq = 0;
@@ -2143,8 +2143,19 @@ export async function installPlexusDiagram({
   function popSilent(rec) {
     const gone = currentUid(rec);
     if (gone === rec.uid) return;
+    const was = rec.back?.length ?? 0; // the position the browser's entry on screen carries
     forgetUid(rec, gone);
-    navigate(rec, rec.crumbs.slice(0, -1), null);
+    const up = rec.crumbs.slice(0, -1);
+    navigate(rec, up, null, () => {
+      // Stepping up to the board the back stack ends on is a Back that leaves no forward entry.
+      const top = rec.back[rec.back.length - 1];
+      if (top && sameTrail(top.crumbs, up)) rec.back.pop();
+      // The stacks changed without a step the browser saw: its entries follow, as a toolbar step would.
+      if (isSecondaryMount(rec) || !rec.historyId) return;
+      const now = rec.back.length;
+      if (now === was) boardHistory.resync(rec.historyId, now);
+      else boardHistory.stepped(rec.historyId, was, now);
+    });
   }
 
   // "Open on board" for a connection: open the page's board (a link's ?pxd= is dropped by Roam before a board that is
@@ -2240,15 +2251,21 @@ export async function installPlexusDiagram({
   }
 
   // N4: a Back or Forward the browser made landed on one of a mount's entries: the mount steps to that position, in
-  // one navigation however far it is.
+  // one navigation however far it is. The jump is planned from the stacks as they are when it runs, not when the
+  // popstate came: two quick Backs can both arrive before the first jump has run, and the second must start where
+  // the first left the stacks. A newer jump on the same mount drops an older one still waiting.
   function historyJump(rec, target) {
     if (stopped || mounts.get(rec.native) !== rec || !rec.back || !rec.forward) return false;
-    const plan = jumpPlan(rec.back.length, rec.forward.length, target);
-    const dest = plan && jumpDest(rec, plan);
-    if (!dest) return false;
-    const leaving = shot(rec);
-    navigate(rec, dest.crumbs, dest.vp, () => {
-      if (jumpDest(rec, plan) === dest) applyJump(rec, plan, leaving);
+    const seq = (rec.jumpSeq = (rec.jumpSeq || 0) + 1);
+    queueMicrotask(() => {
+      if (seq !== rec.jumpSeq || stopped || mounts.get(rec.native) !== rec) return;
+      const plan = jumpPlan(rec.back.length, rec.forward.length, target);
+      const dest = plan && jumpDest(rec, plan);
+      if (!dest) return;
+      const leaving = shot(rec);
+      navigate(rec, dest.crumbs, dest.vp, () => {
+        if (jumpDest(rec, plan) === dest) applyJump(rec, plan, leaving);
+      });
     });
     return true;
   }
@@ -3115,6 +3132,7 @@ export async function installPlexusDiagram({
 
   function unmount(rec) {
     if (!rec || !mounts.has(rec.native)) return;
+    if (rec.historyId) boardHistory.forget(rec.historyId);
     if (rec.fullscreen && !stopped && active() && !routeLeftZoomedDiagram(rec.uid)) {
       coverHold = { uid: rec.uid, at: Date.now() };
       holdFsCover(doc, true);
@@ -3966,6 +3984,9 @@ export async function installPlexusDiagram({
   function onPopstate(event) {
     if (atlasShell?.popstate(event)) return;
     if (boardPopstate(event)) return;
+    // An in-place entry from before a reload, on the same hash: not a navigation (a zoomed board the user took out of
+    // full screen stays that way).
+    if (boardHistory.stale(event)) return;
     onNavigate();
   }
 

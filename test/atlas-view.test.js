@@ -610,3 +610,41 @@ test("a frame at 500 diagrams stays cheap", () => {
     assert.ok(best < 16, `frame took ${best.toFixed(2)} ms`);
   } finally { t.restore(); }
 });
+
+test("D3: a cold open with an empty index chooses the first camera when the rows arrive, in the first draw with tiles", () => {
+  const ref = setup();
+  let expected;
+  try {
+    ref.view.show({});
+    expected = { ...ref.view.stats().camera };
+  } finally { ref.restore(); }
+  const t = setup({ list: [] });
+  try {
+    t.view.show({});
+    assert.equal(t.view.stats().camera.zoom, 1, "an empty map keeps the default camera");
+    const rows = [entry("a"), entry("b", { orderPath: [1] }), entry("c", { orderPath: [2], pageUid: "pg2", pageTitle: "Second" })];
+    t.index.list.push(...rows);
+    t.index.emit({ membership: true });
+    assert.deepEqual({ ...t.view.stats().camera }, expected, "chosen at once, no animation");
+    t.stub.flushFrames();
+    assert.ok(t.texts().some((s) => s.includes("Name a")), "the first frame with tiles draws them");
+    assert.deepEqual({ ...t.view.stats().camera }, expected, "the frame did not move it");
+    t.setInsets({ ...INSETS });
+    assert.deepEqual({ ...t.view.stats().camera }, expected, "no later jump on an inset event");
+  } finally { t.restore(); }
+});
+
+test("D3: a pan made while the map was empty is kept when the rows arrive", () => {
+  const t = setup({ list: [] });
+  try {
+    t.view.show({});
+    t.fire(t.canvas, "wheel", { deltaX: 40, deltaY: 30, clientX: 600, clientY: 400 });
+    t.stub.flushFrames();
+    const panned = { ...t.view.stats().camera };
+    assert.notEqual(panned.tx, 24);
+    t.index.list.push(entry("a"), entry("b", { orderPath: [1] }));
+    t.index.emit({ membership: true });
+    t.stub.flushFrames();
+    assert.deepEqual({ ...t.view.stats().camera }, panned);
+  } finally { t.restore(); }
+});

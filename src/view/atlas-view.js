@@ -151,6 +151,7 @@ export function createAtlasView({
   let recentKey = "";
   let cam = { tx: 0, ty: 0, zoom: 1 };
   let camSet = false;
+  let coldCam = null; // the camera shown while the layout had no tiles yet (first open before the index has rows)
   let fitted = false;
   let preZoomCam = null;
   let focusId = null;
@@ -331,6 +332,24 @@ export function createAtlasView({
     const zoom = MIN_FIT_TILE_PX / TILE_W;
     return { cam: { tx: 24 - layout.bounds.x * zoom, ty: TOOLBAR_SPACE + 12 - layout.bounds.y * zoom, zoom }, fitted: false };
   };
+  // The first camera is chosen when the layout first has tiles, in the frame that first draws them. A pan or zoom made
+  // while the map was still empty is kept.
+  const hasTiles = () => Boolean(layout?.tileOf?.size);
+  const chooseFirstCamera = () => {
+    if (camSet || !hasTiles()) return false;
+    const moved = coldCam && (cam.tx !== coldCam.tx || cam.ty !== coldCam.ty || cam.zoom !== coldCam.zoom);
+    if (moved) fitted = false;
+    else {
+      camAnim?.resolve?.();
+      camAnim = null;
+      const first = firstCamera();
+      cam = first.cam;
+      fitted = first.fitted;
+    }
+    camSet = true;
+    coldCam = null;
+    return true;
+  };
   const tileVisible = (n) => {
     const x = n.rect.x * cam.zoom + cam.tx;
     const y = n.rect.y * cam.zoom + cam.ty;
@@ -461,7 +480,10 @@ export function createAtlasView({
     if (change?.membership) {
       layoutDirty = true;
       if (open) {
-        relayout(true);
+        const cold = !camSet;
+        if (cold) layoutAspect = size.w / Math.max(1, size.h - TOOLBAR_SPACE);
+        relayout(!cold);
+        if (cold) chooseFirstCamera();
         invalidate();
         settleSoon();
       }
@@ -1030,11 +1052,10 @@ export function createAtlasView({
         if (!camSet) layoutAspect = size.w / Math.max(1, size.h - TOOLBAR_SPACE);
         relayout(wasOpen);
       }
-      if (!camSet) {
-        const first = firstCamera();
-        cam = first.cam;
-        fitted = first.fitted;
-        camSet = true;
+      if (!camSet && !chooseFirstCamera() && !coldCam) {
+        cam = firstCamera().cam;
+        fitted = false;
+        coldCam = { ...cam };
       }
       const target = focusUid ? layout.tileOf.get(focusUid) : null;
       if (target) {

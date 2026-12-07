@@ -59,14 +59,18 @@
   height: calc(6px * var(--pxd-inv-zoom, 1));
   border-radius: 50%;
   background: var(--pxd-accent);
-  box-shadow: 0 0 0 calc(1.5px * var(--pxd-inv-zoom, 1)) var(--pxd-fill, var(--pxd-card));
+  /* The ring is the card's own surface: its fill over the card colour (dark mode clears every fill to transparent,
+     so a fill alone would leave no ring on a coloured card). */
+  box-shadow: 0 0 0 calc(1.5px * var(--pxd-inv-zoom, 1)) var(--pxd-fill, transparent), 0 0 0 calc(1.5px * var(--pxd-inv-zoom, 1)) var(--pxd-card);
   transform: translate(calc(5px * var(--pxd-inv-zoom, 1)), -50%);
 }
 
 /* E3. A fixed card whose text runs past the bottom fades out at rest, in the card's own surface colour (no hard line).
    Over empty space the fade is the same colour as the card, so a card whose text fits shows nothing. While editing,
-   the body scrolls inside and the fade is off. Detail view only. */
-.pxd-root:not([data-pxd-lod="map"]):not([data-pxd-lod="overview"]) .pxd-item.pxd-item--card.pxd-item--fixedh:not(.pxd-item--editing):not(.pxd-item--collapsed):not(.pxd-item--filtering)::before {
+   the body scrolls inside and the fade is off. Detail view only. The surface is two layers, as .pxd-item--card paints
+   it: the fill over the card colour. Dark mode clears the fills to transparent and the card colour still shows. */
+.pxd-root:not([data-pxd-lod="map"]):not([data-pxd-lod="overview"]) .pxd-item.pxd-item--card.pxd-item--fixedh:not(.pxd-item--editing):not(.pxd-item--collapsed):not(.pxd-item--filtering)::before,
+.pxd-root:not([data-pxd-lod="map"]):not([data-pxd-lod="overview"]) .pxd-item.pxd-item--text.pxd-item--fixedh:not(.pxd-item--editing):not(.pxd-item--collapsed):not(.pxd-item--filtering)::before {
   content: "";
   position: absolute;
   left: 1px;
@@ -76,5 +80,11 @@
   border-radius: 0 0 7px 7px;
   pointer-events: none;
   z-index: 1;
-  background: linear-gradient(to bottom, transparent, var(--pxd-fill, var(--pxd-card)));
+  background: linear-gradient(to bottom, transparent, var(--pxd-fill, transparent)), linear-gradient(to bottom, transparent, var(--pxd-card));
+}
+
+/* A text card has no card colour: it sits on the board, so its fade ends in the board's own colour (under its fill). */
+.pxd-root:not([data-pxd-lod="map"]):not([data-pxd-lod="overview"]) .pxd-item.pxd-item--text.pxd-item--fixedh:not(.pxd-item--editing):not(.pxd-item--collapsed):not(.pxd-item--filtering)::before {
+  border-radius: 0;
+  background: linear-gradient(to bottom, transparent, var(--pxd-fill, transparent)), linear-gradient(to bottom, transparent, var(--pxd-label-bg, var(--pxd-surface)));
 }

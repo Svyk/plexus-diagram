@@ -67,7 +67,7 @@ test("duplicateItems clones a note with its children: fresh uids, remapped refs,
   assert.equal(creates(fake).length, 4);
   assert.equal(updates(fake).length, 0);
   assert.equal(fake.block(copy).parent, "b1");
-  assert.deepEqual(plexus(fake, copy), { x: 124, y: 124, w: 200, h: 100, color: "teal", collapsed: true });
+  assert.deepEqual(plexus(fake, copy), { x: 124, y: 124, w: 200, h: 100, color: "teal", collapsed: true, fixedH: false });
   const [k1, k2] = fake.children(copy);
   assert.deepEqual([k1, k2].map((u) => u.startsWith("gen")), [true, true]);
   assert.equal(fake.block(k1).string, `see ((${k2}))`, "the ref to the cloned sibling points at the clone");
@@ -87,7 +87,7 @@ test("duplicateItems clones a section with its members and the connection betwee
   assert.deepEqual(plexus(fake, copy), { type: "section", x: 24, y: 424, w: 500, h: 300 });
   assert.equal(fake.block(copy).parent, "b1", "a section never nests into itself");
   const [m1, m2] = fake.children(copy);
-  assert.deepEqual(plexus(fake, m1), { x: 20, y: 40, w: 200, h: 100 });
+  assert.deepEqual(plexus(fake, m1), { x: 20, y: 40, w: 200, h: 100, fixedH: false });
   assert.equal(fake.block(m2).string, "[[Page B]]");
   const container = fake.children("EC");
   assert.equal(container.length, 3);
@@ -115,7 +115,7 @@ test("duplicateItems with asRef creates one plain ref card per original", async 
   assert.equal(made.length, 3);
   assert.deepEqual(strings(fake, made), ["((N))", "[[Page A]]", "((S))"]);
   assert.equal(creates(fake).length, 3);
-  assert.deepEqual(plexus(fake, made[0]), { x: 110, y: 120 });
+  assert.deepEqual(plexus(fake, made[0]), { x: 110, y: 120, fixedH: false });
   assert.deepEqual(plexus(fake, made[1]), { x: 410, y: 120 });
   assert.equal(fake.children(made[0]).length, 0);
   assert.equal(fake.block(made[2]).parent, "b1", "a ref to a section stays outside that section");
@@ -126,7 +126,7 @@ test("duplicateItems chooses the parent from the copy's center and grows a secti
   const first = setup(tree);
   const [inside] = await first.session.duplicateItems(["a"], { dx: 150, dy: 60 });
   assert.equal(first.fake.block(inside).parent, "T");
-  assert.deepEqual(plexus(first.fake, inside), { x: 170, y: 80, w: 200, h: 100 });
+  assert.deepEqual(plexus(first.fake, inside), { x: 170, y: 80, w: 200, h: 100, fixedH: false });
   assert.equal(creates(first.fake).length, 1);
   assert.equal(updates(first.fake).length, 1);
   assert.deepEqual(plexus(first.fake, "T"), { type: "section", x: 0, y: 0, w: 394, h: 204 });
@@ -134,7 +134,7 @@ test("duplicateItems chooses the parent from the copy's center and grows a secti
   const second = setup(tree);
   const [outside] = await second.session.duplicateItems(["a"], { dx: 400, dy: 0 });
   assert.equal(second.fake.block(outside).parent, "b1");
-  assert.deepEqual(plexus(second.fake, outside), { x: 420, y: 20, w: 200, h: 100 });
+  assert.deepEqual(plexus(second.fake, outside), { x: 420, y: 20, w: 200, h: 100, fixedH: false });
   assert.equal(updates(second.fake).length, 0);
 });
 
@@ -169,7 +169,7 @@ test("pasteItems in refs mode keeps relative offsets, sizes and colors and accep
   const made = await session.pasteItems({ kind: "plexus", data: payloadOf() }, { x: 1500, y: 0, mode: "refs" });
   assert.equal(made.length, 2);
   assert.deepEqual(strings(fake, made), ["((N))", "[[Page A]]"]);
-  assert.deepEqual(plexus(fake, made[0]), { x: 1500, y: 0, w: 200, h: 100, color: "teal" });
+  assert.deepEqual(plexus(fake, made[0]), { x: 1500, y: 0, w: 200, h: 100, color: "teal", fixedH: false });
   assert.deepEqual(plexus(fake, made[1]), { x: 1800, y: 20, w: 280, h: 160 });
   assert.equal(creates(fake).length, 2);
   assert.deepEqual(await session.pasteItems({ items: [] }, { x: 0, y: 0 }), []);
@@ -180,7 +180,7 @@ test("pasteItems in clone mode clones from this board when the payload names it"
   const { fake, session } = setup();
   const made = await session.pasteItems(payloadOf({ board: "b1" }), { x: 1500, y: 600, mode: "clone" });
   assert.equal(made.length, 2);
-  assert.deepEqual(plexus(fake, made[0]), { x: 1500, y: 600, w: 200, h: 100, color: "teal", collapsed: true });
+  assert.deepEqual(plexus(fake, made[0]), { x: 1500, y: 600, w: 200, h: 100, color: "teal", collapsed: true, fixedH: false });
   assert.equal(fake.children(made[0]).length, 2);
   assert.equal(fake.block(made[1]).string, "[[Page A]]");
   assert.deepEqual(plexus(fake, made[1]), { x: 1800, y: 620, w: 280, h: 160 }, "pinned is dropped");
@@ -269,7 +269,7 @@ test("pasteItems in clone mode pulls another board, skips missing uids and creat
   };
   const made = await session.pasteItems(data, { x: 1000, y: 500, mode: "clone" });
   assert.equal(made.length, 2, "the missing uid is skipped");
-  assert.deepEqual(plexus(fake, made[0]), { x: 1000, y: 500, w: 200, h: 100 });
+  assert.deepEqual(plexus(fake, made[0]), { x: 1000, y: 500, w: 200, h: 100, fixedH: false });
   assert.deepEqual(plexus(fake, made[1]), { x: 1250, y: 500, w: 200, h: 100 });
   const [xk] = fake.children(made[0]);
   assert.equal(fake.block(xk).string, `x kid ((${made[0]}))`, "refs into the cloned subtree are remapped");
@@ -301,7 +301,7 @@ test("pasteText stacks one card per line and keeps refs as refs", async () => {
   const made = await session.pasteText("- first idea\n\n[[Some Page]]\n((abc123))\n", { x: 2000, y: 100 });
   assert.equal(made.length, 3);
   assert.deepEqual(strings(fake, made), ["first idea", "[[Some Page]]", "((abc123))"]);
-  assert.deepEqual(made.map((u) => plexus(fake, u)), [{ x: 2000, y: 100, look: "block" }, { x: 2000, y: 284 }, { x: 2000, y: 468 }]);
+  assert.deepEqual(made.map((u) => plexus(fake, u)), [{ x: 2000, y: 100, look: "block", fixedH: false }, { x: 2000, y: 284 }, { x: 2000, y: 468, fixedH: false }]);
   assert.equal(creates(fake).length, 3);
   assert.deepEqual(await session.pasteText("   \n\n", { x: 0, y: 0 }), []);
   const again = await session.pasteText([{ string: "from entries" }], { x: 0, y: 900 });
@@ -318,7 +318,7 @@ test("sendToBoard adds ref cards inside a nested board of this tree, to the righ
   assert.equal(kids.at(-1), "NBE", "the Connections block stays last");
   const [a, b] = kids.slice(1, 3);
   assert.deepEqual(strings(fake, [a, b]), ["((N))", "[[Page A]]"]);
-  assert.deepEqual(plexus(fake, a), { x: 258, y: 0 });
+  assert.deepEqual(plexus(fake, a), { x: 258, y: 0, fixedH: false });
   assert.deepEqual(plexus(fake, b), { x: 258, y: 184 });
   assert.equal(session.board.items.get("NB").content.length, 4, "the model sees the new children at once");
 });

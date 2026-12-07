@@ -2055,7 +2055,8 @@ function buildBoardView(onFail, {
     },
     onEditResize: (uid, h) => {
       const r = board() && rects().get(uid);
-      if (disposed || !r) return;
+      // A grip resize of the editing card owns its rects while it runs (no push preview from the editor's height).
+      if (disposed || !r || ctl.isGesturing()) return;
       // Preview only: the card's live height grows the section around it and pushes what it now covers (E1); nothing
       // is written. The commit on exit (growToFit) runs the same plan in one undo step.
       liveRects = new Map();
@@ -6401,9 +6402,27 @@ function buildBoardView(onFail, {
       else toast(res.skipped > 0 ? "Every child is already on the board" : "No children to spread");
     }).catch(() => {});
   };
-  const fitHeight = (uidOrUids) => {
+  const fitHeight = async (uidOrUids) => {
     const list = Array.isArray(uidOrUids) ? uidOrUids : (uidOrUids ? [uidOrUids] : []);
     if (!list.length) return;
+    // E3: a bottom-grip double-click on the card being edited. The editor holds the card's body, so end the edit
+    // first (its typed text lands first, and the edit's own fit is skipped), then fit the rest body.
+    const editingNow = itemsR.editingUid?.();
+    if (editingNow && list.includes(editingNow)) {
+      await exitEdit({ fit: false });
+      if (disposed) return;
+    }
+    // E1: the siblings a growing card pushes glide to their place, as on edit exit.
+    const glidePushes = (entries) => {
+      const moved = new Set();
+      for (const { uid, h } of entries) {
+        const r = rects().get(uid);
+        const target = Math.min(900, Math.ceil(h));
+        if (!r || !(target > r.h)) continue;
+        for (const u of pushPlan(uid, { ...r, h: target }, r)?.moved || []) moved.add(u);
+      }
+      if (moved.size) glideShells([...moved]);
+    };
     const defaultW = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
     const toEntry = (uid, measured) => {
       if (measured && typeof measured === "object" && Number.isFinite(measured.h) && measured.h > 0) {
@@ -6414,6 +6433,8 @@ function buildBoardView(onFail, {
     easeHeights(list); // E3: the height change eases (about 160 ms); off with reduced motion
     if (list.length === 1) {
       const m = itemsR.measureContent(list[0], { defaultW });
+      const entry = toEntry(list[0], m);
+      if (entry) glidePushes([entry]);
       if (m && typeof m === "object" && Number.isFinite(m.h) && m.h > 0) void session.fitToContent?.(list[0], m);
       else if (Number.isFinite(m) && m > 0) void session.fitToContent?.(list[0], m);
       else toast("Zoom in to measure the card");
@@ -6424,6 +6445,7 @@ function buildBoardView(onFail, {
       const entry = toEntry(uid, itemsR.measureContent(uid, { defaultW }));
       if (entry) entries.push(entry);
     }
+    if (entries.length) glidePushes(entries);
     if (entries.length) void session.fitToContent?.(entries);
     else toast("Zoom in to measure the cards");
   };
@@ -10405,10 +10427,10 @@ function buildBoardView(onFail, {
     const project = defaultTaskProject();
     if (project && bt.available()) void bt.modify(uid, { attributes: { project } });
   };
-  const exitEdit = async () => {
+  const exitEdit = async (opts) => {
     const uid = itemsR.editingUid?.();
     const editorText = editingPlainText(root);
-    await itemsR.exitEdit();
+    await itemsR.exitEdit(opts);
     if (uid && freshItems.delete(uid)) {
       const item = session.board?.items?.get(uid);
       const text = host?.blockString?.(uid);
@@ -10657,34 +10679,55 @@ function buildBoardView(onFail, {
     }
   };
   // The clear plan for one card grown from `before` to `grownRect`: which units it pushes and where (world rects).
+  // With "Auto-fit sections" off a grown root card still pushes (sections do not fit); a card inside a section does not.
   const pushPlan = (uid, grownRect, before, base = rects()) => {
     const b = board();
-    if (!b || !flag("auto-fit-sections", true)) return null;
+    if (!b) return null;
+    const fitSections = flag("auto-fit-sections", true);
+    if (!fitSections && b.items.get(uid)?.parentUid !== b.uid) return null;
     const world = new Map(base);
     world.set(uid, grownRect);
-    return sectionFitClearPlan(b, world, [uid], { grownCards: new Map([[uid, before]]) });
+    return sectionFitClearPlan(b, world, [uid], { grownCards: new Map([[uid, before]]), fitSections });
   };
   // The edit ended. The commit (if the card did grow) lands within a frame or two at the same rects as the preview, so
   // the pushed shells are left in place now and snapped to the model a moment later: a commit that did not come (or
   // pushed less) glides them back, one that did moves nothing.
+  // A shell the user is dragging by then is left to the drag; a shell already where the model has it does not glide.
   const settlePushed = () => {
     const ids = [...pushed];
     pushed = new Set();
     if (!ids.length) return;
     timers.later(() => {
       if (disposed) return;
-      glideShells(ids);
-      itemsR.resetRects(rects(), ids);
+      const busy = new Set(ctl.gestureUids?.() || []);
+      const model = rects();
+      const off = ids.filter((u) => {
+        if (busy.has(u)) return false;
+        const at = itemsR.shownRect?.(u);
+        const want = model.get(u);
+        return Boolean(at && want) && (at.x !== want.x || at.y !== want.y || at.w !== want.w || at.h !== want.h);
+      });
+      if (!off.length) return;
+      glideShells(off);
+      itemsR.resetRects(model, off);
     }, 240);
   };
   const previewFit = (touched, { parentOf, skip, grew } = {}) => {
     const b = board();
-    if (!b || !flag("auto-fit-sections", true)) return;
+    if (!b) return;
+    // "Auto-fit sections" off: no section preview, but a growing root card still pushes its siblings (E1).
+    const fitSections = flag("auto-fit-sections", true);
+    if (!fitSections) {
+      const rootGrew = new Map([...(grew ?? new Map())].filter(([u]) => b.items.get(u)?.parentUid === b.uid));
+      if (!rootGrew.size && !pushed.size) return;
+      grew = rootGrew;
+      touched = [...rootGrew.keys()];
+    }
     let plan;
     let pushWorld = null;
     if (grew?.size && touched.length) {
       // A card growing while it is edited: sections fit around it and the siblings it now covers move (E1).
-      const clear = sectionFitClearPlan(b, effectiveRects(), touched, { parentOf, skip, grownCards: grew });
+      const clear = sectionFitClearPlan(b, effectiveRects(), touched, { parentOf, skip, grownCards: grew, fitSections });
       plan = clear.grown;
       pushWorld = new Map();
       for (const [u, rect] of clear.world) if (b.items.get(u)?.type !== "section" || !clear.grown.some((g) => g.uid === u)) pushWorld.set(u, rect);

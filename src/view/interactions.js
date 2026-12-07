@@ -1423,6 +1423,14 @@ export function createInteractions({ actions, settings } = {}) {
     isGesturing: () => Boolean(state.gesture),
     gestureKind: () => state.gesture?.kind ?? null,
     gestureMoved: () => Boolean(state.gesture?.moved),
+    // E1: the items the running gesture moves or resizes (a late settle must not snap them).
+    gestureUids: () => {
+      const g = state.gesture;
+      if (!g) return [];
+      if (Array.isArray(g.uids)) return [...g.uids];
+      if (g.uids instanceof Set) return [...g.uids];
+      return g.uid ? [g.uid] : [];
+    },
     // Writes a held-arrow nudge now: undo, redo and commands that do not come through handle() call it first.
     flush: flushNudge,
     cancel: () => { flushNudge(); cancelOpen(); endWheelZoom(); onPointerCancel(); },

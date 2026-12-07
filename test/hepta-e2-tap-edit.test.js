@@ -171,3 +171,18 @@ test("E2 css: the text cursor shows only where a click would edit; no :has()", (
   assert.match(css, /\[data-pxd-one-click\] \.pxd-item[^{]*\{\s*cursor: text/);
   assert.doesNotMatch(css, /:has\(|pxd-atlas/);
 });
+
+test("E2 setting: Reset Plexus settings also turns Edit with one click off on this device", async () => {
+  const { resetPlexusSettings } = await import("../src/settings.js");
+  const { createDomStub } = await import("./fixtures/dom-stub.js");
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    writeOneClickEdit(true);
+    assert.equal(readOneClickEdit(), true);
+    await resetPlexusSettings();
+    assert.equal(readOneClickEdit(), false);
+  } finally {
+    restore();
+  }
+});

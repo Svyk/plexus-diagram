@@ -135,8 +135,9 @@ export function normalizeItemLayout(plexus) {
     pinned: p.pinned === true,
     min: type === "text" && p.look === "sticky" && p.min === true ? true : undefined,
     kids: type === "card" && p.kids === true ? true : undefined,
-    // E3: a card or text whose height was set by hand. Without it the height follows the text on edit exit.
-    fixedH: !section && p.fixedH === true ? true : undefined,
+    // E3: true = the height was set by hand and stays; false = automatic (follows the text on edit exit, both ways);
+    // missing (every card from before E3) = grows with its text but never shrinks.
+    fixedH: !section && typeof p.fixedH === "boolean" ? p.fixedH : undefined,
     fit: p.fit === false ? false : undefined,
     keepOrder: section && p.keepOrder === true ? true : undefined,
     look: type === "text"
@@ -233,7 +234,7 @@ export function serializeItemLayout(layout) {
   if (l.pinned === true) out.pinned = true;
   if (type === "text" && l.look === "sticky" && l.min === true) out.min = true;
   if (type === "card" && l.kids === true) out.kids = true;
-  if (type !== "section" && l.fixedH === true) out.fixedH = true;
+  if (type !== "section" && typeof l.fixedH === "boolean") out.fixedH = l.fixedH;
   if (l.type === "section" && l.fit === false) out.fit = false;
   if (l.type === "section" && l.keepOrder === true) out.keepOrder = true;
   if (type === "text") {

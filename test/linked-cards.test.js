@@ -387,7 +387,7 @@ test("addLinkedRefCards stores a non-default card size on each card, so the card
   {
     const { fake, session } = setup([card("X", "[[Alpha]]", 100, 100, 280, 160)], small);
     const res = await session.addLinkedRefCards("X", three, "flat");
-    assert.deepEqual(res.ids.map((u) => fake.props(u).plexus), [{ x: 460, y: 100, w: 200, h: 100 }, { x: 684, y: 100, w: 200, h: 100 }, { x: 460, y: 224, w: 200, h: 100 }]);
+    assert.deepEqual(res.ids.map((u) => fake.props(u).plexus), [{ x: 460, y: 100, w: 200, h: 100, fixedH: false }, { x: 684, y: 100, w: 200, h: 100, fixedH: false }, { x: 460, y: 224, w: 200, h: 100, fixedH: false }]);
     const drawn = res.ids.map((u) => session.rects.get(u));
     assert.deepEqual(drawn.map((r) => [r.w, r.h]), [[200, 100], [200, 100], [200, 100]]);
     assert.equal(overlapping(drawn), false);
@@ -400,7 +400,7 @@ test("addLinkedRefCards stores a non-default card size on each card, so the card
     // 32 + 200 + 24 + 200 + 32 = 488 wide; Zed starts 64 after it
     assert.deepEqual(fake.props(notes).plexus, { type: "section", x: 460, y: 100, w: 488, h: 164 });
     assert.deepEqual(fake.props(zed).plexus, { type: "section", x: 1012, y: 100, w: 264, h: 164 });
-    assert.deepEqual(fake.children(notes).map((u) => fake.props(u).plexus), [{ x: 32, y: 32, w: 200, h: 100 }, { x: 256, y: 32, w: 200, h: 100 }]);
+    assert.deepEqual(fake.children(notes).map((u) => fake.props(u).plexus), [{ x: 32, y: 32, w: 200, h: 100, fixedH: false }, { x: 256, y: 32, w: 200, h: 100, fixedH: false }]);
     assert.equal(overlapping(fake.children(notes).map((u) => session.rects.get(u))), false);
     assert.equal(overlapping(res.ids.map((u) => session.rects.get(u))), false, "the sections do not overlap");
     assert.equal(updates(fake).length, 0, "auto-fit grows nothing");
@@ -409,7 +409,7 @@ test("addLinkedRefCards stores a non-default card size on each card, so the card
   {
     const { fake, session } = setup([card("X", "[[Alpha]]", 100, 100, 280, 160)], { "default-card-width": 280, "default-card-height": 160 });
     const res = await session.addLinkedRefCards("X", three.slice(0, 1), "flat");
-    assert.deepEqual(fake.props(res.ids[0]).plexus, { x: 460, y: 100 }, "the default size is not written");
+    assert.deepEqual(fake.props(res.ids[0]).plexus, { x: 460, y: 100, fixedH: false }, "the default size is not written");
   }
 });
 

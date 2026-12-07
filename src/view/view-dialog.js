@@ -1,5 +1,7 @@
 // REG-6. The Save click calls onSave before any await, so the clipboard write stays in the click.
 
+import { isComposingKey } from "./editor-keys.js";
+
 function focusEl(el) {
   if (!el || typeof el.focus !== "function" || el.isConnected === false) return;
   try { el.focus({ preventScroll: true }); } catch { try { el.focus(); } catch { /* gone */ } }
@@ -85,6 +87,8 @@ export function openViewDialog(doc, { caption = "", showCopy = true, dialogLabel
     cancelDialog();
   });
   root.addEventListener("keydown", (event) => {
+    // E5: Enter or Escape that confirms or cancels an IME candidate belongs to the input method.
+    if (isComposingKey(event)) { event.stopPropagation(); return; }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

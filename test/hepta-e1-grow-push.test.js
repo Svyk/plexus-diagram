@@ -91,11 +91,28 @@ test("E1 model: a card beside the growth goes right; nothing ever goes up or lef
   }
 });
 
-test("E1 model: a card above the grown card is never pulled into a push, even when the growth would cover it", () => {
-  // `up` overlaps nothing before; a grows down only, so up stays.
-  const { rects, plan } = grow([card("up", 0, -140), card("a", 0, 0)], "a", 400);
+test("E1 model: a card above the grown card is never pulled into a push, even when the growth covers it", () => {
+  // The grown frame reaches up over `up` (its top moved with a rebase), which did not overlap the frame before.
+  // Pushes go down or right only, so `up` stays where it is.
+  const board = boardOf([card("up", 0, -40), card("a", 0, 100)]);
+  const rects = worldRects(board);
+  const before = rects.get("a");
+  const world = new Map(rects);
+  world.set("a", { ...before, y: 0, h: 400 });
+  const r = (u) => world.get(u);
+  const hit = (p, q) => p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h;
+  assert.equal(hit(before, rects.get("up")), false, "no overlap before");
+  assert.equal(hit(r("a"), rects.get("up")), true, "the growth covers it");
+  const plan = sectionFitClearPlan(board, world, ["a"], { grownCards: new Map([["a", before]]) });
   assert.deepEqual(plan.moved, []);
   assert.deepEqual(at(plan, rects, "up"), rects.get("up"));
+});
+
+test("E1 model: with section fitting off, a grown root card still pushes and no section grows", () => {
+  const { rects, plan } = grow([card("a", 0, 0), card("b", 0, 140), section("S", 400, 0, 260, 200, [card("m", 24, 40)])], "a", 300, { fitSections: false });
+  assert.deepEqual(plan.moved, ["b"]);
+  assert.equal(at(plan, rects, "b").y, 300 + FIT_PAD);
+  assert.deepEqual(plan.grown, []);
 });
 
 test("E1 model: a sibling that already overlapped stays; a pinned card is an obstacle the push goes past", () => {
@@ -159,6 +176,23 @@ test("E1 session: Fit height that grows a card pushes too; one that shrinks pull
   await session.fitToContent("a", 80);
   assert.equal(plexus(fake, "a").h, 80);
   assert.equal(plexus(fake, "b").y, 260 + FIT_PAD, "no surprise moves when a card shrinks");
+});
+
+test("E1 session: with Auto-fit sections off a growing root card still pushes; a card in a section does not", async () => {
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  fake.seedBoard({ uid: "b1", props: { "rf-diagram": { keep: 1 }, plexus: { v: 2 } }, children: [
+    card("a", 0, 0), card("b", 0, 140),
+    section("S", 600, 0, 260, 300, [card("m", 24, 40), card("n", 24, 160)]),
+  ] });
+  const session = acquireSession("b1", { host, linkDelay: 0, settings: { "auto-fit-sections": false } });
+  fake.clearLog();
+  await session.growToFit("a", 300);
+  assert.equal(plexus(fake, "b").y, 300 + FIT_PAD, "the root card pushes");
+  await session.growToFit("m", 260);
+  assert.equal(plexus(fake, "m").h, 260);
+  assert.equal(plexus(fake, "n").y, 160, "inside a section nothing moves");
+  assert.equal(plexus(fake, "S").h, 300, "and the section does not fit");
 });
 
 // ---------------------------------------------------------------- view: the typing preview pushes, writes nothing

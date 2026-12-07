@@ -9,30 +9,34 @@ import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { normalizeItemLayout, serializeItemLayout } from "../src/model/schema.js";
 import { buildBoard } from "../src/model/board.js";
-import { MIN_SIZES, FIT_PAD } from "../src/model/schema.js";
+import { MIN_SIZES } from "../src/model/schema.js";
 import { TIP_TEXT } from "../src/view/tooltip-text.js";
 import { mount, settleEdit, show } from "./fixtures/ux4-b.js";
 
 afterEach(() => resetSessions());
 
-test("E3 schema: fixedH reads and writes only as true, never on a section; old props read as automatic", () => {
+test("E3 schema: fixedH is true (hand-set), false (automatic) or missing (old card); never on a section", () => {
   assert.equal(normalizeItemLayout({ x: 0, y: 0, w: 200, h: 100 }).fixedH, undefined);
   assert.equal(normalizeItemLayout({ fixedH: true }).fixedH, true);
+  assert.equal(normalizeItemLayout({ fixedH: false }).fixedH, false);
   assert.equal(normalizeItemLayout({ fixedH: "yes" }).fixedH, undefined);
   assert.equal(normalizeItemLayout({ type: "section", fixedH: true }).fixedH, undefined);
   assert.deepEqual(serializeItemLayout({ x: 1, y: 2, w: 3, h: 4, fixedH: true }), { x: 1, y: 2, w: 3, h: 4, fixedH: true });
-  assert.deepEqual(serializeItemLayout({ x: 1, y: 2, w: 3, h: 4, fixedH: false }), { x: 1, y: 2, w: 3, h: 4 });
+  assert.deepEqual(serializeItemLayout({ x: 1, y: 2, w: 3, h: 4, fixedH: false }), { x: 1, y: 2, w: 3, h: 4, fixedH: false });
+  assert.deepEqual(serializeItemLayout({ x: 1, y: 2, w: 3, h: 4 }), { x: 1, y: 2, w: 3, h: 4 });
   assert.equal(serializeItemLayout({ type: "section", fixedH: true }).fixedH, undefined);
   const b = buildBoard({
     ":block/uid": "b1", ":block/string": "b", ":block/props": { ":plexus": { ":v": 2 } },
     ":block/children": [
       { ":block/uid": "old", ":block/string": "x", ":block/order": 0, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 200, ":h": 300 } }, ":block/children": [] },
       { ":block/uid": "fix", ":block/string": "y", ":block/order": 1, ":block/props": { ":plexus": { ":x": 0, ":y": 400, ":w": 200, ":h": 300, ":fixedH": true } }, ":block/children": [] },
+      { ":block/uid": "aut", ":block/string": "z", ":block/order": 2, ":block/props": { ":plexus": { ":x": 0, ":y": 800, ":w": 200, ":h": 300, ":fixedH": false } }, ":block/children": [] },
     ],
   });
-  assert.equal(b.items.get("old").fixedH, false, "an old board's card is automatic");
+  assert.equal(b.items.get("old").fixedH, undefined, "an old board's card has no mark");
   assert.equal(b.items.get("old").h, 300, "and keeps its stored height when read");
   assert.equal(b.items.get("fix").fixedH, true);
+  assert.equal(b.items.get("aut").fixedH, false);
 });
 
 // ---------------------------------------------------------------- session
@@ -61,7 +65,7 @@ test("E3 session: a height resize fixes the height (merge-written); a width-only
 });
 
 test("E3 session: edit exit leaves a fixed card alone; an automatic card grows, and with shrink fits down to its text", async () => {
-  const { fake, session } = setup([card("fix", 0, 0, 200, 300, { fixedH: true }), card("auto", 400, 0, 200, 300), card("below", 400, 340)]);
+  const { fake, session } = setup([card("fix", 0, 0, 200, 300, { fixedH: true }), card("auto", 400, 0, 200, 300, { fixedH: false }), card("below", 400, 340)]);
   await session.growToFit("fix", 500);
   await session.growToFit("fix", 60, { shrink: true });
   assert.equal(plexus(fake, "fix").h, 300, "fixed: no regrow, no shrink");
@@ -69,13 +73,52 @@ test("E3 session: edit exit leaves a fixed card alone; an automatic card grows, 
   assert.equal(plexus(fake, "auto").h, 300, "without shrink the old grow-only call stays as it was");
   await session.growToFit("auto", 120, { shrink: true });
   assert.equal(plexus(fake, "auto").h, 120);
+  assert.equal(plexus(fake, "auto").fixedH, false, "still automatic");
   assert.equal(plexus(fake, "below").y, 340, "neighbours are not pulled back");
   await session.growToFit("auto", 10, { shrink: true });
   assert.equal(plexus(fake, "auto").h, MIN_SIZES.card.h, "floored at the minimum card height");
 });
 
+test("E3 session: a card with no mark (written before E3) grows with its text but never shrinks", async () => {
+  const { fake, session } = setup([card("old", 0, 0, 200, 300)]);
+  await session.growToFit("old", 120, { shrink: true });
+  assert.equal(plexus(fake, "old").h, 300, "no surprise shrink of an old card");
+  assert.equal(plexus(fake, "old").fixedH, undefined, "and nothing written");
+  await session.growToFit("old", 420, { shrink: true });
+  assert.equal(plexus(fake, "old").h, 420, "it still grows");
+  assert.equal(plexus(fake, "old").fixedH, undefined, "growth does not add a mark");
+});
+
+test("E3 session: new note, block and text cards are marked automatic in the write that creates them", async () => {
+  const { fake, session } = setup([]);
+  const note = await session.createCard({ x: 0, y: 0, string: "Hello" });
+  const ref = await session.createCard({ x: 400, y: 0, string: "((abcdefghi))" });
+  const page = await session.createCard({ x: 800, y: 0, string: "[[Some page]]" });
+  const text = await session.createText({ x: 0, y: 400, string: "Label" });
+  const sticky = await session.createText({ x: 400, y: 400, string: "Sticky", look: "sticky" });
+  assert.equal(plexus(fake, note).fixedH, false);
+  assert.equal(plexus(fake, ref).fixedH, false);
+  assert.equal(plexus(fake, text).fixedH, false);
+  assert.equal(plexus(fake, page).fixedH, undefined, "a page card does not follow text");
+  assert.equal(plexus(fake, sticky).fixedH, undefined, "stickies never carry the mark");
+  const log = fake.writesLog();
+  assert.equal(log.filter((e) => e[0] === "create").length, 5);
+  assert.equal(log.filter((e) => e[0] !== "create" && e[1] === note).length, 0, "no extra write for the mark");
+});
+
+test("E3 session: a sticky's height resize, Fit height and Reset size never write the mark", async () => {
+  const sticky = { uid: "st", string: "Sticky", props: { plexus: { type: "text", look: "sticky", x: 0, y: 0, w: 200, h: 200 } } };
+  const { fake, session } = setup([sticky]);
+  await session.commitRects([{ uid: "st", x: 0, y: 0, w: 200, h: 320 }]);
+  assert.equal("fixedH" in plexus(fake, "st"), false);
+  await session.fitToContent("st", 150);
+  assert.equal("fixedH" in plexus(fake, "st"), false);
+  await session.resetSize(["st"]);
+  assert.equal("fixedH" in plexus(fake, "st"), false);
+});
+
 test("E3 session: the shrink is one undo step", async () => {
-  const { fake, session } = setup([card("auto", 0, 0, 200, 300)]);
+  const { fake, session } = setup([card("auto", 0, 0, 200, 300, { fixedH: false })]);
   await session.growToFit("auto", 140, { shrink: true });
   assert.equal(plexus(fake, "auto").h, 140);
   fake.calls.length = 0;
@@ -90,16 +133,34 @@ test("E3 session: a fixed card that does not grow pushes nothing (E1)", async ()
   assert.equal(plexus(fake, "b").y, 140);
 });
 
-test("E3 session: Fit height and Reset size clear the mark, even when the height already fits", async () => {
-  const { fake, session } = setup([card("a", 0, 0, 200, 180, { fixedH: true }), card("b", 400, 0, 260, 120, { fixedH: true }), card("c", 0, 400)]);
+test("E3 session: Fit height and Reset size mark the card automatic, even when the height already fits", async () => {
+  const { fake, session } = setup([card("a", 0, 0, 200, 180, { fixedH: true }), card("b", 400, 0, 260, 120, { fixedH: true }), card("c", 0, 400), card("d", 800, 0)]);
   await session.fitToContent("a", 180);
-  assert.equal(plexus(fake, "a").fixedH, undefined);
+  assert.equal(plexus(fake, "a").fixedH, false, "false, not deleted");
   assert.equal(plexus(fake, "a").h, 180);
   await session.fitToContent("c", 260);
   assert.equal(plexus(fake, "c").y, 400, "c unchanged");
   assert.equal(plexus(fake, "c").h, 260);
+  assert.equal(plexus(fake, "c").fixedH, false, "an old card becomes automatic when fitted");
   await session.resetSize(["b"]);
-  assert.equal(plexus(fake, "b").fixedH, undefined);
+  assert.equal(plexus(fake, "b").fixedH, false);
+  await session.fitToContent("d", 100);
+  assert.equal(plexus(fake, "d").fixedH, false, "an old card that already fits gets the mark");
+  fake.clearLog();
+  await session.fitToContent("d", 100);
+  assert.equal(fake.writesLog().length, 0, "already automatic and fitted: nothing to write");
+});
+
+test("E3 session: Fit height on many cards stays one undo step past the native chunk size", async () => {
+  const many = [];
+  for (let i = 0; i < 60; i++) many.push(card(`c${i}`, (i % 10) * 220, Math.floor(i / 10) * 200, 200, 100, { fixedH: true }));
+  const { fake, host, session } = setup(many);
+  const customs = [];
+  const real = host.setCustomUndo?.bind(host);
+  host.setCustomUndo = (c) => { customs.push(c); return real?.(c); };
+  await session.fitToContent(many.map((c) => ({ uid: c.uid, h: 160 })));
+  assert.equal(plexus(fake, "c59").h, 160);
+  assert.equal(customs.filter(Boolean).length, 1, "one custom inverse covers every write");
 });
 
 // ---------------------------------------------------------------- view
@@ -121,34 +182,121 @@ function natural(editor, textH, boxH) {
   Object.defineProperty(editor, "scrollHeight", { configurable: true, get: () => (editor.style.minHeight === "0px" ? textH : Math.max(textH, boxH)) });
 }
 
-async function editAndExit(f, uid, textH) {
+// The rest body's natural height (text, child rows and the padding under task chips and badges), as Fit height reads it.
+function restBody(card, h) {
+  const body = card.querySelector(".pxd-item__body");
+  Object.defineProperty(body, "scrollHeight", { configurable: true, get: () => h });
+}
+
+async function editAndExit(f, uid, textH, { type = null, rest = null } = {}) {
   const card = f.view.root.querySelector(`[data-uid=${uid}]`);
   f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
   await settleEdit(f.stub);
   assert.equal(card.classList.contains("pxd-item--editing"), true);
   natural(card.querySelector(".pxd-item__editor"), textH, 300);
+  if (rest != null) restBody(card, rest);
+  if (type != null) {
+    const ta = card.querySelector(".pxd-item__editor textarea");
+    ta.value = type;
+    f.stub.dispatch(ta, "input", {});
+  }
   f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
   await settleEdit(f.stub);
   assert.equal(card.classList.contains("pxd-item--editing"), false);
   return card;
 }
+const grows = (f) => f.mutations.filter((m) => m[0] === "growToFit");
 
-test("E3 view: on edit exit an automatic card shrinks to its text and eases there; a fixed card is left alone", async () => {
+test("E3 view: on edit exit an automatic card shrinks to its rest body and eases there; a fixed card is left alone", async () => {
   const f = mount({
-    cards: [{ uid: "cardAU001", string: "Short", plexus: { ":h": 300 } }, { uid: "cardFX001", string: "Short", plexus: { ":h": 300, ":fixedH": true } }],
+    cards: [{ uid: "cardAU001", string: "Short", plexus: { ":h": 300, ":fixedH": false } }, { uid: "cardFX001", string: "Short", plexus: { ":h": 300, ":fixedH": true } }],
     host: noteHost(),
   });
   try {
     await show(f);
-    const auto = await editAndExit(f, "cardAU001", 40);
-    const grow = f.mutations.filter((m) => m[0] === "growToFit");
+    // The editor's text is 40 px, but the card at rest shows task chips: its rest body needs 96 px.
+    const auto = await editAndExit(f, "cardAU001", 40, { type: "Short.", rest: 96 });
+    const grow = grows(f);
     assert.equal(grow.length, 1);
     assert.equal(grow[0][1], "cardAU001");
-    assert.equal(grow[0][2], 40 + 20, "the text's natural height plus the card's padding");
+    assert.equal(grow[0][2], 96, "the rest body, chips and badges included (not the editor plus a constant)");
     assert.deepEqual(grow[0][3], { shrink: true });
     assert.equal(auto.classList.contains("pxd-item--hease"), true, "the height eases");
-    await editAndExit(f, "cardFX001", 900);
-    assert.equal(f.mutations.filter((m) => m[0] === "growToFit").length, 1, "a fixed card neither grows nor shrinks");
+    await editAndExit(f, "cardFX001", 900, { type: "Short and long", rest: 900 });
+    assert.equal(grows(f).length, 1, "a fixed card neither grows nor shrinks");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E3 view: an edit exit with no text or child change writes nothing", async () => {
+  const f = mount({ cards: [{ uid: "cardNC001", string: "Short", plexus: { ":h": 300, ":fixedH": false } }], host: noteHost() });
+  try {
+    await show(f);
+    await editAndExit(f, "cardNC001", 40, { rest: 60 });
+    assert.equal(grows(f).length, 0, "no shrink and no undo step for a look-only edit");
+    await editAndExit(f, "cardNC001", 40, { rest: 600 });
+    assert.equal(grows(f).length, 0, "no growth either");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E3 view: a card with no mark grows when its text needs it but never shrinks", async () => {
+  const f = mount({ cards: [{ uid: "cardOL001", string: "Short", plexus: { ":h": 300 } }], host: noteHost() });
+  try {
+    await show(f);
+    await editAndExit(f, "cardOL001", 40, { type: "Shorter", rest: 60 });
+    assert.equal(grows(f).length, 0, "an old card does not shrink");
+    await editAndExit(f, "cardOL001", 500, { type: "Much longer text", rest: 520 });
+    assert.equal(grows(f).length, 1);
+    assert.equal(grows(f)[0][2], 520);
+    assert.equal(grows(f)[0][3], undefined, "a plain grow");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E3 view: a block-ref card marked automatic shrinks on exit too", async () => {
+  const f = mount({ cards: [{ uid: "cardBR001", string: "((targ00001))", plexus: { ":h": 300, ":fixedH": false } }], host: { ...noteHost(), blockString: (u) => (u === "targ00001" ? "Target text" : null) } });
+  try {
+    await show(f);
+    await editAndExit(f, "cardBR001", 40, { type: "Target", rest: 70 });
+    const grow = grows(f);
+    assert.equal(grow.length, 1);
+    assert.equal(grow[0][1], "cardBR001");
+    assert.deepEqual(grow[0][3], { shrink: true });
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E3 view: the typed text is written before the height change (two undo steps, text first)", async () => {
+  const order = [];
+  let release = null;
+  const late = new Promise((r) => { release = r; });
+  const f = mount({
+    cards: [{ uid: "cardUR001", string: "Short", plexus: { ":h": 120, ":fixedH": false } }],
+    host: {
+      ...noteHost(),
+      blockString: () => "Short",
+      updateString: (uid, value) => { order.push(["updateString", uid, value]); return late.then(() => order.push(["updated"])); },
+    },
+    session: { growToFit: (...args) => { order.push(["growToFit", ...args]); return Promise.resolve(); } },
+  });
+  try {
+    await show(f);
+    const exit = editAndExit(f, "cardUR001", 400, { type: "Short\nand\nmany\nmore\nlines", rest: 420 });
+    await settleEdit(f.stub);
+    assert.deepEqual(order.map((o) => o[0]), ["updateString"], "the layout waits while Roam has not taken the text");
+    release();
+    await exit;
+    await settleEdit(f.stub);
+    assert.deepEqual(order.map((o) => o[0]), ["updateString", "updated", "growToFit"], "text first, then the layout");
   } finally {
     f.view.dispose();
     f.restore();
@@ -175,9 +323,104 @@ test("E3 view: a fixed card is marked, and its bottom grip carries the fixed-hei
 test("E3 css: grip pin, overflow fade in the card's own surface, height ease off with reduced motion", () => {
   const css = readFileSync(new URL("../src/css/hepta-edit.css", import.meta.url), "utf8");
   assert.match(css, /\.pxd-item--fixedh \.pxd-grip\.pxd-grip--bottom::after \{[^}]*border-radius: 50%/);
-  assert.match(css, /\.pxd-item--fixedh:not\(\.pxd-item--editing\)[^{]*::before \{[^}]*linear-gradient\(to bottom, transparent, var\(--pxd-fill, var\(--pxd-card\)\)\)/);
+  assert.match(css, /\.pxd-item--fixedh:not\(\.pxd-item--editing\)[^{]*::before \{[^}]*linear-gradient\(to bottom, transparent, var\(--pxd-fill, transparent\)\), linear-gradient\(to bottom, transparent, var\(--pxd-card\)\)/);
   assert.match(css, /pxd-item--hease \{\s*transition: height 160ms/);
   assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.pxd-root \.pxd-item\.pxd-item--hease \{\s*transition: none/);
   assert.doesNotMatch(css, /prefers-color-scheme|pxd-atlas|:has\(/);
-  assert.equal(typeof FIT_PAD, "number");
+});
+
+// ---------------------------------------------------------------- dark mode: the computed fade and ring colours
+// The DOM stub has no cascade, so this resolves the real custom properties by hand: the light tokens, then the
+// .bp3-dark block over them, then the card's palette class, the way the browser would for a blue card in dark mode.
+function declsOf(css, selectorTest) {
+  const out = {};
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(css))) {
+    const sels = m[1].split(",").map((x) => x.trim());
+    if (!sels.some(selectorTest)) continue;
+    for (const d of m[2].split(";")) {
+      const i = d.indexOf(":");
+      if (i < 0) continue;
+      const k = d.slice(0, i).trim();
+      if (k.startsWith("--")) out[k] = d.slice(i + 1).trim();
+    }
+  }
+  return out;
+}
+function resolveVars(expr, vars) {
+  for (let i = 0; i < 20 && /var\(/.test(expr); i++) {
+    expr = expr.replace(/var\((--[\w-]+)(?:,\s*((?:[^()]|\([^()]*\))*))?\)/, (_, name, fb) => (name in vars ? vars[name] : (fb ?? "")).trim());
+  }
+  return expr;
+}
+const topLevel = (s) => {
+  const parts = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of s) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) { parts.push(cur.trim()); cur = ""; } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+};
+function darkBlueVars() {
+  const base = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  return {
+    ...declsOf(base, (x) => x === ".pxd-root"),
+    ...declsOf(base, (x) => x === ".bp3-dark .pxd-root"),
+    ...declsOf(base, (x) => x === ".pxd-c-blue"),
+  };
+}
+// The last rule that names the selector and sets the property wins, as in the cascade (same specificity).
+function ruleValue(css, selectorPart, prop) {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  let value = null;
+  while ((m = re.exec(clean))) {
+    if (!m[1].includes(selectorPart)) continue;
+    const hit = m[2].split(";").map((d) => d.trim()).find((d) => d.startsWith(`${prop}:`));
+    if (hit) value = hit.slice(prop.length + 1).trim();
+  }
+  return value;
+}
+const visible = (c) => Boolean(c) && c !== "transparent" && !/rgba\([^)]*,\s*0\)$/.test(c);
+
+test("E3 dark mode: a blue fixed-height card under .bp3-dark keeps a visible fade and a visible pin ring", () => {
+  const vars = darkBlueVars();
+  assert.equal(vars["--pxd-fill"] && resolveVars(vars["--pxd-fill"], vars), "transparent", "dark mode clears the blue fill");
+  assert.equal(resolveVars("var(--pxd-card)", vars), "#26333f");
+  const css = readFileSync(new URL("../src/css/hepta-edit.css", import.meta.url), "utf8");
+  const fade = ruleValue(css, ".pxd-item.pxd-item--card.pxd-item--fixedh:not(.pxd-item--editing)", "background");
+  const ends = topLevel(resolveVars(fade, vars)).map((layer) => topLevel(layer.replace(/^linear-gradient\(|\)$/g, "")).pop());
+  assert.ok(ends.some(visible), `the fade ends in a visible colour (${ends.join(" | ")})`);
+  const ring = ruleValue(css, ".pxd-item--fixedh .pxd-grip.pxd-grip--bottom::after", "box-shadow");
+  const rings = topLevel(resolveVars(ring, vars)).map((s) => s.split(/\s+/).pop());
+  assert.ok(rings.some(visible), `the pin ring has a visible colour (${rings.join(" | ")})`);
+});
+
+test("E3 css: a non-sticky text card with a fixed height fades into the board's colour; stickies get no pin", async () => {
+  const css = readFileSync(new URL("../src/css/hepta-edit.css", import.meta.url), "utf8");
+  const fade = ruleValue(css, ".pxd-item.pxd-item--text.pxd-item--fixedh", "background");
+  assert.match(fade, /var\(--pxd-label-bg, var\(--pxd-surface\)\)/);
+  const f = mount({
+    cards: [
+      { uid: "textFX001", string: "Label", plexus: { ":type": "text", ":fixedH": true } },
+      { uid: "stckFX001", string: "Sticky", plexus: { ":type": "text", ":look": "sticky", ":fixedH": true } },
+    ],
+  });
+  try {
+    await show(f);
+    const text = f.view.root.querySelector("[data-uid=textFX001]");
+    const sticky = f.view.root.querySelector("[data-uid=stckFX001]");
+    assert.equal(text.classList.contains("pxd-item--fixedh"), true);
+    assert.equal(sticky.classList.contains("pxd-item--fixedh"), false, "a sticky never shows the pinned grip");
+    assert.equal(sticky.querySelector(".pxd-grip--bottom")?.getAttribute("data-tip") ?? null, null);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
 });

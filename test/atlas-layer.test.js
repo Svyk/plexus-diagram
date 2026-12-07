@@ -140,3 +140,14 @@ test("E2: the shell mounts the Atlas in .roam-body-main and unload removes it", 
     assert.equal(root.isConnected, false);
   } finally { shell?.dispose(); restore(); }
 });
+
+test("R3-B B9: the current level's crumb (a span) shows the drop and refuse outlines, as the button crumbs do", () => {
+  const ruleWith = (selector) => [...atlasCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .find((m) => m[1].split(",").map((s) => s.trim()).includes(selector))?.[2] || "";
+  for (const tag of ["button", "span"]) {
+    const drop = ruleWith(`.pxd-atlas.pxd-tokens ${tag}.pxd-atlas__crumb--drop`);
+    assert.match(drop, /border-color:\s*var\(--pxd-accent\)/, `${tag}: drop outline`);
+    const refuse = ruleWith(`.pxd-atlas.pxd-tokens ${tag}.pxd-atlas__crumb--refuse`);
+    assert.match(refuse, /border-style:\s*dashed/, `${tag}: refuse outline`);
+  }
+});

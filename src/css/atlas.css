@@ -324,13 +324,15 @@
   flex: none;
 }
 
-.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--drop {
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--drop,
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb--drop {
   border-color: var(--pxd-accent);
   background: var(--pxd-accent-soft);
   color: var(--pxd-accent);
 }
 
-.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--refuse {
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--refuse,
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb--refuse {
   border-color: var(--pxd-border);
   border-style: dashed;
   color: var(--pxd-muted);

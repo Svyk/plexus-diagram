@@ -3,7 +3,7 @@
 // Rows click-add beside the selection and drag onto the board with a custom MIME.
 
 import { askAiIcon } from "./ask-icon.js";
-import { closeInfoTab, infoTabList, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
+import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
 import { mountTimeline } from "./timeline.js";
 import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
@@ -2567,15 +2567,18 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (ref.pageTitle) row.title = ref.pageTitle;
     }
     const boardSec = infoSection("On boards");
-    if (!info.boards?.length) el("div", "pxd-panel__empty", boardSec, "Not on another board");
-    else for (const board of info.boards) {
+    const onBoards = markCurrentBoard(info.boards, root?.dataset?.board || "");
+    if (!onBoards.length) el("div", "pxd-panel__empty", boardSec, "Not on any board");
+    else for (const board of onBoards) {
       const row = el("button", "pxd-btn pxd-panel__info-board", boardSec);
       row.type = "button";
-      row.setAttribute("aria-label", board.title || "Untitled board");
+      row.setAttribute("aria-label", board.current ? `${board.title || "Untitled board"} (this board)` : board.title || "Untitled board");
       row.dataset.uid = board.uid;
       row.setAttribute("data-uid", board.uid);
+      if (board.current) row.classList.add("pxd-panel__info-board--here");
       el("span", "pxd-panel__info-board-title", row, board.title || "Untitled board");
       if (board.pageTitle) el("span", "pxd-panel__info-board-page", row, board.pageTitle);
+      if (board.current) el("span", "pxd-panel__info-board-here", row, "this board");
     }
     const tagSec = infoSection("Tags");
     if (!info.tags?.length) el("div", "pxd-panel__empty", tagSec, "No tags");

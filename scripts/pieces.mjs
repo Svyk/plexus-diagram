@@ -82,6 +82,7 @@ export const PIECES = {
   ],
   "tools": [
     "src/view/panel.js",
+    "src/view/board-chooser.js",
     "src/view/shortcut-sheet.js",
     "src/view/view-dialog.js",
     "src/view/contexts-drawer.js",

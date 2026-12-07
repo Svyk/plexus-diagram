@@ -1,0 +1,181 @@
+/* N2: the board chooser (Show on board, +N under a Roam block). Mounted on document.body, outside .pxd-root, so
+   it carries its own theme tokens: the same ones as the Add to board picker, light and bp3-dark. */
+
+.pxd-boardpick-back.pxd-boardpick-back {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+}
+
+.pxd-boardpick.pxd-boardpick {
+  --pxd-surface: #ffffff;
+  --pxd-border: #d0d7de;
+  --pxd-border-strong: #c4c9cf;
+  --pxd-card: #ffffff;
+  --pxd-text: #1f2937;
+  --pxd-muted: #5f6b7c;
+  --pxd-accent: hsl(175 80% 30%);
+  --pxd-accent-soft: hsl(175 70% 42% / 0.14);
+  --pxd-shadow: 0 1px 2px rgba(17, 20, 24, 0.10), 0 8px 24px rgba(17, 20, 24, 0.16);
+  position: fixed;
+  z-index: 31;
+  box-sizing: border-box;
+  width: 300px;
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  box-shadow: var(--pxd-shadow);
+  font-size: 13px;
+  outline: none;
+  animation: pxd-boardpick-in 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.pxd-boardpick--above.pxd-boardpick--above {
+  animation-name: pxd-boardpick-in-up;
+}
+
+@keyframes pxd-boardpick-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pxd-boardpick-in-up {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.bp3-dark .pxd-boardpick.pxd-boardpick,
+body.bt-theme-dark .pxd-boardpick.pxd-boardpick,
+.rm-dark-theme .pxd-boardpick.pxd-boardpick,
+body.roam-body.dark .pxd-boardpick.pxd-boardpick {
+  --pxd-surface: #26333f;
+  --pxd-border: #3b4b58;
+  --pxd-border-strong: #52626f;
+  --pxd-card: #30404d;
+  --pxd-text: #e6edf3;
+  --pxd-muted: #a7b6c2;
+  --pxd-accent: hsl(175 60% 55%);
+  --pxd-accent-soft: hsl(175 60% 55% / 0.18);
+  --pxd-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.pxd-boardpick__title.pxd-boardpick__title {
+  padding: 4px 8px 6px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.pxd-boardpick__list.pxd-boardpick__list {
+  overflow: auto;
+  min-height: 0;
+}
+
+.pxd-boardpick__row.pxd-boardpick__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-boardpick__row--active.pxd-boardpick__row--active {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-boardpick__row--here.pxd-boardpick__row--here {
+  margin-top: 4px;
+  border-top-color: var(--pxd-border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.pxd-boardpick__row--here.pxd-boardpick__row--active {
+  border-color: var(--pxd-accent);
+  border-radius: 6px;
+}
+
+.pxd-boardpick__thumb.pxd-boardpick__thumb {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 30px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 4px;
+  background: var(--pxd-card);
+}
+
+.pxd-boardpick__text.pxd-boardpick__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.pxd-boardpick__name.pxd-boardpick__name,
+.pxd-boardpick__page.pxd-boardpick__page {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-boardpick__name.pxd-boardpick__name {
+  font-weight: 500;
+}
+
+.pxd-boardpick__page.pxd-boardpick__page,
+.pxd-boardpick__ago.pxd-boardpick__ago {
+  color: var(--pxd-muted);
+  font-size: 12px;
+}
+
+.pxd-boardpick__ago.pxd-boardpick__ago,
+.pxd-boardpick__here.pxd-boardpick__here {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.pxd-boardpick__here.pxd-boardpick__here {
+  padding: 1px 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-boardpick.pxd-boardpick,
+  .pxd-boardpick--above.pxd-boardpick--above {
+    animation: none;
+  }
+}
+
+/* N2: the Info tab's "On boards" row for the board the panel is on: last, with a quiet tag. */
+.pxd-panel__info-board-here.pxd-panel__info-board-here {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  line-height: 16px;
+}

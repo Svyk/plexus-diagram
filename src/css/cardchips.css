@@ -31,6 +31,16 @@
   cursor: default;
 }
 
+/* N2: +N is a button that opens the board chooser. */
+button.pxd-cardchip-more.pxd-cardchip-more {
+  cursor: pointer;
+}
+
+button.pxd-cardchip-more.pxd-cardchip-more:hover,
+button.pxd-cardchip-more.pxd-cardchip-more:focus-visible {
+  border-color: var(--pxd-accent, hsl(175 80% 30%));
+}
+
 .pxd-root.pxd-cardpop {
   position: fixed;
   z-index: 1000;

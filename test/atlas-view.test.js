@@ -1624,3 +1624,29 @@ test("R3-B B4: a drag is dropped when the level changes under it (Back or Forwar
     assert.equal(t.canvas.style.cursor, "grab");
   } finally { t.restore(); }
 });
+
+test("R3-B B5: Enter and ArrowDown in the search box inside the enter ease act on the level being entered", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.focus();
+    search.value = "plan";
+    t.fire(search, "input");
+    await t.c.settle();
+    enterVia(t, "stack:Projects", "Projects");
+    t.key("Enter", {}, search);
+    assert.equal(t.view.stats().entering, false, "Enter finished the entry first");
+    assert.equal(t.view.level(), "Projects");
+    assert.deepEqual(logOf(t, "level"), [], "Enter does not ask again for the level being entered");
+    assert.deepEqual(logOf(t, "open"), [["open", "pj"]], "the first match in the new level opens");
+    t.view.show({ level: null });
+    await t.c.settle();
+    search.focus();
+    enterVia(t, "stack:Projects", "Projects");
+    t.key("ArrowDown", {}, search);
+    assert.equal(t.view.stats().entering, false, "ArrowDown finished the entry first");
+    assert.equal(t.view.stats().focusId, "stack:Projects/Alpha", "focus moved down from Projects' kept focus (tile:pj), in the new level");
+  } finally { t.restore(); }
+});

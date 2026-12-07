@@ -1709,9 +1709,11 @@ export function createAtlasView({
       }
     } else if (ev.key === "Enter") {
       ev.preventDefault?.();
+      finishEntry();
       openFocused(ev.shiftKey);
     } else if (ev.key === "ArrowDown") {
       ev.preventDefault?.();
+      finishEntry();
       search.blur?.();
       moveFocus("down");
     }

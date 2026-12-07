@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ATLAS_STATE_KEY, createAtlasRoute } from "../src/model/atlas-route.js";
+import { ATLAS_MAX_DEPTH, ATLAS_STATE_KEY, BACK_GUARD_MS, createAtlasRoute } from "../src/model/atlas-route.js";
 
 // A browser history with Roam's measured event orders (spec section 5): openBlock pushes a new hash and fires
 // popstate(null) then hashchange; Back fires popstate(state) and, when the hash changed, hashchange.
@@ -40,6 +40,7 @@ function makeWorld({ startHash = "#/app/g/page/PAGE1", startState = null, lateBa
     pushState(state, _t, _url) { entries.splice(at + 1); entries.push({ hash: entries[at].hash, state }); at += 1; },
     replaceState(state) { entries[at] = { ...entries[at], state }; },
     back() { if (lateBack) lateBacks.push(-1); else world.go(-1); },
+    go(delta) { if (lateBack) lateBacks.push(delta); else world.go(delta); },
     forward() { world.go(1); },
   };
   const world = {
@@ -101,7 +102,7 @@ test("open pushes the Atlas state with the unchanged URL; close goes back and sk
   w.route.open({ focusUid: null });
   assert.equal(w.isOpen(), true);
   assert.equal(w.entries().length, 2);
-  assert.deepEqual(w.entries()[1], { hash: "#/app/g/page/PAGE1", state: { [ATLAS_STATE_KEY]: "TOKEN-A" } });
+  assert.deepEqual(w.entries()[1], { hash: "#/app/g/page/PAGE1", state: { [ATLAS_STATE_KEY]: "TOKEN-A", level: null, depth: 1 } });
   assert.equal(w.route.mine(), true);
   w.route.close();
   assert.equal(w.isOpen(), false);
@@ -162,7 +163,7 @@ test("Back from the board shows the Atlas again on that tile; Back again hides; 
   w.log.length = 0;
   w.history.back();
   assert.equal(w.isOpen(), true);
-  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: "BOARD1" });
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: "BOARD1", level: null });
   assert.deepEqual(w.log, [["popstate", { action: "show", skipNavigate: false }], ["hashchange", "keep"]], "the hash changed: onNavigate runs");
   w.log.length = 0;
   w.history.back();
@@ -348,4 +349,243 @@ test("D2: open, close, open, close with the back still in flight: one back, clos
   assert.equal(w.at(), 0);
   assert.equal(w.history.state, null);
   assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }]]);
+});
+
+// ---- Atlas levels (docs/spec-plexus-levels.md section 6) ----
+
+const at = (level, depth) => ({ [ATLAS_STATE_KEY]: "TOKEN-A", level, depth });
+
+test("levels: enter two levels, then close leaves in one step with one go(-3)", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.setLevel("Projects", { fromId: "stack:Projects" });
+  w.route.setLevel("Projects/Alpha");
+  assert.deepEqual(w.entries().map((e) => e.state), [null, at(null, 1), at("Projects", 2), at("Projects/Alpha", 3)]);
+  assert.equal(w.route.level(), "Projects/Alpha");
+  assert.equal(w.route.depth(), 3);
+  assert.deepEqual(w.shown.slice(-2), [{ fromId: "stack:Projects", level: "Projects" }, { level: "Projects/Alpha" }]);
+  assert.equal(w.events.length, 0, "entering a level fires nothing");
+  w.route.setLevel("Projects/Alpha");
+  assert.equal(w.entries().length, 4, "the level shown: no-op");
+  w.route.close();
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.at(), 0);
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }]]);
+  assert.equal(w.route.depth(), 0);
+  assert.equal(w.route.level(), null);
+});
+
+test("levels: enter, open a tile, Back three times: the tile is focused once", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.setLevel("Projects");
+  w.route.openTile("BOARD1");
+  w.route.painted("BOARD1");
+  w.history.back();
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: "BOARD1", level: "Projects" });
+  assert.equal(w.route.lastTile(), null, "used once");
+  w.history.back();
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: null }, "the root, no tile");
+  assert.equal(w.isOpen(), true);
+  w.history.back();
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.at(), 0);
+});
+
+test("levels: Esc up at depth 3 pushes a new visit; Forward then does nothing; Back walks the visits", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.setLevel("A");
+  w.route.setLevel("A/B");
+  w.route.setLevel("A");
+  assert.deepEqual(w.entries().map((e) => e.state), [null, at(null, 1), at("A", 2), at("A/B", 3), at("A", 4)]);
+  w.history.forward();
+  assert.equal(w.events.length, 0, "no entry ahead: nothing fires");
+  assert.equal(w.route.depth(), 4);
+  w.history.back();
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: "A/B" });
+  assert.equal(w.route.depth(), 3);
+  w.history.forward();
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: "A" });
+  w.route.close();
+  assert.equal(w.at(), 0, "close from depth 4 goes back 4");
+});
+
+test("levels: a Roam navigation at depth 2 hides the Atlas; Back shows that level again", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.setLevel("Projects");
+  w.roamNavigate("#/app/g/page/OTHER");
+  assert.equal(w.isOpen(), false);
+  w.log.length = 0;
+  w.history.back();
+  assert.equal(w.isOpen(), true);
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: "Projects" });
+  assert.equal(w.route.depth(), 2);
+  assert.deepEqual(w.log, [["popstate", { action: "show", skipNavigate: false }], ["hashchange", "keep"]]);
+  w.route.close();
+  assert.equal(w.at(), 0);
+});
+
+test("levels: open({ level }) and setLevel while a close is in flight touch no history; the landing pushes that level", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.setLevel("A");
+  w.route.setLevel("A/B");
+  w.route.close();
+  assert.equal(w.backsInFlight(), 1);
+  w.route.open({ level: "X" });
+  w.route.setLevel("Y");
+  assert.equal(w.entries().length, 4, "no history while the back is in flight");
+  assert.equal(w.at(), 3);
+  assert.deepEqual(w.shown.slice(-2), [{ level: "X" }, { level: "Y" }]);
+  w.landBack();
+  assert.equal(w.at(), 1);
+  assert.deepEqual(w.entries().map((e) => e.state), [null, at("Y", 1)]);
+  assert.equal(w.isOpen(), true);
+  assert.deepEqual(w.log, [["popstate", { action: "show", skipNavigate: true }]]);
+  w.userBack();
+  assert.equal(w.isOpen(), false, "one Back closes it");
+});
+
+test("levels: a setLevel while a close is in flight with no open after it shows nothing", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.setLevel("A");
+  w.route.close();
+  const shown = w.shown.length;
+  w.route.setLevel("B");
+  assert.equal(w.shown.length, shown);
+  w.landBack();
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.history.state, null);
+});
+
+test("levels: the landing entry is ours while an open waits: it is replaced with that level and its own depth", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.setLevel("A");
+  w.history.replaceState(at("A", 1)); // the depth had drifted: go(-1) lands on the root entry
+  w.route.close();
+  w.route.open({ level: "X" });
+  w.landBack();
+  assert.equal(w.at(), 1);
+  assert.deepEqual(w.history.state, at("X", 1));
+  assert.equal(w.entries().length, 3, "nothing pushed");
+  assert.equal(w.isOpen(), true);
+});
+
+test("levels: past depth 32 setLevel replaces the top entry; close still leaves in one step", () => {
+  const w = makeWorld();
+  w.route.open({});
+  for (let i = 1; i <= 40; i += 1) w.route.setLevel(`L${i}`);
+  assert.equal(ATLAS_MAX_DEPTH, 32);
+  assert.equal(w.route.depth(), 32);
+  assert.equal(w.entries().length, 33);
+  assert.equal(w.route.level(), "L40");
+  w.route.close();
+  assert.equal(w.at(), 0);
+  assert.equal(w.isOpen(), false);
+});
+
+test("levels: a go past the start fires nothing; after 400 ms the entry stops being ours and open works", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.history.replaceState(at(null, 5)); // a depth the history cannot go back by
+  w.route.close();
+  assert.equal(w.events.length, 0);
+  w.route.open({ level: "X" });
+  assert.equal(w.isOpen(), true, "the open waits for the back");
+  w.route.close();
+  w.clock(BACK_GUARD_MS - 1);
+  assert.equal(w.history.state[ATLAS_STATE_KEY], "TOKEN-A");
+  w.clock(1);
+  assert.equal(w.history.state, null, "the guard cleared the entry");
+  w.route.open({ level: "Y" });
+  assert.equal(w.route.mine(), true);
+  assert.deepEqual(w.history.state, at("Y", 1));
+  w.route.close();
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.history.state, null);
+});
+
+test("levels: the guard keeps an open that came meanwhile on its entry", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.history.replaceState(at(null, 5));
+  w.route.close();
+  w.route.open({ level: "X" });
+  w.clock(BACK_GUARD_MS);
+  assert.deepEqual(w.history.state, at("X", 5));
+  assert.equal(w.isOpen(), true);
+});
+
+test("levels: a close that lands on another Atlas entry (drifted depth) goes back again without showing", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.setLevel("A");
+  w.route.setLevel("B");
+  w.history.replaceState(at("B", 1));
+  const shown = w.shown.length;
+  w.route.close();
+  assert.equal(w.at(), 0);
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.shown.length, shown, "never flashed open");
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }], ["popstate", { action: "hide", skipNavigate: true }]]);
+});
+
+test("levels: after four drift retries the entry stops being ours", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.history.replaceState(at(null, 1));
+  for (let i = 1; i <= 5; i += 1) {
+    w.route.setLevel(`L${i}`);
+    w.history.replaceState(at(`L${i}`, 1));
+  }
+  const shown = w.shown.length;
+  w.route.close();
+  assert.equal(w.at(), 1, "1 + 4 retries from index 6");
+  assert.equal(w.history.state, null);
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.shown.length, shown);
+});
+
+test("levels: open on our own entry (after a leave that did not navigate) keeps the depth", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.setLevel("A");
+  w.route.leave({ samePage: false, go: () => {} });
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.route.mine(), true);
+  w.route.open({ level: "B", focusUid: "x" });
+  assert.deepEqual(w.shown.at(-1), { level: "B", focusUid: "x" });
+  assert.equal(w.entries().length, 3, "nothing pushed");
+  assert.deepEqual(w.history.state, at("B", 2));
+  w.route.open({ level: "B" });
+  assert.deepEqual(w.history.state, at("B", 2));
+  w.route.close();
+  assert.equal(w.at(), 0);
+});
+
+test("levels: setLevel and open clear the tile from the last board; dispose cancels the back guard", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.openTile("BOARD1");
+  w.route.painted("BOARD1");
+  w.history.back();
+  w.history.forward();
+  assert.equal(w.route.lastTile(), null, "the first return used it");
+  w.route.openTile("BOARD2");
+  w.route.setLevel("A");
+  assert.equal(w.route.lastTile(), null);
+  w.route.openTile("BOARD3");
+  w.route.open({});
+  assert.equal(w.route.lastTile(), null);
+  const v = makeWorld();
+  v.route.open({});
+  v.history.replaceState(at(null, 9));
+  v.route.close();
+  v.route.dispose();
+  v.clock(5000);
+  assert.equal(v.history.state[ATLAS_STATE_KEY], "TOKEN-A", "no guard ran after dispose");
 });

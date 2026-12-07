@@ -306,3 +306,70 @@ test("D4: a move onto an empty not-yet-Plexus target and its Undo leave the targ
   assert.equal(index.get("brdEmpty1").kind, "empty");
   assert.deepEqual(labels("brdEmpty1"), menuBefore);
 });
+
+// ---- Atlas levels: a page by its title (docs/spec-plexus-levels.md section 8) ----
+
+test("canDrop on a page by title reads nothing: refused on its own page, Move, or Create when the name tree says missing", async () => {
+  const { fake, index, actions } = await setup();
+  fake.pullLog = [];
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "page", title: "Brownies" }), { ok: true, label: "Move to page Brownies" });
+  assert.deepEqual(actions.canDrop("brdBrown1", { type: "page", title: "Brownies" }), { ok: false, label: "" }, "a top-level block of that page");
+  assert.equal(actions.canDrop("brdNest01", { type: "page", title: "Reading list" }).ok, true, "inside a board on that page: it can come out to the page");
+  assert.equal(index.names().has("Someday"), null);
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "page", title: "Someday" }), { ok: true, label: "Move to page Someday" }, "unknown: offered as a page");
+  index.names().load(["Projects/Alpha"]);
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "page", title: "Projects/Beta" }), { ok: true, label: "Create page Projects/Beta and move here" });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "page", title: "Projects/Alpha" }), { ok: true, label: "Move to page Projects/Alpha" });
+  assert.deepEqual(actions.canDrop("brdNest01", { type: "page", title: "" }), { ok: false, label: "" });
+  assert.deepEqual(fake.pullLog, []);
+});
+
+test("move to an existing page by title: the uid is resolved, the page move runs, the index gets the title", async () => {
+  const { fake, index, actions } = await setup();
+  const res = await actions.move("brdNest01", { type: "page", title: "Brownies" });
+  assert.equal(res.ok, true);
+  assert.equal(res.created, false);
+  assert.equal(res.label, "Moved to page Brownies");
+  assert.deepEqual(writes(fake).map((w) => w.slice(0, 4)), [["move", "brdNest01", "brwPage01", "last"], ["update", "brdNest01", writes(fake)[1][2]]]);
+  assert.equal(index.get("brdNest01").pageUid, "brwPage01");
+  assert.equal(index.get("brdNest01").pageTitle, "Brownies");
+  assert.equal(index.created().size, 0);
+});
+
+test("move to a page that does not exist: it is made first and noted; the diagram shows on it; Undo leaves the page", async () => {
+  const { fake, index, actions } = await setup();
+  index.names().load(["Projects/Alpha"]);
+  const heard = [];
+  index.subscribe((c) => { if (c.names) heard.push(c); });
+  const res = await actions.move("brdBrown1", { type: "page", title: "Projects/Beta" });
+  assert.equal(res.ok, true);
+  assert.equal(res.created, true);
+  assert.equal(res.label, "Moved to page Projects/Beta");
+  const log = fake.writesLog();
+  assert.equal(log[0][0], "page-create");
+  assert.equal(log[0][2], "Projects/Beta");
+  const pageUid = fake.api.data.pull("[:block/uid]", [":node/title", "Projects/Beta"])[":block/uid"];
+  assert.ok(pageUid);
+  assert.deepEqual(writes(fake).slice(1), [["move", "brdBrown1", pageUid, "last"]]);
+  const e = index.get("brdBrown1");
+  assert.equal(e.pageUid, pageUid);
+  assert.equal(e.pageTitle, "Projects/Beta", "so it shows in that page's level");
+  assert.ok(index.created().has("Projects/Beta"));
+  assert.equal(index.names().has("Projects/Beta"), true);
+  assert.equal(heard.length, 1);
+  fake.clearLog();
+  await res.undo();
+  assert.deepEqual(writes(fake), [["move", "brdBrown1", "brwPage01", 0]]);
+  assert.equal(index.get("brdBrown1").pageTitle, "Brownies");
+  assert.ok(fake.api.data.pull("[:block/uid]", [":node/title", "Projects/Beta"]), "the page stays");
+});
+
+test("move by title: a page that cannot be made writes nothing else; uid targets keep working", async () => {
+  const { fake, host, actions } = await setup();
+  host.ensurePage = async () => null;
+  assert.deepEqual(await actions.move("brdBrown1", { type: "page", title: "Nowhere/Page" }), { ok: false, label: LABELS.failed });
+  assert.deepEqual(writes(fake), []);
+  const res = await actions.move("brdBrown1", { type: "page", uid: "rlPage001" });
+  assert.equal(res.ok, true);
+  assert.equal(res.created, false);
+});

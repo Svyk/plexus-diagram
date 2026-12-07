@@ -5,7 +5,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { PIECES } from "../scripts/pieces.mjs";
+import { build as esbuild } from "esbuild";
+
+import { bundleBuildOptions } from "../build.mjs";
+import { PIECES, assignModules } from "../scripts/pieces.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -32,4 +35,19 @@ test("Depot build: one bundle with the Atlas in it and no eval", () => {
   assert.ok(js.includes("pxd-atlas"), "the Atlas view is in the Depot bundle");
   assert.equal(/\beval\(|new Function\(/.test(js), false);
   assert.ok(read("extension.css").includes(".pxd-atlas"), "and its styles");
+});
+
+// Levels (docs/spec-plexus-levels.md section 13): the name tree and the layout load with the Atlas piece, never with the
+// core bundle, and the route (start code) imports neither.
+test("levels: atlas-names.js and atlas-layout.js are in the atlas piece, not the core bundle", async () => {
+  const scan = await esbuild({ ...bundleBuildOptions({ metafile: true }), minify: false });
+  const plan = assignModules(scan.metafile, PIECES, "src/extension.js");
+  for (const path of ["src/model/atlas-names.js", "src/model/atlas-layout.js"]) {
+    assert.ok(scan.metafile.inputs[path], `${path} is in the build`);
+    assert.equal(plan.core.has(path), false, `${path} is not core`);
+    assert.equal(plan.owner.get(path), "atlas", `${path} goes with the atlas piece`);
+  }
+  const route = read("src/model/atlas-route.js");
+  assert.equal(/from\s+"\.\/atlas-(names|layout)\.js"/.test(route), false, "the route imports neither");
+  assert.equal(route.includes("pxd-atlas"), false);
 });

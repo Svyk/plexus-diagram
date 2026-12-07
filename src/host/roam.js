@@ -396,6 +396,10 @@ export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(
 // Loose like isDiagramString: hand-typed {{diagram}} and {{diagram ((uid))}} boards have no [[diagram]] ref.
 const ATLAS_SCAN_RE = "(?i)\\{\\{\\s*(\\[\\[)?diagram";
 const ATLAS_SCAN_QUERY = "[:find ?u :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?b :block/uid ?u]]";
+// Atlas levels (docs/spec-plexus-levels.md section 3): every page title with a "/", titles only (no uid join: 10 ms
+// where the join cost 75 ms on the bench graph), and the existence check for a few top-level names.
+export const ATLAS_NAMESPACE_QUERY = "[:find [?t ...] :where [_ :node/title ?t] [(clojure.string/includes? ?t \"/\")]]";
+export const ATLAS_EXISTS_PULL = "[:node/title]";
 const PDF_PAGE_QUERY = `[:find ?u ?t :in $ ?url :where [?p :pdf/url ?url] [?p :block/uid ?u] [?p :node/title ?t]]`;
 // Every block with props on a Roam PDF page, with the page's :pdf/url: highlight counts for all PDFs in one read.
 const PDF_HIGHLIGHTS_QUERY = `[:find ?url ?props :where [?p :pdf/url ?url] [?b :block/page ?p] [?b :block/props ?props]]`;
@@ -4618,6 +4622,43 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         if (typeof uid === "string" && uid) out.add(uid);
       }
       return [...out];
+    },
+
+    // Atlas levels: every page title that contains "/". One query, fast.q when there is one. [] on any failure.
+    listNamespaceTitles() {
+      let rows = null;
+      try {
+        rows = typeof data.fast?.q === "function" ? data.fast.q(ATLAS_NAMESPACE_QUERY) : data.q(ATLAS_NAMESPACE_QUERY);
+      } catch { rows = null; }
+      if (!Array.isArray(rows)) return [];
+      const out = [];
+      for (const row of rows) {
+        const t = Array.isArray(row) ? row[0] : row;
+        if (typeof t === "string" && t) out.push(t);
+      }
+      return out;
+    },
+
+    // Atlas levels: which of `titles` are pages. One pull_many on [:node/title t]; a title with no page answers nothing.
+    pagesExist(titles) {
+      const names = [...new Set((titles || []).filter((t) => typeof t === "string" && t))];
+      if (!names.length) return [];
+      const entities = names.map((t) => [":node/title", t]);
+      let res = null;
+      if (typeof data.pull_many === "function") {
+        try { res = data.pull_many(ATLAS_EXISTS_PULL, entities); } catch { res = null; }
+      }
+      if (!Array.isArray(res)) {
+        res = entities.map((entity) => {
+          try { return rawPull(ATLAS_EXISTS_PULL, entity); } catch { return null; }
+        });
+      }
+      const found = new Set();
+      for (const node of res) {
+        const t = node && typeof node === "object" ? node[":node/title"] : null;
+        if (typeof t === "string") found.add(t);
+      }
+      return names.filter((t) => found.has(t));
     },
 
     // Atlas Read 2, Top: the board block and its top-level items, one level. null when the block is gone.

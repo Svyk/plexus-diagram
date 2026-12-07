@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import {
-  ATLAS_LIST_PULL, ATLAS_ROW_PULL, ATLAS_TOP_PULL, atlasMembersPull, createHost,
+  ATLAS_EXISTS_PULL, ATLAS_LIST_PULL, ATLAS_NAMESPACE_QUERY, ATLAS_ROW_PULL, ATLAS_TOP_PULL, atlasMembersPull, createHost,
 } from "../src/host/roam.js";
 
 const flat = (s) => String(s).replace(/\s+/g, " ").trim();
@@ -139,4 +139,44 @@ test("pullBoardMembers reads at most six containers per call, with the children 
   host.pullBoardMembers(["outerBrd1"], { limit: 120 });
   assert.equal(fake.pullLog[0].pattern, atlasMembersPull(120));
   assert.deepEqual(host.pullBoardMembers([]), []);
+});
+
+// ---- Atlas levels (docs/spec-plexus-levels.md section 3) ----
+
+test("listNamespaceTitles is the one titles-only query, through fast.q, else q; [] on any failure", () => {
+  const { fake, host } = setup();
+  assert.equal(ATLAS_NAMESPACE_QUERY, '[:find [?t ...] :where [_ :node/title ?t] [(clojure.string/includes? ?t "/")]]');
+  const route = fake.onQuery(/clojure\.string\/includes\?/, () => ["Projects/Alpha", "Projects/Beta", "", 7]);
+  const fastCalls = [];
+  const fastQ = fake.api.data.fast.q;
+  fake.api.data.fast.q = (...args) => { fastCalls.push(args); return fastQ(...args); };
+  assert.deepEqual(host.listNamespaceTitles(), ["Projects/Alpha", "Projects/Beta"]);
+  assert.equal(fastCalls.length, 1);
+  assert.deepEqual(fastCalls[0], [ATLAS_NAMESPACE_QUERY]);
+  delete fake.api.data.fast;
+  assert.deepEqual(host.listNamespaceTitles(), ["Projects/Alpha", "Projects/Beta"], "data.q without fast.q");
+  assert.equal(route.calls.length, 2);
+  fake.api.data.q = () => { throw new Error("db"); };
+  assert.deepEqual(host.listNamespaceTitles(), []);
+  fake.api.data.q = () => null;
+  assert.deepEqual(host.listNamespaceTitles(), []);
+});
+
+test("pagesExist is one pull_many on the titles and answers the ones that are pages", () => {
+  const { fake, host } = setup();
+  fake.pullLog = [];
+  assert.deepEqual(host.pagesExist(["Golf", "Nowhere", "Bare", "Golf", "", null]), ["Golf", "Bare"]);
+  assert.deepEqual(fake.pullLog, [{ pattern: ATLAS_EXISTS_PULL, many: 3 }]);
+  assert.equal(ATLAS_EXISTS_PULL.includes(":block/children"), false, "no children: no (limit ...) needed");
+  fake.pullLog = [];
+  assert.deepEqual(host.pagesExist([]), []);
+  assert.deepEqual(fake.pullLog, [], "nothing asked: nothing read");
+});
+
+test("pagesExist without pull_many, or when it throws, pulls each title", () => {
+  const { host } = setup({ pullMany: false });
+  assert.deepEqual(host.pagesExist(["Golf", "Nowhere"]), ["Golf"]);
+  const { fake, host: host2 } = setup();
+  fake.api.data.pull_many = () => { throw new Error("lookup"); };
+  assert.deepEqual(host2.pagesExist(["Bare", "Nowhere"]), ["Bare"]);
 });

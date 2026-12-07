@@ -4129,11 +4129,17 @@ export async function installPlexusDiagram({
   function renamedBoard(uid, title) {
     if (!uid || !title) return;
     pathCache.clear();
-    const fix = (list) => { for (const c of list || []) if (c?.uid === uid) c.title = title; };
+    const fix = (list) => {
+      let hit = false;
+      for (const c of list || []) if (c?.uid === uid && c.title !== title) { c.title = title; hit = true; }
+      return hit;
+    };
     for (const rec of mounts.values()) {
-      fix(rec.crumbs);
+      const shown = fix(rec.crumbs);
       for (const entry of rec.back || []) fix(entry?.crumbs);
       for (const entry of rec.forward || []) fix(entry?.crumbs);
+      // Another board whose trail passes through the renamed one shows the new name on its crumb.
+      if (shown && rec.view?.setCrumbs) { try { rec.view.setCrumbs(rec.crumbs.slice()); } catch { /* the view keeps its trail */ } }
     }
     try { atlasShell?.touchAll(); } catch { /* the Atlas reads it on open */ }
   }
@@ -5047,11 +5053,29 @@ export async function installPlexusDiagram({
     perf: (evt) => { openPerf.atlas = evt; },
     idle: (fn) => sharedBgBudget().idle(fn, { timeout: 2000, label: "atlas" }),
     hashUid: () => pageUidFromHash(win.location?.hash || ""),
+    // The board actually on screen: inside a zoomed root, the nested board shown in place (as mainBoardUid does).
     onScreenUid: () => {
       const zoomed = diagramUidFromLocation();
       if (!zoomed) return null;
-      for (const rec of mounts.values()) if (rec.uid === zoomed && !isSecondaryMount(rec)) return zoomed;
+      for (const rec of mounts.values()) {
+        if (rec.uid !== zoomed || isSecondaryMount(rec)) continue;
+        try { return currentUid(rec) || zoomed; } catch { return zoomed; }
+      }
       return null;
+    },
+    // A board on the trail of the zoomed mount (its root, or a board between): step back to it in place, as a crumb
+    // click does. The route to the zoomed page is already on screen, so navigating there would do nothing.
+    openInPlace: (uid) => {
+      const zoomed = diagramUidFromLocation();
+      if (!uid || !zoomed) return false;
+      for (const rec of mounts.values()) {
+        if (rec.uid !== zoomed || isSecondaryMount(rec)) continue;
+        const i = (rec.crumbs || []).findIndex((c) => c.uid === uid);
+        if (i < 0 || i === rec.crumbs.length - 1) return false;
+        visit(rec, rec.crumbs.slice(0, i + 1));
+        return true;
+      }
+      return false;
     },
     createBoard: createAtlasBoard,
     convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),

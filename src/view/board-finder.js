@@ -445,6 +445,8 @@ export function createBoardFinder({
     if (!open || !root?.contains?.(event.target)) return;
     // Every key in the flyout is the flyout's: Roam's document listeners and the board's never see it.
     event.stopPropagation?.();
+    // An IME candidate's Enter or Escape is the input method's: it opens or closes nothing.
+    if (event.isComposing || event.keyCode === 229) return;
     const inField = event.target === input;
     const key = event.key;
     if (key === "Escape") { event.preventDefault?.(); hide(); return; }

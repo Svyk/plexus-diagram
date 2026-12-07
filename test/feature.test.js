@@ -1762,6 +1762,48 @@ test("Fix BC N4: a nested board deleted under the view steps up as a Back, and t
   });
 });
 
+test("Fix BC must-fix 7: inside a zoomed root, the finder marks the nested board and opening the root steps back to it", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    await n4Install(t);
+    const shell = t.env.win.__plexusDiagram.atlas();
+    assert.equal(shell.onScreen(), "boardAAA1");
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(n4Uid(t), "childBBB1");
+    assert.equal(shell.onScreen(), "childBBB1", "the board on screen is the nested one, not the root in the URL");
+    const views = t.views.length;
+    shell.openTile("childBBB1");
+    await n4Settle();
+    assert.equal(t.views.length, views, "the board on screen opens nothing");
+    shell.openTile("boardAAA1");
+    await n4Settle();
+    assert.equal(n4Uid(t), "boardAAA1", "back to the root, in place");
+    assert.deepEqual(t.writes.openBlock, [], "no route to the page already on screen");
+    t.views.at(-1).args.onHistoryForward();
+    await n4Settle();
+    assert.equal(n4Uid(t), "childBBB1", "it was a step like a crumb click (here a Back): Forward returns to the nested board");
+  });
+});
+
+test("Fix BC should-fix 8: a renamed board's new name reaches the trail of a board nested under it, and its history", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    await n4Install(t);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    const view = t.views.at(-1);
+    const painted = [];
+    view.setCrumbs = (list) => painted.push(list.map((c) => c.title));
+    view.args.onRenamedBoard("boardAAA1", "Renamed root");
+    assert.deepEqual(painted.at(-1)?.[0], "Renamed root", "the nested board's crumb shows the new name");
+    const n = painted.length;
+    view.args.onRenamedBoard("boardAAA1", "Renamed root");
+    assert.equal(painted.length, n, "the same name repaints nothing");
+    view.args.onHistoryBack();
+    await settle();
+    assert.equal(t.views.at(-1).args.crumbs.at(-1).title, "Renamed root", "Back carries the new name");
+  });
+});
+
 test("N4: a board in the right sidebar never touches the browser history", async () => {
   await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     const h = n4History(t);

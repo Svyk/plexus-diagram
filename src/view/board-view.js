@@ -12981,6 +12981,8 @@ function buildBoardView(onFail, {
     }
     // E4: an arrow label being edited in place owns every other key (its own window handler commits or cancels).
     if (event.target?.closest?.(".pxd-label--editing") || doc.activeElement?.closest?.(".pxd-label--editing")) return;
+    // N5: the crumb's name field owns its keys too: its Escape cancels the rename and does not also end a card edit.
+    if (event.target?.closest?.(".pxd-crumb__field")) return;
     if ((event.key === "p" || event.key === "P") && !event.metaKey && !event.ctrlKey && !event.altKey && root.querySelector?.(".pxd-region-layer")) return;
     if (inputFocused) {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
@@ -13293,7 +13295,12 @@ function buildBoardView(onFail, {
     const current = crumbList[crumbList.length - 1];
     if (current && b) {
       const title = b.title || UNTITLED_BOARD;
-      if (current.title !== title) { current.title = title; chrome.toolbar.setCrumbs(crumbList); }
+      if (current.title !== title) {
+        current.title = title;
+        chrome.toolbar.setCrumbs(crumbList);
+        // An Undo of a crumb rename, or an edit in Roam: the feature's trail, history and other boards follow.
+        try { onRenamedBoard?.(session.uid, title); } catch { /* the trail keeps the old name */ }
+      }
     }
     if (structural || !d) dirty.structural = true;
     if (d && b) {

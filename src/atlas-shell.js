@@ -97,6 +97,7 @@ export function createAtlasShell({
   now = () => Date.now(),
   hashUid = () => null, // the uid in the current route (page or zoomed block)
   onScreenUid = () => null, // the board shown in the main window, if any
+  openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
   convertOne = async () => {}, // Plexus: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
@@ -255,8 +256,16 @@ export function createAtlasShell({
   function openTileUid(uid) {
     dropPendingFocus();
     const entry = index?.get?.(uid) || null;
+    const here = onScreenUid();
+    // The root (or a board between) of a nested board on screen: its route is already the page, so the mount steps
+    // back to it in place, and an open Atlas closes onto it.
+    if (uid && uid !== here) {
+      let stepped = false;
+      try { stepped = openInPlace(uid) === true; } catch { stepped = false; }
+      if (stepped) { route.openTile(uid, { onScreen: uid }); return; }
+    }
     route.openTile(uid, {
-      onScreen: onScreenUid(),
+      onScreen: here,
       willPaint: willPaintEntry(entry, { autoEnhance: setting("auto-enhance", true) }),
     });
   }
@@ -601,6 +610,9 @@ export function createAtlasShell({
     actions: () => actions,
     view: () => view,
     finder: () => finder,
+    // What a finder row or tile does with a board, and the board it treats as on screen.
+    openTile: (uid) => openTileUid(uid),
+    onScreen: () => onScreenUid(),
     recent: () => readRecent(storage, graph()),
     visited: () => readVisited(storage, graph()),
     prewarm,

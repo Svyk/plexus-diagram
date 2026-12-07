@@ -22,7 +22,7 @@ function fakeHistory() {
   return h;
 }
 
-function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, active = () => true } = {}) {
+function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, active = () => true, openInPlace = undefined } = {}) {
   const stub = createDomStub({});
   const restore = stub.install();
   const doc = stub.document;
@@ -96,6 +96,7 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, activ
     known: () => ["guard1"],
     idle: (fn) => { idleRun = fn; return () => { idleRun = null; }; },
     onScreenUid: () => onScreen,
+    ...(openInPlace ? { openInPlace } : {}),
     onMoved: () => { moved += 1; },
     factories,
   });
@@ -1126,4 +1127,30 @@ test("E1 on the real route and shell: click a stack, Esc inside the enter ease: 
     assert.equal(view.level(), null);
     assert.equal(view.stats().entering, false);
   } finally { t.shell.dispose(); t.restore(); }
+});
+
+test("Fix BC must-fix 7: a board on the trail of the nested board on screen steps back in place; the board on screen just closes", async () => {
+  const stepped = [];
+  const t = setup({
+    entries: { root1: { uid: "root1", kind: "plexus" }, nest1: { uid: "nest1", kind: "plexus" }, other: { uid: "other", kind: "plexus" } },
+    onScreen: "nest1",
+    openInPlace: (uid) => { if (uid !== "root1") return false; stepped.push(uid); return true; },
+  });
+  try {
+    t.shell.open();
+    t.view().onOpen("root1");
+    await Promise.resolve();
+    assert.deepEqual(stepped, ["root1"], "the root steps back in place");
+    assert.deepEqual(t.opened, [], "no route to the page already on screen");
+    assert.equal(t.shell.isOpen(), false, "the Atlas closes onto it");
+    t.shell.open();
+    t.view().onOpen("nest1");
+    await Promise.resolve();
+    assert.deepEqual(stepped, ["root1"], "the board on screen is not stepped to");
+    assert.equal(t.shell.isOpen(), false, "it just closes the Atlas");
+    t.shell.open();
+    t.view().onOpen("other");
+    await Promise.resolve();
+    assert.deepEqual(t.opened, ["other"], "a board off the trail opens through its route");
+  } finally { t.restore(); }
 });

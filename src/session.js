@@ -4050,14 +4050,18 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     renameCurrentBoard(title) {
       const clean = String(title ?? "").replace(/\s+/g, " ").trim();
       if (!clean) return Promise.resolve(false);
+      let wrote = null;
       return txn((t) => {
         const cur = raw?.[STR];
         if (typeof cur !== "string") return false;
         const next = setBoardTitle(cur, clean);
         if (next === cur) return false;
         t.string(uid, next);
+        wrote = next;
         return true;
-      }).then((ok) => ok === true);
+      // A failed write still resolves the transaction (handleFailure reloads the board from Roam): the name only
+      // counts as changed when the block holds what was written.
+      }).then((ok) => ok === true && wrote !== null && raw?.[STR] === wrote);
     },
 
     addRefCards(list) {

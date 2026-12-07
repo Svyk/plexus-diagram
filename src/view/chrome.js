@@ -287,13 +287,15 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         }
       } catch { /* no layout */ }
     }
+    const revert = () => {
+      if (last && last.title === next) { last.title = prev; if (!renaming) renderCrumbs(crumbItems); }
+    };
     try {
-      void Promise.resolve(on.renameCurrent?.(next)).then((ok) => {
-        if (ok === false && last && last.title === next) { last.title = prev; if (!renaming) renderCrumbs(crumbItems); }
-      }, () => {
-        if (last && last.title === next) { last.title = prev; if (!renaming) renderCrumbs(crumbItems); }
-      });
-    } catch { /* the board keeps its name */ }
+      void Promise.resolve(on.renameCurrent?.(next)).then((ok) => { if (ok === false) revert(); }, revert);
+    } catch {
+      // The board keeps its name: so does the crumb.
+      revert();
+    }
   };
   const beginCrumbRename = () => {
     if (renaming || typeof on.renameCurrent !== "function") return false;
@@ -315,6 +317,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const onKey = (event) => {
       if (event.target !== field) return;
       event.stopPropagation?.();
+      // An IME candidate's Enter or Escape is the input method's, not a commit or a cancel.
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter") { event.preventDefault?.(); endCrumbRename(true); }
       else if (event.key === "Escape") { event.preventDefault?.(); endCrumbRename(false); }
     };

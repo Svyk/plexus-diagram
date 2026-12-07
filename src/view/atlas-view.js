@@ -41,8 +41,11 @@ const isTextField = (t) => {
   if (typeof t.getAttribute === "function" && t.getAttribute("contenteditable") === "true") return true;
   return Boolean(t.closest?.("[contenteditable=\"true\"]"));
 };
-// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals.
-const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal";
+// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals; Plexus's own dialogs over the
+// Atlas (Convert all, the command palette) are marked as modal dialogs.
+const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal, [aria-modal=\"true\"], [role=\"dialog\"]";
+// A control outside the Atlas whose own Enter and Space handlers run (the sidebar entry, the top bar button).
+const OUTSIDE_CONTROL = "button, a[href], [role=\"button\"], [role=\"menuitem\"]";
 
 // A page made under `t` is its child only when `t` can be a namespace prefix (no white space next to a slash, no
 // `[[`, no line break, no empty part): otherwise `t/Alpha` is one top-level name.
@@ -1638,6 +1641,7 @@ export function createAtlasView({
     }
     if (!root.contains(t) && (isTextField(t) || t?.closest?.(BP_LAYER))) return;
     const key = ev.key;
+    if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL)) return;
     if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
     const handled = () => {
       ev.preventDefault?.();

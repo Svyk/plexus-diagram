@@ -1526,3 +1526,43 @@ test("R3-B B2: New sub-page is offered only where a page made under the level is
     assert.deepEqual(made, []);
   } finally { t.restore(); }
 });
+
+test("R3-B B3: keys in a modal outside the Atlas are left alone; Enter and Space on a control outside it reach the control", () => {
+  const t = levelSetup();
+  try {
+    t.view.show({ level: "Work" });
+    t.key("ArrowRight");
+    assert.ok(t.view.stats().focusId, "a tile is focused, so a stolen Enter would open it");
+    for (const [name, value] of [["aria-modal", "true"], ["role", "dialog"]]) {
+      const dlg = t.doc.createElement("div");
+      dlg.className = "pxd-atlas-convert";
+      dlg.setAttribute(name, value);
+      const go = t.doc.createElement("button");
+      go.textContent = "Convert";
+      dlg.append(go);
+      t.doc.body.append(dlg);
+      for (const k of ["Enter", " ", "Escape", "ArrowRight", "a"]) {
+        const ev = t.key(k, {}, go);
+        assert.equal(ev.defaultPrevented, false, `${name}: ${k} is not prevented`);
+        assert.equal(ev.propagationStopped, false, `${name}: ${k} reaches the dialog`);
+      }
+      dlg.remove();
+    }
+    assert.deepEqual(logOf(t, "open"), [], "Enter in the dialog opens nothing");
+    assert.deepEqual(logOf(t, "level"), [], "Esc in the dialog does not go up");
+    assert.equal(t.root.querySelector(".pxd-atlas__search").value, "");
+    const entry = t.doc.createElement("div");
+    entry.className = "log-button pxd-nav-diagrams";
+    entry.setAttribute("role", "button");
+    entry.tabIndex = 0;
+    t.doc.body.append(entry);
+    for (const k of ["Enter", " "]) {
+      const ev = t.key(k, {}, entry);
+      assert.equal(ev.defaultPrevented, false, `${k} on the sidebar entry is its own`);
+      assert.equal(ev.propagationStopped, false);
+    }
+    assert.deepEqual(logOf(t, "open"), []);
+    t.key("Escape", {}, entry);
+    assert.deepEqual(logOf(t, "level"), [["level", null, { fromId: null }]], "Esc on a control outside still goes up");
+  } finally { t.restore(); }
+});

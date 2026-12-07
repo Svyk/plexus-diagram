@@ -392,7 +392,8 @@ export function createInteractions({ actions, settings } = {}) {
     const editing = editingUid();
     if (editing) {
       if (t.kind === "item" && t.uid === editing && t.part !== "header") return; // editor owns the pointer
-      if (!(t.kind === "item" && t.uid === editing)) call("exitEdit");
+      // E3: the editing card's own header (move) and its resize grips keep the edit open; anything else ends it.
+      if (!((t.kind === "item" || t.kind === "grip") && t.uid === editing)) call("exitEdit");
     }
     // RF-5: with the Hand tool a press on a resize grip resizes; Space and the middle button still pan over it.
     // U1: a press on a card or a section moves it. Empty space still pans, and Shift there draws the selection box.

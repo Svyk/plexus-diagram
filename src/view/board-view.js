@@ -11646,7 +11646,9 @@ function buildBoardView(onFail, {
     const ev = normalize(event, "pointerdown");
     const editingUid = itemsR.editingUid();
     const native = nativeClickKind(event.target);
-    if (editingUid && !(ev.target.kind === "item" && ev.target.uid === editingUid) && native !== "image") holdEditExitClick();
+    // E3: a grip on the editing card resizes it with the edit open (the press is cancelled, so the caret keeps focus).
+    const ownGrip = Boolean(editingUid) && ev.target.kind === "grip" && ev.target.uid === editingUid;
+    if (editingUid && !(ev.target.kind === "item" && ev.target.uid === editingUid) && !ownGrip && native !== "image") holdEditExitClick();
     // Keep Roam's block handlers out of the overlay. Cancelling pointerdown also suppresses the compat
     // mousedown that Roam's page refs navigate on, so a drag that starts on a [[link]] moves the card.
     // An image must keep its click so Roam can open the viewer. A ref is opened from pointerup.

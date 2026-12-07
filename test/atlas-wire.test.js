@@ -6,6 +6,7 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS, pushRecent, readRecent, RECENT_MAX, recentKey, willPaintEntry } from "../src/atlas-shell.js";
 import { COVER_MS } from "../src/model/atlas-route.js";
 import { NAV_CLASS } from "../src/view/atlas-tab.js";
+import { TOPBAR_CLASS } from "../src/view/topbar-button.js";
 
 function fakeHistory() {
   const h = {
@@ -29,6 +30,12 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null } = {}
   allPages.className = "log-button rm-left-sidebar__all-pages";
   content.append(allPages);
   doc.body.append(content);
+  const bar = doc.createElement("div");
+  bar.className = "rm-topbar";
+  const leftSpacer = doc.createElement("div");
+  leftSpacer.className = "rm-topbar__left-spacer";
+  bar.append(leftSpacer);
+  doc.body.append(bar);
 
   const made = { index: 0, actions: 0, view: 0 };
   const log = [];
@@ -266,10 +273,12 @@ test("unload leaves no sidebar node, no listener, no timer, and puts history bac
     const before = t.stub.listenerCount();
     t.shell.reconcile();
     t.stub.dispatch(t.doc.querySelector(`.${NAV_CLASS}`), "pointerenter", {});
+    t.stub.dispatch(t.doc.querySelector(`.${TOPBAR_CLASS}`), "pointerenter", {});
     t.shell.boardMounted("b1");
     t.shell.open();
     t.shell.dispose();
     assert.equal(t.doc.querySelector(`.${NAV_CLASS}`), null);
+    assert.equal(t.doc.querySelector(`.${TOPBAR_CLASS}`), null, "nor the top bar button");
     assert.equal(t.stub.listenerCount(), before);
     assert.equal(t.stub.timers.size, 0);
     assert.equal(t.idlePending(), false);
@@ -336,4 +345,88 @@ test("D1: the user's Back off the Atlas on the same hash does not run onNavigate
     onPopstate({ state: null }); // Atlas not showing and not ours: a real navigation
     assert.equal(navigations, 1);
   } finally { t.restore(); }
+});
+
+const pressed = (t) => {
+  const top = t.doc.querySelector(`.${TOPBAR_CLASS}`);
+  const nav = t.doc.querySelector(`.${NAV_CLASS}`);
+  return { top: top?.classList.contains("bp3-active") && top.getAttribute("aria-pressed") === "true", nav: nav?.getAttribute("aria-pressed") === "true" };
+};
+
+test("top bar button: placed by reconcile next to the sidebar entry; hovering prewarms; click toggles", () => {
+  const t = setup({ onScreen: "zoomed1" });
+  try {
+    t.shell.reconcile();
+    const node = t.doc.querySelector(`.${TOPBAR_CLASS}`);
+    assert.ok(node, "reconcile places the top bar button");
+    assert.equal(node.nextElementSibling.className, "rm-topbar__left-spacer");
+    t.stub.dispatch(node, "pointerenter", {});
+    t.stub.flushTimers();
+    assert.equal(t.index.prewarms, 1);
+    t.stub.dispatch(node, "click", { button: 0 });
+    assert.deepEqual(t.log.at(-1), ["show", "zoomed1"]);
+    t.stub.dispatch(node, "keydown", { key: "Enter" });
+    assert.deepEqual(t.log.at(-1), ["hide", false]);
+    assert.equal(t.history.backs, 1);
+  } finally { t.restore(); }
+});
+
+test("both entries show pressed while the Atlas is open: close, the other entry, Back and a tile open all release it", async () => {
+  const t = setup({ entries: { b1: { uid: "b1", kind: "plexus" } } });
+  try {
+    t.shell.reconcile();
+    const top = t.doc.querySelector(`.${TOPBAR_CLASS}`);
+    const nav = t.doc.querySelector(`.${NAV_CLASS}`);
+    assert.deepEqual(pressed(t), { top: false, nav: false });
+    t.stub.dispatch(top, "click", { button: 0 });
+    assert.deepEqual(pressed(t), { top: true, nav: true });
+    t.stub.dispatch(nav, "click", { button: 0 }); // the other entry closes it
+    assert.deepEqual(pressed(t), { top: false, nav: false });
+    t.history.state = null;
+    t.shell.popstate({ state: null }); // our back lands
+    t.shell.open();
+    assert.deepEqual(pressed(t), { top: true, nav: true });
+    t.shell.close(); // Esc and the close button
+    assert.deepEqual(pressed(t), { top: false, nav: false });
+    t.history.state = null;
+    t.shell.popstate({ state: null });
+    t.shell.open();
+    const mine = t.history.state;
+    t.history.state = null;
+    t.shell.popstate({ state: null }); // the user's Back
+    assert.deepEqual(pressed(t), { top: false, nav: false });
+    t.history.state = mine;
+    t.shell.popstate({ state: mine }); // Forward onto the Atlas entry
+    assert.deepEqual(pressed(t), { top: true, nav: true });
+    t.view().onOpen("b1");
+    await Promise.resolve();
+    assert.deepEqual(pressed(t), { top: true, nav: true }, "pressed while the map covers the opening board");
+    t.shell.boardPainted("b1");
+    assert.deepEqual(pressed(t), { top: false, nav: false });
+  } finally { t.restore(); }
+});
+
+test("top bar setting: off removes the button on the next reconcile, on puts it back; the sidebar entry is separate", () => {
+  const settings = {};
+  const t = setup({ settings });
+  try {
+    t.shell.reconcile();
+    assert.ok(t.doc.querySelector(`.${TOPBAR_CLASS}`), "on by default");
+    settings["atlas-topbar"] = false;
+    t.shell.reconcile();
+    assert.equal(t.doc.querySelector(`.${TOPBAR_CLASS}`), null);
+    assert.ok(t.doc.querySelector(`.${NAV_CLASS}`), "the sidebar entry stays");
+    settings["atlas-tab"] = false;
+    t.shell.reconcile();
+    assert.equal(t.doc.querySelector(`.${NAV_CLASS}`), null, "neither");
+    settings["atlas-topbar"] = true;
+    t.shell.reconcile();
+    assert.ok(t.doc.querySelector(`.${TOPBAR_CLASS}`), "the top bar alone");
+    assert.equal(t.doc.querySelector(`.${NAV_CLASS}`), null);
+  } finally { t.restore(); }
+});
+
+test("feature wiring: an inactive overlay removes both entries", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  assert.match(src, /else \{\n\s*atlasShell\?\.tab\.remove\(\);\n\s*atlasShell\?\.topbar\.remove\(\);\n\s*\}/);
 });

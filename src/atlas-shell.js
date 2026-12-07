@@ -1,9 +1,10 @@
-// The Atlas controller (docs/spec-plexus-atlas.md sections 3, 5 and 7). Start code: the sidebar entry, the history
+// The Atlas controller (docs/spec-plexus-atlas.md sections 3, 5 and 7). Start code: the two entries, the history
 // rules and the recent list live here from load; the index, the actions and the view come from the lazy piece and are
 // made on the first prewarm, hover or open, never at load. Everything the controller needs from the feature is passed
 // in, so src/feature.js only wires it.
 import { createAtlasRoute } from "./model/atlas-route.js";
 import { createAtlasTab } from "./view/atlas-tab.js";
+import { createTopbarButton } from "./view/topbar-button.js";
 import { fullscreenInsets } from "./view/fullscreen.js";
 import { createAtlasIndex } from "./model/atlas-index.js";
 import { createAtlasActions } from "./model/atlas-actions.js";
@@ -181,9 +182,11 @@ export function createAtlasShell({
     show: ({ focusUid = null, tileUid = null } = {}) => {
       if (!build()) return;
       view.show({ focusUid: focusUid || tileUid || null });
+      markOpen(true);
     },
     hide: ({ fade = false } = {}) => {
       if (view?.isOpen?.()) view.hide({ fade });
+      markOpen(false);
     },
     isShowing: () => Boolean(view?.isOpen?.()),
     zoom: (uid) => (view && index?.get?.(uid) ? view.zoomIntoTile(uid) : Promise.resolve()),
@@ -307,6 +310,19 @@ export function createAtlasShell({
     onToggle: () => toggle(),
     onIntent: () => prewarm(),
   });
+  const topbar = createTopbarButton({
+    doc,
+    win,
+    enabled: () => setting("atlas-topbar", true) !== false,
+    onToggle: () => toggle(),
+    onIntent: () => prewarm(),
+  });
+
+  // Every show and hide goes through the route's two effects, so the entries learn it there: no read of the view.
+  function markOpen(value) {
+    tab.setOpen(value);
+    topbar.setOpen(value);
+  }
 
   function open({ focusUid = null } = {}) {
     if (disposed) return;
@@ -324,6 +340,7 @@ export function createAtlasShell({
 
   return {
     tab,
+    topbar,
     route,
     built: () => Boolean(view),
     // Builds the lazy parts without the prewarm (Convert all reads the index through it).
@@ -362,6 +379,7 @@ export function createAtlasShell({
     reconcile() {
       if (disposed) return;
       tab.ensure();
+      topbar.ensure();
       if (wantPrewarm) schedulePrewarm();
     },
     dispose() {
@@ -373,6 +391,7 @@ export function createAtlasShell({
       const ours = route.mine();
       route.dispose();
       tab.dispose();
+      topbar.dispose();
       try { view?.destroy?.(); } catch { /* view */ }
       try { index?.dispose?.(); } catch { /* index */ }
       view = null;

@@ -11,8 +11,23 @@ export const NAV_LABEL = "Plexus Diagrams";
 export const HOVER_PREWARM_MS = 80;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-// Three linked cards: the Plexus glyph.
+// Three linked cards: the Plexus glyph. The top bar button draws the same one.
 const GLYPH = "M2.5 3.5h4v3h-4zM9.5 2.5h4v3h-4zM6 10.5h4v3H6zM6.5 5l3-1.5M4.5 6.5L7 10.5M11.5 5.5L9 10.5";
+
+// The 16 px glyph as an <svg> with `className`, or null where the document cannot make SVG.
+export function plexusGlyph(doc, className) {
+  if (typeof doc?.createElementNS !== "function") return null;
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", className);
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", GLYPH);
+  svg.append(path);
+  return svg;
+}
 
 // Insertion points, in order: after All Pages, after Graph Overview, after Daily Notes, before the starred pages.
 const ANCHORS = [
@@ -42,6 +57,7 @@ export function createAtlasTab({
 } = {}) {
   let node = null;
   let hoverTimer = null;
+  let open = false;
   const offs = [];
 
   // pointerleave is attached only while a hover timer runs: closed and idle, the entry has three listeners (spec 2).
@@ -63,18 +79,9 @@ export function createAtlasTab({
     node.setAttribute("role", "button");
     node.setAttribute("tabindex", "0");
     node.setAttribute("aria-label", NAV_LABEL);
-    if (typeof doc.createElementNS === "function") {
-      const svg = doc.createElementNS(SVG_NS, "svg");
-      svg.setAttribute("viewBox", "0 0 16 16");
-      svg.setAttribute("width", "16");
-      svg.setAttribute("height", "16");
-      svg.setAttribute("aria-hidden", "true");
-      svg.setAttribute("class", `${NAV_CLASS}__icon`);
-      const path = doc.createElementNS(SVG_NS, "path");
-      path.setAttribute("d", GLYPH);
-      svg.append(path);
-      node.append(svg);
-    }
+    node.setAttribute("aria-pressed", open ? "true" : "false");
+    const svg = plexusGlyph(doc, `${NAV_CLASS}__icon`);
+    if (svg) node.append(svg);
     const label = doc.createElement("span");
     label.className = `${NAV_CLASS}__label`;
     label.textContent = NAV_LABEL;
@@ -123,9 +130,18 @@ export function createAtlasTab({
     return true;
   }
 
+  // The shell calls this when the Atlas shows and when it hides, however it hides.
+  function setOpen(value) {
+    const next = Boolean(value);
+    if (next === open) return;
+    open = next;
+    node?.setAttribute?.("aria-pressed", open ? "true" : "false");
+  }
+
   return {
     ensure,
     remove,
+    setOpen,
     node: () => node,
     dispose() {
       remove();

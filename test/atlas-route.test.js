@@ -589,3 +589,17 @@ test("levels: setLevel and open clear the tile from the last board; dispose canc
   v.clock(5000);
   assert.equal(v.history.state[ATLAS_STATE_KEY], "TOKEN-A", "no guard ran after dispose");
 });
+
+test("levels (host finding 1): a Back that lands on an Atlas entry while the Atlas shows clears the tile from the last board", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.openTile("BOARD1");
+  assert.equal(w.route.lastTile(), "BOARD1");
+  w.userBack();
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: null }, "the cover was still up: no tile to focus");
+  assert.equal(w.route.lastTile(), null, "every landing on our entry clears it");
+  w.roamNavigate("#/app/g/page/OTHER");
+  assert.equal(w.isOpen(), false);
+  w.userBack();
+  assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: null }, "a later return focuses no stale tile");
+});

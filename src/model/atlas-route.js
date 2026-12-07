@@ -205,9 +205,10 @@ export function createAtlasRoute({
     driftTries = 0;
     if (tok === token) {
       cancelCover();
-      // The board's tile is focused once: on the first return from the board, when the Atlas was not showing.
+      // The board's tile is focused once: on the first return from the board, when the Atlas was not showing. Every
+      // landing on our entry uses it up, so a later return never focuses a stale tile.
       const tileUid = lastTile && !wasShowing ? lastTile : null;
-      if (tileUid) lastTile = null;
+      lastTile = null;
       show({ back: true, tileUid, level: levelOf(state) });
       return { action: "show", skipNavigate: sameHash };
     }

@@ -41,8 +41,15 @@ const isTextField = (t) => {
   if (typeof t.getAttribute === "function" && t.getAttribute("contenteditable") === "true") return true;
   return Boolean(t.closest?.("[contenteditable=\"true\"]"));
 };
-// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals.
-const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal";
+// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals; Plexus's own dialogs over the
+// Atlas (Convert all, the command palette) are marked as modal dialogs.
+const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal, [aria-modal=\"true\"], [role=\"dialog\"]";
+// A control outside the Atlas whose own Enter and Space handlers run (the sidebar entry, the top bar button).
+const OUTSIDE_CONTROL = "button, a[href], [role=\"button\"], [role=\"menuitem\"]";
+
+// A page made under `t` is its child only when `t` can be a namespace prefix (no white space next to a slash, no
+// `[[`, no line break, no empty part): otherwise `t/Alpha` is one top-level name.
+const canNestUnder = (t) => typeof t === "string" && Boolean(t) && parentTitle(`${t}/x`) === t;
 
 const ease = (t) => 1 - (1 - t) ** 3;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -619,7 +626,7 @@ export function createAtlasView({
     settleTimer = later(() => { settleTimer = null; requestMinis(); }, SETTLE_MS);
   }
   function refreshOpen() {
-    if (!open || refreshing || typeof index?.refresh !== "function") return;
+    if (!live() || refreshing || typeof index?.refresh !== "function") return;
     refreshing = true;
     stats.refreshCalls += 1;
     let done;
@@ -634,7 +641,7 @@ export function createAtlasView({
     if (change?.membership || change?.names) {
       layoutDirty = true;
       layoutGen += 1;
-      if (open) {
+      if (live()) {
         const cold = !camSet;
         relayout(!cold);
         if (cold) chooseFirstCamera();
@@ -644,7 +651,7 @@ export function createAtlasView({
       }
       return;
     }
-    if (open) invalidate();
+    if (live()) invalidate();
   }
 
   function applyPendingFocus() {
@@ -854,7 +861,7 @@ export function createAtlasView({
     const atRoot = level == null;
     const exists = atRoot ? null : hasName(level);
     const canOpen = !atRoot && canOpenPageOf(level, null);
-    const canSub = !atRoot && typeof onNewPage === "function";
+    const canSub = !atRoot && typeof onNewPage === "function" && canNestUnder(level);
     const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}`;
     if (key === toolbarKey) return;
     toolbarKey = key;
@@ -907,7 +914,12 @@ export function createAtlasView({
 
   // A level with nothing in it: a DOM block centred over the canvas (section 4). Built when needed.
   function updateEmpty() {
-    const show = open && level != null && layout && !layout.nodes.length;
+    // A search filtering the chips out of a level that has sub-pages is a search with no match, not an empty level.
+    let filtered = false;
+    if (level != null && chipWords()) {
+      try { filtered = Number(namesNow()?.count?.(level)) > 0; } catch { filtered = false; }
+    }
+    const show = open && level != null && !filtered && layout && !layout.nodes.length;
     if (!show) {
       if (emptyEl) {
         try { emptyEl.remove(); } catch { /* gone */ }
@@ -918,7 +930,7 @@ export function createAtlasView({
     const exists = hasName(level);
     if (enteredExists == null && exists != null) enteredExists = exists;
     const line = exists === false ? (enteredExists === true ? "This page was deleted or renamed" : "Namespace · no page yet") : "No diagrams or sub-pages yet";
-    const canSub = typeof onNewPage === "function";
+    const canSub = typeof onNewPage === "function" && canNestUnder(level);
     const canOpen = canOpenPageOf(level, null);
     const key = `${level}|${line}|${canSub}|${canOpen}`;
     if (emptyEl && emptyEl.dataset.key === key) return;
@@ -952,7 +964,7 @@ export function createAtlasView({
     return true;
   }
   function openPopover() {
-    if (level == null || typeof onNewPage !== "function" || !open) return;
+    if (level == null || typeof onNewPage !== "function" || !open || !canNestUnder(level)) return;
     closeMenu();
     closePopover();
     const prefix = `${level}/`;
@@ -1070,6 +1082,7 @@ export function createAtlasView({
   // Show `next`: its layout and its camera (restored, or fitted the first time). `up` eases out from the card of
   // the level just left.
   function arrive(next, prev, { up = false } = {}) {
+    cancelGesture();
     entering = null;
     pendingFocus = null;
     level = next;
@@ -1113,6 +1126,7 @@ export function createAtlasView({
   }
   // Open at another level: entering eases into the clicked card first; going up eases out on arrival.
   function switchLevel(next, { fromId = null } = {}) {
+    cancelGesture();
     const prev = level;
     pendingFocus = null;
     const was = entering;
@@ -1319,11 +1333,20 @@ export function createAtlasView({
     invalidate();
     return true;
   };
+  // The way out of any gesture: a drag is cancelled, a press or a pan is dropped. Window blur, pointercancel, a
+  // context menu, a level change and the start of a fade.
+  const cancelGesture = () => {
+    if (cancelDrag() || !gesture) return;
+    gesture = null;
+    autopan = null;
+    setCursor("grab");
+  };
+  const onWinBlur = (ev) => { if (!ev?.target || ev.target === win) cancelGesture(); };
   const doMove = async (uid, target) => {
     if (!actions?.move) return;
     let res;
     try { res = await actions.move(uid, target); } catch (error) { res = { ok: false, label: String(error?.message || "Move failed") }; }
-    if (destroyed) return;
+    if (destroyed || !api.isOpen()) return;
     if (res?.ok) {
       api.toast({
         message: res.label || "Moved",
@@ -1389,7 +1412,7 @@ export function createAtlasView({
       exists,
       canOpenPage: canOpenPageOf(title, n),
       canSidebar: typeof onOpenPageTitle === "function",
-      canNewPage: typeof onNewPage === "function",
+      canNewPage: typeof onNewPage === "function" && canNestUnder(title),
     });
     showMenu(items.map(([label, id]) => [label, runs[id]]), p);
   };
@@ -1413,7 +1436,11 @@ export function createAtlasView({
 
   // ---------------------------------------------------------------- input handlers
   const stop = (ev) => ev.stopPropagation?.();
+  // From the moment a fade begins the board under the Atlas has the input: every handler stands down.
+  const live = () => open && fadeTimer == null && !destroyed;
+  const stopLive = (ev) => { if (live()) stop(ev); };
   const onPointerDown = (ev) => {
+    if (!live()) return;
     stop(ev);
     finishEntry();
     if (ev.button !== 0) return;
@@ -1427,9 +1454,9 @@ export function createAtlasView({
     if (doc.activeElement === search && !search.value) search.blur?.();
   };
   // Not on pointerdown: a cancelled pointerdown drops the mousedown that Blueprint closes its popovers on.
-  const onCanvasMouseDown = (ev) => { if (ev.button === 0) ev.preventDefault?.(); };
+  const onCanvasMouseDown = (ev) => { if (live() && ev.button === 0) ev.preventDefault?.(); };
   const onPointerMove = (ev) => {
-    if (!open) return;
+    if (!live()) return;
     const p = local(ev);
     const g = gesture;
     if (!g) {
@@ -1468,7 +1495,8 @@ export function createAtlasView({
   };
   const onPointerUp = (ev) => {
     const g = gesture;
-    if (!g) return;
+    if (!g || !live()) return;
+    if (ev.button != null && ev.button !== 0) return;
     if (g.kind === "drag") {
       g.p = local(ev);
       updateDrag();
@@ -1513,6 +1541,7 @@ export function createAtlasView({
     setCam(fitRect(n.rect, 1.5), { animate: true });
   };
   const onDblClick = (ev) => {
+    if (!live()) return;
     stop(ev);
     const p = local(ev);
     if (guarded(p)) return;
@@ -1528,8 +1557,10 @@ export function createAtlasView({
     setCam(fitAll(), { animate: true });
   };
   const onContextMenu = (ev) => {
+    if (!live()) return;
     stop(ev);
     ev.preventDefault?.();
+    cancelGesture();
     finishEntry();
     const p = local(ev);
     const w = world(p);
@@ -1553,6 +1584,7 @@ export function createAtlasView({
     }
   };
   const onWheel = (ev) => {
+    if (!live()) return;
     stop(ev);
     ev.preventDefault?.();
     finishEntry();
@@ -1600,7 +1632,7 @@ export function createAtlasView({
     else invalidate();
   };
   const onKey = (ev) => {
-    if (!open || destroyed) return;
+    if (!live()) return;
     const t = ev.target;
     // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
     // else clears the search): with a query typed the focus stays in the box.
@@ -1627,6 +1659,7 @@ export function createAtlasView({
     }
     if (!root.contains(t) && (isTextField(t) || t?.closest?.(BP_LAYER))) return;
     const key = ev.key;
+    if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL)) return;
     if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
     const handled = () => {
       ev.preventDefault?.();
@@ -1669,6 +1702,7 @@ export function createAtlasView({
     try { search.focus({ preventScroll: true }); } catch { search.focus?.(); }
   };
   const onSearchKey = (ev) => {
+    if (!live()) return;
     ev.stopPropagation?.();
     if (ev.key === "Escape") {
       ev.preventDefault?.();
@@ -1680,9 +1714,11 @@ export function createAtlasView({
       }
     } else if (ev.key === "Enter") {
       ev.preventDefault?.();
+      finishEntry();
       openFocused(ev.shiftKey);
     } else if (ev.key === "ArrowDown") {
       ev.preventDefault?.();
+      finishEntry();
       search.blur?.();
       moveFocus("down");
     }
@@ -1708,6 +1744,7 @@ export function createAtlasView({
   };
 
   const onChip = (ev) => {
+    if (!live()) return;
     finishEntry();
     const n = layout?.byId?.get(ev.currentTarget?.dataset?.region);
     if (!n) return;
@@ -1716,12 +1753,14 @@ export function createAtlasView({
     setCam(fitRect(rect, 1), { animate: true });
   };
   const onFit = () => {
+    if (!live()) return;
     finishEntry();
     fitted = true;
     setCam(fitAll(), { animate: true });
   };
   // Clicks inside the overlay: the menu's items and the toast's action are delegated here, and nothing reaches Roam.
   const onRootClick = (ev) => {
+    if (!live()) return;
     stop(ev);
     const item = ev.target?.closest?.(".pxd-atlas__menu-item");
     if (item && menu?.contains(item)) {
@@ -1773,7 +1812,7 @@ export function createAtlasView({
     }
   };
   const onRootInput = (ev) => {
-    if (pop && ev.target === pop.input) popoverInput();
+    if (live() && pop && ev.target === pop.input) popoverInput();
   };
 
   const attach = () => {
@@ -1782,25 +1821,28 @@ export function createAtlasView({
     listen(canvas, "dblclick", onDblClick);
     listen(canvas, "contextmenu", onContextMenu);
     listen(canvas, "wheel", onWheel, { passive: false });
-    listen(root, "pointerdown", stop);
+    listen(root, "pointerdown", stopLive);
     listen(root, "click", onRootClick);
     listen(root, "input", onRootInput);
-    listen(root, "dblclick", stop);
-    listen(root, "contextmenu", stop);
-    listen(root, "wheel", stop);
+    listen(root, "dblclick", stopLive);
+    listen(root, "contextmenu", stopLive);
+    listen(root, "wheel", stopLive);
     listen(root, "pointerenter", onEnter);
     listen(root, "pointerleave", onLeave);
     listen(search, "input", () => {
+      if (!live()) return;
       finishEntry();
       searchNow();
     });
     listen(search, "keydown", onSearchKey);
     for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
     listen(fitBtn, "click", onFit);
-    listen(newBtn, "click", () => onNew({ pageTitle: shownLevel() }));
-    listen(closeBtn, "click", () => onClose());
+    listen(newBtn, "click", () => { if (live()) onNew({ pageTitle: shownLevel() }); });
+    listen(closeBtn, "click", () => { if (live()) onClose(); });
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
+    listen(win, "pointercancel", cancelGesture, true);
+    listen(win, "blur", onWinBlur);
     listen(win, "keydown", onKey, true);
     listen(win, "focus", refreshOpen);
     listen(win, "resize", onInsets);
@@ -1850,7 +1892,10 @@ export function createAtlasView({
     entering = null;
     enterGuard = null;
     pendingPopover = null;
-    moreOpen.clear();
+    if (moreOpen.size) {
+      moreOpen.clear();
+      layoutDirty = true;
+    }
     gotoChip.style.display = "none";
     if (emptyEl) {
       try { emptyEl.remove(); } catch { /* gone */ }
@@ -1958,6 +2003,8 @@ export function createAtlasView({
       if (!open) return;
       if (fade && motionOn()) {
         root.classList.add("pxd-atlas--fading");
+        try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
+        cancelGesture();
         cancel(fadeTimer);
         fadeTimer = later(finishHide, FADE_MS);
       } else finishHide();
@@ -1969,7 +2016,7 @@ export function createAtlasView({
     zoomIntoTile(uid) {
       const n = layout?.tileOf?.get(uid);
       if (!open || !n) return Promise.resolve();
-      if (!preZoomCam) preZoomCam = { ...cam };
+      if (!preZoomCam) preZoomCam = { ...(camAnim ? camAnim.to : cam) };
       pendingFocus = null;
       focusId = n.id;
       const thumb = { x: n.rect.x, y: n.rect.y, w: n.rect.w, h: THUMB_H };
@@ -1985,6 +2032,8 @@ export function createAtlasView({
       else invalidate();
     },
     toast({ message = "", action = null, ms = TOAST_MS } = {}) {
+      // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.
+      if (destroyed || !api.isOpen()) return { update() {}, close() {} };
       toastSeq += 1;
       const seq = toastSeq;
       cancel(toastTimer);

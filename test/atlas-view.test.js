@@ -1461,3 +1461,285 @@ test("R1: search in a level draws matching stacks and chips undimmed and a match
     assert.ok(drawn.some((d) => d[0] === "1"), "the matching stack carries its count");
   } finally { t.restore(); }
 });
+
+// ---------------------------------------------------------------- R3-B: fixes from the final review, slice B
+
+test("R3-B B1: inside the 100 ms fade the view takes no input: Esc reopens nothing, typing stays with the board, a press starts no gesture", () => {
+  const moves = [];
+  const actions = { canDrop: () => ({ ok: true, label: "Move" }), move: async (uid, target) => { moves.push([uid, target]); return { ok: true }; } };
+  const t = levelSetup({ setup: { flags: { atlasMotion: true }, actions } });
+  try {
+    t.view.show({ level: "Work" });
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.focus();
+    assert.equal(t.doc.activeElement, search);
+    const wo = t.view.tileScreenRect("wo");
+    t.view.hide({ fade: true });
+    assert.notEqual(t.doc.activeElement, search, "focus is not left inside the fading Atlas");
+    const esc = t.key("Escape");
+    assert.equal(esc.defaultPrevented, false);
+    assert.deepEqual(logOf(t, "level"), [], "Esc in the fade asks for no level");
+    assert.deepEqual(logOf(t, "close"), [], "and closes nothing");
+    const typed = t.key("n");
+    assert.equal(typed.defaultPrevented, false, "a printable key belongs to the board");
+    assert.equal(search.value, "");
+    t.key("Enter");
+    t.fire(t.canvas, "pointerdown", t.at(wo));
+    t.fire(t.win, "pointerup", t.at(wo));
+    t.fire(t.canvas, "pointerdown", t.at(wo));
+    t.fire(t.win, "pointermove", { clientX: t.at(wo).clientX + 300, clientY: t.at(wo).clientY });
+    t.fire(t.win, "pointerup", { clientX: t.at(wo).clientX + 300, clientY: t.at(wo).clientY });
+    assert.deepEqual(logOf(t, "open"), [], "no click and no Enter open a tile");
+    const wheel = t.fire(t.canvas, "wheel", { deltaY: 40, clientX: 600, clientY: 400 });
+    assert.equal(wheel.defaultPrevented, false);
+    t.stub.flushTimers();
+    assert.deepEqual(moves, []);
+    assert.equal(t.stub.listenerCount(), 0);
+  } finally { t.restore(); }
+});
+
+test("R3-B B2: New sub-page is offered only where a page made under the level is its child", () => {
+  const made = [];
+  const list = [entry("q", { title: "Quarter map", pageUid: "pq", pageTitle: "Projects / Q1" })];
+  const t = setup({
+    list,
+    names: namesOf(["Projects / Q1", "Projects / Q2"]),
+    opts: (cb) => ({ onLevel: cb("level"), onOpenPageTitle: cb("pageTitle"), onNewPage: async (x) => { made.push(x); return { ok: true, title: x }; } }),
+  });
+  try {
+    t.view.show({});
+    const header = t.view.containerScreenRect("page:pq");
+    assert.ok(header, "the page shows at the root as a page container");
+    t.fire(t.canvas, "contextmenu", t.at(header, 0.5, 0.02));
+    const items = t.root.querySelectorAll(".pxd-atlas__menu-item").map((b) => b.textContent);
+    assert.ok(items.length > 0, "the page menu opened");
+    assert.equal(items.includes("New sub-page"), false, "the page menu offers no New sub-page");
+    t.key("Escape");
+    t.view.show({ level: "Projects / Q1" });
+    assert.equal(visible(t.root.querySelector(".pxd-atlas__sub")), false, "no toolbar button");
+    t.view.show({ level: "Projects / Q2" });
+    const block = t.root.querySelector(".pxd-atlas__empty");
+    assert.ok(block);
+    assert.equal(block.querySelectorAll("button").map((b) => b.dataset.act).includes("sub"), false, "no button on the empty-level card");
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    assert.equal(t.root.querySelector(".pxd-atlas__pop"), null, "openPopover refuses");
+    assert.deepEqual(made, []);
+  } finally { t.restore(); }
+});
+
+test("R3-B B3: keys in a modal outside the Atlas are left alone; Enter and Space on a control outside it reach the control", () => {
+  const t = levelSetup();
+  try {
+    t.view.show({ level: "Work" });
+    t.key("ArrowRight");
+    assert.ok(t.view.stats().focusId, "a tile is focused, so a stolen Enter would open it");
+    for (const [name, value] of [["aria-modal", "true"], ["role", "dialog"]]) {
+      const dlg = t.doc.createElement("div");
+      dlg.className = "pxd-atlas-convert";
+      dlg.setAttribute(name, value);
+      const go = t.doc.createElement("button");
+      go.textContent = "Convert";
+      dlg.append(go);
+      t.doc.body.append(dlg);
+      for (const k of ["Enter", " ", "Escape", "ArrowRight", "a"]) {
+        const ev = t.key(k, {}, go);
+        assert.equal(ev.defaultPrevented, false, `${name}: ${k} is not prevented`);
+        assert.equal(ev.propagationStopped, false, `${name}: ${k} reaches the dialog`);
+      }
+      dlg.remove();
+    }
+    assert.deepEqual(logOf(t, "open"), [], "Enter in the dialog opens nothing");
+    assert.deepEqual(logOf(t, "level"), [], "Esc in the dialog does not go up");
+    assert.equal(t.root.querySelector(".pxd-atlas__search").value, "");
+    const entry = t.doc.createElement("div");
+    entry.className = "log-button pxd-nav-diagrams";
+    entry.setAttribute("role", "button");
+    entry.tabIndex = 0;
+    t.doc.body.append(entry);
+    for (const k of ["Enter", " "]) {
+      const ev = t.key(k, {}, entry);
+      assert.equal(ev.defaultPrevented, false, `${k} on the sidebar entry is its own`);
+      assert.equal(ev.propagationStopped, false);
+    }
+    assert.deepEqual(logOf(t, "open"), []);
+    t.key("Escape", {}, entry);
+    assert.deepEqual(logOf(t, "level"), [["level", null, { fromId: null }]], "Esc on a control outside still goes up");
+  } finally { t.restore(); }
+});
+
+test("R3-B B4: a drag ends on window blur, pointercancel or a context menu; a secondary release does not drop", async () => {
+  const moves = [];
+  const actions = { canDrop: () => ({ ok: true, label: "Move" }), move: async (uid, target) => { moves.push([uid, target]); return { ok: false, label: "" }; } };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    const drag = () => {
+      t.fire(t.canvas, "pointerdown", t.at(a));
+      t.fire(t.win, "pointermove", t.at(b));
+    };
+    drag();
+    t.fire(t.win, "blur");
+    t.fire(t.win, "pointerup", t.at(b));
+    drag();
+    t.fire(t.win, "pointercancel", t.at(b));
+    t.fire(t.win, "pointerup", t.at(b));
+    drag();
+    t.fire(t.canvas, "contextmenu", { ...t.at(b), button: 2 });
+    t.fire(t.win, "pointerup", t.at(b));
+    await flush(t);
+    assert.deepEqual(moves, [], "no move after blur, pointercancel or a context menu");
+    assert.equal(t.canvas.style.cursor, "grab");
+    drag();
+    t.fire(t.win, "pointerup", { ...t.at(b), button: 2 });
+    await flush(t);
+    assert.deepEqual(moves, [], "a secondary-button release does not drop");
+    t.fire(t.win, "pointerup", t.at(b));
+    await flush(t);
+    assert.deepEqual(moves, [["a", { type: "board", uid: "b" }]], "the primary release still drops");
+  } finally { t.restore(); }
+});
+
+test("R3-B B4: a drag is dropped when the level changes under it (Back or Forward)", async () => {
+  const moves = [];
+  const actions = { canDrop: () => ({ ok: true, label: "Move" }), move: async (uid, target) => { moves.push([uid, target]); return { ok: false, label: "" }; } };
+  const t = levelSetup({ setup: { actions } });
+  try {
+    t.view.show({ level: "Work" });
+    t.fire(t.canvas, "pointerdown", t.at(t.view.tileScreenRect("wo")));
+    t.fire(t.win, "pointermove", t.at(t.view.nodeScreenRect("stack:Work/Alpha")));
+    t.view.show({ level: "Work/Alpha" });
+    assert.equal(t.view.level(), "Work/Alpha");
+    t.fire(t.win, "pointerup", t.at(t.view.tileScreenRect("w1")));
+    await flush(t);
+    assert.deepEqual(moves, [], "no drop onto the new level");
+    t.fire(t.canvas, "pointerdown", t.at(t.view.tileScreenRect("w1")));
+    t.fire(t.win, "pointermove", { clientX: 600, clientY: 400 });
+    t.view.show({ level: "Work" });
+    t.fire(t.win, "pointerup", t.at(t.view.nodeScreenRect("stack:Work/Beta")));
+    await flush(t);
+    assert.deepEqual(moves, []);
+    assert.equal(t.canvas.style.cursor, "grab");
+  } finally { t.restore(); }
+});
+
+test("R3-B B5: Enter and ArrowDown in the search box inside the enter ease act on the level being entered", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.focus();
+    search.value = "plan";
+    t.fire(search, "input");
+    await t.c.settle();
+    enterVia(t, "stack:Projects", "Projects");
+    t.key("Enter", {}, search);
+    assert.equal(t.view.stats().entering, false, "Enter finished the entry first");
+    assert.equal(t.view.level(), "Projects");
+    assert.deepEqual(logOf(t, "level"), [], "Enter does not ask again for the level being entered");
+    assert.deepEqual(logOf(t, "open"), [["open", "pj"]], "the first match in the new level opens");
+    t.view.show({ level: null });
+    await t.c.settle();
+    search.focus();
+    enterVia(t, "stack:Projects", "Projects");
+    t.key("ArrowDown", {}, search);
+    assert.equal(t.view.stats().entering, false, "ArrowDown finished the entry first");
+    assert.equal(t.view.stats().focusId, "stack:Projects/Alpha", "focus moved down from Projects' kept focus (tile:pj), in the new level");
+  } finally { t.restore(); }
+});
+
+test("R3-B B6: zoomIntoTile inside another camera ease keeps that ease's destination for the camera put back on hide", async () => {
+  const t = setup({ flags: { atlasMotion: true } });
+  try {
+    const c = clock(t);
+    t.view.show({});
+    await c.settle();
+    t.zoomTo(2);
+    t.key("0");
+    await c.settle();
+    const fit = t.view.stats().camera;
+    t.zoomTo(2);
+    t.key("0");
+    c.frame(60);
+    assert.equal(t.view.stats().moving, true, "the fit is easing");
+    assert.notDeepEqual(t.view.stats().camera, fit, "a camera from the middle of the ease");
+    void t.view.zoomIntoTile("b");
+    c.frame(60);
+    t.view.hide();
+    t.view.show({});
+    assert.deepEqual(t.view.stats().camera, fit, "the fit's destination, not the camera from the middle of it");
+  } finally { t.restore(); }
+});
+
+test("R3-B B7: `+ N more` folds again after a close: a reopen at the same level shows 24 chips", () => {
+  const titles = ["Big"];
+  for (let i = 0; i < 40; i += 1) titles.push(`Big/Item ${String(i).padStart(2, "0")}`);
+  const t = setup({ list: [], names: namesOf(titles), opts: (cb) => ({ onLevel: cb("level") }) });
+  try {
+    t.view.show({ level: "Big" });
+    const nodesOf = () => titles.slice(1).filter((x) => t.view.nodeScreenRect(`chip:${x}`)).length;
+    click(t, t.view.nodeScreenRect("chip:more"));
+    assert.equal(nodesOf(), 40);
+    t.view.hide();
+    t.view.show({ level: "Big" });
+    assert.equal(nodesOf(), CHIP_MAX, "the expanded set was cleared on hide");
+    assert.ok(t.view.nodeScreenRect("chip:more"));
+  } finally { t.restore(); }
+});
+
+test("R3-B B8: a move that finishes after the Atlas closed shows no toast; toast() while closed is inert", async () => {
+  let finish = null;
+  const actions = {
+    canDrop: () => ({ ok: true, label: "Move" }),
+    move: () => new Promise((resolve) => { finish = resolve; }),
+  };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.win, "pointermove", t.at(b));
+    t.fire(t.win, "pointerup", t.at(b));
+    assert.equal(typeof finish, "function", "the move started");
+    t.view.hide();
+    finish({ ok: true, label: "Moved into b", undo: async () => {} });
+    await flush(t);
+    const toast = t.root.querySelector(".pxd-atlas__toast");
+    t.view.show({});
+    assert.equal(toast.style.display, "none", "no stale Moved … Undo on the next open");
+    assert.equal(toast.querySelector(".pxd-atlas__toast-action"), null);
+    t.view.hide();
+    const handle = t.view.toast({ message: "late", action: { label: "Undo", run: () => {} } });
+    handle.update("later");
+    assert.equal(typeof handle.close, "function");
+    t.view.show({});
+    assert.equal(toast.style.display, "none", "a toast asked for while closed never shows");
+    assert.equal(toast.textContent, "");
+  } finally { t.restore(); }
+});
+
+test("R3-B B10: a search that matches no chip in a level of sub-pages shows no empty-level card; a level with nothing still does", () => {
+  const t = setup({ list: [], names: namesOf(["Projects", "Projects/One", "Projects/Two"]), opts: (cb) => ({ onLevel: cb("level"), onNewPage: async (x) => ({ ok: true, title: x }) }) });
+  try {
+    t.view.show({ level: "Projects" });
+    assert.ok(t.view.nodeScreenRect("chip:Projects/One"));
+    assert.equal(t.root.querySelector(".pxd-atlas__empty") === null, true);
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.value = "zzz";
+    t.fire(search, "input");
+    assert.equal(t.view.nodeScreenRect("chip:Projects/One"), null, "the query filters the chips out");
+    assert.equal(t.root.querySelector(".pxd-atlas__empty") === null, true, "the level has sub-pages: no `No diagrams or sub-pages yet`");
+    search.value = "";
+    t.fire(search, "input");
+    assert.ok(t.view.nodeScreenRect("chip:Projects/One"));
+    t.view.show({ level: "Projects/One" });
+    search.value = "zzz";
+    t.fire(search, "input");
+    assert.equal(t.root.querySelector(".pxd-atlas__empty") !== null, true, "a level with nothing keeps its card during a search");
+  } finally { t.restore(); }
+});

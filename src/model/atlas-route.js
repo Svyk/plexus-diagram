@@ -48,6 +48,7 @@ export function createAtlasRoute({
   let pendingBack = false; // our history.go(-depth) is in flight
   let reopen = false; // open() ran while that back was in flight: push our entry again when it lands
   let reopenLevel = null; // the level that entry gets
+  let reopenFocus = null; // the focusUid of that open
   let backGuard = null; // cancels the BACK_GUARD_MS timer
   let driftTries = 0;
   let showing = false; // the route showed the Atlas and has not hidden it since
@@ -83,6 +84,7 @@ export function createAtlasRoute({
         else history.replaceState(null, "", href());
       } catch { /* history */ }
       reopenLevel = null;
+      reopenFocus = null;
     }, BACK_GUARD_MS);
     if (typeof history.go === "function") history.go(-n);
     else history.back();
@@ -118,6 +120,7 @@ export function createAtlasRoute({
     if (pendingBack) {
       reopen = true;
       reopenLevel = lvl;
+      reopenFocus = opts?.focusUid || null;
       return;
     }
     // Our entry already (leave() hid the Atlas and its navigation did not happen): the same depth, the new level.
@@ -133,6 +136,7 @@ export function createAtlasRoute({
     if (pendingBack) {
       // A close is in flight: history is left alone; the landing popstate gives the reopened entry this level.
       reopenLevel = lvl;
+      reopenFocus = null;
       if (reopen) show({ ...hints, level: lvl });
       return;
     }
@@ -157,6 +161,7 @@ export function createAtlasRoute({
     if (pendingBack) {
       reopen = false; // the back already in flight is the close
       reopenLevel = null;
+      reopenFocus = null;
       return;
     }
     if (mine()) {
@@ -177,6 +182,8 @@ export function createAtlasRoute({
     reopen = false;
     const againLevel = reopenLevel;
     reopenLevel = null;
+    const againFocus = reopenFocus;
+    reopenFocus = null;
     const wasShowing = typeof isShowing === "function" ? Boolean(isShowing()) : showing;
     const state = event?.state;
     const tok = stateToken(state);
@@ -186,7 +193,7 @@ export function createAtlasRoute({
       if (tok !== token) history.pushState(entry(againLevel, 1), "", href());
       else history.replaceState(entry(againLevel, depthOf(state)), "", href());
       lastHash = hash();
-      show({ level: againLevel });
+      show({ level: againLevel, focusUid: againFocus });
       return { action: "show", skipNavigate: sameHash };
     }
     if (ours && tok === token) {
@@ -242,6 +249,10 @@ export function createAtlasRoute({
       return "close";
     }
     cancelCover();
+    // A close still in flight is not undone by an open before it: the landing goes to the board, not the Atlas.
+    reopen = false;
+    reopenLevel = null;
+    reopenFocus = null;
     lastTile = uid;
     const c = { uid, until: now() + coverMs, cancel: null };
     cover = c;
@@ -266,6 +277,9 @@ export function createAtlasRoute({
     if (samePage) close();
     else {
       cancelCover();
+      reopen = false;
+      reopenLevel = null;
+      reopenFocus = null;
       hide({});
     }
     try { go?.(); } catch { /* navigation */ }

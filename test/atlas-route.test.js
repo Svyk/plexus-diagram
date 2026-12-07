@@ -603,3 +603,41 @@ test("levels (host finding 1): a Back that lands on an Atlas entry while the Atl
   w.userBack();
   assert.deepEqual(w.shown.at(-1), { back: true, tileUid: null, level: null }, "a later return focuses no stale tile");
 });
+
+test("R3-C6: open, close, open, then leave for another page before the back lands: the Atlas stays closed there", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.close();
+  w.route.open({});
+  w.route.leave({ samePage: false, go: () => w.roamNavigate("#/app/g/page/B") });
+  assert.equal(w.isOpen(), false, "the landing popstate does not show the Atlas over page B");
+  assert.notEqual(w.history.state?.[ATLAS_STATE_KEY], "TOKEN-A", "page B's entry carries no Atlas state");
+  assert.equal(w.entries().filter((e) => e.state?.[ATLAS_STATE_KEY]).length <= 1, true, "no Atlas entry was pushed onto page B");
+  w.clock(BACK_GUARD_MS + 1);
+  assert.equal(w.isOpen(), false);
+  assert.notEqual(w.history.state?.[ATLAS_STATE_KEY], "TOKEN-A");
+});
+
+test("R3-C6: open, close, open, then a tile before the back lands: the board opens with no Atlas entry on it", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.close();
+  w.route.open({});
+  w.route.openTile("TILE1", { onScreen: null, willPaint: true });
+  w.route.painted("TILE1");
+  assert.equal(w.isOpen(), false, "the board's first paint ends the cover and the Atlas is gone");
+  assert.equal(w.entries().at(-1).hash, "#/app/g/page/TILE1");
+  assert.notEqual(w.history.state?.[ATLAS_STATE_KEY], "TOKEN-A", "the board's entry carries no Atlas state");
+});
+
+test("R3-C6: an open with a focusUid while a close is in flight keeps that focus when the back lands", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.close();
+  w.route.open({ focusUid: "BRD1", level: "Projects" });
+  w.shown.length = 0;
+  w.landBack();
+  assert.equal(w.isOpen(), true);
+  assert.equal(w.shown.at(-1).focusUid, "BRD1");
+  assert.equal(w.shown.at(-1).level, "Projects");
+});

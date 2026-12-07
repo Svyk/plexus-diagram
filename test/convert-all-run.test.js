@@ -249,3 +249,73 @@ test("A4: start code marks nothing enhanced after an unload and closes the dialo
   assert.match(body, /if \(stopped\) return;/);
   assert.match(src, /lifecycle\.add\(\(\) => \{\s*convertAllDialog\?\.close\(\);/);
 });
+
+test("R3-C3 dialog: focus stays on a visible control inside it through every phase", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const dlg = createConvertDialog({ doc: stub.document });
+    const [cancel, go] = Array.from(dlg.root.querySelectorAll("button"));
+    const inside = () => dlg.root.contains(stub.document.activeElement);
+    assert.ok(stub.document.activeElement === cancel, "on mount, while the plan is read");
+    dlg.setPlan({ items: items(2), writes: 21, skipped: [] });
+    assert.ok(stub.document.activeElement === go);
+    stub.dispatch(go, "click", { button: 0 });
+    assert.equal(go.style.display, "none");
+    assert.ok(stub.document.activeElement === cancel, "the hidden Convert hands focus to Stop");
+    stub.dispatch(cancel, "click", { button: 0 });
+    assert.ok(inside(), "stopping: focus stays in the dialog");
+    dlg.finish({ converted: ["d0"] });
+    assert.ok(stub.document.activeElement === cancel, "the result: Close has focus");
+    const down = stub.dispatch(dlg.root, "mousedown", { button: 0 });
+    assert.equal(down.defaultPrevented, true, "a press on the dialog's background does not take focus out of it");
+    const onButton = stub.dispatch(cancel, "mousedown", { button: 0 });
+    assert.equal(onButton.defaultPrevented, false);
+    dlg.close();
+  } finally { restore(); }
+});
+
+test("R3-C3 dialog: nothing to convert and a failure leave focus on Close", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const empty = createConvertDialog({ doc: stub.document });
+    empty.setPlan({ items: [], writes: 0, skipped: [] });
+    assert.ok(stub.document.activeElement === empty.root.querySelectorAll("button")[0]);
+    empty.close();
+    const failed = createConvertDialog({ doc: stub.document });
+    stub.document.body.focus?.();
+    stub.document.activeElement = stub.document.body;
+    failed.fail("Convert all could not start.");
+    assert.ok(stub.document.activeElement === failed.root.querySelectorAll("button")[0]);
+    failed.close();
+  } finally { restore(); }
+});
+
+test("R3-C3 dialog: Esc anywhere reaches the dialog while it is open, and its window listener goes with it", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const before = stub.listenerCount();
+    let closed = 0;
+    let behind = 0;
+    stub.window.addEventListener("keydown", () => { behind += 1; });
+    const counted = stub.listenerCount();
+    const dlg = createConvertDialog({ doc: stub.document, onClose: () => { closed += 1; } });
+    dlg.setPlan({ items: items(1), writes: 3, skipped: [] });
+    stub.dispatch(dlg.root.querySelectorAll("button")[1], "click", { button: 0 });
+    stub.document.activeElement = stub.document.body;
+    const running = stub.dispatch(stub.document.body, "keydown", { key: "Escape" });
+    assert.equal(closed, 0, "Esc is ignored while converting, as before");
+    assert.equal(running.defaultPrevented, false);
+    dlg.finish({ converted: ["d0"] });
+    stub.document.activeElement = stub.document.body;
+    const esc = stub.dispatch(stub.document.body, "keydown", { key: "Escape" });
+    assert.equal(closed, 1, "Esc on the page closes the finished dialog");
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(esc.propagationStopped, true, "the key is the dialog's: nothing behind it sees it");
+    assert.equal(behind, 1, "only the ignored Esc went on");
+    assert.equal(stub.listenerCount(), counted, "the dialog's window listener is gone");
+    assert.ok(counted > before);
+  } finally { restore(); }
+});

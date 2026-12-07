@@ -11107,6 +11107,7 @@ function buildBoardView(onFail, {
       closeOutsideMenu();
     };
     const onKey = (ev) => {
+      if (isAtlasOpen?.() === true) return;
       if (ev.key !== "Escape" || isTextEntryTarget(ev.target)) return;
       closeOutsideMenu();
     };
@@ -12472,7 +12473,11 @@ function buildBoardView(onFail, {
     return ok;
   };
   const ownsKeyboard = () => {
+    if (isAtlasOpen?.() === true) return false;
     const active = doc.activeElement;
+    // A modal dialog outside this board (Convert all) has the keys.
+    const modal = active?.closest?.('[aria-modal="true"]');
+    if (modal && !root.contains(modal)) return false;
     const activeRoot = active?.closest?.(".pxd-root");
     if (activeRoot) return activeRoot === root;
     if (pointerBoard) return pointerBoard === root;
@@ -12883,6 +12888,7 @@ function buildBoardView(onFail, {
     if (handled) { event.preventDefault(); event.stopPropagation(); }
   };
   const onKeyUp = (event) => {
+    if (isAtlasOpen?.() === true) return;
     if (typeAhead.takeUp(event)) return;
     if (swallowEnterUp && event.key === "Enter") {
       swallowEnterUp = false;
@@ -12922,6 +12928,7 @@ function buildBoardView(onFail, {
     isTextEntry: isTextEntryTarget,
     on: {
       emptyEdgeLabel: (event) => {
+        if (isAtlasOpen?.() === true) return false;
         if (!selection.edge) return false;
         const node = event?.target?.classList?.contains?.("pxd-why__label") || event?.target?.closest?.(".pxd-label--editing")
           ? (event.target.classList?.contains?.("pxd-why__label") ? event.target : event.target.closest?.(".pxd-label--editing"))

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createAtlasIndex } from "../src/model/atlas-index.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS, pushRecent, readRecent, RECENT_MAX, recentKey, willPaintEntry } from "../src/atlas-shell.js";
 import { COVER_MS } from "../src/model/atlas-route.js";
 import { NAV_CLASS } from "../src/view/atlas-tab.js";
@@ -21,7 +22,7 @@ function fakeHistory() {
   return h;
 }
 
-function setup({ flags = {}, entries = {}, settings = {}, onScreen = null } = {}) {
+function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, active = () => true } = {}) {
   const stub = createDomStub({});
   const restore = stub.install();
   const doc = stub.document;
@@ -83,6 +84,7 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null } = {}
   let moved = 0;
   let idleRun = null;
   const shell = createAtlasShell({
+    active,
     doc,
     win: stub.window,
     host: { openBlock: (uid) => { opened.push(uid); }, openPage: () => {}, openInSidebar: () => {} },
@@ -396,6 +398,52 @@ test("E3c: Enabled off removes the entry and closes an open Atlas through the ro
   } finally { t.restore(); }
 });
 
+test("R3-C5: with Enabled off, Back onto an Atlas entry leaves the Atlas closed and is an ordinary navigation", () => {
+  let on = true;
+  const t = setup({ active: () => on });
+  try {
+    t.shell.reconcile();
+    t.shell.open();
+    const atlasEntry = t.history.state;
+    assert.ok(atlasEntry, "the Atlas entry");
+    t.history.state = { roam: "page2" };
+    t.shell.popstate({ state: null });
+    assert.equal(t.shell.isOpen(), false, "navigated away");
+    on = false;
+    t.shell.deactivate();
+    t.history.state = atlasEntry;
+    const skip = t.shell.popstate({ state: atlasEntry });
+    assert.equal(t.shell.isOpen(), false, "the Atlas stays closed while turned off");
+    assert.equal(skip, false, "the feature handles it as a navigation");
+    assert.equal(t.history.state, null, "the entry is not ours any more");
+    const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+    assert.match(src, /atlasShell = createAtlasShell\(\{\n\s*active: \(\) => active\(\),/, "the feature passes Enabled to the shell");
+  } finally { t.restore(); }
+});
+
+test("R3-C5: turning off cancels a queued prewarm; prewarm, the idle schedule and open do nothing while off", () => {
+  let on = true;
+  const t = setup({ active: () => on });
+  try {
+    t.shell.reconcile();
+    t.shell.boardMounted("b1");
+    assert.equal(t.idlePending(), true, "the idle prewarm is queued");
+    on = false;
+    t.shell.deactivate();
+    assert.equal(t.idlePending(), false, "deactivate cancels it");
+    t.shell.reconcile();
+    t.shell.boardMounted("b2");
+    assert.equal(t.idlePending(), false, "nothing is scheduled while off");
+    t.shell.prewarm();
+    t.shell.open();
+    assert.deepEqual(t.made, { index: 0, actions: 0, view: 0 }, "nothing is built and nothing is read");
+    assert.equal(t.history.pushes, 0);
+    on = true;
+    t.shell.boardMounted("b3");
+    assert.equal(t.idlePending(), true, "on again, the next board arms it");
+  } finally { t.restore(); }
+});
+
 const pressed = (t) => {
   const top = t.doc.querySelector(`.${TOPBAR_CLASS}`);
   const nav = t.doc.querySelector(`.${NAV_CLASS}`);
@@ -479,7 +527,7 @@ test("feature wiring: an inactive overlay removes both entries", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
   assert.match(src, /if \(active\(\)\) atlasShell\?\.reconcile\(\);\n\s*else atlasShell\?\.removeEntries\(\);/);
   const shellSrc = readFileSync(new URL("../src/atlas-shell.js", import.meta.url), "utf8");
-  assert.match(shellSrc, /function deactivate\(\) \{\n\s*close\(\);\n\s*removeEntries\(\);\n\s*\}/, "deactivate and the inactive reconcile share one removal");
+  assert.match(shellSrc, /function deactivate\(\) \{\n\s*close\(\);\n\s*removeEntries\(\);\n/, "deactivate and the inactive reconcile share one removal");
 });
 
 test("F2a: Enabled off removes the sidebar entry and the top bar button and closes an open Atlas; Enabled on brings back each entry whose own setting is on", () => {
@@ -702,7 +750,7 @@ test("unit C: onNewPage answers { ok, title, existed, reason }: one write for a 
 });
 
 test("unit C: onOpenPageTitle opens the page as openPage does, or the right sidebar; a missing page is made first", async () => {
-  const t = levelWire({ pages: { "Projects/Alpha": "alphaPg1" } });
+  const t = levelWire({ pages: { "Projects/Alpha": "alphaPg1" }, names: { "Ideas/Later": false } });
   try {
     t.shell.open();
     t.view().onLevel("Projects", {});
@@ -723,6 +771,27 @@ test("unit C: onOpenPageTitle opens the page as openPage does, or the right side
     assert.equal(s.shell.isOpen(), false);
     assert.equal(s.shell.route.mine(), false);
   } finally { s.restore(); }
+});
+
+test("R3-S1: Open page on a page the name tree has, but that is gone, writes nothing and says so; the next click makes it", async () => {
+  const t = levelWire({ names: { "Projects/Alpha": true } });
+  try {
+    t.shell.open();
+    await t.view().onOpenPageTitle("Projects/Alpha", {});
+    assert.deepEqual(kinds(t.calls, "ensurePage"), [], "a deleted page is not made again behind the user's back");
+    assert.deepEqual(kinds(t.calls, "noteKnown"), [["noteKnown", "Projects/Alpha", false]], "the label turns to Create & open page");
+    assert.deepEqual(kinds(t.calls, "toast"), [["toast", "This page was deleted or renamed"]]);
+    assert.equal(t.shell.isOpen(), true);
+    await t.view().onOpenPageTitle("Projects/Alpha", {});
+    assert.deepEqual(kinds(t.calls, "ensurePage"), [["ensurePage", "Projects/Alpha"]], "the Create click makes it");
+  } finally { t.restore(); }
+  const u = levelWire({});
+  try {
+    u.shell.open();
+    await u.view().onOpenPageTitle("Ideas/Unknown", {});
+    assert.deepEqual(kinds(u.calls, "ensurePage"), [], "the tree does not know: nothing is written");
+    assert.deepEqual(kinds(u.calls, "noteKnown"), [["noteKnown", "Ideas/Unknown", false]]);
+  } finally { u.restore(); }
 });
 
 test("R9: Open page in the sidebar on a page the name tree still marks missing tells the tree it exists", async () => {
@@ -771,6 +840,19 @@ test("unit C: New diagram passes the level's page to createBoard and notes a pag
     await t.view().onNew({ pageTitle: "Ideas/Later" });
     assert.deepEqual(t.boards, [{ pageTitle: null }, { pageTitle: "Projects/Alpha" }, { pageTitle: "Ideas/Later" }]);
     assert.deepEqual(kinds(t.calls, "noteCreated"), [["noteCreated", "Ideas/Later"]], "only the namespace that had no page");
+  } finally { t.restore(); }
+});
+
+test("R3-S2: a second New diagram while the first is still making its board is ignored", async () => {
+  const t = levelWire({});
+  try {
+    t.shell.open();
+    const first = t.view().onNew({ pageTitle: null });
+    const second = t.view().onNew({ pageTitle: null });
+    await Promise.all([first, second]);
+    assert.deepEqual(t.boards, [{ pageTitle: null }], "one board for a double-click");
+    await t.view().onNew({ pageTitle: null });
+    assert.equal(t.boards.length, 2, "a later click makes the next one");
   } finally { t.restore(); }
 });
 
@@ -857,8 +939,9 @@ function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotio
     graph: () => "G",
     flags: () => flags,
     hashUid: () => hash,
-    factories: { index: (opts) => createAtlasIndex({ ...opts, timers }) },
+    factories: { index: (opts) => createAtlasIndex({ ...opts, timers }), view: (args) => { viewArgs = args; return createAtlasView(args); } },
   });
+  let viewArgs = null;
   history.listen((ev) => shell.popstate(ev));
   const settle = async () => {
     for (let i = 0; i < 6; i += 1) {
@@ -868,7 +951,7 @@ function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotio
       await Promise.resolve();
     }
   };
-  return { stub, restore, doc, shell, timers, calls, settle, history };
+  return { stub, restore, doc, shell, timers, calls, settle, history, viewArgs: () => viewArgs };
 }
 
 test("unit C (host finding 2): a level is showing, the names load, and its empty sub-pages appear with no membership change", async () => {
@@ -921,6 +1004,42 @@ test("unit C: Go to <page> on a page with no diagram enters a level that shows O
     const openBtn = t.doc.querySelector(".pxd-atlas__open-page");
     assert.equal(openBtn.style.display, "");
     assert.equal(openBtn.textContent, "Open page");
+  } finally { t.shell.dispose(); t.restore(); }
+});
+
+test("R3-C4: All diagrams from a board the cold index does not know yet opens that board's page level after the first read", async () => {
+  const boards = [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha"), boardRow("betaBrd01", "betaPg001", "Projects/Beta")];
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha", "Projects/Beta"], boards });
+  try {
+    t.shell.open({ focusUid: "alphaBrd1" });
+    const view = t.shell.view();
+    assert.equal(view.level(), null, "the click opens at once, at the root");
+    await t.settle();
+    await t.settle();
+    const want = view.levelOf("alphaBrd1");
+    assert.ok(want, "after the read the board's tile is inside its page's stack");
+    assert.equal(view.level(), want, "the Atlas moved to that level");
+    assert.equal(t.shell.route.level(), want);
+    assert.equal(t.shell.route.depth(), 1, "the entry was replaced in place");
+    assert.equal(t.history.states().filter((s) => s?.pxdAtlas).length, 1);
+    assert.match(String(view.stats().focusId), /alphaBrd1/, "the tile is focused");
+  } finally { t.shell.dispose(); t.restore(); }
+});
+
+test("R3-C4: a level asked for before the first read wins; the remembered board does not move the Atlas", async () => {
+  const boards = [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha"), boardRow("betaBrd01", "betaPg001", "Projects/Beta")];
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha", "Projects/Beta"], boards });
+  try {
+    t.shell.open({ focusUid: "alphaBrd1" });
+    t.viewArgs().onLevel("Projects/Beta");
+    await t.settle();
+    await t.settle();
+    assert.equal(t.shell.view().level(), "Projects/Beta");
+    assert.equal(t.shell.route.level(), "Projects/Beta");
+    assert.equal(t.shell.route.depth(), 2);
+    t.shell.close();
+    await t.settle();
+    assert.equal(t.shell.isOpen(), false);
   } finally { t.shell.dispose(); t.restore(); }
 });
 

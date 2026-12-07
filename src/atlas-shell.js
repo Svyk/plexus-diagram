@@ -2,7 +2,7 @@
 // rules and the recent list live here from load; the index, the actions and the view come from the lazy piece and are
 // made on the first prewarm, hover or open, never at load. Everything the controller needs from the feature is passed
 // in, so src/feature.js only wires it.
-import { createAtlasRoute } from "./model/atlas-route.js";
+import { ATLAS_STATE_KEY, createAtlasRoute } from "./model/atlas-route.js";
 import { createAtlasTab } from "./view/atlas-tab.js";
 import { createTopbarButton } from "./view/topbar-button.js";
 import { fullscreenInsets } from "./view/fullscreen.js";
@@ -57,6 +57,7 @@ export function atlasMountOf(doc) {
 }
 
 export function createAtlasShell({
+  active = () => true, // the extension is on (Enabled): nothing opens, prewarms or reads while it is off
   doc = globalThis.document,
   win = globalThis.window,
   host,
@@ -88,6 +89,9 @@ export function createAtlasShell({
   const flagsNow = () => {
     try { return flags() || {}; } catch { return {}; }
   };
+  const isActive = () => {
+    try { return active() !== false; } catch { return false; }
+  };
 
   let index = null;
   let actions = null;
@@ -97,6 +101,14 @@ export function createAtlasShell({
   let wantPrewarm = false;
   let prewarmCancel = null;
   let forced = null; // { uid, expiresAt }
+  // A board's All diagrams on a cold or stale index: the board the root was opened for, tried again once on the next
+  // membership change (levels section 5). Dropped by anything else that goes through the shell, and when the Atlas hides.
+  let pendingFocus = null; // { focusUid, off }
+  const dropPendingFocus = () => {
+    const p = pendingFocus;
+    pendingFocus = null;
+    try { p?.off?.(); } catch { /* index gone */ }
+  };
   const seen = new Set();
   const revealTimers = new Set();
   const checkTimers = new Set();
@@ -173,7 +185,7 @@ export function createAtlasShell({
       currentPage,
       onConvert: convert,
       onCopyRef: copyRef,
-      onClose: () => route.close(),
+      onClose: () => { dropPendingFocus(); route.close(); },
     });
     return view;
   }
@@ -201,6 +213,7 @@ export function createAtlasShell({
       markOpen(true);
     },
     hide: ({ fade = false } = {}) => {
+      dropPendingFocus();
       if (view?.isOpen?.()) view.hide({ fade });
       markOpen(false);
     },
@@ -213,6 +226,7 @@ export function createAtlasShell({
   });
 
   function openTileUid(uid) {
+    dropPendingFocus();
     const entry = index?.get?.(uid) || null;
     route.openTile(uid, {
       onScreen: onScreenUid(),
@@ -239,6 +253,7 @@ export function createAtlasShell({
   }
 
   function goToBlock(uid) {
+    dropPendingFocus();
     const entry = index?.get?.(uid) || null;
     const pageUid = entry?.pageUid || null;
     const samePage = Boolean(pageUid) && pageUid === hashUid();
@@ -256,6 +271,7 @@ export function createAtlasShell({
   }
 
   function openPage(pageUid) {
+    dropPendingFocus();
     const samePage = Boolean(pageUid) && pageUid === hashUid();
     route.leave({ samePage, go: samePage ? null : () => { void Promise.resolve(host.openPage?.(pageUid)).catch(() => {}); } });
   }
@@ -270,18 +286,25 @@ export function createAtlasShell({
 
   // New diagram (levels section 7): at the root today's daily page; in a level the level's page, made first when it is
   // a namespace with no page (the feature's createBoard calls ensurePage; the shell tells the index it made it).
+  // A call while an earlier one is still awaiting createBoard is ignored (a double-click makes one board).
+  let creating = false;
   async function newDiagram({ pageTitle = null } = {}) {
+    if (creating) return;
     const title = asLevel(pageTitle);
     const made = title ? !pageKnown(title) : false;
     let uid = null;
+    creating = true;
     try { uid = await createBoard({ pageTitle: title }); } catch (error) {
       if (view?.isOpen?.()) view.toast({ message: "Could not create the board", ms: 3000 });
       console.warn("[plexus-diagram] New diagram failed", error);
       return;
+    } finally {
+      creating = false;
     }
     if (!uid) return;
     if (made) { try { index?.noteCreated?.(title); } catch { /* index */ } }
     index?.touchAll?.();
+    dropPendingFocus();
     route.openTile(uid, { onScreen: null, willPaint: true });
   }
 
@@ -289,6 +312,7 @@ export function createAtlasShell({
   // level whose title the name tree does not know yet is checked with one pull in the next task, never in the click.
   function onLevel(level, hints = {}) {
     if (disposed) return;
+    dropPendingFocus();
     const lvl = asLevel(level);
     route.setLevel(lvl, { fromId: hints?.fromId ?? null });
     if (!lvl || namesHas(lvl) !== null) return;
@@ -334,6 +358,13 @@ export function createAtlasShell({
     try { uid = host.pageUid?.(name) || null; } catch { uid = null; }
     const found = Boolean(uid);
     if (!uid) {
+      // Made only when the name tree says it does not exist (the Create & open page label). A page the tree still has,
+      // or does not know, was deleted or renamed: nothing is written, and the next click shows Create.
+      if (namesHas(name) !== false) {
+        try { index?.noteKnown?.(name, false); } catch { /* index */ }
+        if (view?.isOpen?.()) view.toast({ message: "This page was deleted or renamed", ms: 3000 });
+        return;
+      }
       try { uid = (await host.ensurePage?.(name)) || null; } catch (error) {
         console.warn("[plexus-diagram] Create page failed", name, error);
         uid = null;
@@ -398,7 +429,7 @@ export function createAtlasShell({
   }
 
   function prewarm() {
-    if (disposed || prewarmed) return;
+    if (disposed || prewarmed || !isActive()) return;
     if (flagsNow().atlasPrewarm === false) return;
     prewarmed = true;
     wantPrewarm = false;
@@ -408,7 +439,7 @@ export function createAtlasShell({
   }
 
   function schedulePrewarm() {
-    if (prewarmed || prewarmCancel || disposed) return;
+    if (prewarmed || prewarmCancel || disposed || !isActive()) return;
     if (flagsNow().atlasPrewarm === false) return;
     if (doc.hidden || doc.visibilityState === "hidden") return; // reconcile() asks again
     wantPrewarm = false;
@@ -444,15 +475,36 @@ export function createAtlasShell({
   // Levels section 5: a board's All diagrams button opens where that board's tile shows (its focusUid); the sidebar
   // entry, the top bar button and the command open the root, the board on screen focused when its tile is there.
   function open({ focusUid = null } = {}) {
-    if (disposed) return;
+    if (disposed || !isActive()) return;
+    dropPendingFocus();
     let level = null;
     if (focusUid && build()) {
       try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
     }
     route.open({ focusUid: focusUid || onScreenUid() || null, level });
+    let unknown = false;
+    try { unknown = Boolean(focusUid) && !index?.get?.(focusUid); } catch { unknown = false; }
+    if (unknown && !level && view?.isOpen?.()) armPendingFocus(focusUid);
+  }
+
+  // One try on the first membership change: still open at the root at depth 1, the level is resolved again and, when it
+  // is a page, the entry is replaced in place with it. No read is added: the index's own read brings the change.
+  function armPendingFocus(focusUid) {
+    if (typeof index?.subscribe !== "function") return;
+    const p = { focusUid, off: null };
+    pendingFocus = p;
+    p.off = index.subscribe((change) => {
+      if (pendingFocus !== p || !change?.membership) return;
+      dropPendingFocus();
+      if (disposed || !view?.isOpen?.() || !route.mine() || route.level() !== null || route.depth() !== 1) return;
+      let level = null;
+      try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
+      if (level) route.open({ focusUid, level });
+    });
   }
 
   function close() {
+    dropPendingFocus();
     if (view?.isOpen?.() || route.mine()) route.close();
   }
 
@@ -471,6 +523,8 @@ export function createAtlasShell({
   function deactivate() {
     close();
     removeEntries();
+    wantPrewarm = false;
+    if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
   }
 
   return {
@@ -493,7 +547,15 @@ export function createAtlasShell({
     isOpen: () => Boolean(view?.isOpen?.()),
     load: () => route.load(),
     // Step 3 and step 10: true when the feature's onNavigate() should be skipped.
-    popstate: (event) => route.popstate(event).skipNavigate === true,
+    // Turned off, an Atlas entry Back lands on is not ours: it is cleared and the event is an ordinary navigation.
+    popstate(event) {
+      const state = event?.state;
+      if (!isActive() && state && typeof state === "object" && state[ATLAS_STATE_KEY] === route.token) {
+        try { history?.replaceState?.(null, "", win?.location?.href ?? ""); } catch { /* history */ }
+        return route.popstate({ ...event, state: null }).skipNavigate === true;
+      }
+      return route.popstate(event).skipNavigate === true;
+    },
     hashchange: () => route.hashchange(),
     // A board mounted (main, full screen or sidebar). The first one arms the idle prewarm.
     boardMounted(uid) {
@@ -526,6 +588,7 @@ export function createAtlasShell({
     dispose() {
       if (disposed) return;
       disposed = true;
+      dropPendingFocus();
       if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
       for (const cancel of revealTimers) cancel();
       revealTimers.clear();

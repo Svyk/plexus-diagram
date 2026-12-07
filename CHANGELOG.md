@@ -2,7 +2,7 @@
 
 ## 3.54.0 — 2026-12-07
 
-Editing and moving around boards, after a study of how Heptabase does both, with each idea reworked for Roam. Cards make room as they grow, fit their text, and keep a height you set; a board finder opens from a hover; Back walks the boards you opened in place.
+Editing and moving around boards, after a study of how Heptabase does both, with each idea reworked for Roam. Cards make room as they grow, fit their text, and keep a height you set; a board finder opens from a hover; a block on several boards lets you pick one.
 
 - **A growing card makes room.** When a card grows at the end of an edit, the cards it would cover glide down or right, never up or left. A column moves as one, so edges that lined up stay lined up, and pinned cards are left alone. One Undo puts the growth and every move back. Pushing no longer depends on Auto-fit sections.
 - **Cards fit their text.** A card you have not sized by hand grows or shrinks to its text when you finish an edit, and only if you changed something; closing a card without typing writes nothing. Cards on boards made before this release grow but never shrink. Fit height and Reset size make a card automatic again.
@@ -15,7 +15,6 @@ Editing and moving around boards, after a study of how Heptabase does both, with
 - **Arrow labels in place.** Double-click an arrow to edit its label right on the arrow, in a pill that stays readable at any zoom. Enter saves, Esc puts it back. Boards that ask why on new connections still open the why note.
 - **Drag preview from the Add panel.** Dragging a row shows the card you will get, at its real size, where it will land, and the section it will join lights up.
 - **Rename the board you are in.** Double-click its crumb, or click the pencil, to rename it in place. One Undo restores the name.
-- **Back and Forward through nested boards.** The browser's Back and Forward and the mouse back button now step through boards you opened in place, each with its camera, before leaving the page.
 - **Popups keep their keys.** While a Plexus popup has the focus, keys never act on the board or the map behind it.
 
 ## 3.53.0 — 2026-12-07

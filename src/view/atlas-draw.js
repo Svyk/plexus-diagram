@@ -3,7 +3,7 @@
 // reads nothing from Roam and nothing from layout: it gets the layout, the camera and the index's entries.
 import { drawBoardPreview } from "./board-preview-canvas.js";
 import {
-  CAPTION_H, HEADER_H, LOD_FEW_PX, LOD_FEW_RECTS, LOD_FULL_PX, LOD_PLAIN_PX, LOD_TINT_PX, PAD, REGION_HEADER_H, THUMB_H, TILE_W,
+  CAPTION_H, HEADER_H, LOD_FEW_PX, LOD_FEW_RECTS, LOD_FULL_PX, LOD_PLAIN_PX, LOD_TINT_PX, PAD, REGION_HEADER_H, STACK_W, THUMB_H, TILE_W,
   countsLine, dayLabel, displayName, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -158,7 +158,7 @@ function drawHeader(ctx, n, s, r, role, out) {
   // The header band holds the name: tiles start below it. A name taller than its band can reach into the tiles.
   if (cramped) for (const t of out.tileRects) if (overlaps(plate, t)) return omit();
   out.labels.push(plate);
-  if (fit.clipped || n.fullTitle) out.clipped.set(n.id, full);
+  if (fit.clipped || full !== text) out.clipped.set(n.id, full);
   if (cramped && role !== "region" && role !== "recent") {
     // Far out the band is thinner than the name: a plate keeps it readable over the container's own fill.
     ctx.fillStyle = s.colors.chrome;
@@ -348,10 +348,208 @@ function drawCaption(ctx, n, s, r, cap, zoom, entry, out) {
   }
 }
 
+// ---------------------------------------------------------------- stacks and chips (spec-plexus-levels.md section 4)
+
+const SHEET_PX = 4;
+const STACK_HEAD = 28;
+const STACK_FOOT = 26;
+
+const dashed = (ctx, on) => ctx.setLineDash?.(on ? [4, 3] : []);
+
+// A page glyph: a sheet with a folded corner, stroked.
+function pageGlyph(ctx, x, y, h, color, dash) {
+  const w = h * 0.78;
+  const f = h * 0.28;
+  ctx.save();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = color;
+  dashed(ctx, dash);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w - f, y);
+  ctx.lineTo(x + w, y + f);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x, y);
+  ctx.moveTo(x + w - f, y);
+  ctx.lineTo(x + w - f, y + f);
+  ctx.lineTo(x + w, y + f);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// The cells of a stack's mosaic: one sample fills the box, two sit side by side, three or four make 2 by 2.
+function mosaicCells(box, count, gap) {
+  if (count <= 1) return [box];
+  const hw = (box.w - gap) / 2;
+  if (count === 2) return [{ x: box.x, y: box.y, w: hw, h: box.h }, { x: box.x + hw + gap, y: box.y, w: hw, h: box.h }];
+  const hh = (box.h - gap) / 2;
+  const out = [];
+  for (let i = 0; i < 4; i += 1) out.push({ x: box.x + (i % 2) * (hw + gap), y: box.y + Math.floor(i / 2) * (hh + gap), w: hw, h: hh });
+  return out;
+}
+
+export function stackLine(n) {
+  if (!n.diagrams) return n.role === "namespace" ? "Namespace · no page yet" : "No diagrams yet";
+  const parts = [`${n.diagrams} ${n.diagrams === 1 ? "diagram" : "diagrams"}`];
+  if (n.subPages > 0) parts.push(`${n.subPages} ${n.subPages === 1 ? "sub-page" : "sub-pages"}`);
+  return parts.join(" · ");
+}
+
+function drawStack(ctx, n, s, rect, out) {
+  const { colors, cam } = s;
+  const r = screenRect(rect, cam);
+  const sw = r.w;
+  if (sw < 2) return;
+  const zoom = sw / STACK_W;
+  const focused = s.focusId === n.id || s.markId === n.id;
+  const dimmed = Boolean(s.matches) && !s.hits?.has(n.id);
+  const hover = s.hoverId === n.id;
+  const space = n.role === "namespace";
+  ctx.save();
+  if (dimmed) ctx.globalAlpha = 0.22;
+  if (sw < LOD_TINT_PX) {
+    ctx.fillStyle = n.diagrams ? colors.accentSoft : colors.border;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.restore();
+    if (focused) ring(ctx, r, colors.accent, 2);
+    return;
+  }
+  const plain = sw < LOD_PLAIN_PX;
+  const radius = clamp(8 * zoom, 2, 8);
+  const sheet = Math.max(1.5, SHEET_PX * Math.min(1, zoom));
+  const card = (x, y, edge) => {
+    if (plain) {
+      ctx.fillStyle = colors.card;
+      ctx.fillRect(x, y, r.w, r.h);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = edge;
+      dashed(ctx, space);
+      ctx.strokeRect(x + 0.5, y + 0.5, r.w - 1, r.h - 1);
+      dashed(ctx, false);
+      return;
+    }
+    rr(ctx, x + 0.5, y + 0.5, r.w - 1, r.h - 1, radius);
+    ctx.fillStyle = colors.card;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = edge;
+    dashed(ctx, space);
+    ctx.stroke();
+    dashed(ctx, false);
+  };
+  // Two sheet edges behind the card, up and to the right.
+  card(r.x + 2 * sheet, r.y - 2 * sheet, colors.border);
+  card(r.x + sheet, r.y - sheet, colors.border);
+  card(r.x, r.y, hover ? colors.accent : space ? colors.strong : colors.border);
+  const head = STACK_HEAD * zoom;
+  const foot = STACK_FOOT * zoom;
+  const inset = 6 * zoom;
+  const box = { x: r.x + inset, y: r.y + head, w: r.w - 2 * inset, h: Math.max(0, r.h - head - foot) };
+  out.thumbRects.push({ ...box });
+  ctx.fillStyle = THUMB_FILL;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  const samples = Array.isArray(n.samples) ? n.samples.slice(0, 4) : [];
+  if (samples.length && box.h > 4) {
+    const cells = mosaicCells(box, samples.length, Math.max(1, 3 * zoom));
+    samples.forEach((uid, i) => {
+      const mini = s.entryOf(uid)?.mini;
+      const cell = cells[i];
+      if (!mini || mini.empty || !mini.rects?.length || !cell) return;
+      s.stats.thumbs += 1;
+      drawBoardPreview(ctx, cell.w < LOD_FEW_PX ? fewRects(mini) : mini, cell, s.theme, { plain: true, titles: false, edges: false });
+    });
+  } else if (box.h > 12) {
+    const gh = Math.min(box.h * 0.5, 40 * zoom);
+    pageGlyph(ctx, box.x + box.w / 2 - gh * 0.39, box.y + box.h / 2 - gh / 2, gh, colors.muted, space);
+  }
+  if (sw >= 72) {
+    const font = clamp(13 * zoom, 9, 13);
+    const pad = clamp(8 * zoom, 4, 8);
+    const gh = Math.min(head * 0.62, 15);
+    const cy = r.y + head / 2 + 1;
+    pageGlyph(ctx, r.x + pad, cy - gh / 2, gh, space ? colors.muted : colors.accent, space);
+    const tx = r.x + pad + gh + 6;
+    ctx.font = `600 ${font.toFixed(1)}px ${colors.font}`;
+    ctx.textBaseline = "middle";
+    const fit = fitLabel(ctx, n.title || "", r.x + r.w - pad - tx - (s.hits?.get(n.id) ? 28 : 0));
+    ctx.fillStyle = colors.text;
+    if (fit.text) ctx.fillText(fit.text, tx, cy);
+    const full = n.fullTitle || n.title || "";
+    if (fit.clipped || full !== n.title || space) out.clipped.set(n.id, space ? `${full}\nNamespace · no page yet` : full);
+    out.captions.push({ x: r.x, y: cy - font / 2 - 2, w: r.w, h: font + 4 });
+    if (sw >= LOD_FEW_PX) {
+      ctx.font = `500 ${(font - 1.5).toFixed(1)}px ${colors.font}`;
+      ctx.fillStyle = colors.muted;
+      const line = fitLabel(ctx, stackLine(n), r.w - 2 * pad);
+      if (line.text) ctx.fillText(line.text, r.x + pad, r.y + r.h - foot / 2);
+    }
+    const count = s.hits?.get(n.id);
+    if (count) badge(ctx, s, String(count), r.x + r.w - pad, cy);
+  }
+  ctx.restore();
+  if (focused) ring(ctx, r, colors.accent, 2);
+}
+
+// A small pill with a number, right-aligned at (x, cy): how many diagrams below a stack match the search.
+function badge(ctx, s, text, x, cy) {
+  const { colors } = s;
+  ctx.font = `700 11px ${colors.font}`;
+  const w = ctx.measureText(text).width + 10;
+  rr(ctx, x - w, cy - 8, w, 16, 8);
+  ctx.fillStyle = colors.accent;
+  ctx.fill();
+  ctx.fillStyle = colors.card;
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x - w + 5, cy);
+}
+
+function drawChip(ctx, n, s, rect, out) {
+  const { colors, cam } = s;
+  const r = screenRect(rect, cam);
+  if (r.w < 2) return;
+  const focused = s.focusId === n.id || s.markId === n.id;
+  const more = n.role === "more";
+  const dimmed = Boolean(s.matches) && !more && !s.hits?.has(n.id);
+  const space = n.role === "namespace";
+  ctx.save();
+  if (dimmed) ctx.globalAlpha = 0.22;
+  if (r.w < LOD_TINT_PX || r.h < 6) {
+    ctx.fillStyle = colors.border;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.restore();
+    if (focused) ring(ctx, r, colors.accent, 2);
+    return;
+  }
+  rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, r.h / 2);
+  ctx.fillStyle = more ? THUMB_FILL : colors.card;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = s.hoverId === n.id ? colors.accent : space ? colors.strong : colors.border;
+  dashed(ctx, space);
+  ctx.stroke();
+  dashed(ctx, false);
+  const font = clamp(12 * (r.h / 28), 9, 12);
+  if (r.h >= 12 && r.w >= 40) {
+    const pad = clamp(12 * (r.h / 28), 4, 12);
+    ctx.font = `${more ? 600 : 500} ${font.toFixed(1)}px ${colors.font}`;
+    ctx.textBaseline = "middle";
+    const fit = fitLabel(ctx, n.title || "", r.w - 2 * pad);
+    ctx.fillStyle = more ? colors.accent : colors.text;
+    if (fit.text) ctx.fillText(fit.text, r.x + pad, r.y + r.h / 2);
+    const full = n.fullTitle || n.title || "";
+    if (!more && (fit.clipped || full !== n.title || space)) out.clipped.set(n.id, space ? `${full}\nNamespace · no page yet` : full);
+    out.captions.push({ x: r.x, y: r.y, w: r.w, h: r.h });
+  } else if (!more) out.clipped.set(n.id, n.fullTitle || n.title || "");
+  ctx.restore();
+  if (focused) ring(ctx, r, colors.accent, 2);
+}
+
 // ---------------------------------------------------------------- frame
 
 // One frame. `s` carries: size {w,h}, dpr, cam {tx,ty,zoom}, layout, rectOf(node), entryOf(uid), nameOf(uid),
-// theme (board preview theme), colors, focusId, markId, hoverId, hoverPart, matches (Set|null),
+// theme (board preview theme), colors, focusId, markId, hoverId, hoverPart, matches (Set|null), hits (Map of
+// matching stack and chip ids to the number of diagrams below that match, 0 for a match by name),
 // drag ({ nodeId, ghost: {x,y,w,h}, target, ok, label, px, py } | null).
 export function drawAtlas(ctx, s) {
   const t0 = s.now?.() ?? 0;
@@ -367,14 +565,16 @@ export function drawAtlas(ctx, s) {
   // During a slide the drawn rects differ from the layout's; widen the cull box so nothing pops.
   const margin = s.sliding ? Math.max(view.w, view.h) : 0;
   const nodes = s.layout ? visibleNodes(s.layout, { x: view.x - margin, y: view.y - margin, w: view.w + 2 * margin, h: view.h + 2 * margin }) : [];
-  // Tile rects first: a container name is drawn only where it covers no tile.
-  for (const n of nodes) if (n.type === "tile") out.tileRects.push(screenRect(s.rectOf ? s.rectOf(n) : n.rect, cam));
+  // Tile, stack and chip rects first: a container name is drawn only where it covers none of them.
+  for (const n of nodes) if (n.type !== "container") out.tileRects.push(screenRect(s.rectOf ? s.rectOf(n) : n.rect, cam));
   for (const n of nodes) {
     const rect = s.rectOf ? s.rectOf(n) : n.rect;
     if (n.type === "container") drawContainer(ctx, n, s, rect, out);
     else {
       out.visible.push(n);
-      drawTile(ctx, n, s, rect, out);
+      if (n.type === "stack") drawStack(ctx, n, s, rect, out);
+      else if (n.type === "chip") drawChip(ctx, n, s, rect, out);
+      else drawTile(ctx, n, s, rect, out);
     }
   }
   const d = s.drag;

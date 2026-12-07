@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
-import { createAtlasView } from "../src/view/atlas-view.js";
+import { checkSubPageName, createAtlasView, pageMenuItems } from "../src/view/atlas-view.js";
 import { drawBoardPreview } from "../src/view/board-preview-canvas.js";
-import { LOD_FEW_PX, LOD_FULL_PX, LOD_TINT_PX, TILE_W } from "../src/model/atlas-layout.js";
+import { CHIP_MAX, LOD_FEW_PX, LOD_FULL_PX, LOD_TINT_PX, TILE_W, splitTitle } from "../src/model/atlas-layout.js";
 
 const MINI = {
   count: 3, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 },
@@ -18,10 +18,12 @@ const MINI = {
 
 const INSETS = { top: 40, right: 0, bottom: 0, left: 200 };
 
-function makeIndex(list) {
+function makeIndex(list, { names = null, created = null } = {}) {
   const calls = [];
   let fn = null;
   return {
+    ...(names ? { names: () => names } : {}),
+    ...(created ? { created: () => created } : {}),
     calls,
     list,
     entries: () => list,
@@ -39,7 +41,7 @@ function entry(uid, extra = {}) {
   return { uid, title: `Name ${uid}`, kind: "plexus", pageUid: "pg", pageTitle: "Page", orderPath: [0], mini: MINI, miniState: "full", cards: 3, boards: 0, parent: null, ...extra };
 }
 
-function setup({ list = null, recent = [], actions = null, flags = { atlasMotion: false }, insets = INSETS, width = 1400, height = 900, settings = null } = {}) {
+function setup({ list = null, recent = [], actions = null, flags = { atlasMotion: false }, insets = INSETS, width = 1400, height = 900, settings = null, names = null, created = null, opts = {} } = {}) {
   const stub = createDomStub({ width, height });
   const restore = stub.install();
   const doc = stub.document;
@@ -47,7 +49,7 @@ function setup({ list = null, recent = [], actions = null, flags = { atlasMotion
   const mount = doc.createElement("div");
   mount.className = "app";
   doc.body.append(mount);
-  const index = makeIndex(list || [entry("a"), entry("b", { orderPath: [1] }), entry("c", { orderPath: [2], pageUid: "pg2", pageTitle: "Second" })]);
+  const index = makeIndex(list || [entry("a"), entry("b", { orderPath: [1] }), entry("c", { orderPath: [2], pageUid: "pg2", pageTitle: "Second" })], { names, created });
   const log = [];
   const cb = (name) => (...args) => log.push([name, ...args]);
   let watchStops = 0;
@@ -64,6 +66,7 @@ function setup({ list = null, recent = [], actions = null, flags = { atlasMotion
     flags,
     onOpen: cb("open"), onOpenSidebar: cb("sidebar"), onGoTo: cb("goto"), onOpenPage: cb("page"), onNew: cb("new"),
     onConvert: cb("convert"), onCopyRef: cb("copyref"), onClose: cb("close"),
+    ...(typeof opts === "function" ? opts(cb) : opts),
   });
   const root = mount.querySelector(".pxd-atlas");
   const canvas = root.querySelector(".pxd-atlas__canvas");
@@ -98,7 +101,7 @@ test("the overlay is built once, hidden, with a canvas and a small toolbar; noth
     assert.equal(t.root.style.display, "none");
     assert.ok(t.root.classList.contains("pxd-atlas") && t.root.classList.contains("pxd-tokens"));
     assert.equal(t.root.querySelectorAll("canvas").length, 1);
-    assert.ok(t.root.querySelectorAll("*").length <= 20, `${t.root.querySelectorAll("*").length} nodes`);
+    assert.ok(t.root.querySelectorAll("*").length <= 22, `${t.root.querySelectorAll("*").length} nodes`);
     assert.equal(t.stub.listenerCount(), 0);
     assert.equal(t.stub.frames.length, 0);
     assert.equal(t.stub.timers.size, 0);
@@ -223,7 +226,7 @@ test("an entry with no thumbnail yet draws its frame and caption; a native board
   } finally { t.restore(); }
 });
 
-test("click opens, Cmd/Shift-click opens in the sidebar, Alt-click goes to the block, page header opens the page", () => {
+test("click opens, Cmd/Shift-click opens in the sidebar, Alt-click goes to the block; a page header enters its level, Alt opens the page", () => {
   const t = setup();
   try {
     t.view.show({});
@@ -236,9 +239,12 @@ test("click opens, Cmd/Shift-click opens in the sidebar, Alt-click goes to the b
     t.fire(t.canvas, "pointerdown", { ...t.at(r), altKey: true });
     t.fire(t.canvas, "pointerup", { ...t.at(r), altKey: true });
     const page = t.view.containerScreenRect("page:pg");
+    t.fire(t.canvas, "pointerdown", { ...t.at(page, 0.5, 0.02), altKey: true });
+    t.fire(t.canvas, "pointerup", { ...t.at(page, 0.5, 0.02), altKey: true });
+    assert.deepEqual(t.log.filter((l) => l[0] !== "watch"), [["open", "a"], ["sidebar", "a"], ["goto", "a"], ["page", "pg"]]);
     t.fire(t.canvas, "pointerdown", t.at(page, 0.5, 0.02));
     t.fire(t.canvas, "pointerup", t.at(page, 0.5, 0.02));
-    assert.deepEqual(t.log.filter((l) => l[0] !== "watch"), [["open", "a"], ["sidebar", "a"], ["goto", "a"], ["page", "pg"]]);
+    assert.equal(t.view.level(), "Page", "a 3.52.0 shell (no onLevel): the view enters the level itself");
   } finally { t.restore(); }
 });
 
@@ -711,5 +717,319 @@ test("D6a: a container whose name is left out at this zoom is named by the hover
       checked += 1;
     }
     assert.ok(checked > 0, "some page names were left out and checked");
+  } finally { t.restore(); }
+});
+
+// ---------------------------------------------------------------- levels (spec-plexus-levels.md sections 4, 5, 7, 8, 9)
+
+// Stand-in for Unit A's name tree: loaded, has (true / false / null), kids (full titles, sorted), count.
+function namesOf(titles) {
+  const exists = new Set(titles);
+  const kidsOf = new Map();
+  for (const t of titles) {
+    const parts = splitTitle(t);
+    for (let i = 1; i < parts.length; i += 1) {
+      const prefix = parts.slice(0, i).join("/");
+      if (!kidsOf.has(prefix)) kidsOf.set(prefix, new Set());
+      kidsOf.get(prefix).add(parts.slice(0, i + 1).join("/"));
+    }
+  }
+  const sorted = new Map();
+  return {
+    loaded: () => true,
+    has: (t) => exists.has(t),
+    kids(prefix) {
+      if (!sorted.has(prefix)) sorted.set(prefix, [...(kidsOf.get(prefix) || [])].sort());
+      return sorted.get(prefix);
+    },
+    count: (prefix) => kidsOf.get(prefix)?.size || 0,
+  };
+}
+const LV = () => [
+  entry("wo", { title: "Plan", pageUid: "wk", pageTitle: "Work" }),
+  entry("w1", { title: "Alpha map", pageUid: "wa", pageTitle: "Work/Alpha" }),
+  entry("w2", { title: "Beta map", pageUid: "wb", pageTitle: "Work/Beta" }),
+  entry("s", { title: "Solo map", pageUid: "solo", pageTitle: "Solo" }),
+];
+const LV_NAMES = () => namesOf(["Work", "Work/Alpha", "Work/Beta", "Work/Gamma", "Work/Delta/X", "Solo"]);
+const levelSetup = (extra = {}) => setup({
+  list: LV(),
+  names: LV_NAMES(),
+  opts: (cb) => ({ onLevel: cb("level"), onOpenPageTitle: cb("pageTitle"), onNewPage: async (t) => ({ ok: true, title: t }), ...(extra.opts?.(cb) || {}) }),
+  ...extra.setup,
+});
+const click = (t, rect, fx = 0.5, fy = 0.6, init = {}) => {
+  t.fire(t.canvas, "pointerdown", { ...t.at(rect, fx, fy), ...init });
+  t.fire(t.canvas, "pointerup", { ...t.at(rect, fx, fy), ...init });
+};
+const visible = (node) => Boolean(node) && node.style.display !== "none";
+const logOf = (t, name) => t.log.filter((l) => l[0] === name);
+
+test("checkSubPageName and pageMenuItems follow sections 7 and 8", () => {
+  assert.deepEqual([checkSubPageName("  Gamma ").ok, checkSubPageName("  Gamma ").name], [true, "Gamma"]);
+  assert.equal(checkSubPageName("Gamma/Deep").name, "Gamma/Deep");
+  assert.equal(checkSubPageName("").error, "Type a name");
+  assert.equal(checkSubPageName("a\nb").error, "A name cannot hold a line break");
+  assert.equal(checkSubPageName("[[x]]").error, "A name cannot hold [[, ]], (( or ))");
+  assert.equal(checkSubPageName("a//b").error, "Each part between / needs a name");
+  assert.equal(checkSubPageName("a / b").error, "No spaces next to /");
+  const ids = (items) => items.map((i) => i[1]);
+  assert.deepEqual(ids(pageMenuItems({ exists: true, canOpenPage: true, canSidebar: true, canNewPage: true })), ["enter", "page", "pageSidebar", "newHere", "subHere"]);
+  assert.deepEqual(pageMenuItems({ exists: false, canOpenPage: true, canSidebar: true, canNewPage: false }).map((i) => i[0]), ["Open", "Create page and open", "Create page and open in sidebar", "New diagram here"]);
+  assert.deepEqual(ids(pageMenuItems({ exists: true, canOpenPage: false, canSidebar: false, canNewPage: false })), ["enter", "newHere"]);
+});
+
+test("gestures: a stack asks onLevel with fromId; Shift/Cmd opens the page in the sidebar; Alt opens the page; double-click on a stack adds nothing", () => {
+  const t = levelSetup();
+  try {
+    t.view.show({});
+    const work = t.view.nodeScreenRect("stack:Work");
+    assert.ok(work, "Work has a diagram and two sub-pages: a stack at the root");
+    click(t, work, 0.3);
+    assert.deepEqual(logOf(t, "level"), [["level", "Work", { fromId: "stack:Work" }]]);
+    assert.equal(t.view.level(), null, "with onLevel the shell decides");
+    click(t, work, 0.5, 0.6, { shiftKey: true });
+    click(t, work, 0.6, 0.6, { metaKey: true });
+    click(t, work, 0.7, 0.6, { altKey: true });
+    assert.deepEqual(logOf(t, "pageTitle"), [["pageTitle", "Work", { sidebar: true }], ["pageTitle", "Work", { sidebar: true }], ["pageTitle", "Work", { sidebar: false }]]);
+    t.fire(t.canvas, "dblclick", t.at(work, 0.8, 0.6));
+    assert.equal(logOf(t, "level").length, 1);
+    const solo = t.view.containerScreenRect("page:solo");
+    t.fire(t.canvas, "dblclick", { clientX: solo.left + solo.x + solo.w - 3, clientY: solo.top + solo.y + solo.h - 3 });
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Solo", { fromId: "page:solo" }], "a double-click on a root page container's body enters it");
+    click(t, solo, 0.5, 0.02);
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Solo", { fromId: "page:solo" }]);
+  } finally { t.restore(); }
+});
+
+test("a level: chips enter, crumbs go up, the toolbar changes per place; the view keeps a camera per level", () => {
+  const t = levelSetup();
+  try {
+    t.view.show({});
+    const chipsBar = t.root.querySelector(".pxd-atlas__open-page");
+    assert.equal(visible(chipsBar), false, "no Open page at the root");
+    assert.equal(visible(t.root.querySelector(".pxd-atlas__sub")), false);
+    t.view.show({ level: "Work" });
+    assert.equal(t.view.level(), "Work");
+    assert.equal(t.view.stats().level, "Work");
+    assert.equal(visible(t.root.querySelector(".pxd-atlas__open-page")), true);
+    assert.equal(t.root.querySelector(".pxd-atlas__open-page").textContent, "Open page");
+    assert.equal(visible(t.root.querySelector(".pxd-atlas__sub")), true);
+    const crumbs = t.root.querySelector(".pxd-atlas__crumbs");
+    assert.deepEqual(crumbs.querySelectorAll(".pxd-atlas__crumb").map((c) => [c.tagName.toLowerCase(), c.textContent]), [["button", "All diagrams"], ["span", "Work"]]);
+    assert.ok(t.view.nodeScreenRect("tile:wo") && t.view.nodeScreenRect("stack:Work/Alpha") && t.view.nodeScreenRect("chip:Work/Gamma"));
+    click(t, t.view.nodeScreenRect("chip:Work/Gamma"));
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Work/Gamma", { fromId: "chip:Work/Gamma" }]);
+    t.fire(t.canvas, "wheel", { deltaX: 120, deltaY: 40, clientX: 600, clientY: 400 });
+    t.stub.flushFrames();
+    const cam = t.view.stats().camera;
+    t.view.show({ level: "Work/Delta" });
+    assert.equal(t.root.querySelector(".pxd-atlas__open-page").textContent, "Create & open page", "a namespace has no page yet");
+    t.fire(crumbs.querySelectorAll("button.pxd-atlas__crumb")[1], "click");
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Work", { fromId: null }]);
+    t.view.show({ level: "Work" });
+    assert.deepEqual(t.view.stats().camera, cam, "back in a level: its camera comes back");
+    t.fire(crumbs.querySelectorAll("button.pxd-atlas__crumb")[0], "click");
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", null, { fromId: null }]);
+    assert.equal(t.view.levelOf("w1"), "Work/Alpha");
+    assert.equal(t.view.levelOf("wo"), "Work");
+    assert.equal(t.view.levelOf("s"), null, "Solo shows at the root as a page container");
+  } finally { t.restore(); }
+});
+
+test("deep levels: crumbs fold to first, …, last two; page crumbs are drop targets read once per drag", () => {
+  const seen = [];
+  const actions = { canDrop: (uid, target) => { seen.push([uid, target]); return { ok: true, label: "Move" }; }, move: async () => ({ ok: false, label: "" }) };
+  const list = [entry("deep", { pageUid: "dp", pageTitle: "A/B/C/D/E" })];
+  const t = setup({ list, actions, names: namesOf(["A/B/C/D/E"]), opts: (cb) => ({ onLevel: cb("level") }) });
+  try {
+    t.view.show({ level: "A/B/C/D/E" });
+    const crumbs = t.root.querySelector(".pxd-atlas__crumbs");
+    const items = crumbs.querySelectorAll(".pxd-atlas__crumb");
+    assert.deepEqual(items.map((c) => c.textContent), ["All diagrams", "…", "D", "E"], "six crumbs: the first, …, the last two");
+    assert.equal(items[1].dataset.level, "A/B/C", "… goes to the deepest hidden crumb");
+    const d = items[2];
+    assert.equal(d.dataset.drop, "A/B/C/D");
+    d._rect = { left: 400, top: 50, right: 440, bottom: 70, width: 40, height: 20, x: 400, y: 50 };
+    const tile = t.view.tileScreenRect("deep");
+    t.fire(t.canvas, "pointerdown", t.at(tile));
+    t.fire(t.canvas, "pointermove", { clientX: 420, clientY: 60 });
+    assert.deepEqual(seen.at(-1), ["deep", { type: "page", title: "A/B/C/D" }]);
+    assert.ok(d.classList.contains("pxd-atlas__crumb--drop"));
+    t.key("Escape");
+    assert.equal(d.classList.contains("pxd-atlas__crumb--drop"), false);
+    assert.equal(t.view.level(), "A/B/C/D/E", "Esc during a drag only cancels it");
+  } finally { t.restore(); }
+});
+
+test("drops in a level: onto a stack, a chip and a namespace chip ask canDrop with the page title", () => {
+  const seen = [];
+  const actions = { canDrop: (uid, target) => { seen.push([uid, target]); return { ok: true, label: "Move" }; }, move: async () => ({ ok: false, label: "" }) };
+  const t = levelSetup({ setup: { actions } });
+  try {
+    t.view.show({ level: "Work" });
+    t.fire(t.canvas, "pointerdown", t.at(t.view.tileScreenRect("wo")));
+    for (const id of ["stack:Work/Alpha", "chip:Work/Gamma", "chip:Work/Delta"]) t.fire(t.canvas, "pointermove", t.at(t.view.nodeScreenRect(id)));
+    t.key("Escape");
+    assert.deepEqual(seen.map((x) => x[1].title), ["Work/Alpha", "Work/Gamma", "Work/Delta"]);
+  } finally { t.restore(); }
+});
+
+test("Esc ladder: popover, then search, then up a level, then close", () => {
+  const t = levelSetup({ opts: (cb) => ({ onLevel: undefined }) });
+  try {
+    t.view.show({ level: "Work/Alpha" });
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    assert.ok(t.root.querySelector(".pxd-atlas__pop"));
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.value = "map";
+    t.fire(search, "input");
+    t.key("Escape");
+    assert.equal(t.root.querySelector(".pxd-atlas__pop"), null);
+    assert.equal(search.value, "map");
+    t.key("Escape");
+    assert.equal(search.value, "");
+    assert.equal(t.view.level(), "Work/Alpha");
+    t.key("Escape");
+    assert.equal(t.view.level(), "Work");
+    t.key("Escape");
+    assert.equal(t.view.level(), null);
+    assert.equal(logOf(t, "close").length, 0);
+    t.key("Escape");
+    assert.equal(logOf(t, "close").length, 1);
+  } finally { t.restore(); }
+});
+
+test("New sub-page: the popover checks the name, says Open for a page that exists, creates through onNewPage and enters it; a failure is a toast", async () => {
+  const made = [];
+  let answer = { ok: true };
+  const t = levelSetup({ opts: () => ({ onNewPage: async (title) => { made.push(title); return answer; } }) });
+  try {
+    t.view.show({ level: "Work" });
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    const input = t.root.querySelector(".pxd-atlas__pop-input");
+    const ok = t.root.querySelector(".pxd-atlas__pop-ok");
+    assert.equal(t.root.querySelector(".pxd-atlas__pop-prefix").textContent, "Work/");
+    assert.equal(t.doc.activeElement, input);
+    input.value = "Gamma";
+    t.fire(input, "input");
+    assert.equal(ok.textContent, "Open");
+    input.value = "a / b";
+    t.fire(input, "input");
+    assert.equal(ok.textContent, "Create");
+    t.fire(ok, "click");
+    await flush(t);
+    assert.equal(t.root.querySelector(".pxd-atlas__pop-error").textContent, "No spaces next to /");
+    assert.deepEqual(made, []);
+    input.value = "New";
+    t.fire(input, "input");
+    t.key("Enter", {}, input);
+    await flush(t);
+    assert.deepEqual(made, ["Work/New"]);
+    assert.equal(t.root.querySelector(".pxd-atlas__pop"), null);
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Work/New", { fromId: null }]);
+    answer = { ok: false, reason: "Roam refused the page" };
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    t.root.querySelector(".pxd-atlas__pop-input").value = "Other";
+    t.fire(t.root.querySelector(".pxd-atlas__pop-ok"), "click");
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    assert.ok(t.root.querySelector(".pxd-atlas__pop"), "the popover stays open after a failure");
+    assert.equal(t.root.querySelector(".pxd-atlas__toast-text").textContent, "Roam refused the page");
+  } finally { t.restore(); }
+});
+
+test("search in a level: N here · M in all; nothing here shows `M in All diagrams`", () => {
+  const t = levelSetup();
+  try {
+    t.view.show({ level: "Work" });
+    const search = t.root.querySelector(".pxd-atlas__search");
+    const count = t.root.querySelector(".pxd-atlas__count");
+    const all = t.root.querySelector(".pxd-atlas__all");
+    assert.equal(count.textContent, "3 diagrams", "diagrams at or below the level");
+    search.value = "map";
+    t.fire(search, "input");
+    assert.equal(count.textContent, "2 here · 3 in all");
+    assert.equal(visible(all), false);
+    search.value = "solo";
+    t.fire(search, "input");
+    assert.equal(count.textContent, "0 here · 1 in all");
+    assert.equal(visible(all), true);
+    assert.equal(all.textContent, "1 in All diagrams");
+    t.fire(all, "click");
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", null, { fromId: null }]);
+  } finally { t.restore(); }
+});
+
+test("chips: 24 then `+ N more`, which opens the rest; a search lays out matching chips", () => {
+  const titles = ["Big"];
+  for (let i = 0; i < 40; i += 1) titles.push(`Big/Item ${String(i).padStart(2, "0")}`);
+  const t = setup({ list: [], names: namesOf(titles), opts: (cb) => ({ onLevel: cb("level") }) });
+  try {
+    t.view.show({ level: "Big" });
+    const nodesOf = () => titles.slice(1).filter((x) => t.view.nodeScreenRect(`chip:${x}`)).length;
+    assert.equal(nodesOf(), CHIP_MAX);
+    const more = t.view.nodeScreenRect("chip:more");
+    assert.ok(more);
+    click(t, more);
+    assert.equal(nodesOf(), 40);
+    assert.equal(t.view.nodeScreenRect("chip:more"), null);
+    assert.deepEqual(logOf(t, "level"), [], "+ N more does not change level");
+  } finally { t.restore(); }
+});
+
+test("an empty level shows a block with its name, a line and actions; Go to <page> shows at the root after the paint", async () => {
+  const t = levelSetup({ opts: (cb) => ({ currentPage: () => ({ title: "Work/Alpha" }) }) });
+  try {
+    t.view.show({ level: "Work/Gamma" });
+    const block = t.root.querySelector(".pxd-atlas__empty");
+    assert.ok(block);
+    assert.equal(block.querySelector(".pxd-atlas__empty-name").textContent, "Gamma");
+    assert.equal(block.querySelector(".pxd-atlas__empty-line").textContent, "No diagrams or sub-pages yet");
+    assert.deepEqual(block.querySelectorAll("button").map((b) => b.dataset.act), ["new", "sub", "open"]);
+    t.fire(block.querySelectorAll("button")[0], "click");
+    assert.deepEqual(logOf(t, "new").at(-1), ["new", { pageTitle: "Work/Gamma" }]);
+    t.view.show({ level: "Gone/Thing" });
+    assert.equal(t.root.querySelector(".pxd-atlas__empty-line").textContent, "Namespace · no page yet");
+    t.view.show({ level: "Work" });
+    assert.equal(t.root.querySelector(".pxd-atlas__empty"), null);
+    t.view.show({ level: null });
+    const go = t.root.querySelector(".pxd-atlas__goto");
+    assert.equal(visible(go), false, "currentPage is not read in show()");
+    await flush(t);
+    assert.equal(visible(go), true);
+    assert.equal(go.textContent, "Go to Work/Alpha");
+    t.fire(go, "click");
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Work/Alpha", { fromId: null }]);
+  } finally { t.restore(); }
+});
+
+test("right-click on a stack shows the page menu; New sub-page enters the level with the popover open", () => {
+  const t = levelSetup({ opts: () => ({ onLevel: undefined }) });
+  try {
+    t.view.show({});
+    const work = t.view.nodeScreenRect("stack:Work");
+    t.fire(t.canvas, "contextmenu", t.at(work));
+    const items = t.root.querySelectorAll(".pxd-atlas__menu-item");
+    assert.deepEqual(items.map((b) => b.textContent), ["Open", "Open page", "Open in sidebar", "New diagram here", "New sub-page"]);
+    t.fire(items[4], "click");
+    assert.equal(t.view.level(), "Work");
+    assert.ok(t.root.querySelector(".pxd-atlas__pop"), "the popover opens on arrival");
+  } finally { t.restore(); }
+});
+
+test("hide in a level with the popover, the empty block and a menu open leaves nothing behind", () => {
+  const t = levelSetup({ opts: (cb) => ({ currentPage: () => ({ title: "Work" }) }) });
+  try {
+    t.view.show({ level: "Work/Gamma" });
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    assert.ok(t.root.querySelector(".pxd-atlas__pop") && t.root.querySelector(".pxd-atlas__empty"));
+    t.view.hide({});
+    for (const sel of [".pxd-atlas__pop", ".pxd-atlas__empty", ".pxd-atlas__menu"]) assert.equal(t.root.querySelector(sel), null, sel);
+    assert.equal(visible(t.root.querySelector(".pxd-atlas__goto")), false);
+    assert.equal(t.stub.listenerCount(), 0);
+    assert.equal(t.stub.frames.length, 0);
+    assert.equal(t.stub.timers.size, 0);
+    t.view.show({});
+    assert.equal(t.view.level(), null, "a closed view opens where it is asked");
   } finally { t.restore(); }
 });

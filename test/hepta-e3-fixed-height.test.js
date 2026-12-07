@@ -490,9 +490,10 @@ test("Fix R3 must-fix 4: a card edited again before its text lands is not resize
     await settleEdit(f.stub);
     assert.equal(card.classList.contains("pxd-item--editing"), false);
     f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    // Fix R4: opening it again writes the waiting text first; the editor opens once that write lands.
+    release();
     await settleEdit(f.stub);
     assert.equal(card.classList.contains("pxd-item--editing"), true, "editing again");
-    release();
     await settleEdit(f.stub);
     await settleEdit(f.stub);
     assert.equal(grows(f).length, 0, "no height change under an open editor");

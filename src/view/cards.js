@@ -62,6 +62,8 @@ const SLOW_BODY_MS = 50;
 // Fix R3: after an edit exit blurs Roam's textarea, how long Plexus waits (ms per check) for Roam's own save before
 // it writes the typed text itself.
 export const FLUSH_RECHECK_MS = Object.freeze([0, 30, 90, 200]);
+// Fix R4: how long opening the same card again waits for that pending text to land (a paced write queue can be slow).
+const FLUSH_LAND_CAP_MS = 1500;
 const slowBodies = new Map();
 const noteBodyMs = (uid, ms) => {
   if (ms >= SLOW_BODY_MS) {
@@ -8129,6 +8131,20 @@ export function createItemRenderer({
       }
     }
     if (editing) await exitEdit();
+    // Fix R4: an earlier exit of this card whose typed text still waits for Roam's own save writes it now, before the
+    // editor renders the block: the editor shows that text, and no late write can land under the open editor.
+    const landing = flushPending([uid, item.target?.uid]);
+    if (landing) {
+      let cap = null;
+      reopening.add(uid);
+      try {
+        await Promise.race([landing, new Promise((r) => { cap = setTimeout(r, FLUSH_LAND_CAP_MS); })]);
+      } finally {
+        clearTimeout(cap);
+        reopening.delete(uid);
+      }
+      if (disposed || editing || shells.get(uid) !== rec) return false;
+    }
     if (tableUidOf(item) && speedOf().tableCaptionEdit !== false) return openTableCaption(uid, rec, item);
     if (!host?.renderBlock) { host?.openBlock?.(uid); return false; }
     const targetUid = item.target.kind === "block" ? item.target.uid : item.uid;
@@ -8554,6 +8570,9 @@ export function createItemRenderer({
     if ((typeof host?.blockStrings !== "function" && typeof host?.blockString !== "function") || typeof host?.updateString !== "function") {
       return { promise: null, rootString, uids: [] };
     }
+    // Fix R4: each entry keeps the string Datascript held at exit (`before`). It is written only while the block still
+    // holds exactly that string: once it moved (Roam saved the typed text, the user typed again, an Undo ran) the
+    // typed text is never written over it.
     const behind = (entries) => {
       const uids = [...new Set(entries.map(([, , u]) => u).filter(Boolean))];
       let freshMap = null;
@@ -8562,37 +8581,92 @@ export function createItemRenderer({
       }
       const out = [];
       for (const entry of entries) {
-        const [, value, blockUid] = entry;
+        const [ta, value, blockUid, before] = entry;
         if (!blockUid) continue;
         let stored = freshMap && typeof freshMap.get === "function" ? freshMap.get(blockUid) : undefined;
         if (typeof stored !== "string" && typeof host?.blockString === "function") {
           try { stored = host.blockString(blockUid); } catch { stored = null; }
         }
         if (typeof stored !== "string" || stored === value) continue;
-        out.push(entry);
+        if (entry.length < 4) out.push([ta, value, blockUid, stored]);
+        else if (stored === before) out.push(entry);
       }
       return out;
     };
     const first = behind(live);
     if (!first.length) return { promise: null, rootString, uids: [] };
+    const write = (entries) => {
+      try { host.invalidateUndo?.(); } catch { /* undo */ }
+      const writes = [];
+      for (const [, value, blockUid] of entries) {
+        try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
+      }
+      return Promise.all(writes).then(() => {});
+    };
+    const uids = [...new Set(first.map(([, , blockUid]) => blockUid))];
+    if (writeNow) return { promise: write(first), rootString, uids };
     // Fix R3 (live L1): the blur above makes Roam save the text itself, a moment later. Writing it here too made a
     // second, empty undo step (the same string again, only :edit/time moved): Cmd+Z went layout, nothing, text. Wait
     // for Roam's own save and write only what it still has not stored when the wait ends.
-    const promise = (async () => {
-      let left = first;
-      for (const ms of writeNow ? [] : FLUSH_RECHECK_MS) {
-        await new Promise((r) => setTimeout(r, ms));
-        left = behind(left);
-        if (!left.length) return;
-      }
-      try { host.invalidateUndo?.(); } catch { /* undo */ }
-      const writes = [];
-      for (const [, value, blockUid] of left) {
-        try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
-      }
-      await Promise.all(writes);
-    })();
-    return { promise, rootString, uids: [...new Set(first.map(([, , blockUid]) => blockUid))] };
+    // Fix R4: the wait is a pending flush the renderer can end at once (flushNow): before the same block opens again,
+    // before a board Undo/Redo or a Cmd+Z anywhere, and when the board goes away.
+    let resolve = null;
+    const promise = new Promise((r) => { resolve = r; });
+    let left = first;
+    let timer = null;
+    let step = 0;
+    const handle = { cardUid: e.uid, uids: new Set(uids), flushNow: null };
+    const settle = (p) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      pendingFlushes.delete(handle);
+      if (!pendingFlushes.size) undoKeyWatch(false);
+      resolve(p);
+      return p;
+    };
+    handle.flushNow = () => {
+      if (!pendingFlushes.has(handle)) return promise;
+      left = behind(left);
+      return settle(left.length ? write(left) : Promise.resolve());
+    };
+    const tick = () => {
+      timer = null;
+      if (!pendingFlushes.has(handle)) return;
+      left = behind(left);
+      if (!left.length) { settle(Promise.resolve()); return; }
+      if (step >= FLUSH_RECHECK_MS.length) { settle(write(left)); return; }
+      timer = setTimeout(tick, FLUSH_RECHECK_MS[step++]);
+    };
+    pendingFlushes.add(handle);
+    undoKeyWatch(true);
+    timer = setTimeout(tick, FLUSH_RECHECK_MS[step++]);
+    return { promise, rootString, uids };
+  };
+  // Fix R4: every exit whose typed text is still waiting for Roam's own save. `flushPending(uids)` ends the waits that
+  // touch those blocks (all of them with no list) and writes what is still behind now.
+  const pendingFlushes = new Set();
+  // Cards whose editor is opening again while their earlier exit's text lands: that exit does not resize them.
+  const reopening = new Set();
+  const flushPending = (uids = null) => {
+    const want = uids ? new Set([...uids].filter(Boolean)) : null;
+    const done = [];
+    for (const h of [...pendingFlushes]) {
+      if (want && !want.has(h.cardUid) && ![...h.uids].some((u) => want.has(u))) continue;
+      done.push(h.flushNow());
+    }
+    return done.length ? Promise.all(done).then(() => {}) : null;
+  };
+  // A Cmd+Z / Cmd+Shift+Z anywhere in the window while a flush waits: the typed text lands (or is dropped, when Roam
+  // already saved it) before Roam's own undo runs, so the undo never meets a write that comes later.
+  let undoKeyOn = false;
+  const onUndoKey = (event) => {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key || "").toLowerCase() === "z") flushPending();
+  };
+  const undoKeyWatch = (on) => {
+    const win = doc.defaultView;
+    if (!win || on === undoKeyOn) return;
+    undoKeyOn = on;
+    if (on) win.addEventListener("keydown", onUndoKey, true);
+    else win.removeEventListener("keydown", onUndoKey, true);
   };
 
   // E3: only cards whose height follows their text shrink on exit (not pages, boards, pictures, PDFs, tables or stickies),
@@ -8688,7 +8762,7 @@ export function createItemRenderer({
     // layout only, a second the text. Fix R3: the card is measured only once that text is in, so a block-ref or child
     // edit shows its new text; and only when the card is still there, not fixed, and not being edited again.
     if (flush.promise) await flush.promise;
-    if (!fitPlan || disposed || editing?.uid === uid || shells.get(uid) !== rec) return;
+    if (!fitPlan || disposed || editing?.uid === uid || reopening.has(uid) || shells.get(uid) !== rec) return;
     const cur = lastBoard?.items.get(uid) || fitPlan.live;
     if (!cur || cur.fixedH) return;
     // A written block other than the card's own string (a ref target, a child row) shows only after the rest body
@@ -9036,6 +9110,9 @@ export function createItemRenderer({
       doc.removeEventListener?.("pointerdown", onOutsidePeek, true);
       outsidePeekOn = false;
     }
+    // Fix R4: exits still waiting for Roam's save write now; nothing would be left to write them later.
+    try { flushPending(); } catch { /* host gone */ }
+    undoKeyWatch(false);
     if (editing?.tableCaption) {
       try { editing.finish?.(lastBoard?.items?.has?.(editing.uid) === true); } catch { /* already closed */ }
     } else if (editing) {
@@ -9139,6 +9216,7 @@ export function createItemRenderer({
     followRefRows,
     enterEdit,
     exitEdit,
+    flushPending: () => flushPending(),
     focusChildInPlace,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),

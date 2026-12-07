@@ -34,10 +34,34 @@ export function readRecent(storage, graph) {
   }
 }
 
-export function pushRecent(storage, graph, uid) {
+// N2: when each board was last opened, for the board chooser's "2 h ago". Kept beside the recents (which stay a
+// plain uid list), capped at VISITED_MAX boards; the oldest visits go first.
+export const VISITED_MAX = 200;
+export const visitedKey = (graph) => `plexus-diagram:atlas-visited:${graph || ""}`;
+
+export function readVisited(storage, graph) {
+  try {
+    const raw = storage?.getItem?.(visitedKey(graph));
+    const map = raw ? JSON.parse(raw) : {};
+    if (!map || typeof map !== "object" || Array.isArray(map)) return {};
+    const out = {};
+    for (const [uid, at] of Object.entries(map)) if (uid && Number.isFinite(at) && at > 0) out[uid] = at;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function pushRecent(storage, graph, uid, at = Date.now()) {
   if (!uid) return readRecent(storage, graph);
   const next = [uid, ...readRecent(storage, graph).filter((u) => u !== uid)].slice(0, RECENT_MAX);
   try { storage?.setItem?.(recentKey(graph), JSON.stringify(next)); } catch { /* storage is a convenience */ }
+  if (Number.isFinite(at) && at > 0) {
+    const seen = readVisited(storage, graph);
+    seen[uid] = at;
+    const keep = Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, VISITED_MAX);
+    try { storage?.setItem?.(visitedKey(graph), JSON.stringify(Object.fromEntries(keep))); } catch { /* storage is a convenience */ }
+  }
   return next;
 }
 
@@ -578,6 +602,7 @@ export function createAtlasShell({
     view: () => view,
     finder: () => finder,
     recent: () => readRecent(storage, graph()),
+    visited: () => readVisited(storage, graph()),
     prewarm,
     open,
     close,
@@ -609,7 +634,7 @@ export function createAtlasShell({
       }
     },
     boardPainted: (uid) => route.painted(uid),
-    noteOpened: (uid) => pushRecent(storage, graph(), uid),
+    noteOpened: (uid) => pushRecent(storage, graph(), uid, now()),
     // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
     forceFullscreen(uid) {
       if (uid) forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };

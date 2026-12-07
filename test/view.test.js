@@ -115,6 +115,7 @@ function fakeSession(board) {
     growToFit: rec("growToFit"),
     addEdge: rec("addEdge"),
     updateEdge: rec("updateEdge"),
+    commitWhy: rec("commitWhy"),
     flipEdge: rec("flipEdge"),
     undo: rec("undo"),
     redo: rec("redo"),
@@ -767,7 +768,8 @@ test("dispose removes every pxd node, listener, observer and timer, and leaves s
 });
 
 test("dispose removes a why popover that was appended to document.body", async () => {
-  const f = mountFixture();
+  // E4: below the label zoom a double-click still opens the popover (at readable zooms it edits in place).
+  const f = mountFixture({ vp: { x: 0, y: 0, zoom: 0.25 } });
   const { stub, view, mountEl } = f;
   try {
     await f.flush();
@@ -789,7 +791,7 @@ test("dispose removes a why popover that was appended to document.body", async (
 });
 
 test("Backspace in the empty why-pop label deletes the arrow", async () => {
-  const f = mountFixture();
+  const f = mountFixture({ vp: { x: 0, y: 0, zoom: 0.25 } });
   const { stub, view, session } = f;
   try {
     await f.flush();
@@ -820,6 +822,73 @@ test("Backspace in the empty why-pop label deletes the arrow", async () => {
   } finally {
     try { f.view.dispose(); } catch { /* already disposed */ }
     f.restore();
+  }
+});
+
+test("E4: double-click on an arrow label edits it in place; Enter saves through commitWhy; no popover", async () => {
+  const f = mountFixture();
+  const { stub, view, session } = f;
+  try {
+    await f.flush();
+    const label = view.root.querySelector(".pxd-label");
+    stub.dispatch(label, "dblclick", { target: label });
+    assert.equal(stub.document.querySelector(".pxd-why"), null, "no popover at a readable zoom");
+    assert.ok(label.classList.contains("pxd-label--editing"));
+    assert.equal(stub.document.activeElement, label);
+    label.textContent = "leads to";
+    const enter = stub.dispatch(label, "keydown", { key: "Enter" });
+    assert.equal(enter.propagationStopped, true);
+    const saves = session.mutations.filter((row) => row[0] === "commitWhy");
+    assert.deepEqual(saves.map((row) => row.slice(1)), [["edgeFFFF6", { label: "leads to", why: "" }]]);
+    assert.equal(session.mutations.some((row) => row[0] === "updateEdge"), false);
+    assert.equal(label.classList.contains("pxd-label--editing"), false);
+  } finally {
+    try { f.view.dispose(); } catch { /* already disposed */ }
+    f.restore();
+  }
+});
+
+test("E4: Backspace in an empty in-place label deletes the arrow; why-prompt keeps the popover; dispose ends the edit", async () => {
+  const f = mountFixture();
+  const { stub, view, session } = f;
+  try {
+    await f.flush();
+    const label = view.root.querySelector(".pxd-label");
+    stub.dispatch(label, "dblclick", { target: label });
+    stub.dispatch(label, "keydown", { key: "Backspace" });
+    assert.equal(session.mutations.some((row) => row[0] === "deleteEdges"), false, "text left: an ordinary Backspace");
+    label.textContent = "";
+    stub.dispatch(label, "keydown", { key: "Backspace" });
+    const deletes = session.mutations.filter((row) => row[0] === "deleteEdges");
+    assert.equal(deletes.length, 1, "deleted once");
+    assert.deepEqual(deletes[0][1], ["edgeFFFF6"]);
+    assert.equal(label.classList.contains("pxd-label--editing"), false);
+  } finally {
+    try { f.view.dispose(); } catch { /* already disposed */ }
+    f.restore();
+  }
+  const g = mountFixture({ settings: { "why-prompt": true } });
+  try {
+    await g.flush();
+    const label = g.view.root.querySelector(".pxd-label");
+    g.stub.dispatch(label, "dblclick", { target: label });
+    assert.ok(g.stub.document.querySelector(".pxd-why"), "why-prompt opens the popover");
+    assert.equal(label.classList.contains("pxd-label--editing"), false);
+  } finally {
+    try { g.view.dispose(); } catch { /* already disposed */ }
+    g.restore();
+  }
+  const h = mountFixture();
+  try {
+    await h.flush();
+    const label = h.view.root.querySelector(".pxd-label");
+    h.stub.dispatch(label, "dblclick", { target: label });
+    assert.ok(label.classList.contains("pxd-label--editing"));
+    h.view.dispose();
+    assert.equal(h.stub.listenerCount(), 0, "the editor's window listeners go with the view");
+    assert.equal(h.session.mutations.some((row) => row[0] === "commitWhy"), false, "dispose saves nothing");
+  } finally {
+    h.restore();
   }
 });
 

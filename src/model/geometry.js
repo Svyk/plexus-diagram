@@ -40,6 +40,90 @@ export function fitViewport(bounds, size, { padding = 64, maxZoom = 1.5, minZoom
   return { x: cx - c.x * zoom, y: cy - c.y * zoom, zoom };
 }
 
+// N3: the screen point keyboard zoom keeps still: the centre of the selection's box when that centre is in view,
+// else null (the caller then zooms about the view centre, as before).
+export function selectionZoomAnchor(vp, size, bounds) {
+  const zoom = Number(vp?.zoom);
+  const width = Number(size?.width);
+  const height = Number(size?.height);
+  if (!bounds || !(zoom > 0) || !(width > 0) || !(height > 0)) return null;
+  if (![bounds.x, bounds.y, bounds.w, bounds.h].every(Number.isFinite)) return null;
+  const p = worldToScreen(vp, { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 });
+  if (p.x < 0 || p.y < 0 || p.x > width || p.y > height) return null;
+  return p;
+}
+
+// N3: Fit all on a board too big to fit even at the minimum zoom. The plain fit would clamp at minZoom and centre on
+// the union, which on a sprawling board is often an empty middle. Then this fits the densest group instead: the
+// minimum-zoom window that holds the most item centres (ties go to the window nearest `prefer`, a world point such
+// as the current view centre). Returns { viewport, partial, bounds }: `partial` is false when the plain fit fits.
+// Item centres are binned on a grid a quarter of the window, so the search is linear in the number of items.
+export function fitDensest(rectList, size, { padding = 64, maxZoom = 1.5, minZoom = 0.1, insets = null, prefer = null } = {}) {
+  const list = (rectList || []).filter((r) => r && [r.x, r.y, r.w, r.h].every(Number.isFinite));
+  const opts = { padding, maxZoom, minZoom, insets };
+  if (!list.length) return { viewport: fitViewport(null, size, opts), partial: false, bounds: null };
+  const all = unionOf(list);
+  const inset = { top: 0, right: 0, bottom: 0, left: 0, ...(insets || {}) };
+  const availW = Math.max(1, size.width - inset.left - inset.right - 2 * padding);
+  const availH = Math.max(1, size.height - inset.top - inset.bottom - 2 * padding);
+  const need = Math.min(all.w > 0 ? availW / all.w : Infinity, all.h > 0 ? availH / all.h : Infinity);
+  if (!(need < minZoom)) return { viewport: fitViewport(all, size, opts), partial: false, bounds: all };
+  const winW = availW / minZoom;
+  const winH = availH / minZoom;
+  const STEPS = 4;
+  const cellW = winW / STEPS;
+  const cellH = winH / STEPS;
+  const cells = new Map();
+  const keyOf = (i, j) => `${i},${j}`;
+  for (const r of list) {
+    const i = Math.floor((r.x + r.w / 2 - all.x) / cellW);
+    const j = Math.floor((r.y + r.h / 2 - all.y) / cellH);
+    const k = keyOf(i, j);
+    const cell = cells.get(k);
+    if (cell) cell.push(r);
+    else cells.set(k, [r]);
+  }
+  const want = prefer && Number.isFinite(prefer.x) && Number.isFinite(prefer.y) ? prefer : null;
+  let best = null;
+  const tried = new Set();
+  for (const k of cells.keys()) {
+    const [ci, cj] = k.split(",").map(Number);
+    for (let di = 0; di < STEPS; di += 1) {
+      for (let dj = 0; dj < STEPS; dj += 1) {
+        const i0 = ci - di;
+        const j0 = cj - dj;
+        const start = keyOf(i0, j0);
+        if (tried.has(start)) continue;
+        tried.add(start);
+        let count = 0;
+        for (let a = 0; a < STEPS; a += 1) for (let b = 0; b < STEPS; b += 1) count += cells.get(keyOf(i0 + a, j0 + b))?.length || 0;
+        const cx = all.x + (i0 + STEPS / 2) * cellW;
+        const cy = all.y + (j0 + STEPS / 2) * cellH;
+        const dist = want ? Math.hypot(cx - want.x, cy - want.y) : 0;
+        if (!best || count > best.count || (count === best.count && dist < best.dist)) best = { i0, j0, count, dist };
+      }
+    }
+  }
+  const group = [];
+  for (let a = 0; a < STEPS; a += 1) for (let b = 0; b < STEPS; b += 1) group.push(...(cells.get(keyOf(best.i0 + a, best.j0 + b)) || []));
+  const bounds = unionOf(group);
+  return { viewport: fitViewport(bounds, size, opts), partial: true, bounds };
+}
+
+function unionOf(list) {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const r of list) {
+    x0 = Math.min(x0, r.x);
+    y0 = Math.min(y0, r.y);
+    x1 = Math.max(x1, r.x + r.w);
+    y1 = Math.max(y1, r.y + r.h);
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
 // Pan so `rect` sits inside the viewport. Zoom stays put when the rect fits.
 // Zoom out only when it is off-screen and larger than the padded viewport. Never zoom in.
 export function panToShow(vp, size, rect, { pad = 24 } = {}) {

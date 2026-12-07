@@ -69,6 +69,7 @@ import {
   alignRects,
   center,
   distributeRects,
+  fitDensest,
   fitViewport,
   gridBackground,
   invZoom,
@@ -116,7 +117,7 @@ import { openRegionDeleteDialog } from "./region-delete-dialog.js";
 import { imageRegionRows, regionDeleteCopy, regionRefCount, renameRegionCaption } from "../model/region-menu.js";
 import { boardKeyIsOutside } from "./offscreen.js";
 import { editorKeyAction, inputBlockRole } from "./editor-keys.js";
-import { createEdgeLayer } from "./edges.js";
+import { createEdgeLayer, labelEditChoice } from "./edges.js";
 import { createChrome, LINK_MODES } from "./chrome.js";
 import { cameraRectOf, regionCamera, setCameraFromView } from "./region-hover-geom.js";
 import { mountRegionMark } from "./region-mark.js";
@@ -132,6 +133,9 @@ import { PANEL_WIDTH_DEFAULT, nextPanelWidth } from "../model/info.js";
 import { LONG_PRESS_CANCEL_PX, LONG_PRESS_MS, longPressAt } from "../model/touch.js";
 import { closeTab, openTab, tabAt } from "../model/tabs.js";
 import { createPanel, parseDropPayload } from "./panel.js";
+import { endPanelDrag, onPanelDragEnd, panelDrag } from "./panel-drag.js";
+import { createDragGhost } from "./drag-ghost.js";
+import { CARD_MIME } from "../model/drop.js";
 import { createInbox } from "./inbox.js";
 import { REASONS as FOLLOW_REASONS, createFollowTray } from "./follow-tray.js";
 import { createQueryFilter } from "./query-filter.js";
@@ -634,7 +638,10 @@ export function dateDropExpansion(dropString, block) {
   return { uids, message: `Add ${uids.length} highlights under this date?` };
 }
 
-export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString } = {}) {
+// E6: the ghost's kind icon for an Add panel row (Blueprint icon names).
+const PANEL_GHOST_ICONS = { block: "paragraph", page: "document", image: "media", pdf: "manual", board: "graph", journal: "calendar" };
+
+export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString, grab = null } = {}) {
   const rows = Array.isArray(list) ? list : [];
   const w = Number(card?.w) || 0;
   const h = Number(card?.h) || 0;
@@ -676,6 +683,18 @@ export function planDroppedCards(list, { blockOf, confirm, card, page, at, block
         dropY += h + 24;
       }
     }
+  }
+  // E6: a row dragged from the Add panel lands under the point it was grabbed at, as its ghost showed: the first
+  // card's grab point goes to the drop point and the rest keep their places below it.
+  const fx = Number(grab?.fx);
+  const fy = Number(grab?.fy);
+  if (placed.length && Number.isFinite(fx) && Number.isFinite(fy)) {
+    const first = placed[0];
+    const fw = Number(first.w) || w;
+    const fh = Number(first.h) || h;
+    const dx = x - fw * fx - first.x;
+    const dy = y - fh * fy - first.y;
+    for (const row of placed) { row.x += dx; row.y += dy; }
   }
   return placed;
 }
@@ -4220,10 +4239,17 @@ function buildBoardView(onFail, {
     settleLive = false;
     try { stop?.(); } catch { /* gone */ }
   };
+  // N3: the "busiest area" note is up; the next viewport change after the fit that showed it takes it down.
+  let busyShown = false;
   const setViewport = (next) => {
     if (!next) return;
     if (stepOn()) cancelSettleParts();
     vp = { x: next.x, y: next.y, zoom: next.zoom };
+    // N3: the "busiest area" note goes with the next camera move after the fit that showed it.
+    if (busyShown) {
+      busyShown = false;
+      chrome.busyArea?.setVisible?.(false);
+    }
     try { sharedBgBudget().noteCamera(); } catch { /* budget */ }
     if (hoverUid) hideHover();
     markViewport();
@@ -4303,7 +4329,23 @@ function buildBoardView(onFail, {
     if (!size.width || !size.height) measure();
     animateViewport(fitViewport(bounds, size, { padding: 64, maxZoom: opts.maxZoom ?? 1.5, insets: fitInsets(bounds) }));
   };
-  const fitAll = () => fitTo(boundsOf([...rects().values()]));
+  // N3: a board too big to fit even at the minimum zoom fits its densest group instead (fitDensest), and a note
+  // near Back to content says so, with a Fit all that shows everything at the minimum zoom (fitEverything).
+  const fitEverything = () => fitTo(boundsOf([...rects().values()]));
+  const fitAll = () => {
+    if (!size.width || !size.height) measure();
+    const list = [...rects().values()];
+    const view = size.width ? visibleWorldRect(vp, size, 0) : null;
+    const prefer = view ? { x: view.x + view.w / 2, y: view.y + view.h / 2 } : null;
+    const fit = fitDensest(list, size, { padding: 64, maxZoom: 1.5, insets: fitInsets(boundsOf(list)), prefer });
+    if (!fit.partial) {
+      fitEverything();
+      return;
+    }
+    fitTo(fit.bounds);
+    busyShown = true;
+    chrome.busyArea?.setVisible?.(true);
+  };
   const fitSelection = (uids) => {
     for (const uid of uids || []) itemsR.ensureShell?.(uid);
     const r = rects();
@@ -5881,6 +5923,27 @@ function buildBoardView(onFail, {
       onSave: (next) => { whyPop = null; void session.commitWhy?.(uid, next); },
       onCancel: () => { whyPop = null; },
     });
+  };
+  // E4: double-click or Enter on an arrow edits its label in place, as a pill on the arrow. The why popover stays for
+  // why-prompt boards and at zooms where labels are hidden. The save is commitWhy with the why unchanged: one undo step.
+  const editEdgeLabel = (uid) => {
+    const edge = board()?.edges.get(uid);
+    const whyPrompt = setting("why-prompt", false) === true;
+    const choice = labelEditChoice({ whyPrompt, zoom: vp.zoom, hasEdge: Boolean(edge) && typeof edgesR.editLabel === "function" });
+    if (choice === "inline") {
+      whyPop?.close();
+      whyPop = null;
+      const ok = edgesR.editLabel(uid, {
+        text: edge.label || "",
+        onCommit: (next) => { void session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }); },
+        onDeleteEmpty: () => {
+          if (selection.edge === uid) ctl.deleteSelection(false);
+          else void session.deleteEdges?.([uid]);
+        },
+      });
+      if (ok) return;
+    }
+    openWhy(uid, whyPrompt ? "why" : "label");
   };
   const openContexts = (uid) => {
     contextsDrawer?.close();
@@ -8238,6 +8301,7 @@ function buildBoardView(onFail, {
       refreshPicture: () => { void savePicture({ turnOn: false }); },
       openMore: ({ x, y } = {}) => { openMenuAt("board-menu", null, { x: x ?? 0, y: y ?? 0 }, viewCenterWorld()); },
       backToContent: () => fitAll(),
+      fitEverything: () => { busyShown = false; chrome.busyArea?.setVisible?.(false); fitEverything(); },
       setBackground: (patch) => {
         Promise.resolve(session.setBoardBackground?.(patch)).then((ok) => { if (ok === false && !disposed) toast("This board can't store a background"); }).catch(() => {});
       },
@@ -10966,7 +11030,7 @@ function buildBoardView(onFail, {
     autocompleteOpen: () => itemsR.autocompleteOpen(),
     renameSection: (uid) => itemsR.renameSection(uid),
     renamePage: (uid) => itemsR.renamePage(uid),
-    editLabel: (uid) => openWhy(uid, setting("why-prompt", false) === true ? "why" : "label"),
+    editLabel: (uid) => editEdgeLabel(uid),
     memoryLane: () => toggleMemoryLane(),
     openBlock: (uid) => host?.openBlock?.(uid),
     toast: (t) => chrome.toast.show(t),
@@ -12342,7 +12406,100 @@ function buildBoardView(onFail, {
     if (/link/i.test(a)) return "link";
     return "copy";
   };
+  // E6: an Add panel row dragged over the board shows the card it will become: a translucent card at landing size
+  // and board zoom, under the grab point, hidden off the board. The section it would land in takes the drop
+  // highlight. Built on the first dragover, moved by dragover (transform only), gone on dragend, drop or Escape.
+  let panelGhost = null;
+  let panelGhostSize = null;
+  let panelSection = null;
+  let panelPoint = "";
+  const fromPanel = (event) => {
+    const drag = panelDrag();
+    if (!drag) return null;
+    const types = event?.dataTransfer?.types;
+    if (types && typeof types[Symbol.iterator] === "function" && !Array.from(types).includes(CARD_MIME)) return null;
+    return drag;
+  };
+  const panelLandingSize = (drag) => {
+    const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
+    const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    let first = null;
+    try {
+      // The drop's own sizing rule (page, image, plain card), read once per drag; no date expansion here.
+      first = drag.string ? planDroppedCards([{ string: drag.string, ...(drag.size || {}) }], { card: { w, h }, page: PAGE_CARD, at: { x: 0, y: 0 }, blockString: readBlock })?.[0] : null;
+    } catch { first = null; }
+    return { w: Number(first?.w) || w, h: Number(first?.h) || h };
+  };
+  const setPanelSection = (uid) => {
+    if (uid === panelSection) return;
+    panelSection = uid;
+    itemsR.setHover(uid);
+  };
+  // Leaving the board hides the ghost at once; it comes back on the next dragover inside. Listened only while a
+  // ghost is up, so a board at rest carries no extra listener.
+  let offPanelLeave = null;
+  const onPanelLeave = (event) => {
+    if (!panelGhost) return;
+    const to = event.relatedTarget;
+    if (to && root.contains?.(to)) return;
+    panelGhost.element?.()?.classList?.add?.("pxd-ghost--away");
+    panelPoint = "";
+    setPanelSection(null);
+  };
+  const clearPanelGhost = (how = "cancel") => {
+    if (offPanelLeave) { offPanelLeave(); offPanelLeave = null; }
+    const g = panelGhost;
+    panelGhost = null;
+    panelGhostSize = null;
+    panelPoint = "";
+    if (g) { try { g[how === "land" ? "land" : "cancel"](); } catch { /* gone */ } }
+    if (panelSection) setPanelSection(null);
+  };
+  listeners.push(onPanelDragEnd((reason) => clearPanelGhost(reason === "drop" ? "land" : "cancel")));
+  listeners.push(() => clearPanelGhost("cancel"));
+  const trackPanelDrag = (event) => {
+    const drag = fromPanel(event);
+    if (!drag || disposed) return;
+    const x = Number(event.clientX) || 0;
+    const y = Number(event.clientY) || 0;
+    if (!panelGhost) {
+      measure();
+      panelGhostSize = panelLandingSize(drag);
+      panelGhost = createDragGhost({
+        doc,
+        root,
+        pane: panel?.el || null,
+        from: drag.from,
+        pointer: { x, y },
+        content: { kind: "text", text: drag.title || "Card", icon: PANEL_GHOST_ICONS[drag.kind] || "document" },
+        zoom: vp.zoom,
+        width: panelGhostSize.w,
+        height: panelGhostSize.h,
+        grab: drag.grab,
+      });
+      panelGhost.element?.()?.classList?.add?.("pxd-ghost--panel");
+      if (!offPanelLeave) offPanelLeave = listen(root, "dragleave", onPanelLeave);
+    } else {
+      panelGhost.move(x, y);
+    }
+    const node = panelGhost.element?.();
+    const onBoard = panelGhost.zone?.() === "board";
+    node?.classList?.toggle?.("pxd-ghost--away", !onBoard);
+    // dragover repeats while the pointer rests: the section is looked up only when the pointer moves.
+    const key = `${Math.round(x)},${Math.round(y)},${onBoard ? 1 : 0}`;
+    if (key === panelPoint) return;
+    panelPoint = key;
+    if (!onBoard) { setPanelSection(null); return; }
+    const p = screenToWorld(vp, { x: x - rootRect.left, y: y - rootRect.top });
+    const { w, h } = panelGhostSize;
+    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
+    const b = board();
+    let into = null;
+    try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
+    setPanelSection(into || null);
+  };
   const onDragAccept = (event) => {
+    trackPanelDrag(event);
     const editor = event.target?.closest?.(".pxd-item__editor");
     if (editor) {
       if (!dragHasImages(event.dataTransfer)) return;
@@ -12372,6 +12529,9 @@ function buildBoardView(onFail, {
     }
     event.preventDefault();
     event.stopPropagation();
+    // E6: a row from the Add panel lands under its grab point; its ghost settles into the new card.
+    const paneDrag = fromPanel(event);
+    endPanelDrag("drop");
     if (event.target?.closest?.(".pxd-read")) return;
     measure();
     const p = screenToWorld(vp, { x: event.clientX - rootRect.left, y: event.clientY - rootRect.top });
@@ -12447,6 +12607,7 @@ function buildBoardView(onFail, {
       page: PAGE_CARD,
       at: p,
       blockString: readBlock,
+      grab: paneDrag?.grab || null,
     });
     if (!planned) return;
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
@@ -12688,7 +12849,8 @@ function buildBoardView(onFail, {
       shift: event.shiftKey,
       edgeSelected: Boolean(selection.edge),
       inLabel: Boolean(labelField),
-      empty: String(labelField?.value ?? labelField?.textContent ?? "").trim() === "",
+      // An in-place label is a contenteditable span: its text, never a value property.
+      empty: String((labelField?.classList?.contains?.("pxd-label--editing") ? labelField.textContent : labelField?.value ?? labelField?.textContent) ?? "").trim() === "",
     })) {
       event.preventDefault();
       event.stopPropagation();
@@ -12697,6 +12859,8 @@ function buildBoardView(onFail, {
       ctl.deleteSelection(false);
       return;
     }
+    // E4: an arrow label being edited in place owns every other key (its own window handler commits or cancels).
+    if (event.target?.closest?.(".pxd-label--editing") || doc.activeElement?.closest?.(".pxd-label--editing")) return;
     if ((event.key === "p" || event.key === "P") && !event.metaKey && !event.ctrlKey && !event.altKey && root.querySelector?.(".pxd-region-layer")) return;
     if (inputFocused) {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
@@ -12947,7 +13111,7 @@ function buildBoardView(onFail, {
             ? doc.activeElement
             : doc.activeElement?.closest?.(".pxd-label--editing"));
         if (!node) return false;
-        return String(node.value ?? node.textContent ?? "").trim() === "";
+        return String((node.classList?.contains?.("pxd-label--editing") ? node.textContent : node.value ?? node.textContent) ?? "").trim() === "";
       },
       getPayload: ({ cut = false } = {}) => {
         const b = board();

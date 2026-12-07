@@ -35,6 +35,8 @@ import { BLOCK_PARSE_LABEL, pdfSourceOf } from "./model/block-parse.js";
 import { createRelChips } from "./relchips.js";
 import { createBoardChips } from "./boardchips.js";
 import { createCardChips } from "./cardchips.js";
+import { openBoardChooser } from "./view/board-chooser.js";
+import { orderBoardChoices } from "./model/board-choice.js";
 import { addedZoomHost, createZoomChip } from "./view/zoom-chip.js";
 import { createPrefetch } from "./prefetch.js";
 import { installBoardRules } from "./model/board-rule.js";
@@ -397,7 +399,47 @@ export async function installPlexusDiagram({
     pageUid: () => openPageUid(),
     onOpen: ({ boardUid, cardUid, sidebar }) => { void openPublic(boardUid, { card: cardUid, sidebar }); },
     onPreview: ({ boardUid, cardUid }) => chipPreview(boardUid, cardUid),
+    // N2: +N lists the boards the chips do not show.
+    onMore: ({ blockUid, boards, anchor }) => {
+      const rows = (boards || []).map((boardUid) => ({ boardUid, cardUid: cardCache.cardOn?.(boardUid, blockUid) || blockUid, title: cardCache.titleOf?.(boardUid) }));
+      chooseBoard({ rows, anchor, heading: "Also on", onPick: (row) => { void openPublic(row.boardUid, { card: row.cardUid }); } });
+    },
   });
+  // N2: the board shown in the main window (full screen or zoomed), at its current nested level.
+  function mainBoardUid() {
+    const zoomed = diagramUidFromLocation();
+    for (const rec of mounts.values()) {
+      if (isSecondaryMount(rec) || !(rec.fullscreen || (zoomed && rec.uid === zoomed))) continue;
+      try { return currentUid(rec) || ""; } catch { return ""; }
+    }
+    return "";
+  }
+  // N2: one chooser for "Show on board" and +N. Everything it shows is in memory already: the Atlas recents and
+  // visit times, the board on screen, the Atlas index's titles and thumbnails when the index was built. No reads.
+  function chooseBoard({ rows, anchor, heading, onPick }) {
+    const index = atlasShell?.built?.() ? atlasShell.index() : null;
+    const entry = (uid) => { try { return index?.get?.(uid) || null; } catch { return null; } };
+    const filled = (rows || []).map((row) => ({
+      ...row,
+      title: row.title || entry(row.boardUid)?.title || cardCache.titleOf?.(row.boardUid) || "",
+      pageTitle: row.pageTitle || entry(row.boardUid)?.pageTitle || "",
+    }));
+    const ordered = orderBoardChoices(filled, {
+      recent: atlasShell?.recent?.() || [],
+      visited: atlasShell?.visited?.() || {},
+      current: mainBoardUid(),
+    });
+    return openBoardChooser({ doc, anchor, rows: ordered, heading, onPick, thumb: (row) => entry(row.boardUid)?.mini || null });
+  }
+  // N2: where a block context menu was opened, so the chooser opens there. The block's own element first.
+  function blockAnchor(uid) {
+    try {
+      const node = uid && /^[\w-]+$/.test(uid) ? doc.querySelector?.(`.roam-block[id$="-${uid}"], textarea[id$="-${uid}"]`) : null;
+      const rect = node?.getBoundingClientRect?.();
+      if (rect && (rect.width || rect.height)) return rect;
+    } catch { /* no element */ }
+    return null;
+  }
   // A zoomed block on a board page keeps Roam's outline. The chip opens that board.
   const zoomChip = createZoomChip({
     doc,
@@ -4390,10 +4432,24 @@ export async function installPlexusDiagram({
         callback: (event) => {
           if (!active()) return;
           const uid = event?.["block-uid"];
-          let hit = null;
-          try { hit = uid ? host.showOnBoard?.(uid) : null; } catch { hit = null; }
-          if (!hit?.pageUid || !hit?.cardUid) return;
-          openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid);
+          // N2: a block on several boards gets a chooser; one placement opens straight away, as before.
+          let list = null;
+          if (uid && typeof host.showPlacements === "function") {
+            try { list = host.showPlacements(uid); } catch { list = null; }
+          }
+          const open = (hit) => {
+            if (!hit?.pageUid || !hit?.cardUid) return;
+            openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid);
+          };
+          if (Array.isArray(list) && list.length > 1) {
+            chooseBoard({ rows: list, anchor: blockAnchor(uid), heading: "Show on board", onPick: open });
+            return;
+          }
+          let hit = Array.isArray(list) ? list[0] || null : null;
+          if (!Array.isArray(list)) {
+            try { hit = uid ? host.showOnBoard?.(uid) : null; } catch { hit = null; }
+          }
+          open(hit);
         },
       });
       await lifecycle.command(blockMenu, {

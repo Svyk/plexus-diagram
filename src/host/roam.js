@@ -1,5 +1,5 @@
 import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
-import { isShowableCard, locateShowTarget } from "../model/deeplink.js";
+import { isShowableCard, showPlacements } from "../model/deeplink.js";
 import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
 import {
   IMAGE_LIST_PATTERN,
@@ -374,14 +374,17 @@ function pullRows(many) {
   if (many && typeof many === "object" && typeof many.length === "number") return Array.from(many);
   return null;
 }
-const SHOW_DIRECT_QUERY = `[:find ?board ?page :in $ ?uid ?pat :where
+// N2: the board's string and its page's title ride along (same rows: both are bound already), for the chooser.
+const SHOW_DIRECT_QUERY = `[:find ?board ?page ?s ?pt :in $ ?uid ?pat :where
  [?block :block/uid ?uid] [?block :block/parents ?diagram] [?diagram :block/uid ?board]
  [?diagram :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)]
- [?diagram :block/page ?p] [?p :block/uid ?page]]`;
-const SHOW_REF_QUERY = `[:find ?board ?page ?card :in $ ?uid ?pat :where
+ [?diagram :block/page ?p] [?p :block/uid ?page] [?p :node/title ?pt]]`;
+const SHOW_REF_QUERY = `[:find ?board ?page ?card ?s ?pt :in $ ?uid ?pat :where
  [?target :block/uid ?uid] [?cardblock :block/refs ?target] [?cardblock :block/uid ?card]
  [?cardblock :block/parents ?diagram] [?diagram :block/uid ?board] [?diagram :block/string ?s]
- [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?diagram :block/page ?p] [?p :block/uid ?page]]`;
+ [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?diagram :block/page ?p] [?p :block/uid ?page] [?p :node/title ?pt]]`;
+// N2: a board's ancestor uids, read only when one card sits under two boards (a nested board inside its root).
+const SHOW_ANCESTORS_QUERY = `[:find ?a :in $ ?b :where [?x :block/uid ?b] [?x :block/parents ?p] [?p :block/uid ?a]]`;
 const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil) [:block/props]}]";
 // Atlas Read 1 (spec-plexus-atlas section 3): each diagram block with its exact chain of parents up to the page.
 // :block/_children comes back as a one-element array at every level; :block/parents is not used (Roam returns it in
@@ -6073,8 +6076,16 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     // Where "Show on board" should land. Read-only. A placed card on a v2 board wins over a card that merely refs the block.
     showOnBoard(uid) {
+      const list = host.showPlacements(uid);
+      const hit = list?.[0];
+      return hit ? { boardUid: hit.boardUid, pageUid: hit.pageUid, cardUid: hit.cardUid } : null;
+    },
+
+    // N2: every board that shows the block, with the board title and page title, for the board chooser. Read-only.
+    // Null when the read failed, [] when the block is on no board.
+    showPlacements(uid) {
       const id = String(uid ?? "").trim();
-      if (!id) return null;
+      if (!id) return [];
       const propsOf = (blockUid) => {
         try { return host.pullProps(blockUid); } catch { return {}; }
       };
@@ -6091,13 +6102,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         if (!boardOk.has(boardUid)) boardOk.set(boardUid, propsOf(boardUid)?.plexus?.v === 2);
         return boardOk.get(boardUid);
       };
+      const named = (string) => (typeof string === "string" ? parseBoardTitle(string) || "Untitled board" : undefined);
       const placements = [];
       for (const row of direct) {
         const boardUid = row?.[0];
         const pageUid = row?.[1];
         if (!boardUid || !pageUid || !enhanced(boardUid)) continue;
         if (!isShowableCard(propsOf(id)?.plexus)) continue;
-        placements.push({ boardUid, pageUid, cardUid: id, refUids: [] });
+        placements.push({ boardUid, pageUid, cardUid: id, refUids: [], title: named(row?.[2]), pageTitle: row?.[3] });
       }
       for (const row of via) {
         const boardUid = row?.[0];
@@ -6105,9 +6117,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         const cardUid = row?.[2];
         if (!boardUid || !pageUid || !cardUid || cardUid === id || !enhanced(boardUid)) continue;
         if (!isShowableCard(propsOf(cardUid)?.plexus)) continue;
-        placements.push({ boardUid, pageUid, cardUid, refUids: [id] });
+        placements.push({ boardUid, pageUid, cardUid, refUids: [id], title: named(row?.[3]), pageTitle: row?.[4] });
       }
-      return locateShowTarget(id, placements);
+      const ancestors = new Map();
+      const ancestorsOf = (boardUid) => {
+        if (!ancestors.has(boardUid)) {
+          let rows = [];
+          try { rows = host.q(SHOW_ANCESTORS_QUERY, boardUid) || []; } catch { rows = []; }
+          ancestors.set(boardUid, rows.map((r) => r?.[0]).filter(Boolean));
+        }
+        return ancestors.get(boardUid);
+      };
+      return showPlacements(id, placements, { ancestorsOf });
     },
   };
   host.prefetchBoard.warm = (uid) => Boolean(cache.blockOf(String(uid ?? ""))?.[":block/uid"]);

@@ -41,7 +41,7 @@ import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
 import { descendantsOf, findEdge, hitTest, itemsInPolygon, itemsInRect, outlineOrder, rowDroppable, topLevelOf, boundsOf } from "../model/board.js";
 import { clampToBox, edgeMayTarget, pointInside, regionBoxFrac, regionPolyFrac } from "../model/endpoints.js";
 import { regionDrawMode, setRegionDrawMode } from "../model/image-region.js";
-import { GRID_PITCH, nearestInDirection, nearestSide, snapMove, snapToGrid, zoomAt } from "../model/geometry.js";
+import { GRID_PITCH, nearestInDirection, nearestSide, selectionZoomAnchor, snapMove, snapToGrid, zoomAt } from "../model/geometry.js";
 import { fingerPair, pinchViewport } from "../model/touch.js";
 import { SHORTCUTS, findShortcut } from "./shortcuts.js";
 import { isTaskString, isoDay, parseRoamDay } from "../model/tasks.js";
@@ -1121,14 +1121,26 @@ export function createInteractions({ actions, settings } = {}) {
   };
 
   // ------------------------------------------------------------------ keyboard
+  // N3: keyboard zoom keeps the selection's centre under the same screen point when it is in view; else the view
+  // centre, as before. Wheel and pinch stay anchored on the pointer; the rail buttons on the view centre.
+  const keyZoomAnchor = (v, s) => {
+    if (state.selection.size) {
+      const r = call("rects");
+      const box = r?.get ? boundsOf([...state.selection].map((uid) => r.get(uid)).filter(Boolean)) : null;
+      const at = selectionZoomAnchor(v, s, box);
+      if (at) return at;
+    }
+    return { x: s.width / 2, y: s.height / 2 };
+  };
   const zoomBy = (factor) => {
     const s = call("size") || { width: 0, height: 0 };
-    call("animateViewport", zoomAt(vp(), { x: s.width / 2, y: s.height / 2 }, factor));
+    const v = vp();
+    call("animateViewport", zoomAt(v, keyZoomAnchor(v, s), factor));
   };
   const zoomTo = (z) => {
     const s = call("size") || { width: 0, height: 0 };
     const v = vp();
-    call("animateViewport", zoomAt(v, { x: s.width / 2, y: s.height / 2 }, z / (v.zoom || 1)));
+    call("animateViewport", zoomAt(v, keyZoomAnchor(v, s), z / (v.zoom || 1)));
   };
 
   // PXD-21: the toast's Undo reverts this delete only (the view's changeUndo); a plain Cmd+Z without a view.

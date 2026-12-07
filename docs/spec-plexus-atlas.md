@@ -1,8 +1,10 @@
 # Plexus Diagrams: the Atlas (3.51)
 
-Status: draft 2, with measured facts from `~/wo/pxd-atlas/research.out.md` (2026-12-06, Roam Desktop,
-Readwisenotes 261k blocks and 133 diagrams, Svy 121k blocks and 27 diagrams). File and line references
-are to 3.50.0 (`3fe75c03`).
+Status: draft 3. Facts measured 2026-12-06 in Roam Desktop on Readwisenotes (261k blocks, 134 diagrams,
+75 of them v2, nesting to depth 6, one page with 100) and Svy (121k blocks, 27 diagrams, 21 native with
+shapes). Sources: `~/wo/pxd-atlas/research.out.md`, `~/wo/pxd-atlas/spec-review.out.md`, host
+measurements in `~/wo/pxd-atlas/live/host-read-*.js`. File and line references are to 3.50.0
+(`3fe75c03`).
 
 ## 1. What it is
 
@@ -14,7 +16,8 @@ One place that shows every diagram in the graph at a glance and opens any of the
   **page**; pages that share a namespace sit together. A diagram nested inside another board sits inside it.
 - **Dragging** a thumbnail onto another moves the real Roam block under that board. Dragging onto a page
   moves the block to that page. One Undo.
-- Clicking a thumbnail opens the board full screen. Back returns to the Atlas at the same spot.
+- Clicking a thumbnail opens the board full screen. Back returns to the Atlas at the same spot. Every
+  board's toolbar has an All diagrams button that opens the Atlas centred on that board.
 - Two changes ride along: **every diagram is a Plexus board** becomes the default, and a command
   **converts every native Roam diagram** to a Plexus board.
 
@@ -22,8 +25,8 @@ Everything stays Roam native. The Atlas stores no layout of its own: groups come
 block lives, so moving a block in the outline moves its thumbnail, and moving a thumbnail moves the block.
 
 Reference: the Heptabase recording (`~/wo/pxd-atlas/shots/`): a sidebar "Whiteboard" entry, a tree list of
-whiteboards, sub-whiteboards as cards with counts, a breadcrumb. The Atlas replaces the tree list with a
-map of real thumbnails and keeps the breadcrumb idea (an All diagrams crumb, section 5).
+whiteboards, sub-whiteboards as cards with counts (`0 Cards, 4 Whiteboards`), a breadcrumb. The Atlas
+replaces the tree list with a map of real thumbnails and keeps the counts.
 
 ## 2. The speed contract
 
@@ -32,12 +35,13 @@ nothing while idle, paint from memory first, slice everything else, lock the num
 
 | Moment | Budget | How it is met |
 |---|---|---|
-| Closed and idle | 0 timers, 0 rAF, 0 pull watches, 0 Roam reads, 0 observers. Listeners: one click and one pointerenter on the sidebar entry, one `popstate` on the window | The overlay is hidden with `display: none`; the tab check rides the existing `reconcile()` |
-| Click to first paint | One frame. Script under 8 ms when prewarmed, under 30 ms cold. No Roam read before the paint when prewarmed | Index in memory; overlay prebuilt; one canvas |
-| Open, total | No task over 50 ms | Refresh after the paint, in slices, visible tiles first |
-| Pan and zoom | Script under 4 ms a frame at 500 diagrams; 0 layout reads | Redraw on demand in one rAF; level of detail by on-screen tile size; only visible tiles are drawn |
+| Closed and idle (after the one-time prewarm) | 0 timers, 0 rAF, 0 pull watches, 0 Roam reads, 0 observers. Listeners: click, keydown and pointerenter on the sidebar entry; the route handlers start code already has (`popstate`, `hashchange`, `src/feature.js:4884`) gain one branch each | The overlay is hidden with `display: none`; the entry check rides the existing `reconcile()` |
+| Click to first paint, prewarmed | One frame. Script under 8 ms. No Roam read before the paint | Index in memory; overlay prebuilt; one canvas |
+| Click to first paint, cold | The shell (toolbar, empty map) paints in the click's frame, script under 8 ms. Read 1 runs in the next task (15 ms on Readwisenotes), then tiles with captions paint, then thumbnails fill | Nothing is read inside the click |
+| Any task while opening or open | Under 50 ms; every read slice under 12 ms | Reads are one board or six containers at a time inside a time-budget loop |
+| Pan and zoom | Script under 4 ms a frame at 500 diagrams; 0 layout reads, 0 Roam reads | Redraw on demand in one rAF; level of detail by on-screen tile size; only visible tiles drawn |
 | Search keystroke | Under 4 ms at 1,000 diagrams | Prepared lowercase keys, substring match |
-| Open a board from a tile | The thumbnail grows to full screen at once and stays as the cover until the real board has painted | Zoom transition; the board's own open path is unchanged |
+| Open a board from a tile | The thumbnail grows to full screen at once and stays as the cover until the real board has painted | Section 5, Opening and coming back |
 | Opening the Atlas | Writes nothing to the graph and nothing readable to disk | Reads only; index in memory only |
 | Unload | 0 nodes, 0 listeners left | `lifecycle`; a test asserts it |
 
@@ -48,15 +52,16 @@ Measured facts behind the choices:
   toggle `display`) with 300 tile elements costs 12.75 ms (worst 16.4) before any thumbnail is painted,
   because Roam's document carries 27,076 CSS rules. Chief of Staff's other habits are kept: no framework,
   built once and kept, fixed positioning, rAF-coalesced pointer work, never re-parent on open.
-- **No device cache.** One reverse-ref pull on the `diagram` page returns every diagram block with its
-  props, times, page and ancestors in 11.55 ms on Readwisenotes and 1.3 ms on Svy (the string scan
-  `listBoards` uses today costs 285 ms and 122 ms). The index is rebuilt in memory each session; nothing
-  is persisted, so the encrypted graph needs no special case.
-- **Thumbnails are the only expensive read**: 12 to 14 ms per 10 ordinary boards, 118 ms for all 76 v2
-  boards on Readwisenotes with the capped pattern, one outlier board 35.7 ms capped. They are read in
-  idle slices and never on the click path.
-- `data.async.q` runs synchronously on the main thread, and `data.backend.q` is only off-thread on an
-  unencrypted graph, so neither is used on the click path.
+- **A frame of 40 visible tiles with 120 rects each** draws in 1.05 ms with `fillRect`/`strokeRect` and
+  2.6 ms with `roundRect` (2x display).
+- **No device cache.** The index read costs 15 ms on Readwisenotes and 2 ms on Svy (the string scan
+  `listBoards` uses costs 285 ms and 122 ms). The index is rebuilt in memory each session and nothing is
+  persisted, so the encrypted graph needs no special case.
+- **Thumbnail reads are small when split in two.** Top-level items of one board: 0.2 ms median, 2.8 ms
+  for the largest board (144 items); all 75 boards 20.5 ms in total. Section members and arrows, six
+  containers a read: 0.7 to 3.9 ms. The one-read shape first drafted (two levels at once) costs 18 to
+  58 ms on that largest board and cannot be sliced.
+- `data.async.q` runs synchronously on the main thread; neither it nor `data.q` is used on the click path.
 
 Budgets go into `tools/live/perf-budgets.json` under an `atlas` key and only go down. Kill switches in
 the hidden `speed-flags` (`SPEED_FLAG_NAMES`, `defaultSpeedFlags()` in `src/settings.js`): `atlasPrewarm`,
@@ -64,7 +69,7 @@ the hidden `speed-flags` (`SPEED_FLAG_NAMES`, `defaultSpeedFlags()` in `src/sett
 
 ## 3. Data: the index
 
-`src/model/atlas-index.js` (pure) plus two host reads in `src/host/roam.js`. Memory only.
+`src/model/atlas-index.js` (pure) plus host reads in `src/host/roam.js`. Memory only.
 
 ### Entry
 
@@ -74,66 +79,100 @@ One entry per diagram block, enhanced or not:
 |---|---|
 | `uid` | The diagram block |
 | `string`, `title` | Block string; `parseBoardTitle(string)`, empty when untitled |
-| `kind` | `plexus` (`plexus.v === 2`), `roam` (not v2). Once the mini is read a `roam` entry becomes `native` (has shapes or stored layout) or `empty` |
+| `kind` | `plexus` (`plexus.v === 2`) or `roam` (not v2). Once its thumbnail is read a `roam` entry becomes `native` (has Roam shapes or stored layout) or `empty` |
 | `restored` | `plexus.native === true`: the user restored Roam's diagram on purpose |
 | `follow` | The board follows a source (`plexus.follow`, or the string is `{{diagram ((uid))}}`) |
-| `pageUid`, `pageTitle` | The page the block lives on |
+| `pageUid`, `pageTitle` | The page the block lives on (the end of its chain) |
 | `day` | `YYYY-MM-DD` when the page is a daily page (`:log/id` present, or uid matches `^\d{2}-\d{2}-\d{4}$`; the two agree on every page of both graphs), else `null` |
-| `parent` | uid of the nearest ancestor block that is a diagram, else `null` |
-| `ancestors` | uids of every ancestor block, root first (for cycle checks and ordering) |
+| `parentUid`, `order` | The immediate Roam parent (block or page) and the block's `:block/order` |
+| `ancestors` | Block uids from the page's top-level block down to the immediate parent, exact order |
+| `orderPath` | `:block/order` of each ancestor and of the block itself, root first; compares outline position on a page |
+| `parent` | uid of the nearest ancestor block that is a diagram (`isDiagramString`), else `null` |
+| `root` | uid of the outermost ancestor block that is a diagram, else `null` |
 | `created`, `edited` | `:create/time`, `:edit/time` (present on every diagram block in both graphs) |
 | `mini` | The `boardPreview` model (`src/model/board.js:877`): `{ count, aspect, bounds, empty, rects: [{ x, y, w, h, type, kind, color, title }], edges: [{ x1, y1, x2, y2 }] }`, fractions of a padded frame at the tile's 5:3 aspect, at most 120 rects and 120 edges; `null` until read |
+| `miniState` | `none`, `top` (top-level items only), `full` |
 | `stamp` | Hash of the mini, to skip redraws |
-| `boards` | Number of entries whose `parent` is this one |
+| `cards`, `boards` | Number of top-level items in the board (from the thumbnail read; `null` before it); number of entries whose `parent` is this one |
 
 Display name when `title` is empty: the first section title in the mini, else the first card title, else
 `Untitled`; drawn dimmed. A daily diagram's caption always starts with its day.
 
-### Reads
+### Read 1: membership (`host.listDiagramBlocks()`)
 
-1. `host.listDiagramBlocks()`: one `pull` on `[":node/title", "diagram"]`:
+One `pull` on `[":node/title", "diagram"]`:
 
-   ```clojure
-   [{(limit :block/_refs nil)
-     [:block/uid :block/string :block/props :edit/time :create/time :block/order
-      {:block/page [:block/uid :node/title :log/id]}
-      {:block/parents [:block/uid :block/string :block/props]}
-      {(limit :block/_refs nil) [:block/uid :block/string :block/props :edit/time :create/time :block/order
-        {:block/page [:block/uid :node/title :log/id]}
-        {:block/parents [:block/uid :block/string :block/props]}]}]}]
-   ```
+```clojure
+[{(limit :block/_refs nil)
+  [:block/uid :block/string :block/props :edit/time :create/time :block/order
+   {:block/_children [:block/uid :block/string :block/order :node/title :log/id
+                      {:block/_children ...}]}]}]
+```
 
-   Rows are kept when `isDiagramString(string)`. The inner `_refs` level finds follow boards
-   (`{{diagram ((uid))}}` carries no `[[diagram]]` ref but does reference its source board; these were the
-   only 5 of 133 blocks the plain reverse-ref read missed). A bare `{{diagram}}` typed by hand has no ref at
-   all: it joins the index from the uids Plexus already knows (mounted boards, `guardUids`, `virtualUids`,
-   the `plexus-diagram:enhanced-uids:<graph>` cache) through one `pull_many`. No string scan.
-   `:block/page` is cardinality one: no `limit` on it (`test/children-cap`).
-2. `host.pullBoardMinis(uids)`: `pull_many` with the capped pattern
+15.2 ms median (21 worst) on Readwisenotes, 2.2 ms on Svy. Each row carries its exact chain of parents
+up to the page (`:block/_children` comes back as a one-element array at every level; the last element
+has `:node/title`). Rows are kept when `isDiagramString(string)`. `:block/parents` is not used: Roam
+returns it in entity-id order, not depth order (out of order on 65.9% of sampled blocks).
 
-   ```clojure
-   [:block/uid :block/string :block/props
-    {(limit :block/children 80)
-     [:block/uid :block/string :block/order :block/heading :block/props
-      {(limit :block/children 80) [:block/uid :block/string :block/order :block/props]}]}]
-   ```
+Diagrams with no `[[diagram]]` ref (a hand-typed `{{diagram}}`, a `{{diagram ((uid))}}` ref board; 5 of
+134 on Readwisenotes, 0 of 27 on Svy) join the index two ways, both through one `pull_many` with the
+row pattern above:
 
-   turned into `mini` by `buildBoard` and `boardPreview` (`max: 120`, `aspect: 5 / 3`). A `roam` entry
-   without stored layout reads `NATIVE_PATTERN` (`src/host/roam.js:319`) instead and maps node positions
-   and edges into the same shape (`readNative`, `src/host/migrate.js:251`).
+- `known()`: uids start code already knows are diagrams (mounted boards, `guardUids`, `virtualUids`,
+  the `plexus-diagram:enhanced-uids:<graph>` cache, any diagram block start code has seen mount this
+  session).
+- On an unencrypted graph, one reconciliation scan after the prewarm through the backend query path
+  (`src/host/query-backend.js`, off the main thread), kept in memory for the session. On an encrypted
+  graph there is no scan: such a diagram appears once it has been on screen. No main-thread string scan.
 
-`host.listBoards` moves onto read 1 (filtered to v2, same fields and sort as today), which removes a 285 ms
-stall from the Add to board picker, the panel's Boards tab, the public API and the AI tool.
+### Read 2: thumbnails
+
+Two small reads per board, each inside the time-budget loop (below):
+
+- **Top** (`host.pullBoardTop(uid)`), one board a call:
+
+  ```clojure
+  [:block/uid :block/string :block/props
+   {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]
+  ```
+
+  Gives every top-level item, so the thumbnail's frames, cards and nested boards are complete and
+  `cards` is exact. Sets `miniState: "top"`.
+- **Members** (`host.pullBoardMembers(uids)`), at most six container uids a call:
+
+  ```clojure
+  [:block/uid {(limit :block/children 60) [:block/uid :block/string :block/order :block/props]}]
+  ```
+
+  for the board's sections, in outline order, until the 120-rect budget is full, then its Connections
+  container (limit 120). Roam applies `limit` in entity-id order, so a section with more than 60 members
+  shows 60 of them. Sets `miniState: "full"`. A board with no section and no Connections container is
+  `full` after Top.
+
+The mini is `boardPreview({ uid, string, content }, { max: 120, maxEdges: 120, aspect: 5 / 3 })`, where
+`content` is the Top children with the Members results attached as their `:block/children`
+(`boardPreview` builds the board itself; do not pass it `buildBoard` output). Two fixes in
+`src/model/board.js` come with this: `boardPreview` skips an edge whose end is not in its rect map
+(arrows that end on arrows crash it today on two real boards), and takes `maxEdges` (unset keeps today's
+behaviour for nested board cards).
+
+A `roam` entry with no stored layout reads `NATIVE_PATTERN` (`src/host/roam.js:319`) through
+`readNative` (`src/host/migrate.js:251`) and maps node positions and edges into the same shape.
+
+**Time-budget loop**: reads run from `requestIdleCallback` (or the injected idle timer), one call at a
+time, and yield when 8 ms have passed since the slice began. Visible tiles first (Top for all visible,
+then Members for visible), then the rest.
 
 ### When it refreshes
 
-- **Idle prewarm** once after load (kill switch `atlasPrewarm`): load the lazy piece, read 1, build the
-  hidden overlay, then read 2 for every board in idle slices of at most 5 boards, one board at a time
-  after any slice that ran over 12 ms. Not before the page's first board has mounted, not while the
-  document is hidden.
+- **Idle prewarm** once after load (kill switch `atlasPrewarm`): load the lazy piece, Read 1, build the
+  hidden overlay, Top for every board, then Members. Not before the page's first board has mounted, not
+  while the document is hidden.
 - **Pointer enters the sidebar entry**: start the prewarm if it has not run.
-- **On open**: paint from memory; then read 1 again and lay out again only if membership, parents, pages or
-  titles changed; then read 2 for visible tiles whose board was touched or never read.
+- **On open**: paint from memory; then Read 1 again and lay out again only if membership, parents, pages,
+  order or titles changed; then Read 2 for visible tiles whose board was touched or never read.
+- **While panning and zooming**: when the visible set settles, the view asks for the thumbnails it
+  lacks (`ensureMinis`). Read 2 only.
 - **After Plexus writes**: a session that settles a change calls `atlas.touch(boardUid)`, which marks that
   mini stale. Creating, enhancing, renaming, deleting or moving a board marks membership stale.
 - **While open**: when the pointer comes back onto the Atlas after 2 s or more away, and on window focus,
@@ -151,38 +190,44 @@ Deterministic, no stored positions, world units are CSS px at zoom 1.
 ```
  Recent      [▣][▣][▣][▣][▣][▣]
 
- Daily notes                           Pages
- ┌ 2026 ────────────────────────┐      ┌ Golf ──────────────────────────────┐
- │ December                     │      │ ┌ Swing notes ─┐ ┌ Courses ┐       │
- │ [▣ 6][▣ 6][▣ 2]              │      │ │ [▣][▣]       │ │ [▣]     │       │
- │ November                     │      │ └──────────────┘ └─────────┘       │
- │ [▣ 28][▣ 14]                 │      └────────────────────────────────────┘
- └──────────────────────────────┘      ┌ Brownies ┐ ┌ Reading list ───────┐ ┌ Kitchen ┐
- ┌ 2025 ────────────────────────┐      │ [▣]      │ │ [▣][▣ ▸ ▣ ▣]        │ │ [▣]     │
- │ …                            │      └──────────┘ └─────────────────────┘ └─────────┘
- └──────────────────────────────┘
+ Daily notes                                Pages
+ ┌ 2026 ───────────────────────────────┐    ┌ Golf ──────────────────────────────┐
+ │ ┌ December ────┐ ┌ November ─┐      │    │ ┌ Swing notes ─┐ ┌ Courses ┐       │
+ │ │ [▣ 6][▣ 2]   │ │ [▣ 28]    │      │    │ │ [▣][▣]       │ │ [▣]     │       │
+ │ └──────────────┘ └───────────┘      │    │ └──────────────┘ └─────────┘       │
+ └─────────────────────────────────────┘    └────────────────────────────────────┘
+ ┌ 2025 ───────────────────────────────┐    ┌ Brownies ┐ ┌ Reading list ────────┐
+ │ ┌ September ┐ ┌ May ───────┐ …      │    │ [▣]      │ │ ┌ [▣] [▣][▣] ┐ [▣]   │
+ └─────────────────────────────────────┘    └──────────┘ └──────────────────────┘
 ```
 
 One primitive: a **flow container**. Children flow left to right and wrap at the container's width; a
 container is a header plus its flowed children; a tile is a fixed leaf.
 
 - **Recent**: up to 8 boards, newest first, one row across the top. The same boards also appear at home.
-- **Daily notes**: a container per year, newest first; inside, a container per month that has diagrams,
-  newest first; tiles newest day first, then `created`. The caption carries the day (`Sun 6`).
+- **Daily notes**: year containers stacked top to bottom, newest first. Inside a year, a container per
+  month that has diagrams, flowing left to right, newest first. Inside a month, tiles newest day first,
+  then `orderPath`. The caption carries the day (`Sun 6`).
 - **Pages**: a container per page (header: the page title), alphabetical, flowing and wrapping, so a page
-  with one diagram costs one tile of space. Pages whose titles share a namespace (text before the first
-  `/`) sit together inside a namespace container when at least two such pages have diagrams; the prefix is
-  not repeated in their headers. Inside a page, boards keep outline order.
+  with one diagram costs one tile of space. Pages whose titles share a namespace (the text before the
+  first `/`, when that `/` is not the first character) sit together inside a namespace container when at
+  least two such pages have diagrams; a page titled exactly as the namespace joins it; the prefix is not
+  repeated in the headers inside. Inside a page, boards keep outline order (`orderPath`).
 - **Nested boards**: a board that holds boards is a container whose first child is its own tile, followed
-  by its nested boards. It nests to depth 3; deeper boards join the depth 3 container.
-- Tile: 220 wide; a 220 by 132 thumbnail and a 30 high caption. Gap 16. Header 26. Padding 12.
-- The widths of the two regions are chosen from a few candidates so the whole map is closest to the
-  viewport's aspect ratio. Chosen once per open; a window resize refits the camera, not the layout.
+  by its nested boards. Containers nest to depth 3; a deeper board is a tile in the depth 3 container
+  with a `↳ parent title` line in its caption.
+- A region with no diagrams is left out. The two regions sit side by side or stacked: the layout tries a
+  few width splits and the stacked form and keeps the one whose bounds are closest to the viewport's
+  aspect ratio (ties: smaller area). Chosen once per open; a window resize refits the camera, not the
+  layout.
+- Tile: 220 wide; a 220 by 132 thumbnail and a 30 high caption (44 with the parent line). Gap 16. Header
+  26. Padding 12. A header or caption that does not fit is cut with an ellipsis; hovering it shows the
+  full text.
 - Order never depends on recency except in Recent, so a diagram stays where the eye left it.
 
 Node: `{ id, type: "tile" | "container", role, rect, uid?, key?, depth, title?, drop? }`. `role` is one of
-`recent`, `year`, `month`, `namespace`, `page`, `board`, `region`. `drop` is `{ type: "board" | "page" |
-"out", uid }` or absent (section 6). Sizes above are constants exported from the layout module.
+`recent`, `year`, `month`, `namespace`, `page`, `board`, `region`. `drop` is `{ type: "board", uid }`,
+`{ type: "page", uid }` or absent (section 6). Sizes above are constants exported from the layout module.
 
 ## 5. The view
 
@@ -190,25 +235,35 @@ Node: `{ id, type: "tile" | "container", role, rect, uid?, key?, depth, title?, 
 use), kept attached, shown and hidden with `display`. Never re-parented.
 
 - A fixed overlay over the main area inside the insets full-screen boards use (`fullscreenInsets`,
-  `src/view/fullscreen.js:47`): Roam's top bar and both sidebars stay usable. `contain: layout style
-  paint`. Under Roam's popovers and dialogs, over a full-screen board.
+  `src/view/fullscreen.js:47`): Roam's top bar and both sidebars stay usable. Mounted inside `#app`
+  (fallback `document.body`) at `z-index: 25`: above a full-screen board (19), below Roam's top bar (80)
+  and the hover-out left sidebar (999). `contain: layout style paint`.
+- The insets are measured on show. While open, one `ResizeObserver` on the main column follows the right
+  sidebar opening and window resizes; it is disconnected on hide.
+- Colours come from the board theme. The token rules in `src/extension.css` (light at `:27`, the five
+  dark signals at `:81`) gain a second selector for a neutral class `pxd-tokens`; the Atlas root carries
+  `pxd-atlas pxd-tokens`, and `previewTheme(doc, atlasRoot)` (`src/view/board-preview-canvas.js:51`)
+  then resolves light and dark like a board.
 - Toolbar (DOM, about 10 nodes): title, search box, count, jump chips (Recent, Daily notes, Pages), Fit,
   New diagram, close.
 - One canvas, device pixel ratio aware, redrawn on demand inside one rAF; no rAF while nothing changes.
-  Colours come from the board theme (`previewTheme`, `src/view/board-preview-canvas.js:51`), light and
-  dark. The thumbnail drawing is shared with nested board cards: the inner loop of
+  The thumbnail drawing is shared with nested board cards: the inner loop of
   `renderBoardPreviewCanvas` becomes an exported pure `drawBoardPreview(ctx, preview, box, theme, opts)`
-  that both call; nested board cards must render exactly as before.
+  that both call; nested board cards must render exactly as before. The Atlas passes no `host` (today's
+  loop calls `host.blockString` per ref card, `:151`), so a frame makes no Roam read, and it draws plain
+  rects (`fillRect`, `strokeRect`) while a tile is under 200 px wide on screen.
 - Camera: wheel pans or zooms per the existing `wheel` setting; pinch or Ctrl+wheel zooms at the pointer;
   drag on empty space pans. The first open of a session fits the whole map when tiles stay at least 120 px
   wide on screen; otherwise it opens at that size on the top-left (Recent). Later opens keep the camera.
   When a board is on screen as the Atlas opens, the camera centres on that board's tile and marks it.
 - Level of detail by on-screen tile width: under 48 px a flat tint and no caption; under 110 px the 12
-  largest rects; up to 260 px all rects; above that also edges, section titles and counts
-  (`12 cards · 3 boards`). Container headers never draw smaller than 11 px.
+  largest rects; from 110 px all rects and the counts line (`12 cards · 3 boards`); above 260 px also
+  edges and section titles. Container headers never draw smaller than 11 px.
 - A `roam` or `native` tile carries a small outline badge; a `follow` tile a link badge. An entry with no
   mini yet draws its frame and caption and fills in when read; nothing moves when it does.
 - Motion: camera moves ease over 180 ms. None when `prefers-reduced-motion` or `atlasMotion` is off.
+- A toast inside the overlay (the look of the board toast, `src/view/chrome.js:1276`): a message, an
+  optional action button, a duration.
 
 ### Mouse
 
@@ -227,65 +282,104 @@ use), kept attached, shown and hidden with `display`. Never re-parented.
 
 Typing or `/` focuses search. Arrows move the focus to the nearest tile in that direction. Enter opens;
 Shift+Enter opens in the sidebar. `0` or Home fits the map. `+` and `-` zoom. Esc: cancel a drag, else clear
-the search, else close. Listeners are attached on show and removed on hide; a key whose target is a text
-field outside the Atlas is left alone.
+the search, else close. Listeners are attached on show (window, capture phase) and removed on hide; a key
+whose target is a text field outside the Atlas is left alone. While the Atlas is open over a full-screen
+board, that board's key handler stands down: `board-view.js`'s `onKey` (`:8292`) returns at once when an
+`isAtlasOpen()` option passed from start code is true.
 
 ### Search
 
 Matches title, display name, page title and date words (`dec 2026`, `2025`, `december`). Non-matching tiles
 dim; the camera fits the matches; the count reads `7 of 142`. Enter opens the focused match, or the first.
 
+### New diagram
+
+Creates `{{[[diagram]]:Untitled board}}` (`boardString(UNTITLED_BOARD)`) as the last block of today's
+daily page (`host.ensurePage(dailyPageTitle(new Date()))`) and opens it full screen. It lands under Daily
+notes, this month.
+
 ### Opening and coming back
 
-History uses the mechanism measured safe with Roam's router: `history.pushState` with an unchanged URL
-and `popstate` (0 DOM mutations in Roam, no `hashchange`, scroll kept).
+History uses `history.pushState` with an unchanged URL plus `popstate`: Roam's router does not react to
+it (0 DOM mutations, scroll kept). Measured event order: `host.openBlock` fires `popstate(null)` then
+`hashchange`; Back from that board fires `popstate(atlas state)` then `hashchange`.
 
-1. **Open the Atlas**: show; if `history.state?.pxdAtlas` is not set, `history.pushState({ pxdAtlas: 1 },
-   "", location.href)`.
-2. **`popstate`**: state has `pxdAtlas` → show; otherwise → hide.
-3. **Close** (Esc, close button, the sidebar entry again): `history.back()` when the current state has
-   `pxdAtlas`, else hide.
-4. **Click a tile**: the camera zooms into the tile until its thumbnail fills the view (180 ms) while
-   `host.openBlock(uid)` navigates to the zoom route. The board opens full screen through the existing
-   path; a one-shot flag forces full screen for this open when Fullscreen on zoom is off. The Atlas stays
-   on top as the cover until that board reports its first paint (snapshot or live), then fades over 100 ms
-   and hides. A 1,500 ms timeout hides it regardless.
-5. **Back from that board**: Roam returns to the page underneath and `popstate` carries `pxdAtlas`, so the
-   Atlas shows again with the same camera and that tile focused.
-6. **The tile is the board already on screen**: no navigation; `history.back()`.
-7. **Navigation from elsewhere while open** (a sidebar link, a shortcut): the Atlas hides on `hashchange`.
-8. A board opened from the Atlas gets an **All diagrams** crumb at the front of `.pxd-crumbs`
-   (`src/view/chrome.js:165`); clicking it is `history.back()`.
-9. A state left by a reload is ignored: the Atlas does not open by itself on load.
+The Atlas state is `{ pxdAtlas: token }`, `token` made once per page load. `mine()` means
+`history.state?.pxdAtlas === token`.
+
+1. **Load**: if `history.state?.pxdAtlas` is set (left by a reload), `history.replaceState(null, "",
+   location.href)`. The Atlas never opens by itself.
+2. **Open the Atlas**: show; if not `mine()`, `history.pushState({ pxdAtlas: token }, "", location.href)`.
+3. **`popstate`**: `mine()` → show; otherwise hide, unless a cover is in flight (step 5). A state with
+   another load's token is cleared with `replaceState(null)`.
+4. **`hashchange`**: hide unless `mine()` or a cover is in flight. (Navigation from a sidebar link or a
+   shortcut lands here and hides the Atlas.)
+5. **Click a tile**: a cover `{ uid, until: now + 1,500 ms }` starts; the camera zooms into the tile until
+   its thumbnail fills the view (180 ms) while `host.openBlock(uid)` navigates to the zoom route. The
+   board opens full screen through the existing path; a one-shot `{ uid, expiresAt }` forces full screen
+   for this open when Fullscreen on zoom is off, checked in both `mount()` and `claimAlive()`. The Atlas
+   stays on top until that board reports its first paint (snapshot or live), then fades over 100 ms and
+   hides; at `until` it hides regardless. The camera from before the zoom is kept for the next show.
+6. **Back from that board**: `popstate` carries the Atlas state, so the Atlas shows again with the same
+   camera and that tile focused.
+7. **Close** (Esc, close button, the sidebar entry again, the toolbar button again): `history.back()` when
+   `mine()`, else hide.
+8. **The clicked tile is the board already on screen** (the Atlas was opened over it): no navigation;
+   close as in step 7.
+9. **All diagrams button**: every board's toolbar gets a button before `.pxd-crumbs`
+   (`src/view/chrome.js:165`) that opens the Atlas (step 2) centred on that board. It is not a crumb:
+   crumb trails, pooled views and Esc on a board are unchanged.
 
 A board that is not v2 opens the same way: Roam zooms to the block and Plexus mounts or offers it as it
 does today.
 
 ## 6. Moving diagrams
 
-`src/model/atlas-actions.js`. Writes go through `host.moveBlock` and `host.updateProps`; open sessions see
-them through their own watches. One Undo in a toast for 10 s.
+`src/model/atlas-actions.js`. Writes go through `host.moveBlock`, `host.updateProps` and `host.setOpen`.
+One Undo in the Atlas toast for 10 s.
+
+**Before any write**, `move` reads in one `pull_many`: the moved block's `:block/props`, `:block/order`
+and immediate parent (`{:block/_children [:block/uid]}`); for a board target, its props, string and
+direct children (uid, string, order, props); for move out, the root board's order and immediate parent.
+A target that is not v2 is also read with `NATIVE_PATTERN`. The index's entry is a hint; the read decides.
 
 | Drop on | Writes |
 |---|---|
-| A board tile | `move` to the end of that board's cards (the order `insertOrder` gives, `src/session.js`), then merge `{ x, y, w, h }` into the moved block's existing `plexus` props: `x = bounds.x + bounds.w + 48`, `y = bounds.y` from the target's mini (`0, 0` when empty), `w` and `h` from `DEFAULT_BOARD_CARD` (320 by 220) unless the block already has them. If the target is not yet v2, stamp it first with `withBoardMarker` (`src/model/schema.js:264`). 2 or 3 mutations |
-| A page container | `move` to the end of that page. If the block was nested, strip exactly its card keys (`x`, `y`, `w`, `h`, `color`, `collapsed`, `pinned`, `kids`, `look`, `fontSize`, `textColor`, `align`, `fill`, `border`, `landmark`, `glyph`, `size`: what `serializeItemLayout` writes for a card, `src/model/schema.js:202`) and keep every other key (`v`, `bg`, `bgColor`, `bgImage`, `lodZoom`, `dock`, `defaults`, `chips`, `follow`, `highlighterTags`, `native`, anything unknown). 1 or 2 mutations |
-| Empty space of the container it is in, when nested | Move out: the block becomes the next sibling of its root board; card keys stripped. 2 mutations |
+| A board tile | `move` under that board at the order `insertOrder` gives (`src/session.js:1385`: before the Connections, snapshots, regions or trails container, else last), then one props write on the moved block: strip the leaving keys, then merge `{ x, y, w, h }` with `x = bounds.x + bounds.w + 48`, `y = bounds.y` from the target's direct children (`0, 0` when it has none), `w` and `h` from `DEFAULT_BOARD_CARD` (320 by 220) unless the block already has them. An empty, not yet v2 target is first stamped with `withBoardMarker(plexus, true)` (`src/model/schema.js:264`) and, when the `collapse-outline` setting is on, collapsed, as `stampBoard` does (`src/session.js:2284`). 2 to 4 mutations |
+| A page container | `move` to the end of that page. If the block had leaving keys, one props write strips them. 1 or 2 mutations |
+| Empty space of the container it is in, when nested | Move out: the block becomes the next sibling of its `root` board; leaving keys stripped. 2 mutations |
 | Year, month, namespace, Recent, itself | Not a target |
+
+**Leaving keys.** A block that leaves the board it was a card on loses the keys that tied it to that
+board. To another board: `x` and `y` are replaced, and the follow-origin keys `src`, `head`, `day`
+(`src/model/board.js:346`) are removed; everything else stays. To a page or out: all card keys are
+removed: `x`, `y`, `w`, `h`, `color`, `collapsed`, `pinned`, `kids`, `look`, `fontSize`, `textColor`,
+`align`, `fill`, `border`, `landmark`, `glyph`, `size` (what `serializeItemLayout` writes for a card,
+`src/model/schema.js:202`) and `src`, `head`, `day`. Every other key stays (`v`, `bg`, `bgColor`,
+`bgImage`, `lodZoom`, `dock`, `defaults`, `chips`, `follow`, `highlighterTags`, `native`, anything
+unknown). Match what `moveItemsInto` does to the moved block's props where the two overlap
+(`src/session.js:5695`).
 
 Rules:
 
-- Never into itself, into a board inside it (`ancestors`), or into a `follow` board.
-- The props write is read-merge-write on the current props; unknown keys stay.
-- A board that is not v2 can be moved; a move converts nothing.
+- Never into itself, into a board inside it (the target's `ancestors` contain it), or into a `follow`
+  board.
+- Never onto a diagram that has Roam shapes (`native`) or was restored to Roam (`restored`): stamping it
+  would hide its native layout. `canDrop` answers `Convert this diagram first`; if the index did not know
+  yet, `move` refuses after its read and writes nothing.
+- Every props write is read-merge-write on the props just read; unknown keys stay.
+- A board that is not v2 can be moved; a move converts nothing except stamping an empty target.
 - Arrows on the old parent board that pointed at the moved board stay as blocks and wait (the existing
   invalid-edge behaviour, `src/model/board.js:403`); Undo makes them valid again.
-- Undo restores parent, order and the exact previous props, and removes a v2 stamp the move added.
-- After a move the index updates at once, the map lays out again with a 180 ms slide, and the minis of the
-  old and new parents are read again.
+- Undo restores the immediate parent and order, the exact previous props of the moved block, and for a
+  stamped target its exact previous props (no `plexus` key when it had none; never
+  `withBoardMarker(…, false)`, which writes `native: true`) and open state.
+- After a move and after its Undo: `index.applyMove`, `index.touch` on the old and new parent boards;
+  the map lays out again with a 180 ms slide. Start code clears its board path cache
+  (`pathCache`, `src/feature.js:849`) and refreshes the crumbs of mounted boards.
 - Drag feedback: a ghost of the tile follows the pointer; the target shows an outline and a line of text
-  (`Move into Reading list`, `Move to page Brownies`, `Move out to Brownies`); the canvas pans when the
-  pointer nears an edge; Esc cancels.
+  (`Move into Reading list`, `Move to page Brownies`, `Move out to Brownies`, or the refusal); the canvas
+  pans when the pointer nears an edge; Esc cancels.
 
 ## 7. Sidebar entry
 
@@ -293,20 +387,25 @@ Rules:
 with the Plexus glyph and the text **Plexus Diagrams**, inserted as the next sibling of
 `.rm-left-sidebar__all-pages` inside `.roam-sidebar-content` (fallbacks in order: after
 `.rm-left-sidebar__graph-overview`, after `.rm-left-sidebar__daily-notes`, before
-`.starred-pages-wrapper`). Live AI inserts after Daily Notes, so the two do not collide.
+`.starred-pages-wrapper`). Live AI inserts after Daily Notes, so the two do not collide. Measured: the
+node gets the built-in geometry (230 by 34 px) and Roam attaches no click behaviour to it.
 
 Roam keeps `.roam-sidebar-content` mounted through collapse, reopen and navigation (0 `childList`
 mutations measured), so there is no observer: the entry is inserted at load (short retry while the sidebar
 has not mounted) and the existing `reconcile()` re-inserts it when `isConnected` is false.
 
-Click or Enter toggles the Atlas. Setting **Plexus Diagrams in the left sidebar** (`atlas-tab`, on by
-default) removes the entry. Also: command palette **Plexus: All diagrams** and the same line in the Plexus
-command sheet.
+Click toggles the Atlas. A `div` with `role="button"` does not click on Enter, and Roam's theme removes
+the focus outline: the entry handles Enter and Space on `keydown` and has a `:focus-visible` ring.
+Setting **Plexus Diagrams in the left sidebar** (`atlas-tab`, on by default) removes the entry.
+
+Commands: **Plexus: All diagrams** is a third command palette entry (so it can take a hotkey) and a line
+in the Plexus command sheet.
 
 ## 8. Every diagram is a Plexus board, by default
 
 - `auto-enhance` default becomes `true` in both builds (`src/settings.js:88`). `initializeSettings` seeds a
-  default only where nothing is stored, so a value a user already has is kept.
+  default only where nothing is stored, so a value a user already has is kept. It was turned off in PXD-16
+  (`04e45dd9`) as a cautious default for the Depot listing, not for a Depot rule.
 - The setting's behaviour is unchanged: an empty diagram opens as a Plexus board and nothing is saved until
   it changes; a diagram that already has Roam shapes keeps Roam's view with the Open as Plexus board
   button, and Convert all (section 9) is the one-step way to bring those over.
@@ -315,93 +414,133 @@ command sheet.
 
 ## 9. Convert all
 
-Command **Plexus: Convert all Roam diagrams to Plexus boards** (palette and command sheet).
+Command **Plexus: Convert all Roam diagrams to Plexus boards**: command sheet only, like the other bulk
+commands (`sheetOnlyActions`, `src/feature.js:4025`).
 
-1. Reads the index and, for each diagram that is not v2 and not `restored`, plans the import
-   (`planImport`, `src/host/migrate.js:468`) to get an exact write count: `1` for an empty diagram or one
-   with stored layout, otherwise groups + nested group moves + 2 per grouped node + root nodes + edges +
-   the Connections container + 1.
-2. Dialog: how many diagrams (with shapes, empty), how many writes, the time estimate, what is skipped
+1. **Plan** (async, in slices under 8 ms): for each diagram in the index that is not v2 and not
+   `restored`, read it and plan the import (`planImport`, `src/host/migrate.js:468`). The write count of
+   an item is counted from the plan and must equal what converting it performs: the plan's block moves,
+   props writes and creates, plus 1 for the Connections container only when the plan has edges and the
+   board has no container, plus 1 for the collapse when `collapse-outline` is on and the block is open,
+   plus 1 for the migrated mark when it is written (`migrate.js:513-532`, `session.js:5587`). A test
+   converts fixtures against a counting host and compares.
+2. **Dialog**: how many diagrams (with shapes, empty), how many writes, the time estimate, what is skipped
    (restored ones) and what it does not touch (Roam's own diagram data; Restore native still works per
-   board). Convert, Cancel.
-3. Converts one diagram at a time through `session.enhance()`, the code behind Plexus: Enhance, under a
-   token bucket of 600 writes a minute (Roam's limit is 1,500 across all extensions), and waits while
-   Roam's sync indicator shows unsaved work.
-4. Progress toast: `Converting 7 of 21` and Stop. Stop finishes the current diagram and leaves the rest.
-5. Summary toast: converted, skipped, failed. A failed diagram stays as it was. The index refreshes.
+   board). Convert, Cancel. The same dialog then shows progress.
+3. **Run**: one diagram at a time through `acquireSession(uid)` → `session.enhance()` → `release()`, the
+   code behind Plexus: Enhance (it needs no open view). Before each diagram the runner takes that
+   diagram's write count from a pacer of 600 writes a minute (Roam's limit is 1,500 across all
+   extensions; a diagram larger than the bucket waits for a full bucket, then runs and leaves a debt) and
+   waits on `createSyncHold()` (`src/host/sync-hold.js`) so Roam's sync catches up between diagrams.
+4. **Progress**: `Converting 7 of 21` and Stop in the dialog. Stop finishes the current diagram and leaves
+   the rest.
+5. **End**: converted, skipped, failed (a failed diagram stays as it was). Each converted uid is marked
+   enhanced (`markEnhanced`), the auto-enhance cache is cleared for it, and one `reconcile()` swaps any
+   converted diagram that is on screen. The index refreshes.
 
-`src/model/convert-all.js` holds the planner and the pacer (pure, clock injected).
+`src/model/convert-all.js` holds the planner and the pacer (pure; clock, sleep and per-item planning
+injected).
 
 ## 10. Units, files, interfaces
 
 | Unit | Files | Starts |
 |---|---|---|
-| A. Data | `src/model/atlas-index.js`, `src/model/atlas-actions.js`, `src/model/convert-all.js`, additions to `src/host/roam.js` (`listDiagramBlocks`, `pullBoardMinis`, `listBoards` on the fast read), the `auto-enhance` default with its tests and README lines, tests | Now |
-| B. View | `src/model/atlas-layout.js`, `src/view/atlas-view.js` (and helpers `src/view/atlas-*.js`), `drawBoardPreview` in `src/view/board-preview-canvas.js`, `src/css/atlas.css`, tests | Now |
-| C. Shell | `src/view/atlas-tab.js`, wiring in `src/feature.js` (index, prewarm, touch and recent hooks, history, open cover, forced full screen, All diagrams crumb), commands, convert-all dialog and runner, the `atlas-tab` setting and speed flags, a lazy piece `atlas` in `scripts/pieces.mjs`, README, CHANGELOG, perf budgets, a live stress scenario | After A and B merge |
+| A. Data | `src/model/atlas-index.js`, `src/model/atlas-actions.js`, `src/model/convert-all.js`, `boardPreview` fixes in `src/model/board.js`, additions to `src/host/roam.js` (`listDiagramBlocks`, `pullDiagramRows`, `scanDiagramUids`, `pullBoardTop`, `pullBoardMembers`), the `auto-enhance` default with its tests and README lines, `test/fixtures/fake-roam.js`, tests | Now |
+| B. View | `src/model/atlas-layout.js`, `src/view/atlas-view.js` (and helpers `src/view/atlas-*.js`), `drawBoardPreview` in `src/view/board-preview-canvas.js`, `src/css/atlas.css`, the `pxd-tokens` selector in `src/extension.css`, tests | Now |
+| C. Shell | `src/view/atlas-tab.js`; wiring in `src/feature.js` (controller made on first prewarm, hover or open; `known()`; touch and recent hooks; history; cover; forced full screen; path cache and crumb refresh after moves; New diagram); the All diagrams button in `src/view/chrome.js`; the `isAtlasOpen` stand-down in `src/view/board-view.js`; commands; the convert-all dialog and runner; the `atlas-tab` setting and speed flags; a lazy piece `atlas` in `scripts/pieces.mjs`; README, CHANGELOG; perf budgets (`tools/live/perf-budgets.json`, `tools/live/perf-budgets.mjs:55` knows the `atlas` key); a live stress scenario | After A and B merge |
+
+Existing tests that change with Unit C: the six that assert two palette entries
+(`test/public-wire-210.test.js:96`, `test/pdfh-7-switch.test.js:230`, `test/pdfh-pane.test.js:485`,
+`test/region-wire-294.test.js:116`, `test/feature.test.js:512`, `test/extension.test.js:241`) and
+`README.md:57`; `test/fast-9-flags.test.js:25-116` (the flag list); `test/extension.test.js:56-67` (the
+setting ids).
 
 Only the tab, the recent list and the wiring are start code; index, layout, view, actions and convert-all
-live in the lazy piece (static imports only, factories `DEFERRED`, hooks `PASSIVE`, `scripts/pieces.mjs`).
-The Depot bundle has no pieces and no `eval`; nothing here may need either.
+live in the lazy piece (static imports only, `scripts/pieces.mjs`). In the Depot bundle a deferred
+factory runs at once (`src/host/depot/piece-loader.js:12`), so start code builds the Atlas controller
+itself on first use, never at load. Core JavaScript does not spell `.pxd-atlas` (the CSS splitter keys on
+class names), and nothing here may need `eval`.
 
 ```js
-// Unit A
+// Unit A — host (src/host/roam.js)
+host.listDiagramBlocks(): Row[]                 // Read 1, raw pulled rows
+host.pullDiagramRows(uids): Row[]               // same row pattern for known() and scanned uids
+host.scanDiagramUids(): Promise<string[]>       // backend scan; resolves [] on an encrypted graph
+host.pullBoardTop(uid): PulledBoard | null
+host.pullBoardMembers(uids): PulledBlock[]      // at most 6 uids
+
+// Unit A — index
 createAtlasIndex({ host, known, timers, flags, now }) → {
   entries(): Entry[]                      // current array, never null; replaced, not mutated
   get(uid): Entry | null
   version(): number                       // bumps on any change
   subscribe(fn): () => void               // fn({ membership: boolean, minis: uid[] })
   prewarm(): void                         // idempotent; idle sliced
-  refresh({ visible }): Promise<void>     // read 1, then read 2 for visible stale minis
+  refresh(): Promise<void>                // Read 1 and diff; resolves when membership is current
+  ensureMinis(uids): void                 // Read 2 for these, in this order, sliced; no Read 1
   touch(uid): void                        // mini stale
   touchAll(): void                        // membership stale
-  applyMove(uid, patch): void             // optimistic entry patch after a move
+  applyMove(uid, patch): void             // entry patch after a move or its Undo
   dispose(): void
 }
-// known(): string[] — uids start code already knows are diagrams (mounts, guard and virtual sets)
+// known(): string[] — uids start code knows are diagrams
 
-createAtlasActions({ host, index }) → {
+// Unit A — actions
+createAtlasActions({ host, index, settings }) → {
   canDrop(uid, target): { ok: boolean, label: string }
-  move(uid, target): Promise<{ label: string, undo(): Promise<void> } | null>
-}   // target: { type: "board" | "page" | "out", uid }
+  move(uid, target): Promise<{ ok: true, label, undo(): Promise<void> } | { ok: false, label }>
+}   // target: { type: "board", uid } | { type: "page", uid } | { type: "out" }
+    // move and undo call index.applyMove and index.touch themselves
 
-planConvertAll({ entries, planFor }) → { items: [{ uid, writes, kind }], writes, skipped: [{ uid, reason }] }
-createPacer({ perMinute, now, sleep }) → { take(n): Promise<void> }
+// Unit A — convert all
+planConvertAll({ entries, planFor, yieldNow }) → Promise<{ items: [{ uid, writes, kind }], writes, skipped: [{ uid, reason }] }>
+createPacer({ perMinute, now, sleep }) → { take(n): Promise<void> }     // n may exceed perMinute
 
 // Unit B
 layoutAtlas(entries, { recent, aspect }) → { nodes, bounds }
-createAtlasView({ doc, win, index, actions, recent, settings, flags, perf,
-                  onOpen, onOpenSidebar, onGoTo, onOpenPage, onNew, onConvert, onClose, say }) → {
+drawBoardPreview(ctx, preview, box, theme, opts)                        // opts.plain: fillRect path
+createAtlasView({ doc, win, mount, insets, watchInsets, index, actions, getRecent, settings, flags, perf,
+                  onOpen, onOpenSidebar, onGoTo, onOpenPage, onNew, onConvert, onCopyRef, onClose }) → {
   show({ focusUid }): void                // first paint inside this call
-  hide(): void
+  hide({ fade }): void                    // restores the camera from before zoomIntoTile
   isOpen(): boolean
   zoomIntoTile(uid): Promise<void>        // resolves when the thumbnail fills the view
   focusTile(uid): void
+  toast({ message, action, ms }): { update(message), close() }      // action: { label, run }
   destroy(): void
 }
+// mount: element the overlay is appended to once. insets(): { top, right, bottom, left } in px.
+// watchInsets(cb): () => void — the view calls it on show and calls the returned stop on hide.
+// getRecent(): string[] — read on every show.
 ```
 
-`onOpen(uid)` and the others are called by the view and implemented by the shell; the view never touches
-`history`, `location` or Roam.
+`onOpen(uid)` and the other `on…` callbacks are called by the view and implemented by the shell; the view
+never touches `history`, `location`, `roamAlphaAPI` or the host. `onClose()` asks the shell to close
+(step 7); the shell then calls `hide`.
 
 ## 11. Tests and gates
 
-- Pure: index (rows to entries, daily detection, nesting, follow boards, display names, minis from pulled
-  trees and from native nodes, diff), layout (grouping, order, wrapping, containers to depth 3, namespace
-  rule, determinism, drop meaning), actions (every rule in section 6, exact writes, Undo), convert planner
-  and pacer.
-- View on the fake page with a recording fake 2D context (`test/fixtures/dom-stub.js` has none): first
-  paint inside `show`, no host read before it, level of detail, culling, keys, search, drag states,
-  teardown leaves nothing. Real `querySelectorAll` returns a NodeList (`test/nodelist-contract`).
-- Pull patterns pass `test/children-cap`. `test/extension.test.js:56-67` lists every setting id.
+- Pure: index (rows to entries, chains, daily detection, nesting, `root`, `orderPath`, follow boards,
+  display names, minis from Top and from Top plus Members, native minis, diff, the time-budget loop with
+  an injected clock), `boardPreview` (edge with a missing end, `maxEdges`), layout (grouping, order,
+  wrapping, containers to depth 3 and the parent line, namespace rule, empty regions, side by side versus
+  stacked, determinism, drop meaning), actions (every row and rule in section 6, exact writes, refusals,
+  Undo), convert planner and pacer.
+- View on the fake page with the recording fake 2D context already in `test/fixtures/dom-stub.js:268`
+  (`canvas.__ctx.ops`): first paint inside `show`, no host read before it, level of detail, culling, keys,
+  search, drag states, toast, teardown leaves nothing. Real `querySelectorAll` returns a NodeList
+  (`test/nodelist-contract`).
+- Pull patterns pass `test/children-cap` (no bare `:block/children` or `:block/_refs`).
 - Budgets: a unit test fails above the `atlas` ceilings.
 - Live, Readwisenotes bench window only: open (click to paint, long tasks, reads before paint), pan and
-  zoom frame times, search, open a board and Back, one move and its Undo on a scratch page, convert-all
-  on scratch diagrams, unload. Before and after numbers go in the release notes.
+  zoom frame times, search, open a board and Back, Forward, a second open over a board, the right sidebar
+  opening while open, one move and its Undo on a scratch page, convert-all on scratch diagrams, unload.
+  Before and after numbers go in the release notes.
 - `npm run check` passes.
 
 ## 12. Not in this release
 
 Hand-arranged positions on the Atlas, multi-select moves, dropping onto a day that has no diagram yet,
 renaming from the Atlas, a hover quick-access tree on the sidebar entry, leaving a board by zooming out,
-mobile, a device cache of thumbnails.
+mobile, a device cache of thumbnails, moving `host.listBoards` (the Add to board picker, the panel's
+Boards tab) onto Read 1.

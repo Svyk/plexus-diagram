@@ -39,6 +39,15 @@ const isTextField = (t) => {
 const ease = (t) => 1 - (1 - t) ** 3;
 const lerp = (a, b, t) => a + (b - a) * t;
 
+// The tile menu for an entry: [label, action id] in order.
+export function tileMenuItems(e) {
+  const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
+  if (e?.parent) items.push(["Move out to page", "out"]);
+  if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", "convert"]);
+  items.push(["Copy block reference", "copyref"]);
+  return items;
+}
+
 export function createAtlasView({
   doc = globalThis.document,
   win = globalThis.window,
@@ -151,6 +160,7 @@ export function createAtlasView({
   let recentKey = "";
   let cam = { tx: 0, ty: 0, zoom: 1 };
   let camSet = false;
+  let coldCam = null; // the camera shown while the layout had no tiles yet (first open before the index has rows)
   let fitted = false;
   let preZoomCam = null;
   let focusId = null;
@@ -331,6 +341,24 @@ export function createAtlasView({
     const zoom = MIN_FIT_TILE_PX / TILE_W;
     return { cam: { tx: 24 - layout.bounds.x * zoom, ty: TOOLBAR_SPACE + 12 - layout.bounds.y * zoom, zoom }, fitted: false };
   };
+  // The first camera is chosen when the layout first has tiles, in the frame that first draws them. A pan or zoom made
+  // while the map was still empty is kept.
+  const hasTiles = () => Boolean(layout?.tileOf?.size);
+  const chooseFirstCamera = () => {
+    if (camSet || !hasTiles()) return false;
+    const moved = coldCam && (cam.tx !== coldCam.tx || cam.ty !== coldCam.ty || cam.zoom !== coldCam.zoom);
+    if (moved) fitted = false;
+    else {
+      camAnim?.resolve?.();
+      camAnim = null;
+      const first = firstCamera();
+      cam = first.cam;
+      fitted = first.fitted;
+    }
+    camSet = true;
+    coldCam = null;
+    return true;
+  };
   const tileVisible = (n) => {
     const x = n.rect.x * cam.zoom + cam.tx;
     const y = n.rect.y * cam.zoom + cam.ty;
@@ -461,7 +489,10 @@ export function createAtlasView({
     if (change?.membership) {
       layoutDirty = true;
       if (open) {
-        relayout(true);
+        const cold = !camSet;
+        if (cold) layoutAspect = size.w / Math.max(1, size.h - TOOLBAR_SPACE);
+        relayout(!cold);
+        if (cold) chooseFirstCamera();
         invalidate();
         settleSoon();
       }
@@ -554,7 +585,9 @@ export function createAtlasView({
     const n = hit?.node;
     const clickable = n && (n.type === "tile" || part === "header");
     setCursor(clickable ? "pointer" : "grab");
-    const clipped = n && (n.type === "tile" ? part === "caption" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header") ? lastFrame.clipped.get(n.id) : "";
+    // A container whose name was left out at this zoom is named by the tip anywhere over it.
+    const named = n && (n.type === "tile" ? part === "caption" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header" || lastFrame.omitted?.has(n.id));
+    const clipped = named ? lastFrame.clipped.get(n.id) : "";
     const small = n?.type === "tile" && TILE_W * cam.zoom < LOD_FEW_PX && !clipped ? captionOf(n) : "";
     showTip(clipped || small, p);
   };
@@ -690,15 +723,15 @@ export function createAtlasView({
   }
   const openMenu = (n, p) => {
     closeMenu();
-    const e = entryOf(n.uid);
-    const items = [
-      ["Open", () => openTile(n.uid)],
-      ["Open in sidebar", () => onOpenSidebar(n.uid)],
-      ["Go to block", () => onGoTo(n.uid)],
-    ];
-    if (e?.parent) items.push(["Move out to page", () => doMove(n.uid, { type: "out" })]);
-    if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", () => onConvert(n.uid)]);
-    items.push(["Copy block reference", () => onCopyRef(n.uid)]);
+    const runs = {
+      open: () => openTile(n.uid),
+      sidebar: () => onOpenSidebar(n.uid),
+      goto: () => onGoTo(n.uid),
+      out: () => doMove(n.uid, { type: "out" }),
+      convert: () => onConvert(n.uid),
+      copyref: () => onCopyRef(n.uid),
+    };
+    const items = tileMenuItems(entryOf(n.uid)).map(([label, id]) => [label, runs[id]]);
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);
@@ -1030,11 +1063,10 @@ export function createAtlasView({
         if (!camSet) layoutAspect = size.w / Math.max(1, size.h - TOOLBAR_SPACE);
         relayout(wasOpen);
       }
-      if (!camSet) {
-        const first = firstCamera();
-        cam = first.cam;
-        fitted = first.fitted;
-        camSet = true;
+      if (!camSet && !chooseFirstCamera() && !coldCam) {
+        cam = firstCamera().cam;
+        fitted = false;
+        coldCam = { ...cam };
       }
       const target = focusUid ? layout.tileOf.get(focusUid) : null;
       if (target) {

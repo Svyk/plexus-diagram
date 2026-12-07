@@ -185,6 +185,7 @@ export function createAtlasShell({
     hide: ({ fade = false } = {}) => {
       if (view?.isOpen?.()) view.hide({ fade });
     },
+    isShowing: () => Boolean(view?.isOpen?.()),
     zoom: (uid) => (view && index?.get?.(uid) ? view.zoomIntoTile(uid) : Promise.resolve()),
     navigate: (uid) => {
       forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };

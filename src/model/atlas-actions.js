@@ -156,6 +156,7 @@ export function createAtlasActions({ host, index, settings } = {}) {
     let label;
     let newParentBoard = null;
     let wroteProps = false;
+    let stamped = null; // { uid, before: { kind, restored } } when the move stamps its target
     if (target.type === "board") {
       const t = byUid.get(target.uid);
       if (!t) return no(LABELS.targetGone);
@@ -177,6 +178,8 @@ export function createAtlasActions({ host, index, settings } = {}) {
         stamp = true;
       }
       if (stamp) {
+        const tEntry = index.get(tUid);
+        stamped = { uid: tUid, before: { kind: tEntry?.kind ?? "roam", restored: tEntry?.restored === true } };
         const tPrev = copy(tPlexus);
         step(() => host.updateProps(tUid, withBoardMarker(tPlexus, true)), () => host.updateProps(tUid, tPrev));
         undoSteps.push(() => host.updateProps(tUid, tPrev));
@@ -240,6 +243,7 @@ export function createAtlasActions({ host, index, settings } = {}) {
       if (newParentBoard) index.touch(newParentBoard);
     };
     index.applyMove(uid, patch);
+    if (stamped) index.applyKind?.(stamped.uid, { kind: "plexus", restored: false });
     touchBoth();
 
     let undone = false;
@@ -252,6 +256,7 @@ export function createAtlasActions({ host, index, settings } = {}) {
         for (const step of undoSteps) await step();
       });
       index.applyMove(uid, before ?? { parentUid: prev.parentUid, order: prev.order });
+      if (stamped) index.applyKind?.(stamped.uid, stamped.before);
       touchBoth();
     };
     return { ok: true, label, undo };

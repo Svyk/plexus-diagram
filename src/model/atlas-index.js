@@ -71,6 +71,17 @@ export function chainOf(row) {
   return out;
 }
 
+// The diagram macro wherever it sits in a block, with whatever it holds (a title, a ((ref)), nested {{…}}).
+const DIAGRAM_MACRO = /\{\{\s*(?:\[\[diagram\]\]|diagram)(?=[\s:}(])(?:[^{}]|\{\{[^{}]*\}\})*\}\}/gi;
+
+// The Atlas entry's title. The board's own title (parseBoardTitle) when it has one; otherwise, for a diagram written
+// inside a sentence (`text {{[[diagram]]}} more text`), the text around it with the macro removed and spaces collapsed.
+export function atlasTitle(string) {
+  const own = parseBoardTitle(string);
+  if (own) return own;
+  return str(string).replace(DIAGRAM_MACRO, " ").replace(/\s+/g, " ").trim();
+}
+
 // One entry from one Read 1 row, or null when the block is not a diagram. parent/root/boards come from entriesFromRows.
 export function entryFromRow(row) {
   if (!isObject(row)) return null;
@@ -89,7 +100,7 @@ export function entryFromRow(row) {
   return {
     uid,
     string,
-    title: parseBoardTitle(string),
+    title: atlasTitle(string),
     kind: plexus?.v === SCHEMA_VERSION ? "plexus" : "roam",
     restored: plexus?.native === true,
     follow: Boolean(readFollow(plexus)) || Boolean(parseBoardRef(string)),
@@ -795,6 +806,18 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       for (const e of nextList) if (e.parent) counts.set(e.parent, (counts.get(e.parent) || 0) + 1);
       nextList = nextList.map((e) => ((counts.get(e.uid) || 0) === e.boards ? e : { ...e, boards: counts.get(e.uid) || 0 }));
       publish(nextList);
+      emit({ membership: true, minis: [] });
+    },
+    // A move stamped a target (kind "plexus"), or its Undo took the stamp off: the entry's kind and restored follow at
+    // once, so the tile menu is right before any later refresh. Only kind and restored are patched.
+    applyKind(uid, fields = {}) {
+      const e = byUid.get(uid);
+      if (!e || !isObject(fields)) return;
+      const patch = {};
+      if (typeof fields.kind === "string" && fields.kind !== e.kind) patch.kind = fields.kind;
+      if (typeof fields.restored === "boolean" && fields.restored !== e.restored) patch.restored = fields.restored;
+      if (!Object.keys(patch).length) return;
+      replaceEntry(uid, patch);
       emit({ membership: true, minis: [] });
     },
     // Test and debug view of the work still queued.

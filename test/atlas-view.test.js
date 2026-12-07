@@ -197,8 +197,7 @@ test("level of detail follows the on-screen tile width", () => {
     assert.ok(!t.texts().some((s) => s.includes("3 cards")), "no counts under 110 px");
 
     t.zoomTo((LOD_TINT_PX - 10) / TILE_W);
-    assert.ok(!t.texts().some((s) => s.includes("Name a")), "no caption under 48 px");
-    assert.ok(t.texts().some((s) => s === "Page" || s === "Second" || s === "Pages"), "headers never vanish");
+    assert.ok(!t.texts().some((s) => s.includes("Name a")), "no caption on a tinted tile");
   } finally { t.restore(); }
 });
 
@@ -608,5 +607,65 @@ test("a frame at 500 diagrams stays cheap", () => {
       best = Math.min(best, performance.now() - t0);
     }
     assert.ok(best < 16, `frame took ${best.toFixed(2)} ms`);
+  } finally { t.restore(); }
+});
+
+test("D3: a cold open with an empty index chooses the first camera when the rows arrive, in the first draw with tiles", () => {
+  const ref = setup();
+  let expected;
+  try {
+    ref.view.show({});
+    expected = { ...ref.view.stats().camera };
+  } finally { ref.restore(); }
+  const t = setup({ list: [] });
+  try {
+    t.view.show({});
+    assert.equal(t.view.stats().camera.zoom, 1, "an empty map keeps the default camera");
+    const rows = [entry("a"), entry("b", { orderPath: [1] }), entry("c", { orderPath: [2], pageUid: "pg2", pageTitle: "Second" })];
+    t.index.list.push(...rows);
+    t.index.emit({ membership: true });
+    assert.deepEqual({ ...t.view.stats().camera }, expected, "chosen at once, no animation");
+    t.stub.flushFrames();
+    assert.ok(t.texts().some((s) => s.includes("Name a")), "the first frame with tiles draws them");
+    assert.deepEqual({ ...t.view.stats().camera }, expected, "the frame did not move it");
+    t.setInsets({ ...INSETS });
+    assert.deepEqual({ ...t.view.stats().camera }, expected, "no later jump on an inset event");
+  } finally { t.restore(); }
+});
+
+test("D3: a pan made while the map was empty is kept when the rows arrive", () => {
+  const t = setup({ list: [] });
+  try {
+    t.view.show({});
+    t.fire(t.canvas, "wheel", { deltaX: 40, deltaY: 30, clientX: 600, clientY: 400 });
+    t.stub.flushFrames();
+    const panned = { ...t.view.stats().camera };
+    assert.notEqual(panned.tx, 24);
+    t.index.list.push(entry("a"), entry("b", { orderPath: [1] }));
+    t.index.emit({ membership: true });
+    t.stub.flushFrames();
+    assert.deepEqual({ ...t.view.stats().camera }, panned);
+  } finally { t.restore(); }
+});
+
+test("D6a: a container whose name is left out at this zoom is named by the hover tip", () => {
+  const list = [];
+  for (let i = 0; i < 24; i += 1) list.push(entry(`t${i}`, { orderPath: [i], pageUid: `p${i}`, pageTitle: `Topic number ${i}` }));
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    t.zoomTo(0.2);
+    const tip = t.root.querySelector(".pxd-atlas__tip");
+    let checked = 0;
+    for (let i = 0; i < 24; i += 1) {
+      const r = t.view.containerScreenRect(`page:p${i}`);
+      if (!r || r.x < 0 || r.y < 60 || r.x + r.w > 1200 || r.y + r.h > 860) continue;
+      if (t.texts().some((s) => s.startsWith("Topic"))) continue;
+      t.fire(t.canvas, "pointermove", { clientX: r.left + r.x + r.w / 2, clientY: r.top + r.y + 1 });
+      assert.equal(tip.style.display, "", `tip shown over page ${i}`);
+      assert.equal(tip.textContent, `Topic number ${i}`);
+      checked += 1;
+    }
+    assert.ok(checked > 0, "some page names were left out and checked");
   } finally { t.restore(); }
 });

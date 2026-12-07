@@ -4054,7 +4054,8 @@ export async function installPlexusDiagram({
           try { res = await session.enhance(); } finally { session.release(); }
           enhanceOrThrow(res);
         },
-        onConverted: (uid) => markEnhanced(uid),
+        // After an unload nothing more is marked: the guard style and the caches are gone with the extension.
+        onConverted: (uid) => { if (!stopped) markEnhanced(uid); },
         onProgress: (p) => dialog.progress(p),
       });
       if (stopped) return;

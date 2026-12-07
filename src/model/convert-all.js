@@ -102,7 +102,9 @@ export async function planConvertAll({ entries, planFor, yieldNow = async () => 
 
 // A token bucket of `perMinute` writes that refills continuously. take(n) waits until n writes are in the bucket;
 // an n larger than the bucket waits for a full bucket, then runs and leaves a debt the next takes wait out.
-// Takes run in call order.
+// Takes run in call order. take(n, { abort }) sleeps in steps of at most PACER_ABORT_MS and gives up, taking nothing
+// and resolving false, once abort() is true.
+export const PACER_ABORT_MS = 250;
 export function createPacer({ perMinute = CONVERT_PER_MINUTE, now = Date.now, sleep } = {}) {
   const cap = Math.max(1, perMinute);
   const rate = cap / 60000;
@@ -114,19 +116,23 @@ export function createPacer({ perMinute = CONVERT_PER_MINUTE, now = Date.now, sl
     tokens = Math.min(cap, tokens + (t - at) * rate);
     at = t;
   };
-  const takeNow = async (n) => {
+  const takeNow = async (n, abort) => {
     const need = Math.min(n, cap);
     refill();
     while (tokens < need) {
-      await sleep(Math.ceil((need - tokens) / rate));
+      if (abort?.()) return false;
+      const wait = Math.ceil((need - tokens) / rate);
+      await sleep(abort ? Math.min(wait, PACER_ABORT_MS) : wait);
       refill();
     }
+    if (abort?.()) return false;
     tokens -= n;
+    return true;
   };
   return {
-    take(n) {
+    take(n, { abort = null } = {}) {
       const count = Math.max(0, Number(n) || 0);
-      const run = chain.then(() => takeNow(count));
+      const run = chain.then(() => takeNow(count, typeof abort === "function" ? abort : null));
       chain = run.catch(() => {});
       return run;
     },

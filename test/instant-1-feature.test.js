@@ -407,6 +407,8 @@ test("a nested board with a snapshot paints it before its session is read", asyn
   };
   const idb = await seededIdb(SNAP, [child]);
   const env = installEnv({ idb });
+  // Nested opens stay in place on the root's zoomed route (levels section 10).
+  globalThis.location.hash = `#/app/Svy/page/${UID}`;
   try {
     await env.install();
     await tick(20);
@@ -444,6 +446,8 @@ test("a nested board with no stored camera paints its snapshot fitted to the mou
   };
   const idb = await seededIdb(SNAP, [child]);
   const env = installEnv({ idb });
+  // Nested opens stay in place on the root's zoomed route (levels section 10).
+  globalThis.location.hash = `#/app/Svy/page/${UID}`;
   const proto = Object.getPrototypeOf(env.doc.body);
   proto.getBoundingClientRect = function () { return { left: 0, top: 0, width: 1400, height: 900 }; };
   try {

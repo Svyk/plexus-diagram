@@ -1028,6 +1028,9 @@ function buildBoardView(onFail, {
   version = "",
   crumbs = null,
   onOpenBoard = null,
+  // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
+  // full screen; without it the host opens the block.
+  onOpenDiagram = null,
   onCrumb = null,
   onHistoryBack = null,
   onHistoryForward = null,
@@ -5716,7 +5719,9 @@ function buildBoardView(onFail, {
   };
   const openOwnPage = (item) => {
     const target = item ? boardTargetOf(item.uid) : null;
-    if (target) host?.openBlock?.(target);
+    if (!target) return;
+    if (onOpenDiagram) onOpenDiagram(target);
+    else host?.openBlock?.(target);
   };
   const goCrumb = async (index) => {
     if (itemsR.isEditing()) await exitEdit();
@@ -9671,7 +9676,8 @@ function buildBoardView(onFail, {
       listBoards: () => Promise.resolve(host?.listBoards?.()).then((rows) => rows || []),
       openBoardByUid: (uid) => {
         if (sendPending) { const list = sendPending; sendPending = null; finishSend(list, uid); return; }
-        host?.openBlock?.(uid);
+        if (onOpenDiagram) onOpenDiagram(uid);
+        else host?.openBlock?.(uid);
       },
       addBoardCard: (uid) => addStringsBeside([`((${uid}))`]),
       getOutline: () => boardContents(board()),

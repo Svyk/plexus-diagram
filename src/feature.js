@@ -95,7 +95,7 @@ import {
   writeEnhancedUidCache,
 } from "./discovery.js";
 import { guardCallback } from "./guard.js";
-import { createAtlasShell } from "./atlas-shell.js";
+import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
 import { createConvertDialog } from "./view/convert-dialog.js";
@@ -346,6 +346,9 @@ export async function installPlexusDiagram({
   const virtualUids = new Set(); // uids shown as a board with no :plexus written yet
   // The Atlas controller (src/atlas-shell.js), made at the end of install. Its lazy parts wait for first use.
   let atlasShell = null;
+  // Levels section 10: the inline mounts openDiagram navigated away from, until the one-shot would have expired.
+  // onNavigate puts none of them in full screen where it stands.
+  const leaving = new WeakMap();
   const convertButtons = new Map(); // native element -> { el, uid }
   const legacyUids = readLegacyEnhanced(host);
   const guardUids = new Set([...readEnhancedUidCache(storage), ...legacyUids]);
@@ -1876,9 +1879,16 @@ export async function installPlexusDiagram({
       initialViewport: viewport,
       onOpenBoard: (child, opts) => {
         const trail = trailFor(child, [...owner.rec.crumbs, { uid: child, title: boardTitle(host.blockString?.(child), (id) => host.blockString?.(id)) }]);
+        // Levels section 10: a primary inline board opens the child on its own zoomed route, full screen.
+        if (inlinePrimary(owner.rec)) {
+          if (!readEnhanced(host.api, child) && autoKind(child) !== "virtual") openDiagram(child);
+          else enterOnZoomed(owner.rec.uid, trail, opts?.focus || null);
+          return;
+        }
         if (opts?.focus) enterNested(owner.rec, trail, opts.focus);
         else visit(owner.rec, trail);
       },
+      onOpenDiagram: (uid) => { openDiagram(uid); },
       onSelectTab: (uid) => {
         if (!uid) return;
         visit(owner.rec, trailFor(uid, [{ uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) }]));
@@ -2103,25 +2113,30 @@ export async function installPlexusDiagram({
     };
     queueMicrotask(() => focus(80));
   }
-  function openNestedConnection(boardUid, edgeUid, pageHint = "") {
+  function openNestedConnection(boardUid, edgeUid) {
     if (stopped || !boardUid || !edgeUid) return false;
     const trail = seedCrumbs(boardUid);
     const root = trail[0].uid;
-    const open = findOpenMount(root, false) || findOpenMount(root, true);
+    // A zoomed main mount or a sidebar mount of the root is used where it is; an inline one is not.
+    const open = zoomedMount(root, null, true) || findOpenMount(root, true);
     if (open) { enterNested(open, trail, edgeUid); return true; }
-    let pageUid = pageHint;
-    if (!pageUid) { try { pageUid = host.blockPageUid?.(boardUid) || ""; } catch { pageUid = ""; } }
-    if (!pageUid) { try { void host.openBlock?.(boardUid); } catch { /* host unavailable */ } return true; }
-    const mine = ++nestOpen;
-    // Roam's own navigation: a raw hash change made from a click is put back by Roam's router.
-    try { void host.openPage?.(pageUid); } catch { /* host unavailable */ }
-    // About 8 s at 50 ms: a cold page with a large board can take a few seconds to mount.
-    waitOpenMount(root, false, 160, (rec) => {
-      if (stopped || mine !== nestOpen) return;
-      if (rec) { enterNested(rec, trail, edgeUid); return; }
+    enterOnZoomed(root, trail, edgeUid, () => {
       try { void host.openBlock?.(boardUid); } catch { /* host unavailable */ }
     });
     return true;
+  }
+
+  // Levels section 10: open the root full screen on its zoomed route, then enter the trail there (and focus).
+  // About 8 s at 50 ms: a cold board can take a few seconds to mount. `miss` runs when it never does.
+  function enterOnZoomed(root, trail, focusUid, miss) {
+    const mine = ++nestOpen;
+    const { stale } = openDiagram(root);
+    waitZoomedMount(root, stale, 160, (rec) => {
+      if (stopped || mine !== nestOpen) return;
+      if (!rec) { miss?.(); return; }
+      if (focusUid) enterNested(rec, trail, focusUid);
+      else visit(rec, trail);
+    });
   }
 
   // User navigation. History commits only after the target board actually opens.
@@ -2533,8 +2548,8 @@ export async function installPlexusDiagram({
       if (target === currentUid(rec)) return;
       const virtual = !readEnhanced(host.api, target) && autoKind(target) === "virtual";
       if (!virtual && !readEnhanced(host.api, target)) {
-        // Never enhance a native diagram from here; Roam opens it.
-        try { Promise.resolve(host.openBlock?.(target)).catch(() => {}); } catch { /* host unavailable */ }
+        // Never enhance a native diagram from here; Roam opens it, full screen.
+        openDiagram(target);
         return;
       }
       let pooled = takeKept(rec, target);
@@ -2708,8 +2723,10 @@ export async function installPlexusDiagram({
       if (currentUid(rec) === uid) migrateLegacy(rec);
     };
     let deferred = false;
-    // A board opened from an Atlas tile goes full screen once even with Fullscreen on zoom off (Atlas section 5).
-    const forcedFull = !isSecondaryMount(rec) && atlasShell?.takeForcedFullscreen(uid) === true;
+    // A board opened from an Atlas tile or by openDiagram goes full screen once even with Fullscreen on zoom off
+    // (Atlas section 5, levels section 10). Only the zoomed primary mount takes it; a mount that lands before
+    // the hash leaves it for onNavigate.
+    const forcedFull = !isSecondaryMount(rec) && !routeLeftZoomedDiagram(uid) && atlasShell?.takeForcedFullscreen(uid) === true;
     try {
       if (!claimAlive(rec, uid, native)) {
         openStart(rec, "main");
@@ -3271,13 +3288,6 @@ export async function installPlexusDiagram({
     return pageUidFromHash(globalThis.location?.hash || "");
   }
 
-  // The target waits in the show stash and is applied when the board mounts. Roam puts a raw hash change made
-  // from a click back, so the page opens through Roam.
-  function deepLinkTo(pageUid) {
-    if (pageUid && openPageUid() === pageUid) { applyShowAll(); return; }
-    try { void host.openPage?.(pageUid); } catch { /* host unavailable */ }
-  }
-
   function pulseOutline(img, frac) {
     if (!img || !doc) return;
     const ms = motionProfile(resolveMotion(settings[SETTING_IDS.motion])).pulseMs;
@@ -3360,7 +3370,8 @@ export async function installPlexusDiagram({
     }
     if (target.kind === "board") {
       revealMain(target.boardUid);
-      deepLinkTo(target.pageUid);
+      // The stash applies when the board mounts on its zoomed route; a board already there takes it now.
+      if (openDiagram(target.boardUid).rec) applyShowAll();
       return;
     }
     const shown = imageRegionFrac(region);
@@ -3374,10 +3385,9 @@ export async function installPlexusDiagram({
       applyShowAll();
       return;
     }
-    let pageUid = "";
-    try { pageUid = host.blockPageUid?.(boardUid) || ""; } catch { pageUid = ""; }
     revealMain(boardUid);
-    if (pageUid) deepLinkTo(pageUid);
+    // The stash applies when the board mounts on its zoomed route; a board already there takes it now.
+    if (openDiagram(boardUid).rec) applyShowAll();
   }
 
   function loadViewBoard(region) {
@@ -3621,8 +3631,7 @@ export async function installPlexusDiagram({
             return;
           }
           if (mode === "board" && board?.uid) {
-            const page = host.blockPageUid?.(board.uid);
-            if (page) { try { host.openPage?.(page); } catch { /* host */ } }
+            openDiagram(board.uid);
             return;
           }
           if (!plan) return;
@@ -3874,7 +3883,9 @@ export async function installPlexusDiagram({
     for (const rec of mounts.values()) {
       if (routeLeftZoomedDiagram(rec.uid)) {
         if (rec.fullscreen) setFullscreen(rec, false);
-      } else if (settings[SETTING_IDS.fullscreenOnZoom] !== false && !rec.fullscreen && !isSecondaryMount(rec)) {
+      } else if (!rec.fullscreen && !isSecondaryMount(rec) && !isLeaving(rec)
+        // The one-shot is taken only by the mount it is for, and only when the setting would leave it inline.
+        && (settings[SETTING_IDS.fullscreenOnZoom] !== false || atlasShell?.takeForcedFullscreen(rec.uid) === true)) {
         setFullscreen(rec, true);
       }
     }
@@ -3963,7 +3974,7 @@ export async function installPlexusDiagram({
       open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
     });
     markEnhanced(uid);
-    await host.openBlock(uid);
+    openDiagram(uid);
   }
 
   // Atlas New diagram (section 5): an Untitled board as the last block of today's daily page.
@@ -4298,7 +4309,7 @@ export async function installPlexusDiagram({
           let hit = null;
           try { hit = uid ? host.showOnBoard?.(uid) : null; } catch { hit = null; }
           if (!hit?.pageUid || !hit?.cardUid) return;
-          openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid, hit.pageUid);
+          openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid);
         },
       });
       await lifecycle.command(blockMenu, {
@@ -4613,6 +4624,60 @@ export async function installPlexusDiagram({
     lifecycle.timeout(() => waitOpenMount(boardUid, sidebar, left - 1, done), 50);
   }
 
+  // ---- levels section 10: a diagram always opens full screen ----------------------------------------------
+
+  // A primary main-window mount showing `uid` (as its root or a nested board) whose route is zoomed on its root.
+  // `skip` holds the mounts that were there before a navigation; `live` asks for a view that is up.
+  function zoomedMount(uid, skip = null, live = false) {
+    for (const rec of mounts.values()) {
+      if (!rec || rec.dormant || !mountConnected(rec) || (live && !rec.view)) continue;
+      if (rec.uid !== uid && currentUid(rec) !== uid) continue;
+      if (skip?.has(rec) || isSecondaryMount(rec) || routeLeftZoomedDiagram(rec.uid)) continue;
+      return rec;
+    }
+    return null;
+  }
+
+  // Waits only for the zoomed mount. The inline mounts in `stale` stay connected, on a route that now names
+  // their board, until Roam takes the page down; none of them is ever the answer.
+  function waitZoomedMount(uid, stale, left, done) {
+    if (stopped) { done(null); return; }
+    const rec = zoomedMount(uid, stale, true);
+    if (rec || left <= 0) { done(rec); return; }
+    lifecycle.timeout(() => waitZoomedMount(uid, stale, left - 1, done), 50);
+  }
+
+  function isLeaving(rec) {
+    const until = leaving.get(rec);
+    return until !== undefined && Date.now() <= until;
+  }
+
+  function inlinePrimary(rec) {
+    return Boolean(rec) && !rec.fullscreen && !isSecondaryMount(rec) && routeLeftZoomedDiagram(rec.uid);
+  }
+
+  // Navigating to a diagram. 1: a primary mount on the zoomed route goes full screen where it is. 2: else arm
+  // the one-shot full screen and let Roam open the board block; mount() or onNavigate takes the one-shot.
+  // Returns the zoomed mount of step 1, or the mounts that were there before step 2's navigation.
+  function openDiagram(uid) {
+    if (stopped || !uid) return { rec: null, stale: null };
+    const rec = zoomedMount(uid);
+    if (rec) {
+      if (!rec.fullscreen) setFullscreen(rec, true);
+      return { rec, stale: null };
+    }
+    const stale = new Set();
+    const until = Date.now() + FORCED_FULLSCREEN_MS;
+    for (const other of mounts.values()) {
+      if (other.uid !== uid && currentUid(other) !== uid) continue;
+      stale.add(other);
+      leaving.set(other, until);
+    }
+    atlasShell?.forceFullscreen(uid);
+    try { Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* host unavailable */ }
+    return { rec: null, stale };
+  }
+
   function showCard(rec, cardUid) {
     try { rec.view?.focusUid?.(cardUid); } catch { /* view gone */ }
   }
@@ -4681,28 +4746,18 @@ export async function installPlexusDiagram({
 
   function openPublic(boardUid, opts = {}) {
     const sidebar = Boolean(opts?.sidebar);
+    const aim = (resolve) => (rec) => {
+      if (!rec) { resolve(false); return; }
+      aimMount(rec, opts);
+      resolve(true);
+    };
     if (sidebar) {
       try { void host.openInSidebar?.(boardUid, "block"); } catch { /* host unavailable */ }
-    } else if (!findOpenMount(boardUid, false)) {
-      const asleep = [...mounts.values()].find((rec) => !isSidebarMount(rec) && mountConnected(rec) && (rec.uid === boardUid || currentUid(rec) === boardUid));
-      if (asleep?.mountEl) {
-        try { asleep.mountEl.scrollIntoView?.({ block: "center" }); } catch { /* no layout */ }
-      } else {
-        let pageUid = "";
-        try { pageUid = host.blockPageUid?.(boardUid) || ""; } catch { pageUid = ""; }
-        try {
-          if (pageUid) void host.openPage?.(pageUid);
-          else void host.openBlock?.(boardUid);
-        } catch { /* host unavailable */ }
-      }
+      return new Promise((resolve) => { waitOpenMount(boardUid, true, 40, aim(resolve)); });
     }
-    return new Promise((resolve) => {
-      waitOpenMount(boardUid, sidebar, 40, (rec) => {
-        if (!rec) { resolve(false); return; }
-        aimMount(rec, opts);
-        resolve(true);
-      });
-    });
+    // Levels section 10: the board opens full screen on its zoomed route. A cold board can take seconds.
+    const { stale } = openDiagram(boardUid);
+    return new Promise((resolve) => { waitZoomedMount(boardUid, stale, 160, aim(resolve)); });
   }
 
   const tablesHelper = createHelperClient({ settings: extensionAPI?.settings, setSetting: (id, value) => extensionAPI?.settings?.set?.(id, value), fetch: win.fetch?.bind(win), storage: (() => { try { return win.localStorage; } catch { return undefined; } })() });

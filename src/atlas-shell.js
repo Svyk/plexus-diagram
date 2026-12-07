@@ -389,6 +389,10 @@ export function createAtlasShell({
     },
     boardPainted: (uid) => route.painted(uid),
     noteOpened: (uid) => pushRecent(storage, graph(), uid),
+    // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
+    forceFullscreen(uid) {
+      if (uid) forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
+    },
     takeForcedFullscreen(uid) {
       if (!forced || forced.uid !== uid) return false;
       const live = now() < forced.expiresAt;

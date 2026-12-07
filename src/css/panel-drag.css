@@ -1,0 +1,25 @@
+/* E6: a row dragged from the Add panel shows the card it becomes: a translucent card at landing size and board
+   zoom with the row's title and kind icon. Off the board (over the panel, outside the board) it hides at once,
+   with no fade, so nothing is left behind. The dashed outline (.pxd-ghost--board) is where the card lands. */
+
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--panel {
+  opacity: .78;
+  box-sizing: border-box;
+}
+
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--panel .pxd-ghost__body {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.pxd-root .pxd-ghost .pxd-ghost__icon {
+  flex: none;
+  color: var(--pxd-muted);
+  margin-top: 2px;
+}
+
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--away {
+  opacity: 0;
+  transition: none;
+}

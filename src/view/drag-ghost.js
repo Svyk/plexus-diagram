@@ -63,7 +63,9 @@ export function ghostContent(source = {}) {
   const src = typeof source.src === "string" ? source.src : "";
   const color = typeof source.color === "string" ? source.color : "";
   const page = Number.isFinite(Number(source.page)) && Number(source.page) > 0 ? Number(source.page) : null;
-  return { kind, text, rows, src, color, page };
+  // E6: a Blueprint icon name for the kind of card a panel row becomes (document, media, …).
+  const icon = typeof source.icon === "string" && /^[a-z][a-z-]{0,40}$/.test(source.icon) ? source.icon : "";
+  return { kind, text, rows, src, color, page, icon };
 }
 
 // Ghost top-left for the pointer at the current per-axis scale; the grab point stays under the pointer.
@@ -97,6 +99,10 @@ function buildGhost(doc, content) {
     img.alt = "";
     img.src = content.src;
   }
+  if (content.icon) {
+    const icon = el("span", `bp3-icon bp3-icon-${content.icon} pxd-ghost__icon`, body);
+    icon.setAttribute("aria-hidden", "true");
+  }
   if (content.text && !(content.kind === "table" && content.rows.length)) el("div", "pxd-ghost__text", body).textContent = content.text;
   if (content.page) el("div", "pxd-ghost__page", body).textContent = `p. ${content.page}`;
   return card;
@@ -113,6 +119,7 @@ export function createDragGhost({
   zoom = null,
   blocked = null,
   width = GHOST_W,
+  height: cardHeight = null, // E6: a fixed card height (the landing size); measured from the content when null
   grab: grabAt = null,
   previewMin = null,
   footprint = null,
@@ -125,6 +132,8 @@ export function createDragGhost({
   const ghostW = clamp(num(width, GHOST_W) || GHOST_W, 120, 1200);
   node.style.width = `${ghostW}px`;
   if (ghostW !== GHOST_W) node.style.maxWidth = "none";
+  const fixedH = num(cardHeight, 0) > 0 ? clamp(num(cardHeight), 24, 4000) : 0;
+  if (fixedH) { node.style.height = `${fixedH}px`; node.style.maxHeight = "none"; node.style.overflow = "hidden"; }
   node.style.transform = "translate3d(-10000px, -10000px, 0)";
   host?.append?.(node);
   // One layout read at start: the fixed layer's origin (a transformed root moves it), the card height,
@@ -135,8 +144,9 @@ export function createDragGhost({
     node.style.transform = "translate3d(0px, 0px, 0)";
     const box = node.getBoundingClientRect?.();
     if (box) origin = { x: num(box.left), y: num(box.top) };
-    height = num(node.offsetHeight, 0) || num(box?.height, 0) || 120;
+    height = fixedH || num(node.offsetHeight, 0) || num(box?.height, 0) || 120;
   } catch { /* stub */ }
+  if (fixedH) height = fixedH;
   const size = { w: ghostW, h: height };
   const rects = {
     rootRect: root?.getBoundingClientRect?.() || null,

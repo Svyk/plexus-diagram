@@ -133,6 +133,9 @@ import { PANEL_WIDTH_DEFAULT, nextPanelWidth } from "../model/info.js";
 import { LONG_PRESS_CANCEL_PX, LONG_PRESS_MS, longPressAt } from "../model/touch.js";
 import { closeTab, openTab, tabAt } from "../model/tabs.js";
 import { createPanel, parseDropPayload } from "./panel.js";
+import { endPanelDrag, onPanelDragEnd, panelDrag } from "./panel-drag.js";
+import { createDragGhost } from "./drag-ghost.js";
+import { CARD_MIME } from "../model/drop.js";
 import { createInbox } from "./inbox.js";
 import { REASONS as FOLLOW_REASONS, createFollowTray } from "./follow-tray.js";
 import { createQueryFilter } from "./query-filter.js";
@@ -635,7 +638,10 @@ export function dateDropExpansion(dropString, block) {
   return { uids, message: `Add ${uids.length} highlights under this date?` };
 }
 
-export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString } = {}) {
+// E6: the ghost's kind icon for an Add panel row (Blueprint icon names).
+const PANEL_GHOST_ICONS = { block: "paragraph", page: "document", image: "media", pdf: "manual", board: "graph", journal: "calendar" };
+
+export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString, grab = null } = {}) {
   const rows = Array.isArray(list) ? list : [];
   const w = Number(card?.w) || 0;
   const h = Number(card?.h) || 0;
@@ -677,6 +683,18 @@ export function planDroppedCards(list, { blockOf, confirm, card, page, at, block
         dropY += h + 24;
       }
     }
+  }
+  // E6: a row dragged from the Add panel lands under the point it was grabbed at, as its ghost showed: the first
+  // card's grab point goes to the drop point and the rest keep their places below it.
+  const fx = Number(grab?.fx);
+  const fy = Number(grab?.fy);
+  if (placed.length && Number.isFinite(fx) && Number.isFinite(fy)) {
+    const first = placed[0];
+    const fw = Number(first.w) || w;
+    const fh = Number(first.h) || h;
+    const dx = x - fw * fx - first.x;
+    const dy = y - fh * fy - first.y;
+    for (const row of placed) { row.x += dx; row.y += dy; }
   }
   return placed;
 }
@@ -12377,7 +12395,100 @@ function buildBoardView(onFail, {
     if (/link/i.test(a)) return "link";
     return "copy";
   };
+  // E6: an Add panel row dragged over the board shows the card it will become: a translucent card at landing size
+  // and board zoom, under the grab point, hidden off the board. The section it would land in takes the drop
+  // highlight. Built on the first dragover, moved by dragover (transform only), gone on dragend, drop or Escape.
+  let panelGhost = null;
+  let panelGhostSize = null;
+  let panelSection = null;
+  let panelPoint = "";
+  const fromPanel = (event) => {
+    const drag = panelDrag();
+    if (!drag) return null;
+    const types = event?.dataTransfer?.types;
+    if (types && typeof types[Symbol.iterator] === "function" && !Array.from(types).includes(CARD_MIME)) return null;
+    return drag;
+  };
+  const panelLandingSize = (drag) => {
+    const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
+    const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    let first = null;
+    try {
+      // The drop's own sizing rule (page, image, plain card), read once per drag; no date expansion here.
+      first = drag.string ? planDroppedCards([{ string: drag.string, ...(drag.size || {}) }], { card: { w, h }, page: PAGE_CARD, at: { x: 0, y: 0 }, blockString: readBlock })?.[0] : null;
+    } catch { first = null; }
+    return { w: Number(first?.w) || w, h: Number(first?.h) || h };
+  };
+  const setPanelSection = (uid) => {
+    if (uid === panelSection) return;
+    panelSection = uid;
+    itemsR.setHover(uid);
+  };
+  // Leaving the board hides the ghost at once; it comes back on the next dragover inside. Listened only while a
+  // ghost is up, so a board at rest carries no extra listener.
+  let offPanelLeave = null;
+  const onPanelLeave = (event) => {
+    if (!panelGhost) return;
+    const to = event.relatedTarget;
+    if (to && root.contains?.(to)) return;
+    panelGhost.element?.()?.classList?.add?.("pxd-ghost--away");
+    panelPoint = "";
+    setPanelSection(null);
+  };
+  const clearPanelGhost = (how = "cancel") => {
+    if (offPanelLeave) { offPanelLeave(); offPanelLeave = null; }
+    const g = panelGhost;
+    panelGhost = null;
+    panelGhostSize = null;
+    panelPoint = "";
+    if (g) { try { g[how === "land" ? "land" : "cancel"](); } catch { /* gone */ } }
+    if (panelSection) setPanelSection(null);
+  };
+  listeners.push(onPanelDragEnd((reason) => clearPanelGhost(reason === "drop" ? "land" : "cancel")));
+  listeners.push(() => clearPanelGhost("cancel"));
+  const trackPanelDrag = (event) => {
+    const drag = fromPanel(event);
+    if (!drag || disposed) return;
+    const x = Number(event.clientX) || 0;
+    const y = Number(event.clientY) || 0;
+    if (!panelGhost) {
+      measure();
+      panelGhostSize = panelLandingSize(drag);
+      panelGhost = createDragGhost({
+        doc,
+        root,
+        pane: panel?.el || null,
+        from: drag.from,
+        pointer: { x, y },
+        content: { kind: "text", text: drag.title || "Card", icon: PANEL_GHOST_ICONS[drag.kind] || "document" },
+        zoom: vp.zoom,
+        width: panelGhostSize.w,
+        height: panelGhostSize.h,
+        grab: drag.grab,
+      });
+      panelGhost.element?.()?.classList?.add?.("pxd-ghost--panel");
+      if (!offPanelLeave) offPanelLeave = listen(root, "dragleave", onPanelLeave);
+    } else {
+      panelGhost.move(x, y);
+    }
+    const node = panelGhost.element?.();
+    const onBoard = panelGhost.zone?.() === "board";
+    node?.classList?.toggle?.("pxd-ghost--away", !onBoard);
+    // dragover repeats while the pointer rests: the section is looked up only when the pointer moves.
+    const key = `${Math.round(x)},${Math.round(y)},${onBoard ? 1 : 0}`;
+    if (key === panelPoint) return;
+    panelPoint = key;
+    if (!onBoard) { setPanelSection(null); return; }
+    const p = screenToWorld(vp, { x: x - rootRect.left, y: y - rootRect.top });
+    const { w, h } = panelGhostSize;
+    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
+    const b = board();
+    let into = null;
+    try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
+    setPanelSection(into || null);
+  };
   const onDragAccept = (event) => {
+    trackPanelDrag(event);
     const editor = event.target?.closest?.(".pxd-item__editor");
     if (editor) {
       if (!dragHasImages(event.dataTransfer)) return;
@@ -12407,6 +12518,9 @@ function buildBoardView(onFail, {
     }
     event.preventDefault();
     event.stopPropagation();
+    // E6: a row from the Add panel lands under its grab point; its ghost settles into the new card.
+    const paneDrag = fromPanel(event);
+    endPanelDrag("drop");
     if (event.target?.closest?.(".pxd-read")) return;
     measure();
     const p = screenToWorld(vp, { x: event.clientX - rootRect.left, y: event.clientY - rootRect.top });
@@ -12482,6 +12596,7 @@ function buildBoardView(onFail, {
       page: PAGE_CARD,
       at: p,
       blockString: readBlock,
+      grab: paneDrag?.grab || null,
     });
     if (!planned) return;
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);

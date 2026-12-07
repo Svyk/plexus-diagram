@@ -22,6 +22,7 @@ import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBr
 import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
+import { beginPanelDrag, blankDragImage, endPanelDrag, panelGrab } from "./panel-drag.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -71,6 +72,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     parent?.append(node);
     return node;
   };
+
+  // E6: a row dragged onto the board: keep what it becomes (title, kind, size, grab point) for the board's card
+  // ghost, and hide the native drag image the board replaces. Cleared on dragend (a drop, a cancel, Escape).
+  blankDragImage(doc);
+  const startCardDrag = (event, row, { string = "", title, kind, size = null }) => {
+    const rect = row?.getBoundingClientRect?.() || null;
+    beginPanelDrag({
+      string,
+      title,
+      kind,
+      size,
+      grab: panelGrab({ pointerX: event.clientX, rowLeft: rect?.left, rowWidth: rect?.width }),
+      from: rect,
+    });
+    const img = blankDragImage(doc);
+    try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
+  };
+  const endCardDrag = () => endPanelDrag("dragend");
 
   const panel = el("aside", "pxd-panel pxd-chrome", root);
   panel.style.display = "none";
@@ -893,8 +912,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         event.dataTransfer?.setData?.(CARD_MIME, cardPayload);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+        startCardDrag(event, r, { string, title: typeof shown === "string" ? shown : String(text ?? ""), kind: thumb ? "image" : (kind || "page"), size });
       } catch { /* stub */ }
     });
+    listenRow(r, "dragend", endCardDrag);
     if (parent === results) {
       if (thumbImg) {
         const enc = host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb);
@@ -968,8 +989,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
           event.dataTransfer?.setData?.(CARD_MIME, ref);
           event.dataTransfer?.setData?.("text/plain", ref);
           if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+          startCardDrag(event, r, { string: ref, title: hit.title || `p. ${hit.page}`, kind: "pdf" });
         } catch { /* stub */ }
       });
+      listenRow(r, "dragend", endCardDrag);
     }
     return r;
   };
@@ -2251,8 +2274,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         event.dataTransfer?.setData?.(CARD_MIME, string);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+        startCardDrag(event, r, { string, title: item.text ?? "", kind: "block" });
       } catch { /* stub */ }
     });
+    listenRow(r, "dragend", endCardDrag);
     return r;
   };
   const renderJournal = (pack) => {

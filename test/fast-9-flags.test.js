@@ -424,6 +424,8 @@ test("parking on still drops the canvas, and turning it off later skips the next
 test("keep-alive off disposes the leaving view on navigate", async () => {
   const t = setup({ flags: '{"keepAlive":false}', boards: ["boardAAA1", "boardBBB2"] });
   try {
+    // Nested opens stay in place on the root's zoomed route (levels section 10).
+    globalThis.location.hash = "#/app/Svy/page/boardAAA1";
     addBoard(t.doc, "boardAAA1");
     await t.install();
     assert.equal(t.views.length, 1);

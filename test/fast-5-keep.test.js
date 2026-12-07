@@ -363,8 +363,11 @@ async function withEnv(options, fn) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const BOARDS = ["boardAAA1", "boardBBB2", "boardCCC3", "boardDDD4"];
 
+// The route is zoomed on the root board: nested opens stay in place there (levels section 10). An inline board
+// opens a nested board on its own zoomed route instead.
 async function openBoards(opts = {}) {
   const ctx = setup({ enhanced: BOARDS, ...opts });
+  globalThis.location.hash = "#/app/Svy/page/boardAAA1";
   addNative(ctx.doc, "boardAAA1");
   await ctx.install();
   return ctx;
@@ -451,6 +454,7 @@ test("a kept board reattaches without a sketch or a second mount", async () => {
 
 test("an instant reattach records its own open sample", async () => {
   const t = setup({ enhanced: BOARDS, speedLog: true });
+  globalThis.location.hash = "#/app/Svy/page/boardAAA1";
   addNative(t.doc, "boardAAA1");
   try {
     await t.install();
@@ -665,6 +669,7 @@ test("a mount whose focus is on a plain element (a clicked crumb or card) is blu
 test("the main column and the sidebar do not share a view, and parking does not keep one", async () => {
   const t = setup({ enhanced: ["boardAAA1", "boardBBB2"] });
   try {
+    globalThis.location.hash = "#/app/Svy/page/boardAAA1";
     addNative(t.doc, "boardAAA1");
     const side = t.doc.createElement("div");
     side.id = "right-sidebar";

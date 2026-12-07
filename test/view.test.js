@@ -1697,6 +1697,57 @@ test("HB-11: Own page opens the nested board through the host and leaves the in-
   }
 });
 
+test("levels section 10: Own page goes through onOpenDiagram when the feature passes it, not the host", async () => {
+  const diagrams = [];
+  const hostOpened = [];
+  const f = mountFixture({
+    extraChildren: boardCardChildren(),
+    viewOptions: { onOpenBoard: () => {}, onOpenDiagram: (uid) => diagrams.push(uid) },
+    hostOverrides: { openBlock: (uid) => hostOpened.push(uid) },
+  });
+  try {
+    await f.flush();
+    await tick(5);
+    f.stub.flushIdle();
+    await selectCard(f, "nbCard001");
+    f.view.root.querySelector(".pxd-ctx__own-page").click();
+    assert.deepEqual(diagrams, ["nbCard001"]);
+    assert.deepEqual(hostOpened, []);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("levels section 10: a Boards panel row opens through onOpenDiagram, or the host without it", async () => {
+  for (const withCallback of [true, false]) {
+    const diagrams = [];
+    const hostOpened = [];
+    const f = mountFixture({
+      viewOptions: withCallback ? { onOpenDiagram: (uid) => diagrams.push(uid) } : {},
+      hostOverrides: {
+        openBlock: (uid) => hostOpened.push(uid),
+        listBoards: () => Promise.resolve([{ uid: "boardZZZ1", title: "Other", pageTitle: "Notes" }]),
+      },
+    });
+    try {
+      await f.flush();
+      f.stub.dispatch(f.view.root.querySelector(".pxd-toolbar__add"), "click", { button: 0 });
+      f.stub.dispatch([...f.view.root.querySelectorAll(".pxd-panel__tab")][2], "click", { button: 0 });
+      await f.flush();
+      await tick(5);
+      const row = [...f.view.root.querySelectorAll(".pxd-panel__board-row")].find((el) => el.textContent.includes("Other"));
+      assert.ok(row, "the Boards tab lists the board");
+      row.click();
+      assert.deepEqual(diagrams, withCallback ? ["boardZZZ1"] : []);
+      assert.deepEqual(hostOpened, withCallback ? [] : ["boardZZZ1"]);
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  }
+});
+
 test("F5: a session title change updates the current crumb", async () => {
   const crumbs = [{ uid: "rootAAAA1", title: "Root" }, { uid: "board0001", title: "Old" }];
   const f = mountFixture({ viewOptions: { crumbs, onCrumb() {} } });

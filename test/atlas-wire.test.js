@@ -313,9 +313,34 @@ test("a build that throws leaves nothing half made and does not break the caller
   } finally { console.warn = warn; restore(); }
 });
 
+test("levels section 10: forceFullscreen arms the same one-shot without opening anything; it expires like the tile's", () => {
+  let now = 1000;
+  const stub = createDomStub({});
+  const restore = stub.install();
+  const opened = [];
+  try {
+    const shell = createAtlasShell({
+      doc: stub.document, win: stub.window, host: { openBlock: (uid) => opened.push(uid) }, history: fakeHistory(), now: () => now,
+      factories: { index: () => ({ get: () => null, dispose() {} }), actions: () => ({}), view: () => ({ show() {}, hide() {}, isOpen: () => true, zoomIntoTile: async () => {}, destroy() {} }) },
+    });
+    shell.forceFullscreen("b1");
+    assert.deepEqual(opened, [], "the caller opens the block");
+    assert.equal(shell.takeForcedFullscreen("b2"), false);
+    assert.equal(shell.takeForcedFullscreen("b1"), true);
+    assert.equal(shell.takeForcedFullscreen("b1"), false, "once");
+    shell.forceFullscreen("b1");
+    shell.forceFullscreen("b3");
+    assert.equal(shell.takeForcedFullscreen("b1"), false, "a later arm replaces it");
+    shell.forceFullscreen("b3");
+    now += FORCED_FULLSCREEN_MS + 1;
+    assert.equal(shell.takeForcedFullscreen("b3"), false);
+    shell.dispose();
+  } finally { restore(); }
+});
+
 test("feature wiring: forced full screen in both mount branches, cover on paint and on adopt, route branches, move hook", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
-  assert.match(src, /const forcedFull = !isSecondaryMount\(rec\) && atlasShell\?\.takeForcedFullscreen\(uid\) === true;/);
+  assert.match(src, /const forcedFull = !isSecondaryMount\(rec\) && !routeLeftZoomedDiagram\(uid\) && atlasShell\?\.takeForcedFullscreen\(uid\) === true;/);
   assert.equal(src.split("settings[SETTING_IDS.fullscreenOnZoom] !== false || forcedFull").length - 1, 2, "fresh mount and claimAlive adopt");
   assert.match(src, /function notePaint\(rec, snap\) \{\n[^\n]*\n\s*atlasShell\?\.boardPainted\(currentUid\(rec\)\);/);
   assert.match(src, /An adopted board is already painted[^\n]*\n\s*atlasShell\?\.boardPainted\(uid\);/);

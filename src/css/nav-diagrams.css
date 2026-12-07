@@ -45,3 +45,21 @@
   outline: 2px solid hsl(205 80% 55%);
   outline-offset: -2px;
 }
+
+/* Pressed while the Atlas is open. A theme can override Blueprint's bp3-active look, so the button draws its own:
+   a quiet fill made from its text colour and the glyph in that colour, no token (the top bar is outside .pxd-tokens).
+   Six classes and attributes beat a theme's .bp3-dark .bp3-button.bp3-minimal rules; not pressed keeps the neighbours'
+   look. The sidebar entry shows no pressed state, like Roam's own entries. */
+
+.rm-topbar .bp3-button.bp3-minimal.pxd-topbar-diagrams.bp3-active[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.rm-topbar .bp3-button.bp3-minimal.pxd-topbar-diagrams.bp3-active[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+
+.rm-topbar .bp3-button.bp3-minimal.pxd-topbar-diagrams.bp3-active[aria-pressed="true"] .pxd-topbar-diagrams__icon {
+  color: inherit;
+  stroke: currentColor;
+}

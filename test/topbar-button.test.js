@@ -281,3 +281,26 @@ test("the button's rules live in core CSS: gap, glyph in the icon colour, focus 
   assert.match(css, /\.pxd-topbar-diagrams:focus-visible\s*\{[^}]*outline/);
   assert.ok(!css.includes("pxd-atlas"));
 });
+
+test("F2b: the pressed look is the button's own: a fill and the glyph from its text colour, stronger on hover, no fixed colour", () => {
+  const css = readFileSync(new URL("../src/css/nav-diagrams.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].trim(), body: m[2] }));
+  const pressedRules = rules.filter((r) => r.selector.includes(".pxd-topbar-diagrams.bp3-active"));
+  const base = pressedRules.find((r) => !r.selector.includes(":hover") && !r.selector.includes("__icon"));
+  const hover = pressedRules.find((r) => r.selector.includes(":hover"));
+  const icon = pressedRules.find((r) => r.selector.includes("__icon"));
+  assert.ok(base && hover && icon, "pressed, pressed and hovered, pressed glyph");
+  for (const r of [base, hover, icon]) {
+    assert.ok(r.selector.startsWith(".rm-topbar .bp3-button.bp3-minimal"), `${r.selector} is specific enough for a theme's minimal button rules`);
+    assert.ok(r.selector.includes('[aria-pressed="true"]'));
+    assert.ok(!/!important/.test(r.body));
+    assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|var\(/i.test(r.body), `${r.selector} uses no fixed colour or token`);
+  }
+  const mix = (body) => Number(body.match(/background:\s*color-mix\(in srgb, currentColor (\d+)%, transparent\)/)?.[1]);
+  assert.ok(mix(base.body) > 0, "a quiet fill from the text colour");
+  assert.ok(mix(hover.body) > mix(base.body), "a little stronger on hover");
+  assert.match(icon.body, /stroke:\s*currentColor/);
+  assert.match(icon.body, /color:\s*inherit/, "the glyph takes the button's text colour, not Blueprint's icon grey");
+  const unpressed = rules.filter((r) => r.selector.includes("pxd-topbar-diagrams") && !r.selector.includes("bp3-active"));
+  assert.ok(unpressed.every((r) => !/background/.test(r.body)), "not pressed keeps the neighbours' look");
+});

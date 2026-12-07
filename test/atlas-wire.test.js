@@ -451,5 +451,37 @@ test("top bar setting: off removes the button on the next reconcile, on puts it 
 
 test("feature wiring: an inactive overlay removes both entries", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
-  assert.match(src, /else \{\n\s*atlasShell\?\.tab\.remove\(\);\n\s*atlasShell\?\.topbar\.remove\(\);\n\s*\}/);
+  assert.match(src, /if \(active\(\)\) atlasShell\?\.reconcile\(\);\n\s*else atlasShell\?\.removeEntries\(\);/);
+  const shellSrc = readFileSync(new URL("../src/atlas-shell.js", import.meta.url), "utf8");
+  assert.match(shellSrc, /function deactivate\(\) \{\n\s*close\(\);\n\s*removeEntries\(\);\n\s*\}/, "deactivate and the inactive reconcile share one removal");
+});
+
+test("F2a: Enabled off removes the sidebar entry and the top bar button and closes an open Atlas; Enabled on brings back each entry whose own setting is on", () => {
+  const settings = {};
+  const t = setup({ settings });
+  try {
+    t.shell.reconcile();
+    t.shell.open();
+    assert.equal(t.shell.isOpen(), true);
+    assert.ok(t.doc.querySelector(`.${NAV_CLASS}`));
+    assert.ok(t.doc.querySelector(`.${TOPBAR_CLASS}`));
+    t.shell.deactivate();
+    assert.equal(t.doc.querySelector(`.${NAV_CLASS}`), null, "the sidebar entry goes at once");
+    assert.equal(t.doc.querySelector(`.${TOPBAR_CLASS}`), null, "the top bar button goes at once");
+    assert.equal(t.shell.isOpen(), false);
+    assert.equal(t.history.backs, 1, "closed through the route");
+    assert.equal(t.history.state, null, "history.state is not ours");
+    t.shell.removeEntries(); // the inactive reconcile() in the feature
+    assert.equal(t.doc.querySelector(`.${NAV_CLASS}`), null);
+    assert.equal(t.doc.querySelector(`.${TOPBAR_CLASS}`), null);
+    t.shell.reconcile();
+    assert.ok(t.doc.querySelector(`.${NAV_CLASS}`), "the sidebar entry is back");
+    assert.ok(t.doc.querySelector(`.${TOPBAR_CLASS}`), "the top bar button is back");
+    settings["atlas-topbar"] = false;
+    t.shell.deactivate();
+    assert.equal(t.history.backs, 1, "a closed Atlas is not closed twice");
+    t.shell.reconcile();
+    assert.ok(t.doc.querySelector(`.${NAV_CLASS}`), "only the sidebar entry comes back");
+    assert.equal(t.doc.querySelector(`.${TOPBAR_CLASS}`), null);
+  } finally { t.restore(); }
 });

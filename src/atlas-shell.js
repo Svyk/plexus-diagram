@@ -345,10 +345,16 @@ export function createAtlasShell({
     else open(opts);
   }
 
-  // The extension turned off: the entry goes now and an open Atlas closes through the route.
+  // The one place that takes both entries out; each comes back through reconcile() only when its own setting is on.
+  function removeEntries() {
+    tab.remove();
+    topbar.remove();
+  }
+
+  // The extension turned off: both entries go now and an open Atlas closes through the route.
   function deactivate() {
     close();
-    tab.remove();
+    removeEntries();
   }
 
   return {
@@ -366,6 +372,7 @@ export function createAtlasShell({
     open,
     close,
     toggle,
+    removeEntries,
     deactivate,
     isOpen: () => Boolean(view?.isOpen?.()),
     load: () => route.load(),

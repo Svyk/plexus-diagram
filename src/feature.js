@@ -3812,10 +3812,7 @@ export async function installPlexusDiagram({
   function reconcile() {
     if (stopped) return;
     if (active()) atlasShell?.reconcile();
-    else {
-      atlasShell?.tab.remove();
-      atlasShell?.topbar.remove();
-    }
+    else atlasShell?.removeEntries();
     ensureSidebarWatch();
     const windows = sidebarWindows();
     for (const rec of [...mounts.values()]) {

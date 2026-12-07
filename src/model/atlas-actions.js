@@ -2,7 +2,7 @@
 // a crumb: docs/spec-plexus-levels.md section 8). Writes go through host.moveBlock, host.updateProps
 // and host.setOpen; one pre-read decides, the index entry is only a hint. Undo puts back parent, order, exact props and
 // open state.
-import { storedLayoutIn } from "../discovery.js";
+import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { displayName } from "./atlas-index.js";
 import { boardPreview } from "./board.js";
 import { readFollow } from "./follow.js";
@@ -169,7 +169,8 @@ export function createAtlasActions({ host, index, settings } = {}) {
     try { nodes = host.pullMany(MOVE_READ_PULL, ids) || []; } catch { nodes = []; }
     const byUid = new Map(nodes.filter(isObject).map((n) => [str(n[":block/uid"]), n]));
     const m = byUid.get(uid);
-    if (!m) return no(LABELS.gone);
+    // The read decides: a block edited into ordinary text since the index last read it is no diagram to move.
+    if (!m || !isDiagramString(str(m[":block/string"]))) return no(LABELS.gone);
     const prev = { parentUid: parentUidOf(m), order: m[":block/order"], plexus: copy(readPlexus(m[":block/props"])) };
     if (!prev.parentUid || !Number.isInteger(prev.order)) return no(LABELS.gone);
     const before = entryPatch(e);
@@ -189,7 +190,7 @@ export function createAtlasActions({ host, index, settings } = {}) {
     let stamped = null; // { uid, before: { kind, restored } } when the move stamps its target
     if (target.type === "board") {
       const t = byUid.get(target.uid);
-      if (!t) return no(LABELS.targetGone);
+      if (!t || !isDiagramString(str(t[":block/string"]))) return no(LABELS.targetGone);
       const tUid = target.uid;
       if (tUid === uid || ancestorUids(t).has(uid)) return no(LABELS.intoItself);
       if (prev.parentUid === tUid) return no(`Already in ${displayName(index.get(tUid) || { title: "" })}`);
@@ -238,7 +239,7 @@ export function createAtlasActions({ host, index, settings } = {}) {
       label = `Moved to page ${title || "page"}`;
     } else {
       const r = byUid.get(e.root);
-      if (!r) return no(LABELS.targetGone);
+      if (!r || !isDiagramString(str(r[":block/string"]))) return no(LABELS.targetGone);
       if (!ancestorUids(m).has(e.root)) return no();
       const rParent = parentUidOf(r);
       const rOrder = r[":block/order"];

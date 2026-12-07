@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 import { createLifecycle } from "../src/lifecycle.js";
 import { installPlexusDiagram, PACKAGE_VERSION } from "../src/feature.js";
@@ -243,7 +244,12 @@ function setup({ enhanced = [], legacy = null, settings = {}, hash = "" } = {}) 
       emitGone: () => goneHandlers.forEach((fn) => fn()),
       emitChange: (diff) => handlers.forEach((fn) => fn(diff)),
       handlerCount: () => handlers.size,
-      enhance: async () => { sessions.enhance += 1; props.set(uid, { ":plexus": { ":v": 2 } }); },
+      enhance: async () => {
+        sessions.enhance += 1;
+        if (env.enhanceFails) return { enhanced: false, reason: "write-failed" };
+        props.set(uid, { ":plexus": { ":v": 2 } });
+        return { enhanced: true, kind: "native", counts: null };
+      },
       restoreNative: async () => {
         sessions.restore += 1;
         const next = mergePropsForWrite(props.get(uid), null);
@@ -657,6 +663,32 @@ test("Enhance runs session.enhance once, then mounts the diagram", async () => {
     assert.ok(native.classList.contains("pxd-native-hidden"));
     assert.match(t.doc.getElementById(PREPAINT_STYLE_ID).textContent, /plainBBB1/);
   });
+});
+
+test("A1: Enhance whose write failed marks nothing enhanced and mounts nothing", async () => {
+  await withEnv({ enhanced: [] }, async (t) => {
+    const { native } = addNative(t.doc, "plainBBB1");
+    await t.install();
+    t.tick();
+    t.env.focused = { "block-uid": "plainBBB1" };
+    t.strings.set("plainBBB1", "{{[[diagram]]:Plain}}");
+    t.env.enhanceFails = true;
+    await runPaletteAction(t, "Enhance this diagram");
+    t.tick();
+    assert.equal(t.sessions.enhance, 1);
+    assert.equal(t.views.length, 0);
+    assert.equal(native.classList.contains("pxd-native-hidden"), false);
+    assert.doesNotMatch(t.doc.getElementById(PREPAINT_STYLE_ID)?.textContent || "", /plainBBB1/);
+    assert.ok(![...t.storageMap.values()].some((v) => v.includes("plainBBB1")), "not in the enhanced cache");
+  });
+});
+
+test("A1: Convert all and the Atlas's single Convert reject a result that is not enhanced", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const run = src.slice(src.indexOf("async function convertAllCommand"), src.indexOf("onConverted:", src.indexOf("async function convertAllCommand")));
+  assert.match(run, /res = await session\.enhance\(\)[\s\S]*enhanceOrThrow\(res\)/, "convert throws on a failed enhance, so runConvertAll lists it as failed");
+  assert.match(src, /convertOne: async \(uid\) => enhanceOrThrow\(await enhanceCommand\(\{\}, uid\)\)/, "the shell's convert sees the failure");
+  assert.match(src, /const enhanceDone = \(res\) => res\?\.enhanced === true \|\| res\?\.reason === "already";/);
 });
 
 test("Enhance finds the diagram ancestor of a focused child block", async () => {

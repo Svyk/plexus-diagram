@@ -470,6 +470,51 @@ export function planImport(board, source, { gen = defaultGen() } = {}) {
   return source.nodes instanceof Map ? planV06(board, source, gen) : planNative(board, source, gen);
 }
 
+// The undo of a partly done import: each write that completed leaves its inverse, and a failure runs them newest first
+// before it propagates, so a diagram that fails stays as it was. What an inverse needs is read before its write; a read
+// that fails leaves that write without an inverse and never fails the import.
+function importUndo(host) {
+  const steps = [];
+  const read = (fn) => { try { return fn(); } catch { return null; } };
+  return {
+    // Parent and order of a block before a move.
+    where(uid) {
+      const at = read(() => host.blockLocation?.(uid));
+      return at && typeof at.parentUid === "string" && at.parentUid && Number.isInteger(at.order) ? at : null;
+    },
+    // The block's :plexus before a props write ({ plexus: undefined } when it had none); null when it could not be read.
+    plexusOf(uid) {
+      const props = read(() => host.pullProps?.(uid));
+      return props && typeof props === "object" ? { plexus: props.plexus } : null;
+    },
+    viewportOf(uid) {
+      return read(() => host.viewports?.get?.(uid)) || null;
+    },
+    moved(uid, at) {
+      if (at) steps.push({ kind: "move", run: () => host.moveBlock(uid, at.parentUid, at.order) });
+    },
+    propsSet(uid, before) {
+      if (before) steps.push({ kind: "props", run: () => host.updateProps(uid, before.plexus ?? null) });
+    },
+    // `holds`: a section, which may hold a member whose move back failed.
+    created(uid, { holds = false } = {}) {
+      if (uid) steps.push({ kind: "create", holds, run: () => host.deleteBlock(uid) });
+    },
+    viewportSet(uid, before) {
+      if (before) steps.push({ kind: "viewport", run: () => { host.viewports?.set(uid, before); host.viewports?.flushAll?.(); } });
+    },
+    // Every step is tried. A section is not deleted after a failed move back: the block still in it would go with it.
+    async run() {
+      let moveFailed = false;
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        const step = steps[i];
+        if (step.kind === "create" && step.holds && moveFailed) continue;
+        try { await step.run(); } catch { if (step.kind === "move") moveFailed = true; }
+      }
+    },
+  };
+}
+
 export async function executeImport(plan, host, board) {
   const counts = { sections: 0, members: 0, items: 0, edges: 0 };
   const layoutProps = (layout) => serializeItemLayout(layout);
@@ -478,64 +523,91 @@ export async function executeImport(plan, host, board) {
     const cur = readPlexus(host.pullProps?.(uid));
     return layoutProps(cur ? { ...layout, v: cur.v, bg: cur.bg } : layout);
   };
+  const undo = importUndo(host);
 
-  // Sections first (all created at board root, nested ones moved afterwards).
-  for (const s of plan.sections) {
-    if (s.existing) await host.updateProps(s.uid, keepMarker(s.uid, { ...s.layout, type: "section" }));
-    else {
-      await host.createBlock({
-        parentUid: board.uid,
-        order: "last",
-        uid: s.uid,
-        string: s.title,
-        props: { plexus: layoutProps({ ...s.layout, type: "section" }) },
-      });
+  try {
+    // Sections first (all created at board root, nested ones moved afterwards).
+    for (const s of plan.sections) {
+      if (s.existing) {
+        const before = undo.plexusOf(s.uid);
+        await host.updateProps(s.uid, keepMarker(s.uid, { ...s.layout, type: "section" }));
+        undo.propsSet(s.uid, before);
+      } else {
+        await host.createBlock({
+          parentUid: board.uid,
+          order: "last",
+          uid: s.uid,
+          string: s.title,
+          props: { plexus: layoutProps({ ...s.layout, type: "section" }) },
+        });
+        undo.created(s.uid, { holds: true });
+      }
+      counts.sections++;
     }
-    counts.sections++;
-  }
-  for (const s of plan.sections) {
-    if (s.parent) await host.moveBlock(s.uid, s.parent, "last");
-  }
-  const memberLayouts = new Map(plan.memberLayouts.map((m) => [m.uid, m.layout]));
-  for (const s of plan.sections) {
-    for (const uid of s.members) {
-      await host.moveBlock(uid, s.uid, "last");
-      const layout = memberLayouts.get(uid);
-      if (layout) await host.updateProps(uid, keepMarker(uid, layout));
-      counts.members++;
+    for (const s of plan.sections) {
+      if (s.parent) {
+        const at = undo.where(s.uid);
+        await host.moveBlock(s.uid, s.parent, "last");
+        undo.moved(s.uid, at);
+      }
     }
-  }
-  for (const { uid, layout } of plan.itemLayouts) {
-    await host.updateProps(uid, keepMarker(uid, layout));
-    counts.items++;
-  }
+    const memberLayouts = new Map(plan.memberLayouts.map((m) => [m.uid, m.layout]));
+    for (const s of plan.sections) {
+      for (const uid of s.members) {
+        const at = undo.where(uid);
+        await host.moveBlock(uid, s.uid, "last");
+        undo.moved(uid, at);
+        const layout = memberLayouts.get(uid);
+        if (layout) {
+          const before = undo.plexusOf(uid);
+          await host.updateProps(uid, keepMarker(uid, layout));
+          undo.propsSet(uid, before);
+        }
+        counts.members++;
+      }
+    }
+    for (const { uid, layout } of plan.itemLayouts) {
+      const before = undo.plexusOf(uid);
+      await host.updateProps(uid, keepMarker(uid, layout));
+      undo.propsSet(uid, before);
+      counts.items++;
+    }
 
-  if (plan.edges.length) {
-    let containerUid = board.containerUid;
-    if (!containerUid) {
-      containerUid = await host.createBlock({
-        parentUid: board.uid,
-        order: "last",
-        string: "Connections",
-        props: { plexus: { type: "edges" } },
-        open: false,
-      });
+    if (plan.edges.length) {
+      let containerUid = board.containerUid;
+      if (!containerUid) {
+        containerUid = await host.createBlock({
+          parentUid: board.uid,
+          order: "last",
+          string: "Connections",
+          props: { plexus: { type: "edges" } },
+          open: false,
+        });
+        undo.created(containerUid);
+      }
+      for (const e of plan.edges) {
+        const id = await host.createBlock({ parentUid: containerUid, order: "last", string: e.string, props: { plexus: e.props } });
+        undo.created(id);
+        counts.edges++;
+      }
     }
-    for (const e of plan.edges) {
-      await host.createBlock({ parentUid: containerUid, order: "last", string: e.string, props: { plexus: e.props } });
-      counts.edges++;
-    }
-  }
 
-  if (plan.markMigratedUid) {
-    await host.createBlock({ parentUid: plan.markMigratedUid, order: "last", string: "migrated:: 2" });
+    if (plan.markMigratedUid) {
+      const id = await host.createBlock({ parentUid: plan.markMigratedUid, order: "last", string: "migrated:: 2" });
+      undo.created(id);
+    }
+    if (plan.viewport) {
+      const before = undo.viewportOf(board.uid);
+      host.viewports?.set(board.uid, plan.viewport);
+      host.viewports?.flushAll?.();
+      undo.viewportSet(board.uid, before);
+    }
+    const markerBase = { ...(board.plexus || {}) };
+    if (plan.boardStyle && Object.keys(plan.boardStyle).length) Object.assign(markerBase, plan.boardStyle);
+    await host.updateProps(board.uid, withBoardMarker(markerBase, true));
+  } catch (err) {
+    await undo.run();
+    throw err;
   }
-  if (plan.viewport) {
-    host.viewports?.set(board.uid, plan.viewport);
-    host.viewports?.flushAll?.();
-  }
-  const markerBase = { ...(board.plexus || {}) };
-  if (plan.boardStyle && Object.keys(plan.boardStyle).length) Object.assign(markerBase, plan.boardStyle);
-  await host.updateProps(board.uid, withBoardMarker(markerBase, true));
   return counts;
 }

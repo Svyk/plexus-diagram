@@ -3929,6 +3929,13 @@ export async function installPlexusDiagram({
     return uids.size === 1 ? [...uids][0] : null;
   }
 
+  // session.enhance() never throws: a board that was already v2 counts as done, any other not-enhanced result failed.
+  const enhanceDone = (res) => res?.enhanced === true || res?.reason === "already";
+  const enhanceOrThrow = (res) => {
+    if (!enhanceDone(res)) throw new Error(res?.reason || "Convert failed");
+    return res;
+  };
+
   async function enhanceCommand(context, explicitUid = null) {
     const uid = explicitUid || resolveBoardUid(context);
     if (!uid) {
@@ -3936,13 +3943,17 @@ export async function installPlexusDiagram({
       return;
     }
     const session = acquireSession(uid, { host, settings: liveSettings });
+    let res = null;
     try {
-      await session.enhance();
+      res = await session.enhance();
     } finally {
       session.release();
     }
+    // A failed write leaves the diagram as Roam's: it is not marked enhanced. The result goes back to the caller.
+    if (!enhanceDone(res)) return res;
     markEnhanced(uid);
     reconcile();
+    return res;
   }
 
   async function restoreCommand(context) {
@@ -4039,9 +4050,12 @@ export async function installPlexusDiagram({
         shouldStop: () => stop || stopped,
         convert: async (uid) => {
           const session = acquireSession(uid, { host, settings: liveSettings });
-          try { await session.enhance(); } finally { session.release(); }
+          let res = null;
+          try { res = await session.enhance(); } finally { session.release(); }
+          enhanceOrThrow(res);
         },
-        onConverted: (uid) => markEnhanced(uid),
+        // After an unload nothing more is marked: the guard style and the caches are gone with the extension.
+        onConverted: (uid) => { if (!stopped) markEnhanced(uid); },
         onProgress: (p) => dialog.progress(p),
       });
       if (stopped) return;
@@ -4890,7 +4904,7 @@ export async function installPlexusDiagram({
       return null;
     },
     createBoard: createAtlasBoard,
-    convertOne: (uid) => enhanceCommand({}, uid),
+    convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),
     onMoved: refreshCrumbsAfterMove,
   });
   atlasShell.load();

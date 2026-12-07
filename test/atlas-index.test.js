@@ -897,3 +897,102 @@ test("R5: a move onto a page the names do not list makes it a known page; Read 1
   assert.equal(index.names().has("Projects/Gamma"), true, "the page it moved to is a known page");
   index.dispose();
 });
+
+test("A5: a page noted as existing shows under its parent at once, and a later load that lacks it shows it gone", async () => {
+  let clock = 0;
+  const host = namesHost({ titles: ["Projects/Beta/Notes", "Areas/Home/Kitchen"] });
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => clock });
+  const settle = async () => { for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); } };
+  index.noteKnown("Projects/Gamma", true);
+  assert.equal(index.names().has("Projects/Gamma"), true, "before any load: the caller's word");
+  assert.ok(index.names().kids("Projects").includes("Projects/Gamma"), "under its parent until a load");
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Gamma"), false, "the load does not list it: deleted or renamed");
+  assert.equal(index.names().kids("Projects").includes("Projects/Gamma"), false, "its chip goes");
+
+  // Noted after a load, then deleted: the next completed load (same list as before) takes it away again.
+  host.titles = ["Projects/Beta/Notes", "Areas/Home/Kitchen", "Projects/Delta"];
+  clock += NAMES_EVERY_MS + 1;
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Delta"), true);
+  index.noteKnown("Projects/Delta", true);
+  host.titles = ["Projects/Beta/Notes", "Areas/Home/Kitchen"];
+  clock += NAMES_EVERY_MS + 1;
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Delta"), false);
+  assert.equal(index.names().kids("Projects").includes("Projects/Delta"), false);
+
+  // Made here stays across loads.
+  index.noteCreated("Projects/Epsilon");
+  clock += NAMES_EVERY_MS + 1;
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Epsilon"), true);
+  index.dispose();
+});
+
+test("A6: a board edited outside a session reads its thumbnail again; an empty or native kind waits for that read", async () => {
+  const { createFakeRoam } = await import("./fixtures/fake-roam.js");
+  const { createHost } = await import("../src/host/roam.js");
+  const fake = createFakeRoam({ pullMany: true });
+  fake.seedPage({ title: "diagram", uid: "diagramPg" });
+  fake.seedPage({
+    title: "Projects/Alpha",
+    uid: "alphaPg01",
+    children: [
+      {
+        uid: "outer001",
+        string: "{{[[diagram]]:Outer}}",
+        props: { plexus: { v: 2 } },
+        children: [
+          { uid: "card0001", string: "a card", props: { plexus: { x: 0, y: 0, w: 200, h: 100 } } },
+          { uid: "inner001", string: "{{[[diagram]]:Inner}}", props: { plexus: { v: 2, x: 300, y: 0, w: 320, h: 220 } } },
+        ],
+      },
+      { uid: "roamBrd1", string: "{{[[diagram]]:Roam one}}", children: [{ uid: "rkid0001", string: "a note" }] },
+    ],
+  });
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const settle = async () => { for (let i = 0; i < 8; i += 1) { timers.runAll(); await flush(); } };
+  const all = async () => { index.ensureMinis(index.entries().map((e) => e.uid)); await settle(); };
+  index.refresh();
+  await settle();
+  await all();
+  const outer = () => index.get("outer001");
+  const roam = () => index.get("roamBrd1");
+  assert.equal(outer().miniState, "full");
+  assert.equal(outer().boards, 1);
+  assert.equal(outer().cards, 2);
+  assert.equal(roam().kind, "empty");
+  assert.equal(roam().miniState, "full");
+
+  // The nested board is deleted in Roam's outline; shapes are added to the empty diagram in Roam's editor.
+  fake.dropTree("inner001");
+  fake.quiet("roamBrd1", {
+    diagram: { nodes: [{ id: 1, blockUid: "rkid0001", data: { position: { x: 0, y: 0 }, width: 120, height: 60 } }], edges: [] },
+    editTime: 987654,
+  });
+  const reads = () => fake.pullLog?.length ?? 0;
+  fake.pullLog = [];
+  const p = index.refresh();
+  timers.runOne();
+  await p;
+  assert.equal(outer().boards, 0);
+  assert.equal(outer().miniState, "top", "stale: read again on the next ensureMinis");
+  assert.equal(roam().kind, "roam", "no longer empty: the next read decides");
+  assert.equal(roam().miniState, "top");
+  assert.ok(!fake.pullLog.some((p) => /children/.test(p.pattern) && p.entity?.[1] === "outer001" && !/_refs/.test(p.pattern)), "no thumbnail read at refresh time");
+  fake.pullLog = null;
+  void reads;
+  await all();
+  assert.equal(outer().miniState, "full");
+  assert.equal(outer().cards, 1, "the deleted board is gone from the thumbnail");
+  assert.equal(roam().kind, "native");
+  index.dispose();
+});

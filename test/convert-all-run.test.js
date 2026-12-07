@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { runConvertAll, convertSummary, estimateSeconds, describeSeconds } from "../src/model/convert-run.js";
@@ -158,4 +159,93 @@ test("dialog: nothing to convert says so and only offers Close; Esc closes", () 
     dlg.close();
     assert.equal(closed, 1, "close runs once");
   } finally { restore(); }
+});
+
+// ---- A4: Stop and unload stop at once ----
+
+test("A4: Stop set inside the sync hold converts nothing more: the diagram in hand and the rest are left", async () => {
+  let stop = false;
+  const pacer = fakePacer();
+  const order = [];
+  const marked = [];
+  const out = await runConvertAll({
+    items: items(3),
+    pacer,
+    hold: { wait: async () => { stop = true; }, release() {} },
+    shouldStop: () => stop,
+    convert: async (uid) => { order.push(uid); },
+    onConverted: (uid) => marked.push(uid),
+  });
+  assert.deepEqual(order, ["d0"]);
+  assert.deepEqual(marked, ["d0"]);
+  assert.deepEqual(pacer.takes, [10], "no take for a diagram that will not run");
+  assert.deepEqual(out, { converted: ["d0"], failed: [], left: ["d1", "d2"], stopped: true });
+});
+
+function pacedRun({ stopAtMs, label }) {
+  let t = 0;
+  const slept = [];
+  let stop = false;
+  const sleep = async (ms) => { slept.push(ms); t += ms; if (t >= stopAtMs) stop = true; };
+  const pacer = createPacer({ perMinute: 600, now: () => t, sleep });
+  const order = [];
+  const marked = [];
+  return runConvertAll({
+    items: [{ uid: "a", writes: 600 }, { uid: "b", writes: 300 }, { uid: "c", writes: 10 }],
+    pacer,
+    hold: null,
+    shouldStop: () => stop,
+    convert: async (uid) => { order.push(uid); },
+    onConverted: (uid) => marked.push(uid),
+  }).then((out) => ({ out, order, marked, slept, waited: slept.reduce((a, b) => a + b, 0), label }));
+}
+
+test("A4: Stop during the pacer wait ends the wait within 300 ms and converts nothing more", async () => {
+  const r = await pacedRun({ stopAtMs: 1000, label: "stop" });
+  assert.deepEqual(r.order, ["a"]);
+  assert.deepEqual(r.marked, ["a"]);
+  assert.deepEqual(r.out.left, ["b", "c"]);
+  assert.equal(r.out.stopped, true);
+  assert.ok(r.waited <= 1000 + 300, `waited ${r.waited} ms of a 30 s refill`);
+  assert.ok(r.slept.every((ms) => ms <= 300), "each sleep is short enough to notice Stop");
+});
+
+test("A4: an unload during the pacer wait does the same: nothing converted, nothing marked after it", async () => {
+  // Start code's shouldStop is `stop || stopped`; stopped is set by the unload, and onConverted marks only while not stopped.
+  let t = 0;
+  let unloaded = false;
+  const marked = [];
+  const order = [];
+  const pacer = createPacer({ perMinute: 600, now: () => t, sleep: async (ms) => { t += ms; if (t >= 400) unloaded = true; } });
+  const out = await runConvertAll({
+    items: [{ uid: "a", writes: 600 }, { uid: "b", writes: 300 }],
+    pacer,
+    shouldStop: () => unloaded,
+    convert: async (uid) => { order.push(uid); },
+    onConverted: (uid) => { if (!unloaded) marked.push(uid); },
+  });
+  assert.deepEqual(order, ["a"]);
+  assert.deepEqual(marked, ["a"]);
+  assert.deepEqual(out.left, ["b"]);
+  assert.ok(t <= 400 + 300, `the wait ended ${t} ms in`);
+});
+
+test("A4: a take that gives up takes nothing from the bucket; without abort the pacer sleeps as before", async () => {
+  let t = 0;
+  const slept = [];
+  const pacer = createPacer({ perMinute: 600, now: () => t, sleep: async (ms) => { slept.push(ms); t += ms; } });
+  assert.equal(await pacer.take(600), true);
+  assert.equal(await pacer.take(100, { abort: () => true }), false);
+  assert.equal(Math.round(pacer.tokens), 0);
+  await pacer.take(100);
+  assert.deepEqual(slept, [10000], "one sleep without abort");
+});
+
+test("A4: start code marks nothing enhanced after an unload and closes the dialog on unload", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("async function convertAllCommand"), src.indexOf("dialog.finish(", src.indexOf("async function convertAllCommand")));
+  assert.match(body, /shouldStop: \(\) => stop \|\| stopped/);
+  assert.match(body, /onConverted: \(uid\) => \{ if \(!stopped\) markEnhanced\(uid\); \}/);
+  assert.match(body, /if \(stopped\) return;/);
+  assert.match(src, /lifecycle\.add\(\(\) => \{\s*convertAllDialog\?\.close\(\);/);
 });

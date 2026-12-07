@@ -18,18 +18,23 @@ export async function runConvertAll({
   let stopped = false;
   const total = items.length;
   try {
+    // Stop during a wait leaves the diagram in hand too: it has not started.
+    const leave = (i) => {
+      stopped = true;
+      for (const rest of items.slice(i)) left.push(rest.uid);
+    };
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
-      if (shouldStop()) {
-        stopped = true;
-        for (const rest of items.slice(i)) left.push(rest.uid);
-        break;
-      }
+      if (shouldStop()) { leave(i); break; }
       onProgress({ index: i, total, uid: item.uid, done: converted.length });
       if (i > 0 && hold?.wait) {
         try { await hold.wait({ keepGuard: true, abort: shouldStop }); } catch { /* the dot is only a hint */ }
+        if (shouldStop()) { leave(i); break; }
       }
-      if (pacer?.take) await pacer.take(item.writes);
+      if (pacer?.take) {
+        await pacer.take(item.writes, { abort: shouldStop });
+        if (shouldStop()) { leave(i); break; }
+      }
       try {
         await convert(item.uid);
         converted.push(item.uid);

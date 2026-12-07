@@ -373,3 +373,29 @@ test("move by title: a page that cannot be made writes nothing else; uid targets
   assert.equal(res.ok, true);
   assert.equal(res.created, false);
 });
+
+test("A3: a stale index entry is only a hint: a moved block, target board or root edited into prose is refused with no write", async () => {
+  const all = ["brdBrown1", "brdEmpty1", "brdNest01", "brdRead01", "plainBlk1"];
+  {
+    const { fake, actions } = await setup();
+    fake.quiet("brdEmpty1", { string: "Ordinary prose paragraph" });
+    const before = snapshot(fake, all);
+    assert.deepEqual(actions.canDrop("brdBrown1", { type: "board", uid: "brdEmpty1" }).ok, true, "the index still says diagram");
+    assert.deepEqual(await actions.move("brdBrown1", { type: "board", uid: "brdEmpty1" }), { ok: false, label: LABELS.targetGone });
+    assert.deepEqual(fake.writesLog(), []);
+    assert.deepEqual(snapshot(fake, all), before);
+  }
+  {
+    const { fake, actions } = await setup();
+    fake.quiet("brdBrown1", { string: "Brownies, now just a note" });
+    assert.deepEqual(await actions.move("brdBrown1", { type: "page", uid: "rlPage001" }), { ok: false, label: LABELS.gone });
+    assert.deepEqual(await actions.move("brdBrown1", { type: "board", uid: "brdRead01" }), { ok: false, label: LABELS.gone });
+    assert.deepEqual(fake.writesLog(), []);
+  }
+  {
+    const { fake, actions } = await setup();
+    fake.quiet("brdRead01", { string: "Reading list, no longer a diagram" });
+    assert.deepEqual(await actions.move("brdNest01", { type: "out" }), { ok: false, label: LABELS.targetGone });
+    assert.deepEqual(fake.writesLog(), []);
+  }
+});

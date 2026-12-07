@@ -1,0 +1,50 @@
+/* E4: editing an arrow label in place. The label becomes a pill on the arrow: the theme surface, a hairline border
+   in the arrow's own colour (--pxd-edit-line, set by edges.js), width that grows with the text, a visible caret.
+   edges.js counter-scales it (--pxd-edit-k for the text, --pxd-edit-inv for hairlines) so the screen text stays
+   between 12 and 20 px at any zoom. The repeated class outranks the dim and clear states while editing. */
+
+.pxd-root .pxd-label.pxd-label.pxd-label--editing {
+  display: inline-block;
+  min-width: calc(56px * var(--pxd-edit-k, 1));
+  max-width: calc(360px * var(--pxd-edit-k, 1));
+  padding: calc(3px * var(--pxd-edit-k, 1)) calc(10px * var(--pxd-edit-k, 1));
+  border: calc(1px * var(--pxd-edit-inv, 1)) solid var(--pxd-edit-line, var(--pxd-accent));
+  border-radius: 999px;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  box-shadow: 0 0 0 calc(3px * var(--pxd-edit-inv, 1)) var(--pxd-accent-soft);
+  font-size: calc(11px * var(--pxd-edit-k, 1));
+  line-height: 1.35;
+  text-align: center;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: clip;
+  outline: none;
+  opacity: 1;
+  pointer-events: auto;
+  caret-color: var(--pxd-text);
+  cursor: text;
+  z-index: 2;
+}
+
+.pxd-root .pxd-label.pxd-label.pxd-label--editing:empty::before {
+  content: attr(data-placeholder);
+  color: var(--pxd-muted);
+  pointer-events: none;
+}
+
+/* After Enter or blur: the pill's glow eases out as it becomes the plain label again. Paint only, once per edit. */
+.pxd-root .pxd-label.pxd-label--settle {
+  animation: pxd-label-settle 180ms ease-out;
+}
+
+@keyframes pxd-label-settle {
+  from { box-shadow: 0 0 0 3px var(--pxd-accent-soft); }
+  to { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-label.pxd-label--settle {
+    animation: none;
+  }
+}

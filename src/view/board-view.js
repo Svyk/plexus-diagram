@@ -117,7 +117,7 @@ import { openRegionDeleteDialog } from "./region-delete-dialog.js";
 import { imageRegionRows, regionDeleteCopy, regionRefCount, renameRegionCaption } from "../model/region-menu.js";
 import { boardKeyIsOutside } from "./offscreen.js";
 import { editorKeyAction, inputBlockRole } from "./editor-keys.js";
-import { createEdgeLayer } from "./edges.js";
+import { createEdgeLayer, labelEditChoice } from "./edges.js";
 import { createChrome, LINK_MODES } from "./chrome.js";
 import { cameraRectOf, regionCamera, setCameraFromView } from "./region-hover-geom.js";
 import { mountRegionMark } from "./region-mark.js";
@@ -5896,6 +5896,27 @@ function buildBoardView(onFail, {
       onCancel: () => { whyPop = null; },
     });
   };
+  // E4: double-click or Enter on an arrow edits its label in place, as a pill on the arrow. The why popover stays for
+  // why-prompt boards and at zooms where labels are hidden. The save is commitWhy with the why unchanged: one undo step.
+  const editEdgeLabel = (uid) => {
+    const edge = board()?.edges.get(uid);
+    const whyPrompt = setting("why-prompt", false) === true;
+    const choice = labelEditChoice({ whyPrompt, zoom: vp.zoom, hasEdge: Boolean(edge) && typeof edgesR.editLabel === "function" });
+    if (choice === "inline") {
+      whyPop?.close();
+      whyPop = null;
+      const ok = edgesR.editLabel(uid, {
+        text: edge.label || "",
+        onCommit: (next) => { void session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }); },
+        onDeleteEmpty: () => {
+          if (selection.edge === uid) ctl.deleteSelection(false);
+          else void session.deleteEdges?.([uid]);
+        },
+      });
+      if (ok) return;
+    }
+    openWhy(uid, whyPrompt ? "why" : "label");
+  };
   const openContexts = (uid) => {
     contextsDrawer?.close();
     let raw = [];
@@ -10980,7 +11001,7 @@ function buildBoardView(onFail, {
     autocompleteOpen: () => itemsR.autocompleteOpen(),
     renameSection: (uid) => itemsR.renameSection(uid),
     renamePage: (uid) => itemsR.renamePage(uid),
-    editLabel: (uid) => openWhy(uid, setting("why-prompt", false) === true ? "why" : "label"),
+    editLabel: (uid) => editEdgeLabel(uid),
     memoryLane: () => toggleMemoryLane(),
     openBlock: (uid) => host?.openBlock?.(uid),
     toast: (t) => chrome.toast.show(t),
@@ -12702,7 +12723,8 @@ function buildBoardView(onFail, {
       shift: event.shiftKey,
       edgeSelected: Boolean(selection.edge),
       inLabel: Boolean(labelField),
-      empty: String(labelField?.value ?? labelField?.textContent ?? "").trim() === "",
+      // An in-place label is a contenteditable span: its text, never a value property.
+      empty: String((labelField?.classList?.contains?.("pxd-label--editing") ? labelField.textContent : labelField?.value ?? labelField?.textContent) ?? "").trim() === "",
     })) {
       event.preventDefault();
       event.stopPropagation();
@@ -12711,6 +12733,8 @@ function buildBoardView(onFail, {
       ctl.deleteSelection(false);
       return;
     }
+    // E4: an arrow label being edited in place owns every other key (its own window handler commits or cancels).
+    if (event.target?.closest?.(".pxd-label--editing") || doc.activeElement?.closest?.(".pxd-label--editing")) return;
     if ((event.key === "p" || event.key === "P") && !event.metaKey && !event.ctrlKey && !event.altKey && root.querySelector?.(".pxd-region-layer")) return;
     if (inputFocused) {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
@@ -12961,7 +12985,7 @@ function buildBoardView(onFail, {
             ? doc.activeElement
             : doc.activeElement?.closest?.(".pxd-label--editing"));
         if (!node) return false;
-        return String(node.value ?? node.textContent ?? "").trim() === "";
+        return String((node.classList?.contains?.("pxd-label--editing") ? node.textContent : node.value ?? node.textContent) ?? "").trim() === "";
       },
       getPayload: ({ cut = false } = {}) => {
         const b = board();

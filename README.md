@@ -40,10 +40,10 @@ The build Roam Depot installs (`extension.js` at the repo root) leaves out In-br
 
 ## Start a board
 
-- **A diagram stays Roam's own until you enhance it.** Every diagram is a Plexus board is off by default, so a `{{[[diagram]]}}` block opens as a Roam diagram until you run **Plexus: Enhance this diagram** or **Plexus: New whiteboard here**. Turn the setting on (Settings, **Every diagram is a Plexus board**) and every `{{[[diagram]]}}` block shows the board at once. Nothing is saved to the graph until you change the board; your first edit writes the board marker in the same undo step. With it on, a diagram that already has native shapes stays Roam's own, with an **Open as Plexus board** button over it that imports the shapes and arrows. **Plexus: Restore native diagram** sticks, even with this on. A choice you saved earlier is kept; only a new install starts with it off.
+- **Every diagram is a Plexus board.** Settings, **Every diagram is a Plexus board** is on by default, so every `{{[[diagram]]}}` block shows the board at once. Nothing is saved to the graph until you change the board; your first edit writes the board marker in the same undo step. A diagram that already has native shapes stays Roam's own, with an **Open as Plexus board** button over it that imports the shapes and arrows. **Plexus: Restore native diagram** sticks. Turn the setting off and a `{{[[diagram]]}}` block opens as a Roam diagram until you run **Plexus: Enhance this diagram** or **Plexus: New whiteboard here**. A choice you saved earlier is kept; only a new install starts with it on.
 - **Plexus: New whiteboard here** (palette or slash) creates `{{[[diagram]]:Untitled board}}` under the focused block and opens it.
 - **Plexus: Commands…** (palette) lists every action and keeps the block that was focused: Enhance, Restore, Fullscreen, Export board as SVG, Export board as JSON Canvas, and Copy board as text. Slash still runs each action by its **Plexus:** name.
-- **Plexus: Enhance this diagram** turns an existing native diagram into a board. Native node positions, groups (become sections), and edges (become connections) are imported. With Every diagram is a Plexus board off (the default), native diagrams you never enhance are never touched.
+- **Plexus: Enhance this diagram** turns an existing native diagram into a board. Native node positions, groups (become sections), and edges (become connections) are imported. Native diagrams you never enhance or open as a board are never touched; with Every diagram is a Plexus board on (the default), an empty diagram opens as a board and is saved only when you change it.
 - **Keep a static picture** (board menu) is opt-in per board. It writes the PNG export as the first child of the board block, so readers without Plexus (public graphs, Roam Publish) see the board when they expand that block (Roam shows them an empty native diagram above it). It refreshes only by hand: **Refresh static picture** in the menu, the camera button in the toolbar, or **Plexus: Refresh static picture**. The picture is light, at most 4096 px on its longest side, and the old file stays in Roam's storage, as it does when you delete any image block, so undo still shows it. It is not Snapshots, which save layouts.
 - **Plexus: Restore native diagram** gives the block back to Roam's React Flow view. Content is not deleted.
 - Opening a board's block page (zoomed in) shows it full screen. **Plexus: Fullscreen this diagram** does the same from anywhere.
@@ -539,7 +539,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Connections | Attribute styles | One JSON object. Each attribute name gets a palette color and a line: solid, dashed, or dotted. |
 | Connections | Ask why on a new connection | After you draw a connection, open the why field. |
 | Board | Enabled | Turn the diagram overlay on or off. |
-| Board | Every diagram is a Plexus board | Off by default. On: every `{{[[diagram]]}}` opens as a Plexus board, and a diagram with native shapes gets an Open as Plexus board button. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus. |
+| Board | Every diagram is a Plexus board | On by default. On: every `{{[[diagram]]}}` opens as a Plexus board, and a diagram with native shapes gets an Open as Plexus board button. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus. |
 | Board | Fullscreen on zoom | Open a diagram full screen when you zoom into its block. Esc leaves it. |
 | Board | Mouse wheel | Pan or zoom. Pinch still zooms. |
 | Board | Drag on empty canvas | Pan moves the board when you drag empty space. Shift-drag draws a selection box. Select draws the box on every empty drag. |
@@ -628,7 +628,7 @@ Ask AI questions go through the Live AI Assistant extension, not through Plexus.
 
 ## Troubleshooting
 
-- **A `{{[[diagram]]}}` block shows Roam's diagram, not a board.** That is the default. Run **Plexus: Enhance this diagram** on it, or turn on Settings, **Every diagram is a Plexus board**. A board you restored stays Roam's own until you enhance it again.
+- **A `{{[[diagram]]}}` block shows Roam's diagram, not a board.** It has Roam shapes (click **Open as Plexus board**), you restored it, or Settings, **Every diagram is a Plexus board** is off. Run **Plexus: Enhance this diagram** on it. A board you restored stays Roam's own until you enhance it again.
 - **A command does nothing.** Most commands act on the open board or the focused block. Open the board, or click into a block on its page, and run it again. Check that the extension is on, both the switch in the Roam Depot tab and Settings, **Enabled**.
 - **A block menu row is missing.** Each row shows only on blocks it fits: Enhance on diagram blocks, Show on board on blocks that are cards, Parse PDF on blocks with a PDF, and Mark image region on image blocks.
 - **Nothing opens on a phone.** Settings, **Disable on mobile** is on.

@@ -580,3 +580,20 @@ test("draft 4: sections read with limit 60, the Connections container with limit
   assert.deepEqual(host.calls.filter((c) => c[0] === "members"), [["members", ["s1"], 60], ["members", ["conn"], 120]]);
   index.dispose();
 });
+
+test("D7: a diagram written inside a sentence takes the text around it as its name; both displayName copies agree", async () => {
+  const { atlasTitle } = await import("../src/model/atlas-index.js");
+  const layout = await import("../src/model/atlas-layout.js");
+  const inSentence = entryFromRow(row("sentBrd01", "Plan for the  {{[[diagram]]}}\n spring  beds", { chain: [golf] }));
+  assert.equal(inSentence.title, "Plan for the spring beds");
+  assert.equal(displayName(inSentence), "Plan for the spring beds");
+  assert.deepEqual(layout.displayName(inSentence), { text: "Plan for the spring beds", dim: false });
+  assert.equal(isDimName(inSentence), false);
+  assert.equal(atlasTitle("{{[[diagram]]:Own title}}"), "Own title", "the board's own title wins");
+  assert.equal(atlasTitle("{{[[diagram]]}}"), "", "a bare macro stays untitled");
+  assert.equal(atlasTitle("see {{diagram: Inner}} here"), "see here");
+  assert.equal(atlasTitle("before {{[[diagram]] ((abcDEF123))}} after"), "before after");
+  const bare = entryFromRow(row("bareBrd01", "{{[[diagram]]}}", { chain: [golf] }));
+  assert.equal(displayName(bare), "Untitled");
+  assert.deepEqual(layout.displayName(bare), { text: "Untitled", dim: true });
+});

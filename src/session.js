@@ -4032,6 +4032,21 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
+    // N5: rename the open board from its crumb. Only the title part of its own block string changes (setBoardTitle);
+    // one write, one undo step. Resolves true when it wrote.
+    renameCurrentBoard(title) {
+      const clean = String(title ?? "").replace(/\s+/g, " ").trim();
+      if (!clean) return Promise.resolve(false);
+      return txn((t) => {
+        const cur = raw?.[STR];
+        if (typeof cur !== "string") return false;
+        const next = setBoardTitle(cur, clean);
+        if (next === cur) return false;
+        t.string(uid, next);
+        return true;
+      }).then((ok) => ok === true);
+    },
+
     addRefCards(list) {
       const items = capBulk(list ?? [], emit);
       return txn((t) => {

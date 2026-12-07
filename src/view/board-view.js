@@ -1032,6 +1032,7 @@ function buildBoardView(onFail, {
   // full screen; without it the host opens the block.
   onOpenDiagram = null,
   onCrumb = null,
+  onRenamedBoard = null,
   onHistoryBack = null,
   onHistoryForward = null,
   initialViewport = null,
@@ -5723,6 +5724,15 @@ function buildBoardView(onFail, {
     if (onOpenDiagram) onOpenDiagram(target);
     else host?.openBlock?.(target);
   };
+  // N5: the crumb's rename writes through the session, then tells the feature so its trail and history keep the name.
+  const renameCurrentBoard = (title) => {
+    const clean = String(title ?? "").trim();
+    if (!clean || disposed || typeof session?.renameCurrentBoard !== "function") return Promise.resolve(false);
+    return Promise.resolve(session.renameCurrentBoard(clean)).then((ok) => {
+      if (ok) { try { onRenamedBoard?.(session.uid, clean); } catch { /* the trail keeps the old name */ } }
+      return ok === true;
+    }, () => false);
+  };
   const goCrumb = async (index) => {
     if (itemsR.isEditing()) await exitEdit();
     if (disposed) return;
@@ -8019,6 +8029,7 @@ function buildBoardView(onFail, {
       openOwnPage: () => openOwnPage(singleItem()),
       renameBoard: () => { const it = singleItem(); if (it) itemsR.renameBoard(it.uid); },
       crumb: (index) => { void goCrumb(index); },
+      renameCurrent: (title) => renameCurrentBoard(title),
       allDiagrams: () => { onAllDiagrams?.(); },
       wrapBoard: () => wrapBoardSel(),
       saveViewSelection: () => saveSelectionView(selection.items.slice()),

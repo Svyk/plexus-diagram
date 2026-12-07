@@ -1898,6 +1898,7 @@ export async function installPlexusDiagram({
         try { return cardCache.boardsOf(uid); } catch { return []; }
       },
       onCrumb: (index) => visit(owner.rec, owner.rec.crumbs.slice(0, index + 1)),
+      onRenamedBoard: (uid, title) => renamedBoard(uid, title),
       onHistoryBack: () => historyMove(owner.rec, "back"),
       onHistoryForward: () => historyMove(owner.rec, "forward"),
       onSetDefaults: (patch) => setDefaults(patch),
@@ -4008,6 +4009,20 @@ export async function installPlexusDiagram({
     });
     markEnhanced(uid);
     return uid;
+  }
+
+  // N5: a board renamed from its crumb. Every trail that holds it (mounted boards and their Back and Forward entries)
+  // takes the new name, so a later crumb or Back shows it; the Atlas index reads membership again on its next refresh.
+  function renamedBoard(uid, title) {
+    if (!uid || !title) return;
+    pathCache.clear();
+    const fix = (list) => { for (const c of list || []) if (c?.uid === uid) c.title = title; };
+    for (const rec of mounts.values()) {
+      fix(rec.crumbs);
+      for (const entry of rec.back || []) fix(entry?.crumbs);
+      for (const entry of rec.forward || []) fix(entry?.crumbs);
+    }
+    try { atlasShell?.touchAll(); } catch { /* the Atlas reads it on open */ }
   }
 
   // After an Atlas move and after its Undo: paths changed, so the crumbs of mounted boards are read again.

@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.53.0 — 2026-12-07
+
+Pages open inside the map. A click on a page in Plexus Diagrams no longer leaves for Roam's page view: the map shows that page's diagrams and the pages under it, so pages and diagrams nest the way Roam's namespaces do (`Projects/Alpha` sits inside `Projects`). A diagram always opens full screen.
+
+- **Open a page inside the map.** A click on a page card, a sub-page chip or a page header enters that page. The map shows its diagrams, then its sub-pages as cards with up to four previews and their counts, then the sub-pages with no diagram yet as small chips (24, then `+ N more`). The title becomes a breadcrumb (`All diagrams › Projects › Alpha`); a crumb goes back to that page. Shift- or Cmd/Ctrl-click opens the page in the right sidebar, Alt-click opens it in Roam's page view, and the toolbar's Open page does the same for the page you are in. A namespace with no page of its own shows dashed and offers Create & open page. Nothing is stored: the hierarchy is Roam's page titles.
+- **The top level stays small.** A page with up to six diagrams and nothing under it keeps showing its tiles; bigger pages and namespaces fold into one card, and a namespace with one page in it shows that page.
+- **Back, Forward and Esc.** Each page you enter is a step in the browser's history: Back and Forward walk the pages visited, and Back from a board you opened returns to the page it was on with its tile focused. Esc goes up one page, and closes the map at the top. The close button, the sidebar entry and the top bar button leave the map in one step from any depth.
+- **New sub-page.** In a page, New sub-page asks for a name under it (`Projects/Alpha/`) and makes that page, or opens it when it exists. New diagram adds the board at the end of the page you are in (at the top level, today's daily page as before), making the page first for a namespace.
+- **Go to the page you were reading.** At the top level a `Go to <page>` chip enters the page Roam shows under the map.
+- **Drop a tile on a page.** Drag a tile onto a page card, a chip or a crumb to move the diagram to that page, making the page when it does not exist. One Undo moves it back and leaves the page.
+- **Search** keeps its text from page to page. In a page it counts the matches there and in the whole graph, and offers the rest of the graph when nothing in the page matches.
+- **A diagram always opens full screen.** Trails, Show on board, saved view chips, images and PDF pins that point at a board, the Boards panel, a board card's Open own page, Plexus: New whiteboard here, `PlexusDiagram.openBoard`, and opening a nested board from a board shown inline on a page now open that board on its own route, full screen, with Fullscreen on zoom off too. Unchanged: boards you read inline on a page, a daily note or linked references; the right sidebar and Shift-click; Roam's own bullet zoom (it follows Fullscreen on zoom); the board toolbar's full screen button.
+- **Speed.** Entering a page reads nothing before the first frame; page names are read in idle slices after the diagrams, at most once in 10 seconds, and never per keystroke. Closed, the map still holds no listener, timer or observer.
+- **Not in this release:** a New page button at the top level (make the page in Roam, then use Go to), renaming a page by dragging its card, a page for daily notes, and remembering an empty top-level page after a reload.
+
 ## 3.52.0 — 2026-12-06
 
 Adds a Plexus Diagrams button to Roam's top bar, so the map of every diagram is one click away with the left sidebar collapsed.

@@ -8,7 +8,7 @@
 
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { deskTargetOf } from "../model/desk.js";
-import { notedSpeedFlags } from "../settings.js";
+import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createHitShield } from "./hit-shield.js";
@@ -354,6 +354,17 @@ function nativeClickKind(node) {
   }
   if (node.closest("[data-link-uid], .rm-page-ref, .rm-block-ref")) return "ref";
   return null;
+}
+
+// E2. A press on a card's own letters, where a click can put the caret. Refs, links, checkboxes, pictures, buttons,
+// grips and child rows are not text. An empty card's body counts, so a click there can start typing.
+const CARD_TEXT = ".pxd-item__string, .pxd-rs";
+const NOT_CARD_TEXT = "a, button, input, img, .pxd-task-check, .pxd-grip, .pxd-port, .pxd-row-port, .pxd-item__header, .pxd-item__editor";
+export function cardTextHit(node, card) {
+  if (!node || typeof node.closest !== "function" || !card) return false;
+  if (nativeClickKind(node) || node.closest(NOT_CARD_TEXT)) return false;
+  if (node.closest(CARD_TEXT)) return true;
+  return Boolean(card.classList?.contains?.("pxd-item--empty")) && Boolean(node.closest(".pxd-item__body"));
 }
 
 // renderString draws a checkbox with no block of its own, so the click has to flip the card string.
@@ -1276,6 +1287,9 @@ function buildBoardView(onFail, {
     if (on) root.setAttribute(attr, "");
     else root.removeAttribute(attr);
   };
+  // E2: the text cursor shows where a click would start an edit (every card's text with "Edit with one click").
+  const syncOneClickFlag = () => setRootFlag("one-click", readOneClickEdit());
+  syncOneClickFlag();
   // FIX-TYPE-1: keys typed before a new card's textarea is live are kept and replayed into it.
   const typeAhead = createTypeAhead({
     doc,
@@ -10653,6 +10667,7 @@ function buildBoardView(onFail, {
     fitSelection,
     onSelection: (sel) => {
       selection = { items: sel.items || [], edge: sel.edge || null, link: sel.link || null, region: sel.region || null };
+      setRootFlag("single", selection.items.length === 1 && !selection.edge && !selection.link);
       dirty.selection = true;
       panel.setSelection(singleItem());
       syncRegionMarks();
@@ -11018,6 +11033,7 @@ function buildBoardView(onFail, {
     changeUndo: (after) => changeUndo(after),
     undoSeq: () => session.undoSeq?.(),
     enterEdit: (uid, opts) => enterEdit(uid, opts),
+    oneClickEdit: () => readOneClickEdit(),
     openPage: (uid, { sidebar = false } = {}) => {
       const item = board()?.items.get(uid);
       if (item?.kind !== "page") return;
@@ -11309,6 +11325,7 @@ function buildBoardView(onFail, {
         const cell = cellUidOf(t, { pullTree: host?.pullTree });
         if (cell) hit.row = cell;
       }
+      if (!hit.row && hit.part === "body" && cardTextHit(t, item)) hit.text = true;
       return hit;
     }
     return { kind: "empty" };
@@ -14211,6 +14228,7 @@ function buildBoardView(onFail, {
       // Settings objects are replaced on change; a reattach hands back the same one. Re-applying it re-sampled Roam's
       // styles and re-placed every edge (0.5 s on a crumb back to the PhD main board).
       if (next === settingsRef) return;
+      syncOneClickFlag();
       const minimapBefore = setting("show-minimap", true) !== false;
       const trailBefore = setting("show-board-trail", false) === true;
       const opensBefore = trackOpensOn();

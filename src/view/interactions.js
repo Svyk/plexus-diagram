@@ -31,6 +31,8 @@
 //   fitHeight(uid)  fitSection(uid)  resetSize(uids)       — double-click on a bottom / corner grip (a section fits its contents)
 //   dropReveal(uid|null) rowDropGhost(uids|null)           — PXD-5: a held card unfolds a folded card / turns see-through over a lit row
 //   refIntoRow(uids, cardUid, rowUid)                      — PXD-5: a card drop on another card's child row (the cards snap back)
+//   oneClickEdit()                                         — E2: true when one click on a card's text edits it (device setting)
+// An item target may carry text:true when the press is on the card's own text (see tapEditsCard).
 // Keydown events may carry tabOwned:false (focus is not on the board itself); Tab is then left to Roam and the browser.
 // Escape order: gesture, quick look, presentation, edit, focus, selection, popBoard, fullscreen.
 
@@ -73,6 +75,18 @@ export const REGION_HINT = "⌥ to mark a region · P switches pen";
 export const REGION_BOX_HINT = "Drag a box on the image · P switches to pen · Esc cancels";
 export const REGION_PEN_HINT = "Draw around the region · P switches to box · Esc cancels";
 export const ROW_DROP_HINT = "Drop adds a ref under this row · ⇧ moves the card";
+
+// E2. A tap (no drag, no modifier) on a card's text edits it when that card was the only selection, or on any card
+// when "Edit with one click" is on. Note, block and text cards (stickies, shapes); not page rows (PG-3 has its own
+// rule), tables, pictures, PDFs or boards. The caret goes where the tap was.
+export function tapEditsCard({ item, text = false, wasOnly = false, oneClick = false, moved = false, dup = false, multi = false,
+  deferred = false, pageHeader = false, pageRow = "", shift = false, alt = false, meta = false, ctrl = false, editing = false } = {}) {
+  if (!item || !text || moved || dup || multi || deferred || pageHeader || pageRow || editing) return false;
+  if (shift || alt || meta || ctrl) return false;
+  if (!(wasOnly || oneClick)) return false;
+  if (tableUidOf(item)) return false;
+  return item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block"));
+}
 
 // Delete / Backspace in an empty arrow label deletes the arrow. A label with text still edits.
 export function emptyLabelShouldDeleteEdge({ key, meta, ctrl, alt, shift, edgeSelected, inLabel, empty } = {}) {
@@ -468,6 +482,8 @@ export function createInteractions({ actions, settings } = {}) {
         if (state.tool !== "select" && state.tool !== "hand") break; // creation tools treat items as empty space
         let deferred = false;
         const dup = Boolean(ev.alt);
+        // E2: was this card already the one selection before the press? A tap on its text then edits it.
+        const wasOnly = state.selection.size === 1 && state.selection.has(t.uid) && !state.edge && !state.link;
         // Cmd/Ctrl-click adds (React Flow multiSelectionKey). Shift-click does the same.
         // Alt+Shift stays duplicate-as-reference.
         const pageItem = b.items.get(t.uid)?.kind === "page";
@@ -488,7 +504,7 @@ export function createInteractions({ actions, settings } = {}) {
         }
         if (!state.selection.has(t.uid)) return;
         const uids = movingSet(dup);
-        begin({ kind: "move", uids, dup, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
+        begin({ kind: "move", uids, dup, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", text: Boolean(t.text) && t.part !== "header" && !t.row, wasOnly, bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
         return;
       }
       default:
@@ -856,6 +872,13 @@ export function createInteractions({ actions, settings } = {}) {
         } else if (!g.moved && !g.dup && g.pageRow && !ev.shift && !ev.alt && !ev.meta && !ev.ctrl && editingUid() !== g.target) {
           // PG-3: a click on a page card row edits that block.
           call("enterEdit", g.target, { row: g.pageRow });
+        } else if (tapEditsCard({
+          item: b?.items.get(g.target), text: g.text, wasOnly: g.wasOnly, oneClick: !g.wasOnly && call("oneClickEdit") === true,
+          moved: g.moved, dup: g.dup, multi: g.multi, deferred: g.deferred, pageHeader: g.pageHeader, pageRow: g.pageRow,
+          shift: ev.shift, alt: ev.alt, meta: ev.meta, ctrl: ev.ctrl, editing: editingUid() === g.target,
+        })) {
+          // E2: called inside the release, so the editor reads this event's point and puts the caret under it.
+          call("enterEdit", g.target);
         }
         break;
       case "resize":

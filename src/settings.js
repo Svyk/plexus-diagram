@@ -399,6 +399,43 @@ function selectRow(id, name, description, items) {
   };
 }
 
+// E2. "Edit with one click" belongs to this device (a trackpad and a mouse want different things), so it lives in
+// localStorage, not in the extension settings that sync with the graph. The panel row is a small switch over it.
+// Device settings are not SETTING_IDS: they never go through extensionAPI.settings.
+export const DEVICE_SETTING_IDS = Object.freeze({ oneClickEdit: "one-click-edit" });
+export const ONE_CLICK_EDIT_KEY = "plexus-diagram:one-click-edit";
+function deviceStore(storage) {
+  if (storage) return storage;
+  try { return (globalThis.window ?? globalThis).localStorage ?? null; } catch { return null; }
+}
+export function readOneClickEdit(storage) {
+  try { return deviceStore(storage)?.getItem?.(ONE_CLICK_EDIT_KEY) === "1"; } catch { return false; }
+}
+export function writeOneClickEdit(on, storage) {
+  try {
+    const store = deviceStore(storage);
+    if (on) store?.setItem?.(ONE_CLICK_EDIT_KEY, "1");
+    else store?.removeItem?.(ONE_CLICK_EDIT_KEY);
+  } catch { /* private window: the switch only lasts this session */ }
+  emit(DEVICE_SETTING_IDS.oneClickEdit, on === true);
+}
+function deviceSwitchRow(id, name, description, read, write) {
+  function DeviceSwitch() {
+    const React = reactOf();
+    if (!React) return null;
+    const [on, setOn] = React.useState(() => read());
+    return React.createElement("label", { className: "bp3-control bp3-switch pxd-device-switch" },
+      React.createElement("input", {
+        type: "checkbox",
+        checked: on,
+        "aria-label": name,
+        onChange: (event) => { const next = event?.target?.checked === true; write(next); setOn(next); },
+      }),
+      React.createElement("span", { className: "bp3-control-indicator" }));
+  }
+  return { id, name, description, action: { type: "reactComponent", component: DeviceSwitch } };
+}
+
 function groupRow(id, name, description, component) {
   return {
     id,
@@ -568,6 +605,7 @@ const SETTING_ROWS = {
   [SETTING_IDS.interop]: () => switchRow(SETTING_IDS.interop, "Roam Plexus and Compass", "Use Roam Plexus and Compass when they are loaded. Off hides Open in Compass and stops thumbnail calls."),
   [SETTING_IDS.taskChips]: () => selectRow(SETTING_IDS.taskChips, "Task chips", "What a task card shows under its title. Full: due date, project, priority, repeat, status. Due only: just the date. None: no chips.", TASK_CHIPS),
   [SETTING_IDS.taskDefaultProject]: () => inputRow(SETTING_IDS.taskDefaultProject, "Default project for new tasks", "A page name. A task made from the board gets it as its Better Tasks project. Empty uses Better Tasks' own default."),
+  [DEVICE_SETTING_IDS.oneClickEdit]: () => deviceSwitchRow(DEVICE_SETTING_IDS.oneClickEdit, "Edit with one click", "On this device only. On: one click on a card's text starts editing it, with the caret where you clicked; dragging still moves the card. Off: click a card to select it, click it again (or double-click) to edit.", () => readOneClickEdit(), (on) => writeOneClickEdit(on)),
   [SETTING_IDS.enterInCard]: () => selectRow(SETTING_IDS.enterInCard, "Enter in a card", "Newline adds a line to the card's block, like a native Roam diagram. Child makes a new child block inside the card.", ["newline", "child"]),
   [SETTING_IDS.defaultCardLook]: () => selectRow(SETTING_IDS.defaultCardLook, "Default card look", "New note cards. Block is a plain Roam block. Card keeps a title row.", ["block", "card"]),
   [SETTING_IDS.defaultCardWidth]: () => inputRow(SETTING_IDS.defaultCardWidth, "Default card width", "Width of a new card, in pixels."),
@@ -606,7 +644,7 @@ const SETTING_ROWS = {
 
 const SETTING_GROUPS = [
   ["group-cards", "Cards", "How new cards look, and the marks on them.", [
-    SETTING_IDS.defaultCardLook, SETTING_IDS.defaultCardWidth, SETTING_IDS.defaultCardHeight, SETTING_IDS.enterInCard, SETTING_IDS.showCardBadges, SETTING_IDS.spaceOut,
+    SETTING_IDS.defaultCardLook, SETTING_IDS.defaultCardWidth, SETTING_IDS.defaultCardHeight, DEVICE_SETTING_IDS.oneClickEdit, SETTING_IDS.enterInCard, SETTING_IDS.showCardBadges, SETTING_IDS.spaceOut,
     SETTING_IDS.pdfCover, SETTING_IDS.pdfCoverWarm, SETTING_IDS.highlightOpen, SETTING_IDS.pdfDark,
   ]],
   ["group-pdf-reader", "PDF reader", "Roam's PDF window, in the sidebar and in the main view.", [

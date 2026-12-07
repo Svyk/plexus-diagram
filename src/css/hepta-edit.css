@@ -11,3 +11,15 @@
     transition: none;
   }
 }
+
+/* E2. Where a click would start an edit, the card's text shows the text cursor: on the one selected card, and on every
+   card with "Edit with one click". The rest of the card keeps its own cursor, so the pointer says what a click does. */
+.pxd-root[data-tool="select"][data-pxd-single] .pxd-item--selected:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs),
+.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs) {
+  cursor: text;
+}
+
+.pxd-root[data-tool="select"][data-pxd-single] .pxd-item--selected:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs) :is(a, .rm-page-ref, .rm-block-ref, [data-link-uid], .pxd-task-check, img),
+.pxd-root[data-tool="select"][data-pxd-one-click] .pxd-item:is(.pxd-item--note, .pxd-item--block, .pxd-item--text):not(.pxd-item--editing):not(.pxd-item--lone-image) :is(.pxd-item__string, .pxd-rs) :is(a, .rm-page-ref, .rm-block-ref, [data-link-uid], .pxd-task-check, img) {
+  cursor: pointer;
+}

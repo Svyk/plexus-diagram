@@ -843,6 +843,19 @@ test("unit C: New diagram passes the level's page to createBoard and notes a pag
   } finally { t.restore(); }
 });
 
+test("R3-S2: a second New diagram while the first is still making its board is ignored", async () => {
+  const t = levelWire({});
+  try {
+    t.shell.open();
+    const first = t.view().onNew({ pageTitle: null });
+    const second = t.view().onNew({ pageTitle: null });
+    await Promise.all([first, second]);
+    assert.deepEqual(t.boards, [{ pageTitle: null }], "one board for a double-click");
+    await t.view().onNew({ pageTitle: null });
+    assert.equal(t.boards.length, 2, "a later click makes the next one");
+  } finally { t.restore(); }
+});
+
 test("unit C: Back from a board lands on the level with its tile focused once; close from depth 3 leaves no Atlas state", () => {
   const t = levelWire();
   try {

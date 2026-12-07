@@ -286,14 +286,20 @@ export function createAtlasShell({
 
   // New diagram (levels section 7): at the root today's daily page; in a level the level's page, made first when it is
   // a namespace with no page (the feature's createBoard calls ensurePage; the shell tells the index it made it).
+  // A call while an earlier one is still awaiting createBoard is ignored (a double-click makes one board).
+  let creating = false;
   async function newDiagram({ pageTitle = null } = {}) {
+    if (creating) return;
     const title = asLevel(pageTitle);
     const made = title ? !pageKnown(title) : false;
     let uid = null;
+    creating = true;
     try { uid = await createBoard({ pageTitle: title }); } catch (error) {
       if (view?.isOpen?.()) view.toast({ message: "Could not create the board", ms: 3000 });
       console.warn("[plexus-diagram] New diagram failed", error);
       return;
+    } finally {
+      creating = false;
     }
     if (!uid) return;
     if (made) { try { index?.noteCreated?.(title); } catch { /* index */ } }

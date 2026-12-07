@@ -940,10 +940,11 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       if (added || fresh) emit({ names: true });
       return added || fresh;
     },
-    // What a caller found out about one page: true from currentPage or a check, false when it is gone.
+    // What a caller found out about one page: true from currentPage or a check, false when it is gone. An existing page
+    // is a fact the next names load replaces (it can be deleted or renamed); only pages made here stay added.
     noteKnown(title, exists) {
       if (disposed || typeof title !== "string" || !title) return false;
-      const changedNow = exists ? names.add(title) : names.forget(title);
+      const changedNow = exists ? names.note(title) : names.forget(title);
       if (changedNow) emit({ names: true });
       return changedNow;
     },

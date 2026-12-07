@@ -59,6 +59,7 @@ export function createNameTree() {
   let loadedKids = new Map(); // the children the loaded titles imply
   const added = new Set(); // pages known to exist: made here, or named by the page under the Atlas
   const known = new Map(); // title → true | false, from pagesExist, diagram pages, or a check by the caller
+  const noted = new Set(); // titles a caller saw exist (note): in `known` and in the tree until a load answers for them
   let kids = new Map(); // loadedKids plus what `added` implies
   let sorted = new Map(); // prefix → sorted array, until the tree changes
   let version = 0;
@@ -71,12 +72,14 @@ export function createNameTree() {
   const dropSlashFacts = () => {
     let any = false;
     for (const t of [...known.keys()]) if (t.includes("/")) { known.delete(t); any = true; }
+    for (const t of [...noted]) if (t.includes("/")) noted.delete(t);
     return any;
   };
   const relink = () => {
     kids = new Map();
     for (const [p, set] of loadedKids) kids.set(p, new Set(set));
     for (const t of added) linkInto(kids, t);
+    for (const t of noted) linkInto(kids, t);
   };
 
   // A load in steps: step(shouldStop) links titles until shouldStop() says the slice is over and returns true once the
@@ -95,7 +98,7 @@ export function createNameTree() {
         if (next === null) {
           if (sameSet(loadedSet, list)) {
             done = true;
-            if (dropSlashFacts()) { changed(); didChange = true; }
+            if (dropSlashFacts()) { relink(); changed(); didChange = true; }
             return true;
           }
           next = new Set();
@@ -138,9 +141,26 @@ export function createNameTree() {
         known.set(t, true);
         any = true;
       }
+      let unlinked = false;
       for (const t of missing || []) {
         if (typeof t !== "string" || !t || known.get(t) === false) continue;
         known.set(t, false);
+        if (noted.delete(t)) unlinked = true;
+        any = true;
+      }
+      if (unlinked) relink();
+      if (any) changed();
+      return any;
+    },
+    // A page the caller saw exist (the page under the Atlas, a level entered, a page opened). Held like a pagesExist
+    // answer: shown under its parent at once, and replaced by the next completed load for a title with "/".
+    note(title) {
+      if (typeof title !== "string" || !title || added.has(title)) return false;
+      let any = false;
+      if (known.get(title) !== true) { known.set(title, true); any = true; }
+      if (!noted.has(title)) {
+        noted.add(title);
+        linkInto(kids, title);
         any = true;
       }
       if (any) changed();
@@ -162,7 +182,8 @@ export function createNameTree() {
     forget(title) {
       if (typeof title !== "string" || !title) return false;
       const was = added.delete(title);
-      if (was) relink();
+      const wasNoted = noted.delete(title);
+      if (was || wasNoted) relink();
       if (known.get(title) === false && !was) return false;
       known.set(title, false);
       changed();

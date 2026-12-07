@@ -897,3 +897,40 @@ test("R5: a move onto a page the names do not list makes it a known page; Read 1
   assert.equal(index.names().has("Projects/Gamma"), true, "the page it moved to is a known page");
   index.dispose();
 });
+
+test("A5: a page noted as existing shows under its parent at once, and a later load that lacks it shows it gone", async () => {
+  let clock = 0;
+  const host = namesHost({ titles: ["Projects/Beta/Notes", "Areas/Home/Kitchen"] });
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => clock });
+  const settle = async () => { for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); } };
+  index.noteKnown("Projects/Gamma", true);
+  assert.equal(index.names().has("Projects/Gamma"), true, "before any load: the caller's word");
+  assert.ok(index.names().kids("Projects").includes("Projects/Gamma"), "under its parent until a load");
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Gamma"), false, "the load does not list it: deleted or renamed");
+  assert.equal(index.names().kids("Projects").includes("Projects/Gamma"), false, "its chip goes");
+
+  // Noted after a load, then deleted: the next completed load (same list as before) takes it away again.
+  host.titles = ["Projects/Beta/Notes", "Areas/Home/Kitchen", "Projects/Delta"];
+  clock += NAMES_EVERY_MS + 1;
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Delta"), true);
+  index.noteKnown("Projects/Delta", true);
+  host.titles = ["Projects/Beta/Notes", "Areas/Home/Kitchen"];
+  clock += NAMES_EVERY_MS + 1;
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Delta"), false);
+  assert.equal(index.names().kids("Projects").includes("Projects/Delta"), false);
+
+  // Made here stays across loads.
+  index.noteCreated("Projects/Epsilon");
+  clock += NAMES_EVERY_MS + 1;
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Epsilon"), true);
+  index.dispose();
+});

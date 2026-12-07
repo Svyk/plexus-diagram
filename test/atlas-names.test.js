@@ -153,3 +153,17 @@ test("building 2,401 children takes under 8 ms a slice on this machine", () => {
   t.kids("Library");
   assert.ok(performance.now() - sortStart < 50);
 });
+
+test("A5: the name tree's note is replaced by a load that answers the same list again", () => {
+  const names = createNameTree();
+  names.load(["Projects/Alpha"]);
+  assert.equal(names.note("Projects/Zeta"), true);
+  assert.equal(names.has("Projects/Zeta"), true);
+  assert.deepEqual(names.kids("Projects"), ["Projects/Alpha", "Projects/Zeta"]);
+  names.load(["Projects/Alpha"]);
+  assert.equal(names.has("Projects/Zeta"), false);
+  assert.deepEqual(names.kids("Projects"), ["Projects/Alpha"]);
+  assert.equal(names.note("Projects/Zeta"), true);
+  names.setKnown([], ["Projects/Zeta"]);
+  assert.deepEqual(names.kids("Projects"), ["Projects/Alpha"], "a check that finds it missing unlinks it");
+});

@@ -149,3 +149,32 @@ test("E3 grip view: the editor's own resize during a grip drag does not preview 
     f.restore();
   }
 });
+
+test("E3 grip view: double-clicking the editing card's bottom grip ends the edit and fits it (no 'Zoom in to measure')", async () => {
+  const fits = [];
+  const f = mount({
+    cards: [{ uid: "cardGF001", string: "Edit me", plexus: { ":h": 300 } }],
+    host: noteHost(),
+    session: { fitToContent: (uid, h) => { fits.push([uid, h]); return Promise.resolve(); } },
+  });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardGF001]");
+    f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), true);
+    const body = card.querySelector(".pxd-item__body");
+    Object.defineProperty(body, "scrollHeight", { configurable: true, get: () => 80 });
+    const grip = card.querySelector(".pxd-grip--bottom");
+    f.stub.dispatch(grip, "dblclick", { clientX: 100, clientY: 300, detail: 2 });
+    await settleEdit(f.stub);
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), false, "the edit ended first");
+    assert.equal(fits.length, 1, "the card was fitted");
+    assert.equal(fits[0][0], "cardGF001");
+    assert.equal(/Zoom in to measure/.test(f.view.root.textContent || ""), false, "no zoom-in toast at 100%");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

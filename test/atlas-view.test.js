@@ -197,8 +197,7 @@ test("level of detail follows the on-screen tile width", () => {
     assert.ok(!t.texts().some((s) => s.includes("3 cards")), "no counts under 110 px");
 
     t.zoomTo((LOD_TINT_PX - 10) / TILE_W);
-    assert.ok(!t.texts().some((s) => s.includes("Name a")), "no caption under 48 px");
-    assert.ok(t.texts().some((s) => s === "Page" || s === "Second" || s === "Pages"), "headers never vanish");
+    assert.ok(!t.texts().some((s) => s.includes("Name a")), "no caption on a tinted tile");
   } finally { t.restore(); }
 });
 
@@ -646,5 +645,27 @@ test("D3: a pan made while the map was empty is kept when the rows arrive", () =
     t.index.emit({ membership: true });
     t.stub.flushFrames();
     assert.deepEqual({ ...t.view.stats().camera }, panned);
+  } finally { t.restore(); }
+});
+
+test("D6a: a container whose name is left out at this zoom is named by the hover tip", () => {
+  const list = [];
+  for (let i = 0; i < 24; i += 1) list.push(entry(`t${i}`, { orderPath: [i], pageUid: `p${i}`, pageTitle: `Topic number ${i}` }));
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    t.zoomTo(0.2);
+    const tip = t.root.querySelector(".pxd-atlas__tip");
+    let checked = 0;
+    for (let i = 0; i < 24; i += 1) {
+      const r = t.view.containerScreenRect(`page:p${i}`);
+      if (!r || r.x < 0 || r.y < 60 || r.x + r.w > 1200 || r.y + r.h > 860) continue;
+      if (t.texts().some((s) => s.startsWith("Topic"))) continue;
+      t.fire(t.canvas, "pointermove", { clientX: r.left + r.x + r.w / 2, clientY: r.top + r.y + 1 });
+      assert.equal(tip.style.display, "", `tip shown over page ${i}`);
+      assert.equal(tip.textContent, `Topic number ${i}`);
+      checked += 1;
+    }
+    assert.ok(checked > 0, "some page names were left out and checked");
   } finally { t.restore(); }
 });

@@ -33,12 +33,13 @@ const FIT_CACHE_MAX = 4000;
 // font, width and text, so a pan that keeps tile sizes measures nothing.
 export function fitLabel(ctx, text, max) {
   const full = String(text ?? "");
-  if (!full || max <= 4) return { text: "", clipped: Boolean(full) };
+  if (!full || max <= 4) return { text: "", clipped: Boolean(full), width: 0 };
   const key = `${ctx.font}|${Math.floor(max)}|${full}`;
   const hit = fitCache.get(key);
   if (hit) return hit;
   let out;
-  if (ctx.measureText(full).width <= max) out = { text: full, clipped: false };
+  const fullW = ctx.measureText(full).width;
+  if (fullW <= max) out = { text: full, clipped: false, width: fullW };
   else {
     let lo = 0;
     let hi = full.length;
@@ -47,7 +48,8 @@ export function fitLabel(ctx, text, max) {
       if (ctx.measureText(`${full.slice(0, mid)}…`).width <= max) lo = mid;
       else hi = mid - 1;
     }
-    out = { text: lo ? `${full.slice(0, lo).trimEnd()}…` : "", clipped: true };
+    const text = lo ? `${full.slice(0, lo).trimEnd()}…` : "";
+    out = { text, clipped: true, width: text ? ctx.measureText(text).width : 0 };
   }
   if (fitCache.size >= FIT_CACHE_MAX) fitCache.clear();
   fitCache.set(key, out);
@@ -129,34 +131,43 @@ function drawContainer(ctx, n, s, rect, out) {
   drawHeader(ctx, n, s, r, role, out);
 }
 
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+// A container's name is drawn only where it covers no other name and no tile. Containers are drawn outer first, so the
+// outer name wins (region, then year, then month, namespace or page, then board). A name left out names the container
+// in the hover tip instead.
 function drawHeader(ctx, n, s, r, role, out) {
   const style = HEADER_STYLE[role] || HEADER_STYLE.page;
   const head = (role === "region" || role === "recent" ? REGION_HEADER_H : HEADER_H) * s.cam.zoom;
   const font = Math.max(style.min, style.size * s.cam.zoom);
-  if (r.w < 28 || r.h < 12) return;
-  const pad = clamp(PAD * s.cam.zoom, 4, PAD);
   let text = n.title || "";
   if (role === "board") text = s.nameOf(n.uid).text;
   if (!text) return;
+  const full = n.fullTitle || text;
+  const omit = () => { out.clipped.set(n.id, full); out.omitted.add(n.id); };
+  if (r.w < 28 || r.h < 12) return omit();
+  const pad = clamp(PAD * s.cam.zoom, 4, PAD);
   ctx.font = `${style.weight} ${font.toFixed(1)}px ${s.colors.font}`;
   const fit = fitLabel(ctx, text, r.w - 2 * pad);
-  if (fit.clipped || n.fullTitle) out.clipped.set(n.id, n.fullTitle || text);
-  if (!fit.text) return;
+  if (!fit.text) return omit();
   const cramped = head < font + 2;
   const cy = cramped ? r.y + font / 2 + 2 : r.y + head / 2 + 1;
+  const plate = { x: r.x + pad - 3, y: cy - font / 2 - 2, w: fit.width + 6, h: font + 4 };
+  if (plate.y + plate.h > r.y + r.h) return omit();
+  for (const taken of out.labels) if (overlaps(plate, taken)) return omit();
+  // The header band holds the name: tiles start below it. A name taller than its band can reach into the tiles.
+  if (cramped) for (const t of out.tileRects) if (overlaps(plate, t)) return omit();
+  out.labels.push(plate);
+  if (fit.clipped || n.fullTitle) out.clipped.set(n.id, full);
   if (cramped && role !== "region" && role !== "recent") {
-    // Far out the header band is thinner than the 11 px floor: a plate keeps the name readable over the tiles.
-    const w = ctx.measureText(fit.text).width;
+    // Far out the band is thinner than the name: a plate keeps it readable over the container's own fill.
     ctx.fillStyle = s.colors.chrome;
-    ctx.fillRect(r.x + pad - 3, cy - font / 2 - 2, w + 6, font + 4);
+    ctx.fillRect(plate.x, plate.y, plate.w, plate.h);
   }
   ctx.fillStyle = role === "board" ? s.colors.muted : s.colors.text;
   ctx.textBaseline = "middle";
   ctx.fillText(fit.text, r.x + pad, cy);
-  if (role === "page" && s.hoverId === n.id && s.hoverPart === "header") {
-    const w = ctx.measureText(fit.text).width;
-    ctx.fillRect(r.x + pad, cy + font / 2, w, 1);
-  }
+  if (role === "page" && s.hoverId === n.id && s.hoverPart === "header") ctx.fillRect(r.x + pad, cy + font / 2, fit.width, 1);
 }
 
 // ---------------------------------------------------------------- tiles
@@ -233,9 +244,18 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   const inset = 6 * zoom;
   const bw = r.w - 2 * inset;
   const box = { x: r.x + inset, y: r.y + inset * 0.6, w: bw, h: bw * 0.6 };
+  // When the caption band is thinner than the caption, the caption's height is kept at the foot of the tile first and
+  // the thumbnail gets what is left; when too little is left, the caption goes, not the thumbnail.
+  const cap = captionBand(r, zoom);
+  if (cap.reserve) {
+    const left = cap.top - 2 - box.y;
+    if (left >= box.h * MIN_THUMB_SHARE) box.h = Math.min(box.h, left);
+    else cap.show = false;
+  }
   ctx.fillStyle = THUMB_FILL;
   ctx.fillRect(box.x, box.y, box.w, box.h);
   const mini = entry?.mini;
+  if (!ghost) out.thumbRects.push({ ...box });
   if (mini && !mini.empty && mini.rects?.length) {
     s.stats.thumbs += 1;
     drawBoardPreview(ctx, sw < LOD_FEW_PX ? fewRects(mini) : mini, box, s.theme, {
@@ -251,7 +271,7 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.fillText("Empty", box.x + box.w / 2 - 16, box.y + box.h / 2);
   }
   if (entry && sw >= LOD_FEW_PX) drawBadge(ctx, entry, box, colors);
-  drawCaption(ctx, n, s, r, box, zoom, entry, out);
+  if (cap.show) drawCaption(ctx, n, s, r, cap, zoom, entry, out);
   ctx.restore();
   if (focused) ring(ctx, r, colors.accent, 2);
 }
@@ -265,21 +285,28 @@ function ring(ctx, r, color, width) {
   ctx.restore();
 }
 
-function drawCaption(ctx, n, s, r, box, zoom, entry, out) {
+// Where a tile's caption goes. `reserve`: the band under the thumbnail is thinner than the caption, so the caption takes
+// the foot of the tile and the thumbnail shrinks to make room. No caption on a tile narrower than 72 px.
+const MIN_CAPTION_TILE_PX = 72;
+const MIN_THUMB_SHARE = 0.45;
+function captionBand(r, zoom) {
+  const font = clamp(13 * zoom, 9, 13);
+  const lineH = CAPTION_H * zoom;
+  if (lineH >= font + 4) return { show: true, reserve: false, font, lineH, top: r.y + THUMB_H * zoom, cy: r.y + THUMB_H * zoom + lineH / 2 };
+  if (r.w < MIN_CAPTION_TILE_PX) return { show: false, reserve: false, font, lineH, top: r.y + r.h, cy: 0 };
+  const h = font + 4;
+  const top = r.y + r.h - h;
+  return { show: true, reserve: true, font, lineH, top, cy: top + h / 2 };
+}
+
+function drawCaption(ctx, n, s, r, cap, zoom, entry, out) {
   const { colors } = s;
   const name = s.nameOf(n.uid);
   const prefix = entry?.day ? dayLabel(entry.day, { long: Boolean(n.recent) }) : "";
-  const font = clamp(13 * zoom, 9, 13);
+  const { font, lineH, cy } = cap;
   const capTop = r.y + THUMB_H * zoom;
-  const lineH = CAPTION_H * zoom;
   const pad = clamp(8 * zoom, 4, 8);
-  let cy;
-  if (lineH >= font + 4) cy = capTop + lineH / 2;
-  else if (r.w >= 72) {
-    cy = box.y + box.h - font / 2 - 3;
-    ctx.fillStyle = colors.chrome;
-    ctx.fillRect(box.x, cy - font / 2 - 3, box.w, font + 6);
-  } else return;
+  out.captions.push({ x: r.x, y: cy - font / 2 - 2, w: r.w, h: font + 4 });
   let maxW = r.w - 2 * pad;
   ctx.textBaseline = "middle";
   // Counts sit at the right when there is room for them and a useful part of the name.
@@ -328,7 +355,7 @@ function drawCaption(ctx, n, s, r, box, zoom, entry, out) {
 // drag ({ nodeId, ghost: {x,y,w,h}, target, ok, label, px, py } | null).
 export function drawAtlas(ctx, s) {
   const t0 = s.now?.() ?? 0;
-  const out = { clipped: new Map(), visible: [], thumbs: 0 };
+  const out = { clipped: new Map(), omitted: new Set(), visible: [], thumbs: 0, labels: [], tileRects: [], captions: [], thumbRects: [] };
   s.stats = out;
   const dpr = s.dpr || 1;
   ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
@@ -340,6 +367,8 @@ export function drawAtlas(ctx, s) {
   // During a slide the drawn rects differ from the layout's; widen the cull box so nothing pops.
   const margin = s.sliding ? Math.max(view.w, view.h) : 0;
   const nodes = s.layout ? visibleNodes(s.layout, { x: view.x - margin, y: view.y - margin, w: view.w + 2 * margin, h: view.h + 2 * margin }) : [];
+  // Tile rects first: a container name is drawn only where it covers no tile.
+  for (const n of nodes) if (n.type === "tile") out.tileRects.push(screenRect(s.rectOf ? s.rectOf(n) : n.rect, cam));
   for (const n of nodes) {
     const rect = s.rectOf ? s.rectOf(n) : n.rect;
     if (n.type === "container") drawContainer(ctx, n, s, rect, out);

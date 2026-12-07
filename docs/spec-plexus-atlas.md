@@ -263,9 +263,12 @@ use), kept attached, shown and hidden with `display`. Never re-parented.
   drag on empty space pans. The first open of a session fits the whole map when tiles stay at least 120 px
   wide on screen; otherwise it opens at that size on the top-left (Recent). Later opens keep the camera.
   When a board is on screen as the Atlas opens, the camera centres on that board's tile and marks it.
-- Level of detail by on-screen tile width: under 48 px a flat tint and no caption; under 110 px the 12
+- Level of detail by on-screen tile width: under 28 px a flat tint and no caption; under 110 px the 12
   largest rects; from 110 px all rects and the counts line (`12 cards · 3 boards`); above 260 px also
-  edges and section titles. Container headers never draw smaller than 11 px.
+  edges and section titles. No caption under 72 px; when the caption band is thinner than the caption, the
+  caption takes the foot of the tile and the thumbnail shrinks (the caption goes when too little is left).
+  Container headers never draw smaller than 11 px; a name is drawn only where it covers no other name and
+  no tile, outer containers first, and a name left out is shown by the hover tip.
 - A `roam` or `native` tile carries a small outline badge; a `follow` tile a link badge. An entry with no
   mini yet draws its frame and caption and fills in when read; nothing moves when it does.
 - Motion: camera moves ease over 180 ms. None when `prefers-reduced-motion` or `atlasMotion` is off.

@@ -585,7 +585,9 @@ export function createAtlasView({
     const n = hit?.node;
     const clickable = n && (n.type === "tile" || part === "header");
     setCursor(clickable ? "pointer" : "grab");
-    const clipped = n && (n.type === "tile" ? part === "caption" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header") ? lastFrame.clipped.get(n.id) : "";
+    // A container whose name was left out at this zoom is named by the tip anywhere over it.
+    const named = n && (n.type === "tile" ? part === "caption" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header" || lastFrame.omitted?.has(n.id));
+    const clipped = named ? lastFrame.clipped.get(n.id) : "";
     const small = n?.type === "tile" && TILE_W * cam.zoom < LOD_FEW_PX && !clipped ? captionOf(n) : "";
     showTip(clipped || small, p);
   };

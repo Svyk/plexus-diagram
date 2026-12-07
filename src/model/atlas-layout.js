@@ -16,7 +16,7 @@ export const MAX_DEPTH = 3;
 export const THUMB_ASPECT = TILE_W / THUMB_H;
 
 // Level of detail by on-screen tile width (section 5).
-export const LOD_TINT_PX = 48;
+export const LOD_TINT_PX = 28;
 export const LOD_FEW_PX = 110;
 export const LOD_FULL_PX = 260;
 export const LOD_PLAIN_PX = 200;

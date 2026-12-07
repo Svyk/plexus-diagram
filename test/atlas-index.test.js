@@ -840,3 +840,60 @@ test("a failed pagesExist marks nothing missing; a host with no names reads noth
   t3.runAll();
   assert.equal(h3.calls.length, 0);
 });
+
+// ---- fix round E, R5: a diagram's page is a known page (spec section 3)
+
+test("R5: a namespaced page that gets its first diagram inside the 10 s throttle is a known page; so is one after a failed names read", async () => {
+  let clock = 0;
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => clock });
+  const settle = async () => { for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); } };
+  index.refresh();
+  await settle();
+  assert.equal(index.names().has("Projects/Delta"), false, "the names were read before the page existed");
+  // 3 s later the page gets a whiteboard; the Atlas opens again (Read 1, no names read inside 10 s).
+  clock += 3000;
+  host.rows = [...host.rows, row("deltaBrd1", "{{[[diagram]]:Delta}}", { chain: [page("deltaPg01", "Projects/Delta")] })];
+  index.touchAll();
+  index.refresh();
+  await settle();
+  assert.equal(host.calls.filter((c) => c[0] === "names").length, 1, "no second names read");
+  assert.equal(index.names().has("Projects/Delta"), true, "a diagram's page is a known page");
+  // The names read fails (the host answers []): diagram pages still answer true.
+  host.listNamespaceTitles = function listNamespaceTitles() { this.calls.push(["names"]); return []; };
+  const failed = index.readNames({ force: true });
+  await settle();
+  await failed;
+  assert.equal(index.names().has("Projects/Alpha"), true);
+  assert.equal(index.names().has("Projects/Delta"), true);
+  assert.equal(index.names().has("Projects/Beta/Notes"), false, "a title with no diagram goes with the failed read");
+  index.dispose();
+});
+
+test("R5: a move onto a page the names do not list makes it a known page; Read 1 with nothing new emits no { names: true }", async () => {
+  let clock = 0;
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => clock });
+  const heard = [];
+  index.subscribe((c) => { if (c.names) heard.push(c); });
+  const settle = async () => { for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); } };
+  index.refresh();
+  await settle();
+  assert.equal(heard.length, 1);
+  clock += 1000;
+  index.touchAll();
+  index.refresh();
+  await settle();
+  assert.equal(heard.length, 1, "Read 1 brings nothing new: no { names: true }");
+  const forced = index.readNames({ force: true });
+  await settle();
+  assert.equal(await forced, false, "a forced re-read that changes nothing reports no change");
+  assert.equal(heard.length, 1);
+  assert.equal(index.names().has("Projects/Gamma"), false);
+  index.applyMove("projBrd01", { parentUid: "gammaPg01", order: 0, ancestors: [], orderPath: [0], pageUid: "gammaPg01", pageTitle: "Projects/Gamma" });
+  assert.equal(index.get("projBrd01").pageTitle, "Projects/Gamma");
+  assert.equal(index.names().has("Projects/Gamma"), true, "the page it moved to is a known page");
+  index.dispose();
+});

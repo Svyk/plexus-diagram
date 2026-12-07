@@ -580,8 +580,17 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   };
 
   // ---- names ----
+  // Spec section 3: a diagram's page is a known page. Only titles the tree does not already answer true for, so a key is
+  // never kept for a title the loaded names list (a forced re-read that changes nothing stays no change). True when an
+  // answer changed. The membership event that publishes the entries covers it: the view lays out again on either.
+  const diagramPagesKnown = (entries) => {
+    const mark = new Set();
+    for (const e of entries) if (e?.pageTitle && names.has(e.pageTitle) !== true) mark.add(e.pageTitle);
+    return mark.size ? names.setKnown([...mark], []) : false;
+  };
   // Top-level names to check with pagesExist: the first parts of namespaced diagram pages and of titles made here that
-  // are not themselves a diagram's page. Diagram pages with no "/" are known pages. A failed check marks nothing missing.
+  // are not themselves a diagram's page. Diagram pages are known pages (again after a load, which drops the facts about
+  // titles with "/"). A failed check marks nothing missing.
   const checkTopNames = () => {
     const pages = new Set();
     for (const e of list) if (e.pageTitle) pages.add(e.pageTitle);
@@ -600,7 +609,8 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       }
     }
     const have = new Set(found);
-    return names.setKnown([...plain, ...found], failed ? [] : [...ask].filter((t) => !have.has(t)));
+    const top = names.setKnown([...plain, ...found], failed ? [] : [...ask].filter((t) => !have.has(t)));
+    return diagramPagesKnown(list) || top;
   };
   const finishNames = () => {
     const n = namesJob;
@@ -748,6 +758,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       && nextList.every((e, i) => list[i].uid === e.uid && list[i].miniState === e.miniState && list[i].string === e.string);
     if (same) return false;
     publish(nextList);
+    diagramPagesKnown(nextList);
     emit({ membership: true, minis: [] });
     return true;
   };
@@ -899,6 +910,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       for (const e of nextList) if (e.parent) counts.set(e.parent, (counts.get(e.parent) || 0) + 1);
       nextList = nextList.map((e) => ((counts.get(e.uid) || 0) === e.boards ? e : { ...e, boards: counts.get(e.uid) || 0 }));
       publish(nextList);
+      diagramPagesKnown(nextList);
       emit({ membership: true, minis: [] });
     },
     // A move stamped a target (kind "plexus"), or its Undo took the stamp off: the entry's kind and restored follow at

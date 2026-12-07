@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createAtlasIndex } from "../src/model/atlas-index.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS, pushRecent, readRecent, RECENT_MAX, recentKey, willPaintEntry } from "../src/atlas-shell.js";
 import { COVER_MS } from "../src/model/atlas-route.js";
 import { NAV_CLASS } from "../src/view/atlas-tab.js";
@@ -904,8 +905,9 @@ function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotio
     graph: () => "G",
     flags: () => flags,
     hashUid: () => hash,
-    factories: { index: (opts) => createAtlasIndex({ ...opts, timers }) },
+    factories: { index: (opts) => createAtlasIndex({ ...opts, timers }), view: (args) => { viewArgs = args; return createAtlasView(args); } },
   });
+  let viewArgs = null;
   history.listen((ev) => shell.popstate(ev));
   const settle = async () => {
     for (let i = 0; i < 6; i += 1) {
@@ -915,7 +917,7 @@ function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotio
       await Promise.resolve();
     }
   };
-  return { stub, restore, doc, shell, timers, calls, settle, history };
+  return { stub, restore, doc, shell, timers, calls, settle, history, viewArgs: () => viewArgs };
 }
 
 test("unit C (host finding 2): a level is showing, the names load, and its empty sub-pages appear with no membership change", async () => {
@@ -968,6 +970,42 @@ test("unit C: Go to <page> on a page with no diagram enters a level that shows O
     const openBtn = t.doc.querySelector(".pxd-atlas__open-page");
     assert.equal(openBtn.style.display, "");
     assert.equal(openBtn.textContent, "Open page");
+  } finally { t.shell.dispose(); t.restore(); }
+});
+
+test("R3-C4: All diagrams from a board the cold index does not know yet opens that board's page level after the first read", async () => {
+  const boards = [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha"), boardRow("betaBrd01", "betaPg001", "Projects/Beta")];
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha", "Projects/Beta"], boards });
+  try {
+    t.shell.open({ focusUid: "alphaBrd1" });
+    const view = t.shell.view();
+    assert.equal(view.level(), null, "the click opens at once, at the root");
+    await t.settle();
+    await t.settle();
+    const want = view.levelOf("alphaBrd1");
+    assert.ok(want, "after the read the board's tile is inside its page's stack");
+    assert.equal(view.level(), want, "the Atlas moved to that level");
+    assert.equal(t.shell.route.level(), want);
+    assert.equal(t.shell.route.depth(), 1, "the entry was replaced in place");
+    assert.equal(t.history.states().filter((s) => s?.pxdAtlas).length, 1);
+    assert.match(String(view.stats().focusId), /alphaBrd1/, "the tile is focused");
+  } finally { t.shell.dispose(); t.restore(); }
+});
+
+test("R3-C4: a level asked for before the first read wins; the remembered board does not move the Atlas", async () => {
+  const boards = [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha"), boardRow("betaBrd01", "betaPg001", "Projects/Beta")];
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha", "Projects/Beta"], boards });
+  try {
+    t.shell.open({ focusUid: "alphaBrd1" });
+    t.viewArgs().onLevel("Projects/Beta");
+    await t.settle();
+    await t.settle();
+    assert.equal(t.shell.view().level(), "Projects/Beta");
+    assert.equal(t.shell.route.level(), "Projects/Beta");
+    assert.equal(t.shell.route.depth(), 2);
+    t.shell.close();
+    await t.settle();
+    assert.equal(t.shell.isOpen(), false);
   } finally { t.shell.dispose(); t.restore(); }
 });
 

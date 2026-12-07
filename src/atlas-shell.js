@@ -101,6 +101,14 @@ export function createAtlasShell({
   let wantPrewarm = false;
   let prewarmCancel = null;
   let forced = null; // { uid, expiresAt }
+  // A board's All diagrams on a cold or stale index: the board the root was opened for, tried again once on the next
+  // membership change (levels section 5). Dropped by anything else that goes through the shell, and when the Atlas hides.
+  let pendingFocus = null; // { focusUid, off }
+  const dropPendingFocus = () => {
+    const p = pendingFocus;
+    pendingFocus = null;
+    try { p?.off?.(); } catch { /* index gone */ }
+  };
   const seen = new Set();
   const revealTimers = new Set();
   const checkTimers = new Set();
@@ -177,7 +185,7 @@ export function createAtlasShell({
       currentPage,
       onConvert: convert,
       onCopyRef: copyRef,
-      onClose: () => route.close(),
+      onClose: () => { dropPendingFocus(); route.close(); },
     });
     return view;
   }
@@ -205,6 +213,7 @@ export function createAtlasShell({
       markOpen(true);
     },
     hide: ({ fade = false } = {}) => {
+      dropPendingFocus();
       if (view?.isOpen?.()) view.hide({ fade });
       markOpen(false);
     },
@@ -217,6 +226,7 @@ export function createAtlasShell({
   });
 
   function openTileUid(uid) {
+    dropPendingFocus();
     const entry = index?.get?.(uid) || null;
     route.openTile(uid, {
       onScreen: onScreenUid(),
@@ -243,6 +253,7 @@ export function createAtlasShell({
   }
 
   function goToBlock(uid) {
+    dropPendingFocus();
     const entry = index?.get?.(uid) || null;
     const pageUid = entry?.pageUid || null;
     const samePage = Boolean(pageUid) && pageUid === hashUid();
@@ -260,6 +271,7 @@ export function createAtlasShell({
   }
 
   function openPage(pageUid) {
+    dropPendingFocus();
     const samePage = Boolean(pageUid) && pageUid === hashUid();
     route.leave({ samePage, go: samePage ? null : () => { void Promise.resolve(host.openPage?.(pageUid)).catch(() => {}); } });
   }
@@ -286,6 +298,7 @@ export function createAtlasShell({
     if (!uid) return;
     if (made) { try { index?.noteCreated?.(title); } catch { /* index */ } }
     index?.touchAll?.();
+    dropPendingFocus();
     route.openTile(uid, { onScreen: null, willPaint: true });
   }
 
@@ -293,6 +306,7 @@ export function createAtlasShell({
   // level whose title the name tree does not know yet is checked with one pull in the next task, never in the click.
   function onLevel(level, hints = {}) {
     if (disposed) return;
+    dropPendingFocus();
     const lvl = asLevel(level);
     route.setLevel(lvl, { fromId: hints?.fromId ?? null });
     if (!lvl || namesHas(lvl) !== null) return;
@@ -449,14 +463,35 @@ export function createAtlasShell({
   // entry, the top bar button and the command open the root, the board on screen focused when its tile is there.
   function open({ focusUid = null } = {}) {
     if (disposed || !isActive()) return;
+    dropPendingFocus();
     let level = null;
     if (focusUid && build()) {
       try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
     }
     route.open({ focusUid: focusUid || onScreenUid() || null, level });
+    let unknown = false;
+    try { unknown = Boolean(focusUid) && !index?.get?.(focusUid); } catch { unknown = false; }
+    if (unknown && !level && view?.isOpen?.()) armPendingFocus(focusUid);
+  }
+
+  // One try on the first membership change: still open at the root at depth 1, the level is resolved again and, when it
+  // is a page, the entry is replaced in place with it. No read is added: the index's own read brings the change.
+  function armPendingFocus(focusUid) {
+    if (typeof index?.subscribe !== "function") return;
+    const p = { focusUid, off: null };
+    pendingFocus = p;
+    p.off = index.subscribe((change) => {
+      if (pendingFocus !== p || !change?.membership) return;
+      dropPendingFocus();
+      if (disposed || !view?.isOpen?.() || !route.mine() || route.level() !== null || route.depth() !== 1) return;
+      let level = null;
+      try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
+      if (level) route.open({ focusUid, level });
+    });
   }
 
   function close() {
+    dropPendingFocus();
     if (view?.isOpen?.() || route.mine()) route.close();
   }
 
@@ -540,6 +575,7 @@ export function createAtlasShell({
     dispose() {
       if (disposed) return;
       disposed = true;
+      dropPendingFocus();
       if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
       for (const cancel of revealTimers) cancel();
       revealTimers.clear();

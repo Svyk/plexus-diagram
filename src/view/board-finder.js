@@ -6,6 +6,7 @@
 // Roam owns the keyboard: keys reach the field only while it has focus, and a window capture handler scoped to the
 // flyout takes them before Roam's document listeners. The field takes focus on open only when nothing is being edited.
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
+import { markFloat } from "./float-surface.js";
 import { atlasTitle } from "../model/atlas-index.js";
 import { boardMark, buildFinderTree, countText, finderRows, highlightRanges, recentChips } from "../model/finder-tree.js";
 
@@ -106,6 +107,8 @@ export function createBoardFinder({
     root = el("div", "pxd-finder pxd-tokens");
     root.setAttribute("role", "dialog");
     root.setAttribute("aria-label", "Find a diagram");
+    // Not modal (a flyout: the page behind stays live), but a floating surface: boards and the Atlas leave its keys.
+    markFloat(root);
     root.hidden = true;
     root.style.display = "none";
     el("div", "pxd-finder__bridge", root);

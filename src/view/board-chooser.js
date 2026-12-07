@@ -4,6 +4,7 @@
 // reaches Roam. Reads nothing: rows, thumbnails and the theme come from the caller's memory.
 import { placePopover } from "../relchips.js";
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
+import { markFloat } from "./float-surface.js";
 
 const WIDTH = 300;
 const ROW_H = 46;
@@ -50,6 +51,8 @@ export function openBoardChooser({
   const box = el("div", "pxd-boardpick", doc.body);
   box.setAttribute("tabindex", "-1");
   box.setAttribute("role", "listbox");
+  // Modal (a backdrop closes it): the board and the Atlas behind it stand down while focus is in it.
+  markFloat(box, { modal: true });
   box.setAttribute("aria-label", heading);
   el("div", "pxd-boardpick__title", box, heading);
   const list = el("div", "pxd-boardpick__list", box);

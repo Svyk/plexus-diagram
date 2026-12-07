@@ -9,6 +9,7 @@
 // while something changes. Listeners attach on show and detach on hide. The view never touches history, location,
 // roamAlphaAPI or the host: opening, closing and navigation are the caller's `on…` callbacks.
 import { previewTheme, previewThemeKey } from "./board-preview-canvas.js";
+import { inFloat } from "./float-surface.js";
 import { COLOR_FALLBACK, drawAtlas } from "./atlas-draw.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
@@ -1637,6 +1638,8 @@ export function createAtlasView({
   const onKey = (ev) => {
     if (!live()) return;
     const t = ev.target;
+    // A Plexus floating surface over the Atlas (the finder, the board chooser) has every key while focus is in it.
+    if (!root.contains(t) && inFloat(t, doc.activeElement)) return;
     // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
     // else clears the search): with a query typed the focus stays in the box.
     if (t === search && (gesture?.kind === "drag" || menu)) {

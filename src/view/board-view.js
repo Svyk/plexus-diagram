@@ -60,6 +60,7 @@ import { dropNamespace } from "../model/namespace.js";
 import { isBareTask, isTaskAttr, isTaskString, setTaskAttrNames, taskMeta, taskState } from "../model/tasks.js";
 import { createBt } from "../host/bt.js";
 import { createTaskPopover } from "./task-popover.js";
+import { inFloat } from "./float-surface.js";
 import { createTaskCompleter } from "./task-complete.js";
 import { placeNearAnchor } from "./avoid.js";
 import { neighborLayout } from "../model/neighbors.js";
@@ -12758,6 +12759,8 @@ function buildBoardView(onFail, {
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
     const active = doc.activeElement;
+    // A Plexus floating surface (finder, board chooser, Parse PDF) has the keys while focus is inside it.
+    if (inFloat(active)) return false;
     // A modal dialog outside this board (Convert all) has the keys.
     const modal = active?.closest?.('[aria-modal="true"]');
     if (modal && !root.contains(modal)) return false;
@@ -12774,6 +12777,9 @@ function buildBoardView(onFail, {
     // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
     // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
     if (isComposingKey(event)) return;
+    // A Plexus floating surface outside every board (finder, board chooser, Parse PDF) owns every key while focus is
+    // in it, on a button or a row as much as in its field: nothing here runs, so the board behind it does not change.
+    if (inFloat(event.target, doc.activeElement) && !root.contains?.(event.target)) return;
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
@@ -13196,8 +13202,9 @@ function buildBoardView(onFail, {
     ctl.handle({ type: "keyup", key: event.key, code: event.code });
   };
   // A typed edit anywhere else in Roam lands on Roam's undo stack: the grouped undo log no longer maps onto it.
+  // A floating surface's own field (the finder's search) is not a Roam edit.
   listen(doc, "input", (event) => {
-    if (!root.contains?.(event.target)) host?.invalidateUndo?.();
+    if (!root.contains?.(event.target) && !inFloat(event.target)) host?.invalidateUndo?.();
   }, true);
   // Capture phase: Roam's document-level shortcuts (Delete/Backspace on block selection, etc.) stop propagation
   // before a bubble listener on window. onKeyDown returns early for any text input outside the board.

@@ -268,8 +268,8 @@ them through their own watches. One Undo in a toast for 10 s.
 
 | Drop on | Writes |
 |---|---|
-| A board tile | `move` to the end of that board's cards (the order `insertOrder` gives, `src/session.js`), then merge `{ x, y, w, h }` into the moved block's existing `plexus` props: `x = bounds.x + bounds.w + 48`, `y = bounds.y` from the target's mini (`0, 0` when empty), the default board card size. If the target is not yet v2, stamp it first with `withBoardMarker` (`src/model/schema.js:264`). 2 or 3 mutations |
-| A page container | `move` to the end of that page. If the block was nested, strip its card keys and keep the board keys (`v`, `bg`, `bgColor`, `bgImage`, `lodZoom`, `dock`, `defaults`, `chips`, `follow`, `highlighterTags`, `native`, `kanban`, and any key the schema lists as a board key). 1 or 2 mutations |
+| A board tile | `move` to the end of that board's cards (the order `insertOrder` gives, `src/session.js`), then merge `{ x, y, w, h }` into the moved block's existing `plexus` props: `x = bounds.x + bounds.w + 48`, `y = bounds.y` from the target's mini (`0, 0` when empty), `w` and `h` from `DEFAULT_BOARD_CARD` (320 by 220) unless the block already has them. If the target is not yet v2, stamp it first with `withBoardMarker` (`src/model/schema.js:264`). 2 or 3 mutations |
+| A page container | `move` to the end of that page. If the block was nested, strip exactly its card keys (`x`, `y`, `w`, `h`, `color`, `collapsed`, `pinned`, `kids`, `look`, `fontSize`, `textColor`, `align`, `fill`, `border`, `landmark`, `glyph`, `size`: what `serializeItemLayout` writes for a card, `src/model/schema.js:202`) and keep every other key (`v`, `bg`, `bgColor`, `bgImage`, `lodZoom`, `dock`, `defaults`, `chips`, `follow`, `highlighterTags`, `native`, anything unknown). 1 or 2 mutations |
 | Empty space of the container it is in, when nested | Move out: the block becomes the next sibling of its root board; card keys stripped. 2 mutations |
 | Year, month, namespace, Recent, itself | Not a target |
 

@@ -103,10 +103,18 @@ export function createCardChips({
   };
 
   // Fix R4: Escape with focus on the popover's buttons closes it, before a board or the Atlas behind it hears the key.
+  // Fix L3: a hover leaves focus on the body; Escape closes it then too (and goes no further), unless it is typing in a
+  // field outside the popover.
+  const textEntry = (node) => {
+    const tag = String(node?.tagName || "").toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" || node?.isContentEditable === true;
+  };
   const onPopKey = (event) => {
     if (event.key !== "Escape" || !pop) return;
-    if (!pop.contains?.(event.target) && !pop.contains?.(doc.activeElement)) return;
+    const inside = pop.contains?.(event.target) || pop.contains?.(doc.activeElement);
+    if (!inside && (textEntry(event.target) || textEntry(doc.activeElement))) return;
     event.preventDefault?.();
+    event.stopImmediatePropagation?.();
     event.stopPropagation?.();
     closePop();
   };

@@ -75,6 +75,16 @@ button.pxd-cardchip-more.pxd-cardchip-more:focus-visible {
   stroke-width: 2;
 }
 
+/* Fix L3: the view map rule paints strokes in --pxd-border, too faint on the popover's white: the thumbnail read as
+   blank. The muted tone for the frame and the other cards, the accent for this card. */
+.pxd-root.pxd-cardpop svg.pxd-view-map {
+  color: var(--pxd-muted, #5f6b7c);
+}
+
+.pxd-root.pxd-cardpop svg.pxd-view-map .pxd-cardchip__hot {
+  stroke: var(--pxd-accent, hsl(175 80% 30%));
+}
+
 .pxd-cardpop .pxd-cardpop__open,
 .pxd-cardpop .pxd-cardpop__side {
   margin: 6px 6px 0 0;

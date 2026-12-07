@@ -719,7 +719,9 @@ export async function installPlexusDiagram({
       const rect = rects.get(id);
       if (rect) items.push({ ...rect, hot: id === cardUid });
     }
-    const svg = items.length ? minimapSvg(doc, { v: boundsOf(items), items, size: 320 }) : null;
+    // Fix L3: the bounds plus a margin, or the card's outline sat on the very edge, half cut off (read as blank white).
+    const bounds = items.length ? boundsOf(items) : null;
+    const svg = bounds ? minimapSvg(doc, { v: bounds, items, size: 320, pad: Math.max(8, 0.06 * Math.max(bounds.w, bounds.h)) }) : null;
     let section = "";
     let parent = board.items.get(cardUid)?.parentUid;
     while (parent && parent !== board.uid) {

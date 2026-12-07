@@ -352,6 +352,13 @@ export function createAtlasShell({
     try { uid = host.pageUid?.(name) || null; } catch { uid = null; }
     const found = Boolean(uid);
     if (!uid) {
+      // Made only when the name tree says it does not exist (the Create & open page label). A page the tree still has,
+      // or does not know, was deleted or renamed: nothing is written, and the next click shows Create.
+      if (namesHas(name) !== false) {
+        try { index?.noteKnown?.(name, false); } catch { /* index */ }
+        if (view?.isOpen?.()) view.toast({ message: "This page was deleted or renamed", ms: 3000 });
+        return;
+      }
       try { uid = (await host.ensurePage?.(name)) || null; } catch (error) {
         console.warn("[plexus-diagram] Create page failed", name, error);
         uid = null;

@@ -750,7 +750,7 @@ test("unit C: onNewPage answers { ok, title, existed, reason }: one write for a 
 });
 
 test("unit C: onOpenPageTitle opens the page as openPage does, or the right sidebar; a missing page is made first", async () => {
-  const t = levelWire({ pages: { "Projects/Alpha": "alphaPg1" } });
+  const t = levelWire({ pages: { "Projects/Alpha": "alphaPg1" }, names: { "Ideas/Later": false } });
   try {
     t.shell.open();
     t.view().onLevel("Projects", {});
@@ -771,6 +771,27 @@ test("unit C: onOpenPageTitle opens the page as openPage does, or the right side
     assert.equal(s.shell.isOpen(), false);
     assert.equal(s.shell.route.mine(), false);
   } finally { s.restore(); }
+});
+
+test("R3-S1: Open page on a page the name tree has, but that is gone, writes nothing and says so; the next click makes it", async () => {
+  const t = levelWire({ names: { "Projects/Alpha": true } });
+  try {
+    t.shell.open();
+    await t.view().onOpenPageTitle("Projects/Alpha", {});
+    assert.deepEqual(kinds(t.calls, "ensurePage"), [], "a deleted page is not made again behind the user's back");
+    assert.deepEqual(kinds(t.calls, "noteKnown"), [["noteKnown", "Projects/Alpha", false]], "the label turns to Create & open page");
+    assert.deepEqual(kinds(t.calls, "toast"), [["toast", "This page was deleted or renamed"]]);
+    assert.equal(t.shell.isOpen(), true);
+    await t.view().onOpenPageTitle("Projects/Alpha", {});
+    assert.deepEqual(kinds(t.calls, "ensurePage"), [["ensurePage", "Projects/Alpha"]], "the Create click makes it");
+  } finally { t.restore(); }
+  const u = levelWire({});
+  try {
+    u.shell.open();
+    await u.view().onOpenPageTitle("Ideas/Unknown", {});
+    assert.deepEqual(kinds(u.calls, "ensurePage"), [], "the tree does not know: nothing is written");
+    assert.deepEqual(kinds(u.calls, "noteKnown"), [["noteKnown", "Ideas/Unknown", false]]);
+  } finally { u.restore(); }
 });
 
 test("R9: Open page in the sidebar on a page the name tree still marks missing tells the tree it exists", async () => {

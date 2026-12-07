@@ -725,6 +725,19 @@ test("unit C: onOpenPageTitle opens the page as openPage does, or the right side
   } finally { s.restore(); }
 });
 
+test("R9: Open page in the sidebar on a page the name tree still marks missing tells the tree it exists", async () => {
+  const t = levelWire({ names: { Projects: false }, pages: { Projects: "projPg01" } });
+  try {
+    t.shell.open();
+    t.view().onLevel("Projects", {});
+    await t.view().onOpenPageTitle("Projects", { sidebar: true });
+    assert.deepEqual(kinds(t.calls, "sidebar"), [["sidebar", "projPg01", "outline"]]);
+    assert.deepEqual(kinds(t.calls, "noteKnown"), [["noteKnown", "Projects", true]], "the label turns to Open page");
+    assert.deepEqual(kinds(t.calls, "ensurePage"), [], "nothing is made");
+    assert.equal(t.shell.isOpen(), true);
+  } finally { t.restore(); }
+});
+
 test("unit C: currentPage is the page of the uid in the route; a block's own page; null on a daily page or nothing", () => {
   const pulls = {
     page1: { ":block/uid": "page1", ":node/title": "Projects/Alpha" },

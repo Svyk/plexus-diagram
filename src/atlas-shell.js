@@ -332,6 +332,7 @@ export function createAtlasShell({
     if (!name || disposed) return;
     let uid = null;
     try { uid = host.pageUid?.(name) || null; } catch { uid = null; }
+    const found = Boolean(uid);
     if (!uid) {
       try { uid = (await host.ensurePage?.(name)) || null; } catch (error) {
         console.warn("[plexus-diagram] Create page failed", name, error);
@@ -345,6 +346,8 @@ export function createAtlasShell({
     }
     if (disposed) return;
     if (sidebar) {
+      // The Atlas stays: a page the name tree still had as missing (made elsewhere inside the 10 s) is known now.
+      if (found && namesHas(name) !== true) { try { index?.noteKnown?.(name, true); } catch { /* index */ } }
       try { void Promise.resolve(host.openInSidebar?.(uid, "outline")).catch(() => {}); } catch { /* sidebar */ }
       return;
     }

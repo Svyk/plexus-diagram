@@ -21,7 +21,7 @@ function fakeHistory() {
   return h;
 }
 
-function setup({ flags = {}, entries = {}, settings = {}, onScreen = null } = {}) {
+function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, active = () => true } = {}) {
   const stub = createDomStub({});
   const restore = stub.install();
   const doc = stub.document;
@@ -83,6 +83,7 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null } = {}
   let moved = 0;
   let idleRun = null;
   const shell = createAtlasShell({
+    active,
     doc,
     win: stub.window,
     host: { openBlock: (uid) => { opened.push(uid); }, openPage: () => {}, openInSidebar: () => {} },
@@ -396,6 +397,52 @@ test("E3c: Enabled off removes the entry and closes an open Atlas through the ro
   } finally { t.restore(); }
 });
 
+test("R3-C5: with Enabled off, Back onto an Atlas entry leaves the Atlas closed and is an ordinary navigation", () => {
+  let on = true;
+  const t = setup({ active: () => on });
+  try {
+    t.shell.reconcile();
+    t.shell.open();
+    const atlasEntry = t.history.state;
+    assert.ok(atlasEntry, "the Atlas entry");
+    t.history.state = { roam: "page2" };
+    t.shell.popstate({ state: null });
+    assert.equal(t.shell.isOpen(), false, "navigated away");
+    on = false;
+    t.shell.deactivate();
+    t.history.state = atlasEntry;
+    const skip = t.shell.popstate({ state: atlasEntry });
+    assert.equal(t.shell.isOpen(), false, "the Atlas stays closed while turned off");
+    assert.equal(skip, false, "the feature handles it as a navigation");
+    assert.equal(t.history.state, null, "the entry is not ours any more");
+    const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+    assert.match(src, /atlasShell = createAtlasShell\(\{\n\s*active: \(\) => active\(\),/, "the feature passes Enabled to the shell");
+  } finally { t.restore(); }
+});
+
+test("R3-C5: turning off cancels a queued prewarm; prewarm, the idle schedule and open do nothing while off", () => {
+  let on = true;
+  const t = setup({ active: () => on });
+  try {
+    t.shell.reconcile();
+    t.shell.boardMounted("b1");
+    assert.equal(t.idlePending(), true, "the idle prewarm is queued");
+    on = false;
+    t.shell.deactivate();
+    assert.equal(t.idlePending(), false, "deactivate cancels it");
+    t.shell.reconcile();
+    t.shell.boardMounted("b2");
+    assert.equal(t.idlePending(), false, "nothing is scheduled while off");
+    t.shell.prewarm();
+    t.shell.open();
+    assert.deepEqual(t.made, { index: 0, actions: 0, view: 0 }, "nothing is built and nothing is read");
+    assert.equal(t.history.pushes, 0);
+    on = true;
+    t.shell.boardMounted("b3");
+    assert.equal(t.idlePending(), true, "on again, the next board arms it");
+  } finally { t.restore(); }
+});
+
 const pressed = (t) => {
   const top = t.doc.querySelector(`.${TOPBAR_CLASS}`);
   const nav = t.doc.querySelector(`.${NAV_CLASS}`);
@@ -479,7 +526,7 @@ test("feature wiring: an inactive overlay removes both entries", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
   assert.match(src, /if \(active\(\)\) atlasShell\?\.reconcile\(\);\n\s*else atlasShell\?\.removeEntries\(\);/);
   const shellSrc = readFileSync(new URL("../src/atlas-shell.js", import.meta.url), "utf8");
-  assert.match(shellSrc, /function deactivate\(\) \{\n\s*close\(\);\n\s*removeEntries\(\);\n\s*\}/, "deactivate and the inactive reconcile share one removal");
+  assert.match(shellSrc, /function deactivate\(\) \{\n\s*close\(\);\n\s*removeEntries\(\);\n/, "deactivate and the inactive reconcile share one removal");
 });
 
 test("F2a: Enabled off removes the sidebar entry and the top bar button and closes an open Atlas; Enabled on brings back each entry whose own setting is on", () => {

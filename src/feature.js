@@ -4876,6 +4876,7 @@ export async function installPlexusDiagram({
 
   syncGuard();
   atlasShell = createAtlasShell({
+    active: () => active(),
     doc,
     win,
     host,

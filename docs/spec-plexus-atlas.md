@@ -1,8 +1,8 @@
 # Plexus Diagrams: the Atlas (3.51)
 
-Status: draft 3. Facts measured 2026-12-06 in Roam Desktop on Readwisenotes (261k blocks, 134 diagrams,
+Status: draft 4. Facts measured 2026-12-06 in Roam Desktop on Readwisenotes (261k blocks, 134 diagrams,
 75 of them v2, nesting to depth 6, one page with 100) and Svy (121k blocks, 27 diagrams, 21 native with
-shapes). Sources: `~/wo/pxd-atlas/research.out.md`, `~/wo/pxd-atlas/spec-review.out.md`, host
+shapes). Sources: `~/wo/pxd-atlas/research.out.md`, `~/wo/pxd-atlas/spec-review.out.md`, `~/wo/pxd-atlas/spec-recheck.out.md`, host
 measurements in `~/wo/pxd-atlas/live/host-read-*.js`. File and line references are to 3.50.0
 (`3fe75c03`).
 
@@ -93,7 +93,7 @@ One entry per diagram block, enhanced or not:
 | `mini` | The `boardPreview` model (`src/model/board.js:877`): `{ count, aspect, bounds, empty, rects: [{ x, y, w, h, type, kind, color, title }], edges: [{ x1, y1, x2, y2 }] }`, fractions of a padded frame at the tile's 5:3 aspect, at most 120 rects and 120 edges; `null` until read |
 | `miniState` | `none`, `top` (top-level items only), `full` |
 | `stamp` | Hash of the mini, to skip redraws |
-| `cards`, `boards` | Number of top-level items in the board (from the thumbnail read; `null` before it); number of entries whose `parent` is this one |
+| `cards`, `boards` | Number of top-level items in the board, set by the Top read and never overwritten by Members (`null` before Top); number of entries whose `parent` is this one |
 
 Display name when `title` is empty: the first section title in the mini, else the first card title, else
 `Untitled`; drawn dimmed. A daily diagram's caption always starts with its day.
@@ -111,7 +111,8 @@ One `pull` on `[":node/title", "diagram"]`:
 
 15.2 ms median (21 worst) on Readwisenotes, 2.2 ms on Svy. Each row carries its exact chain of parents
 up to the page (`:block/_children` comes back as a one-element array at every level; the last element
-has `:node/title`). Rows are kept when `isDiagramString(string)`. `:block/parents` is not used: Roam
+has `:node/title`). Rows are kept when `isDiagramString(string)`. The chain is walked with a visited set, and a
+row whose chain does not end on a page is left out (Svy has 2,107 orphan blocks; none is a diagram). `:block/parents` is not used: Roam
 returns it in entity-id order, not depth order (out of order on 65.9% of sampled blocks).
 
 Diagrams with no `[[diagram]]` ref (a hand-typed `{{diagram}}`, a `{{diagram ((uid))}}` ref board; 5 of
@@ -121,9 +122,10 @@ row pattern above:
 - `known()`: uids start code already knows are diagrams (mounted boards, `guardUids`, `virtualUids`,
   the `plexus-diagram:enhanced-uids:<graph>` cache, any diagram block start code has seen mount this
   session).
-- On an unencrypted graph, one reconciliation scan after the prewarm through the backend query path
-  (`src/host/query-backend.js`, off the main thread), kept in memory for the session. On an encrypted
-  graph there is no scan: such a diagram appears once it has been on screen. No main-thread string scan.
+- On an unencrypted graph, one reconciliation scan after the prewarm through
+  `roamAlphaAPI.data.backend.q` (`host.scanDiagramUids()`; measured 0.2 ms on the main thread, 836 ms
+  in the background, 135 rows), kept in memory for the session. Not `src/host/query-backend.js`, which
+  calls the synchronous `data.q`. On an encrypted graph there is no scan: such a diagram appears once it has been on screen. No main-thread string scan.
 
 ### Read 2: thumbnails
 
@@ -138,14 +140,15 @@ Two small reads per board, each inside the time-budget loop (below):
 
   Gives every top-level item, so the thumbnail's frames, cards and nested boards are complete and
   `cards` is exact. Sets `miniState: "top"`.
-- **Members** (`host.pullBoardMembers(uids)`), at most six container uids a call:
+- **Members** (`host.pullBoardMembers(uids, { limit })`), at most six container uids a call:
 
   ```clojure
   [:block/uid {(limit :block/children 60) [:block/uid :block/string :block/order :block/props]}]
   ```
 
-  for the board's sections, in outline order, until the 120-rect budget is full, then its Connections
-  container (limit 120). Roam applies `limit` in entity-id order, so a section with more than 60 members
+  for the board's sections (limit 60), in outline order, until the 120-rect budget is full, then its
+  Connections container (limit 120). When Top alone fills the 120 rects, Members is skipped and the
+  board is `full`: arrows between section members could not draw anyway. Roam applies `limit` in entity-id order, so a section with more than 60 members
   shows 60 of them. Sets `miniState: "full"`. A board with no section and no Connections container is
   `full` after Top.
 
@@ -240,10 +243,14 @@ use), kept attached, shown and hidden with `display`. Never re-parented.
   and the hover-out left sidebar (999). `contain: layout style paint`.
 - The insets are measured on show. While open, one `ResizeObserver` on the main column follows the right
   sidebar opening and window resizes; it is disconnected on hide.
-- Colours come from the board theme. The token rules in `src/extension.css` (light at `:27`, the five
-  dark signals at `:81`) gain a second selector for a neutral class `pxd-tokens`; the Atlas root carries
-  `pxd-atlas pxd-tokens`, and `previewTheme(doc, atlasRoot)` (`src/view/board-preview-canvas.js:51`)
-  then resolves light and dark like a board.
+- Colours come from the board theme. In `src/extension.css` the `.pxd-root` rule at `:27` holds custom
+  properties (`:28-58`) and box rules (`:60-77`: position, height, border, containment). The custom
+  properties move into their own rule with the selector `.pxd-root, .pxd-tokens`; the box rules stay
+  `.pxd-root` only. The dark rule (`:81`, five signals and the forced-dark class) and the
+  `@media (prefers-color-scheme: dark)` block (`:118-151`) gain the matching `.pxd-tokens` selectors.
+  The Atlas root carries `pxd-atlas pxd-tokens`, and `previewTheme(doc, atlasRoot)`
+  (`src/view/board-preview-canvas.js:51`) then resolves light and dark like a board. Board rendering
+  must not change, and the token rules stay in the core stylesheet in both builds.
 - Toolbar (DOM, about 10 nodes): title, search box, count, jump chips (Recent, Daily notes, Pages), Fit,
   New diagram, close.
 - One canvas, device pixel ratio aware, redrawn on demand inside one rAF; no rAF while nothing changes.
@@ -271,8 +278,8 @@ use), kept attached, shown and hidden with `display`. Never re-parented.
 |---|---|
 | Click a tile | Open the board in the main window, full screen |
 | Cmd/Ctrl-click or Shift-click a tile | Open in the right sidebar; the Atlas stays |
-| Alt-click a tile | Close the Atlas and go to the block in its page outline |
-| Click a page header | Close the Atlas and open that page |
+| Alt-click a tile | Leave the Atlas and go to the block in its page outline |
+| Click a page header | Leave the Atlas and open that page |
 | Click a year, month or namespace header | Zoom to that container |
 | Double-click empty space | Fit the whole map |
 | Right-click a tile | Menu: Open, Open in sidebar, Go to block, Move out to page (nested only), Convert to Plexus board (not v2 only), Copy block reference |
@@ -284,7 +291,8 @@ Typing or `/` focuses search. Arrows move the focus to the nearest tile in that 
 Shift+Enter opens in the sidebar. `0` or Home fits the map. `+` and `-` zoom. Esc: cancel a drag, else clear
 the search, else close. Listeners are attached on show (window, capture phase) and removed on hide; a key
 whose target is a text field outside the Atlas is left alone. While the Atlas is open over a full-screen
-board, that board's key handler stands down: `board-view.js`'s `onKey` (`:8292`) returns at once when an
+board, that board's key handlers stand down: `onKeyDown` in `src/view/board-view.js` (`:12473`, registered
+on the window at `:12895`) and the tag lens popover's key listener (`:8292`) return at once when an
 `isAtlasOpen()` option passed from start code is true.
 
 ### Search
@@ -310,8 +318,12 @@ The Atlas state is `{ pxdAtlas: token }`, `token` made once per page load. `mine
 1. **Load**: if `history.state?.pxdAtlas` is set (left by a reload), `history.replaceState(null, "",
    location.href)`. The Atlas never opens by itself.
 2. **Open the Atlas**: show; if not `mine()`, `history.pushState({ pxdAtlas: token }, "", location.href)`.
-3. **`popstate`**: `mine()` → show; otherwise hide, unless a cover is in flight (step 5). A state with
-   another load's token is cleared with `replaceState(null)`.
+3. **`popstate`** decides on the event's own state, `event.state?.pxdAtlas === token`:
+   - true → show, and cancel any cover in flight (Back pressed during a cover).
+   - false while a cover is in flight → nothing (this is `openBlock`'s own event).
+   - false and `mine()` still holds → close as in step 7. (Clicking the already-open page in Roam's
+     sidebar fires a `popstate` with a null event state and leaves `history.state` as it was.)
+   - otherwise → hide. A state carrying another load's token is cleared with `replaceState(null)`.
 4. **`hashchange`**: hide unless `mine()` or a cover is in flight. (Navigation from a sidebar link or a
    shortcut lands here and hides the Atlas.)
 5. **Click a tile**: a cover `{ uid, until: now + 1,500 ms }` starts; the camera zooms into the tile until
@@ -319,16 +331,28 @@ The Atlas state is `{ pxdAtlas: token }`, `token` made once per page load. `mine
    board opens full screen through the existing path; a one-shot `{ uid, expiresAt }` forces full screen
    for this open when Fullscreen on zoom is off, checked in both `mount()` and `claimAlive()`. The Atlas
    stays on top until that board reports its first paint (snapshot or live), then fades over 100 ms and
-   hides; at `until` it hides regardless. The camera from before the zoom is kept for the next show.
+   hides; at `until` it hides regardless. A tile that will not mount a Plexus board (`native`, `restored`,
+   or not v2 while `auto-enhance` is off) has no first paint to wait for: the Atlas hides when the zoom
+   ends. The camera from before the zoom is kept for the next show.
 6. **Back from that board**: `popstate` carries the Atlas state, so the Atlas shows again with the same
    camera and that tile focused.
 7. **Close** (Esc, close button, the sidebar entry again, the toolbar button again): `history.back()` when
    `mine()`, else hide.
 8. **The clicked tile is the board already on screen** (the Atlas was opened over it): no navigation;
    close as in step 7.
-9. **All diagrams button**: every board's toolbar gets a button before `.pxd-crumbs`
-   (`src/view/chrome.js:165`) that opens the Atlas (step 2) centred on that board. It is not a crumb:
-   crumb trails, pooled views and Esc on a board are unchanged.
+9. **Leaving for a page or a block** (page header, Alt-click, Go to block): when the target is the page
+   already underneath, close as in step 7 and then reveal the block; otherwise hide and navigate
+   (`openPage` on the current page fires no event, and `history.back()` followed by a navigation races).
+10. **Same-hash transitions are the Atlas's alone**: the existing `popstate` handler
+    (`src/feature.js:3835`) skips `onNavigate()` when the hash did not change and the event is an Atlas
+    open or close. Without this, closing the Atlas over a zoomed board the user had taken out of full
+    screen forces it back into full screen (`:3845`).
+11. **All diagrams button**: every board's toolbar gets a button as its first child, before
+    `.pxd-crumbs` (`src/view/chrome.js:165`), that opens the Atlas (step 2) centred on that board. It is
+    not a crumb: crumb trails, pooled views and Esc on a board are unchanged. The toolbar is visible in
+    full screen, inline and in the sidebar, also when a board has no nested trail. It needs a
+    `TIP_TEXT` entry (`src/view/tooltip-text.js`) and `order: -3` in the read pane
+    (`src/css/read-pane.css:970-988`, where `.pxd-crumbs` is `-2`).
 
 A board that is not v2 opens the same way: Roam zooms to the block and Plexus mounts or offers it as it
 does today.
@@ -383,12 +407,16 @@ Rules:
 
 ## 7. Sidebar entry
 
-`src/view/atlas-tab.js` (start code). `<div class="log-button pxd-atlas-nav" role="button" tabindex="0">`
+`src/view/atlas-tab.js` (start code). `<div class="log-button pxd-nav-diagrams" role="button" tabindex="0">`
 with the Plexus glyph and the text **Plexus Diagrams**, inserted as the next sibling of
 `.rm-left-sidebar__all-pages` inside `.roam-sidebar-content` (fallbacks in order: after
 `.rm-left-sidebar__graph-overview`, after `.rm-left-sidebar__daily-notes`, before
 `.starred-pages-wrapper`). Live AI inserts after Daily Notes, so the two do not collide. Measured: the
 node gets the built-in geometry (230 by 34 px) and Roam attaches no click behaviour to it.
+
+The class must not contain `pxd-atlas`: the CSS splitter (`scripts/pieces.mjs:334`) keeps every rule of a
+class prefix that start code spells in the core stylesheet, which would pull all of `atlas.css` out of
+the lazy piece. The entry's few rules live in core CSS.
 
 Roam keeps `.roam-sidebar-content` mounted through collapse, reopen and navigation (0 `childList`
 mutations measured), so there is no observer: the entry is inserted at load (short retry while the sidebar
@@ -446,20 +474,23 @@ injected).
 | Unit | Files | Starts |
 |---|---|---|
 | A. Data | `src/model/atlas-index.js`, `src/model/atlas-actions.js`, `src/model/convert-all.js`, `boardPreview` fixes in `src/model/board.js`, additions to `src/host/roam.js` (`listDiagramBlocks`, `pullDiagramRows`, `scanDiagramUids`, `pullBoardTop`, `pullBoardMembers`), the `auto-enhance` default with its tests and README lines, `test/fixtures/fake-roam.js`, tests | Now |
-| B. View | `src/model/atlas-layout.js`, `src/view/atlas-view.js` (and helpers `src/view/atlas-*.js`), `drawBoardPreview` in `src/view/board-preview-canvas.js`, `src/css/atlas.css`, the `pxd-tokens` selector in `src/extension.css`, tests | Now |
-| C. Shell | `src/view/atlas-tab.js`; wiring in `src/feature.js` (controller made on first prewarm, hover or open; `known()`; touch and recent hooks; history; cover; forced full screen; path cache and crumb refresh after moves; New diagram); the All diagrams button in `src/view/chrome.js`; the `isAtlasOpen` stand-down in `src/view/board-view.js`; commands; the convert-all dialog and runner; the `atlas-tab` setting and speed flags; a lazy piece `atlas` in `scripts/pieces.mjs`; README, CHANGELOG; perf budgets (`tools/live/perf-budgets.json`, `tools/live/perf-budgets.mjs:55` knows the `atlas` key); a live stress scenario | After A and B merge |
+| B. View | `src/model/atlas-layout.js`, `src/view/atlas-view.js` (and helpers `src/view/atlas-*.js`), `drawBoardPreview` in `src/view/board-preview-canvas.js`, `src/css/atlas.css`, the `pxd-tokens` token rules in `src/extension.css` (section 5), tests | Now |
+| C. Shell | `src/view/atlas-tab.js`; wiring in `src/feature.js` (controller made on first prewarm, hover or open; `known()`; touch and recent hooks; history; cover; forced full screen; path cache and crumb refresh after moves; New diagram); the All diagrams button in `src/view/chrome.js` with its `src/view/tooltip-text.js` entry and `src/css/read-pane.css` order; the `isAtlasOpen` stand-down in `src/view/board-view.js`; commands; the convert-all dialog and runner; the `atlas-tab` setting and speed flags; a lazy piece `atlas` in `scripts/pieces.mjs`; README, CHANGELOG; perf budgets (`tools/live/perf-budgets.json`, `tools/live/perf-budgets.mjs:55` knows the `atlas` key); a live stress scenario | After A and B merge |
 
 Existing tests that change with Unit C: the six that assert two palette entries
 (`test/public-wire-210.test.js:96`, `test/pdfh-7-switch.test.js:230`, `test/pdfh-pane.test.js:485`,
 `test/region-wire-294.test.js:116`, `test/feature.test.js:512`, `test/extension.test.js:241`) and
 `README.md:57`; `test/fast-9-flags.test.js:25-116` (the flag list); `test/extension.test.js:56-67` (the
-setting ids).
+setting ids); `test/view.test.js:1568` (crumbs are no longer the toolbar's first child) and
+`test/tooltip-23.test.js:58-89` (every toolbar button has a tooltip entry).
 
 Only the tab, the recent list and the wiring are start code; index, layout, view, actions and convert-all
 live in the lazy piece (static imports only, `scripts/pieces.mjs`). In the Depot bundle a deferred
 factory runs at once (`src/host/depot/piece-loader.js:12`), so start code builds the Atlas controller
-itself on first use, never at load. Core JavaScript does not spell `.pxd-atlas` (the CSS splitter keys on
-class names), and nothing here may need `eval`.
+itself on first use, never at load. Start code does not contain the string `pxd-atlas` anywhere (the CSS
+splitter tests `code.includes`), a build test asserts that `atlas.css` rules are absent from the core
+stylesheet of the Pages build and that the token rules are present in it, and nothing here may need
+`eval`.
 
 ```js
 // Unit A — host (src/host/roam.js)
@@ -467,7 +498,7 @@ host.listDiagramBlocks(): Row[]                 // Read 1, raw pulled rows
 host.pullDiagramRows(uids): Row[]               // same row pattern for known() and scanned uids
 host.scanDiagramUids(): Promise<string[]>       // backend scan; resolves [] on an encrypted graph
 host.pullBoardTop(uid): PulledBoard | null
-host.pullBoardMembers(uids): PulledBlock[]      // at most 6 uids
+host.pullBoardMembers(uids, { limit }): PulledBlock[]   // at most 6 uids; limit 60 by default, 120 for Connections
 
 // Unit A — index
 createAtlasIndex({ host, known, timers, flags, now }) → {

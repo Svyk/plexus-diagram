@@ -283,3 +283,26 @@ test("a write that throws part-way: every completed step is put back, newest fir
   assert.equal(JSON.stringify(index.get("brdNest01")), entryBefore, "index untouched");
   assert.deepEqual(touched, []);
 });
+
+test("D4: a move onto an empty not-yet-Plexus target and its Undo leave the target's entry and tile menu as before", async () => {
+  const { tileMenuItems } = await import("../src/view/atlas-view.js");
+  const { fake, index, actions } = await setup({ minis: true });
+  const labels = (uid) => tileMenuItems(index.get(uid)).map(([label]) => label);
+  const before = { kind: index.get("brdEmpty1").kind, restored: index.get("brdEmpty1").restored };
+  const menuBefore = labels("brdEmpty1");
+  assert.equal(before.kind, "empty");
+  assert.ok(menuBefore.includes("Convert to Plexus board"));
+  const res = await actions.move("brdNest01", { type: "board", uid: "brdEmpty1" });
+  assert.equal(res.ok, true);
+  assert.equal(index.get("brdEmpty1").kind, "plexus", "stamped: the entry follows at once");
+  assert.ok(!labels("brdEmpty1").includes("Convert to Plexus board"));
+  await res.undo();
+  assert.equal(fake.props("brdEmpty1").plexus, undefined);
+  assert.deepEqual({ kind: index.get("brdEmpty1").kind, restored: index.get("brdEmpty1").restored }, before);
+  assert.deepEqual(labels("brdEmpty1"), menuBefore);
+  // The re-read the Undo asked for (touch) agrees.
+  index.ensureMinis(["brdEmpty1"]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(index.get("brdEmpty1").kind, "empty");
+  assert.deepEqual(labels("brdEmpty1"), menuBefore);
+});

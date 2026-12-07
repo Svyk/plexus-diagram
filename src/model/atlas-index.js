@@ -797,6 +797,18 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       publish(nextList);
       emit({ membership: true, minis: [] });
     },
+    // A move stamped a target (kind "plexus"), or its Undo took the stamp off: the entry's kind and restored follow at
+    // once, so the tile menu is right before any later refresh. Only kind and restored are patched.
+    applyKind(uid, fields = {}) {
+      const e = byUid.get(uid);
+      if (!e || !isObject(fields)) return;
+      const patch = {};
+      if (typeof fields.kind === "string" && fields.kind !== e.kind) patch.kind = fields.kind;
+      if (typeof fields.restored === "boolean" && fields.restored !== e.restored) patch.restored = fields.restored;
+      if (!Object.keys(patch).length) return;
+      replaceEntry(uid, patch);
+      emit({ membership: true, minis: [] });
+    },
     // Test and debug view of the work still queued.
     pendingReads: () => batches.reduce((n, b) => n + b.length, 0),
     dispose() {

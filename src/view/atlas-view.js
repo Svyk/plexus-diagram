@@ -39,6 +39,15 @@ const isTextField = (t) => {
 const ease = (t) => 1 - (1 - t) ** 3;
 const lerp = (a, b, t) => a + (b - a) * t;
 
+// The tile menu for an entry: [label, action id] in order.
+export function tileMenuItems(e) {
+  const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
+  if (e?.parent) items.push(["Move out to page", "out"]);
+  if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", "convert"]);
+  items.push(["Copy block reference", "copyref"]);
+  return items;
+}
+
 export function createAtlasView({
   doc = globalThis.document,
   win = globalThis.window,
@@ -712,15 +721,15 @@ export function createAtlasView({
   }
   const openMenu = (n, p) => {
     closeMenu();
-    const e = entryOf(n.uid);
-    const items = [
-      ["Open", () => openTile(n.uid)],
-      ["Open in sidebar", () => onOpenSidebar(n.uid)],
-      ["Go to block", () => onGoTo(n.uid)],
-    ];
-    if (e?.parent) items.push(["Move out to page", () => doMove(n.uid, { type: "out" })]);
-    if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", () => onConvert(n.uid)]);
-    items.push(["Copy block reference", () => onCopyRef(n.uid)]);
+    const runs = {
+      open: () => openTile(n.uid),
+      sidebar: () => onOpenSidebar(n.uid),
+      goto: () => onGoTo(n.uid),
+      out: () => doMove(n.uid, { type: "out" }),
+      convert: () => onConvert(n.uid),
+      copyref: () => onCopyRef(n.uid),
+    };
+    const items = tileMenuItems(entryOf(n.uid)).map(([label, id]) => [label, runs[id]]);
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);

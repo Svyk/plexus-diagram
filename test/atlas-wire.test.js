@@ -1173,3 +1173,13 @@ test("Fix R3 live L1 (N5): the feature's rename path (the crumb and its Undo) pa
   const fn = src.slice(src.indexOf("function renamedBoard(uid, title) {"), src.indexOf("function refreshCrumbsAfterMove()"));
   assert.match(fn, /atlasShell\?\.applyTitle\?\.\(uid, title\)/);
 });
+
+test("Fix R4 note 2: an untitled board's rename reaches the Atlas as \"\" while its crumbs read Untitled board", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const fn = src.slice(src.indexOf("function renamedBoard(uid, title) {"), src.indexOf("function refreshCrumbsAfterMove()"));
+  assert.doesNotMatch(fn, /if \(!uid \|\| !title\) return;/, "an empty title is not dropped");
+  assert.match(fn, /const crumbTitle = title \|\| UNTITLED_BOARD;/);
+  assert.match(fn, /c\.title = crumbTitle/);
+  assert.match(fn, /atlasShell\?\.applyTitle\?\.\(uid, title\)/);
+});
+

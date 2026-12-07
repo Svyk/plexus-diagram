@@ -4155,12 +4155,14 @@ export async function installPlexusDiagram({
 
   // N5: a board renamed from its crumb. Every trail that holds it (mounted boards and their Back and Forward entries)
   // takes the new name, so a later crumb or Back shows it; the Atlas index reads membership again on its next refresh.
+  // Fix R4: title "" is an untitled board: its crumbs read "Untitled board", its Atlas entry keeps "".
   function renamedBoard(uid, title) {
-    if (!uid || !title) return;
+    if (!uid || typeof title !== "string") return;
+    const crumbTitle = title || UNTITLED_BOARD;
     pathCache.clear();
     const fix = (list) => {
       let hit = false;
-      for (const c of list || []) if (c?.uid === uid && c.title !== title) { c.title = title; hit = true; }
+      for (const c of list || []) if (c?.uid === uid && c.title !== crumbTitle) { c.title = crumbTitle; hit = true; }
       return hit;
     };
     for (const rec of mounts.values()) {

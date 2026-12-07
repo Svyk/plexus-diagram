@@ -13422,7 +13422,8 @@ function buildBoardView(onFail, {
         current.title = title;
         chrome.toolbar.setCrumbs(crumbList);
         // An Undo of a crumb rename, or an edit in Roam: the feature's trail, history and other boards follow.
-        try { onRenamedBoard?.(session.uid, title); } catch { /* the trail keeps the old name */ }
+        // Fix R4: an untitled board passes "" (the Atlas then names it by its first card, dimmed).
+        try { onRenamedBoard?.(session.uid, b.title || ""); } catch { /* the trail keeps the old name */ }
       }
     }
     if (structural || !d) dirty.structural = true;

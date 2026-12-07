@@ -564,3 +564,47 @@ test("Fix R3 live L1: when Roam saves the typed text itself on the blur, Plexus 
     f.restore();
   }
 });
+
+for (const [name, plexus, byGrip] of [
+  ["a fixed-height block-ref card", { ":h": 300, ":fixedH": true }, false],
+  ["Fit height mid-edit (a bottom-grip double-click, exit with fit: false)", { ":h": 300, ":fixedH": false }, true],
+]) {
+  test(`Fix R4 note 1: ${name} mounts its rest body again once the written ref text lands`, async () => {
+    let landed = false;
+    let release = null;
+    const late = new Promise((r) => { release = r; });
+    const readsAfter = [];
+    const f = mount({
+      cards: [{ uid: "cardBR003", string: "((targ00003))", plexus }],
+      host: {
+        ...noteHost(),
+        blockString: (u) => {
+          if (landed) readsAfter.push(u);
+          return u === "targ00003" ? (landed ? "One\ntwo\nthree" : "One") : null;
+        },
+        updateString: () => late.then(() => { landed = true; }),
+      },
+    });
+    try {
+      await show(f);
+      const card = f.view.root.querySelector("[data-uid=cardBR003]");
+      f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+      await settleEdit(f.stub);
+      const ta = card.querySelector(".pxd-item__editor textarea");
+      ta.value = "One\ntwo\nthree";
+      f.stub.dispatch(ta, "input", {});
+      if (byGrip) f.stub.dispatch(card.querySelector(".pxd-grip--bottom"), "dblclick", { clientX: 100, clientY: 300 });
+      else f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
+      await settleEdit(f.stub);
+      assert.equal(card.classList.contains("pxd-item--editing"), false, "the edit closed");
+      await afterRecheck(f.stub);
+      release();
+      await settleEdit(f.stub);
+      await settleEdit(f.stub);
+      assert.ok(readsAfter.includes("targ00003"), "the rest body was mounted again from the written text");
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  });
+}

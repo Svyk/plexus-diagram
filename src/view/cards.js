@@ -8762,12 +8762,11 @@ export function createItemRenderer({
     // layout only, a second the text. Fix R3: the card is measured only once that text is in, so a block-ref or child
     // edit shows its new text; and only when the card is still there, not fixed, and not being edited again.
     if (flush.promise) await flush.promise;
-    if (!fitPlan || disposed || editing?.uid === uid || reopening.has(uid) || shells.get(uid) !== rec) return;
-    const cur = lastBoard?.items.get(uid) || fitPlan.live;
-    if (!cur || cur.fixedH) return;
+    if (disposed || editing?.uid === uid || reopening.has(uid) || shells.get(uid) !== rec) return;
+    const cur = lastBoard?.items.get(uid) || fitPlan?.live;
     // A written block other than the card's own string (a ref target, a child row) shows only after the rest body
-    // mounts again.
-    if (flush.promise && (flush.uids || []).some((u) => u !== uid)) {
+    // mounts again. Fix R4: on every exit that wrote one, fixed-height cards and Fit height mid-edit included.
+    if (!silent && cur && flush.promise && (flush.uids || []).some((u) => u !== uid)) {
       const shown = flush.rootString != null && e.targetUid === uid && !e.focusUid ? { ...cur, string: flush.rootString } : cur;
       rec.contentKey = null;
       mountContent(rec, shown);
@@ -8775,6 +8774,7 @@ export function createItemRenderer({
       mounted.set(uid, now());
       renderBadges(rec);
     }
+    if (!fitPlan || !cur || cur.fixedH) return;
     // The card's rest body as it shows now (task chips and badges included), the same read as Fit height.
     const measured = shrinkMeasurable(cur, rec) ? measureContent(uid) : null;
     const restH = Number.isFinite(measured) && measured > 0 ? measured : 0;

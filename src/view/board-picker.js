@@ -79,6 +79,15 @@ export function openAddToBoard({ doc = globalThis.document, listBoards, onPick }
     close();
   });
   on(filter, "input", () => render());
+  // Fix R4: a press on the title, the list padding or a row keeps the caret in the filter (rows still click), and
+  // Escape closes the picker from the window capture phase wherever focus is, before a board or the Atlas behind it.
+  on(box, "mousedown", (event) => { if (event.target !== filter) event.preventDefault?.(); });
+  on(doc.defaultView || doc, "keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    close();
+  }, true);
   on(filter, "keydown", (event) => {
     event.stopPropagation?.();
     if (event.key !== "Escape") return;
@@ -213,6 +222,15 @@ export function openPagePicker({
     if (timer) clearTimeout(timer);
     timer = setTimeout(run, debounceMs);
   });
+  // Fix R4: a press on the title, the list padding or a row keeps the caret in the filter (rows still click), and
+  // Escape closes the picker from the window capture phase wherever focus is, before a board or the Atlas behind it.
+  on(box, "mousedown", (event) => { if (event.target !== filter) event.preventDefault?.(); });
+  on(doc.defaultView || doc, "keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    close();
+  }, true);
   on(filter, "keydown", (event) => {
     event.stopPropagation?.();
     if (event.key === "Escape") { event.preventDefault?.(); close(); return; }

@@ -32,6 +32,10 @@ const SURFACES = {
   "view/shortcut-sheet.js": "modal",
   "view/halo-pop.js": "float",
   "view/region-outline.js": "float",
+  // Fix R4: body-mounted menus and popovers.
+  "view/page-chips.js": "modal",
+  "feature.js": "modal",
+  "cardchips.js": "float",
 };
 // Dialog roles that are not floating surfaces, and why.
 const NOT_FLOATING = {
@@ -49,7 +53,20 @@ const NOT_FLOATING = {
   "relchips.js": "a hover preview on a Roam page: never takes focus",
   "view/pdf-pages-dialog.js": "a .pxd-view-dialog appended inside the board root (its own branch)",
   "view/contexts-drawer.js": "inside a block card in the board root",
+  // Fix R4: menus, listboxes and body-mounted nodes that are not floating surfaces.
+  "view/menu.js": "the board's context menu, inside the board root (the board's own key branch)",
+  "view/edge-endpoints.js": "the arrow end block picker, inside the board root",
+  "view/ask-composer.js": "inside the Ask AI surface, which is marked",
+  "view/panel.js": "the Add panel's sort menu, inside the board root",
+  "view/read-drawer.js": "the reading pane's highlight list, inside the board root",
+  "view/read-pane.js": "the reading pane, inside the board root",
+  "view/parse-view.js": "Parse Lab popovers, inside the parse view's own root",
+  "view/hit-shield.js": "a transparent pointer shield: never takes focus or keys",
+  "view/clipboard-io.js": "a hidden textarea for one copy, removed at once",
+  "view/region-open.js": "a hover popover of a region link with no focusable content",
 };
+// Fix R4: menus taken from the body by a board (the links menus) are marked where they are made.
+const BOARD_POPUPS = [["view/board-view.js", "pxd-linksmenu", 2]];
 
 test("Fix R3: no surface sets aria-modal by hand: modal ones go through markFloat({ modal: true })", () => {
   const hand = ALL.filter((f) => f.path !== "view/float-surface.js" && /setAttribute\(\s*["']aria-modal["']/.test(f.src)).map((f) => f.path);
@@ -66,7 +83,10 @@ test("Fix R3: every floating surface calls markFloat, modal where it blocks what
 });
 
 test("Fix R3: every file that makes a dialog is either a marked surface or listed with its reason", () => {
-  const dialogs = ALL.filter((f) => /setAttribute\(\s*["']role["']\s*,\s*["']dialog["']\s*\)/.test(f.src)).map((f) => f.path);
+  // Fix R4: a menu or a listbox, and any node mounted on the document body, count as well.
+  const ROLE = /setAttribute\(\s*["']role["']\s*,\s*["'](?:dialog|menu|listbox)["']\s*\)/;
+  const BODY = /(?:doc|document)\.body\??\.(?:append|appendChild|prepend)\(|,\s*(?:doc|document)\.body\s*\)|\(\s*(?:doc|document)\.body\s*\|\|[^)]*\)\??\.(?:append|appendChild)\(/;
+  const dialogs = ALL.filter((f) => f.path !== "extension.js" && (ROLE.test(f.src) || BODY.test(f.src))).map((f) => f.path);
   const unknown = dialogs.filter((p) => !SURFACES[p] && !NOT_FLOATING[p]);
   assert.deepEqual(unknown, [], "a new dialog: call markFloat, or list it in NOT_FLOATING with the reason");
   for (const path of Object.keys(NOT_FLOATING)) assert.ok(ALL.some((f) => f.path === path), `${path} still exists`);
@@ -95,5 +115,38 @@ test("Fix R3: floatOwnsKeys: a surface outside the root by target or focus; a mo
     assert.equal(floatOwnsKeys(root, doc.body, button), false, "aimed elsewhere: the root knows its own overlay");
     assert.equal(floatOwnsKeys(root, plain, plain), false);
     assert.equal(modal.getAttribute("aria-modal"), "true");
+  } finally { restore(); }
+});
+
+test("Fix R4: the board's body-mounted menus are marked where they are made", () => {
+  for (const [path, cls, n] of BOARD_POPUPS) {
+    const src = ALL.find((f) => f.path === path).src;
+    const marked = src.split(`"${cls} pxd-root"`).slice(1).filter((chunk) => /^[^\n]*\n\s*markFloat\(menu\)/.test(chunk));
+    assert.equal(marked.length, n, `${cls} is marked at each place it is made`);
+  }
+});
+
+test("Fix R4: an open modal surface outside the root owns the keys even when focus fell to the body", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const card = doc.createElement("div");
+    root.append(card);
+    assert.equal(floatOwnsKeys(root, doc.body, doc.body), false, "nothing open");
+    const loose = markFloat(doc.createElement("div"));
+    doc.body.append(loose);
+    assert.equal(floatOwnsKeys(root, doc.body, doc.body), false, "a non-modal surface without focus leaves the keys");
+    const modal = markFloat(doc.createElement("div"), { modal: true });
+    doc.body.append(modal);
+    assert.equal(floatOwnsKeys(root, doc.body, doc.body), true);
+    assert.equal(floatOwnsKeys(root, card, card), true, "even a key aimed at a card behind it");
+    modal.remove();
+    assert.equal(floatOwnsKeys(root, doc.body, doc.body), false, "closed: the board has its keys back");
+    const inside = markFloat(doc.createElement("div"), { modal: true });
+    root.append(inside);
+    assert.equal(floatOwnsKeys(root, doc.body, doc.body), false, "a modal one inside the root is the root's own overlay");
   } finally { restore(); }
 });

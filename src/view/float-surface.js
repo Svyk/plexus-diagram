@@ -23,7 +23,14 @@ export function floatOwnsKeys(root, target, active) {
   const t = surfaceOf(target);
   if (t && (!root?.contains?.(t) || t.getAttribute?.("aria-modal") === "true")) return true;
   const a = surfaceOf(active);
-  return Boolean(a && !root?.contains?.(a));
+  if (a && !root?.contains?.(a)) return true;
+  // Fix R4: an open modal surface outside the root owns the keys wherever focus went (a press on its title or list
+  // padding leaves focus on the body).
+  const doc = root?.ownerDocument || target?.ownerDocument || active?.ownerDocument || globalThis.document;
+  for (const m of doc?.querySelectorAll?.('[aria-modal="true"]') || []) {
+    if (m.hasAttribute?.(FLOAT_ATTR) && m.isConnected !== false && !root?.contains?.(m)) return true;
+  }
+  return false;
 }
 
 // True when any of the nodes (the key's target, the focused element) sits inside a floating surface.

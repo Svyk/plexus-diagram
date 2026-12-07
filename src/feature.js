@@ -116,6 +116,7 @@ import { highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
+import { markFloat } from "./view/float-surface.js";
 
 // Roam reports `extension.version` as "DEV" for URL / local developer installs,
 // so the toolbar badge is stamped from package.json first.
@@ -4365,6 +4366,8 @@ export async function installPlexusDiagram({
     closeCommandSheet();
     const sheet = doc.createElement("div");
     sheet.className = "pxd-commands";
+    // Fix R4: modal (its backdrop covers the page): a board or the Atlas behind it leaves every key alone.
+    markFloat(sheet, { modal: true });
     const back = doc.createElement("button");
     back.type = "button";
     back.className = "pxd-commands-back";
@@ -4396,9 +4399,11 @@ export async function installPlexusDiagram({
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault?.();
+      event.stopPropagation?.();
       closeCommandSheet();
     };
-    if (typeof doc.addEventListener === "function") doc.addEventListener("keydown", onKey);
+    const keyTarget = doc.defaultView || doc;
+    if (typeof keyTarget.addEventListener === "function") keyTarget.addEventListener("keydown", onKey, true);
     back.onclick = (event) => {
       event?.preventDefault?.();
       event?.stopPropagation?.();
@@ -4408,7 +4413,7 @@ export async function installPlexusDiagram({
     closeCommandSheet = () => {
       if (closed) return;
       closed = true;
-      if (typeof doc.removeEventListener === "function") doc.removeEventListener("keydown", onKey);
+      if (typeof keyTarget.removeEventListener === "function") keyTarget.removeEventListener("keydown", onKey, true);
       sheet.remove();
       closeCommandSheet = () => {};
     };

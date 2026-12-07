@@ -60,7 +60,7 @@ import { dropNamespace } from "../model/namespace.js";
 import { isBareTask, isTaskAttr, isTaskString, setTaskAttrNames, taskMeta, taskState } from "../model/tasks.js";
 import { createBt } from "../host/bt.js";
 import { createTaskPopover } from "./task-popover.js";
-import { floatOwnsKeys, inFloat } from "./float-surface.js";
+import { floatOwnsKeys, inFloat, markFloat } from "./float-surface.js";
 import { createTaskCompleter } from "./task-complete.js";
 import { placeNearAnchor } from "./avoid.js";
 import { neighborLayout } from "../model/neighbors.js";
@@ -5897,6 +5897,7 @@ function buildBoardView(onFail, {
     closeLinksMenu();
     const menu = doc.createElement("div");
     menu.className = root.classList.contains("pxd-root--dark") ? "pxd-linksmenu pxd-root pxd-root--dark" : "pxd-linksmenu pxd-root";
+    markFloat(menu);
     menu.style.position = "fixed";
     const box = line?.getBoundingClientRect?.() || { left: 8, bottom: 40 };
     menu.style.left = `${box.left || 8}px`;
@@ -6073,6 +6074,7 @@ function buildBoardView(onFail, {
     closeLinksMenu();
     const menu = doc.createElement("div");
     menu.className = root.classList.contains("pxd-root--dark") ? "pxd-linksmenu pxd-root pxd-root--dark" : "pxd-linksmenu pxd-root";
+    markFloat(menu);
     menu.style.position = "fixed";
     const box = anchor?.getBoundingClientRect?.() || { left: 8, bottom: 40 };
     menu.style.left = `${box.left || 8}px`;
@@ -12869,6 +12871,14 @@ function buildBoardView(onFail, {
     // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
     // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
     // runs, so the board behind it does not change.
+    // Fix R4: the links menu is a floating surface on the body; Escape with focus on its rows closes it here.
+    if (event.key === "Escape" && linksMenu && (linksMenu.contains?.(event.target) || linksMenu.contains?.(doc.activeElement))) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLinksMenu();
+      noteOverlayClosed();
+      return;
+    }
     if (floatOwnsKeys(root, event.target, doc.activeElement)) return;
     // Fix R3: an arrow label edited in place (E4) and the crumb's name field (N5) own their keys before any step of the
     // board's Escape ladder below (a focused child, a live reader, a popover): their own handlers commit or cancel.

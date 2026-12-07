@@ -3,6 +3,7 @@
 
 import { placePopover, SCAN_CAP, uidFromElementId } from "./relchips.js";
 import { cancelPrefetch, schedulePrefetch } from "./prefetch.js";
+import { markFloat } from "./view/float-surface.js";
 
 const SKIP = ".pxd-root, .rm-pdf-container, .rm-search-results, .rm-search";
 const OPT_OUT = "plexus-no-chips";
@@ -101,11 +102,20 @@ export function createCardChips({
     placeFrame = raf(run);
   };
 
+  // Fix R4: Escape with focus on the popover's buttons closes it, before a board or the Atlas behind it hears the key.
+  const onPopKey = (event) => {
+    if (event.key !== "Escape" || !pop) return;
+    if (!pop.contains?.(event.target) && !pop.contains?.(doc.activeElement)) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    closePop();
+  };
   const closePop = () => {
     if (timer) view().clearTimeout?.(timer);
     timer = null;
     if (closeTimer) view().clearTimeout?.(closeTimer);
     closeTimer = null;
+    if (pop) view().removeEventListener?.("keydown", onPopKey, true);
     pop?.remove();
     pop = null;
   };
@@ -118,6 +128,7 @@ export function createCardChips({
     try { preview = onPreview?.({ boardUid, cardUid }) || null; } catch { preview = null; }
     const el = doc.createElement("div");
     el.className = "pxd-cardpop pxd-root";
+    markFloat(el);
     el.style.position = "fixed";
     el.style.width = "320px";
     const title = doc.createElement("div");
@@ -158,6 +169,7 @@ export function createCardChips({
     el.style.left = `${placed.left}px`;
     el.style.top = `${placed.top}px`;
     pop = el;
+    view().addEventListener?.("keydown", onPopKey, true);
   };
 
   const onPointerDown = (event) => {

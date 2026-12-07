@@ -1028,6 +1028,28 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
   });
 });
 
+test("Fix R4: the command sheet is a modal floating surface and hears Escape in the window capture phase", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    t.doc.defaultView = t.env.win;
+    await t.commands.palette.get("Plexus: Commands…").callback({});
+    const sheet = t.doc.querySelector(".pxd-commands");
+    assert.equal(sheet.attrs.get("aria-modal"), "true", "boards and the Atlas behind it leave its keys");
+    assert.equal(sheet.hasAttribute("data-pxd-float"), true, "a Plexus floating surface");
+    assert.equal(t.doc.listeners.get("keydown")?.size || 0, 0, "not on the document's bubble phase");
+    const keys = t.listeners.get("keydown");
+    assert.equal(keys.size, 1, "on the window");
+    let stopped = false;
+    [...keys][0]({ key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+    assert.equal(stopped, true, "nothing behind it hears that Escape");
+    assert.equal(t.doc.querySelector(".pxd-commands"), null);
+    assert.equal(keys.size, 0);
+  } finally {
+    t.restore();
+  }
+});
+
 test("PF-1: Escape and the backdrop close the sheet, and unload drops it", async () => {
   const t = setup();
   try {

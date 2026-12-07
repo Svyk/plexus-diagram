@@ -223,3 +223,26 @@ test("pacer takes run in call order", async () => {
   assert.deepEqual(done, [1, 2, 3]);
   assert.equal(c.now(), 31000);
 });
+
+// ---- A1: a failed write is never reported as converted ----
+
+test("A1: enhance reports write-failed on every path when its write fails, and enhanced when it does not", async () => {
+  for (const [name, virtual, kind] of [["nativeNested", false, "native"], ["kept", false, "kept"], ["empty", true, "virtual"]]) {
+    for (const fail of [true, false]) {
+      resetSessions();
+      const fake = createFakeRoam();
+      const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+      FIXTURES[name](fake);
+      const session = acquireSession("b1", { host, settings: null, linkDelay: 0, ...(virtual ? { virtual: true } : {}) });
+      if (fail) fake.failNext = 1000;
+      const res = await session.enhance();
+      fake.failNext = 0;
+      session.release();
+      if (fail) assert.deepEqual(res, { enhanced: false, reason: "write-failed" }, `${name}: failed write`);
+      else {
+        assert.equal(res.enhanced, true, `${name}: clean`);
+        assert.equal(res.kind, kind);
+      }
+    }
+  }
+});

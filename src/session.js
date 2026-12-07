@@ -5559,14 +5559,17 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     async enhance() {
       if (!board) return { enhanced: false, reason: "no-board" };
+      // txn() reports a failed write through handleFailure and resolves: the sync state is the only sign of it.
       if (board.virtual) {
         await txn((t) => { t.props(uid, withBoardMarker(rawPlexus(uid), true)); });
+        if (syncState === "failed") return { enhanced: false, reason: "write-failed" };
         return { enhanced: true, kind: "virtual", counts: null };
       }
       if (board.enhanced) return { enhanced: false, reason: "already" };
       // Restore leaves the edited item props in place. Importing again would overwrite that layout and duplicate connections.
       if (hasStoredLayout()) {
         await txn((t) => { t.props(uid, withBoardMarker(rawPlexus(uid), true)); });
+        if (syncState === "failed") return { enhanced: false, reason: "write-failed" };
         return { enhanced: true, kind: "kept", counts: null };
       }
       let source = readV06Entry(host, uid);

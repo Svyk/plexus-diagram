@@ -5586,8 +5586,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       try {
         counts = await queue.run(() => grouped(async () => {
           ledger.clear();
+          // A failed import undoes its own writes and throws. A fold that fails after it leaves an enhanced board
+          // with its outline open: that is not a failed import.
           const done = await executeImport(plan, host, board);
-          if (collapse) await host.setOpen(uid, false);
+          if (collapse) {
+            try { await host.setOpen(uid, false); } catch (err) { console.warn("[plexus session] fold after enhance failed", err); }
+          }
           return done;
         }));
       } catch (err) {

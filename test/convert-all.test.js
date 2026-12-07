@@ -246,3 +246,133 @@ test("A1: enhance reports write-failed on every path when its write fails, and e
     }
   }
 });
+
+// ---- A2: a failed import puts every block back ----
+
+function a2Native(fake) {
+  fake.seedBoard({
+    uid: "b1",
+    props: { "rf-diagram": { keep: 1 } },
+    children: [
+      { uid: "a", string: "[[A]]", props: { plexus: { color: "teal" } } }, { uid: "b", string: "[[B]]", props: { other: { n: 1 } } },
+      { uid: "g", string: "Group" }, { uid: "g2", string: "Inner group" }, { uid: "in", string: "[[Inner]]" },
+      { uid: "deep", string: "deep card" }, { uid: "c", string: "loose in a new frame" }, { uid: "tail", string: "plain tail" },
+    ],
+    diagram: {
+      nodes: [
+        node(1, "a", 0, 0), node(2, "b", 300, 100), group(3, "g", 0, 300), group(5, "g2", 20, 40, 3),
+        node(4, "in", 20, 40, { parentId: 3 }), node(6, "deep", 10, 10, { parentId: 5 }),
+        group(7, undefined, 900, 0), node(8, "c", 920, 20, { parentId: 7 }),
+      ],
+      edges: [{ source: 1, target: 2, data: { label: "leads to" } }, { source: 1, target: 4, data: {} }, { source: 8, target: 2, data: {} }],
+    },
+  });
+}
+
+const A2_CASES = { native: a2Native, v06: FIXTURES.v06 };
+
+function treeSnapshot(fake, roots) {
+  const out = {};
+  const walk = (uid) => {
+    const b = fake.block(uid);
+    if (!b) return;
+    out[uid] = { parent: b.parent ?? null, order: b.order, string: b.string, props: b.props ?? null, open: b.open, children: b.children.slice() };
+    for (const kid of b.children) walk(kid);
+  };
+  for (const r of roots) walk(r);
+  return out;
+}
+
+const WRITE_METHODS = new Set(["createBlock", "updateProps", "moveBlock", "setOpen", "deleteBlock", "updateString"]);
+// The real host, with its k-th write after arm() refused. Every write and every created uid is recorded.
+function refusingHost(host, k) {
+  const state = { armed: false, n: 0, created: [] };
+  const proxy = new Proxy(host, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop);
+      if (typeof v !== "function") return v;
+      if (!WRITE_METHODS.has(prop)) return v.bind(target);
+      return async (...args) => {
+        if (state.armed) {
+          state.n += 1;
+          if (state.n === k) throw new Error(`write ${k} refused`);
+        }
+        const out = await v.apply(target, args);
+        if (state.armed && prop === "createBlock") state.created.push(args[0]?.uid || out);
+        return out;
+      };
+    },
+  });
+  return { host: proxy, state };
+}
+
+async function a2Run(name, k) {
+  const fake = createFakeRoam();
+  const real = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  A2_CASES[name](fake);
+  const roots = ["b1", ...(fake.has("entry1") ? ["entry1"] : [])];
+  const before = treeSnapshot(fake, roots);
+  const vpBefore = real.viewports.get("b1");
+  const { host, state } = refusingHost(real, k);
+  resetSessions();
+  const session = acquireSession("b1", { host, settings: null, linkDelay: 0 });
+  state.armed = true;
+  const res = await session.enhance();
+  state.armed = false;
+  session.release();
+  return { fake, real, roots, before, vpBefore, res, state };
+}
+
+test("A2: a failed import undoes every write it made, for every write that can fail, and a retry imports in full", async () => {
+  const error = console.error;
+  const warn = console.warn;
+  console.error = () => {};
+  console.warn = () => {};
+  try {
+    for (const name of Object.keys(A2_CASES)) {
+      const clean = await a2Run(name, Infinity);
+      assert.equal(clean.res.enhanced, true, name);
+      const N = clean.state.n;
+      const plan = planConvertOne(createHost({ api: (() => { const f = createFakeRoam(); A2_CASES[name](f); return f.api; })(), storage: createFakeRoam().storage, graph: "g" }), "b1");
+      assert.equal(N, plan.writes, `${name}: the clean import makes the planned ${plan.writes} writes`);
+      if (name === "native") {
+        assert.ok(plan.plan.sections.some((s) => s.parent), "a nested section");
+        assert.ok(plan.plan.sections.some((s) => !s.existing), "a section the import creates");
+        assert.ok(plan.plan.memberLayouts.length && plan.plan.itemLayouts.length && plan.plan.edges.length);
+      }
+      // The last write is the fold: the import is complete by then (see the next test).
+      for (let k = 1; k < N; k += 1) {
+        const run = await a2Run(name, k);
+        assert.deepEqual(run.res, { enhanced: false, reason: "write-failed" }, `${name} k=${k}`);
+        assert.deepEqual(treeSnapshot(run.fake, run.roots), run.before, `${name} k=${k}: every block as it was`);
+        for (const uid of run.state.created) assert.equal(run.fake.has(uid), false, `${name} k=${k}: created ${uid} is gone`);
+        if (run.vpBefore) assert.deepEqual(run.real.viewports.get("b1"), run.vpBefore, `${name} k=${k}: viewport put back`);
+        resetSessions();
+        const again = acquireSession("b1", { host: run.real, settings: null, linkDelay: 0 });
+        const retry = await again.enhance();
+        again.release();
+        assert.equal(retry.enhanced, true, `${name} k=${k}: retry`);
+        assert.equal(retry.kind, clean.res.kind, `${name} k=${k}: the retry imports, it does not keep a half layout`);
+        assert.deepEqual(retry.counts, clean.res.counts, `${name} k=${k}: same counts as a clean first run`);
+      }
+    }
+  } finally {
+    console.error = error;
+    console.warn = warn;
+  }
+});
+
+test("A2: when only the fold after a complete import fails, the board is enhanced and its outline stays open", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const clean = await a2Run("native", Infinity);
+    const run = await a2Run("native", clean.state.n);
+    assert.equal(run.res.enhanced, true);
+    assert.deepEqual(run.res.counts, clean.res.counts);
+    assert.equal(run.fake.props("b1")?.plexus?.v, 2);
+    assert.equal(run.fake.block("b1").open, true);
+  } finally {
+    console.warn = warn;
+  }
+});

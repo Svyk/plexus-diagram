@@ -158,3 +158,27 @@ test("Fix BC should-fix 5: chrome.dispose removes the busiest-area chip", () => 
     assert.equal(root.querySelector(".pxd-busyarea"), null);
   } finally { restore(); }
 });
+
+test("Fix BC should-fix 9: Fit all on a too-big board shows the busiest-area note; the next camera move takes it down", async () => {
+  const { mount, show } = await import("./fixtures/ux4-b.js");
+  const cards = [];
+  for (let i = 0; i < 12; i += 1) cards.push({ uid: `dense${String(i).padStart(4, "0")}`, string: `Dense ${i}`, plexus: { ":x": 90000 + (i % 4) * 300, ":y": Math.floor(i / 4) * 200 } });
+  for (let i = 0; i < 3; i += 1) cards.push({ uid: `lone${String(i).padStart(5, "0")}`, string: `Lone ${i}`, plexus: { ":x": i * 9000, ":y": i * 3000 } });
+  const f = mount({ cards });
+  try {
+    f.view.root._rect = { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0 };
+    await show(f);
+    const note = () => f.view.root.querySelector(".pxd-busyarea");
+    f.view.root.querySelector(".pxd-toolbar__fit").click();
+    assert.ok(note()?.classList.contains("pxd-busyarea--on"), "the partial fit says so");
+    f.view.root.querySelector(".pxd-toolbar__zoom-in").click();
+    assert.equal(note().classList.contains("pxd-busyarea--on"), false, "the next move takes it down");
+    f.view.root.querySelector(".pxd-toolbar__fit").click();
+    assert.ok(note().classList.contains("pxd-busyarea--on"), "a second Fit all shows it again");
+    note().querySelector(".pxd-busyarea__all").click();
+    assert.equal(note().classList.contains("pxd-busyarea--on"), false, "Fit all in the note fits everything and hides it");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

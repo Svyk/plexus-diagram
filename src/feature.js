@@ -96,6 +96,7 @@ import {
 } from "./discovery.js";
 import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
+import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
 import { createConvertDialog } from "./view/convert-dialog.js";
@@ -328,6 +329,14 @@ export async function installPlexusDiagram({
   });
   try { host.useModelStore?.(modelStore); } catch { /* a host without stored models */ }
   const speedFlags = () => notedSpeedFlags();
+  // N4: the browser's Back and Forward (and a mouse's back button) through boards opened in place.
+  const boardHistory = createBoardHistory({
+    history: win.history ?? null,
+    href: () => globalThis.location?.href ?? "",
+    hash: () => globalThis.location?.hash ?? "",
+    enabled: () => speedFlags().inPlaceHistory !== false,
+  });
+  let historySeq = 0;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
@@ -2155,9 +2164,11 @@ export async function installPlexusDiagram({
     else if (fore && sameTrail(fore.crumbs, next)) { mode = "forward"; destVp = fore.vp; }
     const leaving = shot(rec);
     navigate(rec, next, destVp, () => {
+      const was = rec.back.length;
       if (mode === "back") { rec.forward.push(leaving); rec.back.pop(); }
       else if (mode === "forward") { rec.back.push(leaving); rec.forward.pop(); }
       else { rec.back.push(leaving); rec.forward = []; }
+      syncBrowser(rec, was, mode);
     });
   }
 
@@ -2168,9 +2179,47 @@ export async function installPlexusDiagram({
     const dest = from[from.length - 1];
     const leaving = shot(rec);
     navigate(rec, dest.crumbs, dest.vp, () => {
+      const was = rec.back.length;
       from.pop();
       (dir === "back" ? rec.forward : rec.back).push(leaving);
+      syncBrowser(rec, was, dir);
     });
+    return true;
+  }
+
+  // N4: the browser entry follows an in-place step. Main-column mounts only: a board in the right sidebar or in
+  // linked references keeps its toolbar history to itself.
+  function syncBrowser(rec, from, mode) {
+    if (isSecondaryMount(rec)) return;
+    if (!rec.historyId) rec.historyId = `m${++historySeq}`;
+    const to = rec.back.length;
+    if (mode === "push") boardHistory.pushed(rec.historyId, to);
+    else boardHistory.stepped(rec.historyId, from, to);
+  }
+
+  // N4: a Back or Forward the browser made landed on one of a mount's entries: the mount steps to that position, in
+  // one navigation however far it is.
+  function historyJump(rec, target) {
+    if (stopped || mounts.get(rec.native) !== rec || !rec.back || !rec.forward) return false;
+    const plan = jumpPlan(rec.back.length, rec.forward.length, target);
+    const dest = plan && jumpDest(rec, plan);
+    if (!dest) return false;
+    const leaving = shot(rec);
+    navigate(rec, dest.crumbs, dest.vp, () => {
+      if (jumpDest(rec, plan) === dest) applyJump(rec, plan, leaving);
+    });
+    return true;
+  }
+
+  // True when the event landed on a board entry of a mount on this page (then it is not a Roam navigation).
+  function boardPopstate(event) {
+    const hit = boardHistory.popstate(event);
+    if (!hit) return false;
+    let rec = null;
+    for (const r of mounts.values()) if (r.historyId === hit.id) { rec = r; break; }
+    if (!rec) return false;
+    // `own`: the landing of the toolbar's Back, which already stepped.
+    if (!hit.own) historyJump(rec, hit.pos);
     return true;
   }
 
@@ -3874,6 +3923,7 @@ export async function installPlexusDiagram({
   // Atlas section 5 step 10: an Atlas open or close on the same hash is not a navigation.
   function onPopstate(event) {
     if (atlasShell?.popstate(event)) return;
+    if (boardPopstate(event)) return;
     onNavigate();
   }
 

@@ -1451,6 +1451,179 @@ test("HB-11: a board that does not open leaves history empty", async () => {
   });
 });
 
+// N4: the browser's Back and Forward (and a mouse's back button, which is the same event) through in-place boards.
+// The fake history delivers popstate a task after back()/forward()/go(), as the browser does.
+function n4History(t) {
+  const href = `https://roamresearch.com/${t.env.hash}`;
+  globalThis.location = { hash: t.env.hash, href };
+  const h = {
+    entries: [{ state: null }],
+    index: 0,
+    pushes: 0,
+    get state() { return h.entries[h.index].state; },
+    pushState(state, _title, url) {
+      assert.equal(url, href, "the URL never changes");
+      h.pushes += 1;
+      h.entries.splice(h.index + 1);
+      h.entries.push({ state: structuredClone(state) });
+      h.index += 1;
+    },
+    replaceState(state, _title, url) {
+      assert.equal(url, href);
+      h.entries[h.index] = { state: structuredClone(state) };
+    },
+    go(n) {
+      const to = h.index + n;
+      if (to < 0 || to >= h.entries.length) return;
+      h.index = to;
+      const state = h.state;
+      setImmediate(() => { for (const fn of [...(t.listeners.get("popstate") || [])]) fn({ state }); });
+    },
+    back() { h.go(-1); },
+    forward() { h.go(1); },
+  };
+  t.env.win.history = h;
+  return h;
+}
+const n4Pos = (h) => h.state?.pxdBoard?.pos ?? null;
+const N4_THREE = { ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1", "leafCCC01"] };
+const n4Install = async (t) => {
+  addNative(t.doc, "boardAAA1");
+  t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
+  t.strings.set("childBBB1", "{{[[diagram]]:Middle}}");
+  t.strings.set("leafCCC01", "{{[[diagram]]:Leaf}}");
+  await t.install();
+  t.tick();
+};
+
+test("N4: each in-place open adds a browser entry, and the browser's Back and Forward step through the boards", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    const h = n4History(t);
+    await n4Install(t);
+    const cam = (x, y, zoom) => () => ({ x, y, zoom });
+    t.views[0].viewport = cam(10, 11, 1);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(h.entries.map((e) => e.state.pxdBoard.pos), [0, 1]);
+    t.views[1].viewport = cam(20, 21, 1.2);
+    t.views[1].args.onOpenBoard("leafCCC01");
+    await settle();
+    assert.deepEqual(h.entries.map((e) => e.state.pxdBoard.pos), [0, 1, 2]);
+    t.views[2].viewport = cam(30, 31, 1.5);
+
+    h.back();
+    await settle(); await settle();
+    assert.equal(t.views.length, 4);
+    assert.equal(t.views[3].args.session.uid, "childBBB1");
+    assert.deepEqual(t.views[3].args.initialViewport, { x: 20, y: 21, zoom: 1.2 });
+    assert.equal(h.entries.length, 3, "the browser's Back adds nothing");
+    t.views[3].viewport = cam(20, 21, 1.2);
+
+    h.back();
+    await settle(); await settle();
+    assert.equal(t.views[4].args.session.uid, "boardAAA1");
+    assert.deepEqual(t.views[4].args.crumbs.map((c) => c.uid), ["boardAAA1"]);
+    assert.deepEqual(t.views[4].args.initialViewport, { x: 10, y: 11, zoom: 1 });
+    t.views[4].viewport = cam(10, 11, 1);
+
+    h.forward();
+    await settle(); await settle();
+    assert.equal(t.views[5].args.session.uid, "childBBB1");
+    t.views[5].viewport = cam(20, 21, 1.2);
+    // The toolbar's Forward then goes on from there: the stacks match the browser.
+    t.views[5].args.onHistoryForward();
+    await settle(); await settle();
+    assert.equal(t.views[6].args.session.uid, "leafCCC01");
+    assert.deepEqual(t.views[6].args.initialViewport, { x: 30, y: 31, zoom: 1.5 });
+    assert.equal(n4Pos(h), 2);
+    assert.equal(t.writes.createBlock.length + t.writes.openBlock.length, 0, "no Roam navigation, no write");
+  });
+});
+
+test("N4: a jump of two entries (Back held down, or history.go(-2)) opens the target once and keeps both stacks", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    const h = n4History(t);
+    await n4Install(t);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    t.views[1].args.onOpenBoard("leafCCC01");
+    await settle();
+    h.go(-2);
+    await settle(); await settle();
+    assert.equal(t.views.length, 4, "one mount, straight to the root");
+    assert.equal(t.views[3].args.session.uid, "boardAAA1");
+    t.views[3].args.onHistoryForward();
+    await settle(); await settle();
+    assert.equal(t.views[4].args.session.uid, "childBBB1", "the next Forward is the middle board");
+    t.views[4].args.onHistoryForward();
+    await settle(); await settle();
+    assert.equal(t.views[5].args.session.uid, "leafCCC01");
+  });
+});
+
+test("N4: the toolbar's Back moves the browser back too, and that popstate mounts nothing more", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    const h = n4History(t);
+    await n4Install(t);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    t.views[1].args.onHistoryBack();
+    await settle();
+    assert.equal(t.views[2].args.session.uid, "boardAAA1");
+    assert.equal(h.index, 0, "the browser stepped back with it");
+    await settle(); await settle();
+    assert.equal(t.views.length, 3, "the landing popstate is ours: no second navigation");
+    // The browser's Forward now goes to the child again.
+    h.forward();
+    await settle(); await settle();
+    assert.equal(t.views[3].args.session.uid, "childBBB1");
+    // A crumb click to the root from the leaf is a push (as before): Back from it returns to the leaf.
+    t.views[3].args.onOpenBoard("leafCCC01");
+    await settle();
+    t.views[4].args.onCrumb(0);
+    await settle();
+    assert.equal(t.views[5].args.session.uid, "boardAAA1");
+    assert.equal(n4Pos(h), 3);
+    h.back();
+    await settle(); await settle();
+    assert.equal(t.views.at(-1).args.session.uid, "leafCCC01");
+  });
+});
+
+test("N4: a popstate that is not ours is still an ordinary navigation, and inPlaceHistory off leaves history alone", async () => {
+  await withEnv({ ...N4_THREE, settings: { ...ZOOMED_A.settings, "speed-flags": '{"inPlaceHistory":false}' } }, async (t) => {
+    const h = n4History(t);
+    await n4Install(t);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(t.views[1].args.session.uid, "childBBB1");
+    assert.equal(h.entries.length, 1);
+    assert.equal(h.state, null);
+    // An entry from before a reload (another token) does not move the board.
+    for (const fn of [...t.listeners.get("popstate")]) fn({ state: { pxdBoard: { t: "old", id: "h1", pos: 0, hash: t.env.hash } } });
+    await settle(); await settle();
+    assert.equal(t.views.length, 2);
+  });
+});
+
+test("N4: a board in the right sidebar never touches the browser history", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+    const h = n4History(t);
+    const side = t.doc.createElement("div");
+    side.id = "right-sidebar";
+    t.doc.app.append(side);
+    addNative(t.doc, "boardAAA1", { parent: side });
+    await t.install();
+    t.tick();
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(t.views[1].args.session.uid, "childBBB1");
+    assert.equal(h.entries.length, 1);
+    assert.equal(h.state, null);
+  });
+});
+
 test("F5 opening a child that is not enhanced hands it to Roam and never enhances it", async () => {
   await withEnv({ enhanced: ["boardAAA1"] }, async (t) => {
     addNative(t.doc, "boardAAA1");

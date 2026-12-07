@@ -3977,9 +3977,11 @@ export async function installPlexusDiagram({
     openDiagram(uid);
   }
 
-  // Atlas New diagram (section 5): an Untitled board as the last block of today's daily page.
-  async function createAtlasBoard() {
-    const pageUid = await host.ensurePage(dailyPageTitle(new Date()));
+  // Atlas New diagram (section 5): an Untitled board as the last block of today's daily page, or in a level (levels
+  // section 7) of that level's page, made first when it is a namespace with no page.
+  async function createAtlasBoard({ pageTitle = null } = {}) {
+    const title = typeof pageTitle === "string" && pageTitle ? pageTitle : dailyPageTitle(new Date());
+    const pageUid = await host.ensurePage(title);
     if (!pageUid) return null;
     const uid = host.generateUid();
     await host.createBlock({

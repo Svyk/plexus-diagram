@@ -17,6 +17,9 @@ export const FORCED_FULLSCREEN_MS = 5000;
 const PREWARM_IDLE_TIMEOUT_MS = 2000;
 const REVEAL_TRIES = 8;
 const REVEAL_STEP_MS = 250;
+// A daily page's uid (MM-DD-YYYY). The index has the same pattern; start code keeps its own copy.
+const DAILY_PAGE_UID = /^\d{2}-\d{2}-\d{4}$/;
+const asLevel = (level) => (typeof level === "string" && level ? level : null);
 
 export const recentKey = (graph) => `plexus-diagram:atlas-recent:${graph || ""}`;
 
@@ -96,6 +99,7 @@ export function createAtlasShell({
   let forced = null; // { uid, expiresAt }
   const seen = new Set();
   const revealTimers = new Set();
+  const checkTimers = new Set();
 
   const later = (fn, ms) => {
     const set = typeof win?.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
@@ -163,6 +167,10 @@ export function createAtlasShell({
       onGoTo: goToBlock,
       onOpenPage: openPage,
       onNew: newDiagram,
+      onLevel,
+      onOpenPageTitle: openPageTitle,
+      onNewPage: newPage,
+      currentPage,
       onConvert: convert,
       onCopyRef: copyRef,
       onClose: () => route.close(),
@@ -186,9 +194,10 @@ export function createAtlasShell({
     hash: () => win?.location?.hash ?? "",
     now,
     later,
-    show: ({ focusUid = null, tileUid = null } = {}) => {
+    // `level` is always a string or null: the view reads a missing level as "keep what is on screen".
+    show: ({ focusUid = null, tileUid = null, level = null, fromId = null, back = false } = {}) => {
       if (!build()) return;
-      view.show({ focusUid: focusUid || tileUid || null });
+      view.show({ focusUid: focusUid || tileUid || null, level: asLevel(level), fromId: fromId || null, back: Boolean(back) });
       markOpen(true);
     },
     hide: ({ fade = false } = {}) => {
@@ -251,16 +260,114 @@ export function createAtlasShell({
     route.leave({ samePage, go: samePage ? null : () => { void Promise.resolve(host.openPage?.(pageUid)).catch(() => {}); } });
   }
 
-  async function newDiagram() {
+  // Whether a page exists: the name tree when it knows, else one pull (0.1 ms).
+  function pageKnown(title) {
+    let has = null;
+    try { has = index?.names?.()?.has?.(title) ?? null; } catch { has = null; }
+    if (has === true) return true;
+    try { return Boolean(host.pageUid?.(title)); } catch { return false; }
+  }
+
+  // New diagram (levels section 7): at the root today's daily page; in a level the level's page, made first when it is
+  // a namespace with no page (the feature's createBoard calls ensurePage; the shell tells the index it made it).
+  async function newDiagram({ pageTitle = null } = {}) {
+    const title = asLevel(pageTitle);
+    const made = title ? !pageKnown(title) : false;
     let uid = null;
-    try { uid = await createBoard(); } catch (error) {
+    try { uid = await createBoard({ pageTitle: title }); } catch (error) {
       if (view?.isOpen?.()) view.toast({ message: "Could not create the board", ms: 3000 });
       console.warn("[plexus-diagram] New diagram failed", error);
       return;
     }
     if (!uid) return;
+    if (made) { try { index?.noteCreated?.(title); } catch { /* index */ } }
     index?.touchAll?.();
     route.openTile(uid, { onScreen: null, willPaint: true });
+  }
+
+  // The view asks for a level (enter, crumb, Esc up, Go to). The route pushes the visit and shows it in this call; a
+  // level whose title the name tree does not know yet is checked with one pull in the next task, never in the click.
+  function onLevel(level, hints = {}) {
+    if (disposed) return;
+    const lvl = asLevel(level);
+    route.setLevel(lvl, { fromId: hints?.fromId ?? null });
+    if (!lvl || namesHas(lvl) !== null) return;
+    let cancel = null;
+    cancel = later(() => {
+      checkTimers.delete(cancel);
+      if (disposed || !index || namesHas(lvl) !== null) return;
+      let uid = null;
+      try { uid = host.pageUid?.(lvl) || null; } catch { uid = null; }
+      try { index.noteKnown?.(lvl, Boolean(uid)); } catch { /* index */ }
+    }, 0);
+    checkTimers.add(cancel);
+  }
+  function namesHas(title) {
+    try {
+      const v = index?.names?.()?.has?.(title);
+      return v === true || v === false ? v : null;
+    } catch { return null; }
+  }
+
+  // New sub-page (levels section 7): nothing is written when the page exists; else one page.create.
+  async function newPage(fullTitle) {
+    const title = typeof fullTitle === "string" ? fullTitle.trim() : "";
+    if (!title) return { ok: false, title, existed: false, reason: "The name is empty" };
+    if (pageKnown(title)) {
+      try { index?.noteKnown?.(title, true); } catch { /* index */ }
+      return { ok: true, title, existed: true, reason: null };
+    }
+    try { await host.createPage({ title }); } catch (error) {
+      console.warn("[plexus-diagram] New sub-page failed", title, error);
+      return { ok: false, title, existed: false, reason: "Could not make the page" };
+    }
+    try { index?.noteCreated?.(title); } catch { /* index */ }
+    return { ok: true, title, existed: false, reason: null };
+  }
+
+  // Open page by title (a level, a stack, a chip): the page is made first when it is a namespace with no page, then
+  // the right sidebar, or the Atlas leaves for Roam's page view as openPage does.
+  async function openPageTitle(title, { sidebar = false } = {}) {
+    const name = asLevel(title);
+    if (!name || disposed) return;
+    let uid = null;
+    try { uid = host.pageUid?.(name) || null; } catch { uid = null; }
+    if (!uid) {
+      try { uid = (await host.ensurePage?.(name)) || null; } catch (error) {
+        console.warn("[plexus-diagram] Create page failed", name, error);
+        uid = null;
+      }
+      if (!uid) {
+        if (view?.isOpen?.()) view.toast({ message: "Could not make the page", ms: 3000 });
+        return;
+      }
+      try { index?.noteCreated?.(name); } catch { /* index */ }
+    }
+    if (disposed) return;
+    if (sidebar) {
+      try { void Promise.resolve(host.openInSidebar?.(uid, "outline")).catch(() => {}); } catch { /* sidebar */ }
+      return;
+    }
+    openPage(uid);
+  }
+
+  // The page under the Atlas (the Go to chip): the page of the uid in the route, a block's own page; null on a daily
+  // page or when nothing resolves. The view calls it after a paint only.
+  function currentPage() {
+    const uid = hashUid();
+    if (!uid) return null;
+    let res = null;
+    try { res = host.pullEntity?.("[:block/uid :node/title :log/id {:block/page [:block/uid :node/title :log/id]}]", uid) || null; } catch { res = null; }
+    if (!res) return null;
+    let node = res;
+    if (typeof res[":node/title"] !== "string") {
+      const page = res[":block/page"];
+      node = Array.isArray(page) ? page[0] : page;
+    }
+    const title = node?.[":node/title"];
+    if (typeof title !== "string" || !title) return null;
+    if (node[":log/id"] != null || DAILY_PAGE_UID.test(String(node[":block/uid"] ?? ""))) return null;
+    return { title };
   }
 
   async function convert(uid) {
@@ -331,9 +438,15 @@ export function createAtlasShell({
     topbar.setOpen(value);
   }
 
+  // Levels section 5: a board's All diagrams button opens where that board's tile shows (its focusUid); the sidebar
+  // entry, the top bar button and the command open the root, the board on screen focused when its tile is there.
   function open({ focusUid = null } = {}) {
     if (disposed) return;
-    route.open({ focusUid: focusUid || onScreenUid() || null });
+    let level = null;
+    if (focusUid && build()) {
+      try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
+    }
+    route.open({ focusUid: focusUid || onScreenUid() || null, level });
   }
 
   function close() {
@@ -413,6 +526,8 @@ export function createAtlasShell({
       if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
       for (const cancel of revealTimers) cancel();
       revealTimers.clear();
+      for (const cancel of checkTimers) cancel();
+      checkTimers.clear();
       const ours = route.mine();
       route.dispose();
       tab.dispose();

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
+import { createAtlasIndex } from "../src/model/atlas-index.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS, pushRecent, readRecent, RECENT_MAX, recentKey, willPaintEntry } from "../src/atlas-shell.js";
 import { COVER_MS } from "../src/model/atlas-route.js";
 import { NAV_CLASS } from "../src/view/atlas-tab.js";
@@ -509,4 +510,401 @@ test("F2a: Enabled off removes the sidebar entry and the top bar button and clos
     assert.ok(t.doc.querySelector(`.${NAV_CLASS}`), "only the sidebar entry comes back");
     assert.equal(t.doc.querySelector(`.${TOPBAR_CLASS}`), null);
   } finally { t.restore(); }
+});
+
+// ---------------------------------------------------------------- levels, unit C (docs/spec-plexus-levels.md 5, 6, 7, 13)
+
+// A history with real entries: go(n) lands and delivers popstate to the shell, as the browser does; a Roam navigation
+// pushes an entry and delivers popstate(null).
+function stackHistory() {
+  const entries = [{ state: null }];
+  let at = 0;
+  let onPop = null;
+  const h = {
+    get state() { return entries[at].state; },
+    pushState(s) { entries.splice(at + 1); entries.push({ state: s }); at += 1; },
+    replaceState(s) { entries[at] = { state: s }; },
+    go(d) {
+      const n = at + d;
+      if (n < 0 || n >= entries.length) return;
+      at = n;
+      onPop?.({ state: entries[at].state });
+    },
+    back() { h.go(-1); },
+    forward() { h.go(1); },
+    listen(fn) { onPop = fn; },
+    roamNavigate() { entries.splice(at + 1); entries.push({ state: { roam: true } }); at += 1; onPop?.({ state: null }); },
+    states: () => entries.map((e) => e.state),
+    at: () => at,
+  };
+  return h;
+}
+
+function levelWire({ names = {}, pages = {}, pulls = {}, hash = null, onScreen = null, levelOf = {}, createPageFails = false } = {}) {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  const doc = stub.document;
+  const calls = [];
+  const shows = [];
+  let open = false;
+  let level = null;
+  const created = new Set();
+  const index = {
+    get: () => null,
+    prewarm() {},
+    touch() {},
+    touchAll() { calls.push(["touchAll"]); },
+    refresh: async () => {},
+    entries: () => [],
+    dispose() {},
+    names: () => ({ has: (t) => (t in names ? names[t] : null) }),
+    noteKnown(t, exists) { calls.push(["noteKnown", t, exists]); names[t] = exists; },
+    noteCreated(t) { calls.push(["noteCreated", t]); names[t] = true; created.add(t); },
+    created: () => created,
+  };
+  let viewArgs = null;
+  const factories = {
+    index: () => index,
+    actions: () => ({ canDrop: () => ({ ok: false }), move: async () => ({ ok: false }) }),
+    view: (args) => {
+      viewArgs = args;
+      return {
+        show(opts) { open = true; shows.push(opts); if (opts.level !== undefined) level = opts.level; },
+        hide() { open = false; },
+        isOpen: () => open,
+        level: () => level,
+        levelOf: (uid) => (uid in levelOf ? levelOf[uid] : null),
+        zoomIntoTile: async () => {},
+        toast: (t) => { calls.push(["toast", t.message]); return { update() {}, close() {} }; },
+        destroy() {},
+      };
+    },
+  };
+  const history = stackHistory();
+  const host = {
+    pageUid: (t) => { calls.push(["pageUid", t]); return pages[t] || null; },
+    createPage: async ({ title }) => {
+      calls.push(["createPage", title]);
+      if (createPageFails) throw new Error("no");
+      pages[title] = `uid:${title}`;
+      return pages[title];
+    },
+    ensurePage: async (t) => { calls.push(["ensurePage", t]); pages[t] = pages[t] || `uid:${t}`; return pages[t]; },
+    pullEntity: (pattern, uid) => { calls.push(["pull", uid]); return pulls[uid] || null; },
+    openPage: (uid) => { calls.push(["openPage", uid]); },
+    openInSidebar: (uid, type) => { calls.push(["sidebar", uid, type]); },
+    openBlock: (uid) => { calls.push(["openBlock", uid]); history.roamNavigate(); },
+  };
+  const boards = [];
+  const shell = createAtlasShell({
+    doc,
+    win: stub.window,
+    host,
+    history,
+    graph: () => "G",
+    hashUid: () => hash,
+    onScreenUid: () => onScreen,
+    createBoard: async (opts) => { boards.push(opts); return "newBoard1"; },
+    factories,
+  });
+  history.listen((ev) => shell.popstate(ev));
+  return { stub, restore, shell, calls, shows, history, index, boards, view: () => viewArgs, setHash: (h) => { hash = h; } };
+}
+const kinds = (calls, kind) => calls.filter((c) => c[0] === kind);
+
+test("unit C: the show effect always passes focusUid, level (a string or null), fromId and back", () => {
+  const t = levelWire();
+  try {
+    t.shell.open();
+    assert.deepEqual(t.shows.at(-1), { focusUid: null, level: null, fromId: null, back: false }, "level is null, never left out");
+    t.view().onLevel("Projects", { fromId: "stack:Projects" });
+    assert.deepEqual(t.shows.at(-1), { focusUid: null, level: "Projects", fromId: "stack:Projects", back: false });
+    t.history.back();
+    assert.deepEqual(t.shows.at(-1), { focusUid: null, level: null, fromId: null, back: true });
+  } finally { t.restore(); }
+});
+
+test("unit C: open() from a board opens where its tile shows; the entries and the command open the root", () => {
+  const t = levelWire({ levelOf: { board9: "Projects/Alpha", board1: null }, onScreen: "board9" });
+  try {
+    t.shell.open({ focusUid: "board9" });
+    assert.deepEqual(t.shows.at(-1), { focusUid: "board9", level: "Projects/Alpha", fromId: null, back: false });
+    assert.equal(t.shell.route.level(), "Projects/Alpha");
+    assert.equal(t.shell.route.depth(), 1);
+    t.shell.close();
+    t.shell.toggle();
+    assert.deepEqual(t.shows.at(-1), { focusUid: "board9", level: null, fromId: null, back: false }, "the root, the board on screen focused");
+    t.shell.close();
+    t.shell.open({ focusUid: "board1" });
+    assert.equal(t.shows.at(-1).level, null, "a tile shown at the root opens the root");
+  } finally { t.restore(); }
+});
+
+test("unit C: onLevel pushes the visit at once; an unknown title is checked with one pull in the next task", () => {
+  const t = levelWire({ names: { Projects: true }, pages: { "Projects/Alpha": "alphaPg1" } });
+  try {
+    t.shell.open();
+    t.view().onLevel("Projects", { fromId: "stack:Projects" });
+    assert.equal(t.history.state.level, "Projects");
+    assert.equal(t.history.state.depth, 2);
+    t.view().onLevel("Projects/Alpha", {});
+    assert.equal(t.history.state.depth, 3);
+    assert.deepEqual(kinds(t.calls, "pageUid"), [], "nothing is read in the click");
+    t.stub.flushTimers();
+    assert.deepEqual(kinds(t.calls, "pageUid"), [["pageUid", "Projects/Alpha"]], "one pull, for the title not known; none for Projects");
+    assert.deepEqual(kinds(t.calls, "noteKnown"), [["noteKnown", "Projects/Alpha", true]]);
+    t.view().onLevel("Ideas/Later", {});
+    t.stub.flushTimers();
+    assert.deepEqual(kinds(t.calls, "noteKnown").at(-1), ["noteKnown", "Ideas/Later", false], "a namespace with no page");
+    t.view().onLevel(null, {});
+    assert.equal(t.history.state.level, null);
+    assert.equal(t.shows.at(-1).level, null);
+  } finally { t.restore(); }
+});
+
+test("unit C: onLevel's check is dropped when the names arrive first, and by dispose", () => {
+  const t = levelWire();
+  try {
+    t.shell.open();
+    t.view().onLevel("Projects", {});
+    t.index.names = () => ({ has: () => true });
+    t.stub.flushTimers();
+    assert.deepEqual(kinds(t.calls, "pageUid"), [], "the names answered: no pull");
+    t.index.names = () => ({ has: () => null });
+    t.view().onLevel("Areas", {});
+    t.shell.dispose();
+    assert.equal(t.stub.timers.size, 0, "dispose cancels the check");
+  } finally { t.restore(); }
+});
+
+test("unit C: onNewPage answers { ok, title, existed, reason }: one write for a new page, none for one that exists", async () => {
+  const t = levelWire({ names: { "Projects/Alpha/Known": true }, pages: { "Projects/Alpha/Elsewhere": "else1" } });
+  try {
+    t.shell.open();
+    const onNewPage = t.view().onNewPage;
+    assert.deepEqual(await onNewPage("Projects/Alpha/Known"), { ok: true, title: "Projects/Alpha/Known", existed: true, reason: null });
+    assert.deepEqual(kinds(t.calls, "pageUid"), [], "the name tree knew it: no read");
+    assert.deepEqual(await onNewPage("Projects/Alpha/Elsewhere"), { ok: true, title: "Projects/Alpha/Elsewhere", existed: true, reason: null });
+    assert.deepEqual(kinds(t.calls, "noteKnown").at(-1), ["noteKnown", "Projects/Alpha/Elsewhere", true]);
+    assert.deepEqual(await onNewPage("Projects/Alpha/New"), { ok: true, title: "Projects/Alpha/New", existed: false, reason: null });
+    assert.deepEqual(kinds(t.calls, "createPage"), [["createPage", "Projects/Alpha/New"]], "one page.create, only for the new title");
+    assert.deepEqual(kinds(t.calls, "noteCreated"), [["noteCreated", "Projects/Alpha/New"]]);
+  } finally { t.restore(); }
+  const f = levelWire({ createPageFails: true });
+  try {
+    f.shell.open();
+    const res = await f.view().onNewPage("Projects/Bad");
+    assert.equal(res.ok, false);
+    assert.equal(res.existed, false);
+    assert.equal(typeof res.reason, "string");
+    assert.deepEqual(kinds(f.calls, "noteCreated"), []);
+  } finally { f.restore(); }
+});
+
+test("unit C: onOpenPageTitle opens the page as openPage does, or the right sidebar; a missing page is made first", async () => {
+  const t = levelWire({ pages: { "Projects/Alpha": "alphaPg1" } });
+  try {
+    t.shell.open();
+    t.view().onLevel("Projects", {});
+    await t.view().onOpenPageTitle("Projects/Alpha", { sidebar: true });
+    assert.deepEqual(kinds(t.calls, "sidebar"), [["sidebar", "alphaPg1", "outline"]]);
+    assert.equal(t.shell.isOpen(), true, "the sidebar leaves the Atlas open");
+    await t.view().onOpenPageTitle("Ideas/Later", { sidebar: false });
+    assert.deepEqual(kinds(t.calls, "ensurePage"), [["ensurePage", "Ideas/Later"]]);
+    assert.deepEqual(kinds(t.calls, "noteCreated"), [["noteCreated", "Ideas/Later"]]);
+    assert.deepEqual(kinds(t.calls, "openPage"), [["openPage", "uid:Ideas/Later"]]);
+    assert.equal(t.shell.isOpen(), false, "Open page leaves for Roam's page view");
+  } finally { t.restore(); }
+  const s = levelWire({ pages: { Home: "homePg1" }, hash: "homePg1" });
+  try {
+    s.shell.open();
+    await s.view().onOpenPageTitle("Home", {});
+    assert.deepEqual(kinds(s.calls, "openPage"), [], "the page already underneath: the Atlas closes, no navigation");
+    assert.equal(s.shell.isOpen(), false);
+    assert.equal(s.shell.route.mine(), false);
+  } finally { s.restore(); }
+});
+
+test("unit C: currentPage is the page of the uid in the route; a block's own page; null on a daily page or nothing", () => {
+  const pulls = {
+    page1: { ":block/uid": "page1", ":node/title": "Projects/Alpha" },
+    blk1: { ":block/uid": "blk1", ":block/page": { ":block/uid": "page2", ":node/title": "Garden" } },
+    blk2: { ":block/uid": "blk2", ":block/page": [{ ":block/uid": "12-06-2026", ":node/title": "December 6th, 2026" }] },
+    day1: { ":block/uid": "day1", ":node/title": "December 7th, 2026", ":log/id": 1796601600000 },
+    "12-05-2026": { ":block/uid": "12-05-2026", ":node/title": "December 5th, 2026" },
+  };
+  const t = levelWire({ pulls });
+  try {
+    t.shell.open();
+    const currentPage = t.view().currentPage;
+    t.setHash("page1");
+    assert.deepEqual(currentPage(), { title: "Projects/Alpha" });
+    t.setHash("blk1");
+    assert.deepEqual(currentPage(), { title: "Garden" });
+    for (const h of ["blk2", "day1", "12-05-2026", "gone1", null]) {
+      t.setHash(h);
+      assert.equal(currentPage(), null, String(h));
+    }
+    assert.equal(kinds(t.calls, "pull").length, 6, "one pull a call; none without a uid");
+  } finally { t.restore(); }
+});
+
+test("unit C: New diagram passes the level's page to createBoard and notes a page it had to make", async () => {
+  const t = levelWire({ pages: { "Projects/Alpha": "alphaPg1" } });
+  try {
+    t.shell.open();
+    await t.view().onNew({ pageTitle: null });
+    await t.view().onNew({ pageTitle: "Projects/Alpha" });
+    await t.view().onNew({ pageTitle: "Ideas/Later" });
+    assert.deepEqual(t.boards, [{ pageTitle: null }, { pageTitle: "Projects/Alpha" }, { pageTitle: "Ideas/Later" }]);
+    assert.deepEqual(kinds(t.calls, "noteCreated"), [["noteCreated", "Ideas/Later"]], "only the namespace that had no page");
+  } finally { t.restore(); }
+});
+
+test("unit C: Back from a board lands on the level with its tile focused once; close from depth 3 leaves no Atlas state", () => {
+  const t = levelWire();
+  try {
+    t.shell.open();
+    t.view().onLevel("Projects", {});
+    t.view().onLevel("Projects/Alpha", {});
+    t.view().onOpen("board7");
+    t.shell.boardPainted("board7");
+    assert.equal(t.shell.isOpen(), false, "the board is on screen");
+    t.history.back();
+    assert.deepEqual(t.shows.at(-1), { focusUid: "board7", level: "Projects/Alpha", fromId: null, back: true });
+    t.history.forward();
+    t.history.back();
+    assert.deepEqual(t.shows.at(-1), { focusUid: null, level: "Projects/Alpha", fromId: null, back: true }, "once");
+    assert.equal(t.shell.route.depth(), 3);
+    t.shell.close();
+    assert.equal(t.history.at(), 0);
+    assert.equal(t.history.state?.pxdAtlas ?? null, null, "history.state is not ours");
+    assert.equal(t.shell.route.mine(), false);
+  } finally { t.restore(); }
+});
+
+test("unit C: start code holds no Atlas class prefix and imports neither the name tree nor the layout", () => {
+  for (const path of ["src/atlas-shell.js", "src/model/atlas-route.js", "src/feature.js"]) {
+    const text = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+    assert.equal(text.includes("pxd-atlas"), false, path);
+    assert.equal(/from\s+"[./]*(model\/)?atlas-(names|layout)\.js"/.test(text), false, path);
+  }
+});
+
+// ---- the real index, name tree and view behind the shell (host finding 2)
+
+function manualTimers() {
+  const queue = [];
+  return {
+    idle(fn) { const job = { fn, live: true }; queue.push(job); return () => { job.live = false; }; },
+    task(fn) { return this.idle(fn); },
+    runOne() { const job = queue.shift(); if (job?.live) job.fn(); return Boolean(job); },
+    runAll(max = 1000) { let n = 0; while (queue.length && n < max) { this.runOne(); n += 1; } return n; },
+  };
+}
+const boardRow = (uid, pageUid, pageTitle) => ({
+  ":block/uid": uid,
+  ":block/string": "{{[[diagram]]:Map}}",
+  ":block/order": 0,
+  ":create/time": 10,
+  ":edit/time": 20,
+  ":block/props": { ":plexus": { ":v": 2 } },
+  ":block/_children": [{ ":block/uid": pageUid, ":node/title": pageTitle }],
+});
+function realWire({ titles, pages, hash = null, pulls = {} }) {
+  const stub = createDomStub({ width: 1400, height: 900 });
+  const restore = stub.install();
+  const doc = stub.document;
+  const app = doc.createElement("div");
+  app.id = "app";
+  doc.body.append(app);
+  const timers = manualTimers();
+  const calls = [];
+  const host = {
+    listDiagramBlocks: () => [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha")],
+    pullDiagramRows: () => [],
+    scanDiagramUids: async () => [],
+    pullBoardTop: (uid) => ({ ":block/uid": uid, ":block/string": "{{[[diagram]]}}", ":block/children": [] }),
+    pullBoardMembers: (uids) => uids.map((u) => ({ ":block/uid": u, ":block/children": [] })),
+    pullNative: () => null,
+    listNamespaceTitles: () => { calls.push(["names"]); return titles; },
+    pagesExist: (list) => list.filter((t) => pages.includes(t)),
+    pageUid: (t) => { calls.push(["pageUid", t]); return pages.includes(t) || titles.includes(t) ? `uid:${t}` : null; },
+    pullEntity: (_p, uid) => pulls[uid] || null,
+    openPage: () => {},
+    openInSidebar: () => {},
+    openBlock: () => {},
+  };
+  const shell = createAtlasShell({
+    doc,
+    win: stub.window,
+    host,
+    history: stackHistory(),
+    graph: () => "G",
+    flags: () => ({ atlasMotion: false }),
+    hashUid: () => hash,
+    factories: { index: (opts) => createAtlasIndex({ ...opts, timers }) },
+  });
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      stub.flushTimers();
+      stub.flushFrames();
+      timers.runAll();
+      await Promise.resolve();
+    }
+  };
+  return { stub, restore, doc, shell, timers, calls, settle };
+}
+
+test("unit C (host finding 2): a level is showing, the names load, and its empty sub-pages appear with no membership change", async () => {
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta", "Projects/Gamma/Deep"], pages: ["Projects"] });
+  try {
+    t.shell.ensure();
+    const index = t.shell.index();
+    const changes = [];
+    index.subscribe((c) => changes.push(c));
+    const read1 = index.refresh();
+    t.timers.runOne();
+    await read1;
+    assert.equal(index.names().loaded(), false, "Read 1 only: the names come in later slices");
+    t.shell.open();
+    t.shell.route.setLevel("Projects");
+    const view = t.shell.view();
+    assert.equal(view.level(), "Projects");
+    assert.ok(view.nodeScreenRect("stack:Projects/Alpha"), "the sub-page with a diagram is a stack");
+    assert.equal(view.nodeScreenRect("chip:Projects/Beta"), null, "no names yet: no empty sub-pages");
+    const before = changes.length;
+    t.timers.runAll();
+    await Promise.resolve();
+    const after = changes.slice(before);
+    assert.ok(after.some((c) => c.names), "{ names: true }");
+    assert.equal(after.some((c) => c.membership), false, "no membership change");
+    assert.ok(view.nodeScreenRect("chip:Projects/Beta"), "Beta's chip appears");
+    assert.ok(view.nodeScreenRect("chip:Projects/Gamma"), "a namespace chip too");
+  } finally { t.shell.dispose(); t.restore(); }
+});
+
+test("unit C: Go to <page> on a page with no diagram enters a level that shows Open page, not Create", async () => {
+  const pulls = { betaPg01: { ":block/uid": "betaPg01", ":node/title": "Projects/Beta" } };
+  const t = realWire({ titles: ["Projects/Alpha"], pages: ["Projects"], hash: "betaPg01", pulls });
+  try {
+    t.shell.ensure();
+    const loaded = t.shell.index().refresh();
+    t.timers.runAll();
+    await loaded;
+    await t.settle();
+    assert.equal(t.shell.index().names().has("Projects/Beta"), false, "the names were read before the page was made");
+    t.shell.open();
+    await t.settle();
+    const chip = t.doc.querySelector(".pxd-atlas__goto");
+    assert.equal(chip.style.display, "");
+    assert.equal(chip.textContent, "Go to Projects/Beta");
+    t.stub.dispatch(chip, "click", { button: 0 });
+    assert.equal(t.shell.view().level(), "Projects/Beta");
+    assert.equal(t.shell.route.level(), "Projects/Beta");
+    await t.settle();
+    const openBtn = t.doc.querySelector(".pxd-atlas__open-page");
+    assert.equal(openBtn.style.display, "");
+    assert.equal(openBtn.textContent, "Open page");
+  } finally { t.shell.dispose(); t.restore(); }
 });

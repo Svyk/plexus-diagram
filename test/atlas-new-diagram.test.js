@@ -71,3 +71,54 @@ test("D9: New diagram creates the board on today's daily page with plexus v2, ma
     restore();
   }
 });
+
+test("levels section 7: New diagram in a level makes the board on that level's page, made first; the index learns the page", async () => {
+  const dom = createDomStub();
+  const restore = dom.install();
+  const lifecycle = createLifecycle();
+  const calls = [];
+  try {
+    dom.document.head = dom.document.createElement("head");
+    dom.window.history = { state: null, pushState(st) { this.state = st; }, replaceState(st) { this.state = st; }, back() { this.state = null; }, go() { this.state = null; } };
+    const app = dom.document.createElement("div");
+    app.id = "app";
+    dom.document.body.append(app);
+    const extensionAPI = {
+      settings: { get: () => null },
+      ui: {
+        commandPalette: { addCommand: async () => {}, removeCommand: async () => {} },
+        blockContextMenu: { addCommand: async () => {}, removeCommand: async () => {} },
+      },
+      platform: { isMobile: () => false },
+    };
+    const host = {
+      blockString: () => null,
+      pageUid: (title) => { calls.push(["pageUid", title]); return null; },
+      getFile: async () => null,
+      generateUid: () => "newBoard02",
+      ensurePage: async (title) => { calls.push(["ensurePage", title]); return "alphaPg01"; },
+      createBlock: async (args) => { calls.push(["createBlock", args]); },
+      openBlock: async (uid) => { calls.push(["openBlock", uid]); },
+      listDiagramBlocks: () => [],
+      pullDiagramRows: () => [],
+    };
+    const storage = { getItem: () => null, setItem: () => {} };
+    await installPlexusDiagram({ extensionAPI, lifecycle, host, acquireSession: () => null, storage, mountView: () => ({ dispose() {} }) });
+    const shell = dom.window.__plexusDiagram.atlas();
+    shell.open();
+    shell.route.setLevel("Projects/Alpha");
+    assert.equal(shell.view().level(), "Projects/Alpha");
+    const newBtn = dom.document.querySelector(".pxd-atlas__new");
+    dom.dispatch(newBtn, "click", { button: 0 });
+    for (let i = 0; i < 6; i += 1) await tick();
+    assert.deepEqual(calls.filter((c) => c[0] === "ensurePage"), [["ensurePage", "Projects/Alpha"]]);
+    const create = calls.find((c) => c[0] === "createBlock")?.[1];
+    assert.equal(create.parentUid, "alphaPg01");
+    assert.equal(create.order, "last");
+    assert.ok(shell.index().created().has("Projects/Alpha"), "the page it made is noted as made this session");
+    assert.deepEqual(calls.filter((c) => c[0] === "openBlock"), [["openBlock", "newBoard02"]]);
+  } finally {
+    await lifecycle.dispose();
+    restore();
+  }
+});

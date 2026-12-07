@@ -11522,6 +11522,20 @@ function buildBoardView(onFail, {
       const e = uid ? b?.edges.get(uid) : null;
       return Boolean(e && [e.from, e.to, e.homeFrom?.cardUid, e.homeTo?.cardUid].includes(target.uid));
     };
+    // Fix R4 (live L2): the label of an arrow that ends on this card wins over the card. Its box is read directly: a
+    // card drawn on the canvas tier leaves the press on the viewport, and the label is not in the point's stack.
+    const x = Number(event.clientX) || 0;
+    const y = Number(event.clientY) || 0;
+    for (const [uid, e] of b?.edges || []) {
+      if (!touches(uid) || !e) continue;
+      const label = edgesR.labelEl?.(uid);
+      if (!label || label.dataset?.key || label.getAttribute?.("data-key")) continue;
+      let r = null;
+      try { r = label.getBoundingClientRect?.(); } catch { r = null; }
+      if (r && r.width > 0 && r.height > 0 && x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height) {
+        return { kind: "label", uid };
+      }
+    }
     for (const el of stack || []) {
       if (!el || !root.contains?.(el)) continue;
       const label = el.closest?.(".pxd-label");
@@ -11540,7 +11554,6 @@ function buildBoardView(onFail, {
     const screen = { x: (event.clientX || 0) - rootRect.left, y: (event.clientY || 0) - rootRect.top };
     const world = screenToWorld(vp, screen);
     let target = targetOf(event.target);
-    if (type === "dblclick") target = edgeUnderCard(event, target) || target;
     if (target.kind === "empty" && overviewCanvasOn() && (type === "pointerdown" || type === "dblclick" || type === "contextmenu")) {
       // C2: a press on a canvas card is still empty space (a drag pans) and carries the card for the click.
       const hit = hitTest(board(), world, rects());
@@ -11553,6 +11566,8 @@ function buildBoardView(onFail, {
       const next = promoteQueued(hitTest(board(), world, rects()));
       if (next) target = next;
     }
+    // Fix R4 (live L2): after the canvas and queued promotions, so a card drawn on the canvas tier is checked too.
+    if (type === "dblclick") target = edgeUnderCard(event, target) || target;
     if (edgeEndWanted(type, event)) {
       const near = edgeEndNearWorld(handleCenters(), world, 10, vp.zoom || 1);
       if (near) target = near;

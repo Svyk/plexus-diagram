@@ -2287,9 +2287,10 @@ export async function installPlexusDiagram({
     if (!hit) return false;
     let rec = null;
     for (const r of mounts.values()) if (r.historyId === hit.id) { rec = r; break; }
-    if (!rec) return false;
-    // `own`: the landing of the toolbar's Back, which already stepped.
-    if (!hit.own) historyJump(rec, hit.pos);
+    // `own`: the landing of the toolbar's Back (or of a step owed while the Atlas showed), which already stepped.
+    if (rec && !hit.own) historyJump(rec, hit.pos);
+    // Fix R3: an entry of this page load that no mount claims (the board left and is coming back, or its kept view
+    // expired) is still ours: never an ordinary navigation, which would force a zoomed board full screen again.
     return true;
   }
 
@@ -2443,7 +2444,11 @@ export async function installPlexusDiagram({
     const boardUid = rec.uid;
     const kind = rec.poolKind || poolKind(rec.native);
     for (const entry of alive.filter((item) => item.boardUid === boardUid && item.kind === kind)) dropAlive(entry);
-    const entry = { view: rec.view, session: rec.session, boardUid, kind, viewport, crumbs, timer: null };
+    // Fix R3: the in-place history goes with the view, so Back onto its browser entries still steps through it.
+    const entry = {
+      view: rec.view, session: rec.session, boardUid, kind, viewport, crumbs, timer: null,
+      back: rec.back ? [...rec.back] : [], forward: rec.forward ? [...rec.forward] : [], historyId: rec.historyId || null,
+    };
     entry.timer = setTimeout(() => {
       entry.timer = null;
       if (alive.includes(entry)) dropAlive(entry);
@@ -2476,6 +2481,9 @@ export async function installPlexusDiagram({
     rec.session = pooled.session;
     if (pooled.crumbs?.length) rec.crumbs = crumbCopy(pooled.crumbs);
     rec.view = pooled.view;
+    rec.back = pooled.back ? [...pooled.back] : [];
+    rec.forward = pooled.forward ? [...pooled.forward] : [];
+    if (pooled.historyId) rec.historyId = pooled.historyId;
     try { pooled.view?.setCrumbs?.(rec.crumbs); } catch { /* the parked view keeps the path it painted */ }
     resumeView(rec, pooled.view);
     try { pooled.view?.restoreViewport?.(pooled.viewport); } catch { /* the camera is optional */ }
@@ -2485,6 +2493,11 @@ export async function installPlexusDiagram({
     publishCards(rec.session?.board);
     try { scheduleSketch(rec); } catch { /* the live board is already up */ }
     if (settings[SETTING_IDS.speedLog] === true) perfLog.watchOpen(rec.mountEl, perfNow());
+    // The browser may be on another of this mount's entries by now (two Backs while the page came back): follow it.
+    if (rec.historyId && !isSecondaryMount(rec)) {
+      const m = boardHistory.mark();
+      if (m && m.id === rec.historyId && m.pos !== rec.back.length) historyJump(rec, m.pos);
+    }
   }
 
   // A kept canvas for this mount is waiting: reattaching it beats any snapshot.
@@ -3993,9 +4006,12 @@ export async function installPlexusDiagram({
   }
 
   // Atlas section 5 step 10: an Atlas open or close on the same hash is not a navigation.
+  // Fix R3: every popstate reaches the board history, the Atlas's too: a board step owed while an Atlas entry was on
+  // screen is written once that entry is gone.
   function onPopstate(event) {
-    if (atlasShell?.popstate(event)) return;
-    if (boardPopstate(event)) return;
+    const atlasTook = atlasShell?.popstate(event) === true;
+    const boardTook = boardPopstate(event);
+    if (atlasTook || boardTook) return;
     // An in-place entry from before a reload, on the same hash: not a navigation (a zoomed board the user took out of
     // full screen stays that way).
     if (boardHistory.stale(event)) return;

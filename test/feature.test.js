@@ -1805,6 +1805,144 @@ test("Fix BC should-fix 8: a renamed board's new name reaches the trail of a boa
   });
 });
 
+// Fix R3 must-fix 1: Roam navigation away and back. The browser model: Roam's link push (no board state) and the Back
+// that returns (popstate onto our entry, then hashchange), then the page renders the diagram again.
+function n4Leave(t, h) {
+  h.entries.splice(h.index + 1);
+  h.entries.push({ state: null });
+  h.index += 1;
+  t.setHash("#/app/Svy/page/elsewhere");
+  for (const node of t.doc.querySelectorAll(".rm-diagram")) node.remove();
+  t.tick();
+}
+function n4Return(t, h, steps = 1) {
+  const board = "#/app/Svy/page/boardAAA1";
+  for (let i = 0; i < steps; i += 1) {
+    h.index -= 1;
+    globalThis.location = { hash: board, href: `https://roamresearch.com/${board}` };
+    const state = h.state;
+    for (const fn of [...(t.listeners.get("popstate") || [])]) fn({ state });
+  }
+  t.setHash(board);
+  globalThis.location = { hash: board, href: `https://roamresearch.com/${board}` };
+  addNative(t.doc, "boardAAA1");
+  t.tick();
+}
+
+test("Fix R3 must-fix 1: a kept board coming back keeps its in-place history: toolbar and browser Back step through it", async () => {
+  for (const how of ["toolbar", "browser"]) {
+    await withEnv(N4_THREE, async (t) => {
+      const h = n4History(t);
+      await n4Install(t);
+      t.views[0].args.onOpenBoard("childBBB1");
+      await settle();
+      assert.deepEqual(h.entries.map((e) => e.state.pxdBoard.pos), [0, 1]);
+      const shown = t.views.at(-1);
+      poolView(shown, t.doc);
+      n4Leave(t, h);
+      n4Return(t, h);
+      await n4Settle();
+      assert.equal(t.env.win.__plexusDiagram.mounts()[0].current, "childBBB1", `${how}: the kept nested board is back`);
+      assert.equal(n4Pos(h), 1);
+      if (how === "toolbar") shown.args.onHistoryBack();
+      else h.back();
+      await n4Settle();
+      assert.equal(t.env.win.__plexusDiagram.mounts()[0].current, "boardAAA1", `${how}: Back reaches the root`);
+      assert.equal(h.index, 0, how);
+      h.forward();
+      await n4Settle();
+      assert.equal(t.env.win.__plexusDiagram.mounts()[0].current, "childBBB1", `${how}: Forward is the nested board again`);
+    });
+  }
+});
+
+test("Fix R3 must-fix 1: two Backs while the page comes back: the returning board follows the entry the browser is on", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    const h = n4History(t);
+    await n4Install(t);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    poolView(t.views.at(-1), t.doc);
+    n4Leave(t, h);
+    n4Return(t, h, 2);
+    await n4Settle();
+    assert.equal(h.index, 0);
+    assert.equal(t.env.win.__plexusDiagram.mounts()[0].current, "boardAAA1", "the browser is on the root's entry");
+    t.views.at(-1).args.onHistoryForward();
+    await n4Settle();
+    assert.equal(t.env.win.__plexusDiagram.mounts()[0].current, "childBBB1");
+    assert.equal(n4Pos(h), 1);
+  });
+});
+
+test("Fix R3 must-fix 1: an entry of this page load that no mount claims is not a navigation (no forced full screen)", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/boardAAA1" }, async (t) => {
+    const h = n4History(t);
+    addNative(t.doc, "boardAAA1");
+    t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
+    t.strings.set("childBBB1", "{{[[diagram]]:Middle}}");
+    await t.install();
+    t.tick();
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    const token = h.state.pxdBoard.t;
+    const view = t.views.at(-1);
+    view.args.onRequestFullscreen(false);
+    const before = view.fullscreen.length;
+    for (const fn of [...t.listeners.get("popstate")]) fn({ state: { pxdBoard: { t: token, id: "m99", pos: 0, low: 0, hash: t.env.hash } } });
+    await n4Settle();
+    assert.equal(view.fullscreen.length, before, "no full screen forced again");
+  });
+});
+
+test("Fix R3 must-fix 2: opening an ancestor from the open Atlas steps in place, and the browser's entries follow once it closes", async () => {
+  for (const make of [n4History, n4LazyHistory]) {
+    await withEnv(N4_THREE, async (t) => {
+      const h = make(t);
+      t.env.win.location = globalThis.location;
+      await n4Install(t);
+      const shell = t.env.win.__plexusDiagram.atlas();
+      t.views[0].args.onOpenBoard("childBBB1");
+      await settle();
+      shell.open();
+      assert.ok(h.state?.pxdAtlas, `${make.name}: the Atlas has its entry`);
+      shell.openTile("boardAAA1");
+      await n4Settle();
+      assert.equal(n4Uid(t), "boardAAA1", make.name);
+      assert.equal(h.index, 0, `${make.name}: the browser is on the root's entry`);
+      assert.equal(n4Pos(h), 0);
+      h.forward();
+      await n4Settle();
+      assert.equal(n4Uid(t), "childBBB1", `${make.name}: the browser's Forward is the nested board`);
+      h.back();
+      await n4Settle();
+      assert.equal(n4Uid(t), "boardAAA1", make.name);
+    });
+  }
+});
+
+test("Fix R3 must-fix 2: three levels, the Atlas, then the root: Back from the root is the leaf, nothing skipped", async () => {
+  await withEnv(N4_THREE, async (t) => {
+    const h = n4LazyHistory(t);
+    t.env.win.location = globalThis.location;
+    await n4Install(t);
+    await n4Open3(t);
+    const shell = t.env.win.__plexusDiagram.atlas();
+    shell.open();
+    shell.openTile("boardAAA1");
+    await n4Settle();
+    assert.equal(n4Uid(t), "boardAAA1");
+    assert.equal(n4Pos(h), 3, "the root is a new visit on top of the leaf, as a crumb click is");
+    assert.ok(!h.entries.some((e) => e.state?.pxdAtlas), "the Atlas entry is gone");
+    h.back();
+    await n4Settle();
+    assert.equal(n4Uid(t), "leafCCC01");
+    h.back();
+    await n4Settle();
+    assert.equal(n4Uid(t), "childBBB1");
+  });
+});
+
 test("N4: a board in the right sidebar never touches the browser history", async () => {
   await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     const h = n4History(t);

@@ -746,12 +746,17 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     membershipStale = false;
     for (const uid of [...reads.keys()]) if (!nextList.some((e) => e.uid === uid)) reads.delete(uid);
     const diff = diffEntries(list, nextList);
-    // A board whose kind moved between v2 and not v2 reads its thumbnail again.
+    // A board whose kind moved between v2 and not v2, or that was edited, gained or lost a nested board, or was
+    // restored since, reads its thumbnail again. Only marked stale here: the next ensureMinis reads it. A kind that
+    // came from the old read (empty, native) falls back to roam until that read decides again.
     for (const e of nextList) {
       const was = byUid.get(e.uid);
-      if (was && (was.kind === "plexus") !== (e.kind === "plexus")) {
+      if (!was) continue;
+      const moved = (was.kind === "plexus") !== (e.kind === "plexus");
+      if (moved || was.edited !== e.edited || was.boards !== e.boards || was.restored !== e.restored) {
         reads.delete(e.uid);
         e.miniState = e.mini ? "top" : "none";
+        if (!moved && (e.kind === "empty" || e.kind === "native")) e.kind = "roam";
       }
     }
     const same = !diff.membership && nextList.length === list.length

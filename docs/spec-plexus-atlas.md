@@ -429,6 +429,37 @@ Click toggles the Atlas. A `div` with `role="button"` does not click on Enter, a
 the focus outline: the entry handles Enter and Space on `keydown` and has a `:focus-visible` ring.
 Setting **Plexus Diagrams in the left sidebar** (`atlas-tab`, on by default) removes the entry.
 
+### Top bar button (3.52)
+
+`src/view/topbar-button.js` (start code). With the left sidebar collapsed the entry is a hover away, so a second
+entry sits in Roam's top bar: `<span class="bp3-button bp3-minimal bp3-small pxd-topbar-diagrams" role="button"
+tabindex="0" title="Plexus Diagrams" aria-label="Plexus Diagrams">` holding the same 16 px glyph
+(`plexusGlyph()` in `atlas-tab.js`), icon only. Blueprint's classes give it the size, hover and pressed looks of
+its neighbours in both themes; `bp3-icon` on the glyph gives it their icon colour, which the glyph strokes with
+`currentColor`. A 4 px left margin stands in for Roam's `rm-topbar__spacer-sm`. Its rules are core CSS
+(`src/css/nav-diagrams.css`).
+
+Place, in `.rm-topbar` (flex; measured children: `rm-topbar__spacer-sm`, the two `rm-topbar__arrow-button`s of
+the desktop app, `#todayTomorrow` when the yesterday-tomorrow extension is installed, the flexible
+`rm-topbar__left-spacer`, then the right-hand group; `.rm-open-left-sidebar-btn` first while the left sidebar is
+collapsed): directly before `.rm-topbar__left-spacer`, so it ends the left-hand group; no left spacer: after the
+last `.rm-topbar__arrow-button`; none: after `.rm-open-left-sidebar-btn`; else first child. No `.rm-topbar`: nothing
+until the next `ensure()`.
+
+Roam re-renders the left side of the bar when the left sidebar opens or closes, and other extensions insert later.
+There is no observer and no timer: `reconcile()` calls the button's `ensure()` next to the entry's. When the button
+is in place it writes nothing (the usual case reads one sibling); when it is missing, detached or out of place it
+goes back to the place above. Click, Enter and Space toggle the Atlas; resting on it 80 ms prewarms.
+
+Pressed state, both entries: the shell's route `show` and `hide` effects (every open and every close: Esc, the close
+button, Back, a tile's first paint, the other entry) call `setOpen()` on the entry and the button. The button shows
+`bp3-active` and `aria-pressed="true"` while the Atlas is open; the entry sets `aria-pressed`. Nothing reads the
+Atlas on a timer.
+
+Setting **Plexus Diagrams button in the top bar** (`atlas-topbar`, on by default, listed after `atlas-tab`) removes
+the button on the next `reconcile()`, which a setting change runs at once. A stored settings object without the key
+reads the default. The two settings are independent. Unload removes the button and its listeners.
+
 Commands: **Plexus: All diagrams** is a third command palette entry (so it can take a hotkey) and a line
 in the Plexus command sheet.
 

@@ -418,18 +418,21 @@ function drawStack(ctx, n, s, rect, out) {
   const plain = sw < LOD_PLAIN_PX;
   const radius = clamp(8 * zoom, 2, 8);
   const sheet = Math.max(1.5, SHEET_PX * Math.min(1, zoom));
+  // The front card is the rect less two sheets, at its bottom left; the two sheet edges sit behind it, up and to the
+  // right, inside the rect, so nothing of a stack is painted above or left of it (a section header sits just above).
+  const f = { x: r.x, y: r.y + 2 * sheet, w: r.w - 2 * sheet, h: r.h - 2 * sheet };
   const card = (x, y, edge) => {
     if (plain) {
       ctx.fillStyle = colors.card;
-      ctx.fillRect(x, y, r.w, r.h);
+      ctx.fillRect(x, y, f.w, f.h);
       ctx.lineWidth = 1;
       ctx.strokeStyle = edge;
       dashed(ctx, space);
-      ctx.strokeRect(x + 0.5, y + 0.5, r.w - 1, r.h - 1);
+      ctx.strokeRect(x + 0.5, y + 0.5, f.w - 1, f.h - 1);
       dashed(ctx, false);
       return;
     }
-    rr(ctx, x + 0.5, y + 0.5, r.w - 1, r.h - 1, radius);
+    rr(ctx, x + 0.5, y + 0.5, f.w - 1, f.h - 1, radius);
     ctx.fillStyle = colors.card;
     ctx.fill();
     ctx.lineWidth = 1;
@@ -438,14 +441,13 @@ function drawStack(ctx, n, s, rect, out) {
     ctx.stroke();
     dashed(ctx, false);
   };
-  // Two sheet edges behind the card, up and to the right.
-  card(r.x + 2 * sheet, r.y - 2 * sheet, colors.border);
-  card(r.x + sheet, r.y - sheet, colors.border);
-  card(r.x, r.y, hover ? colors.accent : space ? colors.strong : colors.border);
+  card(r.x + 2 * sheet, r.y, colors.border);
+  card(r.x + sheet, r.y + sheet, colors.border);
+  card(f.x, f.y, hover ? colors.accent : space ? colors.strong : colors.border);
   const head = STACK_HEAD * zoom;
   const foot = STACK_FOOT * zoom;
   const inset = 6 * zoom;
-  const box = { x: r.x + inset, y: r.y + head, w: r.w - 2 * inset, h: Math.max(0, r.h - head - foot) };
+  const box = { x: f.x + inset, y: f.y + head, w: f.w - 2 * inset, h: Math.max(0, f.h - head - foot) };
   out.thumbRects.push({ ...box });
   ctx.fillStyle = THUMB_FILL;
   ctx.fillRect(box.x, box.y, box.w, box.h);
@@ -467,25 +469,25 @@ function drawStack(ctx, n, s, rect, out) {
     const font = clamp(13 * zoom, 9, 13);
     const pad = clamp(8 * zoom, 4, 8);
     const gh = Math.min(head * 0.62, 15);
-    const cy = r.y + head / 2 + 1;
-    pageGlyph(ctx, r.x + pad, cy - gh / 2, gh, space ? colors.muted : colors.accent, space);
-    const tx = r.x + pad + gh + 6;
+    const cy = f.y + head / 2 + 1;
+    pageGlyph(ctx, f.x + pad, cy - gh / 2, gh, space ? colors.muted : colors.accent, space);
+    const tx = f.x + pad + gh + 6;
     ctx.font = `600 ${font.toFixed(1)}px ${colors.font}`;
     ctx.textBaseline = "middle";
-    const fit = fitLabel(ctx, n.title || "", r.x + r.w - pad - tx - (s.hits?.get(n.id) ? 28 : 0));
+    const fit = fitLabel(ctx, n.title || "", f.x + f.w - pad - tx - (s.hits?.get(n.id) ? 28 : 0));
     ctx.fillStyle = colors.text;
     if (fit.text) ctx.fillText(fit.text, tx, cy);
     const full = n.fullTitle || n.title || "";
     if (fit.clipped || full !== n.title || space) out.clipped.set(n.id, space ? `${full}\nNamespace · no page yet` : full);
-    out.captions.push({ x: r.x, y: cy - font / 2 - 2, w: r.w, h: font + 4 });
+    out.captions.push({ x: f.x, y: cy - font / 2 - 2, w: f.w, h: font + 4 });
     if (sw >= LOD_FEW_PX) {
       ctx.font = `500 ${(font - 1.5).toFixed(1)}px ${colors.font}`;
       ctx.fillStyle = colors.muted;
-      const line = fitLabel(ctx, stackLine(n), r.w - 2 * pad);
-      if (line.text) ctx.fillText(line.text, r.x + pad, r.y + r.h - foot / 2);
+      const line = fitLabel(ctx, stackLine(n), f.w - 2 * pad);
+      if (line.text) ctx.fillText(line.text, f.x + pad, f.y + f.h - foot / 2);
     }
     const count = s.hits?.get(n.id);
-    if (count) badge(ctx, s, String(count), r.x + r.w - pad, cy);
+    if (count) badge(ctx, s, String(count), f.x + f.w - pad, cy);
   }
   ctx.restore();
   if (focused) ring(ctx, r, colors.accent, 2);

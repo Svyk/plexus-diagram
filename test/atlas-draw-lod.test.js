@@ -133,3 +133,59 @@ test("D6c: fit-all over ~150 diagrams draws shapes and a frame stays under 8 ms 
   const p95 = times[Math.floor(times.length * 0.95) - 1];
   assert.ok(p95 < 8, `p95 ${p95.toFixed(2)} ms`);
 });
+
+// A context that records, in screen pixels, every rectangle, path point and text box it is asked to paint.
+function geometryRecorder() {
+  const marks = [];
+  const ctx = {
+    font: "10px sans-serif", fillStyle: "", strokeStyle: "", lineWidth: 1, globalAlpha: 1, textBaseline: "alphabetic",
+    save() {}, restore() {}, setTransform() {}, clearRect() { marks.length = 0; }, beginPath() {}, fill() {}, stroke() {}, clip() {}, setLineDash() {},
+    fillRect(x, y, w, h) { marks.push({ what: "fillRect", x, y, w, h }); },
+    strokeRect(x, y, w, h) { marks.push({ what: "strokeRect", x, y, w, h }); },
+    rect(x, y, w, h) { marks.push({ what: "rect", x, y, w, h }); },
+    roundRect(x, y, w, h) { marks.push({ what: "roundRect", x, y, w, h }); },
+    moveTo(x, y) { marks.push({ what: "moveTo", x, y, w: 0, h: 0 }); },
+    lineTo(x, y) { marks.push({ what: "lineTo", x, y, w: 0, h: 0 }); },
+    measureText(text) { return { width: String(text).length * ctx.px() * 0.55 }; },
+    px() { return Number(/([\d.]+)px/.exec(ctx.font)?.[1]) || 10; },
+    fillText(text, x) { marks.push({ what: `text "${text}"`, x, y: null, w: ctx.measureText(text).width, h: 0 }); },
+  };
+  return { ctx, marks };
+}
+
+test("a stack paints nothing outside its own rect, at every level of detail", () => {
+  const list = [];
+  for (let i = 0; i < 5; i += 1) list.push({ uid: `s${i}`, title: `Diagram ${i}`, kind: "plexus", mini: MINI, miniState: "full", cards: 3, boards: 0, parent: null, root: null, ancestors: [], orderPath: [i], pageUid: "pg", pageTitle: "Projects/Alpha" });
+  list.push({ uid: "x0", title: "Other", kind: "plexus", mini: MINI, miniState: "full", cards: 3, boards: 0, parent: null, root: null, ancestors: [], orderPath: [0], pageUid: "px", pageTitle: "Projects/Beta" });
+  const level = layoutAtlas(list, { level: "Projects" });
+  const stacks = level.nodes.filter((n) => n.type === "stack");
+  assert.ok(stacks.length >= 1);
+  const byUid = new Map(list.map((e) => [e.uid, e]));
+  const size = { w: 4000, h: 3000 };
+  const eps = 1e-6;
+  for (const base of stacks) {
+    for (const role of [base.role, "namespace"]) {
+      const node = { ...base, role, depth: 0, parentId: undefined, end: 1 };
+      const layout = { nodes: [node], byId: new Map([[node.id, node]]), tileOf: new Map(), bounds: node.rect };
+      for (const zoom of [0.1, 0.15, 0.4, 0.6, 0.9, 1, 1.5, 3]) {
+        for (const [hover, found] of [[false, false], [true, false], [false, true]]) {
+          const cam = { tx: 40 - node.rect.x * zoom, ty: 60 - node.rect.y * zoom, zoom };
+          const { ctx, marks } = geometryRecorder();
+          drawAtlas(ctx, {
+            size, dpr: 1, cam, layout, entryOf: (uid) => byUid.get(uid) || null, nameOf: (uid) => displayName(byUid.get(uid) || {}),
+            theme: THEME, colors: COLOR_FALLBACK, focusId: null, markId: null, hoverId: hover ? node.id : null, hoverPart: null,
+            matches: found ? new Set([node.id]) : null, hits: found ? new Map([[node.id, 12]]) : null, now: () => 0,
+          });
+          const r = { x: 40, y: 60, w: node.rect.w * zoom, h: node.rect.h * zoom };
+          const painted = marks.filter((m) => !(m.what === "fillRect" && m.x === 0 && m.y === 0 && m.w === size.w && m.h === size.h));
+          assert.ok(painted.length > 0, `zoom ${zoom}: something is drawn`);
+          for (const m of painted) {
+            const where = `${node.id} ${role} zoom ${zoom}${hover ? " hover" : ""}${found ? " match badge" : ""}: ${m.what} at ${m.x.toFixed(1)},${m.y == null ? "-" : m.y.toFixed(1)} ${m.w.toFixed(1)}x${m.h.toFixed(1)}`;
+            assert.ok(m.x >= r.x - eps && m.x + m.w <= r.x + r.w + eps, `${where} is outside ${r.x},${r.y} ${r.w.toFixed(1)}x${r.h.toFixed(1)}`);
+            if (m.y != null) assert.ok(m.y >= r.y - eps && m.y + m.h <= r.y + r.h + eps, `${where} is outside ${r.x},${r.y} ${r.w.toFixed(1)}x${r.h.toFixed(1)}`);
+          }
+        }
+      }
+    }
+  }
+});

@@ -963,6 +963,36 @@ function countReads(data, stats) {
   });
 }
 
+// Fix F-L3-1: Roam keeps a local copy of a block's text while it is focused (app-state [:blocks uid :string]) and,
+// on the next focus change, saves that copy over the block when they differ. A mounted block component keeps the copy
+// equal to the stored text; a card's editor is a renderBlock window that is gone once the edit ends. Roam's undo puts
+// back the app-state saved with the edit, so it focuses that dead window again with the typed text as the copy, and the
+// next card or block that takes focus writes the undone text back. Mounting the block once, off screen, runs Roam's
+// own sync (copy := stored text, on mount); unmounting at once leaves Roam with no editor and nothing to save.
+const RENDER_BLOCK_WINDOW = "render-block-path-";
+function resyncStaleFocus(api) {
+  let focused = null;
+  try { focused = api?.ui?.getFocusedBlock?.() || null; } catch { return false; }
+  const uid = String(focused?.["block-uid"] || "");
+  const windowId = String(focused?.["window-id"] || "");
+  if (!uid || !windowId.startsWith(RENDER_BLOCK_WINDOW)) return false;
+  const doc = globalThis.document;
+  const render = api?.ui?.components?.renderBlock;
+  const unmount = api?.ui?.components?.unmountNode;
+  if (!doc?.body || typeof doc.createElement !== "function" || typeof render !== "function" || typeof unmount !== "function") return false;
+  // A live editor of that window keeps its own copy in sync.
+  if (doc.getElementById?.(`block-input-${windowId}-${uid}`)) return false;
+  const el = doc.createElement("div");
+  el.className = "pxd-focus-resync";
+  el.setAttribute?.("aria-hidden", "true");
+  if (el.style) el.style.cssText = "position:fixed;left:-10000px;top:0;width:200px;visibility:hidden;pointer-events:none";
+  doc.body.appendChild(el);
+  try { render({ uid, el, "open?": false }); } catch { /* block gone */ }
+  try { unmount({ el }); } catch { /* not mounted */ }
+  el.remove?.();
+  return true;
+}
+
 const BROWSE_TTL_MS = 30000;
 
 export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis.localStorage, graph, now, sleep } = {}) {
@@ -4279,6 +4309,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.undo();
       } finally {
         lastWriteAt = Date.now();
+        if (done > 0) resyncStaleFocus(api);
         if (entry) {
           if (done >= span) redoLog.push(entry);
           else {
@@ -4307,6 +4338,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.redo();
       } finally {
         lastWriteAt = Date.now();
+        if (done > 0) resyncStaleFocus(api);
         if (entry) {
           if (done > 0) undoLog.push(done >= span ? entry : { n: done });
           if (done < span) redoLog.push({ n: span - done });
@@ -4320,6 +4352,9 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       redoLog.length = 0;
       nativeFloor = false;
     },
+
+    // Fix F-L3-1: see resyncStaleFocus. Also run before a card editor opens, for an undo Roam ran itself.
+    resyncStaleFocus() { return resyncStaleFocus(api); },
 
     openInSidebar(uid, type = "block") {
       return api.ui.rightSidebar.addWindow({ window: { type, "block-uid": uid } });

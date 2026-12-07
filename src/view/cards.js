@@ -8347,6 +8347,9 @@ export function createItemRenderer({
     attachFloor(editing);
     onEditChange?.(uid);
     holdForEdit(true);
+    // Fix F-L3-1: Roam's focused block may be a card editor that is gone, holding text an undo took back; reset it
+    // before this editor takes focus (that focus change is what saves it). Not while typed text still waits for Roam.
+    if (!pendingFlushes.size) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
     let ok = true;
     try {
       if (pageEdit) {
@@ -8648,6 +8651,23 @@ export function createItemRenderer({
   const pendingFlushes = new Set();
   // Cards whose editor is opening again while their earlier exit's text lands: that exit does not resize them.
   const reopening = new Set();
+  // Fix F-L3-1: cards painted at exit with their typed text before the board model had it (uid -> that text). An Undo
+  // soon after the exit takes the text back inside the same Roam batch, so the model never changes and no repaint
+  // comes; refreshShown, after a board Undo or Redo, paints such a card again from the model.
+  const shownTyped = new Map();
+  const refreshShown = () => {
+    for (const [uid, typed] of [...shownTyped]) {
+      shownTyped.delete(uid);
+      const rec = shells.get(uid);
+      const item = lastBoard?.items.get(uid);
+      if (disposed || !rec || !item || editing?.uid === uid || item.string === typed) continue;
+      rec.contentKey = null;
+      mountContent(rec, item);
+      paintShell(rec, item);
+      mounted.set(uid, now());
+      renderBadges(rec);
+    }
+  };
   const flushPending = (uids = null) => {
     const want = uids ? new Set([...uids].filter(Boolean)) : null;
     const done = [];
@@ -8740,6 +8760,8 @@ export function createItemRenderer({
       const live = baseLive && flush.rootString != null && e.targetUid === uid && !e.focusUid
         ? { ...baseLive, string: flush.rootString }
         : baseLive;
+      if (live && live !== baseLive && baseLive.string !== live.string) shownTyped.set(uid, live.string);
+      else shownTyped.delete(uid);
       if (live && shells.has(uid)) {
         mountContent(rec, live);
         paintShell(rec, live);
@@ -9219,6 +9241,7 @@ export function createItemRenderer({
     enterEdit,
     exitEdit,
     flushPending: () => flushPending(),
+    refreshShown,
     focusChildInPlace,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),

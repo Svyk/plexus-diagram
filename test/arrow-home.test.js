@@ -287,6 +287,9 @@ test("clicking the outer arrow label opens the moved card, and a drag does not",
     assert.ok(label, "the outer arrow has a label");
     stub.dispatch(label, "pointerdown", { button: 0, clientX: 40, clientY: 40, pointerId: 1 });
     stub.dispatch(label, "pointerup", { button: 0, clientX: 40, clientY: 40, pointerId: 1 });
+    // Fix L3 F-L3-2: the open waits out the double-click window (a double-click edits the label instead).
+    assert.deepEqual(opened, [], "not before the double-click window ends");
+    await new Promise((resolve) => setTimeout(resolve, 350));
     assert.deepEqual(opened, [{ uid: "nb", opts: { focus: "c1" } }]);
     opened.length = 0;
     stub.dispatch(label, "pointerdown", { button: 0, clientX: 40, clientY: 40, pointerId: 2 });

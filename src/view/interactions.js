@@ -798,7 +798,12 @@ export function createInteractions({ actions, settings } = {}) {
           const end = edge && edge.homeFrom?.cardUid && !b.items.has(edge.from) ? "from"
             : edge && edge.homeTo?.cardUid && !b.items.has(edge.to) ? "to"
             : null;
-          if (end) call("revealBlockEnd", g.edge, end);
+          // Fix L3 F-L3-2: wait out the double-click window. A second press or the dblclick (label edit) cancels it.
+          if (end) {
+            cancelOpen();
+            const edgeUid = g.edge;
+            openTimer = setTimeout(() => { openTimer = null; call("revealBlockEnd", edgeUid, end); }, OPEN_DELAY_MS);
+          }
         }
         break;
       }

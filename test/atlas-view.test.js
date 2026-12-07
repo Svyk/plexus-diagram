@@ -1673,3 +1673,19 @@ test("R3-B B6: zoomIntoTile inside another camera ease keeps that ease's destina
     assert.deepEqual(t.view.stats().camera, fit, "the fit's destination, not the camera from the middle of it");
   } finally { t.restore(); }
 });
+
+test("R3-B B7: `+ N more` folds again after a close: a reopen at the same level shows 24 chips", () => {
+  const titles = ["Big"];
+  for (let i = 0; i < 40; i += 1) titles.push(`Big/Item ${String(i).padStart(2, "0")}`);
+  const t = setup({ list: [], names: namesOf(titles), opts: (cb) => ({ onLevel: cb("level") }) });
+  try {
+    t.view.show({ level: "Big" });
+    const nodesOf = () => titles.slice(1).filter((x) => t.view.nodeScreenRect(`chip:${x}`)).length;
+    click(t, t.view.nodeScreenRect("chip:more"));
+    assert.equal(nodesOf(), 40);
+    t.view.hide();
+    t.view.show({ level: "Big" });
+    assert.equal(nodesOf(), CHIP_MAX, "the expanded set was cleared on hide");
+    assert.ok(t.view.nodeScreenRect("chip:more"));
+  } finally { t.restore(); }
+});

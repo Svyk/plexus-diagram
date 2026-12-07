@@ -1887,7 +1887,10 @@ export function createAtlasView({
     entering = null;
     enterGuard = null;
     pendingPopover = null;
-    moreOpen.clear();
+    if (moreOpen.size) {
+      moreOpen.clear();
+      layoutDirty = true;
+    }
     gotoChip.style.display = "none";
     if (emptyEl) {
       try { emptyEl.remove(); } catch { /* gone */ }

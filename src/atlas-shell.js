@@ -9,6 +9,7 @@ import { fullscreenInsets } from "./view/fullscreen.js";
 import { createAtlasIndex } from "./model/atlas-index.js";
 import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
+import { createBoardFinder } from "./view/board-finder.js";
 
 export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
@@ -81,6 +82,7 @@ export function createAtlasShell({
     index: factories.index || createAtlasIndex,
     actions: factories.actions || createAtlasActions,
     view: factories.view || createAtlasView,
+    finder: factories.finder || createBoardFinder,
   };
   const setting = (id, def) => {
     const v = settings()?.[id];
@@ -96,6 +98,7 @@ export function createAtlasShell({
   let index = null;
   let actions = null;
   let view = null;
+  let finder = null; // the board finder (N1), made on the first flyout
   let disposed = false;
   let prewarmed = false;
   let wantPrewarm = false;
@@ -451,19 +454,54 @@ export function createAtlasShell({
     } else prewarmCancel = later(run, 0);
   }
 
+  // The board finder (N1): a hover on either entry. It is made from the lazy piece with the index, and opens a board
+  // through the same path a tile does.
+  function showFinder(node, placement) {
+    if (disposed || !isActive() || !node?.isConnected) return;
+    if (!finder) {
+      if (!build({ quiet: true })) return;
+      try {
+        finder = make.finder({
+          doc,
+          win,
+          index,
+          getRecent: () => readRecent(storage, graph()),
+          currentUid: () => onScreenUid(),
+          readTitle: (uid) => {
+            try { return host.pullEntity?.("[:block/string]", uid)?.[":block/string"] ?? null; } catch { return null; }
+          },
+          onOpen: (uid) => { if (uid && !disposed) openTileUid(uid); },
+          onOpenMap: () => open(),
+        });
+      } catch (error) {
+        console.warn("[plexus-diagram] The board finder could not start", error);
+        finder = null;
+        return;
+      }
+    }
+    finder.show({ node, placement });
+  }
+  const hideFinder = () => { try { finder?.hide?.({ refocus: false }); } catch { /* finder gone */ } };
+
   const tab = createAtlasTab({
     doc,
     win,
     enabled: () => setting("atlas-tab", true) !== false,
-    onToggle: () => toggle(),
+    onToggle: () => { hideFinder(); toggle(); },
     onIntent: () => prewarm(),
+    onFlyout: (node) => showFinder(node, "right"),
+    onHoverEnter: () => finder?.anchorEnter?.(),
+    onHoverLeave: () => finder?.anchorLeave?.(),
   });
   const topbar = createTopbarButton({
     doc,
     win,
     enabled: () => setting("atlas-topbar", true) !== false,
-    onToggle: () => toggle(),
+    onToggle: () => { hideFinder(); toggle(); },
     onIntent: () => prewarm(),
+    onFlyout: (node) => showFinder(node, "below"),
+    onHoverEnter: () => finder?.anchorEnter?.(),
+    onHoverLeave: () => finder?.anchorLeave?.(),
   });
 
   // Every show and hide goes through the route's two effects, so the entries learn it there: no read of the view.
@@ -515,6 +553,7 @@ export function createAtlasShell({
 
   // The one place that takes both entries out; each comes back through reconcile() only when its own setting is on.
   function removeEntries() {
+    hideFinder();
     tab.remove();
     topbar.remove();
   }
@@ -537,6 +576,7 @@ export function createAtlasShell({
     index: () => index,
     actions: () => actions,
     view: () => view,
+    finder: () => finder,
     recent: () => readRecent(storage, graph()),
     prewarm,
     open,
@@ -556,7 +596,10 @@ export function createAtlasShell({
       }
       return route.popstate(event).skipNavigate === true;
     },
-    hashchange: () => route.hashchange(),
+    hashchange: () => {
+      hideFinder();
+      return route.hashchange();
+    },
     // A board mounted (main, full screen or sidebar). The first one arms the idle prewarm.
     boardMounted(uid) {
       if (uid) seen.add(uid);
@@ -598,6 +641,8 @@ export function createAtlasShell({
       route.dispose();
       tab.dispose();
       topbar.dispose();
+      try { finder?.destroy?.(); } catch { /* finder */ }
+      finder = null;
       try { view?.destroy?.(); } catch { /* view */ }
       try { index?.dispose?.(); } catch { /* index */ }
       view = null;

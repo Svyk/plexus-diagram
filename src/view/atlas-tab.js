@@ -9,6 +9,9 @@
 export const NAV_CLASS = "pxd-nav-diagrams";
 export const NAV_LABEL = "Plexus Diagrams";
 export const HOVER_PREWARM_MS = 80;
+// The board finder opens after this long on the sidebar entry, and after FLYOUT_TOPBAR_MS on the top bar button.
+export const FLYOUT_SIDEBAR_MS = 250;
+export const FLYOUT_TOPBAR_MS = 400;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 // Three linked cards: the Plexus glyph. The top bar button draws the same one.
@@ -54,6 +57,12 @@ export function createAtlasTab({
   onToggle = () => {},
   onIntent = () => {},
   hoverMs = HOVER_PREWARM_MS,
+  // The board finder (N1): resting `flyoutMs` on the entry calls onFlyout(node) after the prewarm; onHoverEnter and
+  // onHoverLeave tell an open flyout where the pointer is. Without onFlyout the entry behaves as before.
+  onFlyout = null,
+  onHoverEnter = () => {},
+  onHoverLeave = () => {},
+  flyoutMs = FLYOUT_SIDEBAR_MS,
 } = {}) {
   let node = null;
   let hoverTimer = null;
@@ -61,12 +70,24 @@ export function createAtlasTab({
   const offs = [];
 
   // pointerleave is attached only while a hover timer runs: closed and idle, the entry has three listeners (spec 2).
-  const onLeave = () => cancelHover();
+  // With a flyout it stays from pointerenter to pointerleave, so an open flyout learns the pointer left the entry.
+  const flyout = typeof onFlyout === "function";
+  let leaveOn = false;
+  const dropLeave = () => {
+    if (!leaveOn) return;
+    leaveOn = false;
+    node?.removeEventListener?.("pointerleave", onLeave);
+  };
+  const onLeave = () => {
+    cancelHover();
+    dropLeave();
+    if (flyout) { try { onHoverLeave(); } catch { /* flyout gone */ } }
+  };
   const cancelHover = () => {
     if (hoverTimer == null) return;
     win?.clearTimeout?.(hoverTimer);
     hoverTimer = null;
-    node?.removeEventListener?.("pointerleave", onLeave);
+    if (!flyout) dropLeave();
   };
   const on = (type, fn) => {
     node.addEventListener(type, fn);
@@ -101,17 +122,29 @@ export function createAtlasTab({
     });
     on("pointerenter", () => {
       cancelHover();
+      if (flyout) { try { onHoverEnter(); } catch { /* flyout gone */ } }
       hoverTimer = win?.setTimeout?.(() => {
         hoverTimer = null;
-        node?.removeEventListener?.("pointerleave", onLeave);
+        if (!flyout) dropLeave();
         onIntent();
+        // One timer at a time: the flyout's wait starts where the prewarm's ended.
+        if (flyout && leaveOn) {
+          hoverTimer = win?.setTimeout?.(() => {
+            hoverTimer = null;
+            try { onFlyout(node); } catch (error) { console.warn("[plexus-diagram] The board finder could not open", error); }
+          }, Math.max(0, flyoutMs - hoverMs)) ?? null;
+        }
       }, hoverMs) ?? null;
-      if (hoverTimer != null) node.addEventListener("pointerleave", onLeave);
+      if (hoverTimer != null && !leaveOn) {
+        leaveOn = true;
+        node.addEventListener("pointerleave", onLeave);
+      }
     });
   }
 
   function remove() {
     cancelHover();
+    dropLeave();
     node?.remove?.();
   }
 

@@ -95,6 +95,7 @@ export const PIECES = {
     "src/model/convert-all.js",
     "src/model/convert-run.js",
     "src/view/atlas-view.js",
+    "src/view/board-finder.js",
     "src/view/convert-dialog.js"
   ]
 };

@@ -4047,7 +4047,7 @@ export async function installPlexusDiagram({
         items: plan.items,
         pacer: createPacer({ sleep }),
         hold: createSyncHold({ doc }),
-        shouldStop: () => stop || stopped,
+        shouldStop: () => stop || stopped || !active(),
         convert: async (uid) => {
           const session = acquireSession(uid, { host, settings: liveSettings });
           let res = null;

@@ -244,7 +244,7 @@ test("A4: a take that gives up takes nothing from the bucket; without abort the 
 test("A4: start code marks nothing enhanced after an unload and closes the dialog on unload", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
   const body = src.slice(src.indexOf("async function convertAllCommand"), src.indexOf("dialog.finish(", src.indexOf("async function convertAllCommand")));
-  assert.match(body, /shouldStop: \(\) => stop \|\| stopped/);
+  assert.match(body, /shouldStop: \(\) => stop \|\| stopped \|\| !active\(\),/);
   assert.match(body, /onConverted: \(uid\) => \{ if \(!stopped\) markEnhanced\(uid\); \}/);
   assert.match(body, /if \(stopped\) return;/);
   assert.match(src, /lifecycle\.add\(\(\) => \{\s*convertAllDialog\?\.close\(\);/);

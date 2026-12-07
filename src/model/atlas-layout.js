@@ -1,6 +1,7 @@
-// The Atlas map (spec-plexus-atlas.md section 4). Pure and deterministic: the same entries, recent list and
-// aspect give the same nodes. World units are CSS px at zoom 1. Nothing here stores a position: groups come from
-// where each diagram block lives (daily page, page, namespace, parent board).
+// The Atlas map (spec-plexus-atlas.md section 4) and its levels (spec-plexus-levels.md section 4). Pure and
+// deterministic: the same entries, recent list, aspect, level, names and made-this-session titles give the same
+// nodes. World units are CSS px at zoom 1. Nothing here stores a position: groups come from where each diagram block
+// lives (daily page, page, namespace, parent board). Cost follows diagrams and drawn nodes, never titles.
 
 export const TILE_W = 220;
 export const THUMB_H = 132;
@@ -14,6 +15,16 @@ export const REGION_GAP = 48;
 export const RECENT_MAX = 8;
 export const MAX_DEPTH = 3;
 export const THUMB_ASPECT = TILE_W / THUMB_H;
+
+// Levels (spec-plexus-levels.md sections 4 and 13).
+export const PAGE_OPEN_MAX = 6;
+export const STACK_W = 220;
+export const STACK_H = 162;
+export const CHIP_W = 168;
+export const CHIP_H = 28;
+export const CHIP_MAX = 24;
+const CHIP_GAP = 8;
+const LEVEL_COLS_MAX = 16;
 
 // Level of detail by on-screen tile width (section 5).
 export const LOD_TINT_PX = 28;
@@ -85,15 +96,48 @@ export function countsLine(entry) {
   return parts.join(" · ");
 }
 
+// ---------------------------------------------------------------- names (spec-plexus-levels.md section 3)
+
+// TODO(unit C): import from atlas-names.js
+// A title is a namespace path only when it has no line break, no `[[` or `]]`, and every part between `/` is
+// non-empty with no outer white space. Anything else is one name.
+export function splitTitle(title) {
+  if (typeof title !== "string" || !title) return [];
+  if (/[\r\n\u2028\u2029]/.test(title) || title.includes("[[") || title.includes("]]")) return [title];
+  const parts = title.split("/");
+  if (parts.length < 2) return [title];
+  for (const p of parts) if (!p || p.trim() !== p) return [title];
+  return parts;
+}
+
+// TODO(unit C): import from atlas-names.js
+export function parentTitle(title) {
+  const parts = splitTitle(title);
+  return parts.length < 2 ? null : parts.slice(0, -1).join("/");
+}
+
+// The crumbs under the root for a level: each ancestor title with its last part as the label.
+export function crumbsOf(level) {
+  const parts = splitTitle(level);
+  const out = [];
+  let full = "";
+  for (const part of parts) {
+    full = full ? `${full}/${part}` : part;
+    out.push({ title: full, label: part });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- grouping (width independent)
 
-const namespaceOf = (title) => {
-  const t = String(title || "");
-  const i = t.indexOf("/");
-  return i > 0 ? t.slice(0, i) : null;
+const pageTitleOf = (e) => String(e?.pageTitle || e?.pageUid || "Untitled page");
+const pathOf = (title) => {
+  const parts = splitTitle(title);
+  return parts.length ? parts : [title];
 };
 
-function buildTree(entries, recent) {
+// Entries by uid, the top-level ones, nested children, and the board items both places use.
+function prepare(entries) {
   const byUid = new Map();
   for (const e of entries || []) if (e?.uid && !byUid.has(e.uid)) byUid.set(e.uid, e);
   // A parent link counts only when it leads to a known entry and never back to itself.
@@ -140,6 +184,125 @@ function buildTree(entries, recent) {
     }
     return node;
   };
+  return { byUid, top, parentOf, boardItem };
+}
+
+// The page tree (section 4): nodes keyed by title parts. `own` holds the top-level diagrams on the page with
+// exactly that title, `total` every diagram at or below it (nested boards included), `made` a title made this
+// session, `madeBelow` a title made this session at or below it. A node exists only when a diagram or a made
+// title is at or below it, so walking it costs diagrams, never titles.
+function pageTree(byUid, parentOf, created) {
+  const root = { name: "", full: "", own: [], kids: new Map(), total: 0, made: false, madeBelow: false, pageUid: null };
+  const walk = (parts, make) => {
+    let at = root;
+    let full = "";
+    const path = [];
+    for (const part of parts) {
+      full = full ? `${full}/${part}` : part;
+      let k = at.kids.get(part);
+      if (!k) {
+        if (!make) return null;
+        k = { name: part, full, own: [], kids: new Map(), total: 0, made: false, madeBelow: false, pageUid: null };
+        at.kids.set(part, k);
+      }
+      path.push(k);
+      at = k;
+    }
+    return path;
+  };
+  for (const e of byUid.values()) {
+    if (parseDay(e.day)) continue;
+    const path = walk(pathOf(pageTitleOf(e)), true);
+    for (const n of path) n.total += 1;
+    const node = path[path.length - 1];
+    if (!parentOf(e)) {
+      node.own.push(e);
+      if (node.pageUid == null && e.pageUid != null) node.pageUid = e.pageUid;
+    }
+  }
+  if (created) {
+    for (const t of created) {
+      const parts = splitTitle(t);
+      if (!parts.length) continue;
+      const path = walk(parts, true);
+      for (const n of path) n.madeBelow = true;
+      path[path.length - 1].made = true;
+    }
+  }
+  const find = (title) => {
+    const parts = splitTitle(title);
+    if (!parts.length) return null;
+    const path = walk(parts, false);
+    return path ? path[path.length - 1] : null;
+  };
+  return { root, find };
+}
+
+const sortedKids = (n) => [...n.kids.values()].sort((a, b) => cmpText(a.name, b.name));
+
+// Root rules 1 and 2 (section 4): skip an empty link, then a small leaf is a page container, the rest a stack.
+function rootItem(top) {
+  let n = top;
+  while (!n.own.length && n.kids.size === 1 && !n.madeBelow) n = n.kids.values().next().value;
+  const container = !n.kids.size && n.own.length > 0 && n.own.length <= PAGE_OPEN_MAX;
+  return { node: n, container };
+}
+
+// Up to four diagrams for a stack's mosaic: the page's own top-level diagrams in outline order, then the
+// diagrams below it in page title then outline order.
+function samplesOf(n) {
+  const out = [];
+  const visit = (node) => {
+    for (const e of node.own.slice().sort(cmpOrderPath)) {
+      if (out.length >= 4) return;
+      out.push(e.uid);
+    }
+    for (const k of sortedKids(node)) {
+      if (out.length >= 4) return;
+      visit(k);
+    }
+  };
+  visit(n);
+  return out;
+}
+
+const namesHas = (names, title) => {
+  if (!names || typeof names.has !== "function") return null;
+  try {
+    const v = names.has(title);
+    return v === true || v === false ? v : null;
+  } catch { return null; }
+};
+const namesLoaded = (names) => {
+  try { return Boolean(names?.loaded?.()); } catch { return false; }
+};
+
+function stackItem(n, label, names) {
+  const exists = n.own.length || n.made ? true : namesHas(names, n.full);
+  let subPages = n.kids.size;
+  if (namesLoaded(names) && typeof names.count === "function") {
+    const c = Number(names.count(n.full));
+    if (Number.isFinite(c) && c > subPages) subPages = c;
+  }
+  const out = {
+    kind: "stack", id: `stack:${n.full}`, role: exists === false ? "namespace" : "page", title: label, fullTitle: n.full,
+    exists, diagrams: n.total, subPages, samples: samplesOf(n), drop: { type: "page", title: n.full },
+  };
+  if (n.pageUid != null) out.pageUid = n.pageUid;
+  return out;
+}
+
+function pageContainer(n, label, boardItem) {
+  const uid = n.pageUid ?? null;
+  return {
+    kind: "container", role: "page", id: `page:${uid ?? ""}`, uid, key: n.full, title: label, fullTitle: n.full,
+    drop: uid ? { type: "page", uid } : null,
+    children: n.own.slice().sort(cmpOrderPath).map((e) => boardItem(e, 1)),
+  };
+}
+
+function buildRoot(prep, recent, { names, created }) {
+  const { byUid, top, boardItem, parentOf } = prep;
 
   // Recent: uids that are still diagrams, newest first.
   const recentKids = [];
@@ -175,45 +338,64 @@ function buildTree(entries, recent) {
   });
   const dailyNode = yearNodes.length ? { kind: "container", role: "region", id: "region:daily", key: "daily", title: "Daily notes", children: yearNodes, column: true } : null;
 
-  // Pages: a container per page, alphabetical; two or more pages under one namespace sit in its container.
-  const pages = new Map();
-  for (const e of top) {
-    if (parseDay(e.day)) continue;
-    const key = String(e.pageUid ?? "");
-    if (!pages.has(key)) pages.set(key, { uid: e.pageUid ?? null, title: String(e.pageTitle || e.pageUid || "Untitled page"), list: [] });
-    pages.get(key).list.push(e);
-  }
-  const pageNode = (p, header) => ({
-    kind: "container", role: "page", id: `page:${p.uid ?? ""}`, uid: p.uid, key: p.title, title: header, fullTitle: p.title,
-    drop: p.uid ? { type: "page", uid: p.uid } : null,
-    children: p.list.sort(cmpOrderPath).map((e) => boardItem(e, 1)),
-  });
-  const nsPages = new Map();
-  for (const p of pages.values()) {
-    const ns = namespaceOf(p.title);
-    if (!ns) continue;
-    if (!nsPages.has(ns)) nsPages.set(ns, []);
-    nsPages.get(ns).push(p);
-  }
-  const grouped = new Map();
-  for (const [ns, list] of nsPages) if (list.length >= 2) grouped.set(ns, list);
+  // Pages: one item per top-level node of the page tree, alphabetical (section 4, root rules).
+  const { root } = pageTree(byUid, parentOf, created);
   const items = [];
-  for (const p of pages.values()) {
-    const ns = namespaceOf(p.title);
-    if (ns && grouped.has(ns)) continue;
-    if (grouped.has(p.title)) continue; // the page titled exactly as a namespace joins it
-    items.push({ sort: p.title, node: pageNode(p, p.title) });
+  for (const topNode of sortedKids(root)) {
+    const { node, container } = rootItem(topNode);
+    items.push(container ? pageContainer(node, node.full, boardItem) : stackItem(node, node.full, names));
   }
-  for (const [ns, list] of grouped) {
-    const exact = [...pages.values()].find((p) => p.title === ns);
-    const inner = list.slice().sort((a, b) => cmpText(a.title, b.title)).map((p) => pageNode(p, p.title.slice(ns.length + 1) || p.title));
-    if (exact) inner.unshift(pageNode(exact, exact.title));
-    items.push({ sort: ns, node: { kind: "container", role: "namespace", id: `ns:${ns}`, key: ns, title: ns, fullTitle: ns, drop: null, children: inner } });
-  }
-  items.sort((a, b) => cmpText(a.sort, b.sort) || cmpText(a.node.id, b.node.id));
-  const pagesNode = items.length ? { kind: "container", role: "region", id: "region:pages", key: "pages", title: "Pages", children: items.map((i) => i.node) } : null;
+  const pagesNode = items.length ? { kind: "container", role: "region", id: "region:pages", key: "pages", title: "Pages", children: items } : null;
 
   return { recentNode, dailyNode, pagesNode };
+}
+
+// Lowercase chip labels, cached by the name tree's children array (it is the same array until the tree changes).
+const lowerCache = new WeakMap();
+const lowerLabels = (list, cut) => {
+  let hit = lowerCache.get(list);
+  if (hit && hit.cut === cut) return hit.labels;
+  hit = { cut, labels: list.map((t) => String(t).slice(cut).toLowerCase()) };
+  lowerCache.set(list, hit);
+  return hit.labels;
+};
+
+// A level (section 4): Diagrams, Sub-pages, Empty sub-pages, each left out when empty. No skipping.
+function buildLevel(prep, level, { names, created, allChips, chipFilter }) {
+  const { byUid, parentOf, boardItem } = prep;
+  const { find } = pageTree(byUid, parentOf, created);
+  const node = find(level);
+  const sections = [];
+  const own = node ? node.own.slice().sort(cmpOrderPath) : [];
+  if (own.length) sections.push({ kind: "container", role: "region", id: "section:diagrams", key: "diagrams", title: "Diagrams", children: own.map((e) => boardItem(e, 1)) });
+  const kids = node ? sortedKids(node) : [];
+  if (kids.length) sections.push({ kind: "container", role: "region", id: "section:subpages", key: "subpages", title: "Sub-pages", children: kids.map((k) => stackItem(k, k.name, names)) });
+  let all = [];
+  if (names && typeof names.kids === "function") {
+    try { all = names.kids(level) || []; } catch { all = []; }
+  }
+  if (all.length) {
+    const shown = new Set(kids.map((k) => k.full));
+    const cut = level.length + 1;
+    const labels = lowerLabels(all, cut);
+    const words = Array.isArray(chipFilter) && chipFilter.length ? chipFilter : null;
+    const chips = [];
+    let more = 0;
+    for (let i = 0; i < all.length; i += 1) {
+      const full = all[i];
+      if (shown.has(full)) continue;
+      if (words && !matchesQuery(labels[i], words)) continue;
+      if (!allChips && chips.length >= CHIP_MAX) {
+        more += 1;
+        continue;
+      }
+      const exists = namesHas(names, full);
+      chips.push({ kind: "chip", id: `chip:${full}`, role: exists === false ? "namespace" : "page", title: String(full).slice(cut), fullTitle: full, exists, drop: { type: "page", title: full } });
+    }
+    if (more) chips.push({ kind: "chip", id: "chip:more", role: "more", title: `+ ${more} more`, moreCount: more, drop: null });
+    if (chips.length) sections.push({ kind: "container", role: "region", id: "section:empty", key: "empty", title: "Empty sub-pages", gap: CHIP_GAP, children: chips });
+  }
+  return sections;
 }
 
 // ---------------------------------------------------------------- placement
@@ -222,7 +404,10 @@ function buildTree(entries, recent) {
 // (`_pos`) for `emit`. No node objects are built here, so trying many widths stays cheap.
 function measure(node, maxW) {
   if (node.kind === "tile") return { w: TILE_W, h: tileH(node.via) };
+  if (node.kind === "stack") return { w: STACK_W, h: STACK_H };
+  if (node.kind === "chip") return { w: CHIP_W, h: CHIP_H };
   const head = headerOf(node.role);
+  const gap = node.gap ?? GAP;
   const innerMax = Math.max(TILE_W, maxW - 2 * PAD);
   const pos = new Array(node.children.length);
   let x = 0;
@@ -232,18 +417,18 @@ function measure(node, maxW) {
   for (let i = 0; i < node.children.length; i += 1) {
     const p = measure(node.children[i], innerMax);
     if (node.column) {
-      if (y > 0) y += GAP;
+      if (y > 0) y += gap;
       pos[i] = { x: PAD, y: head + y };
       y += p.h;
       width = Math.max(width, p.w);
       continue;
     }
-    if (x > 0 && !node.row && x + GAP + p.w > innerMax) {
-      y += rowH + GAP;
+    if (x > 0 && !node.row && x + gap + p.w > innerMax) {
+      y += rowH + gap;
       x = 0;
       rowH = 0;
     }
-    if (x > 0) x += GAP;
+    if (x > 0) x += gap;
     pos[i] = { x: PAD + x, y: head + y };
     x += p.w;
     rowH = Math.max(rowH, p.h);
@@ -261,6 +446,10 @@ function emit(node, x, y, depth, out) {
     out.push({ ...tileOut(node), depth, rect: { x, y, w: TILE_W, h: tileH(node.via) } });
     return;
   }
+  if (node.kind === "stack" || node.kind === "chip") {
+    out.push(leafOut(node, depth, node.kind === "stack" ? { x, y, w: STACK_W, h: STACK_H } : { x, y, w: CHIP_W, h: CHIP_H }));
+    return;
+  }
   out.push(containerOut(node, depth, { x, y, w: node._size.w, h: node._size.h }));
   for (let i = 0; i < node.children.length; i += 1) emit(node.children[i], x + node._pos[i].x, y + node._pos[i].y, depth + 1, out);
 }
@@ -274,12 +463,31 @@ function tileOut(t) {
   return out;
 }
 
+// Stacks and chips (section 13): the whole card or pill is the target.
+function leafOut(n, depth, rect) {
+  const out = { id: n.id, type: n.kind, role: n.role, title: n.title, depth, rect };
+  if (n.kind === "stack") {
+    out.fullTitle = n.fullTitle;
+    out.exists = n.exists;
+    out.diagrams = n.diagrams;
+    out.subPages = n.subPages;
+    out.samples = n.samples;
+    if (n.pageUid != null) out.pageUid = n.pageUid;
+  } else if (n.role === "more") out.moreCount = n.moreCount;
+  else {
+    out.fullTitle = n.fullTitle;
+    out.exists = n.exists;
+  }
+  out.drop = n.drop ?? null;
+  return out;
+}
+
 function containerOut(c, depth, rect) {
   const out = { id: c.id, type: "container", role: c.role, depth, rect };
   if (c.uid != null) out.uid = c.uid;
   if (c.key != null) out.key = c.key;
   if (c.title != null) out.title = c.title;
-  if (c.fullTitle != null && c.fullTitle !== c.title) out.fullTitle = c.fullTitle;
+  if (c.fullTitle != null && (c.role === "page" || c.fullTitle !== c.title)) out.fullTitle = c.fullTitle;
   if (c.pageUid != null) out.pageUid = c.pageUid;
   if (c.drop) out.drop = c.drop;
   return out;
@@ -301,10 +509,16 @@ function candidates(region) {
   return [...seen.values()];
 }
 
-// layoutAtlas(entries, { recent, aspect }) → { nodes, bounds, byId, tileOf }
-export function layoutAtlas(entries, { recent = [], aspect = 16 / 10 } = {}) {
+// layoutAtlas(entries, { recent, aspect, level, names, created, allChips, chipFilter })
+//   → { nodes, bounds, byId, tileOf, arrangement, level }
+// `level` null is the root (All diagrams); a title lays out that page's or namespace's level. `names` is the name
+// tree (section 3), `created` the titles made this session, `allChips` opens `+ N more`, `chipFilter` the search's
+// word list (only matching chips are laid out).
+export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = null, names = null, created = null, allChips = false, chipFilter = null } = {}) {
   const want = Number(aspect) > 0 && Number.isFinite(Number(aspect)) ? Number(aspect) : 16 / 10;
-  const { recentNode, dailyNode, pagesNode } = buildTree(entries, recent);
+  const prep = prepare(entries);
+  if (typeof level === "string" && level) return layoutLevel(prep, level, { aspect: want, names, created, allChips, chipFilter });
+  const { recentNode, dailyNode, pagesNode } = buildRoot(prep, recent, { names, created });
   const top = recentNode ? { ...measure(recentNode, Infinity) } : null;
   const dailyC = candidates(dailyNode);
   const pagesC = candidates(pagesNode);
@@ -335,7 +549,7 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10 } = {}) {
     }
   }
   const nodes = [];
-  if (!best) return finish(nodes, { x: 0, y: 0, w: 0, h: 0 });
+  if (!best) return { ...finish(nodes, { x: 0, y: 0, w: 0, h: 0 }), level: null };
   let y = 0;
   if (recentNode) {
     measure(recentNode, Infinity);
@@ -351,7 +565,53 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10 } = {}) {
     if (best.d && best.stacked) put(best.p, 0, y + best.d.h + REGION_GAP);
     else put(best.p, best.d ? best.d.w + REGION_GAP : 0, y);
   }
-  return finish(nodes, { x: 0, y: 0, w: best.w, h: best.h }, best.stacked && best.d && best.p ? "stacked" : best.d && best.p ? "side" : "single");
+  return { ...finish(nodes, { x: 0, y: 0, w: best.w, h: best.h }, best.stacked && best.d && best.p ? "stacked" : best.d && best.p ? "side" : "single"), level: null };
+}
+
+// The level whose layout shows a diagram's tile: null when its tile is at the root (a daily diagram, or a page
+// container by root rule 2), else its page's title. Reads nothing; costs the entries.
+export function levelOfDiagram(entries, uid, { created = null } = {}) {
+  const { byUid, parentOf } = prepare(entries);
+  let e = byUid.get(uid);
+  if (!e) return null;
+  const seen = new Set();
+  for (let p = parentOf(e); p && !seen.has(p); p = parentOf(e)) {
+    seen.add(p);
+    e = byUid.get(p);
+  }
+  if (parseDay(e.day)) return null;
+  const title = pageTitleOf(e);
+  const { root } = pageTree(byUid, parentOf, created);
+  const top = root.kids.get(pathOf(title)[0]);
+  if (!top) return title;
+  const { node, container } = rootItem(top);
+  return container && node.full === title ? null : title;
+}
+
+// One width for the whole level, chosen from the viewport and the number of items (no search over widths).
+function levelColumns(sections, aspect) {
+  let items = 0;
+  for (const sec of sections) {
+    for (const c of sec.children) items += c.kind === "chip" ? 0.15 : c.kind === "container" ? 1 + c.children.length * 0.8 : 1;
+  }
+  const cell = (TILE_W + GAP) / (STACK_H + GAP);
+  return Math.max(1, Math.min(LEVEL_COLS_MAX, Math.ceil(Math.sqrt(Math.max(1, items) * aspect / cell))));
+}
+
+function layoutLevel(prep, level, { aspect, names, created, allChips, chipFilter }) {
+  const sections = buildLevel(prep, level, { names, created, allChips, chipFilter });
+  const nodes = [];
+  if (!sections.length) return { ...finish(nodes, { x: 0, y: 0, w: 0, h: 0 }, "level"), level };
+  const maxW = widthFor(levelColumns(sections, aspect));
+  let y = 0;
+  let w = 0;
+  for (const sec of sections) {
+    const size = measure(sec, maxW);
+    emit(sec, 0, y, 0, nodes);
+    y += size.h + REGION_GAP;
+    w = Math.max(w, size.w);
+  }
+  return { ...finish(nodes, { x: 0, y: 0, w, h: y - REGION_GAP }, "level"), level };
 }
 
 function finish(nodes, bounds, arrangement = "single") {
@@ -397,6 +657,7 @@ export function hitTest(layout, x, y, { skip = null } = {}) {
   const r = hit.rect;
   let part;
   if (hit.type === "tile") part = y < r.y + THUMB_H ? "thumb" : "caption";
+  else if (hit.type === "stack" || hit.type === "chip") part = "body";
   else part = y < r.y + headerOf(hit.role) ? "header" : "body";
   return { node: hit, part };
 }
@@ -419,8 +680,8 @@ export function visibleNodes(layout, view) {
   return out;
 }
 
-// The nearest tile in an arrow-key direction ("left", "right", "up", "down"), by centre distance with sideways
-// distance weighted double. Null when nothing lies that way.
+// The nearest tile, stack or chip in an arrow-key direction ("left", "right", "up", "down"), by centre distance
+// with sideways distance weighted double. Null when nothing lies that way.
 export function neighbourTile(layout, fromId, dir) {
   const nodes = layout?.nodes || [];
   const from = layout?.byId?.get(fromId);
@@ -430,7 +691,7 @@ export function neighbourTile(layout, fromId, dir) {
   let best = null;
   let bestScore = Infinity;
   for (const n of nodes) {
-    if (n.type !== "tile" || n.id === fromId) continue;
+    if ((n.type !== "tile" && n.type !== "stack" && n.type !== "chip") || n.id === fromId) continue;
     const dx = n.rect.x + n.rect.w / 2 - cx;
     const dy = n.rect.y + n.rect.h / 2 - cy;
     let main;

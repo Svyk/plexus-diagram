@@ -29,7 +29,7 @@ function recorder() {
   return { ctx, texts };
 }
 
-// Three levels of nesting on both sides: daily region → year → month; pages region → namespace → page → board.
+// Nesting on both sides: daily region → year → month; pages region → page → board → board.
 function entries() {
   const list = [];
   let n = 0;
@@ -40,10 +40,11 @@ function entries() {
       add({ uid: `d${y}${m}${d}`, day, pageUid: `${String(m).padStart(2, "0")}-${String(d * 3).padStart(2, "0")}-${y}`, pageTitle: day });
     }
   }
+  // Small top-level pages: page containers at the root (rule 2), so nested boards stay in the root's layout.
   for (const ns of ["Garden", "Kitchen", "Workshop"]) {
     for (const leaf of ["North", "South", "East"]) {
       const pageUid = `p${ns}${leaf}`;
-      const pageTitle = `${ns}/${leaf}`;
+      const pageTitle = `${ns} ${leaf}`;
       const host = `b${ns}${leaf}`;
       add({ uid: host, pageUid, pageTitle, title: `Board ${ns} ${leaf}` });
       for (let k = 0; k < 3; k += 1) add({ uid: `${host}k${k}`, pageUid, pageTitle, parent: host, root: host, ancestors: [host], orderPath: [0, k] });

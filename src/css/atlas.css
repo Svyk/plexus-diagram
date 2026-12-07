@@ -260,3 +260,210 @@
   cursor: pointer;
   box-shadow: none;
 }
+
+/* Levels (spec-plexus-levels.md sections 4, 5, 7): breadcrumb, place buttons, New sub-page popover, empty level. */
+.pxd-atlas.pxd-tokens .pxd-atlas__crumbs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__sep {
+  flex: none;
+  padding: 0 2px;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb,
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  height: 26px;
+  margin: 0;
+  padding: 3px 6px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb {
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb:hover {
+  border-color: var(--pxd-border);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb--here {
+  color: var(--pxd-text);
+  font-weight: 700;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--more {
+  flex: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--drop {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--refuse {
+  border-color: var(--pxd-border);
+  border-style: dashed;
+  color: var(--pxd-muted);
+  cursor: not-allowed;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__all,
+.pxd-atlas.pxd-tokens button.pxd-atlas__goto {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__goto {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__open-page,
+.pxd-atlas.pxd-tokens button.pxd-atlas__sub {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  width: 330px;
+  padding: 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix {
+  flex: 0 1 auto;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__pop-input {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  box-shadow: none;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__pop-input:focus {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__pop-ok {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-error {
+  margin-top: 6px;
+  color: var(--pxd-accent);
+  font-size: 12px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  padding: 20px 24px;
+  border: 1px dashed var(--pxd-border);
+  border-radius: 10px;
+  background: var(--pxd-chrome-bg);
+  color: var(--pxd-text);
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty-line {
+  color: var(--pxd-muted);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--pxd-muted);
+}

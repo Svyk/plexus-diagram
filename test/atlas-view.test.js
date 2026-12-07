@@ -1497,3 +1497,32 @@ test("R3-B B1: inside the 100 ms fade the view takes no input: Esc reopens nothi
     assert.equal(t.stub.listenerCount(), 0);
   } finally { t.restore(); }
 });
+
+test("R3-B B2: New sub-page is offered only where a page made under the level is its child", () => {
+  const made = [];
+  const list = [entry("q", { title: "Quarter map", pageUid: "pq", pageTitle: "Projects / Q1" })];
+  const t = setup({
+    list,
+    names: namesOf(["Projects / Q1", "Projects / Q2"]),
+    opts: (cb) => ({ onLevel: cb("level"), onOpenPageTitle: cb("pageTitle"), onNewPage: async (x) => { made.push(x); return { ok: true, title: x }; } }),
+  });
+  try {
+    t.view.show({});
+    const header = t.view.containerScreenRect("page:pq");
+    assert.ok(header, "the page shows at the root as a page container");
+    t.fire(t.canvas, "contextmenu", t.at(header, 0.5, 0.02));
+    const items = t.root.querySelectorAll(".pxd-atlas__menu-item").map((b) => b.textContent);
+    assert.ok(items.length > 0, "the page menu opened");
+    assert.equal(items.includes("New sub-page"), false, "the page menu offers no New sub-page");
+    t.key("Escape");
+    t.view.show({ level: "Projects / Q1" });
+    assert.equal(visible(t.root.querySelector(".pxd-atlas__sub")), false, "no toolbar button");
+    t.view.show({ level: "Projects / Q2" });
+    const block = t.root.querySelector(".pxd-atlas__empty");
+    assert.ok(block);
+    assert.equal(block.querySelectorAll("button").map((b) => b.dataset.act).includes("sub"), false, "no button on the empty-level card");
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    assert.equal(t.root.querySelector(".pxd-atlas__pop"), null, "openPopover refuses");
+    assert.deepEqual(made, []);
+  } finally { t.restore(); }
+});

@@ -44,6 +44,10 @@ const isTextField = (t) => {
 // Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals.
 const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal";
 
+// A page made under `t` is its child only when `t` can be a namespace prefix (no white space next to a slash, no
+// `[[`, no line break, no empty part): otherwise `t/Alpha` is one top-level name.
+const canNestUnder = (t) => typeof t === "string" && Boolean(t) && parentTitle(`${t}/x`) === t;
+
 const ease = (t) => 1 - (1 - t) ** 3;
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -854,7 +858,7 @@ export function createAtlasView({
     const atRoot = level == null;
     const exists = atRoot ? null : hasName(level);
     const canOpen = !atRoot && canOpenPageOf(level, null);
-    const canSub = !atRoot && typeof onNewPage === "function";
+    const canSub = !atRoot && typeof onNewPage === "function" && canNestUnder(level);
     const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}`;
     if (key === toolbarKey) return;
     toolbarKey = key;
@@ -918,7 +922,7 @@ export function createAtlasView({
     const exists = hasName(level);
     if (enteredExists == null && exists != null) enteredExists = exists;
     const line = exists === false ? (enteredExists === true ? "This page was deleted or renamed" : "Namespace · no page yet") : "No diagrams or sub-pages yet";
-    const canSub = typeof onNewPage === "function";
+    const canSub = typeof onNewPage === "function" && canNestUnder(level);
     const canOpen = canOpenPageOf(level, null);
     const key = `${level}|${line}|${canSub}|${canOpen}`;
     if (emptyEl && emptyEl.dataset.key === key) return;
@@ -952,7 +956,7 @@ export function createAtlasView({
     return true;
   }
   function openPopover() {
-    if (level == null || typeof onNewPage !== "function" || !open) return;
+    if (level == null || typeof onNewPage !== "function" || !open || !canNestUnder(level)) return;
     closeMenu();
     closePopover();
     const prefix = `${level}/`;
@@ -1389,7 +1393,7 @@ export function createAtlasView({
       exists,
       canOpenPage: canOpenPageOf(title, n),
       canSidebar: typeof onOpenPageTitle === "function",
-      canNewPage: typeof onNewPage === "function",
+      canNewPage: typeof onNewPage === "function" && canNestUnder(title),
     });
     showMenu(items.map(([label, id]) => [label, runs[id]]), p);
   };

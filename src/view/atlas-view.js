@@ -41,11 +41,14 @@ const isTextField = (t) => {
   if (typeof t.getAttribute === "function" && t.getAttribute("contenteditable") === "true") return true;
   return Boolean(t.closest?.("[contenteditable=\"true\"]"));
 };
-// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals; Plexus's own dialogs over the
-// Atlas (Convert all, the command palette) are marked as modal dialogs.
-const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal, [aria-modal=\"true\"], [role=\"dialog\"]";
-// A control outside the Atlas whose own Enter and Space handlers run (the sidebar entry, the top bar button).
-const OUTSIDE_CONTROL = "button, a[href], [role=\"button\"], [role=\"menuitem\"]";
+// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals; a Plexus dialog over the Atlas
+// (Convert all) is marked aria-modal. role="dialog" alone is not enough: board popovers under the Atlas carry it.
+const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal, [aria-modal=\"true\"]";
+// The Atlas's own toggles outside it (the sidebar entry, the top bar button): their Enter and Space handlers run.
+// Nothing wider: a focused button of the board under the Atlas must not be pressed from here.
+const OUTSIDE_CONTROL = ".pxd-nav-diagrams, .pxd-topbar-diagrams";
+// The command sheet (Plexus: Commands) mounts on the body over the Atlas and takes no focus.
+const COMMAND_SHEET = ".pxd-commands";
 
 // A page made under `t` is its child only when `t` can be a namespace prefix (no white space next to a slash, no
 // `[[`, no line break, no empty part): otherwise `t/Alpha` is one top-level name.
@@ -1657,9 +1660,13 @@ export function createAtlasView({
       }
       return;
     }
+    // The command sheet over the Atlas has the keys while it is up: its own Esc closes it.
+    if (doc.querySelector?.(COMMAND_SHEET)) return;
     if (!root.contains(t) && (isTextField(t) || t?.closest?.(BP_LAYER))) return;
     const key = ev.key;
-    if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL)) return;
+    // Enter and Space on the Atlas's own toggle are the toggle's (it closes the Atlas), unless a tile has the keyboard
+    // focus: then Enter opens that tile, as it does after a click on the toggle and a move with the arrows.
+    if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL) && !(key === "Enter" && layout?.byId?.has(focusId))) return;
     if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
     const handled = () => {
       ev.preventDefault?.();

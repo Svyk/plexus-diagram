@@ -1527,41 +1527,68 @@ test("R3-B B2: New sub-page is offered only where a page made under the level is
   } finally { t.restore(); }
 });
 
-test("R3-B B3: keys in a modal outside the Atlas are left alone; Enter and Space on a control outside it reach the control", () => {
+test("R3-B B3: keys in a modal outside the Atlas are left alone; Enter and Space on the Atlas's own toggle reach it while no tile is focused", () => {
   const t = levelSetup();
   try {
     t.view.show({ level: "Work" });
-    t.key("ArrowRight");
-    assert.ok(t.view.stats().focusId, "a tile is focused, so a stolen Enter would open it");
-    for (const [name, value] of [["aria-modal", "true"], ["role", "dialog"]]) {
-      const dlg = t.doc.createElement("div");
-      dlg.className = "pxd-atlas-convert";
-      dlg.setAttribute(name, value);
-      const go = t.doc.createElement("button");
-      go.textContent = "Convert";
-      dlg.append(go);
-      t.doc.body.append(dlg);
-      for (const k of ["Enter", " ", "Escape", "ArrowRight", "a"]) {
-        const ev = t.key(k, {}, go);
-        assert.equal(ev.defaultPrevented, false, `${name}: ${k} is not prevented`);
-        assert.equal(ev.propagationStopped, false, `${name}: ${k} reaches the dialog`);
-      }
-      dlg.remove();
-    }
-    assert.deepEqual(logOf(t, "open"), [], "Enter in the dialog opens nothing");
-    assert.deepEqual(logOf(t, "level"), [], "Esc in the dialog does not go up");
-    assert.equal(t.root.querySelector(".pxd-atlas__search").value, "");
     const entry = t.doc.createElement("div");
     entry.className = "log-button pxd-nav-diagrams";
     entry.setAttribute("role", "button");
     entry.tabIndex = 0;
     t.doc.body.append(entry);
+    assert.equal(t.view.stats().focusId, null, "nothing has the keyboard focus yet");
     for (const k of ["Enter", " "]) {
       const ev = t.key(k, {}, entry);
       assert.equal(ev.defaultPrevented, false, `${k} on the sidebar entry is its own`);
       assert.equal(ev.propagationStopped, false);
     }
-    assert.deepEqual(logOf(t, "open"), []);
+    t.key("ArrowRight");
+    assert.ok(t.view.stats().focusId, "a tile is focused, so a stolen Enter would open it");
+    const dlg = t.doc.createElement("div");
+    dlg.className = "pxd-atlas-convert";
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-modal", "true");
+    const go = t.doc.createElement("button");
+    go.textContent = "Convert";
+    dlg.append(go);
+    t.doc.body.append(dlg);
+    for (const k of ["Enter", " ", "Escape", "ArrowRight", "a"]) {
+      const ev = t.key(k, {}, go);
+      assert.equal(ev.defaultPrevented, false, `${k} in the modal is not prevented`);
+      assert.equal(ev.propagationStopped, false, `${k} reaches the modal`);
+    }
+    dlg.remove();
+    // The command sheet takes no focus: while it is up the keys are not the Atlas's, whatever their target.
+    const sheet = t.doc.createElement("div");
+    sheet.className = "pxd-commands";
+    t.doc.body.append(sheet);
+    for (const k of ["Enter", "Escape", "ArrowRight", "a"]) {
+      const ev = t.key(k);
+      assert.equal(ev.defaultPrevented, false, `${k} with the command sheet up is not prevented`);
+      assert.equal(ev.propagationStopped, false, `${k} reaches the command sheet`);
+    }
+    sheet.remove();
+    assert.deepEqual(logOf(t, "open"), [], "Enter in the dialog opens nothing");
+    assert.deepEqual(logOf(t, "level"), [], "Esc in the dialog does not go up");
+    assert.equal(t.root.querySelector(".pxd-atlas__search").value, "");
+    // A button of the board under the Atlas (or one inside a plain role="dialog" popover there) is not pressed from
+    // the Atlas: the key stays the Atlas's.
+    const pop = t.doc.createElement("div");
+    pop.setAttribute("role", "dialog");
+    const under = t.doc.createElement("button");
+    pop.append(under);
+    t.doc.body.append(pop);
+    const stolen = t.key("Enter", {}, under);
+    assert.equal(stolen.defaultPrevented, true, "Enter on a covered button is the Atlas's");
+    assert.equal(stolen.propagationStopped, true);
+    pop.remove();
+    const before = t.log.length;
+    // With a tile focused, Enter on the toggle opens the tile (a click on the toggle leaves the focus on it).
+    const ev = t.key("Enter", {}, entry);
+    assert.equal(ev.defaultPrevented, true, "Enter opens the focused tile");
+    assert.equal(ev.propagationStopped, true);
+    assert.equal(t.key(" ", {}, entry).defaultPrevented, false, "Space stays the toggle's");
+    t.log.length = before;
     t.key("Escape", {}, entry);
     assert.deepEqual(logOf(t, "level"), [["level", null, { fromId: null }]], "Esc on a control outside still goes up");
   } finally { t.restore(); }

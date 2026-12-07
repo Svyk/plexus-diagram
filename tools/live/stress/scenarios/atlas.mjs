@@ -302,10 +302,144 @@ async function openBoardAndBack(ctx) {
   return { summary: open, extra: { entry: via, board: target.uid, coverMs: hiddenAt, backShowsAtlasMs: backAt, backStalls: back.stalls, bg } };
 }
 
+// Levels (docs/spec-plexus-levels.md section 11): enter a level by clicking its card, go up with Esc, then open a board
+// from a tile in the level and come Back to it. Scratch pages only: the level is `--atlas-level` or the first top-level
+// diagram page whose title starts with SCRATCH_PREFIX; anything else is refused. Entering and leaving a level write
+// nothing; the board open and Back are the same navigation as atlas-open-board.
+//
+// Script per gesture: a window capture listener added before the Atlas opens runs before the view's own window capture
+// listeners (it handles pointerup and keydown there, and stops keydown's propagation), and a second window capture
+// listener added after the open runs after them; the difference is the gesture's handler time. Back is a popstate the
+// feature answers before any listener added here: its script is the view's show time.
+const SCRATCH_PREFIX = "Plexus Atlas scratch";
+const gestureArmJs = `(() => { if (window.__pxdLv) return 1; const G = window.__pxdLv = { last: {}, t0: 0, ended: false };
+  G.cap = (ev) => { G.t0 = performance.now(); };
+  G.end = (ev) => { if (G.t0) G.last[ev.type] = Math.round((performance.now() - G.t0) * 100) / 100; G.t0 = 0; };
+  for (const t of ["pointerup", "keydown"]) window.addEventListener(t, G.cap, true);
+  return 1; })()`;
+// After the Atlas is open: the end listeners, behind the view's own.
+const gestureEndJs = `(() => { const G = window.__pxdLv; if (!G || G.ended) return 0; G.ended = true;
+  for (const t of ["pointerup", "keydown"]) window.addEventListener(t, G.end, true); return 1; })()`;
+const gestureTakeJs = `JSON.stringify((() => { const G = window.__pxdLv; return G ? G.last : null; })())`;
+const gestureDropJs = `(() => { const G = window.__pxdLv; if (!G) return 1;
+  for (const t of ["pointerup", "keydown"]) { window.removeEventListener(t, G.cap, true); window.removeEventListener(t, G.end, true); }
+  delete window.__pxdLv; return 1; })()`;
+const levelNowJs = `JSON.stringify((() => { const v = ${SHELL}.view(); const st = v ? v.stats() : null; return st ? { level: st.level, focusId: st.focusId, showMs: st.showMs } : null; })())`;
+
+// The level's card on the root map (a stack, else its page container's header), on screen, in page coordinates.
+const levelCardJs = (title) => `JSON.stringify((() => { const s = ${SHELL}; const v = s.view(); const cv = document.querySelector(".pxd-atlas__canvas"); if (!v || !cv) return null;
+  const cr = cv.getBoundingClientRect(); const title = ${J(title)};
+  const e = s.index().entries().find((x) => x.pageTitle === title && !x.parent);
+  const ids = ["stack:" + title].concat(e ? ["page:" + e.pageUid] : []);
+  for (const id of ids) { const r = v.nodeScreenRect(id); if (!r || r.w < 24) continue;
+    const header = id.startsWith("page:"); const x = cr.left + r.x + r.w / 2, y = cr.top + r.y + (header ? Math.min(12, r.h / 2) : r.h / 2);
+    if (x < cr.left || y < cr.top || x > cr.right || y > cr.bottom) continue;
+    if (document.elementFromPoint(x, y) !== cv) continue;
+    return { id, x: Math.round(x), y: Math.round(y) }; }
+  return null; })())`;
+const levelTileJs = (title) => `JSON.stringify((() => { const s = ${SHELL}; const v = s.view(); const cv = document.querySelector(".pxd-atlas__canvas"); if (!v || !cv) return null;
+  const cr = cv.getBoundingClientRect(); const title = ${J(title)};
+  for (const e of s.index().entries()) { if (e.kind !== "plexus" || e.follow || e.parent || e.pageTitle !== title) continue;
+    const r = v.tileScreenRect(e.uid); if (!r || r.w < 40) continue;
+    const x = cr.left + r.x + r.w / 2, y = cr.top + r.y + r.h / 2;
+    if (x < cr.left || y < cr.top || x > cr.right || y > cr.bottom || document.elementFromPoint(x, y) !== cv) continue;
+    return { uid: e.uid, x: Math.round(x), y: Math.round(y) }; }
+  return null; })())`;
+
+async function waitFor(ctx, js, test, ms = 3000) {
+  const t0 = Date.now();
+  let v = await ctx.c.evJson(js);
+  while (!test(v) && Date.now() - t0 < ms) { await sleep(30); v = await ctx.c.evJson(js); }
+  return { v, at: test(v) ? Date.now() - t0 : null };
+}
+
+async function levels(ctx) {
+  const { c } = ctx;
+  let level = ctx.opts?.atlasLevel || null;
+  if (!level) {
+    level = await c.evJson(`JSON.stringify((() => { const s = ${SHELL}; if (!s || !s.ensure()) return null;
+      const e = s.index().entries().find((x) => !x.parent && typeof x.pageTitle === "string" && x.pageTitle.startsWith(${J(SCRATCH_PREFIX)}));
+      return e ? e.pageTitle : null; })())`);
+  }
+  if (!level || !String(level).startsWith(SCRATCH_PREFIX)) throw new Error(`no scratch level: pass --atlas-level "${SCRATCH_PREFIX} …" or make a diagram on such a page (got ${J(level)})`);
+  await c.ev(gestureArmJs);
+  ctx.onCleanup?.(() => c.ev(gestureDropJs), "level gesture listeners removed");
+  const { entry: via } = await openFromEntry(ctx, { prewarm: true });
+  if (!(await c.ev(gestureEndJs))) { await closeAtlas(ctx); throw new Error("the level gesture listeners were not armed"); }
+  await bgMark(ctx);
+  const card = await c.evJson(levelCardJs(level));
+  if (!card) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen at the root`); }
+
+  // Enter: a trusted click on the card; the level arrives after the ease (or at once with motion off).
+  await ctx.probe.arm({ content: false });
+  const reads0 = await c.ev(readsJs);
+  await ctx.input.click(card.x, card.y);
+  const enter = await waitFor(ctx, levelNowJs, (st) => st && st.level === level);
+  const readsEnter = reads0 != null ? (await c.ev(readsJs)) - reads0 : null;
+  const enterGesture = (await c.evJson(gestureTakeJs)) || {};
+  await ctx.probe.quiet({ gap: 800, max: 10000 });
+  const enterSum = await ctx.probe.take();
+  if (enter.at == null) { await closeAtlas(ctx); throw new Error(`clicking ${card.id} did not enter ${J(level)}: ${J(enter.v)}`); }
+
+  // Up: Esc at the level (one frame, no Roam read).
+  await ctx.probe.arm({ content: false });
+  const reads1 = await c.ev(readsJs);
+  await ctx.input.key("Escape");
+  const up = await waitFor(ctx, levelNowJs, (st) => st && st.level == null);
+  const readsUp = reads1 != null ? (await c.ev(readsJs)) - reads1 : null;
+  const upGesture = (await c.evJson(gestureTakeJs)) || {};
+  await ctx.probe.quiet({ gap: 800, max: 10000 });
+  const upSum = await ctx.probe.take();
+  if (up.at == null) { await closeAtlas(ctx); throw new Error(`Esc did not go up from ${J(level)}: ${J(up.v)}`); }
+
+  // Back from a board to the level: enter again (cached), open a tile, Back.
+  const again = await c.evJson(levelCardJs(level));
+  if (!again) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen after going up`); }
+  await ctx.input.click(again.x, again.y);
+  await waitFor(ctx, levelNowJs, (st) => st && st.level === level);
+  await sleep(300);
+  const tile = await c.evJson(levelTileJs(level));
+  if (!tile) { await closeAtlas(ctx); throw new Error(`no Plexus board's tile on screen in ${J(level)}`); }
+  await ctx.input.click(tile.x, tile.y);
+  const t0 = Date.now();
+  let hidden = false;
+  while (Date.now() - t0 < 4000) { if (!(await c.ev(`${SHELL}.isOpen()`))) { hidden = true; break; } await sleep(50); }
+  if (!hidden) { await closeAtlas(ctx); throw new Error(`the board ${tile.uid} did not open from its tile`); }
+  await ctx.probe.quiet({ gap: 1500, max: 20000 });
+  await ctx.probe.arm({ content: false });
+  const reads2 = await c.ev(readsJs);
+  await c.ev(`history.back(); 1`);
+  const back = await waitFor(ctx, `JSON.stringify((() => { const s = ${SHELL}; const v = s.view(); if (!s.isOpen() || !v) return null; const st = v.stats(); return { level: st.level, focusId: st.focusId, show: (${API}.perf && ${API}.perf.atlas) || null }; })())`, (st) => st && st.level === level);
+  const readsBack = reads2 != null ? (await c.ev(readsJs)) - reads2 : null;
+  await ctx.probe.quiet({ gap: 1000, max: 15000 });
+  const backSum = await ctx.probe.take();
+  await closeAtlas(ctx, { why: "after Back to the level" });
+  await c.ev(gestureDropJs);
+  const bg = await bgTake(ctx);
+  if (back.at == null) throw new Error(`Back did not show ${J(level)} again: ${J(back.v)}`);
+  const measured = {
+    levelEnterScriptMs: enterGesture.pointerup ?? null,
+    levelEnterReadsBeforePaint: readsEnter,
+    levelUpScriptMs: upGesture.keydown ?? null,
+    levelBackScriptMs: back.v?.show?.level === level ? back.v.show.ms : null,
+  };
+  return {
+    summary: enterSum,
+    extra: {
+      entry: via, level, card: card.id, board: tile.uid,
+      enterMs: enter.at, enterShowMs: enter.v?.showMs ?? null, enterLong: enterSum?.long?.worst ?? 0,
+      upMs: up.at, upReads: readsUp, upLong: upSum?.long?.worst ?? 0,
+      backMs: back.at, backReads: readsBack, backFocused: back.v?.focusId === `tile:${tile.uid}`, backLong: backSum?.long?.worst ?? 0,
+      bg, budget: budget(measured),
+    },
+  };
+}
+
 export const scenarios = [
   { name: "atlas-open-cold", title: "Click Plexus Diagrams with no prewarm (truly cold only on the first run after the build loads)", needs: "any", run: openCold },
   { name: "atlas-open", title: "Click Plexus Diagrams, prewarmed: click to first paint, long tasks, reads before paint", needs: "any", run: openPrewarmed },
   { name: "atlas-pan-zoom", title: "Pan and zoom the Atlas: frame times, no layout or Roam reads", needs: "any", run: panZoom },
   { name: "atlas-search", title: "Type a search in the Atlas: keystroke cost", needs: "any", run: search },
   { name: "atlas-open-board", title: "Open a board from its tile (cover until first paint), then Back to the Atlas", needs: "any", leaves: true, run: openBoardAndBack },
+  { name: "atlas-levels", title: "Levels on a scratch page: enter by click, Esc up, open a board from the level and Back (section 11)", needs: "any", leaves: true, run: levels },
 ];

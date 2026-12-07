@@ -37,6 +37,10 @@
     "panLayoutReads": 0,
     "panRoamReads": 0,
     "searchKeyMs": 4,
+    "levelEnterScriptMs": 8,
+    "levelEnterReadsBeforePaint": 0,
+    "levelUpScriptMs": 6,
+    "levelBackScriptMs": 6,
     "openWrites": 0,
     "unloadNodes": 0,
     "unloadListeners": 0

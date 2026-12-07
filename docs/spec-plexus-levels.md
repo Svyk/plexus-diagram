@@ -315,7 +315,7 @@ a mount whose route is zoomed, so it never aims at the inline mount that is goin
 | Path | Today | 3.53.0 |
 |---|---|---|
 | Atlas tile, Atlas New diagram | full screen | unchanged |
-| `openPublic(boardUid)`, not sidebar (Trails, Show on board, `PlexusDiagram.openBoard`) | reuses an open main mount as it is; scrolls to a sleeping one; else `openPage(pageUid)`, inline | `openDiagram(boardUid)`, then `aimMount` on the zoomed mount |
+| `openPublic(boardUid)`, not sidebar (Trails, Show on board, `PlexusDiagram.open`) | reuses an open main mount as it is; scrolls to a sleeping one; else `openPage(pageUid)`, inline | `openDiagram(boardUid)`, then `aimMount` on the zoomed mount |
 | `openNestedConnection(boardUid, edgeUid)` | reuses an open main or sidebar mount; else `openPage(pageUid)`, inline | a zoomed main mount or a sidebar mount of the root is reused as today; else `openDiagram(root)`, then `enterNested` |
 | `openViewTarget`, not Shift (saved view chip) | `revealMain` + `deepLinkTo(pageUid)`, inline | `revealMain`, then `openDiagram(boardUid)`; the stashed view still applies on mount |
 | `openImageTarget`, board target, not Shift | `revealMain` + `deepLinkTo(pageUid)`, inline | `revealMain`, then `openDiagram(boardUid)` |

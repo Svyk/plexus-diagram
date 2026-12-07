@@ -3,6 +3,7 @@
 import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { readNative } from "../host/migrate.js";
 import { boardPreview } from "./board.js";
+import { createNameTree, splitTitle } from "./atlas-names.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
 import { DEFAULT_SIZES, FIT_PAD, firstLine, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION } from "./schema.js";
@@ -14,6 +15,8 @@ export const MEMBERS_PER_READ = 6;
 export const MEMBERS_LIMIT = 60;
 export const CONNECTIONS_LIMIT = 120;
 export const SLICE_MS = 8;
+// Names (docs/spec-plexus-levels.md section 3): a refresh reads them at most once in this long.
+export const NAMES_EVERY_MS = 10000;
 export const UNTITLED = "Untitled";
 export const DAILY_UID_RE = /^(\d{2})-(\d{2})-(\d{4})$/;
 const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
@@ -333,7 +336,9 @@ export function isDimName(entry) {
 
 // Runs queued reads from the idle timer, one call at a time, and yields when budgetMs have passed since the slice began.
 // `next()` returns the next read (a function) or null when there is none. Nothing runs and nothing is scheduled while
-// next() has nothing. onSlice(sliceResult) runs after each slice.
+// next() has nothing. onSlice(sliceResult) runs after each slice. A job marked `solo` (one Roam query that cannot be
+// split, or a chunk with its own 8 ms deadline) gets a slice to itself: the slice ends before it when other reads ran,
+// and right after it. `next.peekSolo()`, when given, says whether the next job is one.
 export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS }) {
   let pending = null;
   let disposed = false;
@@ -351,11 +356,12 @@ export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS
     let ran = 0;
     try {
       for (;;) {
+        if (ran > 0 && next.peekSolo?.()) break;
         const job = next();
         if (!job) break;
         ran += 1;
         try { job(); } catch { /* a failed read leaves that board as it was */ }
-        if (now() - start >= budgetMs) break;
+        if (job.solo || now() - start >= budgetMs) break;
       }
     } finally {
       running = false;
@@ -366,7 +372,11 @@ export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS
   function kick() {
     if (disposed || pending || running) return;
     if (!next.peek()) return;
-    pending = idle(run) ?? true;
+    // An idle that runs at once (tests) has already cleared `pending` by the time it returns: keep what it left.
+    const mark = {};
+    pending = mark;
+    const cancel = idle(run);
+    if (pending === mark) pending = cancel ?? mark;
   }
   return {
     kick,
@@ -419,6 +429,13 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   // Requests in priority order: the latest ensureMinis first, the prewarm last. Each is a list of uids.
   let batches = [];
   let pendingMinis = new Set();
+  // Names (levels spec section 3): the tree, the titles made in this session, and the read in flight, if any:
+  // { phase: "query" | "build" | "exists", steps, changed, resolve, promise }.
+  const names = createNameTree();
+  let created = new Set();
+  let namesJob = null;
+  let namesAt = null; // when the last names query ran
+  let namesStale = false; // touchNames(): the next read skips the 10 s rule
 
   const emit = (change) => {
     for (const fn of [...listeners]) {
@@ -562,9 +579,82 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     rebuild(uid);
   };
 
-  // The next read: for the first batch with work, a Top for its first board without one, else that batch's next
-  // Members read. Finished batches drop off.
+  // ---- names ----
+  // Top-level names to check with pagesExist: the first parts of namespaced diagram pages and of titles made here that
+  // are not themselves a diagram's page. Diagram pages with no "/" are known pages. A failed check marks nothing missing.
+  const checkTopNames = () => {
+    const pages = new Set();
+    for (const e of list) if (e.pageTitle) pages.add(e.pageTitle);
+    const ask = new Set();
+    for (const t of [...pages, ...created]) {
+      const parts = splitTitle(t);
+      if (parts.length >= 2 && !pages.has(parts[0])) ask.add(parts[0]);
+    }
+    const plain = [...pages].filter((t) => !t.includes("/"));
+    let found = [];
+    let failed = false;
+    if (ask.size) {
+      if (typeof host.pagesExist !== "function") failed = true;
+      else {
+        try { found = listOf(host.pagesExist([...ask])); } catch { failed = true; }
+      }
+    }
+    const have = new Set(found);
+    return names.setKnown([...plain, ...found], failed ? [] : [...ask].filter((t) => !have.has(t)));
+  };
+  const finishNames = () => {
+    const n = namesJob;
+    namesJob = null;
+    if (!n) return;
+    if (n.changed && !disposed) emit({ names: true });
+    n.resolve(n.changed);
+  };
+  // The next names read: the query alone, then the build in chunks of SLICE_MS, then the existence check. Each is solo.
+  const namesStep = () => {
+    const n = namesJob;
+    if (!n || disposed) return null;
+    let job;
+    if (n.phase === "query") {
+      job = () => {
+        namesAt = now();
+        namesStale = false;
+        let titles = [];
+        try { titles = listOf(host.listNamespaceTitles()); } catch { titles = []; }
+        n.steps = names.loadSteps(titles);
+        n.phase = "build";
+      };
+    } else if (n.phase === "build") {
+      job = () => {
+        const start = now();
+        if (!n.steps.step(() => now() - start >= SLICE_MS)) return;
+        if (n.steps.changed()) n.changed = true;
+        n.phase = "exists";
+      };
+    } else {
+      job = () => {
+        try { if (checkTopNames()) n.changed = true; } finally { finishNames(); }
+      };
+    }
+    job.solo = true;
+    return job;
+  };
+  const readNames = ({ force = false } = {}) => {
+    if (disposed || typeof host?.listNamespaceTitles !== "function") return Promise.resolve(false);
+    if (namesJob) return namesJob.promise;
+    if (!force && !namesStale && namesAt !== null && now() - namesAt < NAMES_EVERY_MS) return Promise.resolve(false);
+    let resolve = null;
+    const promise = new Promise((r) => { resolve = r; });
+    namesJob = { phase: "query", steps: null, changed: false, resolve, promise };
+    peeked = null;
+    loop.kick();
+    return promise;
+  };
+
+  // The next read: the names read when one is queued, else for the first batch with work, a Top for its first board
+  // without one, else that batch's next Members read. Finished batches drop off.
   const pick = () => {
+    const nj = namesStep();
+    if (nj) return nj;
     while (batches.length) {
       const batch = batches[0];
       for (const uid of batch) {
@@ -589,6 +679,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     if (!peeked) peeked = pick();
     return Boolean(peeked);
   };
+  next.peekSolo = () => next.peek() && peeked.solo === true;
   const loop = createBudgetLoop({
     idle,
     now,
@@ -669,6 +760,8 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
         refreshCancel = null;
         try { if (!disposed) applyMembership(); } catch { /* the index stays as it was */ }
         refreshing = null;
+        // Names come in later idle slices, never in this task (at most one read in NAMES_EVERY_MS).
+        if (!disposed) void readNames();
         resolve();
       };
       const cancel = task(run);
@@ -820,6 +913,29 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       replaceEntry(uid, patch);
       emit({ membership: true, minis: [] });
     },
+    // ---- names (levels spec section 3) ----
+    names: () => names,
+    readNames,
+    touchNames() {
+      namesStale = true;
+    },
+    // A page the Atlas made: in the tree at once (no read) and in created(). A new Set when it changes.
+    noteCreated(title) {
+      if (disposed || typeof title !== "string" || !title) return false;
+      const added = names.add(title);
+      const fresh = !created.has(title);
+      if (fresh) created = new Set([...created, title]);
+      if (added || fresh) emit({ names: true });
+      return added || fresh;
+    },
+    // What a caller found out about one page: true from currentPage or a check, false when it is gone.
+    noteKnown(title, exists) {
+      if (disposed || typeof title !== "string" || !title) return false;
+      const changedNow = exists ? names.add(title) : names.forget(title);
+      if (changedNow) emit({ names: true });
+      return changedNow;
+    },
+    created: () => created,
     // Test and debug view of the work still queued.
     pendingReads: () => batches.reduce((n, b) => n + b.length, 0),
     dispose() {
@@ -831,6 +947,9 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       reads.clear();
       batches = [];
       pendingMinis = new Set();
+      const n = namesJob;
+      namesJob = null;
+      n?.resolve(false);
     },
   };
 }

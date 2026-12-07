@@ -1,4 +1,5 @@
-// Plexus Atlas, moving diagrams (docs/spec-plexus-atlas.md section 6). Writes go through host.moveBlock, host.updateProps
+// Plexus Atlas, moving diagrams (docs/spec-plexus-atlas.md section 6; a page named by its title, from a stack, a chip or
+// a crumb: docs/spec-plexus-levels.md section 8). Writes go through host.moveBlock, host.updateProps
 // and host.setOpen; one pre-read decides, the index entry is only a hint. Undo puts back parent, order, exact props and
 // open state.
 import { storedLayoutIn } from "../discovery.js";
@@ -111,8 +112,15 @@ export function createAtlasActions({ host, index, settings } = {}) {
     }
     if (target.type === "page") {
       const pageUid = str(target.uid);
+      const named = str(target.title);
+      if (!pageUid && named) {
+        // Reads nothing: the index says where the diagram is, the name tree whether the page exists.
+        if (e.pageTitle === named && !e.parent) return no();
+        const has = typeof index?.names === "function" ? index.names()?.has?.(named) : null;
+        return { ok: true, label: has === false ? `Create page ${named} and move here` : `Move to page ${named}` };
+      }
       if (!pageUid) return no();
-      const title = pageTitleOf(pageUid) || "page";
+      const title = pageTitleOf(pageUid) || named || "page";
       if (e.parentUid === pageUid) return no(`Already on ${title}`);
       // Already on that page under an ordinary bullet (not inside a board): "Move to page" would only jump it to the end.
       if (e.pageUid === pageUid && !e.parent) return no();
@@ -128,7 +136,29 @@ export function createAtlasActions({ host, index, settings } = {}) {
   // The fields Undo hands back to index.applyMove.
   const entryPatch = (e) => (e ? { parentUid: e.parentUid, order: e.order, ancestors: e.ancestors.slice(), orderPath: e.orderPath.slice(), pageUid: e.pageUid, pageTitle: e.pageTitle } : null);
 
+  // A page target by title gets its uid here: the page, else a new one (noted in the index as made here). A page made
+  // by a move stays when the move fails or is undone.
+  async function resolvePage(uid, target) {
+    const hint = canDrop(uid, target);
+    if (!hint.ok) return { hint };
+    const title = str(target.title);
+    let pageUid = null;
+    try { pageUid = host.pageUid?.(title) || null; } catch { pageUid = null; }
+    if (pageUid) return { target: { type: "page", uid: pageUid, title }, created: false };
+    try { pageUid = (await host.ensurePage?.(title)) || null; } catch { pageUid = null; }
+    if (!pageUid) return { hint: no(LABELS.failed) };
+    index?.noteCreated?.(title);
+    return { target: { type: "page", uid: pageUid, title }, created: true };
+  }
+
   async function move(uid, target) {
+    let created = false;
+    if (isObject(target) && target.type === "page" && !str(target.uid) && str(target.title)) {
+      const r = await resolvePage(uid, target);
+      if (r.hint) return r.hint;
+      target = r.target;
+      created = r.created;
+    }
     const hint = canDrop(uid, target);
     if (!hint.ok) return hint;
     const e = index.get(uid);
@@ -198,12 +228,12 @@ export function createAtlasActions({ host, index, settings } = {}) {
       label = `Moved into ${displayName(index.get(tUid) || { title: "" })}`;
     } else if (target.type === "page") {
       const pageUid = target.uid;
-      if (prev.parentUid === pageUid) return no(`Already on ${pageTitleOf(pageUid) || "page"}`);
+      const title = pageTitleOf(pageUid) || str(target.title);
+      if (prev.parentUid === pageUid) return no(`Already on ${title || "page"}`);
       const stripped = plexusForPage(prev.plexus);
       step(() => host.moveBlock(uid, pageUid, "last"), moveBack);
       if (stripped.changed) step(() => host.updateProps(uid, stripped.plexus), propsBack);
       wroteProps = stripped.changed;
-      const title = pageTitleOf(pageUid);
       patch = { parentUid: pageUid, pageUid, pageTitle: title };
       label = `Moved to page ${title || "page"}`;
     } else {
@@ -259,7 +289,7 @@ export function createAtlasActions({ host, index, settings } = {}) {
       if (stamped) index.applyKind?.(stamped.uid, stamped.before);
       touchBoth();
     };
-    return { ok: true, label, undo };
+    return { ok: true, label, undo, created };
   }
 
   return { canDrop, move };

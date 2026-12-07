@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  createAtlasIndex, createBudgetLoop, dayOf, diffEntries, displayName, entriesFromRows, entryFromRow, isDimName,
+  NAMES_EVERY_MS, createAtlasIndex, createBudgetLoop, dayOf, diffEntries, displayName, entriesFromRows, entryFromRow, isDimName,
   chainOf, membersPlan, miniFromNative, miniFromTop, miniStamp, topCount,
 } from "../src/model/atlas-index.js";
 
@@ -596,4 +596,247 @@ test("D7: a diagram written inside a sentence takes the text around it as its na
   const bare = entryFromRow(row("bareBrd01", "{{[[diagram]]}}", { chain: [golf] }));
   assert.equal(displayName(bare), "Untitled");
   assert.deepEqual(layout.displayName(bare), { text: "Untitled", dim: true });
+});
+
+// ---- Atlas levels: names (docs/spec-plexus-levels.md sections 3 and 13) ----
+
+test("the budget loop gives a solo job a slice of its own", () => {
+  const timers = manualTimers();
+  const ran = [];
+  const mk = (name, solo = false) => { const f = () => ran.push(name); if (solo) f.solo = true; return f; };
+  const jobs = [mk("a"), mk("b"), mk("q", true), mk("c"), mk("d")];
+  const next = () => jobs.shift() ?? null;
+  next.peek = () => jobs.length > 0;
+  next.peekSolo = () => jobs.length > 0 && jobs[0].solo === true;
+  const slices = [];
+  const loop = createBudgetLoop({ idle: (fn) => timers.idle(fn), now: () => 0, next, onSlice: (s) => slices.push(s.ran) });
+  loop.kick();
+  timers.runAll();
+  assert.deepEqual(ran, ["a", "b", "q", "c", "d"]);
+  assert.deepEqual(slices, [2, 1, 2], "the slice ends before the solo job and right after it");
+  loop.dispose();
+});
+
+test("the budget loop with an idle that runs at once still runs later kicks", () => {
+  const ran = [];
+  const jobs = [];
+  const next = () => jobs.shift() ?? null;
+  next.peek = () => jobs.length > 0;
+  const loop = createBudgetLoop({ idle: (fn) => { fn(); return () => {}; }, now: () => 0, next });
+  jobs.push(() => ran.push(1));
+  loop.kick();
+  jobs.push(() => ran.push(2));
+  loop.kick();
+  assert.deepEqual(ran, [1, 2]);
+  loop.dispose();
+});
+
+const alphaPage = page("projPg01", "Projects/Alpha");
+const NAME_ROWS = [
+  ...ROWS,
+  row("projBrd01", "{{[[diagram]]:Plan}}", { chain: [alphaPage] }),
+  row("areaBrd01", "{{[[diagram]]:Home}}", { chain: [page("areaPg01", "Areas/Home/Kitchen")] }),
+];
+function namesHost({ titles = ["Projects/Alpha", "Projects/Beta/Notes", "Areas/Home/Kitchen"], pages = ["Projects", "Golf"], ...rest } = {}) {
+  const host = fakeHost({ rows: NAME_ROWS, ...rest });
+  host.titles = titles;
+  host.pages = new Set(pages);
+  host.listNamespaceTitles = function listNamespaceTitles() { this.calls.push(["names"]); return this.titles; };
+  host.pagesExist = function pagesExist(list) { this.calls.push(["exists", list]); return list.filter((t) => this.pages.has(t)); };
+  return host;
+}
+const callKinds = (host) => host.calls.map((c) => c[0]);
+
+test("refresh: Read 1 in its task, then the names query alone in a later slice, the build, then pagesExist", async () => {
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const changes = [];
+  index.subscribe((c) => changes.push(c));
+  assert.equal(index.names().loaded(), false);
+  const p = index.refresh();
+  timers.runOne();
+  await p;
+  assert.deepEqual(callKinds(host), ["list"], "never in the task of Read 1");
+  timers.runOne();
+  assert.deepEqual(callKinds(host), ["list", "names"], "the query is a slice of its own");
+  timers.runAll();
+  assert.deepEqual(callKinds(host), ["list", "names", "exists"]);
+  assert.deepEqual(host.calls[2][1].sort(), ["Areas", "Projects"], "first parts of namespaced diagram pages");
+  const names = index.names();
+  assert.equal(names.loaded(), true);
+  assert.equal(names.has("Projects/Alpha"), true);
+  assert.equal(names.has("Projects/Beta"), false);
+  assert.equal(names.has("Projects"), true);
+  assert.equal(names.has("Areas"), false);
+  assert.equal(names.has("Golf"), true, "a diagram's page");
+  assert.deepEqual(names.kids("Projects"), ["Projects/Alpha", "Projects/Beta"]);
+  assert.deepEqual(changes.filter((c) => c.names), [{ names: true }], "one change, after the last slice");
+  assert.equal(timers.live(), 0, "idle: no timer left");
+  index.dispose();
+});
+
+test("names are read at most once in 10 s, unless forced or touched; unchanged titles are no change", async () => {
+  let clock = 0;
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => clock });
+  const heard = [];
+  index.subscribe((c) => { if (c.names) heard.push(c); });
+  const settle = async () => { for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); } };
+  index.refresh();
+  await settle();
+  const queries = () => host.calls.filter((c) => c[0] === "names").length;
+  assert.equal(queries(), 1);
+  assert.equal(heard.length, 1);
+  const ver = index.names().ver();
+  clock += NAMES_EVERY_MS - 1;
+  index.refresh();
+  await settle();
+  assert.equal(queries(), 1, "a focus refresh inside 10 s reads no names");
+  assert.equal(await index.readNames(), false);
+  assert.equal(queries(), 1);
+  const forced = index.readNames({ force: true });
+  await settle();
+  assert.equal(await forced, false, "the same titles: no change");
+  assert.equal(queries(), 2);
+  assert.equal(index.names().ver(), ver, "the build was skipped");
+  assert.equal(heard.length, 1, "no { names: true } without a change");
+  index.touchNames();
+  host.titles = [...host.titles, "Projects/Gamma"];
+  const touched = index.readNames();
+  await settle();
+  assert.equal(await touched, true);
+  assert.equal(queries(), 3);
+  assert.equal(index.names().has("Projects/Gamma"), true);
+  assert.equal(heard.length, 2);
+  clock += NAMES_EVERY_MS;
+  index.refresh();
+  await settle();
+  assert.equal(queries(), 4, "10 s later a refresh reads them again");
+  index.dispose();
+});
+
+test("3,500 titles are built in slices of 8 ms at most, one idle job each, before pagesExist", async () => {
+  let clock = 0;
+  const titles = Array.from({ length: 2401 }, (_, i) => `Library/Book ${i}`);
+  for (let i = 0; i < 1099; i += 1) titles.push(`Areas/Area ${i}/Note`);
+  const host = namesHost({ titles });
+  const timers = manualTimers();
+  // Each read of the clock is 1 ms: the build checks the clock every 64 titles.
+  const index = createAtlasIndex({ host, timers, now: () => clock++ });
+  const p = index.readNames({ force: true });
+  timers.runOne();
+  assert.deepEqual(callKinds(host), ["names"]);
+  let buildSlices = 0;
+  const loadedAfter = [];
+  while (!host.calls.some((c) => c[0] === "exists") && timers.queue.length) {
+    const before = clock;
+    timers.runOne();
+    if (!host.calls.some((c) => c[0] === "exists")) {
+      buildSlices += 1;
+      assert.ok(clock - before <= 8 + 3, `slice ${clock - before} ms`);
+      loadedAfter.push(index.names().loaded());
+    }
+    assert.ok(buildSlices < 200);
+  }
+  assert.ok(buildSlices > 1, `${buildSlices} build slices`);
+  // No entries here, so the existence step asks nothing and shows up as one more slice.
+  const firstTrue = loadedAfter.indexOf(true);
+  assert.ok(firstTrue > 1, "several slices before the tree answers");
+  assert.ok(loadedAfter.slice(0, firstTrue).every((v) => v === false), "the tree answers from a complete load only");
+  assert.equal(await p, true);
+  assert.equal(index.names().count("Library"), 2401);
+  index.dispose();
+});
+
+test("prewarm reads names after Read 1, never in its task, and before the thumbnails", async () => {
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  index.prewarm();
+  timers.runOne();
+  await flush();
+  assert.deepEqual(callKinds(host), ["list"]);
+  timers.runOne();
+  assert.deepEqual(callKinds(host), ["list", "names"]);
+  for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); }
+  const kinds = callKinds(host);
+  assert.ok(kinds.indexOf("exists") < kinds.indexOf("top"), "the names read finishes first");
+  assert.equal(kinds.filter((k) => k === "names").length, 1);
+  index.dispose();
+});
+
+test("noteCreated adds the title at once with no read, to the tree and to created(); noteKnown records a check", async () => {
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const heard = [];
+  index.subscribe((c) => { if (c.names) heard.push(c); });
+  const before = index.created();
+  assert.equal(before.size, 0);
+  assert.equal(index.noteCreated("Projects/Alpha/Ideas"), true);
+  assert.equal(host.calls.length, 0, "no read");
+  assert.equal(timers.queue.length, 0);
+  assert.equal(index.names().has("Projects/Alpha/Ideas"), true);
+  assert.deepEqual(index.names().kids("Projects/Alpha"), ["Projects/Alpha/Ideas"]);
+  assert.notEqual(index.created(), before, "a new Set when it changes");
+  assert.deepEqual([...index.created()], ["Projects/Alpha/Ideas"]);
+  assert.equal(heard.length, 1);
+  assert.equal(index.noteCreated("Projects/Alpha/Ideas"), false);
+  assert.equal(heard.length, 1, "no change, no event");
+  assert.equal(index.noteKnown("Reading", true), true);
+  assert.equal(index.names().has("Reading"), true);
+  assert.equal(index.noteKnown("Reading", true), false);
+  assert.equal(index.noteKnown("Projects/Old", false), true);
+  assert.equal(index.names().has("Projects/Old"), false);
+  assert.equal(heard.length, 3);
+  assert.equal(index.created().has("Reading"), false, "known is not made here");
+  index.dispose();
+});
+
+test("pagesExist asks for first parts of titles made here that are not a diagram's page", async () => {
+  const host = namesHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  index.noteCreated("Inbox/Later");
+  index.noteCreated("Projects/Alpha/Ideas");
+  const p = index.refresh();
+  for (let i = 0; i < 5; i += 1) { timers.runAll(); await flush(); }
+  await p;
+  const asked = host.calls.find((c) => c[0] === "exists")[1].sort();
+  assert.deepEqual(asked, ["Areas", "Inbox", "Projects"]);
+  assert.equal(index.names().has("Inbox"), false);
+  assert.equal(index.names().has("Inbox/Later"), true, "made here, kept across the load");
+  index.dispose();
+});
+
+test("a failed pagesExist marks nothing missing; a host with no names reads nothing; dispose ends a read", async () => {
+  const host = namesHost();
+  host.pagesExist = () => { throw new Error("db"); };
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const p = index.readNames();
+  timers.runAll();
+  await p;
+  assert.equal(index.names().has("Areas"), null);
+  index.dispose();
+
+  const bare = fakeHost();
+  const t2 = manualTimers();
+  const i2 = createAtlasIndex({ host: bare, timers: t2, now: () => 0 });
+  assert.equal(await i2.readNames({ force: true }), false);
+  assert.equal(t2.queue.length, 0);
+  i2.dispose();
+
+  const h3 = namesHost();
+  const t3 = manualTimers();
+  const i3 = createAtlasIndex({ host: h3, timers: t3, now: () => 0 });
+  const q = i3.readNames();
+  assert.equal(i3.readNames(), q, "one read at a time");
+  i3.dispose();
+  assert.equal(await q, false);
+  assert.equal(t3.live(), 0, "dispose leaves nothing");
+  t3.runAll();
+  assert.equal(h3.calls.length, 0);
 });

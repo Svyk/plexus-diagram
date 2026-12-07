@@ -315,16 +315,22 @@ const SCRATCH_PREFIX = "Plexus Atlas scratch";
 // A repeat after a failed one finds the old listeners still there: they are removed and armed again.
 const gestureArmJs = `(() => { const old = window.__pxdLv;
   if (old) { for (const t of ["pointerup", "keydown"]) { window.removeEventListener(t, old.cap, true); window.removeEventListener(t, old.end, true); } delete window.__pxdLv; }
-  const G = window.__pxdLv = { last: {}, t0: 0, ended: false };
-  G.cap = (ev) => { G.t0 = performance.now(); };
+  const G = window.__pxdLv = { last: {}, t0: 0, ended: false, r0: null, readsAtPaint: null, raf: 0 };
+  const reads = () => ${readsJs};
+  G.cap = (ev) => { G.t0 = performance.now();
+    if (ev.type !== "pointerup") return;
+    G.readsAtPaint = null; G.r0 = reads();
+    if (G.raf) cancelAnimationFrame(G.raf);
+    G.raf = requestAnimationFrame(() => { G.raf = 0; const n = reads(); G.readsAtPaint = G.r0 != null && n != null ? n - G.r0 : null; }); };
   G.end = (ev) => { if (G.t0) G.last[ev.type] = Math.round((performance.now() - G.t0) * 100) / 100; G.t0 = 0; };
   for (const t of ["pointerup", "keydown"]) window.addEventListener(t, G.cap, true);
   return 1; })()`;
 // After the Atlas is open: the end listeners, behind the view's own.
 const gestureEndJs = `(() => { const G = window.__pxdLv; if (!G || G.ended) return 0; G.ended = true;
   for (const t of ["pointerup", "keydown"]) window.addEventListener(t, G.end, true); return 1; })()`;
-const gestureTakeJs = `JSON.stringify((() => { const G = window.__pxdLv; return G ? G.last : null; })())`;
+const gestureTakeJs = `JSON.stringify((() => { const G = window.__pxdLv; return G ? { last: G.last, readsAtPaint: G.readsAtPaint } : null; })())`;
 const gestureDropJs = `(() => { const G = window.__pxdLv; if (!G) return 1;
+  if (G.raf) cancelAnimationFrame(G.raf);
   for (const t of ["pointerup", "keydown"]) { window.removeEventListener(t, G.cap, true); window.removeEventListener(t, G.end, true); }
   delete window.__pxdLv; return 1; })()`;
 const levelNowJs = `JSON.stringify((() => { const v = ${SHELL}.view(); const st = v ? v.stats() : null; return st ? { level: st.level, entering: st.entering, moving: st.moving, focusId: st.focusId, showMs: st.showMs } : null; })())`;
@@ -358,6 +364,19 @@ async function waitFor(ctx, js, test, ms = 3000) {
   return { v, at: test(v) ? Date.now() - t0 : null };
 }
 
+// The read counter has not changed for `gap` ms (at most `max` ms): the Atlas open's own refresh is over.
+async function readsQuiet(ctx, gap = 600, max = 6000) {
+  const t0 = Date.now();
+  let last = await ctx.c.ev(readsJs), since = Date.now();
+  while (Date.now() - t0 < max) {
+    await sleep(100);
+    const n = await ctx.c.ev(readsJs);
+    if (n !== last) { last = n; since = Date.now(); }
+    else if (Date.now() - since >= gap) return true;
+  }
+  return false;
+}
+
 async function levels(ctx) {
   const { c } = ctx;
   let level = ctx.opts?.atlasLevel || null;
@@ -372,6 +391,7 @@ async function levels(ctx) {
   try {
     const { entry: via } = await openFromEntry(ctx, { prewarm: true });
     if (!(await c.ev(gestureEndJs))) { await closeAtlas(ctx); throw new Error("the level gesture listeners were not armed"); }
+    const settled = await readsQuiet(ctx);
     await bgMark(ctx);
     const card = await c.evJson(levelCardJs(level));
     if (!card) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen at the root`); }
@@ -382,7 +402,8 @@ async function levels(ctx) {
     await ctx.input.click(card.x, card.y);
     const enter = await waitFor(ctx, levelNowJs, settledAt(level));
     const readsEnter = reads0 != null ? (await c.ev(readsJs)) - reads0 : null;
-    const enterGesture = (await c.evJson(gestureTakeJs)) || {};
+    const enterTake = (await c.evJson(gestureTakeJs)) || {};
+    const enterGesture = enterTake.last || {};
     await ctx.probe.quiet({ gap: 800, max: 10000 });
     const enterSum = await ctx.probe.take();
     if (enter.at == null) { await closeAtlas(ctx); throw new Error(`clicking ${card.id} did not enter ${J(level)}: ${J(enter.v)}`); }
@@ -393,7 +414,7 @@ async function levels(ctx) {
     await ctx.input.key("Escape");
     const up = await waitFor(ctx, levelNowJs, settledAt(null));
     const readsUp = reads1 != null ? (await c.ev(readsJs)) - reads1 : null;
-    const upGesture = (await c.evJson(gestureTakeJs)) || {};
+    const upGesture = ((await c.evJson(gestureTakeJs)) || {}).last || {};
     await ctx.probe.quiet({ gap: 800, max: 10000 });
     const upSum = await ctx.probe.take();
     if (up.at == null) { await closeAtlas(ctx); throw new Error(`Esc did not go up from ${J(level)}: ${J(up.v)}`); }
@@ -401,6 +422,7 @@ async function levels(ctx) {
     // Back from a board to the level: enter again (cached), open a tile, Back.
     const again = await c.evJson(levelCardJs(level));
     if (!again) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen after going up`); }
+    await readsQuiet(ctx);
     await ctx.input.click(again.x, again.y);
     const reenter = await waitFor(ctx, levelNowJs, settledAt(level));
     if (reenter.at == null) { await closeAtlas(ctx); throw new Error(`clicking ${again.id} again did not enter ${J(level)}: ${J(reenter.v)}`); }
@@ -426,14 +448,14 @@ async function levels(ctx) {
     if (back.at == null) throw new Error(`Back did not show ${J(level)} again: ${J(back.v)}`);
     const measured = {
       levelEnterScriptMs: enterGesture.pointerup ?? null,
-      levelEnterReadsBeforePaint: readsEnter,
+      levelEnterReadsBeforePaint: enterTake.readsAtPaint ?? null,
       levelUpScriptMs: upGesture.keydown ?? null,
       levelBackScriptMs: back.v?.show?.level === level ? back.v.show.ms : null,
     };
     return {
       summary: enterSum,
       extra: {
-        entry: via, level, card: card.id, board: tile.uid,
+        entry: via, level, settled, enterReadsToArrival: readsEnter, card: card.id, board: tile.uid,
         enterMs: enter.at, enterShowMs: enter.v?.showMs ?? null, enterLong: enterSum?.long?.worst ?? 0,
         upMs: up.at, upReads: readsUp, upLong: upSum?.long?.worst ?? 0,
         backMs: back.at, backReads: readsBack, backFocused: back.v?.focusId === `tile:${tile.uid}`, backLong: backSum?.long?.worst ?? 0,

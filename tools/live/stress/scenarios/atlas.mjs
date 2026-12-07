@@ -312,7 +312,10 @@ async function openBoardAndBack(ctx) {
 // listener added after the open runs after them; the difference is the gesture's handler time. Back is a popstate the
 // feature answers before any listener added here: its script is the view's show time.
 const SCRATCH_PREFIX = "Plexus Atlas scratch";
-const gestureArmJs = `(() => { if (window.__pxdLv) return 1; const G = window.__pxdLv = { last: {}, t0: 0, ended: false };
+// A repeat after a failed one finds the old listeners still there: they are removed and armed again.
+const gestureArmJs = `(() => { const old = window.__pxdLv;
+  if (old) { for (const t of ["pointerup", "keydown"]) { window.removeEventListener(t, old.cap, true); window.removeEventListener(t, old.end, true); } delete window.__pxdLv; }
+  const G = window.__pxdLv = { last: {}, t0: 0, ended: false };
   G.cap = (ev) => { G.t0 = performance.now(); };
   G.end = (ev) => { if (G.t0) G.last[ev.type] = Math.round((performance.now() - G.t0) * 100) / 100; G.t0 = 0; };
   for (const t of ["pointerup", "keydown"]) window.addEventListener(t, G.cap, true);
@@ -324,7 +327,9 @@ const gestureTakeJs = `JSON.stringify((() => { const G = window.__pxdLv; return 
 const gestureDropJs = `(() => { const G = window.__pxdLv; if (!G) return 1;
   for (const t of ["pointerup", "keydown"]) { window.removeEventListener(t, G.cap, true); window.removeEventListener(t, G.end, true); }
   delete window.__pxdLv; return 1; })()`;
-const levelNowJs = `JSON.stringify((() => { const v = ${SHELL}.view(); const st = v ? v.stats() : null; return st ? { level: st.level, focusId: st.focusId, showMs: st.showMs } : null; })())`;
+const levelNowJs = `JSON.stringify((() => { const v = ${SHELL}.view(); const st = v ? v.stats() : null; return st ? { level: st.level, entering: st.entering, moving: st.moving, focusId: st.focusId, showMs: st.showMs } : null; })())`;
+// A level has arrived when the view names it and neither the enter ease nor a camera ease is still running.
+const settledAt = (level) => (st) => !!st && (st.level ?? null) === level && st.entering === false && st.moving === false;
 
 // The level's card on the root map (a stack, else its page container's header), on screen, in page coordinates.
 const levelCardJs = (title) => `JSON.stringify((() => { const s = ${SHELL}; const v = s.view(); const cv = document.querySelector(".pxd-atlas__canvas"); if (!v || !cv) return null;
@@ -364,75 +369,80 @@ async function levels(ctx) {
   if (!level || !String(level).startsWith(SCRATCH_PREFIX)) throw new Error(`no scratch level: pass --atlas-level "${SCRATCH_PREFIX} …" or make a diagram on such a page (got ${J(level)})`);
   await c.ev(gestureArmJs);
   ctx.onCleanup?.(() => c.ev(gestureDropJs), "level gesture listeners removed");
-  const { entry: via } = await openFromEntry(ctx, { prewarm: true });
-  if (!(await c.ev(gestureEndJs))) { await closeAtlas(ctx); throw new Error("the level gesture listeners were not armed"); }
-  await bgMark(ctx);
-  const card = await c.evJson(levelCardJs(level));
-  if (!card) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen at the root`); }
+  try {
+    const { entry: via } = await openFromEntry(ctx, { prewarm: true });
+    if (!(await c.ev(gestureEndJs))) { await closeAtlas(ctx); throw new Error("the level gesture listeners were not armed"); }
+    await bgMark(ctx);
+    const card = await c.evJson(levelCardJs(level));
+    if (!card) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen at the root`); }
 
-  // Enter: a trusted click on the card; the level arrives after the ease (or at once with motion off).
-  await ctx.probe.arm({ content: false });
-  const reads0 = await c.ev(readsJs);
-  await ctx.input.click(card.x, card.y);
-  const enter = await waitFor(ctx, levelNowJs, (st) => st && st.level === level);
-  const readsEnter = reads0 != null ? (await c.ev(readsJs)) - reads0 : null;
-  const enterGesture = (await c.evJson(gestureTakeJs)) || {};
-  await ctx.probe.quiet({ gap: 800, max: 10000 });
-  const enterSum = await ctx.probe.take();
-  if (enter.at == null) { await closeAtlas(ctx); throw new Error(`clicking ${card.id} did not enter ${J(level)}: ${J(enter.v)}`); }
+    // Enter: a trusted click on the card; the level arrives after the ease (or at once with motion off).
+    await ctx.probe.arm({ content: false });
+    const reads0 = await c.ev(readsJs);
+    await ctx.input.click(card.x, card.y);
+    const enter = await waitFor(ctx, levelNowJs, settledAt(level));
+    const readsEnter = reads0 != null ? (await c.ev(readsJs)) - reads0 : null;
+    const enterGesture = (await c.evJson(gestureTakeJs)) || {};
+    await ctx.probe.quiet({ gap: 800, max: 10000 });
+    const enterSum = await ctx.probe.take();
+    if (enter.at == null) { await closeAtlas(ctx); throw new Error(`clicking ${card.id} did not enter ${J(level)}: ${J(enter.v)}`); }
 
-  // Up: Esc at the level (one frame, no Roam read).
-  await ctx.probe.arm({ content: false });
-  const reads1 = await c.ev(readsJs);
-  await ctx.input.key("Escape");
-  const up = await waitFor(ctx, levelNowJs, (st) => st && st.level == null);
-  const readsUp = reads1 != null ? (await c.ev(readsJs)) - reads1 : null;
-  const upGesture = (await c.evJson(gestureTakeJs)) || {};
-  await ctx.probe.quiet({ gap: 800, max: 10000 });
-  const upSum = await ctx.probe.take();
-  if (up.at == null) { await closeAtlas(ctx); throw new Error(`Esc did not go up from ${J(level)}: ${J(up.v)}`); }
+    // Up: Esc at the level (one frame, no Roam read).
+    await ctx.probe.arm({ content: false });
+    const reads1 = await c.ev(readsJs);
+    await ctx.input.key("Escape");
+    const up = await waitFor(ctx, levelNowJs, settledAt(null));
+    const readsUp = reads1 != null ? (await c.ev(readsJs)) - reads1 : null;
+    const upGesture = (await c.evJson(gestureTakeJs)) || {};
+    await ctx.probe.quiet({ gap: 800, max: 10000 });
+    const upSum = await ctx.probe.take();
+    if (up.at == null) { await closeAtlas(ctx); throw new Error(`Esc did not go up from ${J(level)}: ${J(up.v)}`); }
 
-  // Back from a board to the level: enter again (cached), open a tile, Back.
-  const again = await c.evJson(levelCardJs(level));
-  if (!again) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen after going up`); }
-  await ctx.input.click(again.x, again.y);
-  await waitFor(ctx, levelNowJs, (st) => st && st.level === level);
-  await sleep(300);
-  const tile = await c.evJson(levelTileJs(level));
-  if (!tile) { await closeAtlas(ctx); throw new Error(`no Plexus board's tile on screen in ${J(level)}`); }
-  await ctx.input.click(tile.x, tile.y);
-  const t0 = Date.now();
-  let hidden = false;
-  while (Date.now() - t0 < 4000) { if (!(await c.ev(`${SHELL}.isOpen()`))) { hidden = true; break; } await sleep(50); }
-  if (!hidden) { await closeAtlas(ctx); throw new Error(`the board ${tile.uid} did not open from its tile`); }
-  await ctx.probe.quiet({ gap: 1500, max: 20000 });
-  await ctx.probe.arm({ content: false });
-  const reads2 = await c.ev(readsJs);
-  await c.ev(`history.back(); 1`);
-  const back = await waitFor(ctx, `JSON.stringify((() => { const s = ${SHELL}; const v = s.view(); if (!s.isOpen() || !v) return null; const st = v.stats(); return { level: st.level, focusId: st.focusId, show: (${API}.perf && ${API}.perf.atlas) || null }; })())`, (st) => st && st.level === level);
-  const readsBack = reads2 != null ? (await c.ev(readsJs)) - reads2 : null;
-  await ctx.probe.quiet({ gap: 1000, max: 15000 });
-  const backSum = await ctx.probe.take();
-  await closeAtlas(ctx, { why: "after Back to the level" });
-  await c.ev(gestureDropJs);
-  const bg = await bgTake(ctx);
-  if (back.at == null) throw new Error(`Back did not show ${J(level)} again: ${J(back.v)}`);
-  const measured = {
-    levelEnterScriptMs: enterGesture.pointerup ?? null,
-    levelEnterReadsBeforePaint: readsEnter,
-    levelUpScriptMs: upGesture.keydown ?? null,
-    levelBackScriptMs: back.v?.show?.level === level ? back.v.show.ms : null,
-  };
-  return {
-    summary: enterSum,
-    extra: {
-      entry: via, level, card: card.id, board: tile.uid,
-      enterMs: enter.at, enterShowMs: enter.v?.showMs ?? null, enterLong: enterSum?.long?.worst ?? 0,
-      upMs: up.at, upReads: readsUp, upLong: upSum?.long?.worst ?? 0,
-      backMs: back.at, backReads: readsBack, backFocused: back.v?.focusId === `tile:${tile.uid}`, backLong: backSum?.long?.worst ?? 0,
-      bg, budget: budget(measured),
-    },
-  };
+    // Back from a board to the level: enter again (cached), open a tile, Back.
+    const again = await c.evJson(levelCardJs(level));
+    if (!again) { await closeAtlas(ctx); throw new Error(`the card of ${J(level)} is not on screen after going up`); }
+    await ctx.input.click(again.x, again.y);
+    const reenter = await waitFor(ctx, levelNowJs, settledAt(level));
+    if (reenter.at == null) { await closeAtlas(ctx); throw new Error(`clicking ${again.id} again did not enter ${J(level)}: ${J(reenter.v)}`); }
+    await sleep(300);
+    const tile = await c.evJson(levelTileJs(level));
+    if (!tile) { await closeAtlas(ctx); throw new Error(`no Plexus board's tile on screen in ${J(level)}`); }
+    await ctx.input.click(tile.x, tile.y);
+    const t0 = Date.now();
+    let hidden = false;
+    while (Date.now() - t0 < 4000) { if (!(await c.ev(`${SHELL}.isOpen()`))) { hidden = true; break; } await sleep(50); }
+    if (!hidden) { await closeAtlas(ctx); throw new Error(`the board ${tile.uid} did not open from its tile`); }
+    await ctx.probe.quiet({ gap: 1500, max: 20000 });
+    await ctx.probe.arm({ content: false });
+    const reads2 = await c.ev(readsJs);
+    await c.ev(`history.back(); 1`);
+    const back = await waitFor(ctx, `JSON.stringify((() => { const s = ${SHELL}; const v = s.view(); if (!s.isOpen() || !v) return null; const st = v.stats(); return { level: st.level, entering: st.entering, moving: st.moving, focusId: st.focusId, show: (${API}.perf && ${API}.perf.atlas) || null }; })())`, settledAt(level));
+    const readsBack = reads2 != null ? (await c.ev(readsJs)) - reads2 : null;
+    await ctx.probe.quiet({ gap: 1000, max: 15000 });
+    const backSum = await ctx.probe.take();
+    await closeAtlas(ctx, { why: "after Back to the level" });
+    await c.ev(gestureDropJs);
+    const bg = await bgTake(ctx);
+    if (back.at == null) throw new Error(`Back did not show ${J(level)} again: ${J(back.v)}`);
+    const measured = {
+      levelEnterScriptMs: enterGesture.pointerup ?? null,
+      levelEnterReadsBeforePaint: readsEnter,
+      levelUpScriptMs: upGesture.keydown ?? null,
+      levelBackScriptMs: back.v?.show?.level === level ? back.v.show.ms : null,
+    };
+    return {
+      summary: enterSum,
+      extra: {
+        entry: via, level, card: card.id, board: tile.uid,
+        enterMs: enter.at, enterShowMs: enter.v?.showMs ?? null, enterLong: enterSum?.long?.worst ?? 0,
+        upMs: up.at, upReads: readsUp, upLong: upSum?.long?.worst ?? 0,
+        backMs: back.at, backReads: readsBack, backFocused: back.v?.focusId === `tile:${tile.uid}`, backLong: backSum?.long?.worst ?? 0,
+        bg, budget: budget(measured),
+      },
+    };
+  } finally {
+    await c.ev(gestureDropJs).catch(() => {});
+  }
 }
 
 export const scenarios = [

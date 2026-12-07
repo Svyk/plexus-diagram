@@ -1172,6 +1172,30 @@ test("clipboard: cut copies then deletes; pastes are ignored when the board does
   }
 });
 
+test("clipboard: a full-screen board under the open Atlas takes no cut, copy or paste (R3-C1)", async () => {
+  let atlasOpen = true;
+  const f = mountFixture({ viewOptions: { autofocus: false, fullscreen: true, isAtlasOpen: () => atlasOpen } });
+  try {
+    await f.flush();
+    f.view.controller.select(["cardAAAA1"]);
+    const out = clipboardData();
+    const copy = f.stub.dispatch(f.stub.document, "copy", { clipboardData: out });
+    assert.equal(copy.defaultPrevented, false, "copy is left to the browser");
+    assert.equal(out.store[PLEXUS_MIME], undefined);
+    const cut = f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    assert.equal(cut.defaultPrevented, false);
+    f.stub.dispatch(f.stub.document, "paste", { clipboardData: clipboardData({ "text/plain": "x" }) });
+    await tick();
+    assert.deepEqual(f.session.mutations, [], "nothing deleted or pasted on the hidden board");
+    atlasOpen = false;
+    f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    assert.deepEqual(f.session.mutations[0]?.slice(0, 2), ["deleteItems", ["cardAAAA1"]], "with the Atlas closed the full-screen board owns the cut");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
 test("clipboard: an upload-unavailable host explains itself and adds no card; a failed upload does too", async () => {
   const f = mountFixture({ hostOverrides: { uploadFile: async () => { throw new Error("upload-unavailable"); } } });
   try {

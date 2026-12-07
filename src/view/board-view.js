@@ -25,7 +25,7 @@ import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpa
 import { bindingLabel, parseBinding } from "../model/bucket.js";
 import { extractHighlights, rewriteBgTag } from "../model/highlighter.js";
 import { boardContents } from "../model/contents.js";
-import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
+import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
@@ -1411,6 +1411,7 @@ function buildBoardView(onFail, {
   let selection = { items: [], edge: null, link: null };
   let liveRects = null; // Map override during move/resize preview
   let grown = new Set(); // section uids whose shells show a live auto-fit preview
+  let pushed = new Set(); // E1: shells a growing card pushes out of its way in the typing preview (nothing written)
   let tier = "detail"; // 'detail' | 'map' | 'overview'
   let bgPattern; // effective board pattern / tone; undefined until applyBackground() runs
   let bgTone;
@@ -2016,14 +2017,23 @@ function buildBoardView(onFail, {
       setRootFlag("editing", Boolean(uid));
       session.setEditing?.(uid || null);
       if (!uid && grown.size) { liveRects = null; resetGrown(); } // the edit ended: the commit (growToFit) takes over
+      if (!uid && pushed.size) { liveRects = null; settlePushed(); }
     },
     onEditResize: (uid, h) => {
       const r = board() && rects().get(uid);
       if (disposed || !r) return;
-      // Preview only: the card's live height grows the section around it while typing; nothing is written.
+      // Preview only: the card's live height grows the section around it and pushes what it now covers (E1); nothing
+      // is written. The commit on exit (growToFit) runs the same plan in one undo step.
       liveRects = new Map();
-      if (h > r.h) liveRects.set(uid, { ...r, h });
-      previewFit([uid]);
+      const grew = h > r.h;
+      if (grew) liveRects.set(uid, { ...r, h });
+      previewFit([uid], grew ? { grew: new Map([[uid, r]]) } : {});
+    },
+    onGrow: (uid, h) => {
+      // E1: the shells the commit will push glide there; the ones the preview already moved stay where they are.
+      const r = board() && rects().get(uid);
+      if (r && h > r.h) glideShells(pushPlan(uid, { ...r, h }, r)?.moved || []);
+      return session.growToFit?.(uid, h);
     },
     onOpenBoard: (uid) => { void openBoard(uid); },
     onRenameBoard: (uid, title) => session.renameBoard?.(uid, title),
@@ -10528,10 +10538,55 @@ function buildBoardView(onFail, {
     grown = new Set();
     itemsR.resetRects(rects(), ids);
   };
-  const previewFit = (touched, { parentOf, skip } = {}) => {
+  // E1: pushed shells ease to their place (160 ms, transform only) so the eye sees why they moved. The class comes off
+  // once they settle, so a later drag of the same card is not eased.
+  const GLIDE_MS = 160;
+  const glideTimers = new Map();
+  const glideShells = (uids) => {
+    for (const u of uids) {
+      itemsR.setGlide?.(u, true);
+      glideTimers.get(u)?.();
+      glideTimers.set(u, timers.later(() => {
+        glideTimers.delete(u);
+        itemsR.setGlide?.(u, false);
+      }, GLIDE_MS + 60));
+    }
+  };
+  // The clear plan for one card grown from `before` to `grownRect`: which units it pushes and where (world rects).
+  const pushPlan = (uid, grownRect, before, base = rects()) => {
+    const b = board();
+    if (!b || !flag("auto-fit-sections", true)) return null;
+    const world = new Map(base);
+    world.set(uid, grownRect);
+    return sectionFitClearPlan(b, world, [uid], { grownCards: new Map([[uid, before]]) });
+  };
+  // The edit ended. The commit (if the card did grow) lands within a frame or two at the same rects as the preview, so
+  // the pushed shells are left in place now and snapped to the model a moment later: a commit that did not come (or
+  // pushed less) glides them back, one that did moves nothing.
+  const settlePushed = () => {
+    const ids = [...pushed];
+    pushed = new Set();
+    if (!ids.length) return;
+    timers.later(() => {
+      if (disposed) return;
+      glideShells(ids);
+      itemsR.resetRects(rects(), ids);
+    }, 240);
+  };
+  const previewFit = (touched, { parentOf, skip, grew } = {}) => {
     const b = board();
     if (!b || !flag("auto-fit-sections", true)) return;
-    const plan = touched.length ? sectionFitPlan(b, effectiveRects(), touched, { parentOf, skip }) : [];
+    let plan;
+    let pushWorld = null;
+    if (grew?.size && touched.length) {
+      // A card growing while it is edited: sections fit around it and the siblings it now covers move (E1).
+      const clear = sectionFitClearPlan(b, effectiveRects(), touched, { parentOf, skip, grownCards: grew });
+      plan = clear.grown;
+      pushWorld = new Map();
+      for (const [u, rect] of clear.world) if (b.items.get(u)?.type !== "section" || !clear.grown.some((g) => g.uid === u)) pushWorld.set(u, rect);
+    } else {
+      plan = touched.length ? sectionFitPlan(b, effectiveRects(), touched, { parentOf, skip }) : [];
+    }
     const next = new Set(plan.map((p) => p.uid));
     const stale = [...grown].filter((u) => !next.has(u));
     if (stale.length) itemsR.resetRects(rects(), stale);
@@ -10539,6 +10594,28 @@ function buildBoardView(onFail, {
     if (!liveRects) liveRects = new Map();
     for (const [uid, rect] of live) liveRects.set(uid, rect);
     grown = next;
+    if (pushWorld || pushed.size) {
+      const nextPushed = new Set(pushWorld ? [...pushWorld.keys()].filter((u) => !next.has(u)) : []);
+      const back = [...pushed].filter((u) => !nextPushed.has(u));
+      const moving = [...nextPushed].filter((u) => {
+        const at = pushWorld.get(u);
+        const was = liveRects.get(u) ?? rects().get(u);
+        return at && (!was || was.x !== at.x || was.y !== at.y);
+      });
+      glideShells([...back, ...moving]);
+      if (back.length) itemsR.resetRects(rects(), back);
+      if (nextPushed.size) {
+        const shown = itemsR.previewRects([...nextPushed].map((u) => ({ uid: u, ...pushWorld.get(u) })));
+        for (const [u, rect] of shown) liveRects.set(u, rect);
+      }
+      pushed = nextPushed;
+      if (back.length || nextPushed.size) {
+        const set = new Set([...back, ...nextPushed]);
+        const links = paintedLinks();
+        const linkKeys = new Set(links.filter((l) => set.has(l.from) || set.has(l.to)).map((l) => l.key));
+        edgesR.update({ board: b, edgeUids: edgesTouching(b, set), rects: paintRects(), zoom: vp.zoom, linkKeys, links });
+      }
+    }
   };
 
   // ------------------------------------------------------------ controller

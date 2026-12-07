@@ -2755,12 +2755,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // rebased so their world positions stay put (this overwrites their earlier write in the same txn).
   // PXD-23: whatever a grown section would come over moves out of the way as a whole unit (sectionFitClearPlan),
   // written in this same txn, so the growth and the pushes are one undo step.
-  function applyFit(t, touched, { skip } = {}) {
+  // E1: `grew` (uid -> frame before) marks cards that grew; they push the siblings they now cover, same txn.
+  function applyFit(t, touched, { skip, grew } = {}) {
     if (!flag("auto-fit-sections", true)) return;
     const list = [...(touched ?? [])];
     if (!list.length) return;
     t.sync();
-    const plan = sectionFitClearPlan(board, rects, list, skip ? { skip: new Set(skip) } : {});
+    const opts = {};
+    if (skip) opts.skip = new Set(skip);
+    if (grew?.size) opts.grownCards = grew;
+    const plan = sectionFitClearPlan(board, rects, list, opts);
     if (!plan.grown.length && !plan.moved.length) return;
     const finalWorld = new Map(rects);
     for (const [id, r] of plan.world) finalWorld.set(id, r);
@@ -4692,8 +4696,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!item || item.type === "section") return;
         const target = Math.min(900, Math.ceil(contentHeight));
         if (!(target > item.h)) return;
+        const before = rects.get(id) ? { ...rects.get(id) } : null;
         t.props(id, itemPlexus(id, { h: target }));
-        applyFit(t, [id]);
+        applyFit(t, [id], before ? { grew: new Map([[id, before]]) } : {});
       });
     },
 
@@ -5013,6 +5018,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const entry of entries) if (entry?.uid) autoSizePending.delete(entry.uid);
       return txn((t) => {
         const changed = [];
+        const grew = new Map();
         for (const entry of entries) {
           const id = entry?.uid;
           const h = entry?.h;
@@ -5026,10 +5032,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (targetH === item.h && (!hasW || targetW === item.w)) continue;
           const needsW = !Number.isFinite(rawPlexus(id)?.w) && autoFittedSizes.has(id);
           const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH } : { h: targetH };
+          if (targetH > item.h || (hasW && targetW > item.w)) grew.set(id, { ...rects.get(id) });
           t.props(id, itemPlexus(id, patch));
           changed.push(id);
         }
-        if (changed.length) applyFit(t, changed);
+        if (changed.length) applyFit(t, changed, { grew });
         return changed.length;
       });
     },

@@ -1046,6 +1046,7 @@ export function createItemRenderer({
     return key;
   };
   const shells = new Map(); // uid → rec
+  const gliding = new Set(); // E1: shells easing to a pushed position
   const mounted = new Map(); // uid → lastWanted (LRU order = insertion order)
   // ED-2: per-item board renders, on the same object as window.__plexusDiagram.stats.
   const noteRender = (uid) => {
@@ -2187,6 +2188,7 @@ export function createItemRenderer({
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
     if (rec.selected) cls.push(item.type === "section" ? "pxd-section--selected" : "pxd-item--selected");
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
+    if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -9042,6 +9044,12 @@ export function createItemRenderer({
     renameBoard,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
+    // E1: a pushed shell eases to its next transform while marked (kept through a repaint).
+    setGlide: (uid, on) => {
+      if (on) gliding.add(uid);
+      else gliding.delete(uid);
+      shells.get(uid)?.el?.classList?.toggle?.("pxd-item--glide", Boolean(on));
+    },
     ensureShell,
     holdShells,
     slowMounts: () => slowMounts.slice(),

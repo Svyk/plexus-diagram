@@ -1,0 +1,13 @@
+/* E1. A card that a growing card pushes eases to its new place, so the eye can follow why it moved.
+   Transform only (no layout); the class is on the shell for about 220 ms and then comes off. */
+.pxd-root:not(.pxd-root--motion-off) .pxd-item.pxd-item--glide,
+.pxd-root:not(.pxd-root--motion-off) .pxd-section.pxd-item--glide {
+  transition: transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-item.pxd-item--glide,
+  .pxd-root .pxd-section.pxd-item--glide {
+    transition: none;
+  }
+}

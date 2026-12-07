@@ -2,6 +2,7 @@
 // API: createFakeRoam(opts) -> fake. See the header of each section.
 
 import { HOME_PULL, REFS_PULL } from "../../src/model/arrow-home.js";
+import { ATLAS_LIST_PULL, ATLAS_ROW_PULL } from "../../src/host/roam.js";
 
 const colonKeys = (v) => {
   if (Array.isArray(v)) return v.map(colonKeys);
@@ -213,6 +214,7 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
       eid: ++eidCounter,
       editTime: stamp(),
     };
+    b.createTime = b.editTime;
     blocks.set(b.uid, b);
     return b;
   }
@@ -328,8 +330,45 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
     for (const k of node[":block/children"]) capChildren(k, caps, depth + 1);
   }
 
+  // Atlas Read 1 rows: the block and its exact chain of parents up to the page, one-element :block/_children arrays.
+  const DAILY_UID = /^(\d{2})-(\d{2})-(\d{4})$/;
+  function atlasChain(uid) {
+    const b = blocks.get(uid);
+    if (b) {
+      const node = { ":block/uid": b.uid, ":block/string": b.string, ":block/order": b.order };
+      const up = b.parent ? atlasChain(b.parent) : null;
+      if (up) node[":block/_children"] = [up];
+      return node;
+    }
+    const p = pages.get(uid);
+    if (!p) return null;
+    const node = { ":block/uid": p.uid, ":node/title": p.title };
+    const day = DAILY_UID.exec(p.uid);
+    if (day) node[":log/id"] = Date.UTC(Number(day[3]), Number(day[1]) - 1, Number(day[2]));
+    return node;
+  }
+  function atlasRow(uid) {
+    const b = blocks.get(uid);
+    if (!b) return null;
+    const row = { ":block/uid": b.uid, ":block/string": b.string, ":block/order": b.order, ":edit/time": b.editTime, ":create/time": b.createTime };
+    if (b.props && Object.keys(b.props).length) row[":block/props"] = colonKeys(b.props);
+    const up = b.parent ? atlasChain(b.parent) : null;
+    if (up) row[":block/_children"] = [up];
+    return row;
+  }
+  // fake.atlasRefs = false: the "diagram" page answers no reverse refs (Read 1 finds nothing).
+  function atlasPull(pattern, entity) {
+    const { key, value } = parseEntity(entity);
+    if (pattern === ATLAS_ROW_PULL) return key === ":block/uid" ? atlasRow(value) : null;
+    if (key !== ":node/title" || value !== "diagram" || fake.atlasRefs === false) return null;
+    const refs = [];
+    for (const b of blocks.values()) if (/\[\[diagram\]\]/.test(b.string)) refs.push(atlasRow(b.uid));
+    return refs.length ? { ":db/id": 1, ":block/_refs": refs } : null;
+  }
+
   function pull(pattern, entity) {
     if (fake.pullLog) fake.pullLog.push({ pattern: String(pattern), entity });
+    if (pattern === ATLAS_ROW_PULL || pattern === ATLAS_LIST_PULL) return atlasPull(pattern, entity);
     let out = pullUncapped(pattern, entity);
     const childLimits = [...String(pattern).matchAll(/\(limit :block\/children (\d+)\)/g)].map((m) => Number(m[1]));
     if (out && childLimits.length) capChildren(out, childLimits);

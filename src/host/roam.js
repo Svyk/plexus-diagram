@@ -383,6 +383,19 @@ const SHOW_REF_QUERY = `[:find ?board ?page ?card :in $ ?uid ?pat :where
  [?cardblock :block/parents ?diagram] [?diagram :block/uid ?board] [?diagram :block/string ?s]
  [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?diagram :block/page ?p] [?p :block/uid ?page]]`;
 const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil) [:block/props]}]";
+// Atlas Read 1 (spec-plexus-atlas section 3): each diagram block with its exact chain of parents up to the page.
+// :block/_children comes back as a one-element array at every level; :block/parents is not used (Roam returns it in
+// entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
+export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id {:block/_children ...}]}]";
+export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
+// Atlas Read 2: one board's top-level items, then section members and the Connections container six at a time.
+export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]";
+export const ATLAS_MEMBERS_LIMIT = 60;
+export const ATLAS_MEMBERS_MAX = 6;
+export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(limit :block/children ${Number.isInteger(limit) && limit > 0 ? limit : ATLAS_MEMBERS_LIMIT}) [:block/uid :block/string :block/order :block/props]}]`;
+// Loose like isDiagramString: hand-typed {{diagram}} and {{diagram ((uid))}} boards have no [[diagram]] ref.
+const ATLAS_SCAN_RE = "(?i)\\{\\{\\s*(\\[\\[)?diagram";
+const ATLAS_SCAN_QUERY = "[:find ?u :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?b :block/uid ?u]]";
 const PDF_PAGE_QUERY = `[:find ?u ?t :in $ ?url :where [?p :pdf/url ?url] [?p :block/uid ?u] [?p :node/title ?t]]`;
 // Every block with props on a Roam PDF page, with the page's :pdf/url: highlight counts for all PDFs in one read.
 const PDF_HIGHLIGHTS_QUERY = `[:find ?url ?props :where [?p :pdf/url ?url] [?b :block/page ?p] [?b :block/props ?props]]`;
@@ -4567,6 +4580,69 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       }
       out.sort((a, b) => String(a.pageTitle).localeCompare(String(b.pageTitle)) || a.title.localeCompare(b.title));
       return out.slice(0, limit);
+    },
+
+    // Atlas Read 1: every block that refs the "diagram" page, raw, with its parent chain. [] when the page is missing.
+    listDiagramBlocks() {
+      let node = null;
+      try { node = rawPull(ATLAS_LIST_PULL, [":node/title", "diagram"]); } catch { node = null; }
+      const rows = node && typeof node === "object" ? pullRows(node[":block/_refs"]) : null;
+      return rows ? rows.filter((row) => row && typeof row === "object") : [];
+    },
+
+    // The Read 1 row of each uid (known diagrams and scanned ones that do not ref the "diagram" page). One pull_many.
+    pullDiagramRows(uids) {
+      const ids = [...new Set((uids || []).filter((id) => typeof id === "string" && id))];
+      if (!ids.length) return [];
+      const entities = ids.map((id) => eidKey(id));
+      let res = null;
+      try {
+        res = typeof data.pull_many === "function"
+          ? data.pull_many(ATLAS_ROW_PULL, entities)
+          : entities.map((entity) => rawPull(ATLAS_ROW_PULL, entity));
+      } catch { res = null; }
+      const rows = pullRows(res);
+      return rows ? rows.filter((row) => row && typeof row === "object" && typeof row[":block/uid"] === "string") : [];
+    },
+
+    // Atlas reconciliation: uids of every block whose string looks like a diagram, through data.backend.q (off the main
+    // thread on an unencrypted graph). On an encrypted graph backend.q runs here and blocks like q, so there is no scan.
+    async scanDiagramUids() {
+      const backend = api.data?.backend;
+      if (host.graphEncrypted() || typeof backend?.q !== "function") return [];
+      let rows = null;
+      try { rows = await backend.q(ATLAS_SCAN_QUERY, ATLAS_SCAN_RE); } catch { rows = null; }
+      const out = new Set();
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const uid = Array.isArray(row) ? row[0] : row;
+        if (typeof uid === "string" && uid) out.add(uid);
+      }
+      return [...out];
+    },
+
+    // Atlas Read 2, Top: the board block and its top-level items, one level. null when the block is gone.
+    pullBoardTop(uid) {
+      if (typeof uid !== "string" || !uid) return null;
+      let res = null;
+      try { res = rawPull(ATLAS_TOP_PULL, eidKey(uid)); } catch { res = null; }
+      return res && typeof res === "object" && !Array.isArray(res) ? res : null;
+    },
+
+    // Atlas Read 2, Members: the children of at most six containers (sections, Connections) in one pull_many. Roam
+    // applies the limit in entity-id order, so a container with more children shows `limit` of them.
+    pullBoardMembers(uids, { limit = ATLAS_MEMBERS_LIMIT } = {}) {
+      const ids = [...new Set((uids || []).filter((id) => typeof id === "string" && id))].slice(0, ATLAS_MEMBERS_MAX);
+      if (!ids.length) return [];
+      const pattern = atlasMembersPull(limit);
+      const entities = ids.map((id) => eidKey(id));
+      let res = null;
+      try {
+        res = typeof data.pull_many === "function"
+          ? data.pull_many(pattern, entities)
+          : entities.map((entity) => rawPull(pattern, entity));
+      } catch { res = null; }
+      const rows = pullRows(res);
+      return rows ? rows.filter((row) => row && typeof row === "object" && !Array.isArray(row)) : [];
     },
 
     // RF-3: every connection block in the graph as [edgeUid, boardUid]: the children of a board's "Connections"

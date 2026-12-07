@@ -2039,15 +2039,18 @@ function buildBoardView(onFail, {
       // Preview only: the card's live height grows the section around it and pushes what it now covers (E1); nothing
       // is written. The commit on exit (growToFit) runs the same plan in one undo step.
       liveRects = new Map();
-      const grew = h > r.h;
+      // E3: a fixed-height card scrolls inside; it does not grow, so it pushes nothing.
+      const grew = h > r.h && !board().items.get(uid)?.fixedH;
       if (grew) liveRects.set(uid, { ...r, h });
       previewFit([uid], grew ? { grew: new Map([[uid, r]]) } : {});
     },
-    onGrow: (uid, h) => {
+    onGrow: (uid, h, opts) => {
       // E1: the shells the commit will push glide there; the ones the preview already moved stay where they are.
       const r = board() && rects().get(uid);
+      if (board()?.items.get(uid)?.fixedH) return undefined;
       if (r && h > r.h) glideShells(pushPlan(uid, { ...r, h }, r)?.moved || []);
-      return session.growToFit?.(uid, h);
+      else if (r && opts?.shrink) easeHeights([uid]); // E3: the card eases down to its text
+      return session.growToFit?.(uid, h, opts);
     },
     onOpenBoard: (uid) => { void openBoard(uid); },
     onRenameBoard: (uid, title) => session.renameBoard?.(uid, title),
@@ -6335,6 +6338,7 @@ function buildBoardView(onFail, {
       }
       return Number.isFinite(measured) && measured > 0 ? { uid, h: measured } : null;
     };
+    easeHeights(list); // E3: the height change eases (about 160 ms); off with reduced motion
     if (list.length === 1) {
       const m = itemsR.measureContent(list[0], { defaultW });
       if (m && typeof m === "object" && Number.isFinite(m.h) && m.h > 0) void session.fitToContent?.(list[0], m);
@@ -10563,6 +10567,17 @@ function buildBoardView(onFail, {
       glideTimers.set(u, timers.later(() => {
         glideTimers.delete(u);
         itemsR.setGlide?.(u, false);
+      }, GLIDE_MS + 60));
+    }
+  };
+  const easeTimers = new Map();
+  const easeHeights = (uids) => {
+    for (const u of uids) {
+      itemsR.setHeightEase?.(u, true);
+      easeTimers.get(u)?.();
+      easeTimers.set(u, timers.later(() => {
+        easeTimers.delete(u);
+        itemsR.setHeightEase?.(u, false);
       }, GLIDE_MS + 60));
     }
   };

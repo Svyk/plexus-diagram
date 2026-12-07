@@ -323,7 +323,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         pinned: layout.pinned,
         min: type === "text" && layout.look === "sticky" && layout.min === true,
         kids: type === "card" && layout.kids === true,
-        fixedH: type !== "section" && layout.fixedH === true,
+        // E3: true (hand-set), false (automatic) or undefined (no mark: a card from before E3, grows but never shrinks).
+        fixedH: type !== "section" && typeof layout.fixedH === "boolean" ? layout.fixedH : undefined,
         look: type === "card" ? cardLook(kind, layout.look) : (type === "text" || type === "section" ? layout.look : undefined),
         ...(type === "section" && layout.look === "lane" ? { axis: layout.axis || "horizontal" } : {}),
         ...(type === "section" && layout.look === "lane" && readLaneBind(cplexus) ? (() => { const b = readLaneBind(cplexus); return { laneAttr: b.name, laneBands: b.bands }; })() : {}),
@@ -1020,6 +1021,7 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
   parentOf = (u) => board.items.get(u)?.parentUid,
   maxMoves = FIT_PUSH_CAP,
   grownCards = null,
+  fitSections = true,
 } = {}) {
   const world = new Map(rects);
   const grown = new Map();
@@ -1062,7 +1064,8 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
         if (now.h > before.h + 0.01 || now.w > before.w + 0.01) queue.push({ uid: u, before, forward: true, delta: null });
       }
     }
-    for (const { uid, rect } of sectionFitPlan(board, world, touched, { pad, skip, parentOf })) {
+    // fitSections false ("Auto-fit sections" off): no section grows; grown cards still push their siblings (E1).
+    for (const { uid, rect } of fitSections ? sectionFitPlan(board, world, touched, { pad, skip, parentOf }) : []) {
       queue.push({ uid, before: world.get(uid) });
       world.set(uid, rect);
       grown.set(uid, rect);
@@ -1082,7 +1085,8 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
           const rf = world.get(s);
           const r = rf && occ(s, rf);
           if (!r || !intersects(after, r)) continue;
-          const r0 = rects.get(s);
+          // Overlap before the growth: a sibling that grew in the same call is read at its own frame before it grew.
+          const r0 = cardBefore.get(s) ?? rects.get(s);
           if (was && r0 && intersects(was, r0)) continue;
           const d = forwardShift(m.before, after, rf, r, gap);
           if (d) hits.push({ s, rf, r, r0, d });
@@ -1110,7 +1114,7 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
         const r = rf && occ(s, rf);
         if (!r || !intersects(after, r)) continue;
         // Frames that overlapped before stay as the user left them. A title pill in the gap is no overlap.
-        const r0 = rects.get(s);
+        const r0 = cardBefore.get(s) ?? rects.get(s);
         if (was && r0 && intersects(was, r0)) continue;
         const d = clearShift(m.before, after, rf, r, gap);
         if (!d || (moved.size >= maxMoves && !moved.has(s))) continue;

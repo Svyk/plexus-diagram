@@ -40,6 +40,7 @@ import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, MIN_SIZES, STICKY_SIZE } from "../mo
 import { IMAGE_CARD_MIN_W } from "../model/image-aspect.js";
 import { clampPdfCard } from "../model/pdf.js";
 import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
+import { tapEditItem } from "./tap-edit.js";
 import { descendantsOf, findEdge, hitTest, itemsInPolygon, itemsInRect, outlineOrder, rowDroppable, topLevelOf, boundsOf } from "../model/board.js";
 import { clampToBox, edgeMayTarget, pointInside, regionBoxFrac, regionPolyFrac } from "../model/endpoints.js";
 import { regionDrawMode, setRegionDrawMode } from "../model/image-region.js";
@@ -78,14 +79,16 @@ export const ROW_DROP_HINT = "Drop adds a ref under this row · ⇧ moves the ca
 
 // E2. A tap (no drag, no modifier) on a card's text edits it when that card was the only selection, or on any card
 // when "Edit with one click" is on. Note, block and text cards (stickies, shapes); not page rows (PG-3 has its own
-// rule), tables, pictures, PDFs or boards. The caret goes where the tap was.
+// rule), tables, pictures, PDFs or boards. The caret goes where the tap was. Only the Select tool edits; the Hand
+// tool moves. tapEditItem is the same test the shell class for the text cursor uses.
 export function tapEditsCard({ item, text = false, wasOnly = false, oneClick = false, moved = false, dup = false, multi = false,
-  deferred = false, pageHeader = false, pageRow = "", shift = false, alt = false, meta = false, ctrl = false, editing = false } = {}) {
+  deferred = false, pageHeader = false, pageRow = "", shift = false, alt = false, meta = false, ctrl = false, editing = false,
+  tool = "select" } = {}) {
+  if (tool !== "select") return false;
   if (!item || !text || moved || dup || multi || deferred || pageHeader || pageRow || editing) return false;
   if (shift || alt || meta || ctrl) return false;
   if (!(wasOnly || oneClick)) return false;
-  if (tableUidOf(item)) return false;
-  return item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block"));
+  return tapEditItem(item);
 }
 
 // Delete / Backspace in an empty arrow label deletes the arrow. A label with text still edits.
@@ -876,7 +879,7 @@ export function createInteractions({ actions, settings } = {}) {
         } else if (tapEditsCard({
           item: b?.items.get(g.target), text: g.text, wasOnly: g.wasOnly, oneClick: !g.wasOnly && call("oneClickEdit") === true,
           moved: g.moved, dup: g.dup, multi: g.multi, deferred: g.deferred, pageHeader: g.pageHeader, pageRow: g.pageRow,
-          shift: ev.shift, alt: ev.alt, meta: ev.meta, ctrl: ev.ctrl, editing: editingUid() === g.target,
+          shift: ev.shift, alt: ev.alt, meta: ev.meta, ctrl: ev.ctrl, editing: editingUid() === g.target, tool: state.tool,
         })) {
           // E2: called inside the release, so the editor reads this event's point and puts the caret under it.
           call("enterEdit", g.target);
@@ -1423,6 +1426,14 @@ export function createInteractions({ actions, settings } = {}) {
     isGesturing: () => Boolean(state.gesture),
     gestureKind: () => state.gesture?.kind ?? null,
     gestureMoved: () => Boolean(state.gesture?.moved),
+    // E1: the items the running gesture moves or resizes (a late settle must not snap them).
+    gestureUids: () => {
+      const g = state.gesture;
+      if (!g) return [];
+      if (Array.isArray(g.uids)) return [...g.uids];
+      if (g.uids instanceof Set) return [...g.uids];
+      return g.uid ? [g.uid] : [];
+    },
     // Writes a held-arrow nudge now: undo, redo and commands that do not come through handle() call it first.
     flush: flushNudge,
     cancel: () => { flushNudge(); cancelOpen(); endWheelZoom(); onPointerCancel(); },

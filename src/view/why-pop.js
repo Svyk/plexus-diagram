@@ -1,6 +1,7 @@
 // MEM-2. One field at a time: the label, or the why. Enter saves both values. Shift+Enter breaks the why line.
 
 import { placePopover } from "../relchips.js";
+import { isComposingKey } from "./editor-keys.js";
 
 const openPops = new Set();
 
@@ -80,6 +81,8 @@ export function openWhyPopover({
   };
   on(pop, "pointerdown", (event) => event.stopPropagation());
   on(pop, "keydown", (event) => {
+    // E5: Enter or Escape that confirms or cancels an IME candidate belongs to the input method.
+    if (isComposingKey(event)) { event.stopPropagation(); return; }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -108,6 +111,7 @@ export function openWhyPopover({
     close(true);
   });
   on(labelField, "keydown", (event) => {
+    if (isComposingKey(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();

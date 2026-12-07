@@ -33,6 +33,7 @@ import { regionRefModel } from "../model/region-card.js";
 import { imageRegionRows, regionBadge } from "../model/region-menu.js";
 import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
+import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
@@ -2188,10 +2189,14 @@ export function createItemRenderer({
     else if (isSticky(item)) cls.push("pxd-item--sticky");
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
     if (rec.selected) cls.push(item.type === "section" ? "pxd-section--selected" : "pxd-item--selected");
+    if (rec.solo && item.type !== "section") cls.push(SOLO_CLASS);
+    const loneImage = item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids));
+    // E2: a tap on this card's text can edit it (the text cursor and cardTextHit both key on the class).
+    if (tapEditItem(item) && !loneImage) cls.push(TAP_EDIT_CLASS);
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
-    if (item.type !== "section" && item.fixedH) cls.push("pxd-item--fixedh");
+    if (item.type !== "section" && item.fixedH === true && !isSticky(item)) cls.push("pxd-item--fixedh");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -2232,7 +2237,7 @@ export function createItemRenderer({
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
-      if (item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids))) cls.push("pxd-item--lone-image");
+      if (loneImage) cls.push("pxd-item--lone-image");
       if (item.look === "block") cls.push("pxd-card--block");
       const task = isTaskCard(item) ? taskMeta(item.string, item.content) : null;
       applyStatusVars(node, task?.status || "");
@@ -2250,12 +2255,13 @@ export function createItemRenderer({
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
     else node.removeAttribute("data-pxd-hover");
     if (item.type !== "section") paintMoved(node, item.uid);
-    if (item.type !== "section" && (item.fixedH || rec.fixedTip)) {
-      // E3: the bottom grip says the height is fixed and how to hand it back to the text.
+    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item);
+    if (fixedTip || rec.fixedTip) {
+      // E3: the bottom grip says the height is fixed and how to hand it back to the text (never on a sticky).
       const grip = node.querySelector?.(".pxd-grip--bottom");
-      if (grip && item.fixedH) grip.setAttribute("data-tip", "grip.fixed");
+      if (grip && fixedTip) grip.setAttribute("data-tip", "grip.fixed");
       else grip?.removeAttribute?.("data-tip");
-      rec.fixedTip = Boolean(item.fixedH);
+      rec.fixedTip = fixedTip;
     }
     {
       const dueShort = item.type === "card" && cls.includes("pxd-item--task") ? taskMeta(item.string, item.content)?.due?.short : "";
@@ -2411,6 +2417,8 @@ export function createItemRenderer({
     // Editing pins height !important so height:auto cannot grow the card. A resize rewrites that pin.
     if (editing?.uid === rec.uid && rec.el.classList?.contains("pxd-item--editing") && rec.el.style?.height && rec.el.style.setProperty) {
       rec.el.style.setProperty("height", rec.el.style.height, "important");
+      // E3: the entry lock (min-height) follows a resize too, or a grip drag could not make the card shorter while editing.
+      if (rec.el.style.minHeight) rec.el.style.minHeight = `${nextH}px`;
     }
     if (rec.shapeName) syncShape(rec, { type: "text", shape: rec.shapeName, w: rect.w, h: rect.h }, rect);
   };
@@ -7571,9 +7579,11 @@ export function createItemRenderer({
     if (heavies.length === 1) openEmbed(heavies[0], { implicit: true });
   };
 
-  const setSelection = (uids) => {
+  const setSelection = (uids, { solo = false } = {}) => {
     const list = Array.isArray(uids) ? uids : [];
     const set = new Set(list);
+    // E2: only the one selected card is marked solo, so a selection change restyles one or two shells, not the board.
+    const soloUid = solo && list.length === 1 ? list[0] : null;
     // C2: at the canvas tier the selected card is a real shell (it moves, resizes and edits like one).
     if (canvasCards() && list.length && !shells.has(list[list.length - 1])) ensureShell(list[list.length - 1]);
     let primary = null;
@@ -7587,6 +7597,11 @@ export function createItemRenderer({
       if (Boolean(rec.selected) !== on) {
         rec.selected = on;
         rec.el.classList.toggle(rec.type === "section" ? "pxd-section--selected" : "pxd-item--selected", on);
+      }
+      const isSolo = uid === soloUid && rec.type !== "section";
+      if (Boolean(rec.solo) !== isSolo) {
+        rec.solo = isSolo;
+        rec.el.classList.toggle(SOLO_CLASS, isSolo);
       }
       const tab = uid === primary ? 0 : -1;
       if (rec.tabStop !== tab) {
@@ -8255,7 +8270,7 @@ export function createItemRenderer({
     }
     // Rule 19.1: stop pointer/wheel at the overlay boundary BEFORE the synthetic focus click.
     for (const type of EDITOR_STOPPED) editor.addEventListener(type, stopEvent);
-    const currentEdit = { uid, rec, editor, targetUid, focusUid, item, rest, ready: false, fadeCancel: null, releaseCancel: null, dirty: new Map() };
+    const currentEdit = { uid, rec, editor, targetUid, focusUid, item, rest, ready: false, fadeCancel: null, releaseCancel: null, dirty: new Map(), edited: false };
     editing = currentEdit;
     // Every input event on a Roam block textarea marks it as typed in (ignoring embedded widget textareas).
     // exitEdit writes only those, and only when Datascript is still behind after blur.
@@ -8266,7 +8281,16 @@ export function createItemRenderer({
     );
     const onEditInput = (event) => {
       const target = event?.target;
-      if (isRoamTextarea(target)) dirty.set(target, target.value);
+      if (!isRoamTextarea(target)) return;
+      dirty.set(target, target.value);
+      currentEdit.edited = true;
+    };
+    // E3: keys that can add, remove or move a block without an input event (Enter on a new row, Backspace that merges,
+    // Tab and Shift+Tab). Seen only: Roam still handles them. An exit after none of these, and no input, writes nothing.
+    const onEditStructKey = (event) => {
+      if (isComposingKey(event) || !isRoamTextarea(event?.target)) return;
+      const k = event.key;
+      if (k === "Enter" || k === "Backspace" || k === "Delete" || k === "Tab") currentEdit.edited = true;
     };
     const onEditFocusIn = (event) => {
       const target = event?.target;
@@ -8277,9 +8301,11 @@ export function createItemRenderer({
       }
     };
     editor.addEventListener("input", onEditInput, true);
+    editor.addEventListener("keydown", onEditStructKey, true);
     editor.addEventListener("focusin", onEditFocusIn, true);
     editor.__pxdInputOff = () => {
       editor.removeEventListener("input", onEditInput, true);
+      editor.removeEventListener("keydown", onEditStructKey, true);
       editor.removeEventListener("focusin", onEditFocusIn, true);
     };
     markEditingBody(true);
@@ -8548,26 +8574,22 @@ export function createItemRenderer({
     return { promise: writes.length ? Promise.all(writes) : null, rootString };
   };
 
-  // E3: only cards whose height follows their text shrink on exit (not pages, boards, pictures, PDFs or tables).
+  // E3: only cards whose height follows their text shrink on exit (not pages, boards, pictures, PDFs, tables or stickies),
+  // and only when they are marked automatic (fixedH false). A card with no mark (every card from before E3) grows when
+  // its text needs it but never shrinks; a fixed card does neither.
   const shrinkMeasurable = (item) => Boolean(
-    item && !item.collapsed && !item.fixedH && !item.tableUid && !item.kids
+    item && !item.collapsed && !item.tableUid && !item.kids && !isSticky(item)
     && (item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
   );
-  const naturalEditorHeight = (editor) => {
-    const st = editor?.style;
-    if (!st) return 0;
-    const saved = { minHeight: st.minHeight, flex: st.flex, height: st.height };
-    st.minHeight = "0px";
-    st.flex = "0 0 auto";
-    st.height = "auto";
-    const h = Number(editor.scrollHeight) || 0;
-    st.minHeight = saved.minHeight;
-    st.flex = saved.flex;
-    st.height = saved.height;
-    return h;
-  };
+  // E3: did this edit change the card's text or its children? Typing, Enter/Backspace/Tab in a block, or a board model
+  // that already shows a new string or child count.
+  const editChanged = (e, live) => Boolean(
+    e?.edited || e?.dirty?.size
+    || (live && e?.item && (live.string !== e.item.string || (Number(live.childCount) || 0) !== (Number(e.item.childCount) || 0)))
+  );
 
-  const exitEdit = async ({ silent = false } = {}) => {
+  // `fit: false` leaves the card's height alone (the caller fits it itself, e.g. Fit height while editing).
+  const exitEdit = async ({ silent = false, fit = true } = {}) => {
     const pop = menuRoot?.querySelector?.(".bp3-popover-open");
     trackPopover = Boolean(pop);
     if (trackPopover) nudgeEditorMenus(doc);
@@ -8590,11 +8612,12 @@ export function createItemRenderer({
     const { rec, editor, uid, item } = e;
     // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
     const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
+    let fitAfter = null;
+    // E3: read before the flush clears the typed set.
+    const typedIn = Boolean(e.edited || e.dirty?.size);
     const flush = flushTyped(e);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
-    // E3: the text's own height. The editor fills the card (min-height 100%), so let it size to its content for one read.
-    const naturalH = shrinkMeasurable(item) ? naturalEditorHeight(editor) : 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
     editor.__pxdBulletOff?.();
     editor.__pxdCaretOff?.();
@@ -8634,23 +8657,33 @@ export function createItemRenderer({
         }
       }
       onEditChange?.(null);
-      const chrome = (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
-      // E3: the text's natural height when it was measured; otherwise the editor's (old cards, pages, boards).
-      const need = (naturalH > 0 ? naturalH : contentH) + chrome;
-      const grow = (h, opts) => (onGrow || ((u, hh, o) => session?.growToFit?.(u, hh, o)))(uid, h, opts);
-      // E3: a fixed-height card keeps the height the user gave it; its text scrolls inside.
-      if (live?.fixedH) { /* no regrow */ }
-      else if (contentH > 0 && live && item.kind !== "page" && need > live.h) {
-        const h = Math.min(GROW_CAP, need);
-        if (h > live.h) grow(h);
-      } else if (naturalH > 0 && live && !e.focusUid && e.targetUid === uid && need < live.h - 1) {
-        // E3: an automatic card also shrinks to its text (session floors it at the minimum size).
-        grow(need, { shrink: true });
+      // E3: an exit that changed nothing writes nothing. A fixed-height card keeps the height the user gave it.
+      if (fit && live && !live.fixedH && editChanged({ ...e, edited: typedIn }, live)) {
+        // The card's rest body as it shows now (task chips and badges included), the same read as Fit height.
+        const measured = shrinkMeasurable(live) ? measureContent(uid) : null;
+        const restH = Number.isFinite(measured) && measured > 0 ? measured : 0;
+        const chrome = (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
+        const need = restH > 0 ? restH : contentH + chrome;
+        if ((restH > 0 || contentH > 0) && item.kind !== "page" && need > live.h) {
+          const h = Math.min(GROW_CAP, need);
+          if (h > live.h) fitAfter = { h, opts: undefined };
+        } else if (restH > 0 && live.fixedH === false && !e.focusUid && need < live.h - 1) {
+          // E3: a card marked automatic also shrinks to its text (session floors it at the minimum size).
+          fitAfter = { h: need, opts: { shrink: true } };
+        }
       }
     }
     holdForEdit(false);
     flushDeferredAutoFit();
+    // E3: the typed text lands first (its own undo step), then the height change: one Cmd+Z after exit undoes the
+    // layout only, a second the text. The card is read again, in case it was fixed or removed meanwhile.
     if (flush.promise) await flush.promise;
+    if (fitAfter && !disposed) {
+      const now = lastBoard?.items.get(uid);
+      if (now && !now.fixedH && shells.has(uid) && !(fitAfter.opts?.shrink && now.fixedH !== false)) {
+        (onGrow || ((u, hh, o) => session?.growToFit?.(u, hh, o)))(uid, fitAfter.h, fitAfter.opts);
+      }
+    }
   };
 
   // v3.49: Shift+Enter made a child under the block being edited. Roam's renderBlock is live, so the new block shows up
@@ -8841,7 +8874,9 @@ export function createItemRenderer({
     // Window capture: Roam's document listener takes Enter before a bubble listener on the header.
     const onKey = (event) => {
       const here = event.target === h || h.contains?.(event.target);
-      if (!here || isComposingKey(event)) return;
+      if (!here) return;
+      // E5: a composing key stays with the input method, and with this field (no board or Roam shortcut).
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
     };
@@ -9083,6 +9118,8 @@ export function createItemRenderer({
     renameBoard,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
+    // The rect a shell is painted at now (a preview may differ from the model).
+    shownRect: (uid) => { const r = shells.get(uid)?.rect; return r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null; },
     // E1: a pushed shell eases to its next transform while marked (kept through a repaint).
     setGlide: (uid, on) => {
       if (on) gliding.add(uid);

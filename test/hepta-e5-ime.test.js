@@ -102,3 +102,63 @@ test("E5: a composing Enter does not commit a section rename; a plain Enter does
     f.restore();
   }
 });
+
+test("E5: a composing key in a page-card rename stays in the field (no board key, no commit)", async () => {
+  const f = mount({ cards: [{ uid: "pageIM001", string: "[[Alpha]]" }], host: { renamePage: (...a) => { f.mutations.push(["renamePage", ...a]); return Promise.resolve(true); }, pageRefCount: () => 0 } });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=pageIM001]");
+    const header = card.querySelector(".pxd-item__header");
+    f.stub.dispatch(header, "dblclick", { clientX: 10, clientY: 5 });
+    await show(f);
+    assert.equal(header.classList.contains("pxd-item__header--editing"), true, "renaming");
+    header.textContent = "アルファ";
+    const ime = f.stub.dispatch(header, "keydown", { key: "Enter", isComposing: true });
+    assert.equal(ime.defaultPrevented, false, "the IME confirms its candidate");
+    assert.equal(ime.propagationStopped, true, "and no board or Roam shortcut sees the key");
+    assert.equal(header.classList.contains("pxd-item__header--editing"), true, "still renaming");
+    assert.equal(f.mutations.filter((m) => m[0] === "renamePage").length, 0);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E5: the arrow why popover and the Save view dialog leave composing Enter and Escape to the IME", async () => {
+  const { openWhyPopover } = await import("../src/view/why-pop.js");
+  const { openViewDialog } = await import("../src/view/view-dialog.js");
+  const { createDomStub } = await import("./fixtures/dom-stub.js");
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const saved = [];
+    const cancelled = [];
+    const why = openWhyPopover({ doc: stub.document, label: "causes", why: "", onSave: (v) => saved.push(v), onCancel: () => cancelled.push(1) });
+    const label = why.el.querySelector(".pxd-why__label");
+    assert.ok(label && why.el.contains(label), "the label field is open");
+    for (const init of [{ key: "Enter", isComposing: true }, { key: "Escape", isComposing: true }, { key: "Enter", keyCode: 229 }]) {
+      const ev = stub.dispatch(label, "keydown", init);
+      assert.equal(ev.defaultPrevented, false, `${init.key} left to the IME`);
+    }
+    assert.deepEqual(saved, []);
+    assert.deepEqual(cancelled, []);
+    stub.dispatch(label, "keydown", { key: "Enter" });
+    assert.equal(saved.length, 1, "a plain Enter still saves");
+
+    const dialogSaved = [];
+    const dialogCancelled = [];
+    const dialog = openViewDialog(stub.document, { caption: "Corner", onSave: (r) => dialogSaved.push(r), onCancel: () => dialogCancelled.push(1) });
+    stub.document.body.append(dialog.el);
+    const input = dialog.el.querySelector("input");
+    for (const init of [{ key: "Enter", isComposing: true }, { key: "Escape", isComposing: true }, { key: "Escape", keyCode: 229 }]) {
+      const ev = stub.dispatch(input, "keydown", init);
+      assert.equal(ev.defaultPrevented, false, `${init.key} left to the IME`);
+    }
+    assert.deepEqual(dialogSaved, []);
+    assert.deepEqual(dialogCancelled, []);
+    stub.dispatch(input, "keydown", { key: "Escape" });
+    assert.deepEqual(dialogCancelled, [1], "a plain Escape still cancels");
+  } finally {
+    restore();
+  }
+});

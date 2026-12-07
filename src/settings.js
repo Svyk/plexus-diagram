@@ -412,13 +412,13 @@ function deviceStore(storage) {
 export function readOneClickEdit(storage) {
   try { return deviceStore(storage)?.getItem?.(ONE_CLICK_EDIT_KEY) === "1"; } catch { return false; }
 }
-export function writeOneClickEdit(on, storage) {
+export function writeOneClickEdit(on, storage, { quiet = false } = {}) {
   try {
     const store = deviceStore(storage);
     if (on) store?.setItem?.(ONE_CLICK_EDIT_KEY, "1");
     else store?.removeItem?.(ONE_CLICK_EDIT_KEY);
   } catch { /* private window: the switch only lasts this session */ }
-  emit(DEVICE_SETTING_IDS.oneClickEdit, on === true);
+  if (!quiet) emit(DEVICE_SETTING_IDS.oneClickEdit, on === true);
 }
 function deviceSwitchRow(id, name, description, read, write) {
   function DeviceSwitch() {
@@ -448,6 +448,9 @@ function groupRow(id, name, description, component) {
 
 // Persists each default, then tells open boards. The listener calls setSettings, so the view stays mounted.
 export async function resetPlexusSettings() {
+  // E2: "Edit with one click" lives on this device, outside the synced settings; a reset turns it off here too.
+  // Quiet: the defaults emitted below reach every open board, which reads the switch again then.
+  writeOneClickEdit(false, undefined, { quiet: true });
   const defaults = settingsDefaults();
   for (const [id, value] of Object.entries(defaults)) {
     try {

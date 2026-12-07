@@ -2574,6 +2574,9 @@ test("ED-3: a taller edit previews the section and Esc writes the card height on
     editor.scrollHeight = 260;
     const input = editor.querySelector("textarea");
     input.focus();
+    // E3: only an edit that changed the text writes a height on exit.
+    input.value = `${input.value || ""} and more lines`;
+    f.stub.dispatch(input, "input", {});
     f.stub.dispatch(input, "keydown", { key: "Escape" });
     await tick(30);
     f.stub.flushFrames();

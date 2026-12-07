@@ -87,3 +87,94 @@ test("E3 grip view: pressing the editing card's bottom grip keeps it editing and
     f.restore();
   }
 });
+
+test("E3 grip view: dragging the editing card's bottom grip shorter shrinks it at once (the entry lock follows)", async () => {
+  const f = mount({ cards: [{ uid: "cardGS001", string: "Edit me", plexus: { ":h": 300 } }], host: noteHost() });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardGS001]");
+    f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), true);
+    const ta = card.querySelector(".pxd-item__editor textarea");
+    ta.value = "Edit me now";
+    const grip = card.querySelector(".pxd-grip--bottom");
+    const base = { pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0, clientX: 100, clientY: 300 };
+    f.stub.dispatch(grip, "pointerdown", { ...base, buttons: 1 });
+    f.stub.dispatch(f.stub.document, "pointermove", { ...base, buttons: 1, clientY: 150 });
+    f.stub.flushFrames();
+    const h = parseFloat(card.style.height);
+    assert.ok(h < 300, `the drag made it shorter (${h})`);
+    assert.equal(parseFloat(card.style.minHeight), h, "min-height is not left at the entry height");
+    f.stub.dispatch(f.stub.document, "pointerup", { ...base, buttons: 0, clientY: 150 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), true, "still editing");
+    assert.equal(card.querySelector(".pxd-item__editor textarea"), ta, "the same textarea, text kept");
+    assert.equal(ta.value, "Edit me now");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E3 grip view: the editor's own resize during a grip drag does not preview a push of the card below", async () => {
+  const f = mount({
+    cards: [{ uid: "cardGP001", string: "Grows" }, { uid: "cardGP002", string: "Below", plexus: { ":x": 0, ":y": 140 } }],
+    host: noteHost(),
+    zoom: 1.2,
+  });
+  try {
+    await show(f);
+    const a = f.view.root.querySelector("[data-uid=cardGP001]");
+    const b = f.view.root.querySelector("[data-uid=cardGP002]");
+    const bAt = b.style.transform;
+    f.stub.dispatch(a.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    assert.equal(a.classList.contains("pxd-item--editing"), true);
+    const grip = a.querySelector(".pxd-grip--bottom");
+    const base = { pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0, clientX: 100, clientY: 144 };
+    f.stub.dispatch(grip, "pointerdown", { ...base, buttons: 1 });
+    f.stub.dispatch(f.stub.document, "pointermove", { ...base, buttons: 1, clientY: 400 });
+    f.stub.flushFrames();
+    // The editor fills the taller card: the ResizeObserver reports it mid-drag.
+    Object.defineProperty(a, "offsetHeight", { configurable: true, get: () => 320 });
+    for (const ob of [...f.stub.observers]) if (ob.cb && ob.active && !ob.targets) ob.cb([]);
+    assert.equal(b.style.transform, bAt, "no push preview while the grip drag owns the rects");
+    assert.equal(b.classList.contains("pxd-item--glide"), false);
+    f.stub.dispatch(f.stub.document, "pointerup", { ...base, buttons: 0, clientY: 400 });
+    await settleEdit(f.stub);
+    assert.equal(b.style.transform, bAt, "nothing stranded after the release");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("E3 grip view: double-clicking the editing card's bottom grip ends the edit and fits it (no 'Zoom in to measure')", async () => {
+  const fits = [];
+  const f = mount({
+    cards: [{ uid: "cardGF001", string: "Edit me", plexus: { ":h": 300 } }],
+    host: noteHost(),
+    session: { fitToContent: (uid, h) => { fits.push([uid, h]); return Promise.resolve(); } },
+  });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardGF001]");
+    f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), true);
+    const body = card.querySelector(".pxd-item__body");
+    Object.defineProperty(body, "scrollHeight", { configurable: true, get: () => 80 });
+    const grip = card.querySelector(".pxd-grip--bottom");
+    f.stub.dispatch(grip, "dblclick", { clientX: 100, clientY: 300, detail: 2 });
+    await settleEdit(f.stub);
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), false, "the edit ended first");
+    assert.equal(fits.length, 1, "the card was fitted");
+    assert.equal(fits[0][0], "cardGF001");
+    assert.equal(/Zoom in to measure/.test(f.view.root.textContent || ""), false, "no zoom-in toast at 100%");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

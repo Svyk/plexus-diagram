@@ -8543,6 +8543,29 @@ export function createItemRenderer({
     if (e.item?.kind === "page") return "";
     return e.focusUid || e.targetUid || "";
   };
+  // Fix L3 F-L3-1: Roam keeps the block it last focused in its own state (:focused-block) after the DOM blur, with the
+  // typed text as its local copy. Its next focus change (another card's editor, a click on the page) runs update-block
+  // for that block, which writes the local copy whenever it differs from the stored string: after an Undo, the undone
+  // text came back. Roam drops that focus on a document click outside any .dont-unfocus-block, and the board stops
+  // clicks, so Roam never heard one. When Roam's focused block is an input of this editor, the exit sends that click
+  // from the body: the typed text is still the stored text then (Roam saves it, the same string as its blur save).
+  const releaseRoamFocus = (editor) => {
+    let focused = null;
+    try { focused = host?.api?.ui?.getFocusedBlock?.() || null; } catch { focused = null; }
+    const blockUid = String(focused?.["block-uid"] || "");
+    const windowId = String(focused?.["window-id"] || "");
+    if (!blockUid || !windowId || !editor || !doc.body) return false;
+    const id = `block-input-${windowId}-${blockUid}`;
+    const mine = [...(editor.querySelectorAll?.("textarea, .rm-block__input, [id^='block-input-']") || [])]
+      .some((node) => String(node.id || node.getAttribute?.("id") || "") === id);
+    if (!mine) return false;
+    try {
+      const Ctor = doc.defaultView?.MouseEvent || globalThis.MouseEvent || globalThis.Event;
+      const init = { bubbles: true, cancelable: true, button: 0, detail: 1 };
+      doc.body.dispatchEvent?.(typeof Ctor === "function" ? new Ctor("click", init) : { type: "click", ...init });
+    } catch { /* Roam keeps its focus */ }
+    return true;
+  };
   // Typing the user did that Roam has not stored yet (its save is debounced). Blur first, so Roam saves the normal way;
   // read Datascript fresh (blockStrings { fresh: true }) and write only what is still behind. A textarea with no input
   // event is never written, so a stub's empty value or a block Roam just re-rendered cannot overwrite stored text.
@@ -8712,6 +8735,7 @@ export function createItemRenderer({
     // E3: read before the flush clears the typed set.
     const typedIn = Boolean(e.edited || e.dirty?.size);
     const flush = flushTyped(e);
+    releaseRoamFocus(editor);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
@@ -9121,6 +9145,7 @@ export function createItemRenderer({
       editing = null;
       detachFocusGuard();
       try { flushTyped(e, { now: true }); } catch { /* host gone */ }
+      try { releaseRoamFocus(e.editor); } catch { /* host gone */ }
       for (const type of EDITOR_STOPPED) e.editor.removeEventListener(type, stopEvent);
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();

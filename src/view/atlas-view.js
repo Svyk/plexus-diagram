@@ -2008,7 +2008,7 @@ export function createAtlasView({
     zoomIntoTile(uid) {
       const n = layout?.tileOf?.get(uid);
       if (!open || !n) return Promise.resolve();
-      if (!preZoomCam) preZoomCam = { ...cam };
+      if (!preZoomCam) preZoomCam = { ...(camAnim ? camAnim.to : cam) };
       pendingFocus = null;
       focusId = n.id;
       const thumb = { x: n.rect.x, y: n.rect.y, w: n.rect.w, h: THUMB_H };

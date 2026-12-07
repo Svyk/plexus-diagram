@@ -1650,3 +1650,26 @@ test("R3-B B5: Enter and ArrowDown in the search box inside the enter ease act o
     assert.equal(t.view.stats().focusId, "stack:Projects/Alpha", "focus moved down from Projects' kept focus (tile:pj), in the new level");
   } finally { t.restore(); }
 });
+
+test("R3-B B6: zoomIntoTile inside another camera ease keeps that ease's destination for the camera put back on hide", async () => {
+  const t = setup({ flags: { atlasMotion: true } });
+  try {
+    const c = clock(t);
+    t.view.show({});
+    await c.settle();
+    t.zoomTo(2);
+    t.key("0");
+    await c.settle();
+    const fit = t.view.stats().camera;
+    t.zoomTo(2);
+    t.key("0");
+    c.frame(60);
+    assert.equal(t.view.stats().moving, true, "the fit is easing");
+    assert.notDeepEqual(t.view.stats().camera, fit, "a camera from the middle of the ease");
+    void t.view.zoomIntoTile("b");
+    c.frame(60);
+    t.view.hide();
+    t.view.show({});
+    assert.deepEqual(t.view.stats().camera, fit, "the fit's destination, not the camera from the middle of it");
+  } finally { t.restore(); }
+});

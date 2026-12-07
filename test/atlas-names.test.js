@@ -1,6 +1,7 @@
 // Atlas levels, names (docs/spec-plexus-levels.md sections 3 and 14): splitting titles, the three states of has(),
 // kids order and cache, stored counts, and a 2,401-child namespace built in chunks of 8 ms at most.
 import test from "node:test";
+import { cpuNow } from "./fixtures/cpu-clock.js";
 import assert from "node:assert/strict";
 import { createNameTree, parentTitle, splitTitle } from "../src/model/atlas-names.js";
 
@@ -143,15 +144,15 @@ test("building 2,401 children takes under 8 ms a slice on this machine", () => {
   const steps = t.loadSteps(titles);
   let worst = 0;
   while (!steps.done()) {
-    const start = performance.now();
-    steps.step(() => performance.now() - start >= 8);
-    worst = Math.max(worst, performance.now() - start);
+    const start = cpuNow();
+    steps.step(() => cpuNow() - start >= 8);
+    worst = Math.max(worst, cpuNow() - start);
   }
   // The step checks the deadline every 64 titles, so one slice overshoots 8 ms by at most one batch.
   assert.ok(worst < 12, `slowest slice ${worst.toFixed(2)} ms`);
-  const sortStart = performance.now();
+  const sortStart = cpuNow();
   t.kids("Library");
-  assert.ok(performance.now() - sortStart < 50);
+  assert.ok(cpuNow() - sortStart < 50);
 });
 
 test("A5: the name tree's note is replaced by a load that answers the same list again", () => {

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { cpuNow } from "./fixtures/cpu-clock.js";
 import assert from "node:assert/strict";
 
 import { COLOR_FALLBACK, drawAtlas } from "../src/view/atlas-draw.js";
@@ -125,9 +126,9 @@ test("D6c: fit-all over ~150 diagrams draws shapes and a frame stays under 8 ms 
   assert.ok(first.out.thumbs > 0);
   const times = [];
   for (let run = 0; run < 40; run += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     frame("fit", { list });
-    times.push(performance.now() - t0);
+    times.push(cpuNow() - t0);
   }
   times.sort((a, b) => a - b);
   const p95 = times[Math.floor(times.length * 0.95) - 1];

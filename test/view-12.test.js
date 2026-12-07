@@ -1172,6 +1172,56 @@ test("clipboard: cut copies then deletes; pastes are ignored when the board does
   }
 });
 
+test("clipboard: a full-screen board under the open Atlas takes no cut, copy or paste (R3-C1)", async () => {
+  let atlasOpen = true;
+  const f = mountFixture({ viewOptions: { autofocus: false, fullscreen: true, isAtlasOpen: () => atlasOpen } });
+  try {
+    await f.flush();
+    f.view.controller.select(["cardAAAA1"]);
+    const out = clipboardData();
+    const copy = f.stub.dispatch(f.stub.document, "copy", { clipboardData: out });
+    assert.equal(copy.defaultPrevented, false, "copy is left to the browser");
+    assert.equal(out.store[PLEXUS_MIME], undefined);
+    const cut = f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    assert.equal(cut.defaultPrevented, false);
+    f.stub.dispatch(f.stub.document, "paste", { clipboardData: clipboardData({ "text/plain": "x" }) });
+    await tick();
+    assert.deepEqual(f.session.mutations, [], "nothing deleted or pasted on the hidden board");
+    atlasOpen = false;
+    f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    assert.deepEqual(f.session.mutations[0]?.slice(0, 2), ["deleteItems", ["cardAAAA1"]], "with the Atlas closed the full-screen board owns the cut");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("keyboard: a full-screen board leaves keys and the clipboard alone while focus is in a modal dialog outside it (R3-C3)", async () => {
+  const f = mountFixture({ viewOptions: { autofocus: false, fullscreen: true } });
+  try {
+    await f.flush();
+    f.view.controller.select(["cardAAAA1"]);
+    const dialog = f.stub.document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    const btn = f.stub.document.createElement("button");
+    dialog.append(btn);
+    f.stub.document.body.append(dialog);
+    btn.focus();
+    f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    f.stub.dispatch(f.stub.document, "paste", { clipboardData: clipboardData({ "text/plain": "x" }) });
+    await tick();
+    assert.deepEqual(f.session.mutations, [], "nothing deleted or pasted behind the dialog");
+    btn.blur?.();
+    dialog.remove();
+    f.stub.document.body.focus?.();
+    f.stub.dispatch(f.stub.document, "cut", { clipboardData: clipboardData() });
+    assert.deepEqual(f.session.mutations[0]?.slice(0, 2), ["deleteItems", ["cardAAAA1"]], "without the dialog the full-screen board owns the cut");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
 test("clipboard: an upload-unavailable host explains itself and adds no card; a failed upload does too", async () => {
   const f = mountFixture({ hostOverrides: { uploadFile: async () => { throw new Error("upload-unavailable"); } } });
   try {

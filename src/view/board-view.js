@@ -1021,10 +1021,16 @@ function buildBoardView(onFail, {
   nativeEl = null,
   settings,
   onRequestFullscreen,
+  // Atlas (section 5): the toolbar's All diagrams button, and the key stand-down while the Atlas is open.
+  onAllDiagrams = null,
+  isAtlasOpen = null,
   fullscreen = false,
   version = "",
   crumbs = null,
   onOpenBoard = null,
+  // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
+  // full screen; without it the host opens the block.
+  onOpenDiagram = null,
   onCrumb = null,
   onHistoryBack = null,
   onHistoryForward = null,
@@ -5713,7 +5719,9 @@ function buildBoardView(onFail, {
   };
   const openOwnPage = (item) => {
     const target = item ? boardTargetOf(item.uid) : null;
-    if (target) host?.openBlock?.(target);
+    if (!target) return;
+    if (onOpenDiagram) onOpenDiagram(target);
+    else host?.openBlock?.(target);
   };
   const goCrumb = async (index) => {
     if (itemsR.isEditing()) await exitEdit();
@@ -8011,6 +8019,7 @@ function buildBoardView(onFail, {
       openOwnPage: () => openOwnPage(singleItem()),
       renameBoard: () => { const it = singleItem(); if (it) itemsR.renameBoard(it.uid); },
       crumb: (index) => { void goCrumb(index); },
+      allDiagrams: () => { onAllDiagrams?.(); },
       wrapBoard: () => wrapBoardSel(),
       saveViewSelection: () => saveSelectionView(selection.items.slice()),
       setTool: (tool, lock) => ctl.setTool(tool, lock),
@@ -8283,6 +8292,7 @@ function buildBoardView(onFail, {
       closeLens();
     };
     const onKey = (event) => {
+      if (isAtlasOpen?.() === true) return;
       if (suspended || event.key !== "Escape") return;
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -9666,7 +9676,8 @@ function buildBoardView(onFail, {
       listBoards: () => Promise.resolve(host?.listBoards?.()).then((rows) => rows || []),
       openBoardByUid: (uid) => {
         if (sendPending) { const list = sendPending; sendPending = null; finishSend(list, uid); return; }
-        host?.openBlock?.(uid);
+        if (onOpenDiagram) onOpenDiagram(uid);
+        else host?.openBlock?.(uid);
       },
       addBoardCard: (uid) => addStringsBeside([`((${uid}))`]),
       getOutline: () => boardContents(board()),
@@ -11096,6 +11107,7 @@ function buildBoardView(onFail, {
       closeOutsideMenu();
     };
     const onKey = (ev) => {
+      if (isAtlasOpen?.() === true) return;
       if (ev.key !== "Escape" || isTextEntryTarget(ev.target)) return;
       closeOutsideMenu();
     };
@@ -12461,7 +12473,11 @@ function buildBoardView(onFail, {
     return ok;
   };
   const ownsKeyboard = () => {
+    if (isAtlasOpen?.() === true) return false;
     const active = doc.activeElement;
+    // A modal dialog outside this board (Convert all) has the keys.
+    const modal = active?.closest?.('[aria-modal="true"]');
+    if (modal && !root.contains(modal)) return false;
     const activeRoot = active?.closest?.(".pxd-root");
     if (activeRoot) return activeRoot === root;
     if (pointerBoard) return pointerBoard === root;
@@ -12471,6 +12487,7 @@ function buildBoardView(onFail, {
   let swallowEnterUp = false;
   let swallowTabUp = false;
   const onKeyDown = (event) => {
+    if (isAtlasOpen?.() === true) return;
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
@@ -12871,6 +12888,7 @@ function buildBoardView(onFail, {
     if (handled) { event.preventDefault(); event.stopPropagation(); }
   };
   const onKeyUp = (event) => {
+    if (isAtlasOpen?.() === true) return;
     if (typeAhead.takeUp(event)) return;
     if (swallowEnterUp && event.key === "Enter") {
       swallowEnterUp = false;
@@ -12910,6 +12928,7 @@ function buildBoardView(onFail, {
     isTextEntry: isTextEntryTarget,
     on: {
       emptyEdgeLabel: (event) => {
+        if (isAtlasOpen?.() === true) return false;
         if (!selection.edge) return false;
         const node = event?.target?.classList?.contains?.("pxd-why__label") || event?.target?.closest?.(".pxd-label--editing")
           ? (event.target.classList?.contains?.("pxd-why__label") ? event.target : event.target.closest?.(".pxd-label--editing"))

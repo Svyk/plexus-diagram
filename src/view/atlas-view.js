@@ -1,0 +1,2100 @@
+// The Atlas view (spec-plexus-atlas.md sections 5 and 6, drag feedback; spec-plexus-levels.md sections 4, 5, 7, 8
+// and 9). One overlay built once and kept attached, shown and hidden with `display`. One canvas draws the whole
+// map of the place shown (the root or a level); the DOM holds only the toolbar with its breadcrumb, a hover tip, a
+// toast and, while open, a context menu, the New sub-page popover or the empty-level block. Nothing per diagram or
+// per page is in the DOM. The view never touches history: it asks for a level with `onLevel`.
+//
+// Speed rules: show() paints inside the call from what the index already holds. Pan, zoom, hover and search make
+// no layout read and no Roam read (the canvas box comes from the caller's insets and the window size). One rAF, only
+// while something changes. Listeners attach on show and detach on hide. The view never touches history, location,
+// roamAlphaAPI or the host: opening, closing and navigation are the caller's `on…` callbacks.
+import { previewTheme, previewThemeKey } from "./board-preview-canvas.js";
+import { COLOR_FALLBACK, drawAtlas } from "./atlas-draw.js";
+import {
+  LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
+  crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, parentTitle, parseDay, prepareQuery,
+  searchKey, splitTitle, unionRect, visibleNodes,
+} from "../model/atlas-layout.js";
+
+const TOOLBAR_SPACE = 56;
+const DRAG_PX = 4;
+const MOTION_MS = 180;
+const FADE_MS = 100;
+const SETTLE_MS = 140;
+const RETURN_MS = 2000;
+const EDGE_PX = 48;
+const EDGE_SPEED = 16;
+const MIN_FIT_TILE_PX = 120;
+const TOAST_MS = 4000;
+const CLICK_GUARD_MS = 450;
+const ENTER_MS = 160;
+const CRUMBS_MAX = 4;
+const LAYOUT_CACHE_MAX = 8;
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const isTextField = (t) => {
+  if (!t || typeof t !== "object") return false;
+  const tag = String(t.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (t.isContentEditable) return true;
+  if (typeof t.getAttribute === "function" && t.getAttribute("contenteditable") === "true") return true;
+  return Boolean(t.closest?.("[contenteditable=\"true\"]"));
+};
+// Roam's popovers and dialogs (the top bar's date picker, menus) are Blueprint portals; a Plexus dialog over the Atlas
+// (Convert all) is marked aria-modal. role="dialog" alone is not enough: board popovers under the Atlas carry it.
+const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal, [aria-modal=\"true\"]";
+// The Atlas's own toggles outside it (the sidebar entry, the top bar button): their Enter and Space handlers run.
+// Nothing wider: a focused button of the board under the Atlas must not be pressed from here.
+const OUTSIDE_CONTROL = ".pxd-nav-diagrams, .pxd-topbar-diagrams";
+// The command sheet (Plexus: Commands) mounts on the body over the Atlas and takes no focus.
+const COMMAND_SHEET = ".pxd-commands";
+
+// A page made under `t` is its child only when `t` can be a namespace prefix (no white space next to a slash, no
+// `[[`, no line break, no empty part): otherwise `t/Alpha` is one top-level name.
+const canNestUnder = (t) => typeof t === "string" && Boolean(t) && parentTitle(`${t}/x`) === t;
+
+const ease = (t) => 1 - (1 - t) ** 3;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// New sub-page names (section 7): trimmed; refused when empty, when a part between `/` is empty or has outer white
+// space, or when it holds `[[`, `]]`, `((`, `))` or a line break. `A/B` is allowed.
+export function checkSubPageName(raw) {
+  const name = String(raw ?? "").trim();
+  if (!name) return { ok: false, name, error: "Type a name" };
+  if (/[\r\n\u2028\u2029]/.test(name)) return { ok: false, name, error: "A name cannot hold a line break" };
+  if (/\[\[|\]\]|\(\(|\)\)/.test(name)) return { ok: false, name, error: "A name cannot hold [[, ]], (( or ))" };
+  for (const part of name.split("/")) {
+    if (!part) return { ok: false, name, error: "Each part between / needs a name" };
+    if (part.trim() !== part) return { ok: false, name, error: "No spaces next to /" };
+  }
+  return { ok: true, name, error: "" };
+}
+
+// The menu for a page stack, chip or page container header (section 5): [label, action id] in order.
+export function pageMenuItems({ exists = null, canOpenPage = true, canSidebar = true, canNewPage = true } = {}) {
+  const missing = exists === false;
+  const items = [["Open", "enter"]];
+  if (canOpenPage) items.push([missing ? "Create page and open" : "Open page", "page"]);
+  if (canSidebar) items.push([missing ? "Create page and open in sidebar" : "Open in sidebar", "pageSidebar"]);
+  items.push(["New diagram here", "newHere"]);
+  if (canNewPage) items.push(["New sub-page", "subHere"]);
+  return items;
+}
+
+// The tile menu for an entry: [label, action id] in order.
+export function tileMenuItems(e) {
+  const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
+  if (e?.parent) items.push(["Move out to page", "out"]);
+  if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", "convert"]);
+  items.push(["Copy block reference", "copyref"]);
+  return items;
+}
+
+export function createAtlasView({
+  doc = globalThis.document,
+  win = globalThis.window,
+  mount = null,
+  insets = () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+  watchInsets = null,
+  index,
+  actions = null,
+  getRecent = () => [],
+  settings = null,
+  flags = null,
+  perf = null,
+  onOpen = () => {},
+  onOpenSidebar = () => {},
+  onGoTo = () => {},
+  onOpenPage = () => {},
+  onNew = () => {},
+  onConvert = () => {},
+  onCopyRef = () => {},
+  onClose = () => {},
+  currentPage = null,
+  onLevel = null,
+  onOpenPageTitle = null,
+  onNewPage = null,
+} = {}) {
+  const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
+  const setting = (key, def) => {
+    const v = typeof settings?.get === "function" ? settings.get(key) : settings?.[key];
+    return v === undefined || v === null ? def : v;
+  };
+  const flagOn = (name) => {
+    const v = typeof flags === "function" ? flags(name) : typeof flags?.get === "function" ? flags.get(name) : flags?.[name];
+    return v !== false;
+  };
+
+  // ---------------------------------------------------------------- DOM (built once)
+  const el = (tag, cls, parent, text) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    parent?.append(node);
+    return node;
+  };
+  const icon = (parent, paths) => {
+    const svg = doc.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "pxd-atlas__icon");
+    const path = doc.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", paths);
+    svg.append(path);
+    parent.append(svg);
+    return svg;
+  };
+
+  const root = el("div", "pxd-atlas pxd-tokens");
+  root.setAttribute("role", "dialog");
+  root.setAttribute("aria-label", "Plexus Diagrams");
+  root.style.display = "none";
+  const bar = el("div", "pxd-atlas__bar", root);
+  // The title at the root; the breadcrumb `All diagrams › Projects › Alpha` in a level (section 5).
+  const crumbsEl = el("nav", "pxd-atlas__crumbs", bar);
+  crumbsEl.setAttribute("aria-label", "Place");
+  el("span", "pxd-atlas__title", crumbsEl, "Plexus Diagrams");
+  const search = el("input", "pxd-atlas__search", bar);
+  search.type = "search";
+  search.setAttribute("aria-label", "Search diagrams");
+  search.setAttribute("placeholder", "Search diagrams…");
+  search.placeholder = "Search diagrams…";
+  search.setAttribute("spellcheck", "false");
+  const count = el("span", "pxd-atlas__count", bar);
+  const countText = doc.createTextNode("");
+  count.append(countText);
+  // `M in All diagrams`: shown when nothing matches in the place shown but diagrams match elsewhere.
+  const allBtn = el("button", "pxd-atlas__chip pxd-atlas__all", bar, "");
+  allBtn.type = "button";
+  allBtn.style.display = "none";
+  const chips = el("div", "pxd-atlas__chips", bar);
+  const chip = (label, region) => {
+    const b = el("button", "pxd-atlas__chip", chips, label);
+    b.type = "button";
+    b.dataset.region = region;
+    return b;
+  };
+  const chipRecent = chip("Recent", "region:recent");
+  const chipDaily = chip("Daily notes", "region:daily");
+  const chipPages = chip("Pages", "region:pages");
+  // `Go to <page>`: the page Roam shows under the Atlas, filled in the task after the paint (section 5).
+  const gotoChip = el("button", "pxd-atlas__chip pxd-atlas__goto", chips, "");
+  gotoChip.type = "button";
+  gotoChip.style.display = "none";
+  const btn = (cls, label, title) => {
+    const b = el("button", `pxd-atlas__btn ${cls}`, bar, label);
+    b.type = "button";
+    b.setAttribute("title", title);
+    b.setAttribute("aria-label", title);
+    return b;
+  };
+  const openPageBtn = btn("pxd-atlas__open-page", "Open page", "Open page (Shift-click: right sidebar)");
+  openPageBtn.style.display = "none";
+  const subBtn = btn("pxd-atlas__sub", "New sub-page", "New sub-page");
+  subBtn.style.display = "none";
+  const fitBtn = btn("pxd-atlas__fit", "Fit", "Fit the whole map (0)");
+  const newBtn = btn("pxd-atlas__new", "New diagram", "New diagram on today's daily page");
+  const closeBtn = btn("pxd-atlas__close", "", "Close (Esc)");
+  icon(closeBtn, "M4 4l8 8M12 4l-8 8");
+  const canvas = el("canvas", "pxd-atlas__canvas", root);
+  canvas.setAttribute("aria-hidden", "true");
+  const ctx = (() => { try { return canvas.getContext?.("2d") || null; } catch { return null; } })();
+  const tip = el("div", "pxd-atlas__tip", root);
+  tip.setAttribute("role", "tooltip");
+  tip.style.display = "none";
+  const toastEl = el("div", "pxd-atlas__toast", root);
+  toastEl.setAttribute("role", "status");
+  toastEl.style.display = "none";
+  // `mount` is an element or a function that picks one now (the shell's mount rule). show() appends the root again
+  // when Roam has rebuilt that element or the root was detached.
+  const mountEl = () => {
+    try { return (typeof mount === "function" ? mount() : mount) || doc.body || null; } catch { return doc.body || null; }
+  };
+  const attachRoot = () => {
+    const parent = mountEl();
+    if (parent && (!root.isConnected || root.parentElement !== parent)) parent.append?.(root);
+  };
+  attachRoot();
+
+  // ---------------------------------------------------------------- state
+  let destroyed = false;
+  let open = false;
+  let size = { w: 1, h: 1 };
+  let box = { top: 0, right: 0, bottom: 0, left: 0 };
+  let dpr = 1;
+  let layout = null;
+  let layoutDirty = true;
+  let layoutAspect = 16 / 10;
+  let recentKey = "";
+  let cam = { tx: 0, ty: 0, zoom: 1 };
+  let camSet = false;
+  let coldCam = null; // the camera shown while the layout had no tiles yet (first open before the index has rows)
+  let fitted = false;
+  let preZoomCam = null;
+  let focusId = null;
+  let markId = null;
+  // show({ focusUid }) for a tile the layout does not have yet (New diagram, then Back before the index read the
+  // board): { uid, level }, applied once on the next layout at that level that has the tile. Dropped on any other
+  // focus change, a level change and hide().
+  let pendingFocus = null;
+  let hoverId = null;
+  let hoverPart = null;
+  let hoverText = "";
+  let cursor = "";
+  let matches = null;
+  let queryWords = [];
+  let gesture = null;
+  let raf = null;
+  let camAnim = null;
+  let slide = null;
+  let autopan = null;
+  let themeKey = "";
+  let theme = null;
+  let colors = { ...COLOR_FALLBACK };
+  let lastFrame = { clipped: new Map(), visible: [] };
+  let settleTimer = null;
+  let fadeTimer = null;
+  let stopWatch = null;
+  let leftAt = 0;
+  let refreshing = false;
+  let menu = null;
+  let lastOpenClick = { uid: null, at: 0 };
+  // Levels: the place shown (null is the root), a camera and focus per level for the session, the levels whose
+  // `+ N more` is open (until hide), the transition in flight, the popover and the empty-level block.
+  let level = null;
+  const levelStates = new Map();
+  const moreOpen = new Set();
+  let levelSeq = 0;
+  let entering = null;
+  let enteredExists = null;
+  let enterGuard = null;
+  let pendingPopover = null;
+  let pop = null;
+  let emptyEl = null;
+  let hits = null;
+  let layoutGen = 0;
+  const layoutCache = new Map();
+  let crumbsFor;
+  let toolbarKey = "";
+  const timers = new Set();
+  const attached = [];
+  const stats = { draws: 0, layouts: 0, lastDrawMs: 0, showMs: 0, ensureCalls: 0, refreshCalls: 0 };
+  const unsubscribe = typeof index?.subscribe === "function" ? index.subscribe(onIndexChange) : null;
+
+  const later = (fn, ms) => {
+    const id = win.setTimeout(() => { timers.delete(id); fn(); }, ms);
+    timers.add(id);
+    return id;
+  };
+  const cancel = (id) => {
+    if (id == null) return;
+    timers.delete(id);
+    win.clearTimeout(id);
+  };
+  const listen = (target, type, fn, opts) => {
+    if (!target?.addEventListener) return;
+    target.addEventListener(type, fn, opts);
+    attached.push([target, type, fn, opts]);
+  };
+  const detachAll = () => {
+    while (attached.length) {
+      const [target, type, fn, opts] = attached.pop();
+      try { target.removeEventListener(type, fn, opts); } catch { /* gone */ }
+    }
+  };
+  const motionOn = () => {
+    if (!flagOn("atlasMotion")) return false;
+    try { return !win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches; } catch { return true; }
+  };
+  const entryOf = (uid) => (uid ? index?.get?.(uid) || null : null);
+  const nameOf = (uid) => displayName(entryOf(uid));
+  const entries = () => index?.entries?.() || [];
+  // Both may be missing on an old index: then no chips and no made-this-session rules.
+  const namesNow = () => { try { return typeof index?.names === "function" ? index.names() || null : null; } catch { return null; } };
+  const createdNow = () => { try { return typeof index?.created === "function" ? index.created() || null : null; } catch { return null; } };
+  const hasName = (title) => {
+    const names = namesNow();
+    if (!names || typeof names.has !== "function") return null;
+    try {
+      const v = names.has(title);
+      return v === true || v === false ? v : null;
+    } catch { return null; }
+  };
+  const levelKey = (l) => l ?? "";
+  // The level the user is looking at: the one being entered during the enter ease (history and stats() name it).
+  const shownLevel = () => (entering ? entering.level : level);
+  const lastPart = (title) => {
+    const parts = splitTitle(title);
+    return parts.length ? parts[parts.length - 1] : String(title ?? "");
+  };
+  // Prefixes of a diagram's page title (section 3 splitting), cached per entry object.
+  const prefixCache = new WeakMap();
+  const prefixesOf = (e) => {
+    let hit = prefixCache.get(e);
+    if (hit) return hit;
+    hit = [];
+    if (!parseDay(e?.day)) {
+      const t = String(e?.pageTitle || e?.pageUid || "Untitled page");
+      const parts = splitTitle(t);
+      let full = "";
+      for (const part of parts.length ? parts : [t]) {
+        full = full ? `${full}/${part}` : part;
+        hit.push(full);
+      }
+    }
+    prefixCache.set(e, hit);
+    return hit;
+  };
+  // A page uid for a title, from the diagrams on it (fallback for a shell without `onOpenPageTitle`).
+  const pageUidOf = (title) => {
+    if (!title) return null;
+    for (const e of entries()) if (e?.pageTitle === title && e.pageUid) return e.pageUid;
+    return null;
+  };
+
+  // ---------------------------------------------------------------- geometry
+  const world = (p) => ({ x: (p.x - cam.tx) / cam.zoom, y: (p.y - cam.ty) / cam.zoom });
+  const local = (ev) => ({ x: (Number(ev.clientX) || 0) - box.left, y: (Number(ev.clientY) || 0) - box.top });
+  const clampZoom = (z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+
+  const measure = () => {
+    let ins;
+    try { ins = insets?.() || {}; } catch { ins = {}; }
+    const next = { top: Math.max(0, Number(ins.top) || 0), right: Math.max(0, Number(ins.right) || 0), bottom: Math.max(0, Number(ins.bottom) || 0), left: Math.max(0, Number(ins.left) || 0) };
+    for (const side of ["top", "right", "bottom", "left"]) {
+      const v = `${next[side]}px`;
+      if (root.style[side] !== v) root.style[side] = v;
+    }
+    box = next;
+    const vw = Number(win.innerWidth) || 0;
+    const vh = Number(win.innerHeight) || 0;
+    size = { w: Math.max(1, vw - box.left - box.right), h: Math.max(1, vh - box.top - box.bottom) };
+    dpr = Math.min(3, Math.max(1, Number(win.devicePixelRatio) || 1));
+    const cw = Math.max(1, Math.round(size.w * dpr));
+    const ch = Math.max(1, Math.round(size.h * dpr));
+    if (canvas.width !== cw) canvas.width = cw;
+    if (canvas.height !== ch) canvas.height = ch;
+    const sw = `${size.w}px`;
+    const sh = `${size.h}px`;
+    if (canvas.style.width !== sw) canvas.style.width = sw;
+    if (canvas.style.height !== sh) canvas.style.height = sh;
+  };
+
+  // The board's signals (board-view isDarkHost / isDarkLookingHost / isLightHost): dark markers on an ancestor,
+  // <body> or <html>; failing those, the luma of the first opaque background up the tree. Read on show only.
+  const hostTone = () => {
+    const has = (node, name) => Boolean(node?.classList?.contains?.(name));
+    for (let node = root.parentElement; node; node = node.parentElement) {
+      if (has(node, "bp3-dark") || has(node, "rm-dark-theme") || has(node, "bt-theme-dark")) return "dark";
+      if (has(node, "roam-body") && has(node, "dark")) return "dark";
+    }
+    const body = doc.body;
+    const html = doc.documentElement;
+    if (has(html, "bp3-dark") || has(body, "bp3-dark") || has(body, "bt-theme-dark") || has(body, "rm-dark-theme")) return "dark";
+    if (has(body, "roam-body") && has(body, "dark")) return "dark";
+    try {
+      for (let node = root.parentElement; node; node = node.parentElement) {
+        const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%)?)?/.exec(String(win.getComputedStyle?.(node)?.backgroundColor || ""));
+        if (!m) continue;
+        const alpha = m[4] == null ? 1 : Number(m[4]) / (m[5] ? 100 : 1);
+        if (alpha < 0.5) continue;
+        const luma = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+        return luma < 0.4 ? "dark" : luma > 0.6 ? "light" : "";
+      }
+    } catch { /* no styles */ }
+    return "";
+  };
+  const applyTheme = () => {
+    const tone = hostTone();
+    root.classList.toggle("pxd-tokens--dark", tone === "dark");
+    root.classList.toggle("pxd-tokens--light", tone === "light");
+    const key = previewThemeKey(doc, root);
+    if (key === themeKey && theme) return;
+    themeKey = key;
+    theme = previewTheme(doc, root);
+    let style = null;
+    try { style = win.getComputedStyle?.(root) || null; } catch { style = null; }
+    const read = (name, fb) => {
+      try { return String(style?.getPropertyValue?.(name) || "").trim() || fb; } catch { return fb; }
+    };
+    colors = {
+      surface: read("--pxd-surface", COLOR_FALLBACK.surface),
+      card: read("--pxd-card", COLOR_FALLBACK.card),
+      border: read("--pxd-border", COLOR_FALLBACK.border),
+      strong: read("--pxd-border-strong", COLOR_FALLBACK.strong),
+      text: read("--pxd-text", COLOR_FALLBACK.text),
+      muted: read("--pxd-muted", COLOR_FALLBACK.muted),
+      accent: read("--pxd-accent", COLOR_FALLBACK.accent),
+      accentSoft: read("--pxd-accent-soft", COLOR_FALLBACK.accentSoft),
+      danger: read("--pxd-red-line", COLOR_FALLBACK.danger),
+      chrome: read("--pxd-chrome-bg", COLOR_FALLBACK.chrome),
+      font: theme?.font || COLOR_FALLBACK.font,
+    };
+  };
+
+  // ---------------------------------------------------------------- layout and camera
+  // Layouts are cached per level until membership, names, made titles or recent change (`layoutGen`), so going
+  // back to a level (crumb, Esc up, Back) costs no layout.
+  const chipWords = () => (level && queryWords.length ? queryWords : null);
+  const computeLayout = () => {
+    if (level == null && !camSet) layoutAspect = size.w / Math.max(1, size.h - TOOLBAR_SPACE);
+    const aspect = level ? size.w / Math.max(1, size.h - TOOLBAR_SPACE) : layoutAspect;
+    const all = moreOpen.has(levelKey(level));
+    const words = chipWords();
+    const key = `${layoutGen}|${all ? 1 : 0}|${words ? words.join(" ") : ""}|${aspect.toFixed(level ? 2 : 4)}`;
+    const hit = layoutCache.get(levelKey(level));
+    if (hit && hit.key === key) return hit.layout;
+    const next = layoutAtlas(entries(), {
+      recent: currentRecent, aspect, level, names: namesNow(), created: createdNow(), allChips: all, chipFilter: words,
+    });
+    stats.layouts += 1;
+    layoutCache.delete(levelKey(level));
+    layoutCache.set(levelKey(level), { key, layout: next });
+    while (layoutCache.size > LAYOUT_CACHE_MAX) layoutCache.delete(layoutCache.keys().next().value);
+    return next;
+  };
+  const relayout = (animate) => {
+    const old = layout;
+    layout = computeLayout();
+    layoutDirty = false;
+    if (animate && old && motionOn()) {
+      const from = new Map();
+      for (const n of old.nodes) from.set(n.id, n.rect);
+      slide = { from, start: now() };
+    } else slide = null;
+    if (focusId && !layout.byId.has(focusId)) {
+      const uid = old?.byId?.get(focusId)?.uid;
+      focusId = uid && layout.tileOf.has(uid) ? layout.tileOf.get(uid).id : null;
+    }
+    if (markId && !layout.byId.has(markId)) markId = null;
+    updateToolbar();
+    updateEmpty();
+    applySearch({ move: false });
+  };
+  const hasItems = () => Boolean(layout?.nodes?.some((n) => n.type !== "container"));
+  let currentRecent = [];
+
+  const rectOf = (n) => {
+    if (!slide) return n.rect;
+    const from = slide.from.get(n.id);
+    if (!from) return n.rect;
+    const t = ease(Math.min(1, (now() - slide.start) / MOTION_MS));
+    return { x: lerp(from.x, n.rect.x, t), y: lerp(from.y, n.rect.y, t), w: lerp(from.w, n.rect.w, t), h: lerp(from.h, n.rect.h, t) };
+  };
+
+  const fitAll = () => fitCamera(layout?.bounds, size, { top: TOOLBAR_SPACE, margin: 24, maxZoom: 1 });
+  const fitRect = (rect, maxZoom = 1) => fitCamera(rect, size, { top: TOOLBAR_SPACE, margin: 32, maxZoom });
+  const firstCamera = () => {
+    const fit = fitAll();
+    if (TILE_W * fit.zoom >= MIN_FIT_TILE_PX || !layout?.bounds) return { cam: fit, fitted: true };
+    const zoom = MIN_FIT_TILE_PX / TILE_W;
+    return { cam: { tx: 24 - layout.bounds.x * zoom, ty: TOOLBAR_SPACE + 12 - layout.bounds.y * zoom, zoom }, fitted: false };
+  };
+  // The first camera is chosen when the layout first has tiles, in the frame that first draws them. A pan or zoom made
+  // while the map was still empty is kept.
+  const chooseFirstCamera = () => {
+    if (camSet || !hasItems()) return false;
+    const moved = coldCam && (cam.tx !== coldCam.tx || cam.ty !== coldCam.ty || cam.zoom !== coldCam.zoom);
+    if (moved) fitted = false;
+    else {
+      camAnim?.resolve?.();
+      camAnim = null;
+      const first = firstCamera();
+      cam = first.cam;
+      fitted = first.fitted;
+    }
+    camSet = true;
+    coldCam = null;
+    return true;
+  };
+  const tileVisible = (n) => {
+    const x = n.rect.x * cam.zoom + cam.tx;
+    const y = n.rect.y * cam.zoom + cam.ty;
+    return x >= 0 && y >= TOOLBAR_SPACE - 8 && x + n.rect.w * cam.zoom <= size.w && y + n.rect.h * cam.zoom <= size.h && TILE_W * cam.zoom >= LOD_FEW_PX * 0.5;
+  };
+  const centreOn = (n, zoom = cam.zoom) => {
+    const z = TILE_W * zoom < LOD_FEW_PX ? Math.max(zoom, MIN_FIT_TILE_PX / TILE_W) : zoom;
+    const cx = n.rect.x + n.rect.w / 2;
+    const cy = n.rect.y + n.rect.h / 2;
+    return { tx: size.w / 2 - cx * z, ty: (size.h + TOOLBAR_SPACE) / 2 - cy * z, zoom: z };
+  };
+
+  const setCam = (next, { animate = false, ms = MOTION_MS } = {}) => {
+    const to = { tx: next.tx, ty: next.ty, zoom: clampZoom(next.zoom) };
+    if (animate && motionOn() && open) {
+      return new Promise((resolve) => {
+        camAnim?.resolve?.();
+        camAnim = { from: { ...cam }, to, start: now(), ms, resolve };
+        invalidate();
+      });
+    }
+    camAnim?.resolve?.();
+    camAnim = null;
+    cam = to;
+    invalidate();
+    settleSoon();
+    return Promise.resolve();
+  };
+
+  // ---------------------------------------------------------------- drawing
+  function invalidate() {
+    if (!open || raf != null || destroyed) return;
+    raf = win.requestAnimationFrame?.(frame) ?? null;
+  }
+  function frame() {
+    raf = null;
+    if (!open || destroyed) return;
+    let more = false;
+    const t = now();
+    if (camAnim) {
+      const k = Math.min(1, (t - camAnim.start) / camAnim.ms);
+      const e = ease(k);
+      const { from, to } = camAnim;
+      // Zoom eases in log space so the move feels even at every scale.
+      const z = Math.exp(lerp(Math.log(from.zoom), Math.log(to.zoom), e));
+      const s = (z - from.zoom) / ((to.zoom - from.zoom) || 1);
+      const f = Math.abs(to.zoom - from.zoom) < 1e-9 ? e : s;
+      cam = { tx: lerp(from.tx, to.tx, f), ty: lerp(from.ty, to.ty, f), zoom: z };
+      if (k >= 1) {
+        cam = { ...to };
+        const done = camAnim.resolve;
+        camAnim = null;
+        done?.();
+        settleSoon();
+      } else more = true;
+    }
+    if (slide && t - slide.start >= MOTION_MS) slide = null;
+    else if (slide) more = true;
+    if (autopan && gesture?.kind === "drag") {
+      cam = { ...cam, tx: cam.tx + autopan.dx, ty: cam.ty + autopan.dy };
+      updateDrag();
+      more = true;
+    }
+    draw();
+    if (more) invalidate();
+  }
+  function draw() {
+    if (!ctx || !open) return;
+    const t0 = now();
+    const d = gesture?.kind === "drag" ? gesture : null;
+    lastFrame = drawAtlas(ctx, {
+      size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors,
+      focusId, markId, hoverId, hoverPart, matches, hits, now, sliding: Boolean(slide),
+      drag: d ? {
+        nodeId: d.nodeId,
+        ghost: d.ghost,
+        targetRect: d.targetNode ? rectOf(d.targetNode) : null,
+        ok: d.ok,
+        label: d.label,
+        px: d.p.x,
+        py: d.p.y,
+      } : null,
+    });
+    stats.draws += 1;
+    stats.lastDrawMs = now() - t0;
+  }
+
+  // ---------------------------------------------------------------- thumbnails and refresh
+  const needsMini = (e) => Boolean(e) && (!e.mini || e.miniState !== "full" || e.stale === true);
+  function requestMinis() {
+    if (!open || !layout || typeof index?.ensureMinis !== "function") return;
+    const cx = (size.w / 2 - cam.tx) / cam.zoom;
+    const cy = (size.h / 2 - cam.ty) / cam.zoom;
+    const view = { x: -cam.tx / cam.zoom, y: -cam.ty / cam.zoom, w: size.w / cam.zoom, h: size.h / cam.zoom };
+    const seen = new Set();
+    const list = [];
+    const want = (uid, n) => {
+      if (!uid || seen.has(uid)) return;
+      seen.add(uid);
+      if (!needsMini(entryOf(uid))) return;
+      const dx = n.rect.x + n.rect.w / 2 - cx;
+      const dy = n.rect.y + n.rect.h / 2 - cy;
+      list.push({ uid, d: dx * dx + dy * dy });
+    };
+    for (const n of visibleNodes(layout, view)) {
+      if (n.type === "tile") want(n.uid, n);
+      else if (n.type === "stack" && Array.isArray(n.samples)) for (const uid of n.samples) want(uid, n);
+    }
+    if (!list.length) return;
+    list.sort((a, b) => a.d - b.d);
+    stats.ensureCalls += 1;
+    try { index.ensureMinis(list.map((x) => x.uid)); } catch { /* index */ }
+  }
+  function settleSoon() {
+    if (!open) return;
+    cancel(settleTimer);
+    settleTimer = later(() => { settleTimer = null; requestMinis(); }, SETTLE_MS);
+  }
+  function refreshOpen() {
+    if (!live() || refreshing || typeof index?.refresh !== "function") return;
+    refreshing = true;
+    stats.refreshCalls += 1;
+    let done;
+    try { done = Promise.resolve(index.refresh()); } catch { done = Promise.resolve(); }
+    done.catch(() => {}).then(() => {
+      refreshing = false;
+      requestMinis();
+    });
+  }
+  function onIndexChange(change = {}) {
+    if (destroyed) return;
+    if (change?.membership || change?.names) {
+      layoutDirty = true;
+      layoutGen += 1;
+      if (live()) {
+        const cold = !camSet;
+        relayout(!cold);
+        if (cold) chooseFirstCamera();
+        applyPendingFocus();
+        invalidate();
+        settleSoon();
+      }
+      return;
+    }
+    if (live()) invalidate();
+  }
+
+  function applyPendingFocus() {
+    const p = pendingFocus;
+    if (!p || entering || p.level !== level || !layout) return;
+    const target = layout.tileOf.get(p.uid);
+    if (!target) return;
+    pendingFocus = null;
+    focusId = target.id;
+    markId = target.id;
+    if (!tileVisible(target)) {
+      fitted = false;
+      setCam(centreOn(target), { animate: true });
+    }
+  }
+
+  // ---------------------------------------------------------------- search (section 9)
+  const setCount = (text) => { if (countText.textContent !== text) countText.textContent = text; };
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  // Diagrams at or below a title: one pass over the entries, using each entry's cached prefixes.
+  const diagramsBelow = (title) => {
+    let n = 0;
+    for (const e of entries()) if (prefixesOf(e).includes(title)) n += 1;
+    return n;
+  };
+  const isMatchNode = (n) => (n.type === "tile" ? !n.recent && matches.has(n.uid) : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
+  // Search keeps its text across places. Per keystroke: the matches over the prepared diagram keys, one prefix
+  // count per matching diagram, and a level relayout only when the level has empty sub-pages to filter.
+  function searchNow({ move = true } = {}) {
+    const words = prepareQuery(search.value);
+    const changed = words.join(" ") !== queryWords.join(" ");
+    if (changed) pendingFocus = null;
+    queryWords = words;
+    if (changed && level && open) {
+      let kids = [];
+      try { kids = namesNow()?.kids?.(level) || []; } catch { kids = []; }
+      if (kids.length) {
+        relayout(false);
+        if (!move) return;
+      }
+    }
+    applySearch({ move });
+  }
+  function applySearch({ move = true } = {}) {
+    const all = entries();
+    if (!queryWords.length) {
+      const had = matches;
+      matches = null;
+      hits = null;
+      allBtn.style.display = "none";
+      setCount(level ? plural(diagramsBelow(level), "diagram", "diagrams") : plural(all.length, "diagram", "diagrams"));
+      if (had) invalidate();
+      return;
+    }
+    matches = new Set();
+    const below = new Map();
+    for (const e of all) {
+      if (!matchesQuery(searchKey(e), queryWords)) continue;
+      matches.add(e.uid);
+      for (const p of prefixesOf(e)) below.set(p, (below.get(p) || 0) + 1);
+    }
+    hits = new Map();
+    if (layout) {
+      for (const n of layout.nodes) {
+        if (n.type === "stack") {
+          const c = below.get(n.fullTitle) || 0;
+          if (c || matchesQuery(String(n.title || "").toLowerCase(), queryWords)) hits.set(n.id, c);
+        } else if (n.type === "chip" && n.role !== "more" && matchesQuery(String(n.title || "").toLowerCase(), queryWords)) hits.set(n.id, 0);
+      }
+    }
+    const here = level ? below.get(level) || 0 : matches.size;
+    setCount(level ? `${here} here · ${matches.size} in all` : `${matches.size} of ${all.length}`);
+    let first = null;
+    const rects = [];
+    if (layout) {
+      for (const n of layout.nodes) {
+        if (!isMatchNode(n)) continue;
+        first ??= n;
+        rects.push(n.rect);
+      }
+      const focused = layout.byId.get(focusId);
+      if (!focused || !isMatchNode(focused)) focusId = first?.id ?? null;
+      if (move && rects.length) {
+        fitted = false;
+        setCam(fitRect(unionRect(rects), 1), { animate: true });
+      }
+    }
+    const elsewhere = !rects.length && matches.size > 0 && level != null;
+    allBtn.style.display = elsewhere ? "" : "none";
+    if (elsewhere) {
+      const text = `${matches.size} in All diagrams`;
+      if (allBtn.textContent !== text) allBtn.textContent = text;
+    }
+    invalidate();
+  }
+  const clearSearch = () => {
+    search.value = "";
+    searchNow({ move: false });
+  };
+  const openFocused = (sidebar) => {
+    let n = layout?.byId?.get(focusId);
+    if (matches && (!n || !isMatchNode(n))) n = layout?.nodes?.find((x) => isMatchNode(x)) || null;
+    if (!n) return;
+    if (n.type === "stack" || n.type === "chip") {
+      pageGesture(n, { shiftKey: Boolean(sidebar) }, null);
+      return;
+    }
+    if (!n.uid) return;
+    if (sidebar) onOpenSidebar(n.uid);
+    else openTile(n.uid);
+  };
+  const openTile = (uid) => {
+    const t = now();
+    if (lastOpenClick.uid === uid && t - lastOpenClick.at < CLICK_GUARD_MS) return;
+    lastOpenClick = { uid, at: t };
+    onOpen(uid);
+  };
+
+  // ---------------------------------------------------------------- places (sections 4 and 5)
+  const canOpenPageOf = (title, node) => typeof onOpenPageTitle === "function" || Boolean(node?.uid || node?.pageUid || pageUidOf(title));
+  // Open page: leave for Roam's page view, or the right sidebar. The shell makes a missing page first; with a
+  // 3.52.0 shell (no `onOpenPageTitle`) the page's uid is used when one is known.
+  function openPageTitle(title, node, { sidebar = false } = {}) {
+    if (!title) return;
+    if (typeof onOpenPageTitle === "function") {
+      try { onOpenPageTitle(title, { sidebar: Boolean(sidebar) }); } catch { /* shell */ }
+      return;
+    }
+    if (sidebar) return;
+    const uid = node?.uid || node?.pageUid || pageUidOf(title);
+    if (uid) onOpenPage(uid);
+  }
+  // Ask for another level. With `onLevel` the shell decides (history) and calls show({ level }); without it the
+  // view changes level by itself.
+  function requestLevel(next, { fromId = null } = {}) {
+    const want = typeof next === "string" && next ? next : null;
+    closeMenu();
+    closePopover();
+    if (typeof onLevel === "function") {
+      try { onLevel(want, { fromId }); } catch { /* shell */ }
+      return;
+    }
+    api.show({ level: want, fromId });
+  }
+  // Inside the enter ease this goes up from the level being entered (the one history and the bar name).
+  const goUpOrClose = () => {
+    const here = shownLevel();
+    if (here == null) {
+      onClose();
+      return;
+    }
+    requestLevel(parentTitle(here), {});
+  };
+  // A stack, a chip or a page container header (or its body on a double-click): enter, sidebar, Open page.
+  function pageGesture(n, ev, p) {
+    if (n.type === "chip" && n.role === "more") {
+      moreOpen.add(levelKey(level));
+      relayout(false);
+      invalidate();
+      return;
+    }
+    const title = n.fullTitle || n.title;
+    if (!title) return;
+    if (ev?.altKey) {
+      openPageTitle(title, n, { sidebar: false });
+      return;
+    }
+    if (ev?.metaKey || ev?.ctrlKey || ev?.shiftKey) {
+      openPageTitle(title, n, { sidebar: true });
+      return;
+    }
+    if (p) enterGuard = { at: now(), x: p.x, y: p.y };
+    requestLevel(title, { fromId: n.id });
+  }
+  const guarded = (p) => Boolean(enterGuard && now() - enterGuard.at < CLICK_GUARD_MS && Math.hypot(p.x - enterGuard.x, p.y - enterGuard.y) < 8);
+
+  // The breadcrumb: every crumb but the last is a button; more than four: the first, `…`, the last two.
+  function buildCrumbs() {
+    if (crumbsFor === level) return;
+    crumbsFor = level;
+    crumbsEl.replaceChildren();
+    if (level == null) {
+      el("span", "pxd-atlas__title", crumbsEl, "Plexus Diagrams");
+      return;
+    }
+    const list = [{ title: null, label: "All diagrams" }, ...crumbsOf(level)];
+    let shown = list.map((c) => ({ ...c }));
+    if (list.length > CRUMBS_MAX) {
+      const hidden = list[list.length - 3];
+      shown = [list[0], { title: hidden.title, label: "…", more: true, full: list.slice(1, -2).map((c) => c.label).join(" › ") }, list[list.length - 2], list[list.length - 1]];
+    }
+    shown.forEach((c, i) => {
+      if (i > 0) el("span", "pxd-atlas__sep", crumbsEl, "›").setAttribute("aria-hidden", "true");
+      const last = i === shown.length - 1;
+      const node = el(last ? "span" : "button", `pxd-atlas__crumb${last ? " pxd-atlas__crumb--here" : ""}${c.more ? " pxd-atlas__crumb--more" : ""}`, crumbsEl, c.label);
+      if (!last) node.type = "button";
+      node.dataset.level = c.title ?? "";
+      if (c.title && !c.more) node.dataset.drop = c.title;
+      node.setAttribute("title", c.more ? c.full : c.title ?? "All diagrams");
+      if (last) node.setAttribute("aria-current", "page");
+    });
+  }
+
+  // The toolbar per place (section 5): region chips and `Go to` at the root; Open page and New sub-page in a level.
+  function updateToolbar() {
+    buildCrumbs();
+    const atRoot = level == null;
+    const exists = atRoot ? null : hasName(level);
+    const canOpen = !atRoot && canOpenPageOf(level, null);
+    const canSub = !atRoot && typeof onNewPage === "function" && canNestUnder(level);
+    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}`;
+    if (key === toolbarKey) return;
+    toolbarKey = key;
+    chipRecent.style.display = atRoot && layout?.byId?.has("region:recent") ? "" : "none";
+    chipDaily.style.display = atRoot && layout?.byId?.has("region:daily") ? "" : "none";
+    chipPages.style.display = atRoot && layout?.byId?.has("region:pages") ? "" : "none";
+    if (!atRoot) gotoChip.style.display = "none";
+    openPageBtn.style.display = canOpen ? "" : "none";
+    if (canOpen) {
+      const label = exists === false ? "Create & open page" : "Open page";
+      if (openPageBtn.textContent !== label) openPageBtn.textContent = label;
+      const tipText = `${label}: ${level} (Shift-click: right sidebar)`;
+      openPageBtn.setAttribute("title", tipText);
+      openPageBtn.setAttribute("aria-label", tipText);
+    }
+    subBtn.style.display = canSub ? "" : "none";
+    if (canSub) {
+      subBtn.setAttribute("title", `New sub-page under ${level}`);
+      subBtn.setAttribute("aria-label", `New sub-page under ${level}`);
+    }
+    const newTip = atRoot ? "New diagram on today's daily page" : `New diagram on ${level}`;
+    newBtn.setAttribute("title", newTip);
+    newBtn.setAttribute("aria-label", newTip);
+    const fitTip = atRoot ? "Fit the whole map (0)" : "Fit this level (0)";
+    fitBtn.setAttribute("title", fitTip);
+    fitBtn.setAttribute("aria-label", fitTip);
+  }
+
+  // `Go to <page>` (root only): `currentPage()` is called in the task after the paint, never in show().
+  function updateGoto() {
+    if (!open || level != null || typeof currentPage !== "function") {
+      gotoChip.style.display = "none";
+      return;
+    }
+    let title = null;
+    try { title = currentPage()?.title ?? null; } catch { title = null; }
+    if (typeof title !== "string" || !title || level != null) {
+      gotoChip.style.display = "none";
+      return;
+    }
+    if (hasName(title) !== true) {
+      try { index?.noteKnown?.(title, true); } catch { /* index */ }
+    }
+    const text = `Go to ${title}`;
+    if (gotoChip.textContent !== text) gotoChip.textContent = text;
+    gotoChip.dataset.level = title;
+    gotoChip.setAttribute("title", `Go to ${title}`);
+    gotoChip.style.display = "";
+  }
+
+  // A level with nothing in it: a DOM block centred over the canvas (section 4). Built when needed.
+  function updateEmpty() {
+    // A search filtering the chips out of a level that has sub-pages is a search with no match, not an empty level.
+    let filtered = false;
+    if (level != null && chipWords()) {
+      try { filtered = Number(namesNow()?.count?.(level)) > 0; } catch { filtered = false; }
+    }
+    const show = open && level != null && !filtered && layout && !layout.nodes.length;
+    if (!show) {
+      if (emptyEl) {
+        try { emptyEl.remove(); } catch { /* gone */ }
+        emptyEl = null;
+      }
+      return;
+    }
+    const exists = hasName(level);
+    if (enteredExists == null && exists != null) enteredExists = exists;
+    const line = exists === false ? (enteredExists === true ? "This page was deleted or renamed" : "Namespace · no page yet") : "No diagrams or sub-pages yet";
+    const canSub = typeof onNewPage === "function" && canNestUnder(level);
+    const canOpen = canOpenPageOf(level, null);
+    const key = `${level}|${line}|${canSub}|${canOpen}`;
+    if (emptyEl && emptyEl.dataset.key === key) return;
+    if (!emptyEl) {
+      emptyEl = el("div", "pxd-atlas__empty", root);
+      emptyEl.setAttribute("role", "region");
+    }
+    emptyEl.replaceChildren();
+    emptyEl.dataset.key = key;
+    emptyEl.setAttribute("aria-label", lastPart(level));
+    const name = el("div", "pxd-atlas__empty-name", emptyEl, lastPart(level));
+    name.setAttribute("title", level);
+    el("div", "pxd-atlas__empty-line", emptyEl, line);
+    const row = el("div", "pxd-atlas__empty-row", emptyEl);
+    const act = (label, id, cls) => {
+      const b = el("button", `pxd-atlas__btn ${cls}`, row, label);
+      b.type = "button";
+      b.dataset.act = id;
+      return b;
+    };
+    act("New diagram", "new", "pxd-atlas__new");
+    if (canSub) act("New sub-page", "sub", "pxd-atlas__empty-sub");
+    if (canOpen) act(exists === false ? "Create & open page" : "Open page", "open", "pxd-atlas__quiet");
+  }
+
+  // ---------------------------------------------------------------- New sub-page popover (section 7)
+  function closePopover() {
+    if (!pop) return false;
+    try { pop.el.remove(); } catch { /* gone */ }
+    pop = null;
+    return true;
+  }
+  function openPopover() {
+    if (level == null || typeof onNewPage !== "function" || !open || !canNestUnder(level)) return;
+    closeMenu();
+    closePopover();
+    const prefix = `${level}/`;
+    const box2 = el("div", "pxd-atlas__pop", root);
+    box2.setAttribute("role", "dialog");
+    box2.setAttribute("aria-label", "New sub-page");
+    const row = el("div", "pxd-atlas__pop-row", box2);
+    // The box is right to left so a long prefix loses its start, not its end (`…ong name/Alpha/`); the text inside
+    // reads left to right. No layout read.
+    const pre = el("span", "pxd-atlas__pop-prefix", row);
+    el("span", "pxd-atlas__pop-prefix-text", pre, prefix);
+    pre.setAttribute("title", prefix);
+    const input = el("input", "pxd-atlas__pop-input", row);
+    input.type = "text";
+    input.setAttribute("aria-label", `Sub-page name under ${level}`);
+    input.setAttribute("spellcheck", "false");
+    const ok = el("button", "pxd-atlas__btn pxd-atlas__pop-ok", row, "Create");
+    ok.type = "button";
+    const err = el("div", "pxd-atlas__pop-error", box2, "");
+    err.setAttribute("role", "alert");
+    err.style.display = "none";
+    pop = { el: box2, input, ok, err, prefix, level, busy: false };
+    // Under the New sub-page button: its box is read once here (the only layout read, in a few DOM nodes).
+    let left = 12;
+    let top = TOOLBAR_SPACE;
+    try {
+      const b = (subBtn.style.display !== "none" ? subBtn : crumbsEl).getBoundingClientRect?.();
+      if (b && (b.width || b.height)) {
+        left = Math.max(8, Math.min(b.left - box.left, size.w - 340));
+        top = b.bottom - box.top + 6;
+      }
+    } catch { /* layout */ }
+    box2.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
+  }
+  function popoverInput() {
+    if (!pop) return;
+    const check = checkSubPageName(pop.input.value);
+    const full = `${pop.prefix}${check.name}`;
+    const label = check.ok && hasName(full) === true ? "Open" : "Create";
+    if (pop.ok.textContent !== label) pop.ok.textContent = label;
+    if (pop.err.style.display !== "none") {
+      pop.err.style.display = "none";
+      pop.err.textContent = "";
+    }
+  }
+  async function submitPopover() {
+    if (!pop || pop.busy) return;
+    const check = checkSubPageName(pop.input.value);
+    if (!check.ok) {
+      pop.err.textContent = check.error;
+      pop.err.style.display = "";
+      return;
+    }
+    const mine = pop;
+    const full = `${mine.prefix}${check.name}`;
+    mine.busy = true;
+    let res;
+    try { res = await onNewPage(full); } catch (error) { res = { ok: false, reason: String(error?.message || "") }; }
+    mine.busy = false;
+    if (destroyed || pop !== mine) return;
+    if (res?.ok) {
+      layoutGen += 1;
+      closePopover();
+      requestLevel(res.title || full, {});
+      return;
+    }
+    api.toast({ message: res?.reason || "Could not make the page" });
+  }
+
+  // ---------------------------------------------------------------- level transitions (section 5)
+  // The camera kept for a level is never a transitional one: a camera animation in flight is saved at its end.
+  function saveLevelState() {
+    levelStates.set(levelKey(level), { cam: { ...(camAnim ? camAnim.to : cam) }, fitted, focusId, camSet, coldCam: coldCam ? { ...coldCam } : null });
+  }
+  // Put back what saveLevelState() kept for the level shown (the enter ease was dropped): the camera to ease to.
+  function restoreLevelState() {
+    const st = levelStates.get(levelKey(level));
+    if (!st) return { ...cam };
+    camSet = Boolean(st.camSet);
+    coldCam = st.coldCam ? { ...st.coldCam } : null;
+    fitted = Boolean(st.fitted);
+    return fitted ? fitAll() : { ...st.cam };
+  }
+  // A press, a wheel or a focus for the level being entered lands inside the enter ease: arrive now, so the event is
+  // handled against the new level's layout.
+  function finishEntry() {
+    if (!entering) return false;
+    const next = entering.level;
+    levelSeq += 1;
+    arrive(next, level, { up: false });
+    invalidate();
+    return true;
+  }
+  // The card in the parent's layout that stands for the level just left: its stack, chip or page container, else
+  // the first card below it (when that level was skipped at the root).
+  function cardFor(title) {
+    if (!layout || !title) return null;
+    const direct = layout.byId.get(`stack:${title}`) || layout.byId.get(`chip:${title}`);
+    if (direct) return direct;
+    const deeper = `${title}/`;
+    for (const n of layout.nodes) {
+      const ft = n.fullTitle;
+      if (!ft || (n.type !== "stack" && n.type !== "chip" && n.role !== "page")) continue;
+      if (ft === title) return n;
+    }
+    for (const n of layout.nodes) {
+      const ft = n.fullTitle;
+      if (!ft || (n.type !== "stack" && n.type !== "chip" && n.role !== "page")) continue;
+      if (ft.startsWith(deeper)) return n;
+    }
+    return null;
+  }
+  const cardCamera = (rect) => fitCamera(rect, size, { margin: 0, top: TOOLBAR_SPACE, maxZoom: MAX_ZOOM });
+  // Show `next`: its layout and its camera (restored, or fitted the first time). `up` eases out from the card of
+  // the level just left.
+  function arrive(next, prev, { up = false } = {}) {
+    cancelGesture();
+    entering = null;
+    pendingFocus = null;
+    level = next;
+    enteredExists = level == null ? null : hasName(level);
+    camAnim?.resolve?.();
+    camAnim = null;
+    slide = null;
+    const st = levelStates.get(levelKey(next));
+    camSet = Boolean(st?.camSet);
+    coldCam = st?.coldCam ? { ...st.coldCam } : null;
+    fitted = Boolean(st?.fitted);
+    focusId = st?.focusId ?? null;
+    layout = null;
+    relayout(false);
+    if (focusId && !layout.byId.has(focusId)) focusId = null;
+    if (st) {
+      cam = { ...st.cam };
+      if (fitted) cam = fitAll();
+    } else if (!chooseFirstCamera()) {
+      cam = firstCamera().cam;
+      coldCam = { ...cam };
+    }
+    markId = null;
+    if (queryWords.length) applySearch({ move: true });
+    else if (up && motionOn()) {
+      const card = cardFor(prev);
+      if (card) {
+        const to = { ...cam };
+        cam = cardCamera(card.rect);
+        setCam(to, { animate: true, ms: ENTER_MS });
+      }
+    }
+    updateToolbar();
+    updateEmpty();
+    if (level == null) later(updateGoto, 0);
+    if (pendingPopover != null && pendingPopover === level) {
+      pendingPopover = null;
+      openPopover();
+    }
+    settleSoon();
+  }
+  // Open at another level: entering eases into the clicked card first; going up eases out on arrival.
+  function switchLevel(next, { fromId = null } = {}) {
+    cancelGesture();
+    const prev = level;
+    pendingFocus = null;
+    const was = entering;
+    levelSeq += 1;
+    // Inside the enter ease: the arrival is dropped. `level`'s state was saved when the ease began and `cam` is a
+    // transitional camera, so nothing is saved. Backing out to `level` eases from the camera on screen to the saved
+    // one, with the card that was being entered focused.
+    if (was) {
+      entering = null;
+      if (next === level) {
+        const to = restoreLevelState();
+        if (was.fromId && layout?.byId?.has(was.fromId)) focusId = was.fromId;
+        updateToolbar();
+        setCam(to, { animate: true, ms: ENTER_MS });
+        return;
+      }
+    } else saveLevelState();
+    const up = prev != null && (next == null || prev.startsWith(`${next}/`));
+    const from = !up && fromId ? layout?.byId?.get(fromId) : null;
+    if (from && motionOn()) {
+      const seq = levelSeq;
+      entering = { level: next, seq, fromId };
+      setCam(cardCamera(from.rect), { animate: true, ms: ENTER_MS }).then(() => {
+        if (seq !== levelSeq || !open || destroyed) return;
+        arrive(next, prev, { up: false });
+        draw();
+      });
+      return;
+    }
+    entering = null;
+    arrive(next, prev, { up });
+  }
+
+  // ---------------------------------------------------------------- tip, cursor
+  const setCursor = (c) => {
+    if (cursor === c) return;
+    cursor = c;
+    canvas.style.cursor = c;
+  };
+  const showTip = (text, p) => {
+    if (!text) {
+      if (hoverText) {
+        hoverText = "";
+        tip.style.display = "none";
+      }
+      return;
+    }
+    if (hoverText !== text) {
+      hoverText = text;
+      tip.textContent = text;
+      tip.style.display = "";
+    }
+    const x = Math.min(p.x + 12, size.w - 240);
+    tip.style.transform = `translate(${Math.max(4, Math.round(x))}px, ${Math.round(p.y + 18)}px)`;
+  };
+  const hover = (p) => {
+    const w = world(p);
+    const hit = layout ? hitTest(layout, w.x, w.y) : null;
+    const id = hit?.node?.id ?? null;
+    const part = hit?.part ?? null;
+    if (id !== hoverId || part !== hoverPart) {
+      hoverId = id;
+      hoverPart = part;
+      invalidate();
+    }
+    const n = hit?.node;
+    const leaf = n && (n.type === "stack" || n.type === "chip");
+    const clickable = n && (n.type === "tile" || leaf || part === "header");
+    setCursor(clickable ? "pointer" : "grab");
+    // A container whose name was left out at this zoom is named by the tip anywhere over it; a stack or chip whose
+    // name was clipped (or is shorter than its title) anywhere over it.
+    const named = n && (leaf || (n.type === "tile" ? part === "caption" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header" || lastFrame.omitted?.has(n.id)));
+    const clipped = named ? lastFrame.clipped.get(n.id) : "";
+    const small = n?.type === "tile" && TILE_W * cam.zoom < LOD_FEW_PX && !clipped ? captionOf(n) : "";
+    showTip(clipped || small, p);
+  };
+  const captionOf = (n) => {
+    const e = entryOf(n.uid);
+    const name = nameOf(n.uid).text;
+    return e?.day ? `${e.day} · ${name}` : name;
+  };
+
+  // ---------------------------------------------------------------- drag and drop
+  const homeOf = (n) => {
+    // The container a dragged tile sits in, for "move out": the container around the board's own container when it
+    // holds nested boards, else the container around the tile.
+    const own = layout?.byId?.get(`board:${n.uid}`);
+    const start = !n.recent && own ? own : n;
+    const home = layout?.byId?.get(start.parentId);
+    return home?.role === "board" ? home.id : null;
+  };
+  const resolveTarget = (p) => {
+    const g = gesture;
+    const w = world(p);
+    // Still over the tile the drag started on: a wobble during a click, never a move (out, or to its own page).
+    const own = g.node?.rect;
+    if (own && w.x >= own.x && w.x <= own.x + own.w && w.y >= own.y && w.y <= own.y + own.h) return null;
+    const hit = hitTest(layout, w.x, w.y, { skip: g.nodeId });
+    const n = hit?.node;
+    if (!n) return null;
+    if (n.type === "tile") {
+      if (n.recent || n.uid === g.uid) return null;
+      return { node: n, target: { type: "board", uid: n.uid } };
+    }
+    if (n.role === "board") {
+      if (n.uid === g.uid) return null;
+      if (n.id === g.homeId && entryOf(g.uid)?.parent) return { node: n, target: { type: "out" } };
+      return { node: n, target: { type: "board", uid: n.uid } };
+    }
+    if (n.role === "page" && n.uid) return { node: n, target: { type: "page", uid: n.uid } };
+    if (n.type === "stack" || (n.type === "chip" && n.role !== "more")) return { node: n, target: { type: "page", title: n.fullTitle } };
+    return null;
+  };
+  // A crumb that is a page or namespace is a drop target (section 8). Its box is read once when the drag starts.
+  const crumbTarget = (p) => {
+    const g = gesture;
+    if (!g?.crumbs?.length) return null;
+    const cx = p.x + box.left;
+    const cy = p.y + box.top;
+    for (const c of g.crumbs) {
+      const r = c.rect;
+      if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return { node: null, crumb: c.el, target: { type: "page", title: c.title } };
+    }
+    return null;
+  };
+  const readCrumbs = () => {
+    const out = [];
+    for (const node of crumbsEl.querySelectorAll(".pxd-atlas__crumb")) {
+      if (!node.dataset?.drop) continue;
+      let r = null;
+      try { r = node.getBoundingClientRect?.(); } catch { r = null; }
+      if (r && r.right > r.left && r.bottom > r.top) out.push({ el: node, title: node.dataset.drop, rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } });
+    }
+    return out;
+  };
+  let hintEl = null;
+  function endDropHint() {
+    if (!hintEl) return;
+    hintEl.classList.remove("pxd-atlas__crumb--drop", "pxd-atlas__crumb--refuse");
+    hintEl = null;
+  }
+  const keyOf = (t) => (t ? `${t.type}:${t.uid || ""}:${t.title || ""}` : "");
+  function updateDrag() {
+    const g = gesture;
+    if (!g || g.kind !== "drag") return;
+    const r = crumbTarget(g.p) || resolveTarget(g.p);
+    const key = keyOf(r?.target);
+    if (key !== g.targetKey) {
+      g.targetKey = key;
+      g.targetNode = r?.node || null;
+      g.target = r?.target || null;
+      if (r?.target) {
+        let verdict;
+        try { verdict = actions?.canDrop?.(g.uid, r.target) || { ok: false, label: "" }; } catch { verdict = { ok: false, label: "" }; }
+        g.ok = Boolean(verdict.ok);
+        g.label = String(verdict.label || "");
+      } else {
+        g.ok = false;
+        g.label = "";
+      }
+      endDropHint();
+      if (r?.crumb) {
+        hintEl = r.crumb;
+        hintEl.classList.add(g.ok ? "pxd-atlas__crumb--drop" : "pxd-atlas__crumb--refuse");
+      }
+    }
+    const k = Math.max(0.5, Math.min(1, cam.zoom));
+    const gw = g.node.rect.w * k;
+    const gh = g.node.rect.h * k;
+    g.ghost = { x: g.p.x - g.grab.x * gw, y: g.p.y - g.grab.y * gh, w: gw, h: gh };
+  }
+  const updateAutopan = (p) => {
+    const g = gesture;
+    if (!g || g.kind !== "drag") { autopan = null; return; }
+    const top = TOOLBAR_SPACE;
+    const push = (d) => (d < EDGE_PX ? ((EDGE_PX - Math.max(0, d)) / EDGE_PX) * EDGE_SPEED : 0);
+    const dx = push(p.x) - push(size.w - p.x);
+    const dy = push(p.y - top + EDGE_PX / 2) - push(size.h - p.y);
+    autopan = dx || dy ? { dx, dy } : null;
+    if (autopan) invalidate();
+  };
+  const startDrag = (g) => {
+    const n = g.hit.node;
+    const w = world(g.start);
+    g.kind = "drag";
+    g.nodeId = n.id;
+    g.node = n;
+    g.uid = n.uid;
+    g.homeId = homeOf(n);
+    g.grab = { x: (w.x - n.rect.x) / n.rect.w, y: (w.y - n.rect.y) / n.rect.h };
+    g.targetKey = null;
+    g.crumbs = level != null ? readCrumbs() : [];
+    hideTipNow();
+    setCursor("grabbing");
+    closeMenu();
+    closePopover();
+  };
+  const cancelDrag = () => {
+    if (gesture?.kind !== "drag") return false;
+    endDropHint();
+    gesture = null;
+    autopan = null;
+    setCursor("grab");
+    invalidate();
+    return true;
+  };
+  // The way out of any gesture: a drag is cancelled, a press or a pan is dropped. Window blur, pointercancel, a
+  // context menu, a level change and the start of a fade.
+  const cancelGesture = () => {
+    if (cancelDrag() || !gesture) return;
+    gesture = null;
+    autopan = null;
+    setCursor("grab");
+  };
+  const onWinBlur = (ev) => { if (!ev?.target || ev.target === win) cancelGesture(); };
+  const doMove = async (uid, target) => {
+    if (!actions?.move) return;
+    let res;
+    try { res = await actions.move(uid, target); } catch (error) { res = { ok: false, label: String(error?.message || "Move failed") }; }
+    if (destroyed || !api.isOpen()) return;
+    if (res?.ok) {
+      api.toast({
+        message: res.label || "Moved",
+        ms: 10000,
+        action: typeof res.undo === "function" ? { label: "Undo", run: () => res.undo() } : null,
+      });
+    } else if (res?.label) api.toast({ message: res.label });
+  };
+  const drop = () => {
+    const g = gesture;
+    endDropHint();
+    gesture = null;
+    autopan = null;
+    setCursor("grab");
+    invalidate();
+    if (!g?.target) return;
+    if (!g.ok) {
+      if (g.label) api.toast({ message: g.label });
+      return;
+    }
+    doMove(g.uid, g.target);
+  };
+  const hideTipNow = () => showTip("", { x: 0, y: 0 });
+
+  // ---------------------------------------------------------------- context menu
+  let menuRuns = [];
+  function closeMenu() {
+    menuRuns = [];
+    if (!menu) return false;
+    try { menu.remove(); } catch { /* gone */ }
+    menu = null;
+    return true;
+  }
+  const openMenu = (n, p) => {
+    const runs = {
+      open: () => openTile(n.uid),
+      sidebar: () => onOpenSidebar(n.uid),
+      goto: () => onGoTo(n.uid),
+      out: () => doMove(n.uid, { type: "out" }),
+      convert: () => onConvert(n.uid),
+      copyref: () => onCopyRef(n.uid),
+    };
+    showMenu(tileMenuItems(entryOf(n.uid)).map(([label, id]) => [label, runs[id]]), p);
+  };
+  // Right-click on a stack, a chip or a page container header (section 5).
+  const openPageMenu = (n, p) => {
+    const title = n.fullTitle || n.title;
+    const exists = n.type === "container" ? true : n.exists ?? hasName(title);
+    const runs = {
+      enter: () => requestLevel(title, { fromId: n.id }),
+      page: () => openPageTitle(title, n, { sidebar: false }),
+      pageSidebar: () => openPageTitle(title, n, { sidebar: true }),
+      newHere: () => onNew({ pageTitle: title }),
+      subHere: () => {
+        if (level === title) openPopover();
+        else {
+          pendingPopover = title;
+          requestLevel(title, {});
+        }
+      },
+    };
+    const items = pageMenuItems({
+      exists,
+      canOpenPage: canOpenPageOf(title, n),
+      canSidebar: typeof onOpenPageTitle === "function",
+      canNewPage: typeof onNewPage === "function" && canNestUnder(title),
+    });
+    showMenu(items.map(([label, id]) => [label, runs[id]]), p);
+  };
+  const showMenu = (items, p) => {
+    closeMenu();
+    closePopover();
+    menu = el("div", "pxd-atlas__menu", root);
+    menu.setAttribute("role", "menu");
+    menuRuns = items.map(([, run]) => run);
+    items.forEach(([label], i) => {
+      const b = el("button", "pxd-atlas__menu-item", menu, label);
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      b.dataset.i = String(i);
+    });
+    const mh = items.length * 30 + 10;
+    const x = Math.max(4, Math.min(p.x, size.w - 210));
+    const y = Math.max(4, Math.min(p.y, size.h - mh - 4));
+    menu.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  };
+
+  // ---------------------------------------------------------------- input handlers
+  const stop = (ev) => ev.stopPropagation?.();
+  // From the moment a fade begins the board under the Atlas has the input: every handler stands down.
+  const live = () => open && fadeTimer == null && !destroyed;
+  const stopLive = (ev) => { if (live()) stop(ev); };
+  const onPointerDown = (ev) => {
+    if (!live()) return;
+    stop(ev);
+    finishEntry();
+    if (ev.button !== 0) return;
+    if (menu) closeMenu();
+    closePopover();
+    const p = local(ev);
+    const w = world(p);
+    camAnim?.resolve?.();
+    camAnim = null;
+    gesture = { kind: "press", start: p, p, hit: layout ? hitTest(layout, w.x, w.y) : null, last: p };
+    if (doc.activeElement === search && !search.value) search.blur?.();
+  };
+  // Not on pointerdown: a cancelled pointerdown drops the mousedown that Blueprint closes its popovers on.
+  const onCanvasMouseDown = (ev) => { if (live() && ev.button === 0) ev.preventDefault?.(); };
+  const onPointerMove = (ev) => {
+    if (!live()) return;
+    const p = local(ev);
+    const g = gesture;
+    if (!g) {
+      if (ev.target === canvas) hover(p);
+      else if (hoverId || hoverText) {
+        hoverId = null;
+        hoverPart = null;
+        hideTipNow();
+        invalidate();
+      }
+      return;
+    }
+    if (g.kind === "press") {
+      const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y);
+      if (moved <= DRAG_PX) return;
+      if (g.hit?.node?.type === "tile") startDrag(g);
+      else {
+        g.kind = "pan";
+        setCursor("grabbing");
+        hideTipNow();
+      }
+    }
+    if (g.kind === "pan") {
+      fitted = false;
+      cam = { ...cam, tx: cam.tx + (p.x - g.last.x), ty: cam.ty + (p.y - g.last.y) };
+      g.last = p;
+      invalidate();
+      return;
+    }
+    if (g.kind === "drag") {
+      g.p = p;
+      updateDrag();
+      updateAutopan(p);
+      invalidate();
+    }
+  };
+  const onPointerUp = (ev) => {
+    const g = gesture;
+    if (!g || !live()) return;
+    if (ev.button != null && ev.button !== 0) return;
+    if (g.kind === "drag") {
+      g.p = local(ev);
+      updateDrag();
+      drop();
+      return;
+    }
+    gesture = null;
+    if (g.kind === "pan") {
+      setCursor("grab");
+      settleSoon();
+      return;
+    }
+    click(g.hit, ev, g.start);
+  };
+  const click = (hit, ev, p) => {
+    const n = hit?.node;
+    if (!n) return;
+    // The second click of a double-click that entered a level lands on the new layout: it does nothing.
+    if (p && guarded(p)) return;
+    if (n.type === "stack" || n.type === "chip") {
+      pendingFocus = null;
+      focusId = n.id;
+      invalidate();
+      pageGesture(n, ev, p);
+      return;
+    }
+    if (n.type === "tile") {
+      pendingFocus = null;
+      focusId = n.id;
+      invalidate();
+      if (ev.altKey) onGoTo(n.uid);
+      else if (ev.metaKey || ev.ctrlKey || ev.shiftKey) onOpenSidebar(n.uid);
+      else openTile(n.uid);
+      return;
+    }
+    if (hit.part !== "header") return;
+    if (n.role === "page" && n.fullTitle) {
+      pageGesture(n, ev, p);
+      return;
+    }
+    fitted = false;
+    setCam(fitRect(n.rect, 1.5), { animate: true });
+  };
+  const onDblClick = (ev) => {
+    if (!live()) return;
+    stop(ev);
+    const p = local(ev);
+    if (guarded(p)) return;
+    const w = world(p);
+    const hit = layout ? hitTest(layout, w.x, w.y) : null;
+    if (hit && (hit.node.type !== "container" || hit.part === "header")) return;
+    // A page container's body at the root enters its level.
+    if (hit && hit.node.role === "page" && hit.node.fullTitle && level == null) {
+      pageGesture(hit.node, { }, p);
+      return;
+    }
+    fitted = true;
+    setCam(fitAll(), { animate: true });
+  };
+  const onContextMenu = (ev) => {
+    if (!live()) return;
+    stop(ev);
+    ev.preventDefault?.();
+    cancelGesture();
+    finishEntry();
+    const p = local(ev);
+    const w = world(p);
+    const hit = layout ? hitTest(layout, w.x, w.y) : null;
+    const n = hit?.node;
+    if (n?.type === "tile") {
+      pendingFocus = null;
+      focusId = n.id;
+      invalidate();
+      openMenu(n, p);
+    } else if (n && (n.type === "stack" || (n.type === "chip" && n.role !== "more") || (n.role === "page" && n.fullTitle && hit.part === "header"))) {
+      if (n.type !== "container") {
+        pendingFocus = null;
+        focusId = n.id;
+      }
+      invalidate();
+      openPageMenu(n, p);
+    } else {
+      closeMenu();
+      closePopover();
+    }
+  };
+  const onWheel = (ev) => {
+    if (!live()) return;
+    stop(ev);
+    ev.preventDefault?.();
+    finishEntry();
+    closeMenu();
+    camAnim?.resolve?.();
+    camAnim = null;
+    const p = local(ev);
+    const pinch = Boolean(ev.ctrlKey || ev.metaKey);
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? size.h : 1;
+    const dx = (Number(ev.deltaX) || 0) * unit;
+    const dy = (Number(ev.deltaY) || 0) * unit;
+    fitted = false;
+    if (pinch || setting("wheel", "pan") === "zoom") {
+      const z = clampZoom(cam.zoom * Math.exp(-dy * (pinch ? 0.01 : 0.002)));
+      const k = z / cam.zoom;
+      cam = { tx: p.x - (p.x - cam.tx) * k, ty: p.y - (p.y - cam.ty) * k, zoom: z };
+    } else cam = { ...cam, tx: cam.tx - dx, ty: cam.ty - dy };
+    hideTipNow();
+    invalidate();
+    settleSoon();
+  };
+  const zoomBy = (factor) => {
+    const p = { x: size.w / 2, y: (size.h + TOOLBAR_SPACE) / 2 };
+    const z = clampZoom(cam.zoom * factor);
+    const k = z / cam.zoom;
+    fitted = false;
+    setCam({ tx: p.x - (p.x - cam.tx) * k, ty: p.y - (p.y - cam.ty) * k, zoom: z }, { animate: true });
+  };
+  const moveFocus = (dir) => {
+    if (!layout) return;
+    pendingFocus = null;
+    let from = layout.byId.get(focusId);
+    if (!from) {
+      const view = { x: -cam.tx / cam.zoom, y: -cam.ty / cam.zoom, w: size.w / cam.zoom, h: size.h / cam.zoom };
+      const item = (n) => n.type === "tile" || n.type === "stack" || n.type === "chip";
+      from = visibleNodes(layout, view).find(item) || layout.nodes.find(item);
+      if (from) focusId = from.id;
+      invalidate();
+      return;
+    }
+    const next = neighbourTile(layout, from.id, dir);
+    if (!next) return;
+    focusId = next.id;
+    if (!tileVisible(next)) setCam(centreOn(next), { animate: true });
+    else invalidate();
+  };
+  const onKey = (ev) => {
+    if (!live()) return;
+    const t = ev.target;
+    // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
+    // else clears the search): with a query typed the focus stays in the box.
+    if (t === search && (gesture?.kind === "drag" || menu)) {
+      const key = ev.key;
+      if (key !== "Escape" && key !== "Enter" && key !== "ArrowDown") return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (key === "Escape" && !cancelDrag()) closeMenu();
+      return;
+    }
+    if (t === search) return;
+    // The New sub-page input: its keys stay in it; Enter makes the page, Esc closes the popover.
+    if (pop && pop.el.contains(t)) {
+      ev.stopPropagation?.();
+      if (ev.key === "Enter") {
+        ev.preventDefault?.();
+        void submitPopover();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault?.();
+        closePopover();
+      }
+      return;
+    }
+    // The command sheet over the Atlas has the keys while it is up: its own Esc closes it.
+    if (doc.querySelector?.(COMMAND_SHEET)) return;
+    if (!root.contains(t) && (isTextField(t) || t?.closest?.(BP_LAYER))) return;
+    const key = ev.key;
+    // Enter and Space on the Atlas's own toggle are the toggle's (it closes the Atlas), unless a tile has the keyboard
+    // focus: then Enter opens that tile, as it does after a click on the toggle and a move with the arrows.
+    if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL) && !(key === "Enter" && layout?.byId?.has(focusId))) return;
+    if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
+    const handled = () => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    };
+    if (menu) {
+      if (key === "Escape") { closeMenu(); handled(); }
+      return;
+    }
+    if (key === "Escape") {
+      handled();
+      if (cancelDrag()) return;
+      if (closePopover()) return;
+      if (search.value) { clearSearch(); return; }
+      goUpOrClose();
+      return;
+    }
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (gesture?.kind === "drag") return;
+    finishEntry();
+    if (key === "/") { handled(); focusSearch(); return; }
+    if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown") {
+      handled();
+      moveFocus(key.slice(5).toLowerCase());
+      return;
+    }
+    if (key === "Enter") { handled(); openFocused(ev.shiftKey); return; }
+    if (key === "0" || key === "Home") { handled(); fitted = true; setCam(fitAll(), { animate: true }); return; }
+    if (key === "+" || key === "=") { handled(); zoomBy(1.25); return; }
+    if (key === "-" || key === "_") { handled(); zoomBy(0.8); return; }
+    if (typeof key === "string" && key.length === 1 && key.trim()) {
+      // Typing starts a search: the key lands in the box, no matter where focus was.
+      handled();
+      search.value = `${search.value}${key}`;
+      focusSearch();
+      searchNow();
+    }
+  };
+  const focusSearch = () => {
+    try { search.focus({ preventScroll: true }); } catch { search.focus?.(); }
+  };
+  const onSearchKey = (ev) => {
+    if (!live()) return;
+    ev.stopPropagation?.();
+    if (ev.key === "Escape") {
+      ev.preventDefault?.();
+      if (closePopover()) return;
+      if (search.value) clearSearch();
+      else {
+        search.blur?.();
+        goUpOrClose();
+      }
+    } else if (ev.key === "Enter") {
+      ev.preventDefault?.();
+      finishEntry();
+      openFocused(ev.shiftKey);
+    } else if (ev.key === "ArrowDown") {
+      ev.preventDefault?.();
+      finishEntry();
+      search.blur?.();
+      moveFocus("down");
+    }
+  };
+  const onInsets = () => {
+    if (!open) return;
+    measure();
+    if (fitted) cam = fitAll();
+    draw();
+  };
+  const onEnter = () => {
+    if (leftAt && now() - leftAt >= RETURN_MS) refreshOpen();
+    leftAt = 0;
+  };
+  const onLeave = () => {
+    leftAt = now();
+    if (hoverId || hoverText) {
+      hoverId = null;
+      hoverPart = null;
+      hideTipNow();
+      invalidate();
+    }
+  };
+
+  const onChip = (ev) => {
+    if (!live()) return;
+    finishEntry();
+    const n = layout?.byId?.get(ev.currentTarget?.dataset?.region);
+    if (!n) return;
+    fitted = false;
+    const rect = n.id === "region:recent" ? n.rect : { ...n.rect, h: Math.min(n.rect.h, n.rect.w * Math.max(0.2, (size.h - TOOLBAR_SPACE) / Math.max(1, size.w))) };
+    setCam(fitRect(rect, 1), { animate: true });
+  };
+  const onFit = () => {
+    if (!live()) return;
+    finishEntry();
+    fitted = true;
+    setCam(fitAll(), { animate: true });
+  };
+  // Clicks inside the overlay: the menu's items and the toast's action are delegated here, and nothing reaches Roam.
+  const onRootClick = (ev) => {
+    if (!live()) return;
+    stop(ev);
+    const item = ev.target?.closest?.(".pxd-atlas__menu-item");
+    if (item && menu?.contains(item)) {
+      const run = menuRuns[Number(item.dataset.i)];
+      closeMenu();
+      run?.();
+      return;
+    }
+    const action = ev.target?.closest?.(".pxd-atlas__toast-action");
+    if (action && toastEl.contains(action)) {
+      const run = toastAction;
+      toastClose?.();
+      try { run?.(); } catch { /* action */ }
+      return;
+    }
+    if (pop && pop.el.contains(ev.target)) {
+      if (ev.target?.closest?.(".pxd-atlas__pop-ok")) void submitPopover();
+      return;
+    }
+    const sub = ev.target?.closest?.(".pxd-atlas__sub, .pxd-atlas__empty-sub");
+    if (sub && root.contains(sub)) {
+      finishEntry();
+      if (pop) closePopover();
+      else openPopover();
+      return;
+    }
+    closePopover();
+    const crumb = ev.target?.closest?.("button.pxd-atlas__crumb");
+    if (crumb && crumbsEl.contains(crumb)) {
+      requestLevel(crumb.dataset.level || null, {});
+      return;
+    }
+    if (ev.target?.closest?.(".pxd-atlas__goto") && gotoChip.dataset.level) {
+      requestLevel(gotoChip.dataset.level, {});
+      return;
+    }
+    if (ev.target?.closest?.(".pxd-atlas__all")) {
+      requestLevel(null, {});
+      return;
+    }
+    if (ev.target?.closest?.(".pxd-atlas__open-page")) {
+      openPageTitle(shownLevel(), null, { sidebar: Boolean(ev.shiftKey) });
+      return;
+    }
+    const act = ev.target?.closest?.(".pxd-atlas__empty-row button");
+    if (act && emptyEl?.contains(act)) {
+      if (act.dataset.act === "new") onNew({ pageTitle: shownLevel() });
+      else if (act.dataset.act === "open") openPageTitle(shownLevel(), null, { sidebar: Boolean(ev.shiftKey) });
+    }
+  };
+  const onRootInput = (ev) => {
+    if (live() && pop && ev.target === pop.input) popoverInput();
+  };
+
+  const attach = () => {
+    listen(canvas, "pointerdown", onPointerDown);
+    listen(canvas, "mousedown", onCanvasMouseDown);
+    listen(canvas, "dblclick", onDblClick);
+    listen(canvas, "contextmenu", onContextMenu);
+    listen(canvas, "wheel", onWheel, { passive: false });
+    listen(root, "pointerdown", stopLive);
+    listen(root, "click", onRootClick);
+    listen(root, "input", onRootInput);
+    listen(root, "dblclick", stopLive);
+    listen(root, "contextmenu", stopLive);
+    listen(root, "wheel", stopLive);
+    listen(root, "pointerenter", onEnter);
+    listen(root, "pointerleave", onLeave);
+    listen(search, "input", () => {
+      if (!live()) return;
+      finishEntry();
+      searchNow();
+    });
+    listen(search, "keydown", onSearchKey);
+    for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
+    listen(fitBtn, "click", onFit);
+    listen(newBtn, "click", () => { if (live()) onNew({ pageTitle: shownLevel() }); });
+    listen(closeBtn, "click", () => { if (live()) onClose(); });
+    listen(win, "pointermove", onPointerMove, true);
+    listen(win, "pointerup", onPointerUp, true);
+    listen(win, "pointercancel", cancelGesture, true);
+    listen(win, "blur", onWinBlur);
+    listen(win, "keydown", onKey, true);
+    listen(win, "focus", refreshOpen);
+    listen(win, "resize", onInsets);
+  };
+
+  // The end of a hide: now, or when the fade ends (show() during a fade runs it first).
+  function finishHide() {
+    cancel(fadeTimer);
+    fadeTimer = null;
+    open = false;
+    root.style.display = "none";
+    root.classList.remove("pxd-atlas--fading");
+    detachAll();
+    try { stopWatch?.(); } catch { /* watcher */ }
+    stopWatch = null;
+    if (raf != null) win.cancelAnimationFrame?.(raf);
+    raf = null;
+    // The camera kept for the level is never a transitional one: the enter ease is undone, any other ease is finished.
+    if (entering) {
+      levelSeq += 1;
+      const was = entering;
+      entering = null;
+      cam = restoreLevelState();
+      if (was.fromId && layout?.byId?.has(was.fromId)) focusId = was.fromId;
+    } else if (camAnim) cam = { ...camAnim.to };
+    camAnim?.resolve?.();
+    camAnim = null;
+    slide = null;
+    autopan = null;
+    gesture = null;
+    pendingFocus = null;
+    refreshing = false;
+    for (const id of [...timers]) cancel(id);
+    settleTimer = null;
+    toastTimer = null;
+    toastAction = null;
+    toastClose = null;
+    toastEl.style.display = "none";
+    toastEl.replaceChildren();
+    closeMenu();
+    closePopover();
+    hideTipNow();
+    hoverId = null;
+    hoverPart = null;
+    leftAt = 0;
+    levelSeq += 1;
+    entering = null;
+    enterGuard = null;
+    pendingPopover = null;
+    if (moreOpen.size) {
+      moreOpen.clear();
+      layoutDirty = true;
+    }
+    gotoChip.style.display = "none";
+    if (emptyEl) {
+      try { emptyEl.remove(); } catch { /* gone */ }
+      emptyEl = null;
+    }
+    endDropHint();
+    if (preZoomCam) {
+      cam = preZoomCam;
+      preZoomCam = null;
+    }
+  }
+
+  // ---------------------------------------------------------------- public API
+  let toastSeq = 0;
+  let toastTimer = null;
+  let toastAction = null;
+  let toastClose = null;
+  const api = {
+    // show({ focusUid, level, fromId, back }): closed, it opens at that level with no ease; open at another level,
+    // the transition; open at the same level, focus only. `level` left out (a 3.52.0 shell): the level shown when
+    // open, else the place whose layout shows `focusUid`'s tile, else the root.
+    show({ focusUid = null, level: want, fromId = null, back = false } = {}) {
+      if (destroyed) return;
+      const t0 = now();
+      // Whenever show() runs, a tile's cover is over. A fade in flight finishes first, so this is a fresh open (the
+      // tile focused, a refresh); a cover still open puts back the camera from before the tile was opened.
+      if (fadeTimer != null) finishHide();
+      const fromCover = preZoomCam != null;
+      if (fromCover) {
+        camAnim?.resolve?.();
+        camAnim = null;
+        cam = preZoomCam;
+        preZoomCam = null;
+      }
+      const wasOpen = open;
+      root.classList.remove("pxd-atlas--fading");
+      open = true;
+      attachRoot();
+      if (root.style.display !== "") root.style.display = "";
+      measure();
+      applyTheme();
+      let recent = [];
+      try { recent = (getRecent?.() || []).filter((u) => typeof u === "string"); } catch { recent = []; }
+      const rk = recent.join("|");
+      if (rk !== recentKey) {
+        recentKey = rk;
+        currentRecent = recent;
+        layoutDirty = true;
+        layoutGen += 1;
+      }
+      let next;
+      if (want === undefined) next = wasOpen ? shownLevel() : focusUid ? api.levelOf(focusUid) : null;
+      else next = typeof want === "string" && want ? want : null;
+      if (wasOpen && entering && focusUid && next === entering.level) finishEntry();
+      if (!wasOpen) {
+        levelSeq += 1;
+        entering = null;
+        if (next !== level) {
+          saveLevelState();
+          arrive(next, level, {});
+        } else if (layoutDirty || !layout) relayout(false);
+        else {
+          updateToolbar();
+          updateEmpty();
+        }
+      } else if (next !== (entering ? entering.level : level)) switchLevel(next, { fromId });
+      else if (layoutDirty || !layout) relayout(true);
+      if (!entering) {
+        if (!camSet && !chooseFirstCamera() && !coldCam) {
+          cam = firstCamera().cam;
+          fitted = false;
+          coldCam = { ...cam };
+        }
+        const target = focusUid ? layout.tileOf.get(focusUid) : null;
+        pendingFocus = focusUid && !target ? { uid: focusUid, level } : null;
+        if (target) {
+          focusId = target.id;
+          markId = target.id;
+          if (!tileVisible(target)) {
+            cam = centreOn(target);
+            fitted = false;
+          }
+        } else if (!back) markId = null;
+        if (pendingPopover != null && pendingPopover === level) {
+          pendingPopover = null;
+          openPopover();
+        }
+      }
+      if (!wasOpen) {
+        attach();
+        try { stopWatch = typeof watchInsets === "function" ? watchInsets(onInsets) : null; } catch { stopWatch = null; }
+      }
+      draw();
+      stats.showMs = now() - t0;
+      try {
+        const evt = { kind: "atlas-show", ms: stats.showMs, drawMs: stats.lastDrawMs, nodes: layout?.nodes?.length || 0, cold: !wasOpen, level };
+        if (typeof perf === "function") perf(evt);
+        else perf?.record?.(evt);
+      } catch { /* perf */ }
+      // Reads wait for the next task: the paint above is what the click shows.
+      if (!wasOpen || fromCover) later(() => refreshOpen(), 0);
+      if (!wasOpen && level == null) later(updateGoto, 0);
+    },
+    hide({ fade = false } = {}) {
+      if (!open) return;
+      if (fade && motionOn()) {
+        root.classList.add("pxd-atlas--fading");
+        try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
+        cancelGesture();
+        cancel(fadeTimer);
+        fadeTimer = later(finishHide, FADE_MS);
+      } else finishHide();
+    },
+    // False once a fade has begun: the board under it has the keys, and a Back is a fresh open.
+    isOpen: () => open && fadeTimer == null,
+    level: () => shownLevel(),
+    levelOf: (uid) => levelOfDiagram(entries(), uid, { created: createdNow() }),
+    zoomIntoTile(uid) {
+      const n = layout?.tileOf?.get(uid);
+      if (!open || !n) return Promise.resolve();
+      if (!preZoomCam) preZoomCam = { ...(camAnim ? camAnim.to : cam) };
+      pendingFocus = null;
+      focusId = n.id;
+      const thumb = { x: n.rect.x, y: n.rect.y, w: n.rect.w, h: THUMB_H };
+      const to = fitCamera(thumb, size, { margin: 0, top: 0, maxZoom: MAX_ZOOM });
+      return setCam(to, { animate: true });
+    },
+    focusTile(uid) {
+      const n = layout?.tileOf?.get(uid);
+      if (!n) return;
+      pendingFocus = null;
+      focusId = n.id;
+      if (open && !tileVisible(n)) setCam(centreOn(n), { animate: true });
+      else invalidate();
+    },
+    toast({ message = "", action = null, ms = TOAST_MS } = {}) {
+      // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.
+      if (destroyed || !api.isOpen()) return { update() {}, close() {} };
+      toastSeq += 1;
+      const seq = toastSeq;
+      cancel(toastTimer);
+      toastEl.replaceChildren();
+      const text = el("span", "pxd-atlas__toast-text", toastEl, String(message));
+      toastAction = null;
+      if (action?.label) {
+        const b = el("button", "pxd-atlas__toast-action", toastEl, action.label);
+        b.type = "button";
+        toastAction = () => action.run?.();
+      }
+      toastEl.style.display = "";
+      const close = () => {
+        if (seq !== toastSeq) return;
+        cancel(toastTimer);
+        toastTimer = null;
+        toastAction = null;
+        toastClose = null;
+        toastEl.style.display = "none";
+        toastEl.replaceChildren();
+      };
+      toastClose = close;
+      if (open && Number(ms) > 0) toastTimer = later(close, Number(ms));
+      const handle = {
+        update(next) { if (seq === toastSeq) text.textContent = String(next); },
+        close,
+      };
+      return handle;
+    },
+    // Where a board's tile is on screen (CSS px relative to the canvas), for tests and the live harness.
+    tileScreenRect(uid, { recent = false } = {}) {
+      const n = recent ? layout?.byId?.get(`recent:${uid}`) : layout?.tileOf?.get(uid);
+      if (!n) return null;
+      return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
+    },
+    nodeScreenRect(id) {
+      const n = layout?.byId?.get(id);
+      if (!n) return null;
+      return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
+    },
+    containerScreenRect(id) {
+      const n = layout?.byId?.get(id);
+      if (!n) return null;
+      return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
+    },
+    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
+    destroy() {
+      if (destroyed) return;
+      api.hide();
+      destroyed = true;
+      for (const id of [...timers]) cancel(id);
+      try { unsubscribe?.(); } catch { /* index */ }
+      try { root.remove(); } catch { /* gone */ }
+    },
+  };
+  return api;
+}

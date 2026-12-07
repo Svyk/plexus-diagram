@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 import { createLifecycle } from "../src/lifecycle.js";
 import { installPlexusDiagram, PACKAGE_VERSION } from "../src/feature.js";
@@ -243,7 +244,12 @@ function setup({ enhanced = [], legacy = null, settings = {}, hash = "" } = {}) 
       emitGone: () => goneHandlers.forEach((fn) => fn()),
       emitChange: (diff) => handlers.forEach((fn) => fn(diff)),
       handlerCount: () => handlers.size,
-      enhance: async () => { sessions.enhance += 1; props.set(uid, { ":plexus": { ":v": 2 } }); },
+      enhance: async () => {
+        sessions.enhance += 1;
+        if (env.enhanceFails) return { enhanced: false, reason: "write-failed" };
+        props.set(uid, { ":plexus": { ":v": 2 } });
+        return { enhanced: true, kind: "native", counts: null };
+      },
       restoreNative: async () => {
         sessions.restore += 1;
         const next = mergePropsForWrite(props.get(uid), null);
@@ -509,7 +515,7 @@ test("commands register in palette and slash, the context menu gets Enhance, and
   try {
     await t.install();
     const labels = ["Plexus: Enhance this diagram", "Plexus: New whiteboard here", "Plexus: Restore native diagram", "Plexus: Fullscreen this diagram", "Plexus: Export board as SVG", "Plexus: Export board as JSON Canvas", "Plexus: Refresh static picture", "Plexus: Copy board as text", "Plexus: Parse PDF"];
-    assert.deepEqual([...t.commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here"]);
+    assert.deepEqual([...t.commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
     assert.deepEqual([...t.commands.slash.keys()], labels);
     assert.deepEqual([...t.commands.context.keys()], ["Plexus: Enhance", "Show on board", "Add to board…", "Plexus: Mark image region", "Plexus: Parse PDF"]);
     const context = t.commands.context.get("Plexus: Enhance");
@@ -528,7 +534,7 @@ test("commands register in palette and slash, the context menu gets Enhance, and
     assert.equal(t.commands.slash.get("Plexus: Parse PDF").callback({ "block-uid": "plain" }), "");
     await t.lifecycle.dispose();
     assert.equal(t.commands.palette.size + t.commands.slash.size + t.commands.context.size, 0);
-    assert.equal(t.commands.removed.length, 16);
+    assert.equal(t.commands.removed.length, 17);
   } finally {
     t.restore();
   }
@@ -606,7 +612,7 @@ test("RG-7: Add to board acquires the picked board with the live host and places
   }
 });
 
-test("Show on board is hidden for an ordinary block and opens the card's page through Roam", async () => {
+test("Show on board is hidden for an ordinary block and opens the card's board full screen through Roam", async () => {
   const t = setup({ hash: "#/app/Readwisenotes/page/otherPAGE" });
   const hits = {
     cardAAAA1: { boardUid: "board0001", pageUid: "pageLAB99", cardUid: "cardAAAA1" },
@@ -628,15 +634,15 @@ test("Show on board is hidden for an ordinary block and opens the card's page th
     assert.equal(cmd["display-conditional"]({ "block-uid": "srcBLOCK1" }), true);
     assert.equal(cmd["display-conditional"]({ "block-uid": "plainBLOCK" }), false);
     assert.equal(cmd["display-conditional"]({}), false);
-    const opened = [];
-    t.host.openPage = async (uid) => { opened.push(uid); };
     cmd.callback({ "block-uid": "srcBLOCK1" });
-    assert.deepEqual(opened, ["pageLAB99"], "the page opens through Roam, not a hash change");
+    assert.deepEqual(t.writes.openBlock, ["boardZZZ9"], "the board opens through Roam on its zoomed route, not a hash change");
+    assert.equal(t.env.win.__plexusDiagram.atlas().takeForcedFullscreen("boardZZZ9"), true, "full screen");
     assert.equal(same, 0);
     cmd.callback({ "block-uid": "cardAAAA1" });
-    assert.deepEqual(opened, ["pageLAB99", "pageLAB99"]);
+    assert.deepEqual(t.writes.openBlock, ["boardZZZ9", "board0001"]);
     cmd.callback({ "block-uid": "plainBLOCK" });
-    assert.equal(opened.length, 2, "an ordinary block opens nothing");
+    assert.equal(t.writes.openBlock.length, 2, "an ordinary block opens nothing");
+    assert.deepEqual(t.writes.openPage, [], "never the page");
   } finally {
     await t.lifecycle.dispose().catch(() => {});
     t.restore();
@@ -657,6 +663,32 @@ test("Enhance runs session.enhance once, then mounts the diagram", async () => {
     assert.ok(native.classList.contains("pxd-native-hidden"));
     assert.match(t.doc.getElementById(PREPAINT_STYLE_ID).textContent, /plainBBB1/);
   });
+});
+
+test("A1: Enhance whose write failed marks nothing enhanced and mounts nothing", async () => {
+  await withEnv({ enhanced: [] }, async (t) => {
+    const { native } = addNative(t.doc, "plainBBB1");
+    await t.install();
+    t.tick();
+    t.env.focused = { "block-uid": "plainBBB1" };
+    t.strings.set("plainBBB1", "{{[[diagram]]:Plain}}");
+    t.env.enhanceFails = true;
+    await runPaletteAction(t, "Enhance this diagram");
+    t.tick();
+    assert.equal(t.sessions.enhance, 1);
+    assert.equal(t.views.length, 0);
+    assert.equal(native.classList.contains("pxd-native-hidden"), false);
+    assert.doesNotMatch(t.doc.getElementById(PREPAINT_STYLE_ID)?.textContent || "", /plainBBB1/);
+    assert.ok(![...t.storageMap.values()].some((v) => v.includes("plainBBB1")), "not in the enhanced cache");
+  });
+});
+
+test("A1: Convert all and the Atlas's single Convert reject a result that is not enhanced", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const run = src.slice(src.indexOf("async function convertAllCommand"), src.indexOf("onConverted:", src.indexOf("async function convertAllCommand")));
+  assert.match(run, /res = await session\.enhance\(\)[\s\S]*enhanceOrThrow\(res\)/, "convert throws on a failed enhance, so runConvertAll lists it as failed");
+  assert.match(src, /convertOne: async \(uid\) => enhanceOrThrow\(await enhanceCommand\(\{\}, uid\)\)/, "the shell's convert sees the failure");
+  assert.match(src, /const enhanceDone = \(res\) => res\?\.enhanced === true \|\| res\?\.reason === "already";/);
 });
 
 test("Enhance finds the diagram ancestor of a focused child block", async () => {
@@ -688,6 +720,7 @@ test("New whiteboard creates one block with props in the create call, then opens
       open: false,
     });
     assert.deepEqual(t.writes.openBlock, ["newBoard01"]);
+    assert.equal(t.env.win.__plexusDiagram.atlas().takeForcedFullscreen("newBoard01"), true, "the new board opens full screen");
     assert.equal(t.sessions.enhance, 0);
   });
 });
@@ -971,6 +1004,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Export board as JSON Canvas",
       "Refresh static picture",
       "Copy board as text",
+      "All diagrams",
       "Add page…",
       "New drawing here",
       "Resurface here",
@@ -981,6 +1015,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Unfold sections",
       "Find related to the selected card",
       "Toggle ref arrows",
+      "Convert all Roam diagrams to Plexus boards",
     ]);
     t.env.focused = null;
     const row = t.doc.querySelectorAll(".pxd-commands__row").find((node) => node.textContent === "Enhance this diagram");
@@ -1018,8 +1053,11 @@ test("PF-1: Escape and the backdrop close the sheet, and unload drops it", async
 // ---- nested boards ----------------------------------------------------------------------------
 
 
+// The route is zoomed on the root board, which stays inline: nested opens stay in place there (levels section 10).
+const ZOOMED_A = { hash: "#/app/Svy/page/boardAAA1", settings: { "fullscreen-on-zoom": false } };
+
 test("F5 onOpenBoard swaps the view and session in place: same mount, old view disposed once, old session released once", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     const { native } = addNative(t.doc, "boardAAA1");
     t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
     t.strings.set("childBBB1", "{{[[diagram]]:Child}}");
@@ -1066,8 +1104,8 @@ const nestedAncestors = (t) => {
   };
 };
 
-test("F2 Open on board for a connection on a nested board enters the nested board of the mounted parent, then focuses the edge", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+test("F2 Open on board on a root open on its zoomed route enters the nested board there, then focuses the edge", async () => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     nestedAncestors(t);
     addNative(t.doc, "boardAAA1");
     await t.install();
@@ -1079,57 +1117,251 @@ test("F2 Open on board for a connection on a nested board enters the nested boar
     assert.deepEqual(t.views[1].args.crumbs.map((c) => c.uid), ["boardAAA1", "childBBB1"]);
     assert.deepEqual(t.views[1].focused, ["edgeEEE01"], "the edge is focused on the nested board's view");
     assert.deepEqual(t.views[0].focused, []);
+    assert.deepEqual(t.writes.openBlock, []);
     assert.equal(t.writes.createBlock.length, 0);
   });
 });
 
-test("F2 Open on board waits for the page's board to mount (Roam drops ?pxd=), enters a nested board, then focuses the edge", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Readwisenotes/page/elsewhere" }, async (t) => {
+// Roam's zoom onto `uid`: the hash changes (onNavigate runs), the page's copy goes, the zoomed block's copy comes.
+function zoomOnto(t, uid, old) {
+  t.setHash(`#/app/Svy/page/${uid}`);
+  old?.native.remove();
+  old?.panel.remove();
+  t.tick();
+  const placed = addNative(t.doc, uid);
+  t.tick();
+  return placed;
+}
+const waitMount = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  await settle();
+};
+const connectedMounts = (t) => t.env.win.__plexusDiagram.mounts().filter((m) => m.connected);
+
+test("F2 Open on board on a root inline on a page opens the root full screen on its zoomed route, then enters the nested board there", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/pageLAB99", settings: { "fullscreen-on-zoom": false } }, async (t) => {
     nestedAncestors(t);
-    t.host.graph = "Readwisenotes";
-    t.host.blockPageUid = () => "pageLAB99";
+    const inline = addNative(t.doc, "boardAAA1");
     await t.install();
+    t.tick();
     assert.equal(t.env.win.__plexusDiagram.openConnection("childBBB1", "edgeEEE01"), true);
-    assert.deepEqual(t.writes.openPage, ["pageLAB99"], "the page opens through Roam first");
+    await settle();
+    assert.deepEqual(t.writes.openBlock, ["boardAAA1"], "Roam opens the root block");
+    assert.deepEqual(t.writes.openPage, []);
+    assert.equal(t.views.length, 1, "nothing opens in place on the inline board");
+    assert.deepEqual(t.views[0].focused, []);
+    t.setHash("#/app/Svy/page/boardAAA1");
+    assert.deepEqual(t.views[0].fullscreen, [], "the inline board going away is never put in full screen where it stands");
+    inline.native.remove();
+    inline.panel.remove();
+    t.tick();
     addNative(t.doc, "boardAAA1");
     t.tick();
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    await settle();
-    assert.equal(t.views.length, 2, "the root mounted, then the nested board opened");
-    assert.equal(t.views[1].args.session.uid, "childBBB1");
-    assert.equal(t.views[1].focused[0], "edgeEEE01");
+    await waitMount();
+    const [zoomed] = connectedMounts(t);
+    assert.equal(zoomed.fullscreen, true, "the zoomed mount takes the one-shot");
+    assert.equal(zoomed.current, "childBBB1");
+    assert.deepEqual(zoomed.crumbs, ["boardAAA1", "childBBB1"]);
+    assert.deepEqual(t.views.at(-1).focused, ["edgeEEE01"]);
   });
 });
 
-test("F2 Open on board for a top-level board: the board mounts after the page loads, then the connection is focused", async () => {
+test("F2 Open on board for a top-level board on another page: the board mounts on its zoomed route, then the connection is focused", async () => {
   await withEnv({ enhanced: ["boardAAA1"], hash: "#/app/Readwisenotes/page/elsewhere" }, async (t) => {
     t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
     t.host.graph = "Readwisenotes";
     t.host.blockPageUid = () => "pageLAB99";
     await t.install();
     assert.equal(t.env.win.__plexusDiagram.openConnection("boardAAA1", "edgeEEE01"), true);
+    assert.deepEqual(t.writes.openBlock, ["boardAAA1"]);
+    assert.deepEqual(t.writes.openPage, []);
+    t.setHash("#/app/Readwisenotes/page/boardAAA1");
     addNative(t.doc, "boardAAA1");
     t.tick();
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    await settle();
+    await waitMount();
     assert.equal(t.views.length, 1);
+    assert.equal(t.views[0].args.fullscreen, true);
     assert.equal(t.views[0].focused[0], "edgeEEE01");
   });
 });
 
-test("F2 when the parent board never mounts the nested board block itself is opened", async () => {
+test("F2 when the root never mounts on its zoomed route the nested board block itself is opened", async (tc) => {
   await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     nestedAncestors(t);
     t.host.graph = "Readwisenotes";
-    t.host.blockPageUid = () => "";
     await t.install();
-    assert.equal(t.env.win.__plexusDiagram.openConnection("childBBB1", "edgeEEE01"), true);
-    assert.deepEqual(t.writes.openBlock, ["childBBB1"]);
+    tc.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      assert.equal(t.env.win.__plexusDiagram.openConnection("childBBB1", "edgeEEE01"), true);
+      assert.deepEqual(t.writes.openBlock, ["boardAAA1"], "the root opens first");
+      for (let i = 0; i < 170; i += 1) tc.mock.timers.tick(50);
+      assert.deepEqual(t.writes.openBlock, ["boardAAA1", "childBBB1"]);
+    } finally {
+      tc.mock.timers.reset();
+    }
+  });
+});
+
+test("openPublic (Trails, Show on board, PlexusDiagram.open) on an inline board opens it full screen on its zoomed route and aims there", async () => {
+  await withEnv({ enhanced: ["boardAAA1"], hash: "#/app/Svy/page/pageLAB99", settings: { "fullscreen-on-zoom": false } }, async (t) => {
+    const inline = addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    const done = t.env.win.PlexusDiagram.open("boardAAA1", { card: "cardCCC01" });
+    assert.deepEqual(t.writes.openBlock, ["boardAAA1"]);
+    assert.deepEqual(t.writes.openPage, []);
+    await settle();
+    assert.deepEqual(t.views[0].focused, [], "the inline copy is not aimed");
+    // Roam's copy lands before the hash names the block: it stays inline until onNavigate takes the one-shot.
+    inline.native.remove();
+    inline.panel.remove();
+    t.tick();
+    addNative(t.doc, "boardAAA1");
+    t.tick();
+    assert.equal(connectedMounts(t)[0].fullscreen, false);
+    t.setHash("#/app/Svy/page/boardAAA1");
+    assert.equal(connectedMounts(t)[0].fullscreen, true, "onNavigate takes the one-shot for the zoomed mount");
+    assert.equal(await done, true);
+    assert.deepEqual(t.views.at(-1).focused, ["cardCCC01"]);
+  });
+});
+
+test("openPublic on a board already open on its zoomed route puts it full screen where it is and aims it", async () => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1"] }, async (t) => {
+    addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    assert.equal(t.views[0].args.fullscreen, false);
+    assert.equal(await t.env.win.PlexusDiagram.open("boardAAA1", { card: "cardCCC01" }), true);
+    assert.deepEqual(t.writes.openBlock, []);
+    assert.deepEqual(t.views[0].fullscreen, [true]);
+    assert.deepEqual(t.views[0].focused, ["cardCCC01"]);
+  });
+});
+
+test("onOpenBoard on a primary inline board opens its root full screen on the zoomed route, then enters the child there", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/12-06-2026", settings: { "fullscreen-on-zoom": false } }, async (t) => {
+    const inline = addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(t.views.length, 1, "no in-place swap on the inline board");
+    assert.deepEqual(t.writes.openBlock, ["boardAAA1"]);
+    zoomOnto(t, "boardAAA1", inline);
+    await waitMount();
+    const [zoomed] = connectedMounts(t);
+    assert.equal(zoomed.fullscreen, true);
+    assert.equal(zoomed.current, "childBBB1");
+    assert.deepEqual(zoomed.crumbs, ["boardAAA1", "childBBB1"]);
+  });
+});
+
+test("onOpenBoard on a primary inline board with a focus target focuses it on the zoomed mount", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/pageLAB99" }, async (t) => {
+    const inline = addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    t.views[0].args.onOpenBoard("childBBB1", { focus: "otherOOO1" });
+    await settle();
+    assert.deepEqual(t.views[0].focused, []);
+    zoomOnto(t, "boardAAA1", inline);
+    await waitMount();
+    assert.equal(connectedMounts(t)[0].current, "childBBB1");
+    assert.deepEqual(t.views.at(-1).focused, ["otherOOO1"]);
+  });
+});
+
+test("onOpenBoard to a native child from an inline board opens the child itself, full screen, not the root", async () => {
+  await withEnv({ enhanced: ["boardAAA1"], hash: "#/app/Svy/page/pageLAB99" }, async (t) => {
+    addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    t.views[0].args.onOpenBoard("plainNNN1");
+    await settle();
+    assert.deepEqual(t.writes.openBlock, ["plainNNN1"]);
+    assert.equal(t.env.win.__plexusDiagram.atlas().takeForcedFullscreen("plainNNN1"), true);
+  });
+});
+
+test("unchanged: onOpenBoard on an inline board the toolbar put in full screen opens in place", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/pageLAB99" }, async (t) => {
+    addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    t.views[0].args.onRequestFullscreen(true);
+    assert.deepEqual(t.views[0].fullscreen, [true], "the toolbar button toggles where the board stands");
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(t.views.length, 2);
+    assert.equal(t.views[1].args.session.uid, "childBBB1");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("unchanged: a board in linked references stays inline on its own route, and opens nested boards in place", async () => {
+  await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/boardAAA1" }, async (t) => {
+    const { native } = addNative(t.doc, "boardAAA1");
+    native.closestMap[".rm-reference-item, .rm-reference-main, .rm-mentions"] = t.doc.app;
+    await t.install();
+    t.tick();
+    assert.equal(t.views[0].args.fullscreen, false);
+    t.setHash("#/app/Svy/page/12-06-2026");
+    t.setHash("#/app/Svy/page/boardAAA1");
+    assert.deepEqual(t.views[0].fullscreen, []);
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle();
+    assert.equal(t.views.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("unchanged: a right-sidebar board opens nested boards in place", async () => {
+  const prev = globalThis.IntersectionObserver;
+  delete globalThis.IntersectionObserver;
+  try {
+    await withEnv({ enhanced: ["boardAAA1", "childBBB1"], hash: "#/app/Svy/page/pageLAB99" }, async (t) => {
+      const side = t.doc.createElement("div");
+      side.id = "right-sidebar";
+      t.doc.body.append(side);
+      addNative(t.doc, "boardAAA1", { parent: side });
+      await t.install();
+      t.tick();
+      assert.equal(t.views.length, 1);
+      t.views[0].args.onOpenBoard("childBBB1");
+      await settle();
+      assert.equal(t.views.length, 2);
+      assert.deepEqual(t.writes.openBlock, []);
+    });
+  } finally {
+    if (prev) globalThis.IntersectionObserver = prev;
+  }
+});
+
+test("navigate to a nested diagram that is not enhanced opens it with the one-shot full screen", async () => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1"] }, async (t) => {
+    addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    t.views[0].args.onOpenBoard("plainNNN1");
+    await settle();
+    assert.deepEqual(t.writes.openBlock, ["plainNNN1"]);
+    assert.equal(t.env.win.__plexusDiagram.atlas().takeForcedFullscreen("plainNNN1"), true);
+  });
+});
+
+test("unchanged: Roam's own zoom with Fullscreen on zoom off and no one-shot stays inline", async () => {
+  await withEnv({ enhanced: ["boardAAA1"], hash: "#/app/Svy/page/pageLAB99", settings: { "fullscreen-on-zoom": false } }, async (t) => {
+    const inline = addNative(t.doc, "boardAAA1");
+    await t.install();
+    t.tick();
+    zoomOnto(t, "boardAAA1", inline);
+    assert.equal(connectedMounts(t)[0].fullscreen, false);
   });
 });
 
 test("F5 onCrumb goes back in place, and a click on the current crumb is a no-op", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     addNative(t.doc, "boardAAA1");
     await t.install();
     t.tick();
@@ -1152,7 +1384,7 @@ test("F5 onCrumb goes back in place, and a click on the current crumb is a no-op
 });
 
 test("HB-11: three nested boards, back and forward restore each camera", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1", "leafCCC01"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1", "leafCCC01"] }, async (t) => {
     addNative(t.doc, "boardAAA1");
     t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
     t.strings.set("childBBB1", "{{[[diagram]]:Middle}}");
@@ -1236,7 +1468,7 @@ test("F5 opening a child that is not enhanced hands it to Roam and never enhance
 });
 
 test("F5 opening a child whose board cannot be loaded releases it and stays put", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "ghostDDD1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "ghostDDD1"] }, async (t) => {
     addNative(t.doc, "boardAAA1");
     await t.install();
     t.env.ghost = new Set(["ghostDDD1"]);
@@ -1506,7 +1738,7 @@ test("F5 a native diagram nested inside a hidden native or our overlay is not mo
 });
 
 test("F5 unmount after navigation releases the current session exactly once", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     const { native } = addNative(t.doc, "boardAAA1");
     await t.install();
     t.tick();
@@ -1526,7 +1758,7 @@ test("F5 unmount after navigation releases the current session exactly once", as
 });
 
 test("F5 dispose while nested tears down the current view and session", async () => {
-  const t = setup({ enhanced: ["boardAAA1", "childBBB1"] });
+  const t = setup({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] });
   try {
     addNative(t.doc, "boardAAA1");
     await t.install();
@@ -1546,7 +1778,7 @@ test("F5 dispose while nested tears down the current view and session", async ()
 
 test("F5 a settings remount keeps the in-place navigation stack", async () => {
   const { createSettingsPanel } = await import("../src/settings.js");
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     addNative(t.doc, "boardAAA1");
     await t.install();
     t.tick();
@@ -1563,7 +1795,7 @@ test("F5 a settings remount keeps the in-place navigation stack", async () => {
 });
 
 test("F5 a nested board that loses its marker pops one level; the route board falls back to native", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     const { native } = addNative(t.doc, "boardAAA1");
     await t.install();
     t.tick();
@@ -1606,7 +1838,7 @@ test("F5 a 0.6 board mounted under an already migrated ancestor still imports", 
 });
 
 test("F5 a nested board whose block disappears pops to the parent; a vanished route board unmounts", async () => {
-  await withEnv({ enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, enhanced: ["boardAAA1", "childBBB1"] }, async (t) => {
     addNative(t.doc, "boardAAA1");
     await t.install();
     t.tick();
@@ -1979,7 +2211,7 @@ test("AE-1 unload removes the convert buttons", async () => {
 });
 
 test("AE-1 a nested plain diagram opens as a virtual board in auto mode; one with shapes is left to Roam", async () => {
-  await withEnv({ settings: { "auto-enhance": true }, enhanced: ["boardAAA1"] }, async (t) => {
+  await withEnv({ ...ZOOMED_A, settings: { ...ZOOMED_A.settings, "auto-enhance": true }, enhanced: ["boardAAA1"] }, async (t) => {
     t.env.native = { shapesCCC1: NATIVE_NODES };
     addNative(t.doc, "boardAAA1");
     await t.install();

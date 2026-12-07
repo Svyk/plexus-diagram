@@ -1,0 +1,65 @@
+/* The Plexus Diagrams entry in Roam's left sidebar (src/view/atlas-tab.js). Core CSS: start code creates the node. It
+   takes Roam's own .log-button geometry; these rules only place the glyph and give the focus ring Roam's theme removes. */
+
+.pxd-nav-diagrams {
+  cursor: pointer;
+}
+
+.pxd-nav-diagrams__icon {
+  flex: 0 0 auto;
+  margin-right: 8px;
+  vertical-align: -3px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.8;
+}
+
+.pxd-nav-diagrams:focus-visible {
+  outline: 2px solid hsl(205 80% 55%);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+/* The Plexus Diagrams button in Roam's top bar (src/view/topbar-button.js). Core CSS, like the entry above. Blueprint's
+   bp3-button bp3-minimal bp3-small give the size, hover and pressed (bp3-active) looks of the neighbouring buttons, and
+   bp3-icon on the glyph gives their icon colour in light and dark; these rules add the gap Roam's spacer-sm makes, draw
+   the glyph in that colour and restore the focus ring. */
+
+.pxd-topbar-diagrams {
+  margin-left: 4px;
+}
+
+.pxd-topbar-diagrams__icon {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pxd-topbar-diagrams:focus-visible {
+  outline: 2px solid hsl(205 80% 55%);
+  outline-offset: -2px;
+}
+
+/* Pressed while the Atlas is open. A theme can override Blueprint's bp3-active look, so the button draws its own:
+   a quiet fill made from its text colour and the glyph in that colour, no token (the top bar is outside .pxd-tokens).
+   Six classes and attributes beat a theme's .bp3-dark .bp3-button.bp3-minimal rules; not pressed keeps the neighbours'
+   look. The sidebar entry shows no pressed state, like Roam's own entries. */
+
+.rm-topbar .bp3-button.bp3-minimal.pxd-topbar-diagrams.bp3-active[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.rm-topbar .bp3-button.bp3-minimal.pxd-topbar-diagrams.bp3-active[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+
+.rm-topbar .bp3-button.bp3-minimal.pxd-topbar-diagrams.bp3-active[aria-pressed="true"] .pxd-topbar-diagrams__icon {
+  color: inherit;
+  stroke: currentColor;
+}

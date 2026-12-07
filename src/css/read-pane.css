@@ -974,6 +974,11 @@ html.pxd-pdf-reader-dark:not(.rm-sidecar) .pxd-root .PdfHighlighter {
   order: -2;
 }
 
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar > .pxd-toolbar__diagrams {
+  flex: 0 0 auto;
+  order: -3;
+}
+
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar > .pxd-toolbar__group:not(.pxd-crumbs) {
   flex: 0 0 auto;
 }

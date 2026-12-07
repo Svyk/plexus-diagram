@@ -227,7 +227,7 @@ test("list keys live on the pane: arrows, Enter locates, the reader and Escape a
     const featureSrc = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
     assert.equal(paneSrc.includes("commandPalette"), false);
     assert.equal(paneSrc.includes("addCommand"), false);
-    assert.equal(featureSrc.split("ui.commandPalette").length - 1, 2);
+    assert.equal(featureSrc.split("ui.commandPalette").length - 1, 3);
   } finally {
     restore();
   }

@@ -1,7 +1,7 @@
 // Suite runner for the stress board (PXD-25). Bench window only.
 //   node tools/live/stress/run.mjs [--group move,open,build,type,idle] [--scenario a,b] [--n 3] [--label base]
 //        [--build <dir>] [--trace] [--trace-only] [--reanalyse] [--selectors] [--quick] [--soak-min 30] [--target <idPrefix>] [--out <dir>]
-//        [--list] [--dry] [--cleanup] [--keep-going] [--inline] [--chain a,b]
+//        [--list] [--dry] [--cleanup] [--keep-going] [--inline] [--chain a,b] [--atlas-level "Plexus Atlas scratch …"]
 // --list and --dry never connect. Everything else drives the marked bench window over CDP.
 import { readFile, appendFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -16,14 +16,14 @@ import { analyseTrace } from "./lib/trace-analyse.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SCENARIO_FILES = ["move", "open", "edit", "idle"];
+const SCENARIO_FILES = ["move", "open", "edit", "idle", "atlas"];
 const PX = "window.__pxdStress";
 
-const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout"]);
+const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level"]);
 const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline"]);
 
 export function parseArgs(argv) {
-  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000 };
+  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -267,7 +267,7 @@ export async function main(argv, deps = {}) {
 
     let names = {}, origin = await c.ev(`performance.timeOrigin`);
     const ctx = {
-      c, input, opts: { quick: a.quick, soakMin: a.soakMin, chain: a.chain || NESTED.split(","), timeoutMs: a.timeoutMs, selectors: a.selectors, inline: a.inline },
+      c, input, opts: { quick: a.quick, soakMin: a.soakMin, chain: a.chain || NESTED.split(","), timeoutMs: a.timeoutMs, selectors: a.selectors, inline: a.inline, atlasLevel: a.atlasLevel },
       log: (m) => console.log(`  ${m}`), probe, win, view: VIEW_JS, sleep,
       cam: { save: () => bw.saveCamera(c), set: (vp) => bw.setCamera(c, vp), restore: () => bw.restoreCamera(c) },
       pace: bw.pacer(40000), writes: bw.writeLimiter(1200), scratch: null, scratchModule: () => import("./lib/scratch.mjs"),

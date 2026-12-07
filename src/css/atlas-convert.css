@@ -1,0 +1,115 @@
+/* Convert all dialog (src/view/convert-dialog.js). On document.body with .pxd-tokens for the board colours. Its classes
+   are spelled only by the Atlas piece, so the Pages build loads these rules with that piece. */
+
+.pxd-atlas-convert {
+  position: fixed;
+  inset: 0;
+  z-index: 34;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 96px;
+  background: rgba(17, 20, 24, 0.28);
+}
+
+.pxd-atlas-convert__box {
+  box-sizing: border-box;
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  padding: 16px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  box-shadow: var(--pxd-shadow);
+  font-size: 13px;
+}
+
+.pxd-atlas-convert__title {
+  margin-bottom: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pxd-atlas-convert__line {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.pxd-atlas-convert__line:last-child {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-convert__bar {
+  height: 6px;
+  margin: 10px 0 4px;
+  border-radius: 3px;
+  background: var(--pxd-border);
+  overflow: hidden;
+}
+
+.pxd-atlas-convert__fill {
+  width: 0;
+  height: 100%;
+  background: var(--pxd-accent);
+  transition: width 180ms ease-out;
+}
+
+.pxd-atlas-convert__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn {
+  margin: 0;
+  padding: 5px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+/* Two classes and the element: Roam's `button` and Blueprint's `.bp3-dark button` colours do not win (Cancel, Stop and
+   Close read #202B33 on the dark box with a single class and color: inherit). */
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn:hover {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn--primary {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+}
+
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn--primary:hover {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+}
+
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn:disabled {
+  border-color: var(--pxd-border);
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn--primary:disabled {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+}
+
+.pxd-atlas-convert.pxd-tokens button.pxd-atlas-convert__btn:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 2px;
+}

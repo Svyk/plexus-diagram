@@ -1,0 +1,479 @@
+/* ------------------------------------------------------------------ Atlas (all diagrams map) */
+/* The root carries `pxd-atlas pxd-tokens`: the token rules in extension.css give it the board's light and dark
+   colours. Rules are scoped under `.pxd-atlas.pxd-tokens` so Roam's and Blueprint's element rules
+   (`.bp3-dark button`, `svg:not(:root)`, input styles) do not win. Nothing here is global. */
+
+.pxd-atlas.pxd-tokens {
+  position: fixed;
+  /* The full-screen board's layer (.pxd-mount--fullscreen in extension.css): under Blueprint's inline popover
+     z-index of 20, so Roam's calendar and Find or Create results open above the Atlas. It still covers a
+     full-screen board because it comes later in the tree. */
+  z-index: 19;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  font-size: 13px;
+  line-height: 1.4;
+  contain: layout style paint;
+  opacity: 1;
+  transition: opacity 100ms ease-out;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pxd-atlas.pxd-tokens.pxd-atlas--fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-atlas.pxd-tokens {
+    transition: none;
+  }
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  touch-action: none;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 10px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__title {
+  flex: none;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__search {
+  flex: 1 1 160px;
+  box-sizing: border-box;
+  min-width: 120px;
+  max-width: 320px;
+  height: 28px;
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 7px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__search:focus {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__search::placeholder {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__count {
+  flex: none;
+  min-width: 64px;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__chips {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip,
+.pxd-atlas.pxd-tokens button.pxd-atlas__btn {
+  box-sizing: border-box;
+  flex: none;
+  height: 28px;
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 7px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip {
+  border-radius: 14px;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip:hover,
+.pxd-atlas.pxd-tokens button.pxd-atlas__btn:hover {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__new {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip:focus-visible,
+.pxd-atlas.pxd-tokens button.pxd-atlas__btn:focus-visible,
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item:focus-visible,
+.pxd-atlas.pxd-tokens button.pxd-atlas__toast-action:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+.pxd-atlas.pxd-tokens svg.pxd-atlas__icon {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__menu {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item {
+  box-sizing: border-box;
+  height: 30px;
+  margin: 0;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__toast {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__toast-action {
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+/* Levels (spec-plexus-levels.md sections 4, 5, 7): breadcrumb, place buttons, New sub-page popover, empty level. */
+.pxd-atlas.pxd-tokens .pxd-atlas__crumbs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__sep {
+  flex: none;
+  padding: 0 2px;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb,
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  height: 26px;
+  margin: 0;
+  padding: 3px 6px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb {
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb:hover {
+  border-color: var(--pxd-border);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb--here {
+  color: var(--pxd-text);
+  font-weight: 700;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--more {
+  flex: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--drop,
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb--drop {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__crumb--refuse,
+.pxd-atlas.pxd-tokens span.pxd-atlas__crumb--refuse {
+  border-color: var(--pxd-border);
+  border-style: dashed;
+  color: var(--pxd-muted);
+  cursor: not-allowed;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__all,
+.pxd-atlas.pxd-tokens button.pxd-atlas__goto {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__goto {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__open-page,
+.pxd-atlas.pxd-tokens button.pxd-atlas__sub {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  width: 330px;
+  padding: 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Right to left so a long prefix is cut at its start and the ellipsis leads: the end (`…/Alpha/`) stays in view. */
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix {
+  flex: 0 1 auto;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The text itself reads left to right, isolated from the box: a trailing `/`, brackets and digits keep their place. */
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix-text {
+  direction: ltr;
+  unicode-bidi: plaintext;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__pop-input {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  box-shadow: none;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__pop-input:focus {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__pop-ok {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-error {
+  margin-top: 6px;
+  color: var(--pxd-accent);
+  font-size: 12px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  padding: 20px 24px;
+  border: 1px dashed var(--pxd-border);
+  border-radius: 10px;
+  background: var(--pxd-chrome-bg);
+  color: var(--pxd-text);
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty-line {
+  color: var(--pxd-muted);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__empty-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--pxd-muted);
+}

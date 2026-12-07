@@ -55,7 +55,7 @@ test("settings panel follows spec section 6 ids, defaults and row types", () => 
   assert.deepEqual(settingIds.sort(), Object.keys(settingsDefaults()).sort());
   assert.deepEqual(settingIds.sort(), [
     "attr-styles", "collapse-outline", "default-card-height", "default-card-look", "default-card-width", "disable-on-mobile", "enable-shortcuts", "enabled",
-    "controls-position", "fullscreen-on-zoom", "graph-links", "grid", "show-minimap", "show-board-trail", "show-version-badge", "snap-grid", "snap-guides", "wheel",
+    "controls-position", "fullscreen-on-zoom", "atlas-tab", "atlas-topbar", "graph-links", "grid", "show-minimap", "show-board-trail", "show-version-badge", "snap-grid", "snap-guides", "wheel",
     "auto-fit-sections", "board-tone", "map-zoom", "motion", "show-card-badges", "show-palette", "space-out",
     "enter-in-card",
     "toolbar-layout", "dock-position", "dock-style", "dock-labels", "chrome-density", "dock-options",
@@ -65,7 +65,7 @@ test("settings panel follows spec section 6 ids, defaults and row types", () => 
     "parse-helper-url", "parse-engine-default", "parse-formula", "parse-ocr", "parse-page-reader", "parse-auto-read", "keep-reads", "ask-figure-images", "ask-model", "link-answer-sources", "parse-link-safe", "parse-numbered", "parse-footnotes", "parse-footnote-format",
     "image-index-colors", "image-proxy-read", "image-read-text", "image-vectors",
   ].sort());
-  assert.equal(settingsDefaults()["auto-enhance"], false);
+  assert.equal(settingsDefaults()["auto-enhance"], true);
   assert.equal(settingsDefaults()["enter-in-card"], "newline");
   assert.deepEqual(byIdOf(panel)["enter-in-card"].action.items, ["newline", "child"]);
   const byId = Object.fromEntries(panel.settings.map((row) => [row.id, row]));
@@ -238,7 +238,7 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
   await extension.onunload();
 
   const slashLabels = ["Plexus: Enhance this diagram", "Plexus: New whiteboard here", "Plexus: Restore native diagram", "Plexus: Fullscreen this diagram", "Plexus: Export board as SVG", "Plexus: Export board as JSON Canvas", "Plexus: Refresh static picture", "Plexus: Copy board as text", "Plexus: Parse PDF"];
-  const paletteLabels = ["Plexus: Commands…", "Plexus: New whiteboard here"];
+  const paletteLabels = ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"];
   for (const label of paletteLabels) {
     assert.ok(api.calls.some(([name, l]) => name === "command:add" && l === label), `command:add ${label}`);
     assert.ok(api.calls.some(([name, l]) => name === "command:remove" && l === label), `command:remove ${label}`);

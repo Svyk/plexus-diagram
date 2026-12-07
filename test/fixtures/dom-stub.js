@@ -190,6 +190,13 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
         el.append(...nodes);
       },
       removeChild(node) { node.remove(); return node; },
+      after(node) {
+        const parent = el.parentElement;
+        if (!parent) return;
+        const next = parent._kids[parent._kids.indexOf(el) + 1] ?? null;
+        parent.insertBefore(node, next);
+      },
+      before(node) { el.parentElement?.insertBefore(node, el); },
       remove() {
         const parent = el.parentElement;
         if (parent) {

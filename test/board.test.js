@@ -451,6 +451,32 @@ test("boardPreview edges are child-edge center fractions", () => {
   assert.deepEqual(dangling.edges, []);
 });
 
+test("boardPreview skips an arrow that ends on an arrow instead of throwing", () => {
+  const kids = [
+    blk("k1", 0, "one", { x: 0, y: 0 }),
+    blk("k2", 1, "two", { x: 400, y: 0 }),
+    blk("ke", 2, "Connections", { type: "edges" }, { ":block/children": [
+      blk("kx", 0, "((k1)) → ((k2))", { type: "edge", from: "k1", to: "k2" }),
+      blk("ky", 1, "((k1)) → ((kx))", { type: "edge", from: "k1", to: "kx" }),
+    ] }),
+  ];
+  const child = buildBoard({ ":block/uid": "nb1", ":block/string": "{{[[diagram]]}}", ":block/children": kids });
+  assert.equal(child.edges.get("ky").valid, true, "the fixture is the crashing shape: a valid arrow onto an arrow");
+  const pv = previewOf(kids);
+  assert.equal(pv.edges.length, 1);
+  assert.equal(pv.count, 2);
+});
+
+test("boardPreview maxEdges caps edges; unset keeps every valid edge", () => {
+  const cards = Array.from({ length: 6 }, (_, i) => blk(`c${i}`, i, `card ${i}`, { x: i * 300, y: 0 }));
+  const arrows = Array.from({ length: 5 }, (_, i) => blk(`e${i}`, i, "x", { type: "edge", from: `c${i}`, to: `c${i + 1}` }));
+  const kids = [...cards, blk("ke", 6, "Connections", { type: "edges" }, { ":block/children": arrows })];
+  assert.equal(previewOf(kids).edges.length, 5);
+  assert.equal(previewOf(kids, { maxEdges: 3 }).edges.length, 3);
+  assert.deepEqual(previewOf(kids, { maxEdges: 3 }).edges, previewOf(kids).edges.slice(0, 3));
+  assert.equal(previewOf(kids, { maxEdges: 0 }).edges.length, 0);
+});
+
 test("boardPreview of a single card is a small tile inside a padded frame, not 100% of it", () => {
   const pv = previewOf([blk("only", 0, "Solo card\nsecond line", { x: 1000, y: 2000 })]);
   assert.equal(pv.count, 1);

@@ -24,7 +24,8 @@
   --roam-reference-path-link-color: initial;
 }
 
-.pxd-root {
+.pxd-root,
+.pxd-tokens {
   --pxd-surface: var(--bc-main, #ffffff);
   --pxd-card: #ffffff;
   --pxd-border: #d0d7de;
@@ -56,7 +57,9 @@
   --pxd-indigo-line: #4f46e5; --pxd-indigo-fill: #eef2ff; --pxd-indigo-text: #3730a3;
   --pxd-purple-line: #9333ea; --pxd-purple-fill: #faf5ff; --pxd-purple-text: #6b21a8;
   --pxd-pink-line: #db2777;   --pxd-pink-fill: #fdf2f8;   --pxd-pink-text: #9d174d;
+}
 
+.pxd-root {
   position: relative;
   display: block;
   width: 100%;
@@ -79,10 +82,15 @@
 /* ------------------------------------------------------------------ tokens (dark, five signals) */
 
 .bp3-dark .pxd-root,
+.bp3-dark .pxd-tokens,
 body.bt-theme-dark .pxd-root,
+body.bt-theme-dark .pxd-tokens,
 .rm-dark-theme .pxd-root,
+.rm-dark-theme .pxd-tokens,
 body.roam-body.dark .pxd-root,
-.pxd-root--dark {
+body.roam-body.dark .pxd-tokens,
+.pxd-root--dark,
+.pxd-tokens.pxd-tokens--dark {
   --pxd-surface: var(--bc-main, #1e2a35);
   --pxd-card: #26333f;
   --pxd-border: #3b4b58;
@@ -116,7 +124,8 @@ body.roam-body.dark .pxd-root,
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not(.bp3-light) .pxd-root:not(.pxd-root--light) {
+  :root:not(.bp3-light) .pxd-root:not(.pxd-root--light),
+  :root:not(.bp3-light) .pxd-tokens:not(.pxd-tokens--light) {
     --pxd-surface: var(--bc-main, #1e2a35);
     --pxd-card: #26333f;
     --pxd-border: #3b4b58;

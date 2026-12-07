@@ -7,6 +7,8 @@ export const SETTING_IDS = Object.freeze({
   enabled: "enabled",
   autoEnhance: "auto-enhance",
   fullscreenOnZoom: "fullscreen-on-zoom",
+  atlasTab: "atlas-tab",
+  atlasTopbar: "atlas-topbar",
   graphLinks: "graph-links",
   attrStyles: "attr-styles",
   wheel: "wheel",
@@ -85,8 +87,10 @@ export const SETTING_IDS = Object.freeze({
 
 const DEFAULTS = Object.freeze({
   [SETTING_IDS.enabled]: true,
-  [SETTING_IDS.autoEnhance]: false,
+  [SETTING_IDS.autoEnhance]: true,
   [SETTING_IDS.fullscreenOnZoom]: true,
+  [SETTING_IDS.atlasTab]: true,
+  [SETTING_IDS.atlasTopbar]: true,
   [SETTING_IDS.graphLinks]: "all",
   [SETTING_IDS.attrStyles]: "",
   [SETTING_IDS.wheel]: "pan",
@@ -270,10 +274,10 @@ export function normalizeSetting(id, value) {
 // find index is ready, the blob is stored in the turn toBlob returns, and an idle callback runs past its deadline.
 // PXD-34: layoutPatch off rebuilds the whole raw tree on every publish, including a move that only changed a card's position (3.40.0).
 // WS12: fastTableCards off mounts every table card on a big board through Roam renderBlock, plain-text tables included (3.43.0).
-const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards"];
+const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion"];
 
 export function defaultSpeedFlags() {
-  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true };
+  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true };
 }
 
 export function parseSpeedFlags(raw) {
@@ -521,7 +525,9 @@ const SETTING_ROWS = {
   [STATUS_IDS.compass]: () => statusSettingRow(STATUS_IDS.compass, "Compass"),
   [STATUS_IDS.highlighter]: () => statusSettingRow(STATUS_IDS.highlighter, "Colour highlighter"),
   [SETTING_IDS.enabled]: () => switchRow(SETTING_IDS.enabled, "Enabled", "Turn the diagram overlay on or off."),
-  [SETTING_IDS.autoEnhance]: () => switchRow(SETTING_IDS.autoEnhance, "Every diagram is a Plexus board", "On: every {{[[diagram]]}} opens as a Plexus board. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus."),
+  [SETTING_IDS.autoEnhance]: () => switchRow(SETTING_IDS.autoEnhance, "Every diagram is a Plexus board", "On (the default): every {{[[diagram]]}} opens as a Plexus board. Nothing is saved until you change the board; a diagram with Roam shapes keeps Roam's view with an Open as Plexus board button. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus."),
+  [SETTING_IDS.atlasTab]: () => switchRow(SETTING_IDS.atlasTab, "Plexus Diagrams in the left sidebar", "Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; the command Plexus: All diagrams does too."),
+  [SETTING_IDS.atlasTopbar]: () => switchRow(SETTING_IDS.atlasTopbar, "Plexus Diagrams button in the top bar", "Show a Plexus Diagrams button at the end of the left-hand group of Roam's top bar. It opens the map of every diagram, like the left sidebar entry; either, both or neither can be on."),
   [SETTING_IDS.fullscreenOnZoom]: () => switchRow(SETTING_IDS.fullscreenOnZoom, "Fullscreen on zoom", "Open a diagram full screen when you zoom into its block. Esc leaves it."),
   [SETTING_IDS.graphLinks]: () => selectRow(SETTING_IDS.graphLinks, "Graph links", "Show lines between cards that share a page reference or an attribute.", ["all", "attributes", "off"]),
   [SETTING_IDS.attrStyles]: () => inputRow(SETTING_IDS.attrStyles, "Attribute styles", "One JSON object. Each attribute name gets a palette color and a line: solid, dashed, or dotted."),
@@ -621,7 +627,7 @@ const SETTING_GROUPS = [
     SETTING_IDS.graphLinks, SETTING_IDS.attrStyles, SETTING_IDS.whyPrompt,
   ]],
   ["group-board", "Board", "The canvas, the controls, and how you move around.", [
-    SETTING_IDS.enabled, SETTING_IDS.autoEnhance, SETTING_IDS.fullscreenOnZoom, SETTING_IDS.wheel, SETTING_IDS.emptyDrag, SETTING_IDS.showMinimap, SETTING_IDS.showBoardTrail, SETTING_IDS.showPalette,
+    SETTING_IDS.enabled, SETTING_IDS.autoEnhance, SETTING_IDS.fullscreenOnZoom, SETTING_IDS.atlasTab, SETTING_IDS.atlasTopbar, SETTING_IDS.wheel, SETTING_IDS.emptyDrag, SETTING_IDS.showMinimap, SETTING_IDS.showBoardTrail, SETTING_IDS.showPalette,
     SETTING_IDS.toolbarLayout, SETTING_IDS.dockPosition, SETTING_IDS.dockStyle, SETTING_IDS.dockLabels, SETTING_IDS.chromeDensity, SETTING_IDS.dockOptions,
     SETTING_IDS.tooltips, SETTING_IDS.tooltipDelay,
     SETTING_IDS.controlsPosition, SETTING_IDS.snapGuides, SETTING_IDS.snapGrid, SETTING_IDS.grid, SETTING_IDS.boardTone,

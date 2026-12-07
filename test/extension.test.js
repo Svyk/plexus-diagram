@@ -174,7 +174,7 @@ test("UI-10: settings are grouped, described in plain language, and reset applie
     }
   }
   assert.deepEqual(groups, ["Cards", "PDF reader", "Integrations", "Sections", "Connections", "Board", "Performance", "PDF parse", "Image search"]);
-  assert.deepEqual(members.Cards, ["default-card-look", "default-card-width", "default-card-height", "enter-in-card", "show-card-badges", "space-out", "pdf-cover", "pdf-cover-warm", "highlight-open", "pdf-dark"]);
+  assert.deepEqual(members.Cards, ["default-card-look", "default-card-width", "default-card-height", "one-click-edit", "enter-in-card", "show-card-badges", "space-out", "pdf-cover", "pdf-cover-warm", "highlight-open", "pdf-dark"]);
   assert.deepEqual(members.Integrations, [
     "status-better-tasks", "better-tasks", "status-task-status-tags", "task-tool", "task-chips", "task-default-project",
     "status-roam-plexus", "status-compass", "interop", "status-highlighter", "card-chips", "resurface", "regions-inline",

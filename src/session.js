@@ -101,7 +101,7 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "landmark", "glyph", "size"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "landmark", "glyph", "size"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
@@ -2551,6 +2551,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     && (item.kind === "image" || (item.kind === "block" && !item.kids && isLoneImageString(item.string, readBlock)))
   );
 
+  // E3: the cards whose height follows their text (grow and shrink on edit exit) unless a hand-set height fixes it.
+  const autoHeightItem = (item) => Boolean(
+    item && !item.tableUid && !isLoneImageItem(item)
+    && (item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
+  );
+
   const clampSize = (type, w, h, item = null) => ({
     w: Math.max(isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[type]?.w ?? 1), w),
     h: Math.max(MIN_SIZES[type]?.h ?? 1, h),
@@ -2755,12 +2761,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // rebased so their world positions stay put (this overwrites their earlier write in the same txn).
   // PXD-23: whatever a grown section would come over moves out of the way as a whole unit (sectionFitClearPlan),
   // written in this same txn, so the growth and the pushes are one undo step.
-  function applyFit(t, touched, { skip } = {}) {
+  // E1: `grew` (uid -> frame before) marks cards that grew; they push the siblings they now cover, same txn.
+  function applyFit(t, touched, { skip, grew } = {}) {
     if (!flag("auto-fit-sections", true)) return;
     const list = [...(touched ?? [])];
     if (!list.length) return;
     t.sync();
-    const plan = sectionFitClearPlan(board, rects, list, skip ? { skip: new Set(skip) } : {});
+    const opts = {};
+    if (skip) opts.skip = new Set(skip);
+    if (grew?.size) opts.grownCards = grew;
+    const plan = sectionFitClearPlan(board, rects, list, opts);
     if (!plan.grown.length && !plan.moved.length) return;
     const finalWorld = new Map(rects);
     for (const [id, r] of plan.world) finalWorld.set(id, r);
@@ -3451,6 +3461,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const cur = board.items.get(r.uid);
         if (cur && Number.isFinite(r.w) && Math.round(r.w) !== Math.round(cur.w)) userResized.add(r.uid);
       }
+      // E3: a height set by hand stays. The card no longer follows its text on edit exit until "Fit height" clears it.
+      const fixes = (item, size) => autoHeightItem(item) && Math.round(size.h) !== Math.round(item.h);
       const { track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -3468,6 +3480,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             y: round1(r.y - parentRect.y),
             w: round1(size.w),
             h: round1(size.h),
+            ...(fixes(item, size) ? { fixedH: true } : {}),
           }));
           if (item.type === "section") changedSections.push(r.uid);
         }
@@ -4701,13 +4714,23 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
-    growToFit(id, contentHeight) {
+    // Edit exit: the card follows its text. It grows (pushing what it now covers, E1) and, with shrink (E3), also
+    // shrinks to fit; neighbours are never pulled back. A fixed-height card (E3) is left as it is. One undo step.
+    growToFit(id, contentHeight, { shrink = false } = {}) {
       return txn((t) => {
         const item = board.items.get(id);
-        if (!item || item.type === "section") return;
+        if (!item || item.type === "section" || item.fixedH || !Number.isFinite(contentHeight)) return;
         const target = Math.min(900, Math.ceil(contentHeight));
-        if (!(target > item.h)) return;
-        t.props(id, itemPlexus(id, { h: target }));
+        if (target > item.h) {
+          const before = rects.get(id) ? { ...rects.get(id) } : null;
+          t.props(id, itemPlexus(id, { h: target }));
+          applyFit(t, [id], before ? { grew: new Map([[id, before]]) } : {});
+          return;
+        }
+        if (!shrink || !autoHeightItem(item) || item.pinned) return;
+        const low = Math.max(MIN_SIZES[item.type]?.h ?? 1, target);
+        if (!(low < item.h - 1)) return;
+        t.props(id, itemPlexus(id, { h: low }));
         applyFit(t, [id]);
       });
     },
@@ -5004,8 +5027,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const d = sectionFloor(id, defaultSizeFor(item));
           const w = round1(d.w);
           const h = round1(d.h);
-          if (item.w === w && item.h === h) continue;
-          t.props(id, itemPlexus(id, { w, h }));
+          if (item.w === w && item.h === h && !item.fixedH) continue;
+          t.props(id, itemPlexus(id, { w, h, fixedH: false }));
           changed.push(id);
         }
         applyFit(t, changed);
@@ -5028,6 +5051,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const entry of entries) if (entry?.uid) autoSizePending.delete(entry.uid);
       return txn((t) => {
         const changed = [];
+        const grew = new Map();
         for (const entry of entries) {
           const id = entry?.uid;
           const h = entry?.h;
@@ -5038,13 +5062,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const hasW = Number.isFinite(w);
           const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
           const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
-          if (targetH === item.h && (!hasW || targetW === item.w)) continue;
+          if (targetH === item.h && (!hasW || targetW === item.w) && !item.fixedH) continue;
           const needsW = !Number.isFinite(rawPlexus(id)?.w) && autoFittedSizes.has(id);
-          const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH } : { h: targetH };
+          // E3: "Fit height" hands the height back to the text.
+          const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH, fixedH: false } : { h: targetH, fixedH: false };
+          if (targetH > item.h || (hasW && targetW > item.w)) grew.set(id, { ...rects.get(id) });
           t.props(id, itemPlexus(id, patch));
           changed.push(id);
         }
-        if (changed.length) applyFit(t, changed);
+        if (changed.length) applyFit(t, changed, { grew });
         return changed.length;
       });
     },

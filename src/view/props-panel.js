@@ -130,7 +130,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     listen(input, "change", () => commit(input.value));
     listen(input, "keydown", (event) => {
       event.stopPropagation();
-      if (event.key === "Enter") { event.preventDefault(); commit(input.value); }
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); commit(input.value); }
     });
   };
 

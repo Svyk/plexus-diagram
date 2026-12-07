@@ -2014,6 +2014,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "keydown", (event) => {
     event.stopPropagation();
+    if (event.isComposing === true || event.keyCode === 229) return;
     if (event.key === "Escape") { event.preventDefault(); api.close(); return; }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -2037,7 +2038,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   });
   for (const field of [tagInput, daysInput, pagesInput]) {
     listen(field, "keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); searchNow(); }
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); searchNow(); }
     });
   }
 
@@ -2394,7 +2395,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(boardsFilter, "input", () => renderBoards());
   listen(boardsFilter, "keydown", (event) => {
     event.stopPropagation();
-    if (event.key === "Escape") { event.preventDefault(); api.close(); }
+    if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); api.close(); }
   });
 
   // ---- Contents: sections and landmarks (outline order), trails and saved views. Rebuilt only when the sig moves.

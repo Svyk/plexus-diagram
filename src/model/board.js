@@ -323,6 +323,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         pinned: layout.pinned,
         min: type === "text" && layout.look === "sticky" && layout.min === true,
         kids: type === "card" && layout.kids === true,
+        fixedH: type !== "section" && layout.fixedH === true,
         look: type === "card" ? cardLook(kind, layout.look) : (type === "text" || type === "section" ? layout.look : undefined),
         ...(type === "section" && layout.look === "lane" ? { axis: layout.axis || "horizontal" } : {}),
         ...(type === "section" && layout.look === "lane" && readLaneBind(cplexus) ? (() => { const b = readLaneBind(cplexus); return { laneAttr: b.name, laneBands: b.bands }; })() : {}),
@@ -990,6 +991,18 @@ function clearShift(before, after, rf, r, gap) {
   return best;
 }
 
+// E1: the shift for a card that a growing card pushes. Only down (it stood below the card's old frame) or right (it stood
+// beside it); never up or left, so a growing card never moves what is above it or before it in reading order.
+function forwardShift(before, after, rf, r, gap) {
+  const eps = 0.01;
+  const opts = [];
+  if (rf.y >= before.y + before.h - eps) opts.push({ x: 0, y: after.y + after.h + gap - r.y });
+  if (rf.x >= before.x + before.w - eps) opts.push({ x: after.x + after.w + gap - r.x, y: 0 });
+  let best = null;
+  for (const o of opts) if (o.x >= 0 && o.y >= 0 && (!best || o.x + o.y < best.x + best.y)) best = o;
+  return best;
+}
+
 // PXD-23: sectionFitPlan that never grows a section over what stands beside it. Each section the fit grows is a
 // mover among its siblings; a sibling it now overlaps (and did not before) moves as a whole unit, with everything
 // in it, by the least distance that clears the frame on the side it stood on. A moved unit is a mover too (chains),
@@ -997,12 +1010,16 @@ function clearShift(before, after, rf, r, gap) {
 // goes on past them. A grown frame may still cover one, since its members and the pinned item both stay. Sections count
 // their title above the frame. Returns the grown sections (deepest first), the moved units, and the final world
 // rect of every item that changed (a moved unit's descendants included).
+// E1: `grownCards` (uid -> frame before the growth; `rects` already holds the grown frame) makes a grown card a mover
+// too. It pushes the siblings it now covers down or right only, and the ones it pushes the same way move by one delta
+// (the largest needed), so cards that lined up still line up; a card they push in turn moves by at least that delta.
 export function sectionFitClearPlan(board, rects, touchedUids, {
   pad = FIT_PAD,
   gap = FIT_PAD,
   skip = new Set(),
   parentOf = (u) => board.items.get(u)?.parentUid,
   maxMoves = FIT_PUSH_CAP,
+  grownCards = null,
 } = {}) {
   const world = new Map(rects);
   const grown = new Map();
@@ -1016,9 +1033,35 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
     changed.add(u);
     for (const m of board.items.get(u)?.members ?? []) translate(m, dx, dy);
   };
+  const cardBefore = grownCards instanceof Map ? grownCards : new Map();
   let touched = [...touchedUids];
+  for (const u of cardBefore.keys()) if (!touched.includes(u)) touched.push(u);
+  const isPinned = (u) => skip.has(u) || Boolean(board.items.get(u)?.pinned);
+  // Past pinned and skipped siblings (obstacles): the push goes on along its own axis until it is clear.
+  const pastObstacles = (s, m, r, r0, d) => {
+    for (let hop = 0; hop < 64; hop++) {
+      const at = { ...r, x: r.x + d.x, y: r.y + d.y };
+      const hit = kidsOf(parentOf(s) ?? board.uid).find((p) => p !== s && p !== m.uid
+        && isPinned(p) && world.get(p) && intersects(at, occ(p, world.get(p)))
+        && !(r0 && rects.get(p) && intersects(r0, rects.get(p))));
+      if (!hit) break;
+      const p = occ(hit, world.get(hit));
+      if (d.x > 0) d.x = p.x + p.w + gap - r.x;
+      else if (d.x < 0) d.x = p.x - gap - r.x - r.w;
+      else if (d.y > 0) d.y = p.y + p.h + gap - r.y;
+      else d.y = p.y - gap - r.y - r.h;
+    }
+    return d;
+  };
   for (let round = 0; round < 64 && touched.length; round++) {
     const queue = [];
+    if (round === 0) {
+      for (const [u, before] of cardBefore) {
+        const now = world.get(u);
+        if (!now || !before || board.items.get(u)?.type === "section") continue;
+        if (now.h > before.h + 0.01 || now.w > before.w + 0.01) queue.push({ uid: u, before, forward: true, delta: null });
+      }
+    }
     for (const { uid, rect } of sectionFitPlan(board, world, touched, { pad, skip, parentOf })) {
       queue.push({ uid, before: world.get(uid) });
       world.set(uid, rect);
@@ -1029,7 +1072,38 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
     while (queue.length) {
       const m = queue.shift();
       const after = occ(m.uid, world.get(m.uid));
-      const was = rects.get(m.uid);
+      const was = cardBefore.get(m.uid) ?? rects.get(m.uid);
+      if (m.forward) {
+        // A card's push: every newly covered sibling that goes down moves by the same delta, and so does every one
+        // that goes right. At least the delta that moved this card, so a column pushed in turn keeps its spacing.
+        const hits = [];
+        for (const s of kidsOf(parentOf(m.uid) ?? board.uid)) {
+          if (s === m.uid || isPinned(s)) continue;
+          const rf = world.get(s);
+          const r = rf && occ(s, rf);
+          if (!r || !intersects(after, r)) continue;
+          const r0 = rects.get(s);
+          if (was && r0 && intersects(was, r0)) continue;
+          const d = forwardShift(m.before, after, rf, r, gap);
+          if (d) hits.push({ s, rf, r, r0, d });
+        }
+        let down = m.delta?.y > 0 ? m.delta.y : 0;
+        let right = m.delta?.x > 0 ? m.delta.x : 0;
+        for (const h of hits) {
+          if (h.d.y > 0) down = Math.max(down, h.d.y);
+          else right = Math.max(right, h.d.x);
+        }
+        for (const h of hits) {
+          if (moved.size >= maxMoves && !moved.has(h.s)) continue;
+          const d = pastObstacles(h.s, m, h.r, h.r0, h.d.y > 0 ? { x: 0, y: down } : { x: right, y: 0 });
+          const prev = world.get(h.s);
+          translate(h.s, d.x, d.y);
+          moved.add(h.s);
+          queue.push({ uid: h.s, before: prev, forward: true, delta: d });
+          touched.push(h.s);
+        }
+        continue;
+      }
       for (const s of kidsOf(parentOf(m.uid) ?? board.uid)) {
         if (s === m.uid || skip.has(s) || board.items.get(s)?.pinned) continue;
         const rf = world.get(s);
@@ -1041,18 +1115,7 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
         const d = clearShift(m.before, after, rf, r, gap);
         if (!d || (moved.size >= maxMoves && !moved.has(s))) continue;
         // An item that never moves (pinned, or being resized) is an obstacle: the push goes on past it.
-        for (let hop = 0; hop < 64; hop++) {
-          const at = { ...r, x: r.x + d.x, y: r.y + d.y };
-          const hit = kidsOf(parentOf(s) ?? board.uid).find((p) => p !== s && p !== m.uid
-            && (skip.has(p) || board.items.get(p)?.pinned) && world.get(p) && intersects(at, occ(p, world.get(p)))
-            && !(r0 && rects.get(p) && intersects(r0, rects.get(p))));
-          if (!hit) break;
-          const p = occ(hit, world.get(hit));
-          if (d.x > 0) d.x = p.x + p.w + gap - r.x;
-          else if (d.x < 0) d.x = p.x - gap - r.x - r.w;
-          else if (d.y > 0) d.y = p.y + p.h + gap - r.y;
-          else d.y = p.y - gap - r.y - r.h;
-        }
+        pastObstacles(s, m, r, r0, d);
         const prev = world.get(s);
         translate(s, d.x, d.y);
         moved.add(s);

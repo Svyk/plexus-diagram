@@ -67,6 +67,7 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | `bands` | lane section with `attr` | list of raw values | The sub-lanes, in order; up to 16. Set by bind, Pull and Add sub-lanes only (each keeps the old band edges); a value not listed shows on its card's mark and has no sub-lane |
 | `min` | sticky | `true` | Absent means the sticky is open. Only stored for `look` `sticky` |
 | `kids` | card | `true` | Absent means the children badge is off |
+| `fixedH` | card, text | `true`. Set when a resize changes the height; cleared by Fit height and Reset size | Absent means automatic height: the card grows or shrinks to its text on edit exit |
 | `titleSize` | section | Integer 10–48 | 18 is omitted |
 | `titleColor` `titleFill` `areaFill` | section | Palette name or `#rrggbb` | None |
 | `shape` | text | `rectangle` `rounded` `ellipse` `diamond` `parallelogram` `cylinder` | None |

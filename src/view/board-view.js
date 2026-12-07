@@ -8,7 +8,7 @@
 
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { deskTargetOf } from "../model/desk.js";
-import { notedSpeedFlags } from "../settings.js";
+import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createHitShield } from "./hit-shield.js";
@@ -25,7 +25,7 @@ import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpa
 import { bindingLabel, parseBinding } from "../model/bucket.js";
 import { extractHighlights, rewriteBgTag } from "../model/highlighter.js";
 import { boardContents } from "../model/contents.js";
-import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
+import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
@@ -116,7 +116,7 @@ import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
 import { imageRegionRows, regionDeleteCopy, regionRefCount, renameRegionCaption } from "../model/region-menu.js";
 import { boardKeyIsOutside } from "./offscreen.js";
-import { editorKeyAction, inputBlockRole } from "./editor-keys.js";
+import { editorKeyAction, inputBlockRole, isComposingKey } from "./editor-keys.js";
 import { createEdgeLayer, labelEditChoice } from "./edges.js";
 import { createChrome, LINK_MODES } from "./chrome.js";
 import { cameraRectOf, regionCamera, setCameraFromView } from "./region-hover-geom.js";
@@ -358,6 +358,17 @@ function nativeClickKind(node) {
   }
   if (node.closest("[data-link-uid], .rm-page-ref, .rm-block-ref")) return "ref";
   return null;
+}
+
+// E2. A press on a card's own letters, where a click can put the caret. Refs, links, checkboxes, pictures, buttons,
+// grips and child rows are not text. An empty card's body counts, so a click there can start typing.
+const CARD_TEXT = ".pxd-item__string, .pxd-rs";
+const NOT_CARD_TEXT = "a, button, input, img, .pxd-task-check, .pxd-grip, .pxd-port, .pxd-row-port, .pxd-item__header, .pxd-item__editor";
+export function cardTextHit(node, card) {
+  if (!node || typeof node.closest !== "function" || !card) return false;
+  if (nativeClickKind(node) || node.closest(NOT_CARD_TEXT)) return false;
+  if (node.closest(CARD_TEXT)) return true;
+  return Boolean(card.classList?.contains?.("pxd-item--empty")) && Boolean(node.closest(".pxd-item__body"));
 }
 
 // renderString draws a checkbox with no block of its own, so the click has to flip the card string.
@@ -1296,6 +1307,9 @@ function buildBoardView(onFail, {
     if (on) root.setAttribute(attr, "");
     else root.removeAttribute(attr);
   };
+  // E2: the text cursor shows where a click would start an edit (every card's text with "Edit with one click").
+  const syncOneClickFlag = () => setRootFlag("one-click", readOneClickEdit());
+  syncOneClickFlag();
   // FIX-TYPE-1: keys typed before a new card's textarea is live are kept and replayed into it.
   const typeAhead = createTypeAhead({
     doc,
@@ -1431,6 +1445,7 @@ function buildBoardView(onFail, {
   let selection = { items: [], edge: null, link: null };
   let liveRects = null; // Map override during move/resize preview
   let grown = new Set(); // section uids whose shells show a live auto-fit preview
+  let pushed = new Set(); // E1: shells a growing card pushes out of its way in the typing preview (nothing written)
   let tier = "detail"; // 'detail' | 'map' | 'overview'
   let bgPattern; // effective board pattern / tone; undefined until applyBackground() runs
   let bgTone;
@@ -2036,14 +2051,26 @@ function buildBoardView(onFail, {
       setRootFlag("editing", Boolean(uid));
       session.setEditing?.(uid || null);
       if (!uid && grown.size) { liveRects = null; resetGrown(); } // the edit ended: the commit (growToFit) takes over
+      if (!uid && pushed.size) { liveRects = null; settlePushed(); }
     },
     onEditResize: (uid, h) => {
       const r = board() && rects().get(uid);
       if (disposed || !r) return;
-      // Preview only: the card's live height grows the section around it while typing; nothing is written.
+      // Preview only: the card's live height grows the section around it and pushes what it now covers (E1); nothing
+      // is written. The commit on exit (growToFit) runs the same plan in one undo step.
       liveRects = new Map();
-      if (h > r.h) liveRects.set(uid, { ...r, h });
-      previewFit([uid]);
+      // E3: a fixed-height card scrolls inside; it does not grow, so it pushes nothing.
+      const grew = h > r.h && !board().items.get(uid)?.fixedH;
+      if (grew) liveRects.set(uid, { ...r, h });
+      previewFit([uid], grew ? { grew: new Map([[uid, r]]) } : {});
+    },
+    onGrow: (uid, h, opts) => {
+      // E1: the shells the commit will push glide there; the ones the preview already moved stay where they are.
+      const r = board() && rects().get(uid);
+      if (board()?.items.get(uid)?.fixedH) return undefined;
+      if (r && h > r.h) glideShells(pushPlan(uid, { ...r, h }, r)?.moved || []);
+      else if (r && opts?.shrink) easeHeights([uid]); // E3: the card eases down to its text
+      return session.growToFit?.(uid, h, opts);
     },
     onOpenBoard: (uid) => { void openBoard(uid); },
     onRenameBoard: (uid, title) => session.renameBoard?.(uid, title),
@@ -6384,6 +6411,7 @@ function buildBoardView(onFail, {
       }
       return Number.isFinite(measured) && measured > 0 ? { uid, h: measured } : null;
     };
+    easeHeights(list); // E3: the height change eases (about 160 ms); off with reduced motion
     if (list.length === 1) {
       const m = itemsR.measureContent(list[0], { defaultW });
       if (m && typeof m === "object" && Number.isFinite(m.h) && m.h > 0) void session.fitToContent?.(list[0], m);
@@ -10603,10 +10631,66 @@ function buildBoardView(onFail, {
     grown = new Set();
     itemsR.resetRects(rects(), ids);
   };
-  const previewFit = (touched, { parentOf, skip } = {}) => {
+  // E1: pushed shells ease to their place (160 ms, transform only) so the eye sees why they moved. The class comes off
+  // once they settle, so a later drag of the same card is not eased.
+  const GLIDE_MS = 160;
+  const glideTimers = new Map();
+  const glideShells = (uids) => {
+    for (const u of uids) {
+      itemsR.setGlide?.(u, true);
+      glideTimers.get(u)?.();
+      glideTimers.set(u, timers.later(() => {
+        glideTimers.delete(u);
+        itemsR.setGlide?.(u, false);
+      }, GLIDE_MS + 60));
+    }
+  };
+  const easeTimers = new Map();
+  const easeHeights = (uids) => {
+    for (const u of uids) {
+      itemsR.setHeightEase?.(u, true);
+      easeTimers.get(u)?.();
+      easeTimers.set(u, timers.later(() => {
+        easeTimers.delete(u);
+        itemsR.setHeightEase?.(u, false);
+      }, GLIDE_MS + 60));
+    }
+  };
+  // The clear plan for one card grown from `before` to `grownRect`: which units it pushes and where (world rects).
+  const pushPlan = (uid, grownRect, before, base = rects()) => {
+    const b = board();
+    if (!b || !flag("auto-fit-sections", true)) return null;
+    const world = new Map(base);
+    world.set(uid, grownRect);
+    return sectionFitClearPlan(b, world, [uid], { grownCards: new Map([[uid, before]]) });
+  };
+  // The edit ended. The commit (if the card did grow) lands within a frame or two at the same rects as the preview, so
+  // the pushed shells are left in place now and snapped to the model a moment later: a commit that did not come (or
+  // pushed less) glides them back, one that did moves nothing.
+  const settlePushed = () => {
+    const ids = [...pushed];
+    pushed = new Set();
+    if (!ids.length) return;
+    timers.later(() => {
+      if (disposed) return;
+      glideShells(ids);
+      itemsR.resetRects(rects(), ids);
+    }, 240);
+  };
+  const previewFit = (touched, { parentOf, skip, grew } = {}) => {
     const b = board();
     if (!b || !flag("auto-fit-sections", true)) return;
-    const plan = touched.length ? sectionFitPlan(b, effectiveRects(), touched, { parentOf, skip }) : [];
+    let plan;
+    let pushWorld = null;
+    if (grew?.size && touched.length) {
+      // A card growing while it is edited: sections fit around it and the siblings it now covers move (E1).
+      const clear = sectionFitClearPlan(b, effectiveRects(), touched, { parentOf, skip, grownCards: grew });
+      plan = clear.grown;
+      pushWorld = new Map();
+      for (const [u, rect] of clear.world) if (b.items.get(u)?.type !== "section" || !clear.grown.some((g) => g.uid === u)) pushWorld.set(u, rect);
+    } else {
+      plan = touched.length ? sectionFitPlan(b, effectiveRects(), touched, { parentOf, skip }) : [];
+    }
     const next = new Set(plan.map((p) => p.uid));
     const stale = [...grown].filter((u) => !next.has(u));
     if (stale.length) itemsR.resetRects(rects(), stale);
@@ -10614,6 +10698,28 @@ function buildBoardView(onFail, {
     if (!liveRects) liveRects = new Map();
     for (const [uid, rect] of live) liveRects.set(uid, rect);
     grown = next;
+    if (pushWorld || pushed.size) {
+      const nextPushed = new Set(pushWorld ? [...pushWorld.keys()].filter((u) => !next.has(u)) : []);
+      const back = [...pushed].filter((u) => !nextPushed.has(u));
+      const moving = [...nextPushed].filter((u) => {
+        const at = pushWorld.get(u);
+        const was = liveRects.get(u) ?? rects().get(u);
+        return at && (!was || was.x !== at.x || was.y !== at.y);
+      });
+      glideShells([...back, ...moving]);
+      if (back.length) itemsR.resetRects(rects(), back);
+      if (nextPushed.size) {
+        const shown = itemsR.previewRects([...nextPushed].map((u) => ({ uid: u, ...pushWorld.get(u) })));
+        for (const [u, rect] of shown) liveRects.set(u, rect);
+      }
+      pushed = nextPushed;
+      if (back.length || nextPushed.size) {
+        const set = new Set([...back, ...nextPushed]);
+        const links = paintedLinks();
+        const linkKeys = new Set(links.filter((l) => set.has(l.from) || set.has(l.to)).map((l) => l.key));
+        edgesR.update({ board: b, edgeUids: edgesTouching(b, set), rects: paintRects(), zoom: vp.zoom, linkKeys, links });
+      }
+    }
   };
 
   // ------------------------------------------------------------ controller
@@ -10651,6 +10757,7 @@ function buildBoardView(onFail, {
     fitSelection,
     onSelection: (sel) => {
       selection = { items: sel.items || [], edge: sel.edge || null, link: sel.link || null, region: sel.region || null };
+      setRootFlag("single", selection.items.length === 1 && !selection.edge && !selection.link);
       dirty.selection = true;
       panel.setSelection(singleItem());
       syncRegionMarks();
@@ -11016,6 +11123,7 @@ function buildBoardView(onFail, {
     changeUndo: (after) => changeUndo(after),
     undoSeq: () => session.undoSeq?.(),
     enterEdit: (uid, opts) => enterEdit(uid, opts),
+    oneClickEdit: () => readOneClickEdit(),
     openPage: (uid, { sidebar = false } = {}) => {
       const item = board()?.items.get(uid);
       if (item?.kind !== "page") return;
@@ -11307,6 +11415,7 @@ function buildBoardView(onFail, {
         const cell = cellUidOf(t, { pullTree: host?.pullTree });
         if (cell) hit.row = cell;
       }
+      if (!hit.row && hit.part === "body" && cardTextHit(t, item)) hit.text = true;
       return hit;
     }
     return { kind: "empty" };
@@ -11627,7 +11736,9 @@ function buildBoardView(onFail, {
     const ev = normalize(event, "pointerdown");
     const editingUid = itemsR.editingUid();
     const native = nativeClickKind(event.target);
-    if (editingUid && !(ev.target.kind === "item" && ev.target.uid === editingUid) && native !== "image") holdEditExitClick();
+    // E3: a grip on the editing card resizes it with the edit open (the press is cancelled, so the caret keeps focus).
+    const ownGrip = Boolean(editingUid) && ev.target.kind === "grip" && ev.target.uid === editingUid;
+    if (editingUid && !(ev.target.kind === "item" && ev.target.uid === editingUid) && !ownGrip && native !== "image") holdEditExitClick();
     // Keep Roam's block handlers out of the overlay. Cancelling pointerdown also suppresses the compat
     // mousedown that Roam's page refs navigate on, so a drag that starts on a [[link]] moves the card.
     // An image must keep its click so Roam can open the viewer. A ref is opened from pointerup.
@@ -12660,6 +12771,9 @@ function buildBoardView(onFail, {
   let swallowTabUp = false;
   const onKeyDown = (event) => {
     if (isAtlasOpen?.() === true) return;
+    // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
+    // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
+    if (isComposingKey(event)) return;
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
@@ -12926,6 +13040,7 @@ function buildBoardView(onFail, {
         const role = inputBlockRole(ta, rootUid);
         const action = editorKeyAction({
           key: event.key,
+          composing: isComposingKey(event),
           shift: event.shiftKey,
           meta: event.metaKey,
           ctrl: event.ctrlKey,
@@ -13064,6 +13179,7 @@ function buildBoardView(onFail, {
   };
   const onKeyUp = (event) => {
     if (isAtlasOpen?.() === true) return;
+    if (isComposingKey(event)) return;
     if (typeAhead.takeUp(event)) return;
     if (swallowEnterUp && event.key === "Enter") {
       swallowEnterUp = false;
@@ -14304,6 +14420,7 @@ function buildBoardView(onFail, {
       // Settings objects are replaced on change; a reattach hands back the same one. Re-applying it re-sampled Roam's
       // styles and re-placed every edge (0.5 s on a crumb back to the PhD main board).
       if (next === settingsRef) return;
+      syncOneClickFlag();
       const minimapBefore = setting("show-minimap", true) !== false;
       const trailBefore = setting("show-board-trail", false) === true;
       const opensBefore = trackOpensOn();

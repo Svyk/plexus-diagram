@@ -45,7 +45,7 @@ import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
 import { mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
 import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from "./table-cells.js";
-import { blockUidFromNode } from "./editor-keys.js";
+import { blockUidFromNode, isComposingKey } from "./editor-keys.js";
 import { quietTextarea } from "./quiet-textarea.js";
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
@@ -1046,6 +1046,8 @@ export function createItemRenderer({
     return key;
   };
   const shells = new Map(); // uid → rec
+  const gliding = new Set(); // E1: shells easing to a pushed position
+  const heightEasing = new Set(); // E3: shells easing to a fitted height
   const mounted = new Map(); // uid → lastWanted (LRU order = insertion order)
   // ED-2: per-item board renders, on the same object as window.__plexusDiagram.stats.
   const noteRender = (uid) => {
@@ -2187,6 +2189,9 @@ export function createItemRenderer({
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
     if (rec.selected) cls.push(item.type === "section" ? "pxd-section--selected" : "pxd-item--selected");
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
+    if (gliding.has(item.uid)) cls.push("pxd-item--glide");
+    if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
+    if (item.type !== "section" && item.fixedH) cls.push("pxd-item--fixedh");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -2245,6 +2250,13 @@ export function createItemRenderer({
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
     else node.removeAttribute("data-pxd-hover");
     if (item.type !== "section") paintMoved(node, item.uid);
+    if (item.type !== "section" && (item.fixedH || rec.fixedTip)) {
+      // E3: the bottom grip says the height is fixed and how to hand it back to the text.
+      const grip = node.querySelector?.(".pxd-grip--bottom");
+      if (grip && item.fixedH) grip.setAttribute("data-tip", "grip.fixed");
+      else grip?.removeAttribute?.("data-tip");
+      rec.fixedTip = Boolean(item.fixedH);
+    }
     {
       const dueShort = item.type === "card" && cls.includes("pxd-item--task") ? taskMeta(item.string, item.content)?.due?.short : "";
       // The map tier prints it after the header text, and a pseudo element reads its own element's attribute.
@@ -3992,6 +4004,7 @@ export function createItemRenderer({
       };
       input.addEventListener("keydown", (event) => {
         event.stopPropagation();
+        if (isComposingKey(event)) return;
         if (event.key === "Enter") { event.preventDefault(); commit(); input.blur?.(); }
         else if (event.key === "Escape") { event.preventDefault(); input.value = ""; input.blur?.(); }
       });
@@ -8020,6 +8033,7 @@ export function createItemRenderer({
       }
     };
     onKey = (event) => {
+      if (isComposingKey(event)) return;
       if (event.key === "Escape") {
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -8534,6 +8548,25 @@ export function createItemRenderer({
     return { promise: writes.length ? Promise.all(writes) : null, rootString };
   };
 
+  // E3: only cards whose height follows their text shrink on exit (not pages, boards, pictures, PDFs or tables).
+  const shrinkMeasurable = (item) => Boolean(
+    item && !item.collapsed && !item.fixedH && !item.tableUid && !item.kids
+    && (item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
+  );
+  const naturalEditorHeight = (editor) => {
+    const st = editor?.style;
+    if (!st) return 0;
+    const saved = { minHeight: st.minHeight, flex: st.flex, height: st.height };
+    st.minHeight = "0px";
+    st.flex = "0 0 auto";
+    st.height = "auto";
+    const h = Number(editor.scrollHeight) || 0;
+    st.minHeight = saved.minHeight;
+    st.flex = saved.flex;
+    st.height = saved.height;
+    return h;
+  };
+
   const exitEdit = async ({ silent = false } = {}) => {
     const pop = menuRoot?.querySelector?.(".bp3-popover-open");
     trackPopover = Boolean(pop);
@@ -8560,6 +8593,8 @@ export function createItemRenderer({
     const flush = flushTyped(e);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
+    // E3: the text's own height. The editor fills the card (min-height 100%), so let it size to its content for one read.
+    const naturalH = shrinkMeasurable(item) ? naturalEditorHeight(editor) : 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
     editor.__pxdBulletOff?.();
     editor.__pxdCaretOff?.();
@@ -8599,10 +8634,18 @@ export function createItemRenderer({
         }
       }
       onEditChange?.(null);
-      const need = contentH + (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
-      if (contentH > 0 && live && item.kind !== "page" && need > live.h) {
-        const grow = Math.min(GROW_CAP, need);
-        if (grow > live.h) (onGrow || ((u, h) => session?.growToFit?.(u, h)))(uid, grow);
+      const chrome = (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
+      // E3: the text's natural height when it was measured; otherwise the editor's (old cards, pages, boards).
+      const need = (naturalH > 0 ? naturalH : contentH) + chrome;
+      const grow = (h, opts) => (onGrow || ((u, hh, o) => session?.growToFit?.(u, hh, o)))(uid, h, opts);
+      // E3: a fixed-height card keeps the height the user gave it; its text scrolls inside.
+      if (live?.fixedH) { /* no regrow */ }
+      else if (contentH > 0 && live && item.kind !== "page" && need > live.h) {
+        const h = Math.min(GROW_CAP, need);
+        if (h > live.h) grow(h);
+      } else if (naturalH > 0 && live && !e.focusUid && e.targetUid === uid && need < live.h - 1) {
+        // E3: an automatic card also shrinks to its text (session floors it at the minimum size).
+        grow(need, { shrink: true });
       }
     }
     holdForEdit(false);
@@ -8707,6 +8750,7 @@ export function createItemRenderer({
       else t.textContent = item.title || "Section";
     };
     const onKey = (event) => {
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();
@@ -8751,6 +8795,7 @@ export function createItemRenderer({
       if (commit && next !== seed) commitBoardName(uid, next);
     };
     const onKey = (event) => {
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();
@@ -8796,7 +8841,7 @@ export function createItemRenderer({
     // Window capture: Roam's document listener takes Enter before a bubble listener on the header.
     const onKey = (event) => {
       const here = event.target === h || h.contains?.(event.target);
-      if (!here) return;
+      if (!here || isComposingKey(event)) return;
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
     };
@@ -9038,6 +9083,17 @@ export function createItemRenderer({
     renameBoard,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
+    // E1: a pushed shell eases to its next transform while marked (kept through a repaint).
+    setGlide: (uid, on) => {
+      if (on) gliding.add(uid);
+      else gliding.delete(uid);
+      shells.get(uid)?.el?.classList?.toggle?.("pxd-item--glide", Boolean(on));
+    },
+    setHeightEase: (uid, on) => {
+      if (on) heightEasing.add(uid);
+      else heightEasing.delete(uid);
+      shells.get(uid)?.el?.classList?.toggle?.("pxd-item--hease", Boolean(on));
+    },
     ensureShell,
     holdShells,
     slowMounts: () => slowMounts.slice(),

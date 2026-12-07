@@ -1,0 +1,47 @@
+/* N3: "Showing the busiest area" after Fit all on a board too big to fit. Sits where Back to content sits (the two
+   never show together: after the fit, cards are in view). Theme tokens only; fades in and out. */
+
+.pxd-root .pxd-busyarea {
+  position: absolute;
+  left: 50%;
+  bottom: 52px;
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px 3px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  background: var(--pxd-chrome-bg);
+  color: var(--pxd-muted);
+  box-shadow: var(--pxd-shadow);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 0s linear 160ms;
+}
+
+.pxd-root .pxd-busyarea.pxd-busyarea--on {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+  transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 0s;
+}
+
+.pxd-root .pxd-busyarea .pxd-btn.pxd-busyarea__all {
+  padding: 2px 10px;
+  border-color: var(--pxd-accent);
+  border-radius: 999px;
+  color: var(--pxd-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-busyarea,
+  .pxd-root .pxd-busyarea.pxd-busyarea--on {
+    transition: none;
+  }
+}

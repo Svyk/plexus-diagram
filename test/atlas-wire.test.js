@@ -22,7 +22,7 @@ function fakeHistory() {
   return h;
 }
 
-function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, active = () => true } = {}) {
+function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, active = () => true, openInPlace = undefined } = {}) {
   const stub = createDomStub({});
   const restore = stub.install();
   const doc = stub.document;
@@ -52,6 +52,8 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, activ
     prewarm() { index.prewarms += 1; },
     touch(uid) { index.touched.push(uid); },
     touchAll() { index.stale += 1; },
+    titled: [],
+    applyTitle(uid, title) { index.titled.push([uid, title]); },
     refresh: async () => {},
     entries: () => Object.values(entries),
     dispose() { index.disposed = true; },
@@ -96,6 +98,7 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, activ
     known: () => ["guard1"],
     idle: (fn) => { idleRun = fn; return () => { idleRun = null; }; },
     onScreenUid: () => onScreen,
+    ...(openInPlace ? { openInPlace } : {}),
     onMoved: () => { moved += 1; },
     factories,
   });
@@ -347,9 +350,11 @@ test("feature wiring: forced full screen in both mount branches, cover on paint 
   assert.equal(src.split("settings[SETTING_IDS.fullscreenOnZoom] !== false || forcedFull").length - 1, 2, "fresh mount and claimAlive adopt");
   assert.match(src, /function notePaint\(rec, snap\) \{\n[^\n]*\n\s*atlasShell\?\.boardPainted\(currentUid\(rec\)\);/);
   assert.match(src, /An adopted board is already painted[^\n]*\n\s*atlasShell\?\.boardPainted\(uid\);/);
-  assert.match(src, /function onPopstate\(event\) \{\n\s*if \(atlasShell\?\.popstate\(event\)\) return;\n\s*onNavigate\(\);/);
+  // Fix BC: an in-place entry from before a reload on the same hash is not a navigation either (feature.test.js).
+  // Fix R3: the board history sees every popstate, the Atlas's too (an owed board step is written once the Atlas closes).
+  assert.match(src, /function onPopstate\(event\) \{\n\s*const atlasTook = atlasShell\?\.popstate\(event\) === true;\n\s*const boardTook = boardPopstate\(event\);\n\s*if \(atlasTook \|\| boardTook\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(boardHistory\.stale\(event\)\) return;\n\s*onNavigate\(\);/);
   assert.match(src, /lifecycle\.event\(win, "popstate", onPopstate\)/);
-  assert.match(src, /function onHash\(event\) \{\n\s*atlasShell\?\.hashchange\(\);/);
+  assert.match(src, /function onHash\(event\) \{\n(?:\s*closeChooser\(\);\n)?\s*atlasShell\?\.hashchange\(\);/);
   assert.match(src, /function refreshCrumbsAfterMove\(\) \{\n\s*pathCache\.clear\(\);/);
   assert.match(src, /onMoved: refreshCrumbsAfterMove/);
   assert.match(src, /atlasShell\?\.dispose\(\);/);
@@ -1126,3 +1131,55 @@ test("E1 on the real route and shell: click a stack, Esc inside the enter ease: 
     assert.equal(view.stats().entering, false);
   } finally { t.shell.dispose(); t.restore(); }
 });
+
+test("Fix BC must-fix 7: a board on the trail of the nested board on screen steps back in place; the board on screen just closes", async () => {
+  const stepped = [];
+  const t = setup({
+    entries: { root1: { uid: "root1", kind: "plexus" }, nest1: { uid: "nest1", kind: "plexus" }, other: { uid: "other", kind: "plexus" } },
+    onScreen: "nest1",
+    openInPlace: (uid) => { if (uid !== "root1") return false; stepped.push(uid); return true; },
+  });
+  try {
+    t.shell.open();
+    t.view().onOpen("root1");
+    await Promise.resolve();
+    assert.deepEqual(stepped, ["root1"], "the root steps back in place");
+    assert.deepEqual(t.opened, [], "no route to the page already on screen");
+    assert.equal(t.shell.isOpen(), false, "the Atlas closes onto it");
+    t.shell.open();
+    t.view().onOpen("nest1");
+    await Promise.resolve();
+    assert.deepEqual(stepped, ["root1"], "the board on screen is not stepped to");
+    assert.equal(t.shell.isOpen(), false, "it just closes the Atlas");
+    t.shell.open();
+    t.view().onOpen("other");
+    await Promise.resolve();
+    assert.deepEqual(t.opened, ["other"], "a board off the trail opens through its route");
+  } finally { t.restore(); }
+});
+
+test("Fix R3 live L1 (N5): applyTitle reaches the index once it exists, and is free before", () => {
+  const t = setup();
+  try {
+    t.shell.applyTitle("a", "Old name");
+    t.shell.open();
+    t.shell.applyTitle("a", "Old name");
+    assert.deepEqual(t.index.titled, [["a", "Old name"]]);
+  } finally { t.restore(); }
+});
+
+test("Fix R3 live L1 (N5): the feature's rename path (the crumb and its Undo) patches the board's Atlas title", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const fn = src.slice(src.indexOf("function renamedBoard(uid, title) {"), src.indexOf("function refreshCrumbsAfterMove()"));
+  assert.match(fn, /atlasShell\?\.applyTitle\?\.\(uid, title\)/);
+});
+
+test("Fix R4 note 2: an untitled board's rename reaches the Atlas as \"\" while its crumbs read Untitled board", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const fn = src.slice(src.indexOf("function renamedBoard(uid, title) {"), src.indexOf("function refreshCrumbsAfterMove()"));
+  assert.doesNotMatch(fn, /if \(!uid \|\| !title\) return;/, "an empty title is not dropped");
+  assert.match(fn, /const crumbTitle = title \|\| UNTITLED_BOARD;/);
+  assert.match(fn, /c\.title = crumbTitle/);
+  assert.match(fn, /atlasShell\?\.applyTitle\?\.\(uid, title\)/);
+});
+

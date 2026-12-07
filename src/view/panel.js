@@ -3,7 +3,7 @@
 // Rows click-add beside the selection and drag onto the board with a custom MIME.
 
 import { askAiIcon } from "./ask-icon.js";
-import { closeInfoTab, infoTabList, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
+import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
 import { mountTimeline } from "./timeline.js";
 import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
@@ -22,6 +22,7 @@ import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBr
 import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
+import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -49,12 +50,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // Result rows come and go with every search. Their listeners are released once the row has left the panel.
   const rowOffs = [];
   let rowCap = 128;
+  // E6: the row being dragged and the drag it started. A search or day change mid-drag removes the row, but its
+  // dragend still arrives, so its listeners stay until the drag ends; dispose ends a drag this panel started.
+  let dragRow = null;
+  let myDrag = null;
   const listenRow = (el, type, fn, opts) => {
     el.addEventListener(type, fn, opts);
     rowOffs.push({ el, off: () => el.removeEventListener(type, fn, opts), seen: el.isConnected !== false, misses: 0 });
     if (rowOffs.length <= rowCap) return;
     const keep = [];
     for (const entry of rowOffs) {
+      if (entry.el === dragRow) { keep.push(entry); continue; }
       if (entry.el.isConnected !== false || root?.contains?.(entry.el)) { entry.seen = true; entry.misses = 0; keep.push(entry); continue; }
       // A row never seen connected may still be under construction: it goes only after two passes.
       if (entry.seen || (entry.misses += 1) >= 2) entry.off();
@@ -70,6 +76,29 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (text !== undefined) node.textContent = text;
     parent?.append(node);
     return node;
+  };
+
+  // E6: a row dragged onto the board: keep what it becomes (title, kind, size, grab point) for the board's card
+  // ghost, and hide the native drag image the board replaces. Cleared on dragend (a drop, a cancel, Escape).
+  blankDragImage(doc);
+  const startCardDrag = (event, row, { string = "", title, kind, size = null }) => {
+    const rect = row?.getBoundingClientRect?.() || null;
+    dragRow = row || null;
+    myDrag = beginPanelDrag({
+      string,
+      title,
+      kind,
+      size,
+      grab: panelGrab({ pointerX: event.clientX, rowLeft: rect?.left, rowWidth: rect?.width }),
+      from: rect,
+    });
+    const img = blankDragImage(doc);
+    try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
+  };
+  const endCardDrag = () => {
+    dragRow = null;
+    myDrag = null;
+    endPanelDrag("dragend");
   };
 
   const panel = el("aside", "pxd-panel pxd-chrome", root);
@@ -893,8 +922,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         event.dataTransfer?.setData?.(CARD_MIME, cardPayload);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+        startCardDrag(event, r, { string, title: typeof shown === "string" ? shown : String(text ?? ""), kind: thumb ? "image" : (kind || "page"), size });
       } catch { /* stub */ }
     });
+    listenRow(r, "dragend", endCardDrag);
     if (parent === results) {
       if (thumbImg) {
         const enc = host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb);
@@ -968,8 +999,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
           event.dataTransfer?.setData?.(CARD_MIME, ref);
           event.dataTransfer?.setData?.("text/plain", ref);
           if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+          startCardDrag(event, r, { string: ref, title: hit.title || `p. ${hit.page}`, kind: "pdf" });
         } catch { /* stub */ }
       });
+      listenRow(r, "dragend", endCardDrag);
     }
     return r;
   };
@@ -1991,6 +2024,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "keydown", (event) => {
     event.stopPropagation();
+    if (event.isComposing === true || event.keyCode === 229) return;
     if (event.key === "Escape") { event.preventDefault(); api.close(); return; }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -2014,7 +2048,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   });
   for (const field of [tagInput, daysInput, pagesInput]) {
     listen(field, "keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); searchNow(); }
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); searchNow(); }
     });
   }
 
@@ -2251,8 +2285,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         event.dataTransfer?.setData?.(CARD_MIME, string);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+        startCardDrag(event, r, { string, title: item.text ?? "", kind: "block" });
       } catch { /* stub */ }
     });
+    listenRow(r, "dragend", endCardDrag);
     return r;
   };
   const renderJournal = (pack) => {
@@ -2369,7 +2405,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(boardsFilter, "input", () => renderBoards());
   listen(boardsFilter, "keydown", (event) => {
     event.stopPropagation();
-    if (event.key === "Escape") { event.preventDefault(); api.close(); }
+    if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); api.close(); }
   });
 
   // ---- Contents: sections and landmarks (outline order), trails and saved views. Rebuilt only when the sig moves.
@@ -2567,15 +2603,18 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (ref.pageTitle) row.title = ref.pageTitle;
     }
     const boardSec = infoSection("On boards");
-    if (!info.boards?.length) el("div", "pxd-panel__empty", boardSec, "Not on another board");
-    else for (const board of info.boards) {
+    const onBoards = markCurrentBoard(info.boards, root?.dataset?.board || "");
+    if (!onBoards.length) el("div", "pxd-panel__empty", boardSec, "Not on any board");
+    else for (const board of onBoards) {
       const row = el("button", "pxd-btn pxd-panel__info-board", boardSec);
       row.type = "button";
-      row.setAttribute("aria-label", board.title || "Untitled board");
+      row.setAttribute("aria-label", board.current ? `${board.title || "Untitled board"} (this board)` : board.title || "Untitled board");
       row.dataset.uid = board.uid;
       row.setAttribute("data-uid", board.uid);
+      if (board.current) row.classList.add("pxd-panel__info-board--here");
       el("span", "pxd-panel__info-board-title", row, board.title || "Untitled board");
       if (board.pageTitle) el("span", "pxd-panel__info-board-page", row, board.pageTitle);
+      if (board.current) el("span", "pxd-panel__info-board-here", row, "this board");
     }
     const tagSec = infoSection("Tags");
     if (!info.tags?.length) el("div", "pxd-panel__empty", tagSec, "No tags");
@@ -2857,6 +2896,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       grid?.dispose();
       clearThumbRows();
       unmountInfo();
+      if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");
+      dragRow = null;
+      myDrag = null;
       listeners.splice(0).forEach((off) => off());
       rowOffs.splice(0).forEach((entry) => entry.off());
       panel.remove();

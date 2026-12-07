@@ -8,6 +8,7 @@ import { graphOfWindow, modelPickKey, pickAskModel } from "../model/ask-models.j
 import * as liveai from "../host/liveai.js";
 import { getAskModelSetting, setAskSettings } from "../model/ask-setting.js";
 import { getFigureImages, isUsableImageUrl, noteFor } from "../host/figure-image.js";
+import { markFloat } from "./float-surface.js";
 import { applyMention, blockMention, BUILTIN_STYLES, buildRoamContext, COMMAND_CATEGORIES, COMMANDS, CONTEXT_SOURCES, customItems, DEFAULT_LOG_DAYS, effortOptions, effortsFor, filterCommands, LIVE_TOOLS, MAX_SUGGESTIONS, pageMention, parseMentions, prepareTitles, rankTitles, TOOL_CATEGORIES, TRANSLATIONS, triggerAt, withStyle } from "../model/ask-composer.js";
 import * as lookup from "../host/roam-lookup.js";
 import { afterPartRemoved, atItems, atPreamble, atToken, danglingAtRefs, danglingMessage, describeParts, filterAtItems, insertToken, withAtPreamble } from "../model/ask-parts.js";
@@ -223,6 +224,8 @@ function buildShell(dom) {
   const root = make(dom, "div", "pxd-ask", null);
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", TITLE);
+  // Fix R3: a floating surface (not modal: the board stays live beside it); boards and the Atlas leave its keys.
+  markFloat(root);
   s.root = root;
   // Nothing in here reaches the board or Roam: no pointer, wheel or key event bubbles out.
   const stop = (event) => event.stopPropagation();

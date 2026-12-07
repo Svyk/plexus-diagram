@@ -35,6 +35,8 @@ import { BLOCK_PARSE_LABEL, pdfSourceOf } from "./model/block-parse.js";
 import { createRelChips } from "./relchips.js";
 import { createBoardChips } from "./boardchips.js";
 import { createCardChips } from "./cardchips.js";
+import { openBoardChooser } from "./view/board-chooser.js";
+import { orderBoardChoices } from "./model/board-choice.js";
 import { addedZoomHost, createZoomChip } from "./view/zoom-chip.js";
 import { createPrefetch } from "./prefetch.js";
 import { installBoardRules } from "./model/board-rule.js";
@@ -96,6 +98,7 @@ import {
 } from "./discovery.js";
 import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
+import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
 import { createConvertDialog } from "./view/convert-dialog.js";
@@ -113,6 +116,7 @@ import { highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
+import { markFloat } from "./view/float-surface.js";
 
 // Roam reports `extension.version` as "DEV" for URL / local developer installs,
 // so the toolbar badge is stamped from package.json first.
@@ -328,6 +332,14 @@ export async function installPlexusDiagram({
   });
   try { host.useModelStore?.(modelStore); } catch { /* a host without stored models */ }
   const speedFlags = () => notedSpeedFlags();
+  // N4: the browser's Back and Forward (and a mouse's back button) through boards opened in place.
+  const boardHistory = createBoardHistory({
+    history: win.history ?? null,
+    href: () => win.location?.href ?? globalThis.location?.href ?? "",
+    hash: () => win.location?.hash ?? globalThis.location?.hash ?? "",
+    enabled: () => speedFlags().inPlaceHistory !== false,
+  });
+  let historySeq = 0;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
@@ -388,7 +400,58 @@ export async function installPlexusDiagram({
     pageUid: () => openPageUid(),
     onOpen: ({ boardUid, cardUid, sidebar }) => { void openPublic(boardUid, { card: cardUid, sidebar }); },
     onPreview: ({ boardUid, cardUid }) => chipPreview(boardUid, cardUid),
+    // N2: +N lists the boards the chips do not show.
+    onMore: ({ blockUid, boards, anchor }) => {
+      const rows = (boards || []).map((boardUid) => ({ boardUid, cardUid: cardCache.cardOn?.(boardUid, blockUid) || blockUid, title: cardCache.titleOf?.(boardUid) }));
+      chooseBoard({ rows, anchor, heading: "Also on", onPick: (row) => { void openPublic(row.boardUid, { card: row.cardUid }); } });
+    },
   });
+  // N2: the board shown in the main window (full screen or zoomed), at its current nested level.
+  function mainBoardUid() {
+    const zoomed = diagramUidFromLocation();
+    for (const rec of mounts.values()) {
+      if (isSecondaryMount(rec) || !(rec.fullscreen || (zoomed && rec.uid === zoomed))) continue;
+      try { return currentUid(rec) || ""; } catch { return ""; }
+    }
+    return "";
+  }
+  // N2: one chooser for "Show on board" and +N. Everything it shows is in memory already: the Atlas recents and
+  // visit times, the board on screen, the Atlas index's titles and thumbnails when the index was built. No reads.
+  function chooseBoard({ rows, anchor, heading, onPick }) {
+    const index = atlasShell?.built?.() ? atlasShell.index() : null;
+    const entry = (uid) => { try { return index?.get?.(uid) || null; } catch { return null; } };
+    const filled = (rows || []).map((row) => ({
+      ...row,
+      title: row.title || entry(row.boardUid)?.title || cardCache.titleOf?.(row.boardUid) || "",
+      pageTitle: row.pageTitle || entry(row.boardUid)?.pageTitle || "",
+    }));
+    const ordered = orderBoardChoices(filled, {
+      recent: atlasShell?.recent?.() || [],
+      visited: atlasShell?.visited?.() || {},
+      current: mainBoardUid(),
+    });
+    openChooser?.close?.();
+    const handle = openBoardChooser({
+      doc, anchor, rows: ordered, heading, onPick,
+      thumb: (row) => entry(row.boardUid)?.mini || null,
+      onClose: () => { if (openChooser === handle) openChooser = null; },
+    });
+    openChooser = handle || null;
+    return handle;
+  }
+  // The chooser open now, if any: closed on a route change and on unload (it lives on document.body).
+  let openChooser = null;
+  const closeChooser = () => { const c = openChooser; openChooser = null; try { c?.close?.(); } catch { /* gone */ } };
+  lifecycle.add(closeChooser);
+  // N2: where a block context menu was opened, so the chooser opens there. The block's own element first.
+  function blockAnchor(uid) {
+    try {
+      const node = uid && /^[\w-]+$/.test(uid) ? doc.querySelector?.(`.roam-block[id$="-${uid}"], textarea[id$="-${uid}"]`) : null;
+      const rect = node?.getBoundingClientRect?.();
+      if (rect && (rect.width || rect.height)) return rect;
+    } catch { /* no element */ }
+    return null;
+  }
   // A zoomed block on a board page keeps Roam's outline. The chip opens that board.
   const zoomChip = createZoomChip({
     doc,
@@ -656,7 +719,9 @@ export async function installPlexusDiagram({
       const rect = rects.get(id);
       if (rect) items.push({ ...rect, hot: id === cardUid });
     }
-    const svg = items.length ? minimapSvg(doc, { v: boundsOf(items), items, size: 320 }) : null;
+    // Fix L3: the bounds plus a margin, or the card's outline sat on the very edge, half cut off (read as blank white).
+    const bounds = items.length ? boundsOf(items) : null;
+    const svg = bounds ? minimapSvg(doc, { v: bounds, items, size: 320, pad: Math.max(8, 0.06 * Math.max(bounds.w, bounds.h)) }) : null;
     let section = "";
     let parent = board.items.get(cardUid)?.parentUid;
     while (parent && parent !== board.uid) {
@@ -1898,6 +1963,7 @@ export async function installPlexusDiagram({
         try { return cardCache.boardsOf(uid); } catch { return []; }
       },
       onCrumb: (index) => visit(owner.rec, owner.rec.crumbs.slice(0, index + 1)),
+      onRenamedBoard: (uid, title) => renamedBoard(uid, title),
       onHistoryBack: () => historyMove(owner.rec, "back"),
       onHistoryForward: () => historyMove(owner.rec, "forward"),
       onSetDefaults: (patch) => setDefaults(patch),
@@ -2091,8 +2157,19 @@ export async function installPlexusDiagram({
   function popSilent(rec) {
     const gone = currentUid(rec);
     if (gone === rec.uid) return;
+    const was = rec.back?.length ?? 0; // the position the browser's entry on screen carries
     forgetUid(rec, gone);
-    navigate(rec, rec.crumbs.slice(0, -1), null);
+    const up = rec.crumbs.slice(0, -1);
+    navigate(rec, up, null, () => {
+      // Stepping up to the board the back stack ends on is a Back that leaves no forward entry.
+      const top = rec.back[rec.back.length - 1];
+      if (top && sameTrail(top.crumbs, up)) rec.back.pop();
+      // The stacks changed without a step the browser saw: its entries follow, as a toolbar step would.
+      if (isSecondaryMount(rec) || !rec.historyId) return;
+      const now = rec.back.length;
+      if (now === was) boardHistory.resync(rec.historyId, now);
+      else boardHistory.stepped(rec.historyId, was, now);
+    });
   }
 
   // "Open on board" for a connection: open the page's board (a link's ?pxd= is dropped by Roam before a board that is
@@ -2154,9 +2231,11 @@ export async function installPlexusDiagram({
     else if (fore && sameTrail(fore.crumbs, next)) { mode = "forward"; destVp = fore.vp; }
     const leaving = shot(rec);
     navigate(rec, next, destVp, () => {
+      const was = rec.back.length;
       if (mode === "back") { rec.forward.push(leaving); rec.back.pop(); }
       else if (mode === "forward") { rec.back.push(leaving); rec.forward.pop(); }
       else { rec.back.push(leaving); rec.forward = []; }
+      syncBrowser(rec, was, mode);
     });
   }
 
@@ -2167,9 +2246,54 @@ export async function installPlexusDiagram({
     const dest = from[from.length - 1];
     const leaving = shot(rec);
     navigate(rec, dest.crumbs, dest.vp, () => {
+      const was = rec.back.length;
       from.pop();
       (dir === "back" ? rec.forward : rec.back).push(leaving);
+      syncBrowser(rec, was, dir);
     });
+    return true;
+  }
+
+  // N4: the browser entry follows an in-place step. Main-column mounts only: a board in the right sidebar or in
+  // linked references keeps its toolbar history to itself.
+  function syncBrowser(rec, from, mode) {
+    if (isSecondaryMount(rec)) return;
+    if (!rec.historyId) rec.historyId = `m${++historySeq}`;
+    const to = rec.back.length;
+    if (mode === "push") boardHistory.pushed(rec.historyId, to);
+    else boardHistory.stepped(rec.historyId, from, to);
+  }
+
+  // N4: a Back or Forward the browser made landed on one of a mount's entries: the mount steps to that position, in
+  // one navigation however far it is. The jump is planned from the stacks as they are when it runs, not when the
+  // popstate came: two quick Backs can both arrive before the first jump has run, and the second must start where
+  // the first left the stacks. A newer jump on the same mount drops an older one still waiting.
+  function historyJump(rec, target) {
+    if (stopped || mounts.get(rec.native) !== rec || !rec.back || !rec.forward) return false;
+    const seq = (rec.jumpSeq = (rec.jumpSeq || 0) + 1);
+    queueMicrotask(() => {
+      if (seq !== rec.jumpSeq || stopped || mounts.get(rec.native) !== rec) return;
+      const plan = jumpPlan(rec.back.length, rec.forward.length, target);
+      const dest = plan && jumpDest(rec, plan);
+      if (!dest) return;
+      const leaving = shot(rec);
+      navigate(rec, dest.crumbs, dest.vp, () => {
+        if (jumpDest(rec, plan) === dest) applyJump(rec, plan, leaving);
+      });
+    });
+    return true;
+  }
+
+  // True when the event landed on a board entry of a mount on this page (then it is not a Roam navigation).
+  function boardPopstate(event) {
+    const hit = boardHistory.popstate(event);
+    if (!hit) return false;
+    let rec = null;
+    for (const r of mounts.values()) if (r.historyId === hit.id) { rec = r; break; }
+    // `own`: the landing of the toolbar's Back (or of a step owed while the Atlas showed), which already stepped.
+    if (rec && !hit.own) historyJump(rec, hit.pos);
+    // Fix R3: an entry of this page load that no mount claims (the board left and is coming back, or its kept view
+    // expired) is still ours: never an ordinary navigation, which would force a zoomed board full screen again.
     return true;
   }
 
@@ -2323,7 +2447,11 @@ export async function installPlexusDiagram({
     const boardUid = rec.uid;
     const kind = rec.poolKind || poolKind(rec.native);
     for (const entry of alive.filter((item) => item.boardUid === boardUid && item.kind === kind)) dropAlive(entry);
-    const entry = { view: rec.view, session: rec.session, boardUid, kind, viewport, crumbs, timer: null };
+    // Fix R3: the in-place history goes with the view, so Back onto its browser entries still steps through it.
+    const entry = {
+      view: rec.view, session: rec.session, boardUid, kind, viewport, crumbs, timer: null,
+      back: rec.back ? [...rec.back] : [], forward: rec.forward ? [...rec.forward] : [], historyId: rec.historyId || null,
+    };
     entry.timer = setTimeout(() => {
       entry.timer = null;
       if (alive.includes(entry)) dropAlive(entry);
@@ -2356,6 +2484,9 @@ export async function installPlexusDiagram({
     rec.session = pooled.session;
     if (pooled.crumbs?.length) rec.crumbs = crumbCopy(pooled.crumbs);
     rec.view = pooled.view;
+    rec.back = pooled.back ? [...pooled.back] : [];
+    rec.forward = pooled.forward ? [...pooled.forward] : [];
+    if (pooled.historyId) rec.historyId = pooled.historyId;
     try { pooled.view?.setCrumbs?.(rec.crumbs); } catch { /* the parked view keeps the path it painted */ }
     resumeView(rec, pooled.view);
     try { pooled.view?.restoreViewport?.(pooled.viewport); } catch { /* the camera is optional */ }
@@ -2365,6 +2496,11 @@ export async function installPlexusDiagram({
     publishCards(rec.session?.board);
     try { scheduleSketch(rec); } catch { /* the live board is already up */ }
     if (settings[SETTING_IDS.speedLog] === true) perfLog.watchOpen(rec.mountEl, perfNow());
+    // The browser may be on another of this mount's entries by now (two Backs while the page came back): follow it.
+    if (rec.historyId && !isSecondaryMount(rec)) {
+      const m = boardHistory.mark();
+      if (m && m.id === rec.historyId && m.pos !== rec.back.length) historyJump(rec, m.pos);
+    }
   }
 
   // A kept canvas for this mount is waiting: reattaching it beats any snapshot.
@@ -3023,6 +3159,7 @@ export async function installPlexusDiagram({
 
   function unmount(rec) {
     if (!rec || !mounts.has(rec.native)) return;
+    if (rec.historyId) boardHistory.forget(rec.historyId);
     if (rec.fullscreen && !stopped && active() && !routeLeftZoomedDiagram(rec.uid)) {
       coverHold = { uid: rec.uid, at: Date.now() };
       holdFsCover(doc, true);
@@ -3863,6 +4000,7 @@ export async function installPlexusDiagram({
   }
 
   function onHash(event) {
+    closeChooser();
     atlasShell?.hashchange();
     rememberPin(hashFromUrl(event?.newURL) || event?.newURL || "");
     const target = pxdTarget(hashFromUrl(event?.newURL));
@@ -3871,8 +4009,15 @@ export async function installPlexusDiagram({
   }
 
   // Atlas section 5 step 10: an Atlas open or close on the same hash is not a navigation.
+  // Fix R3: every popstate reaches the board history, the Atlas's too: a board step owed while an Atlas entry was on
+  // screen is written once that entry is gone.
   function onPopstate(event) {
-    if (atlasShell?.popstate(event)) return;
+    const atlasTook = atlasShell?.popstate(event) === true;
+    const boardTook = boardPopstate(event);
+    if (atlasTook || boardTook) return;
+    // An in-place entry from before a reload, on the same hash: not a navigation (a zoomed board the user took out of
+    // full screen stays that way).
+    if (boardHistory.stale(event)) return;
     onNavigate();
   }
 
@@ -4008,6 +4153,29 @@ export async function installPlexusDiagram({
     });
     markEnhanced(uid);
     return uid;
+  }
+
+  // N5: a board renamed from its crumb. Every trail that holds it (mounted boards and their Back and Forward entries)
+  // takes the new name, so a later crumb or Back shows it; the Atlas index reads membership again on its next refresh.
+  // Fix R4: title "" is an untitled board: its crumbs read "Untitled board", its Atlas entry keeps "".
+  function renamedBoard(uid, title) {
+    if (!uid || typeof title !== "string") return;
+    const crumbTitle = title || UNTITLED_BOARD;
+    pathCache.clear();
+    const fix = (list) => {
+      let hit = false;
+      for (const c of list || []) if (c?.uid === uid && c.title !== crumbTitle) { c.title = crumbTitle; hit = true; }
+      return hit;
+    };
+    for (const rec of mounts.values()) {
+      const shown = fix(rec.crumbs);
+      for (const entry of rec.back || []) fix(entry?.crumbs);
+      for (const entry of rec.forward || []) fix(entry?.crumbs);
+      // Another board whose trail passes through the renamed one shows the new name on its crumb.
+      if (shown && rec.view?.setCrumbs) { try { rec.view.setCrumbs(rec.crumbs.slice()); } catch { /* the view keeps its trail */ } }
+    }
+    try { atlasShell?.applyTitle?.(uid, title); } catch { /* the Atlas reads it on open */ }
+    try { atlasShell?.touchAll(); } catch { /* the Atlas reads it on open */ }
   }
 
   // After an Atlas move and after its Undo: paths changed, so the crumbs of mounted boards are read again.
@@ -4202,6 +4370,8 @@ export async function installPlexusDiagram({
     closeCommandSheet();
     const sheet = doc.createElement("div");
     sheet.className = "pxd-commands";
+    // Fix R4: modal (its backdrop covers the page): a board or the Atlas behind it leaves every key alone.
+    markFloat(sheet, { modal: true });
     const back = doc.createElement("button");
     back.type = "button";
     back.className = "pxd-commands-back";
@@ -4233,9 +4403,11 @@ export async function installPlexusDiagram({
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault?.();
+      event.stopPropagation?.();
       closeCommandSheet();
     };
-    if (typeof doc.addEventListener === "function") doc.addEventListener("keydown", onKey);
+    const keyTarget = doc.defaultView || doc;
+    if (typeof keyTarget.addEventListener === "function") keyTarget.addEventListener("keydown", onKey, true);
     back.onclick = (event) => {
       event?.preventDefault?.();
       event?.stopPropagation?.();
@@ -4245,7 +4417,7 @@ export async function installPlexusDiagram({
     closeCommandSheet = () => {
       if (closed) return;
       closed = true;
-      if (typeof doc.removeEventListener === "function") doc.removeEventListener("keydown", onKey);
+      if (typeof keyTarget.removeEventListener === "function") keyTarget.removeEventListener("keydown", onKey, true);
       sheet.remove();
       closeCommandSheet = () => {};
     };
@@ -4325,10 +4497,25 @@ export async function installPlexusDiagram({
         callback: (event) => {
           if (!active()) return;
           const uid = event?.["block-uid"];
-          let hit = null;
-          try { hit = uid ? host.showOnBoard?.(uid) : null; } catch { hit = null; }
-          if (!hit?.pageUid || !hit?.cardUid) return;
-          openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid);
+          // N2: a block on several boards gets a chooser; one placement opens straight away, as before.
+          let list = null;
+          if (uid && typeof host.showPlacements === "function") {
+            try { list = host.showPlacements(uid); } catch { list = null; }
+          }
+          const open = (hit) => {
+            if (!hit?.pageUid || !hit?.cardUid) return;
+            openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid);
+          };
+          // The chooser lists boards: two cards of the block on one board are one choice, opened straight away.
+          if (Array.isArray(list) && new Set(list.map((h) => h?.boardUid || h?.cardUid)).size > 1) {
+            chooseBoard({ rows: list, anchor: blockAnchor(uid), heading: "Show on board", onPick: open });
+            return;
+          }
+          let hit = Array.isArray(list) ? list[0] || null : null;
+          if (!Array.isArray(list)) {
+            try { hit = uid ? host.showOnBoard?.(uid) : null; } catch { hit = null; }
+          }
+          open(hit);
         },
       });
       await lifecycle.command(blockMenu, {
@@ -4905,11 +5092,29 @@ export async function installPlexusDiagram({
     perf: (evt) => { openPerf.atlas = evt; },
     idle: (fn) => sharedBgBudget().idle(fn, { timeout: 2000, label: "atlas" }),
     hashUid: () => pageUidFromHash(win.location?.hash || ""),
+    // The board actually on screen: inside a zoomed root, the nested board shown in place (as mainBoardUid does).
     onScreenUid: () => {
       const zoomed = diagramUidFromLocation();
       if (!zoomed) return null;
-      for (const rec of mounts.values()) if (rec.uid === zoomed && !isSecondaryMount(rec)) return zoomed;
+      for (const rec of mounts.values()) {
+        if (rec.uid !== zoomed || isSecondaryMount(rec)) continue;
+        try { return currentUid(rec) || zoomed; } catch { return zoomed; }
+      }
       return null;
+    },
+    // A board on the trail of the zoomed mount (its root, or a board between): step back to it in place, as a crumb
+    // click does. The route to the zoomed page is already on screen, so navigating there would do nothing.
+    openInPlace: (uid) => {
+      const zoomed = diagramUidFromLocation();
+      if (!uid || !zoomed) return false;
+      for (const rec of mounts.values()) {
+        if (rec.uid !== zoomed || isSecondaryMount(rec)) continue;
+        const i = (rec.crumbs || []).findIndex((c) => c.uid === uid);
+        if (i < 0 || i === rec.crumbs.length - 1) return false;
+        visit(rec, rec.crumbs.slice(0, i + 1));
+        return true;
+      }
+      return false;
     },
     createBoard: createAtlasBoard,
     convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),

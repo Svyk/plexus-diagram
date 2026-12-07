@@ -295,7 +295,7 @@ test("createCard takes a palette color and a block/card look, and ignores anythi
 test("createText sticky is 200 by 200 yellow and plain text keeps the text default", async () => {
   const { fake, session } = setup();
   const plain = await session.createText({ x: 1000, y: 1000, string: "hi" });
-  assert.deepEqual(fake.props(plain).plexus, { type: "text", x: 1000, y: 1000 });
+  assert.deepEqual(fake.props(plain).plexus, { type: "text", x: 1000, y: 1000, fixedH: false });
   assert.equal(session.board.items.get(plain).w, 240);
   assert.equal(session.board.items.get(plain).h, 48);
   assert.equal(session.board.items.get(plain).look, undefined);

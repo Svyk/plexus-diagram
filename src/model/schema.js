@@ -135,6 +135,9 @@ export function normalizeItemLayout(plexus) {
     pinned: p.pinned === true,
     min: type === "text" && p.look === "sticky" && p.min === true ? true : undefined,
     kids: type === "card" && p.kids === true ? true : undefined,
+    // E3: true = the height was set by hand and stays; false = automatic (follows the text on edit exit, both ways);
+    // missing (every card from before E3) = grows with its text but never shrinks.
+    fixedH: !section && typeof p.fixedH === "boolean" ? p.fixedH : undefined,
     fit: p.fit === false ? false : undefined,
     keepOrder: section && p.keepOrder === true ? true : undefined,
     look: type === "text"
@@ -231,6 +234,7 @@ export function serializeItemLayout(layout) {
   if (l.pinned === true) out.pinned = true;
   if (type === "text" && l.look === "sticky" && l.min === true) out.min = true;
   if (type === "card" && l.kids === true) out.kids = true;
+  if (type !== "section" && typeof l.fixedH === "boolean") out.fixedH = l.fixedH;
   if (l.type === "section" && l.fit === false) out.fit = false;
   if (l.type === "section" && l.keepOrder === true) out.keepOrder = true;
   if (type === "text") {
@@ -515,6 +519,35 @@ export function edgeString({ srcRef, dstRef, dir = "one", label = "", srcBlock, 
   return label ? `${srcRef} ${a} ${label} ${a} ${dstRef}` : `${srcRef} ${a} ${dstRef}`;
 }
 
+// Fix R4 (live L2): an arrow string read by its own refs, `<ref> <arrow> [<label> <arrow>] <ref>`, or null when it is
+// not that shape. The label is shown and rewritten without touching either end, even when an end no longer names the
+// card the arrow's props point at (that card moved into a nested board).
+const EDGE_REF = String.raw`(?:\(\([\w-]{1,36}\)\)|\[\[(?:(?!\]\])[^\n])+\]\])`;
+const EDGE_ARROW = `(${ARROW_TOKENS.join("|")})`;
+const EDGE_HEAD_RE = new RegExp(`^(${EDGE_REF}) ${EDGE_ARROW} `);
+const EDGE_REF_RE = new RegExp(`^${EDGE_REF}$`);
+const EDGE_TAIL_RE = new RegExp(`^([\\s\\S]*) ${EDGE_ARROW} (${EDGE_REF})$`);
+
+export function splitEdgeString(s) {
+  const str = String(s ?? "").trim();
+  const head = EDGE_HEAD_RE.exec(str);
+  if (!head) return null;
+  const rest = str.slice(head[0].length);
+  if (EDGE_REF_RE.test(rest)) return { src: head[1], a1: head[2], label: "", a2: head[2], dst: rest };
+  const tail = EDGE_TAIL_RE.exec(rest);
+  if (!tail || !tail[1].trim()) return null;
+  return { src: head[1], a1: head[2], label: tail[1].trim(), a2: tail[2], dst: tail[3] };
+}
+
+// The same arrow string with a new label: both ends and both arrows stay byte for byte. Null when the string is not
+// an arrow string (the caller builds a fresh one).
+export function relabelEdgeString(s, label) {
+  const p = splitEdgeString(s);
+  if (!p) return null;
+  const text = String(label ?? "").trim();
+  return text ? `${p.src} ${p.a1} ${text} ${p.a2} ${p.dst}` : `${p.src} ${p.a1} ${p.dst}`;
+}
+
 export function parseEdgeLabel(s, srcRef, dstRef) {
   const str = String(s ?? "").trim();
   if (srcRef && dstRef) {
@@ -531,6 +564,8 @@ export function parseEdgeLabel(s, srcRef, dstRef) {
       }
     }
   }
+  const split = splitEdgeString(str);
+  if (split) return split.label;
   let out = str;
   for (const token of [srcRef, dstRef, ...ARROW_TOKENS]) {
     if (token) out = out.split(token).join(" ");

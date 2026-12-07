@@ -967,6 +967,14 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   box-shadow: 0 0 0 2px var(--pxd-accent-soft);
 }
 
+/* Fix R3 (live L1, E6): the section a drop lands in (an Add panel row, a connect aimed at it) lights up as a card
+   drop target does. Theme tokens, so light and dark both follow. */
+.pxd-section.pxd-item--drop,
+.pxd-section[data-pxd-hover] {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 3px var(--pxd-accent-soft);
+}
+
 /* Heptabase-style pill: the title floats on the frame's top edge, outside it, so it never covers member cards
    (in map LOD it grows upward with --pxd-map-font). Dark mode keeps the colored border + text and no tinted fill. */
 .pxd-section__title {
@@ -2663,4 +2671,84 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 .pxd-root .pxd-item.pxd-item--focus-dim,
 .pxd-root .pxd-section.pxd-section--focus-dim {
   opacity: 0.18;
+}
+
+/* ------------------------------------------------------------------ N5: rename the board from its crumb */
+/* A faint pencil follows the current crumb on hover; double-click on the crumb or a click on the pencil turns the crumb
+   into a field sized to its text with the theme's focus ring. */
+.pxd-root button.pxd-crumb__edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0 0 0 -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--pxd-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.pxd-root button.pxd-crumb__edit .bp3-icon {
+  font-size: 11px;
+}
+
+.pxd-root .pxd-crumb.pxd-crumb--current:hover + button.pxd-crumb__edit,
+.pxd-root button.pxd-crumb__edit:focus-visible {
+  opacity: 0.7;
+}
+
+.pxd-root button.pxd-crumb__edit:hover {
+  opacity: 1;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-crumb.pxd-crumb--current {
+  cursor: text;
+}
+
+.pxd-root .pxd-crumb.pxd-crumb--current.pxd-crumb--editing {
+  max-width: 320px;
+  overflow: visible;
+  padding: 0 2px;
+}
+
+.pxd-root .pxd-crumb--editing + button.pxd-crumb__edit {
+  display: none;
+}
+
+.pxd-root input.pxd-crumb__field {
+  box-sizing: content-box;
+  min-width: 4ch;
+  max-width: 300px;
+  height: 20px;
+  margin: 0;
+  padding: 0 5px;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 5px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pxd-root input.pxd-crumb__field[aria-invalid="true"] {
+  border-color: var(--pxd-red-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pxd-red-line) 22%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root button.pxd-crumb__edit {
+    transition: none;
+  }
 }

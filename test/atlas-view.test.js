@@ -1770,3 +1770,29 @@ test("R3-B B10: a search that matches no chip in a level of sub-pages shows no e
     assert.equal(t.root.querySelector(".pxd-atlas__empty") !== null, true, "a level with nothing keeps its card during a search");
   } finally { t.restore(); }
 });
+
+test("Fix BC must-fix 2: a focused button in the board finder (a Plexus floating surface) over the Atlas keeps every key", async () => {
+  const { markFloat } = await import("../src/view/float-surface.js");
+  const t = levelSetup();
+  try {
+    t.view.show({ level: "Work" });
+    t.key("ArrowRight");
+    assert.ok(t.view.stats().focusId, "a tile is focused, so a stolen Enter would open it");
+    const finder = t.doc.createElement("div");
+    finder.className = "pxd-finder";
+    finder.setAttribute("role", "dialog");
+    const map = t.doc.createElement("button");
+    finder.append(map);
+    t.doc.body.append(finder);
+    markFloat(finder);
+    map.focus?.();
+    const before = t.log.length;
+    for (const k of ["Enter", " ", "Escape", "ArrowRight", "Backspace", "Delete"]) {
+      const ev = t.key(k, {}, map);
+      assert.equal(ev.defaultPrevented, false, `${k} in the finder is not prevented by the Atlas`);
+      assert.equal(ev.propagationStopped, false, `${k} reaches the finder`);
+    }
+    assert.deepEqual(t.log.slice(before), [], "no open, no level change from a finder key");
+    finder.remove();
+  } finally { t.restore(); }
+});

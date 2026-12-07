@@ -64,6 +64,16 @@ export function tagNames(text) {
 }
 
 // Boards already filtered toward plexus v2. A missing `v` is kept; any other `v` is dropped.
+// N2: the Info tab's "On boards" list includes the board it is shown on. That one is marked `current` and goes last:
+// the user is already there. The others keep their order.
+export function markCurrentBoard(boards, currentUid) {
+  const list = Array.isArray(boards) ? boards.filter((b) => b && b.uid) : [];
+  const id = typeof currentUid === "string" ? currentUid : "";
+  const rest = list.filter((b) => b.uid !== id).map((b) => ({ ...b, current: false }));
+  const here = id ? list.filter((b) => b.uid === id).slice(0, 1).map((b) => ({ ...b, current: true })) : [];
+  return [...rest, ...here];
+}
+
 export function boardsFromRows(rows, { limit = 20 } = {}) {
   const seen = new Set();
   const out = [];

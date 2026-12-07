@@ -9,6 +9,7 @@ import { fullscreenInsets } from "./view/fullscreen.js";
 import { createAtlasIndex } from "./model/atlas-index.js";
 import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
+import { createBoardFinder } from "./view/board-finder.js";
 
 export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
@@ -33,10 +34,34 @@ export function readRecent(storage, graph) {
   }
 }
 
-export function pushRecent(storage, graph, uid) {
+// N2: when each board was last opened, for the board chooser's "2 h ago". Kept beside the recents (which stay a
+// plain uid list), capped at VISITED_MAX boards; the oldest visits go first.
+export const VISITED_MAX = 200;
+export const visitedKey = (graph) => `plexus-diagram:atlas-visited:${graph || ""}`;
+
+export function readVisited(storage, graph) {
+  try {
+    const raw = storage?.getItem?.(visitedKey(graph));
+    const map = raw ? JSON.parse(raw) : {};
+    if (!map || typeof map !== "object" || Array.isArray(map)) return {};
+    const out = {};
+    for (const [uid, at] of Object.entries(map)) if (uid && Number.isFinite(at) && at > 0) out[uid] = at;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function pushRecent(storage, graph, uid, at = Date.now()) {
   if (!uid) return readRecent(storage, graph);
   const next = [uid, ...readRecent(storage, graph).filter((u) => u !== uid)].slice(0, RECENT_MAX);
   try { storage?.setItem?.(recentKey(graph), JSON.stringify(next)); } catch { /* storage is a convenience */ }
+  if (Number.isFinite(at) && at > 0) {
+    const seen = readVisited(storage, graph);
+    seen[uid] = at;
+    const keep = Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, VISITED_MAX);
+    try { storage?.setItem?.(visitedKey(graph), JSON.stringify(Object.fromEntries(keep))); } catch { /* storage is a convenience */ }
+  }
   return next;
 }
 
@@ -72,6 +97,7 @@ export function createAtlasShell({
   now = () => Date.now(),
   hashUid = () => null, // the uid in the current route (page or zoomed block)
   onScreenUid = () => null, // the board shown in the main window, if any
+  openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
   convertOne = async () => {}, // Plexus: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
@@ -81,6 +107,7 @@ export function createAtlasShell({
     index: factories.index || createAtlasIndex,
     actions: factories.actions || createAtlasActions,
     view: factories.view || createAtlasView,
+    finder: factories.finder || createBoardFinder,
   };
   const setting = (id, def) => {
     const v = settings()?.[id];
@@ -96,6 +123,7 @@ export function createAtlasShell({
   let index = null;
   let actions = null;
   let view = null;
+  let finder = null; // the board finder (N1), made on the first flyout
   let disposed = false;
   let prewarmed = false;
   let wantPrewarm = false;
@@ -228,8 +256,16 @@ export function createAtlasShell({
   function openTileUid(uid) {
     dropPendingFocus();
     const entry = index?.get?.(uid) || null;
+    const here = onScreenUid();
+    // The root (or a board between) of a nested board on screen: its route is already the page, so the mount steps
+    // back to it in place, and an open Atlas closes onto it.
+    if (uid && uid !== here) {
+      let stepped = false;
+      try { stepped = openInPlace(uid) === true; } catch { stepped = false; }
+      if (stepped) { route.openTile(uid, { onScreen: uid }); return; }
+    }
     route.openTile(uid, {
-      onScreen: onScreenUid(),
+      onScreen: here,
       willPaint: willPaintEntry(entry, { autoEnhance: setting("auto-enhance", true) }),
     });
   }
@@ -451,19 +487,54 @@ export function createAtlasShell({
     } else prewarmCancel = later(run, 0);
   }
 
+  // The board finder (N1): a hover on either entry. It is made from the lazy piece with the index, and opens a board
+  // through the same path a tile does.
+  function showFinder(node, placement) {
+    if (disposed || !isActive() || !node?.isConnected) return;
+    if (!finder) {
+      if (!build({ quiet: true })) return;
+      try {
+        finder = make.finder({
+          doc,
+          win,
+          index,
+          getRecent: () => readRecent(storage, graph()),
+          currentUid: () => onScreenUid(),
+          readTitle: (uid) => {
+            try { return host.pullEntity?.("[:block/string]", uid)?.[":block/string"] ?? null; } catch { return null; }
+          },
+          onOpen: (uid) => { if (uid && !disposed) openTileUid(uid); },
+          onOpenMap: () => open(),
+        });
+      } catch (error) {
+        console.warn("[plexus-diagram] The board finder could not start", error);
+        finder = null;
+        return;
+      }
+    }
+    finder.show({ node, placement });
+  }
+  const hideFinder = () => { try { finder?.hide?.({ refocus: false }); } catch { /* finder gone */ } };
+
   const tab = createAtlasTab({
     doc,
     win,
     enabled: () => setting("atlas-tab", true) !== false,
-    onToggle: () => toggle(),
+    onToggle: () => { hideFinder(); toggle(); },
     onIntent: () => prewarm(),
+    onFlyout: (node) => showFinder(node, "right"),
+    onHoverEnter: () => finder?.anchorEnter?.(),
+    onHoverLeave: () => finder?.anchorLeave?.(),
   });
   const topbar = createTopbarButton({
     doc,
     win,
     enabled: () => setting("atlas-topbar", true) !== false,
-    onToggle: () => toggle(),
+    onToggle: () => { hideFinder(); toggle(); },
     onIntent: () => prewarm(),
+    onFlyout: (node) => showFinder(node, "below"),
+    onHoverEnter: () => finder?.anchorEnter?.(),
+    onHoverLeave: () => finder?.anchorLeave?.(),
   });
 
   // Every show and hide goes through the route's two effects, so the entries learn it there: no read of the view.
@@ -515,6 +586,7 @@ export function createAtlasShell({
 
   // The one place that takes both entries out; each comes back through reconcile() only when its own setting is on.
   function removeEntries() {
+    hideFinder();
     tab.remove();
     topbar.remove();
   }
@@ -537,7 +609,12 @@ export function createAtlasShell({
     index: () => index,
     actions: () => actions,
     view: () => view,
+    finder: () => finder,
+    // What a finder row or tile does with a board, and the board it treats as on screen.
+    openTile: (uid) => openTileUid(uid),
+    onScreen: () => onScreenUid(),
     recent: () => readRecent(storage, graph()),
+    visited: () => readVisited(storage, graph()),
     prewarm,
     open,
     close,
@@ -556,7 +633,10 @@ export function createAtlasShell({
       }
       return route.popstate(event).skipNavigate === true;
     },
-    hashchange: () => route.hashchange(),
+    hashchange: () => {
+      hideFinder();
+      return route.hashchange();
+    },
     // A board mounted (main, full screen or sidebar). The first one arms the idle prewarm.
     boardMounted(uid) {
       if (uid) seen.add(uid);
@@ -566,7 +646,7 @@ export function createAtlasShell({
       }
     },
     boardPainted: (uid) => route.painted(uid),
-    noteOpened: (uid) => pushRecent(storage, graph(), uid),
+    noteOpened: (uid) => pushRecent(storage, graph(), uid, now()),
     // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
     forceFullscreen(uid) {
       if (uid) forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
@@ -579,6 +659,7 @@ export function createAtlasShell({
     },
     touch: (uid) => index?.touch?.(uid),
     touchAll: () => index?.touchAll?.(),
+    applyTitle: (uid, title) => index?.applyTitle?.(uid, title),
     reconcile() {
       if (disposed) return;
       tab.ensure();
@@ -598,6 +679,8 @@ export function createAtlasShell({
       route.dispose();
       tab.dispose();
       topbar.dispose();
+      try { finder?.destroy?.(); } catch { /* finder */ }
+      finder = null;
       try { view?.destroy?.(); } catch { /* view */ }
       try { index?.dispose?.(); } catch { /* index */ }
       view = null;

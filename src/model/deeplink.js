@@ -58,11 +58,14 @@ export function copyLinkText(item, { graph, pageUid, cardUid } = {}) {
   return url ? `${ref}\n${url}` : ref;
 }
 
-// The block is the card, or a card on a board references it. A card beats a ref.
-// Several boards sort by board uid, then card uid.
-export function locateShowTarget(uid, placements) {
+// Every board that shows the block: the block is the card, or a card on a board references it. A card beats a ref
+// (when the block is placed itself anywhere, refs are not listed). One card on a nested board also sits under every
+// outer board: `ancestorsOf(boardUid)` (optional) lists a board's ancestor uids, and an outer board is dropped for a
+// card an inner board already holds. Sorted by board uid, then card uid. Extra fields on a row (title, pageTitle)
+// are kept.
+export function showPlacements(uid, placements, { ancestorsOf = null } = {}) {
   const id = String(uid ?? "").trim();
-  if (!id) return null;
+  if (!id) return [];
   const hits = [];
   const seen = new Set();
   for (const row of placements || []) {
@@ -75,13 +78,35 @@ export function locateShowTarget(uid, placements) {
     const key = `${boardUid}\n${cardUid}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    hits.push({ boardUid, pageUid, cardUid });
+    const hit = { boardUid, pageUid, cardUid };
+    if (typeof row.title === "string") hit.title = row.title;
+    if (typeof row.pageTitle === "string") hit.pageTitle = row.pageTitle;
+    hits.push(hit);
   }
-  if (!hits.length) return null;
+  if (!hits.length) return [];
   const self = hits.filter((hit) => hit.cardUid === id);
-  const pool = self.length ? self : hits;
+  let pool = self.length ? self : hits;
+  if (typeof ancestorsOf === "function") {
+    const byCard = new Map();
+    for (const hit of pool) byCard.set(hit.cardUid, [...(byCard.get(hit.cardUid) || []), hit.boardUid]);
+    const outer = new Set();
+    for (const [cardUid, boards] of byCard) {
+      if (boards.length < 2) continue;
+      for (const inner of boards) {
+        let up = [];
+        try { up = ancestorsOf(inner) || []; } catch { up = []; }
+        for (const other of boards) if (other !== inner && up.includes(other)) outer.add(`${other}\n${cardUid}`);
+      }
+    }
+    if (outer.size) pool = pool.filter((hit) => !outer.has(`${hit.boardUid}\n${hit.cardUid}`));
+  }
   pool.sort((a, b) => a.boardUid.localeCompare(b.boardUid) || a.cardUid.localeCompare(b.cardUid));
-  return pool[0];
+  return pool;
+}
+
+export function locateShowTarget(uid, placements, opts) {
+  const hit = showPlacements(uid, placements, opts)[0];
+  return hit ? { boardUid: hit.boardUid, pageUid: hit.pageUid, cardUid: hit.cardUid } : null;
 }
 
 export function assignDeepLink(loc, { graph, pageUid, cardUid } = {}, onSame) {

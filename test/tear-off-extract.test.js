@@ -420,3 +420,10 @@ test("extractPassages stays inside one undo step: linked batches cap at 20, unli
   const tight = await session.extractPassages({ sourceCardUid: "c1", passages: own });
   assert.equal(tight.count, 15);
 });
+
+test("Fix R3 note 2: a row torn off by moving it is a new auto-height card, like a ref tear-off", async () => {
+  const { fake, session } = setup();
+  await session.tearOffBlock({ sourceCardUid: "c1", blockUid: "r1", x: 100, y: 600 });
+  assert.equal(fake.props("r1").plexus.fixedH, false, "a moved row grows and shrinks with its text");
+  assert.equal(session.board.items.get("r1").fixedH, false);
+});

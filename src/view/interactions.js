@@ -31,6 +31,8 @@
 //   fitHeight(uid)  fitSection(uid)  resetSize(uids)       — double-click on a bottom / corner grip (a section fits its contents)
 //   dropReveal(uid|null) rowDropGhost(uids|null)           — PXD-5: a held card unfolds a folded card / turns see-through over a lit row
 //   refIntoRow(uids, cardUid, rowUid)                      — PXD-5: a card drop on another card's child row (the cards snap back)
+//   oneClickEdit()                                         — E2: true when one click on a card's text edits it (device setting)
+// An item target may carry text:true when the press is on the card's own text (see tapEditsCard).
 // Keydown events may carry tabOwned:false (focus is not on the board itself); Tab is then left to Roam and the browser.
 // Escape order: gesture, quick look, presentation, edit, focus, selection, popBoard, fullscreen.
 
@@ -38,10 +40,11 @@ import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, MIN_SIZES, STICKY_SIZE } from "../mo
 import { IMAGE_CARD_MIN_W } from "../model/image-aspect.js";
 import { clampPdfCard } from "../model/pdf.js";
 import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
+import { tapEditItem } from "./tap-edit.js";
 import { descendantsOf, findEdge, hitTest, itemsInPolygon, itemsInRect, outlineOrder, rowDroppable, topLevelOf, boundsOf } from "../model/board.js";
 import { clampToBox, edgeMayTarget, pointInside, regionBoxFrac, regionPolyFrac } from "../model/endpoints.js";
 import { regionDrawMode, setRegionDrawMode } from "../model/image-region.js";
-import { GRID_PITCH, nearestInDirection, nearestSide, snapMove, snapToGrid, zoomAt } from "../model/geometry.js";
+import { GRID_PITCH, nearestInDirection, nearestSide, selectionZoomAnchor, snapMove, snapToGrid, zoomAt } from "../model/geometry.js";
 import { fingerPair, pinchViewport } from "../model/touch.js";
 import { SHORTCUTS, findShortcut } from "./shortcuts.js";
 import { isTaskString, isoDay, parseRoamDay } from "../model/tasks.js";
@@ -73,6 +76,20 @@ export const REGION_HINT = "⌥ to mark a region · P switches pen";
 export const REGION_BOX_HINT = "Drag a box on the image · P switches to pen · Esc cancels";
 export const REGION_PEN_HINT = "Draw around the region · P switches to box · Esc cancels";
 export const ROW_DROP_HINT = "Drop adds a ref under this row · ⇧ moves the card";
+
+// E2. A tap (no drag, no modifier) on a card's text edits it when that card was the only selection, or on any card
+// when "Edit with one click" is on. Note, block and text cards (stickies, shapes); not page rows (PG-3 has its own
+// rule), tables, pictures, PDFs or boards. The caret goes where the tap was. Only the Select tool edits; the Hand
+// tool moves. tapEditItem is the same test the shell class for the text cursor uses.
+export function tapEditsCard({ item, text = false, wasOnly = false, oneClick = false, moved = false, dup = false, multi = false,
+  deferred = false, pageHeader = false, pageRow = "", shift = false, alt = false, meta = false, ctrl = false, editing = false,
+  tool = "select" } = {}) {
+  if (tool !== "select") return false;
+  if (!item || !text || moved || dup || multi || deferred || pageHeader || pageRow || editing) return false;
+  if (shift || alt || meta || ctrl) return false;
+  if (!(wasOnly || oneClick)) return false;
+  return tapEditItem(item);
+}
 
 // Delete / Backspace in an empty arrow label deletes the arrow. A label with text still edits.
 export function emptyLabelShouldDeleteEdge({ key, meta, ctrl, alt, shift, edgeSelected, inLabel, empty } = {}) {
@@ -378,7 +395,8 @@ export function createInteractions({ actions, settings } = {}) {
     const editing = editingUid();
     if (editing) {
       if (t.kind === "item" && t.uid === editing && t.part !== "header") return; // editor owns the pointer
-      if (!(t.kind === "item" && t.uid === editing)) call("exitEdit");
+      // E3: the editing card's own header (move) and its resize grips keep the edit open; anything else ends it.
+      if (!((t.kind === "item" || t.kind === "grip") && t.uid === editing)) call("exitEdit");
     }
     // RF-5: with the Hand tool a press on a resize grip resizes; Space and the middle button still pan over it.
     // U1: a press on a card or a section moves it. Empty space still pans, and Shift there draws the selection box.
@@ -468,6 +486,8 @@ export function createInteractions({ actions, settings } = {}) {
         if (state.tool !== "select" && state.tool !== "hand") break; // creation tools treat items as empty space
         let deferred = false;
         const dup = Boolean(ev.alt);
+        // E2: was this card already the one selection before the press? A tap on its text then edits it.
+        const wasOnly = state.selection.size === 1 && state.selection.has(t.uid) && !state.edge && !state.link;
         // Cmd/Ctrl-click adds (React Flow multiSelectionKey). Shift-click does the same.
         // Alt+Shift stays duplicate-as-reference.
         const pageItem = b.items.get(t.uid)?.kind === "page";
@@ -488,7 +508,7 @@ export function createInteractions({ actions, settings } = {}) {
         }
         if (!state.selection.has(t.uid)) return;
         const uids = movingSet(dup);
-        begin({ kind: "move", uids, dup, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
+        begin({ kind: "move", uids, dup, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", text: Boolean(t.text) && t.part !== "header" && !t.row, wasOnly, bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
         return;
       }
       default:
@@ -778,7 +798,12 @@ export function createInteractions({ actions, settings } = {}) {
           const end = edge && edge.homeFrom?.cardUid && !b.items.has(edge.from) ? "from"
             : edge && edge.homeTo?.cardUid && !b.items.has(edge.to) ? "to"
             : null;
-          if (end) call("revealBlockEnd", g.edge, end);
+          // Fix L3 F-L3-2: wait out the double-click window. A second press or the dblclick (label edit) cancels it.
+          if (end) {
+            cancelOpen();
+            const edgeUid = g.edge;
+            openTimer = setTimeout(() => { openTimer = null; call("revealBlockEnd", edgeUid, end); }, OPEN_DELAY_MS);
+          }
         }
         break;
       }
@@ -856,6 +881,13 @@ export function createInteractions({ actions, settings } = {}) {
         } else if (!g.moved && !g.dup && g.pageRow && !ev.shift && !ev.alt && !ev.meta && !ev.ctrl && editingUid() !== g.target) {
           // PG-3: a click on a page card row edits that block.
           call("enterEdit", g.target, { row: g.pageRow });
+        } else if (tapEditsCard({
+          item: b?.items.get(g.target), text: g.text, wasOnly: g.wasOnly, oneClick: !g.wasOnly && call("oneClickEdit") === true,
+          moved: g.moved, dup: g.dup, multi: g.multi, deferred: g.deferred, pageHeader: g.pageHeader, pageRow: g.pageRow,
+          shift: ev.shift, alt: ev.alt, meta: ev.meta, ctrl: ev.ctrl, editing: editingUid() === g.target, tool: state.tool,
+        })) {
+          // E2: called inside the release, so the editor reads this event's point and puts the caret under it.
+          call("enterEdit", g.target);
         }
         break;
       case "resize":
@@ -1044,7 +1076,13 @@ export function createInteractions({ actions, settings } = {}) {
       return;
     }
     if (t.kind === "section-title" && t.uid) { selectItems([t.uid]); call("renameSection", t.uid); return; }
-    if ((t.kind === "label" || t.kind === "edge") && t.uid) { selectEdge(t.uid); call("editLabel", t.uid); return; }
+    if ((t.kind === "label" || t.kind === "edge") && t.uid) {
+      // Fix R4: an open card edit closes first, so the label pill never opens over a live editor.
+      if (editingUid()) call("exitEdit");
+      selectEdge(t.uid);
+      call("editLabel", t.uid);
+      return;
+    }
     if (t.kind === "section-border" || t.kind === "port" || t.kind === "link") return;
     if (state.tool !== "select") return;
     const d = DEFAULT_SIZES.card;
@@ -1121,14 +1159,26 @@ export function createInteractions({ actions, settings } = {}) {
   };
 
   // ------------------------------------------------------------------ keyboard
+  // N3: keyboard zoom keeps the selection's centre under the same screen point when it is in view; else the view
+  // centre, as before. Wheel and pinch stay anchored on the pointer; the rail buttons on the view centre.
+  const keyZoomAnchor = (v, s) => {
+    if (state.selection.size) {
+      const r = call("rects");
+      const box = r?.get ? boundsOf([...state.selection].map((uid) => r.get(uid)).filter(Boolean)) : null;
+      const at = selectionZoomAnchor(v, s, box);
+      if (at) return at;
+    }
+    return { x: s.width / 2, y: s.height / 2 };
+  };
   const zoomBy = (factor) => {
     const s = call("size") || { width: 0, height: 0 };
-    call("animateViewport", zoomAt(vp(), { x: s.width / 2, y: s.height / 2 }, factor));
+    const v = vp();
+    call("animateViewport", zoomAt(v, keyZoomAnchor(v, s), factor));
   };
   const zoomTo = (z) => {
     const s = call("size") || { width: 0, height: 0 };
     const v = vp();
-    call("animateViewport", zoomAt(v, { x: s.width / 2, y: s.height / 2 }, z / (v.zoom || 1)));
+    call("animateViewport", zoomAt(v, keyZoomAnchor(v, s), z / (v.zoom || 1)));
   };
 
   // PXD-21: the toast's Undo reverts this delete only (the view's changeUndo); a plain Cmd+Z without a view.
@@ -1387,6 +1437,14 @@ export function createInteractions({ actions, settings } = {}) {
     isGesturing: () => Boolean(state.gesture),
     gestureKind: () => state.gesture?.kind ?? null,
     gestureMoved: () => Boolean(state.gesture?.moved),
+    // E1: the items the running gesture moves or resizes (a late settle must not snap them).
+    gestureUids: () => {
+      const g = state.gesture;
+      if (!g) return [];
+      if (Array.isArray(g.uids)) return [...g.uids];
+      if (g.uids instanceof Set) return [...g.uids];
+      return g.uid ? [g.uid] : [];
+    },
     // Writes a held-arrow nudge now: undo, redo and commands that do not come through handle() call it first.
     flush: flushNudge,
     cancel: () => { flushNudge(); cancelOpen(); endWheelZoom(); onPointerCancel(); },

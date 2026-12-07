@@ -7,6 +7,7 @@ import { pageNoteBlocks, prepareTable } from "../model/footnotes.js";
 import { parsedTableCaption, parsedTableSize } from "../model/roam-table.js";
 import { highlightRows } from "../model/highlight-pick.js";
 import { pdfFileTitle } from "../model/pdf.js";
+import { markFloat } from "./float-surface.js";
 import {
   containerString,
   highlightRefLines,
@@ -295,6 +296,7 @@ export function openBlockParse({ doc = globalThis.document, host, pdfTables, blo
   const box = el("div", "pxd-blockparse", doc.body);
   box.setAttribute("role", "dialog");
   box.setAttribute("aria-label", "Parse PDF");
+  markFloat(box);
   el("div", "pxd-blockparse__title", box, "Parse PDF");
   el("div", "pxd-blockparse__file", box, coverTitle || pdfFileTitle(source.url) || "PDF file");
   const stage = el("div", "pxd-blockparse__stage", box);

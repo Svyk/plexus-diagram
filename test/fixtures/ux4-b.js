@@ -42,7 +42,7 @@ export function pulled(cards) {
   };
 }
 
-export function mount({ cards, zoom = 1, host: hostExtra = {}, session: sessionExtra = {} } = {}) {
+export function mount({ cards, zoom = 1, host: hostExtra = {}, session: sessionExtra = {}, view: viewExtra = {} } = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   stub.localStorage.setItem("plexus-diagram:vp:Svy:board0001", JSON.stringify({ x: 0, y: 0, zoom }));
@@ -92,7 +92,7 @@ export function mount({ cards, zoom = 1, host: hostExtra = {}, session: sessionE
   };
   const mountEl = stub.document.createElement("div");
   stub.document.body.append(mountEl);
-  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "3.35.0" });
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "3.35.0", ...viewExtra });
   return { stub, restore, session, view, host, mutations };
 }
 

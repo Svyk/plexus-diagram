@@ -1,0 +1,542 @@
+// The board finder (N1, docs/re-heptabase-navigation.md section 12): a flyout from the Plexus Diagrams sidebar entry and
+// the top bar button with a search field, the recent boards and a tree of every diagram. Lazy: it loads with the Atlas
+// piece. Data is the Atlas index in memory; a cold index is read once (the same read opening the Atlas makes) while the
+// recents show. Built once and kept, hidden with display:none; closed, it has no listener, timer or frame of its own.
+//
+// Roam owns the keyboard: keys reach the field only while it has focus, and a window capture handler scoped to the
+// flyout takes them before Roam's document listeners. The field takes focus on open only when nothing is being edited.
+import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
+import { hostTone, markFloat } from "./float-surface.js";
+import { atlasTitle } from "../model/atlas-index.js";
+import { boardMark, buildFinderTree, countText, finderRows, highlightRanges, recentChips } from "../model/finder-tree.js";
+
+export const FINDER_CLOSE_MS = 300;
+const PEEK_W = 208;
+const PEEK_H = 124;
+const MARGIN = 12;
+
+const isTextEntry = (node) => {
+  if (!node || typeof node !== "object") return false;
+  const tag = String(node.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (node.isContentEditable) return true;
+  return typeof node.getAttribute === "function" && node.getAttribute("contenteditable") === "true";
+};
+
+// True when opening the flyout may move focus into its field: nothing has focus (the body), or a Plexus surface that
+// is not a text field has it. A Roam block being edited (its textarea, anywhere, even inside a board card) keeps focus.
+export function mayTakeFocus(doc) {
+  const active = doc?.activeElement || null;
+  if (!active || active === doc.body || active === doc.documentElement) return true;
+  if (isTextEntry(active)) return false;
+  return Boolean(active.closest?.(".pxd-root, .pxd-atlas, .pxd-finder"));
+}
+
+// hostTone lives with the floating surfaces (the board chooser needs it too); kept exported from here as before.
+export { hostTone };
+
+export function createBoardFinder({
+  doc = globalThis.document,
+  win = globalThis.window,
+  index,
+  getRecent = () => [],
+  currentUid = () => null,
+  readTitle = () => null, // a recent board's block string while the index does not know it (cold only)
+  onOpen = () => {},
+  onOpenMap = () => {},
+  closeMs = FINDER_CLOSE_MS,
+} = {}) {
+  let root = null;
+  let input = null;
+  let recentEl = null;
+  let listEl = null;
+  let emptyEl = null;
+  let peek = null;
+  let peekCanvas = null;
+  let open = false;
+  let sticky = false; // the user clicked or typed in the flyout: leaving it no longer closes it
+  let navMode = false; // Up/Down moved in the list since the last keystroke: Left/Right fold
+  let query = "";
+  let activeId = null;
+  let tree = null;
+  let treeVer = -1;
+  let rows = [];
+  let rowEls = new Map();
+  let folds = new Map(); // the user's own folds, kept while open
+  let anchor = null;
+  let closeTimer = null;
+  let loaded = false;
+  let unsubscribe = null;
+  let destroyed = false;
+  let restoreFocus = null;
+  const offs = [];
+
+  const el = (tag, cls, parent, text) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    parent?.append(node);
+    return node;
+  };
+  const rootOffs = [];
+  const listen = (target, type, fn, opts, list = offs) => {
+    target.addEventListener(type, fn, opts);
+    list.push(() => target.removeEventListener(type, fn, opts));
+  };
+
+  function build() {
+    root = el("div", "pxd-finder pxd-tokens");
+    root.setAttribute("role", "dialog");
+    root.setAttribute("aria-label", "Find a diagram");
+    // Not modal (a flyout: the page behind stays live), but a floating surface: boards and the Atlas leave its keys.
+    markFloat(root);
+    // Fix R3: focusable itself, so focus never falls to the body from inside the flyout.
+    root.tabIndex = -1;
+    root.hidden = true;
+    root.style.display = "none";
+    el("div", "pxd-finder__bridge", root);
+    const head = el("div", "pxd-finder__head", root);
+    input = el("input", "pxd-finder__search", head);
+    input.type = "text";
+    input.setAttribute("placeholder", "Find a diagram");
+    input.setAttribute("aria-label", "Find a diagram");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("autocomplete", "off");
+    recentEl = el("div", "pxd-finder__recent", root);
+    listEl = el("div", "pxd-finder__list", root);
+    listEl.setAttribute("role", "tree");
+    emptyEl = el("div", "pxd-finder__empty", root);
+    const foot = el("div", "pxd-finder__foot", root);
+    const map = el("button", "pxd-finder__map", foot, "Open map");
+    map.type = "button";
+    map.setAttribute("data-act", "map");
+    el("span", "pxd-finder__hint", foot, "↑↓ move · ⏎ open · esc close");
+    peek = el("div", "pxd-finder__peek", root);
+    peek.hidden = true;
+    peekCanvas = el("canvas", "pxd-finder__peek-canvas", peek);
+    el("div", "pxd-finder__peek-name", peek);
+    // Built on the root once: they act only while it is shown.
+    listen(root, "pointerenter", () => cancelClose(), undefined, rootOffs);
+    listen(root, "pointerleave", () => scheduleClose(), undefined, rootOffs);
+    listen(root, "pointerdown", (event) => {
+      sticky = true;
+      event.stopPropagation?.();
+    }, undefined, rootOffs);
+    // Fix R3: a press on a row, a twisty or the flyout's background does not take focus from the search field (the
+    // browser would move it to the body, and the flyout's keys with it). Buttons and the field itself still take it.
+    listen(root, "mousedown", (event) => {
+      const t = event.target;
+      if (t === input || t?.closest?.("button, input, textarea, [contenteditable=\"true\"]")) return;
+      event.preventDefault?.();
+    }, undefined, rootOffs);
+    listen(root, "click", onClick, undefined, rootOffs);
+    listen(root, "pointerover", onOver, undefined, rootOffs);
+    listen(input, "input", (event) => {
+      event?.stopPropagation?.();
+      sticky = true;
+      navMode = false;
+      query = String(input.value || "");
+      activeId = null;
+      render();
+    }, undefined, rootOffs);
+    // Nothing the field gets reaches Roam's listeners up the tree.
+    const stop = (event) => event.stopPropagation?.();
+    for (const type of ["keyup", "keypress", "paste", "copy", "cut"]) listen(input, type, stop, undefined, rootOffs);
+    doc.body.append(root);
+  }
+
+  // ---------------------------------------------------------------- data
+
+  const ensureTree = () => {
+    const ver = Number(index?.version?.() ?? 0);
+    if (tree && ver === treeVer) return tree;
+    treeVer = ver;
+    tree = buildFinderTree(index?.entries?.() || []);
+    return tree;
+  };
+  const cold = () => Number(index?.version?.() ?? 0) === 0 && !loaded;
+  const fallbackName = (uid) => {
+    if (!cold()) return null;
+    let s = null;
+    try { s = readTitle(uid); } catch { s = null; }
+    return typeof s === "string" ? atlasTitle(s) || "Untitled" : null;
+  };
+
+  // ---------------------------------------------------------------- render
+
+  const label = (parent, text, words) => {
+    const span = el("span", "pxd-finder__label", parent);
+    const ranges = highlightRanges(text, words);
+    if (!ranges.length) { span.textContent = text; return span; }
+    let at = 0;
+    for (const [a, b] of ranges) {
+      if (a > at) span.append(doc.createTextNode(text.slice(at, a)));
+      el("mark", "pxd-finder__hit", span, text.slice(a, b));
+      at = b;
+    }
+    if (at < text.length) span.append(doc.createTextNode(text.slice(at)));
+    return span;
+  };
+  const markEl = (parent, entry) => {
+    const m = boardMark(entry);
+    const dot = el("span", `pxd-finder__mark pxd-finder__mark--${m.kind}`, parent);
+    if (m.color) dot.style.setProperty("--pxd-finder-mark", `var(--pxd-${m.color}-line)`);
+    if (m.color) dot.classList.add("pxd-finder__mark--color");
+    return dot;
+  };
+  const boardsUnder = (node) => {
+    let n = 0;
+    const walk = (x) => { for (const k of x.children) { if (k.kind === "board") n += 1; walk(k); } };
+    walk(node);
+    return n;
+  };
+
+  function renderRecent() {
+    recentEl.replaceChildren();
+    const chips = recentChips(getRecent(), { get: (uid) => index?.get?.(uid) || null, fallback: fallbackName });
+    recentEl.hidden = chips.length === 0 || Boolean(query.trim());
+    if (recentEl.hidden) return;
+    el("span", "pxd-finder__recent-label", recentEl, "Recent");
+    const here = currentUid();
+    for (const chip of chips) {
+      const b = el("button", "pxd-finder__chip", recentEl);
+      b.type = "button";
+      b.setAttribute("data-uid", chip.uid);
+      b.setAttribute("title", chip.name);
+      if (chip.uid === here) b.classList.add("pxd-finder__chip--here");
+      markEl(b, chip.entry);
+      el("span", "pxd-finder__chip-name", b, chip.name);
+    }
+  }
+
+  function render() {
+    if (!root) return;
+    renderRecent();
+    const t = ensureTree();
+    const here = currentUid();
+    const out = finderRows(t, { query, open: folds, current: here });
+    rows = out.rows;
+    listEl.replaceChildren();
+    rowEls = new Map();
+    if (activeId && !rows.some((r) => r.node.id === activeId)) activeId = null;
+    for (const row of rows) {
+      const { node } = row;
+      const r = el("div", `pxd-finder__row pxd-finder__row--${node.kind}`, listEl);
+      r.id = `pxd-finder-${rowEls.size}`;
+      r.setAttribute("role", "treeitem");
+      r.setAttribute("data-id", node.id);
+      r.setAttribute("aria-level", String(row.depth + 1));
+      if (row.kids) r.setAttribute("aria-expanded", row.open ? "true" : "false");
+      r.style.setProperty("--pxd-finder-depth", String(row.depth));
+      const twisty = el("span", "pxd-finder__twisty", r, row.kids ? "›" : "");
+      if (row.open) twisty.classList.add("pxd-finder__twisty--open");
+      if (node.kind === "board") {
+        markEl(r, node.entry);
+        if (node.prefix) el("span", "pxd-finder__day", r, node.prefix);
+        const l = label(r, node.label, out.words);
+        if (node.dim) l.classList.add("pxd-finder__label--dim");
+        const c = countText(node.entry);
+        if (c) {
+          const cnt = el("span", "pxd-finder__count", r, c);
+          cnt.setAttribute("title", `${c} ${c === "1" ? "card" : "cards"}`);
+        }
+        if (node.uid === here) r.classList.add("pxd-finder__row--here");
+      } else {
+        label(r, node.label, out.words);
+        const n = boardsUnder(node);
+        if (n) el("span", "pxd-finder__count", r, String(n));
+      }
+      if (row.hit) r.classList.add("pxd-finder__row--hit");
+      rowEls.set(node.id, r);
+    }
+    if (out.cut) el("div", "pxd-finder__more", listEl, "More in the map…");
+    const boards = t.boardOf.size;
+    let empty = "";
+    if (!rows.length) {
+      if (query.trim()) empty = "No diagram matches";
+      else if (cold() && !boards) empty = "Loading diagrams…";
+      else empty = "No diagrams yet";
+    }
+    emptyEl.textContent = empty;
+    emptyEl.hidden = !empty;
+    if (!activeId && query.trim()) activeId = rows.find((r) => r.hit && r.node.kind === "board")?.node.id || rows.find((r) => r.hit)?.node.id || null;
+    paintActive();
+  }
+
+  function paintActive() {
+    for (const [id, r] of rowEls) {
+      const on = id === activeId;
+      r.classList.toggle("pxd-finder__row--active", on);
+      r.setAttribute("aria-selected", on ? "true" : "false");
+      if (on) input?.setAttribute("aria-activedescendant", r.id);
+    }
+    if (!activeId) input?.removeAttribute("aria-activedescendant");
+    const r = activeId ? rowEls.get(activeId) : null;
+    try { r?.scrollIntoView?.({ block: "nearest" }); } catch { /* old engines */ }
+  }
+
+  // A small read-only preview beside the flyout for a board whose thumbnail the Atlas already holds. Never reads.
+  function showPeek(node) {
+    const mini = node?.entry?.mini;
+    const r = node ? rowEls.get(node.id) : null;
+    if (!mini || mini.empty || !mini.rects?.length || !r || !peekCanvas?.getContext) { hidePeek(); return; }
+    const ctx = peekCanvas.getContext("2d");
+    if (!ctx) { hidePeek(); return; }
+    const dpr = Math.max(1, Math.min(3, Number(win?.devicePixelRatio) || 1));
+    peekCanvas.width = Math.round(PEEK_W * dpr);
+    peekCanvas.height = Math.round(PEEK_H * dpr);
+    peekCanvas.style.width = `${PEEK_W}px`;
+    peekCanvas.style.height = `${PEEK_H}px`;
+    try {
+      ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect?.(0, 0, PEEK_W, PEEK_H);
+      drawBoardPreview(ctx, mini, { x: 6, y: 6, w: PEEK_W - 12, h: PEEK_H - 12 }, previewTheme(doc, root), { titles: true, edges: true });
+    } catch { hidePeek(); return; }
+    const name = peek.querySelector?.(".pxd-finder__peek-name");
+    if (name) name.textContent = node.label;
+    const rr = r.getBoundingClientRect?.();
+    const box = root.getBoundingClientRect?.();
+    const top = rr && box ? Math.max(0, rr.top - box.top - 8) : 0;
+    peek.style.top = `${Math.round(top)}px`;
+    peek.hidden = false;
+  }
+  function hidePeek() {
+    if (peek) peek.hidden = true;
+  }
+
+  // ---------------------------------------------------------------- place, show, hide
+
+  function place() {
+    if (!anchor?.node) return;
+    let r = null;
+    try { r = anchor.node.getBoundingClientRect?.() || null; } catch { r = null; }
+    const vw = Number(win?.innerWidth) || 1024;
+    const vh = Number(win?.innerHeight) || 768;
+    root.classList.toggle("pxd-finder--below", anchor.place === "below");
+    let left;
+    let top;
+    if (anchor.place === "below") {
+      left = (r?.left ?? 0);
+      top = (r?.bottom ?? 0) + 4;
+    } else {
+      left = (r?.right ?? 0) + 4;
+      top = (r?.top ?? 0) - 3;
+    }
+    left = Math.max(MARGIN, Math.min(left, vw - 320 - MARGIN));
+    top = Math.max(MARGIN, top);
+    const maxH = Math.max(200, vh - top - MARGIN);
+    root.style.left = `${Math.round(left)}px`;
+    root.style.top = `${Math.round(top)}px`;
+    root.style.maxHeight = `${Math.round(maxH)}px`;
+  }
+
+  function show({ node = null, placement = "right" } = {}) {
+    if (destroyed) return;
+    if (!root) build();
+    anchor = { node, place: placement === "below" ? "below" : "right" };
+    cancelClose();
+    const was = open;
+    if (!was) {
+      open = true;
+      sticky = false;
+      navMode = false;
+      query = "";
+      activeId = null;
+      folds = new Map();
+      if (input) input.value = "";
+      const tone = hostTone(doc, win);
+      root.classList.toggle("pxd-tokens--dark", tone === "dark");
+      root.classList.toggle("pxd-tokens--light", tone === "light");
+      attach();
+    }
+    place();
+    root.hidden = false;
+    root.style.display = "";
+    // The fade and 4 px slide are a CSS animation, which restarts each time display leaves none (none with reduced
+    // motion); no frame or timer of our own.
+    root.classList.add("pxd-finder--open");
+    render();
+    if (!was && cold()) {
+      // Cold index: the same membership read the Atlas makes on open, in the next task; the recents show meanwhile.
+      Promise.resolve(index?.refresh?.()).catch(() => {}).then(() => {
+        loaded = true;
+        if (open) render();
+      });
+    }
+    if (!was && mayTakeFocus(doc)) {
+      restoreFocus = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
+      try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
+    }
+  }
+
+  function attach() {
+    listen(win, "keydown", onKey, true);
+    listen(win, "pointerdown", onOutside, true);
+    if (typeof index?.subscribe === "function") unsubscribe = index.subscribe(() => { if (open) render(); });
+  }
+
+  function hide({ refocus = true } = {}) {
+    if (!open) return;
+    open = false;
+    cancelClose();
+    for (const off of offs.splice(0)) { try { off(); } catch { /* gone */ } }
+    try { unsubscribe?.(); } catch { /* index gone */ }
+    unsubscribe = null;
+    hidePeek();
+    const hadFocus = root && doc.activeElement && root.contains?.(doc.activeElement);
+    root.classList.remove("pxd-finder--open");
+    root.hidden = true;
+    root.style.display = "none";
+    if (hadFocus) {
+      try { input.blur?.(); } catch { /* gone */ }
+      if (refocus && restoreFocus?.isConnected) { try { restoreFocus.focus({ preventScroll: true }); } catch { /* gone */ } }
+    }
+    restoreFocus = null;
+    anchor = null;
+  }
+
+  function cancelClose() {
+    if (closeTimer == null) return;
+    win?.clearTimeout?.(closeTimer);
+    closeTimer = null;
+  }
+  function scheduleClose() {
+    if (!open || sticky) return;
+    cancelClose();
+    closeTimer = win?.setTimeout?.(() => { closeTimer = null; if (!sticky) hide(); }, closeMs) ?? null;
+  }
+
+  // ---------------------------------------------------------------- input
+
+  const rowIndex = () => rows.findIndex((r) => r.node.id === activeId);
+  const toggle = (id, value) => {
+    const row = rows.find((r) => r.node.id === id);
+    if (!row?.kids) return false;
+    folds.set(id, value === undefined ? !row.open : value);
+    render();
+    return true;
+  };
+  const openNode = (node) => {
+    if (!node) return;
+    if (node.kind === "board") { hide({ refocus: false }); onOpen(node.uid); }
+    else toggle(node.id);
+  };
+
+  function move(delta) {
+    if (!rows.length) return;
+    const i = rowIndex();
+    const next = i < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, i + delta));
+    activeId = rows[next].node.id;
+    paintActive();
+    showPeek(rows[next].node);
+  }
+
+  // Fix R3: focus anywhere in the flyout counts, not only a key aimed at it.
+  function onKey(event) {
+    if (!open || !(root?.contains?.(event.target) || root?.contains?.(doc.activeElement))) return;
+    // Every key in the flyout is the flyout's: Roam's document listeners and the board's never see it.
+    event.stopPropagation?.();
+    // An IME candidate's Enter or Escape is the input method's: it opens or closes nothing.
+    if (event.isComposing || event.keyCode === 229) return;
+    const inField = event.target === input || doc.activeElement === input;
+    const key = event.key;
+    if (key === "Escape") { event.preventDefault?.(); hide(); return; }
+    if (!inField) return;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      event.preventDefault?.();
+      navMode = true;
+      move(key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if ((key === "ArrowRight" || key === "ArrowLeft") && (navMode || !query) && activeId) {
+      event.preventDefault?.();
+      const i = rowIndex();
+      const row = rows[i];
+      if (!row) return;
+      if (key === "ArrowRight") {
+        if (row.kids && !row.open) toggle(row.node.id, true);
+        else if (row.kids && rows[i + 1]) { activeId = rows[i + 1].node.id; paintActive(); }
+      } else if (row.kids && row.open) toggle(row.node.id, false);
+      else if (row.node.parent && rowEls.has(row.node.parent)) { activeId = row.node.parent; paintActive(); }
+      return;
+    }
+    if (key === "Enter") {
+      event.preventDefault?.();
+      const row = rows[rowIndex()] || (query.trim() ? rows.find((r) => r.node.kind === "board") : null);
+      openNode(row?.node || null);
+    }
+  }
+
+  function onOutside(event) {
+    if (!open) return;
+    const t = event.target;
+    if (root.contains?.(t) || anchor?.node?.contains?.(t)) return;
+    hide({ refocus: false });
+  }
+
+  function onClick(event) {
+    sticky = true;
+    const t = event.target;
+    if (t?.closest?.("[data-act=\"map\"]")) { hide({ refocus: false }); onOpenMap(); return; }
+    const chip = t?.closest?.(".pxd-finder__chip");
+    if (chip) { hide({ refocus: false }); onOpen(chip.getAttribute("data-uid")); return; }
+    const r = t?.closest?.(".pxd-finder__row");
+    if (r) {
+      const id = r.getAttribute("data-id");
+      const node = rows.find((x) => x.node.id === id)?.node;
+      if (t?.closest?.(".pxd-finder__twisty") && node?.kind === "board") { toggle(id); keepFocus(); return; }
+      openNode(node);
+      keepFocus();
+      return;
+    }
+    if (t === input || input?.contains?.(t)) {
+      try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
+    }
+  }
+
+  // Fix R3: after a fold or unfold (the list is rebuilt) the flyout keeps the keyboard: focus goes back to its field
+  // when it had it, or when nothing else has it (a press that still landed on the body).
+  function keepFocus() {
+    if (!open || !input) return;
+    const active = doc.activeElement;
+    if (active === input) return;
+    if (!active || active === doc.body || active === doc.documentElement || root.contains?.(active)) {
+      try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
+    }
+  }
+
+  function onOver(event) {
+    const r = event.target?.closest?.(".pxd-finder__row");
+    if (!r) {
+      // Off the rows (the search box, the recent chips, the footer): the preview goes with the row it showed.
+      const t = event.target;
+      if (!t?.closest?.(".pxd-finder__peek") && !t?.closest?.(".pxd-finder__list")) hidePeek();
+      return;
+    }
+    const id = r.getAttribute("data-id");
+    if (id === activeId && peek && !peek.hidden) return;
+    activeId = id;
+    paintActive();
+    showPeek(rows.find((x) => x.node.id === id)?.node || null);
+  }
+
+  return {
+    show,
+    hide,
+    isOpen: () => open,
+    // The entry's own pointer: back on the entry keeps the flyout, leaving it starts the close delay.
+    anchorEnter: () => cancelClose(),
+    anchorLeave: () => scheduleClose(),
+    root: () => root,
+    rows: () => rows.map((r) => ({ id: r.node.id, kind: r.node.kind, label: r.node.label, depth: r.depth, open: r.open, hit: r.hit })),
+    activeId: () => activeId,
+    destroy() {
+      if (destroyed) return;
+      hide({ refocus: false });
+      destroyed = true;
+      for (const off of rootOffs.splice(0)) { try { off(); } catch { /* gone */ } }
+      root?.remove?.();
+      root = null;
+    },
+  };
+}

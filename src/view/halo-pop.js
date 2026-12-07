@@ -2,6 +2,7 @@
 
 import { placePopover } from "../relchips.js";
 import { buckets, formatMade, headerText, refsLine } from "../model/halo.js";
+import { markFloat } from "./float-surface.js";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -69,6 +70,8 @@ export function openHaloPopover({
   const opener = prior && prior !== doc.body && prior !== doc.documentElement ? prior : null;
   const pop = doc.createElement("div");
   pop.className = "pxd-halo pxd-root";
+  // Fix R3: a floating surface on the body: a board behind it leaves its keys.
+  markFloat(pop);
   if (darkDoc(doc)) pop.classList.add("pxd-root--dark");
   pop.style.position = "fixed";
   pop.style.width = "320px";

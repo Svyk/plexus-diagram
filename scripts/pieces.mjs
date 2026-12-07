@@ -82,6 +82,7 @@ export const PIECES = {
   ],
   "tools": [
     "src/view/panel.js",
+    "src/view/board-chooser.js",
     "src/view/shortcut-sheet.js",
     "src/view/view-dialog.js",
     "src/view/contexts-drawer.js",
@@ -95,6 +96,7 @@ export const PIECES = {
     "src/model/convert-all.js",
     "src/model/convert-run.js",
     "src/view/atlas-view.js",
+    "src/view/board-finder.js",
     "src/view/convert-dialog.js"
   ]
 };

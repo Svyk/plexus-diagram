@@ -843,6 +843,14 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     touchAll() {
       membershipStale = true;
     },
+    // Fix R3 (live L1, N5): a board renamed from its crumb, or the Undo of that rename. Only that entry's title
+    // changes, at once, so the finder and the Atlas drop the old name without a read.
+    applyTitle(uid, title) {
+      const e = byUid.get(uid);
+      if (!e || typeof title !== "string" || e.title === title) return;
+      replaceEntry(uid, { title });
+      emit({ membership: true, minis: [] });
+    },
     // Patch one entry after a move or its Undo. `patch` carries parentUid and order and, when the caller knows them,
     // pageUid, pageTitle, ancestors and orderPath (Undo passes the exact fields it saved). What is missing is derived
     // from the new parent. The moved board and every board inside it get new ancestors, page, day, parent and root.

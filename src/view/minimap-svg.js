@@ -24,7 +24,8 @@ function strokeRect(doc, attrs) {
   return node;
 }
 
-export function minimapSvg(doc, { v, items = [], size = 96 } = {}) {
+// pad (world units) widens the viewBox on every side, so the frame's own stroke is not cut at the edge.
+export function minimapSvg(doc, { v, items = [], size = 96, pad = 0 } = {}) {
   const frame = rectOf(v);
   const svg = doc.createElementNS(NS, "svg");
   svg.setAttribute("class", "pxd-view-map");
@@ -32,7 +33,8 @@ export function minimapSvg(doc, { v, items = [], size = 96 } = {}) {
   svg.setAttribute("height", String(size));
   svg.setAttribute("aria-hidden", "true");
   if (frame && frame.w > 0 && frame.h > 0) {
-    svg.setAttribute("viewBox", `${frame.x} ${frame.y} ${frame.w} ${frame.h}`);
+    const p = Number(pad) > 0 ? Number(pad) : 0;
+    svg.setAttribute("viewBox", `${frame.x - p} ${frame.y - p} ${frame.w + 2 * p} ${frame.h + 2 * p}`);
     svg.append(strokeRect(doc, { x: frame.x, y: frame.y, width: frame.w, height: frame.h }));
   }
   for (const item of items) {

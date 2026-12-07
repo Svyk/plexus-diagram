@@ -17,7 +17,27 @@ import { notedSpeedFlags } from "../settings.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PAIR_OFFSET = 18;
-const LABEL_HIDE_ZOOM = 0.3;
+export const LABEL_HIDE_ZOOM = 0.3;
+// E4: the in-place label editor keeps its on-screen text between these sizes at any zoom (counter-scaled).
+export const LABEL_EDIT_MIN_PX = 12;
+export const LABEL_EDIT_MAX_PX = 20;
+const LABEL_FONT_PX = 11;
+const LABEL_SETTLE_MS = 180;
+
+// E4: how a double-click on an arrow or its label edits it. "inline": the pill on the arrow. "popover": the label and
+// why popover, kept when the why-prompt setting is on (the why note needs it), when labels are hidden at this zoom,
+// and for anything the inline editor cannot hold (a graph link, a missing edge).
+export function labelEditChoice({ whyPrompt = false, zoom = 1, hasEdge = true } = {}) {
+  if (whyPrompt || !hasEdge) return "popover";
+  return Number(zoom) >= LABEL_HIDE_ZOOM ? "inline" : "popover";
+}
+
+// E4: the editor's world font size so its screen size stays in [LABEL_EDIT_MIN_PX, LABEL_EDIT_MAX_PX].
+export function labelEditScale(zoom) {
+  const z = Number(zoom) > 0 ? Number(zoom) : 1;
+  const screen = Math.min(LABEL_EDIT_MAX_PX, Math.max(LABEL_EDIT_MIN_PX, LABEL_FONT_PX * z));
+  return { k: screen / (LABEL_FONT_PX * z), inv: 1 / z };
+}
 const now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
 
 // Liang-Barsky clip of the segment (x1,y1)-(x2,y2) against rect r.
@@ -59,6 +79,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   let searchEdges = null;
   let zoomCache = 1;
   let editingLabel = null;
+  // The 180 ms settle eases still pending after an edit ended: cancelled on dispose.
+  const settleTimers = new Set();
   let hoverUid = null;
   const measures = new Map(); // BA-3: edge uid → { from?, to? } row measurements, only for edges with block ends
   const listeners = [];
@@ -686,7 +708,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     else rec.g.style.removeProperty("--pxd-line");
     const wasClear = Boolean(rec.ends) && rec.label.classList.contains("pxd-label--clear");
     const words = shownEdgeLabel(edge.label, [fromHome, toHome]);
-    rec.label.className = `pxd-label${named ? ` pxd-c-${edge.color}` : ""}${words || edge.why ? "" : " pxd-label--empty"}${edge.why ? " pxd-label--why" : ""}${selected ? " pxd-label--selected" : ""}${dim ? " pxd-label--dim" : ""}`;
+    const editingHere = editingLabel?.uid === edge.uid;
+    rec.label.className = `pxd-label${named ? ` pxd-c-${edge.color}` : ""}${words || edge.why || editingHere ? "" : " pxd-label--empty"}${edge.why ? " pxd-label--why" : ""}${selected ? " pxd-label--selected" : ""}${dim ? " pxd-label--dim" : ""}${editingHere ? " pxd-label--editing" : ""}`;
     rec.label.title = edge.why ? whyTip(edge.why) : "";
     if (wasClear) rec.label.classList.add("pxd-label--clear");
     rec.label.style.color = hex || "";
@@ -870,6 +893,9 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     parkDue.delete(uid);
     const rec = edgeEls.get(uid);
     if (!rec) return;
+    // The arrow went (remote sync, Undo, a delete) while its label was being edited: end the edit first, or its
+    // window listeners stay and no other label could be edited. Removing a focused node fires no blur.
+    if (editingLabel?.uid === uid) { try { editingLabel.finish?.(false); } catch { /* gone */ } }
     rec.g.remove();
     rec.label.remove();
     for (const end of ["from", "to"]) dropInner(rec, end);
@@ -1037,6 +1063,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       syncLinks();
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
+    editAtZoom(zoom);
   });
 
   // C3 (UX4, speed flag zoomHeads): a settle at a new zoom step changes only what the zoom sizes: arrow and link heads,
@@ -1074,6 +1101,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, linkHeadSz));
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
+    editAtZoom(zoom);
     return again;
   });
 
@@ -1405,42 +1433,124 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     }
   };
 
-  // Inline label editing on the pill (contenteditable). Commit on Enter / blur, cancel on Esc.
-  const editLabel = (uid) => {
+  // E4: inline label editing on the pill (contenteditable). The pill takes the arrow's own colour as its border, grows
+  // with the text, and is counter-scaled so its screen text stays readable at any zoom. Enter and blur commit, Escape
+  // restores. Keys are taken in the window capture phase while focus is in the pill, so none reaches Roam.
+  // opts.text: the stored label (markup and all; the pill shows a plain, clipped form). opts.onCommit(next): the save
+  // (defaults to onLabelCommit).
+  // Fix R3 (live L1): the camera's zoom while a pill is open. zoomCache only follows edge passes and head resizes, so it
+  // could lag the camera (a 2.99 zoom painted with 0.69: 52 px text on screen).
+  let editZoom = null;
+  const paintEditScale = () => {
+    const el = editingLabel ? edgeEls.get(editingLabel.uid)?.label : null;
+    if (!el) return;
+    const { k, inv } = labelEditScale(editZoom ?? zoomCache);
+    el.style.setProperty("--pxd-edit-k", String(Math.round(k * 1000) / 1000));
+    el.style.setProperty("--pxd-edit-inv", String(Math.round(inv * 1000) / 1000));
+  };
+  // Labels hide below LABEL_HIDE_ZOOM: an edit still open there is committed (as a blur would), never left in a hidden
+  // layer holding the keys.
+  const editAtZoom = (zoom) => {
+    if (!editingLabel) return;
+    if (Number(zoom) > 0) editZoom = Number(zoom);
+    if (Number(zoom) < LABEL_HIDE_ZOOM) { try { editingLabel.finish?.(true); } catch { /* gone */ } return; }
+    paintEditScale();
+  };
+  const editLabel = (uid, opts = {}) => {
     const rec = edgeEls.get(uid);
     if (!rec || editingLabel) return false;
     const el = rec.label;
-    const previous = el.textContent || "";
+    const shown = el.textContent || "";
+    const previous = typeof opts.text === "string" ? opts.text : shown;
+    const commitTo = typeof opts.onCommit === "function" ? opts.onCommit : (next) => onLabelCommit?.(uid, next);
+    const win = el.ownerDocument?.defaultView || doc?.defaultView || null;
     editingLabel = { uid, previous };
-    el.classList.remove("pxd-label--empty");
+    editZoom = Number(opts.zoom) > 0 ? Number(opts.zoom) : null;
+    const line = rec.g?.style?.getPropertyValue?.("--pxd-line") || "";
+    const named = /(?:^|\s)pxd-c-([\w-]+)/.exec(String(el.className || ""))?.[1];
+    el.style.setProperty("--pxd-edit-line", line || (named ? `var(--pxd-${named}-line, var(--pxd-accent))` : "var(--pxd-edge, var(--pxd-border-strong))"));
+    paintEditScale();
+    el.classList.remove("pxd-label--empty", "pxd-label--settle");
     el.classList.add("pxd-label--editing");
+    el.setAttribute("data-placeholder", "Label");
+    el.textContent = previous;
     el.contentEditable = "true";
     el.setAttribute("contenteditable", "true");
+    el.setAttribute("role", "textbox");
+    el.setAttribute("aria-label", "Arrow label");
     el.spellcheck = false;
     const finish = (commit) => {
       if (!editingLabel || editingLabel.uid !== uid) return;
-      editingLabel = null;
+      editingLabel = null; editZoom = null;
       el.contentEditable = "false";
       el.removeAttribute("contenteditable");
+      el.removeAttribute("role");
+      el.removeAttribute("aria-label");
       el.classList.remove("pxd-label--editing");
-      el.removeEventListener("keydown", onKey);
+      el.style.removeProperty("--pxd-edit-k");
+      el.style.removeProperty("--pxd-edit-inv");
+      el.style.removeProperty("--pxd-edit-line");
+      win?.removeEventListener("keydown", onKey, true);
+      win?.removeEventListener("keyup", onKeyQuiet, true);
+      win?.removeEventListener("keypress", onKeyQuiet, true);
       el.removeEventListener("blur", onBlur);
       el.removeEventListener("pointerdown", stop);
-      const next = String(el.textContent || "").trim();
-      if (commit && next !== previous) onLabelCommit?.(uid, next);
-      else el.textContent = previous;
+      el.removeEventListener("dblclick", stop);
+      el.removeEventListener("paste", onPaste);
+      const next = String(el.textContent || "").replace(/\s+/g, " ").trim();
+      const changed = commit && next !== previous.trim();
+      el.textContent = changed ? next : shown;
+      if (changed) commitTo(next);
       if (!el.textContent && !el.classList.contains("pxd-label--why")) el.classList.add("pxd-label--empty");
+      else {
+        // The pill settles back into the label with a short ease (CSS; none under reduced motion).
+        el.classList.add("pxd-label--settle");
+        const entry = { win, timer: null };
+        entry.timer = win?.setTimeout?.(() => { settleTimers.delete(entry); el.classList.remove("pxd-label--settle"); }, LABEL_SETTLE_MS) ?? null;
+        if (entry.timer == null) el.classList.remove("pxd-label--settle");
+        else settleTimers.add(entry);
+      }
     };
+    const inside = (event) => event.target === el || Boolean(el.contains?.(event.target));
     const onKey = (event) => {
-      if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
-      else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
-      else event.stopPropagation();
+      if (!inside(event)) return;
+      event.stopPropagation();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); finish(true); }
+      else if (event.key === "Enter") event.preventDefault();
+      else if (event.key === "Escape") { event.preventDefault(); finish(false); }
+      else if ((event.key === "Backspace" || event.key === "Delete") && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+        && !String(el.textContent || "").trim()) {
+        // As in the why popover: Backspace or Delete in an empty label deletes the arrow. The board's own key
+        // handler may have deleted it already (it runs first and prevents the default): then only end the edit.
+        const handled = event.defaultPrevented;
+        if (handled || typeof opts.onDeleteEmpty === "function") {
+          event.preventDefault();
+          finish(false);
+          if (!handled) opts.onDeleteEmpty();
+        }
+      }
     };
+    const onKeyQuiet = (event) => { if (inside(event)) event.stopPropagation(); };
     const onBlur = () => finish(true);
     const stop = (event) => event.stopPropagation();
-    el.addEventListener("keydown", onKey);
+    // A paste is plain text: no markup lands in the pill.
+    const onPaste = (event) => {
+      const text = event.clipboardData?.getData?.("text/plain");
+      if (typeof text !== "string") return;
+      event.preventDefault();
+      const d = el.ownerDocument;
+      const plain = text.replace(/\s+/g, " ");
+      if (!(d?.execCommand?.("insertText", false, plain))) el.textContent = `${el.textContent || ""}${plain}`;
+    };
+    win?.addEventListener("keydown", onKey, true);
+    win?.addEventListener("keyup", onKeyQuiet, true);
+    win?.addEventListener("keypress", onKeyQuiet, true);
     el.addEventListener("blur", onBlur);
     el.addEventListener("pointerdown", stop);
+    el.addEventListener("dblclick", stop);
+    el.addEventListener("paste", onPaste);
+    editingLabel.finish = finish;
     try { el.focus({ preventScroll: true }); } catch { el.focus?.(); }
     // Start with the whole text selected so typing replaces it (Heptabase/Roam rename behavior).
     try { const d = el.ownerDocument; const r = d.createRange(); r.selectNodeContents(el); const s = d.getSelection(); s.removeAllRanges(); s.addRange(r); } catch { /* no selection API */ }
@@ -1505,7 +1615,10 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     focusSet = null;
     searchEdges = null;
     listeners.splice(0).forEach((off) => off());
-    editingLabel = null;
+    try { editingLabel?.finish?.(false); } catch { /* disposed */ }
+    editingLabel = null; editZoom = null;
+    for (const entry of settleTimers) { try { entry.win?.clearTimeout?.(entry.timer); } catch { /* gone */ } }
+    settleTimers.clear();
   };
 
   // One background slice of the deferred parks: the ones still far are parked, a near one is left to the next pass.
@@ -1576,6 +1689,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       for (const uid of uids || []) laneHidden.add(uid);
     },
     isEditingLabel: () => Boolean(editingLabel),
+    // Fix R3: the board view's camera zoom while a pill is open: re-scales it, and commits it below the label zoom.
+    labelZoom: (zoom) => editAtZoom(zoom),
     geometryOf,
     linkGeometryOf,
     labelRect,

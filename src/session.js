@@ -59,6 +59,7 @@ import {
   normalizeEdge,
   normalizeItemLayout,
   parseEdgeLabel,
+  relabelEdgeString,
   plainKeys,
   readPlexus,
   semanticRef,
@@ -101,7 +102,7 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "landmark", "glyph", "size"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "landmark", "glyph", "size"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
@@ -2459,12 +2460,23 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { remember, track, custom, wrap };
   }
 
+  // E3: a new note, block or text card (not a sticky) is marked automatic in the write that creates it, so its height
+  // follows its text both ways. A card created with a mark (a copy of a fixed card) keeps it. Containers stay bare.
+  function markAutoHeight(plexus, string) {
+    if (!plexus || typeof plexus !== "object" || Object.prototype.hasOwnProperty.call(plexus, "fixedH")) return plexus;
+    const type = plexus.type ?? "card";
+    const auto = type === "text" ? plexus.look !== "sticky"
+      : type === "card" && ["note", "block"].includes(classifyString(string).kind);
+    return auto ? { ...plexus, fixedH: false } : plexus;
+  }
+
   function txn(fn, custom = null) {
     layoutArmed = false;
     if (!board || destroyed || gone) return Promise.resolve(undefined);
     const ops = [];
     const t = {
       create({ parent, uid: id, string = "", plexus, open, order }) {
+        plexus = markAutoHeight(plexus, string);
         const newUid = id ?? host.generateUid();
         const ord = order ?? insertOrder(parent);
         const node = { [UID]: newUid, [STR]: string, [ORD]: 0, [KIDS]: [] };
@@ -2549,6 +2561,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   const isLoneImageItem = (item) => Boolean(
     item && item.type === "card"
     && (item.kind === "image" || (item.kind === "block" && !item.kids && isLoneImageString(item.string, readBlock)))
+  );
+
+  // E3: the cards whose height follows their text (grow and shrink on edit exit) unless a hand-set height fixes it.
+  // Stickies keep their own size rules and never carry the mark.
+  const autoHeightItem = (item) => Boolean(
+    item && !item.tableUid && !isLoneImageItem(item)
+    && ((item.type === "text" && item.look !== "sticky") || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
   );
 
   const clampSize = (type, w, h, item = null) => ({
@@ -2755,12 +2774,23 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // rebased so their world positions stay put (this overwrites their earlier write in the same txn).
   // PXD-23: whatever a grown section would come over moves out of the way as a whole unit (sectionFitClearPlan),
   // written in this same txn, so the growth and the pushes are one undo step.
-  function applyFit(t, touched, { skip } = {}) {
-    if (!flag("auto-fit-sections", true)) return;
-    const list = [...(touched ?? [])];
+  // E1: `grew` (uid -> frame before) marks cards that grew; they push the siblings they now cover, same txn.
+  // With "Auto-fit sections" off, sections never fit, but a grown root card still pushes what it now covers (E1).
+  function applyFit(t, touched, { skip, grew } = {}) {
+    const fitSections = flag("auto-fit-sections", true);
+    let rootGrew = null;
+    if (!fitSections) {
+      rootGrew = new Map([...(grew ?? new Map())].filter(([id]) => board.items.get(id)?.parentUid === uid));
+      if (!rootGrew.size) return;
+    }
+    const list = fitSections ? [...(touched ?? [])] : [...rootGrew.keys()];
     if (!list.length) return;
     t.sync();
-    const plan = sectionFitClearPlan(board, rects, list, skip ? { skip: new Set(skip) } : {});
+    const opts = {};
+    if (skip) opts.skip = new Set(skip);
+    if (!fitSections) { opts.grownCards = rootGrew; opts.fitSections = false; }
+    else if (grew?.size) opts.grownCards = grew;
+    const plan = sectionFitClearPlan(board, rects, list, opts);
     if (!plan.grown.length && !plan.moved.length) return;
     const finalWorld = new Map(rects);
     for (const [id, r] of plan.world) finalWorld.set(id, r);
@@ -3451,6 +3481,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const cur = board.items.get(r.uid);
         if (cur && Number.isFinite(r.w) && Math.round(r.w) !== Math.round(cur.w)) userResized.add(r.uid);
       }
+      // E3: a height set by hand stays. The card no longer follows its text on edit exit until "Fit height" clears it.
+      const fixes = (item, size) => autoHeightItem(item) && Math.round(size.h) !== Math.round(item.h);
       const { track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -3468,6 +3500,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             y: round1(r.y - parentRect.y),
             w: round1(size.w),
             h: round1(size.h),
+            ...(fixes(item, size) ? { fixedH: true } : {}),
           }));
           if (item.type === "section") changedSections.push(r.uid);
         }
@@ -4030,6 +4063,25 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const next = setBoardTitle(cur, title);
         if (next !== cur) t.string(id, next);
       });
+    },
+
+    // N5: rename the open board from its crumb. Only the title part of its own block string changes (setBoardTitle);
+    // one write, one undo step. Resolves true when it wrote.
+    renameCurrentBoard(title) {
+      const clean = String(title ?? "").replace(/\s+/g, " ").trim();
+      if (!clean) return Promise.resolve(false);
+      let wrote = null;
+      return txn((t) => {
+        const cur = raw?.[STR];
+        if (typeof cur !== "string") return false;
+        const next = setBoardTitle(cur, clean);
+        if (next === cur) return false;
+        t.string(uid, next);
+        wrote = next;
+        return true;
+      // A failed write still resolves the transaction (handleFailure reloads the board from Roam): the name only
+      // counts as changed when the block holds what was written.
+      }).then((ok) => ok === true && wrote !== null && raw?.[STR] === wrote);
     },
 
     addRefCards(list) {
@@ -4686,15 +4738,28 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
-    growToFit(id, contentHeight) {
+    // Edit exit: the card follows its text. It grows (pushing what it now covers, E1) and, with shrink (E3), also
+    // shrinks to fit; neighbours are never pulled back. A fixed-height card (E3) is left as it is. One undo step.
+    growToFit(id, contentHeight, { shrink = false } = {}) {
+      const { custom, wrap } = dragUndo();
       return txn((t) => {
+        wrap(t); // a growth whose pushes and section rebases pass the native chunk size stays one undo step
         const item = board.items.get(id);
-        if (!item || item.type === "section") return;
+        if (!item || item.type === "section" || item.fixedH || !Number.isFinite(contentHeight)) return;
         const target = Math.min(900, Math.ceil(contentHeight));
-        if (!(target > item.h)) return;
-        t.props(id, itemPlexus(id, { h: target }));
+        if (target > item.h) {
+          const before = rects.get(id) ? { ...rects.get(id) } : null;
+          t.props(id, itemPlexus(id, { h: target }));
+          applyFit(t, [id], before ? { grew: new Map([[id, before]]) } : {});
+          return;
+        }
+        // E3: only a card marked automatic shrinks. No mark (a card from before E3) grows but never shrinks.
+        if (!shrink || !autoHeightItem(item) || item.pinned || item.fixedH !== false) return;
+        const low = Math.max(MIN_SIZES[item.type]?.h ?? 1, target);
+        if (!(low < item.h - 1)) return;
+        t.props(id, itemPlexus(id, { h: low }));
         applyFit(t, [id]);
-      });
+      }, custom);
     },
 
     fitSection(id, { shrink = true } = {}) {
@@ -4989,8 +5054,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const d = sectionFloor(id, defaultSizeFor(item));
           const w = round1(d.w);
           const h = round1(d.h);
-          if (item.w === w && item.h === h) continue;
-          t.props(id, itemPlexus(id, { w, h }));
+          // E3: Reset size hands a card's height back to its text (marked automatic). Stickies never carry the mark.
+          const mark = autoHeightItem(item);
+          if (item.w === w && item.h === h && (!mark || item.fixedH === false)) continue;
+          t.props(id, itemPlexus(id, mark ? { w, h, fixedH: false } : { w, h }));
           changed.push(id);
         }
         applyFit(t, changed);
@@ -5011,8 +5078,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           : []);
       if (!entries.length) return Promise.resolve(0);
       for (const entry of entries) if (entry?.uid) autoSizePending.delete(entry.uid);
+      const { custom, wrap } = dragUndo();
       return txn((t) => {
+        wrap(t); // many cards and their pushes stay one undo step past the native chunk size
         const changed = [];
+        const grew = new Map();
         for (const entry of entries) {
           const id = entry?.uid;
           const h = entry?.h;
@@ -5023,15 +5093,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const hasW = Number.isFinite(w);
           const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
           const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
-          if (targetH === item.h && (!hasW || targetW === item.w)) continue;
+          // E3: "Fit height" hands the height back to the text (marked automatic). Stickies never carry the mark.
+          const mark = autoHeightItem(item);
+          if (targetH === item.h && (!hasW || targetW === item.w) && (!mark || item.fixedH === false)) continue;
           const needsW = !Number.isFinite(rawPlexus(id)?.w) && autoFittedSizes.has(id);
           const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH } : { h: targetH };
+          if (mark) patch.fixedH = false;
+          if (targetH > item.h || (hasW && targetW > item.w)) grew.set(id, { ...rects.get(id) });
           t.props(id, itemPlexus(id, patch));
           changed.push(id);
         }
-        if (changed.length) applyFit(t, changed);
+        if (changed.length) applyFit(t, changed, { grew });
         return changed.length;
-      });
+      }, custom);
     },
 
     addDailyCards(dates, { x = 0, y = 0 } = {}) {
@@ -5116,7 +5190,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             rawInsert(parent, snap, order);
           }
           t.move(blockUid, parent, order);
-          t.props(blockUid, serializeItemLayout(layout));
+          // Fix R3: the moved block is a new card here: it takes the auto-height mark as a created one does.
+          t.props(blockUid, markAutoHeight(serializeItemLayout(layout), known ? string : snap[STR]));
           cardUid = blockUid;
         } else {
           const string = `((${blockUid}))`;
@@ -5209,7 +5284,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!edge) return;
         const plan = whyPlan({ label, why, prevLabel: edge.label || "", prevWhy: edge.why || "" });
         for (const step of plan) {
-          if (step.op === "label") t.string(id, edgeStringFor(edge.from, edge.to, edge.dir, step.label, edge.fromBlock, edge.toBlock));
+          // Fix R4 (live L2): only the label changes; both ends stay exactly as stored.
+          if (step.op === "label") t.string(id, relabelEdgeString(edge.string, step.label) ?? edgeStringFor(edge.from, edge.to, edge.dir, step.label, edge.fromBlock, edge.toBlock));
           else if (step.op === "why") {
             if (edge.whyUid) t.string(edge.whyUid, step.text);
             else t.create({ parent: id, order: "first", string: step.text });
@@ -5348,7 +5424,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const merged = normalizeEdge(next);
         const blocksChanged = (merged.fromBlock ?? "") !== (edge.fromBlock ?? "") || (merged.toBlock ?? "") !== (edge.toBlock ?? "");
         if (rest.dir !== undefined && rest.dir !== edge.dir || label !== undefined && label !== edge.label || blocksChanged || nextFrom !== edge.from || nextTo !== edge.to) {
-          t.string(id, edgeStringFor(nextFrom, nextTo, dir, nextLabel, merged.fromBlock, merged.toBlock));
+          // Fix R4 (live L2): a label-only change keeps both stored ends byte for byte.
+          const endsKept = !blocksChanged && nextFrom === edge.from && nextTo === edge.to && dir === edge.dir;
+          const kept = endsKept ? relabelEdgeString(edge.string, nextLabel) : null;
+          t.string(id, kept ?? edgeStringFor(nextFrom, nextTo, dir, nextLabel, merged.fromBlock, merged.toBlock));
         }
       });
     },

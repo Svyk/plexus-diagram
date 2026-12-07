@@ -11,6 +11,7 @@ import { copiedPartPlan, gestureSource, readWithSource, writeWithSource, COPY_ME
 import { bboxToPagePercent, bboxToPageRect } from "./parse-overlay.js";
 import { askAiIcon } from "./ask-icon.js";
 import { floatingDark } from "./theme-follow.js";
+import { markFloat } from "./float-surface.js";
 
 const HIDE_MS = 220;
 const SYNC_RETRIES = 40;
@@ -428,10 +429,12 @@ export function createPageChips({
     const items = [...(copyMenuEl.querySelectorAll?.(".pxd-copy-menu__item") || [])];
     if (!items.length) return;
     const at = items.indexOf(doc.activeElement);
-    if (at < 0 && !copyMenuEl.contains?.(doc.activeElement)) return;
     event.preventDefault?.();
     event.stopPropagation?.();
-    const next = items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+    // Fix R4: focus still on the ▾ button: the arrows enter the menu at its first or last item.
+    const next = at < 0
+      ? items[event.key === "ArrowDown" ? 0 : items.length - 1]
+      : items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
     try { next.focus?.(); } catch { /* gone */ }
   };
   const closeCopyMenu = () => {
@@ -463,6 +466,9 @@ export function createPageChips({
     menu.className = floatingDark(doc, anchor) ? "pxd-copy-menu pxd-copy-menu--dark" : "pxd-copy-menu";
     menu.setAttribute("role", "menu");
     menu.setAttribute("data-block", block.id);
+    // Fix R4: while it is open the menu has the keys (a board behind it neither nudges nor deletes the card); its own
+    // window-capture handler takes the arrows and Escape.
+    markFloat(menu, { modal: true });
     for (const item of COPY_MENU) {
       const entry = button("pxd-copy-menu__item", item.keys ? `${item.label}  ${item.keys}` : item.label);
       entry.setAttribute("role", "menuitem");

@@ -19,7 +19,8 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 export const TIP_TEXT = {
   // ---- board bar
   crumb: e(null, "Go back up to this board."),
-  "crumb.current": e(null, "The board you are looking at."),
+  "crumb.current": e(null, "The board you are looking at.", null, "Double-click to rename it."),
+  "crumb.rename": e("Rename board", "Rename the board you are looking at. Enter keeps the name, Esc puts the old one back."),
   "crumb.more": e("Hidden boards", "Show the boards between the first and the last crumb."),
   "toolbar.diagrams": e("All diagrams", "Open the map of every diagram in the graph, centred on this board. Click again or press Esc to come back."),
   "toolbar.add": e("Add", "Open the panel to search the graph and drag pages, blocks and today's notes onto the board."),
@@ -208,6 +209,7 @@ export const TIP_TEXT = {
 
   // ---- the board itself
   minimap: e("Minimap", "The whole board at a glance. Click or drag to move the view."),
+  "grip.fixed": e("Fixed height · double-click to fit", "You set this card's height by hand, so it keeps it when its text changes. Its text scrolls inside."),
   kids: e("Children", "This block has children. Click to show them as an outline inside the card; hover to peek."),
   "kids:on": e("Children", "The children are shown. Click to hide them again."),
   "edge.bend": e("Arrow end on a block", "This arrow ends on one block of the page card, not the whole page."),

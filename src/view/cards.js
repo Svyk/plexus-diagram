@@ -33,6 +33,7 @@ import { regionRefModel } from "../model/region-card.js";
 import { imageRegionRows, regionBadge } from "../model/region-menu.js";
 import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
+import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
@@ -45,7 +46,7 @@ import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
 import { mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
 import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from "./table-cells.js";
-import { blockUidFromNode } from "./editor-keys.js";
+import { blockUidFromNode, isComposingKey } from "./editor-keys.js";
 import { quietTextarea } from "./quiet-textarea.js";
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
@@ -58,6 +59,11 @@ const LRU_CAP = 80;
 // E3-3 (perf2, speed flag quietBodies): card bodies whose last mount (Roam render included) took this long or more, by
 // uid, for the session. Such a body mounts again only in a quiet background slice, never inside a pan's content pass.
 const SLOW_BODY_MS = 50;
+// Fix R3: after an edit exit blurs Roam's textarea, how long Plexus waits (ms per check) for Roam's own save before
+// it writes the typed text itself.
+export const FLUSH_RECHECK_MS = Object.freeze([0, 30, 90, 200]);
+// Fix R4: how long opening the same card again waits for that pending text to land (a paced write queue can be slow).
+const FLUSH_LAND_CAP_MS = 1500;
 const slowBodies = new Map();
 const noteBodyMs = (uid, ms) => {
   if (ms >= SLOW_BODY_MS) {
@@ -1046,6 +1052,8 @@ export function createItemRenderer({
     return key;
   };
   const shells = new Map(); // uid → rec
+  const gliding = new Set(); // E1: shells easing to a pushed position
+  const heightEasing = new Set(); // E3: shells easing to a fitted height
   const mounted = new Map(); // uid → lastWanted (LRU order = insertion order)
   // ED-2: per-item board renders, on the same object as window.__plexusDiagram.stats.
   const noteRender = (uid) => {
@@ -2186,7 +2194,14 @@ export function createItemRenderer({
     else if (isSticky(item)) cls.push("pxd-item--sticky");
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
     if (rec.selected) cls.push(item.type === "section" ? "pxd-section--selected" : "pxd-item--selected");
+    if (rec.solo && item.type !== "section") cls.push(SOLO_CLASS);
+    const loneImage = item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids));
+    // E2: a tap on this card's text can edit it (the text cursor and cardTextHit both key on the class).
+    if (tapEditItem(item) && !loneImage) cls.push(TAP_EDIT_CLASS);
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
+    if (gliding.has(item.uid)) cls.push("pxd-item--glide");
+    if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
+    if (item.type !== "section" && item.fixedH === true && !isSticky(item)) cls.push("pxd-item--fixedh");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -2227,7 +2242,7 @@ export function createItemRenderer({
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
-      if (item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids))) cls.push("pxd-item--lone-image");
+      if (loneImage) cls.push("pxd-item--lone-image");
       if (item.look === "block") cls.push("pxd-card--block");
       const task = isTaskCard(item) ? taskMeta(item.string, item.content) : null;
       applyStatusVars(node, task?.status || "");
@@ -2245,6 +2260,14 @@ export function createItemRenderer({
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
     else node.removeAttribute("data-pxd-hover");
     if (item.type !== "section") paintMoved(node, item.uid);
+    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item);
+    if (fixedTip || rec.fixedTip) {
+      // E3: the bottom grip says the height is fixed and how to hand it back to the text (never on a sticky).
+      const grip = node.querySelector?.(".pxd-grip--bottom");
+      if (grip && fixedTip) grip.setAttribute("data-tip", "grip.fixed");
+      else grip?.removeAttribute?.("data-tip");
+      rec.fixedTip = fixedTip;
+    }
     {
       const dueShort = item.type === "card" && cls.includes("pxd-item--task") ? taskMeta(item.string, item.content)?.due?.short : "";
       // The map tier prints it after the header text, and a pseudo element reads its own element's attribute.
@@ -2399,6 +2422,8 @@ export function createItemRenderer({
     // Editing pins height !important so height:auto cannot grow the card. A resize rewrites that pin.
     if (editing?.uid === rec.uid && rec.el.classList?.contains("pxd-item--editing") && rec.el.style?.height && rec.el.style.setProperty) {
       rec.el.style.setProperty("height", rec.el.style.height, "important");
+      // E3: the entry lock (min-height) follows a resize too, or a grip drag could not make the card shorter while editing.
+      if (rec.el.style.minHeight) rec.el.style.minHeight = `${nextH}px`;
     }
     if (rec.shapeName) syncShape(rec, { type: "text", shape: rec.shapeName, w: rect.w, h: rect.h }, rect);
   };
@@ -3992,6 +4017,7 @@ export function createItemRenderer({
       };
       input.addEventListener("keydown", (event) => {
         event.stopPropagation();
+        if (isComposingKey(event)) return;
         if (event.key === "Enter") { event.preventDefault(); commit(); input.blur?.(); }
         else if (event.key === "Escape") { event.preventDefault(); input.value = ""; input.blur?.(); }
       });
@@ -7021,7 +7047,9 @@ export function createItemRenderer({
       closePeek();
       refreshRegionLayers();
     }
-    if (editing?.editor) scaleCardEditor(editing.editor, zoomCache, editing.rest);
+    // Fix L3 D-L3-3: at zoom 1 the counter-scale takes the textarea's height off, and a settle (a grip drag's too) sets
+    // the zoom again: a three-line note was left one row high. Fit it to its text again, as enterEdit does.
+    if (editing?.editor && scaleCardEditor(editing.editor, zoomCache, editing.rest) === false && !editing.editor.classList?.contains("pxd-page-edit")) fitEditorText(editing.editor);
     if (zoomCache !== prevZoom) for (const rec of shells.values()) if (rec.stickyLive && rec.editor && rec.editor !== editing?.editor) applyEditorCounterScale(rec.editor, zoomCache);
   };
 
@@ -7558,9 +7586,11 @@ export function createItemRenderer({
     if (heavies.length === 1) openEmbed(heavies[0], { implicit: true });
   };
 
-  const setSelection = (uids) => {
+  const setSelection = (uids, { solo = false } = {}) => {
     const list = Array.isArray(uids) ? uids : [];
     const set = new Set(list);
+    // E2: only the one selected card is marked solo, so a selection change restyles one or two shells, not the board.
+    const soloUid = solo && list.length === 1 ? list[0] : null;
     // C2: at the canvas tier the selected card is a real shell (it moves, resizes and edits like one).
     if (canvasCards() && list.length && !shells.has(list[list.length - 1])) ensureShell(list[list.length - 1]);
     let primary = null;
@@ -7574,6 +7604,11 @@ export function createItemRenderer({
       if (Boolean(rec.selected) !== on) {
         rec.selected = on;
         rec.el.classList.toggle(rec.type === "section" ? "pxd-section--selected" : "pxd-item--selected", on);
+      }
+      const isSolo = uid === soloUid && rec.type !== "section";
+      if (Boolean(rec.solo) !== isSolo) {
+        rec.solo = isSolo;
+        rec.el.classList.toggle(SOLO_CLASS, isSolo);
       }
       const tab = uid === primary ? 0 : -1;
       if (rec.tabStop !== tab) {
@@ -8020,6 +8055,7 @@ export function createItemRenderer({
       }
     };
     onKey = (event) => {
+      if (isComposingKey(event)) return;
       if (event.key === "Escape") {
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -8097,6 +8133,20 @@ export function createItemRenderer({
       }
     }
     if (editing) await exitEdit();
+    // Fix R4: an earlier exit of this card whose typed text still waits for Roam's own save writes it now, before the
+    // editor renders the block: the editor shows that text, and no late write can land under the open editor.
+    const landing = flushPending([uid, item.target?.uid]);
+    if (landing) {
+      let cap = null;
+      reopening.add(uid);
+      try {
+        await Promise.race([landing, new Promise((r) => { cap = setTimeout(r, FLUSH_LAND_CAP_MS); })]);
+      } finally {
+        clearTimeout(cap);
+        reopening.delete(uid);
+      }
+      if (disposed || editing || shells.get(uid) !== rec) return false;
+    }
     if (tableUidOf(item) && speedOf().tableCaptionEdit !== false) return openTableCaption(uid, rec, item);
     if (!host?.renderBlock) { host?.openBlock?.(uid); return false; }
     const targetUid = item.target.kind === "block" ? item.target.uid : item.uid;
@@ -8241,7 +8291,7 @@ export function createItemRenderer({
     }
     // Rule 19.1: stop pointer/wheel at the overlay boundary BEFORE the synthetic focus click.
     for (const type of EDITOR_STOPPED) editor.addEventListener(type, stopEvent);
-    const currentEdit = { uid, rec, editor, targetUid, focusUid, item, rest, ready: false, fadeCancel: null, releaseCancel: null, dirty: new Map() };
+    const currentEdit = { uid, rec, editor, targetUid, focusUid, item, rest, ready: false, fadeCancel: null, releaseCancel: null, dirty: new Map(), edited: false };
     editing = currentEdit;
     // Every input event on a Roam block textarea marks it as typed in (ignoring embedded widget textareas).
     // exitEdit writes only those, and only when Datascript is still behind after blur.
@@ -8252,7 +8302,16 @@ export function createItemRenderer({
     );
     const onEditInput = (event) => {
       const target = event?.target;
-      if (isRoamTextarea(target)) dirty.set(target, target.value);
+      if (!isRoamTextarea(target)) return;
+      dirty.set(target, target.value);
+      currentEdit.edited = true;
+    };
+    // E3: keys that can add, remove or move a block without an input event (Enter on a new row, Backspace that merges,
+    // Tab and Shift+Tab). Seen only: Roam still handles them. An exit after none of these, and no input, writes nothing.
+    const onEditStructKey = (event) => {
+      if (isComposingKey(event) || !isRoamTextarea(event?.target)) return;
+      const k = event.key;
+      if (k === "Enter" || k === "Backspace" || k === "Delete" || k === "Tab") currentEdit.edited = true;
     };
     const onEditFocusIn = (event) => {
       const target = event?.target;
@@ -8263,9 +8322,11 @@ export function createItemRenderer({
       }
     };
     editor.addEventListener("input", onEditInput, true);
+    editor.addEventListener("keydown", onEditStructKey, true);
     editor.addEventListener("focusin", onEditFocusIn, true);
     editor.__pxdInputOff = () => {
       editor.removeEventListener("input", onEditInput, true);
+      editor.removeEventListener("keydown", onEditStructKey, true);
       editor.removeEventListener("focusin", onEditFocusIn, true);
     };
     markEditingBody(true);
@@ -8487,10 +8548,11 @@ export function createItemRenderer({
   // Typing the user did that Roam has not stored yet (its save is debounced). Blur first, so Roam saves the normal way;
   // read Datascript fresh (blockStrings { fresh: true }) and write only what is still behind. A textarea with no input
   // event is never written, so a stub's empty value or a block Roam just re-rendered cannot overwrite stored text.
-  const flushTyped = (e) => {
+  // `now`: write at once (the board is going away; nothing would wait for Roam's own save).
+  const flushTyped = (e, { now: writeNow = false } = {}) => {
     const editor = e?.editor;
     const dirty = e?.dirty;
-    if (!editor || !dirty?.size) return { promise: null, rootString: null };
+    if (!editor || !dirty?.size) return { promise: null, rootString: null, uids: [] };
     const live = [];
     for (const ta of dirty.keys()) {
       if (!editor.contains?.(ta) || typeof ta.value !== "string") continue;
@@ -8508,33 +8570,124 @@ export function createItemRenderer({
       }
     }
     if ((typeof host?.blockStrings !== "function" && typeof host?.blockString !== "function") || typeof host?.updateString !== "function") {
-      return { promise: null, rootString };
+      return { promise: null, rootString, uids: [] };
     }
-    const uids = [...new Set(live.map(([, , u]) => u).filter(Boolean))];
-    let freshMap = null;
-    if (uids.length && typeof host?.blockStrings === "function") {
-      try { freshMap = host.blockStrings(uids, { fresh: true }); } catch { freshMap = null; }
-    }
-    const toWrite = [];
-    for (const [, value, blockUid] of live) {
-      if (!blockUid) continue;
-      let stored = freshMap && typeof freshMap.get === "function" ? freshMap.get(blockUid) : undefined;
-      if (typeof stored !== "string" && typeof host?.blockString === "function") {
-        try { stored = host.blockString(blockUid); } catch { stored = null; }
+    // Fix R4: each entry keeps the string Datascript held at exit (`before`). It is written only while the block still
+    // holds exactly that string: once it moved (Roam saved the typed text, the user typed again, an Undo ran) the
+    // typed text is never written over it.
+    const behind = (entries) => {
+      const uids = [...new Set(entries.map(([, , u]) => u).filter(Boolean))];
+      let freshMap = null;
+      if (uids.length && typeof host?.blockStrings === "function") {
+        try { freshMap = host.blockStrings(uids, { fresh: true }); } catch { freshMap = null; }
       }
-      if (typeof stored !== "string" || stored === value) continue;
-      toWrite.push([blockUid, value]);
+      const out = [];
+      for (const entry of entries) {
+        const [ta, value, blockUid, before] = entry;
+        if (!blockUid) continue;
+        let stored = freshMap && typeof freshMap.get === "function" ? freshMap.get(blockUid) : undefined;
+        if (typeof stored !== "string" && typeof host?.blockString === "function") {
+          try { stored = host.blockString(blockUid); } catch { stored = null; }
+        }
+        if (typeof stored !== "string" || stored === value) continue;
+        if (entry.length < 4) out.push([ta, value, blockUid, stored]);
+        else if (stored === before) out.push(entry);
+      }
+      return out;
+    };
+    const first = behind(live);
+    if (!first.length) return { promise: null, rootString, uids: [] };
+    const write = (entries) => {
+      try { host.invalidateUndo?.(); } catch { /* undo */ }
+      const writes = [];
+      for (const [, value, blockUid] of entries) {
+        try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
+      }
+      return Promise.all(writes).then(() => {});
+    };
+    const uids = [...new Set(first.map(([, , blockUid]) => blockUid))];
+    if (writeNow) return { promise: write(first), rootString, uids };
+    // Fix R3 (live L1): the blur above makes Roam save the text itself, a moment later. Writing it here too made a
+    // second, empty undo step (the same string again, only :edit/time moved): Cmd+Z went layout, nothing, text. Wait
+    // for Roam's own save and write only what it still has not stored when the wait ends.
+    // Fix R4: the wait is a pending flush the renderer can end at once (flushNow): before the same block opens again,
+    // before a board Undo/Redo or a Cmd+Z anywhere, and when the board goes away.
+    let resolve = null;
+    const promise = new Promise((r) => { resolve = r; });
+    let left = first;
+    let timer = null;
+    let step = 0;
+    const handle = { cardUid: e.uid, uids: new Set(uids), flushNow: null };
+    const settle = (p) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      pendingFlushes.delete(handle);
+      if (!pendingFlushes.size) undoKeyWatch(false);
+      resolve(p);
+      return p;
+    };
+    handle.flushNow = () => {
+      if (!pendingFlushes.has(handle)) return promise;
+      left = behind(left);
+      return settle(left.length ? write(left) : Promise.resolve());
+    };
+    const tick = () => {
+      timer = null;
+      if (!pendingFlushes.has(handle)) return;
+      left = behind(left);
+      if (!left.length) { settle(Promise.resolve()); return; }
+      if (step >= FLUSH_RECHECK_MS.length) { settle(write(left)); return; }
+      timer = setTimeout(tick, FLUSH_RECHECK_MS[step++]);
+    };
+    pendingFlushes.add(handle);
+    undoKeyWatch(true);
+    timer = setTimeout(tick, FLUSH_RECHECK_MS[step++]);
+    return { promise, rootString, uids };
+  };
+  // Fix R4: every exit whose typed text is still waiting for Roam's own save. `flushPending(uids)` ends the waits that
+  // touch those blocks (all of them with no list) and writes what is still behind now.
+  const pendingFlushes = new Set();
+  // Cards whose editor is opening again while their earlier exit's text lands: that exit does not resize them.
+  const reopening = new Set();
+  const flushPending = (uids = null) => {
+    const want = uids ? new Set([...uids].filter(Boolean)) : null;
+    const done = [];
+    for (const h of [...pendingFlushes]) {
+      if (want && !want.has(h.cardUid) && ![...h.uids].some((u) => want.has(u))) continue;
+      done.push(h.flushNow());
     }
-    if (!toWrite.length) return { promise: null, rootString };
-    try { host.invalidateUndo?.(); } catch { /* undo */ }
-    const writes = [];
-    for (const [blockUid, value] of toWrite) {
-      try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
-    }
-    return { promise: writes.length ? Promise.all(writes) : null, rootString };
+    return done.length ? Promise.all(done).then(() => {}) : null;
+  };
+  // A Cmd+Z / Cmd+Shift+Z anywhere in the window while a flush waits: the typed text lands (or is dropped, when Roam
+  // already saved it) before Roam's own undo runs, so the undo never meets a write that comes later.
+  let undoKeyOn = false;
+  const onUndoKey = (event) => {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key || "").toLowerCase() === "z") flushPending();
+  };
+  const undoKeyWatch = (on) => {
+    const win = doc.defaultView;
+    if (!win || on === undoKeyOn) return;
+    undoKeyOn = on;
+    if (on) win.addEventListener("keydown", onUndoKey, true);
+    else win.removeEventListener("keydown", onUndoKey, true);
   };
 
-  const exitEdit = async ({ silent = false } = {}) => {
+  // E3: only cards whose height follows their text shrink on exit (not pages, boards, pictures, PDFs, tables or stickies),
+  // and only when they are marked automatic (fixedH false). A card with no mark (every card from before E3) grows when
+  // its text needs it but never shrinks; a fixed card does neither. Fix R3: a card with child bullets is measured too
+  // (its rest body shows the rows); a lone picture is not (its height follows the picture).
+  const shrinkMeasurable = (item, rec) => Boolean(
+    item && !item.collapsed && !item.tableUid && !isSticky(item) && !(rec && isLoneImageCard(rec, item))
+    && (item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
+  );
+  // E3: did this edit change the card's text or its children? Typing, Enter/Backspace/Tab in a block, or a board model
+  // that already shows a new string or child count.
+  const editChanged = (e, live) => Boolean(
+    e?.edited || e?.dirty?.size
+    || (live && e?.item && (live.string !== e.item.string || (Number(live.childCount) || 0) !== (Number(e.item.childCount) || 0)))
+  );
+
+  // `fit: false` leaves the card's height alone (the caller fits it itself, e.g. Fit height while editing).
+  const exitEdit = async ({ silent = false, fit = true } = {}) => {
     const pop = menuRoot?.querySelector?.(".bp3-popover-open");
     trackPopover = Boolean(pop);
     if (trackPopover) nudgeEditorMenus(doc);
@@ -8557,6 +8710,9 @@ export function createItemRenderer({
     const { rec, editor, uid, item } = e;
     // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
     const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
+    let fitPlan = null;
+    // E3: read before the flush clears the typed set.
+    const typedIn = Boolean(e.edited || e.dirty?.size);
     const flush = flushTyped(e);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
@@ -8599,15 +8755,42 @@ export function createItemRenderer({
         }
       }
       onEditChange?.(null);
-      const need = contentH + (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
-      if (contentH > 0 && live && item.kind !== "page" && need > live.h) {
-        const grow = Math.min(GROW_CAP, need);
-        if (grow > live.h) (onGrow || ((u, h) => session?.growToFit?.(u, h)))(uid, grow);
-      }
+      // E3: an exit that changed nothing writes nothing. A fixed-height card keeps the height the user gave it.
+      if (fit && live && !live.fixedH && editChanged({ ...e, edited: typedIn }, live)) fitPlan = { live };
     }
     holdForEdit(false);
     flushDeferredAutoFit();
+    // E3: the typed text lands first (its own undo step), then the height change: one Cmd+Z after exit undoes the
+    // layout only, a second the text. Fix R3: the card is measured only once that text is in, so a block-ref or child
+    // edit shows its new text; and only when the card is still there, not fixed, and not being edited again.
     if (flush.promise) await flush.promise;
+    if (disposed || editing?.uid === uid || reopening.has(uid) || shells.get(uid) !== rec) return;
+    const cur = lastBoard?.items.get(uid) || fitPlan?.live;
+    // A written block other than the card's own string (a ref target, a child row) shows only after the rest body
+    // mounts again. Fix R4: on every exit that wrote one, fixed-height cards and Fit height mid-edit included.
+    if (!silent && cur && flush.promise && (flush.uids || []).some((u) => u !== uid)) {
+      const shown = flush.rootString != null && e.targetUid === uid && !e.focusUid ? { ...cur, string: flush.rootString } : cur;
+      rec.contentKey = null;
+      mountContent(rec, shown);
+      paintShell(rec, shown);
+      mounted.set(uid, now());
+      renderBadges(rec);
+    }
+    if (!fitPlan || !cur || cur.fixedH) return;
+    // The card's rest body as it shows now (task chips and badges included), the same read as Fit height.
+    const measured = shrinkMeasurable(cur, rec) ? measureContent(uid) : null;
+    const restH = Number.isFinite(measured) && measured > 0 ? measured : 0;
+    const chrome = (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
+    const need = restH > 0 ? restH : contentH + chrome;
+    let fitAfter = null;
+    if ((restH > 0 || contentH > 0) && item.kind !== "page" && need > cur.h) {
+      const h = Math.min(GROW_CAP, need);
+      if (h > cur.h) fitAfter = { h, opts: undefined };
+    } else if (restH > 0 && cur.fixedH === false && !e.focusUid && need < cur.h - 1) {
+      // E3: a card marked automatic also shrinks to its text (session floors it at the minimum size).
+      fitAfter = { h: need, opts: { shrink: true } };
+    }
+    if (fitAfter) (onGrow || ((u, hh, o) => session?.growToFit?.(u, hh, o)))(uid, fitAfter.h, fitAfter.opts);
   };
 
   // v3.49: Shift+Enter made a child under the block being edited. Roam's renderBlock is live, so the new block shows up
@@ -8707,6 +8890,7 @@ export function createItemRenderer({
       else t.textContent = item.title || "Section";
     };
     const onKey = (event) => {
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();
@@ -8751,6 +8935,7 @@ export function createItemRenderer({
       if (commit && next !== seed) commitBoardName(uid, next);
     };
     const onKey = (event) => {
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();
@@ -8797,6 +8982,8 @@ export function createItemRenderer({
     const onKey = (event) => {
       const here = event.target === h || h.contains?.(event.target);
       if (!here) return;
+      // E5: a composing key stays with the input method, and with this field (no board or Roam shortcut).
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
     };
@@ -8925,6 +9112,9 @@ export function createItemRenderer({
       doc.removeEventListener?.("pointerdown", onOutsidePeek, true);
       outsidePeekOn = false;
     }
+    // Fix R4: exits still waiting for Roam's save write now; nothing would be left to write them later.
+    try { flushPending(); } catch { /* host gone */ }
+    undoKeyWatch(false);
     if (editing?.tableCaption) {
       try { editing.finish?.(lastBoard?.items?.has?.(editing.uid) === true); } catch { /* already closed */ }
     } else if (editing) {
@@ -8932,7 +9122,7 @@ export function createItemRenderer({
       clearEditFade(e);
       editing = null;
       detachFocusGuard();
-      try { flushTyped(e); } catch { /* host gone */ }
+      try { flushTyped(e, { now: true }); } catch { /* host gone */ }
       for (const type of EDITOR_STOPPED) e.editor.removeEventListener(type, stopEvent);
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();
@@ -9028,6 +9218,7 @@ export function createItemRenderer({
     followRefRows,
     enterEdit,
     exitEdit,
+    flushPending: () => flushPending(),
     focusChildInPlace,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
@@ -9038,6 +9229,19 @@ export function createItemRenderer({
     renameBoard,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
+    // The rect a shell is painted at now (a preview may differ from the model).
+    shownRect: (uid) => { const r = shells.get(uid)?.rect; return r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null; },
+    // E1: a pushed shell eases to its next transform while marked (kept through a repaint).
+    setGlide: (uid, on) => {
+      if (on) gliding.add(uid);
+      else gliding.delete(uid);
+      shells.get(uid)?.el?.classList?.toggle?.("pxd-item--glide", Boolean(on));
+    },
+    setHeightEase: (uid, on) => {
+      if (on) heightEasing.add(uid);
+      else heightEasing.delete(uid);
+      shells.get(uid)?.el?.classList?.toggle?.("pxd-item--hease", Boolean(on));
+    },
     ensureShell,
     holdShells,
     slowMounts: () => slowMounts.slice(),

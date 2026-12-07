@@ -115,6 +115,7 @@ function fakeSession(board) {
     growToFit: rec("growToFit"),
     addEdge: rec("addEdge"),
     updateEdge: rec("updateEdge"),
+    commitWhy: rec("commitWhy"),
     flipEdge: rec("flipEdge"),
     undo: rec("undo"),
     redo: rec("redo"),
@@ -767,7 +768,8 @@ test("dispose removes every pxd node, listener, observer and timer, and leaves s
 });
 
 test("dispose removes a why popover that was appended to document.body", async () => {
-  const f = mountFixture();
+  // E4: below the label zoom a double-click still opens the popover (at readable zooms it edits in place).
+  const f = mountFixture({ vp: { x: 0, y: 0, zoom: 0.25 } });
   const { stub, view, mountEl } = f;
   try {
     await f.flush();
@@ -789,7 +791,7 @@ test("dispose removes a why popover that was appended to document.body", async (
 });
 
 test("Backspace in the empty why-pop label deletes the arrow", async () => {
-  const f = mountFixture();
+  const f = mountFixture({ vp: { x: 0, y: 0, zoom: 0.25 } });
   const { stub, view, session } = f;
   try {
     await f.flush();
@@ -820,6 +822,73 @@ test("Backspace in the empty why-pop label deletes the arrow", async () => {
   } finally {
     try { f.view.dispose(); } catch { /* already disposed */ }
     f.restore();
+  }
+});
+
+test("E4: double-click on an arrow label edits it in place; Enter saves through commitWhy; no popover", async () => {
+  const f = mountFixture();
+  const { stub, view, session } = f;
+  try {
+    await f.flush();
+    const label = view.root.querySelector(".pxd-label");
+    stub.dispatch(label, "dblclick", { target: label });
+    assert.equal(stub.document.querySelector(".pxd-why"), null, "no popover at a readable zoom");
+    assert.ok(label.classList.contains("pxd-label--editing"));
+    assert.equal(stub.document.activeElement, label);
+    label.textContent = "leads to";
+    const enter = stub.dispatch(label, "keydown", { key: "Enter" });
+    assert.equal(enter.propagationStopped, true);
+    const saves = session.mutations.filter((row) => row[0] === "commitWhy");
+    assert.deepEqual(saves.map((row) => row.slice(1)), [["edgeFFFF6", { label: "leads to", why: "" }]]);
+    assert.equal(session.mutations.some((row) => row[0] === "updateEdge"), false);
+    assert.equal(label.classList.contains("pxd-label--editing"), false);
+  } finally {
+    try { f.view.dispose(); } catch { /* already disposed */ }
+    f.restore();
+  }
+});
+
+test("E4: Backspace in an empty in-place label deletes the arrow; why-prompt keeps the popover; dispose ends the edit", async () => {
+  const f = mountFixture();
+  const { stub, view, session } = f;
+  try {
+    await f.flush();
+    const label = view.root.querySelector(".pxd-label");
+    stub.dispatch(label, "dblclick", { target: label });
+    stub.dispatch(label, "keydown", { key: "Backspace" });
+    assert.equal(session.mutations.some((row) => row[0] === "deleteEdges"), false, "text left: an ordinary Backspace");
+    label.textContent = "";
+    stub.dispatch(label, "keydown", { key: "Backspace" });
+    const deletes = session.mutations.filter((row) => row[0] === "deleteEdges");
+    assert.equal(deletes.length, 1, "deleted once");
+    assert.deepEqual(deletes[0][1], ["edgeFFFF6"]);
+    assert.equal(label.classList.contains("pxd-label--editing"), false);
+  } finally {
+    try { f.view.dispose(); } catch { /* already disposed */ }
+    f.restore();
+  }
+  const g = mountFixture({ settings: { "why-prompt": true } });
+  try {
+    await g.flush();
+    const label = g.view.root.querySelector(".pxd-label");
+    g.stub.dispatch(label, "dblclick", { target: label });
+    assert.ok(g.stub.document.querySelector(".pxd-why"), "why-prompt opens the popover");
+    assert.equal(label.classList.contains("pxd-label--editing"), false);
+  } finally {
+    try { g.view.dispose(); } catch { /* already disposed */ }
+    g.restore();
+  }
+  const h = mountFixture();
+  try {
+    await h.flush();
+    const label = h.view.root.querySelector(".pxd-label");
+    h.stub.dispatch(label, "dblclick", { target: label });
+    assert.ok(label.classList.contains("pxd-label--editing"));
+    h.view.dispose();
+    assert.equal(h.stub.listenerCount(), 0, "the editor's window listeners go with the view");
+    assert.equal(h.session.mutations.some((row) => row[0] === "commitWhy"), false, "dispose saves nothing");
+  } finally {
+    h.restore();
   }
 });
 
@@ -2505,6 +2574,9 @@ test("ED-3: a taller edit previews the section and Esc writes the card height on
     editor.scrollHeight = 260;
     const input = editor.querySelector("textarea");
     input.focus();
+    // E3: only an edit that changed the text writes a height on exit.
+    input.value = `${input.value || ""} and more lines`;
+    f.stub.dispatch(input, "input", {});
     f.stub.dispatch(input, "keydown", { key: "Escape" });
     await tick(30);
     f.stub.flushFrames();
@@ -3489,6 +3561,159 @@ test("RF-3: a deep link to a connection block uid selects that connection and pu
     assert.equal(selected.length, 1);
     assert.equal(selected[0].getAttribute("data-uid"), "edgeFFFF6");
     for (const uid of ["cardAAAA1", "cardBBBB2"]) assert.ok(root.querySelector(`[data-uid=${uid}]`).classList.contains("pxd-item--pulse"), uid);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R3 live L1 (E4): a double-click on an arrow end drawn on a nested board card edits the label, not the board", async () => {
+  const opened = [];
+  const extraEdge = {
+    ":block/uid": "edgeNB0001",
+    ":block/string": "((cardAAAA1)) → leads to → [[Roadmap]]",
+    ":block/order": 2,
+    ":block/props": { ":plexus": { ":type": "edge", ":from": "cardAAAA1", ":to": "nbCard001" } },
+    ":block/children": [],
+  };
+  const f = mountFixture({ extraChildren: boardCardChildren(), extraEdges: [extraEdge], viewOptions: { onOpenBoard: (uid) => opened.push(uid) } });
+  try {
+    await f.flush();
+    await tick(5);
+    f.stub.flushIdle();
+    const card = f.view.root.querySelector("[data-uid=nbCard001]");
+    const edgeEl = [...f.view.root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeNB0001");
+    assert.ok(card && edgeEl);
+    const under = edgeEl.querySelector(".pxd-edge__hit") || edgeEl;
+    f.stub.document.elementsFromPoint = () => [card, under];
+    f.stub.dispatch(card, "dblclick", { clientX: 510, clientY: 310 });
+    await tick();
+    f.stub.flushFrames();
+    assert.deepEqual(opened, [], "the board stays closed");
+    const editing = f.view.root.querySelector(".pxd-label--editing");
+    assert.equal(editing?.getAttribute("data-uid"), "edgeNB0001", "the arrow's label pill is open");
+    f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+    await tick();
+    // Control: no arrow of this card under the point: the double-click opens the board as before.
+    f.stub.document.elementsFromPoint = () => [card];
+    f.stub.dispatch(card, "dblclick", { clientX: 600, clientY: 400 });
+    await tick();
+    assert.deepEqual(opened, ["nbCard001"]);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R4 must-fix 2: an arrow end on a nested board card's header edits the label, not the board", async () => {
+  const opened = [];
+  const extraEdge = {
+    ":block/uid": "edgeNB0002",
+    ":block/string": "((cardAAAA1)) → leads to → [[Roadmap]]",
+    ":block/order": 2,
+    ":block/props": { ":plexus": { ":type": "edge", ":from": "cardAAAA1", ":to": "nbCard001" } },
+    ":block/children": [],
+  };
+  const f = mountFixture({ extraChildren: boardCardChildren(), extraEdges: [extraEdge], viewOptions: { onOpenBoard: (uid) => opened.push(uid) } });
+  try {
+    await f.flush();
+    await tick(5);
+    f.stub.flushIdle();
+    const card = f.view.root.querySelector("[data-uid=nbCard001]");
+    const header = card.querySelector(".pxd-item__header");
+    const edgeEl = [...f.view.root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeNB0002");
+    assert.ok(header && edgeEl, "board card header and arrow");
+    const under = edgeEl.querySelector(".pxd-edge__hit") || edgeEl;
+    f.stub.document.elementsFromPoint = () => [header, card, under];
+    f.stub.dispatch(header, "dblclick", { clientX: 510, clientY: 300 });
+    await tick();
+    f.stub.flushFrames();
+    assert.deepEqual(opened, [], "the board stays closed");
+    assert.equal(f.view.root.querySelector(".pxd-label--editing")?.getAttribute("data-uid"), "edgeNB0002");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R4 must-fix 2: a double-click on a card's text over an arrow end edits the card only", async () => {
+  const f = mountFixture();
+  try {
+    await f.flush();
+    const root = f.view.root;
+    const alpha = root.querySelector("[data-uid=cardAAAA1]");
+    const text = alpha.querySelector(".pxd-item__string");
+    const edgeEl = [...root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeFFFF6");
+    assert.ok(text && edgeEl, "card text and its arrow");
+    const under = edgeEl.querySelector(".pxd-edge__hit") || edgeEl;
+    f.stub.document.elementsFromPoint = () => [text, alpha, under];
+    f.stub.dispatch(text, "dblclick", { clientX: 50, clientY: 50 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.equal(root.querySelector(".pxd-label--editing"), null, "no label pill");
+    assert.ok(alpha.classList.contains("pxd-item--editing"), "the card edits");
+    // The card being edited keeps a double-click inside it, wherever it lands.
+    f.stub.dispatch(alpha, "dblclick", { clientX: 50, clientY: 50 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.equal(root.querySelector(".pxd-label--editing"), null, "still no label pill");
+    assert.ok(alpha.classList.contains("pxd-item--editing"));
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R4 must-fix 2: double-clicking an arrow while a card is edited closes that edit before the label pill opens", async () => {
+  const f = mountFixture();
+  try {
+    await f.flush();
+    const root = f.view.root;
+    const beta = root.querySelector("[data-uid=cardBBBB2]");
+    f.stub.document.elementsFromPoint = () => [];
+    f.stub.dispatch(beta, "dblclick", { clientX: 50, clientY: 50 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.ok(beta.classList.contains("pxd-item--editing"), "editing");
+    const edgeEl = [...root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeFFFF6");
+    f.stub.dispatch(edgeEl.querySelector(".pxd-edge__hit") || edgeEl, "dblclick", { clientX: 300, clientY: 60 });
+    for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }
+    assert.equal(beta.classList.contains("pxd-item--editing"), false, "the card edit closed");
+    assert.equal(root.querySelector(".pxd-label--editing")?.getAttribute("data-uid"), "edgeFFFF6", "the label pill is open");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R4 (live L2, F-E4-1): the label of an arrow ending on a nested board card wins over the card, found by its box", async () => {
+  const opened = [];
+  const extraEdge = {
+    ":block/uid": "edgeNB0003",
+    ":block/string": "((cardAAAA1)) → nested end → [[Roadmap]]",
+    ":block/order": 2,
+    ":block/props": { ":plexus": { ":type": "edge", ":from": "cardAAAA1", ":to": "nbCard001" } },
+    ":block/children": [],
+  };
+  const f = mountFixture({ extraChildren: boardCardChildren(), extraEdges: [extraEdge], viewOptions: { onOpenBoard: (uid) => opened.push(uid) } });
+  try {
+    await f.flush();
+    await tick(5);
+    f.stub.flushIdle();
+    const card = f.view.root.querySelector("[data-uid=nbCard001]");
+    const label = [...f.view.root.querySelectorAll(".pxd-label")].find((el) => el.getAttribute("data-uid") === "edgeNB0003");
+    assert.ok(card && label, "board card and the arrow's label");
+    label.getBoundingClientRect = () => ({ left: 800, top: 320, width: 80, height: 20, right: 880, bottom: 340 });
+    // The label is not in the point's stack (the card sits over it); only its box says it is there.
+    f.stub.document.elementsFromPoint = () => [card];
+    f.stub.dispatch(card, "dblclick", { clientX: 830, clientY: 330 });
+    await tick();
+    f.stub.flushFrames();
+    assert.deepEqual(opened, [], "the board stays closed");
+    assert.equal(f.view.root.querySelector(".pxd-label--editing")?.getAttribute("data-uid"), "edgeNB0003", "the label pill is open");
+    f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+    await tick();
+    // Control: away from the label the double-click opens the board.
+    f.stub.dispatch(card, "dblclick", { clientX: 600, clientY: 400 });
+    await tick();
+    assert.deepEqual(opened, ["nbCard001"]);
   } finally {
     f.view.dispose();
     f.restore();

@@ -64,8 +64,15 @@ export function inputBlockRole(node, rootUid) {
   return { role: "root", uid: uid || rootUid || null };
 }
 
+// A key that belongs to an IME composition (Japanese, Chinese, Korean input). Enter confirms a candidate and
+// Escape cancels it; neither is ours. Chrome and Safari send keyCode 229 for the key that starts a composition.
+export function isComposingKey(event) {
+  return Boolean(event && (event.isComposing === true || event.keyCode === 229));
+}
+
 export function editorKeyAction({
   key,
+  composing = false,
   shift = false,
   meta = false,
   ctrl = false,
@@ -78,7 +85,7 @@ export function editorKeyAction({
   selectionEnd = 0,
   enterMode = "newline",
 } = {}) {
-  if (autocomplete) return { type: "roam" };
+  if (composing || autocomplete) return { type: "roam" };
   const mod = Boolean(meta || ctrl);
   if (key === "Tab" && !alt && !meta && !ctrl && isRoot) return { type: "block-root-tab" };
   if (key === "Tab" && !alt) return { type: "roam" };

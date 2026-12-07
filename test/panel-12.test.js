@@ -583,3 +583,26 @@ test("PDF part rows: Ask AI button does not add the card; click opens the board'
   assert.equal(added.length, 1);
   assert.equal(added[0].ids[0], "p9");
 });
+
+test("Fix BC should-fix 9: Info's On boards lists this board last, marked, and says so when the card is on none", async (t) => {
+  let boards = [{ uid: "board1", title: "Here", pageTitle: "Lab" }, { uid: "board2", title: "Other", pageTitle: "Notes" }];
+  const f = setup({ isFullscreen: () => false }, { cardInfo: async () => ({ ...INFO, boards }) });
+  t.after(f.restore);
+  f.root.dataset.board = "board1";
+  f.panel.setSelection({ uid: "note1", type: "card", title: "Field", target: { kind: "self", uid: "note1" } });
+  f.panel.open("info");
+  await tick();
+  const rows = [...f.root.querySelectorAll(".pxd-panel__info-board")];
+  assert.deepEqual(rows.map((r) => r.getAttribute("data-uid")), ["board2", "board1"], "this board last");
+  assert.ok(rows[1].classList.contains("pxd-panel__info-board--here"));
+  assert.equal(rows[1].querySelector(".pxd-panel__info-board-here").textContent, "this board");
+  assert.equal(rows[1].getAttribute("aria-label"), "Here (this board)");
+  assert.equal(rows[0].querySelector(".pxd-panel__info-board-here"), null);
+  boards = [];
+  f.panel.open("search");
+  f.panel.open("info");
+  await tick();
+  assert.equal(f.root.querySelectorAll(".pxd-panel__info-board").length, 0);
+  const sec = [...f.root.querySelectorAll(".pxd-panel__info-sec")].find((s) => s.querySelector(".pxd-panel__info-h")?.textContent === "On boards");
+  assert.equal(sec.querySelector(".pxd-panel__empty").textContent, "Not on any board");
+});

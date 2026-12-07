@@ -3,6 +3,7 @@
 
 import { placePopover, SCAN_CAP, uidFromElementId } from "./relchips.js";
 import { cancelPrefetch, schedulePrefetch } from "./prefetch.js";
+import { markFloat } from "./view/float-surface.js";
 
 const SKIP = ".pxd-root, .rm-pdf-container, .rm-search-results, .rm-search";
 const OPT_OUT = "plexus-no-chips";
@@ -48,6 +49,7 @@ export function createCardChips({
   pageUid = () => "",
   onOpen,
   onPreview,
+  onMore = null, // N2: ({ blockUid, boards, anchor }) for the +N chip: the boards the chips do not show
 } = {}) {
   const chips = new Set();
   const rows = new Set();
@@ -100,11 +102,28 @@ export function createCardChips({
     placeFrame = raf(run);
   };
 
+  // Fix R4: Escape with focus on the popover's buttons closes it, before a board or the Atlas behind it hears the key.
+  // Fix L3: a hover leaves focus on the body; Escape closes it then too (and goes no further), unless it is typing in a
+  // field outside the popover.
+  const textEntry = (node) => {
+    const tag = String(node?.tagName || "").toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" || node?.isContentEditable === true;
+  };
+  const onPopKey = (event) => {
+    if (event.key !== "Escape" || !pop) return;
+    const inside = pop.contains?.(event.target) || pop.contains?.(doc.activeElement);
+    if (!inside && (textEntry(event.target) || textEntry(doc.activeElement))) return;
+    event.preventDefault?.();
+    event.stopImmediatePropagation?.();
+    event.stopPropagation?.();
+    closePop();
+  };
   const closePop = () => {
     if (timer) view().clearTimeout?.(timer);
     timer = null;
     if (closeTimer) view().clearTimeout?.(closeTimer);
     closeTimer = null;
+    if (pop) view().removeEventListener?.("keydown", onPopKey, true);
     pop?.remove();
     pop = null;
   };
@@ -117,6 +136,7 @@ export function createCardChips({
     try { preview = onPreview?.({ boardUid, cardUid }) || null; } catch { preview = null; }
     const el = doc.createElement("div");
     el.className = "pxd-cardpop pxd-root";
+    markFloat(el);
     el.style.position = "fixed";
     el.style.width = "320px";
     const title = doc.createElement("div");
@@ -157,10 +177,11 @@ export function createCardChips({
     el.style.left = `${placed.left}px`;
     el.style.top = `${placed.top}px`;
     pop = el;
+    view().addEventListener?.("keydown", onPopKey, true);
   };
 
   const onPointerDown = (event) => {
-    const chip = event.target?.closest?.(".pxd-cardchip");
+    const chip = event.target?.closest?.(onMore ? ".pxd-cardchip, .pxd-cardchip-more" : ".pxd-cardchip");
     if (pop && !chip && !event.target?.closest?.(".pxd-cardpop")) closePop();
     if (chip) {
       event.stopPropagation();
@@ -178,6 +199,16 @@ export function createCardChips({
   };
 
   const onClick = (event) => {
+    const more = onMore ? event.target?.closest?.(".pxd-cardchip-more") : null;
+    if (more) {
+      event.stopPropagation();
+      event.preventDefault?.();
+      closePop();
+      const blockUid = more.getAttribute?.("data-block") || "";
+      const boards = (cache?.boardsOf?.(blockUid) || []).slice(3);
+      if (blockUid && boards.length) onMore({ blockUid, boards, anchor: more.getBoundingClientRect?.() || null });
+      return;
+    }
     const chip = event.target?.closest?.(".pxd-cardchip");
     if (!chip) return;
     event.stopPropagation();
@@ -266,8 +297,14 @@ export function createCardChips({
     }
     const extra = Math.max(0, (cache?.boardsOf?.(blockUid) || []).length - 3);
     if (extra > 0) {
-      const more = doc.createElement("span");
+      const more = doc.createElement(onMore ? "button" : "span");
+      if (onMore) {
+        more.type = "button";
+        more.setAttribute("aria-label", `On ${extra} more board${extra === 1 ? "" : "s"}`);
+        more.setAttribute("aria-haspopup", "listbox");
+      }
       more.className = "pxd-cardchip-more";
+      more.setAttribute("data-block", blockUid);
       more.textContent = `+${extra}`;
       if (before && before.parentElement === parent) parent.insertBefore(more, before);
       else parent.append(more);

@@ -153,10 +153,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     }
     return wrap;
   };
-  const stopAll = (node, onClick = null) => {
+  const stopAll = (node, onClick = null, onDblClick = null) => {
     for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "keydown", "keyup", "contextmenu"]) {
-      listen(node, type, type === "click" && onClick
-        ? (event) => { event.stopPropagation(); onClick(event); }
+      const handler = type === "click" ? onClick : type === "dblclick" ? onDblClick : null;
+      listen(node, type, handler
+        ? (event) => { event.stopPropagation(); handler(event); }
         : (event) => event.stopPropagation());
     }
   };
@@ -167,6 +168,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (!event.target?.closest?.(".pxd-toolbar__diagrams")) return;
     event.preventDefault?.();
     on.allDiagrams?.();
+  }, (event) => {
+    // N5: a double-click on the current crumb renames the board (the bar's own dblclick listener, none added).
+    if (event.target?.closest?.(".pxd-crumb--current") && !event.target?.closest?.(".pxd-crumb__field")) {
+      event.preventDefault?.();
+      beginCrumbRename();
+    }
   });
   // Atlas section 5 step 11: opens every diagram's map over this board. First in the bar; not a crumb. Its click is
   // taken by one delegated listener on the bar, so the button adds no listener to the board's budget.
@@ -198,6 +205,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   // One delegated listener; re-rendering the row never adds listeners.
   listen(crumbsEl, "click", (event) => {
+    if (event.target?.closest?.(".pxd-crumb__edit")) {
+      event.preventDefault?.();
+      event.stopPropagation();
+      beginCrumbRename();
+      return;
+    }
     if (event.target?.closest?.(".pxd-crumb__more")) {
       event.preventDefault?.();
       event.stopPropagation();
@@ -221,7 +234,122 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (event.target?.closest?.(".pxd-crumb__more")) return;
     closeCrumbMenu();
   });
+  // N5: rename the board you are in from its crumb. An input sized to the text replaces the crumb's label; keys go to a
+  // window capture handler scoped to the field (Roam's document listeners take Enter before a bubble listener), so
+  // nothing reaches Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name is
+  // refused with one short shake and the field keeps focus. Crumbs that arrive while editing wait until it ends.
+  let crumbItems = [];
+  let renaming = null; // { cur, field, seed, width, onKey, offBlur }
+  let pendingCrumbs = null;
+  const reducedMotion = () => {
+    try { return Boolean(doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); } catch { return false; }
+  };
+  const fieldWidth = (field) => { field.style.width = `${Math.max(4, String(field.value || "").length + 1)}ch`; };
+  const endCrumbRename = (commit) => {
+    const r = renaming;
+    if (!r) return;
+    const next = String(r.field.value || "").replace(/\s+/g, " ").trim();
+    if (commit && !next) {
+      // Refused: one shake, the field keeps focus.
+      r.field.setAttribute("aria-invalid", "true");
+      if (!reducedMotion()) {
+        try {
+          r.field.animate?.([
+            { transform: "translateX(0)" }, { transform: "translateX(-4px)" }, { transform: "translateX(4px)" },
+            { transform: "translateX(-2px)" }, { transform: "translateX(0)" },
+          ], { duration: 180, easing: "ease-out" });
+        } catch { /* no animation API */ }
+      }
+      try { r.field.focus({ preventScroll: true }); } catch { r.field.focus?.(); }
+      return;
+    }
+    renaming = null;
+    doc.defaultView?.removeEventListener?.("keydown", r.onKey, true);
+    r.offBlur();
+    const changed = commit && next !== r.seed;
+    const list = pendingCrumbs || crumbItems;
+    pendingCrumbs = null;
+    const tail = list[list.length - 1];
+    const last = tail && tail.uid === r.uid ? tail : null;
+    const prev = last ? last.title : r.seed;
+    if (changed && last) last.title = next;
+    const hadFocus = doc.activeElement === r.field;
+    renderCrumbs(list);
+    if (hadFocus) { try { root?.focus?.({ preventScroll: true }); } catch { /* root */ } }
+    if (!changed) return;
+    // The crumb eases from its old width to the new text's.
+    const cur = crumbsEl.querySelector(".pxd-crumb--current");
+    if (cur && !reducedMotion() && typeof cur.animate === "function") {
+      try {
+        const w1 = cur.getBoundingClientRect().width;
+        if (r.width > 0 && w1 > 0 && Math.abs(w1 - r.width) > 1) {
+          cur.animate([{ width: `${r.width}px` }, { width: `${w1}px` }], { duration: 160, easing: "ease-out" });
+        }
+      } catch { /* no layout */ }
+    }
+    const revert = () => {
+      if (last && last.title === next) { last.title = prev; if (!renaming) renderCrumbs(crumbItems); }
+    };
+    try {
+      void Promise.resolve(on.renameCurrent?.(next)).then((ok) => { if (ok === false) revert(); }, revert);
+    } catch {
+      // The board keeps its name: so does the crumb.
+      revert();
+    }
+  };
+  const beginCrumbRename = () => {
+    if (renaming || typeof on.renameCurrent !== "function") return false;
+    const cur = crumbsEl.querySelector(".pxd-crumb--current");
+    const last = crumbItems[crumbItems.length - 1];
+    if (!cur || !last) return false;
+    const seed = String(last.title || "");
+    let width = 0;
+    try { width = cur.getBoundingClientRect().width; } catch { width = 0; }
+    const field = doc.createElement("input");
+    field.className = "pxd-crumb__field pxd-input";
+    field.type = "text";
+    field.value = seed;
+    field.setAttribute("aria-label", "Board name");
+    field.setAttribute("spellcheck", "false");
+    fieldWidth(field);
+    cur.replaceChildren(field);
+    cur.classList.add("pxd-crumb--editing");
+    const onKey = (event) => {
+      if (event.target !== field) return;
+      event.stopPropagation?.();
+      // An IME candidate's Enter or Escape is the input method's, not a commit or a cancel.
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter") { event.preventDefault?.(); endCrumbRename(true); }
+      else if (event.key === "Escape") { event.preventDefault?.(); endCrumbRename(false); }
+    };
+    const onInput = () => { field.removeAttribute("aria-invalid"); fieldWidth(field); };
+    const onBlur = () => {
+      // Blur keeps a name; an empty field on blur puts the old name back instead of holding focus hostage.
+      if (!renaming) return;
+      if (!String(field.value || "").trim()) endCrumbRename(false);
+      else endCrumbRename(true);
+    };
+    const stop = (event) => event.stopPropagation?.();
+    field.addEventListener("input", onInput);
+    field.addEventListener("blur", onBlur);
+    field.addEventListener("pointerdown", stop);
+    field.addEventListener("dblclick", stop);
+    const offBlur = () => {
+      field.removeEventListener("input", onInput);
+      field.removeEventListener("blur", onBlur);
+      field.removeEventListener("pointerdown", stop);
+      field.removeEventListener("dblclick", stop);
+    };
+    renaming = { cur, field, seed, width, onKey, offBlur, uid: last.uid };
+    doc.defaultView?.addEventListener?.("keydown", onKey, true);
+    try { field.focus({ preventScroll: true }); } catch { field.focus?.(); }
+    try { field.select?.(); } catch { /* no selection */ }
+    return true;
+  };
+
   const renderCrumbs = (list) => {
+    if (renaming) { pendingCrumbs = list; return; }
+    crumbItems = Array.isArray(list) ? list : [];
     closeCrumbMenu();
     crumbsEl.replaceChildren();
     on.chromeRebuilt?.();
@@ -251,6 +379,14 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         const cur = el("span", "pxd-crumb pxd-crumb--current", crumbsEl, c.title);
         tip(cur, "crumb.current");
         cur.setAttribute("aria-label", c.title);
+        if (typeof on.renameCurrent === "function") {
+          // A faint pencil on hover; it holds no text, so the crumb's text stays the title.
+          const pen = el("button", "pxd-crumb__edit", crumbsEl);
+          pen.type = "button";
+          tip(pen, "crumb.rename");
+          pen.setAttribute("aria-label", "Rename board");
+          el("span", "bp3-icon bp3-icon-edit", pen).setAttribute("aria-hidden", "true");
+        }
         return;
       }
       const b = el("button", "pxd-btn pxd-crumb", crumbsEl, c.title);
@@ -639,6 +775,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const toolbarApi = {
     el: toolbar,
     setCrumbs: renderCrumbs,
+    renameCrumb: () => beginCrumbRename(),
+    isRenamingCrumb: () => Boolean(renaming),
     setTool(tool, locked) {
       for (const [id, b] of toolButtons) {
         b.classList.toggle("pxd-tool--active", id === tool);
@@ -815,6 +953,26 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     el: backEl,
     setVisible(visible) { backEl.style.display = visible ? "" : "none"; },
     isVisible: () => backEl.style.display !== "none",
+  };
+
+  // N3: after Fit all on a board too big to fit, "Showing the busiest area" with a Fit all that shows everything at
+  // the minimum zoom. Built on first use; the next camera move takes it down (board-view).
+  let busyEl = null;
+  const busyArea = {
+    setVisible(visible) {
+      if (!visible && !busyEl) return;
+      if (!busyEl) {
+        busyEl = el("div", "pxd-busyarea pxd-chrome", root);
+        busyEl.setAttribute("role", "status");
+        el("span", "pxd-busyarea__text", busyEl, "Showing the busiest area");
+        button(busyEl, "pxd-busyarea__all", "Fit all", "Show every card, at the smallest zoom", () => on.fitEverything?.());
+        for (const type of ["pointerdown", "pointerup", "wheel", "keydown", "keyup", "contextmenu", "dblclick"]) listen(busyEl, type, (event) => event.stopPropagation());
+      }
+      busyEl.classList.toggle("pxd-busyarea--on", Boolean(visible));
+      busyEl.setAttribute("aria-hidden", visible ? "false" : "true");
+    },
+    isVisible: () => Boolean(busyEl?.classList.contains("pxd-busyarea--on")),
+    el: () => busyEl,
   };
 
   // ---------------------------------------------------------------- context bar
@@ -1430,6 +1588,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const dispose = () => {
+    if (renaming) {
+      doc.defaultView?.removeEventListener?.("keydown", renaming.onKey, true);
+      renaming.offBlur();
+      renaming = null;
+    }
     closeEdgePops();
     toastTimer?.();
     mmFrame?.();
@@ -1438,9 +1601,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     bgOffs.splice(0).forEach((off) => off());
     listeners.splice(0).forEach((off) => off());
     for (const node of [toolbar, railEl, palette, popEl, backEl, ctx, toast, search, minimap]) node.remove();
+    busyEl?.remove();
+    busyEl = null;
   };
 
-  return { toolbar: toolbarApi, ctx: ctxApi, toast: toastApi, search: searchApi, minimap: minimapApi, popover, changelog: { isOpen: () => Boolean(logEl), close: closeLog }, backToContent, badge, sync, dispose };
+  return { toolbar: toolbarApi, ctx: ctxApi, toast: toastApi, search: searchApi, minimap: minimapApi, popover, changelog: { isOpen: () => Boolean(logEl), close: closeLog }, backToContent, busyArea, badge, sync, dispose };
 }
 
 export { LINK_MODES, CTX_GAP, CTX_EDGE_CLEARANCE, CTX_PORT_CLEAR };

@@ -31,6 +31,16 @@
   cursor: default;
 }
 
+/* N2: +N is a button that opens the board chooser. */
+button.pxd-cardchip-more.pxd-cardchip-more {
+  cursor: pointer;
+}
+
+button.pxd-cardchip-more.pxd-cardchip-more:hover,
+button.pxd-cardchip-more.pxd-cardchip-more:focus-visible {
+  border-color: var(--pxd-accent, hsl(175 80% 30%));
+}
+
 .pxd-root.pxd-cardpop {
   position: fixed;
   z-index: 1000;
@@ -63,6 +73,16 @@
 
 .pxd-cardpop .pxd-cardchip__hot {
   stroke-width: 2;
+}
+
+/* Fix L3: the view map rule paints strokes in --pxd-border, too faint on the popover's white: the thumbnail read as
+   blank. The muted tone for the frame and the other cards, the accent for this card. */
+.pxd-root.pxd-cardpop svg.pxd-view-map {
+  color: var(--pxd-muted, #5f6b7c);
+}
+
+.pxd-root.pxd-cardpop svg.pxd-view-map .pxd-cardchip__hot {
+  stroke: var(--pxd-accent, hsl(175 80% 30%));
 }
 
 .pxd-cardpop .pxd-cardpop__open,

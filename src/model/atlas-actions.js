@@ -13,7 +13,7 @@ import { DEFAULT_BOARD_CARD, parseBoardRef, readPlexus, SCHEMA_VERSION, withBoar
 // ancestors (a set, for the cycle check) and direct children (for the insert order and the free spot on the target).
 export const MOVE_READ_PULL = "[:block/uid :block/string :block/props :block/order :block/open {:block/_children [:block/uid]} {:block/parents [:block/uid]} {(limit :block/children nil) [:block/uid :block/string :block/order :block/props]}]";
 // What serializeItemLayout writes for a card (src/model/schema.js), plus the follow-origin keys of a placed card.
-export const CARD_KEYS = Object.freeze(["x", "y", "w", "h", "color", "collapsed", "pinned", "kids", "look", "fontSize", "textColor", "align", "fill", "border", "landmark", "glyph", "size"]);
+export const CARD_KEYS = Object.freeze(["x", "y", "w", "h", "color", "collapsed", "pinned", "kids", "look", "fontSize", "textColor", "align", "fill", "border", "landmark", "glyph", "size", "fixedH"]);
 export const FOLLOW_ORIGIN_KEYS = Object.freeze(["src", "head", "day"]);
 export const PLACE_GAP = 48;
 

@@ -1,0 +1,161 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { createDomStub } from "./fixtures/dom-stub.js";
+import { runConvertAll, convertSummary, estimateSeconds, describeSeconds } from "../src/model/convert-run.js";
+import { createPacer } from "../src/model/convert-all.js";
+import { createConvertDialog } from "../src/view/convert-dialog.js";
+
+function fakePacer() {
+  const takes = [];
+  return { takes, take: async (n) => { takes.push(n); } };
+}
+
+function fakeHold() {
+  const log = [];
+  return {
+    log,
+    wait: async (opts) => { log.push(["wait", opts.keepGuard === true, typeof opts.abort === "function"]); },
+    release: () => { log.push(["release"]); },
+  };
+}
+
+const items = (n) => Array.from({ length: n }, (_, i) => ({ uid: `d${i}`, writes: 10 + i, kind: "native" }));
+
+test("one diagram at a time: pacer takes each write count, sync hold between diagrams, released once at the end", async () => {
+  const pacer = fakePacer();
+  const hold = fakeHold();
+  const order = [];
+  const marked = [];
+  const progress = [];
+  const out = await runConvertAll({
+    items: items(3),
+    pacer,
+    hold,
+    convert: async (uid) => { order.push(uid); },
+    onConverted: (uid) => marked.push(uid),
+    onProgress: (p) => progress.push(p.index),
+  });
+  assert.deepEqual(order, ["d0", "d1", "d2"]);
+  assert.deepEqual(pacer.takes, [10, 11, 12]);
+  assert.deepEqual(hold.log, [["wait", true, true], ["wait", true, true], ["release"]], "no wait before the first, the guard kept until release");
+  assert.deepEqual(marked, ["d0", "d1", "d2"]);
+  assert.deepEqual(out, { converted: ["d0", "d1", "d2"], failed: [], left: [], stopped: false });
+  assert.deepEqual(progress, [0, 1, 2, 3]);
+});
+
+test("Stop finishes the diagram in hand and leaves the rest as they were", async () => {
+  let stop = false;
+  const hold = fakeHold();
+  const out = await runConvertAll({
+    items: items(4),
+    pacer: fakePacer(),
+    hold,
+    shouldStop: () => stop,
+    convert: async (uid) => { if (uid === "d1") stop = true; },
+  });
+  assert.deepEqual(out.converted, ["d0", "d1"]);
+  assert.deepEqual(out.left, ["d2", "d3"]);
+  assert.equal(out.stopped, true);
+  assert.deepEqual(hold.log.at(-1), ["release"], "the beforeunload guard comes down after a stop too");
+});
+
+test("a diagram that fails stays as it was, is not marked enhanced, and the run goes on", async () => {
+  const marked = [];
+  const out = await runConvertAll({
+    items: items(3),
+    pacer: fakePacer(),
+    hold: fakeHold(),
+    convert: async (uid) => { if (uid === "d1") throw new Error("pull failed"); },
+    onConverted: (uid) => marked.push(uid),
+  });
+  assert.deepEqual(out.converted, ["d0", "d2"]);
+  assert.deepEqual(out.failed, [{ uid: "d1", error: "pull failed" }]);
+  assert.deepEqual(marked, ["d0", "d2"]);
+});
+
+test("with the real pacer a run over the bucket waits out the debt on the fake clock", async () => {
+  let t = 0;
+  const slept = [];
+  const pacer = createPacer({ perMinute: 600, now: () => t, sleep: async (ms) => { slept.push(ms); t += ms; } });
+  const out = await runConvertAll({
+    items: [{ uid: "a", writes: 500 }, { uid: "b", writes: 300 }],
+    pacer,
+    hold: null,
+    convert: async () => {},
+  });
+  assert.deepEqual(out.converted, ["a", "b"]);
+  assert.equal(slept.reduce((a, b) => a + b, 0), 20000, "200 writes past a 600 bucket at 10 a second");
+});
+
+test("summary counts shapes, empty boards, skipped ones and the time", () => {
+  const plan = {
+    items: [{ uid: "a", kind: "native" }, { uid: "b", kind: "v06" }, { uid: "c", kind: "roam" }, { uid: "d", kind: "empty" }],
+    writes: 1800,
+    skipped: [{ uid: "x", reason: "restored" }, { uid: "y", reason: "unreadable" }, { uid: "z", reason: "plexus" }],
+  };
+  const s = convertSummary(plan);
+  assert.deepEqual({ ...s, seconds: undefined }, { count: 4, shapes: 2, empty: 2, writes: 1800, restored: 1, unreadable: 1, seconds: undefined });
+  assert.equal(s.seconds, estimateSeconds(1800, 4));
+  assert.equal(estimateSeconds(1800, 4), 122);
+  assert.equal(describeSeconds(30), "under a minute");
+  assert.equal(describeSeconds(122), "about 2 minutes");
+});
+
+test("dialog: counts, Convert, progress with Stop, result, then Close removes it with its listeners", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const calls = [];
+    const before = stub.listenerCount();
+    const dlg = createConvertDialog({
+      doc: stub.document,
+      onConvert: () => calls.push("convert"),
+      onStop: () => calls.push("stop"),
+      onClose: () => calls.push("close"),
+    });
+    assert.equal(dlg.phase(), "plan");
+    assert.ok(stub.document.body.textContent.includes("Reading the diagrams"));
+    dlg.setPlan({ items: items(2), writes: 21, skipped: [{ uid: "x", reason: "restored" }] });
+    assert.equal(dlg.phase(), "ready");
+    const text = dlg.root.textContent;
+    assert.ok(text.includes("2 diagrams: 2 with Roam shapes, 0 empty."), text);
+    assert.ok(text.includes("21 writes to the graph, under a minute."), text);
+    assert.ok(text.includes("Skipped: 1 diagram restored to Roam's diagram on purpose."), text);
+    const [cancel, go] = Array.from(dlg.root.querySelectorAll("button"));
+    stub.dispatch(go, "click", { button: 0 });
+    assert.equal(dlg.phase(), "running");
+    assert.equal(cancel.textContent, "Stop");
+    dlg.progress({ index: 0, total: 2 });
+    assert.ok(dlg.root.textContent.includes("Converting 1 of 2"));
+    stub.dispatch(cancel, "click", { button: 0 });
+    assert.equal(dlg.phase(), "stopping");
+    stub.dispatch(dlg.root, "keydown", { key: "Escape" });
+    assert.equal(dlg.isOpen(), true, "Esc does not close while a run is stopping");
+    dlg.finish({ converted: ["d0"], left: ["d1"] });
+    assert.ok(dlg.root.textContent.includes("Converted 1 diagram."));
+    assert.ok(dlg.root.textContent.includes("Stopped: 1 diagram left as it was."));
+    assert.equal(cancel.textContent, "Close");
+    stub.dispatch(cancel, "click", { button: 0 });
+    assert.deepEqual(calls, ["convert", "stop", "close"]);
+    assert.equal(dlg.isOpen(), false);
+    assert.equal(dlg.root.parentElement ?? null, null);
+    assert.equal(stub.listenerCount(), before);
+  } finally { restore(); }
+});
+
+test("dialog: nothing to convert says so and only offers Close; Esc closes", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    let closed = 0;
+    const dlg = createConvertDialog({ doc: stub.document, onClose: () => { closed += 1; } });
+    dlg.setPlan({ items: [], writes: 0, skipped: [] });
+    assert.equal(dlg.phase(), "done");
+    assert.ok(dlg.root.textContent.includes("Every diagram is already a Plexus board."));
+    stub.dispatch(dlg.root, "keydown", { key: "Escape" });
+    assert.equal(closed, 1);
+    dlg.close();
+    assert.equal(closed, 1, "close runs once");
+  } finally { restore(); }
+});

@@ -114,6 +114,8 @@ export function createAtlasActions({ host, index, settings } = {}) {
       if (!pageUid) return no();
       const title = pageTitleOf(pageUid) || "page";
       if (e.parentUid === pageUid) return no(`Already on ${title}`);
+      // Already on that page under an ordinary bullet (not inside a board): "Move to page" would only jump it to the end.
+      if (e.pageUid === pageUid && !e.parent) return no();
       return { ok: true, label: `Move to page ${title}` };
     }
     if (target.type === "out") {
@@ -142,10 +144,14 @@ export function createAtlasActions({ host, index, settings } = {}) {
     if (!prev.parentUid || !Number.isInteger(prev.order)) return no(LABELS.gone);
     const before = entryPatch(e);
     const oldParentBoard = e.parent;
+    const moveBack = () => host.moveBlock(uid, prev.parentUid, prev.order);
+    const propsBack = () => host.updateProps(uid, prev.plexus);
 
-    // The writes and how to undo them, decided from the read before anything is written.
+    // The writes and how to undo each, decided from the read before anything is written. `undoSteps` are the target's
+    // own writes (stamp, collapse) that a full Undo puts back after the moved block.
     const steps = [];
     const undoSteps = [];
+    const step = (run, back) => steps.push({ run, back });
     let patch;
     let label;
     let newParentBoard = null;
@@ -172,17 +178,17 @@ export function createAtlasActions({ host, index, settings } = {}) {
       }
       if (stamp) {
         const tPrev = copy(tPlexus);
-        steps.push(() => host.updateProps(tUid, withBoardMarker(tPlexus, true)));
+        step(() => host.updateProps(tUid, withBoardMarker(tPlexus, true)), () => host.updateProps(tUid, tPrev));
         undoSteps.push(() => host.updateProps(tUid, tPrev));
         if (collapseOutline() && t[":block/open"] !== false) {
-          steps.push(() => host.setOpen(tUid, false));
+          step(() => host.setOpen(tUid, false), () => host.setOpen(tUid, true));
           undoSteps.push(() => host.setOpen(tUid, true));
         }
       }
       const order = insertOrderOf(kids);
       const next = plexusForBoard(prev.plexus, placeOn(t));
-      steps.push(() => host.moveBlock(uid, tUid, order));
-      steps.push(() => host.updateProps(uid, next));
+      step(() => host.moveBlock(uid, tUid, order), moveBack);
+      step(() => host.updateProps(uid, next), propsBack);
       wroteProps = true;
       patch = { parentUid: tUid, order: order === "last" ? kids.length : order };
       newParentBoard = tUid;
@@ -191,8 +197,8 @@ export function createAtlasActions({ host, index, settings } = {}) {
       const pageUid = target.uid;
       if (prev.parentUid === pageUid) return no(`Already on ${pageTitleOf(pageUid) || "page"}`);
       const stripped = plexusForPage(prev.plexus);
-      steps.push(() => host.moveBlock(uid, pageUid, "last"));
-      if (stripped.changed) steps.push(() => host.updateProps(uid, stripped.plexus));
+      step(() => host.moveBlock(uid, pageUid, "last"), moveBack);
+      if (stripped.changed) step(() => host.updateProps(uid, stripped.plexus), propsBack);
       wroteProps = stripped.changed;
       const title = pageTitleOf(pageUid);
       patch = { parentUid: pageUid, pageUid, pageTitle: title };
@@ -205,8 +211,8 @@ export function createAtlasActions({ host, index, settings } = {}) {
       const rOrder = r[":block/order"];
       if (!rParent || !Number.isInteger(rOrder)) return no(LABELS.targetGone);
       const stripped = plexusForPage(prev.plexus);
-      steps.push(() => host.moveBlock(uid, rParent, rOrder + 1));
-      if (stripped.changed) steps.push(() => host.updateProps(uid, stripped.plexus));
+      step(() => host.moveBlock(uid, rParent, rOrder + 1), moveBack);
+      if (stripped.changed) step(() => host.updateProps(uid, stripped.plexus), propsBack);
       wroteProps = stripped.changed;
       const root = index.get(e.root);
       patch = root
@@ -215,9 +221,18 @@ export function createAtlasActions({ host, index, settings } = {}) {
       newParentBoard = root?.parent ?? null;
       label = `Moved out to ${root?.pageTitle || e.pageTitle || "the page"}`;
     }
+    // A write that throws part-way: put back every step that completed, newest first, and leave the index as it was.
+    const done = [];
     try {
-      await grouped(async () => { for (const step of steps) await step(); });
+      await grouped(async () => {
+        for (const s of steps) { await s.run(); done.push(s); }
+      });
     } catch {
+      try {
+        await grouped(async () => {
+          for (const s of done.reverse()) { try { await s.back(); } catch { /* keep putting back the rest */ } }
+        });
+      } catch { /* nothing more to do */ }
       return no(LABELS.failed);
     }
     const touchBoth = () => {

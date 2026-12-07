@@ -346,6 +346,33 @@ test("drop targets: a page container moves to the page; a nested board's own con
   } finally { t.restore(); }
 });
 
+test("a wobble during a click on a nested tile is not a move: no target while the pointer is still over its own tile", async () => {
+  const seen = [];
+  const moves = [];
+  const actions = { canDrop: (uid, target) => { seen.push([uid, target]); return { ok: true, label: "ok" }; }, move: async (uid, target) => { moves.push([uid, target]); return { ok: true, label: "" }; } };
+  const list = [
+    entry("root"),
+    entry("kid", { parent: "root", orderPath: [0, 0] }),
+    entry("top", { pageUid: "pg2", pageTitle: "Second" }),
+  ];
+  const t = setup({ list, actions });
+  try {
+    t.view.show({});
+    t.zoomTo(0.8);
+    for (const uid of ["kid", "top"]) {
+      const r = t.view.tileScreenRect(uid);
+      t.fire(t.canvas, "pointerdown", t.at(r));
+      t.fire(t.canvas, "pointermove", { clientX: t.at(r).clientX + 6, clientY: t.at(r).clientY + 2 });
+      t.stub.flushFrames();
+      t.fire(t.canvas, "pointerup", { clientX: t.at(r).clientX + 6, clientY: t.at(r).clientY + 2 });
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    assert.deepEqual(seen, [], "no target, no label");
+    assert.deepEqual(moves, [], "drop does nothing");
+  } finally { t.restore(); }
+});
+
 test("near an edge the drag pans the canvas", () => {
   const actions = { canDrop: () => ({ ok: false, label: "" }), move: async () => ({ ok: false }) };
   const t = setup({ actions });

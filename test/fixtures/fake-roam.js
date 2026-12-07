@@ -3,6 +3,7 @@
 
 import { HOME_PULL, REFS_PULL } from "../../src/model/arrow-home.js";
 import { ATLAS_LIST_PULL, ATLAS_ROW_PULL } from "../../src/host/roam.js";
+import { MOVE_READ_PULL } from "../../src/model/atlas-actions.js";
 
 const colonKeys = (v) => {
   if (Array.isArray(v)) return v.map(colonKeys);
@@ -417,6 +418,11 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
           ":block/string": par.string ?? par.title ?? "",
         }];
       }
+    }
+    // The Atlas move pre-read: ancestors as uids, and one level of children (Roam pulls the pattern's one level).
+    if (out && String(pattern) === MOVE_READ_PULL) {
+      out[":block/parents"] = topUid(out[":block/uid"]).slice(1).map((u) => ({ ":block/uid": u }));
+      for (const k of out[":block/children"] || []) delete k[":block/children"];
     }
     // Arrow homes ask for parents by this exact pattern. A broader board pull must not grow parents.
     if (out && String(pattern) === HOME_PULL) {

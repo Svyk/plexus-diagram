@@ -356,3 +356,16 @@ test("Fix R3 must-fix 7: a panel drag released over the Add panel (ghost hidden)
     f.restore();
   }
 });
+
+test("Fix R3 live L1: the section under a panel drag is drawn as a drop target, with theme tokens", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8");
+  const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = [...bare.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1].split(",").map((x) => x.trim()).includes(".pxd-section[data-pxd-hover]"));
+  assert.ok(rule, "a rule for the hovered section");
+  const sels = rule[1].split(",").map((x) => x.trim());
+  assert.ok(sels.includes(".pxd-section.pxd-item--drop"), "and the class setHover uses without gesture jobs");
+  assert.match(rule[2], /border-color:\s*var\(--pxd-accent\)/);
+  assert.match(rule[2], /box-shadow:[^;]*var\(--pxd-accent-soft\)/);
+  assert.doesNotMatch(rule[2], /#[0-9a-f]{3,8}\b|rgb/i, "no fixed colour: tokens only");
+});

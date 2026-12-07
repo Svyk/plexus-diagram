@@ -3566,3 +3566,41 @@ test("RF-3: a deep link to a connection block uid selects that connection and pu
     f.restore();
   }
 });
+
+test("Fix R3 live L1 (E4): a double-click on an arrow end drawn on a nested board card edits the label, not the board", async () => {
+  const opened = [];
+  const extraEdge = {
+    ":block/uid": "edgeNB0001",
+    ":block/string": "((cardAAAA1)) → leads to → [[Roadmap]]",
+    ":block/order": 2,
+    ":block/props": { ":plexus": { ":type": "edge", ":from": "cardAAAA1", ":to": "nbCard001" } },
+    ":block/children": [],
+  };
+  const f = mountFixture({ extraChildren: boardCardChildren(), extraEdges: [extraEdge], viewOptions: { onOpenBoard: (uid) => opened.push(uid) } });
+  try {
+    await f.flush();
+    await tick(5);
+    f.stub.flushIdle();
+    const card = f.view.root.querySelector("[data-uid=nbCard001]");
+    const edgeEl = [...f.view.root.querySelectorAll(".pxd-edge")].find((el) => el.getAttribute("data-uid") === "edgeNB0001");
+    assert.ok(card && edgeEl);
+    const under = edgeEl.querySelector(".pxd-edge__hit") || edgeEl;
+    f.stub.document.elementsFromPoint = () => [card, under];
+    f.stub.dispatch(card, "dblclick", { clientX: 510, clientY: 310 });
+    await tick();
+    f.stub.flushFrames();
+    assert.deepEqual(opened, [], "the board stays closed");
+    const editing = f.view.root.querySelector(".pxd-label--editing");
+    assert.equal(editing?.getAttribute("data-uid"), "edgeNB0001", "the arrow's label pill is open");
+    f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+    await tick();
+    // Control: no arrow of this card under the point: the double-click opens the board as before.
+    f.stub.document.elementsFromPoint = () => [card];
+    f.stub.dispatch(card, "dblclick", { clientX: 600, clientY: 400 });
+    await tick();
+    assert.deepEqual(opened, ["nbCard001"]);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});

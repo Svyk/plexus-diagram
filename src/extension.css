@@ -967,6 +967,14 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   box-shadow: 0 0 0 2px var(--pxd-accent-soft);
 }
 
+/* Fix R3 (live L1, E6): the section a drop lands in (an Add panel row, a connect aimed at it) lights up as a card
+   drop target does. Theme tokens, so light and dark both follow. */
+.pxd-section.pxd-item--drop,
+.pxd-section[data-pxd-hover] {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 3px var(--pxd-accent-soft);
+}
+
 /* Heptabase-style pill: the title floats on the frame's top edge, outside it, so it never covers member cards
    (in map LOD it grows upward with --pxd-map-font). Dark mode keeps the colored border + text and no tinted fill. */
 .pxd-section__title {

@@ -4283,6 +4283,8 @@ function buildBoardView(onFail, {
     }
     try { sharedBgBudget().noteCamera(); } catch { /* budget */ }
     if (hoverUid) hideHover();
+    // Fix R3 (live L1): an open arrow label pill follows every camera zoom (wheel, keys, buttons), not only settles.
+    if (edgesR.isEditingLabel?.()) edgesR.labelZoom?.(vp.zoom);
     markViewport();
     // Buttons, Fit, search and edit-zoom change the viewport outside a gesture: re-evaluate LOD + content.
     if (!gesturing) settle();
@@ -5965,6 +5967,7 @@ function buildBoardView(onFail, {
       whyPop?.close();
       whyPop = null;
       const ok = edgesR.editLabel(uid, {
+        zoom: vp.zoom,
         text: edge.label || "",
         onCommit: (next) => { void session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }); },
         onDeleteEmpty: () => {
@@ -11500,10 +11503,37 @@ function buildBoardView(onFail, {
     if (hit.part === "border") return { kind: "section-border", uid: hit.uid };
     return { kind: "item", uid: hit.uid };
   };
+  // Fix R3 (live L1, E4): edges and labels sit under the cards, so an arrow's end drawn on its card (a nested board
+  // card holding the moved end) catches no double-click: the card does. A double-click on a card looks under it at the
+  // point for an arrow, or its label, that ends on that card, and edits that label instead.
+  const edgeUnderCard = (event, target) => {
+    if (target?.kind !== "item" || !target.uid || target.part === "header" || typeof doc.elementsFromPoint !== "function") return null;
+    let stack = null;
+    try { stack = doc.elementsFromPoint(event.clientX || 0, event.clientY || 0); } catch { return null; }
+    const b = board();
+    const touches = (uid) => {
+      const e = uid ? b?.edges.get(uid) : null;
+      return Boolean(e && [e.from, e.to, e.homeFrom?.cardUid, e.homeTo?.cardUid].includes(target.uid));
+    };
+    for (const el of stack || []) {
+      if (!el || !root.contains?.(el)) continue;
+      const label = el.closest?.(".pxd-label");
+      if (label && !(label.dataset?.key || label.getAttribute?.("data-key"))) {
+        const uid = label.dataset?.uid || label.getAttribute?.("data-uid");
+        if (touches(uid)) return { kind: "label", uid };
+        continue;
+      }
+      const edgeEl = el.closest?.(".pxd-edge");
+      const uid = edgeEl ? edgeEl.dataset?.uid || edgeEl.getAttribute?.("data-uid") : null;
+      if (touches(uid)) return { kind: "edge", uid };
+    }
+    return null;
+  };
   const normalize = (event, type = event.type) => {
     const screen = { x: (event.clientX || 0) - rootRect.left, y: (event.clientY || 0) - rootRect.top };
     const world = screenToWorld(vp, screen);
     let target = targetOf(event.target);
+    if (type === "dblclick") target = edgeUnderCard(event, target) || target;
     if (target.kind === "empty" && overviewCanvasOn() && (type === "pointerdown" || type === "dblclick" || type === "contextmenu")) {
       // C2: a press on a canvas card is still empty space (a drag pans) and carries the card for the click.
       const hit = hitTest(board(), world, rects());

@@ -183,3 +183,39 @@ test("Fix BC E4 note: zooming below the label zoom commits an open edit; dispose
   f.layer.dispose();
   assert.equal(f.stub.timers.size, timersBefore - 1, "dispose cancels the settle timer");
 });
+
+// Fix R3 (live L1): the pill's screen text = 11 px x --pxd-edit-k x the camera zoom, between 12 and 20 at any zoom, even
+// when the last edge pass ran at another zoom (the layer's own zoom can lag the camera).
+const screenPx = (label, zoom) => 11 * Number(label.style["--pxd-edit-k"]) * zoom;
+for (const zoom of [0.35, 1, 3]) {
+  test(`Fix R3 live: the pill opened at zoom ${zoom} after an edge pass at another zoom keeps 12-20 px on screen`, (t) => {
+    const f = mount("((c1)) → x → ((c2))", { zoom: 0.694 });
+    t.after(f.restore);
+    assert.equal(f.layer.editLabel("e12", { text: "x", zoom }), true);
+    const px = screenPx(f.label, zoom);
+    assert.ok(px >= LABEL_EDIT_MIN_PX - 0.05 && px <= LABEL_EDIT_MAX_PX + 0.05, `${px} px on screen at ${zoom}`);
+  });
+}
+
+test("Fix R3 live: a camera zoom while the pill is open re-scales it, and one below the label zoom commits it", (t) => {
+  const f = mount("((c1)) → x → ((c2))", { zoom: 1 });
+  t.after(f.restore);
+  const saved = [];
+  f.layer.editLabel("e12", { text: "x", zoom: 1, onCommit: (next) => saved.push(next) });
+  for (const zoom of [3, 0.35, 2.99]) {
+    f.layer.labelZoom(zoom);
+    const px = screenPx(f.label, zoom);
+    assert.ok(px >= LABEL_EDIT_MIN_PX - 0.05 && px <= LABEL_EDIT_MAX_PX + 0.05, `${px} px on screen at ${zoom}`);
+  }
+  f.label.textContent = "often";
+  f.layer.labelZoom(0.24);
+  assert.equal(f.layer.isEditingLabel(), false, "the wheel zoom to 24% ends the edit");
+  assert.deepEqual(saved, ["often"], "and saves what was typed");
+});
+
+test("Fix R3 live: the board view passes its camera zoom to the pill on open and on every viewport change", () => {
+  const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
+  const setViewport = src.slice(src.indexOf("const setViewport = (next) => {"), src.indexOf("const animateViewport"));
+  assert.match(setViewport, /edgesR\.isEditingLabel\?\.\(\)\) edgesR\.labelZoom\?\.\(vp\.zoom\)/);
+  assert.match(src, /edgesR\.editLabel\(uid, \{\s*zoom: vp\.zoom,/);
+});

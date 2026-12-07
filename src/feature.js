@@ -4169,6 +4169,7 @@ export async function installPlexusDiagram({
       // Another board whose trail passes through the renamed one shows the new name on its crumb.
       if (shown && rec.view?.setCrumbs) { try { rec.view.setCrumbs(rec.crumbs.slice()); } catch { /* the view keeps its trail */ } }
     }
+    try { atlasShell?.applyTitle?.(uid, title); } catch { /* the Atlas reads it on open */ }
     try { atlasShell?.touchAll(); } catch { /* the Atlas reads it on open */ }
   }
 

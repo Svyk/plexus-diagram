@@ -1438,10 +1438,13 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   // restores. Keys are taken in the window capture phase while focus is in the pill, so none reaches Roam.
   // opts.text: the stored label (markup and all; the pill shows a plain, clipped form). opts.onCommit(next): the save
   // (defaults to onLabelCommit).
+  // Fix R3 (live L1): the camera's zoom while a pill is open. zoomCache only follows edge passes and head resizes, so it
+  // could lag the camera (a 2.99 zoom painted with 0.69: 52 px text on screen).
+  let editZoom = null;
   const paintEditScale = () => {
     const el = editingLabel ? edgeEls.get(editingLabel.uid)?.label : null;
     if (!el) return;
-    const { k, inv } = labelEditScale(zoomCache);
+    const { k, inv } = labelEditScale(editZoom ?? zoomCache);
     el.style.setProperty("--pxd-edit-k", String(Math.round(k * 1000) / 1000));
     el.style.setProperty("--pxd-edit-inv", String(Math.round(inv * 1000) / 1000));
   };
@@ -1449,6 +1452,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   // layer holding the keys.
   const editAtZoom = (zoom) => {
     if (!editingLabel) return;
+    if (Number(zoom) > 0) editZoom = Number(zoom);
     if (Number(zoom) < LABEL_HIDE_ZOOM) { try { editingLabel.finish?.(true); } catch { /* gone */ } return; }
     paintEditScale();
   };
@@ -1461,6 +1465,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     const commitTo = typeof opts.onCommit === "function" ? opts.onCommit : (next) => onLabelCommit?.(uid, next);
     const win = el.ownerDocument?.defaultView || doc?.defaultView || null;
     editingLabel = { uid, previous };
+    editZoom = Number(opts.zoom) > 0 ? Number(opts.zoom) : null;
     const line = rec.g?.style?.getPropertyValue?.("--pxd-line") || "";
     const named = /(?:^|\s)pxd-c-([\w-]+)/.exec(String(el.className || ""))?.[1];
     el.style.setProperty("--pxd-edit-line", line || (named ? `var(--pxd-${named}-line, var(--pxd-accent))` : "var(--pxd-edge, var(--pxd-border-strong))"));
@@ -1476,7 +1481,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     el.spellcheck = false;
     const finish = (commit) => {
       if (!editingLabel || editingLabel.uid !== uid) return;
-      editingLabel = null;
+      editingLabel = null; editZoom = null;
       el.contentEditable = "false";
       el.removeAttribute("contenteditable");
       el.removeAttribute("role");
@@ -1611,7 +1616,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     searchEdges = null;
     listeners.splice(0).forEach((off) => off());
     try { editingLabel?.finish?.(false); } catch { /* disposed */ }
-    editingLabel = null;
+    editingLabel = null; editZoom = null;
     for (const entry of settleTimers) { try { entry.win?.clearTimeout?.(entry.timer); } catch { /* gone */ } }
     settleTimers.clear();
   };
@@ -1684,6 +1689,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       for (const uid of uids || []) laneHidden.add(uid);
     },
     isEditingLabel: () => Boolean(editingLabel),
+    // Fix R3: the board view's camera zoom while a pill is open: re-scales it, and commits it below the label zoom.
+    labelZoom: (zoom) => editAtZoom(zoom),
     geometryOf,
     linkGeometryOf,
     labelRect,

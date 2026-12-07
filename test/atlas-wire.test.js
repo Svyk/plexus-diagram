@@ -52,6 +52,8 @@ function setup({ flags = {}, entries = {}, settings = {}, onScreen = null, activ
     prewarm() { index.prewarms += 1; },
     touch(uid) { index.touched.push(uid); },
     touchAll() { index.stale += 1; },
+    titled: [],
+    applyTitle(uid, title) { index.titled.push([uid, title]); },
     refresh: async () => {},
     entries: () => Object.values(entries),
     dispose() { index.disposed = true; },
@@ -1154,4 +1156,20 @@ test("Fix BC must-fix 7: a board on the trail of the nested board on screen step
     await Promise.resolve();
     assert.deepEqual(t.opened, ["other"], "a board off the trail opens through its route");
   } finally { t.restore(); }
+});
+
+test("Fix R3 live L1 (N5): applyTitle reaches the index once it exists, and is free before", () => {
+  const t = setup();
+  try {
+    t.shell.applyTitle("a", "Old name");
+    t.shell.open();
+    t.shell.applyTitle("a", "Old name");
+    assert.deepEqual(t.index.titled, [["a", "Old name"]]);
+  } finally { t.restore(); }
+});
+
+test("Fix R3 live L1 (N5): the feature's rename path (the crumb and its Undo) patches the board's Atlas title", () => {
+  const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+  const fn = src.slice(src.indexOf("function renamedBoard(uid, title) {"), src.indexOf("function refreshCrumbsAfterMove()"));
+  assert.match(fn, /atlasShell\?\.applyTitle\?\.\(uid, title\)/);
 });

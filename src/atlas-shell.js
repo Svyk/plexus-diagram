@@ -659,6 +659,7 @@ export function createAtlasShell({
     },
     touch: (uid) => index?.touch?.(uid),
     touchAll: () => index?.touchAll?.(),
+    applyTitle: (uid, title) => index?.applyTitle?.(uid, title),
     reconcile() {
       if (disposed) return;
       tab.ensure();

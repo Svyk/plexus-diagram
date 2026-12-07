@@ -996,3 +996,28 @@ test("A6: a board edited outside a session reads its thumbnail again; an empty o
   assert.equal(roam().kind, "native");
   index.dispose();
 });
+
+test("Fix R3 live L1 (N5): applyTitle renames one entry at once, tells subscribers, and reads nothing", async () => {
+  const host = fakeHost();
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const p = index.refresh();
+  timers.runOne();
+  await p;
+  const uid = "outerBrd1";
+  const before = index.entries();
+  host.calls.length = 0;
+  const changes = [];
+  index.subscribe((c) => changes.push(c));
+  index.applyTitle(uid, "Hepta Bee");
+  assert.equal(index.get(uid).title, "Hepta Bee");
+  assert.equal(displayName(index.get(uid)), "Hepta Bee");
+  assert.equal(changes.length, 1, "the finder and the Atlas repaint");
+  assert.deepEqual(host.calls, [], "no read");
+  for (const e of index.entries()) if (e.uid !== uid) assert.equal(e, before.find((b) => b.uid === e.uid), "other entries unchanged");
+  index.applyTitle(uid, "Hepta Bee");
+  assert.equal(changes.length, 1, "the same name is no change");
+  index.applyTitle("missing01", "x");
+  assert.equal(changes.length, 1);
+  index.dispose();
+});

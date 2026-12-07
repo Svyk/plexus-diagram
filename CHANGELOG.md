@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.50.0 — 2026-12-06
+
+Adds precision child-block connections from any outline level with zero idle DOM or listener overhead: zoomed-in card ports inherit the focused block, a single reused right-edge hover connector dot connects straight from any child row, right-clicking a child row offers immediate one-click connecting, and selected arrows gain an inline `From ▾ → To ▾` block endpoint picker.
+
+- **Zoomed-in card ports inherit the focused block.** When a card is zoomed into a child block (`.pxd-item--focused`), dragging any of its four standard side ports (`○`) now starts the arrow from that focused block (`fromBlock`), and dropping an incoming arrow or re-anchoring an edge end onto the zoomed card's body targets that focused block (`toBlock`) — while hovering a visible grandchild row still targets that grandchild and the breadcrumb header remains card-level.
+- **Zero-cost right-edge hover connector dot on child rows (`.pxd-row-port`).** Hovering any child bullet row reveals a subtle right-edge connector dot that glows on hover so you can drag an arrow straight out of any nested block without switching tools or zooming in. One single lazily created `<button>` per board moves from row to row via the root's existing `pointermove`/`pointerleave` handlers (0 per-row DOM nodes at rest, 0 new document/window listeners, automatically hidden while editing, gesturing, or at map/overview zoom).
+- **Precision `From ▾ → To ▾` endpoint picker on the selected arrow toolbar.** Selecting any arrow now adds a compact endpoint row inside `.pxd-ctx` showing the start and target block labels (accent-tinted when anchored to a child block). Clicking either pill opens a scrollable nested outline popover (`Whole card` + full indented block hierarchy, loaded synchronously or via `host.pullTree`) to re-anchor `fromBlock` or `toBlock` accurately without pixel-hunting, immediately syncing the arrow path, block-row highlight, and Roam block string.
+- **Top-of-menu right-click `"Connect from this block"`.** Right-clicking any child row places **Connect from this block** (followed by the row tear-off actions) right below **Edit** at the top of the card context menu; picking it starts a sticky click-to-place wire from that block with an on-canvas hint and clean `Escape` cancellation that preserves card zoom.
+
 ## 3.49.0 — 2026-12-06
 
 Adds an indented left rail for card children, Roam-style child zoom-in inside cards, zero-remount `Shift+Enter` child creation, and edit-entry type-ahead buffering.

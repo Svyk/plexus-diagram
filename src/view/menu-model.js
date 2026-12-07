@@ -356,6 +356,12 @@ export function buildMenu(kind, ctx = {}) {
           }));
       const out = [
         make("edit", c.isBoard ? "Rename board" : "Edit", { hint: "Enter" }),
+        ...(c.rowUid && c.rowUid !== c.item?.uid ? [
+          make("connect-from-row", "Connect from this block"),
+          make("tear-off-row", c.rowDefaultMode === "move" ? "Tear off block (Move)" : "Tear off block as ((ref))"),
+          make("tear-off-row-alt", c.rowDefaultMode === "move" ? "Tear off block as ((ref))" : "Move block out as card"),
+          sep(),
+        ] : []),
         make("open", c.isBoard ? "Open board" : "Open"),
         ...(c.isBoard ? [make("open-own-page", "Open nested board in its own page")] : []),
         make("open-sidebar", "Open in sidebar", { hint: "Shift Click" }),
@@ -405,11 +411,6 @@ export function buildMenu(kind, ctx = {}) {
       }
       if (c.canSpread) out.push(make("spread-children", "Spread children as cards"));
       if (c.highlightCount > 0) out.push(make("extract-highlights", `Extract highlights (${c.highlightCount})`));
-      if (c.rowUid && c.rowUid !== c.item?.uid) {
-        out.push(make("connect-from-row", "Connect from this block"));
-        out.push(make("tear-off-row", c.rowDefaultMode === "move" ? "Tear off block (Move)" : "Tear off block as ((ref))"));
-        out.push(make("tear-off-row-alt", c.rowDefaultMode === "move" ? "Tear off block as ((ref))" : "Move block out as card"));
-      }
       if (c.isQuery) {
         out.push(make("query-results", "Add results as cards"));
         out.push(make("query-filter", c.filtering ? "Stop filtering" : "Use as filter", { checked: Boolean(c.filtering) }));

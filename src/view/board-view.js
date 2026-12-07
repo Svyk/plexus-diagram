@@ -4078,6 +4078,7 @@ function buildBoardView(onFail, {
     if (markKey === rowMarkKey) return;
     rowMarkKey = markKey;
     itemsR.markRows(marks);
+    if (selection.edge) { syncChildEnds(); syncRegionMarks(); }
   };
   // The arrow lights its rows and the row lights its arrows. Each side sets only its own class, so no loop.
   const hoverRows = (edgeUid, on) => {
@@ -4104,15 +4105,14 @@ function buildBoardView(onFail, {
   };
   let selectedChildEdge = null;
   const syncChildEnds = () => {
-    const prev = selectedChildEdge ? board()?.edges.get(selectedChildEdge) : null;
-    if (prev) paintKidsDots(prev, "sel", false);
+    if (selectedChildEdge) paintKidsDots(selectedChildEdge, "sel", false);
     selectedChildEdge = null;
     const e = selection.edge ? board()?.edges.get(selection.edge) : null;
     const ends = [];
     if (e?.fromBlock) ends.push({ card: e.from, row: e.fromBlock });
     if (e?.toBlock) ends.push({ card: e.to, row: e.toBlock });
     itemsR.setRowsSelected?.(ends);
-    if (e && ends.length) { selectedChildEdge = e.uid; paintKidsDots(e, "sel", true); }
+    if (e && ends.length) { selectedChildEdge = { from: e.from, to: e.to, fromBlock: e.fromBlock, toBlock: e.toBlock, color: e.color }; paintKidsDots(e, "sel", true); }
   };
   // The end of `edgeUid` that is a child of a folded card ("to" first), or null.
   const childEndOf = (edgeUid) => {
@@ -8132,6 +8132,8 @@ function buildBoardView(onFail, {
           if (disposed || selection.edge !== edgeUid) return;
           dirty.edges.add(edgeUid);
           dirty.selection = true;
+          syncChildEnds();
+          syncRegionMarks();
           schedule();
         }).catch(() => {});
       },
@@ -13351,17 +13353,23 @@ function buildBoardView(onFail, {
       }
     }
     if (dirty.viewport && !gesturing && liftedUids.size + (liftHoverUid ? 1 : 0) + selection.items.length > 0) liftBurst = true;
+    const selectedEdgeDirty = Boolean(selection.edge && edgesDue && (dirty.all || dirty.structural || dirty.edges.has(selection.edge)));
     if (dirty.selection || itemsChanged) {
       itemsR.setSelection(selection.items);
       if (gesturing) markGestureShells();
       syncPdfFlip();
       edgesR.setSelection({ edge: selection.edge, link: selection.link });
+      if (selectedEdgeDirty) { syncChildEnds(); syncRegionMarks(); }
       if (suggestMode !== "off" && selection.items.join("|") !== suggestSelKey) refreshSuggest();
       if (!gesturing && !itemsR.isEditing() && !enteringEdit) showCtx(); else chrome.ctx.hide();
       scheduleLift();
       syncProps();
       if (lensTag && dirty.structural) rebuildLens();
       if (focusOn || lensTag || filterCard) applyFocus();
+    } else if (selectedEdgeDirty) {
+      syncChildEnds();
+      syncRegionMarks();
+      if (!gesturing && !itemsR.isEditing() && !enteringEdit && chrome.ctx.isOpen()) showCtx();
     } else if (dirty.viewport && chrome.ctx.isOpen()) {
       chrome.ctx.reposition();
     }
@@ -13389,7 +13397,10 @@ function buildBoardView(onFail, {
     }
     if (edgesDue || itemsChanged || itemsMoveEdges) {
       if (refreshBlockCards()) scheduleAnchors();
-      else edgesR.setMeasures(new Map());
+      else {
+        edgesR.setMeasures(new Map());
+        markLinkedRows(b, new Map());
+      }
     }
     if (searchMatches.length || root.hasAttribute("data-pxd-searching")) panel.refreshMarks();
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();

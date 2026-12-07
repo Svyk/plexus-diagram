@@ -178,7 +178,7 @@ test("the card menu lists Connect from this block before the tear-off rows, only
   const ids = (ctx) => buildMenu("card", ctx).map((row) => row.id).filter(Boolean);
   const withRow = ids({ item, rowUid: "kidZ00001", rowDefaultMode: "move" });
   const at = withRow.indexOf("connect-from-row");
-  assert.ok(at >= 0);
+  assert.equal(at, 1, "child-row connect sits right below Edit at the top of the card menu");
   assert.equal(withRow[at + 1], "tear-off-row");
   assert.equal(buildMenu("card", { item, rowUid: "kidZ00001" }).find((row) => row.id === "connect-from-row").label, "Connect from this block");
   assert.equal(ids({ item }).includes("connect-from-row"), false);
@@ -449,6 +449,48 @@ test("DOM: Escape during a menu arrow from a zoomed card's grandchild cancels th
     assert.equal(card.querySelector(".pxd-focus__crumb") != null, true, "the card stays zoomed in");
     assert.equal(card.querySelector("[data-pxd-row=kidZ00001]")?.classList.contains("pxd-outline--zoomed"), true);
     assert.equal(adds(f).length, 0);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("DOM: endpoint picker re-anchoring moves the selected row highlight and Whole card clears it", async () => {
+  const f = mount();
+  try {
+    const edgeUid = "edgeEP001";
+    const edge = { uid: edgeUid, from: "cardTT001", to: "cardSR001", fromBlock: "kidX00001", dir: "one" };
+    f.session.board.edges.set(edgeUid, edge);
+    f.session.updateEdge = (uid, patch) => {
+      f.mutations.push(["updateEdge", uid, patch]);
+      const cur = f.session.board.edges.get(uid);
+      if (cur) {
+        if ("fromBlock" in patch) { if (patch.fromBlock) cur.fromBlock = patch.fromBlock; else delete cur.fromBlock; }
+        if ("toBlock" in patch) { if (patch.toBlock) cur.toBlock = patch.toBlock; else delete cur.toBlock; }
+      }
+      f.session.listeners.change?.({ board: f.session.board, rects: f.session.rects, dirty: [uid] });
+      return Promise.resolve();
+    };
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardTT001]");
+    f.view.controller.selectEdge(edgeUid);
+    await show(f);
+    assert.equal(lineOf(card, "kidX00001")?.classList.contains("pxd-row--target"), true, "initial anchored row is highlighted");
+    const fromBtn = f.view.root.querySelector(".pxd-ctx__end-from");
+    assert.ok(fromBtn);
+    fromBtn.click();
+    await show(f);
+    const pickZ = [...f.view.root.querySelectorAll(".pxd-ep__row")].find((r) => r.dataset.uid === "kidZ00001");
+    assert.ok(pickZ);
+    pickZ.click();
+    await show(f);
+    assert.equal(lineOf(card, "kidX00001")?.classList.contains("pxd-row--target"), false, "old anchored row highlight cleared");
+    assert.equal(lineOf(card, "kidZ00001")?.classList.contains("pxd-row--target"), true, "new anchored row highlighted");
+    f.view.root.querySelector(".pxd-ctx__end-from").click();
+    await show(f);
+    f.view.root.querySelector(".pxd-ep__row--root").click();
+    await show(f);
+    assert.equal(lineOf(card, "kidZ00001")?.classList.contains("pxd-row--target"), false, "Whole card clears row highlight");
   } finally {
     f.view.dispose();
     f.restore();

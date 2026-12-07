@@ -314,6 +314,8 @@ export function createAtlasView({
     } catch { return null; }
   };
   const levelKey = (l) => l ?? "";
+  // The level the user is looking at: the one being entered during the enter ease (history and stats() name it).
+  const shownLevel = () => (entering ? entering.level : level);
   const lastPart = (title) => {
     const parts = splitTitle(title);
     return parts.length ? parts[parts.length - 1] : String(title ?? "");
@@ -787,12 +789,14 @@ export function createAtlasView({
     }
     api.show({ level: want, fromId });
   }
+  // Inside the enter ease this goes up from the level being entered (the one history and the bar name).
   const goUpOrClose = () => {
-    if (level == null) {
+    const here = shownLevel();
+    if (here == null) {
       onClose();
       return;
     }
-    requestLevel(parentTitle(level), {});
+    requestLevel(parentTitle(here), {});
   };
   // A stack, a chip or a page container header (or its body on a double-click): enter, sidebar, Open page.
   function pageGesture(n, ev, p) {
@@ -1020,8 +1024,28 @@ export function createAtlasView({
   }
 
   // ---------------------------------------------------------------- level transitions (section 5)
+  // The camera kept for a level is never a transitional one: a camera animation in flight is saved at its end.
   function saveLevelState() {
-    levelStates.set(levelKey(level), { cam: { ...cam }, fitted, focusId, camSet, coldCam: coldCam ? { ...coldCam } : null });
+    levelStates.set(levelKey(level), { cam: { ...(camAnim ? camAnim.to : cam) }, fitted, focusId, camSet, coldCam: coldCam ? { ...coldCam } : null });
+  }
+  // Put back what saveLevelState() kept for the level shown (the enter ease was dropped): the camera to ease to.
+  function restoreLevelState() {
+    const st = levelStates.get(levelKey(level));
+    if (!st) return { ...cam };
+    camSet = Boolean(st.camSet);
+    coldCam = st.coldCam ? { ...st.coldCam } : null;
+    fitted = Boolean(st.fitted);
+    return fitted ? fitAll() : { ...st.cam };
+  }
+  // A press, a wheel or a focus for the level being entered lands inside the enter ease: arrive now, so the event is
+  // handled against the new level's layout.
+  function finishEntry() {
+    if (!entering) return false;
+    const next = entering.level;
+    levelSeq += 1;
+    arrive(next, level, { up: false });
+    invalidate();
+    return true;
   }
   // The card in the parent's layout that stands for the level just left: its stack, chip or page container, else
   // the first card below it (when that level was skipped at the root).
@@ -1091,13 +1115,26 @@ export function createAtlasView({
   function switchLevel(next, { fromId = null } = {}) {
     const prev = level;
     pendingFocus = null;
-    saveLevelState();
+    const was = entering;
     levelSeq += 1;
+    // Inside the enter ease: the arrival is dropped. `level`'s state was saved when the ease began and `cam` is a
+    // transitional camera, so nothing is saved. Backing out to `level` eases from the camera on screen to the saved
+    // one, with the card that was being entered focused.
+    if (was) {
+      entering = null;
+      if (next === level) {
+        const to = restoreLevelState();
+        if (was.fromId && layout?.byId?.has(was.fromId)) focusId = was.fromId;
+        updateToolbar();
+        setCam(to, { animate: true, ms: ENTER_MS });
+        return;
+      }
+    } else saveLevelState();
     const up = prev != null && (next == null || prev.startsWith(`${next}/`));
     const from = !up && fromId ? layout?.byId?.get(fromId) : null;
     if (from && motionOn()) {
       const seq = levelSeq;
-      entering = { level: next, seq };
+      entering = { level: next, seq, fromId };
       setCam(cardCamera(from.rect), { animate: true, ms: ENTER_MS }).then(() => {
         if (seq !== levelSeq || !open || destroyed) return;
         arrive(next, prev, { up: false });
@@ -1378,6 +1415,7 @@ export function createAtlasView({
   const stop = (ev) => ev.stopPropagation?.();
   const onPointerDown = (ev) => {
     stop(ev);
+    finishEntry();
     if (ev.button !== 0) return;
     if (menu) closeMenu();
     closePopover();
@@ -1492,6 +1530,7 @@ export function createAtlasView({
   const onContextMenu = (ev) => {
     stop(ev);
     ev.preventDefault?.();
+    finishEntry();
     const p = local(ev);
     const w = world(p);
     const hit = layout ? hitTest(layout, w.x, w.y) : null;
@@ -1516,6 +1555,7 @@ export function createAtlasView({
   const onWheel = (ev) => {
     stop(ev);
     ev.preventDefault?.();
+    finishEntry();
     closeMenu();
     camAnim?.resolve?.();
     camAnim = null;
@@ -1606,6 +1646,7 @@ export function createAtlasView({
     }
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (gesture?.kind === "drag") return;
+    finishEntry();
     if (key === "/") { handled(); focusSearch(); return; }
     if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown") {
       handled();
@@ -1667,13 +1708,18 @@ export function createAtlasView({
   };
 
   const onChip = (ev) => {
+    finishEntry();
     const n = layout?.byId?.get(ev.currentTarget?.dataset?.region);
     if (!n) return;
     fitted = false;
     const rect = n.id === "region:recent" ? n.rect : { ...n.rect, h: Math.min(n.rect.h, n.rect.w * Math.max(0.2, (size.h - TOOLBAR_SPACE) / Math.max(1, size.w))) };
     setCam(fitRect(rect, 1), { animate: true });
   };
-  const onFit = () => { fitted = true; setCam(fitAll(), { animate: true }); };
+  const onFit = () => {
+    finishEntry();
+    fitted = true;
+    setCam(fitAll(), { animate: true });
+  };
   // Clicks inside the overlay: the menu's items and the toast's action are delegated here, and nothing reaches Roam.
   const onRootClick = (ev) => {
     stop(ev);
@@ -1697,6 +1743,7 @@ export function createAtlasView({
     }
     const sub = ev.target?.closest?.(".pxd-atlas__sub, .pxd-atlas__empty-sub");
     if (sub && root.contains(sub)) {
+      finishEntry();
       if (pop) closePopover();
       else openPopover();
       return;
@@ -1716,13 +1763,13 @@ export function createAtlasView({
       return;
     }
     if (ev.target?.closest?.(".pxd-atlas__open-page")) {
-      openPageTitle(level, null, { sidebar: Boolean(ev.shiftKey) });
+      openPageTitle(shownLevel(), null, { sidebar: Boolean(ev.shiftKey) });
       return;
     }
     const act = ev.target?.closest?.(".pxd-atlas__empty-row button");
     if (act && emptyEl?.contains(act)) {
-      if (act.dataset.act === "new") onNew({ pageTitle: level });
-      else if (act.dataset.act === "open") openPageTitle(level, null, { sidebar: Boolean(ev.shiftKey) });
+      if (act.dataset.act === "new") onNew({ pageTitle: shownLevel() });
+      else if (act.dataset.act === "open") openPageTitle(shownLevel(), null, { sidebar: Boolean(ev.shiftKey) });
     }
   };
   const onRootInput = (ev) => {
@@ -1743,11 +1790,14 @@ export function createAtlasView({
     listen(root, "wheel", stop);
     listen(root, "pointerenter", onEnter);
     listen(root, "pointerleave", onLeave);
-    listen(search, "input", () => searchNow());
+    listen(search, "input", () => {
+      finishEntry();
+      searchNow();
+    });
     listen(search, "keydown", onSearchKey);
     for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
     listen(fitBtn, "click", onFit);
-    listen(newBtn, "click", () => onNew({ pageTitle: level }));
+    listen(newBtn, "click", () => onNew({ pageTitle: shownLevel() }));
     listen(closeBtn, "click", () => onClose());
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
@@ -1768,6 +1818,14 @@ export function createAtlasView({
     stopWatch = null;
     if (raf != null) win.cancelAnimationFrame?.(raf);
     raf = null;
+    // The camera kept for the level is never a transitional one: the enter ease is undone, any other ease is finished.
+    if (entering) {
+      levelSeq += 1;
+      const was = entering;
+      entering = null;
+      cam = restoreLevelState();
+      if (was.fromId && layout?.byId?.has(was.fromId)) focusId = was.fromId;
+    } else if (camAnim) cam = { ...camAnim.to };
     camAnim?.resolve?.();
     camAnim = null;
     slide = null;
@@ -1843,10 +1901,10 @@ export function createAtlasView({
         layoutDirty = true;
         layoutGen += 1;
       }
-      const shownLevel = entering ? entering.level : level;
       let next;
-      if (want === undefined) next = wasOpen ? shownLevel : focusUid ? api.levelOf(focusUid) : null;
+      if (want === undefined) next = wasOpen ? shownLevel() : focusUid ? api.levelOf(focusUid) : null;
       else next = typeof want === "string" && want ? want : null;
+      if (wasOpen && entering && focusUid && next === entering.level) finishEntry();
       if (!wasOpen) {
         levelSeq += 1;
         entering = null;
@@ -1858,7 +1916,7 @@ export function createAtlasView({
           updateToolbar();
           updateEmpty();
         }
-      } else if (next !== shownLevel) switchLevel(next, { fromId });
+      } else if (next !== (entering ? entering.level : level)) switchLevel(next, { fromId });
       else if (layoutDirty || !layout) relayout(true);
       if (!entering) {
         if (!camSet && !chooseFirstCamera() && !coldCam) {
@@ -1906,7 +1964,7 @@ export function createAtlasView({
     },
     // False once a fade has begun: the board under it has the keys, and a Back is a fresh open.
     isOpen: () => open && fadeTimer == null,
-    level: () => (entering ? entering.level : level),
+    level: () => shownLevel(),
     levelOf: (uid) => levelOfDiagram(entries(), uid, { created: createdNow() }),
     zoomIntoTile(uid) {
       const n = layout?.tileOf?.get(uid);
@@ -1972,7 +2030,7 @@ export function createAtlasView({
       if (!n) return null;
       return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
     },
-    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, matches: matches ? matches.size : null, level: entering ? entering.level : level }),
+    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;
       api.hide();

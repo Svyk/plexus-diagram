@@ -811,7 +811,7 @@ const boardRow = (uid, pageUid, pageTitle) => ({
   ":block/props": { ":plexus": { ":v": 2 } },
   ":block/_children": [{ ":block/uid": pageUid, ":node/title": pageTitle }],
 });
-function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotion: false } }) {
+function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotion: false }, boards = null }) {
   const stub = createDomStub({ width: 1400, height: 900 });
   const restore = stub.install();
   const doc = stub.document;
@@ -821,7 +821,7 @@ function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotio
   const timers = manualTimers();
   const calls = [];
   const host = {
-    listDiagramBlocks: () => [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha")],
+    listDiagramBlocks: () => boards || [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha")],
     pullDiagramRows: () => [],
     scanDiagramUids: async () => [],
     pullBoardTop: (uid) => ({ ":block/uid": uid, ":block/string": "{{[[diagram]]}}", ":block/children": [] }),
@@ -913,8 +913,8 @@ test("unit C: Go to <page> on a page with no diagram enters a level that shows O
 
 // ---- fix round E: the eases and the cover with the real route, shell and view (motion on, a stub clock)
 
-async function motionWire() {
-  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha"], flags: { atlasMotion: true } });
+async function motionWire({ boards = null } = {}) {
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha"], flags: { atlasMotion: true }, boards });
   let at = 1000;
   t.stub.window.performance = { now: () => at };
   t.frame = (ms = 16) => { at += ms; t.stub.flushFrames(); };
@@ -969,4 +969,28 @@ test("R3 on the real route and shell: Back during the cover and 50 ms into the f
       assert.equal(view.stats().refreshCalls, reads + 1, `${when}: the refresh is scheduled`);
     } finally { t.shell.dispose(); t.restore(); }
   }
+});
+
+test("E1 on the real route and shell: click a stack, Esc inside the enter ease: the Atlas stays open at the root, depth 3", async () => {
+  const boards = [boardRow("alphaBrd1", "alphaPg01", "Projects/Alpha"), { ...boardRow("projBrd1", "projPg01", "Projects"), ":block/order": 1 }];
+  const t = await motionWire({ boards });
+  try {
+    t.shell.open();
+    t.ease();
+    const view = t.shell.view();
+    const stack = view.nodeScreenRect("stack:Projects");
+    assert.ok(stack, "the root shows Projects as a stack");
+    tapAt(t, stack);
+    assert.equal(t.history.state.level, "Projects");
+    assert.equal(view.stats().entering, true);
+    t.frame(60);
+    t.stub.dispatch(t.doc.body, "keydown", { key: "Escape" });
+    assert.equal(t.shell.isOpen(), true, "the Atlas stays open");
+    assert.equal(t.history.state.level, null);
+    assert.equal(t.history.state.depth, 3, "going up is a new visit");
+    t.ease();
+    await tick();
+    assert.equal(view.level(), null);
+    assert.equal(view.stats().entering, false);
+  } finally { t.shell.dispose(); t.restore(); }
 });

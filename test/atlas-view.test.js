@@ -1191,8 +1191,14 @@ function clock(t, start = 1000) {
     now: () => at,
     // Move the clock by `ms`, then run the frames that were asked for.
     frame(ms = 16) { at += ms; t.stub.flushFrames(); },
-    // Frames until none is asked for (an ease ran out), 16 ms apart.
-    settle(max = 60) { for (let i = 0; i < max && t.stub.frames.length; i += 1) this.frame(16); },
+    // Frames until none is asked for (an ease ran out), 16 ms apart, and the promise steps after them (the enter ease
+    // arrives in one). The frames run before the first await, so a caller that does not await still runs them.
+    async settle(max = 60) {
+      for (let round = 0; round < 4; round += 1) {
+        for (let i = 0; i < max && t.stub.frames.length; i += 1) this.frame(16);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      }
+    },
   };
 }
 const refreshes = (t) => t.index.calls.filter((c) => c[0] === "refresh").length;
@@ -1248,5 +1254,183 @@ test("R3: Back 50 ms into the fade: a fresh open, the camera before the tile, th
     t.stub.flushTimers();
     assert.equal(refreshes(t), reads + 1, "the refresh is scheduled");
     assert.equal(t.view.isOpen(), true, "the old fade timer is gone");
+  } finally { t.restore(); }
+});
+
+// ---------------------------------------------------------------- E1, E2: acting inside the level eases (motion on)
+
+const PJ = () => [
+  entry("pj", { title: "Plan", pageUid: "pjPg", pageTitle: "Projects" }),
+  entry("pa", { title: "Alpha map", pageUid: "paPg", pageTitle: "Projects/Alpha" }),
+  entry("pb", { title: "Beta map", pageUid: "pbPg", pageTitle: "Projects/Beta" }),
+  entry("s", { title: "Solo map", pageUid: "solo", pageTitle: "Solo" }),
+];
+// `answer`: onLevel shows the level asked for, as the shell does (history push, then show).
+const easeSetup = ({ answer = false } = {}) => {
+  let view = null;
+  const t = setup({
+    list: PJ(),
+    names: namesOf(["Projects", "Projects/Alpha", "Projects/Beta", "Solo"]),
+    flags: { atlasMotion: true },
+    opts: (cb) => ({
+      onLevel: (lvl, hints) => { cb("level")(lvl, hints); if (answer) view.show({ level: lvl }); },
+      onOpenPageTitle: cb("pageTitle"),
+      onNewPage: async (x) => ({ ok: true, title: x }),
+    }),
+  });
+  view = t.view;
+  t.c = clock(t);
+  return t;
+};
+// Click a node and start the level's enter ease (the shell's answer), then run `ms` of it.
+const enterVia = (t, id, level, ms = 60) => {
+  t.view.show({ level, fromId: id });
+  assert.equal(t.view.stats().entering, true, "the enter ease is running");
+  t.c.frame(ms);
+};
+
+test("E1 test 1: Esc inside the enter ease at the root asks for the root, never closes; backing out restores the root", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    const before = t.view.stats().camera;
+    enterVia(t, "stack:Projects", "Projects");
+    t.key("Escape");
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", null, { fromId: null }], "onLevel is asked for the parent of the level being entered");
+    assert.equal(logOf(t, "close").length, 0, "the Atlas does not close");
+    t.view.show({ level: null });
+    assert.equal(t.view.level(), null);
+    await t.c.settle();
+    assert.equal(t.view.level(), null, "the dropped arrival never lands");
+    assert.deepEqual(t.view.stats().camera, before, "the root camera from before the click");
+    assert.equal(t.view.stats().focusId, "stack:Projects", "the card that was being entered is focused");
+    assert.equal(t.view.stats().entering, false);
+    assert.ok(t.view.nodeScreenRect("stack:Projects"), "the root layout");
+  } finally { t.restore(); }
+});
+
+test("E1 test 2: Esc inside the ease from Projects into Projects/Alpha asks for Projects", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({ level: "Projects" });
+    await t.c.settle();
+    const before = t.view.stats().camera;
+    enterVia(t, "stack:Projects/Alpha", "Projects/Alpha");
+    t.key("Escape");
+    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Projects", { fromId: null }]);
+    t.view.show({ level: "Projects" });
+    await t.c.settle();
+    assert.equal(t.view.level(), "Projects");
+    assert.deepEqual(t.view.stats().camera, before);
+  } finally { t.restore(); }
+});
+
+test("E2 test 3: hide inside the ease out after going up keeps the root camera, not a camera from the middle of it", async () => {
+  const t = easeSetup({ answer: true });
+  try {
+    t.view.show({});
+    await t.c.settle();
+    const before = t.view.stats().camera;
+    t.view.show({ level: "Projects", fromId: "stack:Projects" });
+    await t.c.settle();
+    assert.equal(t.view.level(), "Projects");
+    t.key("Escape");
+    assert.equal(t.view.level(), null);
+    assert.equal(t.view.stats().moving, true, "the ease out is running");
+    t.c.frame(40);
+    t.view.hide();
+    t.view.show({ level: null });
+    assert.deepEqual(t.view.stats().camera, before);
+  } finally { t.restore(); }
+});
+
+test("E2 test 4: hide inside the enter ease puts back the camera from before the click; a later show of the level arrives there", async () => {
+  for (const reopen of [null, "Projects"]) {
+    const t = easeSetup();
+    try {
+      t.view.show({});
+      await t.c.settle();
+      const before = t.view.stats().camera;
+      enterVia(t, "stack:Projects", "Projects");
+      t.view.hide();
+      t.view.show({ level: reopen });
+      await t.c.settle();
+      assert.equal(t.view.level(), reopen);
+      if (reopen == null) assert.deepEqual(t.view.stats().camera, before, "the root reopens where it was");
+      else {
+        assert.ok(t.view.nodeScreenRect("stack:Projects/Alpha"), "the level's layout");
+        assert.equal(t.view.nodeScreenRect("stack:Projects"), null);
+        t.view.show({ level: null });
+        await t.c.settle();
+        assert.deepEqual(t.view.stats().camera, before, "the root camera saved for the level change is the one from before the click");
+      }
+    } finally { t.restore(); }
+  }
+});
+
+test("E1 test 5: a press inside the enter ease lands on the new level's layout", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    enterVia(t, "stack:Projects", "Projects");
+    const centre = { clientX: INSETS.left + 600, clientY: INSETS.top + 458 };
+    t.fire(t.canvas, "pointerdown", centre);
+    assert.equal(t.view.stats().entering, false, "the entry finished before the press was hit-tested");
+    assert.equal(t.view.level(), "Projects");
+    t.fire(t.canvas, "pointerup", centre);
+    assert.deepEqual(logOf(t, "level").filter((l) => l[1] === "Projects"), [], "the press is not a second click on the old stack");
+    const here = new Set(["pj"]);
+    for (const l of logOf(t, "open")) assert.ok(here.has(l[1]), `a tile of the new level: ${l[1]}`);
+  } finally { t.restore(); }
+});
+
+test("E1 test 5b: a wheel inside the enter ease and show({ focusUid }) for the level being entered finish the entry first", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    enterVia(t, "stack:Projects", "Projects");
+    t.fire(t.canvas, "wheel", { deltaX: 0, deltaY: 30, clientX: 600, clientY: 400 });
+    assert.equal(t.view.stats().entering, false);
+    assert.ok(t.view.nodeScreenRect("stack:Projects/Alpha"));
+    t.view.show({ level: null });
+    await t.c.settle();
+    enterVia(t, "stack:Projects", "Projects");
+    t.view.show({ level: "Projects", focusUid: "pj" });
+    assert.equal(t.view.stats().entering, false);
+    assert.equal(t.view.stats().focusId, "tile:pj", "focusUid is not dropped");
+  } finally { t.restore(); }
+});
+
+test("E1 test 6: New diagram clicked inside the enter ease names the level being entered", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    enterVia(t, "stack:Projects", "Projects");
+    t.fire(t.root.querySelector(".pxd-atlas__new"), "click");
+    assert.deepEqual(logOf(t, "new").at(-1), ["new", { pageTitle: "Projects" }]);
+  } finally { t.restore(); }
+});
+
+test("E1 test 7: stats() reports entering during the enter ease and moving during a camera animation, both false after", async () => {
+  const t = easeSetup();
+  try {
+    t.view.show({});
+    await t.c.settle();
+    assert.equal(t.view.stats().entering, false);
+    assert.equal(t.view.stats().moving, false);
+    t.view.show({ level: "Projects", fromId: "stack:Projects" });
+    assert.equal(t.view.stats().entering, true);
+    assert.equal(t.view.stats().moving, true);
+    await t.c.settle();
+    assert.equal(t.view.stats().entering, false);
+    assert.equal(t.view.stats().moving, false);
+    t.fire(t.root.querySelector(".pxd-atlas__fit"), "click");
+    assert.equal(t.view.stats().moving, true, "a fit eases");
+    await t.c.settle();
+    assert.equal(t.view.stats().moving, false);
   } finally { t.restore(); }
 });

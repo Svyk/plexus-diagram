@@ -914,7 +914,12 @@ export function createAtlasView({
 
   // A level with nothing in it: a DOM block centred over the canvas (section 4). Built when needed.
   function updateEmpty() {
-    const show = open && level != null && layout && !layout.nodes.length;
+    // A search filtering the chips out of a level that has sub-pages is a search with no match, not an empty level.
+    let filtered = false;
+    if (level != null && chipWords()) {
+      try { filtered = Number(namesNow()?.count?.(level)) > 0; } catch { filtered = false; }
+    }
+    const show = open && level != null && !filtered && layout && !layout.nodes.length;
     if (!show) {
       if (emptyEl) {
         try { emptyEl.remove(); } catch { /* gone */ }

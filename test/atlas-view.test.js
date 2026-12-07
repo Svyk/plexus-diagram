@@ -1722,3 +1722,24 @@ test("R3-B B8: a move that finishes after the Atlas closed shows no toast; toast
     assert.equal(toast.textContent, "");
   } finally { t.restore(); }
 });
+
+test("R3-B B10: a search that matches no chip in a level of sub-pages shows no empty-level card; a level with nothing still does", () => {
+  const t = setup({ list: [], names: namesOf(["Projects", "Projects/One", "Projects/Two"]), opts: (cb) => ({ onLevel: cb("level"), onNewPage: async (x) => ({ ok: true, title: x }) }) });
+  try {
+    t.view.show({ level: "Projects" });
+    assert.ok(t.view.nodeScreenRect("chip:Projects/One"));
+    assert.equal(t.root.querySelector(".pxd-atlas__empty") === null, true);
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.value = "zzz";
+    t.fire(search, "input");
+    assert.equal(t.view.nodeScreenRect("chip:Projects/One"), null, "the query filters the chips out");
+    assert.equal(t.root.querySelector(".pxd-atlas__empty") === null, true, "the level has sub-pages: no `No diagrams or sub-pages yet`");
+    search.value = "";
+    t.fire(search, "input");
+    assert.ok(t.view.nodeScreenRect("chip:Projects/One"));
+    t.view.show({ level: "Projects/One" });
+    search.value = "zzz";
+    t.fire(search, "input");
+    assert.equal(t.root.querySelector(".pxd-atlas__empty") !== null, true, "a level with nothing keeps its card during a search");
+  } finally { t.restore(); }
+});

@@ -1562,6 +1562,16 @@ export function createAtlasView({
   const onKey = (ev) => {
     if (!open || destroyed) return;
     const t = ev.target;
+    // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
+    // else clears the search): with a query typed the focus stays in the box.
+    if (t === search && (gesture?.kind === "drag" || menu)) {
+      const key = ev.key;
+      if (key !== "Escape" && key !== "Enter" && key !== "ArrowDown") return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (key === "Escape" && !cancelDrag()) closeMenu();
+      return;
+    }
     if (t === search) return;
     // The New sub-page input: its keys stay in it; Enter makes the page, Esc closes the popover.
     if (pop && pop.el.contains(t)) {

@@ -329,6 +329,62 @@ test("a refused drop writes nothing and says why; Esc cancels a drag", async () 
   } finally { t.restore(); }
 });
 
+test("R2: with a query typed and focus in the search box, Esc during a drag cancels it: no move on release, the query stays", async () => {
+  const calls = [];
+  const actions = {
+    canDrop: (uid, target) => { calls.push(["canDrop", uid, target]); return { ok: true, label: "Move" }; },
+    move: async (uid, target) => { calls.push(["move", uid, target]); return { ok: true, label: "Moved" }; },
+  };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const search = t.root.querySelector(".pxd-atlas__search");
+    t.key("n");
+    search.value = "name";
+    t.fire(search, "input");
+    assert.equal(t.doc.activeElement, search);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    t.fire(t.canvas, "pointerdown", t.at(a));
+    t.fire(t.canvas, "pointermove", t.at(b));
+    assert.equal(t.doc.activeElement, search, "the query keeps the focus in the box");
+    t.key("Enter", {}, search);
+    t.key("ArrowDown", {}, search);
+    assert.equal(t.log.filter((l) => l[0] === "open").length, 0, "Enter in the box does nothing behind a drag");
+    t.key("Escape", {}, search);
+    assert.equal(search.value, "name", "the query stays");
+    t.fire(t.canvas, "pointerup", t.at(b));
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(calls.filter((c) => c[0] === "move"), [], "no move on release");
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 0);
+  } finally { t.restore(); }
+});
+
+test("R2: with a query typed and focus in the search box, Esc with a context menu open closes the menu only", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const search = t.root.querySelector(".pxd-atlas__search");
+    t.key("n");
+    search.value = "name";
+    t.fire(search, "input");
+    assert.equal(t.doc.activeElement, search);
+    t.fire(t.canvas, "contextmenu", t.at(t.view.tileScreenRect("b")));
+    assert.ok(t.root.querySelector(".pxd-atlas__menu"));
+    t.key("Enter", {}, search);
+    assert.equal(t.log.filter((l) => l[0] === "open").length, 0, "Enter in the box does nothing behind a menu");
+    assert.ok(t.root.querySelector(".pxd-atlas__menu"));
+    t.key("Escape", {}, search);
+    assert.equal(t.root.querySelector(".pxd-atlas__menu"), null, "the menu closes");
+    assert.equal(search.value, "name", "the query stays");
+    assert.equal(t.view.isOpen(), true);
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 0);
+  } finally { t.restore(); }
+});
+
 test("drop targets: a page container moves to the page; a nested board's own container empty space moves it out", async () => {
   const seen = [];
   const actions = { canDrop: (uid, target) => { seen.push([uid, target]); return { ok: true, label: "ok" }; }, move: async () => ({ ok: false, label: "" }) };

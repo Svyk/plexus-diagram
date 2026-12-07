@@ -4,7 +4,7 @@ import { ATLAS_STATE_KEY, createAtlasRoute } from "../src/model/atlas-route.js";
 
 // A browser history with Roam's measured event orders (spec section 5): openBlock pushes a new hash and fires
 // popstate(null) then hashchange; Back fires popstate(state) and, when the hash changed, hashchange.
-function makeWorld({ startHash = "#/app/g/page/PAGE1", startState = null } = {}) {
+function makeWorld({ startHash = "#/app/g/page/PAGE1", startState = null, lateBack = false } = {}) {
   const entries = [{ hash: startHash, state: startState }];
   let at = 0;
   const events = [];
@@ -21,6 +21,7 @@ function makeWorld({ startHash = "#/app/g/page/PAGE1", startState = null } = {})
   // The browser dispatches history events later: one raised inside a handler runs after that handler returns.
   let busy = false;
   const queue = [];
+  const lateBacks = []; // with lateBack, history.back() lands only on world.landBack()
   const deliver = (ev) => {
     queue.push(ev);
     if (busy) return;
@@ -38,7 +39,7 @@ function makeWorld({ startHash = "#/app/g/page/PAGE1", startState = null } = {})
     get length() { return entries.length; },
     pushState(state, _t, _url) { entries.splice(at + 1); entries.push({ hash: entries[at].hash, state }); at += 1; },
     replaceState(state) { entries[at] = { ...entries[at], state }; },
-    back() { world.go(-1); },
+    back() { if (lateBack) lateBacks.push(-1); else world.go(-1); },
     forward() { world.go(1); },
   };
   const world = {
@@ -72,6 +73,10 @@ function makeWorld({ startHash = "#/app/g/page/PAGE1", startState = null } = {})
     // Roam's sidebar: clicking the page already open fires popstate(null) and leaves history.state.
     clickOpenPage() { deliver({ type: "popstate", state: null }); },
     finishZoom() { zoomResolve?.(); zoomResolve = null; },
+    landBack() { const d = lateBacks.shift(); if (d) world.go(d); },
+    backsInFlight: () => lateBacks.length,
+    // The user's Back button (always delivered at once).
+    userBack() { world.go(-1); },
   };
   route = createAtlasRoute({
     history,
@@ -162,7 +167,7 @@ test("Back from the board shows the Atlas again on that tile; Back again hides; 
   w.log.length = 0;
   w.history.back();
   assert.equal(w.isOpen(), false);
-  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: false }]]);
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }]], "same hash, it only closed the Atlas");
   w.log.length = 0;
   w.history.forward();
   assert.equal(w.isOpen(), true);
@@ -269,4 +274,78 @@ test("dispose cancels a cover", () => {
   w.route.dispose();
   w.clock(5000);
   assert.equal(w.isOpen(), true, "no timer fired after dispose");
+});
+
+test("D1: the user's Back off the Atlas on the same hash closes it and skips onNavigate", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.userBack();
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.at(), 0);
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }]]);
+});
+
+test("D1: leaving the Atlas for an entry with a different hash still navigates", () => {
+  const w = makeWorld();
+  w.route.open({});
+  w.route.openTile("BOARD1");
+  w.route.painted("BOARD1");
+  w.history.back(); // the Atlas again, over PAGE1
+  assert.equal(w.isOpen(), true);
+  w.log.length = 0;
+  w.history.forward(); // lands on BOARD1: another hash
+  assert.equal(w.isOpen(), false);
+  assert.deepEqual(w.log[0], ["popstate", { action: "hide", skipNavigate: false }]);
+});
+
+test("D1: Atlas not showing and not ours: popstate(null) on the same hash is a navigation", () => {
+  const w = makeWorld();
+  w.clickOpenPage();
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: false }]]);
+});
+
+test("D1: isShowing, when given, decides whether the Atlas was on screen", () => {
+  const history = { state: null, pushState(s) { this.state = s; }, replaceState(s) { this.state = s; }, back() { this.state = null; } };
+  let onScreen = false;
+  const route = createAtlasRoute({ history, hash: () => "#/h", href: () => "u", token: "T", isShowing: () => onScreen });
+  route.open({});
+  history.state = null; // the user's Back landed
+  assert.equal(route.popstate({ state: null }).skipNavigate, false, "the view never came up: a navigation");
+  route.open({});
+  onScreen = true;
+  history.state = null;
+  assert.equal(route.popstate({ state: null }).skipNavigate, true);
+});
+
+test("D2: open, close, open, then the late popstate(null): the Atlas stays on an entry that carries our state", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.close();
+  assert.equal(w.backsInFlight(), 1);
+  w.route.open({});
+  assert.equal(w.isOpen(), true);
+  w.landBack();
+  assert.equal(w.isOpen(), true, "the late back does not hide the Atlas just opened");
+  assert.equal(w.route.mine(), true, "the entry carries our state again");
+  assert.equal(w.history.state[ATLAS_STATE_KEY], "TOKEN-A");
+  assert.deepEqual(w.log, [["popstate", { action: "show", skipNavigate: true }]]);
+  w.log.length = 0;
+  w.userBack();
+  assert.equal(w.isOpen(), false, "one Back closes it");
+  assert.equal(w.at(), 0);
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }]]);
+});
+
+test("D2: open, close, open, close with the back still in flight: one back, closed at the end", () => {
+  const w = makeWorld({ lateBack: true });
+  w.route.open({});
+  w.route.close();
+  w.route.open({});
+  w.route.close();
+  assert.equal(w.backsInFlight(), 1, "no second history.back()");
+  w.landBack();
+  assert.equal(w.isOpen(), false);
+  assert.equal(w.at(), 0);
+  assert.equal(w.history.state, null);
+  assert.deepEqual(w.log, [["popstate", { action: "hide", skipNavigate: true }]]);
 });

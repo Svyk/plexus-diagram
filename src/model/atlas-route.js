@@ -25,17 +25,23 @@ export function createAtlasRoute({
   coverMs = COVER_MS,
   // Effects. show({ focusUid, back, tileUid }) paints the Atlas; hide({ fade }) hides it (a no-op when closed);
   // zoom(uid) → Promise that resolves when the tile fills the view; navigate(uid) opens the board through Roam.
-  show = () => {},
-  hide = () => {},
+  show: showEffect = () => {},
+  hide: hideEffect = () => {},
   zoom = () => Promise.resolve(),
   navigate = () => {},
+  // Whether the Atlas is on screen now; defaults to what this route last did (show or hide).
+  isShowing = null,
 } = {}) {
   let cover = null; // { uid, until, cancel }
-  let pendingBack = false;
+  let pendingBack = false; // our history.back() is in flight
+  let reopen = false; // open() ran while that back was in flight: push our entry again when it lands
+  let showing = false; // the route showed the Atlas and has not hidden it since
   let lastHash = hash();
   let lastTile = null;
   let disposed = false;
 
+  const show = (opts) => { showing = true; showEffect(opts); };
+  const hide = (opts) => { showing = false; hideEffect(opts); };
   const mine = () => stateToken(history?.state) === token;
   const coverLive = () => Boolean(cover && now() < cover.until);
   const cancelCover = () => {
@@ -60,14 +66,24 @@ export function createAtlasRoute({
     if (disposed) return;
     cancelCover();
     show({ ...opts });
-    if (!mine()) history.pushState({ [ATLAS_STATE_KEY]: token }, "", href());
     lastHash = hash();
+    // close() went back and the browser has not delivered that popstate yet: mine() still reads the entry being left.
+    // The landing popstate pushes our entry again (D2).
+    if (pendingBack) {
+      reopen = true;
+      return;
+    }
+    if (!mine()) history.pushState({ [ATLAS_STATE_KEY]: token }, "", href());
   }
 
   // Step 7. Esc, the close button, the sidebar entry or the toolbar button again.
   function close() {
     cancelCover();
     hide({});
+    if (pendingBack) {
+      reopen = false; // the back already in flight is the close
+      return;
+    }
     if (mine()) {
       pendingBack = true;
       history.back();
@@ -81,7 +97,16 @@ export function createAtlasRoute({
     lastHash = h;
     const ours = pendingBack;
     pendingBack = false;
+    const again = reopen;
+    reopen = false;
+    const wasShowing = typeof isShowing === "function" ? Boolean(isShowing()) : showing;
     const tok = stateToken(event?.state);
+    if (ours && again) {
+      // Our close's back landed after a new open: the Atlas stays and gets its entry back, so one Back closes it.
+      if (tok !== token) history.pushState({ [ATLAS_STATE_KEY]: token }, "", href());
+      lastHash = hash();
+      return { action: "show", skipNavigate: sameHash };
+    }
     if (tok === token) {
       cancelCover();
       show({ back: true, tileUid: lastTile });
@@ -95,7 +120,8 @@ export function createAtlasRoute({
     }
     if (tok != null) history.replaceState(null, "", href());
     hide({});
-    return { action: "hide", skipNavigate: sameHash && ours };
+    // Step 10: a Back (ours or the user's) that only closes the Atlas on the same hash is not a navigation.
+    return { action: "hide", skipNavigate: sameHash && (ours || wasShowing) };
   }
 
   // Step 4.

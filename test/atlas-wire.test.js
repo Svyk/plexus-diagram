@@ -320,3 +320,20 @@ test("feature wiring: forced full screen in both mount branches, cover on paint 
   const shellSrc = readFileSync(new URL("../src/atlas-shell.js", import.meta.url), "utf8");
   assert.ok(!shellSrc.includes("pxd-atlas"));
 });
+
+test("D1: the user's Back off the Atlas on the same hash does not run onNavigate (no forced full screen)", () => {
+  const t = setup();
+  try {
+    let navigations = 0;
+    const onNavigate = () => { navigations += 1; };
+    const onPopstate = (event) => { if (t.shell.popstate(event)) return; onNavigate(); };
+    t.shell.open();
+    assert.equal(t.shell.isOpen(), true);
+    t.history.state = null; // the browser's Back landed on the entry below, same hash
+    onPopstate({ state: null });
+    assert.equal(navigations, 0);
+    assert.equal(t.shell.isOpen(), false);
+    onPopstate({ state: null }); // Atlas not showing and not ours: a real navigation
+    assert.equal(navigations, 1);
+  } finally { t.restore(); }
+});

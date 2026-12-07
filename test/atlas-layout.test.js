@@ -6,6 +6,7 @@ import {
   countsLine, crumbsOf, dayLabel, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, parentTitle,
   prepareQuery, searchKey, splitTitle, unionRect, visibleNodes,
 } from "../src/model/atlas-layout.js";
+import { createNameTree } from "../src/model/atlas-names.js";
 
 const board = (uid, extra = {}) => ({ uid, title: uid, pageUid: "pg", pageTitle: "Page", orderPath: [0], ...extra });
 const daily = (uid, day, extra = {}) => ({ uid, title: uid, day, pageUid: day, pageTitle: day, orderPath: [0], ...extra });
@@ -301,34 +302,20 @@ test("laying out 1,000 diagrams stays cheap", () => {
 
 // ---------------------------------------------------------------- levels (spec-plexus-levels.md sections 3, 4, 13, 14)
 
-// A stand-in for Unit A's name tree with the same surface: loaded, has, kids (full titles, sorted, cached), count.
-const lowerCmp = (a, b) => {
-  const la = a.toLowerCase();
-  const lb = b.toLowerCase();
-  return la < lb ? -1 : la > lb ? 1 : a < b ? -1 : a > b ? 1 : 0;
-};
+// Unit A's name tree, fed as the index feeds it: the titles with "/" from the query, and the first parts checked by
+// pagesExist (existing when listed, else missing).
 function namesOf(titles, { loaded = true } = {}) {
-  const exists = new Set(titles);
-  const kidsOf = new Map();
-  for (const t of titles) {
-    const parts = splitTitle(t);
-    for (let i = 1; i < parts.length; i += 1) {
-      const prefix = parts.slice(0, i).join("/");
-      const child = parts.slice(0, i + 1).join("/");
-      if (!kidsOf.has(prefix)) kidsOf.set(prefix, new Set());
-      kidsOf.get(prefix).add(child);
-    }
+  const tree = createNameTree();
+  if (!loaded) return tree;
+  const all = new Set(titles);
+  tree.load(titles.filter((t) => t.includes("/")));
+  const firsts = new Set();
+  for (const t of all) {
+    const first = splitTitle(t)[0];
+    if (first) firsts.add(first);
   }
-  const sorted = new Map();
-  return {
-    loaded: () => loaded,
-    has: (t) => (exists.has(t) ? true : loaded ? false : null),
-    kids(prefix) {
-      if (!sorted.has(prefix)) sorted.set(prefix, [...(kidsOf.get(prefix) || [])].sort(lowerCmp));
-      return sorted.get(prefix);
-    },
-    count: (prefix) => kidsOf.get(prefix)?.size || 0,
-  };
+  tree.setKnown([...firsts].filter((t) => all.has(t)), [...firsts].filter((t) => !all.has(t)));
+  return tree;
 }
 const geometry = (layout) => layout.nodes.map((n) => `${n.id}@${n.rect.x},${n.rect.y},${n.rect.w},${n.rect.h}`);
 

@@ -5,6 +5,7 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 import { checkSubPageName, createAtlasView, pageMenuItems } from "../src/view/atlas-view.js";
 import { drawBoardPreview } from "../src/view/board-preview-canvas.js";
 import { CHIP_MAX, LOD_FEW_PX, LOD_FULL_PX, LOD_TINT_PX, TILE_W, splitTitle } from "../src/model/atlas-layout.js";
+import { createNameTree } from "../src/model/atlas-names.js";
 
 const MINI = {
   count: 3, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 },
@@ -722,28 +723,19 @@ test("D6a: a container whose name is left out at this zoom is named by the hover
 
 // ---------------------------------------------------------------- levels (spec-plexus-levels.md sections 4, 5, 7, 8, 9)
 
-// Stand-in for Unit A's name tree: loaded, has (true / false / null), kids (full titles, sorted), count.
+// Unit A's name tree, fed as the index feeds it: the titles with "/" from the query, and the first parts checked by
+// pagesExist (existing when listed, else missing).
 function namesOf(titles) {
-  const exists = new Set(titles);
-  const kidsOf = new Map();
-  for (const t of titles) {
-    const parts = splitTitle(t);
-    for (let i = 1; i < parts.length; i += 1) {
-      const prefix = parts.slice(0, i).join("/");
-      if (!kidsOf.has(prefix)) kidsOf.set(prefix, new Set());
-      kidsOf.get(prefix).add(parts.slice(0, i + 1).join("/"));
-    }
+  const tree = createNameTree();
+  const all = new Set(titles);
+  tree.load(titles.filter((t) => t.includes("/")));
+  const firsts = new Set();
+  for (const t of all) {
+    const first = splitTitle(t)[0];
+    if (first) firsts.add(first);
   }
-  const sorted = new Map();
-  return {
-    loaded: () => true,
-    has: (t) => exists.has(t),
-    kids(prefix) {
-      if (!sorted.has(prefix)) sorted.set(prefix, [...(kidsOf.get(prefix) || [])].sort());
-      return sorted.get(prefix);
-    },
-    count: (prefix) => kidsOf.get(prefix)?.size || 0,
-  };
+  tree.setKnown([...firsts].filter((t) => all.has(t)), [...firsts].filter((t) => !all.has(t)));
+  return tree;
 }
 const LV = () => [
   entry("wo", { title: "Plan", pageUid: "wk", pageTitle: "Work" }),

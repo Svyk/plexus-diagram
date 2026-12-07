@@ -3,6 +3,8 @@
 // nodes. World units are CSS px at zoom 1. Nothing here stores a position: groups come from where each diagram block
 // lives (daily page, page, namespace, parent board). Cost follows diagrams and drawn nodes, never titles.
 
+import { parentTitle, splitTitle } from "./atlas-names.js";
+
 export const TILE_W = 220;
 export const THUMB_H = 132;
 export const CAPTION_H = 30;
@@ -98,23 +100,8 @@ export function countsLine(entry) {
 
 // ---------------------------------------------------------------- names (spec-plexus-levels.md section 3)
 
-// TODO(unit C): import from atlas-names.js
-// A title is a namespace path only when it has no line break, no `[[` or `]]`, and every part between `/` is
-// non-empty with no outer white space. Anything else is one name.
-export function splitTitle(title) {
-  if (typeof title !== "string" || !title) return [];
-  if (/[\r\n\u2028\u2029]/.test(title) || title.includes("[[") || title.includes("]]")) return [title];
-  const parts = title.split("/");
-  if (parts.length < 2) return [title];
-  for (const p of parts) if (!p || p.trim() !== p) return [title];
-  return parts;
-}
-
-// TODO(unit C): import from atlas-names.js
-export function parentTitle(title) {
-  const parts = splitTitle(title);
-  return parts.length < 2 ? null : parts.slice(0, -1).join("/");
-}
+// splitTitle and parentTitle are the name tree's (atlas-names.js), re-exported for the view and the tests.
+export { splitTitle, parentTitle };
 
 // The crumbs under the root for a level: each ancestor title with its last part as the label.
 export function crumbsOf(level) {

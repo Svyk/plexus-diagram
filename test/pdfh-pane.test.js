@@ -482,7 +482,7 @@ test("the pane source adds no document key listener and no colour-icon click", (
   assert.match(boardSrc, /itemsR\.flash\?\.\(item\.uid\)/);
   assert.match(boardSrc, /session\.addRefCards\?\.\(\[decision\.item\]\)/);
   assert.match(boardSrc, /toast\(plan\.toast\)/);
-  assert.equal(featureSrc.split("ui.commandPalette").length - 1, 2);
+  assert.equal(featureSrc.split("ui.commandPalette").length - 1, 3);
   assert.match(css, /\.pxd-root\.pxd-root--read > \.pxd-viewport/);
   assert.match(css, /\.pxd-item--flash/);
   assert.match(css, /\.pxd-read \.pxd-read__live\s*\{[^}]*overflow:\s*hidden/);

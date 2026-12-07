@@ -88,6 +88,14 @@ export const PIECES = {
     "src/view/region-delete-dialog.js",
     "src/view/pdf-pages-dialog.js",
     "src/view/quicklook.js"
+  ],
+  "atlas": [
+    "src/model/atlas-index.js",
+    "src/model/atlas-actions.js",
+    "src/model/convert-all.js",
+    "src/model/convert-run.js",
+    "src/view/atlas-view.js",
+    "src/view/convert-dialog.js"
   ]
 };
 

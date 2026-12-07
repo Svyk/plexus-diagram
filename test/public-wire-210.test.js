@@ -93,11 +93,11 @@ test("buildBoard keeps a block card whose target is a Roam Plexus region", () =>
   assert.equal(regionRefModel(IMG, api), null);
 });
 
-test("feature.js keeps exactly two commandPalette labels", () => {
+test("feature.js keeps exactly three commandPalette labels", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
   const labels = [...src.matchAll(/commandPalette,\s*\{[\s\S]*?label:\s*"([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(labels, ["Plexus: Commands…", "Plexus: New whiteboard here"]);
-  assert.equal((src.match(/commandPalette/g) || []).length, 2);
+  assert.deepEqual(labels, ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
+  assert.equal((src.match(/commandPalette/g) || []).length, 3);
   assert.equal(src.includes("rasterizeSvg"), false);
   assert.equal(src.includes("setPointerCapture"), false);
   assert.equal(regionRefModel(AREA, api)?.kind, "region-ref");

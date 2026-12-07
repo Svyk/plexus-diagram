@@ -1021,6 +1021,9 @@ function buildBoardView(onFail, {
   nativeEl = null,
   settings,
   onRequestFullscreen,
+  // Atlas (section 5): the toolbar's All diagrams button, and the key stand-down while the Atlas is open.
+  onAllDiagrams = null,
+  isAtlasOpen = null,
   fullscreen = false,
   version = "",
   crumbs = null,
@@ -8011,6 +8014,7 @@ function buildBoardView(onFail, {
       openOwnPage: () => openOwnPage(singleItem()),
       renameBoard: () => { const it = singleItem(); if (it) itemsR.renameBoard(it.uid); },
       crumb: (index) => { void goCrumb(index); },
+      allDiagrams: () => { onAllDiagrams?.(); },
       wrapBoard: () => wrapBoardSel(),
       saveViewSelection: () => saveSelectionView(selection.items.slice()),
       setTool: (tool, lock) => ctl.setTool(tool, lock),
@@ -8283,6 +8287,7 @@ function buildBoardView(onFail, {
       closeLens();
     };
     const onKey = (event) => {
+      if (isAtlasOpen?.() === true) return;
       if (suspended || event.key !== "Escape") return;
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -12471,6 +12476,7 @@ function buildBoardView(onFail, {
   let swallowEnterUp = false;
   let swallowTabUp = false;
   const onKeyDown = (event) => {
+    if (isAtlasOpen?.() === true) return;
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;

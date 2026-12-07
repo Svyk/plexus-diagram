@@ -576,6 +576,9 @@ export function createAtlasView({
   const resolveTarget = (p) => {
     const g = gesture;
     const w = world(p);
+    // Still over the tile the drag started on: a wobble during a click, never a move (out, or to its own page).
+    const own = g.node?.rect;
+    if (own && w.x >= own.x && w.x <= own.x + own.w && w.y >= own.y && w.y <= own.y + own.h) return null;
     const hit = hitTest(layout, w.x, w.y, { skip: g.nodeId });
     const n = hit?.node;
     if (!n) return null;

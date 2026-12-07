@@ -88,6 +88,17 @@ test("PL-3: every .pxd-iconbtn, dock tool and rail button in the chrome has a to
   for (const b of icons) assert.ok(tipEntry(b.getAttribute("data-tip"), b.getAttribute("data-tip-state")), b.className);
 });
 
+test("Atlas: the toolbar's first child is All diagrams, with its own tooltip entry and no native title", (t) => {
+  const f = chromeFixture();
+  t.after(f.restore);
+  const first = f.root.querySelector(".pxd-toolbar").children[0];
+  assert.ok(first.classList.contains("pxd-toolbar__diagrams"));
+  assert.equal(first.getAttribute("data-tip"), "toolbar.diagrams");
+  assert.equal(tipEntry("toolbar.diagrams").name, "All diagrams");
+  assert.equal(first.title || "", "");
+  assert.ok(!first.classList.contains("pxd-crumb"), "not a crumb");
+});
+
 test("PL-3: the nine dock tools carry the shortcut in <kbd> text and the lock hint", () => {
   const keys = { select: "V", hand: "H", card: "N", text: "T", sticky: "S", shape: "R", section: "G", board: "W", connect: "C" };
   for (const [id, key] of Object.entries(keys)) {
@@ -287,4 +298,21 @@ test("PL-4: the two settings have defaults, enums and rows under Board", () => {
   for (const id of ["tooltips", "tooltip-delay"]) assert.ok(ids.indexOf(id) > from && ids.indexOf(id) < to, id);
   assert.equal(rows.find((r) => r.id === "tooltips").action.type, "switch");
   assert.deepEqual(rows.find((r) => r.id === "tooltip-delay").action.items, ["instant", "350 ms", "800 ms"]);
+});
+
+test("Atlas: a click on All diagrams (or its icon) reaches on.allDiagrams through the bar's own listener", (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  t.after(restore);
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  let calls = 0;
+  const on = new Proxy({}, { get: (_, k) => (k === "allDiagrams" ? () => { calls += 1; } : noop) });
+  createChrome({ doc: stub.document, root, version: "x", settings: { get: () => undefined }, timers: { later: () => () => {}, frame: () => () => {} }, on, crumbs: [] });
+  const btn = root.querySelector(".pxd-toolbar__diagrams");
+  stub.dispatch(btn, "click", { button: 0 });
+  stub.dispatch(btn.querySelector(".bp3-icon"), "click", { button: 0 });
+  stub.dispatch(root.querySelector(".pxd-toolbar__add"), "click", { button: 0 });
+  assert.equal(calls, 2);
 });

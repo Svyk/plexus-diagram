@@ -97,6 +97,8 @@ const ALL_ON = {
   fastStructuralPatch: true,
   contentSoon: true,
   fastTableCards: true,
+  atlasPrewarm: true,
+  atlasMotion: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

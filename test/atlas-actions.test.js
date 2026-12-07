@@ -239,3 +239,47 @@ test("move out: the block becomes the next sibling of its root board, card keys 
   assert.deepEqual(fake.props("brdNest01").plexus, NESTED_PLEXUS);
   assert.equal(index.get("brdNest01").root, "brdRead01");
 });
+
+test("a board under an ordinary bullet of a page is not offered 'Move to page' for that same page", async () => {
+  const fake = createFakeRoam({ pullMany: true });
+  fake.seedPage({ title: "diagram", uid: "diagramPg" });
+  fake.seedPage({
+    title: "Golf",
+    uid: "golfPage1",
+    children: [{ uid: "golfBul01", string: "notes", children: [{ uid: "brdGolf01", string: "{{[[diagram]]:Swing}}", props: { plexus: { v: 2 } } }] }],
+  });
+  fake.seedPage({ title: "Other", uid: "otherPg01", children: [{ uid: "othKid01", string: "x" }] });
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  const index = createAtlasIndex({ host, timers: { idle: (fn) => { fn(); return () => {}; } }, now: () => 0 });
+  await index.refresh();
+  const actions = createAtlasActions({ host, index });
+  fake.clearLog();
+  assert.deepEqual(actions.canDrop("brdGolf01", { type: "page", uid: "golfPage1" }), { ok: false, label: "" });
+  assert.deepEqual(await actions.move("brdGolf01", { type: "page", uid: "golfPage1" }), { ok: false, label: "" });
+  assert.equal(fake.writesLog().length, 0);
+  assert.equal(actions.canDrop("brdGolf01", { type: "page", uid: "otherPg01" }).ok, true);
+});
+
+test("a write that throws part-way: every completed step is put back, newest first, and the index is untouched", async () => {
+  const { fake, host, index, actions, touched } = await setup();
+  const before = snapshot(fake, ["brdNest01", "brdEmpty1"]);
+  const entryBefore = JSON.stringify(index.get("brdNest01"));
+  const updateProps = host.updateProps;
+  // Fail the moved block's props write: stamp, collapse and move have completed by then.
+  host.updateProps = (uid, plexus) => {
+    if (uid === "brdNest01") throw new Error("boom");
+    return updateProps(uid, plexus);
+  };
+  const res = await actions.move("brdNest01", { type: "board", uid: "brdEmpty1" });
+  host.updateProps = updateProps;
+  assert.deepEqual(res, { ok: false, label: LABELS.failed });
+  assert.deepEqual(writes(fake).map((w) => [w[0], w[1]]), [
+    ["update", "brdEmpty1"], ["update", "brdEmpty1"], ["move", "brdNest01"],
+    ["move", "brdNest01"], ["update", "brdEmpty1"], ["update", "brdEmpty1"],
+  ]);
+  assert.deepEqual(snapshot(fake, ["brdNest01", "brdEmpty1"]), before);
+  assert.equal(fake.props("brdEmpty1").plexus, undefined);
+  assert.deepEqual(fake.children("brdRead01"), ["card0001", "brdNest01", "conn0001"]);
+  assert.equal(JSON.stringify(index.get("brdNest01")), entryBefore, "index untouched");
+  assert.deepEqual(touched, []);
+});

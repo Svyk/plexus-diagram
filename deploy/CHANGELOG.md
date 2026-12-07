@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.51.0 — 2026-12-06
+
+Adds the Atlas: one map of every diagram in the graph, opened from a Plexus Diagrams entry in the left sidebar, an All diagrams button on every board, or Plexus: All diagrams. Every diagram is a Plexus board by default again, and Convert all brings diagrams that still have Roam's shapes over in one run.
+
+- **Plexus Diagrams in the left sidebar.** A new entry under All Pages opens the map over the main area; Roam's top bar and both sidebars stay usable. Each diagram is a tile with a drawing of its cards, sections and arrows, under its page, with daily pages grouped by year and month, namespaces grouped, nested boards inside their board's tile, and a Recent row. Search, arrow keys, Enter, and Esc work as on a board. Setting: Plexus Diagrams in the left sidebar (on).
+- **Open a board from its tile.** The tile grows into the board, which opens full screen even with Fullscreen on zoom off; Back brings the map back with that tile focused. Cmd/Ctrl- or Shift-click opens it in the right sidebar, Alt-click goes to its block, and a page header opens the page.
+- **All diagrams on every board.** The first button in each board's toolbar opens the map centred on that board, in full screen, inline and in the sidebar. A third command palette entry, Plexus: All diagrams, can take a hotkey.
+- **Move boards by dragging tiles.** Drop a tile on another board to move it in, on a page to move it there, or on empty space inside its board to move it out, with one Undo for 10 seconds. Breadcrumbs of open boards follow the move.
+- **New diagram** in the map adds an Untitled board at the end of today's daily page and opens it.
+- **Convert all Roam diagrams to Plexus boards** (Commands sheet) shows the counts, the writes and the time first, then converts one diagram at a time at about 600 writes a minute, waiting for Roam's sync between diagrams. Stop finishes the diagram in hand; a diagram that fails stays as it was. Roam's own diagram data is not touched.
+- **Every diagram is a Plexus board** is on by default for new installs. A choice you saved earlier is kept.
+- **Speed.** Nothing of the map is built at load: it is prepared in an idle slot after the first board on the page has loaded (kill switch `atlasPrewarm`), its code and styles load with it, and while closed it holds no timer, frame, watch or observer. Opening it reads the graph and writes nothing; it keeps nothing on the device. Camera motion follows `prefers-reduced-motion` and the `atlasMotion` kill switch.
+
 ## 3.50.0 — 2026-12-06
 
 Adds precision child-block connections from any outline level with zero idle DOM or listener overhead: zoomed-in card ports inherit the focused block, a single reused right-edge hover connector dot connects straight from any child row, right-clicking a child row offers immediate one-click connecting, and selected arrows gain an inline `From ▾ → To ▾` block endpoint picker.

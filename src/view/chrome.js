@@ -153,15 +153,28 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     }
     return wrap;
   };
-  const stopAll = (node) => {
+  const stopAll = (node, onClick = null) => {
     for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "keydown", "keyup", "contextmenu"]) {
-      listen(node, type, (event) => event.stopPropagation());
+      listen(node, type, type === "click" && onClick
+        ? (event) => { event.stopPropagation(); onClick(event); }
+        : (event) => event.stopPropagation());
     }
   };
 
   // ---------------------------------------------------------------- toolbar
   const toolbar = el("div", "pxd-toolbar pxd-chrome", root);
-  stopAll(toolbar);
+  stopAll(toolbar, (event) => {
+    if (!event.target?.closest?.(".pxd-toolbar__diagrams")) return;
+    event.preventDefault?.();
+    on.allDiagrams?.();
+  });
+  // Atlas section 5 step 11: opens every diagram's map over this board. First in the bar; not a crumb. Its click is
+  // taken by one delegated listener on the bar, so the button adds no listener to the board's budget.
+  const diagramsBtn = el("button", "pxd-btn pxd-iconbtn pxd-toolbar__diagrams", toolbar);
+  diagramsBtn.type = "button";
+  tip(diagramsBtn, "toolbar.diagrams");
+  diagramsBtn.setAttribute("aria-label", "All diagrams");
+  el("span", "bp3-icon bp3-icon-applications", diagramsBtn).setAttribute("aria-hidden", "true");
   const crumbsEl = el("div", "pxd-toolbar__group pxd-crumbs", toolbar);
   let overflow = [];
   let crumbMenu = null;

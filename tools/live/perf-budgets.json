@@ -20,5 +20,25 @@
     "domMutationsType": 0,
     "listenersPerBoard": 454,
     "layoutReadsPerPanFrame": 0
+  },
+  "atlas": {
+    "idleTimers": 0,
+    "idleRaf": 0,
+    "idleWatches": 0,
+    "idleReads": 0,
+    "idleObservers": 0,
+    "idleListeners": 3,
+    "openPrewarmedScriptMs": 8,
+    "openColdScriptMs": 8,
+    "openReadsBeforePaint": 0,
+    "openTaskMs": 50,
+    "readSliceMs": 12,
+    "panFrameScriptMs": 4,
+    "panLayoutReads": 0,
+    "panRoamReads": 0,
+    "searchKeyMs": 4,
+    "openWrites": 0,
+    "unloadNodes": 0,
+    "unloadListeners": 0
   }
 }

@@ -1565,7 +1565,9 @@ test("F5: breadcrumbs render only with two or more entries and a click calls onC
     await f.flush();
     const bar = f.view.root.querySelector(".pxd-crumbs");
     assert.equal(bar.style.display, "");
-    assert.equal(f.view.root.querySelector(".pxd-toolbar").children[0], bar, "crumbs come first in the toolbar");
+    const toolbarKids = f.view.root.querySelector(".pxd-toolbar").children;
+    assert.ok(toolbarKids[0].classList.contains("pxd-toolbar__diagrams"), "All diagrams comes first in the toolbar (Atlas section 5 step 11)");
+    assert.equal(toolbarKids[1], bar, "the crumbs come right after it");
     const buttons = bar.querySelectorAll("button.pxd-crumb");
     assert.deepEqual(buttons.map((b) => b.textContent), ["Root", "Middle"]);
     assert.equal(bar.querySelector(".pxd-crumb--current").textContent, "Test");

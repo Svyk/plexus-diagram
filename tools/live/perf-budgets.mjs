@@ -17,6 +17,31 @@ export const BUDGET_KEYS = [
 
 export const SIZES = ["40", "300"];
 
+// Atlas (docs/spec-plexus-atlas.md section 2). Counts are per moment; times are script milliseconds.
+export const ATLAS = "atlas";
+export const ATLAS_BUDGET_KEYS = [
+  "idleTimers",
+  "idleRaf",
+  "idleWatches",
+  "idleReads",
+  "idleObservers",
+  "idleListeners",
+  "openPrewarmedScriptMs",
+  "openColdScriptMs",
+  "openReadsBeforePaint",
+  "openTaskMs",
+  "readSliceMs",
+  "panFrameScriptMs",
+  "panLayoutReads",
+  "panRoamReads",
+  "searchKeyMs",
+  "openWrites",
+  "unloadNodes",
+  "unloadListeners",
+];
+
+const keysOf = (row) => (row === ATLAS ? ATLAS_BUDGET_KEYS : BUDGET_KEYS);
+
 export const BUDGETS_PATH = join(dirname(fileURLToPath(import.meta.url)), "perf-budgets.json");
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -29,6 +54,11 @@ export function readBudgets(file = BUDGETS_PATH) {
     for (const key of BUDGET_KEYS) {
       if (!finite(row[key])) throw new Error(`perf budget missing ceiling: ${size}.${key}`);
     }
+  }
+  const atlas = parsed?.[ATLAS];
+  if (!atlas || typeof atlas !== "object") throw new Error("perf budget missing size: atlas");
+  for (const key of ATLAS_BUDGET_KEYS) {
+    if (!finite(atlas[key])) throw new Error(`perf budget missing ceiling: atlas.${key}`);
   }
   return parsed;
 }
@@ -46,6 +76,19 @@ export function checkCeilings(counts, ceilings = readBudgets()) {
   if (over.length) throw new Error(`perf budget over ceiling: ${over.join(", ")}`);
 }
 
+// The Atlas row: every measured key must be at or under its ceiling. Keys not measured are not checked (the node
+// tests measure the counts; the live scenario measures the times).
+export function checkAtlasCeilings(measured, ceilings = readBudgets()) {
+  const over = [];
+  for (const key of Object.keys(measured || {})) {
+    if (!ATLAS_BUDGET_KEYS.includes(key)) throw new Error(`perf budget unknown key: atlas.${key}`);
+    const value = measured[key];
+    const limit = ceilings?.[ATLAS]?.[key];
+    if (!finite(value) || !finite(limit) || value > limit) over.push(`atlas.${key} ${value} > ${limit}`);
+  }
+  if (over.length) throw new Error(`perf budget over ceiling: ${over.join(", ")}`);
+}
+
 // Writes a key only when the new count is strictly smaller. Any raise throws first, so the file stays put.
 export function lowerCeilings(next, file = BUDGETS_PATH) {
   const current = readBudgets(file);
@@ -53,11 +96,11 @@ export function lowerCeilings(next, file = BUDGETS_PATH) {
   const raises = [];
   const drops = [];
   for (const size of Object.keys(next || {})) {
-    if (!SIZES.includes(size)) throw new Error(`perf budget unknown size: ${size}`);
+    if (!SIZES.includes(size) && size !== ATLAS) throw new Error(`perf budget unknown size: ${size}`);
     const row = next[size];
     if (!row || typeof row !== "object") throw new Error(`perf budget bad row: ${size}`);
     for (const key of Object.keys(row)) {
-      if (!BUDGET_KEYS.includes(key)) throw new Error(`perf budget unknown key: ${size}.${key}`);
+      if (!keysOf(size).includes(key)) throw new Error(`perf budget unknown key: ${size}.${key}`);
       const value = row[key];
       if (!finite(value)) throw new Error(`perf budget non-finite: ${size}.${key}`);
       const prev = draft[size][key];

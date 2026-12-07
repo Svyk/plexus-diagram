@@ -2117,8 +2117,11 @@ export async function installPlexusDiagram({
     if (stopped || !boardUid || !edgeUid) return false;
     const trail = seedCrumbs(boardUid);
     const root = trail[0].uid;
-    // A zoomed main mount or a sidebar mount of the root is used where it is; an inline one is not.
-    const open = zoomedMount(root, null, true) || findOpenMount(root, true);
+    // A zoomed main mount or a sidebar mount of the root is used where it is; an inline one is not. The zoomed one goes
+    // full screen, as openDiagram does.
+    const zoomed = zoomedMount(root, null, true);
+    if (zoomed && !zoomed.fullscreen) setFullscreen(zoomed, true);
+    const open = zoomed || findOpenMount(root, true);
     if (open) { enterNested(open, trail, edgeUid); return true; }
     enterOnZoomed(root, trail, edgeUid, () => {
       try { void host.openBlock?.(boardUid); } catch { /* host unavailable */ }

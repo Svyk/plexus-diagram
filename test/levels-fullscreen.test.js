@@ -315,3 +315,14 @@ test("R3-C2: a saved view chip for the root board, clicked while a nested board 
     assert.deepEqual(t.calls.openBlock, []);
   } finally { await t.dispose(); }
 });
+
+test("R3-S3: Show on board on a board already zoomed but not full screen puts it in full screen", async () => {
+  const t = await setup({ hash: ZOOMED, mounted: true });
+  try {
+    assert.equal(t.views[0].args.fullscreen, false, "Fullscreen on zoom off: inline on its own route");
+    assert.equal(globalThis.window.__plexusDiagram.openConnection(BOARD, "card1"), true);
+    await t.settle();
+    assert.deepEqual(t.views[0].full, [true], "the zoomed mount is reused, full screen");
+    assert.deepEqual(t.calls.openBlock, [], "no navigation");
+  } finally { await t.dispose(); }
+});

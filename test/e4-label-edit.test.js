@@ -147,3 +147,39 @@ test("E4: the pill CSS uses theme tokens, the arrow colour, and respects reduced
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*animation: none/);
   assert.doesNotMatch(css, /#[0-9a-f]{3,6}\b/i);
 });
+
+test("Fix BC must-fix 5: an arrow removed while its label is edited ends the edit and frees its window listeners", (t) => {
+  const f = mount("((c1)) → x → ((c2))");
+  t.after(f.restore);
+  const before = f.stub.listenerCount();
+  assert.equal(f.layer.editLabel("e12", { text: "x" }), true);
+  assert.ok(f.stub.listenerCount() > before);
+  f.label.textContent = "half typed";
+  const gone = buildBoard(raw("b1", "{{[[diagram]]:Outer}}", plx({ v: 2 }), [
+    raw("c1", "[[A]]", plx({ x: 0, y: 0, w: 200, h: 100 }), [], 0),
+    raw("c2", "[[B]]", plx({ x: 500, y: 0, w: 200, h: 100 }), [], 1),
+  ]));
+  f.layer.render({ board: gone, rects: worldRects(gone), zoom: 1 });
+  assert.equal(f.layer.isEditingLabel(), false, "the edit ended with the arrow");
+  assert.equal(f.stub.listenerCount(), before, "no window listener left behind");
+  assert.deepEqual(f.commits, [], "a vanished arrow saves nothing");
+  // The arrow comes back (Redo): its label can be edited again.
+  f.layer.render({ board: f.board, rects: worldRects(f.board), zoom: 1 });
+  assert.equal(f.layer.editLabel("e12", { text: "x" }), true);
+});
+
+test("Fix BC E4 note: zooming below the label zoom commits an open edit; dispose cancels a pending settle", (t) => {
+  const f = mount("((c1)) → x → ((c2))");
+  t.after(f.restore);
+  const saved = [];
+  f.layer.editLabel("e12", { text: "x", onCommit: (next) => saved.push(next) });
+  f.label.textContent = "kept";
+  f.layer.render({ board: f.board, rects: worldRects(f.board), zoom: LABEL_HIDE_ZOOM / 2 });
+  assert.equal(f.layer.isEditingLabel(), false, "no edit left open in the hidden layer");
+  assert.deepEqual(saved, ["kept"], "what was typed is saved, as a blur would");
+  assert.ok(f.label.classList.contains("pxd-label--settle"), "the settle ease is pending");
+  const timersBefore = f.stub.timers.size;
+  assert.ok(timersBefore > 0);
+  f.layer.dispose();
+  assert.equal(f.stub.timers.size, timersBefore - 1, "dispose cancels the settle timer");
+});

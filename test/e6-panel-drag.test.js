@@ -5,7 +5,7 @@ import test from "node:test";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { DEFAULT_SIZES } from "../src/model/schema.js";
 import { mountBoardView, planDroppedCards } from "../src/view/board-view.js";
-import { CARD_MIME } from "../src/view/panel.js";
+import { CARD_MIME, createPanel } from "../src/view/panel.js";
 import { beginPanelDrag, endPanelDrag, onPanelDragEnd, panelDrag, panelGrab } from "../src/view/panel-drag.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
@@ -157,11 +157,54 @@ test("E6: Escape (dragend with no drop) removes the ghost; other drags and dispo
   }
 });
 
-test("E6: every panel card row records the drag, hides the native drag image, and clears on dragend", () => {
-  const src = readFileSync(new URL("../src/view/panel.js", import.meta.url), "utf8");
-  assert.equal((src.match(/startCardDrag\(event, r, \{ string/g) || []).length, 3, "every card row passes its string");
-  assert.equal((src.match(/listenRow\(r, "dragend", endCardDrag\)/g) || []).length, 3, "and clears on dragend");
-  assert.match(src, /setDragImage\?\.\(img, 0, 0\)/);
+test("E6: every panel card row (results, PDF text hits, journal) records the drag, hides the native drag image, and clears on dragend", async () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  const panel = createPanel({
+    doc: stub.document, root,
+    host: { librarySearch: () => ({ rows: [{ string: "((blk0000001))", text: "Block hit", kind: "block", label: "in Notes" }], queries: [] }) },
+    timers: { later: () => () => {}, frame: () => () => {} },
+    on: {
+      loadTypes: () => ["pdf"],
+      searchParts: async () => [],
+      searchPdfText: () => [{ url: "https://x.test/a.pdf", pdfUid: "pdf0000001", page: 2, title: "Paper A", snippet: { before: "a ", hit: "diagram", after: " b" } }],
+      now: () => new Date(2026, 9, 6).getTime(),
+      loadJournal: () => ({ rows: [{ uid: "jrn0000001", string: "((jrn0000001))", text: "Journal line" }] }),
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const drag = (row) => {
+    const images = [];
+    stub.dispatch(row, "dragstart", {
+      clientX: 10, clientY: 10,
+      dataTransfer: { setData() {}, setDragImage: (img) => images.push(img), effectAllowed: "" },
+    });
+    const seen = panelDrag() && { string: panelDrag().string, kind: panelDrag().kind };
+    stub.dispatch(row, "dragend", {});
+    return { seen, images: images.length, after: panelDrag() };
+  };
+  try {
+    panel.open("search");
+    const input = root.querySelector(".pxd-panel__input");
+    input.value = "diagram";
+    stub.dispatch(input, "keydown", { key: "Enter" });
+    await tick();
+    const block = root.querySelectorAll(".pxd-panel__row").find((r) => !r.classList.contains("pxd-panel__row--pdftext"));
+    const pdf = root.querySelector(".pxd-panel__row--pdftext");
+    assert.ok(block && pdf, "a result row and a PDF text row");
+    assert.deepEqual(drag(block), { seen: { string: "((blk0000001))", kind: "block" }, images: 1, after: null });
+    assert.deepEqual(drag(pdf), { seen: { string: "((pdf0000001))", kind: "pdf" }, images: 1, after: null });
+    panel.open("journal");
+    await tick();
+    assert.deepEqual(drag(root.querySelector(".pxd-journal__row")), { seen: { string: "((jrn0000001))", kind: "block" }, images: 1, after: null });
+  } finally {
+    endPanelDrag();
+    panel.dispose();
+    restore();
+  }
 });
 
 test("E6: the ghost CSS hides off the board at once and uses theme tokens only", () => {
@@ -169,4 +212,122 @@ test("E6: the ghost CSS hides off the board at once and uses theme tokens only",
   assert.match(css, /\.pxd-ghost--away \{\s*opacity: 0;\s*transition: none;/);
   assert.doesNotMatch(css, /#[0-9a-f]{3,6}\b/i);
   assert.doesNotMatch(css, /pxd-atlas/);
+});
+
+// Fix BC should-fix 7: build.mjs joins src/css/*.css in name order, so panel-drag.css comes before text-layer.css.
+// Specificity, then order, decides each property the two files both set on the panel ghost.
+function cascadeWinner(files, classes, inner, prop) {
+  let best = null;
+  files.forEach((css, fileIndex) => {
+    const re = /([^{}]+)\{([^{}]*)\}/g;
+    let m;
+    let ruleIndex = 0;
+    while ((m = re.exec(css))) {
+      ruleIndex += 1;
+      const decl = new RegExp(`(?:^|;|\\s)${prop}\\s*:\\s*([^;]+)`).exec(m[2]);
+      if (!decl) continue;
+      for (const raw of m[1].replace(/\/\*[\s\S]*?\*\//g, "").split(",")) {
+        const sel = raw.trim();
+        if (!sel || sel.includes(":")) continue;
+        const parts = sel.split(/\s+/);
+        const last = parts[parts.length - 1];
+        const lastClasses = last.split(".").filter(Boolean);
+        if (inner) {
+          if (lastClasses.join(".") !== inner) continue;
+          const host = parts[parts.length - 2] || "";
+          if (!host.split(".").filter(Boolean).every((c) => classes.includes(c))) continue;
+        } else if (!lastClasses.every((c) => classes.includes(c))) continue;
+        if (!parts.slice(0, inner ? -2 : -1).every((p) => p === ".pxd-root" || p === ".pxd-root.pxd-root--motion-off")) continue;
+        if (parts.some((p) => p.includes("motion-off"))) continue;
+        const spec = (sel.match(/\./g) || []).length;
+        const key = [spec, fileIndex, ruleIndex];
+        if (!best || key[0] > best.key[0] || (key[0] === best.key[0] && (key[1] > best.key[1] || (key[1] === best.key[1] && key[2] >= best.key[2])))) {
+          best = { key, value: decl[1].trim(), sel };
+        }
+      }
+    }
+  });
+  return best?.value ?? null;
+}
+
+test("Fix BC should-fix 7: the panel ghost fades out on land and cancel, dims when blocked, and lays its icon beside the title", () => {
+  const read = (name) => readFileSync(new URL(`../src/css/${name}`, import.meta.url), "utf8");
+  const files = ["panel-drag.css", "text-layer.css"].sort().map(read);
+  const ghost = ["pxd-item", "pxd-ghost", "pxd-ghost--panel"];
+  assert.equal(cascadeWinner(files, ghost, null, "opacity"), ".78");
+  assert.equal(cascadeWinner(files, [...ghost, "pxd-ghost--land"], null, "opacity"), "0");
+  assert.equal(cascadeWinner(files, [...ghost, "pxd-ghost--cancel"], null, "opacity"), "0");
+  assert.equal(cascadeWinner(files, [...ghost, "pxd-ghost--blocked"], null, "opacity"), ".45");
+  assert.equal(cascadeWinner(files, ghost, "pxd-ghost__body", "flex-direction"), "row");
+});
+
+// Fix BC E6 note: a day change (or search) that re-renders the rows mid-drag, and a dispose mid-drag, clear the drag.
+
+function journalPanel(rowsFor) {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  const panel = createPanel({
+    doc: stub.document, root, host: {},
+    timers: { later: () => () => {}, frame: () => () => {} },
+    on: { now: () => new Date(2026, 9, 6).getTime(), loadJournal: (day) => ({ rows: rowsFor(day) }) },
+  });
+  return { stub, restore, root, panel };
+}
+const dayRows = (tag) => Array.from({ length: 30 }, (_, i) => ({ uid: `${tag}${String(i).padStart(7, "0")}`, string: `((${tag}${i}))`, text: `${tag} ${i}` }));
+const dragStart = (row) => row.dispatchEvent({
+  type: "dragstart", clientX: 10, clientY: 10,
+  dataTransfer: { setData() {}, setDragImage() {}, effectAllowed: "" },
+});
+
+test("Fix BC E6 note: rows re-rendered mid-drag keep the dragged row's dragend, which clears the drag", async () => {
+  let n = 0;
+  const f = journalPanel(() => dayRows(`d${(n += 1)}`));
+  try {
+    f.panel.open("journal");
+    await Promise.resolve(); await Promise.resolve();
+    const row = f.root.querySelector(".pxd-journal__row");
+    dragStart(row);
+    assert.ok(panelDrag(), "the drag is recorded");
+    // Two day changes re-render the list: more than 128 row listeners, so the gone rows are released.
+    f.root.querySelector(".pxd-journal__next").click();
+    await Promise.resolve(); await Promise.resolve();
+    f.root.querySelector(".pxd-journal__next").click();
+    await Promise.resolve(); await Promise.resolve();
+    assert.notEqual(f.root.querySelector(".pxd-journal__row"), row, "the dragged row is gone");
+    row.dispatchEvent({ type: "dragend" });
+    assert.equal(panelDrag(), null, "its dragend still ends the drag");
+  } finally {
+    endPanelDrag();
+    f.panel.dispose();
+    f.restore();
+  }
+});
+
+test("Fix BC E6 note: disposing the panel mid-drag ends its drag with cancel; another panel's drag is left alone", async () => {
+  const f = journalPanel(() => dayRows("x"));
+  const ends = [];
+  const off = onPanelDragEnd((why) => ends.push(why));
+  try {
+    f.panel.open("journal");
+    await Promise.resolve(); await Promise.resolve();
+    dragStart(f.root.querySelector(".pxd-journal__row"));
+    assert.ok(panelDrag());
+    f.panel.dispose();
+    assert.equal(panelDrag(), null);
+    assert.deepEqual(ends, ["cancel"]);
+
+    const g = journalPanel(() => dayRows("y"));
+    try {
+      beginPanelDrag({ string: "[[Other]]", title: "Other" });
+      g.panel.dispose();
+      assert.ok(panelDrag(), "a drag this panel did not start stays");
+    } finally { g.restore(); }
+  } finally {
+    off();
+    endPanelDrag();
+    f.restore();
+  }
 });

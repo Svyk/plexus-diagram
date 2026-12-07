@@ -233,3 +233,24 @@ test("N2: the +N chip opens the chooser hook with the boards the chips do not sh
     restore();
   }
 });
+
+test("Fix BC should-fix 3: the chooser carries the board palette tokens in the host's tone, never the OS setting first", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const anchor = { left: 100, top: 100, right: 160, bottom: 120, width: 60, height: 20 };
+    stub.document.body.classList.add("bp3-dark");
+    openBoardChooser({ doc: stub.document, anchor, rows: chooserRows(), onPick: () => {} });
+    let box = stub.document.querySelector(".pxd-boardpick");
+    assert.ok(box.classList.contains("pxd-tokens"), "the palette tokens, so coloured cards draw in colour");
+    assert.ok(box.classList.contains("pxd-tokens--dark"), "Roam's dark marker");
+    closeBoardChooser();
+    stub.document.body.classList.remove("bp3-dark");
+    stub.window.getComputedStyle = () => ({ backgroundColor: "rgb(255, 255, 255)", getPropertyValue: () => "" });
+    stub.window.matchMedia = () => ({ matches: true });
+    openBoardChooser({ doc: stub.document, anchor, rows: chooserRows(), onPick: () => {} });
+    box = stub.document.querySelector(".pxd-boardpick");
+    assert.ok(box.classList.contains("pxd-tokens--light"), "a light Roam on a dark OS stays light");
+    closeBoardChooser();
+  } finally { restore(); }
+});

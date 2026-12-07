@@ -9,8 +9,20 @@
 
 .pxd-root .pxd-item.pxd-ghost.pxd-ghost--panel .pxd-ghost__body {
   display: flex;
+  flex-direction: row;
   align-items: flex-start;
   gap: 6px;
+}
+
+/* The base rule above outranks text-layer.css's state rules (one class more), so the states are repeated here:
+   a blocked drop dims, a landing or a cancel fades out. */
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--panel.pxd-ghost--blocked {
+  opacity: .45;
+}
+
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--panel.pxd-ghost--land,
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--panel.pxd-ghost--cancel {
+  opacity: 0;
 }
 
 .pxd-root .pxd-ghost .pxd-ghost__icon {

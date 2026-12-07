@@ -135,3 +135,26 @@ test("N3: the note's CSS fades, respects reduced motion, and uses theme tokens o
   assert.doesNotMatch(css, /#[0-9a-f]{3,6}\b/i, "no literal colours");
   assert.doesNotMatch(css, /pxd-atlas/);
 });
+
+test("Fix BC should-fix 6: a board whose every item sits in the busiest window is a plain fit, not a partial one", () => {
+  // One section far wider than the view at minimum zoom, with its cards near its middle: all centres in one window.
+  const rects = [{ x: 0, y: 0, w: 60000, h: 400 }, { x: 29000, y: 100, w: 200, h: 100 }, { x: 30500, y: 150, w: 200, h: 100 }];
+  const out = fitDensest(rects, SIZE);
+  assert.equal(out.partial, false, "no Fit all chip for the same bounds");
+  assert.deepEqual(out.bounds, { x: 0, y: 0, w: 60000, h: 400 });
+  assert.deepEqual(out.viewport, fitViewport(out.bounds, SIZE));
+});
+
+test("Fix BC should-fix 5: chrome.dispose removes the busiest-area chip", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const root = stub.document.createElement("div");
+    stub.document.body.append(root);
+    const chrome = createChrome({ doc: stub.document, root, version: "1.2.0", settings: {}, timers: { later: () => () => {}, frame: () => () => {} }, on: {} });
+    chrome.busyArea.setVisible(true);
+    assert.ok(root.querySelector(".pxd-busyarea"));
+    chrome.dispose();
+    assert.equal(root.querySelector(".pxd-busyarea"), null);
+  } finally { restore(); }
+});

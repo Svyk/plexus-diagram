@@ -429,8 +429,19 @@ export async function installPlexusDiagram({
       visited: atlasShell?.visited?.() || {},
       current: mainBoardUid(),
     });
-    return openBoardChooser({ doc, anchor, rows: ordered, heading, onPick, thumb: (row) => entry(row.boardUid)?.mini || null });
+    openChooser?.close?.();
+    const handle = openBoardChooser({
+      doc, anchor, rows: ordered, heading, onPick,
+      thumb: (row) => entry(row.boardUid)?.mini || null,
+      onClose: () => { if (openChooser === handle) openChooser = null; },
+    });
+    openChooser = handle || null;
+    return handle;
   }
+  // The chooser open now, if any: closed on a route change and on unload (it lives on document.body).
+  let openChooser = null;
+  const closeChooser = () => { const c = openChooser; openChooser = null; try { c?.close?.(); } catch { /* gone */ } };
+  lifecycle.add(closeChooser);
   // N2: where a block context menu was opened, so the chooser opens there. The block's own element first.
   function blockAnchor(uid) {
     try {
@@ -3973,6 +3984,7 @@ export async function installPlexusDiagram({
   }
 
   function onHash(event) {
+    closeChooser();
     atlasShell?.hashchange();
     rememberPin(hashFromUrl(event?.newURL) || event?.newURL || "");
     const target = pxdTarget(hashFromUrl(event?.newURL));
@@ -4468,7 +4480,8 @@ export async function installPlexusDiagram({
             if (!hit?.pageUid || !hit?.cardUid) return;
             openNestedConnection(hit.boardUid || hit.cardUid, hit.cardUid);
           };
-          if (Array.isArray(list) && list.length > 1) {
+          // The chooser lists boards: two cards of the block on one board are one choice, opened straight away.
+          if (Array.isArray(list) && new Set(list.map((h) => h?.boardUid || h?.cardUid)).size > 1) {
             chooseBoard({ rows: list, anchor: blockAnchor(uid), heading: "Show on board", onPick: open });
             return;
           }

@@ -6,7 +6,7 @@
 // Roam owns the keyboard: keys reach the field only while it has focus, and a window capture handler scoped to the
 // flyout takes them before Roam's document listeners. The field takes focus on open only when nothing is being edited.
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
-import { markFloat } from "./float-surface.js";
+import { hostTone, markFloat } from "./float-surface.js";
 import { atlasTitle } from "../model/atlas-index.js";
 import { boardMark, buildFinderTree, countText, finderRows, highlightRanges, recentChips } from "../model/finder-tree.js";
 
@@ -32,27 +32,8 @@ export function mayTakeFocus(doc) {
   return Boolean(active.closest?.(".pxd-root, .pxd-atlas, .pxd-finder"));
 }
 
-// The host's tone from Roam's markers, then the body's background (never the OS setting first): "dark", "light" or "".
-export function hostTone(doc, win) {
-  const has = (node, name) => Boolean(node?.classList?.contains?.(name));
-  const body = doc?.body;
-  const html = doc?.documentElement;
-  for (const node of [html, body]) {
-    if (has(node, "bp3-dark") || has(node, "rm-dark-theme") || has(node, "bt-theme-dark")) return "dark";
-    if (has(node, "roam-body") && has(node, "dark")) return "dark";
-  }
-  for (const node of [body, html]) {
-    let bg = "";
-    try { bg = String(win?.getComputedStyle?.(node)?.backgroundColor || ""); } catch { bg = ""; }
-    const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%)?)?/.exec(bg);
-    if (!m) continue;
-    const alpha = m[4] == null ? 1 : Number(m[4]) / (m[5] ? 100 : 1);
-    if (alpha < 0.5) continue;
-    const luma = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
-    return luma < 0.4 ? "dark" : luma > 0.6 ? "light" : "";
-  }
-  return "";
-}
+// hostTone lives with the floating surfaces (the board chooser needs it too); kept exported from here as before.
+export { hostTone };
 
 export function createBoardFinder({
   doc = globalThis.document,
@@ -504,9 +485,14 @@ export function createBoardFinder({
 
   function onOver(event) {
     const r = event.target?.closest?.(".pxd-finder__row");
-    if (!r) return;
+    if (!r) {
+      // Off the rows (the search box, the recent chips, the footer): the preview goes with the row it showed.
+      const t = event.target;
+      if (!t?.closest?.(".pxd-finder__peek") && !t?.closest?.(".pxd-finder__list")) hidePeek();
+      return;
+    }
     const id = r.getAttribute("data-id");
-    if (id === activeId) return;
+    if (id === activeId && peek && !peek.hidden) return;
     activeId = id;
     paintActive();
     showPeek(rows.find((x) => x.node.id === id)?.node || null);

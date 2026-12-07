@@ -22,7 +22,7 @@ import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBr
 import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
-import { beginPanelDrag, blankDragImage, endPanelDrag, panelGrab } from "./panel-drag.js";
+import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -50,12 +50,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // Result rows come and go with every search. Their listeners are released once the row has left the panel.
   const rowOffs = [];
   let rowCap = 128;
+  // E6: the row being dragged and the drag it started. A search or day change mid-drag removes the row, but its
+  // dragend still arrives, so its listeners stay until the drag ends; dispose ends a drag this panel started.
+  let dragRow = null;
+  let myDrag = null;
   const listenRow = (el, type, fn, opts) => {
     el.addEventListener(type, fn, opts);
     rowOffs.push({ el, off: () => el.removeEventListener(type, fn, opts), seen: el.isConnected !== false, misses: 0 });
     if (rowOffs.length <= rowCap) return;
     const keep = [];
     for (const entry of rowOffs) {
+      if (entry.el === dragRow) { keep.push(entry); continue; }
       if (entry.el.isConnected !== false || root?.contains?.(entry.el)) { entry.seen = true; entry.misses = 0; keep.push(entry); continue; }
       // A row never seen connected may still be under construction: it goes only after two passes.
       if (entry.seen || (entry.misses += 1) >= 2) entry.off();
@@ -78,7 +83,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   blankDragImage(doc);
   const startCardDrag = (event, row, { string = "", title, kind, size = null }) => {
     const rect = row?.getBoundingClientRect?.() || null;
-    beginPanelDrag({
+    dragRow = row || null;
+    myDrag = beginPanelDrag({
       string,
       title,
       kind,
@@ -89,7 +95,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const img = blankDragImage(doc);
     try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
   };
-  const endCardDrag = () => endPanelDrag("dragend");
+  const endCardDrag = () => {
+    dragRow = null;
+    myDrag = null;
+    endPanelDrag("dragend");
+  };
 
   const panel = el("aside", "pxd-panel pxd-chrome", root);
   panel.style.display = "none";
@@ -2886,6 +2896,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       grid?.dispose();
       clearThumbRows();
       unmountInfo();
+      if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");
+      dragRow = null;
+      myDrag = null;
       listeners.splice(0).forEach((off) => off());
       rowOffs.splice(0).forEach((entry) => entry.off());
       panel.remove();

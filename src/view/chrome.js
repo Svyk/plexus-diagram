@@ -1601,6 +1601,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     bgOffs.splice(0).forEach((off) => off());
     listeners.splice(0).forEach((off) => off());
     for (const node of [toolbar, railEl, palette, popEl, backEl, ctx, toast, search, minimap]) node.remove();
+    busyEl?.remove();
+    busyEl = null;
   };
 
   return { toolbar: toolbarApi, ctx: ctxApi, toast: toastApi, search: searchApi, minimap: minimapApi, popover, changelog: { isOpen: () => Boolean(logEl), close: closeLog }, backToContent, busyArea, badge, sync, dispose };

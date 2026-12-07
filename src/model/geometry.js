@@ -106,6 +106,9 @@ export function fitDensest(rectList, size, { padding = 64, maxZoom = 1.5, minZoo
   }
   const group = [];
   for (let a = 0; a < STEPS; a += 1) for (let b = 0; b < STEPS; b += 1) group.push(...(cells.get(keyOf(best.i0 + a, best.j0 + b)) || []));
+  // Every item's centre is in the window (one card or section wider than the window does that): the busiest area is
+  // the whole board, so it is not a partial fit and no "Fit all" is offered for the same bounds.
+  if (group.length >= list.length) return { viewport: fitViewport(all, size, opts), partial: false, bounds: all };
   const bounds = unionOf(group);
   return { viewport: fitViewport(bounds, size, opts), partial: true, bounds };
 }

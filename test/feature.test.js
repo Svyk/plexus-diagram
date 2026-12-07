@@ -39,6 +39,7 @@ class El {
     return siblings ? siblings[siblings.indexOf(this) - 1] ?? null : null;
   }
   addEventListener(type, fn) { (this.handlers ??= {})[type] = [...(this.handlers[type] || []), fn]; }
+  removeEventListener(type, fn) { if (this.handlers?.[type]) this.handlers[type] = this.handlers[type].filter((f) => f !== fn); }
   fire(type) { for (const fn of this.handlers?.[type] || []) fn({ preventDefault() {}, stopPropagation() {} }); }
   setAttribute(name, value) { this.attrs.set(name, String(value)); this.attrWrites = (this.attrWrites || 0) + 1; }
   removeAttribute(name) { this.attrs.delete(name); this.attrWrites = (this.attrWrites || 0) + 1; }
@@ -2821,5 +2822,44 @@ test("PXD-3: the sidebar-PDF and reader-dark marks stay off while Plexus is disa
     });
   } finally {
     globalThis.MutationObserver = prevMO;
+  }
+});
+
+test("Fix BC should-fix 2 and 4: Show on board opens one board straight away; the chooser closes on a route change and on unload", async () => {
+  const t = setup({ hash: "#/app/Readwisenotes/page/otherPAGE" });
+  t.host.graph = "Readwisenotes";
+  const placements = {
+    twiceONE: [
+      { boardUid: "board0001", pageUid: "pageLAB99", cardUid: "cardAAAA1", title: "One" },
+      { boardUid: "board0001", pageUid: "pageLAB99", cardUid: "cardAAAA2", title: "One" },
+    ],
+    twoBOARDS: [
+      { boardUid: "board0001", pageUid: "pageLAB99", cardUid: "cardAAAA1", title: "One" },
+      { boardUid: "board0002", pageUid: "pageLAB99", cardUid: "cardBBBB1", title: "Two" },
+    ],
+  };
+  t.host.showPlacements = (uid) => placements[uid] || [];
+  t.host.showOnBoard = (uid) => placements[uid]?.[0] || null;
+  const chooser = () => t.doc.querySelector(".pxd-boardpick");
+  try {
+    await t.install();
+    const cmd = t.commands.context.get("Show on board");
+    cmd.callback({ "block-uid": "twiceONE" });
+    assert.equal(chooser(), null, "two cards on one board are one choice: no chooser");
+    assert.deepEqual(t.writes.openBlock, ["board0001"], "opened straight away");
+
+    cmd.callback({ "block-uid": "twoBOARDS" });
+    assert.ok(chooser(), "two boards: the chooser");
+    t.setHash("#/app/Readwisenotes/page/elsewhere");
+    assert.equal(chooser(), null, "a route change closes it");
+
+    cmd.callback({ "block-uid": "twoBOARDS" });
+    assert.ok(chooser());
+    await t.lifecycle.dispose();
+    assert.equal(chooser(), null, "unload closes it");
+    assert.equal(t.doc.querySelector(".pxd-boardpick-back"), null);
+  } finally {
+    await t.lifecycle.dispose().catch(() => {});
+    t.restore();
   }
 });

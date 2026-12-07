@@ -79,6 +79,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   let searchEdges = null;
   let zoomCache = 1;
   let editingLabel = null;
+  // The 180 ms settle eases still pending after an edit ended: cancelled on dispose.
+  const settleTimers = new Set();
   let hoverUid = null;
   const measures = new Map(); // BA-3: edge uid → { from?, to? } row measurements, only for edges with block ends
   const listeners = [];
@@ -891,6 +893,9 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     parkDue.delete(uid);
     const rec = edgeEls.get(uid);
     if (!rec) return;
+    // The arrow went (remote sync, Undo, a delete) while its label was being edited: end the edit first, or its
+    // window listeners stay and no other label could be edited. Removing a focused node fires no blur.
+    if (editingLabel?.uid === uid) { try { editingLabel.finish?.(false); } catch { /* gone */ } }
     rec.g.remove();
     rec.label.remove();
     for (const end of ["from", "to"]) dropInner(rec, end);
@@ -1058,7 +1063,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       syncLinks();
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
-    if (editingLabel) paintEditScale();
+    editAtZoom(zoom);
   });
 
   // C3 (UX4, speed flag zoomHeads): a settle at a new zoom step changes only what the zoom sizes: arrow and link heads,
@@ -1096,7 +1101,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       rec.head.setAttribute("d", arrowHeadPath(rec.geo.end, rec.geo.endAngle, linkHeadSz));
     }
     labelsLayer?.classList.toggle("pxd-labels--hidden", zoom < LABEL_HIDE_ZOOM);
-    if (editingLabel) paintEditScale();
+    editAtZoom(zoom);
     return again;
   });
 
@@ -1440,6 +1445,13 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     el.style.setProperty("--pxd-edit-k", String(Math.round(k * 1000) / 1000));
     el.style.setProperty("--pxd-edit-inv", String(Math.round(inv * 1000) / 1000));
   };
+  // Labels hide below LABEL_HIDE_ZOOM: an edit still open there is committed (as a blur would), never left in a hidden
+  // layer holding the keys.
+  const editAtZoom = (zoom) => {
+    if (!editingLabel) return;
+    if (Number(zoom) < LABEL_HIDE_ZOOM) { try { editingLabel.finish?.(true); } catch { /* gone */ } return; }
+    paintEditScale();
+  };
   const editLabel = (uid, opts = {}) => {
     const rec = edgeEls.get(uid);
     if (!rec || editingLabel) return false;
@@ -1488,8 +1500,10 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       else {
         // The pill settles back into the label with a short ease (CSS; none under reduced motion).
         el.classList.add("pxd-label--settle");
-        const timer = win?.setTimeout?.(() => el.classList.remove("pxd-label--settle"), LABEL_SETTLE_MS);
-        if (timer == null) el.classList.remove("pxd-label--settle");
+        const entry = { win, timer: null };
+        entry.timer = win?.setTimeout?.(() => { settleTimers.delete(entry); el.classList.remove("pxd-label--settle"); }, LABEL_SETTLE_MS) ?? null;
+        if (entry.timer == null) el.classList.remove("pxd-label--settle");
+        else settleTimers.add(entry);
       }
     };
     const inside = (event) => event.target === el || Boolean(el.contains?.(event.target));
@@ -1598,6 +1612,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     listeners.splice(0).forEach((off) => off());
     try { editingLabel?.finish?.(false); } catch { /* disposed */ }
     editingLabel = null;
+    for (const entry of settleTimers) { try { entry.win?.clearTimeout?.(entry.timer); } catch { /* gone */ } }
+    settleTimers.clear();
   };
 
   // One background slice of the deferred parks: the ones still far are parked, a near one is left to the next pass.

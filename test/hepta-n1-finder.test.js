@@ -443,3 +443,25 @@ test("build: the finder rides in the Atlas piece and its styles never reach star
   const core = readFileSync(new URL("../deploy/extension.css", import.meta.url), "utf8");
   assert.equal(core.includes(".pxd-finder"), false, "the finder's rules load with the piece (only keyframe names stay core)");
 });
+
+test("Fix BC N1 note: the peek hides when the pointer leaves the rows for the search box or footer, and comes back on the row", () => {
+  const withMini = ENTRIES.map((e) => (e.uid === "a3" ? { ...e, mini: { rects: [{ type: "card", x: 0.1, y: 0.1, w: 0.3, h: 0.3, title: "x" }], edges: [] } } : e));
+  const t = setupView({ entries: withMini });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    for (let i = 0; i < 5; i += 1) t.key("ArrowDown");
+    t.stub.dispatch(root.querySelector('[data-id="p:Golf"]'), "pointerover", {});
+    t.key("ArrowRight");
+    const peek = root.querySelector(".pxd-finder__peek");
+    const a3 = root.querySelector('[data-id="b:a3"]');
+    t.stub.dispatch(a3, "pointerover", {});
+    assert.equal(peek.hidden, false);
+    t.stub.dispatch(root.querySelector(".pxd-finder__search"), "pointerover", {});
+    assert.equal(peek.hidden, true, "the search box hides it");
+    t.stub.dispatch(a3, "pointerover", {});
+    assert.equal(peek.hidden, false, "back on the same row shows it again");
+    t.stub.dispatch(root.querySelector(".pxd-finder__map"), "pointerover", {});
+    assert.equal(peek.hidden, true, "the footer hides it");
+  } finally { t.restore(); }
+});

@@ -351,7 +351,7 @@ test("feature wiring: forced full screen in both mount branches, cover on paint 
   // Fix BC: an in-place entry from before a reload on the same hash is not a navigation either (feature.test.js).
   assert.match(src, /function onPopstate\(event\) \{\n\s*if \(atlasShell\?\.popstate\(event\)\) return;\n\s*if \(boardPopstate\(event\)\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(boardHistory\.stale\(event\)\) return;\n\s*onNavigate\(\);/);
   assert.match(src, /lifecycle\.event\(win, "popstate", onPopstate\)/);
-  assert.match(src, /function onHash\(event\) \{\n\s*atlasShell\?\.hashchange\(\);/);
+  assert.match(src, /function onHash\(event\) \{\n(?:\s*closeChooser\(\);\n)?\s*atlasShell\?\.hashchange\(\);/);
   assert.match(src, /function refreshCrumbsAfterMove\(\) \{\n\s*pathCache\.clear\(\);/);
   assert.match(src, /onMoved: refreshCrumbsAfterMove/);
   assert.match(src, /atlasShell\?\.dispose\(\);/);

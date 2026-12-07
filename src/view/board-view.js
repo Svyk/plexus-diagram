@@ -115,7 +115,7 @@ import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
 import { imageRegionRows, regionDeleteCopy, regionRefCount, renameRegionCaption } from "../model/region-menu.js";
 import { boardKeyIsOutside } from "./offscreen.js";
-import { editorKeyAction, inputBlockRole } from "./editor-keys.js";
+import { editorKeyAction, inputBlockRole, isComposingKey } from "./editor-keys.js";
 import { createEdgeLayer } from "./edges.js";
 import { createChrome, LINK_MODES } from "./chrome.js";
 import { cameraRectOf, regionCamera, setCameraFromView } from "./region-hover-geom.js";
@@ -12488,6 +12488,9 @@ function buildBoardView(onFail, {
   let swallowTabUp = false;
   const onKeyDown = (event) => {
     if (isAtlasOpen?.() === true) return;
+    // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
+    // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
+    if (isComposingKey(event)) return;
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
@@ -12751,6 +12754,7 @@ function buildBoardView(onFail, {
         const role = inputBlockRole(ta, rootUid);
         const action = editorKeyAction({
           key: event.key,
+          composing: isComposingKey(event),
           shift: event.shiftKey,
           meta: event.metaKey,
           ctrl: event.ctrlKey,
@@ -12889,6 +12893,7 @@ function buildBoardView(onFail, {
   };
   const onKeyUp = (event) => {
     if (isAtlasOpen?.() === true) return;
+    if (isComposingKey(event)) return;
     if (typeAhead.takeUp(event)) return;
     if (swallowEnterUp && event.key === "Enter") {
       swallowEnterUp = false;

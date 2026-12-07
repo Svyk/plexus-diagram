@@ -1432,6 +1432,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       if (!el.textContent && !el.classList.contains("pxd-label--why")) el.classList.add("pxd-label--empty");
     };
     const onKey = (event) => {
+      if (event.isComposing === true || event.keyCode === 229) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();

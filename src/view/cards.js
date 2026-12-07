@@ -45,7 +45,7 @@ import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
 import { mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
 import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from "./table-cells.js";
-import { blockUidFromNode } from "./editor-keys.js";
+import { blockUidFromNode, isComposingKey } from "./editor-keys.js";
 import { quietTextarea } from "./quiet-textarea.js";
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
@@ -3992,6 +3992,7 @@ export function createItemRenderer({
       };
       input.addEventListener("keydown", (event) => {
         event.stopPropagation();
+        if (isComposingKey(event)) return;
         if (event.key === "Enter") { event.preventDefault(); commit(); input.blur?.(); }
         else if (event.key === "Escape") { event.preventDefault(); input.value = ""; input.blur?.(); }
       });
@@ -8020,6 +8021,7 @@ export function createItemRenderer({
       }
     };
     onKey = (event) => {
+      if (isComposingKey(event)) return;
       if (event.key === "Escape") {
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -8707,6 +8709,7 @@ export function createItemRenderer({
       else t.textContent = item.title || "Section";
     };
     const onKey = (event) => {
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();
@@ -8751,6 +8754,7 @@ export function createItemRenderer({
       if (commit && next !== seed) commitBoardName(uid, next);
     };
     const onKey = (event) => {
+      if (isComposingKey(event)) { event.stopPropagation(); return; }
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
       else event.stopPropagation();
@@ -8796,7 +8800,7 @@ export function createItemRenderer({
     // Window capture: Roam's document listener takes Enter before a bubble listener on the header.
     const onKey = (event) => {
       const here = event.target === h || h.contains?.(event.target);
-      if (!here) return;
+      if (!here || isComposingKey(event)) return;
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }
     };

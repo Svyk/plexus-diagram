@@ -80,7 +80,9 @@ export function entryFromRow(row) {
   const plexus = readPlexus(row[":block/props"]);
   const chain = chainOf(row);
   const last = chain[chain.length - 1];
-  const pageLink = last?.page ? last : null;
+  // A chain that does not end on a page (an orphan block, or a cycle cut by the visited set) is left out.
+  if (!last?.page) return null;
+  const pageLink = last;
   const blocks = chain.filter((c) => !c.page).reverse();
   const order = num(row[":block/order"]);
   const diagramAncestors = blocks.filter((c) => isDiagramString(c.string)).map((c) => c.uid);
@@ -91,9 +93,9 @@ export function entryFromRow(row) {
     kind: plexus?.v === SCHEMA_VERSION ? "plexus" : "roam",
     restored: plexus?.native === true,
     follow: Boolean(readFollow(plexus)) || Boolean(parseBoardRef(string)),
-    pageUid: pageLink?.uid ?? "",
-    pageTitle: pageLink?.title ?? "",
-    day: pageLink ? dayOf(pageLink.uid, pageLink.logId) : null,
+    pageUid: pageLink.uid,
+    pageTitle: pageLink.title,
+    day: dayOf(pageLink.uid, pageLink.logId),
     parentUid: chain[0]?.uid ?? "",
     order,
     ancestors: blocks.map((c) => c.uid),
@@ -458,6 +460,9 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     s.done = true;
     return null;
   };
+  // Top alone is the whole thumbnail: no section and no Connections, or Top already fills the 120 rects (then arrows
+  // between section members could not draw anyway, so Members is skipped, Connections too).
+  const topIsFull = (plan) => (!plan.sections.length && !plan.connections) || plan.items >= MINI_MAX_RECTS;
   const finishMini = (uid, mini, miniState, extra = {}) => {
     const e = byUid.get(uid);
     if (!e) return;
@@ -491,7 +496,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
         return;
       }
     }
-    const full = !plan.sections.length && !plan.connections;
+    const full = topIsFull(plan);
     if (full) s.done = true;
     finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, cards: plan.items });
   };
@@ -507,7 +512,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       return;
     }
     const plan = s.plan;
-    const full = !plan.sections.length && !plan.connections;
+    const full = topIsFull(plan);
     if (full) s.done = true;
     finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", cards: plan.items });
   };

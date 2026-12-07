@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createAtlasIndex, createBudgetLoop, dayOf, diffEntries, displayName, entriesFromRows, entryFromRow, isDimName,
-  membersPlan, miniFromNative, miniFromTop, miniStamp, topCount,
+  chainOf, membersPlan, miniFromNative, miniFromTop, miniStamp, topCount,
 } from "../src/model/atlas-index.js";
 
 const props = (plexus) => ({ ":plexus": Object.fromEntries(Object.entries(plexus).map(([k, v]) => [`:${k}`, v])) });
@@ -496,4 +496,87 @@ test("dispose leaves no pending timer, drops listeners and ignores later calls",
   timers.runAll();
   assert.equal(host.calls.length, n);
   assert.equal(heard, 0);
+});
+
+// ---- draft 4 ----
+
+test("draft 4: a row whose chain does not end on a page is left out; a cyclic chain stops at the visited set", () => {
+  const orphan = row("orphBrd01", "{{[[diagram]]}}", { chain: [blk("lost0001", "a parent with no page", 0)] });
+  assert.equal(entryFromRow(orphan), null, "the chain ends on a block, not a page");
+  const loopA = { ":block/uid": "loopA001", ":block/string": "a", ":block/order": 0 };
+  const loopB = { ":block/uid": "loopB001", ":block/string": "b", ":block/order": 0, ":block/_children": [loopA] };
+  loopA[":block/_children"] = [loopB];
+  const cyclic = { ":block/uid": "cycBrd001", ":block/string": "{{[[diagram]]}}", ":block/_children": [loopA] };
+  assert.deepEqual(chainOf(cyclic).map((c) => c.uid), ["loopA001", "loopB001"], "each link is visited once");
+  assert.equal(entryFromRow(cyclic), null);
+  const ok = row("okBrd0001", "{{[[diagram]]}}", { chain: [page("okPage001", "Fine")] });
+  const list = entriesFromRows([orphan, cyclic, ok]);
+  assert.deepEqual(list.map((e) => e.uid), ["okBrd0001"]);
+});
+
+test("draft 4: cards is set by Top and Members never overwrites it, while mini.count grows", async () => {
+  const top = { ":block/uid": "outerBrd1", ":block/string": "{{[[diagram]]}}", ":block/children": [
+    kid("c1", "card", 1, { x: 0, y: 0, w: 200, h: 100 }),
+    kid("s1", "Frame", 0, { type: "section", x: 400, y: 0, w: 500, h: 400 }),
+  ] };
+  const members = { s1: [kid("m1", "member", 0, { x: 10, y: 10 }), kid("m2", "member 2", 1, { x: 40, y: 10 })] };
+  const host = fakeHost({ tops: { outerBrd1: top }, members });
+  const timers = manualTimers();
+  let t = 0;
+  const index = createAtlasIndex({ host, timers, now: () => (t += 10) }); // every read uses up the 8 ms slice
+  const p = index.refresh();
+  timers.runOne();
+  await p;
+  index.ensureMinis(["outerBrd1"]);
+  timers.runOne();
+  const afterTop = index.get("outerBrd1");
+  assert.equal(afterTop.miniState, "top");
+  assert.equal(afterTop.cards, 2);
+  timers.runAll();
+  const after = index.get("outerBrd1");
+  assert.equal(after.miniState, "full");
+  assert.equal(after.mini.count, 4, "the two members joined the mini");
+  assert.equal(after.cards, 2, "cards stays Top's count");
+  index.dispose();
+});
+
+test("draft 4: when Top alone fills 120 rects, Members and Connections are skipped and the mini is full", async () => {
+  const cards = Array.from({ length: 118 }, (_, i) => kid(`card${i}`, `c${i}`, i + 3, { x: i * 10, y: 0 }));
+  const kids = [
+    kid("sA", "Frame A", 0, { type: "section", x: 0, y: 500, w: 500, h: 400 }),
+    kid("sB", "Frame B", 1, { type: "section", x: 600, y: 500, w: 500, h: 400 }),
+    kid("conn", "Connections", 2, { type: "edges" }),
+    ...cards,
+  ];
+  const host = fakeHost({ tops: { outerBrd1: { ":block/uid": "outerBrd1", ":block/string": "{{[[diagram]]}}", ":block/children": kids } } });
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const p = index.refresh();
+  timers.runOne();
+  await p;
+  index.ensureMinis(["outerBrd1"]);
+  timers.runAll();
+  assert.equal(host.calls.filter((c) => c[0] === "members").length, 0, "no Members read, sections or Connections");
+  const e = index.get("outerBrd1");
+  assert.equal(e.miniState, "full");
+  assert.equal(e.cards, 120);
+  assert.equal(e.mini.rects.length, 120);
+  index.dispose();
+});
+
+test("draft 4: sections read with limit 60, the Connections container with limit 120", async () => {
+  const top = { ":block/uid": "outerBrd1", ":block/string": "{{[[diagram]]}}", ":block/children": [
+    kid("s1", "Frame", 0, { type: "section", x: 0, y: 0, w: 500, h: 400 }),
+    kid("conn", "Connections", 1, { type: "edges" }),
+  ] };
+  const host = fakeHost({ tops: { outerBrd1: top } });
+  const timers = manualTimers();
+  const index = createAtlasIndex({ host, timers, now: () => 0 });
+  const p = index.refresh();
+  timers.runOne();
+  await p;
+  index.ensureMinis(["outerBrd1"]);
+  timers.runAll();
+  assert.deepEqual(host.calls.filter((c) => c[0] === "members"), [["members", ["s1"], 60], ["members", ["conn"], 120]]);
+  index.dispose();
 });

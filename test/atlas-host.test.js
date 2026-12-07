@@ -89,7 +89,14 @@ test("scanDiagramUids uses backend.q on an unencrypted graph, and reads nothing 
   const { fake, host } = setup();
   const calls = [];
   fake.api.data.backend = { q: async (query, pat) => { calls.push([query, pat]); return [["bareBrd01"], ["bareBrd01"], ["outerBrd1"], [null]]; } };
-  assert.deepEqual(await host.scanDiagramUids(), ["bareBrd01", "outerBrd1"]);
+  const syncQ = fake.api.data.q;
+  let syncCalls = 0;
+  fake.api.data.q = (...args) => { syncCalls += 1; return syncQ?.(...args); };
+  const pending = host.scanDiagramUids();
+  assert.ok(pending instanceof Promise, "the scan is async");
+  assert.deepEqual(await pending, ["bareBrd01", "outerBrd1"]);
+  assert.equal(syncCalls, 0, "draft 4: never the synchronous data.q");
+  fake.api.data.q = syncQ;
   assert.equal(calls.length, 1);
   assert.match(calls[0][0], /re-pattern \?pat/);
   const re = new RegExp(calls[0][1].replace("(?i)", ""), "i");

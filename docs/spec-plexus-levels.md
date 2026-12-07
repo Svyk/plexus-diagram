@@ -90,8 +90,9 @@ drawn by these rules in order:
 1. **Skip an empty link.** While the node has no `own` diagram, exactly one kid, and no title made
    this session at or below it, show the kid in its place, labelled with its full title
    (`Projects/Alpha`). A lone namespaced page keeps looking the way it does today.
-2. **Small leaf: page container.** No kid and at most `PAGE_OPEN_MAX = 6` own diagrams: a container
-   with its tiles, as today.
+2. **Small leaf: page container.** No kid and at most `PAGE_OPEN_MAX = 6` diagrams on the page,
+   counting the boards nested inside its boards: a container with its tiles, as today. A page with
+   one board that holds many nested boards is a stack (rule 3), not a wall of tiles.
 3. **Everything else: page stack.** One card the size of a tile (220 by 162).
 
 A title made this session whose first part has no diagram below it adds that first part to `Pages`
@@ -486,8 +487,8 @@ dead Back presses after a reload. Going up with `history.back()`.
 
 1. The sidebar entry and top bar button open the root, with the `Go to <page>` chip, not the level of
    the page under the Atlas.
-2. At the root, a page with at most 6 diagrams and no page with diagrams below it keeps showing its
-   tiles; bigger pages and namespaces fold into stacks.
+2. At the root, a page with at most 6 diagrams (boards nested in its boards count) and no page with
+   diagrams below it keeps showing its tiles; bigger pages and namespaces fold into stacks.
 3. Opening a nested board from a board that is inline on a page goes to that board full screen.
 4. No New page button at the root in this release; sub-pages are made inside a page's level.
 5. Going up a level is a new step in Back's history, as in a file browser.

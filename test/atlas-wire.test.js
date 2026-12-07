@@ -811,7 +811,7 @@ const boardRow = (uid, pageUid, pageTitle) => ({
   ":block/props": { ":plexus": { ":v": 2 } },
   ":block/_children": [{ ":block/uid": pageUid, ":node/title": pageTitle }],
 });
-function realWire({ titles, pages, hash = null, pulls = {} }) {
+function realWire({ titles, pages, hash = null, pulls = {}, flags = { atlasMotion: false } }) {
   const stub = createDomStub({ width: 1400, height: 900 });
   const restore = stub.install();
   const doc = stub.document;
@@ -833,18 +833,20 @@ function realWire({ titles, pages, hash = null, pulls = {} }) {
     pullEntity: (_p, uid) => pulls[uid] || null,
     openPage: () => {},
     openInSidebar: () => {},
-    openBlock: () => {},
+    openBlock: () => { history.roamNavigate(); },
   };
+  const history = stackHistory();
   const shell = createAtlasShell({
     doc,
     win: stub.window,
     host,
-    history: stackHistory(),
+    history,
     graph: () => "G",
-    flags: () => ({ atlasMotion: false }),
+    flags: () => flags,
     hashUid: () => hash,
     factories: { index: (opts) => createAtlasIndex({ ...opts, timers }) },
   });
+  history.listen((ev) => shell.popstate(ev));
   const settle = async () => {
     for (let i = 0; i < 6; i += 1) {
       stub.flushTimers();
@@ -853,7 +855,7 @@ function realWire({ titles, pages, hash = null, pulls = {} }) {
       await Promise.resolve();
     }
   };
-  return { stub, restore, doc, shell, timers, calls, settle };
+  return { stub, restore, doc, shell, timers, calls, settle, history };
 }
 
 test("unit C (host finding 2): a level is showing, the names load, and its empty sub-pages appear with no membership change", async () => {
@@ -907,4 +909,64 @@ test("unit C: Go to <page> on a page with no diagram enters a level that shows O
     assert.equal(openBtn.style.display, "");
     assert.equal(openBtn.textContent, "Open page");
   } finally { t.shell.dispose(); t.restore(); }
+});
+
+// ---- fix round E: the eases and the cover with the real route, shell and view (motion on, a stub clock)
+
+async function motionWire() {
+  const t = realWire({ titles: ["Projects/Alpha", "Projects/Beta"], pages: ["Projects", "Projects/Alpha"], flags: { atlasMotion: true } });
+  let at = 1000;
+  t.stub.window.performance = { now: () => at };
+  t.frame = (ms = 16) => { at += ms; t.stub.flushFrames(); };
+  t.ease = () => { for (let i = 0; i < 60 && t.stub.frames.length; i += 1) t.frame(16); };
+  t.shell.ensure();
+  const read1 = t.shell.index().refresh();
+  t.timers.runAll();
+  await read1;
+  await t.settle();
+  return t;
+}
+const tick = async (n = 4) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
+const tapAt = (t, r) => {
+  const p = { clientX: r.left + r.x + r.w / 2, clientY: r.top + r.y + r.h * 0.4, button: 0 };
+  const canvas = t.doc.querySelector(".pxd-atlas__canvas");
+  t.stub.dispatch(canvas, "pointerdown", p);
+  t.stub.dispatch(canvas, "pointerup", p);
+};
+
+test("R3 on the real route and shell: Back during the cover and 50 ms into the fade put back the camera, focus the tile, refresh", async () => {
+  for (const when of ["cover", "fade"]) {
+    const t = await motionWire();
+    try {
+      t.shell.open({ focusUid: "alphaBrd1" });
+      t.ease();
+      t.stub.flushTimers();
+      t.timers.runAll();
+      await tick();
+      const view = t.shell.view();
+      const before = view.stats().camera;
+      const reads = view.stats().refreshCalls;
+      const depth = t.shell.route.depth();
+      tapAt(t, view.tileScreenRect("alphaBrd1"));
+      await tick();
+      t.frame(60);
+      assert.notDeepEqual(view.stats().camera, before, `${when}: the cover zooms into the thumbnail`);
+      if (when === "fade") {
+        t.ease();
+        await tick();
+        t.shell.boardPainted("alphaBrd1");
+        assert.equal(t.shell.isOpen(), false, "fade: the board has the keys once the fade begins");
+        t.frame(50);
+      }
+      t.history.back();
+      assert.equal(t.shell.isOpen(), true, when);
+      assert.equal(t.shell.route.depth(), depth, when);
+      assert.deepEqual(view.stats().camera, before, `${when}: the camera from before the tile was opened`);
+      assert.equal(view.stats().focusId, "tile:alphaBrd1", `${when}: the tile is focused`);
+      t.ease();
+      assert.deepEqual(view.stats().camera, before, `${when}: nothing eases back into the thumbnail`);
+      t.stub.flushTimers();
+      assert.equal(view.stats().refreshCalls, reads + 1, `${when}: the refresh is scheduled`);
+    } finally { t.shell.dispose(); t.restore(); }
+  }
 });

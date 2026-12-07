@@ -1746,6 +1746,55 @@ export function createAtlasView({
     listen(win, "resize", onInsets);
   };
 
+  // The end of a hide: now, or when the fade ends (show() during a fade runs it first).
+  function finishHide() {
+    cancel(fadeTimer);
+    fadeTimer = null;
+    open = false;
+    root.style.display = "none";
+    root.classList.remove("pxd-atlas--fading");
+    detachAll();
+    try { stopWatch?.(); } catch { /* watcher */ }
+    stopWatch = null;
+    if (raf != null) win.cancelAnimationFrame?.(raf);
+    raf = null;
+    camAnim?.resolve?.();
+    camAnim = null;
+    slide = null;
+    autopan = null;
+    gesture = null;
+    pendingFocus = null;
+    refreshing = false;
+    for (const id of [...timers]) cancel(id);
+    settleTimer = null;
+    toastTimer = null;
+    toastAction = null;
+    toastClose = null;
+    toastEl.style.display = "none";
+    toastEl.replaceChildren();
+    closeMenu();
+    closePopover();
+    hideTipNow();
+    hoverId = null;
+    hoverPart = null;
+    leftAt = 0;
+    levelSeq += 1;
+    entering = null;
+    enterGuard = null;
+    pendingPopover = null;
+    moreOpen.clear();
+    gotoChip.style.display = "none";
+    if (emptyEl) {
+      try { emptyEl.remove(); } catch { /* gone */ }
+      emptyEl = null;
+    }
+    endDropHint();
+    if (preZoomCam) {
+      cam = preZoomCam;
+      preZoomCam = null;
+    }
+  }
+
   // ---------------------------------------------------------------- public API
   let toastSeq = 0;
   let toastTimer = null;
@@ -1758,9 +1807,17 @@ export function createAtlasView({
     show({ focusUid = null, level: want, fromId = null, back = false } = {}) {
       if (destroyed) return;
       const t0 = now();
+      // Whenever show() runs, a tile's cover is over. A fade in flight finishes first, so this is a fresh open (the
+      // tile focused, a refresh); a cover still open puts back the camera from before the tile was opened.
+      if (fadeTimer != null) finishHide();
+      const fromCover = preZoomCam != null;
+      if (fromCover) {
+        camAnim?.resolve?.();
+        camAnim = null;
+        cam = preZoomCam;
+        preZoomCam = null;
+      }
       const wasOpen = open;
-      cancel(fadeTimer);
-      fadeTimer = null;
       root.classList.remove("pxd-atlas--fading");
       open = true;
       attachRoot();
@@ -1826,64 +1883,19 @@ export function createAtlasView({
         else perf?.record?.(evt);
       } catch { /* perf */ }
       // Reads wait for the next task: the paint above is what the click shows.
-      if (!wasOpen) later(() => refreshOpen(), 0);
+      if (!wasOpen || fromCover) later(() => refreshOpen(), 0);
       if (!wasOpen && level == null) later(updateGoto, 0);
     },
     hide({ fade = false } = {}) {
       if (!open) return;
-      const finish = () => {
-        fadeTimer = null;
-        open = false;
-        root.style.display = "none";
-        root.classList.remove("pxd-atlas--fading");
-        detachAll();
-        try { stopWatch?.(); } catch { /* watcher */ }
-        stopWatch = null;
-        if (raf != null) win.cancelAnimationFrame?.(raf);
-        raf = null;
-        camAnim?.resolve?.();
-        camAnim = null;
-        slide = null;
-        autopan = null;
-        gesture = null;
-        pendingFocus = null;
-        refreshing = false;
-        for (const id of [...timers]) cancel(id);
-        settleTimer = null;
-        toastTimer = null;
-        toastAction = null;
-        toastClose = null;
-        toastEl.style.display = "none";
-        toastEl.replaceChildren();
-        closeMenu();
-        closePopover();
-        hideTipNow();
-        hoverId = null;
-        hoverPart = null;
-        leftAt = 0;
-        levelSeq += 1;
-        entering = null;
-        enterGuard = null;
-        pendingPopover = null;
-        moreOpen.clear();
-        gotoChip.style.display = "none";
-        if (emptyEl) {
-          try { emptyEl.remove(); } catch { /* gone */ }
-          emptyEl = null;
-        }
-        endDropHint();
-        if (preZoomCam) {
-          cam = preZoomCam;
-          preZoomCam = null;
-        }
-      };
       if (fade && motionOn()) {
         root.classList.add("pxd-atlas--fading");
         cancel(fadeTimer);
-        fadeTimer = later(finish, FADE_MS);
-      } else finish();
+        fadeTimer = later(finishHide, FADE_MS);
+      } else finishHide();
     },
-    isOpen: () => open,
+    // False once a fade has begun: the board under it has the keys, and a Back is a fresh open.
+    isOpen: () => open && fadeTimer == null,
     level: () => (entering ? entering.level : level),
     levelOf: (uid) => levelOfDiagram(entries(), uid, { created: createdNow() }),
     zoomIntoTile(uid) {

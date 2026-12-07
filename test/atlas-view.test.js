@@ -549,8 +549,10 @@ test("hide with fade waits 100 ms when motion is on, and show cancels a fade in 
     t.view.show({});
     t.view.hide({ fade: true });
     assert.ok(t.root.classList.contains("pxd-atlas--fading"));
-    assert.equal(t.view.isOpen(), true);
+    assert.equal(t.root.style.display, "", "still on screen while it fades");
+    assert.equal(t.view.isOpen(), false, "R3: not open once the fade has begun");
     t.view.show({});
+    assert.equal(t.view.isOpen(), true);
     assert.ok(!t.root.classList.contains("pxd-atlas--fading"));
     t.view.hide({ fade: true });
     t.stub.flushTimers();
@@ -1120,5 +1122,75 @@ test("a pending focus is dropped when the view changes level itself (Esc up, the
     t.index.list.push(entry("nw", { title: "Untitled", pageUid: "wk", pageTitle: "Work", orderPath: [9] }));
     t.index.emit({ membership: true });
     assert.notEqual(t.view.stats().focusId, "tile:nw");
+  } finally { t.restore(); }
+});
+
+// ---------------------------------------------------------------- a stub clock for the eases (fix round E)
+
+// The view reads `win.performance.now()`; frames run at the time set here.
+function clock(t, start = 1000) {
+  let at = start;
+  t.win.performance = { now: () => at };
+  return {
+    now: () => at,
+    // Move the clock by `ms`, then run the frames that were asked for.
+    frame(ms = 16) { at += ms; t.stub.flushFrames(); },
+    // Frames until none is asked for (an ease ran out), 16 ms apart.
+    settle(max = 60) { for (let i = 0; i < max && t.stub.frames.length; i += 1) this.frame(16); },
+  };
+}
+const refreshes = (t) => t.index.calls.filter((c) => c[0] === "refresh").length;
+
+test("R3: Back during a tile's cover: the camera before the tile, no cover armed, the tile focused, a refresh", async () => {
+  const t = setup({ flags: { atlasMotion: true } });
+  try {
+    const c = clock(t);
+    t.view.show({});
+    await flush(t);
+    const before = t.view.stats().camera;
+    const reads = refreshes(t);
+    void t.view.zoomIntoTile("b");
+    c.frame(60);
+    assert.notDeepEqual(t.view.stats().camera, before, "the cover is zooming in");
+    // The route: Back landed on the Atlas entry while the board had not painted.
+    t.view.show({ back: true, level: null, focusUid: "b" });
+    assert.deepEqual(t.view.stats().camera, before, "the camera before the tile was opened");
+    assert.equal(t.view.stats().focusId, "tile:b");
+    c.settle();
+    assert.deepEqual(t.view.stats().camera, before, "no ease left running into the thumbnail");
+    t.stub.flushTimers();
+    assert.equal(refreshes(t), reads + 1, "the refresh is scheduled");
+    t.zoomTo(0.5);
+    const panned = t.view.stats().camera;
+    t.view.hide();
+    t.view.show({});
+    assert.deepEqual(t.view.stats().camera, panned, "no thumbnail camera left armed for a later hide");
+  } finally { t.restore(); }
+});
+
+test("R3: Back 50 ms into the fade: a fresh open, the camera before the tile, the tile focused, a refresh", async () => {
+  const t = setup({ flags: { atlasMotion: true } });
+  try {
+    const c = clock(t);
+    t.view.show({});
+    await flush(t);
+    const before = t.view.stats().camera;
+    const reads = refreshes(t);
+    const zoomed = t.view.zoomIntoTile("b");
+    c.settle();
+    await zoomed;
+    t.view.hide({ fade: true });
+    assert.equal(t.view.isOpen(), false, "the fade has begun: not open for the shell and the board's keys");
+    c.frame(50);
+    const listeners = t.stub.listenerCount();
+    t.view.show({ back: true, level: null, focusUid: "b" });
+    assert.equal(t.view.isOpen(), true);
+    assert.ok(!t.root.classList.contains("pxd-atlas--fading"));
+    assert.deepEqual(t.view.stats().camera, before);
+    assert.equal(t.view.stats().focusId, "tile:b");
+    assert.equal(t.stub.listenerCount(), listeners, "the hide finished and the open attached once");
+    t.stub.flushTimers();
+    assert.equal(refreshes(t), reads + 1, "the refresh is scheduled");
+    assert.equal(t.view.isOpen(), true, "the old fade timer is gone");
   } finally { t.restore(); }
 });

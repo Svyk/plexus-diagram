@@ -379,13 +379,21 @@
   min-width: 0;
 }
 
+/* Right to left so a long prefix is cut at its start and the ellipsis leads: the end (`…/Alpha/`) stays in view. */
 .pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix {
   flex: 0 1 auto;
   max-width: 120px;
   overflow: hidden;
   color: var(--pxd-muted);
+  direction: rtl;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The text itself reads left to right, isolated from the box: a trailing `/`, brackets and digits keep their place. */
+.pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix-text {
+  direction: ltr;
+  unicode-bidi: plaintext;
 }
 
 .pxd-atlas.pxd-tokens input.pxd-atlas__pop-input {

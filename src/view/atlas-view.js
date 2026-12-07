@@ -936,7 +936,10 @@ export function createAtlasView({
     box2.setAttribute("role", "dialog");
     box2.setAttribute("aria-label", "New sub-page");
     const row = el("div", "pxd-atlas__pop-row", box2);
-    const pre = el("span", "pxd-atlas__pop-prefix", row, prefix);
+    // The box is right to left so a long prefix loses its start, not its end (`…ong name/Alpha/`); the text inside
+    // reads left to right. No layout read.
+    const pre = el("span", "pxd-atlas__pop-prefix", row);
+    el("span", "pxd-atlas__pop-prefix-text", pre, prefix);
     pre.setAttribute("title", prefix);
     const input = el("input", "pxd-atlas__pop-input", row);
     input.type = "text";

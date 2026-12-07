@@ -1025,3 +1025,30 @@ test("hide in a level with the popover, the empty block and a menu open leaves n
     assert.equal(t.view.level(), null, "a closed view opens where it is asked");
   } finally { t.restore(); }
 });
+
+test("New sub-page: a long prefix keeps its end visible: the text sits in an inner left-to-right span inside a right-to-left box", async () => {
+  const { readFileSync } = await import("node:fs");
+  const level = "Projects long name for a parent/Alpha";
+  const t = levelSetup({ opts: () => ({ onNewPage: async () => ({ ok: true }) }) });
+  try {
+    t.view.show({ level });
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    const pre = t.root.querySelector(".pxd-atlas__pop-prefix");
+    assert.equal(pre.getAttribute("title"), `${level}/`, "the full prefix stays in the title");
+    const text = pre.querySelector(".pxd-atlas__pop-prefix-text");
+    assert.ok(text, "the prefix text has its own inner element");
+    assert.equal(text.textContent, `${level}/`);
+    assert.equal(pre.textContent, `${level}/`);
+  } finally { t.restore(); }
+  const strip = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const ruleOf = (css, sel) => new RegExp(`${sel.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] || "";
+  for (const file of ["../src/css/atlas.css", "../extension.css"]) {
+    const css = strip(readFileSync(new URL(file, import.meta.url), "utf8"));
+    const outer = ruleOf(css, ".pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix");
+    const inner = ruleOf(css, ".pxd-atlas.pxd-tokens .pxd-atlas__pop-prefix-text");
+    assert.match(outer, /direction:\s*rtl/, `${file}: the box is right to left, so the start is cut and the ellipsis leads`);
+    assert.match(outer, /text-overflow:\s*ellipsis/, file);
+    assert.match(inner, /direction:\s*ltr/, `${file}: the text reads left to right, digits and brackets too`);
+    assert.match(inner, /unicode-bidi:\s*plaintext/, `${file}: and is isolated from the box`);
+  }
+});

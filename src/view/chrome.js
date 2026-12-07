@@ -10,6 +10,7 @@ import { placeNearAnchor } from "./avoid.js";
 import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
+import { renderEndpointPicker } from "./edge-endpoints.js";
 
 const CTX_GAP = 12;
 // A card's connect port reaches 6 px past its edge and the bar's hover bridge 14 px past the bar, so a bar above a
@@ -1013,6 +1014,50 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
           item("pxd-ctx__notes", "annotation", "Notes", "Open the connection block in the sidebar", () => on.notes?.());
           item("pxd-ctx__write", "inheritance", "Write to graph", "Create an attribute on the source", () => on.writeToGraph?.());
         });
+        // v3.50: a slim second row names each end and opens an outline to anchor it on a child block.
+        const ends = model?.endpoints;
+        if (ends && (ends.from || ends.to)) {
+          const wrap = el("div", "pxd-ctx__ends", ctx);
+          const pill = (end, desc) => {
+            const cls = `pxd-ctx__end-btn pxd-ctx__end-${end}${desc.isBlock ? " pxd-ctx__end-btn--block" : ""}`;
+            const title = `${end === "from" ? "Start" : "End"}: ${desc.fullTitle || desc.blockLabel || ""}`;
+            if (!desc.canPick) {
+              const s = el("span", `${cls} pxd-ctx__end-btn--static`, wrap);
+              s.setAttribute("title", title);
+              el("span", "pxd-ctx__end-label", s, desc.blockLabel || "");
+              return s;
+            }
+            const b = el("button", `${cls} pxd-ctx__pop-btn`, wrap);
+            b.type = "button";
+            tip(b, end === "from" ? "ctx.edge-from" : "ctx.edge-to");
+            b.setAttribute("aria-label", title);
+            b.setAttribute("aria-haspopup", "menu");
+            b.setAttribute("aria-expanded", "false");
+            el("span", "pxd-ctx__end-label", b, desc.blockLabel || "");
+            el("span", "pxd-ctx__end-caret", b, "▾").setAttribute("aria-hidden", "true");
+            listen(b, "pointerdown", (event) => event.stopPropagation());
+            listen(b, "click", (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              openEdgePop(b, (pop) => {
+                pop.classList.add("pxd-ctx__pop--ep");
+                renderEndpointPicker(pop, {
+                  doc,
+                  desc,
+                  listen,
+                  loadTree: () => on.loadEdgeEndTree?.(end),
+                  onPick: (blockUid) => { closeEdgePops(); on.setEdgeEnd?.(end, blockUid); },
+                  onLayout: () => { if (pop.isConnected !== false) placeNearAnchor(pop, b.getBoundingClientRect(), root, { gap: 4, origin: ctx }); },
+                });
+              });
+            });
+            return b;
+          };
+          if (ends.from) pill("from", ends.from);
+          const arrow = el("span", "pxd-ctx__end-arrow", wrap, model?.dir === "two" ? "↔" : model?.dir === "none" ? "—" : "→");
+          arrow.setAttribute("aria-hidden", "true");
+          if (ends.to) pill("to", ends.to);
+        }
         break;
       }
       case "link": {

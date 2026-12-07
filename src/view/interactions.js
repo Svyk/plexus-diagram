@@ -308,7 +308,7 @@ export function createInteractions({ actions, settings } = {}) {
     // UX4 B2: a note card with children takes an arrow end on a child row (board-view checks the childDrop flag).
     const noteKids = item.kind === "note" && Array.isArray(item.content) && item.content.length > 0;
     const marked = item.kind === "page" || item.kind === "image" || item.kind === "pdf" || item.kind === "block"
-      || refCard || noteKids || Boolean(tableUidOf(item));
+      || refCard || noteKids || Boolean(tableUidOf(item)) || Boolean(call("focusedBlockOf", uid));
     if (!marked) { call("clearBlockTarget"); return null; }
     const bt = call("blockTarget", ev.client || null);
     return bt && bt.uid === uid ? bt : null;
@@ -326,6 +326,17 @@ export function createInteractions({ actions, settings } = {}) {
     const spec = { from: uid, fromSide: side, point: world };
     if (fromBlock) spec.fromBlock = fromBlock;
     call("showTempWire", spec);
+  };
+
+  // v3.50 "Connect from this block": the arrow follows the pointer from the row; the next click ends it, Esc cancels.
+  const ROW_CONNECT_HINT = "Click a card or child block to connect \u00b7 Esc to cancel";
+  const startRowConnect = (uid, rowUid, world, side = "right", screen = null) => {
+    if (state.gesture) onPointerCancel();
+    if (!uid || !rowUid || !board()?.items.has(uid)) return false;
+    const at = world && Number.isFinite(world.x) && Number.isFinite(world.y) ? { x: world.x, y: world.y } : { x: 0, y: 0 };
+    beginConnect(uid, side || "right", at, rowUid, { sticky: true, moved: true, hint: ROW_CONNECT_HINT });
+    call("connectHint", ROW_CONNECT_HINT, screen || null);
+    return true;
   };
 
   // ------------------------------------------------------------------ pointer
@@ -390,7 +401,8 @@ export function createInteractions({ actions, settings } = {}) {
     const r = rects();
     switch (t.kind) {
       case "port":
-        if (t.uid) beginConnect(t.uid, t.side || "right", ev.world);
+        // v3.50: a row dot connects from its block; a card zoomed in on a child connects from that child.
+        if (t.uid) beginConnect(t.uid, t.side || "right", ev.world, t.row || call("focusedBlockOf", t.uid) || undefined);
         return;
       case "grip": {
         if (!t.uid || !r?.get(t.uid) || isPinned(t.uid)) return;
@@ -574,7 +586,8 @@ export function createInteractions({ actions, settings } = {}) {
       if (!g.moved && Math.hypot(ev.world.x - g.start.x, ev.world.y - g.start.y) * zoom() >= DRAG_THRESHOLD_PX) g.moved = true;
       const bt = blockTargetFor(ev, hover);
       const over = hover && !bt?.row ? call("regionDrop", { from: g.from, client: ev.client }) : null;
-      call("connectHint", over?.image ? REGION_HINT : null, ev.screen);
+      // A sticky arrow from the menu keeps its hint while it aims; a picture's region hint takes its place.
+      call("connectHint", over?.image ? REGION_HINT : (g.sticky && g.hint) || null, ev.screen);
       return;
     }
     if (g.kind === "edge-end") {
@@ -1370,6 +1383,7 @@ export function createInteractions({ actions, settings } = {}) {
     getSelection: () => ({ items: [...state.selection], edge: state.edge, link: state.link, region: state.region || null }),
     deleteSelection,
     escape,
+    startRowConnect,
     isGesturing: () => Boolean(state.gesture),
     gestureKind: () => state.gesture?.kind ?? null,
     gestureMoved: () => Boolean(state.gesture?.moved),

@@ -162,6 +162,8 @@ export const TIP_TEXT = {
   "ctx.width": e("Width", "Choose how thick the arrow is drawn."),
   "ctx.edge-color": e("Color", "Choose a color for this arrow."),
   "ctx.edge-more": e("More", "Flip the arrow, connect it to the page, open its notes, or write it to the graph."),
+  "ctx.edge-from": e(null, "Pick the card or a child block to start this arrow."),
+  "ctx.edge-to": e(null, "Pick the card or a child block to end this arrow."),
   "ctx.dir.one": e("One way", "An arrowhead at the end only."),
   "ctx.dir.two": e("Two way", "An arrowhead at both ends."),
   "ctx.dir.none": e("No arrow", "A plain line with no arrowheads."),

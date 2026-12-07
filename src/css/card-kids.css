@@ -263,3 +263,69 @@
 .pxd-root .pxd-kids-peek--pick .pxd-kids-peek__row[data-pxd-peek-row]:hover {
   background: var(--pxd-hover, rgba(127, 127, 127, 0.16));
 }
+
+/* v3.50: the connect dot on the child row under the pointer. One node per board moves from row to row; it sits on
+   the row's right edge and starts an arrow from that block. */
+.pxd-root .pxd-outline__line,
+.pxd-root .pxd-item--page .pxd-row {
+  position: relative;
+}
+
+.pxd-root .pxd-row-port {
+  position: absolute;
+  right: -2px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: crosshair;
+  pointer-events: auto;
+}
+
+.pxd-root .pxd-row-port::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pxd-muted);
+  opacity: 0.7;
+  transition: transform 100ms ease, background-color 100ms ease, opacity 100ms ease, box-shadow 100ms ease;
+}
+
+.pxd-root .pxd-row-port:hover::before,
+.pxd-root .pxd-row-port:focus-visible::before {
+  background: var(--pxd-accent);
+  opacity: 1;
+  transform: scale(1.35);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pxd-accent) 22%, transparent);
+}
+
+.pxd-root .pxd-row-port:focus-visible {
+  outline: none;
+}
+
+.pxd-root:is([data-pxd-lod="map"],[data-pxd-lod="overview"]) .pxd-row-port,
+.pxd-root .pxd-item--editing .pxd-row-port {
+  display: none;
+}
+
+.pxd-root.pxd-root--motion-off .pxd-row-port::before,
+.pxd-root[data-motion="reduced"] .pxd-row-port::before,
+.pxd-root[data-motion="none"] .pxd-row-port::before {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-row-port::before {
+    transition: none;
+  }
+}

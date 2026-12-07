@@ -12,6 +12,7 @@ import { notedSpeedFlags } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createHitShield } from "./hit-shield.js";
+import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
@@ -5491,7 +5492,13 @@ function buildBoardView(onFail, {
     if (!b) return chrome.ctx.hide();
     if (selection.edge) {
       const edge = b.edges.get(selection.edge);
-      return edge ? chrome.ctx.show("edge", edge, ctxAnchor) : chrome.ctx.hide();
+      if (!edge) return chrome.ctx.hide();
+      const endpoints = buildEdgeEndpoints({
+        edge,
+        board: b,
+        readBlock: (uid) => { try { return host?.blockString?.(uid) ?? null; } catch { return null; } },
+      });
+      return chrome.ctx.show("edge", { ...edge, endpoints }, ctxAnchor);
     }
     if (selection.link) {
       const link = (session.links || []).find((l) => l.key === selection.link);
@@ -7491,6 +7498,13 @@ function buildBoardView(onFail, {
       case "mind-map": if (item) expandOutline(item.uid); break;
       case "spread-children": if (item) spreadChildren(item.uid); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
+      case "connect-from-row":
+        if (item && mc.rowUid) {
+          itemsR.hideRowPort?.();
+          const at = mc.world || (() => { const r = rects().get(item.uid); return r ? { x: r.x + r.w, y: r.y + r.h / 2 } : world; })();
+          if (ctl.startRowConnect?.(item.uid, mc.rowUid, at, "right", lastPointer ? { x: lastPointer.x - (rootRect.left || 0), y: lastPointer.y - (rootRect.top || 0) } : null)) armCapture();
+        }
+        break;
       case "tear-off-row":
       case "tear-off-row-alt": if (item && mc.rowUid) tearOffRow(item, mc.rowUid, head === "tear-off-row-alt"); break;
       case "neighbors": {
@@ -8075,6 +8089,52 @@ function buildBoardView(onFail, {
       edgeDir: (dir) => { if (selection.edge) void session.updateEdge?.(selection.edge, { dir }); },
       flip: () => { if (selection.edge) void session.flipEdge?.(selection.edge); },
       unblock: () => { if (selection.edge) void session.updateEdge?.(selection.edge, { fromBlock: undefined, toBlock: undefined }); },
+      loadEdgeEndTree: (end) => {
+        const b = board();
+        const edge = selection.edge ? b?.edges.get(selection.edge) : null;
+        const item = edge ? b.items.get(edge[end]) : null;
+        if (!item || item.type !== "card") return [];
+        if (item.kind === "note") {
+          const pulled = host?.pullTree?.(item.uid, 5, 120);
+          if (pulled && typeof pulled.then === "function") {
+            return pulled.then((list) => (Array.isArray(list) && list.length ? list : (item.content || []))).catch(() => item.content || []);
+          }
+          return Array.isArray(pulled) && pulled.length ? pulled : (item.content || []);
+        }
+        if (item.kind === "block") {
+          const targetUid = item.target?.uid || item.uid;
+          return host?.pullTree?.(targetUid, 5, 120) ?? (item.content || []);
+        }
+        if (item.kind === "page") {
+          const pageUid = item.target?.uid || pageUidOf(item.title || "");
+          return pageUid ? (host?.pullTree?.(pageUid, 5, 120) ?? []) : [];
+        }
+        return [];
+      },
+      setEdgeEnd: (end, blockUid) => {
+        const b = board();
+        const edgeUid = selection.edge;
+        const edge = edgeUid ? b?.edges.get(edgeUid) : null;
+        if (!edge || (end !== "from" && end !== "to")) return;
+        const blockKey = end === "from" ? "fromBlock" : "toBlock";
+        const nextBlock = blockUid || undefined;
+        if ((edge[blockKey] ?? "") === (nextBlock ?? "")) return;
+        const candFrom = end === "from" ? (nextBlock ?? "") : (edge.fromBlock ?? "");
+        const candTo = end === "to" ? (nextBlock ?? "") : (edge.toBlock ?? "");
+        for (const other of b.edges.values()) {
+          if (other.uid !== edgeUid && other.from === edge.from && other.to === edge.to && (other.fromBlock ?? "") === candFrom && (other.toBlock ?? "") === candTo) {
+            toast("That connection already exists");
+            ctl.selectEdge?.(other.uid);
+            return;
+          }
+        }
+        Promise.resolve(session.updateEdge?.(edgeUid, { [blockKey]: nextBlock })).then(() => {
+          if (disposed || selection.edge !== edgeUid) return;
+          dirty.edges.add(edgeUid);
+          dirty.selection = true;
+          schedule();
+        }).catch(() => {});
+      },
       route: (route) => { if (selection.edge) void session.updateEdge?.(selection.edge, { route }); },
       dash: (dash) => { if (selection.edge) void session.updateEdge?.(selection.edge, { dash }); },
       weight: (weight) => { if (selection.edge) void session.updateEdge?.(selection.edge, { weight }); },
@@ -10704,6 +10764,8 @@ function buildBoardView(onFail, {
     },
     blockTarget: (pt, opts) => blockTargetAt(pt, opts),
     clearBlockTarget: () => clearBlockTarget(),
+    // v3.50: the block a card is zoomed in on ("" when it shows its whole outline).
+    focusedBlockOf: (uid) => itemsR.focusedBlockOf?.(uid) || "",
     // PXD-5: a card held over a folded card with children unfolds it (the arrow's hover wait); null folds it back.
     dropReveal: (uid) => itemsR.dropRevealOn?.(notedSpeedFlags().cardRowDrop === false ? null : uid),
     revealedRects: (rects) => (notedSpeedFlags().cardRowDrop === false ? null : itemsR.revealedRects?.(rects) || null),
@@ -10950,6 +11012,23 @@ function buildBoardView(onFail, {
         return { uid, row: region || pin, header: false, region: Boolean(region) };
       }
       if (!card.classList.contains("pxd-item--page")) {
+        // v3.50: a card zoomed in on a child takes the arrow end on that child (or on a grandchild row under the
+        // pointer). The crumb bar is not a block.
+        const focusedUid = itemsR.focusedBlockOf?.(uid) || "";
+        if (focusedUid) {
+          if (node.closest?.(".pxd-focus__crumb") || node.closest?.(".pxd-item__editor")) return null;
+          const kid = node.closest?.("[data-pxd-row]");
+          if (kid && card.contains(kid)) {
+            targetEl = kid;
+            targetCls = "pxd-row--target";
+            targetEl.classList.add(targetCls);
+            return { uid, row: kid.getAttribute?.("data-pxd-row") || kid.dataset?.pxdRow || focusedUid, header: false };
+          }
+          targetEl = card.querySelector?.(".pxd-outline--zoomed") || null;
+          targetCls = "pxd-row--target";
+          targetEl?.classList.add(targetCls);
+          return { uid, row: focusedUid, header: false };
+        }
         // UX4 B2: a child row of a note or block card takes the arrow end. Anywhere else on the card is the whole card.
         if (notedSpeedFlags().childDrop === false) return null;
         const kid = node.closest?.("[data-pxd-row]");
@@ -11075,6 +11154,17 @@ function buildBoardView(onFail, {
     if (out && !t.closest(".pxd-out-menu")) {
       const owner = out.closest(".pxd-item, .pxd-section");
       return { kind: "out-arrow", uid: owner?.dataset?.uid || owner?.getAttribute?.("data-uid") };
+    }
+    // v3.50: the hover dot on a child row starts an arrow from that block.
+    const rowPort = t.closest(".pxd-row-port");
+    if (rowPort) {
+      const owner = rowPort.closest?.(".pxd-item");
+      return {
+        kind: "port",
+        uid: rowPort.dataset?.uid || owner?.dataset?.uid || owner?.getAttribute?.("data-uid") || "",
+        side: "right",
+        row: rowPort.dataset?.row || rowPort.getAttribute?.("data-pxd-row-port") || "",
+      };
     }
     const port = t.closest(".pxd-port");
     if (port) {
@@ -11305,6 +11395,15 @@ function buildBoardView(onFail, {
     if (panning && flag("speed-log", false)) perfLog?.endPan?.();
     releaseCapture();
   };
+  // A gesture that starts without a press on the board (the menu's "Connect from this block") follows the pointer
+  // through the same document listeners a drag uses; the gesture end releases them.
+  const armCapture = () => {
+    if (captured || !ctl.isGesturing()) return;
+    captured = true;
+    doc.addEventListener("pointermove", onDocMove, true);
+    doc.addEventListener("pointerup", onDocUp, true);
+    doc.addEventListener("pointercancel", onDocCancel, true);
+  };
   const releaseCapture = () => {
     if (!captured) return;
     captured = false;
@@ -11448,6 +11547,7 @@ function buildBoardView(onFail, {
       if (native !== "image" && ev.target.kind !== "label" && ev.target.kind !== "section-title") event.preventDefault();
     }
     ctl.handle(ev);
+    if (ev.target.kind === "port" && ev.target.row && ctl.gestureKind() === "connect") itemsR.hideRowPort?.();
     if (flag("speed-log", false) && ctl.gestureKind() === "pan") perfLog?.beginPan?.();
     if (ctl.isGesturing() && !captured) {
       captured = true;
@@ -11456,6 +11556,8 @@ function buildBoardView(onFail, {
       doc.addEventListener("pointercancel", onDocCancel, true);
       // No setPointerCapture: capture retargets click/dblclick to the root, which made double-click on a card
       // create a phantom card and swallowed [[link]] clicks. Document-level listeners already follow the drag.
+    } else if (!ctl.isGesturing() && captured) {
+      releaseCapture();
     }
     try {
       // Focus already on the board (and not in a text field) needs no move; root.focus() flushes pending style.
@@ -11467,7 +11569,7 @@ function buildBoardView(onFail, {
   });
   // Capture runs before a grid cell or a live sticky body can stop the bubble. A move past the
   // threshold hands the original press to the board; a click that stays put is left to the cell.
-  const GRAB_SKIP = ".pxd-port, .pxd-grip, .pxd-chrome, .rg-col-resize, .rg-row-resize, .pxd-roam-table__open, .pxd-table-overlay, .pxd-refs";
+  const GRAB_SKIP = ".pxd-port, .pxd-row-port, .pxd-grip, .pxd-chrome, .rg-col-resize, .rg-row-resize, .pxd-roam-table__open, .pxd-table-overlay, .pxd-refs";
   let grab = null;
   const grabOffs = [];
   const clearGrab = () => {
@@ -11947,6 +12049,8 @@ function buildBoardView(onFail, {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
+    // v3.50: the child-row connect dot follows the hovered row (no write when the row is the same).
+    if (!gesturing) itemsR.rowPortOver?.(event);
     if (tearOff?.dragging()) return;
     const editing = isAnyEditing();
     if (editing && (hitShield.isUp() || sweepRest)) dropSweepShield();
@@ -11989,7 +12093,7 @@ function buildBoardView(onFail, {
   listen(root, "scroll", pinScroll(root));
   if (mountEl) listen(mountEl, "scroll", () => { if (isFullscreen) pinScroll(mountEl)(); });
   listen(root, "pointerenter", () => { pointerInside = true; pointerBoard = root; });
-  listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; });
+  listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
     highlightDialog = null;
@@ -12368,6 +12472,15 @@ function buildBoardView(onFail, {
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
+    // v3.50: a gesture still running (the sticky "Connect from this block" arrow) owns Escape before the focus
+    // step-back and the keyboard-ownership gates, wherever the pointer is.
+    if (event.key === "Escape" && ctl.isGesturing() && !isTextEntryTarget(event.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      ctl.escape();
+      releaseCapture();
+      return;
+    }
     // True when this Escape is the reader's, and the side effect has already run. Native fullscreen
     // returns true without preventDefault so the browser can leave fullscreen and the card stays up.
     const consumePdfEscape = () => {

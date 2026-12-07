@@ -406,6 +406,7 @@ export function buildMenu(kind, ctx = {}) {
       if (c.canSpread) out.push(make("spread-children", "Spread children as cards"));
       if (c.highlightCount > 0) out.push(make("extract-highlights", `Extract highlights (${c.highlightCount})`));
       if (c.rowUid && c.rowUid !== c.item?.uid) {
+        out.push(make("connect-from-row", "Connect from this block"));
         out.push(make("tear-off-row", c.rowDefaultMode === "move" ? "Tear off block (Move)" : "Tear off block as ((ref))"));
         out.push(make("tear-off-row-alt", c.rowDefaultMode === "move" ? "Tear off block as ((ref))" : "Move block out as card"));
       }

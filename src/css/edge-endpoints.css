@@ -1,0 +1,186 @@
+/* v3.50: the arrow bar's From → To row and the block picker it opens. */
+
+.pxd-root .pxd-ctx .pxd-ctx__ends {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  max-width: 280px;
+  margin-top: 4px;
+  padding: 4px 6px 2px;
+  border-top: 1px solid var(--pxd-border);
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__ends .pxd-ctx__end-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 126px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  box-sizing: border-box;
+  min-height: 0;
+  margin: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__ends button.pxd-ctx__end-btn:hover,
+.pxd-root .pxd-ctx .pxd-ctx__ends button.pxd-ctx__end-btn:focus-visible,
+.pxd-root .pxd-ctx .pxd-ctx__ends .pxd-ctx__end-btn.pxd-btn--active {
+  background: rgba(167, 182, 194, 0.22);
+  outline: none;
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__ends .pxd-ctx__end-btn--static {
+  cursor: default;
+  color: var(--pxd-muted);
+  border-style: dashed;
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__ends .pxd-ctx__end-btn--block {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__ends button.pxd-ctx__end-btn--block:hover,
+.pxd-root .pxd-ctx .pxd-ctx__ends .pxd-ctx__end-btn--block.pxd-btn--active {
+  background: var(--pxd-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--pxd-accent);
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__end-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__end-caret {
+  flex: none;
+  margin-left: auto;
+  color: var(--pxd-muted);
+  font-size: 9px;
+}
+
+.pxd-root .pxd-ctx .pxd-ctx__end-arrow {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* The picker popover. */
+.pxd-root .pxd-ctx .pxd-ctx__pop.pxd-ctx__pop--ep {
+  min-width: 200px;
+  max-width: 280px;
+  padding: 4px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__head {
+  padding: 2px 6px 4px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 24px;
+  margin: 0;
+  padding: 3px 6px 3px calc(8px + var(--pxd-ep-depth, 0) * 14px);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__row:hover,
+.pxd-root .pxd-ctx .pxd-ep__row:focus-visible {
+  background: rgba(167, 182, 194, 0.22);
+  outline: none;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__row--root {
+  font-weight: 600;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__row--active,
+.pxd-root .pxd-ctx .pxd-ep__row--active:hover {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-ctx .pxd-ep__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--pxd-muted);
+  opacity: 0.7;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__badge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 4px;
+  color: var(--pxd-muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__check {
+  flex: none;
+  color: var(--pxd-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pxd-root .pxd-ctx .pxd-ep__empty {
+  padding: 4px 8px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-style: italic;
+}

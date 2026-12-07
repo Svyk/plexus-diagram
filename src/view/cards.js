@@ -355,7 +355,7 @@ export function pageCaretAtPoint(doc, x, y) {
 
 // G1. A note or block card has one string, not a page row. The checkbox, grips and
 // ports are not characters. task is true when the rendered title already dropped {{[[TODO]]}}.
-const NOTE_CARET_SKIP = ".pxd-item__editor, .pxd-task-check, .pxd-grip, .pxd-port, .pxd-row__fold, .pxd-row__more";
+const NOTE_CARET_SKIP = ".pxd-item__editor, .pxd-task-check, .pxd-grip, .pxd-port, .pxd-row-port, .pxd-row__fold, .pxd-row__more";
 
 export function noteCaretAtPoint(doc, x, y) {
   const hit = caretHit(doc, x, y);
@@ -980,6 +980,7 @@ export function createItemRenderer({
   // the style invalidation set of each :has() anchor above the board. Every path that empties a body drops it.
   const SOURCE_BODY = "pxd-item__body--source";
   const clearBody = (rec) => {
+    if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
   };
@@ -1150,6 +1151,64 @@ export function createItemRenderer({
     node.className = cls;
     parent?.append(node);
     return node;
+  };
+
+  // v3.50: one connect dot for the whole board. It moves to the child row under the pointer and leaves on
+  // pointerleave, edit, overview and dispose, so resting cards carry no extra node per row. The board root's own
+  // pointermove and pointerleave listeners drive it (rowPortOver / hideRowPort): no listener of its own.
+  let rowPort = null;
+  let rowPortHost = null;
+  let rowPortSeen = null;
+  const dropRowPort = () => {
+    if (!rowPort) return;
+    if (!rowPortHost && !rowPort.parentNode) return;
+    rowPort.remove();
+    delete rowPort.dataset.uid;
+    delete rowPort.dataset.row;
+    rowPort.removeAttribute("data-pxd-row-port");
+    rowPortHost = null;
+  };
+  const hideRowPort = () => {
+    rowPortSeen = null;
+    dropRowPort();
+  };
+  const rowPortLine = (card, row) => {
+    if (card.classList.contains("pxd-item--page")) return row.classList.contains("pxd-row") ? row : null;
+    return childWithClass(row, "pxd-outline__line");
+  };
+  const rowPortOver = (event) => {
+    if (disposed || lod !== "detail" || editing || (event?.buttons || 0) !== 0) return;
+    if (rowPortHost && rowPortHost.isConnected === false) { rowPortSeen = null; dropRowPort(); }
+    const target = event.target || null;
+    // Moves inside the same element do no work.
+    if (target === rowPortSeen) return;
+    rowPortSeen = target;
+    if (rowPort && target && (target === rowPort || rowPort.contains?.(target))) return;
+    const row = target?.closest?.("[data-pxd-row]");
+    if (!row || row.closest?.(".pxd-item__editor") || row.closest?.(".pxd-item--editing")) { dropRowPort(); return; }
+    const card = row.closest?.(".pxd-item");
+    const cardUid = card?.dataset?.uid || card?.getAttribute?.("data-uid") || "";
+    const rowUid = row.getAttribute?.("data-pxd-row") || "";
+    if (!card || !cardUid || !rowUid || rowUid === cardUid) { dropRowPort(); return; }
+    // A zoomed-in card's own ports already connect from its focused block; its grandchildren still get the dot.
+    if (card.classList.contains("pxd-item--focused") && row.classList.contains("pxd-outline--zoomed")) { dropRowPort(); return; }
+    const hostLine = rowPortLine(card, row);
+    if (!hostLine) { dropRowPort(); return; }
+    if (rowPort?.parentNode === hostLine && rowPort.dataset?.row === rowUid) return;
+    if (!rowPort) {
+      rowPort = doc.createElement("button");
+      rowPort.className = "pxd-row-port";
+      rowPort.type = "button";
+      rowPort.setAttribute("aria-label", "Connect from block");
+      rowPort.title = "Drag to connect from this block";
+      rowPort.addEventListener("click", (event) => event.stopPropagation());
+      rowPort.addEventListener("dblclick", (event) => event.stopPropagation());
+    }
+    rowPort.dataset.uid = cardUid;
+    rowPort.dataset.row = rowUid;
+    rowPort.setAttribute("data-pxd-row-port", rowUid);
+    hostLine.append(rowPort);
+    rowPortHost = hostLine;
   };
 
   // Iframes and PDF highlights sit in the Roam root. A shield beside that root takes the hit so pan and drag still see the card.
@@ -6982,7 +7041,7 @@ export function createItemRenderer({
     }
     setZoom(zoom);
     closePeek();
-    if (lod !== "detail") closeCardPeek();
+    if (lod !== "detail") { closeCardPeek(); hideRowPort(); }
     if ((prev === "detail") !== (lod === "detail")) {
       // EK-2: a sticky is the live block at detail zoom and a static render below it.
       // A pdf reader is detail-only. Map lod paints the cover at the card's own size.
@@ -7860,7 +7919,7 @@ export function createItemRenderer({
 
   // A selected page card enters edit on pointerup. The board root calls preventDefault on pointerdown,
   // so a click listener never sees the gesture. The caret is stored while the rest rows still exist.
-  const pageHitIgnored = (target) => Boolean(target?.closest?.(".pxd-row__fold, .pxd-row__more, .pxd-outline__bullet, .pxd-outline__caret, .pxd-focus__crumb, .pxd-grip, .pxd-port"));
+  const pageHitIgnored = (target) => Boolean(target?.closest?.(".pxd-row__fold, .pxd-row__more, .pxd-outline__bullet, .pxd-outline__caret, .pxd-focus__crumb, .pxd-grip, .pxd-port, .pxd-row-port"));
   const rememberPageCaret = (rec, event) => {
     pagePointer = null;
     if (!rec?.body || disposed) return;
@@ -7995,6 +8054,7 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || rec.type === "section" || item.kind === "board" || item.kind === "drawing-ref" || rec.refBoard) return false;
     if (editing?.uid === uid) return true;
+    hideRowPort();
     if (virtual()) attachShell(rec);
     const pending = pagePointer;
     const fresh = Boolean(pending && pending.uid === uid && (now() - pending.at) <= PAGE_CARET_MS);
@@ -8838,6 +8898,8 @@ export function createItemRenderer({
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    hideRowPort();
+    rowPort = null;
     upgradedTables.clear();
     markEditingBody(false);
     freezeGen += 1;
@@ -8942,6 +9004,9 @@ export function createItemRenderer({
     closeCardPeek,
     setPeekBlocked,
     hotRow: () => hotRow,
+    focusedBlockOf: (uid) => cardFocus.get(uid) || "",
+    hideRowPort,
+    rowPortOver,
     setBadges,
     setQueryBusy,
     noteQueryGraph,

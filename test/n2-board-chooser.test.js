@@ -254,3 +254,16 @@ test("Fix BC should-fix 3: the chooser carries the board palette tokens in the h
     closeBoardChooser();
   } finally { restore(); }
 });
+
+test("Fix R3 note 1: a dark tone read from the page (pxd-tokens--dark, no Roam dark marker) gets the chooser's dark tokens", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/css/board-chooser.css", import.meta.url), "utf8");
+  const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].split(",").map((s) => s.replace(/\/\*[\s\S]*?\*\//g, "").trim()), body: m[2] }));
+  const light = rules.find((r) => r.sel.includes(".pxd-boardpick.pxd-boardpick") && /--pxd-surface:\s*#ffffff/.test(r.body));
+  assert.ok(light, "the chooser's light tokens");
+  const dark = rules.find((r) => r.sel.includes(".pxd-boardpick.pxd-boardpick.pxd-tokens--dark"));
+  assert.ok(dark, "a rule for the host-read dark tone");
+  assert.match(dark.body, /--pxd-surface:\s*#26333f/);
+  // It must out-rank the light rule: three classes against two.
+  assert.ok(dark.sel.some((s) => (s.match(/\./g) || []).length >= 3 && s.startsWith(".pxd-boardpick")));
+});

@@ -59,6 +59,9 @@ const LRU_CAP = 80;
 // E3-3 (perf2, speed flag quietBodies): card bodies whose last mount (Roam render included) took this long or more, by
 // uid, for the session. Such a body mounts again only in a quiet background slice, never inside a pan's content pass.
 const SLOW_BODY_MS = 50;
+// Fix R3: after an edit exit blurs Roam's textarea, how long Plexus waits (ms per check) for Roam's own save before
+// it writes the typed text itself.
+export const FLUSH_RECHECK_MS = Object.freeze([0, 30, 90, 200]);
 const slowBodies = new Map();
 const noteBodyMs = (uid, ms) => {
   if (ms >= SLOW_BODY_MS) {
@@ -8527,10 +8530,11 @@ export function createItemRenderer({
   // Typing the user did that Roam has not stored yet (its save is debounced). Blur first, so Roam saves the normal way;
   // read Datascript fresh (blockStrings { fresh: true }) and write only what is still behind. A textarea with no input
   // event is never written, so a stub's empty value or a block Roam just re-rendered cannot overwrite stored text.
-  const flushTyped = (e) => {
+  // `now`: write at once (the board is going away; nothing would wait for Roam's own save).
+  const flushTyped = (e, { now: writeNow = false } = {}) => {
     const editor = e?.editor;
     const dirty = e?.dirty;
-    if (!editor || !dirty?.size) return { promise: null, rootString: null };
+    if (!editor || !dirty?.size) return { promise: null, rootString: null, uids: [] };
     const live = [];
     for (const ta of dirty.keys()) {
       if (!editor.contains?.(ta) || typeof ta.value !== "string") continue;
@@ -8548,37 +8552,55 @@ export function createItemRenderer({
       }
     }
     if ((typeof host?.blockStrings !== "function" && typeof host?.blockString !== "function") || typeof host?.updateString !== "function") {
-      return { promise: null, rootString };
+      return { promise: null, rootString, uids: [] };
     }
-    const uids = [...new Set(live.map(([, , u]) => u).filter(Boolean))];
-    let freshMap = null;
-    if (uids.length && typeof host?.blockStrings === "function") {
-      try { freshMap = host.blockStrings(uids, { fresh: true }); } catch { freshMap = null; }
-    }
-    const toWrite = [];
-    for (const [, value, blockUid] of live) {
-      if (!blockUid) continue;
-      let stored = freshMap && typeof freshMap.get === "function" ? freshMap.get(blockUid) : undefined;
-      if (typeof stored !== "string" && typeof host?.blockString === "function") {
-        try { stored = host.blockString(blockUid); } catch { stored = null; }
+    const behind = (entries) => {
+      const uids = [...new Set(entries.map(([, , u]) => u).filter(Boolean))];
+      let freshMap = null;
+      if (uids.length && typeof host?.blockStrings === "function") {
+        try { freshMap = host.blockStrings(uids, { fresh: true }); } catch { freshMap = null; }
       }
-      if (typeof stored !== "string" || stored === value) continue;
-      toWrite.push([blockUid, value]);
-    }
-    if (!toWrite.length) return { promise: null, rootString };
-    try { host.invalidateUndo?.(); } catch { /* undo */ }
-    const writes = [];
-    for (const [blockUid, value] of toWrite) {
-      try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
-    }
-    return { promise: writes.length ? Promise.all(writes) : null, rootString };
+      const out = [];
+      for (const entry of entries) {
+        const [, value, blockUid] = entry;
+        if (!blockUid) continue;
+        let stored = freshMap && typeof freshMap.get === "function" ? freshMap.get(blockUid) : undefined;
+        if (typeof stored !== "string" && typeof host?.blockString === "function") {
+          try { stored = host.blockString(blockUid); } catch { stored = null; }
+        }
+        if (typeof stored !== "string" || stored === value) continue;
+        out.push(entry);
+      }
+      return out;
+    };
+    const first = behind(live);
+    if (!first.length) return { promise: null, rootString, uids: [] };
+    // Fix R3 (live L1): the blur above makes Roam save the text itself, a moment later. Writing it here too made a
+    // second, empty undo step (the same string again, only :edit/time moved): Cmd+Z went layout, nothing, text. Wait
+    // for Roam's own save and write only what it still has not stored when the wait ends.
+    const promise = (async () => {
+      let left = first;
+      for (const ms of writeNow ? [] : FLUSH_RECHECK_MS) {
+        await new Promise((r) => setTimeout(r, ms));
+        left = behind(left);
+        if (!left.length) return;
+      }
+      try { host.invalidateUndo?.(); } catch { /* undo */ }
+      const writes = [];
+      for (const [, value, blockUid] of left) {
+        try { writes.push(Promise.resolve(host.updateString(blockUid, value)).catch(() => {})); } catch { /* write */ }
+      }
+      await Promise.all(writes);
+    })();
+    return { promise, rootString, uids: [...new Set(first.map(([, , blockUid]) => blockUid))] };
   };
 
   // E3: only cards whose height follows their text shrink on exit (not pages, boards, pictures, PDFs, tables or stickies),
   // and only when they are marked automatic (fixedH false). A card with no mark (every card from before E3) grows when
-  // its text needs it but never shrinks; a fixed card does neither.
-  const shrinkMeasurable = (item) => Boolean(
-    item && !item.collapsed && !item.tableUid && !item.kids && !isSticky(item)
+  // its text needs it but never shrinks; a fixed card does neither. Fix R3: a card with child bullets is measured too
+  // (its rest body shows the rows); a lone picture is not (its height follows the picture).
+  const shrinkMeasurable = (item, rec) => Boolean(
+    item && !item.collapsed && !item.tableUid && !isSticky(item) && !(rec && isLoneImageCard(rec, item))
     && (item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
   );
   // E3: did this edit change the card's text or its children? Typing, Enter/Backspace/Tab in a block, or a board model
@@ -8612,7 +8634,7 @@ export function createItemRenderer({
     const { rec, editor, uid, item } = e;
     // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
     const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
-    let fitAfter = null;
+    let fitPlan = null;
     // E3: read before the flush clears the typed set.
     const typedIn = Boolean(e.edited || e.dirty?.size);
     const flush = flushTyped(e);
@@ -8658,32 +8680,41 @@ export function createItemRenderer({
       }
       onEditChange?.(null);
       // E3: an exit that changed nothing writes nothing. A fixed-height card keeps the height the user gave it.
-      if (fit && live && !live.fixedH && editChanged({ ...e, edited: typedIn }, live)) {
-        // The card's rest body as it shows now (task chips and badges included), the same read as Fit height.
-        const measured = shrinkMeasurable(live) ? measureContent(uid) : null;
-        const restH = Number.isFinite(measured) && measured > 0 ? measured : 0;
-        const chrome = (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
-        const need = restH > 0 ? restH : contentH + chrome;
-        if ((restH > 0 || contentH > 0) && item.kind !== "page" && need > live.h) {
-          const h = Math.min(GROW_CAP, need);
-          if (h > live.h) fitAfter = { h, opts: undefined };
-        } else if (restH > 0 && live.fixedH === false && !e.focusUid && need < live.h - 1) {
-          // E3: a card marked automatic also shrinks to its text (session floors it at the minimum size).
-          fitAfter = { h: need, opts: { shrink: true } };
-        }
-      }
+      if (fit && live && !live.fixedH && editChanged({ ...e, edited: typedIn }, live)) fitPlan = { live };
     }
     holdForEdit(false);
     flushDeferredAutoFit();
     // E3: the typed text lands first (its own undo step), then the height change: one Cmd+Z after exit undoes the
-    // layout only, a second the text. The card is read again, in case it was fixed or removed meanwhile.
+    // layout only, a second the text. Fix R3: the card is measured only once that text is in, so a block-ref or child
+    // edit shows its new text; and only when the card is still there, not fixed, and not being edited again.
     if (flush.promise) await flush.promise;
-    if (fitAfter && !disposed) {
-      const now = lastBoard?.items.get(uid);
-      if (now && !now.fixedH && shells.has(uid) && !(fitAfter.opts?.shrink && now.fixedH !== false)) {
-        (onGrow || ((u, hh, o) => session?.growToFit?.(u, hh, o)))(uid, fitAfter.h, fitAfter.opts);
-      }
+    if (!fitPlan || disposed || editing?.uid === uid || shells.get(uid) !== rec) return;
+    const cur = lastBoard?.items.get(uid) || fitPlan.live;
+    if (!cur || cur.fixedH) return;
+    // A written block other than the card's own string (a ref target, a child row) shows only after the rest body
+    // mounts again.
+    if (flush.promise && (flush.uids || []).some((u) => u !== uid)) {
+      const shown = flush.rootString != null && e.targetUid === uid && !e.focusUid ? { ...cur, string: flush.rootString } : cur;
+      rec.contentKey = null;
+      mountContent(rec, shown);
+      paintShell(rec, shown);
+      mounted.set(uid, now());
+      renderBadges(rec);
     }
+    // The card's rest body as it shows now (task chips and badges included), the same read as Fit height.
+    const measured = shrinkMeasurable(cur, rec) ? measureContent(uid) : null;
+    const restH = Number.isFinite(measured) && measured > 0 ? measured : 0;
+    const chrome = (["page", "board"].includes(item.kind) || item.collapsed ? HEADER_H : 0) + 20;
+    const need = restH > 0 ? restH : contentH + chrome;
+    let fitAfter = null;
+    if ((restH > 0 || contentH > 0) && item.kind !== "page" && need > cur.h) {
+      const h = Math.min(GROW_CAP, need);
+      if (h > cur.h) fitAfter = { h, opts: undefined };
+    } else if (restH > 0 && cur.fixedH === false && !e.focusUid && need < cur.h - 1) {
+      // E3: a card marked automatic also shrinks to its text (session floors it at the minimum size).
+      fitAfter = { h: need, opts: { shrink: true } };
+    }
+    if (fitAfter) (onGrow || ((u, hh, o) => session?.growToFit?.(u, hh, o)))(uid, fitAfter.h, fitAfter.opts);
   };
 
   // v3.49: Shift+Enter made a child under the block being edited. Roam's renderBlock is live, so the new block shows up
@@ -9012,7 +9043,7 @@ export function createItemRenderer({
       clearEditFade(e);
       editing = null;
       detachFocusGuard();
-      try { flushTyped(e); } catch { /* host gone */ }
+      try { flushTyped(e, { now: true }); } catch { /* host gone */ }
       for (const type of EDITOR_STOPPED) e.editor.removeEventListener(type, stopEvent);
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();

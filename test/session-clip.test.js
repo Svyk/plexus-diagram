@@ -615,3 +615,13 @@ test("created blocks are echoed without flicker: the model stays equal to the gr
   assert.deepEqual([...session.board.items.keys()], [...persisted.items.keys()]);
   assert.equal(session.board.items.size, persisted.items.size);
 });
+
+test("Fix R3 note 2: a hand-sized card copied and pasted as a ref stays hand-sized; an auto one stays auto", async () => {
+  const { fake, session } = setup();
+  const data = payloadOf();
+  data.items[0].fixedH = true;
+  const made = await session.pasteItems({ kind: "plexus", data }, { x: 1500, y: 0, mode: "refs" });
+  assert.equal(plexus(fake, made[0]).fixedH, true, "the hand-sized note keeps its height");
+  const auto = await session.pasteItems({ kind: "plexus", data: payloadOf() }, { x: 1500, y: 600, mode: "refs" });
+  assert.equal(plexus(fake, auto[0]).fixedH, false);
+});

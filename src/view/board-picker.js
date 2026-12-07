@@ -1,6 +1,8 @@
 // "Add to board…" picker. Lives on document.body, outside .pxd-root, so a block context menu
 // on any page can place a ref without a board already focused. One open picker at a time.
 
+import { markFloat } from "./float-surface.js";
+
 export function recentBoardRows(rows) {
   return [...(rows || [])]
     .filter((row) => row && row.uid)
@@ -26,6 +28,8 @@ export function openAddToBoard({ doc = globalThis.document, listBoards, onPick }
 
   const back = el("div", "pxd-addboard-back", doc.body);
   const box = el("div", "pxd-addboard", doc.body);
+  // Fix R3: a modal floating surface (its backdrop blocks the board): boards and the Atlas leave its keys.
+  markFloat(box, { modal: true });
   el("div", "pxd-addboard__title", box, "Add to board");
   const filter = el("input", "pxd-addboard__filter", box);
   filter.type = "text";
@@ -141,6 +145,7 @@ export function openPagePicker({
 
   const back = el("div", "pxd-addboard-back", doc.body);
   const box = el("div", "pxd-addboard pxd-addpage", doc.body);
+  markFloat(box, { modal: true });
   el("div", "pxd-addboard__title", box, heading);
   const filter = el("input", "pxd-addboard__filter", box);
   filter.type = "text";

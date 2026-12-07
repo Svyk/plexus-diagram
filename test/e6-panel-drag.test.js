@@ -331,3 +331,28 @@ test("Fix BC E6 note: disposing the panel mid-drag ends its drag with cancel; an
     f.restore();
   }
 });
+
+test("Fix R3 must-fix 7: a panel drag released over the Add panel (ghost hidden) cancels and makes no card", () => {
+  const f = mount({ children: [section] });
+  try {
+    const pane = f.stub.document.createElement("div");
+    pane.className = "pxd-panel";
+    const row = f.stub.document.createElement("div");
+    pane.append(row);
+    f.view.root.append(pane);
+    beginPanelDrag({ string: "((aaaaaaaaa))", title: "Alpha block", kind: "block", grab: { fx: 0.5, fy: 0.18 } });
+    f.stub.dispatch(f.view.root, "dragover", { clientX: 100, clientY: 80, dataTransfer: dt({ [CARD_MIME]: "" }) });
+    const ghost = f.view.root.querySelector(".pxd-ghost");
+    assert.ok(ghost);
+    const over = f.stub.dispatch(row, "dragover", { clientX: 100, clientY: 80, dataTransfer: dt({ [CARD_MIME]: "" }) });
+    assert.equal(over.defaultPrevented, false, "over the panel the board does not accept the drop");
+    f.stub.dispatch(row, "drop", { clientX: 100, clientY: 80, dataTransfer: dt({ [CARD_MIME]: "((aaaaaaaaa))", "text/plain": "((aaaaaaaaa))" }) });
+    assert.equal(f.mutations.filter((m) => m[0] === "addRefCards").length, 0, "no card");
+    assert.equal(panelDrag(), null, "the drag ended");
+    assert.ok(ghost.classList.contains("pxd-ghost--cancel"), "the ghost cancels");
+  } finally {
+    endPanelDrag();
+    f.view.dispose();
+    f.restore();
+  }
+});

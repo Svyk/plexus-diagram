@@ -56,7 +56,7 @@ extendSession((session, api) => {
   const gen = () => host.generateUid();
 
   // Plain card whose position is resolved against the current model: parent = the section at its center.
-  function placeCard(t, string, x, y, { w, h, color } = {}, exclude) {
+  function placeCard(t, string, x, y, { w, h, color, fixedH } = {}, exclude) {
     const board = api.board();
     const rects = api.rects();
     const cw = w ?? DEFAULT_SIZES.card.w;
@@ -67,6 +67,7 @@ extendSession((session, api) => {
     if (w !== undefined) layout.w = w;
     if (h !== undefined) layout.h = h;
     if (color) layout.color = color;
+    if (fixedH === true) layout.fixedH = true;
     const look = lookForNewString(string, api.setting("default-card-look", "block"));
     if (look) layout.look = look;
     return t.create({ parent, string, plexus: serializeItemLayout(layout) });
@@ -265,7 +266,7 @@ extendSession((session, api) => {
           const entries = payload.items.map((i) => ({ uid: i.uid, x: x + (i.x - bounds.x), y: y + (i.y - bounds.y) }));
           made = cloneSet(t, src, entries, undefined, { keepUids: Boolean(payload.snapshot) });
         } else {
-          made = capBulk(refCardStrings(payload, { x, y }), api.emit).map((c) => placeCard(t, c.string, c.x, c.y, { w: c.w, h: c.h, color: c.color }));
+          made = capBulk(refCardStrings(payload, { x, y }), api.emit).map((c) => placeCard(t, c.string, c.x, c.y, { w: c.w, h: c.h, color: c.color, fixedH: c.fixedH }));
         }
         api.applyFit(t, made);
         return made;

@@ -465,3 +465,38 @@ test("Fix BC N1 note: the peek hides when the pointer leaves the rows for the se
     assert.equal(peek.hidden, true, "the footer hides it");
   } finally { t.restore(); }
 });
+
+test("Fix R3 must-fix 5: a click on a group row or a twisty keeps the keyboard in the finder", () => {
+  const t = setupView();
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const input = root.querySelector(".pxd-finder__search");
+    assert.equal(t.doc.activeElement, input);
+    assert.equal(root.tabIndex, -1, "the flyout itself can hold focus");
+    const group = root.querySelectorAll(".pxd-finder__row").find((r) => !String(r.getAttribute("data-id")).startsWith("b:"));
+    const down = t.stub.dispatch(group, "mousedown", { button: 0 });
+    assert.equal(down.defaultPrevented, true, "a press on a row does not take focus from the field");
+    // A browser that moved focus to the body anyway: the click puts it back.
+    t.doc.activeElement = t.doc.body;
+    const before = t.finder.rows().length;
+    t.stub.dispatch(group, "click", { button: 0 });
+    assert.notEqual(t.finder.rows().length, before, "the group folded or unfolded");
+    assert.equal(t.doc.activeElement, input, "focus is back in the field");
+    // Keys still go to the finder, aimed at the focused element.
+    t.stub.dispatch(t.doc.activeElement, "keydown", { key: "ArrowDown" });
+    assert.ok(t.finder.activeId(), "ArrowDown moves in the list");
+    // A twisty on a board with nested boards.
+    const twisty = root.querySelectorAll(".pxd-finder__row--board").map((r) => r.querySelector(".pxd-finder__twisty")).find((x) => x && x.textContent);
+    if (twisty) {
+      t.doc.activeElement = t.doc.body;
+      t.stub.dispatch(twisty, "click", { button: 0 });
+      assert.equal(t.doc.activeElement, input);
+    }
+    // Focus on the flyout itself (not the field): Escape still closes it, and the key is the flyout's.
+    t.doc.activeElement = root;
+    const esc = t.stub.dispatch(t.doc.body, "keydown", { key: "Escape" });
+    assert.equal(t.finder.isOpen(), false);
+    assert.equal(esc.propagationStopped, true);
+  } finally { t.restore(); }
+});

@@ -2,6 +2,7 @@
 // shows the counts, the writes and the time it will take, then becomes the progress display with Stop, then the
 // result. Lives in the Atlas piece: its classes are spelled only here, so its rules load with the piece.
 import { convertSummary, describeSeconds } from "../model/convert-run.js";
+import { markFloat } from "./float-surface.js";
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -21,7 +22,7 @@ export function createConvertDialog({ doc = globalThis.document, mount = null, o
 
   const root = el("div", "pxd-atlas-convert pxd-tokens");
   root.setAttribute("role", "dialog");
-  root.setAttribute("aria-modal", "true");
+  markFloat(root, { modal: true });
   root.setAttribute("aria-label", "Convert Roam diagrams to Plexus boards");
   // The last place focus can rest in the dialog while no control takes it (Stopping: Stop is disabled).
   root.tabIndex = -1;

@@ -1,5 +1,7 @@
-// A Plexus floating surface: a layer on document.body, outside every board root, that takes the keyboard while focus
-// is inside it (the board finder, the multi-board chooser, the Parse PDF dialog). Every board's and the Atlas's window
+// A Plexus floating surface: a layer that takes the keyboard while focus is inside it (the board finder, the multi-board
+// chooser, the Parse PDF dialog, Ask AI, Add to board, Convert all, the cloud send sheet, the shortcut sheet).
+// Fix R3: one rule for every surface. Each calls markFloat (modal when it blocks what is behind it); test
+// hepta-r3-float-surfaces.test.js fails on a dialog that sets aria-modal by hand or a surface left unmarked. Every board's and the Atlas's window
 // capture key handler stands down for it, whatever element inside has focus (a button, a row, the layer itself), so
 // Arrow, Backspace, Delete, Enter and Escape there never reach a board mounted behind it.
 export const FLOAT_ATTR = "data-pxd-float";
@@ -11,6 +13,17 @@ export function markFloat(el, { modal = false } = {}) {
   el.setAttribute(FLOAT_ATTR, "");
   if (modal) el.setAttribute("aria-modal", "true");
   return el;
+}
+
+// The keys belong to a surface, not to the board or Atlas `root` that asks: the key's target or the focused element is
+// in a surface outside that root, or the key's target is in a modal one inside it (the key reaches that surface's own
+// handlers as it bubbles; a key aimed elsewhere while focus rests in it is left to the root, which knows its overlays).
+export function floatOwnsKeys(root, target, active) {
+  const surfaceOf = (node) => (node && typeof node.closest === "function" ? node.closest(FLOAT_SELECTOR) : null);
+  const t = surfaceOf(target);
+  if (t && (!root?.contains?.(t) || t.getAttribute?.("aria-modal") === "true")) return true;
+  const a = surfaceOf(active);
+  return Boolean(a && !root?.contains?.(a));
 }
 
 // True when any of the nodes (the key's target, the focused element) sits inside a floating surface.

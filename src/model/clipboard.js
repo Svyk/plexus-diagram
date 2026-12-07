@@ -29,6 +29,8 @@ export function copyPayload(board, uids, rects) {
       w: r.w,
       h: r.h,
       color: item.color,
+      // A hand-sized card pastes hand-sized (Fix R3): only true travels; a paste is otherwise a new auto card.
+      ...(item.fixedH === true ? { fixedH: true } : {}),
     });
   }
   const bounds = boundsOf(boxes);
@@ -161,6 +163,7 @@ export function refCardStrings(data, at) {
     w: i.w,
     h: i.h,
     color: i.color,
+    ...(i.fixedH === true ? { fixedH: true } : {}),
   }));
 }
 

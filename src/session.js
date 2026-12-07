@@ -5189,7 +5189,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             rawInsert(parent, snap, order);
           }
           t.move(blockUid, parent, order);
-          t.props(blockUid, serializeItemLayout(layout));
+          // Fix R3: the moved block is a new card here: it takes the auto-height mark as a created one does.
+          t.props(blockUid, markAutoHeight(serializeItemLayout(layout), known ? string : snap[STR]));
           cardUid = blockUid;
         } else {
           const string = `((${blockUid}))`;

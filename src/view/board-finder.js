@@ -90,6 +90,8 @@ export function createBoardFinder({
     root.setAttribute("aria-label", "Find a diagram");
     // Not modal (a flyout: the page behind stays live), but a floating surface: boards and the Atlas leave its keys.
     markFloat(root);
+    // Fix R3: focusable itself, so focus never falls to the body from inside the flyout.
+    root.tabIndex = -1;
     root.hidden = true;
     root.style.display = "none";
     el("div", "pxd-finder__bridge", root);
@@ -119,6 +121,13 @@ export function createBoardFinder({
     listen(root, "pointerdown", (event) => {
       sticky = true;
       event.stopPropagation?.();
+    }, undefined, rootOffs);
+    // Fix R3: a press on a row, a twisty or the flyout's background does not take focus from the search field (the
+    // browser would move it to the body, and the flyout's keys with it). Buttons and the field itself still take it.
+    listen(root, "mousedown", (event) => {
+      const t = event.target;
+      if (t === input || t?.closest?.("button, input, textarea, [contenteditable=\"true\"]")) return;
+      event.preventDefault?.();
     }, undefined, rootOffs);
     listen(root, "click", onClick, undefined, rootOffs);
     listen(root, "pointerover", onOver, undefined, rootOffs);
@@ -422,13 +431,14 @@ export function createBoardFinder({
     showPeek(rows[next].node);
   }
 
+  // Fix R3: focus anywhere in the flyout counts, not only a key aimed at it.
   function onKey(event) {
-    if (!open || !root?.contains?.(event.target)) return;
+    if (!open || !(root?.contains?.(event.target) || root?.contains?.(doc.activeElement))) return;
     // Every key in the flyout is the flyout's: Roam's document listeners and the board's never see it.
     event.stopPropagation?.();
     // An IME candidate's Enter or Escape is the input method's: it opens or closes nothing.
     if (event.isComposing || event.keyCode === 229) return;
-    const inField = event.target === input;
+    const inField = event.target === input || doc.activeElement === input;
     const key = event.key;
     if (key === "Escape") { event.preventDefault?.(); hide(); return; }
     if (!inField) return;
@@ -474,11 +484,23 @@ export function createBoardFinder({
     if (r) {
       const id = r.getAttribute("data-id");
       const node = rows.find((x) => x.node.id === id)?.node;
-      if (t?.closest?.(".pxd-finder__twisty") && node?.kind === "board") { toggle(id); return; }
+      if (t?.closest?.(".pxd-finder__twisty") && node?.kind === "board") { toggle(id); keepFocus(); return; }
       openNode(node);
+      keepFocus();
       return;
     }
     if (t === input || input?.contains?.(t)) {
+      try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
+    }
+  }
+
+  // Fix R3: after a fold or unfold (the list is rebuilt) the flyout keeps the keyboard: focus goes back to its field
+  // when it had it, or when nothing else has it (a press that still landed on the body).
+  function keepFocus() {
+    if (!open || !input) return;
+    const active = doc.activeElement;
+    if (active === input) return;
+    if (!active || active === doc.body || active === doc.documentElement || root.contains?.(active)) {
       try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
     }
   }

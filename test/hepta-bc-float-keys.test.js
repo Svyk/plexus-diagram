@@ -9,6 +9,8 @@ import { buildBoard, worldRects } from "../src/model/board.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { openBoardChooser } from "../src/view/board-chooser.js";
 import { createBoardFinder } from "../src/view/board-finder.js";
+import { openAskAI } from "../src/view/ask-ai.js";
+import { createConvertDialog } from "../src/view/convert-dialog.js";
 import { FLOAT_SELECTOR, inFloat, markFloat } from "../src/view/float-surface.js";
 import { isTextEntryTarget } from "../src/view/cards.js";
 import { resetSharedBgBudget } from "../src/bg-budget.js";
@@ -169,5 +171,49 @@ test("a focused button in any marked surface leaves the board alone; without the
     f.stub.dispatch(f.stub.window, "keydown", { key: "Delete" });
     await tick();
     assert.deepEqual(f.mutations[0]?.slice(0, 2), ["deleteItems", ["cardAAAA1"]], "control: an unmarked button over a full-screen board is the board's");
+  } finally { f.restore(); }
+});
+
+// Fix R3 must-fix 6: the surfaces Carbon found unmarked, a modal one mounted inside the board root, the Escape ladder
+// below the E4 label and N5 crumb guards, and the keyup side.
+test("Fix R3: the Ask AI window and a modal Convert dialog inside the root own their keys over a full-screen board", async () => {
+  const f = mountFullscreen();
+  try {
+    await f.flush();
+    f.view.controller.select(["cardAAAA1"]);
+    const listeners = new Map();
+    const w = {
+      LiveAI_API: undefined,
+      AbortController,
+      addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); },
+      removeEventListener(type, fn) { listeners.set(type, (listeners.get(type) || []).filter((x) => x !== fn)); },
+    };
+    const doc = { schema: "pxd-parse/1", pages: [{ n: 1 }], order: ["p"], blocks: { p: { id: "p", type: "para", page: 1, text: "x" } } };
+    const ask = openAskAI({ doc, blockId: "p", document: f.stub.document, window: w });
+    const askBtn = f.stub.document.createElement("button");
+    ask.el.append(askBtn);
+    await pressAll(f, askBtn, "Ask AI");
+    ask.close?.();
+    askBtn.remove();
+    const convert = createConvertDialog({ doc: f.stub.document, mount: f.root });
+    const btn = convert.root.querySelector(".pxd-atlas-convert__btn");
+    await pressAll(f, btn, "Convert inside the root");
+    convert.close?.();
+  } finally { f.restore(); }
+});
+
+test("Fix R3: a Space held on the board and released in a floating surface still ends the hand pan", async () => {
+  const f = mountFullscreen();
+  try {
+    await f.flush();
+    f.stub.dispatch(f.stub.window, "keydown", { key: " ", code: "Space" });
+    assert.equal(f.root.hasAttribute("data-pxd-space"), true, "Space down on the board holds the hand");
+    const box = markFloat(f.stub.document.createElement("div"));
+    const btn = f.stub.document.createElement("button");
+    box.append(btn);
+    f.stub.document.body.append(box);
+    btn.focus();
+    f.stub.dispatch(btn, "keyup", { key: " ", code: "Space" });
+    assert.equal(f.root.hasAttribute("data-pxd-space"), false, "the release ends it");
   } finally { f.restore(); }
 });

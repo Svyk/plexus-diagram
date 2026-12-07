@@ -1,6 +1,7 @@
 // REG-3. A fixed root over one outline image. mountRegionMark draws the rectangle.
 
 import { mountRegionMark } from "./region-mark.js";
+import { markFloat } from "./float-surface.js";
 
 export const OUTLINE_TOAST = {
   ready: "The image is not ready",
@@ -58,6 +59,8 @@ export function mountOutlineRegion({ doc = globalThis.document, img, onConfirm, 
 
   const root = doc.createElement("div");
   root.className = "pxd-root";
+  // Fix R3: a floating surface on the body: a board behind it leaves its keys.
+  markFloat(root);
   placeRoot(root, img);
   doc.body.append(root);
 

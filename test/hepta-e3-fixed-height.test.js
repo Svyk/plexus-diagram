@@ -12,6 +12,11 @@ import { buildBoard } from "../src/model/board.js";
 import { MIN_SIZES } from "../src/model/schema.js";
 import { TIP_TEXT } from "../src/view/tooltip-text.js";
 import { mount, settleEdit, show } from "./fixtures/ux4-b.js";
+import { FLUSH_RECHECK_MS } from "../src/view/cards.js";
+
+// Fix R3 (live L1): an exit waits for Roam's own save before Plexus writes the typed text.
+const RECHECK_WAIT = FLUSH_RECHECK_MS.reduce((a, b) => a + b, 0) + 60;
+const afterRecheck = async (stub) => { await new Promise((r) => setTimeout(r, RECHECK_WAIT)); await settleEdit(stub); };
 
 afterEach(() => resetSessions());
 
@@ -188,7 +193,7 @@ function restBody(card, h) {
   Object.defineProperty(body, "scrollHeight", { configurable: true, get: () => h });
 }
 
-async function editAndExit(f, uid, textH, { type = null, rest = null } = {}) {
+async function editAndExit(f, uid, textH, { type = null, rest = null, wait = true } = {}) {
   const card = f.view.root.querySelector(`[data-uid=${uid}]`);
   f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
   await settleEdit(f.stub);
@@ -203,6 +208,7 @@ async function editAndExit(f, uid, textH, { type = null, rest = null } = {}) {
   f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
   await settleEdit(f.stub);
   assert.equal(card.classList.contains("pxd-item--editing"), false);
+  if (type != null && wait) await afterRecheck(f.stub);
   return card;
 }
 const grows = (f) => f.mutations.filter((m) => m[0] === "growToFit");
@@ -215,7 +221,7 @@ test("E3 view: on edit exit an automatic card shrinks to its rest body and eases
   try {
     await show(f);
     // The editor's text is 40 px, but the card at rest shows task chips: its rest body needs 96 px.
-    const auto = await editAndExit(f, "cardAU001", 40, { type: "Short.", rest: 96 });
+    const auto = await editAndExit(f, "cardAU001", 40, { type: "Short.", rest: 96, wait: false });
     const grow = grows(f);
     assert.equal(grow.length, 1);
     assert.equal(grow[0][1], "cardAU001");
@@ -291,7 +297,7 @@ test("E3 view: the typed text is written before the height change (two undo step
   try {
     await show(f);
     const exit = editAndExit(f, "cardUR001", 400, { type: "Short\nand\nmany\nmore\nlines", rest: 420 });
-    await settleEdit(f.stub);
+    await afterRecheck(f.stub);
     assert.deepEqual(order.map((o) => o[0]), ["updateString"], "the layout waits while Roam has not taken the text");
     release();
     await exit;
@@ -419,6 +425,139 @@ test("E3 css: a non-sticky text card with a fixed height fades into the board's 
     assert.equal(text.classList.contains("pxd-item--fixedh"), true);
     assert.equal(sticky.classList.contains("pxd-item--fixedh"), false, "a sticky never shows the pinned grip");
     assert.equal(sticky.querySelector(".pxd-grip--bottom")?.getAttribute("data-tip") ?? null, null);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R3 must-fix 4: a block-ref card is measured after its typed text lands, from a rest body mounted again", async () => {
+  let landed = false;
+  let release = null;
+  const late = new Promise((r) => { release = r; });
+  const readsAfter = [];
+  const f = mount({
+    cards: [{ uid: "cardBR002", string: "((targ00002))", plexus: { ":h": 300, ":fixedH": false } }],
+    host: {
+      ...noteHost(),
+      blockString: (u) => {
+        if (landed) readsAfter.push(u);
+        return u === "targ00002" ? (landed ? "One\ntwo\nthree\nfour\nfive\nsix" : "One") : null;
+      },
+      updateString: () => late.then(() => { landed = true; }),
+    },
+  });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardBR002]");
+    const body = card.querySelector(".pxd-item__body");
+    Object.defineProperty(body, "scrollHeight", { configurable: true, get: () => (landed ? 400 : 70) });
+    const exit = editAndExit(f, "cardBR002", 40, { type: "One\ntwo\nthree\nfour\nfive\nsix" });
+    await afterRecheck(f.stub);
+    assert.equal(grows(f).length, 0, "nothing is measured while Roam has not taken the text");
+    release();
+    await exit;
+    await settleEdit(f.stub);
+    const grow = grows(f);
+    assert.equal(grow.length, 1);
+    assert.equal(grow[0][2], 400, "the six lines, not the one line the card showed before the write");
+    assert.equal(grow[0][3], undefined, "a grow, not a shrink to the old text");
+    assert.ok(readsAfter.includes("targ00002"), "the rest body was mounted again from the written text");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R3 must-fix 4: a card edited again before its text lands is not resized", async () => {
+  let release = null;
+  const late = new Promise((r) => { release = r; });
+  const f = mount({
+    cards: [{ uid: "cardRE001", string: "Short", plexus: { ":h": 120, ":fixedH": false } }],
+    host: { ...noteHost(), blockString: () => "Short", updateString: () => late },
+  });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardRE001]");
+    f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    natural(card.querySelector(".pxd-item__editor"), 400, 300);
+    restBody(card, 420);
+    const ta = card.querySelector(".pxd-item__editor textarea");
+    ta.value = "Short\nand\nmore";
+    f.stub.dispatch(ta, "input", {});
+    f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), false);
+    f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), true, "editing again");
+    release();
+    await settleEdit(f.stub);
+    await settleEdit(f.stub);
+    assert.equal(grows(f).length, 0, "no height change under an open editor");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R3 must-fix 4: an automatic card with child bullets shrinks to its rest body too", async () => {
+  const f = mount({ cards: [{ uid: "cardKD001", string: "Parent", plexus: { ":h": 300, ":fixedH": false, ":kids": true } }], host: noteHost() });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardKD001]");
+    const target = card.querySelector(".pxd-item__string") || card.querySelector(".pxd-item__body") || card;
+    f.stub.dispatch(target, "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), true);
+    natural(card.querySelector(".pxd-item__editor"), 40, 300);
+    const ta = card.querySelector(".pxd-item__editor textarea");
+    ta.value = "Parent.";
+    f.stub.dispatch(ta, "input", {});
+    restBody(card, 96);
+    f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
+    await settleEdit(f.stub);
+    assert.equal(card.classList.contains("pxd-item--editing"), false);
+    const grow = grows(f);
+    assert.equal(grow.length, 1);
+    assert.equal(grow[0][2], 96);
+    assert.deepEqual(grow[0][3], { shrink: true });
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("Fix R3 live L1: when Roam saves the typed text itself on the blur, Plexus writes no second copy (no empty undo step)", async () => {
+  let stored = "Short";
+  const order = [];
+  const f = mount({
+    cards: [{ uid: "cardRS001", string: "Short", plexus: { ":h": 120, ":fixedH": false } }],
+    host: {
+      ...noteHost(),
+      blockString: () => stored,
+      updateString: (uid, value) => { order.push(["updateString", uid, value]); stored = value; return Promise.resolve(); },
+    },
+    session: { growToFit: (...args) => { order.push(["growToFit", ...args]); return Promise.resolve(); } },
+  });
+  try {
+    await show(f);
+    const card = f.view.root.querySelector("[data-uid=cardRS001]");
+    f.stub.dispatch(card.querySelector(".pxd-item__string"), "dblclick", { clientX: 30, clientY: 10 });
+    await settleEdit(f.stub);
+    const ta = card.querySelector(".pxd-item__editor textarea");
+    // Roam saves a blurred block a moment later, through its own queue.
+    ta.focus();
+    const blur = ta.blur;
+    ta.blur = () => { blur.call(ta); const v = ta.value; setTimeout(() => { order.push(["roamSave"]); stored = v; }, 10); };
+    natural(card.querySelector(".pxd-item__editor"), 400, 300);
+    restBody(card, 420);
+    ta.value = "Short\nand\nmany\nmore\nlines";
+    f.stub.dispatch(ta, "input", {});
+    f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
+    await afterRecheck(f.stub);
+    assert.deepEqual(order.map((o) => o[0]), ["roamSave", "growToFit"], "Roam's save is the one text step, then the layout");
   } finally {
     f.view.dispose();
     f.restore();

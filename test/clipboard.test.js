@@ -169,3 +169,23 @@ test("planEdgeClones clones only edges whose both ends were cloned", () => {
     open: true,
   });
 });
+
+test("Fix R3 note 2: copyPayload carries fixedH only when the card is hand-sized, and refCardStrings passes it on", async () => {
+  const { buildBoard: build, worldRects: wr } = await import("../src/model/board.js");
+  const { copyPayload: copy, refCardStrings: refs } = await import("../src/model/clipboard.js");
+  const board = build({
+    ":block/uid": "b1",
+    ":block/string": "{{[[diagram]]}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      { ":block/uid": "fix", ":block/string": "tall", ":block/order": 0, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 200, ":h": 400, ":fixedH": true } } },
+      { ":block/uid": "aut", ":block/string": "short", ":block/order": 1, ":block/props": { ":plexus": { ":x": 300, ":y": 0, ":w": 200, ":h": 100, ":fixedH": false } } },
+    ],
+  });
+  const data = JSON.parse(copy(board, ["fix", "aut"], wr(board)).mime);
+  assert.equal(data.items.find((i) => i.uid === "fix").fixedH, true);
+  assert.equal("fixedH" in data.items.find((i) => i.uid === "aut"), false);
+  const placed = refs(data, { x: 0, y: 0 });
+  assert.equal(placed[0].fixedH, true);
+  assert.equal("fixedH" in placed[1], false);
+});

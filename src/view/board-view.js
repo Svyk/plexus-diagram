@@ -60,7 +60,7 @@ import { dropNamespace } from "../model/namespace.js";
 import { isBareTask, isTaskAttr, isTaskString, setTaskAttrNames, taskMeta, taskState } from "../model/tasks.js";
 import { createBt } from "../host/bt.js";
 import { createTaskPopover } from "./task-popover.js";
-import { inFloat } from "./float-surface.js";
+import { floatOwnsKeys, inFloat } from "./float-surface.js";
 import { createTaskCompleter } from "./task-complete.js";
 import { placeNearAnchor } from "./avoid.js";
 import { neighborLayout } from "../model/neighbors.js";
@@ -12654,8 +12654,15 @@ function buildBoardView(onFail, {
     try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
     setPanelSection(into || null);
   };
+  // Fix R3: a panel row over the Add panel itself (or anywhere its ghost is hidden) is not over the board: no drop.
+  const panelDragAway = (event) => Boolean(fromPanel(event))
+    && Boolean(event.target?.closest?.(".pxd-panel") || (panelGhost && panelGhost.zone?.() !== "board"));
   const onDragAccept = (event) => {
     trackPanelDrag(event);
+    if (panelDragAway(event)) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+      return;
+    }
     const editor = event.target?.closest?.(".pxd-item__editor");
     if (editor) {
       if (!dragHasImages(event.dataTransfer)) return;
@@ -12685,8 +12692,11 @@ function buildBoardView(onFail, {
     }
     event.preventDefault();
     event.stopPropagation();
-    // E6: a row from the Add panel lands under its grab point; its ghost settles into the new card.
+    // E6: a row from the Add panel lands under its grab point; its ghost settles into the new card. Released where the
+    // ghost is hidden (over the panel), it cancels: no card.
     const paneDrag = fromPanel(event);
+    if (paneDrag) trackPanelDrag(event);
+    if (panelDragAway(event)) { endPanelDrag("cancel"); return; }
     endPanelDrag("drop");
     if (event.target?.closest?.(".pxd-read")) return;
     measure();
@@ -12821,9 +12831,34 @@ function buildBoardView(onFail, {
     // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
     // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
     if (isComposingKey(event)) return;
-    // A Plexus floating surface outside every board (finder, board chooser, Parse PDF) owns every key while focus is
-    // in it, on a button or a row as much as in its field: nothing here runs, so the board behind it does not change.
-    if (inFloat(event.target, doc.activeElement) && !root.contains?.(event.target)) return;
+    // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
+    // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
+    // runs, so the board behind it does not change.
+    if (floatOwnsKeys(root, event.target, doc.activeElement)) return;
+    // Fix R3: an arrow label edited in place (E4) and the crumb's name field (N5) own their keys before any step of the
+    // board's Escape ladder below (a focused child, a live reader, a popover): their own handlers commit or cancel.
+    // Delete or Backspace in an empty label still deletes the arrow.
+    if (event.target?.closest?.(".pxd-label--editing") || doc.activeElement?.closest?.(".pxd-label--editing")) {
+      const editingLabel = whyLabelField(event.target, doc.activeElement);
+      if (emptyLabelShouldDeleteEdge({
+        key: event.key,
+        meta: event.metaKey,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+        edgeSelected: Boolean(selection.edge),
+        inLabel: Boolean(editingLabel),
+        empty: String(editingLabel?.textContent ?? "").trim() === "",
+      })) {
+        event.preventDefault();
+        event.stopPropagation();
+        whyPop?.close();
+        whyPop = null;
+        ctl.deleteSelection(false);
+      }
+      return;
+    }
+    if (event.target?.closest?.(".pxd-crumb__field")) return;
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
@@ -13023,10 +13058,6 @@ function buildBoardView(onFail, {
       ctl.deleteSelection(false);
       return;
     }
-    // E4: an arrow label being edited in place owns every other key (its own window handler commits or cancels).
-    if (event.target?.closest?.(".pxd-label--editing") || doc.activeElement?.closest?.(".pxd-label--editing")) return;
-    // N5: the crumb's name field owns its keys too: its Escape cancels the rename and does not also end a card edit.
-    if (event.target?.closest?.(".pxd-crumb__field")) return;
     if ((event.key === "p" || event.key === "P") && !event.metaKey && !event.ctrlKey && !event.altKey && root.querySelector?.(".pxd-region-layer")) return;
     if (inputFocused) {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
@@ -13232,6 +13263,9 @@ function buildBoardView(onFail, {
   const onKeyUp = (event) => {
     if (isAtlasOpen?.() === true) return;
     if (isComposingKey(event)) return;
+    // No floating-surface guard here: everything below only releases what a board keydown started (a Space hold, a
+    // nudge, a kept type-ahead key, a swallowed Enter or Tab). A key pressed on the board and released in a surface
+    // must still end its hold, or the board stays in hand mode.
     if (typeAhead.takeUp(event)) return;
     if (swallowEnterUp && event.key === "Enter") {
       swallowEnterUp = false;

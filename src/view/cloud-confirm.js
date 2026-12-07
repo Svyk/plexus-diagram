@@ -2,6 +2,7 @@
 // The window listener exists only while the sheet is open.
 
 import { cloudSheetModel } from "../host/cloud-parse.js";
+import { markFloat } from "./float-surface.js";
 
 function focusables(root) {
   const nodes = root.querySelectorAll?.("button, [href], input, select, textarea") || [];
@@ -40,7 +41,7 @@ export function openCloudConfirm({
   const sheet = doc.createElement("div");
   sheet.className = "pxd-cloud-confirm pxd-chrome";
   sheet.setAttribute("role", "dialog");
-  sheet.setAttribute("aria-modal", "true");
+  markFloat(sheet, { modal: true });
   sheet.setAttribute("aria-label", `Send this PDF to ${initial.title}`);
   const stop = (event) => event.stopPropagation?.();
   sheet.addEventListener("pointerdown", stop);

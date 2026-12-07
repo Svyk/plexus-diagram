@@ -77,7 +77,7 @@ test("leaving keys: to a board only x, y and the follow-origin keys change; to a
   assert.deepEqual(plexusForPage({ x: 1, y: 2 }), { plexus: null, changed: true });
   assert.deepEqual(plexusForPage({ v: 2 }), { plexus: { v: 2 }, changed: false });
   assert.deepEqual(plexusForPage(null), { plexus: null, changed: false });
-  for (const k of ["x", "y", "w", "h", "color", "collapsed", "pinned", "kids", "look", "fontSize", "textColor", "align", "fill", "border", "landmark", "glyph", "size"]) assert.ok(CARD_KEYS.includes(k), k);
+  for (const k of ["x", "y", "w", "h", "color", "collapsed", "pinned", "kids", "look", "fontSize", "textColor", "align", "fill", "border", "landmark", "glyph", "size", "fixedH"]) assert.ok(CARD_KEYS.includes(k), k);
 });
 
 test("insertOrderOf puts a new child before the Connections, snapshots, regions or trails container", () => {

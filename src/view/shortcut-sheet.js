@@ -1,4 +1,5 @@
 import { SHEET_KEYS, SHORTCUTS } from "./shortcuts.js";
+import { markFloat } from "./float-surface.js";
 
 function focusEl(el) {
   if (!el || typeof el.focus !== "function" || el.isConnected === false) return;
@@ -19,7 +20,7 @@ export function createShortcutSheet({ doc = globalThis.document, root, shortcuts
     sheet = doc.createElement("div");
     sheet.className = "pxd-sheet pxd-chrome";
     sheet.setAttribute("role", "dialog");
-    sheet.setAttribute("aria-modal", "true");
+    markFloat(sheet, { modal: true });
     sheet.setAttribute("aria-label", "Shortcuts");
     const head = doc.createElement("div");
     head.className = "pxd-sheet__head";
@@ -69,7 +70,8 @@ export function createShortcutSheet({ doc = globalThis.document, root, shortcuts
     sheet.addEventListener("pointerdown", (event) => event.stopPropagation());
     sheet.addEventListener("keydown", (event) => {
       event.stopPropagation();
-      if (event.key !== "Escape") return;
+      // A modal surface: the board leaves its keys, so ? (which opened it) closes it here too.
+      if (event.key !== "Escape" && event.key !== "?") return;
       event.preventDefault();
       const back = opener;
       close();

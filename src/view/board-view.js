@@ -69,6 +69,7 @@ import {
   alignRects,
   center,
   distributeRects,
+  fitDensest,
   fitViewport,
   gridBackground,
   invZoom,
@@ -4219,10 +4220,17 @@ function buildBoardView(onFail, {
     settleLive = false;
     try { stop?.(); } catch { /* gone */ }
   };
+  // N3: the "busiest area" note is up; the next viewport change after the fit that showed it takes it down.
+  let busyShown = false;
   const setViewport = (next) => {
     if (!next) return;
     if (stepOn()) cancelSettleParts();
     vp = { x: next.x, y: next.y, zoom: next.zoom };
+    // N3: the "busiest area" note goes with the next camera move after the fit that showed it.
+    if (busyShown) {
+      busyShown = false;
+      chrome.busyArea?.setVisible?.(false);
+    }
     try { sharedBgBudget().noteCamera(); } catch { /* budget */ }
     if (hoverUid) hideHover();
     markViewport();
@@ -4302,7 +4310,23 @@ function buildBoardView(onFail, {
     if (!size.width || !size.height) measure();
     animateViewport(fitViewport(bounds, size, { padding: 64, maxZoom: opts.maxZoom ?? 1.5, insets: fitInsets(bounds) }));
   };
-  const fitAll = () => fitTo(boundsOf([...rects().values()]));
+  // N3: a board too big to fit even at the minimum zoom fits its densest group instead (fitDensest), and a note
+  // near Back to content says so, with a Fit all that shows everything at the minimum zoom (fitEverything).
+  const fitEverything = () => fitTo(boundsOf([...rects().values()]));
+  const fitAll = () => {
+    if (!size.width || !size.height) measure();
+    const list = [...rects().values()];
+    const view = size.width ? visibleWorldRect(vp, size, 0) : null;
+    const prefer = view ? { x: view.x + view.w / 2, y: view.y + view.h / 2 } : null;
+    const fit = fitDensest(list, size, { padding: 64, maxZoom: 1.5, insets: fitInsets(boundsOf(list)), prefer });
+    if (!fit.partial) {
+      fitEverything();
+      return;
+    }
+    fitTo(fit.bounds);
+    busyShown = true;
+    chrome.busyArea?.setVisible?.(true);
+  };
   const fitSelection = (uids) => {
     for (const uid of uids || []) itemsR.ensureShell?.(uid);
     const r = rects();
@@ -8227,6 +8251,7 @@ function buildBoardView(onFail, {
       refreshPicture: () => { void savePicture({ turnOn: false }); },
       openMore: ({ x, y } = {}) => { openMenuAt("board-menu", null, { x: x ?? 0, y: y ?? 0 }, viewCenterWorld()); },
       backToContent: () => fitAll(),
+      fitEverything: () => { busyShown = false; chrome.busyArea?.setVisible?.(false); fitEverything(); },
       setBackground: (patch) => {
         Promise.resolve(session.setBoardBackground?.(patch)).then((ok) => { if (ok === false && !disposed) toast("This board can't store a background"); }).catch(() => {});
       },

@@ -817,6 +817,26 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     isVisible: () => backEl.style.display !== "none",
   };
 
+  // N3: after Fit all on a board too big to fit, "Showing the busiest area" with a Fit all that shows everything at
+  // the minimum zoom. Built on first use; the next camera move takes it down (board-view).
+  let busyEl = null;
+  const busyArea = {
+    setVisible(visible) {
+      if (!visible && !busyEl) return;
+      if (!busyEl) {
+        busyEl = el("div", "pxd-busyarea pxd-chrome", root);
+        busyEl.setAttribute("role", "status");
+        el("span", "pxd-busyarea__text", busyEl, "Showing the busiest area");
+        button(busyEl, "pxd-busyarea__all", "Fit all", "Show every card, at the smallest zoom", () => on.fitEverything?.());
+        for (const type of ["pointerdown", "pointerup", "wheel", "keydown", "keyup", "contextmenu", "dblclick"]) listen(busyEl, type, (event) => event.stopPropagation());
+      }
+      busyEl.classList.toggle("pxd-busyarea--on", Boolean(visible));
+      busyEl.setAttribute("aria-hidden", visible ? "false" : "true");
+    },
+    isVisible: () => Boolean(busyEl?.classList.contains("pxd-busyarea--on")),
+    el: () => busyEl,
+  };
+
   // ---------------------------------------------------------------- context bar
   const ctx = el("div", "pxd-ctx pxd-chrome", root);
   ctx.style.display = "none";
@@ -1440,7 +1460,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     for (const node of [toolbar, railEl, palette, popEl, backEl, ctx, toast, search, minimap]) node.remove();
   };
 
-  return { toolbar: toolbarApi, ctx: ctxApi, toast: toastApi, search: searchApi, minimap: minimapApi, popover, changelog: { isOpen: () => Boolean(logEl), close: closeLog }, backToContent, badge, sync, dispose };
+  return { toolbar: toolbarApi, ctx: ctxApi, toast: toastApi, search: searchApi, minimap: minimapApi, popover, changelog: { isOpen: () => Boolean(logEl), close: closeLog }, backToContent, busyArea, badge, sync, dispose };
 }
 
 export { LINK_MODES, CTX_GAP, CTX_EDGE_CLEARANCE, CTX_PORT_CLEAR };

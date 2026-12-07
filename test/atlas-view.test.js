@@ -431,6 +431,50 @@ test("a key typed in a text field outside the Atlas is left alone", () => {
   } finally { t.restore(); }
 });
 
+test("E3b: a key whose target is in a Roam popover outside the Atlas is left alone; the body and the Atlas still close", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    for (const cls of ["bp3-popover", "bp3-overlay", "bp3-portal"]) {
+      const pop = t.doc.createElement("div");
+      pop.className = cls;
+      const inner = t.doc.createElement("div");
+      inner.className = "DayPicker-wrapper";
+      pop.append(inner);
+      t.doc.body.append(pop);
+      const ev = t.key("Escape", {}, inner);
+      assert.equal(ev.defaultPrevented, false, cls);
+      assert.equal(ev.propagationStopped, false, cls);
+      t.key("ArrowRight", {}, inner);
+      assert.equal(t.view.stats().focusId, null, `${cls}: no Atlas key runs`);
+    }
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 0);
+    t.key("Escape");
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 1, "Esc on the body closes");
+    t.view.show({});
+    t.key("Escape", {}, t.canvas);
+    assert.equal(t.log.filter((l) => l[0] === "close").length, 2, "Esc inside the Atlas closes");
+  } finally { t.restore(); }
+});
+
+test("E3a: a press on the canvas reaches the document as mousedown, so Roam's open popovers close", () => {
+  const t = setup();
+  try {
+    t.view.show({});
+    const seen = [];
+    t.doc.addEventListener("mousedown", (ev) => seen.push(ev.target));
+    const down = t.fire(t.canvas, "pointerdown", { clientX: 600, clientY: 400 });
+    assert.equal(down.defaultPrevented, false, "a cancelled pointerdown would drop the mousedown in Chrome");
+    const md = t.fire(t.canvas, "mousedown", { clientX: 600, clientY: 400 });
+    assert.deepEqual(seen, [t.canvas]);
+    assert.equal(md.defaultPrevented, true, "no focus move or text selection from the press");
+    t.fire(t.win, "pointerup", { clientX: 600, clientY: 400 });
+    const btn = t.root.querySelector("button");
+    t.fire(btn, "mousedown", {});
+    assert.equal(seen.at(-1), btn, "toolbar presses reach the document too");
+  } finally { t.restore(); }
+});
+
 test("typing searches: matches dim the rest, the count reads N of M, Enter opens the first match, Esc clears then closes", () => {
   const list = [entry("a", { title: "Golf swing" }), entry("b", { title: "Reading list", orderPath: [1] }), entry("c", { title: "Golf courses", orderPath: [2] })];
   const t = setup({ list });

@@ -337,3 +337,26 @@ test("D1: the user's Back off the Atlas on the same hash does not run onNavigate
     assert.equal(navigations, 1);
   } finally { t.restore(); }
 });
+
+test("E3c: Enabled off removes the entry and closes an open Atlas through the route; Enabled on brings the entry back", () => {
+  const t = setup();
+  try {
+    t.shell.reconcile();
+    t.shell.open();
+    assert.equal(t.shell.isOpen(), true);
+    assert.ok(t.doc.querySelector(`.${NAV_CLASS}`));
+    t.shell.deactivate();
+    assert.equal(t.doc.querySelector(`.${NAV_CLASS}`), null, "the entry goes at once");
+    assert.equal(t.shell.isOpen(), false);
+    assert.equal(t.history.backs, 1, "closed through the route");
+    assert.equal(t.history.state, null, "history.state is not ours");
+    t.shell.deactivate();
+    assert.equal(t.history.backs, 1, "a closed Atlas is not closed twice");
+    t.shell.reconcile();
+    assert.ok(t.doc.querySelector(`.${NAV_CLASS}`), "the entry is back");
+    const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
+    const handler = src.slice(src.indexOf("lifecycle.add(onSettingsChange("));
+    assert.match(handler, /if \(!active\(\)\) \{\n\s*atlasShell\?\.deactivate\(\);\n[^\n]*unmount\(rec\);\n\s*return;/);
+    assert.match(handler.slice(0, handler.indexOf("}));")), /\n\s*reconcile\(\);\n/, "turning back on reaches reconcile()");
+  } finally { t.restore(); }
+});

@@ -329,6 +329,12 @@ export function createAtlasShell({
     else open(opts);
   }
 
+  // The extension turned off: the entry goes now and an open Atlas closes through the route.
+  function deactivate() {
+    close();
+    tab.remove();
+  }
+
   return {
     tab,
     route,
@@ -343,6 +349,7 @@ export function createAtlasShell({
     open,
     close,
     toggle,
+    deactivate,
     isOpen: () => Boolean(view?.isOpen?.()),
     load: () => route.load(),
     // Step 3 and step 10: true when the feature's onNavigate() should be skipped.

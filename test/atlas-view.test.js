@@ -1443,6 +1443,7 @@ test("R1: search in a level draws matching stacks and chips undimmed and a match
     assert.ok(t.view.nodeScreenRect("stack:Work/Alpha") && t.view.nodeScreenRect("stack:Work/Beta") && t.view.nodeScreenRect("chip:Work/Alphabet"));
     // The stub's save/restore keep no state: track globalAlpha here, and record it with each text drawn.
     const ctx = t.canvas.__ctx;
+    ctx.globalAlpha = 1;
     const saved = [];
     ctx.save = () => saved.push(ctx.globalAlpha);
     ctx.restore = () => { if (saved.length) ctx.globalAlpha = saved.pop(); };

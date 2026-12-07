@@ -39,7 +39,7 @@ function boardNative(dom, parent, uid) {
   return { input, native };
 }
 
-async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted = false } = {}) {
+async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted = false, enhanced = [BOARD], ancestors = {} } = {}) {
   const dom = createDomStub();
   const restoreDom = dom.install();
   dom.document.head = dom.document.createElement("head");
@@ -72,7 +72,15 @@ async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted
     lifecycle,
     host: {
       graph: "Svy",
-      api: { data: { pull: (pattern, ref) => (ref?.[1] === BOARD && pattern === "[:block/props]" ? { ":block/props": { ":plexus": { ":v": 2 } } } : null) } },
+      api: {
+        data: {
+          pull: (pattern, ref) => {
+            if (pattern === "[:block/props]") return enhanced.includes(ref?.[1]) ? { ":block/props": { ":plexus": { ":v": 2 } } } : null;
+            if (pattern.includes(":block/parents")) return ancestors[ref?.[1]] ?? null;
+            return null;
+          },
+        },
+      },
       blockString: (uid) => text.get(uid) ?? null,
       getFile: async () => null,
       generateUid: () => "regNEW01",
@@ -209,5 +217,31 @@ test("PDF pin, Boards, a board: opens that board on its zoomed route with the on
     assert.deepEqual(t.calls.openBlock, [BOARD]);
     assert.deepEqual(t.calls.openPage, []);
     assert.equal(t.atlas().takeForcedFullscreen(BOARD), true);
+  } finally { await t.dispose(); }
+});
+
+test("R6: a card on an inline board that opens a board nested in another root board lands on that root's zoomed route", async () => {
+  const ROOT = "rootRRR01";
+  const NEST = "nestCCC01";
+  const ancestors = {
+    [NEST]: {
+      ":block/uid": NEST,
+      ":block/string": "{{[[diagram]]:Nest}}",
+      ":block/parents": [
+        { ":block/uid": "pageOTHER2", ":block/string": "" },
+        { ":block/uid": ROOT, ":block/string": "{{[[diagram]]:Root}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/parents": [{ ":db/id": 1 }] },
+      ],
+    },
+  };
+  const strings = { [ROOT]: "{{[[diagram]]:Root}}", [NEST]: "{{[[diagram]]:Nest}}" };
+  const t = await setup({ mounted: true, hash: "#/app/Svy/page/pageLAB99", strings, enhanced: [BOARD, ROOT, NEST], ancestors });
+  try {
+    const inline = t.views[0];
+    assert.equal(inline.args.fullscreen, false, "the board is inline on its page");
+    inline.args.onOpenBoard(NEST);
+    await t.settle();
+    assert.deepEqual(t.calls.openBlock, [ROOT], "the nested board's own root is zoomed, not the inline board");
+    assert.equal(t.atlas().takeForcedFullscreen(ROOT), true);
+    assert.deepEqual(inline.full, [], "the inline board is left as it is");
   } finally { await t.dispose(); }
 });

@@ -1882,7 +1882,7 @@ export async function installPlexusDiagram({
         // Levels section 10: a primary inline board opens the child on its own zoomed route, full screen.
         if (inlinePrimary(owner.rec)) {
           if (!readEnhanced(host.api, child) && autoKind(child) !== "virtual") openDiagram(child);
-          else enterOnZoomed(owner.rec.uid, trail, opts?.focus || null);
+          else enterOnZoomed(trail[0]?.uid || owner.rec.uid, trail, opts?.focus || null);
           return;
         }
         if (opts?.focus) enterNested(owner.rec, trail, opts.focus);

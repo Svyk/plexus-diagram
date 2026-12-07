@@ -52,14 +52,14 @@ Boards enhanced with 0.6 upgrade to the 1.0 format once, the first time they are
 
 ## All diagrams (the Atlas)
 
-**Plexus Diagrams** in Roam's left sidebar, under All Pages, opens a map of every diagram in the graph over the main area. Roam's top bar and both sidebars stay usable. Every board's toolbar has an **All diagrams** button as its first control, and **Plexus: All diagrams** is in the command palette, so it can take a hotkey.
+**Plexus Diagrams** in Roam's left sidebar, under All Pages, opens a map of every diagram in the graph over the main area. A **Plexus Diagrams** button at the end of the left-hand group of Roam's top bar opens it too, and shows pressed while the map is open, so it is one click away with the left sidebar collapsed. Roam's top bar and both sidebars stay usable. Every board's toolbar has an **All diagrams** button as its first control, and **Plexus: All diagrams** is in the command palette, so it can take a hotkey.
 
 - Each diagram is a tile with a small drawing of its cards, sections and arrows. Tiles sit under their page; daily pages group by year and month, and namespaced pages by namespace. Boards inside a board sit inside its tile. **Recent** lists the boards you opened last.
 - Click a tile to open that board full screen. The tile grows into the board, and Back brings the map back with that tile focused. Cmd/Ctrl-click or Shift-click opens it in the right sidebar; Alt-click goes to its block in the page.
 - Type to search titles, pages and dates (`dec 2026`). Arrows move between tiles, Enter opens, Esc clears the search and then closes the map.
 - Drag a tile onto another board to move it in, onto a page to move it there, or onto empty space inside its board to move it out. One Undo is offered for 10 seconds. Diagrams that still have Roam's own shapes cannot take a board until they are converted.
 - **New diagram** adds an Untitled board at the end of today's daily page and opens it.
-- Opening the map reads the graph and writes nothing. It is built in memory once per session, after the first board on the page has loaded; nothing is stored on the device. Settings, **Plexus Diagrams in the left sidebar**, removes the entry.
+- Opening the map reads the graph and writes nothing. It is built in memory once per session, after the first board on the page has loaded; nothing is stored on the device. Settings, **Plexus Diagrams in the left sidebar**, removes the entry, and **Plexus Diagrams button in the top bar** removes the button; either, both or neither can be on.
 
 **Plexus: Convert all Roam diagrams to Plexus boards** (Commands sheet) converts every diagram that is not a Plexus board yet. It first shows how many diagrams it found (with shapes, empty), how many writes it will make and how long that takes, and what it skips (diagrams you restored to Roam's view on purpose). It then converts one diagram at a time, about 600 writes a minute so Roam's sync keeps up, and **Stop** finishes the one in hand and leaves the rest. Roam's own diagram data is not touched: **Plexus: Restore native diagram** still works on each board.
 
@@ -558,6 +558,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Board | Every diagram is a Plexus board | On by default. On: every `{{[[diagram]]}}` opens as a Plexus board, and a diagram with native shapes gets an Open as Plexus board button. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus. |
 | Board | Fullscreen on zoom | Open a diagram full screen when you zoom into its block. Esc leaves it. |
 | Board | Plexus Diagrams in the left sidebar | On by default. Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; Plexus: All diagrams does too. |
+| Board | Plexus Diagrams button in the top bar | On by default. Show a Plexus Diagrams button at the end of the left-hand group of Roam's top bar. It opens the map of every diagram, like the left sidebar entry; either, both or neither can be on. |
 | Board | Mouse wheel | Pan or zoom. Pinch still zooms. |
 | Board | Drag on empty canvas | Pan moves the board when you drag empty space. Shift-drag draws a selection box. Select draws the box on every empty drag. |
 | Board | Show minimap | Show the small map of the whole board. |

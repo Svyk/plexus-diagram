@@ -1,4 +1,5 @@
-// Atlas scenarios (docs/spec-plexus-atlas.md section 2): open from the sidebar entry (click to first paint, long tasks,
+// Atlas scenarios (docs/spec-plexus-atlas.md section 2): open from an entry (the top bar button when it is on screen,
+// else the left sidebar entry; click to first paint, long tasks,
 // Roam reads before the paint), pan and zoom frame times, a search keystroke, and opening a board from a tile then Back.
 // The Atlas only reads; the last scenario navigates (Roam openBlock) and comes back. Budgets: perf-budgets.json "atlas",
 // checked on the measured numbers (a number that could not be measured fails its budget).
@@ -57,19 +58,22 @@ function budget(measured) {
   }
 }
 
-// The entry's centre, read until two reads 150 ms apart agree (other extensions add sidebar entries after a reload and
-// the entry moves), with what is under that point.
-const entryJs = `JSON.stringify((() => { const n = document.querySelector(".pxd-nav-diagrams"); if (!n) return null;
+// An entry's centre, read until two reads 150 ms apart agree (other extensions add sidebar entries and top bar buttons
+// after a reload and the entry moves), with what is under that point.
+const NAV = ".pxd-nav-diagrams";
+const TOPBAR = ".pxd-topbar-diagrams";
+const entryJsFor = (sel) => `JSON.stringify((() => { const n = document.querySelector(${J(sel)}); if (!n) return null;
   const r = n.getBoundingClientRect(); const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
   const el = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight ? document.elementFromPoint(x, y) : null;
   const name = (e) => e ? e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + "." + String(e.className && e.className.baseVal != null ? e.className.baseVal : e.className || "").trim().split(/\\s+/).slice(0, 3).join(".") : null;
   return { x, y, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], hit: name(el), onEntry: !!el && (el === n || n.contains(el)), connected: n.isConnected }; })())`;
+const entryJs = entryJsFor(NAV);
 
-async function stableEntry(ctx) {
-  let a = await ctx.c.evJson(entryJs);
+async function stableEntry(ctx, js = entryJs) {
+  let a = await ctx.c.evJson(js);
   for (let i = 0; i < 10 && a; i++) {
     await sleep(150);
-    const b = await ctx.c.evJson(entryJs);
+    const b = await ctx.c.evJson(js);
     if (!b) return null;
     if (b.x === a.x && b.y === a.y) return b;
     ctx.log(`atlas entry moved ${J(a.rect)} -> ${J(b.rect)}`);
@@ -78,7 +82,7 @@ async function stableEntry(ctx) {
   return a;
 }
 
-// Click the sidebar entry; a rAF watcher (armed in the same evaluate, before the click) records the first frame with
+// Click the top bar button when it is on screen and not covered, else the sidebar entry; a rAF watcher (armed in the same evaluate, before the click) records the first frame with
 // the Atlas canvas painted. Reads are sampled before the click and inside that first frame.
 // The entry lives in Roam's left sidebar. With the sidebar collapsed it sits off screen (left about -232 px) and a click
 // at its centre lands on nothing: that is why the Atlas never opened in the runner. Open the sidebar once through
@@ -112,14 +116,21 @@ async function openFromEntry(ctx, { prewarm = true } = {}) {
     await c.ev(`(() => { const s = ${SHELL}; if (s) s.prewarm(); return 1; })()`);
     await ctx.probe.quiet({ gap: 1500, max: 20000 });
   }
-  await revealEntry(ctx);
-  const before = await stableEntry(ctx);
-  if (!before) throw new Error("no Plexus Diagrams entry in the left sidebar (setting off, or the sidebar is closed)");
-  if (!before.onEntry) throw new Error(`the Plexus Diagrams entry is covered at its centre: ${J(before)}`);
+  // The top bar button needs no sidebar; the sidebar entry may need the left sidebar opened first.
+  let entry = "topbar";
+  let before = await stableEntry(ctx, entryJsFor(TOPBAR));
+  if (offScreen(before) || !before.onEntry) {
+    if (before) ctx.log(`atlas top bar button not usable ${J(before)}: using the sidebar entry`);
+    entry = "sidebar";
+    await revealEntry(ctx);
+    before = await stableEntry(ctx);
+    if (!before) throw new Error("no Plexus Diagrams button in the top bar and no entry in the left sidebar (settings off, or the sidebar is closed)");
+    if (!before.onEntry) throw new Error(`the Plexus Diagrams entry is covered at its centre: ${J(before)}`);
+  }
   await bgMark(ctx);
   await ctx.probe.arm({ content: false });
   await c.ev(`(() => { const W = window.__pxdAtlasW = { t0: null, paint: null, target: null, reads0: ${readsJs}, readsAtPaint: null };
-    const down = (ev) => { W.t0 = performance.now(); W.target = ev.target && ev.target.closest ? (ev.target.closest(".pxd-nav-diagrams") ? "entry" : ev.target.tagName) : null;
+    const down = (ev) => { W.t0 = performance.now(); W.target = ev.target && ev.target.closest ? (ev.target.closest(${J(TOPBAR)}) ? "topbar" : ev.target.closest(${J(NAV)}) ? "entry" : ev.target.tagName) : null;
       document.removeEventListener("pointerdown", down, true);
       const tick = () => { const s = ${SHELL}; if (s && s.isOpen()) { W.paint = Math.round((performance.now() - W.t0) * 10) / 10; W.readsAtPaint = ${readsJs}; return; }
         if (performance.now() - W.t0 < 5000) requestAnimationFrame(tick); };
@@ -133,18 +144,18 @@ async function openFromEntry(ctx, { prewarm = true } = {}) {
     if (w.paint != null) break;
     await sleep(50);
   }
-  const after = await c.evJson(entryJs);
+  const after = await c.evJson(entry === "topbar" ? entryJsFor(TOPBAR) : entryJs);
   const st = await atlasState(ctx);
   if (!w || w.paint == null || !st.open) {
     await c.ev(`(() => { const W = window.__pxdAtlasW; if (W && W.down) document.removeEventListener("pointerdown", W.down, true); return 1; })()`);
     throw new Error(`the Atlas did not open from the entry: before ${J(before)} after ${J(after)} watcher ${J(w)} state ${J(st)}`);
   }
-  ctx.log(`atlas open: entry ${J(before.rect)} hit ${before.hit} paint ${w.paint} ms`);
+  ctx.log(`atlas open: ${entry} ${J(before.rect)} hit ${before.hit} paint ${w.paint} ms`);
   await ctx.probe.quiet({ gap: 1000, max: 15000 });
   const summary = await ctx.probe.take();
   const show = await c.evJson(`JSON.stringify((${API}.perf && ${API}.perf.atlas) || null)`);
   const readsBeforePaint = w.reads0 != null && w.readsAtPaint != null ? w.readsAtPaint - w.reads0 : null;
-  return { summary, w, show, readsBeforePaint };
+  return { summary, w, show, readsBeforePaint, entry };
 }
 
 async function openPrewarmed(ctx) {
@@ -152,7 +163,7 @@ async function openPrewarmed(ctx) {
   await closeAtlas(ctx);
   const bg = await bgTake(ctx);
   const measured = { openPrewarmedScriptMs: r.show?.ms ?? null, openReadsBeforePaint: r.readsBeforePaint, openTaskMs: r.summary?.long?.worst ?? 0 };
-  return { summary: r.summary, extra: { clickToPaint: r.w.paint, showMs: r.show?.ms ?? null, drawMs: r.show?.drawMs ?? null, nodes: r.show?.nodes ?? null, readsBeforePaint: r.readsBeforePaint, bg, budget: budget(measured) } };
+  return { summary: r.summary, extra: { entry: r.entry, clickToPaint: r.w.paint, showMs: r.show?.ms ?? null, drawMs: r.show?.drawMs ?? null, nodes: r.show?.nodes ?? null, readsBeforePaint: r.readsBeforePaint, bg, budget: budget(measured) } };
 }
 
 async function openCold(ctx) {
@@ -165,7 +176,7 @@ async function openCold(ctx) {
   const bg = await bgTake(ctx);
   const key = r.show?.cold ? "openColdScriptMs" : "openPrewarmedScriptMs";
   const measured = { [key]: r.show?.ms ?? null, openReadsBeforePaint: r.readsBeforePaint, openTaskMs: r.summary?.long?.worst ?? 0 };
-  return { summary: r.summary, extra: { alreadyBuilt: built, clickToPaint: r.w.paint, showMs: r.show?.ms ?? null, cold: r.show?.cold ?? null, readsBeforePaint: r.readsBeforePaint, bg, budget: budget(measured) } };
+  return { summary: r.summary, extra: { entry: r.entry, alreadyBuilt: built, clickToPaint: r.w.paint, showMs: r.show?.ms ?? null, cold: r.show?.cold ?? null, readsBeforePaint: r.readsBeforePaint, bg, budget: budget(measured) } };
 }
 
 async function canvasBox(ctx) {
@@ -181,7 +192,7 @@ const drawTakeJs = `JSON.stringify((() => { const S = window.__pxdAtlasDraw; if 
   return { n: ms.length, p95: q(0.95), max: ms.length ? ms[ms.length - 1] : null, draws: st.draws - S.draws0, layouts: st.layouts - S.layouts0, reads: S.reads0 != null ? ${readsJs} - S.reads0 : null }; })())`;
 
 async function panZoom(ctx) {
-  await openFromEntry(ctx, { prewarm: true });
+  const { entry: via } = await openFromEntry(ctx, { prewarm: true });
   const p = await canvasBox(ctx);
   if (!p) { await closeAtlas(ctx); throw new Error("the Atlas canvas is not on screen"); }
   await ctx.probe.arm({ content: false });
@@ -198,7 +209,7 @@ async function panZoom(ctx) {
   const bg = await bgTake(ctx);
   if (!draw || !draw.n) throw new Error(`the Atlas drew nothing while panning: ${J(draw)}`);
   const measured = { panFrameScriptMs: draw.p95, panLayoutReads: draw.layouts, panRoamReads: draw.reads };
-  return { summary, extra: { fp95: summary.frames?.p95 ?? null, fmax: summary.frames?.max ?? null, over50: summary.frames?.over50 ?? 0, drawP95: draw.p95, drawMax: draw.max, draws: draw.n, bg, budget: budget(measured) } };
+  return { summary, extra: { entry: via, fp95: summary.frames?.p95 ?? null, fmax: summary.frames?.max ?? null, over50: summary.frames?.over50 ?? 0, drawP95: draw.p95, drawMax: draw.max, draws: draw.n, bg, budget: budget(measured) } };
 }
 
 // Script time of the search per keystroke: the input event from the window capture phase to a listener on the field
@@ -210,7 +221,7 @@ const keyTakeJs = `JSON.stringify((() => { const K = window.__pxdAtlasKeys; if (
   const ms = K.ms.slice().sort((a, b) => a - b); return { n: ms.length, p95: ms.length ? ms[Math.min(ms.length - 1, Math.floor(0.95 * ms.length))] : null, max: ms.length ? ms[ms.length - 1] : null }; })())`;
 
 async function search(ctx) {
-  await openFromEntry(ctx, { prewarm: true });
+  const { entry: via } = await openFromEntry(ctx, { prewarm: true });
   await ctx.probe.arm({ content: false });
   await bgMark(ctx);
   const focusJs = `!!(document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("pxd-atlas__search"))`;
@@ -236,7 +247,7 @@ async function search(ctx) {
   await closeAtlas(ctx);
   const bg = await bgTake(ctx);
   if (!keys || keys.n < 3) throw new Error(`the search field did not get the three keys: ${J(keys)}`);
-  return { summary, extra: { keyP95: keys.p95, keyMax: keys.max, keys: keys.n, focusBy, count, bg, budget: budget({ searchKeyMs: keys.p95 }) } };
+  return { summary, extra: { entry: via, keyP95: keys.p95, keyMax: keys.max, keys: keys.n, focusBy, count, bg, budget: budget({ searchKeyMs: keys.p95 }) } };
 }
 
 // The first Plexus board whose tile is on the canvas (page coordinates), or null.
@@ -251,7 +262,7 @@ const onScreenTileJs = (only) => `JSON.stringify((() => { const s = ${SHELL}; co
   return null; })())`;
 
 async function openBoardAndBack(ctx) {
-  await openFromEntry(ctx, { prewarm: true });
+  const { entry: via } = await openFromEntry(ctx, { prewarm: true });
   const { c } = ctx;
   let target = await c.evJson(onScreenTileJs(null));
   if (!target) {
@@ -288,7 +299,7 @@ async function openBoardAndBack(ctx) {
   const bg = await bgTake(ctx);
   if (hiddenAt == null) throw new Error(`the board did not open from its tile: ${J(landed)}`);
   if (backAt == null) throw new Error(`Back did not show the Atlas again: ${J(end)}`);
-  return { summary: open, extra: { board: target.uid, coverMs: hiddenAt, backShowsAtlasMs: backAt, backStalls: back.stalls, bg } };
+  return { summary: open, extra: { entry: via, board: target.uid, coverMs: hiddenAt, backShowsAtlasMs: backAt, backStalls: back.stalls, bg } };
 }
 
 export const scenarios = [

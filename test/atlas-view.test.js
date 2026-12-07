@@ -1566,3 +1566,61 @@ test("R3-B B3: keys in a modal outside the Atlas are left alone; Enter and Space
     assert.deepEqual(logOf(t, "level"), [["level", null, { fromId: null }]], "Esc on a control outside still goes up");
   } finally { t.restore(); }
 });
+
+test("R3-B B4: a drag ends on window blur, pointercancel or a context menu; a secondary release does not drop", async () => {
+  const moves = [];
+  const actions = { canDrop: () => ({ ok: true, label: "Move" }), move: async (uid, target) => { moves.push([uid, target]); return { ok: false, label: "" }; } };
+  const t = setup({ actions });
+  try {
+    t.view.show({});
+    t.zoomTo(1);
+    const a = t.view.tileScreenRect("a");
+    const b = t.view.tileScreenRect("b");
+    const drag = () => {
+      t.fire(t.canvas, "pointerdown", t.at(a));
+      t.fire(t.win, "pointermove", t.at(b));
+    };
+    drag();
+    t.fire(t.win, "blur");
+    t.fire(t.win, "pointerup", t.at(b));
+    drag();
+    t.fire(t.win, "pointercancel", t.at(b));
+    t.fire(t.win, "pointerup", t.at(b));
+    drag();
+    t.fire(t.canvas, "contextmenu", { ...t.at(b), button: 2 });
+    t.fire(t.win, "pointerup", t.at(b));
+    await flush(t);
+    assert.deepEqual(moves, [], "no move after blur, pointercancel or a context menu");
+    assert.equal(t.canvas.style.cursor, "grab");
+    drag();
+    t.fire(t.win, "pointerup", { ...t.at(b), button: 2 });
+    await flush(t);
+    assert.deepEqual(moves, [], "a secondary-button release does not drop");
+    t.fire(t.win, "pointerup", t.at(b));
+    await flush(t);
+    assert.deepEqual(moves, [["a", { type: "board", uid: "b" }]], "the primary release still drops");
+  } finally { t.restore(); }
+});
+
+test("R3-B B4: a drag is dropped when the level changes under it (Back or Forward)", async () => {
+  const moves = [];
+  const actions = { canDrop: () => ({ ok: true, label: "Move" }), move: async (uid, target) => { moves.push([uid, target]); return { ok: false, label: "" }; } };
+  const t = levelSetup({ setup: { actions } });
+  try {
+    t.view.show({ level: "Work" });
+    t.fire(t.canvas, "pointerdown", t.at(t.view.tileScreenRect("wo")));
+    t.fire(t.win, "pointermove", t.at(t.view.nodeScreenRect("stack:Work/Alpha")));
+    t.view.show({ level: "Work/Alpha" });
+    assert.equal(t.view.level(), "Work/Alpha");
+    t.fire(t.win, "pointerup", t.at(t.view.tileScreenRect("w1")));
+    await flush(t);
+    assert.deepEqual(moves, [], "no drop onto the new level");
+    t.fire(t.canvas, "pointerdown", t.at(t.view.tileScreenRect("w1")));
+    t.fire(t.win, "pointermove", { clientX: 600, clientY: 400 });
+    t.view.show({ level: "Work" });
+    t.fire(t.win, "pointerup", t.at(t.view.nodeScreenRect("stack:Work/Beta")));
+    await flush(t);
+    assert.deepEqual(moves, []);
+    assert.equal(t.canvas.style.cursor, "grab");
+  } finally { t.restore(); }
+});

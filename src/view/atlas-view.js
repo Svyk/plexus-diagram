@@ -1077,6 +1077,7 @@ export function createAtlasView({
   // Show `next`: its layout and its camera (restored, or fitted the first time). `up` eases out from the card of
   // the level just left.
   function arrive(next, prev, { up = false } = {}) {
+    cancelGesture();
     entering = null;
     pendingFocus = null;
     level = next;
@@ -1120,6 +1121,7 @@ export function createAtlasView({
   }
   // Open at another level: entering eases into the clicked card first; going up eases out on arrival.
   function switchLevel(next, { fromId = null } = {}) {
+    cancelGesture();
     const prev = level;
     pendingFocus = null;
     const was = entering;
@@ -1326,6 +1328,15 @@ export function createAtlasView({
     invalidate();
     return true;
   };
+  // The way out of any gesture: a drag is cancelled, a press or a pan is dropped. Window blur, pointercancel, a
+  // context menu, a level change and the start of a fade.
+  const cancelGesture = () => {
+    if (cancelDrag() || !gesture) return;
+    gesture = null;
+    autopan = null;
+    setCursor("grab");
+  };
+  const onWinBlur = (ev) => { if (!ev?.target || ev.target === win) cancelGesture(); };
   const doMove = async (uid, target) => {
     if (!actions?.move) return;
     let res;
@@ -1480,6 +1491,7 @@ export function createAtlasView({
   const onPointerUp = (ev) => {
     const g = gesture;
     if (!g || !live()) return;
+    if (ev.button != null && ev.button !== 0) return;
     if (g.kind === "drag") {
       g.p = local(ev);
       updateDrag();
@@ -1543,6 +1555,7 @@ export function createAtlasView({
     if (!live()) return;
     stop(ev);
     ev.preventDefault?.();
+    cancelGesture();
     finishEntry();
     const p = local(ev);
     const w = world(p);
@@ -1821,6 +1834,8 @@ export function createAtlasView({
     listen(closeBtn, "click", () => { if (live()) onClose(); });
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
+    listen(win, "pointercancel", cancelGesture, true);
+    listen(win, "blur", onWinBlur);
     listen(win, "keydown", onKey, true);
     listen(win, "focus", refreshOpen);
     listen(win, "resize", onInsets);
@@ -1979,6 +1994,7 @@ export function createAtlasView({
       if (fade && motionOn()) {
         root.classList.add("pxd-atlas--fading");
         try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
+        cancelGesture();
         cancel(fadeTimer);
         fadeTimer = later(finishHide, FADE_MS);
       } else finishHide();

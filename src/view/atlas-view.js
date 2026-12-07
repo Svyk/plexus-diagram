@@ -572,7 +572,7 @@ export function createAtlasView({
     const d = gesture?.kind === "drag" ? gesture : null;
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors,
-      focusId, markId, hoverId, hoverPart, matches, now, sliding: Boolean(slide),
+      focusId, markId, hoverId, hoverPart, matches, hits, now, sliding: Boolean(slide),
       drag: d ? {
         nodeId: d.nodeId,
         ghost: d.ghost,

@@ -1434,3 +1434,29 @@ test("E1 test 7: stats() reports entering during the enter ease and moving durin
     assert.equal(t.view.stats().moving, false);
   } finally { t.restore(); }
 });
+
+test("R1: search in a level draws matching stacks and chips undimmed and a matching stack's count; the rest dims", () => {
+  const t = setup({ list: LV(), names: namesOf(["Work", "Work/Alpha", "Work/Beta", "Work/Alphabet", "Solo"]), opts: (cb) => ({ onLevel: cb("level") }) });
+  try {
+    t.view.show({ level: "Work" });
+    t.zoomTo(1.5);
+    assert.ok(t.view.nodeScreenRect("stack:Work/Alpha") && t.view.nodeScreenRect("stack:Work/Beta") && t.view.nodeScreenRect("chip:Work/Alphabet"));
+    // The stub's save/restore keep no state: track globalAlpha here, and record it with each text drawn.
+    const ctx = t.canvas.__ctx;
+    const saved = [];
+    ctx.save = () => saved.push(ctx.globalAlpha);
+    ctx.restore = () => { if (saved.length) ctx.globalAlpha = saved.pop(); };
+    const drawn = [];
+    ctx.fillText = (text) => drawn.push([String(text), ctx.globalAlpha]);
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.value = "alpha";
+    t.fire(search, "input");
+    drawn.length = 0;
+    t.stub.flushFrames();
+    const alphaOf = (text) => drawn.find((d) => d[0] === text)?.[1];
+    assert.equal(alphaOf("Alpha"), 1, "a stack with a matching diagram below is not dimmed");
+    assert.equal(alphaOf("Alphabet"), 1, "a chip whose name matches is not dimmed");
+    assert.equal(alphaOf("Beta"), 0.22, "a stack that does not match dims");
+    assert.ok(drawn.some((d) => d[0] === "1"), "the matching stack carries its count");
+  } finally { t.restore(); }
+});

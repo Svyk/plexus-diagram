@@ -64,6 +64,7 @@ const NOT_FLOATING = {
   "view/hit-shield.js": "a transparent pointer shield: never takes focus or keys",
   "view/clipboard-io.js": "a hidden textarea for one copy, removed at once",
   "view/region-open.js": "a hover popover of a region link with no focusable content",
+  "host/roam.js": "Fix F-L3-1: a hidden off-screen block mount, unmounted and removed in the same call (resyncStaleFocus)",
 };
 // Fix R4: menus taken from the body by a board (the links menus) are marked where they are made.
 const BOARD_POPUPS = [["view/board-view.js", "pxd-linksmenu", 2]];

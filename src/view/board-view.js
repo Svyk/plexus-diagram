@@ -11169,8 +11169,8 @@ function buildBoardView(onFail, {
     },
     connectHint: (text, screen) => showConnectHint(text, screen),
     // Fix R4: typed text still waiting for Roam's save lands first, so the undo never meets a write that comes later.
-    undo: () => { ctl.flush?.(); const p = itemsR?.flushPending?.(); return p ? p.then(() => session.undo?.()) : session.undo?.(); },
-    redo: () => { ctl.flush?.(); const p = itemsR?.flushPending?.(); return p ? p.then(() => session.redo?.()) : session.redo?.(); },
+    undo: () => { ctl.flush?.(); const p = itemsR?.flushPending?.(); return Promise.resolve(p ? p.then(() => session.undo?.()) : session.undo?.()).finally(() => itemsR?.refreshShown?.()); },
+    redo: () => { ctl.flush?.(); const p = itemsR?.flushPending?.(); return Promise.resolve(p ? p.then(() => session.redo?.()) : session.redo?.()).finally(() => itemsR?.refreshShown?.()); },
     changeUndo: (after) => changeUndo(after),
     undoSeq: () => session.undoSeq?.(),
     enterEdit: (uid, opts) => enterEdit(uid, opts),

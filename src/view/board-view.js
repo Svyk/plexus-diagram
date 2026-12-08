@@ -767,6 +767,7 @@ export function pdfHighlightButton(doc, onClick, count = 0) {
   btn.type = "button";
   btn.className = "pxd-pdf-highlights pxd-chrome";
   btn.setAttribute("aria-label", PDF_HIGHLIGHTS_LABEL);
+  btn.setAttribute("aria-expanded", "false");
   btn.setAttribute("data-tip", "pdf.highlights");
   if (typeof doc.createElementNS === "function") {
     const svg = doc.createElementNS(SVG_NS, "svg");
@@ -1494,6 +1495,7 @@ function buildBoardView(onFail, {
   let filterCtl = null;
   let filterPill = null;
   let highlightDialog = null;
+  let highlightDialogAnchor = null;
   let presentSet = null;
   let sendPending = null; // uids waiting for a target board picked in the Boards tab
   let menuCtx = null;
@@ -2515,6 +2517,16 @@ function buildBoardView(onFail, {
         } else itemsR.repaintStyles({ highlighter: false });
       }
       if (!disposed) { try { chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.(); } catch { /* chrome */ } }
+    },
+    onHighlightsChange: ({ cardUid, count } = {}) => {
+      if (disposed || !cardUid) return;
+      const n = Number.isFinite(Number(count)) ? Math.max(0, Math.floor(Number(count))) : 0;
+      if (pdfCountCache.get(cardUid) === n) return;
+      pdfCountCache.set(cardUid, n);
+      try { host?.invalidateCoverIndex?.(); } catch { /* cache */ }
+      const have = itemsR.shellOf?.(cardUid)?.querySelector?.(".pxd-pdf-highlights");
+      if (have) setHighlightCount(have, n);
+      try { itemsR.repaintItems?.([cardUid]); } catch { /* paint */ }
     },
     onParsedTitle: (url, title, lines) => {
       if (disposed || typeof url !== "string" || !url || !title) return;
@@ -8514,6 +8526,7 @@ function buildBoardView(onFail, {
       event.preventDefault?.();
       event.stopPropagation?.();
       closeLens();
+      noteOverlayClosed();
     };
     doc.addEventListener("pointerdown", onDown, true);
     doc.addEventListener("keydown", onKey, true);
@@ -10018,7 +10031,7 @@ function buildBoardView(onFail, {
       return;
     }
     if (readOpen && !panelOpen) {
-      readPane?.setCoexistWidth?.(null, { notify: false });
+      if (opening !== "split") readPane?.setCoexistWidth?.(null, { notify: false });
       return;
     }
     const readBox = opening === "split"
@@ -10046,7 +10059,7 @@ function buildBoardView(onFail, {
       }
       if (plan.closePanel && panelOpen) {
         panel.close();
-        readPane?.setCoexistWidth?.(null, { notify: false });
+        if (opening !== "split") readPane?.setCoexistWidth?.(null, { notify: false });
       }
       if (plan.closeRead && readOpen) {
         readPane?.close?.({ notify: true });
@@ -11032,6 +11045,12 @@ function buildBoardView(onFail, {
         // A click that changed neither the camera nor the selection has nothing to settle.
         if (stepOn() && !info?.moved && gestureKey() === gestureSnap) {
           itemsR.setPaused(false);
+          // L3B: setGesturing(true) hid the context bar; if a frame fired mid-press and cleared dirty.selection
+          // (or the card was already selected), restore the bar now that the gesture ended.
+          if (selectionOwnsBar() && !itemsR.isEditing() && !enteringEdit && !chrome.ctx.isOpen()) {
+            dirty.selection = true;
+            schedule();
+          }
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
           else refreshBadges();
@@ -11141,6 +11160,7 @@ function buildBoardView(onFail, {
     closeOverlay: () => {
       if (outsideMenu) { closeOutsideMenu(); noteOverlayClosed(); return true; }
       if (linksMenu) { closeLinksMenu(); noteOverlayClosed(); return true; }
+      if (lensPop.style.display !== "none") { closeLens(); noteOverlayClosed(); return true; }
       if (whyPop) { whyPop.close(); whyPop = null; noteOverlayClosed(); return true; }
       if (contextsDrawer) { contextsDrawer.close(); contextsDrawer = null; noteOverlayClosed(); return true; }
       if (memoryLane) { memoryLane.close(); memoryLane = null; clearLaneMarks(); noteOverlayClosed(); return true; }
@@ -12569,7 +12589,10 @@ function buildBoardView(onFail, {
   listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
+    const anchor = highlightDialogAnchor;
     highlightDialog = null;
+    highlightDialogAnchor = null;
+    anchor?.setAttribute?.("aria-expanded", "false");
     if (node && typeof node.close === "function") node.close();
     else node?.remove?.();
   };
@@ -12606,6 +12629,13 @@ function buildBoardView(onFail, {
     } catch { tree = []; }
     const placed = [...(board()?.items.values() || [])];
     const rows = highlightRows(tree, { placed });
+    if (pdfCountCache.get(item.uid) !== rows.length) {
+      pdfCountCache.set(item.uid, rows.length);
+      const have = anchor?.classList?.contains?.("pxd-pdf-highlights")
+        ? anchor
+        : itemsR.shellOf?.(item.uid)?.querySelector?.(".pxd-pdf-highlights");
+      if (have) setHighlightCount(have, rows.length);
+    }
     const live = rects().get(item.uid);
     const origin = {
       x: (live?.x ?? item.x ?? 0) + (live?.w ?? item.w ?? 0) + 40,
@@ -12622,9 +12652,16 @@ function buildBoardView(onFail, {
           if (!disposed && Array.isArray(uids) && uids.length) ctl.select(uids);
         }).catch(() => {});
       },
-      onClose: () => { highlightDialog = null; },
+      onClose: () => {
+        highlightDialog = null;
+        highlightDialogAnchor?.setAttribute?.("aria-expanded", "false");
+        highlightDialogAnchor = null;
+      },
     });
     highlightDialog = node;
+    highlightDialogAnchor = anchor || null;
+    anchor?.setAttribute?.("aria-expanded", "true");
+    tooltip.hide();
     root.append(node);
     if (anchor?.getBoundingClientRect) {
       placeNearAnchor(node, anchor.getBoundingClientRect(), root, { gap: 6 });
@@ -13271,6 +13308,7 @@ function buildBoardView(onFail, {
     if (event.key === "Escape" && chrome.popover.isOpen()) { chrome.popover.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === "Escape" && chrome.toolbar.closeMoreOnEscape?.(event)) { noteOverlayClosed(); return; }
     if (event.key === "Escape" && chrome.changelog?.isOpen()) { chrome.changelog.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
+    if (event.key === "Escape" && lensPop.style.display !== "none") { closeLens(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (!event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q" && hasOpenRoamOverlay(doc)) return;
     if (presenter.isActive() && !["Escape", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "PageDown", "PageUp", " ", "p", "P"].includes(event.key)) return;
     // A live reader takes Escape before the board chain (selection, up a level, board fullscreen).
@@ -13308,10 +13346,14 @@ function buildBoardView(onFail, {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
       if (!inside && !itemsR.isEditing()) return;
       // Mod+Alt+\ toggles the panel even when panel.open("search") autofocused its search box,
-      // but never inside a Roam block editor (card editor or Info panel mount).
-      const inRoamEdit = itemsR.isEditing()
-        || Boolean(event.target?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"))
-        || Boolean(doc.activeElement?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"));
+      // but never inside a Roam block editor (card editor or Info panel mount). Check that any
+      // matched .rm-block__input sits inside this board root — the board itself is hosted inside
+      // Roam's diagram block .rm-block__input ancestor.
+      const roamEditInside = (node) => {
+        const hit = node?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor");
+        return Boolean(hit && hit !== root && root.contains?.(hit));
+      };
+      const inRoamEdit = itemsR.isEditing() || roamEditInside(event.target) || roamEditInside(doc.activeElement);
       if (!inRoamEdit && setting("enable-shortcuts", true) !== false && ownsKeyboard() && isTogglePanelShortcut(event)) {
         event.preventDefault();
         event.stopPropagation();

@@ -121,6 +121,27 @@ export function resizeImageRect(r0, part, wdx, wdy, aspect, {
   return { w, h };
 }
 
+// Snap an image card's { w, h } to the picture's exact aspect ratio (plus fixed chrome) on corner-resize release,
+// trimming any leftover letterbox or pillarbox without expanding into empty space.
+export function snapImageRect(rect, aspect, {
+  minW = IMAGE_CARD_MIN_W,
+  minH = IMAGE_CARD_MIN_H,
+} = {}) {
+  if (!rect) return null;
+  const ratio = positiveNumber(aspect?.ratio);
+  const chromeX = Number.isFinite(Number(aspect?.chromeX)) ? Number(aspect.chromeX) : IMAGE_CARD_CHROME_X;
+  const chromeY = Number.isFinite(Number(aspect?.chromeY)) ? Number(aspect.chromeY) : IMAGE_CARD_CHROME_Y;
+  if (ratio === null) return { w: rect.w, h: rect.h };
+  const curW = Math.max(minW, Math.round(rect.w));
+  const curH = Math.max(minH, Math.round(rect.h));
+  const innerW = Math.max(1, curW - chromeX);
+  const innerH = Math.max(1, curH - chromeY);
+  if (innerW / innerH <= ratio) {
+    return { w: curW, h: Math.max(minH, Math.round(innerW / ratio + chromeY)) };
+  }
+  return { w: Math.max(minW, Math.round(innerH * ratio + chromeX)), h: curH };
+}
+
 // True when `string` is a lone image block (`![](url)`), or a bare `((uid))` ref whose target block is a lone image.
 // Mixed text-and-image blocks and refs to non-image blocks return false.
 export function isLoneImageString(string, readBlock = null) {

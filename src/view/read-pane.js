@@ -201,6 +201,7 @@ export function createReadPane({
   onSwitch,
   onSnapshot,
   onReadingChange,
+  onHighlightsChange = null,
   onLayout = null,
   onParsedTitle,
   // (cardUid, event): parse motion reports, so the board can show them on the PDF card too.
@@ -453,6 +454,7 @@ export function createReadPane({
   };
   const clearLive = () => {
     disarm();
+    stopFirstHlWatch();
     detachReaderWatch();
     try { host?.unmount?.(live); } catch { /* not mounted */ }
     live.replaceChildren?.();
@@ -638,7 +640,10 @@ export function createReadPane({
     if (!current.pageUid && current.source && typeof host?.pdfCover === "function") {
       try {
         const cover = host.pdfCover(current.source, { fresh: true });
-        if (typeof cover?.pageUid === "string" && cover.pageUid) current.pageUid = cover.pageUid;
+        if (typeof cover?.pageUid === "string" && cover.pageUid) {
+          current.pageUid = cover.pageUid;
+          stopFirstHlWatch();
+        }
         const watchName = (typeof cover?.pageTitle === "string" && cover.pageTitle) || (typeof cover?.title === "string" ? cover.title : "");
         if (watchName) {
           current.pageTitle = watchName;
@@ -763,6 +768,7 @@ export function createReadPane({
       dispose() {},
     };
   };
+  let lastReportedHl = { cardUid: "", count: -1 };
   function refreshList() {
     try { drawer?.refresh?.(); } catch { /* drawer */ }
     if (legacyKept && drawer !== legacyKept) {
@@ -770,6 +776,12 @@ export function createReadPane({
     }
     paintSelected();
     paintCount();
+    if (openFlag && current.cardUid && (lastReportedHl.cardUid !== current.cardUid || lastReportedHl.count !== catalog.length)) {
+      lastReportedHl = { cardUid: current.cardUid, count: catalog.length };
+      try {
+        onHighlightsChange?.({ cardUid: current.cardUid, pageUid: current.pageUid, source: current.source, count: catalog.length });
+      } catch { /* host */ }
+    }
   }
   const moveSelection = (step) => {
     const nodes = [...(list?.querySelectorAll?.(".pxd-read__row") || [])];
@@ -1318,22 +1330,85 @@ export function createReadPane({
     bar.style.left = `${Math.round(at.left - originX)}px`;
     bar.style.top = `${Math.round(at.top - originY)}px`;
   };
+  const HL_MARK_SELECTOR = `${PDF_MARK}, .TextHighlight, .Highlight, .Highlight__part, .rm-pdf-highlight, [data-highlight-id]`;
+  const isHighlightNode = (node) => {
+    if (!node || typeof node !== "object") return false;
+    if (node.nodeType != null && node.nodeType !== 1) return false;
+    const cls = typeof node.className === "string" ? node.className : "";
+    if (/(?:^|\s)(?:(?:Text|Area)?Highlight(?:__part)?|rm-pdf-highlight)(?:\s|$)/.test(cls)) return true;
+    if (typeof node.hasAttribute === "function" && node.hasAttribute("data-highlight-id")) return true;
+    if (typeof node.matches === "function") {
+      try { if (node.matches(HL_MARK_SELECTOR)) return true; } catch { /* stub */ }
+    }
+    if (typeof node.querySelector === "function") {
+      try { if (node.querySelector(HL_MARK_SELECTOR)) return true; } catch { /* stub */ }
+    }
+    return false;
+  };
+  const isTipContainer = (node) => {
+    if (!node || typeof node !== "object") return false;
+    if (node.nodeType != null && node.nodeType !== 1) return false;
+    const cls = typeof node.className === "string" ? node.className : "";
+    if (/(?:^|\s)PdfHighlighter__tip-container(?:\s|$)/.test(cls)) return true;
+    if (typeof node.querySelector === "function") {
+      try { if (node.querySelector(".PdfHighlighter__tip-container")) return true; } catch { /* stub */ }
+    }
+    return false;
+  };
   let firstHlTimers = [];
+  let firstHlObserver = null;
   const cancelFirstHlTimers = () => {
     while (firstHlTimers.length) cancelLater(firstHlTimers.pop());
+  };
+  function stopFirstHlWatch() {
+    cancelFirstHlTimers();
+    if (firstHlObserver) {
+      try { firstHlObserver.disconnect(); } catch { /* stub */ }
+      firstHlObserver = null;
+    }
+  }
+  const scheduleFirstHlCheck = (delays = [600, 1800, 4500]) => {
+    if (!openFlag || current.pageUid || !current.source) return;
+    cancelFirstHlTimers();
+    const checkFirst = () => {
+      if (!openFlag || current.pageUid) return;
+      refreshList();
+    };
+    for (const ms of delays) firstHlTimers.push(later(checkFirst, ms));
+  };
+  const armFirstHlWatch = () => {
+    stopFirstHlWatch();
+    if (!openFlag || current.pageUid || !current.source) return;
+    const MO = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== "function") return;
+    try {
+      const mo = new MO((records) => {
+        if (!openFlag || current.pageUid) { stopFirstHlWatch(); return; }
+        let hit = false;
+        for (const rec of records || []) {
+          for (const node of rec.addedNodes || []) {
+            if (isHighlightNode(node)) { hit = true; break; }
+          }
+          if (hit) break;
+          for (const node of rec.removedNodes || []) {
+            if (isTipContainer(node)) { hit = true; break; }
+          }
+          if (hit) break;
+        }
+        if (hit) scheduleFirstHlCheck([50, 500, 1500, 4000]);
+      });
+      mo.observe(live, { childList: true, subtree: true });
+      firstHlObserver = mo;
+    } catch { firstHlObserver = null; }
   };
   const onLiveMouseUp = () => {
     if (dragging || press?.active) return;
     cancelBarTimers();
     barTimers.push(later(placeBar, 0), later(placeBar, BAR_SETTLE_MS));
-    if (openFlag && !current.pageUid && current.source) {
-      cancelFirstHlTimers();
-      const checkFirst = () => {
-        if (!openFlag || current.pageUid) return;
-        refreshList();
-      };
-      firstHlTimers.push(later(checkFirst, 600), later(checkFirst, 1800));
-    }
+    if (openFlag && !current.pageUid && current.source) scheduleFirstHlCheck([600, 1800, 4500]);
+  };
+  const onLiveClick = () => {
+    if (openFlag && !current.pageUid && current.source) scheduleFirstHlCheck([600, 1800, 4500]);
   };
   const writeClip = async (text) => {
     const clip = doc.defaultView?.navigator?.clipboard || globalThis.navigator?.clipboard;
@@ -2003,6 +2078,7 @@ export function createReadPane({
   listen(live, "pointerdown", onLiveDown);
   listen(live, "mousedown", onLiveMouseDown, true);
   listen(live, "mouseup", onLiveMouseUp);
+  listen(live, "click", onLiveClick, true);
   listen(drawerMount, "pointerdown", onDrawerDown, true);
   listen(bar, "click", onSelBarClick);
   listen(bar, "mousedown", onSelBarMouseDown);
@@ -2041,9 +2117,10 @@ export function createReadPane({
     };
     splitUp = (ev) => {
       ev.stopPropagation?.();
-      const width = applyBox(startW + (startX - (Number(ev.clientX) || 0)), { source: "split" }).width;
+      const box = applyBox(startW + (startX - (Number(ev.clientX) || 0)), { notify: false, source: "split" });
       endSplit();
-      writeWidth(width);
+      writeWidth(box.width);
+      try { onLayout?.(box, { source: "split" }); } catch { /* host */ }
       // P32-3: a new pane width is a new reading width, unless the zoom is the user's own.
       if (openFlag && !userZoomed) {
         fitDone = false;
@@ -2672,6 +2749,8 @@ export function createReadPane({
     if (wasOpen) emitSnapshot("close");
     openFlag = false;
     coexistWidth = null;
+    lastReportedHl = { cardUid: "", count: -1 };
+    stopFirstHlWatch();
     endSplit();
     releaseWatch();
     endPress();
@@ -2780,7 +2859,10 @@ export function createReadPane({
       else if (wanted) locateHighlight(wanted);
       armWatch(current.pageTitle || current.title);
       paintSwitcher();
+      lastReportedHl = { cardUid: "", count: -1 };
       refreshList();
+      if (!current.pageUid && current.source) armFirstHlWatch();
+      else stopFirstHlWatch();
       explicitMode = next.mode != null && next.mode !== "";
       void noteCached();
       void backgroundParse();
@@ -2813,7 +2895,9 @@ export function createReadPane({
     preferredBox: () => readPaneWidth(mountWidthNow(), storedWidth()),
     setCoexistWidth(w, { notify = false } = {}) {
       const n = Number(w);
-      coexistWidth = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+      const next = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+      if (next === coexistWidth) return lastBox;
+      coexistWidth = next;
       if (!openFlag) return lastBox;
       const shape = layoutShape();
       const page = readerField() ? pageNowOf() : 0;

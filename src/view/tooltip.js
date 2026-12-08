@@ -226,7 +226,10 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     if (!enabled()) {
       // Off: hand the text back to the browser's native tooltip, written just before it would show.
       const info = sync(target);
-      if (info) target.title = info.key ? `${info.name} (${[].concat(info.key).join(" ")}). ${info.desc}` : `${info.name}. ${info.desc}`;
+      if (info) {
+        const head = info.key ? `${info.name} (${[].concat(info.key).join(" ")})` : info.extra ? `${info.name} ${info.extra}` : info.name;
+        target.title = `${head}. ${info.desc}`;
+      }
       return;
     }
     const wait = (current || Date.now() < warmUntil) ? 0 : delay();

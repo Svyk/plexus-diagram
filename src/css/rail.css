@@ -113,6 +113,17 @@
   white-space: nowrap;
 }
 
+/* L3B: "v3.55.0" clipped to "v3.5…" at 9px inside the 28px button box. Trim font size and use 2px of the rail's
+   side padding so the full version fits inside the 40px rail without widening it. */
+.pxd-root .pxd-rail .pxd-rail__badge {
+  width: calc(100% + 4px);
+  max-width: calc(100% + 4px);
+  margin: 0 -2px;
+  font-size: 7.5px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Hover answers on the first move over a rail control: no transition, no wait for the tooltip. */
 .pxd-root .pxd-rail__btn:hover,
 .pxd-root .pxd-rail .pxd-rail__zoom:hover,

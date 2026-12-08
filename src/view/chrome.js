@@ -18,6 +18,9 @@ const CTX_GAP = 12;
 // A card's connect port reaches 6 px past its edge and the bar's hover bridge 14 px past the bar, so a bar above a
 // card leaves this much more room: pressing the top port never lands on the bar.
 const CTX_PORT_CLEAR = 12;
+// Bottom ports sit 11px (standard/table) or 13px (page) past the card bottom (+6px radius = 17/19px), so a bar
+// placed below leaves enough room for the port plus the 4px ::before hover bridge without overlapping the port.
+const CTX_BOTTOM_PORT_CLEAR = 16;
 // What a card covers for the arrow bar: its ports (6 px) and the bar's bridges (14 px above and below, 8 px aside).
 const PORT_REACH = { x: 14, y: 20 };
 const CTX_EDGE_CLEARANCE = 28;
@@ -681,6 +684,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     listen(logEl, "pointerdown", (event) => event.stopPropagation());
   };
   const badge = button(toolbar, "pxd-badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  if (version) badge.setAttribute("data-tip-extra", `v${version}`);
   const sync = el("span", "pxd-sync", toolbar);
   tip(sync, "sync", "idle");
   sync.setAttribute("aria-label", "Synced");
@@ -708,6 +712,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const railExtra = el("div", "pxd-rail__extra", railEl);
   const railZoom = button(railExtra, "pxd-rail__zoom", "100%", "Zoom to 100% (Shift 0)", () => on.zoomReset?.());
   const railBadge = button(railExtra, "pxd-badge pxd-rail__badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  if (version) railBadge.setAttribute("data-tip-extra", `v${version}`);
   // Overflow priority on short boards: hide railExtra first, then move lower-priority buttons (edit -> outline -> png -> minimap) into More.
   const railItems = [
     { id: "zoom-in", btn: railZoomIn, icon: "plus", label: "Zoom in", fn: () => on.zoomIn?.(), overflow: false },
@@ -1934,6 +1939,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const W = rootRect.width || 0;
     const Hroot = rootRect.height || 0;
     const gap = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_PORT_CLEAR;
+    const gapBelow = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_BOTTOM_PORT_CLEAR;
     // The bar never covers the toolbar (two rows tall) or an open side panel: it flips below / stays left of them.
     const tb = toolbar.getBoundingClientRect();
     const rawProps = root.querySelector?.(".pxd-props");
@@ -1968,7 +1974,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const barH = ctx.offsetHeight || 36;
     const rightLimit = stops.length ? room : Math.max(barW + CTX_MARGIN, W - railClear);
     let top = a.rect.y - gap - barH;
-    if (top < topLimit) top = a.rect.y + a.rect.h + gap; // flip below near the top edge
+    if (top < topLimit) top = a.rect.y + a.rect.h + gapBelow; // flip below near the top edge
     if (top + barH > H - CTX_MARGIN && a.rect.y - gap - barH >= topLimit) top = a.rect.y - gap - barH;
     // Never below the board area's bottom edge (a stacked reader starts there).
     if (top + barH > H - CTX_MARGIN) top = H - CTX_MARGIN - barH;

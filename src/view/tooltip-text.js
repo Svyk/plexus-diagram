@@ -24,6 +24,7 @@ export const TIP_TEXT = {
   "crumb.current": e(null, "The board you are looking at.", null, "Click to rename it."),
   "crumb.rename": e("Rename board", "Rename the board you are looking at. Enter keeps the name, Esc puts the old one back."),
   "crumb.more": e("Hidden boards", "Show the boards between the first and the last crumb."),
+  "crumb.switch": e("Switch board", "Search and jump to any diagram in this graph."),
   "toolbar.diagrams": e("All diagrams", "Open the map of every diagram in the graph, centred on this board. Click again or press Esc to come back."),
   "toolbar.add": e("Add", "Open the panel to search the graph and drag pages, blocks and today's notes onto the board."),
   "toolbar.info": e("Info", "Show details for the selected card: references, attributes, tasks and the boards it sits on.", "I"),

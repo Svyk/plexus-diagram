@@ -1058,6 +1058,8 @@ function buildBoardView(onFail, {
   // Atlas (section 5): the toolbar's All diagrams button, and the key stand-down while the Atlas is open.
   onAllDiagrams = null,
   isAtlasOpen = null,
+  onSwitchBoard = null,
+  onCloseSwitchBoard = null,
   fullscreen = false,
   version = "",
   crumbs = null,
@@ -8179,6 +8181,10 @@ function buildBoardView(onFail, {
       hostPage: (page) => { onHostPage?.(page); },
       previewBoard: typeof previewBoard === "function" ? (uid) => previewBoard(uid) : undefined,
       renameCurrent: (title) => renameCurrentBoard(title),
+      ...(typeof onSwitchBoard === "function" ? {
+        switchBoard: (anchor) => onSwitchBoard(anchor, { returnFocus: root, setOpen: (v) => chrome.toolbar.setSwitcherOpen(v) }),
+        closeSwitchBoard: (anchor) => onCloseSwitchBoard?.(anchor),
+      } : {}),
       allDiagrams: () => { onAllDiagrams?.(); },
       wrapBoard: () => wrapBoardSel(),
       saveViewSelection: () => saveSelectionView(selection.items.slice()),
@@ -14485,6 +14491,7 @@ function buildBoardView(onFail, {
     // while parked leaves the mount's fullscreen alone.
     park() {
       if (disposed || !root.parentElement || !(size.width > 0)) return false;
+      if (chrome.toolbar.switchButton) onCloseSwitchBoard?.(chrome.toolbar.switchButton);
       root.style.width = `${size.width}px`;
       root.setAttribute("data-pxd-parked", "");
       if (isFullscreen) {

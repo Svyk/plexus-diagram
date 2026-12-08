@@ -10017,7 +10017,7 @@ function buildBoardView(onFail, {
       return;
     }
     if (readOpen && !panelOpen) {
-      readPane?.setCoexistWidth?.(null, { notify: false });
+      if (opening !== "split") readPane?.setCoexistWidth?.(null, { notify: false });
       return;
     }
     const readBox = opening === "split"
@@ -10045,7 +10045,7 @@ function buildBoardView(onFail, {
       }
       if (plan.closePanel && panelOpen) {
         panel.close();
-        readPane?.setCoexistWidth?.(null, { notify: false });
+        if (opening !== "split") readPane?.setCoexistWidth?.(null, { notify: false });
       }
       if (plan.closeRead && readOpen) {
         readPane?.close?.({ notify: true });

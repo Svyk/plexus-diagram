@@ -2041,9 +2041,10 @@ export function createReadPane({
     };
     splitUp = (ev) => {
       ev.stopPropagation?.();
-      const width = applyBox(startW + (startX - (Number(ev.clientX) || 0)), { source: "split" }).width;
+      const box = applyBox(startW + (startX - (Number(ev.clientX) || 0)), { notify: false, source: "split" });
       endSplit();
-      writeWidth(width);
+      writeWidth(box.width);
+      try { onLayout?.(box, { source: "split" }); } catch { /* host */ }
       // P32-3: a new pane width is a new reading width, unless the zoom is the user's own.
       if (openFlag && !userZoomed) {
         fitDone = false;
@@ -2813,7 +2814,9 @@ export function createReadPane({
     preferredBox: () => readPaneWidth(mountWidthNow(), storedWidth()),
     setCoexistWidth(w, { notify = false } = {}) {
       const n = Number(w);
-      coexistWidth = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+      const next = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+      if (next === coexistWidth) return lastBox;
+      coexistWidth = next;
       if (!openFlag) return lastBox;
       const shape = layoutShape();
       const page = readerField() ? pageNowOf() : 0;

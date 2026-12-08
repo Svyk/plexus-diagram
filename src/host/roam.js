@@ -1,3 +1,4 @@
+import { isDiagramString } from "../discovery.js";
 import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
 import { isShowableCard, showPlacements } from "../model/deeplink.js";
 import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
@@ -392,6 +393,8 @@ const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil
 // entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
 export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id {:block/_children ...}]}]";
 export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
+// L3-A: slim reverse-ref pull on [[diagram]] for the card sweep (uids + strings + props only, no parent chain).
+export const ENHANCED_BOARDS_PULL = "[{(limit :block/_refs nil) [:block/uid :block/string :block/props]}]";
 // Atlas Read 2: one board's top-level items, then section members and the Connections container six at a time.
 export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]";
 export const ATLAS_MEMBERS_LIMIT = 60;
@@ -4667,6 +4670,26 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       try { node = rawPull(ATLAS_LIST_PULL, [":node/title", "diagram"]); } catch { node = null; }
       const rows = node && typeof node === "object" ? pullRows(node[":block/_refs"]) : null;
       return rows ? rows.filter((row) => row && typeof row === "object") : [];
+    },
+
+    // L3-A: uids of every enhanced (plexus.v === 2) board referencing [[diagram]] in one cheap reverse-ref pull.
+    listEnhancedBoardUids() {
+      let node = null;
+      try { node = rawPull(ENHANCED_BOARDS_PULL, [":node/title", "diagram"]); } catch { node = null; }
+      const rows = node && typeof node === "object" ? pullRows(node[":block/_refs"]) : null;
+      if (!rows) return [];
+      const out = [];
+      const seen = new Set();
+      for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const uid = row[":block/uid"];
+        if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+        if (!isDiagramString(row[":block/string"])) continue;
+        if (readPlexus(row[":block/props"])?.v !== 2) continue;
+        seen.add(uid);
+        out.push(uid);
+      }
+      return out;
     },
 
     // The Read 1 row of each uid (known diagrams and scanned ones that do not ref the "diagram" page). One pull_many.

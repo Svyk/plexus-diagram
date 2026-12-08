@@ -20,6 +20,7 @@ export function createCardSweep({
   clearTimer = (id) => { try { clearTimeout(id); } catch { /* gone */ } },
   active = () => true,
   isBlocked = () => false,
+  discoverBoards = null,
   boardUids = () => [],
   editSeen = new Map(),
   readStamps,
@@ -140,6 +141,9 @@ export function createCardSweep({
       sweep = { started: now(), next: null, due: null, i: 0, scannedAt: now(), activeJob: null, pagePdfCache: new Map() };
     }
     if (!sweep.next) {
+      if (typeof discoverBoards === "function") {
+        try { discoverBoards(); } catch { /* keep cached uids if discovery fails */ }
+      }
       const uids = [...boardUids()];
       const next = readStamps(uids);
       const due = cardsDue(uids, next);

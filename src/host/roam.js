@@ -19,7 +19,7 @@ import { assembleMeta, createMetaCache, IMAGE_META_PULL, META_REFS, USER_NAME_QU
 import { splitNeighbors } from "../model/neighbors.js";
 import { linkedRefRows } from "../model/linked-cards.js";
 import { coverModel, pdfMacroUrl, pdfPagePlan } from "../model/pdf.js";
-import { pdfOfPageNode } from "../model/pdf-page.js";
+import { pageCardRef, pdfOfPageNode } from "../model/pdf-page.js";
 import { SEM_PULL, relatedQueryText, semanticCandidates } from "../model/semantic.js";
 import { BROWSE_CHUNK, BROWSE_ROWS, BROWSE_SCAN, FILTER_BROWSE_MAX, FILTER_BROWSE_TTL_MS, browseCountBy, browseKey, browseOrdered, browseQuery, browseSpec, orderBrowse } from "../model/filter-browse.js";
 import { LINKED_REF_CAP } from "../model/refs.js";
@@ -400,10 +400,12 @@ export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(
 // E3-B: card-cache sweep reads only the board root, direct children (1 child probe for heading-sections), section
 // members, and unresolved page title uids in bounded pull_many batches — never card subtrees or :block/refs.
 export const CARD_SWEEP_BATCH = 40;
+export const CARD_SWEEP_PAGE_KIDS = 10;
 export const CARD_SWEEP_ROOT_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/order]}]";
 export const CARD_SWEEP_ITEM_PULL = "[:block/uid :block/string :block/order :block/heading :block/props {(limit :block/children 1) [:block/uid]}]";
 export const CARD_SWEEP_KIDS_PULL = "[:block/uid {(limit :block/children nil) [:block/uid :block/order]}]";
-export const CARD_SWEEP_PAGE_PULL = "[:block/uid :node/title]";
+export const CARD_SWEEP_PAGE_PULL = `[:block/uid :node/title {(limit :block/children ${CARD_SWEEP_PAGE_KIDS}) [:block/uid :block/string :block/order]}]`;
+export const CARD_SWEEP_PAGE_UID_PULL = "[:block/uid :node/title]";
 // Loose like isDiagramString: hand-typed {{diagram}} and {{diagram ((uid))}} boards have no [[diagram]] ref.
 const ATLAS_SCAN_RE = "(?i)\\{\\{\\s*(\\[\\[)?diagram";
 const ATLAS_SCAN_QUERY = "[:find ?u :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?b :block/uid ?u]]";
@@ -4748,7 +4750,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     // children (with a 1-child probe for heading sections), section children, and unresolved page title uids in
     // batches of `batch` blocks, returning the exact same card list as buildBoard(pullBoard) -> noteCards without
     // pulling card subtrees or referenced page bodies.
-    cardListJob(uid, { batch = CARD_SWEEP_BATCH, pageUidCache = null } = {}) {
+    cardListJob(uid, { batch = CARD_SWEEP_BATCH, pageUidCache = null, pagePdfCache = null } = {}) {
       const limit = Math.max(1, Math.floor(Number(batch)) || CARD_SWEEP_BATCH);
       const sortKids = (kids) => (Array.isArray(kids) ? kids : [])
         .map((c, i) => ({ c, i }))
@@ -4769,11 +4771,32 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const childrenOf = new Map();
       const infoOf = new Map();
       const localPageUids = new Map();
+      const localPagePdfs = new Map();
       const itemQueue = [];
       const sectionQueue = [];
-      const pageQueue = [];
-      const pageQueued = new Set();
+      const pagePdfQueue = [];
+      const pagePdfQueued = new Set();
+      const pageUidQueue = [];
+      const pageUidQueued = new Set();
       const specialSeen = { edges: false, snapshots: false, regions: false, trails: false, picture: false };
+
+      const hasCachedPageUid = (title) => Boolean(pageUidCache?.has?.(title) || localPageUids.has(title));
+      const getCachedPageUid = (title) => (pageUidCache?.has?.(title) ? pageUidCache.get(title) : localPageUids.get(title)) || "";
+      const hasCachedPagePdf = (title) => Boolean(pagePdfCache?.has?.(title) || localPagePdfs.has(title));
+      const getCachedPagePdf = (title) => (pagePdfCache?.has?.(title) ? pagePdfCache.get(title) : localPagePdfs.get(title)) || "";
+
+      const pruneUidQueue = () => {
+        for (let i = pageUidQueue.length - 1; i >= 0; i -= 1) {
+          if (hasCachedPageUid(pageUidQueue[i])) pageUidQueue.splice(i, 1);
+        }
+      };
+
+      const nextPagePhase = () => {
+        if (pagePdfQueue.length) return "pages-pdf";
+        pruneUidQueue();
+        if (pageUidQueue.length) return "pages-uid";
+        return null;
+      };
 
       const buildResult = () => {
         const cards = [];
@@ -4787,9 +4810,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
               walk(cuid);
             } else if (info.type === "card") {
               let target = info.target || "";
-              if (!target && info.pageTitle) {
-                target = pageUidCache?.get?.(info.pageTitle) || localPageUids.get(info.pageTitle) || "";
-              }
+              if (!target && info.pdfRefTitle) target = getCachedPagePdf(info.pdfRefTitle);
+              if (!target && info.pageTitle) target = getCachedPageUid(info.pageTitle);
               cards.push({ uid: info.uid, target, string: info.string });
             }
           }
@@ -4859,22 +4881,35 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
               } else if (type === "card") {
                 let target = "";
                 let pageTitle = "";
-                if (cls.kind === "block" && cls.refUid) target = cls.refUid;
-                else if (cls.kind === "page" && cls.title) {
-                  pageTitle = cls.title;
-                  if (pageUidCache?.has?.(pageTitle)) {
-                    target = pageUidCache.get(pageTitle) || "";
-                  } else if (!pageQueued.has(pageTitle)) {
-                    pageQueued.add(pageTitle);
-                    pageQueue.push(pageTitle);
+                let pdfRefTitle = "";
+                if (cls.kind === "block" && cls.refUid) {
+                  target = cls.refUid;
+                } else {
+                  const ref = (cls.kind === "page" || cls.kind === "note") ? pageCardRef(cstring) : null;
+                  if (ref) {
+                    pdfRefTitle = ref.title;
+                    if (cls.kind === "page") pageTitle = cls.title;
+                    const needsPdf = !hasCachedPagePdf(pdfRefTitle);
+                    const needsUid = Boolean(pageTitle) && !hasCachedPageUid(pageTitle);
+                    if ((needsPdf || needsUid) && !pagePdfQueued.has(pdfRefTitle)) {
+                      pagePdfQueued.add(pdfRefTitle);
+                      pagePdfQueue.push(pdfRefTitle);
+                    }
+                  } else if (cls.kind === "page" && cls.title) {
+                    pageTitle = cls.title;
+                    if (!hasCachedPageUid(pageTitle) && !pageUidQueued.has(pageTitle)) {
+                      pageUidQueued.add(pageTitle);
+                      pageUidQueue.push(pageTitle);
+                    }
                   }
                 }
-                infoOf.set(cuid, { type: "card", uid: cuid, string: cstring, target, pageTitle });
+                infoOf.set(cuid, { type: "card", uid: cuid, string: cstring, target, pageTitle, pdfRefTitle });
               }
             }
             if (itemQueue.length) return { done: false, read: part.length };
             if (sectionQueue.length) { phase = "sections"; return { done: false, read: part.length }; }
-            if (pageQueue.length) { phase = "pages"; return { done: false, read: part.length }; }
+            const nextPg = nextPagePhase();
+            if (nextPg) { phase = nextPg; return { done: false, read: part.length }; }
             buildResult();
             phase = "done";
             return { done: true, read: part.length };
@@ -4900,16 +4935,42 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             }
             if (itemQueue.length) { phase = "items"; return { done: false, read: part.length }; }
             if (sectionQueue.length) return { done: false, read: part.length };
-            if (pageQueue.length) { phase = "pages"; return { done: false, read: part.length }; }
+            const nextPg = nextPagePhase();
+            if (nextPg) { phase = nextPg; return { done: false, read: part.length }; }
             buildResult();
             phase = "done";
             return { done: true, read: part.length };
           }
         }
-        if (phase === "pages") {
-          const part = pageQueue.splice(0, limit);
+        if (phase === "pages-pdf") {
+          const part = pagePdfQueue.splice(0, limit);
           if (part.length) {
             const rows = pullManyBatch(CARD_SWEEP_PAGE_PULL, part.map((title) => [":node/title", title]));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const title = part[idx];
+              const row = rows[idx];
+              const pageUid = row?.[":block/uid"] || "";
+              if (pageUid) {
+                localPageUids.set(title, pageUid);
+                pageUidCache?.set?.(title, pageUid);
+              }
+              const pdfUid = pdfOfPageNode(row)?.pdfUid || "";
+              localPagePdfs.set(title, pdfUid);
+              pagePdfCache?.set?.(title, pdfUid);
+            }
+            if (pagePdfQueue.length) return { done: false, read: part.length };
+            pruneUidQueue();
+            if (pageUidQueue.length) { phase = "pages-uid"; return { done: false, read: part.length }; }
+          }
+          buildResult();
+          phase = "done";
+          return { done: true, read: part.length };
+        }
+        if (phase === "pages-uid") {
+          const part = pageUidQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_PAGE_UID_PULL, part.map((title) => [":node/title", title]));
             blocksRead += part.length;
             for (let idx = 0; idx < part.length; idx += 1) {
               const title = part[idx];
@@ -4919,7 +4980,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
                 pageUidCache?.set?.(title, pageUid);
               }
             }
-            if (pageQueue.length) return { done: false, read: part.length };
+            if (pageUidQueue.length) return { done: false, read: part.length };
           }
           buildResult();
           phase = "done";

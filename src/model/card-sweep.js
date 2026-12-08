@@ -135,7 +135,7 @@ export function createCardSweep({
       sliceBlocks = 0;
     }
     if (!sweep) {
-      sweep = { started: now(), next: null, due: null, i: 0, scannedAt: now(), activeJob: null };
+      sweep = { started: now(), next: null, due: null, i: 0, scannedAt: now(), activeJob: null, pagePdfCache: new Map() };
     }
     if (!sweep.next) {
       const uids = [...boardUids()];
@@ -170,7 +170,7 @@ export function createCardSweep({
         }
         if (typeof cardListJob === "function") {
           let job = null;
-          try { job = cardListJob(uid); } catch { job = null; }
+          try { job = cardListJob(uid, { pagePdfCache: sweep.pagePdfCache }); } catch { job = null; }
           if (job && typeof job.step === "function") {
             sweep.activeJob = { uid, stamp, job };
             break;

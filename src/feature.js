@@ -648,7 +648,7 @@ export async function installPlexusDiagram({
     try {
       // Structure only: skipping refs and stat priming avoids pulling referenced pages on the fallback path.
       const pulled = host.pullBoard?.(uid, { prime: false, skipRefs: true });
-      board = pulled ? buildBoard(pulled) : null;
+      board = pulled ? buildBoard(pulled, { pdfOfPage: (title) => host.pdfOfPage?.(title) }) : null;
     } catch { board = null; read = false; }
     // The stamp is remembered only after a pull that did not throw, so a failed read is tried again.
     if (read) editSeen.set(uid, next.has(uid) ? next.get(uid) : null);
@@ -707,7 +707,7 @@ export async function installPlexusDiagram({
     readStamps: readCardStamps,
     shownBoards,
     cardListJob: typeof host.cardListJob === "function"
-      ? (uid) => host.cardListJob(uid, { pageUidCache: pageUidByTitle })
+      ? (uid, opts) => host.cardListJob(uid, { pageUidCache: pageUidByTitle, pagePdfCache: opts?.pagePdfCache })
       : null,
     fallbackPull: pullCards,
     onBoardCards: (uid, res) => {

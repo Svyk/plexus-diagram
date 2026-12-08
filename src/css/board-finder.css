@@ -487,6 +487,11 @@
   animation: pxd-finder-peek-in 120ms ease-out;
 }
 
+.pxd-finder.pxd-tokens .pxd-finder__peek.pxd-finder__peek--left {
+  left: auto;
+  right: calc(100% + 8px);
+}
+
 .pxd-finder.pxd-tokens .pxd-finder__peek[hidden] {
   display: none;
 }

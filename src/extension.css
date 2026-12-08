@@ -3046,8 +3046,56 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   display: block;
 }
 
+/* S5A: compact board switcher chevron after the crumb; opens the lazy board finder below the header. */
+.pxd-root button.pxd-crumb__switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0 0 0 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+
+.pxd-root button.pxd-crumb__switch .bp3-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  transition: transform 150ms ease-out;
+}
+
+.pxd-root button.pxd-crumb__switch:hover {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-root button.pxd-crumb__switch:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: -1px;
+  color: var(--pxd-text);
+}
+
+.pxd-root button.pxd-crumb__switch.pxd-crumb__switch--open {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+}
+
+.pxd-root button.pxd-crumb__switch.pxd-crumb__switch--open .bp3-icon {
+  transform: rotate(180deg);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pxd-root button.pxd-crumb__edit,
+  .pxd-root button.pxd-crumb__switch,
+  .pxd-root button.pxd-crumb__switch .bp3-icon,
   .pxd-root .pxd-crumb.pxd-crumb--current,
   .pxd-root .pxd-crumb-preview {
     transition: none;

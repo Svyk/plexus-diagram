@@ -2011,8 +2011,20 @@ export async function installPlexusDiagram({
       fullscreen: rec0.fullscreen,
       version: badge,
       onRequestFullscreen: (want) => setFullscreen(owner.rec, want === undefined ? !owner.rec.fullscreen : want),
-      onAllDiagrams: () => atlasShell?.toggle({ focusUid: currentUid(owner.rec) }),
+      onAllDiagrams: () => {
+        atlasShell?.hideFinder?.();
+        atlasShell?.toggle({ focusUid: currentUid(owner.rec) });
+      },
       isAtlasOpen: () => atlasShell?.isOpen() === true,
+      onSwitchBoard: (anchor, { returnFocus, setOpen } = {}) => {
+        const opened = atlasShell?.toggleFinder?.(anchor, "below", {
+          currentUid: currentUid(owner.rec),
+          returnFocus,
+          onClose: () => setOpen?.(false),
+        }) === true;
+        setOpen?.(opened);
+      },
+      onCloseSwitchBoard: (anchor) => { atlasShell?.hideFinder?.(anchor || null); },
       crumbs: rec0.crumbs.slice(),
       hostPage: hostPageFor(currentUid(rec0)),
       onHostPage: (page) => openHostPage(owner.rec, page),

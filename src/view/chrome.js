@@ -191,6 +191,19 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let crumbPreview = null;
   let crumbPreviewTimer = null;
   let crumbPreviewUid = null;
+  let switcherOpen = false;
+  // Built once so re-rendering the crumb row preserves the trigger's DOM identity (the finder anchors to it) and adds
+  // zero listeners; its click runs through the single delegated listener on crumbsEl.
+  let switchBtn = null;
+  if (typeof on.switchBoard === "function") {
+    switchBtn = el("button", "pxd-crumb__switch", null);
+    switchBtn.type = "button";
+    tip(switchBtn, "crumb.switch");
+    switchBtn.setAttribute("aria-label", "Switch board");
+    switchBtn.setAttribute("aria-haspopup", "dialog");
+    switchBtn.setAttribute("aria-expanded", "false");
+    el("span", "bp3-icon bp3-icon-chevron-down", switchBtn).setAttribute("aria-hidden", "true");
+  }
   const closeCrumbPreview = () => {
     crumbPreviewTimer?.();
     crumbPreviewTimer = null;
@@ -275,6 +288,15 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   // One delegated listener; re-rendering the row never adds listeners.
   listen(crumbsEl, "click", (event) => {
     closeCrumbPreview();
+    const swHit = event.target?.closest?.(".pxd-crumb__switch");
+    if (swHit) {
+      event.preventDefault?.();
+      event.stopPropagation();
+      closeCrumbMenu();
+      if (renaming) endCrumbRename(false);
+      on.switchBoard?.(swHit);
+      return;
+    }
     if (event.target?.closest?.(".pxd-crumb__edit")) {
       event.preventDefault?.();
       event.stopPropagation();
@@ -449,6 +471,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (!cur || !last) return false;
     closeCrumbPreview();
     closeCrumbMenu();
+    if (switcherOpen) on.closeSwitchBoard?.(switchBtn);
     const isPlaceholder = Boolean(currentModel?.placeholder);
     const seed = isPlaceholder ? "" : String(currentModel?.rawTitle || last.title || "");
     const minCh = isPlaceholder ? 14 : 8;
@@ -579,6 +602,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       el("span", "pxd-crumb__label", b, c.title);
       el("span", "pxd-crumb__sep", crumbsEl, "›");
     });
+    if (switchBtn) crumbsEl.append(switchBtn);
   };
   renderCrumbs(crumbs);
   const toolGroup = el("div", "pxd-toolbar__group pxd-toolbar__tools", toolbar);
@@ -1050,12 +1074,22 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let barFocus = false;
   let revealOff = null;
   const barHeld = () => {
-    if (popover.isOpen() || crumbMenu) return true;
+    if (popover.isOpen() || crumbMenu || switcherOpen) return true;
     return Boolean(root.querySelector?.(".pxd-menu"));
   };
   const paintBar = () => {
     const dockOnly = root.classList.contains("pxd-root--layout-dock-only");
     toolbar.classList.toggle("pxd-toolbar--hidden", dockOnly && !(barNear || barFocus || barHeld()));
+  };
+  const setSwitcherOpen = (open) => {
+    const next = Boolean(open);
+    if (switcherOpen === next) return;
+    switcherOpen = next;
+    if (switchBtn) {
+      switchBtn.classList.toggle("pxd-crumb__switch--open", next);
+      switchBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+    paintBar();
   };
   const onRootMove = (event) => {
     const r = root.getBoundingClientRect();
@@ -1123,6 +1157,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     setCrumbs: renderCrumbs,
     renameCrumb: () => beginCrumbRename(),
     isRenamingCrumb: () => Boolean(renaming),
+    setSwitcherOpen,
+    switchButton: switchBtn,
     setTool(tool, locked) {
       const isLocked = Boolean(locked);
       for (const [id, b] of toolButtons) {
@@ -1952,6 +1988,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const dispose = () => {
+    if (switcherOpen) {
+      switcherOpen = false;
+      on.closeSwitchBoard?.(switchBtn);
+    }
     if (renaming) {
       doc.defaultView?.removeEventListener?.("keydown", renaming.onKey, true);
       renaming.offBlur();

@@ -487,12 +487,12 @@ export function createAtlasShell({
     } else prewarmCancel = later(run, 0);
   }
 
-  // The board finder (N1): a hover on either entry. It is made from the lazy piece with the index, and opens a board
-  // through the same path a tile does.
-  function showFinder(node, placement) {
-    if (disposed || !isActive() || !node?.isConnected) return;
+  // The board finder (N1 + S5A): a hover on either entry or a click on the board header's crumb chevron.
+  // Made from the lazy piece with the index, and opens a board through the same path a tile does.
+  function showFinder(node, placement, opts = {}) {
+    if (disposed || !isActive() || !node?.isConnected) return false;
     if (!finder) {
-      if (!build({ quiet: true })) return;
+      if (!build({ quiet: true })) return false;
       try {
         finder = make.finder({
           doc,
@@ -506,17 +506,32 @@ export function createAtlasShell({
             try { return host.pullEntity?.("[:block/string]", uid)?.[":block/string"] ?? null; } catch { return null; }
           },
           onOpen: (uid) => { if (uid && !disposed) openTileUid(uid); },
-          onOpenMap: () => open(),
+          onOpenMap: (focusUid) => open(focusUid ? { focusUid } : undefined),
         });
       } catch (error) {
         console.warn("[plexus-diagram] The board finder could not start", error);
         finder = null;
-        return;
+        return false;
       }
     }
-    finder.show({ node, placement });
+    finder.show({ node, placement, ...opts });
+    return true;
   }
-  const hideFinder = () => { try { finder?.hide?.({ refocus: false }); } catch { /* finder gone */ } };
+  function toggleFinder(node, placement = "below", opts = {}) {
+    if (disposed || !isActive() || !node?.isConnected) return false;
+    if (finder?.isOpen?.() && finder.anchorNode?.() === node) {
+      finder.hide({ refocus: true });
+      return false;
+    }
+    return showFinder(node, placement, { sticky: true, ...opts });
+  }
+  const hideFinder = (node = null) => {
+    try {
+      if (!finder?.isOpen?.()) return;
+      if (node && finder.anchorNode?.() !== node) return;
+      finder.hide({ refocus: false });
+    } catch { /* finder gone */ }
+  };
 
   const tab = createAtlasTab({
     doc,
@@ -612,6 +627,8 @@ export function createAtlasShell({
     actions: () => actions,
     view: () => view,
     finder: () => finder,
+    toggleFinder,
+    hideFinder,
     // What a finder row or tile does with a board, and the board it treats as on screen.
     openTile: (uid) => openTileUid(uid),
     onScreen: () => onScreenUid(),

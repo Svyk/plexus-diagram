@@ -13102,6 +13102,14 @@ function buildBoardView(onFail, {
       event.stopPropagation();
       return;
     }
+    // S4: Escape closes the open panel tool picker before the board's Escape ladder runs.
+    if (event.key === "Escape" && panel.isPickerOpen?.()) {
+      panel.closePicker?.({ restoreFocus: true });
+      noteOverlayClosed();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     // A focused child steps back one crumb level. Editing and an open peek close first.
     if (event.key === "Escape" && !itemsR.isEditing() && itemsR.stepFocus?.()) {
       event.preventDefault();
@@ -13357,8 +13365,12 @@ function buildBoardView(onFail, {
         return;
       }
     }
-    // POL-4. A trail stop and the region layer handle their own arrows and Enter.
-    const owned = event.target?.closest?.(".pxd-trail__stop, .pxd-region-layer");
+    // POL-4. A trail stop, the region layer, and an open panel tool picker handle their own arrows and Escape.
+    const pickerOwned = panel.isPickerOpen?.() && (
+      event.target?.closest?.(".pxd-panel__picker-pop, .pxd-panel__picker-btn, .pxd-panel__mru-btn")
+      || doc.activeElement?.closest?.(".pxd-panel__picker-pop, .pxd-panel__picker-btn, .pxd-panel__mru-btn")
+    );
+    const owned = event.target?.closest?.(".pxd-trail__stop, .pxd-region-layer") || pickerOwned;
     if (owned && root.contains(owned)) return;
     const handled = ctl.handle({ type: "keydown", key: event.key, code: event.code, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, ctrl: event.ctrlKey, repeat: event.repeat === true, inputFocused, tabOwned });
     if (handled) { event.preventDefault(); event.stopPropagation(); }

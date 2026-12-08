@@ -115,6 +115,8 @@ export const DEFERRED = {
         "currentWidth": 340,
         "previousTabs": [],
         "isOpen": false,
+        "isPickerOpen": false,
+        "closePicker": false,
         "infoTabs": [],
         "relatedQuery": "",
         "refreshOutline": null,

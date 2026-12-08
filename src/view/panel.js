@@ -246,7 +246,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const pickerKey = (event) => {
     if (!pickerOpen()) return false;
-    const inPicker = event.target === pickerBtn || pickerPop.contains?.(event.target) || event.target === mruBtn;
+    const inPicker = event.target === pickerBtn || pickerBtn.contains?.(event.target)
+      || pickerPop.contains?.(event.target)
+      || event.target === mruBtn || mruBtn.contains?.(event.target);
     if (!inPicker) return false;
     if (event.key === "Escape") {
       event.preventDefault?.();
@@ -2986,6 +2988,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     toggle() { if (api.isOpen()) api.close(); else api.open(); },
     isOpen: () => panel.style.display !== "none",
+    isPickerOpen: () => pickerOpen(),
+    closePicker({ restoreFocus = false } = {}) {
+      if (!pickerOpen()) return false;
+      setPickerOpen(false);
+      if (restoreFocus) {
+        try { pickerBtn.focus?.({ preventScroll: true }); } catch { pickerBtn.focus?.(); }
+      }
+      return true;
+    },
     setStyleState(state) {
       lastStyleState = state || null;
       if (api.isOpen() && tab === "style") ensureStylePanel().refresh(lastStyleState || { items: [], edge: null, board: null });

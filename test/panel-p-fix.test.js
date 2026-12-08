@@ -2,6 +2,57 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readCss } from "../build.mjs";
+import { createHost } from "../src/host/roam.js";
+import { acquireSession, resetSessions } from "../src/session.js";
+import { mountBoardView } from "../src/view/board-view.js";
+import { createDomStub } from "./fixtures/dom-stub.js";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
+
+const q = (root, sel) => root.querySelector(sel);
+const qa = (root, sel) => [...root.querySelectorAll(sel)];
+
+function mountRealBoard({ width = 1440, height = 800, fullscreen = true } = {}) {
+  resetSessions();
+  const stub = createDomStub({ width, height });
+  const restoreDom = stub.install();
+  const prevRO = globalThis.ResizeObserver;
+  const roCbs = [];
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe(target) { roCbs.push({ cb: this.cb, target }); }
+    disconnect() {}
+  };
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g-pfix" });
+  fake.seedBoard({
+    uid: "boardPFix1",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "cardPFix1", string: "Alpha", props: { plexus: { x: 40, y: 40, w: 200, h: 100 } } },
+      { uid: "pdfPFix01", string: "{{[[pdf]]: https://example.com/paper.pdf}}", props: { plexus: { x: 300, y: 40, w: 200, h: 140 } } },
+    ],
+  });
+  const session = acquireSession("boardPFix1", { host, linkDelay: 0 });
+  fake.clearLog();
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ doc: stub.document, mountEl, session, host, fullscreen });
+  const triggerResize = (nextWidth, nextHeight = height) => {
+    view.root._rect = { left: 0, top: 0, width: nextWidth, height: nextHeight, right: nextWidth, bottom: nextHeight, x: 0, y: 0 };
+    for (const entry of [...roCbs]) {
+      if (entry.target === view.root) entry.cb([]);
+    }
+    stub.flushFrames();
+  };
+  triggerResize(width, height);
+  const cleanup = () => {
+    view.dispose();
+    resetSessions();
+    globalThis.ResizeObserver = prevRO;
+    restoreDom();
+  };
+  return { stub, fake, host, session, view, root: view.root, triggerResize, cleanup };
+}
 
 // Minimal CSS cascade evaluator for .pxd-* class/attribute/not selectors:
 // parses top-level rules from the concatenated stylesheet in source order,
@@ -181,4 +232,48 @@ test("P-fix #1: embedded Style panel wins over left-dock width and outline visib
     node("pxd-props pxd-props--embedded"),
   ];
   assert.equal(winningProp(rules, kanbanChain, "visibility")?.value, "hidden", "kanban mode still hides embedded Style panel");
+});
+
+test("P-fix #2: mounted board yields Escape and arrow keys to open panel tool picker without deselecting or nudging selected cards", (t) => {
+  const f = mountRealBoard({ width: 1200, height: 800 });
+  t.after(f.cleanup);
+
+  // Select cardPFix1
+  const cardEl = q(f.root, '.pxd-item[data-uid="cardPFix1"]');
+  assert.ok(cardEl, "card mounted");
+  f.stub.dispatch(cardEl, "pointerdown", { button: 0, clientX: 60, clientY: 60, pointerId: 1 });
+  f.stub.dispatch(f.stub.document, "pointerup", { clientX: 60, clientY: 60, pointerId: 1 });
+  f.stub.flushFrames();
+  assert.equal(cardEl.classList.contains("pxd-item--selected"), true, "card starts selected");
+  const startY = f.fake.props("cardPFix1").plexus.y;
+
+  // Open right panel and open the grouped tool picker
+  q(f.root, ".pxd-toolbar__add").click();
+  const panelEl = q(f.root, ".pxd-panel");
+  const pickerBtn = q(f.root, ".pxd-panel__picker-btn");
+  const pickerPop = q(f.root, ".pxd-panel__picker-pop");
+  const pickerItems = qa(f.root, ".pxd-panel__picker-item");
+  assert.equal(panelEl.style.display, "", "panel is open");
+  assert.ok(pickerItems.length >= 6, "picker items mounted");
+
+  pickerBtn.focus();
+  pickerBtn.click();
+  assert.equal(pickerPop.style.display, "", "picker is open");
+
+  // ArrowDown while picker is open moves focus into picker and does NOT nudge the selected card
+  f.fake.clearLog();
+  f.stub.dispatch(pickerBtn, "keydown", { key: "ArrowDown", code: "ArrowDown" });
+  assert.ok(f.stub.document.activeElement === pickerItems[0], `ArrowDown focuses first picker item (got ${f.stub.document.activeElement?.className})`);
+  f.stub.dispatch(pickerItems[0], "keydown", { key: "ArrowDown", code: "ArrowDown" });
+  assert.ok(f.stub.document.activeElement === pickerItems[1], `second ArrowDown moves to second picker item (got ${f.stub.document.activeElement?.className})`);
+  f.stub.flushFrames();
+  assert.equal(f.fake.props("cardPFix1").plexus.y, startY, "selected card must not nudge on picker ArrowDown");
+  assert.equal(f.fake.writesLog().length, 0, "picker arrow navigation writes nothing to Roam");
+
+  // Escape closes ONLY the picker: panel stays open, card stays selected, focus returns to pickerBtn
+  f.stub.dispatch(pickerItems[1], "keydown", { key: "Escape", code: "Escape" });
+  assert.equal(pickerPop.style.display, "none", "Escape closes the picker");
+  assert.equal(panelEl.style.display, "", "panel remains open after Escape on picker");
+  assert.equal(cardEl.classList.contains("pxd-item--selected"), true, "Escape on picker must not clear board selection");
+  assert.ok(f.stub.document.activeElement === pickerBtn, `Escape returns focus to picker trigger (got ${f.stub.document.activeElement?.className})`);
 });

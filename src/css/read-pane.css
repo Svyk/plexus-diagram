@@ -836,6 +836,21 @@ html.pxd-pdf-reader-dark:not(.rm-sidecar) .pxd-root .PdfHighlighter {
   display: none;
 }
 
+/* A left tool bar stays pinned at the left edge and keeps overflow visible so its options flyout and More menu never clip. */
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read:not(.pxd-root--read-stack) .pxd-palette {
+  right: auto;
+  justify-content: flex-start;
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read .pxd-palette > * {
+  overflow: visible;
+  margin-inline: 0;
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read-stack .pxd-palette {
+  top: 27%;
+}
+
 /* U3. Selection bar below the selection (and below Roam's own tip). Borders carry meaning; no fills. */
 .pxd-read .pxd-selbar {
   position: absolute;

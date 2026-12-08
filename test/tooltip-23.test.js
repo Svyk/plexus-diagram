@@ -260,10 +260,11 @@ test("PL-3: sides by region: bar below, dock above, rail left, dock left goes ri
   const q = (sel) => f.root.querySelector(sel);
   assert.equal(preferredSide(q(".pxd-toolbar__fit"), f.root), "below");
   assert.equal(preferredSide(q(".pxd-rail__fit"), f.root), "left");
-  assert.equal(preferredSide(q(".pxd-dock__btn"), f.root), "above");
-  f.root.classList.add("pxd-root--dock-left");
   assert.equal(preferredSide(q(".pxd-dock__btn"), f.root), "right");
   f.root.classList.remove("pxd-root--dock-left");
+  f.root.classList.add("pxd-root--dock-bottom");
+  assert.equal(preferredSide(q(".pxd-dock__btn"), f.root), "above");
+  f.root.classList.remove("pxd-root--dock-bottom");
   f.root.classList.add("pxd-root--dock-top");
   assert.equal(preferredSide(q(".pxd-dock__btn"), f.root), "below");
 });

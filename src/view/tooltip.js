@@ -19,6 +19,7 @@ export function tooltipDelay(value) {
 export function preferredSide(target, root) {
   if (target.closest?.(".pxd-toolbar")) return "below";
   if (target.closest?.(".pxd-rail")) return "left";
+  if (target.closest?.(".pxd-dock__options--flyout")) return "above";
   if (target.closest?.(".pxd-palette, .pxd-dock")) {
     if (root.classList?.contains("pxd-root--dock-left")) return "right";
     return root.classList?.contains("pxd-root--dock-top") ? "below" : "above";

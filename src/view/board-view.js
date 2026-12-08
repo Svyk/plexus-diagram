@@ -4350,12 +4350,16 @@ function buildBoardView(onFail, {
     const rr = root.getBoundingClientRect?.() || rootRect;
     const tb = chrome.toolbar.el?.getBoundingClientRect?.();
     const pel = panel.el?.style?.display !== "none" ? panel.el?.getBoundingClientRect?.() : null;
+    const dockBar = root.classList?.contains?.("pxd-root--dock-left") ? root.querySelector?.(".pxd-dock__bar") : null;
+    const dockParent = dockBar?.parentElement;
+    const db = dockBar && dockParent?.style?.display !== "none" ? dockBar.getBoundingClientRect?.() : null;
     const b = board();
     const r = b ? rects() : null;
     const titled = Boolean(bounds && b && [...b.items.values()].some((it) => it.type === "section" && r.get(it.uid) && r.get(it.uid).y <= bounds.y + 0.5));
     return {
       top: (tb?.height ? Math.max(0, tb.bottom - (rr.top || 0)) : 0) + (titled ? SECTION_TITLE_ALLOWANCE : 0),
       right: pel?.width ? Math.max(0, Math.min(size.width, (rr.left || 0) + size.width - pel.left)) : 0,
+      left: db?.width ? Math.max(0, Math.min(size.width * 0.25, db.right - (rr.left || 0))) : 0,
     };
   };
   const fitTo = (bounds, opts = {}) => {
@@ -8016,7 +8020,7 @@ function buildBoardView(onFail, {
     }
     const obstacles = [];
     if (pdfCandidates.length) {
-      for (const sel of [".pxd-dock__bar", ".pxd-ctx", ".pxd-minimap"]) {
+      for (const sel of [".pxd-dock__bar", ".pxd-dock__options", ".pxd-ctx", ".pxd-minimap"]) {
         const node = root.querySelector?.(sel);
         if (!node || node.style?.display === "none") continue;
         let r = null;
@@ -12263,7 +12267,7 @@ function buildBoardView(onFail, {
     if (!it) { if (hoverUid) { hoverUid = null; chrome.ctx.hide(); } return; }
     openHover(it);
   };
-  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-fstabs";
+  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-dock__options, .pxd-dock__more-menu, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-fstabs";
   const CHROME_ZONE_STALE_MS = 1000;
   const chromeZones = () => {
     const now = perfNow();
@@ -12271,15 +12275,19 @@ function buildBoardView(onFail, {
     const zones = [];
     let nodes = [];
     try { nodes = root.querySelectorAll?.(CHROME_ZONES) || []; } catch { nodes = []; }
-    const rootRight = (rootRect.left || 0) + (rootRect.width || 0);
+    const rootLeft = rootRect.left || 0;
+    const rootRight = rootLeft + (rootRect.width || 0);
+    const dockLeft = root.classList?.contains?.("pxd-root--dock-left");
     for (const node of nodes) {
       let r = null;
       try { r = node.getBoundingClientRect?.(); } catch { r = null; }
       if (!r || !(r.width > 0) || !(r.height > 0)) continue;
       const right = r.right ?? r.left + r.width;
       const bottom = r.bottom ?? r.top + r.height;
-      // The rail's halo runs to the board's right edge: the pointer slammed right never raises the shield.
+      // The rail's halo runs to the board's right edge and a left tool bar's halo runs to the left edge,
+      // so slamming the pointer to either edge never raises the hit shield over the chrome.
       if (node.classList?.contains("pxd-rail")) zones.push({ left: r.left - 14, top: r.top - 8, right: Math.max(right, rootRight) + 8, bottom: bottom + 8 });
+      else if (dockLeft && node.classList?.contains("pxd-palette")) zones.push({ left: Math.min(r.left, rootLeft) - 8, top: r.top - 8, right: right + 10, bottom: bottom + 8 });
       else zones.push({ left: r.left - 6, top: r.top - 6, right: right + 6, bottom: bottom + 6 });
     }
     chromeZoneCache = { key: sweepKey, at: now, zones };

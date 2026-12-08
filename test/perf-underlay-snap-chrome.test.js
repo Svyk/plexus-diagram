@@ -130,7 +130,7 @@ function dockRig(width) {
     doc: stub.document,
     root,
     version: "1",
-    settings: {},
+    settings: { "dock-position": "bottom" },
     timers: { later: () => () => {}, frame: (fn) => { frames.push(fn); return () => {}; } },
     on: {},
   });

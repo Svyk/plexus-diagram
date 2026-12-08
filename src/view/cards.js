@@ -7361,8 +7361,7 @@ export function createItemRenderer({
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || item.type !== "card") return null;
-    const isHighlightImage = item.kind === "highlight" && item.highlight?.image === true;
-    if (!isLoneImageCard(rec, item) && !isHighlightImage) return null;
+    if (!isLoneImageCard(rec, item)) return null;
     const chromeX = IMAGE_CARD_CHROME_X;
     const chromeY = IMAGE_CARD_CHROME_Y;
     const img = rec.body?.querySelector?.(".pxd-item__media img.rm-inline-img")

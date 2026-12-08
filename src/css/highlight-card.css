@@ -68,6 +68,23 @@
   max-width: 100%;
 }
 
+.pxd-root .pxd-highlight-media .rm-inline-img__resize,
+.pxd-root .pxd-highlight-media .react-resizable {
+  width: 100% !important;
+  height: auto !important;
+  max-width: 100% !important;
+  max-height: none !important;
+}
+
+.pxd-root .pxd-highlight-media .rm-inline-img {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+  max-width: 100% !important;
+  max-height: none !important;
+  object-fit: contain;
+}
+
 .pxd-root:is([data-pxd-lod="map"],[data-pxd-lod="overview"]) .pxd-item.pxd-item--highlight > .pxd-item__body {
   display: block;
 }

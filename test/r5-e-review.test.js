@@ -16,6 +16,7 @@ import { createFakeRoam } from "./fixtures/fake-roam.js";
 
 const OUTLINE_CSS = readFileSync(new URL("../src/css/ux3-outline.css", import.meta.url), "utf8");
 const PAGE_EDIT_CSS = readFileSync(new URL("../src/css/page-edit.css", import.meta.url), "utf8");
+const HIGHLIGHT_CSS = readFileSync(new URL("../src/css/highlight-card.css", import.meta.url), "utf8");
 
 function splitTopLevel(text) {
   const out = [];
@@ -648,6 +649,111 @@ test("E-fix #8: 0.25 scale floor allows horizontal scroll, static tables fit on 
     assert.ok(previewed && previewed.length === 1);
     assert.equal(previewed[0].h, 252, "bottom grip increases height by +100");
     assert.equal(previewed[0].w, 502, "bottom grip fallbackAspect preserves 2:1 ratio (250 * 2 + 2 = 502)");
+  } finally {
+    restore();
+  }
+});
+
+test("E-fix #4: highlight image cards are excluded from 2px-chrome aspect lock (footer/note never clip) and mirror image CSS overrides on .pxd-highlight-media", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const doc = stub.document;
+  try {
+    const root = doc.createElement("div");
+    root.className = "pxd-root";
+    const itemsLayer = doc.createElement("div");
+    const sectionsLayer = doc.createElement("div");
+    root.append(sectionsLayer, itemsLayer);
+    doc.body.append(root);
+    const hlItem = {
+      uid: "hlImg0001",
+      type: "card",
+      kind: "highlight",
+      string: "((srcHl001))",
+      target: { kind: "block", uid: "srcHl001" },
+      x: 0,
+      y: 0,
+      w: 300,
+      h: 260,
+      highlight: {
+        image: true,
+        color: "yellow",
+        text: "![](https://files.test/crop.png)",
+        note: "Multi-line note under the image",
+        footer: "Paper.pdf",
+        page: 3,
+        natural: { w: 400, h: 200 },
+      },
+    };
+    const board = {
+      uid: "boardHl01",
+      items: new Map([["hlImg0001", hlItem]]),
+      order: ["hlImg0001"],
+      edges: new Map(),
+      sections: new Map(),
+    };
+    const rects = new Map([["hlImg0001", { x: 0, y: 0, w: 300, h: 260 }]]);
+    const idleQueue = [];
+    const r = createItemRenderer({
+      doc,
+      host: {
+        renderString(node) {
+          const img = doc.createElement("img");
+          img.className = "rm-inline-img";
+          img.naturalWidth = 400;
+          img.naturalHeight = 200;
+          img.complete = true;
+          node.append(img);
+        },
+        unmount() {},
+        blockString: () => null,
+        pullTree: () => [],
+        pullBoard: () => null,
+        linkedRefs: () => [],
+      },
+      session: {},
+      itemsLayer,
+      sectionsLayer,
+      timers: { idle(fn) { idleQueue.push(fn); return () => {}; }, later() { return () => {}; } },
+    });
+    r.sync({ board, rects, dirty: null, structural: true });
+    r.setLod("detail", 1);
+    r.scheduleContent({ visibleRect: { x: -100, y: -100, w: 800, h: 800 }, zoom: 1, tier: "detail" });
+    while (idleQueue.length) idleQueue.shift()({ timeRemaining: () => 1000, didTimeout: false });
+
+    assert.equal(r.imageAspectOf("hlImg0001"), null, "highlight image cards must not lock aspect with 2px chrome");
+
+    let previewed = null;
+    const ctrl = createInteractions({
+      actions: {
+        board: () => board,
+        rects: () => rects,
+        viewport: () => ({ x: 0, y: 0, zoom: 1 }),
+        imageAspectOf: (uid) => r.imageAspectOf(uid),
+        previewRects(list) { previewed = list; },
+        resizeItem() {},
+      },
+    });
+    // Corner drag +100 width, +80 height: must NOT snap height down to 202px (which clips footer, Note button, and note).
+    ctrl.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: { x: 300, y: 260 }, world: { x: 300, y: 260 }, target: { kind: "grip", uid: "hlImg0001", part: "corner" } });
+    ctrl.handle({ type: "pointermove", pointerId: 1, screen: { x: 400, y: 340 }, world: { x: 400, y: 340 }, target: { kind: "canvas" } });
+    assert.ok(previewed && previewed.length === 1);
+    assert.equal(previewed[0].w, 400, "highlight image width resizes freely");
+    assert.equal(previewed[0].h, 340, "highlight image height resizes freely so footer and note do not clip");
+
+    // CSS override on .pxd-highlight-media so Roam inline image sizing scales cleanly with card width.
+    assert.match(
+      HIGHLIGHT_CSS,
+      /\.pxd-highlight-media[^{]*\.rm-inline-img__resize[^{]*\{[^}]*width:\s*100%\s*!important/,
+      "highlight-card.css overrides Roam inline width on .pxd-highlight-media .rm-inline-img__resize",
+    );
+    assert.match(
+      HIGHLIGHT_CSS,
+      /\.pxd-highlight-media[^{]*\.rm-inline-img\s*\{[^}]*width:\s*100%\s*!important[^}]*max-height:\s*none\s*!important/,
+      "highlight-card.css overrides Roam inline width and max-height on .pxd-highlight-media .rm-inline-img",
+    );
+
+    r.dispose();
   } finally {
     restore();
   }

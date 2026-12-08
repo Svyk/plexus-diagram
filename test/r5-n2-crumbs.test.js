@@ -3,12 +3,14 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { createChrome } from "../src/view/chrome.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
+import { mountBoardView } from "../src/view/board-view.js";
 import { isTextEntryTarget } from "../src/view/cards.js";
 import { buildCrumbModel, hostPageFromPull, unnamedBoardPlaceholder } from "../src/model/crumbs.js";
 import { buildBoard } from "../src/model/board.js";
@@ -476,4 +478,101 @@ test("N-fix 6: crumbCopy preserves color across Back/Forward and hover preview m
     if (savedCI) Object.defineProperty(globalThis, "clearInterval", savedCI); else delete globalThis.clearInterval;
     restore();
   }
+});
+
+test("N-fix 8: background tone change and first card/section title edit on an unnamed board refresh the crumb dot and placeholder", () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const mountEl = stub.document.createElement("div");
+    stub.document.body.append(mountEl);
+    const makeBoard = ({ tone = null, sectionTitle = "Old Section", cardTitle = "Initial Card", withSection = true } = {}) => buildBoard({
+      ":block/uid": "b8",
+      ":block/string": "{{[[diagram]]}}",
+      ":block/props": { ":plexus": { ":v": 2, ...(tone ? { ":bgColor": tone } : {}) } },
+      ":block/children": [
+        { ":block/uid": "c8", ":block/string": cardTitle, ":block/order": 0, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 220, ":h": 120 } }, ":block/children": [] },
+        ...(withSection ? [{ ":block/uid": "s8", ":block/string": sectionTitle, ":block/order": 1, ":block/props": { ":plexus": { ":type": "section", ":x": 0, ":y": 160, ":w": 300, ":h": 200 } }, ":block/children": [] }] : []),
+      ],
+    });
+    const listeners = new Map();
+    const session = {
+      uid: "b8",
+      board: makeBoard(),
+      on(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name).add(fn);
+        return () => listeners.get(name)?.delete(fn);
+      },
+      emit(name, payload) { for (const fn of listeners.get(name) || []) fn(payload); },
+    };
+    const host = {
+      api: { data: { pull: () => null, q: () => [] }, ui: { getFocusedBlock: () => null } },
+      stats: { writes: 0, watches: 0, renders: 0 },
+      renderString(node, s) { node.textContent = s; },
+      renderBlock() {},
+      unmount() {},
+      blockString: () => "",
+      q: () => [],
+    };
+    const dailyHost = { uid: "12-07-2026", title: "December 7th, 2026", daily: true, shortDate: "Dec 7" };
+    const view = mountBoardView({
+      host,
+      session,
+      mountEl,
+      settings: {},
+      crumbs: [{ uid: "b8", title: "Untitled board" }],
+      hostPage: dailyHost,
+    });
+    const cur = () => mountEl.querySelector(".pxd-crumb--current");
+    assert.equal(cur().textContent, "Old Section");
+    assert.equal(cur().querySelector(".pxd-crumb__dot"), null);
+
+    // 1) Background tone change (non-structural, dirty has board uid) adds the crumb dot.
+    session.board = makeBoard({ tone: "teal" });
+    session.emit("change", { dirty: new Set(["b8"]), structural: false });
+    assert.ok(cur().querySelector(".pxd-crumb__dot"), "crumb dot appears after tone change");
+
+    // 2) Clearing background tone removes the crumb dot.
+    session.board = makeBoard({ tone: null });
+    session.emit("change", { dirty: new Set(["b8"]), structural: false });
+    assert.equal(cur().querySelector(".pxd-crumb__dot"), null, "crumb dot clears when tone resets");
+
+    // 3) In-place section title edit on unnamed board refreshes the placeholder.
+    session.board = makeBoard({ sectionTitle: "Sanitation Priorities" });
+    session.emit("change", { dirty: new Set(["s8"]), structural: false });
+    assert.equal(cur().textContent, "Sanitation Priorities", "section title edit refreshes unnamed placeholder");
+
+    // 4) Card-only unnamed board: in-place first-card title edit refreshes the placeholder.
+    session.board = makeBoard({ withSection: false, cardTitle: "Card One" });
+    session.emit("change", { dirty: new Set(["s8"]), structural: true });
+    assert.equal(cur().textContent, "Card One");
+    session.board = makeBoard({ withSection: false, cardTitle: "Edited Card One" });
+    session.emit("change", { dirty: new Set(["c8"]), structural: false });
+    assert.equal(cur().textContent, "Edited Card One", "first card title edit refreshes unnamed placeholder");
+
+    view.dispose();
+  } finally { restore(); }
+});
+
+test("N-fix 9: hostPageFromPull :log/id fallback uses UTC calendar date without shifting a day in negative UTC offsets", () => {
+  const modUrl = new URL("../src/model/crumbs.js", import.meta.url).href;
+  const out = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { hostPageFromPull } from ${JSON.stringify(modUrl)};
+       const res = hostPageFromPull({ ":block/uid": "b1", ":block/page": { ":block/uid": "nonDailyUid", ":log/id": Date.UTC(2026, 11, 7) } });
+       console.log(JSON.stringify(res));`,
+    ],
+    { env: { ...process.env, TZ: "America/Los_Angeles" }, encoding: "utf8" },
+  ).trim();
+  const parsed = JSON.parse(out);
+  assert.deepEqual(parsed, {
+    uid: "nonDailyUid",
+    title: "December 7th, 2026",
+    daily: true,
+    shortDate: "Dec 7",
+  });
 });

@@ -1617,6 +1617,7 @@ export function createAtlasView({
   const showMenu = (items, p) => {
     closeMenu();
     closePopover();
+    hidePeek();
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);

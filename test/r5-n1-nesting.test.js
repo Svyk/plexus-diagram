@@ -608,3 +608,51 @@ test("N-fix 5: stale board-nested class, data-depth-cue, and data-board-count cl
     r.dispose();
   } finally { restore(); }
 });
+
+test("N-fix 7: opening the Atlas context menu hides any open chip peek popover", () => {
+  const stub = createDomStub({ width: 1400, height: 900 });
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const win = stub.window;
+    const mount = doc.createElement("div");
+    doc.body.append(mount);
+    const list = [
+      board("root", { title: "Main Hub", cards: 8, boards: 1 }),
+      board("kidA", { title: "Sub Alpha", parent: "root", orderPath: [0, 0], cards: 4, boards: 0 }),
+    ];
+    const index = {
+      entries: () => list,
+      get: (uid) => list.find((e) => e.uid === uid) || null,
+      version: () => 1,
+      subscribe: () => () => {},
+      refresh: () => Promise.resolve(),
+      ensureMinis: () => {},
+    };
+    const view = createAtlasView({
+      doc, win, mount,
+      insets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      index,
+      getRecent: () => [],
+      flags: { atlasMotion: false },
+    });
+    view.show({});
+    const canvas = mount.querySelector(".pxd-atlas__canvas");
+    stub.dispatch(canvas, "wheel", { ctrlKey: true, deltaY: -100 * Math.log(1 / view.stats().camera.zoom), clientX: 600, clientY: 400 });
+    stub.flushFrames();
+
+    const chipA = view.tileScreenRect("kidA");
+    assert.ok(chipA);
+    stub.dispatch(canvas, "pointermove", { clientX: chipA.x + chipA.w / 2, clientY: chipA.y + chipA.h / 2 });
+    stub.flushTimers();
+    stub.flushFrames();
+    const peek = mount.querySelector(".pxd-atlas__peek");
+    assert.ok(peek && peek.style.display !== "none", "peek opens on chip hover");
+
+    stub.dispatch(canvas, "contextmenu", { clientX: chipA.x + chipA.w / 2, clientY: chipA.y + chipA.h / 2 });
+    const menu = mount.querySelector(".pxd-atlas__menu");
+    assert.ok(menu, "context menu opens");
+    assert.equal(peek.style.display, "none", "peek hides when context menu opens");
+    view.destroy();
+  } finally { restore(); }
+});

@@ -42,6 +42,16 @@ function dateFromDailyUid(uid) {
   return new Date(year, month, day);
 }
 
+// Roam stores :log/id as UTC midnight; extract UTC calendar components so negative UTC offsets never shift a day.
+function dateFromLogId(logId) {
+  if (logId == null || logId === "") return null;
+  const n = Number(logId);
+  if (!Number.isFinite(n)) return null;
+  const utc = new Date(n);
+  if (Number.isNaN(utc.getTime())) return null;
+  return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+}
+
 function shortDateFromTitle(title) {
   const m = /^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,\s*(\d{4})$/.exec(String(title ?? "").trim());
   if (!m) return "";
@@ -73,7 +83,7 @@ export function hostPageFromPull(pulled) {
   let title = rawTitle;
   let shortDate = "";
   if (daily) {
-    const date = uidDate || (Number.isFinite(Number(logId)) ? new Date(Number(logId)) : null);
+    const date = uidDate || dateFromLogId(logId);
     if (!title && date) title = dailyPageTitle(date);
     shortDate = date ? formatDailyShort(date) : shortDateFromTitle(title);
   }
@@ -149,7 +159,7 @@ export function buildCrumbModel({ hostPage = null, crumbs = [], board = null, ma
       ? unnamedBoardPlaceholder({ board, hostPage })
       : (!looksLikeUid(c.title) && String(c.title || "").trim()) || (unnamed ? unnamedBoardPlaceholder({ board: isCurrent ? board : null, hostPage }) : UNTITLED_BOARD);
     const color = isCurrent
-      ? (board?.background?.tone || c.color || null)
+      ? (board && "background" in board ? (board.background?.tone || null) : (c.color || null))
       : (c.color || null);
     segments.push({
       kind: "board",

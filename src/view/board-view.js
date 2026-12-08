@@ -16,7 +16,8 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { unnamedBoardPlaceholder } from "../model/crumbs.js";
 import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
 import { DRAWING_DROP_TOAST, drawingRefString, droppedDrawingUids } from "../model/drawing-card.js";
@@ -5780,6 +5781,19 @@ function buildBoardView(onFail, {
   // `crumbs` entries are shared with the feature's record, so a rename shows up in both.
   let crumbList = Array.isArray(crumbs) ? crumbs.slice() : [];
   let currentHostPage = hostPage || null;
+  const crumbToneOf = (b) => {
+    const tone = b?.background?.tone;
+    return tone && tone !== "paper" ? tone : null;
+  };
+  let lastCrumbTone = null;
+  let lastCrumbPlaceholder = null;
+  const syncCrumbMeta = (b) => {
+    lastCrumbTone = crumbToneOf(b);
+    lastCrumbPlaceholder = b && isUntitledBoard(b.title)
+      ? unnamedBoardPlaceholder({ board: b, hostPage: currentHostPage })
+      : null;
+  };
+  syncCrumbMeta(board());
   // The board block a card opens: the card itself (nested board), or the target of a whiteboard-shortcut
   // card (a ((ref)) to a {{[[diagram]]}} block). `uid` is an item uid, or a referenced uid the card renderer passes.
   const boardTargetOf = (uid, opts) => {
@@ -13442,15 +13456,32 @@ function buildBoardView(onFail, {
     const current = crumbList[crumbList.length - 1];
     if (current && b) {
       const title = b.title || UNTITLED_BOARD;
-      if (current.title !== title) {
+      const dirtyBoard = !d || (typeof d.has === "function" ? d.has(boardUid) : Array.isArray(d) && d.includes(boardUid));
+      const nextTone = crumbToneOf(b);
+      const toneChanged = dirtyBoard && nextTone !== lastCrumbTone;
+      const titleChanged = current.title !== title;
+      const unnamed = isUntitledBoard(b.title);
+      let touchedItems = structural || !d;
+      if (!touchedItems && unnamed && d) {
+        for (const uid of d) {
+          if (b.items.has(uid)) { touchedItems = true; break; }
+        }
+      }
+      const nextPlaceholder = unnamed && touchedItems
+        ? unnamedBoardPlaceholder({ board: b, hostPage: currentHostPage })
+        : lastCrumbPlaceholder;
+      const placeholderChanged = unnamed && nextPlaceholder !== lastCrumbPlaceholder;
+      if (titleChanged || toneChanged || placeholderChanged) {
         current.title = title;
+        if (toneChanged) current.color = nextTone;
+        lastCrumbTone = nextTone;
+        lastCrumbPlaceholder = unnamed ? nextPlaceholder : null;
         chrome.toolbar.setCrumbs(crumbList, { hostPage: currentHostPage, board: b });
-        // An Undo of a crumb rename, or an edit in Roam: the feature's trail, history and other boards follow.
-        // Fix R4: an untitled board passes "" (the Atlas then names it by its first card, dimmed).
-        try { onRenamedBoard?.(session.uid, b.title || ""); } catch { /* the trail keeps the old name */ }
-      } else if (structural && !b.title) {
-        // Unnamed board gained/changed sections or cards: refresh its contextual placeholder.
-        chrome.toolbar.setCrumbs(crumbList, { hostPage: currentHostPage, board: b });
+        if (titleChanged) {
+          // An Undo of a crumb rename, or an edit in Roam: the feature's trail, history and other boards follow.
+          // Fix R4: an untitled board passes "" (the Atlas then names it by its first card, dimmed).
+          try { onRenamedBoard?.(session.uid, b.title || ""); } catch { /* the trail keeps the old name */ }
+        }
       }
     }
     if (structural || !d) dirty.structural = true;
@@ -14357,7 +14388,9 @@ function buildBoardView(onFail, {
   const replaceCrumbs = (list, opts = undefined) => {
     crumbList = Array.isArray(list) ? list.slice() : [];
     if (opts && "hostPage" in opts) currentHostPage = opts.hostPage || null;
-    chrome.toolbar.setCrumbs(crumbList, { hostPage: currentHostPage, board: board() });
+    const b = board();
+    syncCrumbMeta(b);
+    chrome.toolbar.setCrumbs(crumbList, { hostPage: currentHostPage, board: b });
   };
   const view = {
     refreshStatuses() { itemsR?.refreshStatuses?.(); kanbanCtl?.refresh?.(); },

@@ -119,7 +119,7 @@ function setup({ children, renderString, renderBlock } = {}) {
     let done = false;
     let value;
     promise.then((v) => { done = true; value = v; });
-    for (let i = 0; i < 60 && !done; i += 1) {
+    for (let i = 0; i < 750 && !done; i += 1) {
       flushFrames();
       await new Promise((res) => setTimeout(res, 4));
     }

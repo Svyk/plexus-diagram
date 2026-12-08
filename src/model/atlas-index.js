@@ -6,7 +6,7 @@ import { boardPreview } from "./board.js";
 import { createNameTree, splitTitle } from "./atlas-names.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
-import { DEFAULT_SIZES, FIT_PAD, firstLine, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION } from "./schema.js";
+import { classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION } from "./schema.js";
 
 export const ATLAS_ASPECT = 5 / 3;
 export const MINI_MAX_RECTS = 120;
@@ -123,6 +123,7 @@ export function entryFromRow(row) {
     stamp: null,
     cards: null,
     boards: 0,
+    refs: null,
   };
 }
 
@@ -146,6 +147,7 @@ export function entriesFromRows(rows, { prev = null } = {}) {
       e.miniState = was.miniState;
       e.stamp = was.stamp;
       e.cards = was.cards;
+      e.refs = Array.isArray(was.refs) ? was.refs : null;
       if (e.kind === "roam" && (was.kind === "native" || was.kind === "empty")) e.kind = was.kind;
     }
     out.push(e);
@@ -221,6 +223,39 @@ export function membersPlan(top) {
 // Number of top-level items: every direct child that is not a container (Connections, snapshots, regions, trails, picture).
 export function topCount(top) {
   return membersPlan(top).items;
+}
+
+// Block-ref targets placed as cards on a board (Top + already-pulled section Members, skipping Connections and other
+// containers). Pure: zero extra Roam reads. Used by the board finder (S3) to nest cross-page board shortcuts.
+export function boardRefsFromTop(top, members = null) {
+  if (!isObject(top)) return [];
+  const selfUid = str(top[":block/uid"]);
+  const extra = members instanceof Map ? members : new Map(Object.entries(members || {}));
+  const out = [];
+  const seen = new Set();
+  const collect = (node) => {
+    const s = str(node?.[":block/string"]);
+    if (!s) return;
+    const cls = classifyString(s);
+    const uid = cls.kind === "block" && cls.refUid ? cls.refUid : (parseBoardRef(s)?.uid || "");
+    if (!uid || uid === selfUid || seen.has(uid)) return;
+    seen.add(uid);
+    out.push(uid);
+  };
+  for (const kid of kidsOf(top)) {
+    if (isContainerKid(kid)) continue;
+    collect(kid);
+    const sectionKids = extra.get(kid[":block/uid"]);
+    if (Array.isArray(sectionKids) && sectionKids.length) {
+      const sorted = sectionKids
+        .map((c, i) => ({ c, i }))
+        .sort((a, b) => (a.c?.[":block/order"] ?? a.i) - (b.c?.[":block/order"] ?? b.i) || a.i - b.i)
+        .map(({ c }) => c)
+        .filter(isObject);
+      for (const mk of sorted) if (!isContainerKid(mk)) collect(mk);
+    }
+  }
+  return out;
 }
 
 // The board's mini from Top and (when read) Members: Top's children with each member list attached as children.
@@ -505,7 +540,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     if (!top) {
       s.done = true;
       s.top = { ":block/uid": uid };
-      finishMini(uid, null, "full", { cards: 0 });
+      finishMini(uid, null, "full", { cards: 0, refs: [] });
       return;
     }
     s.top = top;
@@ -526,28 +561,29 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     }
     const full = topIsFull(plan);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, cards: plan.items });
+    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, cards: plan.items, refs: boardRefsFromTop(top, s.members) });
   };
   const readNativeOf = (uid) => {
     const s = stateOf(uid);
     s.needNative = false;
     let native = null;
     try { native = readNative(host, uid); } catch { native = null; }
+    const refs = boardRefsFromTop(s.top, s.members);
     if (native && native.nodes.length) {
       s.native = true;
       s.done = true;
-      finishMini(uid, miniFromNative(native), "full", { kind: "native", cards: s.plan.items });
+      finishMini(uid, miniFromNative(native), "full", { kind: "native", cards: s.plan.items, refs });
       return;
     }
     const plan = s.plan;
     const full = topIsFull(plan);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", cards: plan.items });
+    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", cards: plan.items, refs });
   };
   const rebuild = (uid) => {
     const s = stateOf(uid);
     const complete = jobFor(uid, "members") === null;
-    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top");
+    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top", { refs: boardRefsFromTop(s.top, s.members) });
   };
   const readMembers = (uid) => {
     const s = stateOf(uid);

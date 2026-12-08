@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DAILY_ID, PAGES_ID, FINDER_SORTS, buildFinderTree, finderRows } from "../src/model/finder-tree.js";
+import { DAILY_ID, PAGES_ID, FINDER_SORTS, FINDER_LINKED_APPEARANCES_MAX, buildFinderTree, finderRows } from "../src/model/finder-tree.js";
+import { boardRefsFromTop, createAtlasIndex } from "../src/model/atlas-index.js";
 
 const entry = (uid, extra = {}) => ({
   uid,
@@ -252,4 +253,116 @@ test("S2: buildFinderTree supports outline, title, and recent sort modes", () =>
   assert.deepEqual(tRecent.nodes.get(PAGES_ID).children.map((c) => c.label), ["Fresh page", "Hub", "Old page"]);
   assert.deepEqual(tRecent.nodes.get("p:Hub").children.map((c) => c.label), ["First alphabetically", "Second in outline"]);
   assert.deepEqual(tRecent.nodes.get("m:2026-12").children.map((c) => c.label), ["Zulu", "Alpha"]);
+});
+
+test("S3: boardRefsFromTop and atlas-index capture board-card refs from Top and section Members with zero extra reads", async () => {
+  const top = {
+    ":block/uid": "boardA",
+    ":block/string": "{{[[diagram]]:Board A}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      { ":block/uid": "c1", ":block/string": "((boardB))", ":block/order": 0, ":block/props": {} },
+      { ":block/uid": "s1", ":block/string": "Section 1", ":block/order": 1, ":block/props": { ":plexus": { ":type": "section" } } },
+      { ":block/uid": "e1", ":block/string": "Connections", ":block/order": 2, ":block/props": { ":plexus": { ":type": "edges" } } },
+      { ":block/uid": "c2", ":block/string": "((boardA))", ":block/order": 3, ":block/props": {} },
+    ],
+  };
+  const members = new Map([
+    ["s1", [
+      { ":block/uid": "m1", ":block/string": "((boardC))", ":block/order": 0, ":block/props": {} },
+      { ":block/uid": "m2", ":block/string": "{{diagram ((boardD))}}", ":block/order": 1, ":block/props": {} },
+    ]],
+    ["e1", [
+      { ":block/uid": "edge1", ":block/string": "((boardIgnored))", ":block/order": 0, ":block/props": {} },
+    ]],
+  ]);
+  assert.deepEqual(boardRefsFromTop(top, members), ["boardB", "boardC", "boardD"], "skips self and Connections container");
+
+  // Full index flow: Top + Members populate entry.refs without any extra host calls.
+  let topCalls = 0;
+  let memberCalls = 0;
+  const host = {
+    listDiagramBlocks: () => [
+      {
+        ":block/uid": "boardA", ":block/string": "{{[[diagram]]:Board A}}", ":block/order": 0,
+        ":block/props": { ":plexus": { ":v": 2 } },
+        ":block/_children": [{ ":block/uid": "pageA", ":node/title": "Page A" }],
+      },
+      {
+        ":block/uid": "boardB", ":block/string": "{{[[diagram]]:Board B}}", ":block/order": 0,
+        ":block/props": { ":plexus": { ":v": 2 } },
+        ":block/_children": [{ ":block/uid": "pageB", ":node/title": "Page B" }],
+      },
+    ],
+    pullBoardTop: (uid) => {
+      topCalls += 1;
+      if (uid === "boardA") return top;
+      return { ":block/uid": uid, ":block/string": "{{[[diagram]]:Board B}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] };
+    },
+    pullBoardMembers: (uids) => {
+      memberCalls += 1;
+      return uids.map((id) => ({ ":block/uid": id, ":block/children": members.get(id) || [] }));
+    },
+  };
+  const timers = { idle: (fn) => { fn(); return () => {}; }, task: (fn) => { fn(); return () => {}; } };
+  const idx = createAtlasIndex({ host, timers });
+  await idx.refresh();
+  // Cold before Top reads: refs is null and degrades gracefully in buildFinderTree.
+  assert.equal(idx.get("boardA").refs, null);
+  assert.equal(buildFinderTree(idx.entries()).boardOf.get("boardA").children.length, 0);
+  idx.ensureMinis(["boardA", "boardB"]);
+  assert.deepEqual(idx.get("boardA").refs, ["boardB", "boardC", "boardD"]);
+  assert.equal(topCalls, 2);
+  assert.equal(memberCalls, 2, "only the normal section + connections reads, zero extra queries");
+  idx.dispose();
+});
+
+test("S3: cross-page board-card ref nests under referencing board with linked:true, keeps home entry, no duplicate for outline child, cycle-safe", () => {
+  const t = buildFinderTree([
+    entry("a", { title: "Alpha Map", pageTitle: "Page A", refs: ["b", "subA"] }),
+    entry("subA", { title: "Outline Sub", pageTitle: "Page A", parent: "a", root: "a", orderPath: [0, 0] }),
+    entry("b", { title: "Beta Map", pageTitle: "Page B", refs: ["a"] }),
+  ]);
+
+  // Board A has primary outline child subA (NOT duplicated as linked!) and linked cross-page child b.
+  const nodeA = t.boardOf.get("a");
+  assert.deepEqual(nodeA.children.map((c) => `${c.uid}:${Boolean(c.linked)}`), ["subA:false", "b:true"]);
+
+  // Board B's home entry stays intact under Pages, and its mutual link back to A terminates cleanly without looping!
+  const nodeB = t.boardOf.get("b");
+  assert.equal(nodeB.parent, PAGES_ID);
+  assert.deepEqual(nodeB.children.map((c) => `${c.uid}:${Boolean(c.linked)}`), ["a:true"]);
+
+  // Inside linked B (under A), mutual link back to A is blocked by per-path visited set -> zero loop!
+  const linkedB = nodeA.children.find((c) => c.uid === "b");
+  assert.equal(linkedB.linked, true);
+  assert.equal(linkedB.children.some((c) => c.uid === "a"), false, "mutual cycle A <-> B terminates");
+
+  // Flat search returns each board exactly once (never duplicates linked appearances).
+  const searchB = finderRows(t, { query: "beta" });
+  assert.deepEqual(searchB.rows.map((r) => r.node.uid), ["b"]);
+  const searchA = finderRows(t, { query: "alpha" });
+  assert.deepEqual(searchA.rows.map((r) => r.node.uid), ["a", "subA"]);
+});
+
+test("S3: heavily-referenced board (5+ boards) caps linked appearances and reports alsoOn count", () => {
+  assert.equal(FINDER_LINKED_APPEARANCES_MAX, 3);
+  const hub = entry("hub", { title: "Shared Hub", pageTitle: "Hub" });
+  const parents = Array.from({ length: 6 }, (_, i) => entry(`p${i + 1}`, {
+    title: `Parent ${i + 1}`,
+    pageTitle: `P${i + 1}`,
+    refs: ["hub"],
+    edited: (6 - i) * 100,
+  }));
+  const t = buildFinderTree([hub, ...parents]);
+
+  // Count how many referencing boards show `hub` as a linked child.
+  const shownUnder = parents.filter((p) => t.boardOf.get(p.uid).children.some((c) => c.uid === "hub" && c.linked));
+  assert.equal(shownUnder.length, FINDER_LINKED_APPEARANCES_MAX, "capped at 3 referencing boards");
+  assert.deepEqual(shownUnder.map((p) => p.uid), ["p1", "p2", "p3"], "most recently edited referencing boards win");
+
+  // Home node reports the remaining 3 capped appearances.
+  const hubNode = t.boardOf.get("hub");
+  assert.equal(hubNode.alsoOn, 3);
+  assert.deepEqual(hubNode.alsoOnNames, ["Parent 4", "Parent 5", "Parent 6"]);
 });

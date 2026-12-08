@@ -374,6 +374,30 @@
   opacity: 0.85;
 }
 
+.pxd-finder.pxd-tokens .pxd-finder__row--linked .pxd-finder__label {
+  color: var(--pxd-text);
+  opacity: 0.9;
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__link-glyph {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__also {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 9px;
+  background: var(--pxd-surface);
+  color: var(--pxd-muted);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
 .pxd-finder.pxd-tokens mark.pxd-finder__hit {
   padding: 0;
   border-radius: 2px;

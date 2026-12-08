@@ -271,10 +271,16 @@ export function createBoardFinder({
     return dot;
   };
   const boardsUnder = (node) => {
-    let n = 0;
-    const walk = (x) => { for (const k of x.children) { if (k.kind === "board") n += 1; walk(k); } };
+    const seen = new Set();
+    const walk = (x) => {
+      for (const k of x.children) {
+        if (k.linked) continue;
+        if (k.kind === "board" && k.uid) seen.add(k.uid);
+        walk(k);
+      }
+    };
     walk(node);
-    return n;
+    return seen.size;
   };
 
   function renderRecent() {
@@ -353,9 +359,22 @@ export function createBoardFinder({
           if (node.prefix) el("span", "pxd-finder__day", r, node.prefix);
           const l = label(r, node.label, out.words);
           if (node.dim) l.classList.add("pxd-finder__label--dim");
-          if (node.pageLabel) el("span", "pxd-finder__page-tag", r, node.pageLabel);
-          const tip = node.pagePath && node.pagePath !== node.label ? `${node.label} — ${node.pagePath}` : node.label;
-          r.setAttribute("title", tip);
+          if (node.linked) {
+            r.classList.add("pxd-finder__row--linked");
+            el("span", "pxd-finder__link-glyph", r, "↗").setAttribute("aria-hidden", "true");
+            const from = node.pagePath ? `Linked from ${node.pagePath}` : "Linked board";
+            const extra = node.alsoOn > 0 ? ` · also on ${node.alsoOn} more` : "";
+            r.setAttribute("title", `${node.label} — ${from}${extra}`);
+          } else {
+            if (node.pageLabel) el("span", "pxd-finder__page-tag", r, node.pageLabel);
+            if (node.alsoOn > 0) {
+              const also = el("span", "pxd-finder__also", r, `also on ${node.alsoOn} more`);
+              const names = Array.isArray(node.alsoOnNames) && node.alsoOnNames.length ? `: ${node.alsoOnNames.join(", ")}` : "";
+              also.setAttribute("title", `Also linked on ${node.alsoOn} more ${node.alsoOn === 1 ? "board" : "boards"}${names}`);
+            }
+            const tip = node.pagePath && node.pagePath !== node.label ? `${node.label} — ${node.pagePath}` : node.label;
+            r.setAttribute("title", tip);
+          }
           const c = countText(node.entry);
           if (c) {
             const cnt = el("span", "pxd-finder__count", r, c);

@@ -8,6 +8,10 @@ import { dayLabel, displayName, matchesQuery, parseDay, prepareQuery, searchKey,
 export const FINDER_MAX_ROWS = 500;
 export const FINDER_RECENT_MAX = 5;
 export const FINDER_SORTS = ["outline", "title", "recent"];
+// S3: cap linked cross-page appearances per target board so hub boards placed on 5+ boards never flood the tree.
+export const FINDER_LINKED_APPEARANCES_MAX = 3;
+export const FINDER_LINKED_DEPTH_MAX = 2;
+const FINDER_LINKED_TOTAL_MAX = 500;
 export const DAILY_ID = "g:daily";
 export const PAGES_ID = "g:pages";
 
@@ -47,7 +51,7 @@ export function buildFinderTree(entries, { sort = "outline" } = {}) {
   const make = (id, kind, label, extra = {}) => {
     const node = {
       id, kind, label, path: label, prefix: "", uid: null, entry: null, parent: null, children: [],
-      fromPage: false, pageLabel: "", pagePath: "", recentAt: 0, ...extra,
+      fromPage: false, pageLabel: "", pagePath: "", recentAt: 0, linked: false, alsoOn: 0, alsoOnNames: [], ...extra,
     };
     nodes.set(id, node);
     return node;
@@ -206,6 +210,122 @@ export function buildFinderTree(entries, { sort = "outline" } = {}) {
   for (const root of roots) {
     computeRecent(root);
     sortKids(root);
+  }
+
+  // S3 (G2): cross-page / shortcut board nesting from already-pulled board card refs (zero extra Roam reads).
+  // Primary outline children stay primary (no duplicate sibling); mutual cycles terminate via per-path visited set;
+  // heavily-referenced boards are capped at FINDER_LINKED_APPEARANCES_MAX with remaining count recorded in `alsoOn`.
+  const rawRefsOf = (e) => {
+    if (Array.isArray(e?.refs)) return e.refs;
+    if (Array.isArray(e?.linkedChildren)) return e.linkedChildren;
+    const rects = Array.isArray(e?.mini?.rects) ? e.mini.rects : [];
+    const out = [];
+    for (const r of rects) if (typeof r?.ref === "string" && r.ref) out.push(r.ref);
+    return out;
+  };
+  const outlineAncestorsOf = (uid) => {
+    const out = new Set();
+    let cur = boardOf.get(uid);
+    while (cur?.parent) {
+      const p = nodes.get(cur.parent);
+      if (!p || p.kind !== "board" || out.has(p.uid)) break;
+      out.add(p.uid);
+      cur = p;
+    }
+    return out;
+  };
+  const linkedTargetsByParent = new Map();
+  const referencersByTarget = new Map();
+  for (const e of list) {
+    const home = boardOf.get(e.uid);
+    if (!home) continue;
+    const primaryKids = new Set(home.children.filter((c) => c.kind === "board" && !c.fromPage).map((c) => c.uid));
+    const ancUids = outlineAncestorsOf(e.uid);
+    const targets = [];
+    const seen = new Set();
+    for (const targetUid of rawRefsOf(e)) {
+      if (typeof targetUid !== "string" || !targetUid || targetUid === e.uid || seen.has(targetUid)) continue;
+      if (!byUid.has(targetUid) || primaryKids.has(targetUid) || ancUids.has(targetUid)) continue;
+      seen.add(targetUid);
+      targets.push(targetUid);
+      if (!referencersByTarget.has(targetUid)) referencersByTarget.set(targetUid, []);
+      referencersByTarget.get(targetUid).push(e.uid);
+    }
+    if (targets.length) linkedTargetsByParent.set(e.uid, targets);
+  }
+  const allowedLinks = new Set();
+  for (const [targetUid, parentUids] of referencersByTarget) {
+    const sorted = parentUids.slice().sort((a, b) => {
+      const ea = byUid.get(a);
+      const eb = byUid.get(b);
+      const ra = Number(ea?.edited) || Number(ea?.created) || 0;
+      const rb = Number(eb?.edited) || Number(eb?.created) || 0;
+      if (rb !== ra) return rb - ra;
+      return cmpText(boardOf.get(a)?.label ?? "", boardOf.get(b)?.label ?? "") || cmpText(a, b);
+    });
+    const shown = sorted.slice(0, FINDER_LINKED_APPEARANCES_MAX);
+    const overflow = sorted.slice(FINDER_LINKED_APPEARANCES_MAX);
+    for (const parentUid of shown) allowedLinks.add(`${parentUid}\u0001${targetUid}`);
+    if (overflow.length) {
+      const targetHome = boardOf.get(targetUid);
+      if (targetHome) {
+        targetHome.alsoOn = overflow.length;
+        targetHome.alsoOnNames = overflow.map((u) => boardOf.get(u)?.label || u);
+      }
+    }
+  }
+  let linkedCount = 0;
+  const attachLinked = (node, pathUids, linkedDepth) => {
+    const existing = node.children.slice();
+    for (const kid of existing) {
+      if (kid.kind === "board") {
+        const nextPath = new Set(pathUids);
+        nextPath.add(kid.uid);
+        attachLinked(kid, nextPath, 0);
+      } else {
+        attachLinked(kid, pathUids, 0);
+      }
+    }
+    if (node.kind !== "board" || linkedDepth >= FINDER_LINKED_DEPTH_MAX) return;
+    const targets = linkedTargetsByParent.get(node.uid);
+    if (!targets?.length) return;
+    const added = [];
+    for (const targetUid of targets) {
+      if (linkedCount >= FINDER_LINKED_TOTAL_MAX) break;
+      if (!allowedLinks.has(`${node.uid}\u0001${targetUid}`)) continue;
+      if (pathUids.has(targetUid)) continue;
+      const home = boardOf.get(targetUid);
+      if (!home) continue;
+      const ln = make(`l:${node.id}:${targetUid}`, "board", home.label, {
+        uid: targetUid,
+        entry: home.entry,
+        dim: home.dim,
+        prefix: home.prefix,
+        pagePath: home.pagePath || String(home.entry?.pageTitle || ""),
+        recentAt: home.recentAt,
+        linked: true,
+        alsoOn: home.alsoOn,
+        alsoOnNames: home.alsoOnNames,
+      });
+      attach(node, ln);
+      added.push(ln);
+      linkedCount += 1;
+    }
+    if (added.length > 1 && mode !== "outline") {
+      const baseLen = node.children.length - added.length;
+      const tail = node.children.slice(baseLen);
+      if (mode === "title") tail.sort((a, b) => cmpText(a.label, b.label) || cmpText(a.uid ?? "", b.uid ?? ""));
+      else if (mode === "recent") tail.sort((a, b) => ((b.recentAt || 0) - (a.recentAt || 0)) || cmpText(a.label, b.label));
+      node.children.splice(baseLen, tail.length, ...tail);
+    }
+    for (const ln of added) {
+      const nextPath = new Set(pathUids);
+      nextPath.add(ln.uid);
+      attachLinked(ln, nextPath, linkedDepth + 1);
+    }
+  };
+  if (allowedLinks.size) {
+    for (const root of roots) attachLinked(root, new Set(), 0);
   }
   return { roots, nodes, boardOf, sort: mode };
 }

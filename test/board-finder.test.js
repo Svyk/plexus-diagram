@@ -300,3 +300,43 @@ test("S2: sort switcher cycles Outline -> Title -> Recent, persists in localStor
     second.destroy();
   } finally { t.restore(); }
 });
+
+test("S3: linked cross-page board renders link glyph, opens target board, and shows also-on badge when capped", () => {
+  const entries = [
+    entry("hub", { title: "Shared Hub", pageTitle: "Hub", mini: SAMPLE_MINI("Shared Hub") }),
+    entry("p1", { title: "Parent 1", pageTitle: "P1", refs: ["hub"], edited: 600 }),
+    entry("p2", { title: "Parent 2", pageTitle: "P2", refs: ["hub"], edited: 500 }),
+    entry("p3", { title: "Parent 3", pageTitle: "P3", refs: ["hub"], edited: 400 }),
+    entry("p4", { title: "Parent 4", pageTitle: "P4", refs: ["hub"], edited: 300 }),
+    entry("p5", { title: "Parent 5", pageTitle: "P5", refs: ["hub"], edited: 200 }),
+  ];
+  const t = makeHarness({ entries });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    // Home row of Shared Hub shows "also on 2 more" (5 referencing boards, 3 shown + 2 more).
+    const hubRow = root.querySelector('[data-id="b:hub"]');
+    assert.equal(hubRow.querySelector(".pxd-finder__also")?.textContent, "also on 2 more");
+    assert.match(hubRow.querySelector(".pxd-finder__also")?.getAttribute("title") || "", /Parent 4/);
+
+    // Expand Parent 1 via its twisty button to reveal linked Shared Hub with link glyph.
+    const p1Twisty = root.querySelector('[data-id="b:p1"] .pxd-finder__twisty');
+    assert.equal(p1Twisty.tagName, "BUTTON");
+    t.stub.dispatch(p1Twisty, "click", {});
+    const linkedRow = root.querySelector(".pxd-finder__row--linked");
+    assert.ok(linkedRow, "linked child row renders under Parent 1");
+    assert.equal(linkedRow.querySelector(".pxd-finder__link-glyph")?.textContent, "↗");
+    // Hovering linked row shows target board's peek preview.
+    t.stub.dispatch(linkedRow, "pointerover", {});
+    assert.equal(root.querySelector(".pxd-finder__peek").hidden, false);
+    assert.equal(root.querySelector(".pxd-finder__peek-name").textContent, "Shared Hub");
+    // Clicking linked row opens Shared Hub.
+    t.stub.dispatch(linkedRow, "click", {});
+    assert.deepEqual(t.opened, ["hub"]);
+
+    // Parent 4 (past the cap of 3) has no linked child and stays a clean leaf.
+    t.finder.show({ node: t.anchor });
+    const p4Twisty = t.finder.root().querySelector('[data-id="b:p4"] .pxd-finder__twisty');
+    assert.equal(p4Twisty.tagName, "SPAN", "capped parent has no noisy duplicate child");
+  } finally { t.restore(); }
+});

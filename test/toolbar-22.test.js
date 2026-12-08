@@ -406,16 +406,13 @@ test("TB-8: every rule in the 2.2 block starts at .pxd-root with two classes at 
   assert.ok(!/!important/.test(block));
 });
 
-test("a left dock offsets the Properties panel like the legend, and the chosen option has a ring", async () => {
+test("a left dock offsets the legend cleanly without props-open workarounds, and the chosen option has a ring", async () => {
   const css = await read("chrome.css");
-  const rule = rulesOf(block22(css)).find((r) => r.selectors.includes(".pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-props"));
-  assert.ok(rule, "props offset rule");
-  assert.match(rule.body, /left:\s*64px/);
   const rail = await read("rail.css");
   const legends = rulesOf(rail).filter((r) => r.selectors.includes(".pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-legend"));
   const legend = legends[legends.length - 1];
   assert.ok(legend, "last left-dock legend rule");
-  assert.match(legend.body, /left:\s*152px/);
-  assert.ok(rulesOf(rail).some((r) => r.selectors.some((sel) => sel.includes("pxd-root--dock-left") && sel.includes(".pxd-legend") && sel.includes(".pxd-root--props-open")) && /left:\s*296px/.test(r.body)));
+  assert.match(legend.body, /left:\s*64px/);
+  assert.equal(rail.includes("pxd-root--props-open"), false, "no pxd-root--props-open legend workarounds");
   assert.ok(rulesOf(block22(css)).some((r) => r.selectors.some((x) => x.includes(".pxd-dock__chosen"))));
 });

@@ -112,7 +112,11 @@ export const DEFERRED = {
     "createPanel": {
       "calls": {
         "currentTab": "",
+        "currentWidth": 340,
+        "previousTabs": [],
         "isOpen": false,
+        "isPickerOpen": false,
+        "closePicker": false,
         "infoTabs": [],
         "relatedQuery": "",
         "refreshOutline": null,
@@ -131,7 +135,8 @@ export const DEFERRED = {
       },
       "replay": [
         "setSelection",
-        "setIndexing"
+        "setIndexing",
+        "setStyleState"
       ]
     }
   },

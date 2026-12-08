@@ -10,7 +10,9 @@ const DIR_LABELS = [["one", "Directed"], ["none", "Undirected"], ["two", "Bidire
 const DASH_LABELS = [["solid", "Solid"], ["dashed", "Dashed"], ["animated", "Animated"]];
 const ROUTE_LABELS = [["straight", "Straight"], ["elbow", "Smooth step"], ["curve", "Curve"]];
 
-export function createPropsPanel({ doc = globalThis.document, root, storage, on = {} } = {}) {
+export function createPropsPanel({ doc = globalThis.document, root, container = null, embedded = false, storage, on = {} } = {}) {
+  const isEmbedded = Boolean(embedded || container);
+  const hostEl = container || root;
   const listeners = [];
   const bodyOffs = [];
   let sink = listeners;
@@ -37,34 +39,41 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     return b;
   };
 
-  let collapsed = storage?.getItem?.(STORAGE_KEY) === "1";
-  const panel = el("div", "pxd-props pxd-chrome", root);
+  let collapsed = isEmbedded ? false : storage?.getItem?.(STORAGE_KEY) === "1";
+  const panel = el("div", isEmbedded ? "pxd-props pxd-props--embedded" : "pxd-props pxd-chrome", hostEl);
   panel.setAttribute("role", "region");
-  panel.setAttribute("aria-label", "Properties");
-  for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "contextmenu"]) {
-    listen(panel, type, (event) => event.stopPropagation());
+  panel.setAttribute("aria-label", isEmbedded ? "Style" : "Properties");
+  if (!isEmbedded) {
+    for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "contextmenu"]) {
+      listen(panel, type, (event) => event.stopPropagation());
+    }
+    listen(panel, "keydown", (event) => event.stopPropagation());
   }
-  listen(panel, "keydown", (event) => event.stopPropagation());
 
-  const head = button(panel, "pxd-props__toggle", "Properties", "Properties", () => {
-    collapsed = !collapsed;
-    storage?.setItem?.(STORAGE_KEY, collapsed ? "1" : "0");
-    paintCollapsed();
-    place();
-  }, "props.toggle");
-  head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  let head = null;
+  if (!isEmbedded) {
+    head = button(panel, "pxd-props__toggle", "Properties", "Properties", () => {
+      collapsed = !collapsed;
+      storage?.setItem?.(STORAGE_KEY, collapsed ? "1" : "0");
+      paintCollapsed();
+      place();
+    }, "props.toggle");
+    head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
   const body = el("div", "pxd-props__body", panel);
 
-  // The legend moves aside for an open panel. A root class, not .pxd-root:has(.pxd-props…): that selector was
+  // The legend moves aside for an open standalone panel. A root class, not .pxd-root:has(.pxd-props…): that selector was
   // checked on every DOM change inside the board (stress board: the slowest Plexus selector, 25 ms).
   const paintOpen = () => {
+    if (isEmbedded) return;
     const open = !collapsed && !panel.hidden;
     if (root?.classList?.contains?.("pxd-root--props-open") !== open) root?.classList?.toggle?.("pxd-root--props-open", open);
   };
   const paintCollapsed = () => {
+    if (isEmbedded) return;
     panel.classList.toggle("pxd-props--collapsed", collapsed);
     body.style.display = collapsed ? "none" : "";
-    head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    head?.setAttribute("aria-expanded", collapsed ? "false" : "true");
     paintOpen();
   };
 
@@ -74,6 +83,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
   let toolbarH = 0;
   let resize = null;
   const toolbarHeight = () => {
+    if (isEmbedded || !root) return 0;
     const tb = root.querySelector?.(".pxd-toolbar");
     if (!tb) return 0;
     const RO = doc?.defaultView?.ResizeObserver || globalThis.ResizeObserver;
@@ -94,6 +104,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     return toolbarH;
   };
   const place = () => {
+    if (isEmbedded) return;
     paintOpen();
     const h = toolbarHeight();
     const top = `${8 + (h ? h + 6 : 44)}px`;
@@ -243,6 +254,14 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     button(g, "pxd-props__reset", "Reset default", "Clear this board's background", () => on.setBackground?.({ bg: null, bgColor: null }), "props.reset");
   };
 
+  const scopeLabel = (edge, blocksItems, sections) => {
+    if (edge) return "Connection selected";
+    const parts = [];
+    if (blocksItems.length) parts.push(`${blocksItems.length} ${blocksItems.length === 1 ? "card" : "cards"}`);
+    if (sections.length) parts.push(`${sections.length} ${sections.length === 1 ? "group" : "groups"}`);
+    return parts.length ? `${parts.join(" & ")} selected` : "Board & default groups";
+  };
+
   let last = null;
   const refresh = (state) => {
     last = state || last;
@@ -253,12 +272,15 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
     const items = (last?.items || []).filter(Boolean);
     const edge = last?.edge || null;
     const board = last?.board;
+    const blocksItems = edge ? [] : items.filter((it) => it.type === "card" || it.type === "text");
+    const sections = edge ? [] : items.filter((it) => it.type === "section");
+    if (isEmbedded) {
+      el("div", "pxd-props__scope", body, scopeLabel(edge, blocksItems, sections));
+    }
     sink = bodyOffs;
     try {
       if (edge) edgeGroup(edge);
       else {
-        const blocksItems = items.filter((it) => it.type === "card" || it.type === "text");
-        const sections = items.filter((it) => it.type === "section");
         if (blocksItems.length) blocks(blocksItems);
         if (sections.length) {
           sectionGroup(sections, "Group", "group", (patch) => on.setSectionStyle?.(patch), "Reset", () => on.resetSections?.());
@@ -288,7 +310,7 @@ export function createPropsPanel({ doc = globalThis.document, root, storage, on 
       resize = null;
       observed = null;
       panel.remove();
-      root?.classList?.remove?.("pxd-root--props-open");
+      if (!isEmbedded) root?.classList?.remove?.("pxd-root--props-open");
     },
   };
 }

@@ -130,8 +130,8 @@ import { mountKanban } from "./kanban-view.js";
 import { laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
-import { createPropsPanel } from "./props-panel.js";
-import { PANEL_WIDTH_DEFAULT, nextPanelWidth } from "../model/info.js";
+import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, nextPanelWidth } from "../model/info.js";
+import { isTogglePanelShortcut, maxCoexistPanelWidth, panelShedPlan } from "../model/panel-nav.js";
 import { LONG_PRESS_CANCEL_PX, LONG_PRESS_MS, longPressAt } from "../model/touch.js";
 import { closeTab, openTab, tabAt } from "../model/tabs.js";
 import { createPanel, parseDropPayload } from "./panel.js";
@@ -1973,6 +1973,7 @@ function buildBoardView(onFail, {
     size = { width: rootRect.width, height: rootRect.height };
     root.classList.toggle("pxd-root--narrow", size.width > 0 && size.width < 560);
     readPane?.layout?.(size.width);
+    reconcileRightPanes("resize");
     const want = boardCramped(freeBoardArea(box, bar));
     if (root.classList.contains("pxd-root--cramped") !== want) root.classList.toggle("pxd-root--cramped", want);
   };
@@ -2148,6 +2149,7 @@ function buildBoardView(onFail, {
         source: detail.source || "",
         pageUid: cover?.pageUid || "",
       });
+      reconcileRightPanes("read");
       // The board area just narrowed. Keep the PDF's card in view beside its reader.
       const cardUid = detail.cardUid || "";
       timers.frame(() => {
@@ -2166,6 +2168,8 @@ function buildBoardView(onFail, {
     },
   });
   itemsReady = true;
+  let sheddingRight = false;
+  let reconcileRightPanes = () => {};
   // The pane, its DOM and its listeners exist only once a PDF is opened. Most boards have no PDF.
   const ensureReadPane = () => {
     if (readPane) return readPane;
@@ -2457,6 +2461,7 @@ function buildBoardView(onFail, {
       return face?.state === "ready" && face.src ? face.src : "";
     },
     onClose: () => { itemsR?.closeEmbed?.(); },
+    onLayout: () => { reconcileRightPanes("resize"); },
     onSwitch: (uid) => { itemsR?.openPdf?.(uid); },
     onSnapshot: (liveEl, info) => takeCoverSnapshot(liveEl, info),
     // WS10: on a big board a reading change repaints the two cards whose reading class flips, not every shell (a
@@ -5300,7 +5305,6 @@ function buildBoardView(onFail, {
       wheelLayer = false;
       zoomWheel = false;
       world.style.willChange = worldLayerStyle();
-      propsPanel.place();
     }
     syncShellHold();
     const fromCanvas = tier === "overview" && underlayKind === "overview" && underlay.isShown();
@@ -5332,7 +5336,6 @@ function buildBoardView(onFail, {
       wheelLayer = false;
       zoomWheel = false;
       world.style.willChange = worldLayerStyle();
-      propsPanel.place();
     }
     syncShellHold();
     markEdgeZoom();
@@ -5350,7 +5353,6 @@ function buildBoardView(onFail, {
       () => { try { pdfFlip?.settle?.(); } catch { /* pdf */ } },
       () => scheduleSharpCovers(),
       () => considerCoverWarm(),
-      () => { if (!gesturing && !wheelLayer) propsPanel.place(); },
       () => releaseZoomLayerSoon(),
       () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
     ]);
@@ -9739,6 +9741,7 @@ function buildBoardView(onFail, {
       addMany: (entries) => addStringsBeside(entries),
       isOnBoard,
       opened: (open) => {
+        if (open) reconcileRightPanes("panel");
         chrome.toolbar.setPanel(open);
         if (!open) {
           sendPending = null;
@@ -9863,7 +9866,36 @@ function buildBoardView(onFail, {
       openSidebarEditor: (item) => openItemInSidebar(item),
       openRef: (uid) => host?.openInSidebar?.(uid, "block"),
       focusInfoTab: (uid) => ctl.select([uid]),
-      rememberWidth: (w) => { try { storage?.setItem?.(PANEL_WIDTH_KEY, String(w)); } catch { /* private mode */ } },
+      maxWidth: () => {
+        const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+        const readOpen = readPane?.isOpen?.() === true;
+        if (!readOpen || !mountWidth) return PANEL_WIDTH_MAX;
+        const readBox = readPane?.box?.() || { width: 360, stacked: mountWidth < 720 };
+        return maxCoexistPanelWidth({
+          mountWidth,
+          readOpen,
+          readWidth: readBox.width,
+          readStacked: readBox.stacked,
+          hasRail: root.classList.contains("pxd-root--rail"),
+        });
+      },
+      rememberWidth: (w) => {
+        const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+        const readOpen = readPane?.isOpen?.() === true;
+        const readBox = readOpen ? (readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 }) : null;
+        const max = readOpen && mountWidth > 0
+          ? maxCoexistPanelWidth({
+            mountWidth,
+            readOpen,
+            readWidth: readBox.width,
+            readStacked: readBox.stacked,
+            hasRail: root.classList.contains("pxd-root--rail"),
+          })
+          : PANEL_WIDTH_MAX;
+        const next = nextPanelWidth(w, 0, { max });
+        panelWidth = next;
+        try { storage?.setItem?.(PANEL_WIDTH_KEY, String(next)); } catch { /* private mode */ }
+      },
       listViews: () => {
         const b = board();
         // Each map draws only the cards that meet its frame, 40 at most (the same filter as the region preview).
@@ -9904,8 +9936,47 @@ function buildBoardView(onFail, {
       ensureTimeline: () => loadTimelineRows(),
       openDay: (pageUid) => { try { host?.openInSidebar?.(pageUid, "block"); } catch { /* host */ } },
       showOnBoard: (uids) => pulseTimeline(uids),
+      style: {
+        setItemStyle: (patch) => { if (selection.items.length) void session.setItemStyle?.(selection.items, patch); },
+        resetItems: () => { if (selection.items.length) void session.resetItemStyle?.(selection.items); },
+        setSectionStyle: (patch) => { if (selection.items.length) void session.setSectionStyle?.(selection.items, patch); },
+        resetSections: () => { if (selection.items.length) void session.resetSectionStyle?.(selection.items); },
+        setEdge: (patch) => { if (selection.edge) void session.updateEdge?.(selection.edge, patch); },
+        resetEdge: () => { if (selection.edge) void session.updateEdge?.(selection.edge, { dir: "one", route: "curve", dash: "solid", weight: 1, color: null }); },
+        setDefaults: (patch) => { void session.setSectionDefaults?.(patch); },
+        resetDefaults: () => { void session.resetSectionDefaults?.(); },
+        setBackground: (patch) => {
+          Promise.resolve(session.setBoardBackground?.(patch)).then((ok) => { if (ok === false && !disposed) toast("This board can't store a background"); }).catch(() => {});
+        },
+      },
     },
   });
+  reconcileRightPanes = (opening = "resize") => {
+    if (disposed || sheddingRight) return;
+    const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+    const panelOpen = panel.isOpen?.() === true;
+    const readOpen = readPane?.isOpen?.() === true;
+    if (!panelOpen && !readOpen) return;
+    const readBox = readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 };
+    const plan = panelShedPlan({
+      mountWidth,
+      panelOpen,
+      readOpen,
+      panelWidth: panel.currentWidth?.() || panelWidth,
+      readWidth: readBox.width,
+      readStacked: readBox.stacked,
+      hasRail: root.classList.contains("pxd-root--rail"),
+      opening,
+    });
+    if (!plan.closePanel && !plan.closeRead) return;
+    sheddingRight = true;
+    try {
+      if (plan.closePanel && panelOpen) panel.close();
+      if (plan.closeRead && readOpen) readPane?.close?.({ notify: true });
+    } finally {
+      sheddingRight = false;
+    }
+  };
   let viewDialog = null;
   let regionDelete = null;
   const closeViewDialog = () => {
@@ -10019,28 +10090,10 @@ function buildBoardView(onFail, {
     if (it && it.type !== "section") panel.addInfoTab(it);
     else panel.open("info");
   };
-  const propsPanel = createPropsPanel({
-    doc,
-    root,
-    storage,
-    on: {
-      setItemStyle: (patch) => { if (selection.items.length) void session.setItemStyle?.(selection.items, patch); },
-      resetItems: () => { if (selection.items.length) void session.resetItemStyle?.(selection.items); },
-      setSectionStyle: (patch) => { if (selection.items.length) void session.setSectionStyle?.(selection.items, patch); },
-      resetSections: () => { if (selection.items.length) void session.resetSectionStyle?.(selection.items); },
-      setEdge: (patch) => { if (selection.edge) void session.updateEdge?.(selection.edge, patch); },
-      resetEdge: () => { if (selection.edge) void session.updateEdge?.(selection.edge, { dir: "one", route: "curve", dash: "solid", weight: 1, color: null }); },
-      setDefaults: (patch) => { void session.setSectionDefaults?.(patch); },
-      resetDefaults: () => { void session.resetSectionDefaults?.(); },
-      setBackground: (patch) => {
-        Promise.resolve(session.setBoardBackground?.(patch)).then((ok) => { if (ok === false && !disposed) toast("This board can't store a background"); }).catch(() => {});
-      },
-    },
-  });
   const syncProps = () => {
     const b = board();
     if (!b) return;
-    propsPanel.refresh({
+    panel.setStyleState?.({
       items: selection.items.map((id) => b.items.get(id)).filter(Boolean),
       edge: selection.edge ? b.edges.get(selection.edge) : null,
       board: b,
@@ -10900,7 +10953,6 @@ function buildBoardView(onFail, {
           itemsR.setPaused(false);
           if (!stepOn()) {
             applyLod();
-            propsPanel.place();
             paintGrid();
             chrome.toolbar.setZoom(vp.zoom);
             beginSlice();
@@ -10915,7 +10967,6 @@ function buildBoardView(onFail, {
             scheduleSharpCovers();
             return;
           }
-          propsPanel.place();
           paintGrid();
           chrome.toolbar.setZoom(vp.zoom);
           vpStore.set(vpId, vp);
@@ -13108,6 +13159,14 @@ function buildBoardView(onFail, {
       event.stopPropagation();
       return;
     }
+    // S4: Escape closes the open panel tool picker before the board's Escape ladder runs.
+    if (event.key === "Escape" && panel.isPickerOpen?.()) {
+      panel.closePicker?.({ restoreFocus: true });
+      noteOverlayClosed();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     // A focused child steps back one crumb level. Editing and an open peek close first.
     if (event.key === "Escape" && !itemsR.isEditing() && itemsR.stepFocus?.()) {
       event.preventDefault();
@@ -13155,6 +13214,17 @@ function buildBoardView(onFail, {
     if (inputFocused) {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
       if (!inside && !itemsR.isEditing()) return;
+      // Mod+Alt+\ toggles the panel even when panel.open("search") autofocused its search box,
+      // but never inside a Roam block editor (card editor or Info panel mount).
+      const inRoamEdit = itemsR.isEditing()
+        || Boolean(event.target?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"))
+        || Boolean(doc.activeElement?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"));
+      if (!inRoamEdit && setting("enable-shortcuts", true) !== false && ownsKeyboard() && isTogglePanelShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        panel.toggle();
+        return;
+      }
       // Cmd+Z and Cmd+Shift+Z belong to the focused editor. Board undo runs only when focus is on the board.
       if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z") return;
     } else if (!ownsKeyboard()) {
@@ -13164,6 +13234,12 @@ function buildBoardView(onFail, {
     if (keyGate(event, tableKey).yield) return;
     // Roam dropped focus to <body> mid-edit: put it back on the editor instead of running a board shortcut.
     if (!inputFocused && itemsR.isEditing() && event.key !== "Escape") { itemsR.recoverFocus(); return; }
+    if (!inputFocused && setting("enable-shortcuts", true) !== false && isTogglePanelShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      panel.toggle();
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ".") {
       const typingElsewhere = inputFocused && !itemsR.isEditing() && !event.target?.closest?.("[data-pxd-row]");
       if (!typingElsewhere) {
@@ -13347,8 +13423,12 @@ function buildBoardView(onFail, {
         return;
       }
     }
-    // POL-4. A trail stop and the region layer handle their own arrows and Enter.
-    const owned = event.target?.closest?.(".pxd-trail__stop, .pxd-region-layer");
+    // POL-4. A trail stop, the region layer, and an open panel tool picker handle their own arrows and Escape.
+    const pickerOwned = panel.isPickerOpen?.() && (
+      event.target?.closest?.(".pxd-panel__picker-pop, .pxd-panel__picker-btn, .pxd-panel__mru-btn")
+      || doc.activeElement?.closest?.(".pxd-panel__picker-pop, .pxd-panel__picker-btn, .pxd-panel__mru-btn")
+    );
+    const owned = event.target?.closest?.(".pxd-trail__stop, .pxd-region-layer") || pickerOwned;
     if (owned && root.contains(owned)) return;
     const handled = ctl.handle({ type: "keydown", key: event.key, code: event.code, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, ctrl: event.ctrlKey, repeat: event.repeat === true, inputFocused, tabOwned });
     if (handled) { event.preventDefault(); event.stopPropagation(); }
@@ -13862,11 +13942,7 @@ function buildBoardView(onFail, {
       // offsetHeight in place() forces layout. During a gesture or a wheel burst the toolbar height
       // does not change, and that read was the long task on a 300-card board; the settle places it.
       // The frame that just built shells must not read it either: that read lands on the next frame.
-      // A zoom step places it from the settle parts, not from this frame.
-      if (!zoomStep && !gesturing && !wheelLayer) {
-        if (itemsChanged) timers.frame(() => { if (!disposed && !suspended && !gesturing && !wheelLayer) propsPanel.place(); });
-        else propsPanel.place();
-      }
+      // S5B: style controls live inside the right panel, so no left-edge placement work is needed here.
     }
     if (dirty.viewport && !gesturing && liftedUids.size + (liftHoverUid ? 1 : 0) + selection.items.length > 0) liftBurst = true;
     const selectedEdgeDirty = Boolean(selection.edge && edgesDue && (dirty.all || dirty.structural || dirty.edges.has(selection.edge)));
@@ -14987,7 +15063,6 @@ function buildBoardView(onFail, {
       step(() => { try { stopPdfTextFeed?.(); } catch { /* gone */ } stopPdfTextFeed = null; pdfText?.stop?.(); });
       step(() => pdfNames?.dispose());
       step(() => panel.dispose());
-      step(() => propsPanel.dispose());
       step(() => tooltip.dispose());
       step(() => chrome.dispose());
       step(() => listeners.splice(0).forEach((off) => { try { off(); } catch { /* already off */ } }));

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DAILY_ID, PAGES_ID, buildFinderTree, finderRows } from "../src/model/finder-tree.js";
+import { DAILY_ID, PAGES_ID, FINDER_SORTS, buildFinderTree, finderRows } from "../src/model/finder-tree.js";
 
 const entry = (uid, extra = {}) => ({
   uid,
@@ -187,4 +187,69 @@ test("S1: active-path reveal shows only the chain to current through folded ance
     "      Grip detail",
     "  Zeta",
   ]);
+});
+
+test("S2: non-empty query returns flat depth-0 board rows ranked by exact -> prefix -> substring -> path with pathSegments", () => {
+  const t = buildFinderTree([
+    entry("d1", { title: "Standup", day: "2026-12-06", pageUid: "12-06-2026", pageTitle: "December 6th, 2026" }),
+    entry("d2", { title: "Sub standup", day: "2026-12-06", pageUid: "12-06-2026", pageTitle: "December 6th, 2026", parent: "d1", root: "d1" }),
+    entry("p1", { title: "Overview", pageTitle: "Ops/Plan" }),
+    entry("p2", { title: "Plan", pageTitle: "Work" }),
+    entry("p3", { title: "Plan Q1", pageTitle: "Work" }),
+    entry("p4", { title: "Master Plan", pageTitle: "Work" }),
+    entry("n1", { title: "Swing map", pageTitle: "Golf/Swing", orderPath: [0] }),
+    entry("n2", { title: "Grip detail", pageTitle: "Golf/Swing", parent: "n1", root: "n1", orderPath: [0, 0] }),
+  ]);
+
+  // Ranking: exact ("Plan") -> prefix ("Plan Q1") -> substring ("Master Plan") -> path match ("Overview" on "Ops/Plan").
+  const ranked = finderRows(t, { query: "plan" });
+  assert.deepEqual(ranked.rows.map((r) => r.node.label), ["Plan", "Plan Q1", "Master Plan", "Overview"]);
+  assert.ok(ranked.rows.every((r) => r.depth === 0 && r.flat === true && r.hit === true && r.kids === false));
+  assert.equal(ranked.total, 4);
+  assert.deepEqual(ranked.rows[3].pathSegments, ["Ops", "Plan"]);
+
+  // Nested board carries page segments + ancestor board titles in pathSegments, and matches ancestor board title too.
+  const nested = finderRows(t, { query: "grip" });
+  assert.equal(nested.rows.length, 1);
+  assert.equal(nested.rows[0].depth, 0);
+  assert.deepEqual(nested.rows[0].pathSegments, ["Golf", "Swing", "Swing map"]);
+
+  const viaParentBoard = finderRows(t, { query: "swing" });
+  assert.deepEqual(viaParentBoard.rows.map((r) => r.node.label), ["Swing map", "Grip detail"]);
+
+  // Daily boards and nested daily boards include readable daily pathSegments and match date words.
+  const daily = finderRows(t, { query: "dec 2026" });
+  assert.equal(daily.rows.length, 2);
+  const standup = daily.rows.find((r) => r.node.uid === "d1");
+  const sub = daily.rows.find((r) => r.node.uid === "d2");
+  assert.deepEqual(standup.pathSegments, ["Daily notes", "Sun, Dec 6, 2026"]);
+  assert.deepEqual(sub.pathSegments, ["Daily notes", "Sun, Dec 6, 2026", "Standup"]);
+});
+
+test("S2: buildFinderTree supports outline, title, and recent sort modes", () => {
+  assert.deepEqual(FINDER_SORTS, ["outline", "title", "recent"]);
+  const entries = [
+    entry("d1", { title: "Zulu", day: "2026-12-06", pageUid: "12-06-2026", pageTitle: "December 6th, 2026", orderPath: [0], edited: 100 }),
+    entry("d2", { title: "Alpha", day: "2026-12-07", pageUid: "12-07-2026", pageTitle: "December 7th, 2026", orderPath: [0], edited: 50 }),
+    entry("b1", { title: "Second in outline", pageTitle: "Hub", orderPath: [0], edited: 200 }),
+    entry("b2", { title: "First alphabetically", pageTitle: "Hub", orderPath: [1], edited: 500 }),
+    entry("c1", { title: "Fresh page", pageTitle: "ZetaPage", orderPath: [0], edited: 900 }),
+    entry("c2", { title: "Old page", pageTitle: "AlphaPage", orderPath: [0], edited: 10 }),
+  ];
+
+  // Outline (default): Hub boards follow orderPath; Pages children alphabetical.
+  const tOutline = buildFinderTree(entries, { sort: "outline" });
+  assert.deepEqual(tOutline.nodes.get("p:Hub").children.map((c) => c.label), ["Second in outline", "First alphabetically"]);
+  assert.deepEqual(tOutline.nodes.get(PAGES_ID).children.map((c) => c.label), ["Fresh page", "Hub", "Old page"]);
+
+  // Title: Hub boards and daily month boards sort A-Z by label.
+  const tTitle = buildFinderTree(entries, { sort: "title" });
+  assert.deepEqual(tTitle.nodes.get("p:Hub").children.map((c) => c.label), ["First alphabetically", "Second in outline"]);
+  assert.deepEqual(tTitle.nodes.get("m:2026-12").children.map((c) => c.label), ["Alpha", "Zulu"]);
+
+  // Recent: most recently edited floats to the top at every level (containers inherit max edited of subtree).
+  const tRecent = buildFinderTree(entries, { sort: "recent" });
+  assert.deepEqual(tRecent.nodes.get(PAGES_ID).children.map((c) => c.label), ["Fresh page", "Hub", "Old page"]);
+  assert.deepEqual(tRecent.nodes.get("p:Hub").children.map((c) => c.label), ["First alphabetically", "Second in outline"]);
+  assert.deepEqual(tRecent.nodes.get("m:2026-12").children.map((c) => c.label), ["Zulu", "Alpha"]);
 });

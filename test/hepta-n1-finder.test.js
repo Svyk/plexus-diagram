@@ -81,14 +81,16 @@ test("rows with no query: groups open, the rest folded except active-path reveal
   assert.deepEqual(out.rows.map((r) => r.node.label), ["Daily notes", "Pages", "Golf", "Swing map", "Grip detail", "Zeta"]);
 });
 
-test("rows with a query: matches with their branches opened, a matched page shows its boards, no match is empty", () => {
+test("rows with a query: flat depth-0 matches with breadcrumb paths, no match is empty", () => {
   const t = buildFinderTree(ENTRIES);
   let out = finderRows(t, { query: "grip" });
-  assert.deepEqual(out.rows.map((r) => r.node.label), ["Pages", "Golf", "Swing map", "Grip detail"]);
-  assert.deepEqual(out.rows.filter((r) => r.hit).map((r) => r.node.label), ["Grip detail"]);
+  assert.deepEqual(out.rows.map((r) => r.node.label), ["Grip detail"]);
+  assert.deepEqual(out.rows[0].pathSegments, ["Golf", "Swing", "Swing map"]);
+  assert.equal(out.rows[0].depth, 0);
   assert.equal(out.total, 1);
   out = finderRows(t, { query: "alpha" });
-  assert.deepEqual(out.rows.map((r) => r.node.label), ["Pages", "Zeta"]);
+  assert.deepEqual(out.rows.map((r) => r.node.label), ["Zeta"]);
+  assert.deepEqual(out.rows[0].pathSegments, ["Alpha"]);
   out = finderRows(t, { query: "dec 2026" });
   assert.ok(out.rows.some((r) => r.node.label === "Plan") && out.rows.some((r) => r.node.label === "Standup"), "date words match");
   out = finderRows(t, { query: "nothing here" });

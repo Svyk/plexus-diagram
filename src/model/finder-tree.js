@@ -7,6 +7,7 @@ import { dayLabel, displayName, matchesQuery, parseDay, prepareQuery, searchKey,
 
 export const FINDER_MAX_ROWS = 500;
 export const FINDER_RECENT_MAX = 5;
+export const FINDER_SORTS = ["outline", "title", "recent"];
 export const DAILY_ID = "g:daily";
 export const PAGES_ID = "g:pages";
 
@@ -36,16 +37,17 @@ const boardId = (uid) => `b:${uid}`;
 const pageId = (title) => `p:${title}`;
 const monthId = (key) => `m:${key}`;
 
-// The tree: { roots, nodes: Map(id → node), boardOf: Map(uid → node) }. A node is
+// The tree: { roots, nodes: Map(id → node), boardOf: Map(uid → node), sort }. A node is
 // { id, kind: "group" | "month" | "namespace" | "page" | "board", label, path, prefix, uid, entry, parent, children }.
 // `path` is the text a query is matched against for a container (the full page title); `prefix` is a board's day.
-export function buildFinderTree(entries) {
+export function buildFinderTree(entries, { sort = "outline" } = {}) {
+  const mode = FINDER_SORTS.includes(sort) ? sort : "outline";
   const nodes = new Map();
   const boardOf = new Map();
   const make = (id, kind, label, extra = {}) => {
     const node = {
       id, kind, label, path: label, prefix: "", uid: null, entry: null, parent: null, children: [],
-      fromPage: false, pageLabel: "", pagePath: "", ...extra,
+      fromPage: false, pageLabel: "", pagePath: "", recentAt: 0, ...extra,
     };
     nodes.set(id, node);
     return node;
@@ -147,36 +149,65 @@ export function buildFinderTree(entries) {
   collapseNamespaces(pages);
   collapseSingleBoardPages(pages);
 
-  // Sort each level: months newest first, boards in a month by day (newest first) then outline order; under Pages and
-  // namespaces children sort by name; on a page or parent board, own boards come first in outline order, then sub-pages
-  // (including collapsed single-board sub-pages) by name.
+  // Compute each node's latest edit timestamp across its subtree for `recent` sort.
+  const computeRecent = (node) => {
+    let best = node.kind === "board" ? (Number(node.entry?.edited) || Number(node.entry?.created) || 0) : 0;
+    for (const kid of node.children) {
+      const k = computeRecent(kid);
+      if (k > best) best = k;
+    }
+    node.recentAt = best;
+    return best;
+  };
+
+  // Sort each level according to `mode` ("outline", "title", "recent").
   const cmpPageItem = (a, b) => cmpText(a.label, b.label) || cmpText(a.pagePath || a.path, b.pagePath || b.path) || cmpText(a.id, b.id);
-  const sortKids = (node) => {
-    if (!node.children.length) return;
-    if (node.id === DAILY_ID) node.children.sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
-    else if (node.kind === "month") {
-      node.children.sort((a, b) => {
+  const cmpOutline = (node) => {
+    if (node.id === DAILY_ID) return (a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0);
+    if (node.kind === "month") {
+      return (a, b) => {
         const da = a.entry?.day || "";
         const db = b.entry?.day || "";
         if (da !== db) return da < db ? 1 : -1;
         return cmpOrderPath(a.entry, b.entry);
-      });
-    } else if (node.id === PAGES_ID || node.kind === "namespace") {
-      node.children.sort(cmpPageItem);
-    } else {
-      node.children.sort((a, b) => {
-        const ab = a.kind === "board" && !a.fromPage;
-        const bb = b.kind === "board" && !b.fromPage;
-        if (ab !== bb) return ab ? -1 : 1;
-        if (ab) return cmpOrderPath(a.entry, b.entry);
-        return cmpPageItem(a, b);
-      });
+      };
     }
+    if (node.id === PAGES_ID || node.kind === "namespace") return cmpPageItem;
+    return (a, b) => {
+      const ab = a.kind === "board" && !a.fromPage;
+      const bb = b.kind === "board" && !b.fromPage;
+      if (ab !== bb) return ab ? -1 : 1;
+      if (ab) return cmpOrderPath(a.entry, b.entry);
+      return cmpPageItem(a, b);
+    };
+  };
+  const cmpFor = (node) => {
+    const base = cmpOutline(node);
+    if (mode === "outline") return base;
+    if (mode === "recent") return (a, b) => ((b.recentAt || 0) - (a.recentAt || 0)) || base(a, b);
+    // "title": months stay newest first; boards inside a month or page/board sort A-Z by label.
+    if (node.id === DAILY_ID) return base;
+    if (node.kind === "month") return (a, b) => cmpText(a.label, b.label) || cmpOrderPath(a.entry, b.entry);
+    if (node.id === PAGES_ID || node.kind === "namespace") return cmpPageItem;
+    return (a, b) => {
+      const ab = a.kind === "board" && !a.fromPage;
+      const bb = b.kind === "board" && !b.fromPage;
+      if (ab !== bb) return ab ? -1 : 1;
+      if (ab) return cmpText(a.label, b.label) || cmpOrderPath(a.entry, b.entry);
+      return cmpPageItem(a, b);
+    };
+  };
+  const sortKids = (node) => {
+    if (!node.children.length) return;
+    node.children.sort(cmpFor(node));
     for (const kid of node.children) sortKids(kid);
   };
   const roots = [daily, pages].filter((g) => g.children.length);
-  for (const root of roots) sortKids(root);
-  return { roots, nodes, boardOf };
+  for (const root of roots) {
+    computeRecent(root);
+    sortKids(root);
+  }
+  return { roots, nodes, boardOf, sort: mode };
 }
 
 const ancestorsOf = (tree, node) => {
@@ -197,17 +228,29 @@ export function autoOpenIds() {
   return new Set([DAILY_ID, PAGES_ID]);
 }
 
-const nodeMatches = (node, words) => {
-  if (!words.length) return false;
-  if (node.kind === "board") return matchesQuery(searchKey(node.entry), words);
-  if (node.kind === "page" || node.kind === "namespace") return matchesQuery(String(node.path).toLowerCase(), words);
-  return false;
-};
+// Breadcrumb segments for a board in flat search: page path (or Daily notes + long date) followed by ancestor board labels.
+export function pathSegmentsOf(tree, node) {
+  if (!node || node.kind !== "board") return [];
+  const boardChain = [];
+  for (const ancId of ancestorsOf(tree, node)) {
+    const anc = tree.nodes.get(ancId);
+    if (anc?.kind === "board") boardChain.push(anc.label);
+  }
+  boardChain.reverse();
+  const e = node.entry;
+  if (e?.day && parseDay(e.day)) {
+    return ["Daily notes", dayLabel(e.day, { long: true }), ...boardChain];
+  }
+  const rawPage = String(e?.pageTitle || e?.pageUid || "Untitled page");
+  const parts = splitTitle(rawPage);
+  return [...(parts.length ? parts : [rawPage]), ...boardChain];
+}
 
-// The rows on screen: [{ node, depth, open, kids, hit, revealed }]. With no query, `open` (Map id → bool) holds the
-// user's persisted folds; folded containers that hold `current` still reveal only the branch leading down to `current`.
-// With a query, only matches, their containers (opened) and, for a matched page or namespace, everything under it.
-// Cut at `max` rows; `total` counts the matched boards.
+// The rows on screen: [{ node, depth, open, kids, hit, revealed, flat?, pathSegments? }].
+// With no query, `open` (Map id → bool) holds the user's persisted folds; folded containers that hold `current` still
+// reveal only the branch leading down to `current`.
+// With a non-empty query, emits a flat depth-0 list of matched boards ranked by match quality (exact -> prefix ->
+// substring -> mixed -> path/date) with `pathSegments` for breadcrumb display. Cut at `max` rows; `total` counts all matches.
 export function finderRows(tree, { query = "", open = null, current = null, max = FINDER_MAX_ROWS } = {}) {
   const words = prepareQuery(query);
   const rows = [];
@@ -224,7 +267,7 @@ export function finderRows(tree, { query = "", open = null, current = null, max 
       const kids = node.children.length > 0;
       const isOpen = kids && (open?.has(node.id) ? open.get(node.id) : auto.has(node.id));
       const revealed = kids && !isOpen && activeAncestors.has(node.id);
-      rows.push({ node, depth, open: isOpen, kids, hit: false, revealed });
+      rows.push({ node, depth, open: isOpen, kids, hit: false, revealed, flat: false });
       if (isOpen) {
         for (const kid of node.children) walk(kid, depth + 1);
       } else if (revealed) {
@@ -233,34 +276,50 @@ export function finderRows(tree, { query = "", open = null, current = null, max 
     };
     for (const root of tree.roots) walk(root, 0);
     total = tree.boardOf.size;
-    return { rows, total, cut, words };
+    return { rows, total, cut, words, flat: false };
   }
-  // Keep: every match, every ancestor of a match, and every node under a matched container.
-  const keep = new Set();
-  const hits = new Set();
-  const autoOpen = new Set();
-  const under = (node) => {
-    keep.add(node.id);
-    for (const kid of node.children) under(kid);
-  };
-  for (const node of tree.nodes.values()) {
-    if (!nodeMatches(node, words)) continue;
-    hits.add(node.id);
-    if (node.kind === "board") total += 1;
-    keep.add(node.id);
-    if (node.kind !== "board") { under(node); autoOpen.add(node.id); }
-    for (const id of ancestorsOf(tree, node)) { keep.add(id); autoOpen.add(id); }
+  const rawLow = words.join(" ");
+  const matched = [];
+  for (const node of tree.boardOf.values()) {
+    const pathSegments = pathSegmentsOf(tree, node);
+    const titleLow = String(node.label || "").toLowerCase();
+    const key = `${searchKey(node.entry)} \u0001 ${titleLow} \u0001 ${pathSegments.join(" ").toLowerCase()}`;
+    if (!matchesQuery(key, words)) continue;
+    const allInTitle = words.every((w) => titleLow.includes(w));
+    const someInTitle = allInTitle || words.some((w) => titleLow.includes(w));
+    let tier;
+    if (titleLow === rawLow) tier = 0;
+    else if (titleLow.startsWith(rawLow) || (allInTitle && words.every((w) => titleLow.startsWith(w) || titleLow.includes(` ${w}`)))) tier = 1;
+    else if (allInTitle) tier = 2;
+    else if (someInTitle) tier = 3;
+    else tier = 4;
+    let firstIdx = Infinity;
+    if (someInTitle) {
+      for (const w of words) {
+        const at = titleLow.indexOf(w);
+        if (at >= 0 && at < firstIdx) firstIdx = at;
+      }
+    }
+    matched.push({ node, pathSegments, tier, firstIdx, len: titleLow.length });
   }
-  const walk = (node, depth) => {
-    if (!keep.has(node.id)) return;
-    if (rows.length >= max) { cut = true; return; }
-    const kids = node.children.some((k) => keep.has(k.id));
-    const isOpen = kids && (open?.has(node.id) ? open.get(node.id) : autoOpen.has(node.id));
-    rows.push({ node, depth, open: isOpen, kids, hit: hits.has(node.id) });
-    if (isOpen) for (const kid of node.children) walk(kid, depth + 1);
-  };
-  for (const root of tree.roots) walk(root, 0);
-  return { rows, total, cut, words };
+  const recentSort = tree.sort === "recent";
+  matched.sort((a, b) => (
+    a.tier - b.tier
+    || a.firstIdx - b.firstIdx
+    || a.len - b.len
+    || (recentSort ? (b.node.recentAt || 0) - (a.node.recentAt || 0) : 0)
+    || cmpText(a.node.label, b.node.label)
+    || cmpText(a.node.uid ?? "", b.node.uid ?? "")
+  ));
+  total = matched.length;
+  cut = matched.length > max;
+  const take = matched.slice(0, max);
+  for (const m of take) {
+    rows.push({
+      node: m.node, depth: 0, open: false, kids: false, hit: true, revealed: false, flat: true, pathSegments: m.pathSegments,
+    });
+  }
+  return { rows, total, cut, words, flat: true };
 }
 
 // Where each query word occurs in `text`, case-insensitive, as merged [start, end) ranges in order.

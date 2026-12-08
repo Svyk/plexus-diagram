@@ -63,11 +63,16 @@
 
 .pxd-finder.pxd-tokens .pxd-finder__head {
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 0 8px 6px;
 }
 
 .pxd-finder.pxd-tokens input.pxd-finder__search {
   box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   height: 30px;
   margin: 0;
@@ -83,6 +88,30 @@
   -webkit-user-select: text;
   user-select: text;
   transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.pxd-finder.pxd-tokens button.pxd-finder__sort {
+  flex: none;
+  box-sizing: border-box;
+  height: 30px;
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 7px;
+  background: var(--pxd-surface);
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+  transition: border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.pxd-finder.pxd-tokens button.pxd-finder__sort:hover {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-text);
 }
 
 .pxd-finder.pxd-tokens input.pxd-finder__search:focus {
@@ -210,6 +239,37 @@
   background-image: repeating-linear-gradient(to right, var(--pxd-border) 0 1px, transparent 1px 14px);
   opacity: 0.65;
   pointer-events: none;
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__row.pxd-finder__row--flat {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  height: auto;
+  min-height: 40px;
+  padding: 5px 10px;
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__row.pxd-finder__row--flat::after {
+  display: none;
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__flat-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__crumb {
+  padding-left: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  line-height: 1.3;
 }
 
 .pxd-finder.pxd-tokens .pxd-finder__row--group {
@@ -435,6 +495,7 @@
 
   .pxd-finder.pxd-tokens .pxd-finder__twisty,
   .pxd-finder.pxd-tokens input.pxd-finder__search,
+  .pxd-finder.pxd-tokens button.pxd-finder__sort,
   .pxd-finder.pxd-tokens button.pxd-finder__chip {
     transition: none;
   }

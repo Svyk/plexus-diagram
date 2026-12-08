@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { DAILY_ID, PAGES_ID } from "../src/model/finder-tree.js";
-import { createBoardFinder, finderFoldsKey } from "../src/view/board-finder.js";
+import { createBoardFinder, finderFoldsKey, FINDER_SORT_KEY } from "../src/view/board-finder.js";
 
 const entry = (uid, extra = {}) => ({
   uid,
@@ -222,4 +222,81 @@ test("S1: light and dark theme tokens via bp3-dark, guide lines CSS, and Roam ke
   assert.equal(/#[0-9a-f]{3,6}\b/i.test(css), false, "theme tokens only");
   assert.match(css, /repeating-linear-gradient[\s\S]*--pxd-border/, "per-depth vertical guide lines use --pxd-border");
   assert.match(css, /width:\s*20px[\s\S]*height:\s*22px|height:\s*22px[\s\S]*width:\s*20px/, "twisty hit target is 20x22 px");
+});
+
+test("S2: flat search renders full-width depth-0 rows with highlighted breadcrumb path and Enter opens top match", () => {
+  const t = makeHarness({
+    entries: [
+      entry("b1", { title: "Overview", pageTitle: "My Life/Key Elements/Ops QM" }),
+      entry("b2", { title: "IEH Samples", pageTitle: "My Life/Key Elements/Ops QM", parent: "b1", root: "b1", cards: 5 }),
+    ],
+  });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const input = root.querySelector(".pxd-finder__search");
+    input.value = "ieh";
+    t.stub.dispatch(input, "input", {});
+    const row = root.querySelector('[data-id="b:b2"]');
+    assert.ok(row.classList.contains("pxd-finder__row--flat"), "flat search row class");
+    assert.equal(row.getAttribute("aria-level"), "1", "depth 0 -> aria-level 1");
+    assert.equal(row.querySelector(".pxd-finder__crumb")?.textContent, "My Life › Key Elements › Ops QM › Overview");
+    assert.ok(row.querySelectorAll("mark.pxd-finder__hit").some((m) => m.textContent === "IEH"));
+    t.key("Enter");
+    assert.deepEqual(t.opened, ["b2"]);
+
+    // Path-only match highlights the matched segment inside the breadcrumb too.
+    t.finder.show({ node: t.anchor });
+    input.value = "ops";
+    t.stub.dispatch(input, "input", {});
+    const crumbMarks = root.querySelector('[data-id="b:b1"] .pxd-finder__crumb').querySelectorAll("mark.pxd-finder__hit");
+    assert.ok(crumbMarks.some((m) => m.textContent === "Ops"));
+  } finally { t.restore(); }
+});
+
+test("S2: sort switcher cycles Outline -> Title -> Recent, persists in localStorage, and keeps input focus", () => {
+  const entries = [
+    entry("b1", { title: "Second", pageTitle: "Hub", orderPath: [0], edited: 100 }),
+    entry("b2", { title: "First", pageTitle: "Hub", orderPath: [1], edited: 900 }),
+    entry("b3", { title: "Newest", pageTitle: "Other", orderPath: [0], edited: 1200 }),
+  ];
+  const t = makeHarness({ entries });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const input = root.querySelector(".pxd-finder__search");
+    const sortBtn = root.querySelector('[data-act="sort"]');
+    assert.ok(sortBtn, "sort switcher button renders");
+    assert.match(sortBtn.textContent, /Outline/i);
+
+    // Open Hub so we can see its children re-order.
+    t.stub.dispatch(root.querySelector('[data-id="p:Hub"]'), "click", {});
+    const hubKids = () => t.finder.rows().filter((r) => r.kind === "board" && (r.id === "b:b1" || r.id === "b:b2")).map((r) => r.label);
+    assert.deepEqual(hubKids(), ["Second", "First"], "outline order");
+
+    // Click sort -> Title
+    t.stub.dispatch(sortBtn, "click", {});
+    assert.match(sortBtn.textContent, /Title/i);
+    assert.equal(t.stub.window.localStorage.getItem(FINDER_SORT_KEY), "title");
+    assert.deepEqual(hubKids(), ["First", "Second"], "alphabetical order");
+    assert.equal(t.doc.activeElement, input, "focus stays in search input");
+
+    // Click sort -> Recent
+    t.stub.dispatch(sortBtn, "click", {});
+    assert.match(sortBtn.textContent, /Recent/i);
+    assert.equal(t.stub.window.localStorage.getItem(FINDER_SORT_KEY), "recent");
+    assert.equal(t.finder.rows().find((r) => r.depth === 1)?.label, "Newest", "most recently edited floats to top");
+
+    // Second instance restores saved sort mode from localStorage.
+    const second = createBoardFinder({
+      doc: t.doc,
+      win: t.stub.window,
+      index: fakeIndex(entries),
+      storage: t.stub.window.localStorage,
+      graph: () => "G1",
+    });
+    second.show({ node: t.anchor });
+    assert.match(second.root().querySelector('[data-act="sort"]').textContent, /Recent/i);
+    second.destroy();
+  } finally { t.restore(); }
 });

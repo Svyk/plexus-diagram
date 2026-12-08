@@ -26,6 +26,7 @@ function mountBoard(children, hostOverrides = {}) {
     props: { "rf-diagram": { keep: 1 }, plexus: { v: 2 } },
     children,
   });
+  fake.trackUndo = true;
   const baseHost = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
   const host = {
     ...baseHost,
@@ -131,6 +132,142 @@ test("L1A-6: live board corner drag on mismatched-ratio image card keeps grip on
     const item = f.session.board.items.get("imgL1A01");
     assert.equal(item.w, 400);
     assert.equal(item.h, 248);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+function makeTableRender(stub, natW = 440, natH = 180) {
+  return (el, uid) => {
+    const wrap = stub.document.createElement("div");
+    wrap.className = "roam-table";
+    const table = stub.document.createElement("table");
+    table._rect = { left: 0, top: 0, width: natW, height: natH, right: natW, bottom: natH };
+    table.scrollWidth = natW;
+    table.scrollHeight = natH;
+    wrap.append(table);
+    el.append(wrap);
+    el.dataset.rendered = uid;
+  };
+}
+
+test("L1A-7: table card corner resize fits height to scaled table at release in one undo step (wider & narrower)", async () => {
+  const f = mountBoard(
+    [
+      // Direct {{[[table]]}} card (like live fixture pxR5tbl): table 440x180 inside 480x260 card.
+      { uid: "tblL1A01", string: "{{[[table]]}}", props: { plexus: { x: 40, y: 40, w: 480, h: 260, fixedH: false } }, children: [] },
+    ],
+    {
+      renderBlock(el, uid) { makeTableRender(f.stub, 440, 180)(el, uid); },
+    },
+  );
+  try {
+    for (let i = 0; i < 4; i += 1) await f.flush();
+    const shell = f.view.root.querySelector('.pxd-item[data-uid="tblL1A01"]');
+    assert.ok(shell);
+
+    // 1. Corner drag wider and much taller (480x260 -> 640x420): at release, height fits unscaled table (~202), no empty area.
+    const undoDepth0 = f.fake.nativeDepth().undo;
+    const start1 = { x: 520, y: 300 };
+    const wide1 = { x: 680, y: 460 };
+    f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 10, screen: start1, world: start1, target: { kind: "grip", uid: "tblL1A01", part: "corner" } });
+    f.view.controller.handle({ type: "pointermove", pointerId: 10, screen: wide1, world: wide1, target: { kind: "canvas" } });
+    f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 10, screen: wide1, world: wide1, target: { kind: "canvas" } });
+    await tick(10);
+    await f.flush();
+
+    const afterWide = f.session.board.items.get("tblL1A01");
+    assert.equal(afterWide.w, 640, "width committed at 640");
+    assert.ok(afterWide.h >= 190 && afterWide.h <= 220, `height fits unscaled 180px table + chrome (~202), not 420, got ${afterWide.h}`);
+    assert.notEqual(afterWide.fixedH, true, "corner resize auto-fit does not pin fixedH");
+    assert.equal(f.fake.nativeDepth().undo - undoDepth0, 1, "resize + height fit writes exactly one undo step");
+
+    // One undo step restores the exact pre-resize geometry (480x260).
+    await f.session.undo();
+    await tick(10);
+    await f.flush();
+    const afterUndo1 = f.session.board.items.get("tblL1A01");
+    assert.equal(afterUndo1.w, 480, "one undo restores width 480");
+    assert.equal(afterUndo1.h, 260, "one undo restores height 260");
+
+    // 2. Corner drag narrower and taller (480x260 -> 260x340): table scales to ~0.5318 (scaledH = 96), card fits tightly (~118).
+    const narrow2 = { x: 300, y: 380 };
+    f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 11, screen: start1, world: start1, target: { kind: "grip", uid: "tblL1A01", part: "corner" } });
+    f.view.controller.handle({ type: "pointermove", pointerId: 11, screen: narrow2, world: narrow2, target: { kind: "canvas" } });
+    f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 11, screen: narrow2, world: narrow2, target: { kind: "canvas" } });
+    await tick(10);
+    await f.flush();
+
+    const afterNarrow = f.session.board.items.get("tblL1A01");
+    assert.equal(afterNarrow.w, 260, "width committed at 260");
+    assert.ok(afterNarrow.h >= 105 && afterNarrow.h <= 140, `height fits scaled ~96px table + chrome (~118), not 340, got ${afterNarrow.h}`);
+
+    // One undo step restores 480x260.
+    await f.session.undo();
+    await tick(10);
+    await f.flush();
+    const afterUndo2 = f.session.board.items.get("tblL1A01");
+    assert.equal(afterUndo2.w, 480, "one undo restores width 480 after narrow resize");
+    assert.equal(afterUndo2.h, 260, "one undo restores height 260 after narrow resize");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("L1A-7: table card with hand-pinned height (bottom drag or fixedH: true) keeps its height on resize, and Fit height unpins it", async () => {
+  const f = mountBoard(
+    [
+      // Caption + child table card (item.tableUid set).
+      {
+        uid: "tblL1A02",
+        string: "Metrics",
+        props: { plexus: { x: 40, y: 40, w: 480, h: 260 } },
+        children: [{ uid: "tblKid02", string: "{{[[table]]}}", children: [] }],
+      },
+    ],
+    {
+      renderBlock(el, uid) { makeTableRender(f.stub, 440, 180)(el, uid); },
+    },
+  );
+  try {
+    for (let i = 0; i < 4; i += 1) await f.flush();
+
+    // 1. Bottom-grip drag sets fixedH: true and keeps the user-chosen height (340).
+    const bStart = { x: 280, y: 300 };
+    const bEnd = { x: 280, y: 380 };
+    f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 20, screen: bStart, world: bStart, target: { kind: "grip", uid: "tblL1A02", part: "bottom" } });
+    f.view.controller.handle({ type: "pointermove", pointerId: 20, screen: bEnd, world: bEnd, target: { kind: "canvas" } });
+    f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 20, screen: bEnd, world: bEnd, target: { kind: "canvas" } });
+    await tick(10);
+    await f.flush();
+
+    const afterBottom = f.session.board.items.get("tblL1A02");
+    assert.equal(afterBottom.h, 340, "bottom grip drag keeps user-set height 340");
+    assert.equal(afterBottom.fixedH, true, "bottom grip drag pins fixedH: true on table card");
+
+    // 2. Subsequent corner drag on the pinned table card preserves dragged height (360) instead of collapsing to table height.
+    const cStart = { x: 40 + afterBottom.w, y: 40 + afterBottom.h };
+    const cEnd = { x: 40 + 360, y: 40 + 360 };
+    f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 21, screen: cStart, world: cStart, target: { kind: "grip", uid: "tblL1A02", part: "corner" } });
+    f.view.controller.handle({ type: "pointermove", pointerId: 21, screen: cEnd, world: cEnd, target: { kind: "canvas" } });
+    f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 21, screen: cEnd, world: cEnd, target: { kind: "canvas" } });
+    await tick(10);
+    await f.flush();
+
+    const afterPinnedCorner = f.session.board.items.get("tblL1A02");
+    assert.equal(afterPinnedCorner.w, 360);
+    assert.equal(afterPinnedCorner.h, 360, "pinned table card keeps height instead of auto-fitting");
+    assert.equal(afterPinnedCorner.fixedH, true);
+
+    // 3. Double-click bottom grip (Fit height) fits to scaled table height and unpins fixedH.
+    f.view.controller.handle({ type: "dblclick", button: 0, screen: { x: 200, y: 400 }, world: { x: 200, y: 400 }, target: { kind: "grip", uid: "tblL1A02", part: "bottom" } });
+    await tick(10);
+    await f.flush();
+    const afterFit = f.session.board.items.get("tblL1A02");
+    assert.ok(afterFit.h < 220, `Fit height shrinks pinned table card to scaled table height, got ${afterFit.h}`);
+    assert.equal(afterFit.fixedH, false, "Fit height clears fixedH pin on table card");
   } finally {
     f.view.dispose();
     f.restore();

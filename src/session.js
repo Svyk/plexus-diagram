@@ -3482,7 +3482,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (cur && Number.isFinite(r.w) && Math.round(r.w) !== Math.round(cur.w)) userResized.add(r.uid);
       }
       // E3: a height set by hand stays. The card no longer follows its text on edit exit until "Fit height" clears it.
-      const fixes = (item, size) => autoHeightItem(item) && Math.round(size.h) !== Math.round(item.h);
+      const fixes = (item, size, r) => !r?.keepAutoH && (Boolean(r?.pinH) || autoHeightItem(item)) && Math.round(size.h) !== Math.round(item.h);
       const { track, custom, wrap } = dragUndo();
       return txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
@@ -3500,7 +3500,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             y: round1(r.y - parentRect.y),
             w: round1(size.w),
             h: round1(size.h),
-            ...(fixes(item, size) ? { fixedH: true } : {}),
+            ...(fixes(item, size, r) ? { fixedH: true } : {}),
           }));
           if (item.type === "section") changedSections.push(r.uid);
         }
@@ -5055,7 +5055,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const w = round1(d.w);
           const h = round1(d.h);
           // E3: Reset size hands a card's height back to its text (marked automatic). Stickies never carry the mark.
-          const mark = autoHeightItem(item);
+          const mark = autoHeightItem(item) || item.fixedH === true;
           if (item.w === w && item.h === h && (!mark || item.fixedH === false)) continue;
           t.props(id, itemPlexus(id, mark ? { w, h, fixedH: false } : { w, h }));
           changed.push(id);
@@ -5094,7 +5094,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const minW = isLoneImageItem(item) ? IMAGE_CARD_MIN_W : (MIN_SIZES[item.type]?.w ?? 1);
           const targetW = hasW ? Math.min(1600, Math.max(minW, Math.round(w))) : item.w;
           // E3: "Fit height" hands the height back to the text (marked automatic). Stickies never carry the mark.
-          const mark = autoHeightItem(item);
+          const mark = autoHeightItem(item) || item.fixedH === true;
           if (targetH === item.h && (!hasW || targetW === item.w) && (!mark || item.fixedH === false)) continue;
           const needsW = !Number.isFinite(rawPlexus(id)?.w) && autoFittedSizes.has(id);
           const patch = (hasW && targetW !== item.w) || needsW ? { w: targetW, h: targetH } : { h: targetH };

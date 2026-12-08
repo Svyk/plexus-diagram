@@ -905,7 +905,17 @@ export function createInteractions({ actions, settings } = {}) {
         }
         break;
       case "resize":
-        if (g.moved && g.rect) call("commitRects", [g.rect]);
+        if (g.moved && g.rect) {
+          const item = b?.items.get(g.uid);
+          let commit = g.rect;
+          if (item && g.part !== "bottom" && item.fixedH !== true) {
+            const fitH = call("tableFitHeightOf", g.uid, g.rect.w);
+            if (Number.isFinite(fitH) && fitH > 0) commit = { ...g.rect, h: fitH, keepAutoH: true };
+          } else if (item && g.part === "bottom" && call("tableFitHeightOf", g.uid, g.rect.w) != null) {
+            commit = { ...g.rect, pinH: true };
+          }
+          call("commitRects", [commit]);
+        }
         break;
       case "edge-end": {
         const hr = hitRects();

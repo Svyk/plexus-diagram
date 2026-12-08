@@ -19,28 +19,30 @@ export function fitTableHost(host, fit, scope, cardRect = null) {
     if (fit.style.marginBottom) fit.style.marginBottom = "";
     if (host.style?.overflowX) host.style.overflowX = "";
   };
-  if (host.classList?.contains?.("pxd-roam-table--grid")) { clearFit(); return false; }
+  if (host.classList?.contains?.("pxd-roam-table--grid")) { clearFit(); host.__pxdScaledH = 0; return false; }
   const root = scope || fit;
   const table = root.querySelector?.("table") || root.querySelector?.(".roam-table, .rm-table");
-  if (!table) { clearFit(); return false; }
+  if (!table) { clearFit(); host.__pxdScaledH = 0; return false; }
   const hostW = Number(host.clientWidth) || 0;
   const availW = hostW > 0
     ? hostW
     : (Number(cardRect?.w) > 26 ? Math.max(0, Number(cardRect.w) - 26) : 0);
-  if (!(availW > 0)) { clearFit(); return false; }
+  if (!(availW > 0)) { clearFit(); host.__pxdScaledH = 0; return false; }
   // Measure natural unscaled table width before deciding whether to scale down.
   clearFit();
   const naturalW = Math.max(Number(table.scrollWidth) || 0, Number(table.offsetWidth) || 0, Number(fit.scrollWidth) || 0);
+  const naturalH = Math.max(Number(table.scrollHeight) || 0, Number(table.offsetHeight) || 0, Number(fit.scrollHeight) || 0);
+  let scale = 1;
   if (naturalW > availW + 1) {
-    const scale = Math.max(0.25, Math.min(1, Math.round((availW / naturalW) * 10000) / 10000));
+    scale = Math.max(0.25, Math.min(1, Math.round((availW / naturalW) * 10000) / 10000));
     fit.style.transformOrigin = "top left";
     fit.style.transform = `scale(${scale})`;
     fit.style.width = `${naturalW}px`;
     // At the 0.25 scale floor the scaled table can still exceed availW; allow horizontal scroll instead of clipping.
     if (host.style) host.style.overflowX = naturalW * scale > availW + 1 ? "auto" : "hidden";
-    const naturalH = Math.max(Number(table.scrollHeight) || 0, Number(table.offsetHeight) || 0, Number(fit.scrollHeight) || 0);
     if (naturalH > 0) fit.style.marginBottom = `${Math.round(naturalH * scale - naturalH)}px`;
   }
+  host.__pxdScaledH = naturalH > 0 ? Math.ceil(naturalH * scale) : 0;
   return true;
 }
 
@@ -137,6 +139,11 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
     } catch { ro = null; }
   }
   host.__pxdTableFit = fitNativeTable;
+  host.__pxdMeasureTableH = (w = null) => {
+    const rect = Number(w) > 0 ? { ...(lastCardRect || {}), w: Number(w) } : lastCardRect;
+    fitTableHost(host, fit, live, rect);
+    return Number(host.__pxdScaledH) || 0;
+  };
   syncGrid();
 
   const portalRoot = () => {

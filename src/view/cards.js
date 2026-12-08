@@ -6,7 +6,7 @@
 import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
-import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
+import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
 import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
@@ -7488,6 +7488,30 @@ export function createItemRenderer({
     if (iw > 0 && ih > 0) return { ratio: iw / ih, chromeX, chromeY };
     return null;
   };
+  const tableFitHeightOf = (uid, width = null) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card" || item.collapsed || editing?.uid === uid) return null;
+    const tableHost = tableHostOf(rec);
+    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid")) return null;
+    const w = Number(width) > 0 ? Number(width) : (Number(rec.rect?.w) || Number(item.w) || 0);
+    const scaledH = typeof tableHost.__pxdMeasureTableH === "function"
+      ? tableHost.__pxdMeasureTableH(w)
+      : (Number(tableHost.__pxdScaledH) || 0);
+    if (!(scaledH > 0)) return null;
+    const headerH = Number(rec.header?.offsetHeight) || 0;
+    let borderY = 0;
+    let padY = 0;
+    try {
+      const csEl = doc.defaultView?.getComputedStyle?.(rec.el);
+      borderY = (parseFloat(csEl?.borderTopWidth) || 0) + (parseFloat(csEl?.borderBottomWidth) || 0);
+      const csBody = doc.defaultView?.getComputedStyle?.(rec.body);
+      padY = (parseFloat(csBody?.paddingTop) || 0) + (parseFloat(csBody?.paddingBottom) || 0);
+    } catch { /* stub */ }
+    const chromeY = borderY + padY > 0 ? borderY + padY : (headerH > 0 ? 12 : 22);
+    const extra = tableHost.style?.overflowX === "auto" ? 8 : 0;
+    return Math.min(900, Math.max(MIN_SIZES.card.h, Math.ceil(headerH + scaledH + chromeY + extra)));
+  };
   // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
   const measureContent = (uid, opts = {}) => {
@@ -7513,6 +7537,8 @@ export function createItemRenderer({
       if (!sized) return null;
       return sized.w !== cardW ? sized : sized.h;
     }
+    const tableFit = tableFitHeightOf(uid, Number(item?.w) || null);
+    if (tableFit != null) return tableFit;
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.
     const body = rec.body;
@@ -9544,6 +9570,7 @@ export function createItemRenderer({
     previewSectionRects,
     resetRects,
     imageAspectOf,
+    tableFitHeightOf,
     measureContent,
     toggleKids,
     focusInside,

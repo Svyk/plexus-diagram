@@ -287,9 +287,9 @@ test("TB-5: the board bar takes the board's color, from a palette tone or a hex,
   assert.equal(bar.style["--pxd-board-line"], undefined);
 });
 
-test("TB-5: the last crumb carries a 3px rule and the bar's bottom border reads the board line", async () => {
+test("TB-5: the bar's bottom border reads the board line and the current crumb has no '(' left border", async () => {
   const css = await read("chrome.css");
-  assert.match(css, /\.pxd-crumb\.pxd-crumb--current \{[^}]*border-left: 3px solid var\(--pxd-board-line/);
+  assert.doesNotMatch(css, /\.pxd-crumb\.pxd-crumb--current \{[^}]*border-left:/);
   assert.match(css, /\.pxd-root\.pxd-root--docked \.pxd-toolbar \{[^}]*border-bottom-color: var\(--pxd-board-line/);
 });
 

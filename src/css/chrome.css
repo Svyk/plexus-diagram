@@ -866,8 +866,6 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
 }
 
 .pxd-root.pxd-root--docked .pxd-toolbar .pxd-crumb.pxd-crumb--current {
-  padding-left: 8px;
-  border-left: 3px solid var(--pxd-board-line, var(--pxd-border-strong));
   font-weight: 600;
 }
 

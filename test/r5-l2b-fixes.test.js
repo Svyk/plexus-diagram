@@ -10,6 +10,7 @@ import { crumbBoardName } from "../src/model/crumbs.js";
 import { PANEL_WIDTH_MIN } from "../src/model/info.js";
 import { MIN_CANVAS_WIDTH, PANEL_GAP, panelShedPlan, RAIL_SPACE } from "../src/model/panel-nav.js";
 import { readPaneKey } from "../src/model/pdf.js";
+import { contrast, deriveTheme } from "../src/model/theme-colors.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { drawAtlas } from "../src/view/atlas-draw.js";
 import { mountBoardView } from "../src/view/board-view.js";
@@ -539,5 +540,47 @@ test("L2B-6: Atlas tiles, Recent tiles, crumbs, and finder agree on names via cr
   assert.ok(unnamedTexts.some((txt) => txt.includes("Daily scratch card")), `Recent tile for unnamed daily board must draw 'Daily scratch card' (got ${JSON.stringify(unnamedTexts)})`);
   assert.ok(!unnamedTexts.some((txt) => /Untitled/i.test(txt)), `Recent tile for unnamed daily board must not show Untitled (got ${JSON.stringify(unnamedTexts)})`);
 });
+
+test("L2B-7: light-theme secondary text (--pxd-muted) reaches >= 4.5:1 on bar and menu backgrounds while dark theme stays unchanged", async () => {
+  // Exact Roam light sample from live-r5-2: bg rgb(245,248,250), ink rgb(24,32,38) -> card rgb(236,239,242).
+  // Old deriveTheme produced rgb(112,118,123) = 3.98:1 (< 4.5:1).
+  const roamLight = deriveTheme({ background: "rgb(245, 248, 250)", text: "rgb(24, 32, 38)", link: "#106ba3" });
+  assert.ok(roamLight && roamLight.dark === false);
+  const ratioDefault = contrast(roamLight.vars["--pxd-muted"], roamLight.vars["--pxd-card"]);
+  assert.ok(ratioDefault >= 4.5, `light --pxd-muted (${roamLight.vars["--pxd-muted"]}) on --pxd-card (${roamLight.vars["--pxd-card"]}) must be >= 4.5:1 (got ${ratioDefault.toFixed(2)}:1)`);
+
+  // Also when host provides a low-contrast muted color like rgb(112, 118, 123) on rgb(236, 239, 242)
+  const roamLightMuted = deriveTheme({ background: "rgb(245, 248, 250)", text: "rgb(24, 32, 38)", muted: "rgb(112, 118, 123)", link: "#106ba3" });
+  const ratioMuted = contrast(roamLightMuted.vars["--pxd-muted"], roamLightMuted.vars["--pxd-card"]);
+  assert.ok(ratioMuted >= 4.5, `host-supplied light muted must be darkened to >= 4.5:1 on card/bar/menu bg (got ${ratioMuted.toFixed(2)}:1)`);
+
+  // White background light theme too
+  const whiteLight = deriveTheme({ background: "#ffffff", text: "#1f2937", link: "#0d9488" });
+  const ratioWhite = contrast(whiteLight.vars["--pxd-muted"], whiteLight.vars["--pxd-card"]);
+  assert.ok(ratioWhite >= 4.5, `white light theme --pxd-muted on card must be >= 4.5:1 (got ${ratioWhite.toFixed(2)}:1)`);
+
+  // Static CSS light token --pxd-muted also clears 4.5:1 on both #ffffff and rgb(236,239,242)
+  const css = await readCss();
+  const lightBlock = css.match(/\.pxd-root,\s*\.pxd-tokens\s*\{([^}]*)\}/);
+  assert.ok(lightBlock, "light token block exists");
+  const lightMuted = lightBlock[1].match(/--pxd-muted\s*:\s*([^;]+);/)?.[1]?.trim();
+  assert.ok(lightMuted, "light --pxd-muted token exists");
+  assert.ok(contrast(lightMuted, "#ffffff") >= 4.5, `static light --pxd-muted (${lightMuted}) on #fff >= 4.5:1`);
+  assert.ok(contrast(lightMuted, "rgb(236, 239, 242)") >= 4.5, `static light --pxd-muted (${lightMuted}) on rgb(236,239,242) >= 4.5:1`);
+
+  // Dark theme unchanged: keeps existing dark --pxd-muted behavior and CSS token #a7b6c2
+  const darkTheme = deriveTheme({ background: "rgb(32, 43, 51)", text: "rgb(225, 232, 237)", dark: true, link: "rgb(129, 140, 248)" });
+  assert.equal(darkTheme.dark, true);
+  assert.equal(darkTheme.vars["--pxd-muted"], "rgb(148, 156, 163)", "dark deriveTheme --pxd-muted unchanged");
+  assert.match(css, /\.bp3-dark\s+\.pxd-root[\s\S]*?--pxd-muted\s*:\s*#a7b6c2\s*;/, "dark CSS --pxd-muted stays #a7b6c2");
+});
+
+test("L2B-8: current crumb has no '(' shaped left border artifact", async () => {
+  const css = await readCss();
+  const dockedCur = css.match(/\.pxd-root\.pxd-root--docked\s+\.pxd-toolbar\s+\.pxd-crumb\.pxd-crumb--current\s*\{([^}]*)\}/);
+  assert.ok(dockedCur, "docked current crumb rule exists");
+  assert.doesNotMatch(dockedCur[1], /border-left\s*:/i, "docked current crumb must not set border-left (which curves with border-radius into a '(' edge)");
+});
+
 
 

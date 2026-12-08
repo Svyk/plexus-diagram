@@ -180,6 +180,25 @@ function composite(fg, bg) {
 
 
 
+function ensureContrast(fg, bg, toward, min = BODY_CONTRAST) {
+  if (!fg || !bg || !toward) return fg;
+  if (contrast(fg, bg) >= min) return fg;
+  let lo = 0;
+  let hi = 1;
+  let best = opaque(toward);
+  for (let i = 0; i < 16; i += 1) {
+    const mid = (lo + hi) / 2;
+    const cand = opaque(mix(fg, toward, mid));
+    if (cand && contrast(cand, bg) >= min) {
+      best = cand;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return best;
+}
+
 // Sample: { background, text, muted, border, link, dark }.
 // Returns { dark, vars } or null when body text cannot hold 4.5:1.
 export function deriveTheme(sample) {
@@ -197,7 +216,13 @@ export function deriveTheme(sample) {
 
   let muted = parseColor(src.muted);
   const mutedOnCard = muted ? composite(muted, cardOpaque) : null;
-  if (!mutedOnCard || contrast(mutedOnCard, cardOpaque) < 3) muted = mix(ink, bg, 0.4);
+  if (dark) {
+    if (!mutedOnCard || contrast(mutedOnCard, cardOpaque) < 3) muted = mix(ink, bg, 0.4);
+  } else {
+    const baseMuted = mutedOnCard || opaque(mix(ink, bg, 0.4));
+    muted = ensureContrast(baseMuted, cardOpaque, ink, BODY_CONTRAST);
+    muted = ensureContrast(muted, bg, ink, BODY_CONTRAST);
+  }
 
   let border = parseColor(src.border);
   if (!border || border.a < 0.2) border = mix(bg, ink, dark ? 0.28 : 0.18);

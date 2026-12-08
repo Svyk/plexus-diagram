@@ -498,6 +498,8 @@ export function createAtlasShell({
           doc,
           win,
           index,
+          storage,
+          graph,
           getRecent: () => readRecent(storage, graph()),
           currentUid: () => onScreenUid(),
           readTitle: (uid) => {

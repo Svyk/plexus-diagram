@@ -230,7 +230,7 @@ function installEnv({ flags = null, pullMany = null } = {}) {
   addNative(doc, MOUNTED);
   return {
     host, state, views, lifecycle, win, idleQueue,
-    install: () => installPlexusDiagram({ extensionAPI, lifecycle, version: "x", mountView, host, acquireSession, storage }),
+    install: () => installPlexusDiagram({ extensionAPI, lifecycle, version: "x", mountView, host, acquireSession, storage, cardSweep: { firstQuietMs: 600 } }),
     // Runs queued idle callbacks one at a time, counting each as a slice. timeRemaining is 0, so the budget runs exactly one
     // part of a job per slice (it always runs one) and a slice's pulls are the pulls of one part. Runs until nothing is left for `quietMs`.
     async drain(quietMs = 120, maxMs = 5000) {

@@ -4150,12 +4150,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     async updateString(uid, string, user) {
-      stats.writes++;
+      let cur = null;
+      try { cur = rawPull("[:block/string]", eidKey(uid)); } catch { cur = null; }
+      if (typeof cur?.[":block/string"] === "string" && cur[":block/string"] === string) return;
       if (PDF_STRING_RE.test(String(string ?? ""))) dropCoverIndex();
       const block = { uid, string };
       if (user && typeof user === "string") block["user-uid"] = user;
-      await mutate(() => data.block.update({ block }));
-      noteWrite("update");
+      let wrote = false;
+      await mutate(() => {
+        let live = null;
+        try { live = rawPull("[:block/string]", eidKey(uid)); } catch { live = null; }
+        if (typeof live?.[":block/string"] === "string" && live[":block/string"] === string) return;
+        stats.writes++;
+        wrote = true;
+        return data.block.update({ block });
+      });
+      if (wrote) noteWrite("update");
       forgetUid(uid);
     },
 

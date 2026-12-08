@@ -313,8 +313,8 @@ test("E-fix #5: page-card edit drops 48px bottom padding when refs follow (no :h
   );
   assert.match(
     PAGE_EDIT_CSS,
-    /\.pxd-refs\.pxd-refs--open[^{]*\{[^}]*overflow-y:\s*auto/,
-    "expanded .pxd-refs scrolls instead of clipping while editing",
+    /\.pxd-refs\.pxd-refs--open[^{]*\{[^}]*overflow:\s*visible/,
+    "expanded .pxd-refs flows inside the scrolling body instead of clipping or adding a second scrollbar",
   );
 
   // Runtime class lifecycle checks during hydration, editing, and exitEdit

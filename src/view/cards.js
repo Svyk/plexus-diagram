@@ -8625,18 +8625,23 @@ export function createItemRenderer({
       input = await waitPageInput(editor, caretRow, uid);
       if (disposed || editing !== currentEdit) return false;
       dropStaticLayer(rec);
-      // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
-      if (prevScroll > 0) editor.scrollTop = prevScroll;
+      // The editor (and body when linked refs share its single scroller) opens at the rest outline's scroll, not line 1.
+      const setPageScroll = (v) => {
+        editor.scrollTop = v;
+        if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = v;
+      };
+      if (prevScroll > 0) setPageScroll(prevScroll);
       if (input && rowOffset !== null) {
         const inputOffset = (Number(input.getBoundingClientRect?.().top) || 0) - (Number(rec.body.getBoundingClientRect?.().top) || 0);
-        placedScroll = pageEditScrollTop(editor.scrollTop, inputOffset, rowOffset, zoomCache);
-        editor.scrollTop = placedScroll;
+        const curScroll = rec.keepRefs?.length && Number(rec.body?.scrollTop) > 0 ? rec.body.scrollTop : editor.scrollTop;
+        placedScroll = pageEditScrollTop(curScroll, inputOffset, rowOffset, zoomCache);
+        setPageScroll(placedScroll);
       } else if (!caretRow) {
         placedScroll = prevScroll;
         // Enter or a header double-click on a scrolled card: the caret goes to the first block in view, not to the
         // first block of the page (focusing that one scrolled the card back to the top).
         if (prevScroll > 0 && input) {
-          const top = Number(editor.getBoundingClientRect?.().top) || 0;
+          const top = Number((rec.keepRefs?.length ? rec.body : editor)?.getBoundingClientRect?.().top) || 0;
           for (const node of editor.querySelectorAll?.(".rm-block__input") || []) {
             if ((Number(node.getBoundingClientRect?.().top) || 0) >= top) { input = node; break; }
           }
@@ -8738,7 +8743,10 @@ export function createItemRenderer({
       try { input.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
     }
     placeNoteCaret();
-    if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
+    if (pageEdit && placedScroll != null) {
+      editor.scrollTop = placedScroll;
+      if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
+    }
     // A page row is 20px. Fitting the textarea to scrollHeight is what made one rest line wrap and shove the rows below.
     if (!pageEdit) fitEditorText(editor);
     // Roam writes an explicit textarea height when a note editor focuses. Apply the counter-scale again
@@ -8753,7 +8761,10 @@ export function createItemRenderer({
         fitEditorText(editor);
         placeNoteCaret();
       }
-      if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
+      if (pageEdit && placedScroll != null) {
+        editor.scrollTop = placedScroll;
+        if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
+      }
     });
     if (editing === currentEdit && editor.contains?.(doc.activeElement)) {
       currentEdit.ready = true;
@@ -8964,8 +8975,10 @@ export function createItemRenderer({
     clearEditFade(e);
     detachFocusGuard();
     const { rec, editor, uid, item } = e;
-    // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
-    const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
+    // PCW-3: where the page editor (or body when linked refs share its scroller) was scrolled; the rest outline comes back there.
+    const editScroll = item?.kind === "page"
+      ? Math.max(0, Number(rec.keepRefs?.length ? rec.body?.scrollTop : 0) || Number(editor?.scrollTop) || 0)
+      : 0;
     let fitPlan = null;
     // E3: read before the flush clears the typed set.
     const typedIn = Boolean(e.edited || e.dirty?.size);

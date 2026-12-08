@@ -40,7 +40,9 @@
 }
 
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs {
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit {
@@ -53,13 +55,22 @@
   min-height: 0;
   max-height: 100%;
   transform: none !important;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   font-family: inherit;
   font-size: inherit;
   line-height: inherit;
   color: inherit;
+}
+
+/* L1A-3: when refs sit below the editor, the body itself is the one vertical scroller (matching display state),
+   so neither the outline nor expanded refs shrink into separate nested scrollbars. */
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs > .pxd-item__editor.pxd-page-edit {
+  flex: 0 0 auto;
+  max-height: none;
+  overflow: visible;
 }
 
 /* While the static ghost is still displayed during waitPageInput, take zero height so ghost+editor never stack. */
@@ -79,10 +90,8 @@
 }
 
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-refs.pxd-refs--open {
-  flex: 0 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 /* An open overlay (autocomplete, date) must paint outside the card. The three
@@ -100,12 +109,14 @@
   overflow: visible;
 }
 
-.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar {
+.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar,
+.pxd-root .pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
-.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar-button {
+.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar-button,
+.pxd-root .pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs::-webkit-scrollbar-button {
   display: none;
   width: 0;
   height: 0;

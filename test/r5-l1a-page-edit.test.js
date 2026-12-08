@@ -37,3 +37,29 @@ test("L1A-2: page-card edit zeros horizontal inset on all renderPage wrappers/co
     "edit bullet dot must match display bullet size, color, and full opacity (1, not 0.72)",
   );
 });
+
+test("L1A-3: page-card edit never shows horizontal scrollbars or nested scrollbars in page/refs areas", () => {
+  // Body with refs is the single vertical scroller, never horizontal.
+  assert.match(
+    PAGE_EDIT_CSS,
+    /\.pxd-item__body\.pxd-item__body--has-refs\s*\{[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto/,
+    "body--has-refs must use overflow-x: hidden and overflow-y: auto",
+  );
+  // Page editor without refs uses overflow-x: hidden; overflow-y: auto (never shorthand overflow: auto).
+  assert.match(
+    PAGE_EDIT_CSS,
+    /\.pxd-item--page\.pxd-item--editing\s*>\s*\.pxd-item__body\s*>\s*\.pxd-item__editor\.pxd-page-edit\s*\{[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto/,
+    "pxd-page-edit must hide horizontal overflow and only scroll vertically when overflowing",
+  );
+  // Inside body--has-refs, neither the editor nor expanded refs shrink into separate inner scrollers.
+  assert.match(
+    PAGE_EDIT_CSS,
+    /\.pxd-item__body\.pxd-item__body--has-refs\s*>\s*\.pxd-item__editor\.pxd-page-edit\s*\{[^}]*flex:\s*0 0 auto[^}]*overflow:\s*visible/,
+    "editor inside body--has-refs must not shrink or spawn a second inner scrollbar",
+  );
+  assert.match(
+    PAGE_EDIT_CSS,
+    /\.pxd-refs\.pxd-refs--open\s*\{[^}]*flex:\s*0 0 auto[^}]*overflow:\s*visible/,
+    "expanded refs while editing must not shrink or spawn a second inner scrollbar",
+  );
+});

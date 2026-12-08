@@ -46,6 +46,16 @@
 .pxd-root .pxd-hl-bar[data-color="orange"] { background: var(--pxd-orange-line); }
 .pxd-root .pxd-hl-bar[data-color="red"] { background: var(--pxd-red-line); }
 
+.pxd-root .pxd-hl-row__thumb {
+  flex: 0 0 auto;
+  max-width: 56px;
+  max-height: 32px;
+  border-radius: 3px;
+  object-fit: contain;
+  border: 1px solid var(--pxd-border);
+  background: var(--pxd-card);
+}
+
 .pxd-root .pxd-hl-row__text {
   min-width: 0;
 }

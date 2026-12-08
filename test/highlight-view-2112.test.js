@@ -158,7 +158,7 @@ test("the dialog checks placed rows, filters, and places the unplaced refs", () 
     assert.equal(disabled.every((box) => box.checked === true), true);
     assert.deepEqual(
       [...dialog.querySelectorAll(".pxd-hl-group")].map((node) => node.textContent),
-      ["[[October 5th, 2026]]", "[[October 4th, 2026]]"],
+      ["October 5th, 2026", "October 4th, 2026"],
     );
     const first = dialog.querySelector(".pxd-hl-row");
     assert.equal(first.querySelector(".pxd-hl-bar").getAttribute("data-color"), "yellow");

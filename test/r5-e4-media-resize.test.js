@@ -91,7 +91,7 @@ test("E4 image resize: corner, right, and bottom drags keep picture aspect ratio
     const shell = f.view.root.querySelector('.pxd-item[data-uid="imgE4001"]');
     assert.ok(shell, "image card shell mounted");
 
-    // 1. Corner drag with mismatched dx/dy (+200, +20): fits 2:1 aspect inside the pointer box (502x172 -> 342x172) live AND after release.
+    // 1. Corner drag with mismatched dx/dy (+200, +20): projects onto the 2:1 aspect line (t = 84 -> 470x236) live AND after release.
     const start1 = { x: 342, y: 192 };
     const end1 = { x: 542, y: 212 };
     f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: start1, world: start1, target: { kind: "grip", uid: "imgE4001", part: "corner" } });
@@ -99,16 +99,16 @@ test("E4 image resize: corner, right, and bottom drags keep picture aspect ratio
 
     const liveW1 = parseFloat(shell.style.width);
     const liveH1 = parseFloat(shell.style.height);
-    assert.equal(liveW1, 342, `live drag width fits 2:1 inside pointer box (170 * 2 + 2 = 342), got ${liveW1}`);
-    assert.equal(liveH1, 172, `live drag height tracks pointer edge (152 + 20 = 172), got ${liveH1}`);
+    assert.equal(liveW1, 470, `live drag width projects onto 2:1 aspect line (302 + 84*2 = 470), got ${liveW1}`);
+    assert.equal(liveH1, 236, `live drag height keeps 2:1 ratio (152 + 84 = 236), got ${liveH1}`);
 
     f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 1, screen: end1, world: end1, target: { kind: "canvas" } });
     await tick(10);
     await f.flush();
 
     const itemAfter1 = f.session.board.items.get("imgE4001");
-    assert.equal(itemAfter1.w, 342, "committed width fits 2:1 inside pointer box (342)");
-    assert.equal(itemAfter1.h, 172, `committed height keeps 2:1 ratio (172), got ${itemAfter1.h}`);
+    assert.equal(itemAfter1.w, 470, "committed width projects onto 2:1 aspect line (470)");
+    assert.equal(itemAfter1.h, 236, `committed height keeps 2:1 ratio (236), got ${itemAfter1.h}`);
 
     // 2. Shrinking via right grip (-180px) keeps 2:1 aspect ratio and clamps cleanly without letterbox drift.
     const start2 = { x: 40 + itemAfter1.w, y: 40 + itemAfter1.h / 2 };

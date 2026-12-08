@@ -894,14 +894,14 @@ export function createInteractions({ actions, settings } = {}) {
           openTimer = setTimeout(() => { openTimer = null; call("openPage", target, { sidebar }); }, OPEN_DELAY_MS);
         } else if (!g.moved && !g.dup && g.pageRow && !ev.shift && !ev.alt && !ev.meta && !ev.ctrl && editingUid() !== g.target) {
           // PG-3: a click on a page card row edits that block.
-          call("enterEdit", g.target, { row: g.pageRow });
+          call("enterEdit", g.target, ev.client ? { row: g.pageRow, client: ev.client } : { row: g.pageRow });
         } else if (tapEditsCard({
           item: b?.items.get(g.target), text: g.text, wasOnly: g.wasOnly, oneClick: !g.wasOnly && call("oneClickEdit") === true,
           moved: g.moved, dup: g.dup, multi: g.multi, deferred: g.deferred, pageHeader: g.pageHeader, pageRow: g.pageRow,
           shift: ev.shift, alt: ev.alt, meta: ev.meta, ctrl: ev.ctrl, editing: editingUid() === g.target, tool: state.tool,
         })) {
           // E2: called inside the release, so the editor reads this event's point and puts the caret under it.
-          call("enterEdit", g.target);
+          call("enterEdit", g.target, ev.client ? { client: ev.client } : undefined);
         }
         break;
       case "resize":
@@ -909,9 +909,9 @@ export function createInteractions({ actions, settings } = {}) {
           const item = b?.items.get(g.uid);
           let commit = g.rect;
           if (item && g.part !== "bottom" && item.fixedH !== true) {
-            const fitH = call("tableFitHeightOf", g.uid, g.rect.w);
+            const fitH = call("tableFitHeightOf", g.uid, g.rect.w) ?? call("highlightFitHeightOf", g.uid, g.rect.w);
             if (Number.isFinite(fitH) && fitH > 0) commit = { ...g.rect, h: fitH, keepAutoH: true };
-          } else if (item && g.part === "bottom" && call("tableFitHeightOf", g.uid, g.rect.w) != null) {
+          } else if (item && g.part === "bottom" && (call("tableFitHeightOf", g.uid, g.rect.w) != null || call("highlightFitHeightOf", g.uid, g.rect.w) != null)) {
             commit = { ...g.rect, pinH: true };
           }
           call("commitRects", [commit]);

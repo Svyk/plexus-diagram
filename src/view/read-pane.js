@@ -635,6 +635,17 @@ export function createReadPane({
     }
   };
   const treeOf = () => {
+    if (!current.pageUid && current.source && typeof host?.pdfCover === "function") {
+      try {
+        const cover = host.pdfCover(current.source, { fresh: true });
+        if (typeof cover?.pageUid === "string" && cover.pageUid) current.pageUid = cover.pageUid;
+        const watchName = (typeof cover?.pageTitle === "string" && cover.pageTitle) || (typeof cover?.title === "string" ? cover.title : "");
+        if (watchName) {
+          current.pageTitle = watchName;
+          armWatch(current.pageTitle);
+        }
+      } catch { /* host */ }
+    }
     const pageUid = current.pageUid;
     if (!pageUid || typeof host?.pdfHighlightTree !== "function") return [];
     try {
@@ -1307,10 +1318,22 @@ export function createReadPane({
     bar.style.left = `${Math.round(at.left - originX)}px`;
     bar.style.top = `${Math.round(at.top - originY)}px`;
   };
+  let firstHlTimers = [];
+  const cancelFirstHlTimers = () => {
+    while (firstHlTimers.length) cancelLater(firstHlTimers.pop());
+  };
   const onLiveMouseUp = () => {
     if (dragging || press?.active) return;
     cancelBarTimers();
     barTimers.push(later(placeBar, 0), later(placeBar, BAR_SETTLE_MS));
+    if (openFlag && !current.pageUid && current.source) {
+      cancelFirstHlTimers();
+      const checkFirst = () => {
+        if (!openFlag || current.pageUid) return;
+        refreshList();
+      };
+      firstHlTimers.push(later(checkFirst, 600), later(checkFirst, 1800));
+    }
   };
   const writeClip = async (text) => {
     const clip = doc.defaultView?.navigator?.clipboard || globalThis.navigator?.clipboard;
@@ -1945,6 +1968,7 @@ export function createReadPane({
   snipFilt = drawerMount.querySelector?.(".pxd-read__find") || null;
   const onHighlights = (event) => {
     event.stopPropagation();
+    if (!current.pageUid || catalog.length === 0) refreshList();
     try { drawer?.toggle?.(); } catch { /* drawer */ }
     paintDrawerPressed();
   };
@@ -2629,6 +2653,7 @@ export function createReadPane({
 
   function close(opts) {
     cancelPageWait();
+    cancelFirstHlTimers();
     if (resizeKeep) { cancelLater(resizeKeep.timer); resizeKeep = null; }
     cancelSettle();
     cancelFit();
@@ -2701,11 +2726,14 @@ export function createReadPane({
         title: typeof next.title === "string" ? next.title : "",
         source: typeof next.source === "string" ? next.source : "",
         pageUid: typeof next.pageUid === "string" ? next.pageUid : "",
+        pageTitle: typeof next.pageTitle === "string" ? next.pageTitle : "",
       };
-      if ((!current.title || !current.pageUid) && current.source && typeof host?.pdfCover === "function") {
+      if ((!current.title || !current.pageUid || !current.pageTitle) && current.source && typeof host?.pdfCover === "function") {
         try {
-          const cover = host.pdfCover(current.source);
+          const cover = host.pdfCover(current.source, { fresh: true });
           if (!current.title && typeof cover?.title === "string") current.title = cover.title;
+          const watchName = (typeof cover?.pageTitle === "string" && cover.pageTitle) || (typeof cover?.title === "string" ? cover.title : "");
+          if (!current.pageTitle && watchName) current.pageTitle = watchName;
           if (!current.pageUid && typeof cover?.pageUid === "string") current.pageUid = cover.pageUid;
         } catch { /* host */ }
       }
@@ -2750,7 +2778,7 @@ export function createReadPane({
         }, kept);
       }
       else if (wanted) locateHighlight(wanted);
-      armWatch(current.title);
+      armWatch(current.pageTitle || current.title);
       paintSwitcher();
       refreshList();
       explicitMode = next.mode != null && next.mode !== "";

@@ -14,3 +14,9 @@ export function linkedRefCard(uid) {
   const s = String(uid ?? "");
   return UID_RE.test(s) ? `((${s}))` : null;
 }
+
+// Keep only linked-reference rows that linkedRefCard will render so the count and list always agree.
+export function filterLinkedRefs(refs) {
+  if (!Array.isArray(refs)) return [];
+  return refs.filter((ref) => linkedRefCard(ref?.uid) != null);
+}

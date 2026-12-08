@@ -2756,12 +2756,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     coverAsks.urls.add(url);
     return coverAsks.urls.size >= COVER_INDEX_URLS || Boolean(coverIndex && now - coverIndex.at < coverIndex.ttl);
   };
-  const readPdfCover = (url) => {
-    if (useCoverIndex(url)) {
+  const attachPageTitle = (out, pageTitle) => {
+    Object.defineProperty(out, "pageTitle", { value: pageTitle || "", enumerable: false });
+    return out;
+  };
+  const cloneCover = (cover) => attachPageTitle({ ...cover }, cover?.pageTitle || "");
+  const readPdfCover = (url, { fresh = false } = {}) => {
+    if (!fresh && useCoverIndex(url)) {
       const index = coverIndexNow();
       const page = pdfPagePlan(url, index.pages.get(url) || []);
-      if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null };
-      return { ...coverModel({ title: page.title, url, count: index.counts.get(page.uid) || 0 }), pageUid: page.uid };
+      if (!page) return attachPageTitle({ ...coverModel({ url, count: 0 }), pageUid: null }, "");
+      return attachPageTitle({ ...coverModel({ title: page.title, url, count: index.counts.get(page.uid) || 0 }), pageUid: page.uid }, page.title || "");
     }
     const pages = [];
     for (const row of queryRows(host, PDF_PAGE_QUERY, url)) {
@@ -2772,13 +2777,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       pages.push({ uid, title: typeof title === "string" ? title : "", url });
     }
     const page = pdfPagePlan(url, pages);
-    if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null };
+    if (!page) return attachPageTitle({ ...coverModel({ url, count: 0 }), pageUid: null }, "");
     let count = 0;
     for (const row of queryRows(host, PDF_PAGE_BLOCKS_QUERY, page.uid)) {
       const cells = Array.isArray(row) ? row : [row];
       if (cells.some(hasPdfHighlight)) count++;
     }
-    return { ...coverModel({ title: page.title, url, count }), pageUid: page.uid };
+    if (coverIndex && Date.now() - coverIndex.at < coverIndex.ttl) {
+      coverIndex.pages.set(url, pages);
+      coverIndex.counts.set(page.uid, count);
+    }
+    return attachPageTitle({ ...coverModel({ title: page.title, url, count }), pageUid: page.uid }, page.title || "");
   };
   const gname = graph ?? graphName();
 
@@ -3125,7 +3134,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // prime: false (card-chip cache, chip and board-row previews, thumbnails): structure and refs only; badges and
       // linked refs are asked for on demand. A preview of the PhD main board on another board primed its stats in idle
       // parts under that board's gestures (C. botulinum: 53-146 ms frames on fit, hover and select).
-      if (!light) { if (doPrime && !derivedHit) prime(); } else {
+      if (!light) {
+        if (doPrime && !derivedHit) prime();
+        else if (derivedHit) for (const title of found.titles) cache.forgetLinked?.(`page:${title}`);
+      } else {
         // Linked refs stay in chunks of PRIME_CHUNK. Card stats are one pull:
         // 300 cards measured about 19 ms, inside one idle slice.
         const idle = globalThis.requestIdleCallback;
@@ -4497,19 +4509,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     invalidateCoverIndex() { dropCoverIndex(); },
 
     // Read-only cover. :pdf/url is a page attribute. Highlight blocks sit anywhere on that page.
-    pdfCover(string) {
+    pdfCover(string, opts = null) {
       const url = pdfMacroUrl(string);
-      if (!url) return { ...coverModel({ count: 0 }), pageUid: null };
+      if (!url) return attachPageTitle({ ...coverModel({ count: 0 }), pageUid: null }, "");
+      const fresh = Boolean(opts?.fresh);
       // A card paint asks twice and the picker once more; one turn shares one read, the next turn reads again.
-      if (!coverMemo) {
-        coverMemo = new Map();
-        queueMicrotask(() => { coverMemo = null; });
+      if (!fresh) {
+        if (!coverMemo) {
+          coverMemo = new Map();
+          queueMicrotask(() => { coverMemo = null; });
+        }
+        const memo = coverMemo.get(url);
+        if (memo) return cloneCover(memo);
       }
-      const memo = coverMemo.get(url);
-      if (memo) return { ...memo };
-      const cover = readPdfCover(url);
-      coverMemo?.set(url, cover);
-      return { ...cover };
+      const cover = readPdfCover(url, { fresh });
+      if (coverMemo) coverMemo.set(url, cover);
+      return cloneCover(cover);
     },
 
     // The pdf macro block, scoped to the :pdf/url page's refs. No file fetch.
@@ -6256,7 +6271,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     // Mentions of a page or block. The info panel's cardInfo also asks which boards
     // contain the card; this query does not, so a page card can list references on mount.
-    linkedRefs(item, { limit = LINKED_REF_CAP } = {}) {
+    linkedRefs(item, { limit = LINKED_REF_CAP, fresh = false } = {}) {
       if (!item || item.type === "section") return [];
       const kind = item.target?.kind || item.kind || "self";
       const cardUid = String(item.uid ?? "");
@@ -6264,10 +6279,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const targetUid = kind === "block" ? String(item.target?.uid || "") : (pageTitle ? "" : cardUid);
       if (!pageTitle && !targetUid) return [];
       const cap = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : LINKED_REF_CAP;
-      if (pageTitle && cache.hasLinked(`page:${pageTitle}`)) {
+      const cacheKey = pageTitle ? `page:${pageTitle}` : "";
+      if (!fresh && cacheKey && cache.hasLinked(cacheKey) && Date.now() - cache.linkedAt(cacheKey) < LINKED_MEMO_MS) {
         const refs = [];
         const seen = new Set();
-        for (const row of cache.linkedOf(`page:${pageTitle}`)) {
+        for (const row of cache.linkedOf(cacheKey)) {
           const id = row?.uid;
           if (!id || id === cardUid || seen.has(id)) continue;
           seen.add(id);
@@ -6279,7 +6295,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (cap === 0) return [];
       const memoKey = `${pageTitle ? `p:${pageTitle}` : `b:${targetUid}`}|${cardUid}|${cap}`;
       const memo = linkedMemo.get(memoKey);
-      if (memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
+      if (!fresh && memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
       if (memo) linkedMemo.delete(memoKey);
       // WS5: one reverse-ref pull (live: 1.0 ms, against 142 ms for the query on a heavy page). Two extra rows so the
       // card and the target can be dropped and `cap` still filled. Only a pull that answered the pattern is used: one
@@ -6306,6 +6322,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         }
         if (linkedMemo.size >= LINKED_MEMO_MAX) linkedMemo.delete(linkedMemo.keys().next().value);
         linkedMemo.set(memoKey, { at: Date.now(), refs: refs.map((r) => ({ ...r })) });
+        if (cacheKey && cache.hasLinked(cacheKey)) cache.rememberLinked(cacheKey, refs.map((r) => ({ ...r })));
         stats.linkedPulls = (stats.linkedPulls || 0) + 1;
         return refs;
       }
@@ -6329,6 +6346,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         refs.push({ uid, string: String(row?.[1] ?? ""), pageTitle: row?.[2] || "" });
         if (refs.length >= cap) break;
       }
+      if (cacheKey && cache.hasLinked(cacheKey)) cache.rememberLinked(cacheKey, refs.map((r) => ({ ...r })));
       return refs;
     },
 

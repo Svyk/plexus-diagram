@@ -14,6 +14,7 @@ export function createCardCache() {
   const reads = new Map();
   const pageReads = new Map();
   const linkedReads = new Map();
+  const linkedTimes = new Map();
   const refBoards = new Map();
   const pageBoards = new Map();
   const refUids = new Set();
@@ -130,10 +131,16 @@ export function createCardCache() {
       return pageReads.get(title);
     },
     rememberLinked(key, rows) {
-      if (typeof key === "string" && key) linkedReads.set(key, Array.isArray(rows) ? rows : []);
+      if (typeof key === "string" && key) {
+        linkedReads.set(key, Array.isArray(rows) ? rows : []);
+        linkedTimes.set(key, Date.now());
+      }
     },
     hasLinked(key) {
       return linkedReads.has(key);
+    },
+    linkedAt(key) {
+      return linkedTimes.get(key) || 0;
     },
     linkedOf(key) {
       return linkedReads.get(key) || [];
@@ -167,10 +174,15 @@ export function createCardCache() {
       refBoards.delete(uid);
       nativeKnown.delete(uid);
     },
+    forgetLinked(key) {
+      linkedReads.delete(key);
+      linkedTimes.delete(key);
+    },
     forgetPage(title) {
       pageReads.delete(title);
       pageBoards.delete(title);
       linkedReads.delete(`page:${title}`);
+      linkedTimes.delete(`page:${title}`);
     },
     clear() {
       childBoard.clear();
@@ -181,6 +193,7 @@ export function createCardCache() {
       reads.clear();
       pageReads.clear();
       linkedReads.clear();
+      linkedTimes.clear();
       refBoards.clear();
       pageBoards.clear();
       refUids.clear();

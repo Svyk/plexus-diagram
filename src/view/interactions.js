@@ -37,7 +37,7 @@
 // Escape order: gesture, quick look, presentation, edit, focus, selection, popBoard, fullscreen.
 
 import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, MIN_SIZES, STICKY_SIZE } from "../model/schema.js";
-import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, IMAGE_CARD_MIN_W, resizeImageRect } from "../model/image-aspect.js";
+import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, IMAGE_CARD_MIN_W, resizeImageRect, snapImageRect } from "../model/image-aspect.js";
 import { clampPdfCard } from "../model/pdf.js";
 import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
 import { tapEditItem } from "./tap-edit.js";
@@ -908,11 +908,16 @@ export function createInteractions({ actions, settings } = {}) {
         if (g.moved && g.rect) {
           const item = b?.items.get(g.uid);
           let commit = g.rect;
+          if (item && g.part === "corner" && g.imageAspect) {
+            const min = MIN_SIZES[item.type] || MIN_SIZES.card;
+            const snapped = snapImageRect(g.rect, g.imageAspect, { minW: IMAGE_CARD_MIN_W, minH: min.h });
+            if (snapped) commit = { ...g.rect, w: snapped.w, h: snapped.h };
+          }
           if (item && g.part !== "bottom" && item.fixedH !== true) {
-            const fitH = call("tableFitHeightOf", g.uid, g.rect.w) ?? call("highlightFitHeightOf", g.uid, g.rect.w);
-            if (Number.isFinite(fitH) && fitH > 0) commit = { ...g.rect, h: fitH, keepAutoH: true };
-          } else if (item && g.part === "bottom" && (call("tableFitHeightOf", g.uid, g.rect.w) != null || call("highlightFitHeightOf", g.uid, g.rect.w) != null)) {
-            commit = { ...g.rect, pinH: true };
+            const fitH = call("tableFitHeightOf", g.uid, commit.w) ?? call("highlightFitHeightOf", g.uid, commit.w);
+            if (Number.isFinite(fitH) && fitH > 0) commit = { ...commit, h: fitH, keepAutoH: true };
+          } else if (item && g.part === "bottom" && (call("tableFitHeightOf", g.uid, commit.w) != null || call("highlightFitHeightOf", g.uid, commit.w) != null)) {
+            commit = { ...commit, pinH: true };
           }
           call("commitRects", [commit]);
         }

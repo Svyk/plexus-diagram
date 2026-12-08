@@ -135,7 +135,7 @@ test("L1A-6: live board corner drag on mismatched-ratio image card keeps grip on
 
     const item = f.session.board.items.get("imgL1A01");
     assert.equal(item.w, wantW);
-    assert.equal(item.h, wantH);
+    assert.equal(item.h, Math.round((wantW - 2) / ratio + 2));
   } finally {
     f.view.dispose();
     f.restore();

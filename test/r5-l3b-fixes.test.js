@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createHost } from "../src/host/roam.js";
+import { snapImageRect } from "../src/model/image-aspect.js";
 import { PANEL_WIDTH_MIN } from "../src/model/info.js";
 import { MIN_CANVAS_WIDTH, PANEL_GAP, RAIL_SPACE } from "../src/model/panel-nav.js";
 import { readPaneKey } from "../src/model/pdf.js";
@@ -437,6 +438,70 @@ test("L3B-6: Cmd+Option+\\ toggles panel closed on second press even while panel
   assert.equal(evEdit.defaultPrevented, false, "Cmd+Option+\\ inside embedded Roam editor is not hijacked");
   assert.equal(panelEl.style.display, "", "panel stays open when editing a Roam block inside Info");
 });
+
+test("L3B-7: image corner resize follows projection live and snaps to picture ratio on release with zero letterbox", async (t) => {
+  const ratio = 960 / 594; // 1.61616... (live fixture)
+  const f = mountBoard({
+    width: 1440,
+    height: 800,
+    fullscreen: true,
+    children: [
+      { uid: "imgL3B001", string: "![](https://files.test/photo.png)", props: { plexus: { x: 40, y: 40, w: 320, h: 240 } } },
+    ],
+    hostExtra: {
+      renderString(node, text) {
+        if (text.includes("photo.png")) {
+          const wrap = f.stub.document.createElement("span");
+          wrap.className = "rm-inline-img__resize react-resizable";
+          const img = f.stub.document.createElement("img");
+          img.className = "rm-inline-img";
+          img.naturalWidth = 960;
+          img.naturalHeight = 594;
+          img.complete = true;
+          wrap.append(img);
+          node.append(wrap);
+          return;
+        }
+        node.textContent = text;
+      },
+    },
+  });
+  t.after(f.cleanup);
+  for (let i = 0; i < 4; i += 1) {
+    f.stub.flushFrames();
+    f.stub.flushIdle();
+  }
+  const shell = q(f.root, '.pxd-item[data-uid="imgL3B001"]');
+  assert.ok(shell, "image card shell mounted");
+
+  const start = { x: 360, y: 280 };
+  const end = { x: 440, y: 360 }; // (+80, +80)
+  f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: start, world: start, target: { kind: "grip", uid: "imgL3B001", part: "corner" } });
+  f.view.controller.handle({ type: "pointermove", pointerId: 1, screen: end, world: end, target: { kind: "canvas" } });
+
+  // Mid-drag: still follows L2-A projection smoothly (no jump)
+  const projT = (80 * ratio + 80) / (ratio * ratio + 1);
+  const wantW = Math.round(320 + projT * ratio);
+  const wantDragH = Math.round(240 + projT);
+  assert.equal(parseFloat(shell.style.width), wantW, "mid-drag width follows projection");
+  assert.equal(parseFloat(shell.style.height), wantDragH, "mid-drag height follows projection");
+
+  // On release: snaps height to picture ratio + 2px chrome so no ~41px letterbox remains
+  f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 1, screen: end, world: end, target: { kind: "canvas" } });
+  await new Promise((r) => setTimeout(r, 10));
+  f.stub.flushFrames();
+
+  const item = f.session.board.items.get("imgL3B001");
+  const expectedH = Math.round((wantW - 2) / ratio + 2);
+  assert.equal(item.w, wantW, `release keeps width ${wantW}`);
+  assert.equal(item.h, expectedH, `release snaps height to ${expectedH} (zero letterbox, not ${wantDragH})`);
+  assert.ok(Math.abs((item.w - 2) / (item.h - 2) - ratio) < 0.01, "inner aspect matches natural picture ratio");
+
+  // Pure snapImageRect checks: portrait pillarbox trims width without exploding height; exact ratio stays put
+  assert.deepEqual(snapImageRect({ w: 400, h: 300 }, { ratio: 0.5, chromeX: 2, chromeY: 2 }, { minW: 120, minH: 80 }), { w: 151, h: 300 });
+  assert.deepEqual(snapImageRect({ w: 470, h: 236 }, { ratio: 2, chromeX: 2, chromeY: 2 }, { minW: 120, minH: 80 }), { w: 470, h: 236 });
+});
+
 
 
 

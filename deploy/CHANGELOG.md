@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.55.0 — 2026-12-07
+
+Know where you are. Nested boards look nested, the breadcrumb names the page a board lives on, tools move to a bar on the left, and the side panel gets lighter. Plus fixes for typing next to pictures and tables, page cards, resizing pictures and tables, and a slow first open after Roam starts.
+
+- **Nested boards look nested.** A board inside a board shows as a stack of sheets with its own boards as chips and a count of what is inside, on the board and in the map. In the map, rest on a chip for a preview.
+- **Breadcrumbs that say where you are.** The first crumb is the page the board lives on; a board on a daily note shows the date with a calendar icon. A board with no name shows its first card's text with a pencil. Click the name of the board you are in to rename it; Enter saves, Esc cancels, an empty name is refused, and one Undo puts the old name back. Rest on a crumb above for a preview of that board.
+- **Switch board.** The chevron after the breadcrumb opens the board finder under the header: search, recent boards and the tree, with the board you are on marked. It stays open until you pick a board, press Esc or click the chevron again.
+- **Board finder.** The tree is flatter, with guide lines, and remembers which branches you folded. It opens on the path to the board you are on. Search lists matches with their path. Sort by outline, title or recent. Boards that are linked from another page show there too, with ↗.
+- **Tools on the left.** The tool bar is now a vertical bar on the board's left edge. A tool's colours and shapes open beside it, the lock shows a badge, and a short board puts the rest under More. Esc unlocks a locked tool. Settings, Tool dock position, puts it back at the bottom or top; existing installs move to the left once.
+- **A lighter side panel.** Search and Info stay on top; the other tabs sit in a Tools list that remembers the last one you used. Style replaces the floating properties panel. Cmd+Option+\ opens and closes the panel. Beside a PDF reader the panel stops at the space left instead of closing.
+- **Typing next to a picture or a table** no longer makes the picture or table disappear.
+- **Page cards.** Editing a page card keeps its linked references and lines where they were, the edited line matches the others, the caret lands where you click, and references you opened stay open after you leave the card.
+- **Resizing pictures and tables.** A picture keeps its shape and fills the card from any side or corner, with the grip under the pointer. A table scales with the card and the card fits the table's height when you let go; a height you drag yourself stays put.
+- **Faster start.** After Roam starts, Plexus reads only each board's card list, in small pieces, and waits until Roam is quiet, so the first board you open no longer stalls for about a second. Checking for a colour highlighter no longer reads every stylesheet again. Each board open does a little less work.
+- **Also:** the map follows a theme change while it is open; the rail on a short board puts its extra buttons under More instead of cutting them off; the click that closes a menu no longer acts on the board.
+
 ## 3.54.1 — 2026-12-07
 
 - **Undo stays undone.** Undoing a card text edit right after leaving the card no longer brings the text back when you open the next card, and the card shows the undone text at once.

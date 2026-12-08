@@ -398,3 +398,37 @@ test("P-fix #6: tool picker popover is a direct child of panel with height bound
   assert.equal(pickerPop.style.display, "none", "picking a tool closes picker");
   assert.equal(q(f.root, ".pxd-panel__pane--style").style.display, "", "clicking picker item activates Style tab");
 });
+
+test("P-fix #7: clicking the canvas outside the panel closes the tool picker without leaking listeners", (t) => {
+  const f = mountRealBoard({ width: 1200, height: 800 });
+  t.after(f.cleanup);
+
+  q(f.root, ".pxd-toolbar__add").click();
+  const panelEl = q(f.root, ".pxd-panel");
+  const pickerBtn = q(f.root, ".pxd-panel__picker-btn");
+  const pickerPop = q(f.root, ".pxd-panel__picker-pop");
+  const viewportEl = q(f.root, ".pxd-viewport");
+  assert.ok(viewportEl, "board viewport exists");
+
+  // Open picker, then pointerdown on canvas outside panel -> picker closes, panel stays open
+  pickerBtn.click();
+  assert.equal(pickerPop.style.display, "", "picker opens");
+  f.stub.dispatch(viewportEl, "pointerdown", { button: 0, clientX: 120, clientY: 120, pointerId: 1 });
+  assert.equal(pickerPop.style.display, "none", "pointerdown on canvas closes picker");
+  f.stub.dispatch(f.stub.document, "pointerup", { button: 0, clientX: 120, clientY: 120, pointerId: 1 });
+  assert.equal(panelEl.style.display, "", "panel remains open after canvas click");
+
+  // Reopen picker, then click on canvas outside panel -> picker closes cleanly too
+  pickerBtn.click();
+  assert.equal(pickerPop.style.display, "", "picker reopens");
+  f.stub.dispatch(viewportEl, "click", { button: 0, clientX: 120, clientY: 120 });
+  assert.equal(pickerPop.style.display, "none", "click on canvas closes picker");
+  assert.equal(panelEl.style.display, "", "panel remains open");
+
+  // Clicking pickerBtn while open still toggles closed (no capture-phase reopen race)
+  pickerBtn.click();
+  assert.equal(pickerPop.style.display, "", "picker opens again");
+  f.stub.dispatch(pickerBtn, "pointerdown", { button: 0, clientX: 900, clientY: 20, pointerId: 2 });
+  pickerBtn.click();
+  assert.equal(pickerPop.style.display, "none", "clicking pickerBtn while open cleanly toggles closed");
+});

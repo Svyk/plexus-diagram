@@ -223,6 +223,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     try { other = typesOpen() || sortPop.style.display !== "none" || moreOpen(); } catch { other = false; }
     root?.classList?.toggle?.("pxd-root--types-open", pickerOpen() || other);
   };
+  let pickerOutsideOff = null;
+  const stopPickerOutside = () => {
+    if (pickerOutsideOff) { pickerOutsideOff(); pickerOutsideOff = null; }
+  };
+  const onPickerOutside = (event) => {
+    if (!pickerOpen()) { stopPickerOutside(); return; }
+    const u = event.target;
+    const inside = (n) => u && (n === u || n.contains?.(u));
+    if (inside(pickerPop) || inside(pickerBtn) || inside(mruBtn)) return;
+    setPickerOpen(false);
+  };
   const setPickerOpen = (open) => {
     const next = Boolean(open);
     if (next) {
@@ -230,6 +241,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       try { setPopsOpen(null); } catch { /* not built yet */ }
       const headH = Number(head.getBoundingClientRect?.().height) || 0;
       if (headH > 0) panel.style.setProperty?.("--pxd-panel-head-h", `${Math.ceil(headH)}px`);
+      if (!pickerOutsideOff && doc?.addEventListener) {
+        doc.addEventListener("pointerdown", onPickerOutside, true);
+        doc.addEventListener("click", onPickerOutside, true);
+        pickerOutsideOff = () => {
+          doc.removeEventListener("pointerdown", onPickerOutside, true);
+          doc.removeEventListener("click", onPickerOutside, true);
+        };
+      }
+    } else {
+      stopPickerOutside();
     }
     pickerPop.style.display = next ? "" : "none";
     pickerPop.classList.toggle("pxd-panel__picker-pop--open", next);
@@ -3056,6 +3077,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     dispose() {
       panelDisposed = true;
+      stopPickerOutside();
       clearSearchTimers();
       underTimer?.();
       underTimer = null;

@@ -1873,6 +1873,11 @@ export function createItemRenderer({
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
     node.__pxdTableFit = (nextRect) => fitTableHost(node, fit, fit, nextRect);
+    node.__pxdMeasureTableH = (w = null) => {
+      const rect = Number(w) > 0 ? { ...(cardRect || {}), w: Number(w) } : cardRect;
+      fitTableHost(node, fit, fit, rect);
+      return Number(node.__pxdScaledH) || 0;
+    };
     const wrap = el("div", "rm-table", fit);
     const table = el("table", "", wrap);
     const tbody = el("tbody", "", table);

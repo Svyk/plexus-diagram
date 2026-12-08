@@ -1559,6 +1559,7 @@ export function createItemRenderer({
       for (const off of offs.splice(0)) off();
       try { cancelRead?.(); } catch { /* already ran */ }
       cancelRead = null;
+      if (rec.refreshLinked === refreshLinked) rec.refreshLinked = null;
     };
     rec.refOff = refOff;
     const wasOpen = refsOpen.has(item.uid);
@@ -1586,6 +1587,17 @@ export function createItemRenderer({
       list.replaceChildren();
       for (const ref of refs) addRefRow(list, rec, ref, on);
     };
+    function refreshLinked() {
+      if (disposed || rec.refOff !== refOff || !wrap.isConnected) return;
+      if (readPending) {
+        try { cancelRead?.(); } catch { /* already ran */ }
+        cancelRead = null;
+        readPending = false;
+      }
+      lastReadAt = now();
+      applyRefs(readLinked(item, { fresh: true }));
+    }
+    rec.refreshLinked = refreshLinked;
     on(toggle, "click", (event) => {
       event.stopPropagation();
       event.preventDefault();
@@ -5318,6 +5330,7 @@ export function createItemRenderer({
     const refresh = () => {
       pending = null;
       if (disposed || rec.pageHolder !== holder || holder.isConnected === false) return;
+      if (editing?.uid !== rec.uid) rec.refreshLinked?.();
       let got;
       try { got = fetchPage(item.title, true); } catch { return; }
       Promise.resolve(got).then((p) => {
@@ -9917,6 +9930,13 @@ export function createItemRenderer({
         for (const node of rec.body?.querySelectorAll?.(".pxd-pdf-title") || []) {
           if (node.textContent !== title) node.textContent = title;
         }
+      }
+    },
+    refreshLinkedRefs() {
+      linkedEpoch += 1;
+      for (const [uid, rec] of shells) {
+        if (!mounted.has(uid) || editing?.uid === uid) continue;
+        try { rec.refreshLinked?.(); } catch { /* host */ }
       }
     },
     expireContent(uids) {

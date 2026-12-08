@@ -33,6 +33,14 @@ function writeSort(storage, mode) {
   try { storage.setItem(FINDER_SORT_KEY, mode); } catch { /* localStorage is a per-device convenience */ }
 }
 
+function trimFolds(map, max = FINDER_FOLDS_MAX) {
+  while (map.size > max) {
+    const first = map.keys().next().value;
+    map.delete(first);
+  }
+  return map;
+}
+
 function readFolds(storage, graph) {
   const out = new Map();
   if (!storage || typeof storage.getItem !== "function") return out;
@@ -45,14 +53,14 @@ function readFolds(storage, graph) {
       if (id && typeof val === "boolean") out.set(id, val);
     }
   } catch { /* localStorage is a per-device convenience */ }
-  return out;
+  return trimFolds(out);
 }
 
 function writeFolds(storage, graph, folds) {
+  trimFolds(folds);
   if (!storage || typeof storage.setItem !== "function") return;
   try {
-    const entries = [...folds.entries()].slice(-FINDER_FOLDS_MAX);
-    storage.setItem(finderFoldsKey(graph), JSON.stringify(Object.fromEntries(entries)));
+    storage.setItem(finderFoldsKey(graph), JSON.stringify(Object.fromEntries(folds.entries())));
   } catch { /* localStorage is a per-device convenience */ }
 }
 
@@ -97,6 +105,9 @@ export function createBoardFinder({
   let emptyEl = null;
   let peek = null;
   let peekCanvas = null;
+  let peekId = null;
+  let peekIndex = -1;
+  let peekTop = null;
   let open = false;
   let sticky = false; // the user clicked or typed in the flyout: leaving it no longer closes it
   let navMode = false; // Up/Down moved in the list since the last keystroke: Left/Right fold
@@ -148,6 +159,7 @@ export function createBoardFinder({
     const at = FINDER_SORTS.indexOf(sortMode);
     sortMode = FINDER_SORTS[(at + 1) % FINDER_SORTS.length];
     writeSort(resolveStorage(), sortMode);
+    hidePeek();
     render();
   };
 
@@ -222,6 +234,7 @@ export function createBoardFinder({
       navMode = false;
       query = String(input.value || "");
       activeId = null;
+      hidePeek();
       render();
     }, undefined, rootOffs);
     // Nothing the field gets reaches Roam's listeners up the tree.
@@ -404,6 +417,18 @@ export function createBoardFinder({
     emptyEl.hidden = !empty;
     if (!activeId && query.trim()) activeId = rows.find((r) => r.hit && r.node.kind === "board")?.node.id || rows.find((r) => r.hit)?.node.id || null;
     paintActive();
+    if (peek && !peek.hidden) {
+      const at = activeId ? rows.findIndex((r) => r.node.id === activeId) : -1;
+      if (!activeId || activeId !== peekId || at !== peekIndex) {
+        hidePeek();
+      } else {
+        const r = rowEls.get(peekId);
+        const rr = r?.getBoundingClientRect?.();
+        const box = root?.getBoundingClientRect?.();
+        const top = rr && box ? Math.round(Math.max(0, rr.top - box.top - 8)) : null;
+        if (top != null && peekTop != null && top !== peekTop) hidePeek();
+      }
+    }
   }
 
   function paintActive() {
@@ -440,10 +465,16 @@ export function createBoardFinder({
     const rr = r.getBoundingClientRect?.();
     const box = root.getBoundingClientRect?.();
     const top = rr && box ? Math.max(0, rr.top - box.top - 8) : 0;
-    peek.style.top = `${Math.round(top)}px`;
+    peekTop = Math.round(top);
+    peekId = node.id;
+    peekIndex = rows.findIndex((x) => x.node.id === node.id);
+    peek.style.top = `${peekTop}px`;
     peek.hidden = false;
   }
   function hidePeek() {
+    peekId = null;
+    peekIndex = -1;
+    peekTop = null;
     if (peek) peek.hidden = true;
   }
 
@@ -556,7 +587,10 @@ export function createBoardFinder({
   const toggle = (id, value) => {
     const row = rows.find((r) => r.node.id === id);
     if (!row?.kids) return false;
-    folds.set(id, value === undefined ? !row.open : value);
+    const next = value === undefined ? !row.open : value;
+    folds.delete(id);
+    folds.set(id, next);
+    trimFolds(folds);
     saveFolds();
     render();
     if (activeId === id) showPeek(rows.find((r) => r.node.id === activeId)?.node || null);

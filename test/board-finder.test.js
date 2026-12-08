@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { DAILY_ID, PAGES_ID } from "../src/model/finder-tree.js";
-import { createBoardFinder, finderFoldsKey, FINDER_SORT_KEY } from "../src/view/board-finder.js";
+import { createBoardFinder, finderFoldsKey, FINDER_FOLDS_MAX, FINDER_SORT_KEY } from "../src/view/board-finder.js";
 
 const entry = (uid, extra = {}) => ({
   uid,
@@ -370,4 +370,107 @@ test("F-fix 1: flat search leaves ArrowLeft/ArrowRight to the search field even 
     const foldLeft = t.key("ArrowLeft");
     assert.equal(foldLeft.defaultPrevented, true, "tree mode ArrowLeft still folds");
   } finally { t.restore(); }
+});
+
+test("F-fix 3: stale peek hides on search, sort cycle, and parent collapse (cleared or moved active row)", () => {
+  const entries = ENTRIES.map((e) => (e.uid === "z1" ? { ...e, mini: SAMPLE_MINI("Zeta") } : e));
+  const t = makeHarness({ entries });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const input = root.querySelector(".pxd-finder__search");
+    const peek = root.querySelector(".pxd-finder__peek");
+
+    // 1. Search hides stale peek (even when the same board stays the active hit at a new row position).
+    t.stub.dispatch(root.querySelector('[data-id="p:Golf"]'), "click", {});
+    t.stub.dispatch(root.querySelector('[data-id="b:a3"]'), "pointerover", {});
+    assert.equal(peek.hidden, false, "peek shown on hovered board");
+    input.value = "courses";
+    t.stub.dispatch(input, "input", {});
+    assert.equal(peek.hidden, true, "peek hides on search input");
+
+    // 2. Sort cycle hides stale peek.
+    input.value = "";
+    t.stub.dispatch(input, "input", {});
+    t.stub.dispatch(root.querySelector('[data-id="b:a3"]'), "pointerover", {});
+    assert.equal(peek.hidden, false);
+    t.stub.dispatch(root.querySelector('[data-act="sort"]'), "click", {});
+    assert.equal(peek.hidden, true, "peek hides on sort cycle");
+
+    // Reset sort back to outline.
+    t.stub.dispatch(root.querySelector('[data-act="sort"]'), "click", {});
+    t.stub.dispatch(root.querySelector('[data-act="sort"]'), "click", {});
+
+    // 3. Collapsing parent when active child vanishes hides stale peek.
+    t.stub.dispatch(root.querySelector('[data-id="b:a3"]'), "pointerover", {});
+    assert.equal(peek.hidden, false);
+    assert.equal(t.finder.activeId(), "b:a3");
+    t.stub.dispatch(root.querySelector('[data-id="p:Golf"]'), "click", {});
+    assert.equal(t.finder.activeId(), null);
+    assert.equal(peek.hidden, true, "peek hides when collapsing parent clears activeId");
+
+    // 4. Collapsing parent above an active sibling that stays visible but moves vertically hides stale peek.
+    t.stub.dispatch(root.querySelector('[data-id="p:Golf"]'), "click", {});
+    t.stub.dispatch(root.querySelector('[data-id="b:z1"]'), "pointerover", {});
+    assert.equal(peek.hidden, false);
+    assert.equal(t.finder.activeId(), "b:z1");
+    t.stub.dispatch(root.querySelector('[data-id="p:Golf"]'), "click", {});
+    assert.equal(t.finder.activeId(), "b:z1", "sibling stays active");
+    assert.equal(peek.hidden, true, "peek hides when active row moves due to parent collapse");
+  } finally { t.restore(); }
+});
+
+test("F-fix 5: folds map is LRU on toggle and trimmed to FINDER_FOLDS_MAX in memory and on read", () => {
+  const mkPage = (name) => [
+    entry(`${name}a`, { title: `${name} A`, pageTitle: name, orderPath: [0] }),
+    entry(`${name}b`, { title: `${name} B`, pageTitle: name, orderPath: [1] }),
+  ];
+  const entries = [...mkPage("P0"), ...mkPage("P5"), ...mkPage("P6"), ...mkPage("PNew")];
+  const t = makeHarness({ entries, graph: () => "LRU" });
+  try {
+    // Seed localStorage with FINDER_FOLDS_MAX + 5 entries: P0 + 4 pads at oldest end, then P5, P6, and remaining pads.
+    const seed = {};
+    seed["p:P0"] = true;
+    for (let i = 0; i < 4; i += 1) seed[`p:old${i}`] = true;
+    seed["p:P5"] = true;
+    seed["p:P6"] = true;
+    for (let i = 0; i < FINDER_FOLDS_MAX - 2; i += 1) seed[`p:pad${i}`] = true;
+    assert.equal(Object.keys(seed).length, FINDER_FOLDS_MAX + 5);
+    t.stub.window.localStorage.setItem(finderFoldsKey("LRU"), JSON.stringify(seed));
+
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    // Capped on read: oldest P0 was trimmed; P5 and P6 survived.
+    assert.equal(t.finder.rows().some((r) => r.id === "b:P0a"), false, "readFolds trims oldest entries beyond cap");
+    assert.equal(t.finder.rows().some((r) => r.id === "b:P5a"), true, "P5 survives read cap");
+    assert.equal(t.finder.rows().some((r) => r.id === "b:P6a"), true, "P6 survives read cap");
+
+    // Toggle P5 off then back on -> LRU moves P5 to the most-recent end, making P6 the oldest entry.
+    t.stub.dispatch(root.querySelector('[data-id="p:P5"]'), "click", {});
+    t.stub.dispatch(root.querySelector('[data-id="p:P5"]'), "click", {});
+    assert.equal(t.finder.rows().some((r) => r.id === "b:P5a"), true);
+
+    // Expanding PNew pushes size over FINDER_FOLDS_MAX -> evicts P6 (not P5) both in memory and in storage.
+    t.stub.dispatch(root.querySelector('[data-id="p:PNew"]'), "click", {});
+    assert.equal(t.finder.rows().some((r) => r.id === "b:PNewa"), true, "PNew expanded");
+    assert.equal(t.finder.rows().some((r) => r.id === "b:P5a"), true, "LRU-refreshed P5 stays expanded in memory");
+    assert.equal(t.finder.rows().some((r) => r.id === "b:P6a"), false, "oldest P6 evicted from in-memory folds map");
+
+    const saved = JSON.parse(t.stub.window.localStorage.getItem(finderFoldsKey("LRU")));
+    assert.equal(Object.keys(saved).length, FINDER_FOLDS_MAX);
+    assert.equal(saved["p:P5"], true, "LRU-refreshed P5 kept in storage");
+    assert.equal("p:P6" in saved, false, "oldest P6 evicted from storage");
+    assert.equal(saved["p:PNew"], true, "new entry saved");
+  } finally { t.restore(); }
+});
+
+test("F-fix 6: CSS gives board label minimum width priority and truncates page tag first", () => {
+  const css = readFileSync(new URL("../src/css/board-finder.css", import.meta.url), "utf8");
+  const labelRule = css.match(/\.pxd-finder\.pxd-tokens\s+\.pxd-finder__label\s*\{([^}]*)\}/)?.[1] || "";
+  const tagRule = css.match(/\.pxd-finder\.pxd-tokens\s+\.pxd-finder__page-tag\s*\{([^}]*)\}/)?.[1] || "";
+  assert.match(labelRule, /min-width:\s*[1-9]\d*px/, "label has a positive min-width priority");
+  assert.match(tagRule, /min-width:\s*0\b/, "page tag can shrink to 0");
+  const labelShrink = Number(labelRule.match(/flex:\s*\d+\s+(\d+)/)?.[1] ?? 1);
+  const tagShrink = Number(tagRule.match(/flex:\s*\d+\s+(\d+)/)?.[1] ?? 1);
+  assert.ok(tagShrink > labelShrink, `page tag flex-shrink (${tagShrink}) must exceed label flex-shrink (${labelShrink})`);
 });

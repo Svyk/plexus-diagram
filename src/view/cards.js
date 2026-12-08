@@ -8549,7 +8549,8 @@ export function createItemRenderer({
         if (editing?.editor !== editor) return;
         const active = doc.activeElement;
         if (!active || !editor.contains?.(active)) return;
-        const scroller = pageEdit && !rec.keepRefs?.length ? editor : rec.body;
+        const bodyBox = rec.keepRefs?.length ? rec.body?.getBoundingClientRect?.() : null;
+        const scroller = pageEdit && !(rec.keepRefs?.length && Number(bodyBox?.height) > 0) ? editor : rec.body;
         const box = scroller?.getBoundingClientRect?.();
         const row = active.getBoundingClientRect?.();
         if (!box || !row || !(box.height > 0)) return;
@@ -8837,6 +8838,7 @@ export function createItemRenderer({
     const pageCaretImmediate = placePageCaret();
     placeNoteCaret();
     if (pageEdit && placedScroll != null) {
+      currentEdit.placedScroll = placedScroll;
       editor.scrollTop = placedScroll;
       if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
     }
@@ -9082,8 +9084,13 @@ export function createItemRenderer({
     detachFocusGuard();
     const { rec, editor, uid, item } = e;
     // PCW-3: where the page editor (or body when linked refs share its scroller) was scrolled; the rest outline comes back there.
+    const bodyS = Number(rec.body?.scrollTop) || 0;
+    const edS = Number(editor?.scrollTop) || 0;
+    const initS = Number(e.placedScroll) || 0;
     const editScroll = item?.kind === "page"
-      ? Math.max(0, Number(rec.keepRefs?.length ? rec.body?.scrollTop : 0) || Number(editor?.scrollTop) || 0)
+      ? Math.max(0, rec.keepRefs?.length
+        ? (bodyS !== initS ? bodyS : (edS !== initS ? edS : Math.max(bodyS, edS)))
+        : edS)
       : 0;
     let fitPlan = null;
     // E3: read before the flush clears the typed set.

@@ -129,8 +129,8 @@ import { mountKanban } from "./kanban-view.js";
 import { laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
-import { PANEL_WIDTH_DEFAULT, nextPanelWidth } from "../model/info.js";
-import { isTogglePanelShortcut, panelShedPlan } from "../model/panel-nav.js";
+import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, nextPanelWidth } from "../model/info.js";
+import { isTogglePanelShortcut, maxCoexistPanelWidth, panelShedPlan } from "../model/panel-nav.js";
 import { LONG_PRESS_CANCEL_PX, LONG_PRESS_MS, longPressAt } from "../model/touch.js";
 import { closeTab, openTab, tabAt } from "../model/tabs.js";
 import { createPanel, parseDropPayload } from "./panel.js";
@@ -9838,10 +9838,35 @@ function buildBoardView(onFail, {
       openSidebarEditor: (item) => openItemInSidebar(item),
       openRef: (uid) => host?.openInSidebar?.(uid, "block"),
       focusInfoTab: (uid) => ctl.select([uid]),
+      maxWidth: () => {
+        const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+        const readOpen = readPane?.isOpen?.() === true;
+        if (!readOpen || !mountWidth) return PANEL_WIDTH_MAX;
+        const readBox = readPane?.box?.() || { width: 360, stacked: mountWidth < 720 };
+        return maxCoexistPanelWidth({
+          mountWidth,
+          readOpen,
+          readWidth: readBox.width,
+          readStacked: readBox.stacked,
+          hasRail: root.classList.contains("pxd-root--rail"),
+        });
+      },
       rememberWidth: (w) => {
-        panelWidth = w;
-        try { storage?.setItem?.(PANEL_WIDTH_KEY, String(w)); } catch { /* private mode */ }
-        reconcileRightPanes("resize");
+        const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+        const readOpen = readPane?.isOpen?.() === true;
+        const readBox = readOpen ? (readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 }) : null;
+        const max = readOpen && mountWidth > 0
+          ? maxCoexistPanelWidth({
+            mountWidth,
+            readOpen,
+            readWidth: readBox.width,
+            readStacked: readBox.stacked,
+            hasRail: root.classList.contains("pxd-root--rail"),
+          })
+          : PANEL_WIDTH_MAX;
+        const next = nextPanelWidth(w, 0, { max });
+        panelWidth = next;
+        try { storage?.setItem?.(PANEL_WIDTH_KEY, String(next)); } catch { /* private mode */ }
       },
       listViews: () => {
         const b = board();

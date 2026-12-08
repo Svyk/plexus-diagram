@@ -321,3 +321,40 @@ test("P-fix #4: Mod+Alt+\\ does not toggle panel when editing a card with focus 
   assert.equal(panelEl?.style?.display === "", false, "Mod+Alt+\\ must not open panel while editing with focus on body");
   assert.equal(ev.defaultPrevented, false, "Mod+Alt+\\ yields to edit focus recovery instead of preventing default");
 });
+
+test("P-fix #5: widening the panel beside an open reader clamps width to available space instead of auto-closing on release", (t) => {
+  const f = mountRealBoard({ width: 1440, height: 800 });
+  t.after(f.cleanup);
+
+  // Open panel and PDF reader side-by-side on a 1440px root
+  q(f.root, ".pxd-toolbar__add").click();
+  for (let i = 0; i < 20 && !q(f.root, '.pxd-item[data-uid="pdfPFix01"] .pxd-pdf-open'); i += 1) {
+    f.stub.flushFrames();
+    f.stub.flushIdle();
+  }
+  const openBtn = q(f.root, '.pxd-item[data-uid="pdfPFix01"] .pxd-pdf-open');
+  assert.ok(openBtn, "pdf Open reader button mounted");
+  openBtn.click();
+  assert.equal(f.root.classList.contains("pxd-root--read"), true, "reader is open");
+  const panelEl = q(f.root, ".pxd-panel");
+  const resizeEl = q(f.root, ".pxd-panel__resize");
+  assert.equal(panelEl.style.display, "", "panel coexists with reader on 1440px root");
+
+  // Compute available panel width before canvas hits 420px floor
+  const readW = parseFloat(f.root.style["--pxd-read-w"]) || 360;
+  const railW = f.root.classList.contains("pxd-root--rail") ? 56 : 8;
+  const maxAvailable = Math.floor(1440 - railW - readW - 8 - 420);
+
+  // Drag panel resize handle 300px left (trying to reach 640px, which would push canvas < 420px)
+  f.stub.dispatch(resizeEl, "pointerdown", { button: 0, clientX: 700, pointerId: 1 });
+  f.stub.dispatch(resizeEl, "pointermove", { button: 0, clientX: 400, pointerId: 1 });
+  const duringWidth = parseFloat(panelEl.style.width);
+  assert.ok(duringWidth <= maxAvailable, `live panel resize clamps to ${maxAvailable}px while reader is open (got ${duringWidth})`);
+  f.stub.dispatch(resizeEl, "pointerup", { button: 0, clientX: 400, pointerId: 1 });
+
+  assert.equal(panelEl.style.display, "", "panel must NEVER auto-close on resize release");
+  assert.equal(f.root.classList.contains("pxd-root--read"), true, "reader remains open");
+  const finalWidth = parseFloat(panelEl.style.width);
+  assert.equal(finalWidth, maxAvailable, "panel width clamps cleanly to available space leaving >= 420px canvas");
+  assert.ok(1440 - railW - readW - 8 - finalWidth >= 420, "canvas stays >= 420px");
+});

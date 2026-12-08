@@ -1,7 +1,7 @@
 // Pure right-panel navigation model: primary slots, grouped secondary tools,
 // session MRU history, and narrow-viewport space shedding with the PDF read pane.
 
-import { PANEL_WIDTH_DEFAULT } from "./info.js";
+import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from "./info.js";
 
 export const MIN_CANVAS_WIDTH = 420;
 export const PANEL_GAP = 8;
@@ -118,4 +118,20 @@ export function panelShedPlan({
   if (opening === "panel") return { fitsBoth: false, closePanel: false, closeRead: Boolean(readOpen), canvasWidth };
   if (panelOpen && readOpen) return { fitsBoth: false, closePanel: true, closeRead: false, canvasWidth };
   return { fitsBoth: false, closePanel: false, closeRead: false, canvasWidth };
+}
+
+// Maximum panel width that still leaves >= MIN_CANVAS_WIDTH alongside an open non-stacked reader.
+export function maxCoexistPanelWidth({
+  mountWidth = 0,
+  readOpen = false,
+  readWidth = 360,
+  readStacked = false,
+  hasRail = true,
+} = {}) {
+  const mount = Number(mountWidth);
+  if (!readOpen || readStacked || !Number.isFinite(mount) || mount <= 0) return PANEL_WIDTH_MAX;
+  const rail = hasRail ? RAIL_SPACE : EDGE_SPACE;
+  const rW = Number(readWidth) > 0 ? Number(readWidth) : 360;
+  const available = Math.floor(mount - rail - rW - PANEL_GAP - MIN_CANVAS_WIDTH);
+  return Math.max(PANEL_WIDTH_MIN, Math.min(PANEL_WIDTH_MAX, available));
 }

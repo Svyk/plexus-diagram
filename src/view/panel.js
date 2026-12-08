@@ -3,7 +3,7 @@
 // Rows click-add beside the selection and drag onto the board with a custom MIME.
 
 import { askAiIcon } from "./ask-icon.js";
-import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
+import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from "../model/info.js";
 import { PANEL_GROUPS, PANEL_PRIMARY_TABS, isKnownPanelTab, isSecondaryTab, mruSlotTab, panelTabMeta, recordPanelTab } from "../model/panel-nav.js";
 import { mountTimeline } from "./timeline.js";
 import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
@@ -133,16 +133,23 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     resizing = { x: event.clientX, w: measured || styled || PANEL_WIDTH_DEFAULT };
     try { resize.setPointerCapture?.(event.pointerId); } catch { /* no capture */ }
   });
+  const clampResizeWidth = (current, delta) => {
+    const limit = typeof on.maxWidth === "function" ? Number(on.maxWidth()) : NaN;
+    const max = Number.isFinite(limit) && limit > 0
+      ? Math.min(PANEL_WIDTH_MAX, Math.max(PANEL_WIDTH_MIN, limit))
+      : PANEL_WIDTH_MAX;
+    return nextPanelWidth(current, delta, { max });
+  };
   listen(resize, "pointermove", (event) => {
     if (!resizing) return;
-    const w = nextPanelWidth(resizing.w, resizing.x - event.clientX);
+    const w = clampResizeWidth(resizing.w, resizing.x - event.clientX);
     panel.style.width = `${w}px`;
     publishWidth(w);
     grid?.relayout();
   });
   listen(resize, "pointerup", (event) => {
     if (!resizing) return;
-    const next = nextPanelWidth(resizing.w, resizing.x - event.clientX);
+    const next = clampResizeWidth(resizing.w, resizing.x - event.clientX);
     resizing = null;
     panel.style.width = `${next}px`;
     publishWidth(next);

@@ -432,3 +432,18 @@ test("P-fix #7: clicking the canvas outside the panel closes the tool picker wit
   pickerBtn.click();
   assert.equal(pickerPop.style.display, "none", "clicking pickerBtn while open cleanly toggles closed");
 });
+
+test("P-fix #8: keyboard focus on picker items (including active item) renders a visible theme-token focus ring", async () => {
+  const css = await readCss();
+  const rules = parseCssRules(css);
+
+  const focusRules = rules.filter((r) => /\.pxd-panel__picker-item(?:\.pxd-panel__tab--on)?:focus-visible\b/.test(r.sel));
+  assert.ok(focusRules.length > 0, "focus-visible rule exists for .pxd-panel__picker-item");
+
+  // Must not suppress the focus ring with `outline: none`, and must paint a visible theme-token ring
+  const outlineVals = focusRules.map((r) => r.decls.get("outline")).filter(Boolean);
+  const shadowVals = focusRules.map((r) => r.decls.get("box-shadow")).filter(Boolean);
+  assert.ok(outlineVals.every((v) => !/^none\b/i.test(v)), `focus-visible must not suppress outline (got: ${outlineVals.join(", ")})`);
+  const hasTokenRing = [...outlineVals, ...shadowVals].some((v) => /var\(--pxd-(?:focus|accent)\b/.test(v));
+  assert.ok(hasTokenRing, `focus-visible must use theme tokens (--pxd-focus / --pxd-accent), got outline=[${outlineVals}] box-shadow=[${shadowVals}]`);
+});

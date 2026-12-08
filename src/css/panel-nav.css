@@ -173,10 +173,15 @@
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.pxd-root .pxd-panel__tab.pxd-panel__picker-item:hover,
+.pxd-root .pxd-panel__tab.pxd-panel__picker-item:hover {
+  background: var(--pxd-accent-soft);
+}
+
 .pxd-root .pxd-panel__tab.pxd-panel__picker-item:focus-visible {
   background: var(--pxd-accent-soft);
-  outline: none;
+  /* !important matches focus.css: another Roam extension ships `:focus { outline: none !important }`. */
+  outline: 2px solid var(--pxd-focus, var(--pxd-accent)) !important;
+  outline-offset: 1px;
 }
 
 .pxd-root .pxd-panel__tab.pxd-panel__picker-item.pxd-panel__tab--on {

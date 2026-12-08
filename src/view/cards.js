@@ -7,7 +7,7 @@ import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
 import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
-import { imageCardSize } from "../model/image-aspect.js";
+import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
@@ -43,7 +43,7 @@ import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceC
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
 import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
-import { mountRoamTable } from "./table-card.js";
+import { fitTableHost, mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
 import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from "./table-cells.js";
 import { blockUidFromNode, isComposingKey } from "./editor-keys.js";
@@ -1804,6 +1804,7 @@ export function createItemRenderer({
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
+    node.__pxdTableFit = (cardRect) => fitTableHost(node, fit, fit, cardRect);
     const wrap = el("div", "rm-table", fit);
     const table = el("table", "", wrap);
     const tbody = el("tbody", "", table);
@@ -2434,6 +2435,8 @@ export function createItemRenderer({
       if (rec.el.style.minHeight) rec.el.style.minHeight = `${nextH}px`;
     }
     if (rec.shapeName) syncShape(rec, { type: "text", shape: rec.shapeName, w: rect.w, h: rect.h }, rect);
+    const tableHost = tableHostOf(rec);
+    if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
   };
 
   const bindTracked = (rec, node, type, fn) => {
@@ -7330,6 +7333,26 @@ export function createItemRenderer({
     }
     return false;
   };
+  const imageAspectOf = (uid) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card") return null;
+    const isHighlightImage = item.kind === "highlight" && item.highlight?.image === true;
+    if (!isLoneImageCard(rec, item) && !isHighlightImage) return null;
+    const chromeX = IMAGE_CARD_CHROME_X;
+    const chromeY = IMAGE_CARD_CHROME_Y;
+    const img = rec.body?.querySelector?.(".pxd-item__media img.rm-inline-img")
+      || rec.body?.querySelector?.(".pxd-item__media img")
+      || rec.body?.querySelector?.("img");
+    const natW = Number(img?.naturalWidth);
+    const natH = Number(img?.naturalHeight);
+    if (natW > 0 && natH > 0) return { ratio: natW / natH, chromeX, chromeY };
+    const r = rec.rect || lastRects?.get(uid);
+    const iw = (Number(r?.w) || Number(item.w) || 0) - chromeX;
+    const ih = (Number(r?.h) || Number(item.h) || 0) - chromeY;
+    if (iw > 0 && ih > 0) return { ratio: iw / ih, chromeX, chromeY };
+    return null;
+  };
   // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
   const measureContent = (uid, opts = {}) => {
@@ -9294,6 +9317,7 @@ export function createItemRenderer({
     previewRects,
     previewSectionRects,
     resetRects,
+    imageAspectOf,
     measureContent,
     toggleKids,
     focusInside,

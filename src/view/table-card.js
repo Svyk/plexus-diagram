@@ -9,6 +9,39 @@ function drawBlock(renderBlock, el, uid) {
   try { renderBlock(el, uid); } catch { /* Roam declined this block */ }
 }
 
+export function fitTableHost(host, fit, scope, cardRect = null) {
+  if (!host || !fit) return;
+  const clearFit = () => {
+    if (!fit.style) return;
+    fit.style.transform = "";
+    fit.style.transformOrigin = "";
+    fit.style.width = "";
+    fit.style.marginBottom = "";
+    if (host.style) host.style.overflowX = "";
+  };
+  if (host.classList?.contains?.("pxd-roam-table--grid")) { clearFit(); return; }
+  const root = scope || fit;
+  const table = root.querySelector?.("table") || root.querySelector?.(".roam-table, .rm-table");
+  if (!table) { clearFit(); return; }
+  const hostW = Number(host.clientWidth) || 0;
+  const availW = hostW > 0
+    ? hostW
+    : (Number(cardRect?.w) > 26 ? Math.max(0, Number(cardRect.w) - 26) : 0);
+  if (!(availW > 0)) { clearFit(); return; }
+  // Measure natural unscaled table width before deciding whether to scale down.
+  clearFit();
+  const naturalW = Math.max(Number(table.scrollWidth) || 0, Number(table.offsetWidth) || 0, Number(fit.scrollWidth) || 0);
+  if (naturalW > availW + 1) {
+    const scale = Math.max(0.25, Math.min(1, Math.round((availW / naturalW) * 10000) / 10000));
+    fit.style.transformOrigin = "top left";
+    fit.style.transform = `scale(${scale})`;
+    fit.style.width = `${naturalW}px`;
+    if (host.style) host.style.overflowX = "hidden";
+    const naturalH = Math.max(Number(table.scrollHeight) || 0, Number(table.offsetHeight) || 0, Number(fit.scrollHeight) || 0);
+    if (naturalH > 0) fit.style.marginBottom = `${Math.round(naturalH * scale - naturalH)}px`;
+  }
+}
+
 export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, unmount } = {}) {
   const host = doc.createElement("div");
   host.className = "pxd-roam-table pxd-rs";
@@ -33,9 +66,15 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
   drawBlock(renderBlock, live, uid);
 
   const seeGrid = () => Boolean(live.querySelector?.("[data-roam-grid-uid], .rg-root"));
+  let lastCardRect = null;
+  const fitNativeTable = (cardRect = null) => {
+    if (cardRect && typeof cardRect === "object") lastCardRect = cardRect;
+    fitTableHost(host, fit, live, lastCardRect);
+  };
   const syncGrid = () => {
     rec.grid = seeGrid();
     host.classList.toggle("pxd-roam-table--grid", rec.grid);
+    fitNativeTable();
   };
 
   const view = doc.defaultView || globalThis.window || globalThis;
@@ -45,6 +84,15 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
     mo = new Obs(() => syncGrid());
     try { mo.observe(live, { childList: true, subtree: true, attributes: true }); } catch { /* stub */ }
   }
+  const Ro = view.ResizeObserver || globalThis.ResizeObserver;
+  let ro = null;
+  if (typeof Ro === "function") {
+    try {
+      ro = new Ro(() => fitNativeTable());
+      ro.observe(host);
+    } catch { ro = null; }
+  }
+  host.__pxdTableFit = fitNativeTable;
   syncGrid();
 
   const portalRoot = () => {
@@ -100,6 +148,9 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
     disconnect() {
       try { mo?.disconnect(); } catch { /* already off */ }
       mo = null;
+      try { ro?.disconnect(); } catch { /* already off */ }
+      ro = null;
+      host.__pxdTableFit = null;
       try { view.removeEventListener?.("keydown", onKey, true); } catch { /* already off */ }
       closeOverlay();
     },

@@ -709,3 +709,242 @@ test("S5A-fix #2: Tab and Shift+Tab wrap inside visible finder controls and Esca
     restore();
   }
 });
+
+test("S5A-fix #3: ancestor crumb hover preview closes when switcher opens and stays suppressed while open", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const root = doc.createElement("div");
+    root.className = "pxd-root";
+    doc.body.append(root);
+
+    let previewCalls = 0;
+    const chrome = createChrome({
+      doc,
+      root,
+      settings: {},
+      timers: {
+        later: (fn, ms) => {
+          const id = stub.window.setTimeout(fn, ms);
+          return () => stub.window.clearTimeout(id);
+        },
+        frame: () => () => {},
+      },
+      crumbs: [{ uid: "b1", title: "Roadmap" }, { uid: "b2", title: "Q4 Sprint" }],
+      hostPage: { uid: "pg1", title: "Work", daily: false, shortDate: "" },
+      on: {
+        previewBoard: (uid) => {
+          previewCalls += 1;
+          return { title: `Board ${uid}`, cards: 3, boards: 1, mini: SAMPLE_MINI("Roadmap") };
+        },
+        switchBoard: () => {},
+      },
+    });
+
+    const anc = root.querySelector('[data-board="b1"]');
+    assert.ok(anc, "ancestor crumb rendered");
+
+    // Hover ancestor with switcher closed -> preview opens after delay.
+    stub.dispatch(anc, "pointerover", {});
+    stub.flushTimers();
+    assert.ok(root.querySelector(".pxd-crumb-preview"), "preview opens while switcher is closed");
+    assert.equal(previewCalls, 1);
+
+    // Opening switcher closes any open preview immediately.
+    chrome.toolbar.setSwitcherOpen(true);
+    assert.equal(Boolean(root.querySelector(".pxd-crumb-preview")), false, "opening switcher closes open crumb preview");
+
+    // Hovering ancestor while switcher is open does not open a preview.
+    stub.dispatch(anc, "pointerover", {});
+    stub.flushTimers();
+    assert.equal(Boolean(root.querySelector(".pxd-crumb-preview")), false, "hover preview suppressed while switcher open");
+    assert.equal(previewCalls, 1, "previewBoard not queried while switcher open");
+
+    // Closing switcher allows preview again; an armed timer before open is also cancelled on open.
+    chrome.toolbar.setSwitcherOpen(false);
+    stub.dispatch(anc, "pointerover", {});
+    chrome.toolbar.setSwitcherOpen(true);
+    stub.flushTimers();
+    assert.equal(Boolean(root.querySelector(".pxd-crumb-preview")), false, "pending hover timer cancelled when switcher opens");
+    assert.equal(previewCalls, 1);
+
+    chrome.toolbar.setSwitcherOpen(false);
+    stub.dispatch(anc, "pointerover", {});
+    stub.flushTimers();
+    assert.ok(root.querySelector(".pxd-crumb-preview"), "preview works again after switcher closes");
+    assert.equal(previewCalls, 2);
+
+    chrome.dispose();
+  } finally {
+    restore();
+  }
+});
+
+test("S5A-fix #4: clicking chevron during crumb rename prevents blur, cancels rename with zero writes, and opens switcher", () => {
+  const stub = createDomStub({ width: 1280, height: 800 });
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  const lc = createLifecycle();
+  try {
+    const doc = stub.document;
+    fake.seedBoard({
+      uid: "b2",
+      string: "{{[[diagram]]:Q4 Sprint}}",
+      props: { plexus: { v: 2 } },
+      children: [{ uid: "c1", string: "Card One", props: { plexus: { x: 0, y: 0, w: 220, h: 120 } } }],
+    });
+    const host = createHost({ api: fake.api, storage: fake.storage, graph: "G" });
+    const session = acquireSession("b2", { host, settings: null, linkDelay: 0 });
+    const mountEl = doc.createElement("div");
+    const nativeEl = doc.createElement("div");
+    doc.body.append(mountEl, nativeEl);
+
+    const idx = fakeIndex();
+    const shell = createAtlasShell({
+      doc,
+      win: stub.window,
+      host,
+      history: { state: null, pushState() {}, replaceState() {}, back() {} },
+      storage: stub.window.localStorage,
+      graph: () => "G",
+      idle: () => () => {},
+      factories: {
+        index: () => idx,
+        actions: () => ({ canDrop: () => ({}), move: async () => ({}) }),
+        view: () => ({ show() {}, hide() {}, isOpen: () => false, destroy() {} }),
+        finder: (args) => createBoardFinder(args),
+      },
+    });
+
+    const view = mountBoardView({
+      doc,
+      win: stub.window,
+      host,
+      session,
+      mountEl,
+      nativeEl,
+      settings: {},
+      fullscreen: true,
+      crumbs: [{ uid: "b1", title: "Roadmap" }, { uid: "b2", title: "Q4 Sprint" }],
+      hostPage: { uid: "pgWork", title: "Work", daily: false, shortDate: "" },
+      onSwitchBoard: (anchor, { returnFocus, setOpen } = {}) => {
+        const ok = shell.toggleFinder(anchor, "below", {
+          currentUid: "b2",
+          returnFocus,
+          onClose: () => setOpen?.(false),
+        }) === true;
+        setOpen?.(ok);
+      },
+      onCloseSwitchBoard: (anchor) => shell.hideFinder(anchor),
+      lifecycle: lc,
+    });
+
+    const hostBefore = fake.block("b2").string;
+    fake.clearLog();
+
+    const cur = view.root.querySelector(".pxd-crumb--current");
+    const sw = view.root.querySelector(".pxd-crumb__switch");
+    const icon = sw.querySelector(".bp3-icon");
+    assert.ok(cur && sw && icon);
+
+    // Begin rename and type a modified draft title.
+    stub.dispatch(cur, "click", {});
+    const field = view.root.querySelector(".pxd-crumb__field");
+    assert.ok(field, "rename field opened");
+    assert.equal(doc.activeElement, field);
+    field.value = "Draft Unsaved Rename";
+    stub.dispatch(field, "input", {});
+
+    // Press pointerdown + mousedown on the chevron (including its inner icon); browser only blurs if not defaultPrevented.
+    const pd = stub.dispatch(icon, "pointerdown", {});
+    const md = stub.dispatch(icon, "mousedown", {});
+    assert.equal(pd.defaultPrevented, true, "pointerdown on chevron prevents blur while renaming");
+    assert.equal(md.defaultPrevented, true, "mousedown on chevron prevents blur while renaming");
+    if (!pd.defaultPrevented && !md.defaultPrevented) {
+      stub.dispatch(field, "blur", {});
+    }
+    stub.dispatch(icon, "click", {});
+
+    assert.equal(view.root.querySelector(".pxd-crumb__field"), null, "rename cancelled");
+    assert.equal(view.root.querySelector(".pxd-crumb--current .pxd-crumb__label")?.textContent, "Q4 Sprint", "crumb keeps original name");
+    assert.equal(fake.block("b2").string, hostBefore, "board block unchanged");
+    assert.deepEqual(fake.writesLog(), [], "zero graph writes");
+    assert.equal(shell.finder().isOpen(), true, "switcher opened");
+    assert.equal(sw.getAttribute("aria-expanded"), "true");
+
+    view.dispose();
+    shell.dispose();
+    lc.dispose();
+  } finally {
+    restore();
+  }
+});
+
+test("S5A-fix #5: renderCrumbs with no segments and no host page closes an open switcher before detaching chevron", () => {
+  const stub = createDomStub({ width: 1200, height: 760 });
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const root = doc.createElement("div");
+    root.className = "pxd-root";
+    doc.body.append(root);
+
+    const closedAnchors = [];
+    const idx = fakeIndex();
+    const finder = createBoardFinder({
+      doc,
+      win: stub.window,
+      index: idx,
+      storage: stub.window.localStorage,
+      graph: () => "G",
+    });
+
+    const chrome = createChrome({
+      doc,
+      root,
+      settings: {},
+      timers: { later: () => () => {}, frame: () => () => {} },
+      crumbs: [{ uid: "b1", title: "Roadmap" }],
+      hostPage: { uid: "pg1", title: "Work", daily: false, shortDate: "" },
+      on: {
+        switchBoard: (anchor) => {
+          finder.show({
+            node: anchor,
+            placement: "below",
+            sticky: true,
+            currentUid: "b1",
+            onClose: () => chrome.toolbar.setSwitcherOpen(false),
+          });
+          chrome.toolbar.setSwitcherOpen(true);
+        },
+        closeSwitchBoard: (anchor) => {
+          closedAnchors.push(anchor);
+          if (finder.isOpen() && (!anchor || finder.anchorNode() === anchor)) finder.hide({ refocus: false });
+        },
+      },
+    });
+
+    const sw = root.querySelector(".pxd-crumb__switch");
+    assert.ok(sw);
+    stub.dispatch(sw, "click", {});
+    assert.equal(finder.isOpen(), true);
+    assert.equal(sw.getAttribute("aria-expanded"), "true");
+
+    // Empty crumb list + no hostPage + no board -> segments.length === 0, chevron detached.
+    chrome.toolbar.setCrumbs([], { hostPage: null, board: null });
+
+    assert.equal(root.querySelector(".pxd-crumbs").style.display, "none");
+    assert.equal(sw.isConnected, false, "chevron detached");
+    assert.equal(closedAnchors.length, 1, "closeSwitchBoard called once");
+    assert.equal(closedAnchors[0], sw, "closeSwitchBoard called with switch button");
+    assert.equal(finder.isOpen(), false, "finder closed when crumbs become empty");
+    assert.equal(sw.getAttribute("aria-expanded"), "false", "aria-expanded reset");
+    assert.equal(sw.classList.contains("pxd-crumb__switch--open"), false, "open class removed");
+
+    finder.destroy();
+    chrome.dispose();
+  } finally {
+    restore();
+  }
+});

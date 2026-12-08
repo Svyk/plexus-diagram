@@ -212,7 +212,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     crumbPreview = null;
   };
   const showCrumbPreview = (uid, anchor) => {
-    if (!uid || typeof on.previewBoard !== "function") return;
+    if (switcherOpen || !uid || typeof on.previewBoard !== "function") return;
     let info = null;
     try { info = on.previewBoard(uid); } catch { info = null; }
     if (!info) return;
@@ -285,6 +285,14 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       el("span", "pxd-crumb__label", b, entry.title);
     }
   };
+  // Clicking the switcher chevron while renaming must not blur the rename field (which would commit and rebuild crumbs).
+  const guardSwitchRename = (event) => {
+    if (!renaming) return;
+    if (!event.target?.closest?.(".pxd-crumb__switch")) return;
+    event.preventDefault?.();
+  };
+  listen(crumbsEl, "pointerdown", guardSwitchRename);
+  listen(crumbsEl, "mousedown", guardSwitchRename);
   // One delegated listener; re-rendering the row never adds listeners.
   listen(crumbsEl, "click", (event) => {
     closeCrumbPreview();
@@ -337,7 +345,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     on.crumb?.(index);
   });
   const onCrumbHoverIn = (event) => {
-    if (renaming || crumbMenu || typeof on.previewBoard !== "function") return;
+    if (renaming || crumbMenu || switcherOpen || typeof on.previewBoard !== "function") return;
     const btn = event.target?.closest?.(".pxd-crumb");
     if (!btn || btn.classList?.contains?.("pxd-crumb--current") || btn.classList?.contains?.("pxd-crumb--host") || !crumbsEl.contains(btn)) return;
     const uid = btn.getAttribute("data-board") || "";
@@ -546,7 +554,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     crumbsEl.style.display = model.segments.length < 1 ? "none" : "";
     const hasBoardAncestor = model.visible.some((c) => !c.current && !c.host && c.uid) || overflow.length > 0;
     setPreviewHoverBound(Boolean(typeof on.previewBoard === "function" && hasBoardAncestor));
-    if (model.segments.length < 1) return;
+    if (model.segments.length < 1) {
+      if (switcherOpen) {
+        on.closeSwitchBoard?.(switchBtn);
+        setSwitcherOpen(false);
+      }
+      return;
+    }
     model.visible.forEach((c, n) => {
       if (n === 1 && overflow.length) {
         const more = el("button", "pxd-crumb__more", crumbsEl, "…");
@@ -1083,6 +1097,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const setSwitcherOpen = (open) => {
     const next = Boolean(open);
+    if (next) closeCrumbPreview();
     if (switcherOpen === next) return;
     switcherOpen = next;
     if (switchBtn) {

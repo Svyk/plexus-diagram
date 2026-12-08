@@ -681,3 +681,155 @@ test("T-fix 8: closeEdgePops() indentation matches closeDockMenu() in openEdgePo
     assert.equal(b, a, "closeEdgePops() must have the same indentation as closeDockMenu()");
   }
 });
+
+test("T-fix 3: flyout positions after layoutDock (never sync in applyDockOptions), anchors to More when overflowed, bails on zero rects", (t) => {
+  // 1. Deferred frame: setTool must NOT synchronously position the flyout or read rects before layoutDock runs.
+  const stub = createDomStub();
+  const restore = stub.install();
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  root._rect = R(0, 0, 900, 600);
+  stub.document.body.append(root);
+  let queued = null;
+  const deferredTimers = { later: () => () => {}, frame(fn) { queued = fn; return () => { queued = null; }; } };
+  const chrome = createChrome({ doc: stub.document, root, version: "3.54.1", settings: { get: () => undefined }, timers: deferredTimers, on: {} });
+  t.after(() => { chrome.dispose(); restore(); });
+  const bar = root.querySelector(".pxd-dock__bar");
+  const opts = root.querySelector(".pxd-dock__options");
+  bar._rect = R(8, 80, 52, 480);
+  opts._rect = R(60, 120, 220, 210);
+  Object.defineProperties(opts, { offsetWidth: { configurable: true, value: 160 }, offsetHeight: { configurable: true, value: 90 } });
+  let y = 5;
+  for (const b of root.querySelectorAll(".pxd-dock__btn")) {
+    b._rect = R(13, 80 + y, 47, 80 + y + 34);
+    Object.defineProperties(b, {
+      offsetLeft: { configurable: true, value: 5 },
+      offsetTop: { configurable: true, value: y },
+      offsetWidth: { configurable: true, value: 34 },
+      offsetHeight: { configurable: true, value: 34 },
+    });
+    y += 37;
+  }
+  chrome.toolbar.setTool("card", false);
+  assert.equal(opts.style["--pxd-opt-y"], undefined, "applyDockOptions must not synchronously set --pxd-opt-y before layoutDock");
+  assert.ok(typeof queued === "function", "layout is scheduled on the next frame");
+  queued();
+  assert.ok(opts.style["--pxd-opt-y"] !== undefined, "layoutDock positions the flyout after fitDock");
+
+  // 2. When active tool is in overflow (0x0 rect), anchor to the More button instead of jumping to 0.
+  const short = setup({}, {}, { height: 220 });
+  t.after(() => { short.chrome.dispose(); short.restore(); });
+  short.bar._rect = R(8, 56, 52, 200);
+  short.chrome.toolbar.setTool("card", false);
+  short.chrome.toolbar.layoutDock();
+  const cardBtn = short.root.querySelectorAll(".pxd-dock__btn").find((b) => b.dataset.tool === "card");
+  const moreBtn = short.root.querySelector(".pxd-dock__more");
+  assert.ok(moreBtn, "short board has More button");
+  // Simulate active tool sitting in overflow with a 0x0 rect while More is at y=160..194.
+  cardBtn.classList.add("pxd-dock__btn--overflow");
+  cardBtn._rect = R(0, 0, 0, 0);
+  moreBtn._rect = R(13, 160, 47, 194);
+  short.opts.style.removeProperty("--pxd-opt-y");
+  // Trigger position via layoutDock (keeping cardBtn overflowed by overriding rect with 0x0).
+  short.chrome.toolbar.setTool("card", false);
+  short.chrome.toolbar.layoutDock();
+  const expectedMore = placeOptionsFlyout({
+    bar: short.bar._rect,
+    button: moreBtn._rect,
+    flyout: { w: 160, h: 90 },
+    bounds: { left: 0, top: 0, right: 900, bottom: 220 },
+    gap: 8,
+    margin: 8,
+  });
+  assert.equal(short.opts.style["--pxd-opt-y"], `${expectedMore.relTop}px`, "zero-rect active tool anchors flyout to More button");
+
+  // 3. Bail on zero rects: when root/bar/button rects are 0x0 (no non-zero More), do not write --pxd-opt-y.
+  const zero = setup({}, {}, { height: 600 });
+  t.after(() => { zero.chrome.dispose(); zero.restore(); });
+  zero.bar._rect = R(0, 0, 0, 0);
+  zero.opts.style.removeProperty("--pxd-opt-y");
+  zero.chrome.toolbar.setTool("card", false);
+  zero.chrome.toolbar.layoutDock();
+  assert.equal(zero.opts.style["--pxd-opt-y"], undefined, "zero bar rect bails without writing --pxd-opt-y");
+});
+
+test("T-fix 5: stacked reader reserves top toolbar height at H=560 and dockSig reacts to read/read-stack classes", async (t) => {
+  // 1. read-pane.css reserves top toolbar height in stacked reader (not bare 27% which clips under top bar at H=560).
+  const readCss = await read("../src/css/read-pane.css");
+  const rules = parseCssRules(readCss);
+  const stackPalette = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-left", "pxd-root--read", "pxd-root--read-stack"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+  ];
+  const topVal = resolveProp(rules, stackPalette, "top");
+  assert.ok(topVal && topVal !== "27%", `stacked reader left palette top (${topVal}) must reserve top toolbar height`);
+  const calcMatch = /calc\(\s*27%\s*\+\s*(\d+)px\s*\)/.exec(topVal);
+  assert.ok(calcMatch, `expected calc(27% + Npx), got ${topVal}`);
+  const shift = Number(calcMatch[1]);
+  // Verify at H=560 that the fitted bar clears both the 44px top toolbar and the 54% stacked reader edge.
+  const H = 560;
+  const f = setup({}, {}, { height: H });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.root.classList.add("pxd-root--read", "pxd-root--read-stack");
+  f.chrome.toolbar.setTool("select", false);
+  f.chrome.toolbar.layoutDock();
+  const visibleBtns = f.palette.querySelectorAll(".pxd-dock__btn").filter((b) => !has(b, "pxd-dock__btn--overflow"));
+  const barH = 14 + visibleBtns.length * 34 + 4 * Math.max(0, visibleBtns.length - 1);
+  const center = H * 0.27 + shift;
+  assert.ok(center - barH / 2 >= 48, `bar top (${center - barH / 2}) must stay below the 44px top toolbar`);
+  assert.ok(center + barH / 2 <= H * 0.54, `bar bottom (${center + barH / 2}) must stay above the stacked reader`);
+
+  // 2. dockSig() includes pxd-root--read and pxd-root--read-stack so reuse passes refit when reader toggles.
+  const g = setup({}, {}, { height: 560 });
+  t.after(() => { g.chrome.dispose(); g.restore(); });
+  g.chrome.toolbar.setTool("select", false);
+  // Trigger ResizeObserver once so dockRoLive becomes true, then clear dirty via layoutDock.
+  for (const obs of g.stub.observers) obs.cb?.();
+  g.chrome.toolbar.layoutDock({ reuse: true });
+  assert.equal(g.root.querySelector(".pxd-dock__more"), null, "560px board without reader fits all tools");
+
+  // Toggle stacked reader WITHOUT resizing root: reuse pass must detect dockSig change and overflow!
+  g.root.classList.add("pxd-root--read", "pxd-root--read-stack");
+  g.chrome.toolbar.layoutDock({ reuse: true });
+  assert.ok(g.root.querySelector(".pxd-dock__more"), "dockSig must notice pxd-root--read-stack and refit into More");
+});
+
+test("T-fix 9: fitDock separator count ignores the hidden separator inside options flyout", (t) => {
+  // 11 tools * 34px + 10 * 4px gap + 14px pad = 428px; 2 visible group seps = +10px -> 438px.
+  // Counting the hidden 3rd sep inside dockOptions made full=443px, overflowing at avail=440 (height=544).
+  const f = setup({}, {}, { height: 544 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.chrome.toolbar.setTool("card", false);
+  f.chrome.toolbar.layoutDock();
+  assert.ok(!has(f.palette, "pxd-palette--tight"), "438px bar fits 440px avail without counting hidden flyout separator");
+  assert.equal(f.root.querySelector(".pxd-dock__more"), null);
+});
+
+test("T-fix 10: placeOptionsFlyout returns relLeft and chrome writes --pxd-opt-x so flyout clamps on narrow boards", async (t) => {
+  const at = placeOptionsFlyout({
+    bar: { left: 8, top: 80, right: 52, bottom: 480, width: 44, height: 400 },
+    button: { left: 13, top: 180, right: 47, bottom: 214, width: 34, height: 34 },
+    flyout: { w: 160, h: 90 },
+    bounds: { left: 0, top: 44, right: 200, bottom: 560 },
+    gap: 8,
+    margin: 8,
+  });
+  // Clamped left = 200 - 8 - 160 = 32; relLeft = 32 - 8 = 24.
+  assert.equal(at.left, 32);
+  assert.equal(at.relLeft, 24);
+
+  const f = setup({}, {}, { width: 200, height: 560 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.chrome.toolbar.setTool("card", false);
+  f.chrome.toolbar.layoutDock();
+  assert.equal(f.opts.style["--pxd-opt-x"], "24px", "chrome writes clamped --pxd-opt-x");
+
+  const rules = parseCssRules(await read("../src/css/chrome.css"));
+  const flyoutChain = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-left"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__options", "pxd-dock__options--flyout"], attrs: {} },
+  ];
+  assert.match(resolveProp(rules, flyoutChain, "left") || "", /--pxd-opt-x/, "flyout CSS reads --pxd-opt-x");
+});

@@ -259,11 +259,14 @@ export function placeOptionsFlyout({ bar, button, flyout, bounds, gap = 8, margi
   if (Number.isFinite(bounds?.right) && fw > 0) {
     left = Math.min(left, Math.round(bounds.right - margin - fw));
   }
+  if (Number.isFinite(bounds?.left)) {
+    left = Math.max(Math.round(bounds.left + margin), left);
+  }
   const minTop = Number.isFinite(bounds?.top) ? bounds.top + margin : margin;
   const maxTop = Number.isFinite(bounds?.bottom) ? Math.max(minTop, bounds.bottom - margin - fh) : Infinity;
   const ideal = btnTop + btnH / 2 - fh / 2;
   const top = Math.round(Math.max(minTop, Math.min(ideal, maxTop)));
-  return { left, top, relTop: Math.round(top - bTop) };
+  return { left, top, relLeft: Math.round(left - bLeft), relTop: Math.round(top - bTop) };
 }
 
 // Quick Look and the card title: a display title, never the raw {{[[pdf]]: …}} macro or a ((ref)).

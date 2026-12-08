@@ -1104,7 +1104,7 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
 .pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-dock__options.pxd-dock__options--flyout {
   position: absolute;
   top: var(--pxd-opt-y, 0px);
-  left: calc(100% + 8px);
+  left: var(--pxd-opt-x, calc(100% + 8px));
   z-index: 4;
   display: flex;
   flex-direction: column;

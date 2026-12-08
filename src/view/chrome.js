@@ -545,7 +545,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let indLast = "";
   const dockSig = () => {
     let sig = `${activeTool}|${palette.style.display}|${dockOptions.style.display}|${String(palette.className).replace("pxd-palette--tight", "")}|`;
-    for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense") sig += `${name},`;
+    for (const name of String(root.className || "").split(" ")) {
+      if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense" || name === "pxd-root--read" || name === "pxd-root--read-stack") sig += `${name},`;
+    }
     for (const [id, b] of paletteButtons) if (b.style.display === "none") sig += `-${id}`;
     return sig;
   };
@@ -568,12 +570,18 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (!b || b.style.display === "none") return;
     const rr = root.getBoundingClientRect?.();
     const br = paletteBar.getBoundingClientRect?.();
-    const btnR = b.getBoundingClientRect?.();
-    if (!rr || !br || !btnR) return;
+    if (!rr || !br || !(rr.width > 0 && rr.height > 0) || !(br.width > 0 && br.height > 0)) return;
+    const anchor = b.classList.contains("pxd-dock__btn--overflow") && dockMore ? dockMore : b;
+    let btnR = anchor.getBoundingClientRect?.();
+    if ((!btnR || !(btnR.width > 0 && btnR.height > 0)) && anchor !== dockMore && dockMore) {
+      btnR = dockMore.getBoundingClientRect?.();
+    }
+    if (!btnR || !(btnR.width > 0 && btnR.height > 0)) return;
     const tb = toolbar.getBoundingClientRect?.();
     const topBound = Math.max(rr.top || 0, tb?.height ? tb.bottom : (rr.top || 0));
-    const readEl = root.classList?.contains?.("pxd-root--read-stack") ? root.querySelector?.(".pxd-read") : null;
+    const readEl = root.classList?.contains?.("pxd-root--read") ? root.querySelector?.(".pxd-read") : null;
     const readEdge = readEl ? readerLimit(rr, readEl.getBoundingClientRect?.()) : null;
+    const rightBound = readEdge?.right != null ? (rr.left || 0) + readEdge.right : (rr.right || (rr.left || 0) + (rr.width || 0));
     const bottomBound = readEdge?.bottom != null ? (rr.top || 0) + readEdge.bottom : (rr.bottom || (rr.top || 0) + (rr.height || 0));
     const fw = px(dockOptions.offsetWidth) || 180;
     const fh = px(dockOptions.offsetHeight) || 96;
@@ -581,10 +589,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       bar: br,
       button: btnR,
       flyout: { w: fw, h: fh },
-      bounds: { left: rr.left || 0, top: topBound, right: rr.right || (rr.left || 0) + (rr.width || 0), bottom: bottomBound },
+      bounds: { left: rr.left || 0, top: topBound, right: rightBound, bottom: bottomBound },
       gap: 8,
       margin: 8,
     });
+    dockOptions.style.setProperty("--pxd-opt-x", `${at.relLeft}px`);
     dockOptions.style.setProperty("--pxd-opt-y", `${at.relTop}px`);
   };
   const layoutDock = ({ reuse = false } = {}) => {
@@ -608,6 +617,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const DOCK_PAD = 14;
   const DOCK_GAP = 4;
   const DOCK_VERT_RESERVE = 104;
+  const DOCK_STACK_RESERVE = 64;
   let dockMore = null;
   let dockMoreOffs = [];
   let dockMenu = null;
@@ -718,19 +728,20 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     // A left/right dock is a column: tools stack, so measure heights against the board height.
     const vertical = root.classList.contains("pxd-root--dock-left") || root.classList.contains("pxd-root--dock-right");
     const flyout = dockOptions.classList.contains("pxd-dock__options--flyout");
+    const read = root.classList.contains("pxd-root--read");
     const readStack = vertical && root.classList.contains("pxd-root--read-stack");
     const avail = vertical
-      ? Math.max(0, readStack ? Math.floor(px(root.clientHeight) * 0.54) - 56 : px(root.clientHeight) - DOCK_VERT_RESERVE)
+      ? Math.max(0, readStack ? Math.floor(px(root.clientHeight) * 0.54) - DOCK_STACK_RESERVE : px(root.clientHeight) - DOCK_VERT_RESERVE)
       : px(palette.clientWidth) || px(palette.offsetWidth);
     if (!(avail > 0) || palette.style.display === "none") return;
     const tools = [...paletteButtons].filter(([, b]) => b.style.display !== "none");
     const labels = root.classList.contains("pxd-root--dock-labels");
     const dense = root.classList.contains("pxd-root--dense");
-    const key = `${vertical}|${flyout}|${readStack}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
+    const key = `${vertical}|${flyout}|${read}|${readStack}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
     if (key === dockFitKey) return;
     dockFitKey = key;
     closeDockMenu();
-    let look = `${vertical}|${labels}|${dense}`;
+    let look = `${vertical}|${labels}|${dense}|${read}`;
     for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock-")) look += `|${name}`;
     if (look !== dockNaturalSig) { dockNatural.clear(); dockNaturalSig = look; }
     const optKey = `opt:${activeTool}|${dockOptions.style.display}`;
@@ -751,8 +762,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (btnW.length && tools.every(([id]) => dockNatural.has(id))) dockNatural.set(optKey, optW);
     }
     const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
-    const full = natural + (optW ? optW + DOCK_GAP : 0)
-      + paletteBar.querySelectorAll(".pxd-dock__sep").length * (1 + DOCK_GAP);
+    const sepCount = [...paletteBar.querySelectorAll(".pxd-dock__sep")]
+      .filter((s) => !(dockOptions.contains(s) && (flyout || dockOptions.style.display === "none")))
+      .length;
+    const full = natural + (optW ? optW + DOCK_GAP : 0) + sepCount * (1 + DOCK_GAP);
     const tight = tools.length > 0 && full > avail;
     const keepAt = tools.findIndex(([id]) => id === activeTool);
     const hidden = tight ? dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt }) : [];
@@ -844,8 +857,14 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const show = sets.length > 0 && setting("dock-options") !== false;
     dockOptions.style.display = show ? "" : "none";
     for (const node of new Set([colorOpts, lookOpts, shapeOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
-    if (!show || !flyout) dockOptions.style.removeProperty?.("--pxd-opt-y");
-    else positionOptionsFlyout();
+    if (!show || !flyout) {
+      dockOptions.style.removeProperty?.("--pxd-opt-x");
+      dockOptions.style.removeProperty?.("--pxd-opt-y");
+      if (dockOptions.hidden) {
+        dockOptions.hidden = false;
+        dockOptions.removeAttribute("aria-hidden");
+      }
+    }
   };
 
   // Board bar visibility for the dock-only layout: near the top edge, or focus inside, or a popover/menu from it is open.

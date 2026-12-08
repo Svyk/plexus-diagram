@@ -848,7 +848,7 @@ html.pxd-pdf-reader-dark:not(.rm-sidecar) .pxd-root .PdfHighlighter {
 }
 
 .pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read-stack .pxd-palette {
-  top: 27%;
+  top: calc(27% + 24px);
 }
 
 /* U3. Selection bar below the selection (and below Roam's own tip). Borders carry meaning; no fills. */

@@ -484,3 +484,103 @@ test("S5A build & style guards: tooltip entry, token-only CSS, reduced-motion, a
     assert.equal(src.includes("pxd-finder"), false, `${path} must never spell pxd-finder`);
   }
 });
+
+test("S5A-fix #1: suspend without park closes open switcher, drops finder window listeners, and re-adopt starts closed", () => {
+  const stub = createDomStub({ width: 1280, height: 800 });
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  const lc = createLifecycle();
+  try {
+    const doc = stub.document;
+    fake.seedBoard({
+      uid: "b2",
+      string: "{{[[diagram]]:Q4 Sprint}}",
+      props: { plexus: { v: 2 } },
+      children: [{ uid: "c1", string: "Card One", props: { plexus: { x: 0, y: 0, w: 220, h: 120 } } }],
+    });
+    const host = createHost({ api: fake.api, storage: fake.storage, graph: "G" });
+    const session = acquireSession("b2", { host, settings: null, linkDelay: 0 });
+    const mountEl = doc.createElement("div");
+    const nativeEl = doc.createElement("div");
+    doc.body.append(mountEl, nativeEl);
+
+    const idx = fakeIndex();
+    const shell = createAtlasShell({
+      doc,
+      win: stub.window,
+      host,
+      history: { state: null, pushState() {}, replaceState() {}, back() {} },
+      storage: stub.window.localStorage,
+      graph: () => "G",
+      idle: () => () => {},
+      factories: {
+        index: () => idx,
+        actions: () => ({ canDrop: () => ({}), move: async () => ({}) }),
+        view: () => ({ show() {}, hide() {}, isOpen: () => false, destroy() {} }),
+        finder: (args) => createBoardFinder(args),
+      },
+    });
+
+    const view = mountBoardView({
+      doc,
+      win: stub.window,
+      host,
+      session,
+      mountEl,
+      nativeEl,
+      settings: {},
+      fullscreen: false,
+      crumbs: [{ uid: "b1", title: "Roadmap" }, { uid: "b2", title: "Q4 Sprint" }],
+      hostPage: { uid: "pgWork", title: "Work", daily: false, shortDate: "" },
+      onSwitchBoard: (anchor, { returnFocus, setOpen } = {}) => {
+        const ok = shell.toggleFinder(anchor, "below", {
+          currentUid: "b2",
+          returnFocus,
+          onClose: () => setOpen?.(false),
+        }) === true;
+        setOpen?.(ok);
+      },
+      onCloseSwitchBoard: (anchor) => shell.hideFinder(anchor),
+      lifecycle: lc,
+    });
+
+    const sw = view.root.querySelector(".pxd-crumb__switch");
+    assert.ok(sw);
+    const winKeyBase = stub.window.listeners.get("keydown")?.size || 0;
+    const winPtrBase = stub.window.listeners.get("pointerdown")?.size || 0;
+    stub.dispatch(sw, "click", {});
+    assert.equal(shell.finder().isOpen(), true);
+    assert.equal(sw.getAttribute("aria-expanded"), "true");
+    assert.equal(stub.window.listeners.get("keydown")?.size || 0, winKeyBase + 1, "finder attached window keydown capture listener");
+    assert.equal(stub.window.listeners.get("pointerdown")?.size || 0, winPtrBase + 1, "finder attached window pointerdown capture listener");
+
+    // Simulate suspendView(view, false): view.suspend() + root.remove(), without park() or dispose().
+    view.suspend();
+    view.root.remove();
+
+    assert.equal(shell.finder().isOpen(), false, "finder closed on suspend without park");
+    assert.equal(shell.finder().root().hidden, true, "finder hidden on document.body");
+    assert.equal(shell.finder().root().style.display, "none", "finder display none");
+    assert.equal(stub.window.listeners.get("keydown")?.size || 0, winKeyBase, "no finder window keydown capture listener left");
+    assert.equal(stub.window.listeners.get("pointerdown")?.size || 0, winPtrBase, "no finder window pointerdown capture listener left");
+    assert.equal(sw.getAttribute("aria-expanded"), "false", "chevron aria-expanded reset");
+    assert.equal(sw.classList.contains("pxd-crumb__switch--open"), false, "chevron open class cleared");
+
+    // Re-adopt into a new mount: starts closed and clicking the chevron opens cleanly again.
+    const mountEl2 = doc.createElement("div");
+    doc.body.append(mountEl2);
+    view.rebind(mountEl2);
+    view.resume();
+    assert.equal(shell.finder().isOpen(), false, "re-adopted board starts with switcher closed");
+    assert.equal(sw.getAttribute("aria-expanded"), "false", "re-adopted chevron starts collapsed");
+    stub.dispatch(sw, "click", {});
+    assert.equal(shell.finder().isOpen(), true, "switcher reopens after re-adopt");
+    assert.equal(sw.getAttribute("aria-expanded"), "true");
+
+    view.dispose();
+    shell.dispose();
+    lc.dispose();
+  } finally {
+    restore();
+  }
+});

@@ -5052,6 +5052,7 @@ function buildBoardView(onFail, {
   let slicing = false;
   const resumeView = () => {
     suspended = false;
+    try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
     resumeObservers();
     try { itemsR.resumeShells?.(); } catch { /* shells */ }
     timers.resumeBg();
@@ -14615,6 +14616,8 @@ function buildBoardView(onFail, {
       hitShield.drop();
       try { quicklook.close(); } catch { /* gone */ }
       try { laterCtl.close(); } catch { /* gone */ }
+      try { if (chrome.toolbar.switchButton) onCloseSwitchBoard?.(chrome.toolbar.switchButton); } catch { /* gone */ }
+      try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
       suspendedBoard = board();
       if (frameHandle) { const cancel = frameHandle; frameHandle = null; cancel(); }

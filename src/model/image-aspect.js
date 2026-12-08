@@ -98,16 +98,19 @@ export function resizeImageRect(r0, part, wdx, wdy, aspect, {
   // Keep both edges above their minimums without jumping larger than r0 on extreme banners/strips.
   const floorW = Math.min(Math.max(minW, Math.round(minInnerH * ratio + chromeX)), Math.max(minW, r0.w));
   const floorH = Math.min(Math.max(minH, Math.round(minInnerW / ratio + chromeY)), Math.max(minH, r0.h));
-  let driveByWidth = part === "right";
   if (part === "corner") {
-    // Fit the picture aspect inside the pointer box from drag start so the grip never leaps past the pointer
-    // when the card's starting ratio differs from the image's ratio.
-    const ptrW = Math.max(floorW, r0.w + wdx);
-    const ptrH = Math.max(floorH, r0.h + wdy);
-    const innerW = Math.max(minInnerW, ptrW - chromeX);
-    const innerH = Math.max(minInnerH, ptrH - chromeY);
-    driveByWidth = innerW / innerH <= ratio;
+    // Project pointer displacement onto the line through the start corner (r0.w, r0.h) with the picture's slope (ratio, 1),
+    // so the corner grip stays as close to the pointer as the locked slope allows without jumping at drag start.
+    const t = (wdx * ratio + wdy) / (ratio * ratio + 1);
+    const clampW = Math.min(minW, r0.w);
+    const clampH = Math.min(minH, r0.h);
+    const minT = Math.max((clampW - r0.w) / ratio, clampH - r0.h);
+    const clampedT = Math.max(minT, t);
+    const w = Math.max(clampW, Math.round(r0.w + clampedT * ratio));
+    const h = Math.max(clampH, Math.round(r0.h + clampedT));
+    return { w, h };
   }
+  const driveByWidth = part === "right";
   if (driveByWidth) {
     const w = Math.max(floorW, Math.round(r0.w + wdx));
     const h = Math.max(minH, Math.round((w - chromeX) / ratio + chromeY));

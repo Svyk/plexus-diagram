@@ -41,11 +41,10 @@ test("tree: daily boards under their month newest first, pages by name with name
   assert.deepEqual(daily.children[0].children.map((b) => b.label), ["Plan", "Standup"], "newest day first");
   assert.equal(daily.children[0].children[0].prefix, "Mon 7");
   const pages = t.nodes.get(PAGES_ID);
-  assert.deepEqual(pages.children.map((p) => `${p.kind}:${p.label}`), ["page:Alpha", "page:Golf"]);
+  assert.deepEqual(pages.children.map((p) => `${p.kind}:${p.label}`), ["page:Golf", "board:Zeta"], "single-board page Alpha collapses into board Zeta");
   const golf = t.nodes.get("p:Golf");
-  assert.deepEqual(golf.children.map((c) => `${c.kind}:${c.label}`), ["board:Courses", "page:Swing"], "boards before sub-pages");
-  const swing = t.nodes.get("p:Golf/Swing");
-  assert.deepEqual(swing.children.map((c) => c.label), ["Swing map"]);
+  assert.deepEqual(golf.children.map((c) => `${c.kind}:${c.label}`), ["board:Courses", "board:Swing map"], "own boards before collapsed sub-pages");
+  assert.equal(t.boardOf.get("a1").pageLabel, "Swing");
   assert.deepEqual(t.boardOf.get("a1").children.map((c) => c.label), ["Grip detail"], "nested board under its board");
 });
 
@@ -57,10 +56,10 @@ test("tree: a namespace with no page, a parent on another page, and a parent cyc
     entry("c1", { title: "C1", pageTitle: "Loop", parent: "c2" }),
     entry("c2", { title: "C2", pageTitle: "Loop", parent: "c1" }),
   ]);
-  assert.equal(t.nodes.get("p:Lab").kind, "namespace");
-  assert.equal(t.nodes.get("p:Lab/Notes").kind, "namespace");
-  assert.equal(t.nodes.get("p:Lab/Notes/2026").label, "2026");
-  assert.equal(t.boardOf.get("x1").parent, "p:A", "a parent on another page does not adopt it");
+  assert.equal(t.boardOf.get("n1").parent, PAGES_ID, "empty single-child namespace chain and single-board page collapse");
+  assert.equal(t.boardOf.get("n1").pagePath, "Lab/Notes/2026");
+  assert.equal(t.boardOf.get("x1").parent, PAGES_ID, "a parent on another page does not adopt it");
+  assert.equal(t.boardOf.get("x1").pagePath, "A");
   assert.equal(t.boardOf.get("c1").parent, "p:Loop", "a cycle is cut at the page");
   assert.equal(t.boardOf.get("c2").parent, "p:Loop");
   let count = 0;
@@ -69,27 +68,27 @@ test("tree: a namespace with no page, a parent on another page, and a parent cyc
   assert.equal(count, 5, "every board appears exactly once");
 });
 
-test("rows with no query: groups open, the rest folded except the branch that holds the current board; folds win", () => {
+test("rows with no query: groups open, the rest folded except active-path reveal to the current board", () => {
   const t = buildFinderTree(ENTRIES);
   let out = finderRows(t, {});
   assert.deepEqual(labels(out.rows.map((r) => ({ depth: r.depth, label: r.node.label }))), [
-    "Daily notes", "  December 2026", "  November 2026", "Pages", "  Alpha", "  Golf",
+    "Daily notes", "  December 2026", "  November 2026", "Pages", "  Golf", "  Zeta",
   ]);
   assert.equal(out.total, 7);
   out = finderRows(t, { current: "a2" });
-  assert.deepEqual(out.rows.map((r) => r.node.label).slice(4), ["Alpha", "Golf", "Courses", "Swing", "Swing map", "Grip detail"]);
+  assert.deepEqual(out.rows.map((r) => r.node.label).slice(4), ["Golf", "Swing map", "Grip detail", "Zeta"]);
   out = finderRows(t, { current: "a2", open: new Map([["p:Golf", false], [DAILY_ID, false]]) });
-  assert.deepEqual(out.rows.map((r) => r.node.label), ["Daily notes", "Pages", "Alpha", "Golf"]);
+  assert.deepEqual(out.rows.map((r) => r.node.label), ["Daily notes", "Pages", "Golf", "Swing map", "Grip detail", "Zeta"]);
 });
 
 test("rows with a query: matches with their branches opened, a matched page shows its boards, no match is empty", () => {
   const t = buildFinderTree(ENTRIES);
   let out = finderRows(t, { query: "grip" });
-  assert.deepEqual(out.rows.map((r) => r.node.label), ["Pages", "Golf", "Swing", "Swing map", "Grip detail"]);
+  assert.deepEqual(out.rows.map((r) => r.node.label), ["Pages", "Golf", "Swing map", "Grip detail"]);
   assert.deepEqual(out.rows.filter((r) => r.hit).map((r) => r.node.label), ["Grip detail"]);
   assert.equal(out.total, 1);
   out = finderRows(t, { query: "alpha" });
-  assert.deepEqual(out.rows.map((r) => r.node.label), ["Pages", "Alpha", "Zeta"]);
+  assert.deepEqual(out.rows.map((r) => r.node.label), ["Pages", "Zeta"]);
   out = finderRows(t, { query: "dec 2026" });
   assert.ok(out.rows.some((r) => r.node.label === "Plan") && out.rows.some((r) => r.node.label === "Standup"), "date words match");
   out = finderRows(t, { query: "nothing here" });

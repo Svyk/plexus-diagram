@@ -43,7 +43,10 @@ export function buildFinderTree(entries) {
   const nodes = new Map();
   const boardOf = new Map();
   const make = (id, kind, label, extra = {}) => {
-    const node = { id, kind, label, path: label, prefix: "", uid: null, entry: null, parent: null, children: [], ...extra };
+    const node = {
+      id, kind, label, path: label, prefix: "", uid: null, entry: null, parent: null, children: [],
+      fromPage: false, pageLabel: "", pagePath: "", ...extra,
+    };
     nodes.set(id, node);
     return node;
   };
@@ -102,8 +105,52 @@ export function buildFinderTree(entries) {
   };
   for (const e of list) attach(homeOf(e), boardOf.get(e.uid));
 
-  // Sort each level: months newest first, boards in a month by day (newest first) then outline order, pages and
-  // namespaces by name, boards on a page in outline order; on a page boards come before sub-pages.
+  // S1 (G1): skip empty single-child namespace prefixes (joining A/B as in the Atlas) and collapse single-board leaf
+  // pages into one directly clickable board row (preserving page subtitle/path and keeping nested boards as children).
+  const collapseNamespaces = (parent) => {
+    for (let i = 0; i < parent.children.length; i += 1) {
+      let c = parent.children[i];
+      while (c.kind === "namespace" && c.children.length === 1 && (c.children[0].kind === "namespace" || c.children[0].kind === "page")) {
+        const only = c.children[0];
+        nodes.delete(c.id);
+        only.label = `${c.label}/${only.label}`;
+        only.parent = parent.id;
+        parent.children[i] = only;
+        c = only;
+      }
+      if (c.kind === "namespace" || c.kind === "page") collapseNamespaces(c);
+    }
+  };
+  const collapseSingleBoardPages = (parent) => {
+    for (let i = 0; i < parent.children.length; i += 1) {
+      const c = parent.children[i];
+      if (c.kind === "namespace" || c.kind === "page") collapseSingleBoardPages(c);
+      if (c.kind === "page" && c.children.length === 1 && c.children[0].kind === "board") {
+        const b = c.children[0];
+        nodes.delete(c.id);
+        b.parent = parent.id;
+        parent.children[i] = b;
+        b.fromPage = true;
+        b.pagePath = c.path;
+        if (b.dim && b.label === "Untitled") {
+          b.label = c.label;
+          b.dim = false;
+          b.pageLabel = "";
+        } else if (b.label.trim().toLowerCase() === c.label.trim().toLowerCase()) {
+          b.pageLabel = "";
+        } else {
+          b.pageLabel = c.label;
+        }
+      }
+    }
+  };
+  collapseNamespaces(pages);
+  collapseSingleBoardPages(pages);
+
+  // Sort each level: months newest first, boards in a month by day (newest first) then outline order; under Pages and
+  // namespaces children sort by name; on a page or parent board, own boards come first in outline order, then sub-pages
+  // (including collapsed single-board sub-pages) by name.
+  const cmpPageItem = (a, b) => cmpText(a.label, b.label) || cmpText(a.pagePath || a.path, b.pagePath || b.path) || cmpText(a.id, b.id);
   const sortKids = (node) => {
     if (!node.children.length) return;
     if (node.id === DAILY_ID) node.children.sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
@@ -114,13 +161,15 @@ export function buildFinderTree(entries) {
         if (da !== db) return da < db ? 1 : -1;
         return cmpOrderPath(a.entry, b.entry);
       });
+    } else if (node.id === PAGES_ID || node.kind === "namespace") {
+      node.children.sort(cmpPageItem);
     } else {
       node.children.sort((a, b) => {
-        const ab = a.kind === "board";
-        const bb = b.kind === "board";
+        const ab = a.kind === "board" && !a.fromPage;
+        const bb = b.kind === "board" && !b.fromPage;
         if (ab !== bb) return ab ? -1 : 1;
         if (ab) return cmpOrderPath(a.entry, b.entry);
-        return cmpText(a.label, b.label);
+        return cmpPageItem(a, b);
       });
     }
     for (const kid of node.children) sortKids(kid);
@@ -142,13 +191,10 @@ const ancestorsOf = (tree, node) => {
   return out;
 };
 
-// Which containers start open with no query: both groups and every container that holds the current board (a folded
-// branch still shows where you are).
-export function autoOpenIds(tree, { current = null } = {}) {
-  const out = new Set([DAILY_ID, PAGES_ID]);
-  const here = current ? tree.boardOf.get(current) : null;
-  if (here) for (const id of ancestorsOf(tree, here)) out.add(id);
-  return out;
+// Which containers start open with no query: the two top-level groups. Folded containers that hold `current` still
+// reveal only the single ancestor branch leading to `current` without exploding siblings.
+export function autoOpenIds() {
+  return new Set([DAILY_ID, PAGES_ID]);
 }
 
 const nodeMatches = (node, words) => {
@@ -158,9 +204,10 @@ const nodeMatches = (node, words) => {
   return false;
 };
 
-// The rows on screen: [{ node, depth, open, kids, hit }]. With a query, only matches, their containers (opened) and,
-// for a matched page or namespace, everything under it. `open` (Map id → bool) holds the user's own folds and wins over
-// the automatic state. Cut at `max` rows; `total` counts the matched boards.
+// The rows on screen: [{ node, depth, open, kids, hit, revealed }]. With no query, `open` (Map id → bool) holds the
+// user's persisted folds; folded containers that hold `current` still reveal only the branch leading down to `current`.
+// With a query, only matches, their containers (opened) and, for a matched page or namespace, everything under it.
+// Cut at `max` rows; `total` counts the matched boards.
 export function finderRows(tree, { query = "", open = null, current = null, max = FINDER_MAX_ROWS } = {}) {
   const words = prepareQuery(query);
   const rows = [];
@@ -168,12 +215,21 @@ export function finderRows(tree, { query = "", open = null, current = null, max 
   let cut = false;
   if (!words.length) {
     const auto = autoOpenIds(tree, { current });
+    const here = current ? tree.boardOf.get(current) : null;
+    const activeAncestors = new Set(here ? ancestorsOf(tree, here) : []);
+    const activeBranch = new Set(activeAncestors);
+    if (here) activeBranch.add(here.id);
     const walk = (node, depth) => {
       if (rows.length >= max) { cut = true; return; }
       const kids = node.children.length > 0;
       const isOpen = kids && (open?.has(node.id) ? open.get(node.id) : auto.has(node.id));
-      rows.push({ node, depth, open: isOpen, kids, hit: false });
-      if (isOpen) for (const kid of node.children) walk(kid, depth + 1);
+      const revealed = kids && !isOpen && activeAncestors.has(node.id);
+      rows.push({ node, depth, open: isOpen, kids, hit: false, revealed });
+      if (isOpen) {
+        for (const kid of node.children) walk(kid, depth + 1);
+      } else if (revealed) {
+        for (const kid of node.children) if (activeBranch.has(kid.id)) walk(kid, depth + 1);
+      }
     };
     for (const root of tree.roots) walk(root, 0);
     total = tree.boardOf.size;

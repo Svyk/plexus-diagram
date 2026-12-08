@@ -191,12 +191,25 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
+  gap: 5px;
+  height: 28px;
   padding: 0 8px 0 calc(4px + 14px * var(--pxd-finder-depth, 0));
   border-radius: 6px;
   white-space: nowrap;
   cursor: pointer;
+}
+
+/* Faint 1 px vertical guide lines per nesting level (depth >= 2), aligned under ancestor twisty centres. */
+.pxd-finder.pxd-tokens .pxd-finder__row::after {
+  content: "";
+  position: absolute;
+  left: 27px;
+  top: 0;
+  bottom: 0;
+  width: calc(14px * max(0, var(--pxd-finder-depth, 0) - 1));
+  background-image: repeating-linear-gradient(to right, var(--pxd-border) 0 1px, transparent 1px 14px);
+  opacity: 0.65;
+  pointer-events: none;
 }
 
 .pxd-finder.pxd-tokens .pxd-finder__row--group {
@@ -238,17 +251,45 @@
 }
 
 .pxd-finder.pxd-tokens .pxd-finder__twisty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
-  width: 10px;
+  box-sizing: border-box;
+  width: 20px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: var(--pxd-muted);
-  font-size: 13px;
+  font: inherit;
+  font-size: 14px;
   line-height: 1;
   text-align: center;
-  transition: transform 120ms ease-out;
+  cursor: pointer;
+  box-shadow: none;
+  transition: transform 140ms ease-out, background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.pxd-finder.pxd-tokens button.pxd-finder__twisty:hover {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__twisty.pxd-finder__twisty--leaf {
+  pointer-events: none;
+  cursor: default;
 }
 
 .pxd-finder.pxd-tokens .pxd-finder__twisty.pxd-finder__twisty--open {
   transform: rotate(90deg);
+}
+
+/* Folded ancestor revealing the active branch: tint its chevron so the peeking path is self-explanatory. */
+.pxd-finder.pxd-tokens .pxd-finder__row--revealed > .pxd-finder__twisty {
+  color: var(--pxd-accent);
 }
 
 .pxd-finder.pxd-tokens .pxd-finder__label {
@@ -260,6 +301,17 @@
 
 .pxd-finder.pxd-tokens .pxd-finder__label--dim {
   color: var(--pxd-muted);
+}
+
+.pxd-finder.pxd-tokens .pxd-finder__page-tag {
+  flex: 0 1 auto;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  opacity: 0.85;
 }
 
 .pxd-finder.pxd-tokens mark.pxd-finder__hit {

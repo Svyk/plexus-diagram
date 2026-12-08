@@ -1,0 +1,225 @@
+// S1/S2/S3 unit tests for src/view/board-finder.js (persisted folds, twisty button, peek sync, themes, keys).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import { createDomStub } from "./fixtures/dom-stub.js";
+import { DAILY_ID, PAGES_ID } from "../src/model/finder-tree.js";
+import { createBoardFinder, finderFoldsKey } from "../src/view/board-finder.js";
+
+const entry = (uid, extra = {}) => ({
+  uid,
+  string: `{{[[diagram]]:${extra.title ?? uid}}}`,
+  title: extra.title ?? uid,
+  kind: "plexus",
+  restored: false,
+  follow: false,
+  pageUid: extra.pageUid ?? `p-${extra.pageTitle ?? "Home"}`,
+  pageTitle: extra.pageTitle ?? "Home",
+  day: null,
+  parentUid: "",
+  order: 0,
+  ancestors: [],
+  orderPath: [0],
+  parent: null,
+  root: null,
+  created: 0,
+  edited: 0,
+  mini: null,
+  miniState: "none",
+  stamp: null,
+  cards: null,
+  boards: 0,
+  ...extra,
+});
+
+const SAMPLE_MINI = (title) => ({
+  rects: [{ type: "card", x: 0.1, y: 0.1, w: 0.4, h: 0.3, title }],
+  edges: [],
+});
+
+const ENTRIES = [
+  entry("d1", { title: "Standup", day: "2026-12-06", pageUid: "12-06-2026", pageTitle: "December 6th, 2026" }),
+  entry("a3", { title: "Courses", pageTitle: "Golf", orderPath: [0], mini: SAMPLE_MINI("Courses") }),
+  entry("a1", { title: "Swing map", pageTitle: "Golf/Swing", orderPath: [1], cards: 12, mini: SAMPLE_MINI("Swing") }),
+  entry("a2", { title: "Grip detail", pageTitle: "Golf/Swing", parent: "a1", root: "a1", orderPath: [1, 0], mini: SAMPLE_MINI("Grip") }),
+  entry("z1", { title: "Zeta", pageTitle: "Alpha", orderPath: [0] }),
+];
+
+function fakeIndex(entries) {
+  const list = entries;
+  return {
+    version: () => 1,
+    entries: () => list,
+    get: (uid) => list.find((e) => e.uid === uid) || null,
+    subscribe: () => () => {},
+  };
+}
+
+function makeHarness({ entries = ENTRIES, current = null, storage, graph = () => "G1" } = {}) {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  const doc = stub.document;
+  const anchor = doc.createElement("div");
+  anchor._rect = { left: 0, top: 80, right: 230, bottom: 114, width: 230, height: 34 };
+  doc.body.append(anchor);
+  const opened = [];
+  const finder = createBoardFinder({
+    doc,
+    win: stub.window,
+    index: fakeIndex(entries),
+    storage: storage === undefined ? stub.window.localStorage : storage,
+    graph,
+    currentUid: () => current,
+    onOpen: (uid) => opened.push(uid),
+  });
+  const key = (k, target = finder.root().querySelector(".pxd-finder__search")) => stub.dispatch(target, "keydown", { key: k });
+  return { stub, restore, doc, anchor, finder, opened, key };
+}
+
+test("S1: folds persist per graph in localStorage across close/reopen and across instances, and degrade safely without storage", () => {
+  const t = makeHarness({ graph: () => "my-graph" });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const golf = root.querySelector('[data-id="p:Golf"]');
+    t.stub.dispatch(golf, "click", {});
+    assert.ok(t.finder.rows().some((r) => r.id === "b:a3"), "Golf expanded");
+    const saved = JSON.parse(t.stub.window.localStorage.getItem(finderFoldsKey("my-graph")));
+    assert.equal(saved["p:Golf"], true);
+
+    // Close and reopen: Golf stays expanded!
+    t.finder.hide();
+    t.finder.show({ node: t.anchor });
+    assert.ok(t.finder.rows().some((r) => r.id === "b:a3"), "fold state survives close/reopen");
+
+    // A second finder instance on the same graph restores the saved folds.
+    const second = createBoardFinder({
+      doc: t.doc,
+      win: t.stub.window,
+      index: fakeIndex(ENTRIES),
+      storage: t.stub.window.localStorage,
+      graph: () => "my-graph",
+    });
+    second.show({ node: t.anchor });
+    assert.ok(second.rows().some((r) => r.id === "b:a3"), "restored from localStorage on init");
+    second.destroy();
+
+    // A different graph does not share folds.
+    const other = createBoardFinder({
+      doc: t.doc,
+      win: t.stub.window,
+      index: fakeIndex(ENTRIES),
+      storage: t.stub.window.localStorage,
+      graph: () => "other-graph",
+    });
+    other.show({ node: t.anchor });
+    assert.equal(other.rows().some((r) => r.id === "b:a3"), false, "isolated per graph");
+    other.destroy();
+  } finally { t.restore(); }
+
+  // Broken storage (throws on get/set) and null storage work cleanly without throwing.
+  const broken = {
+    getItem() { throw new Error("SecurityError"); },
+    setItem() { throw new Error("QuotaExceededError"); },
+  };
+  const t2 = makeHarness({ storage: broken, graph: () => "G" });
+  try {
+    t2.finder.show({ node: t2.anchor });
+    t2.stub.dispatch(t2.finder.root().querySelector('[data-id="p:Golf"]'), "click", {});
+    assert.ok(t2.finder.rows().some((r) => r.id === "b:a3"));
+    t2.finder.hide();
+    t2.finder.show({ node: t2.anchor });
+    assert.ok(t2.finder.rows().some((r) => r.id === "b:a3"), "in-memory folds still survive hide/show when storage fails");
+  } finally { t2.restore(); }
+});
+
+test("S1: parent board twisty is a button that toggles without opening; clicking row opens; collapsed page tag renders", () => {
+  const t = makeHarness({ current: "a2" });
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    // Zeta came from collapsed single-board page Alpha: shows page tag "Alpha".
+    const zeta = root.querySelector('[data-id="b:z1"]');
+    assert.equal(zeta.querySelector(".pxd-finder__page-tag")?.textContent, "Alpha");
+    // Folded active-path ancestor Golf has revealed class and aria-expanded="false".
+    const golf = root.querySelector('[data-id="p:Golf"]');
+    assert.ok(golf.classList.contains("pxd-finder__row--revealed"));
+    assert.equal(golf.getAttribute("aria-expanded"), "false");
+    // Swing map has child Grip detail: its twisty is a button.
+    const swing = root.querySelector('[data-id="b:a1"]');
+    const twisty = swing.querySelector(".pxd-finder__twisty");
+    assert.equal(twisty.tagName, "BUTTON");
+    assert.equal(twisty.type, "button");
+    // Clicking the twisty unfolds Swing map without opening it.
+    t.stub.dispatch(twisty, "click", {});
+    assert.deepEqual(t.opened, [], "twisty click does not open board");
+    assert.equal(t.finder.isOpen(), true);
+    assert.equal(t.finder.root().querySelector('[data-id="b:a1"]').getAttribute("aria-expanded"), "true");
+    // Clicking the board label opens it.
+    t.stub.dispatch(t.finder.root().querySelector('[data-id="b:a1"] .pxd-finder__label'), "click", {});
+    assert.deepEqual(t.opened, ["a1"]);
+  } finally { t.restore(); }
+});
+
+test("S1: ArrowLeft and ArrowRight navigation jumps keep peek preview in sync (G8)", () => {
+  const t = makeHarness();
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const peek = root.querySelector(".pxd-finder__peek");
+    const peekName = () => peek.querySelector(".pxd-finder__peek-name")?.textContent;
+    // Open Golf and Swing map via clicks.
+    t.stub.dispatch(root.querySelector('[data-id="p:Golf"]'), "click", {});
+    t.stub.dispatch(root.querySelector('[data-id="b:a1"] .pxd-finder__twisty'), "click", {});
+    // Move via ArrowDown to Swing map (b:a1).
+    while (t.finder.activeId() !== "b:a1") t.key("ArrowDown");
+    assert.equal(peek.hidden, false);
+    assert.equal(peekName(), "Swing map");
+    // ArrowRight jumps from open Swing map into its first child Grip detail (b:a2) and MUST update peek!
+    t.key("ArrowRight");
+    assert.equal(t.finder.activeId(), "b:a2");
+    assert.equal(peek.hidden, false);
+    assert.equal(peekName(), "Grip detail", "ArrowRight jump updates peek preview");
+    // ArrowLeft jumps back to parent Swing map (b:a1) and MUST update peek!
+    t.key("ArrowLeft");
+    assert.equal(t.finder.activeId(), "b:a1");
+    assert.equal(peek.hidden, false);
+    assert.equal(peekName(), "Swing map", "ArrowLeft jump updates peek preview");
+    // Collapse Swing map, then ArrowLeft to Golf (a page, no thumbnail) -> peek MUST hide!
+    t.key("ArrowLeft");
+    t.key("ArrowLeft");
+    assert.equal(t.finder.activeId(), "p:Golf");
+    assert.equal(peek.hidden, true, "ArrowLeft onto container hides stale peek preview");
+  } finally { t.restore(); }
+});
+
+test("S1: light and dark theme tokens via bp3-dark, guide lines CSS, and Roam keyboard isolation", () => {
+  const t = makeHarness();
+  try {
+    // Light theme
+    t.doc.body.style.backgroundColor = "rgb(255, 255, 255)";
+    t.stub.window.getComputedStyle = (node) => ({ backgroundColor: node?.style?.backgroundColor || "", getPropertyValue: () => "" });
+    t.finder.show({ node: t.anchor });
+    assert.ok(t.finder.root().classList.contains("pxd-tokens--light"));
+    assert.equal(t.finder.root().classList.contains("pxd-tokens--dark"), false);
+
+    // Roam sees zero keys when typing or pressing F2/Tab/Enter/Escape/Arrows in the finder.
+    const roamSaw = [];
+    t.doc.addEventListener("keydown", (e) => roamSaw.push(e.key));
+    for (const k of ["F2", "Tab", "ArrowDown", "ArrowRight", "a", "Escape"]) t.key(k);
+    assert.deepEqual(roamSaw, []);
+
+    // Dark theme via bp3-dark
+    t.doc.body.classList.add("bp3-dark");
+    t.finder.show({ node: t.anchor });
+    assert.ok(t.finder.root().classList.contains("pxd-tokens--dark"));
+    assert.equal(t.finder.root().classList.contains("pxd-tokens--light"), false);
+  } finally { t.restore(); }
+
+  const css = readFileSync(new URL("../src/css/board-finder.css", import.meta.url), "utf8");
+  assert.equal(css.includes("prefers-color-scheme"), false, "no prefers-color-scheme in finder CSS");
+  assert.equal(/#[0-9a-f]{3,6}\b/i.test(css), false, "theme tokens only");
+  assert.match(css, /repeating-linear-gradient[\s\S]*--pxd-border/, "per-depth vertical guide lines use --pxd-border");
+  assert.match(css, /width:\s*20px[\s\S]*height:\s*22px|height:\s*22px[\s\S]*width:\s*20px/, "twisty hit target is 20x22 px");
+});

@@ -163,6 +163,25 @@ export function isTextEntryTarget(target) {
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
+// L5-C: true only when target is a live, visible text entry element (never a detached or display:none/hidden node).
+export function isVisibleTextEntry(target) {
+  if (!isTextEntryTarget(target)) return false;
+  if (target.isConnected === false) return false;
+  for (let node = target; node && typeof node === "object"; node = node.parentElement) {
+    if (node.hidden === true || node.getAttribute?.("hidden") != null) return false;
+    const style = node.style;
+    if (style?.display === "none" || style?.visibility === "hidden") return false;
+    const view = node.ownerDocument?.defaultView;
+    if (typeof view?.getComputedStyle === "function" && node.nodeType === 1) {
+      try {
+        const cs = view.getComputedStyle(node);
+        if (cs?.display === "none" || cs?.visibility === "hidden") return false;
+      } catch { /* stub */ }
+    }
+  }
+  return true;
+}
+
 // A plain wheel over a page card body scrolls that body until it reaches an end. Cmd/Ctrl+wheel (a pinch) is the board's.
 export function pageBodyWantsWheel(target, event) {
   if (!target || typeof target.closest !== "function" || !event) return null;
@@ -8796,6 +8815,7 @@ export function createItemRenderer({
         const win = pageEditWindowId(editor, caretRow);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
+          host?.noteFocusWindow?.(win);
           triedWin = win;
           let res = null;
           try {
@@ -8840,6 +8860,7 @@ export function createItemRenderer({
         const win = pageEditWindowId(editor, noteRow);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
+          host?.noteFocusWindow?.(win);
           try {
             place({ location: { "block-uid": noteRow, "window-id": win }, selection: { start: caretOff, end: caretOff } });
           } catch { /* api */ }
@@ -8929,6 +8950,7 @@ export function createItemRenderer({
           if (needsResync) {
             pageCaretSynced = true;
             triedWin = liveWin;
+            host?.noteFocusWindow?.(liveWin);
             try {
               place({
                 location: { "block-uid": caretRow, "window-id": liveWin },
@@ -9209,6 +9231,34 @@ export function createItemRenderer({
     || (live && e?.item && (live.string !== e.item.string || (Number(live.childCount) || 0) !== (Number(e.item.childCount) || 0)))
   );
 
+  // L5-C: record any Roam window-id mounted inside this Plexus editor and blur any focused element inside it
+  // before unmountNode runs (unmountNode destroys React without firing onBlur, leaving Roam's focused-block stuck).
+  const noteEditorFocusWindows = (editor) => {
+    if (!editor) return;
+    const win = pageEditWindowId(editor);
+    if (win) host?.noteFocusWindow?.(win);
+    try {
+      const focused = host?.api?.ui?.getFocusedBlock?.() || null;
+      const fUid = String(focused?.["block-uid"] || "");
+      const fWin = String(focused?.["window-id"] || "");
+      if (fWin) {
+        const active = doc.activeElement;
+        if (editor.contains?.(active)) host?.noteFocusWindow?.(fWin);
+        else if (fUid) {
+          const matched = pageEditWindowId(editor, fUid);
+          if (matched === fWin) host?.noteFocusWindow?.(fWin);
+        }
+      }
+    } catch { /* api */ }
+  };
+  const blurEditor = (editor) => {
+    if (!editor) return;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && editor.contains?.(active)) {
+      try { active.blur?.(); } catch { /* blur */ }
+    }
+  };
+
   // `fit: false` leaves the card's height alone (the caller fits it itself, e.g. Fit height while editing).
   const exitEdit = async ({ silent = false, fit = true } = {}) => {
     const pop = menuRoot?.querySelector?.(".bp3-popover-open");
@@ -9243,7 +9293,10 @@ export function createItemRenderer({
     let fitPlan = null;
     // E3: read before the flush clears the typed set.
     const typedIn = Boolean(e.edited || e.dirty?.size);
+    noteEditorFocusWindows(editor);
     const flush = flushTyped(e);
+    // L5-C: flushTyped skips blur when nothing was typed (dirty.size === 0); always blur before unmount so Roam clears focus.
+    blurEditor(editor);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
@@ -9264,6 +9317,8 @@ export function createItemRenderer({
     rec.el.style.removeProperty?.("--pxd-focus-top");
     try { host?.unmount?.(editor); } catch { /* not mounted */ }
     editor.remove();
+    // L5-C: if Roam still holds focus on this now-unmounted Plexus window (e.g. render-page-…), resync it once no flush waits.
+    if (!pendingFlushes.size) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
     rec.el.classList.remove("pxd-item--editing");
     releaseEditLock(rec);
     rec.contentKey = null;
@@ -9299,7 +9354,10 @@ export function createItemRenderer({
     // E3: the typed text lands first (its own undo step), then the height change: one Cmd+Z after exit undoes the
     // layout only, a second the text. Fix R3: the card is measured only once that text is in, so a block-ref or child
     // edit shows its new text; and only when the card is still there, not fixed, and not being edited again.
-    if (flush.promise) await flush.promise;
+    if (flush.promise) {
+      await flush.promise;
+      if (!disposed && !pendingFlushes.size && !editing) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
+    }
     if (disposed || editing?.uid === uid || reopening.has(uid) || shells.get(uid) !== rec) return;
     const cur = lastBoard?.items.get(uid) || fitPlan?.live;
     // A written block other than the card's own string (a ref target, a child row) shows only after the rest body
@@ -9385,6 +9443,7 @@ export function createItemRenderer({
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (askedAt < 0 && win && typeof place === "function") {
           askedAt = i;
+          host?.noteFocusWindow?.(win);
           try { place({ location: { "block-uid": childUid, "window-id": win }, selection: { start: 0, end: 0 } }); } catch { /* api */ }
         } else if (askedAt < 0 || i - askedAt >= 2) {
           clicked = true;
@@ -9659,7 +9718,9 @@ export function createItemRenderer({
       clearEditFade(e);
       editing = null;
       detachFocusGuard();
+      noteEditorFocusWindows(e.editor);
       try { flushTyped(e, { now: true }); } catch { /* host gone */ }
+      blurEditor(e.editor);
       for (const type of EDITOR_STOPPED) e.editor.removeEventListener(type, stopEvent);
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();
@@ -9671,6 +9732,8 @@ export function createItemRenderer({
       e.rec.ghost?.remove();
       e.rec.ghost = null;
       try { host?.unmount?.(e.editor); } catch { /* not mounted */ }
+      e.editor.remove?.();
+      if (!pendingFlushes.size) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
     }
     stopFrames();
     contentSched?.dispose();

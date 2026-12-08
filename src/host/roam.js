@@ -1000,25 +1000,38 @@ function countReads(data, stats) {
   });
 }
 
-// Fix F-L3-1: Roam keeps a local copy of a block's text while it is focused (app-state [:blocks uid :string]) and,
+// Fix F-L3-1 + L5-C: Roam keeps a local copy of a block's text while it is focused (app-state [:blocks uid :string]) and,
 // on the next focus change, saves that copy over the block when they differ. A mounted block component keeps the copy
-// equal to the stored text; a card's editor is a renderBlock window that is gone once the edit ends. Roam's undo puts
-// back the app-state saved with the edit, so it focuses that dead window again with the typed text as the copy, and the
-// next card or block that takes focus writes the undone text back. Mounting the block once, off screen, runs Roam's
-// own sync (copy := stored text, on mount); unmounting at once leaves Roam with no editor and nothing to save.
-const RENDER_BLOCK_WINDOW = "render-block-path-";
-function resyncStaleFocus(api) {
+// equal to the stored text; a card/panel editor is a renderBlock or renderPage window that is gone once the edit ends.
+// Roam's undo puts back the app-state saved with the edit, so it focuses that dead window again with the typed text as
+// the copy, and the next card or block that takes focus writes the undone text back. Mounting the block once, off screen,
+// runs Roam's own sync (copy := stored text, on mount); unmounting at once leaves Roam with no editor and nothing to save.
+const PLEXUS_WINDOW_PREFIXES = ["render-block-", "render-page-"];
+function isPlexusFocusWindow(windowId, ownedWindows) {
+  if (!windowId) return false;
+  for (const prefix of PLEXUS_WINDOW_PREFIXES) {
+    if (windowId.startsWith(prefix)) return true;
+  }
+  return Boolean(ownedWindows?.has?.(windowId));
+}
+function resyncStaleFocus(api, ownedWindows = null) {
   let focused = null;
   try { focused = api?.ui?.getFocusedBlock?.() || null; } catch { return false; }
   const uid = String(focused?.["block-uid"] || "");
   const windowId = String(focused?.["window-id"] || "");
-  if (!uid || !windowId.startsWith(RENDER_BLOCK_WINDOW)) return false;
+  if (!uid || !isPlexusFocusWindow(windowId, ownedWindows)) return false;
   const doc = globalThis.document;
   const render = api?.ui?.components?.renderBlock;
   const unmount = api?.ui?.components?.unmountNode;
   if (!doc?.body || typeof doc.createElement !== "function" || typeof render !== "function" || typeof unmount !== "function") return false;
-  // A live editor of that window keeps its own copy in sync.
-  if (doc.getElementById?.(`block-input-${windowId}-${uid}`)) return false;
+  // A live mounted editor of that window keeps its own copy in sync.
+  const live = doc.getElementById?.(`block-input-${windowId}-${uid}`);
+  if (live && live.isConnected !== false) return false;
+  // If a detached element somehow kept DOM focus, blur it so it cannot capture keys.
+  const active = doc.activeElement;
+  if (active && active !== doc.body && active.isConnected === false) {
+    try { active.blur?.(); } catch { /* blur */ }
+  }
   const el = doc.createElement("div");
   el.className = "pxd-focus-resync";
   el.setAttribute?.("aria-hidden", "true");
@@ -1027,6 +1040,7 @@ function resyncStaleFocus(api) {
   try { render({ uid, el, "open?": false }); } catch { /* block gone */ }
   try { unmount({ el }); } catch { /* not mounted */ }
   el.remove?.();
+  ownedWindows?.delete?.(windowId);
   return true;
 }
 
@@ -1050,6 +1064,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     }
   };
   const stats = { writes: 0, watches: 0, pageWatches: 0, renders: 0, items: {}, errors: 0 };
+  const ownedFocusWindows = new Set();
   bindGuardStats(stats);
   const data = countReads(api.data, stats);
   // add/removePullWatch count toward Roam's 1,500/min limiter too: they spend the write pacer's budget, so a burst of
@@ -4392,7 +4407,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.undo();
       } finally {
         lastWriteAt = Date.now();
-        if (done > 0) resyncStaleFocus(api);
+        if (done > 0) resyncStaleFocus(api, ownedFocusWindows);
         if (entry) {
           if (done >= span) redoLog.push(entry);
           else {
@@ -4421,7 +4436,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.redo();
       } finally {
         lastWriteAt = Date.now();
-        if (done > 0) resyncStaleFocus(api);
+        if (done > 0) resyncStaleFocus(api, ownedFocusWindows);
         if (entry) {
           if (done > 0) undoLog.push(done >= span ? entry : { n: done });
           if (done < span) redoLog.push({ n: span - done });
@@ -4436,8 +4451,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       nativeFloor = false;
     },
 
-    // Fix F-L3-1: see resyncStaleFocus. Also run before a card editor opens, for an undo Roam ran itself.
-    resyncStaleFocus() { return resyncStaleFocus(api); },
+    // Fix F-L3-1 + L5-C: see resyncStaleFocus. Also run on edit exit and before a card editor opens or board undo runs.
+    noteFocusWindow(windowId) {
+      const id = String(windowId || "");
+      if (!id) return;
+      ownedFocusWindows.add(id);
+      if (ownedFocusWindows.size > 64) ownedFocusWindows.delete(ownedFocusWindows.values().next().value);
+    },
+    resyncStaleFocus() { return resyncStaleFocus(api, ownedFocusWindows); },
 
     openInSidebar(uid, type = "block") {
       return api.ui.rightSidebar.addWindow({ window: { type, "block-uid": uid } });

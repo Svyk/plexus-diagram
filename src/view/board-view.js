@@ -95,7 +95,7 @@ import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canv
 import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../model/export.js";
 import { createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
-import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
+import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
 import { createTearOff } from "./tear-off.js";
 import { selectionFromDocument } from "./sidebar-drag.js";
 import { createReadPane, highlightDropPlan, originBeside, placeDecision, readerJumpPlan } from "./read-pane.js";
@@ -11361,9 +11361,26 @@ function buildBoardView(onFail, {
       return regionUid;
     },
     connectHint: (text, screen) => showConnectHint(text, screen),
-    // Fix R4: typed text still waiting for Roam's save lands first, so the undo never meets a write that comes later.
-    undo: () => { ctl.flush?.(); const p = itemsR?.flushPending?.(); return Promise.resolve(p ? p.then(() => session.undo?.()) : session.undo?.()).finally(() => itemsR?.refreshShown?.()); },
-    redo: () => { ctl.flush?.(); const p = itemsR?.flushPending?.(); return Promise.resolve(p ? p.then(() => session.redo?.()) : session.redo?.()).finally(() => itemsR?.refreshShown?.()); },
+    // Fix R4 + L5-C: typed text still waiting for Roam's save lands first, and any stale Plexus focus (e.g. render-page-…)
+    // is resynced before undo/redo runs, so Roam never applies undo to a dead editor window instead of the board action.
+    undo: () => {
+      ctl.flush?.();
+      const p = itemsR?.flushPending?.();
+      const run = () => {
+        try { host?.resyncStaleFocus?.(); } catch { /* host */ }
+        return session.undo?.();
+      };
+      return Promise.resolve(p ? p.then(run) : run()).finally(() => itemsR?.refreshShown?.());
+    },
+    redo: () => {
+      ctl.flush?.();
+      const p = itemsR?.flushPending?.();
+      const run = () => {
+        try { host?.resyncStaleFocus?.(); } catch { /* host */ }
+        return session.redo?.();
+      };
+      return Promise.resolve(p ? p.then(run) : run()).finally(() => itemsR?.refreshShown?.());
+    },
     changeUndo: (after) => changeUndo(after),
     undoSeq: () => session.undoSeq?.(),
     enterEdit: (uid, opts) => enterEdit(uid, opts),
@@ -13202,7 +13219,7 @@ function buildBoardView(onFail, {
     }
     // A keystroke outside the board is a Roam transaction. Drop live card renders first,
     // before any board lookup, and put them back shortly after typing stops.
-    if (isTextEntryTarget(event.target) && !root.contains?.(event.target)) {
+    if (isVisibleTextEntry(event.target) && !root.contains?.(event.target)) {
       itemsR.quiet(true);
       if (outsideQuiet) outsideQuiet();
       outsideQuiet = timers.later(() => {
@@ -13333,7 +13350,16 @@ function buildBoardView(onFail, {
       openBoardFind();
       return;
     }
-    const inputFocused = isTextEntryTarget(event.target) || isTextEntryTarget(doc.activeElement);
+    const isUndoKey = (event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z";
+    const visibleInputFocused = isVisibleTextEntry(event.target) || isVisibleTextEntry(doc.activeElement);
+    const inputFocused = isUndoKey
+      ? visibleInputFocused
+      : (isTextEntryTarget(event.target) || isTextEntryTarget(doc.activeElement));
+    if (isUndoKey && !visibleInputFocused && isTextEntryTarget(doc.activeElement)) {
+      const wasInBoard = Boolean(root.contains?.(doc.activeElement));
+      try { doc.activeElement?.blur?.(); } catch { /* blur stale hidden/detached input */ }
+      if (wasInBoard) { try { root.focus?.({ preventScroll: true }); } catch { /* stub */ } }
+    }
     const labelField = whyLabelField(event.target, doc.activeElement);
     if (emptyLabelShouldDeleteEdge({
       key: event.key,
@@ -13372,8 +13398,8 @@ function buildBoardView(onFail, {
         panel.toggle();
         return;
       }
-      // Cmd+Z and Cmd+Shift+Z belong to the focused editor. Board undo runs only when focus is on the board.
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z") return;
+      // Cmd+Z and Cmd+Shift+Z belong to a visible focused editor. Board undo runs only when no visible editor has focus.
+      if (isUndoKey) return;
     } else if (!ownsKeyboard()) {
       return;
     }
@@ -13578,7 +13604,11 @@ function buildBoardView(onFail, {
     const owned = event.target?.closest?.(".pxd-trail__stop, .pxd-region-layer") || pickerOwned;
     if (owned && root.contains(owned)) return;
     const handled = ctl.handle({ type: "keydown", key: event.key, code: event.code, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, ctrl: event.ctrlKey, repeat: event.repeat === true, inputFocused, tabOwned });
-    if (handled) { event.preventDefault(); event.stopPropagation(); }
+    if (handled) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isUndoKey) event.stopImmediatePropagation?.();
+    }
   };
   const onKeyUp = (event) => {
     if (isAtlasOpen?.() === true) return;

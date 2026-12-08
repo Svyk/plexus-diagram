@@ -2677,7 +2677,20 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoMounted = false;
     const prev = infoScroll.querySelector(".pxd-panel__info-mount");
     if (prev) {
+      // L5-C: record any Plexus-mounted Roam window-id and blur before unmount so Roam clears focus.
+      try {
+        const focused = host?.api?.ui?.getFocusedBlock?.() || null;
+        const fWin = String(focused?.["window-id"] || "");
+        const active = doc?.activeElement;
+        if (fWin && active && prev.contains?.(active)) host?.noteFocusWindow?.(fWin);
+      } catch { /* api */ }
+      try {
+        const active = doc?.activeElement;
+        if (active && active !== doc.body && prev.contains?.(active)) active.blur?.();
+      } catch { /* blur */ }
       try { host?.unmount?.(prev); } catch { /* already gone */ }
+      try { prev.replaceChildren?.(); } catch { /* stub */ }
+      try { host?.resyncStaleFocus?.(); } catch { /* host */ }
     }
   };
   // No heading: the Info heading list is an exact snapshot in unowned tests.

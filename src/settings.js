@@ -343,12 +343,21 @@ export function readSettings(extensionAPI) {
   return out;
 }
 
+// One-time migration marker: 3.54.1 persisted dock-position="bottom"; move existing installs to "left" once.
+export const DOCK_LEFT_MIGRATED_KEY = "dock-left-migrated";
+
 // The panel is built after this runs. Reset reads the same object at click time.
 let settingsStore = null;
 
 export async function initializeSettings(extensionAPI) {
   settingsStore = extensionAPI ?? null;
   if (extensionAPI.settings.canSet === false) return;
+  if (extensionAPI.settings.get(DOCK_LEFT_MIGRATED_KEY) == null) {
+    if (extensionAPI.settings.get(SETTING_IDS.dockPosition) === "bottom") {
+      await extensionAPI.settings.set(SETTING_IDS.dockPosition, "left");
+    }
+    await extensionAPI.settings.set(DOCK_LEFT_MIGRATED_KEY, true);
+  }
   for (const [id, value] of Object.entries(DEFAULTS)) {
     if (extensionAPI.settings.get(id) == null) {
       await extensionAPI.settings.set(id, value);

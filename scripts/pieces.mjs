@@ -112,6 +112,8 @@ export const DEFERRED = {
     "createPanel": {
       "calls": {
         "currentTab": "",
+        "currentWidth": 340,
+        "previousTabs": [],
         "isOpen": false,
         "infoTabs": [],
         "relatedQuery": "",

@@ -201,6 +201,7 @@ export function createReadPane({
   onSwitch,
   onSnapshot,
   onReadingChange,
+  onLayout = null,
   onParsedTitle,
   // (cardUid, event): parse motion reports, so the board can show them on the PDF card too.
   onParseMotion = null,
@@ -351,6 +352,7 @@ export function createReadPane({
 
   let openFlag = false;
   let mountW = 0;
+  let lastBox = { width: 360, stacked: false };
   let liveBlock = "";
   let watchOff = null;
   let watchTitle = "";
@@ -408,6 +410,7 @@ export function createReadPane({
   const applyBox = (override) => {
     const given = override != null ? override : storedWidth();
     const box = readPaneWidth(mountWidthNow(), given);
+    lastBox = box;
     root?.classList?.toggle("pxd-root--read", true);
     root?.classList?.toggle("pxd-root--read-stack", box.stacked);
     pane.classList.toggle("pxd-read--stack", box.stacked);
@@ -419,6 +422,7 @@ export function createReadPane({
       pane.style.height = "";
     }
     try { root?.style?.setProperty?.("--pxd-read-w", `${box.width}px`); } catch { /* stub */ }
+    try { onLayout?.(box); } catch { /* host */ }
     return box;
   };
   const endSplit = () => {
@@ -2768,6 +2772,7 @@ export function createReadPane({
       if (layoutShape() !== shape) keepPageAfterResize(page);
     },
     isOpen: () => openFlag && Boolean(pane.isConnected),
+    box: () => ({ ...lastBox }),
     cardUid: () => current.cardUid || "",
     refreshCards() { paintSwitcher(); },
     setTitle(title) {

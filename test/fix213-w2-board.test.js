@@ -445,7 +445,7 @@ test("D6/D7: a saved-view map draws only the cards in its frame, and view change
       { uid: "viewBBBB2", caption: "Crowd", v: [1900, 1900, 600, 600], ids: [] },
     ];
     f.stub.dispatch(f.root.querySelector(".pxd-toolbar__add"), "click", { button: 0 });
-    f.stub.dispatch([...f.root.querySelectorAll(".pxd-panel__tab")][2], "click", { button: 0 });
+    f.stub.dispatch([...f.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "boards"), "click", { button: 0 });
     await f.flush();
     const rowsOf = (uid) => f.root.querySelector(`[data-view="${uid}"] .pxd-view-map`);
     const crowd = rowsOf("viewBBBB2");

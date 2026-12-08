@@ -30,22 +30,22 @@ const BOARDS = [
   { uid: "b3", title: "Scratch", page: "Daily", count: 0 },
 ];
 
-test("the panel has Search, Related, Boards, Contents, Journal and Info tabs in that order", (t) => {
+test("the panel has primary Search and Info tabs plus grouped Sources and Tools tabs", (t) => {
   const f = setup();
   t.after(f.restore);
-  assert.deepEqual(tabs(f).map((b) => b.getAttribute("aria-label")), ["Search", "Related", "Boards", "Contents", "Journal", "Info", "Trails", "Changed"]);
-  assert.deepEqual([...tabs(f)].map((b) => b.querySelector(".bp3-icon")?.className), [
+  assert.deepEqual(tabs(f).map((b) => b.getAttribute("aria-label")), ["Search", "Info", "Related", "Journal", "Contents", "Trails", "Changed", "Boards"]);
+  assert.deepEqual([...tabs(f)].map((b) => b.querySelector(".bp3-icon")?.className.split(/\s+/).slice(0, 2).join(" ")), [
     "bp3-icon bp3-icon-search",
-    "bp3-icon bp3-icon-diagram-tree",
-    "bp3-icon bp3-icon-applications",
-    "bp3-icon bp3-icon-list",
-    "bp3-icon bp3-icon-calendar",
     "bp3-icon bp3-icon-info-sign",
+    "bp3-icon bp3-icon-diagram-tree",
+    "bp3-icon bp3-icon-calendar",
+    "bp3-icon bp3-icon-list",
     "bp3-icon bp3-icon-flows",
     "bp3-icon bp3-icon-history",
+    "bp3-icon bp3-icon-applications",
   ]);
-  assert.ok([...tabs(f)].every((b) => b.title && b.textContent === ""));
-  assert.deepEqual(tabs(f).map((b) => b.dataset.tab), ["search", "related", "boards", "outline", "journal", "info", "trails", "changed"]);
+  assert.ok([...tabs(f)].every((b) => b.title && b.getAttribute("aria-label")));
+  assert.deepEqual(tabs(f).map((b) => b.dataset.tab), ["search", "info", "related", "journal", "outline", "trails", "changed", "boards"]);
   assert.deepEqual(shown(f), ["pxd-panel__pane--search"]);
   assert.deepEqual(tabs(f).filter((b) => classes(b).includes("pxd-panel__tab--on")).map((b) => b.dataset.tab), ["search"]);
 });

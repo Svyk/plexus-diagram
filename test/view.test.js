@@ -1802,7 +1802,7 @@ test("levels section 10: a Boards panel row opens through onOpenDiagram, or the 
     try {
       await f.flush();
       f.stub.dispatch(f.view.root.querySelector(".pxd-toolbar__add"), "click", { button: 0 });
-      f.stub.dispatch([...f.view.root.querySelectorAll(".pxd-panel__tab")][2], "click", { button: 0 });
+      f.stub.dispatch([...f.view.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "boards"), "click", { button: 0 });
       await f.flush();
       await tick(5);
       const row = [...f.view.root.querySelectorAll(".pxd-panel__board-row")].find((el) => el.textContent.includes("Other"));

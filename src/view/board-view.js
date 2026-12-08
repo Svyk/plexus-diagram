@@ -131,6 +131,7 @@ import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
 import { createPropsPanel } from "./props-panel.js";
 import { PANEL_WIDTH_DEFAULT, nextPanelWidth } from "../model/info.js";
+import { isTogglePanelShortcut, panelShedPlan } from "../model/panel-nav.js";
 import { LONG_PRESS_CANCEL_PX, LONG_PRESS_MS, longPressAt } from "../model/touch.js";
 import { closeTab, openTab, tabAt } from "../model/tabs.js";
 import { createPanel, parseDropPayload } from "./panel.js";
@@ -1969,6 +1970,7 @@ function buildBoardView(onFail, {
     size = { width: rootRect.width, height: rootRect.height };
     root.classList.toggle("pxd-root--narrow", size.width > 0 && size.width < 560);
     readPane?.layout?.(size.width);
+    reconcileRightPanes("resize");
     const want = boardCramped(freeBoardArea(box, bar));
     if (root.classList.contains("pxd-root--cramped") !== want) root.classList.toggle("pxd-root--cramped", want);
   };
@@ -2144,6 +2146,7 @@ function buildBoardView(onFail, {
         source: detail.source || "",
         pageUid: cover?.pageUid || "",
       });
+      reconcileRightPanes("read");
       // The board area just narrowed. Keep the PDF's card in view beside its reader.
       const cardUid = detail.cardUid || "";
       timers.frame(() => {
@@ -2162,6 +2165,8 @@ function buildBoardView(onFail, {
     },
   });
   itemsReady = true;
+  let sheddingRight = false;
+  let reconcileRightPanes = () => {};
   // The pane, its DOM and its listeners exist only once a PDF is opened. Most boards have no PDF.
   const ensureReadPane = () => {
     if (readPane) return readPane;
@@ -2453,6 +2458,7 @@ function buildBoardView(onFail, {
       return face?.state === "ready" && face.src ? face.src : "";
     },
     onClose: () => { itemsR?.closeEmbed?.(); },
+    onLayout: () => { reconcileRightPanes("resize"); },
     onSwitch: (uid) => { itemsR?.openPdf?.(uid); },
     onSnapshot: (liveEl, info) => takeCoverSnapshot(liveEl, info),
     // WS10: on a big board a reading change repaints the two cards whose reading class flips, not every shell (a
@@ -9711,6 +9717,7 @@ function buildBoardView(onFail, {
       addMany: (entries) => addStringsBeside(entries),
       isOnBoard,
       opened: (open) => {
+        if (open) reconcileRightPanes("panel");
         chrome.toolbar.setPanel(open);
         if (!open) {
           sendPending = null;
@@ -9835,7 +9842,11 @@ function buildBoardView(onFail, {
       openSidebarEditor: (item) => openItemInSidebar(item),
       openRef: (uid) => host?.openInSidebar?.(uid, "block"),
       focusInfoTab: (uid) => ctl.select([uid]),
-      rememberWidth: (w) => { try { storage?.setItem?.(PANEL_WIDTH_KEY, String(w)); } catch { /* private mode */ } },
+      rememberWidth: (w) => {
+        panelWidth = w;
+        try { storage?.setItem?.(PANEL_WIDTH_KEY, String(w)); } catch { /* private mode */ }
+        reconcileRightPanes("resize");
+      },
       listViews: () => {
         const b = board();
         // Each map draws only the cards that meet its frame, 40 at most (the same filter as the region preview).
@@ -9878,6 +9889,32 @@ function buildBoardView(onFail, {
       showOnBoard: (uids) => pulseTimeline(uids),
     },
   });
+  reconcileRightPanes = (opening = "resize") => {
+    if (disposed || sheddingRight) return;
+    const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+    const panelOpen = panel.isOpen?.() === true;
+    const readOpen = readPane?.isOpen?.() === true;
+    if (!panelOpen && !readOpen) return;
+    const readBox = readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 };
+    const plan = panelShedPlan({
+      mountWidth,
+      panelOpen,
+      readOpen,
+      panelWidth: panel.currentWidth?.() || panelWidth,
+      readWidth: readBox.width,
+      readStacked: readBox.stacked,
+      hasRail: root.classList.contains("pxd-root--rail"),
+      opening,
+    });
+    if (!plan.closePanel && !plan.closeRead) return;
+    sheddingRight = true;
+    try {
+      if (plan.closePanel && panelOpen) panel.close();
+      if (plan.closeRead && readOpen) readPane?.close?.({ notify: true });
+    } finally {
+      sheddingRight = false;
+    }
+  };
   let viewDialog = null;
   let regionDelete = null;
   const closeViewDialog = () => {
@@ -13122,9 +13159,26 @@ function buildBoardView(onFail, {
     if (inputFocused) {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
       if (!inside && !itemsR.isEditing()) return;
+      // Mod+Alt+\ toggles the panel even when panel.open("search") autofocused its search box,
+      // but never inside a Roam block editor (card editor or Info panel mount).
+      const inRoamEdit = itemsR.isEditing()
+        || Boolean(event.target?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"))
+        || Boolean(doc.activeElement?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"));
+      if (!inRoamEdit && setting("enable-shortcuts", true) !== false && ownsKeyboard() && isTogglePanelShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        panel.toggle();
+        return;
+      }
       // Cmd+Z and Cmd+Shift+Z belong to the focused editor. Board undo runs only when focus is on the board.
       if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z") return;
     } else if (!ownsKeyboard()) {
+      return;
+    }
+    if (!inputFocused && setting("enable-shortcuts", true) !== false && isTogglePanelShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      panel.toggle();
       return;
     }
     const tableKey = ownershipOf({ target: event.target, active: doc.activeElement, pointerTarget: tablePointer, boardRoot: root });

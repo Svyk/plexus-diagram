@@ -141,6 +141,15 @@
   right: calc(var(--pxd-panel-right) + var(--pxd-panel-w, 340px) + var(--pxd-panel-gap));
 }
 
+/* S4: on wide viewports where read-pane and panel coexist, keep panel cleanly left of read-pane. */
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-panel {
+  right: calc(var(--pxd-panel-right) + var(--pxd-read-w, 360px) + var(--pxd-panel-gap));
+}
+
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack)[data-pxd-panel-open] .pxd-minimap {
+  right: calc(var(--pxd-panel-right) + var(--pxd-read-w, 360px) + var(--pxd-panel-w, 340px) + var(--pxd-panel-gap) * 2);
+}
+
 /* The legend sits under the board bar, beside Properties, never on the bar's buttons. */
 .pxd-root .pxd-legend {
   top: 56px;

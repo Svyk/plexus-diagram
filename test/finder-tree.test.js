@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DAILY_ID, PAGES_ID, FINDER_SORTS, FINDER_LINKED_APPEARANCES_MAX, buildFinderTree, finderRows } from "../src/model/finder-tree.js";
+import { DAILY_ID, PAGES_ID, FINDER_SORTS, FINDER_LINKED_APPEARANCES_MAX, FINDER_LINKED_DEPTH_MAX, buildFinderTree, finderRows } from "../src/model/finder-tree.js";
 import { boardRefsFromTop, createAtlasIndex } from "../src/model/atlas-index.js";
 
 const entry = (uid, extra = {}) => ({
@@ -365,4 +365,125 @@ test("S3: heavily-referenced board (5+ boards) caps linked appearances and repor
   const hubNode = t.boardOf.get("hub");
   assert.equal(hubNode.alsoOn, 3);
   assert.deepEqual(hubNode.alsoOnNames, ["Parent 4", "Parent 5", "Parent 6"]);
+});
+
+test("F-fix 2: linked appearances cap holds across transitive links (depth 1 only)", () => {
+  assert.equal(FINDER_LINKED_DEPTH_MAX, 1);
+  const entries = [entry("hub", { title: "Hub", pageTitle: "Hub" })];
+  for (let i = 1; i <= 3; i += 1) {
+    entries.push(entry(`m${i}`, { title: `Mid ${i}`, pageTitle: `Mid ${i}`, refs: ["hub"] }));
+    for (let j = 1; j <= 3; j += 1) {
+      entries.push(entry(`t${i}_${j}`, { title: `Top ${i}-${j}`, pageTitle: `Top ${i}-${j}`, refs: [`m${i}`] }));
+    }
+  }
+  const t = buildFinderTree(entries);
+  const linkedByUid = new Map();
+  const walk = (n) => {
+    if (n.linked) {
+      linkedByUid.set(n.uid, (linkedByUid.get(n.uid) || 0) + 1);
+      assert.equal(n.children.some((c) => c.linked), false, "linked node does not expand further linked children");
+    }
+    for (const c of n.children) walk(c);
+  };
+  for (const r of t.roots) walk(r);
+  assert.equal(linkedByUid.get("hub"), FINDER_LINKED_APPEARANCES_MAX, "hub appears at most 3 times total");
+  assert.equal(t.boardOf.get("hub").alsoOn, 0);
+});
+
+test("F-fix 2: late board direct link survives a large graph and alsoOn counts every omitted placement", () => {
+  // Early board A0 fans out to 520 targets (exceeding the 500 total linked budget), while late board Z0 links directly to ZT.
+  const targets = Array.from({ length: 520 }, (_, i) => entry(`x${i}`, { title: `Target ${i}`, pageTitle: `T_${String(i).padStart(3, "0")}` }));
+  const entries = [
+    entry("a0", { title: "Early Hub", pageTitle: "A0", refs: targets.map((x) => x.uid) }),
+    ...targets,
+    entry("zt", { title: "Late Target", pageTitle: "ZT" }),
+    entry("z0", { title: "Late Board", pageTitle: "Z0", refs: ["zt"] }),
+  ];
+  const t = buildFinderTree(entries);
+
+  // Late board Z0's direct link to ZT must survive saturation from early board A0.
+  assert.equal(
+    t.boardOf.get("z0").children.some((c) => c.uid === "zt" && c.linked),
+    true,
+    "late board's direct link survives a large graph",
+  );
+  assert.equal(t.boardOf.get("zt").alsoOn, 0);
+
+  // Total linked nodes across the tree respect the 500 budget, and every omitted target reports alsoOn === 1.
+  const shownTargets = new Set();
+  let totalLinked = 0;
+  const walk = (n) => {
+    if (n.linked) {
+      totalLinked += 1;
+      shownTargets.add(n.uid);
+    }
+    for (const c of n.children) walk(c);
+  };
+  for (const r of t.roots) walk(r);
+  assert.equal(totalLinked, 500);
+  let omittedCount = 0;
+  for (const x of targets) {
+    const node = t.boardOf.get(x.uid);
+    if (shownTargets.has(x.uid)) {
+      assert.equal(node.alsoOn, 0);
+    } else {
+      omittedCount += 1;
+      assert.equal(node.alsoOn, 1, `omitted ${x.uid} must report alsoOn === 1`);
+      assert.deepEqual(node.alsoOnNames, ["Early Hub"]);
+    }
+  }
+  assert.equal(omittedCount, 21, "521 total direct links - 500 cap = 21 omitted from Early Hub");
+});
+
+test("F-fix 4: untitled single-board page keeps its page title and sort position stable before and after Top reads", () => {
+  const base = [
+    entry("m1", { title: "Middle", pageTitle: "Middle" }),
+    entry("z1", { title: "Zeta", pageTitle: "Zeta" }),
+  ];
+  const before = buildFinderTree([
+    ...base,
+    entry("u1", { title: "", pageTitle: "Roadmap", mini: null }),
+  ]);
+  const after = buildFinderTree([
+    ...base,
+    entry("u1", {
+      title: "",
+      pageTitle: "Roadmap",
+      mini: { rects: [{ type: "card", title: "Alpha card", x: 0, y: 0, w: 0.3, h: 0.3 }], edges: [] },
+    }),
+  ]);
+
+  const uBefore = before.boardOf.get("u1");
+  const uAfter = after.boardOf.get("u1");
+  assert.equal(uBefore.label, "Roadmap");
+  assert.equal(uAfter.label, "Roadmap", "label must not flip to first card title after Top read");
+  assert.equal(uAfter.dim, false);
+  assert.equal(uAfter.pageLabel, "");
+  assert.deepEqual(
+    after.nodes.get(PAGES_ID).children.map((c) => c.label),
+    before.nodes.get(PAGES_ID).children.map((c) => c.label),
+    "sort position stays identical before and after Top read",
+  );
+  assert.deepEqual(after.nodes.get(PAGES_ID).children.map((c) => c.label), ["Middle", "Roadmap", "Zeta"]);
+
+  // Multi-board page still keeps card-derived displayName (dim: true) for its untitled boards.
+  const multi = buildFinderTree([
+    entry("u2", { title: "", pageTitle: "Multi", orderPath: [0], mini: { rects: [{ type: "card", title: "Card A", x: 0, y: 0, w: 0.3, h: 0.3 }], edges: [] } }),
+    entry("u3", { title: "Named", pageTitle: "Multi", orderPath: [1] }),
+  ]);
+  assert.equal(multi.boardOf.get("u2").label, "Card A");
+  assert.equal(multi.boardOf.get("u2").dim, true);
+});
+
+test("F-fix 7: dead mini.rects r.ref fallback is removed", () => {
+  const t = buildFinderTree([
+    entry("a", {
+      title: "Alpha",
+      pageTitle: "A",
+      refs: null,
+      mini: { rects: [{ type: "card", ref: "b", x: 0, y: 0, w: 0.3, h: 0.3 }], edges: [] },
+    }),
+    entry("b", { title: "Beta", pageTitle: "B" }),
+  ]);
+  assert.deepEqual(t.boardOf.get("a").children, [], "mini.rects[].ref does not fabricate linked children");
 });

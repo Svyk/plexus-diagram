@@ -426,11 +426,29 @@
   padding-bottom: 0;
 }
 
+/* L1A-2: zero horizontal inset on every Roam renderPage wrapper so display and edit align within 1 px. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit > div,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit > div > div,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(.rm-api-render--page, .rm-article-wrapper, .roam-article, .roam-log-page, .rm-zoom, .rm-zoom-item, .rm-blocks-wrapper, .rm-page__children, .rm-page-children, .rm-block__self) {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .roam-block-container {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding: 0 !important;
+}
+
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main {
   position: relative;
   display: flex;
   align-items: flex-start;
   gap: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
   min-height: var(--pxd-ol-row) !important;
   overflow: visible;
 }
@@ -556,8 +574,8 @@
   transform: none !important;
   scale: none !important;
   border-radius: 50%;
-  background-color: var(--pxd-muted);
-  opacity: 0.72 !important;
+  background-color: var(--pxd-muted) !important;
+  opacity: 1 !important;
   transition: opacity 120ms;
 }
 
@@ -630,8 +648,13 @@
   border-left: 0 !important;
 }
 
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children.rm-level-0 {
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children.rm-level-0,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit > .rm-block-children,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit > div > .rm-block-children,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit > div > div > .rm-block-children,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(.rm-api-render--page, .roam-article, .rm-article-wrapper, .rm-blocks-wrapper, .rm-page__children, .rm-page-children) > .rm-block-children {
   margin-left: 0 !important;
+  padding-left: 0 !important;
 }
 
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-children > .rm-multibar {

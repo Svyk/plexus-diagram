@@ -119,8 +119,8 @@
   display: none;
 }
 
-/* Roam's own page scroller would show a second bar (native ▲▼ on some builds). The card editor scrolls. */
-.pxd-root .pxd-item--page .pxd-page-edit :is(.rm-article-wrapper, .rm-zoom, .rm-zoom-item, .rm-blocks-wrapper) {
+/* Roam's own page scroller and renderPage wrappers would add horizontal inset or a second bar. The card editor owns both. */
+.pxd-root .pxd-item--page .pxd-page-edit :is(.rm-api-render--page, .rm-article-wrapper, .roam-article, .roam-log-page, .rm-zoom, .rm-zoom-item, .rm-blocks-wrapper, .rm-page__children, .rm-page-children, .rm-block__self) {
   overflow: visible !important;
   max-height: none !important;
   height: auto !important;

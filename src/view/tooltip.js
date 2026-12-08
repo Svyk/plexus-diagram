@@ -92,6 +92,11 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     }
     return false;
   };
+  const menuBlocksTarget = (target) => {
+    if (!target) return false;
+    if (target.getAttribute?.("aria-expanded") === "true" || target.closest?.('[aria-expanded="true"]')) return true;
+    return flyoutBlocksTarget(target);
+  };
   const closest = (node) => {
     const hit = node?.closest?.("[data-tip]");
     return hit && root.contains(hit) ? hit : null;
@@ -181,13 +186,14 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     tip.style.display = "none";
   };
   // T-1: a control that was removed while its tooltip is up (the context bar rebuilds) takes the tooltip with it.
+  // Also hide immediately if the control just opened its own menu or popover (aria-expanded="true").
   const check = () => {
-    if (current && current.isConnected === false) hide();
-    if (pending && pending.target?.isConnected === false) { pending.cancel?.(); pending = null; }
+    if (current && (current.isConnected === false || menuBlocksTarget(current))) hide();
+    if (pending && (pending.target?.isConnected === false || menuBlocksTarget(pending.target))) { pending.cancel?.(); pending = null; }
   };
   const show = (target) => {
     if (!target || target.isConnected === false) return;
-    if (flyoutBlocksTarget(target)) { hide(); return; }
+    if (menuBlocksTarget(target)) { hide(); return; }
     const info = sync(target);
     if (!info) return;
     if (current && current !== target && current.getAttribute("aria-describedby") === ID) current.removeAttribute("aria-describedby");
@@ -209,7 +215,7 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     }
   };
   const schedule = (target) => {
-    if (flyoutBlocksTarget(target)) {
+    if (menuBlocksTarget(target)) {
       if (current === target || pending?.target === target) hide();
       return;
     }

@@ -61,7 +61,7 @@
   padding: 10px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   color: var(--pxd-text);
   box-shadow: var(--pxd-shadow);
 }
@@ -154,7 +154,7 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   padding: 4px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   color: var(--pxd-text);
   box-shadow: var(--pxd-shadow);
   font-size: 13px;
@@ -237,7 +237,7 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   padding: 4px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   box-shadow: var(--pxd-shadow);
 }
 
@@ -1113,7 +1113,7 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   padding: 8px;
   border: 1px solid var(--pxd-dock-border);
   border-radius: 10px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   box-shadow: var(--pxd-dock-shadow);
 }
 
@@ -1235,7 +1235,7 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   padding: 4px;
   border: 1px solid var(--pxd-dock-border);
   border-radius: 10px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   box-shadow: var(--pxd-dock-shadow);
   overflow-y: auto;
 }

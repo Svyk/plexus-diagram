@@ -5880,9 +5880,13 @@ function buildBoardView(onFail, {
     return true;
   };
   const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  let linksMenuAnchor = null;
   const closeLinksMenu = () => {
     const menu = linksMenu;
+    const anchor = linksMenuAnchor;
     linksMenu = null;
+    linksMenuAnchor = null;
+    anchor?.setAttribute?.("aria-expanded", "false");
     if (!menu) return;
     try { menu.remove(); } catch { /* a body menu must still leave */ }
     if (menu.parentElement) {
@@ -5970,6 +5974,7 @@ function buildBoardView(onFail, {
     add("Dismiss", () => { if (key) suggestDismissed.add(key); refreshSuggest(); });
     (doc.body || root).append(menu);
     linksMenu = menu;
+    tooltip?.hide?.();
   };
   const openWhy = (uid, focus = "label") => {
     const edge = board()?.edges.get(uid);
@@ -6108,7 +6113,9 @@ function buildBoardView(onFail, {
     });
   };
   const openLinksMenu = (anchor) => {
+    const sameAnchor = Boolean(linksMenu && anchor && linksMenuAnchor === anchor);
     closeLinksMenu();
+    if (sameAnchor) return;
     const menu = doc.createElement("div");
     menu.className = root.classList.contains("pxd-root--dark") ? "pxd-linksmenu pxd-root pxd-root--dark" : "pxd-linksmenu pxd-root";
     markFloat(menu);
@@ -6139,6 +6146,9 @@ function buildBoardView(onFail, {
     add("Suggest shared and unlinked", () => { suggestMode = "both"; refreshSuggest(); });
     (doc.body || root).append(menu);
     linksMenu = menu;
+    linksMenuAnchor = anchor || chrome?.toolbar?.linksButton || null;
+    linksMenuAnchor?.setAttribute?.("aria-expanded", "true");
+    tooltip?.hide?.();
   };
   listen(edgesSvg, "pointerdown", (event) => {
     const line = event.target?.closest?.(".pxd-suggest__line");
@@ -8402,7 +8412,13 @@ function buildBoardView(onFail, {
       toggleLens: () => toggleLens(),
       present: () => startPresent(),
       refreshPicture: () => { void savePicture({ turnOn: false }); },
-      openMore: ({ x, y } = {}) => { openMenuAt("board-menu", null, { x: x ?? 0, y: y ?? 0 }, viewCenterWorld()); },
+      openMore: ({ x, y } = {}) => {
+        const ok = openMenuAt("board-menu", null, { x: x ?? 0, y: y ?? 0 }, viewCenterWorld());
+        if (ok) {
+          chrome.toolbar.moreButton?.setAttribute?.("aria-expanded", "true");
+          tooltip.hide();
+        }
+      },
       backToContent: () => fitAll(),
       fitEverything: () => { busyShown = false; chrome.busyArea?.setVisible?.(false); fitEverything(); },
       setBackground: (patch) => {
@@ -8430,6 +8446,7 @@ function buildBoardView(onFail, {
   const closeLens = () => {
     lensOffs.splice(0).forEach((off) => off());
     lensPop.style.display = "none";
+    chrome.toolbar.lensButton?.setAttribute?.("aria-expanded", "false");
   };
   const paintLens = () => {
     const catalog = rebuildLens();
@@ -8461,6 +8478,8 @@ function buildBoardView(onFail, {
     paintLens();
     lensPop.style.display = "";
     const btn = chrome.toolbar.lensButton;
+    btn?.setAttribute?.("aria-expanded", "true");
+    tooltip.hide();
     const rootRect = root.getBoundingClientRect();
     const b = btn?.getBoundingClientRect?.() || { left: rootRect.left, top: rootRect.top, right: rootRect.left, bottom: rootRect.top };
     placeNearAnchor(lensPop, b, root, { gap: 6, skip: btn?.closest?.(".pxd-toolbar, .pxd-dock") || null });
@@ -10139,7 +10158,17 @@ function buildBoardView(onFail, {
       board: b,
     });
   };
-  const menu = createMenu({ doc, root, on: { pick: (id) => onMenuPick(id), closed: () => { menuCtx = null; } } });
+  const menu = createMenu({
+    doc,
+    root,
+    on: {
+      pick: (id) => onMenuPick(id),
+      closed: () => {
+        menuCtx = null;
+        chrome.toolbar.moreButton?.setAttribute?.("aria-expanded", "false");
+      },
+    },
+  });
   const quicklook = createQuickLook({
     doc,
     root,

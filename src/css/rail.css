@@ -8,13 +8,13 @@
   align-items: center;
   gap: 2px;
   max-height: calc(100% - 16px);
-  overflow: auto;
+  overflow: visible;
   box-sizing: border-box;
   width: var(--pxd-rail-w, 40px);
   padding: 4px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   box-shadow: var(--pxd-shadow);
 }
 
@@ -39,7 +39,7 @@
   padding: 4px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   box-shadow: var(--pxd-shadow);
   outline: none;
 }
@@ -72,6 +72,7 @@
 
 .pxd-root .pxd-rail__btn {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 28px;
@@ -81,9 +82,12 @@
 
 .pxd-root .pxd-rail__extra {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  width: 100%;
+  max-width: 100%;
 }
 
 .pxd-root .pxd-rail__zoom {
@@ -96,6 +100,8 @@
 .pxd-root .pxd-rail .pxd-rail__zoom,
 .pxd-root .pxd-rail .pxd-rail__badge {
   box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 100%;
   max-width: 100%;
   min-width: 0;
   padding: 2px 0;
@@ -103,6 +109,7 @@
   font-size: 9px;
   line-height: 1.2;
   text-align: center;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

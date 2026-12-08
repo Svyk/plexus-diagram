@@ -250,7 +250,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (ar && cr && ar.width) crumbPreview.style.left = `${Math.max(0, Math.round(ar.left - cr.left))}px`;
     } catch { /* no layout */ }
   };
-  const closeCrumbMenu = () => { crumbMenu?.remove(); crumbMenu = null; };
+  const closeCrumbMenu = () => {
+    crumbMenu?.remove();
+    crumbMenu = null;
+    crumbsEl.querySelector?.(".pxd-crumb__more")?.setAttribute("aria-expanded", "false");
+  };
   const addCrumbGlyph = (parent, entry) => {
     if (entry.kind === "daily") {
       el("span", "pxd-crumb__icon pxd-crumb__icon--daily bp3-icon bp3-icon-calendar", parent).setAttribute("aria-hidden", "true");
@@ -270,6 +274,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     closeCrumbPreview();
     if (!overflow.length) return;
     crumbMenu = el("div", "pxd-crumb-menu", crumbsEl);
+    crumbsEl.querySelector?.(".pxd-crumb__more")?.setAttribute("aria-expanded", "true");
+    on.chromeRebuilt?.();
     for (const entry of overflow) {
       const b = el("button", "pxd-btn pxd-crumb", crumbMenu);
       b.type = "button";
@@ -565,6 +571,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         more.setAttribute("data-tip-extra", overflow.map((e) => e.title).join(" › "));
         more.setAttribute("aria-label", "Hidden boards");
         more.setAttribute("aria-haspopup", "menu");
+        more.setAttribute("aria-expanded", "false");
         el("span", "pxd-crumb__sep", crumbsEl, "›");
       }
       if (c.current) {
@@ -629,13 +636,19 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const addBtn = iconButton(group2, "pxd-toolbar__add", "plus", "Add", "Add cards from the graph", () => on.togglePanel?.());
   iconButton(group2, "pxd-toolbar__info", "info-sign", "Info", "Card info (I)", () => on.openInfo?.());
   const linksBtn = iconButton(group2, "pxd-toolbar__links", LINK_ICONS.all, LINK_LABELS.all, "Graph links (L)", () => (on.openLinksMenu ? on.openLinksMenu(linksBtn) : on.cycleLinks?.()));
+  linksBtn.setAttribute("aria-haspopup", "menu");
+  linksBtn.setAttribute("aria-expanded", "false");
   const groupView = el("div", "pxd-toolbar__group", toolbar);
   const tableBtn = iconButton(groupView, "pxd-toolbar__table", "th", "Table", "Table view", () => on.toggleTable?.());
   tableBtn.setAttribute("aria-pressed", "false");
   const kanbanBtn = iconButton(groupView, "pxd-toolbar__kanban", "layout-auto", "Kanban", "Kanban view", () => on.toggleKanban?.());
   kanbanBtn.setAttribute("aria-pressed", "false");
   const bgBtn = iconButton(groupView, "pxd-toolbar__bg", "style", "Background", "Background pattern and tone", () => (popover.isOpen() ? popover.close() : popover.open()));
+  bgBtn.setAttribute("aria-haspopup", "dialog");
+  bgBtn.setAttribute("aria-expanded", "false");
   const lensBtn = iconButton(groupView, "pxd-toolbar__lens", "tag", "Tags", "Tag lens: keep cards with one tag bright", () => on.toggleLens?.());
+  lensBtn.setAttribute("aria-haspopup", "dialog");
+  lensBtn.setAttribute("aria-expanded", "false");
   const focusBtn = iconButton(groupView, "pxd-toolbar__focus", "eye-open", "Focus", "Focus mode: fade everything but the selection", () => on.toggleFocus?.());
   iconButton(groupView, "pxd-toolbar__present", "presentation", "Present", "Present this board", () => on.present?.());
   const pictureBtn = iconButton(groupView, "pxd-toolbar__picture", "camera", "Picture", "Refresh the static picture", () => on.refreshPicture?.());
@@ -644,6 +657,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const r = moreBtn.getBoundingClientRect();
     on.openMore?.({ x: r.left, y: r.bottom, w: r.width, h: r.height });
   });
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
   const group3 = el("div", "pxd-toolbar__group pxd-toolbar__zoom", toolbar);
   iconButton(group3, "pxd-toolbar__zoom-out", "minus", "Zoom out", "Zoom out (Cmd −)", () => on.zoomOut?.());
   const zoomLabel = button(group3, "pxd-toolbar__zoom", "100%", "Zoom to 100% (Shift 0)", () => on.zoomReset?.());
@@ -851,6 +866,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let railMenu = null;
   let railMenuOffs = [];
   let railFitKey = "";
+  let railExtraNaturalH = 0;
+  let railExtraNaturalBadge = null;
   let clearDismissTail = null;
   const swallowDismissTail = (dismissTarget = null) => {
     clearDismissTail?.();
@@ -973,18 +990,30 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const fitRail = () => {
     if (railEl.style.display === "none") return;
-    const avail = Math.max(0, px(root.clientHeight) - 16);
+    const rootH = px(root.clientHeight) || Math.floor(px(root.getBoundingClientRect?.()?.height));
+    const avail = Math.max(0, Math.floor(rootH) - 16);
     if (!(avail > 0)) return;
     const activeItems = railItems.filter((it) => it.btn.style.display !== "none");
     const showBadge = railBadge.style.display !== "none";
-    const key = `${avail}|${activeItems.length}|${showBadge}`;
+    const pad = 10;
+    const gap = 2;
+    const measuredBtn = Math.max(px(railZoomIn.offsetHeight), px(railZoomIn.scrollHeight));
+    const btnH = Math.max(28, measuredBtn);
+    if (railExtraNaturalBadge !== showBadge) {
+      railExtraNaturalBadge = showBadge;
+      railExtraNaturalH = 0;
+    }
+    if (!railExtra.classList.contains("pxd-rail__extra--overflow")) {
+      const boxH = Math.max(px(railExtra.offsetHeight), px(railExtra.scrollHeight));
+      const kidsH = (px(railZoom.offsetHeight) || 26) + (showBadge ? gap + (px(railBadge.offsetHeight) || 26) : 0);
+      const measuredExtra = Math.max(boxH, kidsH);
+      if (measuredExtra > 0) railExtraNaturalH = measuredExtra;
+    }
+    const extraH = railExtraNaturalH || (showBadge ? 54 : 26);
+    const key = `${avail}|${activeItems.length}|${showBadge}|${btnH}|${extraH}`;
     if (key === railFitKey) return;
     railFitKey = key;
     closeRailMenu();
-    const pad = 10;
-    const gap = 2;
-    const btnH = px(railZoomIn.offsetHeight) || 28;
-    const extraH = px(railExtra.offsetHeight) || (showBadge ? 40 : 20);
     const heightOf = (n) => (n > 0 ? n * btnH + (n - 1) * gap + pad : pad);
     const fullBtnsH = heightOf(activeItems.length);
     const hideExtra = fullBtnsH + gap + extraH > avail;
@@ -1018,6 +1047,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         el("span", "pxd-rail__more-label", item, it.label);
       }
       railMore.setAttribute("aria-expanded", "true");
+      on.chromeRebuilt?.();
       try { railMenu.focus?.({ preventScroll: true }); } catch { railMenu.focus?.(); }
       const onOut = (event) => {
         if (!railMenu) return;
@@ -1158,6 +1188,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       }
       positionDockMenu(gone.length);
       dockMore.setAttribute("aria-expanded", "true");
+      on.chromeRebuilt?.();
       try { dockMenu.focus?.({ preventScroll: true }); } catch { dockMenu.focus?.(); }
       const onOut = (event) => {
         if (!dockMenu) return;
@@ -1195,6 +1226,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         ro.observe(root);
         ro.observe(palette);
         ro.observe(paletteBar);
+        ro.observe(railEl);
         listeners.push(() => ro.disconnect());
       } catch { /* no observer: every scheduled pass measures */ }
     }
@@ -1250,6 +1282,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       switchBtn.classList.toggle("pxd-crumb__switch--open", next);
       switchBtn.setAttribute("aria-expanded", next ? "true" : "false");
     }
+    if (next) on.chromeRebuilt?.();
     paintBar();
   };
   const onRootMove = (event) => {
@@ -1428,6 +1461,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     setBackground(state) { popover.setState(state); },
     bgButton: bgBtn,
+    moreButton: moreBtn,
+    linksButton: linksBtn,
   };
 
   // ---------------------------------------------------------------- background popover
@@ -1462,6 +1497,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       popEl.style.display = "";
       placeNearAnchor(popEl, bgBtn.getBoundingClientRect(), root, { gap: POPOVER_GAP, skip: bgBtn.closest?.(".pxd-toolbar, .pxd-dock") || null });
       bgBtn.classList.add("pxd-btn--active");
+      bgBtn.setAttribute("aria-expanded", "true");
+      on.chromeRebuilt?.();
       const onDown = (event) => {
         if (popEl.contains(event.target) || bgBtn.contains(event.target)) return;
         popover.close();
@@ -1480,6 +1517,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       bgOffs.splice(0).forEach((off) => off());
       popEl.style.display = "none";
       bgBtn.classList.remove("pxd-btn--active");
+      bgBtn.setAttribute("aria-expanded", "false");
     },
     setState({ pattern, tone, override } = {}) {
       bgState = { pattern: pattern ?? null, tone: tone ?? null, override: Boolean(override) };

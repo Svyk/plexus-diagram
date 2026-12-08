@@ -767,6 +767,7 @@ export function pdfHighlightButton(doc, onClick, count = 0) {
   btn.type = "button";
   btn.className = "pxd-pdf-highlights pxd-chrome";
   btn.setAttribute("aria-label", PDF_HIGHLIGHTS_LABEL);
+  btn.setAttribute("aria-expanded", "false");
   btn.setAttribute("data-tip", "pdf.highlights");
   if (typeof doc.createElementNS === "function") {
     const svg = doc.createElementNS(SVG_NS, "svg");
@@ -1494,6 +1495,7 @@ function buildBoardView(onFail, {
   let filterCtl = null;
   let filterPill = null;
   let highlightDialog = null;
+  let highlightDialogAnchor = null;
   let presentSet = null;
   let sendPending = null; // uids waiting for a target board picked in the Boards tab
   let menuCtx = null;
@@ -2515,6 +2517,16 @@ function buildBoardView(onFail, {
         } else itemsR.repaintStyles({ highlighter: false });
       }
       if (!disposed) { try { chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.(); } catch { /* chrome */ } }
+    },
+    onHighlightsChange: ({ cardUid, count } = {}) => {
+      if (disposed || !cardUid) return;
+      const n = Number.isFinite(Number(count)) ? Math.max(0, Math.floor(Number(count))) : 0;
+      if (pdfCountCache.get(cardUid) === n) return;
+      pdfCountCache.set(cardUid, n);
+      try { host?.invalidateCoverIndex?.(); } catch { /* cache */ }
+      const have = itemsR.shellOf?.(cardUid)?.querySelector?.(".pxd-pdf-highlights");
+      if (have) setHighlightCount(have, n);
+      try { itemsR.repaintItems?.([cardUid]); } catch { /* paint */ }
     },
     onParsedTitle: (url, title, lines) => {
       if (disposed || typeof url !== "string" || !url || !title) return;
@@ -12568,7 +12580,10 @@ function buildBoardView(onFail, {
   listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
+    const anchor = highlightDialogAnchor;
     highlightDialog = null;
+    highlightDialogAnchor = null;
+    anchor?.setAttribute?.("aria-expanded", "false");
     if (node && typeof node.close === "function") node.close();
     else node?.remove?.();
   };
@@ -12605,6 +12620,13 @@ function buildBoardView(onFail, {
     } catch { tree = []; }
     const placed = [...(board()?.items.values() || [])];
     const rows = highlightRows(tree, { placed });
+    if (pdfCountCache.get(item.uid) !== rows.length) {
+      pdfCountCache.set(item.uid, rows.length);
+      const have = anchor?.classList?.contains?.("pxd-pdf-highlights")
+        ? anchor
+        : itemsR.shellOf?.(item.uid)?.querySelector?.(".pxd-pdf-highlights");
+      if (have) setHighlightCount(have, rows.length);
+    }
     const live = rects().get(item.uid);
     const origin = {
       x: (live?.x ?? item.x ?? 0) + (live?.w ?? item.w ?? 0) + 40,
@@ -12621,9 +12643,16 @@ function buildBoardView(onFail, {
           if (!disposed && Array.isArray(uids) && uids.length) ctl.select(uids);
         }).catch(() => {});
       },
-      onClose: () => { highlightDialog = null; },
+      onClose: () => {
+        highlightDialog = null;
+        highlightDialogAnchor?.setAttribute?.("aria-expanded", "false");
+        highlightDialogAnchor = null;
+      },
     });
     highlightDialog = node;
+    highlightDialogAnchor = anchor || null;
+    anchor?.setAttribute?.("aria-expanded", "true");
+    tooltip.hide();
     root.append(node);
     if (anchor?.getBoundingClientRect) {
       placeNearAnchor(node, anchor.getBoundingClientRect(), root, { gap: 6 });

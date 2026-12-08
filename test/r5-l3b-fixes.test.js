@@ -156,3 +156,108 @@ test("L3B-1: reader splitter drag moves pane live (+100 then -100) and persists 
   fWide.stub.flushFrames();
   assert.equal(parseFloat(widePane.style.width), 960, "closing panel restores stored 960px width");
 });
+
+test("L3B-2: first PDF highlight updates reader without reopen, updates PDF card badge to 3, and hides Add highlights tooltip when picker opens", async (t) => {
+  const watches = new Map();
+  let pageCreated = false;
+  let highlights = [];
+  let coverInvalidated = 0;
+  const pdfPageUid = "pdfPgNew1";
+  const pdfPageTitle = "Untitled PDF - new1";
+
+  const makeHlBlock = (uid, text, page = 1, type = "text") => ({
+    uid,
+    string: text,
+    props: { ":pdf-highlight": { ":type": type, ":position": { ":boundingRect": { ":pageNumber": page } } } },
+    children: [],
+  });
+
+  const f = mountBoard({
+    width: 1440,
+    height: 800,
+    fullscreen: true,
+    hostExtra: {
+      pdfCover(_source, opts = null) {
+        if (!pageCreated) {
+          const out = { title: "paper.pdf", url: "https://example.com/paper.pdf", count: 0, pageUid: null };
+          Object.defineProperty(out, "pageTitle", { value: "", enumerable: false });
+          return out;
+        }
+        // Simulate stale cached index unless fresh or invalidated
+        const count = (opts?.fresh || coverInvalidated > 0) ? highlights.length : Math.min(1, highlights.length);
+        const out = { title: pdfPageTitle, url: "https://example.com/paper.pdf", count, pageUid: pdfPageUid };
+        Object.defineProperty(out, "pageTitle", { value: pdfPageTitle, enumerable: false });
+        return out;
+      },
+      invalidateCoverIndex() { coverInvalidated += 1; },
+      pdfHighlightTree(pageUid) {
+        if (!pageCreated || pageUid !== pdfPageUid) return [];
+        return [{ uid: "dateBlk01", string: "[[December 8th, 2026]]", children: highlights }];
+      },
+      watchPage(title, cb) {
+        watches.set(title, cb);
+        return () => { if (watches.get(title) === cb) watches.delete(title); };
+      },
+    },
+  });
+  t.after(f.cleanup);
+
+  f.openReader();
+  const pane = q(f.root, ".pxd-read");
+  const live = q(pane, ".pxd-read__live");
+  const hlCount = q(pane, ".pxd-read__count");
+  const cardHlBtn = q(f.root, '.pxd-item[data-uid="pdfL3B001"] .pxd-pdf-highlights');
+  assert.ok(pane && live && hlCount && cardHlBtn, "reader and PDF card highlight button mounted");
+  assert.equal(hlCount.textContent, "", "starts at 0 highlights");
+  assert.equal(cardHlBtn.getAttribute("data-count"), "0", "card badge starts at 0");
+
+  // 1. Roam creates the PDF page and first (area) highlight asynchronously (e.g. after PNG upload)
+  //    and inserts .AreaHighlight inside .pxd-read__live — no mouseup on live.
+  pageCreated = true;
+  highlights = [makeHlBlock("hlUid0001", "![](https://firebasestorage.googleapis.com/crop1.png)", 1, "area")];
+  const mark = f.stub.document.createElement("div");
+  mark.className = "AreaHighlight";
+  live.append(mark);
+  f.stub.flushMutations();
+  f.stub.flushTimers();
+  f.stub.flushFrames();
+
+  assert.equal(hlCount.textContent, "1", "reader updates to 1 highlight without reopen");
+  assert.ok(watches.has(pdfPageTitle), "reader attaches watchPage to newly created Roam PDF page");
+  assert.equal(cardHlBtn.getAttribute("data-count"), "1", "PDF card highlight badge updates to 1");
+
+  // 2. Two more highlights arrive on the watched Roam PDF page -> total 3.
+  highlights = [
+    ...highlights,
+    makeHlBlock("hlUid0002", "Second highlight text", 2),
+    makeHlBlock("hlUid0003", "Third highlight text", 3),
+  ];
+  watches.get(pdfPageTitle)?.();
+  f.stub.flushFrames();
+  assert.equal(hlCount.textContent, "3", "reader updates to 3 highlights");
+  assert.equal(cardHlBtn.getAttribute("data-count"), "3", "PDF card highlight badge updates to 3 (not stuck at 1)");
+  assert.equal(cardHlBtn.querySelector(".pxd-pdf-highlights__count").textContent, "3");
+
+  // 3. Hovering "Add highlights" shows tooltip; clicking it opens picker, sets aria-expanded="true",
+  //    and hides the tooltip so it never stays beside the open picker.
+  cardHlBtn.matches = () => true;
+  f.stub.dispatch(cardHlBtn, "pointerover", { buttons: 0 });
+  const tip = q(f.root, ".pxd-tooltip");
+  assert.equal(tip.style.display, "", "tooltip shows on hover before opening picker");
+
+  cardHlBtn.click();
+  f.stub.flushFrames();
+  const dlg = q(f.root, ".pxd-highlight-dialog");
+  assert.ok(dlg, "Add highlights picker opened");
+  assert.equal(cardHlBtn.getAttribute("aria-expanded"), "true", "button marks picker expanded");
+  assert.equal(tip.style.display, "none", "tooltip hides when picker opens");
+
+  // Re-hovering button while picker is open keeps tooltip hidden
+  f.stub.dispatch(cardHlBtn, "pointerover", { buttons: 0 });
+  assert.equal(tip.style.display, "none", "tooltip stays hidden while picker is open");
+
+  // Closing picker restores aria-expanded="false"
+  dlg.close();
+  assert.equal(cardHlBtn.getAttribute("aria-expanded"), "false", "closing picker clears aria-expanded");
+});
+

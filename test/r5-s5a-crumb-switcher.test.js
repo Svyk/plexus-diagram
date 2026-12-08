@@ -584,3 +584,128 @@ test("S5A-fix #1: suspend without park closes open switcher, drops finder window
     restore();
   }
 });
+
+test("S5A-fix #2: Tab and Shift+Tab wrap inside visible finder controls and Escape after Tab closes only the finder", () => {
+  const stub = createDomStub({ width: 1280, height: 800 });
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  const lc = createLifecycle();
+  try {
+    const doc = stub.document;
+    fake.seedBoard({
+      uid: "b2",
+      string: "{{[[diagram]]:Q4 Sprint}}",
+      props: { plexus: { v: 2 } },
+      children: [{ uid: "c1", string: "Card One", props: { plexus: { x: 0, y: 0, w: 220, h: 120 } } }],
+    });
+    const host = createHost({ api: fake.api, storage: fake.storage, graph: "G" });
+    const session = acquireSession("b2", { host, settings: null, linkDelay: 0 });
+    const mountEl = doc.createElement("div");
+    const nativeEl = doc.createElement("div");
+    doc.body.append(mountEl, nativeEl);
+
+    const idx = fakeIndex();
+    const shell = createAtlasShell({
+      doc,
+      win: stub.window,
+      host,
+      history: { state: null, pushState() {}, replaceState() {}, back() {} },
+      storage: stub.window.localStorage,
+      graph: () => "G",
+      idle: () => () => {},
+      factories: {
+        index: () => idx,
+        actions: () => ({ canDrop: () => ({}), move: async () => ({}) }),
+        view: () => ({ show() {}, hide() {}, isOpen: () => false, destroy() {} }),
+        finder: (args) => createBoardFinder(args),
+      },
+    });
+    // Seed two recent boards so recent chips render alongside search input and map button.
+    shell.noteOpened("b3");
+    shell.noteOpened("b1");
+
+    const crumbBack = [];
+    const fsRequests = [];
+    const view = mountBoardView({
+      doc,
+      win: stub.window,
+      host,
+      session,
+      mountEl,
+      nativeEl,
+      settings: {},
+      fullscreen: true,
+      crumbs: [{ uid: "b1", title: "Roadmap" }, { uid: "b2", title: "Q4 Sprint" }],
+      hostPage: { uid: "pgWork", title: "Work", daily: false, shortDate: "" },
+      onCrumb: (i) => crumbBack.push(i),
+      onRequestFullscreen: (want) => fsRequests.push(want),
+      onSwitchBoard: (anchor, { returnFocus, setOpen } = {}) => {
+        const ok = shell.toggleFinder(anchor, "below", {
+          currentUid: "b2",
+          returnFocus,
+          onClose: () => setOpen?.(false),
+        }) === true;
+        setOpen?.(ok);
+      },
+      onCloseSwitchBoard: (anchor) => shell.hideFinder(anchor),
+      lifecycle: lc,
+    });
+
+    const sw = view.root.querySelector(".pxd-crumb__switch");
+    stub.dispatch(sw, "click", {});
+    const fRoot = shell.finder().root();
+    const input = fRoot.querySelector(".pxd-finder__search");
+    const chips = [...fRoot.querySelectorAll(".pxd-finder__chip")];
+    const mapBtn = fRoot.querySelector(".pxd-finder__map");
+    assert.equal(chips.length, 2, "two visible recent chips");
+    assert.equal(doc.activeElement, input, "starts focused on search input");
+
+    // Forward Tab cycles input -> chip0 -> chip1 -> mapBtn -> wraps to input.
+    const t1 = stub.dispatch(doc.activeElement, "keydown", { key: "Tab" });
+    assert.equal(t1.defaultPrevented, true, "Tab preventDefault inside finder");
+    assert.equal(doc.activeElement, chips[0], "Tab moves to first chip");
+
+    const t2 = stub.dispatch(doc.activeElement, "keydown", { key: "Tab" });
+    assert.equal(t2.defaultPrevented, true);
+    assert.equal(doc.activeElement, chips[1], "Tab moves to second chip");
+
+    const t3 = stub.dispatch(doc.activeElement, "keydown", { key: "Tab" });
+    assert.equal(t3.defaultPrevented, true);
+    assert.equal(doc.activeElement, mapBtn, "Tab moves to map button");
+
+    const t4 = stub.dispatch(doc.activeElement, "keydown", { key: "Tab" });
+    assert.equal(t4.defaultPrevented, true);
+    assert.equal(doc.activeElement, input, "Tab from last control wraps to first");
+
+    // Shift+Tab from first control wraps to last (mapBtn), then steps back to chip1.
+    const st1 = stub.dispatch(doc.activeElement, "keydown", { key: "Tab", shiftKey: true });
+    assert.equal(st1.defaultPrevented, true, "Shift+Tab preventDefault inside finder");
+    assert.equal(doc.activeElement, mapBtn, "Shift+Tab from first control wraps to last");
+
+    const st2 = stub.dispatch(doc.activeElement, "keydown", { key: "Tab", shiftKey: true });
+    assert.equal(st2.defaultPrevented, true);
+    assert.equal(doc.activeElement, chips[1], "Shift+Tab moves backwards to previous visible control");
+
+    // When recent chips are hidden (active search), Tab skips them: input <-> mapBtn.
+    input.focus();
+    input.value = "Sanitation";
+    stub.dispatch(input, "input", {});
+    assert.equal(fRoot.querySelector(".pxd-finder__recent").hidden, true);
+    stub.dispatch(doc.activeElement, "keydown", { key: "Tab" });
+    assert.equal(doc.activeElement, mapBtn, "Tab skips hidden chips and lands on map button");
+
+    // Escape after Tab (with focus on mapBtn) closes only the finder, not crumb/fullscreen.
+    const esc = stub.dispatch(doc.activeElement, "keydown", { key: "Escape" });
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(shell.finder().isOpen(), false, "Escape after Tab closes finder");
+    assert.equal(doc.activeElement, view.root, "Escape returns focus to board root");
+    assert.deepEqual(crumbBack, [], "Escape did not step back a crumb");
+    assert.deepEqual(fsRequests, [], "Escape did not exit fullscreen");
+
+    view.dispose();
+    shell.dispose();
+    lc.dispose();
+  } finally {
+    restore();
+  }
+});

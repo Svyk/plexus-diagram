@@ -103,6 +103,7 @@ export function createBoardFinder({
   let recentEl = null;
   let listEl = null;
   let emptyEl = null;
+  let mapBtn = null;
   let peek = null;
   let peekCanvas = null;
   let peekId = null;
@@ -208,9 +209,9 @@ export function createBoardFinder({
     listEl.setAttribute("role", "tree");
     emptyEl = el("div", "pxd-finder__empty", root);
     const foot = el("div", "pxd-finder__foot", root);
-    const map = el("button", "pxd-finder__map", foot, "Open map");
-    map.type = "button";
-    map.setAttribute("data-act", "map");
+    mapBtn = el("button", "pxd-finder__map", foot, "Open map");
+    mapBtn.type = "button";
+    mapBtn.setAttribute("data-act", "map");
     el("span", "pxd-finder__hint", foot, "↑↓ move · ⏎ open · esc close");
     peek = el("div", "pxd-finder__peek", root);
     peek.hidden = true;
@@ -650,6 +651,19 @@ export function createBoardFinder({
     showPeek(rows[next].node);
   }
 
+  function tabStops() {
+    if (!root) return [];
+    const out = [];
+    if (input && !input.hidden && !input.disabled) out.push(input);
+    if (recentEl && !recentEl.hidden) {
+      for (const chip of recentEl.querySelectorAll?.(".pxd-finder__chip") || []) {
+        if (!chip.hidden && !chip.disabled) out.push(chip);
+      }
+    }
+    if (mapBtn && !mapBtn.hidden && !mapBtn.disabled) out.push(mapBtn);
+    return out;
+  }
+
   // Fix R3: focus anywhere in the flyout counts, not only a key aimed at it.
   function onKey(event) {
     if (!open || !(root?.contains?.(event.target) || root?.contains?.(doc.activeElement))) return;
@@ -660,6 +674,17 @@ export function createBoardFinder({
     const inField = event.target === input || doc.activeElement === input;
     const key = event.key;
     if (key === "Escape") { event.preventDefault?.(); hide(); return; }
+    if (key === "Tab") {
+      event.preventDefault?.();
+      const stops = tabStops();
+      if (!stops.length) return;
+      const at = stops.indexOf(doc.activeElement);
+      const next = event.shiftKey
+        ? (at <= 0 ? stops[stops.length - 1] : stops[at - 1])
+        : (at < 0 || at >= stops.length - 1 ? stops[0] : stops[at + 1]);
+      try { next.focus({ preventScroll: true }); } catch { next.focus?.(); }
+      return;
+    }
     if (!inField) return;
     if (key === "ArrowDown" || key === "ArrowUp") {
       event.preventDefault?.();

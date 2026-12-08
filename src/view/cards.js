@@ -6,7 +6,7 @@
 import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
-import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
+import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
 import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
@@ -379,17 +379,24 @@ export function noteCaretAtPoint(doc, x, y) {
   };
 }
 
-// Window id is the segment of block-input-<window>-body-... on an input inside this card.
+// Window id is the segment of block-input-<window>-body-... on an input inside this card, or
+// block-input-<window>-<rowUid> for renderPage/renderBlock embeds whose ids lack a -body- segment.
 // A wrong window id focuses the outline copy of the same block and Roam clears the embed.
-export function pageEditWindowId(editor) {
+export function pageEditWindowId(editor, rowUid = "") {
   if (!editor?.querySelectorAll) return "";
   const prefix = "block-input-";
+  const suffix = rowUid ? `-${rowUid}` : "";
+  let byRow = "";
   for (const node of editor.querySelectorAll(".rm-block__input, textarea, [id^='block-input-']")) {
     const id = String(node.id || node.getAttribute?.("id") || "");
     if (!id.startsWith(prefix)) continue;
     const bodyAt = id.indexOf("-body-");
     if (bodyAt > prefix.length) return id.slice(prefix.length, bodyAt);
+    if (!byRow && suffix && id.endsWith(suffix) && id.length > prefix.length + suffix.length) {
+      byRow = id.slice(prefix.length, id.length - suffix.length);
+    }
   }
+  if (byRow) return byRow;
   const own = editor.getAttribute?.("data-window-id");
   if (own) return String(own);
   const marked = editor.querySelector?.("[data-window-id]")?.getAttribute?.("data-window-id");
@@ -1499,6 +1506,7 @@ export function createItemRenderer({
   // nothing; an older entry still paints first and is read again. Cleared on dispose and on a board switch; an edit
   // (a sync with dirty uids, expireContent) moves the epoch, so every entry paints first and is read again.
   const linkedMemo = new Map();
+  const refsOpen = new Set();
   let linkedEpoch = 0;
   const LINKED_MEMO_MAX = 400;
   const LINKED_FRESH_MS = 15000;
@@ -1537,20 +1545,27 @@ export function createItemRenderer({
       cancelRead = null;
     };
     rec.refOff = refOff;
-    const wrap = el("div", "pxd-refs", body);
+    const wasOpen = refsOpen.has(item.uid);
+    const wrap = el("div", wasOpen ? "pxd-refs pxd-refs--open" : "pxd-refs", body);
     const toggle = el("button", "pxd-refs__toggle", wrap);
     toggle.type = "button";
     toggle.textContent = linkedRefLabel(refs.length);
     toggle.setAttribute("aria-label", toggle.textContent);
-    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", wasOpen ? "true" : "false");
     const list = el("div", "pxd-refs__list", wrap);
-    setHidden(list, true);
+    setHidden(list, !wasOpen);
     for (const type of ["pointerdown", "mousedown", "dblclick"]) on(toggle, type, stopEvent);
     let filled = false;
+    if (wasOpen) {
+      filled = true;
+      for (const ref of refs) addRefRow(list, rec, ref, on);
+    }
     on(toggle, "click", (event) => {
       event.stopPropagation();
       event.preventDefault();
       const open = toggle.getAttribute("aria-expanded") !== "true";
+      if (open) refsOpen.add(item.uid);
+      else refsOpen.delete(item.uid);
       if (open && readPending) {
         try { cancelRead?.(); } catch { /* already ran */ }
         cancelRead = null;
@@ -2535,6 +2550,7 @@ export function createItemRenderer({
     // The item left the board: its session-only zoom-in goes with it.
     cardFocus.delete(uid);
     revealCards.delete(uid);
+    refsOpen.delete(uid);
     if (hotRow?.card === uid) hotRow = null;
   };
 
@@ -3017,6 +3033,7 @@ export function createItemRenderer({
     lastBoard = board;
     if (prevBoardUid && board?.uid && prevBoardUid !== board.uid) {
       linkedMemo.clear();
+      refsOpen.clear();
       cardFocus.clear();
       revealCards.clear();
       hotRow = null;
@@ -7471,6 +7488,30 @@ export function createItemRenderer({
     if (iw > 0 && ih > 0) return { ratio: iw / ih, chromeX, chromeY };
     return null;
   };
+  const tableFitHeightOf = (uid, width = null) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card" || item.collapsed || editing?.uid === uid) return null;
+    const tableHost = tableHostOf(rec);
+    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid")) return null;
+    const w = Number(width) > 0 ? Number(width) : (Number(rec.rect?.w) || Number(item.w) || 0);
+    const scaledH = typeof tableHost.__pxdMeasureTableH === "function"
+      ? tableHost.__pxdMeasureTableH(w)
+      : (Number(tableHost.__pxdScaledH) || 0);
+    if (!(scaledH > 0)) return null;
+    const headerH = Number(rec.header?.offsetHeight) || 0;
+    let borderY = 0;
+    let padY = 0;
+    try {
+      const csEl = doc.defaultView?.getComputedStyle?.(rec.el);
+      borderY = (parseFloat(csEl?.borderTopWidth) || 0) + (parseFloat(csEl?.borderBottomWidth) || 0);
+      const csBody = doc.defaultView?.getComputedStyle?.(rec.body);
+      padY = (parseFloat(csBody?.paddingTop) || 0) + (parseFloat(csBody?.paddingBottom) || 0);
+    } catch { /* stub */ }
+    const chromeY = borderY + padY > 0 ? borderY + padY : (headerH > 0 ? 12 : 22);
+    const extra = tableHost.style?.overflowX === "auto" ? 8 : 0;
+    return Math.min(900, Math.max(MIN_SIZES.card.h, Math.ceil(headerH + scaledH + chromeY + extra)));
+  };
   // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
   const measureContent = (uid, opts = {}) => {
@@ -7496,6 +7537,8 @@ export function createItemRenderer({
       if (!sized) return null;
       return sized.w !== cardW ? sized : sized.h;
     }
+    const tableFit = tableFitHeightOf(uid, Number(item?.w) || null);
+    if (tableFit != null) return tableFit;
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.
     const body = rec.body;
@@ -8334,22 +8377,30 @@ export function createItemRenderer({
     // string is still in the card. A keyboard Enter has no letter to land on, so it keeps Roam's caret.
     const click = doc.defaultView?.event;
     let ownHit = false;
-    if (item.kind !== "page" && caretOff == null) {
+    if (caretOff == null) {
       const type = String(click?.type || "");
       const mouse = type === "dblclick" || type === "click" || type === "pointerdown" || type === "pointerup" || type === "mousedown" || type === "mouseup";
       const x = Number(click?.clientX);
       const y = Number(click?.clientY);
       const target = click?.target;
       if (mouse && Number.isFinite(x) && Number.isFinite(y) && (!target || rec.el.contains?.(target))) {
-        const hit = noteCaretAtPoint(doc, x, y);
-        if (hit && (!hit.uid || hit.uid === uid)) {
-          ownHit = true;
-          const mark = hit.task ? (TASK_MARK.exec(String(item.string || ""))?.[0].length || 0) : 0;
-          caretOff = hit.offset + mark;
-        } else if (hit?.uid && speedOf().childCaret !== false && rec.body?.querySelector?.(`[data-pxd-row="${hit.uid}"]`)) {
-          // UX3 A3: a child row. The editor focuses that block, at the clicked letter, with the row kept in place.
-          caretRow = hit.uid;
-          caretOff = hit.offset;
+        if (item.kind === "page") {
+          const hit = pageCaretAtPoint(doc, x, y);
+          if (hit?.row && (!caretRow || hit.row === caretRow)) {
+            caretRow = hit.row;
+            caretOff = hit.offset;
+          }
+        } else {
+          const hit = noteCaretAtPoint(doc, x, y);
+          if (hit && (!hit.uid || hit.uid === uid)) {
+            ownHit = true;
+            const mark = hit.task ? (TASK_MARK.exec(String(item.string || ""))?.[0].length || 0) : 0;
+            caretOff = hit.offset + mark;
+          } else if (hit?.uid && speedOf().childCaret !== false && rec.body?.querySelector?.(`[data-pxd-row="${hit.uid}"]`)) {
+            // UX3 A3: a child row. The editor focuses that block, at the clicked letter, with the row kept in place.
+            caretRow = hit.uid;
+            caretOff = hit.offset;
+          }
         }
       }
     }
@@ -8498,7 +8549,8 @@ export function createItemRenderer({
         if (editing?.editor !== editor) return;
         const active = doc.activeElement;
         if (!active || !editor.contains?.(active)) return;
-        const scroller = pageEdit ? editor : rec.body;
+        const bodyBox = rec.keepRefs?.length ? rec.body?.getBoundingClientRect?.() : null;
+        const scroller = pageEdit && !(rec.keepRefs?.length && Number(bodyBox?.height) > 0) ? editor : rec.body;
         const box = scroller?.getBoundingClientRect?.();
         const row = active.getBoundingClientRect?.();
         if (!box || !row || !(box.height > 0)) return;
@@ -8625,18 +8677,23 @@ export function createItemRenderer({
       input = await waitPageInput(editor, caretRow, uid);
       if (disposed || editing !== currentEdit) return false;
       dropStaticLayer(rec);
-      // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
-      if (prevScroll > 0) editor.scrollTop = prevScroll;
+      // The editor (and body when linked refs share its single scroller) opens at the rest outline's scroll, not line 1.
+      const setPageScroll = (v) => {
+        editor.scrollTop = v;
+        if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = v;
+      };
+      if (prevScroll > 0) setPageScroll(prevScroll);
       if (input && rowOffset !== null) {
         const inputOffset = (Number(input.getBoundingClientRect?.().top) || 0) - (Number(rec.body.getBoundingClientRect?.().top) || 0);
-        placedScroll = pageEditScrollTop(editor.scrollTop, inputOffset, rowOffset, zoomCache);
-        editor.scrollTop = placedScroll;
+        const curScroll = rec.keepRefs?.length && Number(rec.body?.scrollTop) > 0 ? rec.body.scrollTop : editor.scrollTop;
+        placedScroll = pageEditScrollTop(curScroll, inputOffset, rowOffset, zoomCache);
+        setPageScroll(placedScroll);
       } else if (!caretRow) {
         placedScroll = prevScroll;
         // Enter or a header double-click on a scrolled card: the caret goes to the first block in view, not to the
         // first block of the page (focusing that one scrolled the card back to the top).
         if (prevScroll > 0 && input) {
-          const top = Number(editor.getBoundingClientRect?.().top) || 0;
+          const top = Number((rec.keepRefs?.length ? rec.body : editor)?.getBoundingClientRect?.().top) || 0;
           for (const node of editor.querySelectorAll?.(".rm-block__input") || []) {
             if ((Number(node.getBoundingClientRect?.().top) || 0) >= top) { input = node; break; }
           }
@@ -8644,7 +8701,7 @@ export function createItemRenderer({
       }
       // The window id comes from an input inside this editor, so the caret hits the embed, not the outline.
       if (input && caretOff != null && caretRow) {
-        const win = pageEditWindowId(editor);
+        const win = pageEditWindowId(editor, caretRow);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
           let res = null;
@@ -8660,7 +8717,14 @@ export function createItemRenderer({
           }
           // Roam focuses the textarea within a frame or two. Only when it did not does the synthetic click run.
           for (let i = 0; i < 3; i += 1) {
-            if (pageFocusLanded(editor, caretRow)) { placed = true; break; }
+            if (pageFocusLanded(editor, caretRow)) {
+              placed = true;
+              const active = doc.activeElement;
+              if (!currentEdit.edited && !currentEdit.dirty?.size && typeof active?.setSelectionRange === "function" && active.selectionStart !== caretOff) {
+                try { active.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
+              }
+              break;
+            }
             if (i === 2) break;
             await frameOrSoon();
             if (disposed || editing !== currentEdit) return false;
@@ -8680,7 +8744,7 @@ export function createItemRenderer({
       if (disposed || editing !== currentEdit) return false;
       // The click on the row's view did not land (Roam focused another block): ask Roam for the row, as page cards do.
       if (noteRow && caretOff != null && early && !String(early.id || "").endsWith(`-${noteRow}`)) {
-        const win = pageEditWindowId(editor);
+        const win = pageEditWindowId(editor, noteRow);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
           try {
@@ -8732,13 +8796,52 @@ export function createItemRenderer({
         return;
       }
     };
+    const findPageTextarea = () => {
+      const active = doc.activeElement;
+      if (active && editor.contains?.(active) && typeof active.setSelectionRange === "function") {
+        const id = String(active.id || "");
+        if (!caretRow || !id || id.endsWith(`-${caretRow}`)) return active;
+      }
+      if (caretRow) {
+        for (const node of editor.querySelectorAll?.("textarea, .rm-block__input") || []) {
+          if (typeof node.setSelectionRange !== "function") continue;
+          if (String(node.id || node.getAttribute?.("id") || "").endsWith(`-${caretRow}`)) return node;
+        }
+      }
+      const ta = editor.querySelector?.("textarea");
+      if (typeof ta?.setSelectionRange === "function") return ta;
+      return typeof input?.setSelectionRange === "function" ? input : null;
+    };
+    let pageCaretPending = Boolean(pageEdit && !placed && caretOff != null);
+    const placePageCaret = () => {
+      if (!pageCaretPending || editing !== currentEdit) return false;
+      if (currentEdit.edited || currentEdit.dirty?.size) { pageCaretPending = false; return true; }
+      const node = findPageTextarea();
+      if (!node) return false;
+      try { node.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
+      return true;
+    };
+    if (pageCaretPending) {
+      const onPageCaretFocus = () => {
+        if (!pageCaretPending || editing !== currentEdit) return;
+        if (placePageCaret()) pageCaretPending = false;
+      };
+      const prevInputOff = editor.__pxdInputOff;
+      editor.addEventListener("focusin", onPageCaretFocus, true);
+      editor.__pxdInputOff = () => {
+        editor.removeEventListener("focusin", onPageCaretFocus, true);
+        prevInputOff?.();
+      };
+    }
     scaleCardEditor(editor, zoomCache, rest);
     if (input && !placed) focusRoamInput(input);
-    if (input && !placed && pageEdit && caretOff != null && typeof input.setSelectionRange === "function") {
-      try { input.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
-    }
+    const pageCaretImmediate = placePageCaret();
     placeNoteCaret();
-    if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
+    if (pageEdit && placedScroll != null) {
+      currentEdit.placedScroll = placedScroll;
+      editor.scrollTop = placedScroll;
+      if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
+    }
     // A page row is 20px. Fitting the textarea to scrollHeight is what made one rest line wrap and shove the rows below.
     if (!pageEdit) fitEditorText(editor);
     // Roam writes an explicit textarea height when a note editor focuses. Apply the counter-scale again
@@ -8746,14 +8849,30 @@ export function createItemRenderer({
     // The synthetic click lands at the textarea's left edge, so the range is set again after it.
     scaleCardEditor(editor, zoomCache, rest);
     placeNoteCaret();
+    const retryPageCaret = (triesLeft, confirmed) => {
+      if (!pageCaretPending || editing !== currentEdit) return;
+      const landed = placePageCaret();
+      if (landed) {
+        if (confirmed) { pageCaretPending = false; return; }
+        frameLater(() => retryPageCaret(0, true));
+        return;
+      }
+      if (triesLeft > 0) frameLater(() => retryPageCaret(triesLeft - 1, false));
+      else pageCaretPending = false;
+    };
     frameLater(() => {
       if (editing !== currentEdit) return;
       scaleCardEditor(editor, zoomCache, rest);
       if (!pageEdit) {
         fitEditorText(editor);
         placeNoteCaret();
+      } else if (pageCaretPending) {
+        retryPageCaret(3, pageCaretImmediate);
       }
-      if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
+      if (pageEdit && placedScroll != null) {
+        editor.scrollTop = placedScroll;
+        if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
+      }
     });
     if (editing === currentEdit && editor.contains?.(doc.activeElement)) {
       currentEdit.ready = true;
@@ -8964,8 +9083,15 @@ export function createItemRenderer({
     clearEditFade(e);
     detachFocusGuard();
     const { rec, editor, uid, item } = e;
-    // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
-    const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
+    // PCW-3: where the page editor (or body when linked refs share its scroller) was scrolled; the rest outline comes back there.
+    const bodyS = Number(rec.body?.scrollTop) || 0;
+    const edS = Number(editor?.scrollTop) || 0;
+    const initS = Number(e.placedScroll) || 0;
+    const editScroll = item?.kind === "page"
+      ? Math.max(0, rec.keepRefs?.length
+        ? (bodyS !== initS ? bodyS : (edS !== initS ? edS : Math.max(bodyS, edS)))
+        : edS)
+      : 0;
     let fitPlan = null;
     // E3: read before the flush clears the typed set.
     const typedIn = Boolean(e.edited || e.dirty?.size);
@@ -9107,7 +9233,7 @@ export function createItemRenderer({
       }
       if (node && !clicked) {
         // Roam's view div: ask Roam for the block in this editor's window and give it 2 frames before clicking.
-        const win = pageEditWindowId(editor);
+        const win = pageEditWindowId(editor, childUid);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (askedAt < 0 && win && typeof place === "function") {
           askedAt = i;
@@ -9356,6 +9482,7 @@ export function createItemRenderer({
     stopShellBg();
     tellPane({ open: false });
     linkedMemo.clear();
+    refsOpen.clear();
     if (freshTimer) { try { freshTimer(); } catch { /* already ran */ } freshTimer = null; }
     freshPending.clear();
     autoFittedImages.clear();
@@ -9450,6 +9577,7 @@ export function createItemRenderer({
     previewSectionRects,
     resetRects,
     imageAspectOf,
+    tableFitHeightOf,
     measureContent,
     toggleKids,
     focusInside,

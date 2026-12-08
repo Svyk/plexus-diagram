@@ -903,8 +903,15 @@ export function openHighlightDialog(doc, { rows, origin, onPlace, onClose } = {}
   root.append(actions);
 
   const groupLabel = (row) => {
-    const text = typeof row?.group === "string" ? row.group.trim() : "";
+    const raw = typeof row?.group === "string" ? row.group.trim() : "";
+    const text = raw.replace(/^\[\[([^\[\]]+)\]\]$/, "$1").trim();
     return text || "Other";
+  };
+  const imageUrlInRow = (row) => {
+    if (typeof row?.imageUrl === "string" && /^(?:https?:\/\/|data:image\/)/i.test(row.imageUrl)) return row.imageUrl;
+    const raw = typeof row?.string === "string" ? row.string : (typeof row?.snippet === "string" ? row.snippet : "");
+    const m = /!\[[^\]]*\]\((https?:\/\/[^\s)]+|data:image\/[^\s)]+)\)/i.exec(raw);
+    return m ? m[1] : "";
   };
   const paint = () => {
     list.replaceChildren();
@@ -938,13 +945,24 @@ export function openHighlightDialog(doc, { rows, origin, onPlace, onClose } = {}
       const bar = doc.createElement("span");
       bar.className = "pxd-hl-bar";
       bar.setAttribute("data-color", row.color || "gray");
+      const imgUrl = imageUrlInRow(row);
+      const isArea = row.image === true || Boolean(imgUrl) || /^!\[/.test(String(row.snippet || ""));
+      let thumb = null;
+      if (imgUrl) {
+        thumb = doc.createElement("img");
+        thumb.className = "pxd-hl-row__thumb";
+        thumb.setAttribute("src", imgUrl);
+        thumb.setAttribute("alt", "Area highlight");
+      }
       const text = doc.createElement("span");
       text.className = "pxd-hl-row__text";
-      text.textContent = row.snippet || row.uid || "";
+      const cleanSnippet = String(row.snippet || "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").trim();
+      text.textContent = cleanSnippet || (isArea ? "Area highlight" : (row.uid || ""));
       const page = doc.createElement("span");
       page.className = "pxd-hl-rowpage";
       page.textContent = row.page == null ? "" : `p. ${row.page}`;
-      line.append(box, bar, text, page);
+      if (thumb) line.append(box, bar, thumb, text, page);
+      else line.append(box, bar, text, page);
       if (typeof row.note === "string" && row.note.trim()) {
         const mark = doc.createElement("span");
         mark.className = "pxd-hl-note";
@@ -2141,7 +2159,7 @@ function buildBoardView(onFail, {
       }
       try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
       let cover = null;
-      try { cover = detail.source ? host?.pdfCover?.(detail.source) : null; } catch { cover = null; }
+      try { cover = detail.source ? host?.pdfCover?.(detail.source, { fresh: true }) : null; } catch { cover = null; }
       ensureReadPane().open?.({
         cardUid: detail.cardUid || "",
         blockUid: detail.blockUid,
@@ -2150,6 +2168,7 @@ function buildBoardView(onFail, {
         title: pdfDisplayTitle(board()?.items.get(detail.cardUid || "") || { string: detail.source || "" }, detail.source || ""),
         source: detail.source || "",
         pageUid: cover?.pageUid || "",
+        pageTitle: cover?.pageTitle || cover?.title || "",
       });
       reconcileRightPanes("read");
       // The board area just narrowed. Keep the PDF's card in view beside its reader.
@@ -12516,7 +12535,7 @@ function buildBoardView(onFail, {
     if (disposed || item?.kind !== "pdf") return;
     closeHighlightDialog();
     let pageUid = null;
-    try { pageUid = host?.pdfCover?.(pdfSourceOf(item))?.pageUid || null; } catch { pageUid = null; }
+    try { pageUid = host?.pdfCover?.(pdfSourceOf(item), { fresh: true })?.pageUid || null; } catch { pageUid = null; }
     let tree = [];
     try {
       const pulled = pageUid ? host?.pdfHighlightTree?.(pageUid) : [];

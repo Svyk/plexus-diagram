@@ -2756,12 +2756,12 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     coverAsks.urls.add(url);
     return coverAsks.urls.size >= COVER_INDEX_URLS || Boolean(coverIndex && now - coverIndex.at < coverIndex.ttl);
   };
-  const readPdfCover = (url) => {
-    if (useCoverIndex(url)) {
+  const readPdfCover = (url, { fresh = false } = {}) => {
+    if (!fresh && useCoverIndex(url)) {
       const index = coverIndexNow();
       const page = pdfPagePlan(url, index.pages.get(url) || []);
-      if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null };
-      return { ...coverModel({ title: page.title, url, count: index.counts.get(page.uid) || 0 }), pageUid: page.uid };
+      if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null, pageTitle: "" };
+      return { ...coverModel({ title: page.title, url, count: index.counts.get(page.uid) || 0 }), pageUid: page.uid, pageTitle: page.title || "" };
     }
     const pages = [];
     for (const row of queryRows(host, PDF_PAGE_QUERY, url)) {
@@ -2772,13 +2772,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       pages.push({ uid, title: typeof title === "string" ? title : "", url });
     }
     const page = pdfPagePlan(url, pages);
-    if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null };
+    if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null, pageTitle: "" };
     let count = 0;
     for (const row of queryRows(host, PDF_PAGE_BLOCKS_QUERY, page.uid)) {
       const cells = Array.isArray(row) ? row : [row];
       if (cells.some(hasPdfHighlight)) count++;
     }
-    return { ...coverModel({ title: page.title, url, count }), pageUid: page.uid };
+    if (coverIndex && Date.now() - coverIndex.at < coverIndex.ttl) {
+      coverIndex.pages.set(url, pages);
+      coverIndex.counts.set(page.uid, count);
+    }
+    return { ...coverModel({ title: page.title, url, count }), pageUid: page.uid, pageTitle: page.title || "" };
   };
   const gname = graph ?? graphName();
 
@@ -4500,18 +4504,21 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     invalidateCoverIndex() { dropCoverIndex(); },
 
     // Read-only cover. :pdf/url is a page attribute. Highlight blocks sit anywhere on that page.
-    pdfCover(string) {
+    pdfCover(string, opts = null) {
       const url = pdfMacroUrl(string);
       if (!url) return { ...coverModel({ count: 0 }), pageUid: null };
+      const fresh = Boolean(opts?.fresh);
       // A card paint asks twice and the picker once more; one turn shares one read, the next turn reads again.
-      if (!coverMemo) {
-        coverMemo = new Map();
-        queueMicrotask(() => { coverMemo = null; });
+      if (!fresh) {
+        if (!coverMemo) {
+          coverMemo = new Map();
+          queueMicrotask(() => { coverMemo = null; });
+        }
+        const memo = coverMemo.get(url);
+        if (memo) return { ...memo };
       }
-      const memo = coverMemo.get(url);
-      if (memo) return { ...memo };
-      const cover = readPdfCover(url);
-      coverMemo?.set(url, cover);
+      const cover = readPdfCover(url, { fresh });
+      if (coverMemo) coverMemo.set(url, cover);
       return { ...cover };
     },
 

@@ -331,7 +331,9 @@ export function createReadDrawer({
     const string = typeof row.string === "string" ? row.string : "";
     if (string.includes("![") && typeof host?.renderString === "function") {
       const media = el("div", "pxd-read-drawer__media", node);
-      try { host.renderString(media, string); } catch { media.textContent = row.snippet || ""; }
+      try { host.renderString(media, string); } catch { media.textContent = row.snippet || "Area highlight"; }
+    } else if (row.image === true || row.imageUrl) {
+      el("div", "pxd-read-drawer__snip", node).textContent = String(row.snippet || "Area highlight");
     } else if (row.snippet) {
       el("div", "pxd-read-drawer__snip", node).textContent = String(row.snippet);
     }

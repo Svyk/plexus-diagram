@@ -5692,10 +5692,11 @@ function buildBoardView(onFail, {
     if (!size.width || !size.height) measure();
     const box = viewSize();
     const insets = fitInsets(placedRect);
+    const left = Math.max(0, Math.min(box.width - 1, insets.left || 0));
     const top = Math.max(0, Math.min(box.height - 1, insets.top || 0));
-    const right = Math.max(0, Math.min(box.width - 1, insets.right || 0));
-    const visBox = { width: Math.max(1, box.width - right), height: Math.max(1, box.height - top) };
-    const visVp = { x: vp.x, y: vp.y - top, zoom: vp.zoom };
+    const right = Math.max(0, Math.min(box.width - 1 - left, insets.right || 0));
+    const visBox = { width: Math.max(1, box.width - left - right), height: Math.max(1, box.height - top) };
+    const visVp = { x: vp.x - left, y: vp.y - top, zoom: vp.zoom };
     const pad = 24;
     const availW = Math.max(1, (visBox.width - 2 * pad) / vp.zoom);
     const availH = Math.max(1, (visBox.height - 2 * pad) / vp.zoom);
@@ -5703,7 +5704,7 @@ function buildBoardView(onFail, {
       ? placedRect
       : { x: placedRect.x, y: placedRect.y, w: Math.min(placedRect.w, availW), h: Math.min(placedRect.h, availH) };
     const next = panToShow(visVp, visBox, targetRect, { pad });
-    if (next.moved) moveViewport({ x: next.x, y: next.y + top, zoom: vp.zoom });
+    if (next.moved) moveViewport({ x: next.x + left, y: next.y + top, zoom: vp.zoom });
   };
   const isOnBoard = (string) => {
     const b = board();

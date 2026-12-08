@@ -266,18 +266,55 @@ test("T1 themes and motion: light and dark (bp3-dark) tokens, 120-180ms motion, 
   // Read pane never stretches or clips the left toolbar flyout.
   assert.match(readCss, /pxd-root--dock-left\.pxd-root--read/);
 
-  // DOM dark/light class check.
-  const f = setup();
-  try {
-    f.stub.document.body.classList.add("bp3-dark");
-    f.root.classList.add("pxd-root--dark");
-    assert.ok(has(f.root, "pxd-root--dark") && has(f.root, "pxd-root--dock-left"));
-    f.stub.document.body.classList.remove("bp3-dark");
-    f.root.classList.remove("pxd-root--dark");
-    assert.ok(!has(f.root, "pxd-root--dark") && has(f.root, "pxd-root--dock-left"));
-  } finally {
-    f.chrome.dispose();
-    f.restore();
+  // Real dark/light assertions:
+  // 1. Every var(--pxd-...) used by left-bar/flyout/more-menu rules in chrome.css is defined in light tokens,
+  //    dark (.bp3-dark .pxd-root) overrides the dock surface/border/pill/dot/text tokens, and no hard-coded colors appear.
+  const chromeRules = parseCssRules(chromeCss).filter((r) => r.selector.includes("pxd-root--dock-left") || r.selector.includes("pxd-dock__more-menu") || r.selector.includes("pxd-dock__options--flyout"));
+  assert.ok(chromeRules.length >= 6, "left-bar/flyout/more-menu rules present");
+  const usedTokens = new Set();
+  for (const r of chromeRules) {
+    for (const val of Object.values(r.decls)) {
+      assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(/i.test(val), `hard-coded color in ${r.selector}: ${val}`);
+      for (const m of val.matchAll(/var\((--pxd-[\w-]+)/g)) usedTokens.add(m[1]);
+    }
+  }
+  const extRules = parseCssRules(extCss);
+  const lightTokens = extRules.find((r) => r.selector === ".pxd-root" && "--pxd-dock-pill-bg" in r.decls)?.decls || {};
+  const darkTokens = extRules.find((r) => r.selector === ".bp3-dark .pxd-root" && "--pxd-dock-pill-border" in r.decls)?.decls || {};
+  const darkSurface = extRules.find((r) => r.selector === ".bp3-dark .pxd-root" && "--pxd-chrome-bg" in r.decls)?.decls || {};
+  for (const tok of usedTokens) {
+    if (tok === "--pxd-opt-x" || tok === "--pxd-opt-y" || tok === "--pxd-dock-btn") continue;
+    assert.ok(tok in lightTokens, `token ${tok} must be defined in light .pxd-root`);
+  }
+  for (const tok of ["--pxd-dock-pill-bg", "--pxd-dock-pill-border", "--pxd-dock-dot", "--pxd-dock-border"]) {
+    assert.ok(tok in darkTokens, `dark token ${tok} must be defined under .bp3-dark .pxd-root`);
+    assert.notEqual(darkTokens[tok], lightTokens[tok], `dark token ${tok} must differ from light value`);
+  }
+  assert.ok("--pxd-chrome-bg" in darkSurface, "dark surface token defined under .bp3-dark .pxd-root");
+
+  // 2. Live board-view auto-detects .bp3-dark on document.body (no manual pxd-root--dark toggling).
+  for (const darkOn of [false, true]) {
+    const stub = createDomStub({ width: 900, height: 600 });
+    const restore = stub.install();
+    if (darkOn) stub.document.body.classList.add("bp3-dark");
+    const fake = createFakeRoam();
+    const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+    fake.seedBoard({ uid: `theme${darkOn ? "D" : "L"}1`, string: "{{[[diagram]]}} Theme", children: [] });
+    const session = acquireSession(`theme${darkOn ? "D" : "L"}1`, { host, linkDelay: 0 });
+    const mountEl = stub.document.createElement("div");
+    mountEl.className = "pxd-mount";
+    stub.document.body.append(mountEl);
+    const view = mountBoardView({ host, session, mountEl, version: "3.54.1" });
+    try {
+      stub.flushFrames();
+      assert.equal(has(view.root, "pxd-root--dark"), darkOn, `bp3-dark=${darkOn} drives pxd-root--dark automatically`);
+      assert.ok(has(view.root, "pxd-root--dock-left"), "left dock class stays set in both themes");
+    } finally {
+      view.dispose();
+      session.release();
+      resetSessions();
+      restore();
+    }
   }
 });
 
@@ -832,4 +869,48 @@ test("T-fix 10: placeOptionsFlyout returns relLeft and chrome writes --pxd-opt-x
     { tag: "div", classes: ["pxd-dock__options", "pxd-dock__options--flyout"], attrs: {} },
   ];
   assert.match(resolveProp(rules, flyoutChain, "left") || "", /--pxd-opt-x/, "flyout CSS reads --pxd-opt-x");
+});
+
+test("T-fix 7: addBeside / panToShow respects insets.left so new cards never land under the left toolbar", (t) => {
+  const stub = createDomStub({ width: 900, height: 600 });
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  fake.storage.setItem("plexus-diagram:vp:g:panL00001", JSON.stringify({ x: 0, y: 0, zoom: 1 }));
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  fake.seedBoard({
+    uid: "panL00001",
+    string: "{{[[diagram]]}} PanLeft",
+    children: [
+      { uid: "cardL0001", string: "Seed", props: { plexus: { v: 2, x: -210, y: 120, w: 200, h: 120 } } },
+    ],
+  });
+  const session = acquireSession("panL00001", { host, linkDelay: 0 });
+  const mountEl = stub.document.createElement("div");
+  mountEl.className = "pxd-mount";
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, version: "3.54.1" });
+  t.after(() => {
+    view.dispose();
+    session.release();
+    resetSessions();
+    restore();
+  });
+  stub.flushFrames();
+  view.root._rect = R(0, 0, 900, 600);
+  const dockBar = view.root.querySelector(".pxd-dock__bar");
+  dockBar._rect = R(8, 80, 52, 480);
+  const tb = view.root.querySelector(".pxd-toolbar");
+  tb._rect = R(8, 8, 892, 42);
+  assert.ok(Math.abs(view.cameraRect().x) < 0.01, "camera starts at x=0");
+
+  // Select cardL0001 (-210..-10). addBeside places the new card at x = -10 + 40 = 30, which is UNDER the 52px left bar.
+  view.controller.select(["cardL0001"]);
+  view.addBeside("((newcard01))");
+  stub.flushFrames();
+  const cam = view.cameraRect();
+  const screenLeftOfNewCard = (30 - cam.x) * view.state().zoom;
+  assert.ok(
+    screenLeftOfNewCard >= 52 + 24 - 1,
+    `new card screen left (${screenLeftOfNewCard}) must clear the 52px left toolbar plus 24px pad`,
+  );
 });

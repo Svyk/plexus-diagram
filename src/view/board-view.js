@@ -10383,7 +10383,7 @@ function buildBoardView(onFail, {
       ctl.select([uid]);
       itemsR.ensureShell?.(uid);
       // Editing at map zoom is unreadable: bring the card to a working zoom first.
-      if (tier !== "detail") { fitSelection([uid]); applyLod(); }
+      if (tier !== "detail") { fitSelection([uid]); applyLod(); scheduleContent(); }
       // v3.49: an existing note or block card (double-click, Enter) has no textarea for ~100 ms while Roam mounts the
       // editor; keys typed then went to board shortcuts (h, r, t, n). Keep them for the textarea, as for a new card.
       const armedHere = !typeAhead.isArmed() && armsOnEdit(uid);

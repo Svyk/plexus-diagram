@@ -985,7 +985,14 @@ export function createItemRenderer({
   // R4: a body that ends in a source chip carries SOURCE_BODY (source-chip.css). A :has() there put every image in
   // the style invalidation set of each :has() anchor above the board. Every path that empties a body drops it.
   const SOURCE_BODY = "pxd-item__body--source";
+  const dropFreezeWait = (rec) => {
+    const w = rec?.freezeWait;
+    if (!w) return;
+    rec.freezeWait = null;
+    try { w(); } catch { /* already off */ }
+  };
   const clearBody = (rec) => {
+    dropFreezeWait(rec);
     if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
@@ -1661,6 +1668,7 @@ export function createItemRenderer({
     try { w.off?.(); } catch { /* already off */ }
   };
   const unmountRoots = (rec) => {
+    dropFreezeWait(rec);
     try { rec.regionNode?.pxdUnmount?.(); } catch { /* already revoked */ }
     rec.regionNode = null;
     try { rec.drawingNode?.pxdUnmount?.(); } catch { /* already revoked */ }
@@ -3138,15 +3146,25 @@ export function createItemRenderer({
           if (rect) position(rec, rect);
           const key = contentKeyFor(item, rec.stickyLive);
           if (rec.contentKey !== null && rec.contentKey !== key && editing?.uid !== uid) {
-            // content changed under a mounted shell → remount on the next content pass
-            dropRowOffs(rec);
-            unmountRoots(rec);
-            clearBody(rec);
-            rec.contentKey = null;
-            mounted.delete(uid);
-            contentSched?.drop(uid);
-            rec.titleRendered = false;
-            if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
+            if (quieted) {
+              // R5 E1: while another card is being edited (quieted), scheduleContent is held; keep the visible
+              // DOM in place and let quiet(false) cleanly remount on exit instead of blanking the card to bare.
+              if (rec.type === "card" && !rec.frozen?.length) rec.frozen = directChildren(rec.body);
+              rec.contentKey = null;
+              mounted.delete(uid);
+              contentSched?.drop(uid);
+              rec.titleRendered = false;
+            } else {
+              // content changed under a mounted shell → remount on the next content pass
+              dropRowOffs(rec);
+              unmountRoots(rec);
+              clearBody(rec);
+              rec.contentKey = null;
+              mounted.delete(uid);
+              contentSched?.drop(uid);
+              rec.titleRendered = false;
+              if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
+            }
           }
           if (badgesOn()) renderBadges(rec);
         }
@@ -6482,7 +6500,45 @@ export function createItemRenderer({
         } catch { /* contents refresh with the next board pull */ }
       }
     } finally {
-      if (frozenKeep) dropFrozenFrame(rec.body, rec.freezeBefore);
+      if (frozenKeep && rec.freezeBefore?.length) {
+        const before = rec.freezeBefore;
+        const waiting = (rec.roots || []).filter(renderedRoot).filter((r) => !rootHasContent(r));
+        if (!waiting.length) {
+          dropFrozenFrame(rec.body, before);
+        } else {
+          // R5 E1: async Reagent/React mounts (tables, images) leave .pxd-rs__live empty until the next tick;
+          // keep the frozen frame visible until the new live root populates so the neighbour never flashes blank.
+          const MO = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
+          const mos = [];
+          let cancelTimer = null;
+          const finish = () => {
+            rec.freezeWait = null;
+            for (const mo of mos) { try { mo.disconnect(); } catch { /* already off */ } }
+            mos.length = 0;
+            try { cancelTimer?.(); } catch { /* already ran */ }
+            cancelTimer = null;
+            dropFrozenFrame(rec.body, before);
+          };
+          const check = () => {
+            if (disposed || waiting.every(rootHasContent)) finish();
+          };
+          if (typeof MO === "function") {
+            for (const root of waiting) {
+              const live = liveRootOf(root);
+              if (!live) continue;
+              const mo = new MO(check);
+              try { mo.observe(live, { childList: true, subtree: true }); mos.push(mo); } catch { /* stub */ }
+            }
+          }
+          cancelTimer = later(finish, 250);
+          rec.freezeWait = () => {
+            for (const mo of mos) { try { mo.disconnect(); } catch { /* already off */ } }
+            mos.length = 0;
+            try { cancelTimer?.(); } catch { /* already ran */ }
+            cancelTimer = null;
+          };
+        }
+      }
       rec.freezeKeep = false;
       rec.freezeBefore = null;
     }
@@ -6756,16 +6812,34 @@ export function createItemRenderer({
     };
     walk(node);
   };
-  const renderedRoot = (node) => {
-    if (!node || node.nodeType !== 1) return false;
-    if (node.classList?.contains("pxd-embed-live") || node.classList?.contains("pxd-rs__live") || node.classList?.contains("pxd-item__editor--sticky")) return true;
-    return Boolean(node.querySelector?.(".pxd-rs__live, .pxd-embed-live, .pxd-item__editor--sticky"));
+  const liveRootOf = (node) => {
+    if (!node || node.nodeType !== 1) return null;
+    if (node.classList?.contains("pxd-embed-live") || node.classList?.contains("pxd-rs__live") || node.classList?.contains("pxd-item__editor--sticky")) return node;
+    return node.querySelector?.(".pxd-rs__live, .pxd-embed-live, .pxd-item__editor--sticky") || null;
+  };
+  const renderedRoot = (node) => Boolean(liveRootOf(node));
+  const rootHasContent = (node) => {
+    const live = liveRootOf(node);
+    if (!live) return false;
+    if ((live.childNodes?.length || live.children?.length || 0) > 0) return true;
+    return String(live.textContent || "").trim().length > 0;
+  };
+  // R5 E1: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded yet,
+  // or whose subtree carries a <canvas>/<iframe>/<video>/<object> (cloneNode blanks canvas bitmaps and reloads iframes).
+  const canFreezeRoot = (node) => {
+    if (!rootHasContent(node)) return false;
+    if (node.querySelector?.("canvas, iframe, video, object")) return false;
+    for (const img of node.querySelectorAll?.("img") || []) {
+      if (img.complete === false || (img.complete === true && Number(img.naturalWidth) === 0)) return false;
+    }
+    return true;
   };
   // One public cloneNode per live root. Child copies stay inside that call, so a stepped clock counts roots.
   const holdQuiet = (rec, uid) => {
     if (!rec || editing?.uid === uid) return;
     const roots = (rec.roots || []).filter(renderedRoot);
     if (!roots.length) return;
+    if (!roots.every(canFreezeRoot)) return;
     const clones = [];
     for (const root of roots) {
       const parent = root.parentElement;
@@ -6994,7 +7068,9 @@ export function createItemRenderer({
     contentSched?.hold(false);
     // lastContent.zoom is the last content pass. setZoom during the edit is the live camera,
     // and a replay of the old pass would drop the note editor's counter-scale.
-    if (lastContent) fillContent({ ...lastContent, zoom: zoomCache });
+    // R5 E1: pass the live `lod` and `dirty: null` so a stale map-tier or single-card dirty pass cannot drop
+    // frozen table/image neighbours from `wanted` on edit exit.
+    if (lastContent) fillContent({ ...lastContent, tier: lod, zoom: zoomCache, dirty: null });
   };
   // Held for the whole edit. quiet(false) from the 700 ms outside-typing timer cannot release it.
   // Exit mounts the quieted bodies before it returns. The idle pump would leave them blank for a turn.
@@ -9419,6 +9495,14 @@ export function createItemRenderer({
       for (const uid of uids || []) {
         const rec = shells.get(uid);
         if (!rec || editing?.uid === uid) continue;
+        if (quieted) {
+          if (rec.type === "card" && !rec.frozen?.length) rec.frozen = directChildren(rec.body);
+          rec.contentKey = null;
+          mounted.delete(uid);
+          contentSched?.drop(uid);
+          rec.titleRendered = false;
+          continue;
+        }
         dropRowOffs(rec);
         unmountRoots(rec);
         clearBody(rec);
@@ -9429,7 +9513,7 @@ export function createItemRenderer({
         if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
         onPageLayout?.(uid);
       }
-      if (uids?.length && lastContent) fillContent(lastContent);
+      if (uids?.length && lastContent && !quieted) fillContent(lastContent);
     },
     openPdf,
     readInline,

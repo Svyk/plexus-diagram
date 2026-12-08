@@ -9,6 +9,7 @@ import { readPaneKey } from "../src/model/pdf.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
+import { createTooltip } from "../src/view/tooltip.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 
@@ -69,6 +70,7 @@ function mountBoard({
     session,
     host,
     fullscreen,
+    version: "3.55.0",
     onToggleFullscreen: () => { fs = !fs; },
     settings: { get: (k) => settings[k] },
   });
@@ -356,6 +358,49 @@ test("L3B-4: Escape closes the Tag lens first and keeps fullscreen; a second Esc
   assert.equal(lensPop.style.display, "none", "Tag lens closes on Escape with no selection");
   assert.equal(f.isFullscreen(), true, "fullscreen is kept when Escape closes Tag lens with no selection");
 });
+
+test("L3B-5: rail version badge fits full version inside 40px rail and exposes version in tooltip / native title fallback (light & dark)", (t) => {
+  const railCss = readFileSync(new URL("../src/css/rail.css", import.meta.url), "utf8");
+  const badgeRules = [...railCss.matchAll(/\.pxd-root \.pxd-rail \.pxd-rail__badge\s*\{([^}]*)\}/g)];
+  const badgeRule = badgeRules.at(-1);
+  assert.ok(badgeRule, "dedicated .pxd-rail__badge sizing rule exists in rail.css");
+  const fontSize = Number(/font-size:\s*(\d+(?:\.\d+)?)px/.exec(badgeRule[1])?.[1]);
+  assert.ok(Number.isFinite(fontSize) && fontSize <= 8, `rail badge font-size (${fontSize}px) must be <= 8px to fit v3.55.0`);
+
+  for (const dark of [false, true]) {
+    const f = mountBoard({ width: 1200, height: 600, fullscreen: false, controlsPosition: "rail", tooltipDelay: "instant" });
+    t.after(f.cleanup);
+    if (dark) {
+      f.stub.document.body.classList.add("bp3-dark");
+      f.root.classList.add("pxd-root--dark");
+    }
+    const badge = q(f.root, ".pxd-rail__badge");
+    assert.ok(badge, "rail version badge exists");
+    assert.equal(badge.getAttribute("data-tip-extra"), badge.textContent, "tooltip extra carries full version");
+    badge.matches = () => true;
+    f.stub.dispatch(badge, "pointerover", { buttons: 0 });
+    const tip = q(f.root, ".pxd-tooltip");
+    assert.equal(tip.style.display, "", `tooltip shows on hover (${dark ? "dark" : "light"})`);
+    assert.equal(tip.querySelector(".pxd-tooltip__extra")?.textContent, badge.textContent, "tooltip displays full version");
+  }
+
+  // With tooltips off, hovering falls back to native title including the full version
+  const stub = createDomStub({ width: 1200, height: 600 });
+  const restore = stub.install();
+  t.after(restore);
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  createChrome({ doc: stub.document, root, version: "3.55.0", settings: { get: () => undefined }, timers: { later: () => () => {}, frame: () => () => {} }, on: {} });
+  const tipMod = createTooltip({ doc: stub.document, root, setting: (k) => (k === "tooltips" ? false : undefined) });
+  t.after(() => tipMod.dispose());
+  const badgeOff = q(root, ".pxd-rail__badge");
+  assert.equal(badgeOff.textContent, "v3.55.0");
+  assert.equal(badgeOff.getAttribute("data-tip-extra"), "v3.55.0");
+  stub.dispatch(badgeOff, "pointerover", { buttons: 0 });
+  assert.ok(badgeOff.title.includes("v3.55.0"), `native title fallback includes full version (got: ${badgeOff.title})`);
+});
+
 
 
 

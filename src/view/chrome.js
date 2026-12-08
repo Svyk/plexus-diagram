@@ -684,6 +684,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     listen(logEl, "pointerdown", (event) => event.stopPropagation());
   };
   const badge = button(toolbar, "pxd-badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  if (version) badge.setAttribute("data-tip-extra", `v${version}`);
   const sync = el("span", "pxd-sync", toolbar);
   tip(sync, "sync", "idle");
   sync.setAttribute("aria-label", "Synced");
@@ -711,6 +712,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const railExtra = el("div", "pxd-rail__extra", railEl);
   const railZoom = button(railExtra, "pxd-rail__zoom", "100%", "Zoom to 100% (Shift 0)", () => on.zoomReset?.());
   const railBadge = button(railExtra, "pxd-badge pxd-rail__badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  if (version) railBadge.setAttribute("data-tip-extra", `v${version}`);
   // Overflow priority on short boards: hide railExtra first, then move lower-priority buttons (edit -> outline -> png -> minimap) into More.
   const railItems = [
     { id: "zoom-in", btn: railZoomIn, icon: "plus", label: "Zoom in", fn: () => on.zoomIn?.(), overflow: false },

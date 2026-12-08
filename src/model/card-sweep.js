@@ -215,9 +215,13 @@ export function createCardSweep({
     sliceBlocks += read;
     if (stepRes?.done) {
       const res = typeof activeJob.job.result === "function" ? activeJob.job.result() : null;
-      editSeen.set(activeJob.uid, activeJob.stamp);
-      if (res && res.uid) onBoardCards(activeJob.uid, res, next);
-      else onBoardGone(activeJob.uid);
+      if (res && res.uid) {
+        editSeen.set(activeJob.uid, activeJob.stamp);
+        onBoardCards(activeJob.uid, res, next);
+      } else {
+        editSeen.set(activeJob.uid, null);
+        onBoardGone(activeJob.uid);
+      }
       sweep.activeJob = null;
       if (sweep.i >= due.length) return finish();
       maybeScanChips();

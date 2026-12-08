@@ -4758,16 +4758,21 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         .map(({ c }) => c);
       const pullManyBatch = (pattern, entities) => {
         if (!entities.length) return [];
+        let res = null;
         if (typeof data.pull_many === "function") {
-          const res = data.pull_many(pattern, entities);
-          if (Array.isArray(res)) return res;
+          try { res = data.pull_many(pattern, entities); } catch { res = null; }
         }
-        return entities.map((entity) => rawPull(pattern, entity));
+        const rows = pullRows(res);
+        if (rows && rows.length === entities.length) return rows;
+        return entities.map((entity) => {
+          try { return rawPull(pattern, entity); } catch { return null; }
+        });
       };
       let phase = "root";
       let boardTitle = "";
       let result = null;
       let blocksRead = 0;
+      let sawNull = false;
       const childrenOf = new Map();
       const infoOf = new Map();
       const localPageUids = new Map();
@@ -4820,6 +4825,29 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         result = { uid, title: boardTitle, cards };
       };
 
+      const finishJob = (read) => {
+        let totalRead = read;
+        if (sawNull) {
+          totalRead += 1;
+          blocksRead += 1;
+          let alive = true;
+          try {
+            const check = rawPull("[:block/uid]", eidKey(uid));
+            alive = Boolean(check && typeof check[":block/uid"] === "string" && check[":block/uid"]);
+          } catch {
+            alive = true;
+          }
+          if (!alive) {
+            result = null;
+            phase = "done";
+            return { done: true, read: totalRead };
+          }
+        }
+        buildResult();
+        phase = "done";
+        return { done: true, read: totalRead };
+      };
+
       const step = () => {
         if (phase === "done") return { done: true, read: 0 };
         if (phase === "root") {
@@ -4844,9 +4872,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             phase = "items";
             return { done: false, read: 1 };
           }
-          buildResult();
-          phase = "done";
-          return { done: true, read: 1 };
+          return finishJob(1);
         }
         if (phase === "items") {
           const part = itemQueue.splice(0, limit);
@@ -4857,7 +4883,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
               const entry = part[idx];
               const child = rows[idx];
               const cuid = child?.[":block/uid"];
-              if (typeof cuid !== "string" || !cuid) continue;
+              if (typeof cuid !== "string" || !cuid) { sawNull = true; continue; }
               const cplexus = readPlexus(child[":block/props"]);
               if (entry.depth === 0) {
                 const marker = cplexus?.type;
@@ -4910,9 +4936,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             if (sectionQueue.length) { phase = "sections"; return { done: false, read: part.length }; }
             const nextPg = nextPagePhase();
             if (nextPg) { phase = nextPg; return { done: false, read: part.length }; }
-            buildResult();
-            phase = "done";
-            return { done: true, read: part.length };
+            return finishJob(part.length);
           }
         }
         if (phase === "sections") {
@@ -4923,7 +4947,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             for (let idx = 0; idx < part.length; idx += 1) {
               const entry = part[idx];
               const node = rows[idx];
-              const kids = sortKids(node?.[":block/children"]);
+              if (!node || typeof node[":block/uid"] !== "string" || !node[":block/uid"]) { sawNull = true; continue; }
+              const kids = sortKids(node[":block/children"]);
               const kidUids = [];
               for (const k of kids) {
                 const kid = k?.[":block/uid"];
@@ -4937,9 +4962,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             if (sectionQueue.length) return { done: false, read: part.length };
             const nextPg = nextPagePhase();
             if (nextPg) { phase = nextPg; return { done: false, read: part.length }; }
-            buildResult();
-            phase = "done";
-            return { done: true, read: part.length };
+            return finishJob(part.length);
           }
         }
         if (phase === "pages-pdf") {
@@ -4963,9 +4986,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             pruneUidQueue();
             if (pageUidQueue.length) { phase = "pages-uid"; return { done: false, read: part.length }; }
           }
-          buildResult();
-          phase = "done";
-          return { done: true, read: part.length };
+          return finishJob(part.length);
         }
         if (phase === "pages-uid") {
           const part = pageUidQueue.splice(0, limit);
@@ -4982,13 +5003,9 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             }
             if (pageUidQueue.length) return { done: false, read: part.length };
           }
-          buildResult();
-          phase = "done";
-          return { done: true, read: part.length };
+          return finishJob(part.length);
         }
-        buildResult();
-        phase = "done";
-        return { done: true, read: 0 };
+        return finishJob(0);
       };
       return { step, result: () => result, blocksRead: () => blocksRead };
     },

@@ -1,5 +1,7 @@
 // Pure breadcrumb model (Round 5 N2): host page / daily note detection, unnamed board context placeholders,
 // and middle-collapsing layout that always preserves the host page and the current board.
+import { isDiagramString } from "../discovery.js";
+import { isContainerString } from "./regions.js";
 import {
   BOARD_TONES,
   PALETTE,
@@ -8,8 +10,13 @@ import {
   firstLine,
   hexColor,
   isUntitledBoard,
+  parseBoardTitle,
   plainText,
+  readPlexus,
 } from "./schema.js";
+
+const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+const CONTAINER_NAMES = new Set(["connections", "snapshots", "regions", "trails", "picture"]);
 
 const DAILY_UID_RE = /^(\d{2})-(\d{2})-(\d{4})$/;
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -99,7 +106,8 @@ function cleanCandidate(raw) {
 
 // Quiet contextual placeholder for an unnamed board ({{[[diagram]]}} or "Untitled board"):
 // 1) first section title, 2) first card title, 3) daily "Board · Dec 7", 4) "Untitled board".
-export function unnamedBoardPlaceholder({ board = null, hostPage = null } = {}) {
+// Accepts a live board model, a raw Roam block (with :block/children), or an Atlas preview mini.
+export function unnamedBoardPlaceholder({ board = null, rawBlock = null, mini = null, hostPage = null } = {}) {
   if (board?.items instanceof Map && Array.isArray(board.order)) {
     for (const uid of board.order) {
       const it = board.items.get(uid);
@@ -115,8 +123,74 @@ export function unnamedBoardPlaceholder({ board = null, hostPage = null } = {}) 
       if (cand) return cand;
     }
   }
+  const rawKids = Array.isArray(rawBlock?.[":block/children"] ?? rawBlock?.children)
+    ? (rawBlock[":block/children"] ?? rawBlock.children)
+    : null;
+  if (rawKids && rawKids.length) {
+    const ordered = rawKids
+      .map((c, i) => ({ c, i }))
+      .sort((a, b) => (a.c?.[":block/order"] ?? a.c?.order ?? a.i) - (b.c?.[":block/order"] ?? b.c?.order ?? b.i) || a.i - b.i)
+      .map(({ c }) => c);
+    const items = [];
+    for (const c of ordered) {
+      if (!c || typeof c !== "object") continue;
+      const str = String(c[":block/string"] ?? c.string ?? "");
+      const px = readPlexus(c[":block/props"] ?? c.props);
+      if (px?.type && CONTAINER_TYPES.has(px.type)) continue;
+      const low = str.trim().toLowerCase();
+      if (CONTAINER_NAMES.has(low) || isContainerString(str)) continue;
+      items.push({ str, px });
+    }
+    for (const { str, px } of items) {
+      if (px?.type !== "section") continue;
+      const cand = cleanCandidate(str);
+      if (cand) return cand;
+    }
+    for (const { str, px } of items) {
+      if (px?.type === "section") continue;
+      if (isDiagramString(str)) {
+        const own = parseBoardTitle(str);
+        if (!own || isUntitledBoard(own)) continue;
+        const cand = cleanCandidate(own);
+        if (cand) return cand;
+        continue;
+      }
+      const cand = cleanCandidate(str);
+      if (cand) return cand;
+    }
+  }
+  if (Array.isArray(mini?.rects) && mini.rects.length) {
+    for (const r of mini.rects) {
+      if (r?.type !== "section") continue;
+      const cand = cleanCandidate(r.title);
+      if (cand) return cand;
+    }
+    for (const r of mini.rects) {
+      if (!r || r.type === "section") continue;
+      const cand = cleanCandidate(r.title);
+      if (cand) return cand;
+    }
+  }
   if (hostPage?.daily && hostPage?.shortDate) return `Board · ${hostPage.shortDate}`;
   return UNTITLED_BOARD;
+}
+
+// Single board-crumb naming function shared by the current crumb and every ancestor crumb.
+export function crumbBoardName({ title = "", rawTitle = "", placeholderTitle = "", board = null, rawBlock = null, mini = null, hostPage = null } = {}) {
+  const rawBoardTitle = board ? String(board.title ?? "") : String(rawTitle || title || "");
+  const unnamed = board ? isUntitledBoard(board.title) : isUntitledBoard(rawTitle || title);
+  if (!unnamed) {
+    const shown = (!looksLikeUid(title) && String(title || "").trim())
+      || (!looksLikeUid(rawBoardTitle) && String(rawBoardTitle || "").trim())
+      || UNTITLED_BOARD;
+    return { title: shown, rawTitle: String(rawBoardTitle || shown).trim(), placeholder: false };
+  }
+  const derived = unnamedBoardPlaceholder({ board, rawBlock, mini, hostPage });
+  const precomputed = !looksLikeUid(placeholderTitle) && !isUntitledBoard(placeholderTitle) ? String(placeholderTitle || "").trim() : "";
+  const resolved = (board || rawBlock || mini)
+    ? (derived !== UNTITLED_BOARD ? derived : (precomputed || derived))
+    : (precomputed || derived);
+  return { title: resolved, rawTitle: "", placeholder: true };
 }
 
 export function crumbColorVar(color) {
@@ -151,24 +225,26 @@ export function buildCrumbModel({ hostPage = null, crumbs = [], board = null, ma
   for (let i = 0; i < list.length; i += 1) {
     const c = list[i] || {};
     const isCurrent = i === lastBoardIdx;
-    const rawBoardTitle = isCurrent && board ? String(board.title ?? "") : String(c.rawTitle ?? c.title ?? "");
-    const unnamed = isCurrent
-      ? (board ? isUntitledBoard(board.title) : isUntitledBoard(c.rawTitle ?? c.title))
-      : isUntitledBoard(c.title);
-    const title = isCurrent && unnamed
-      ? unnamedBoardPlaceholder({ board, hostPage })
-      : (!looksLikeUid(c.title) && String(c.title || "").trim()) || (unnamed ? unnamedBoardPlaceholder({ board: isCurrent ? board : null, hostPage }) : UNTITLED_BOARD);
+    const named = crumbBoardName({
+      title: c.title,
+      rawTitle: c.rawTitle,
+      placeholderTitle: c.placeholderTitle,
+      board: isCurrent ? board : (c.board || null),
+      rawBlock: c.rawBlock || null,
+      mini: c.mini || null,
+      hostPage,
+    });
     const color = isCurrent
       ? (board && "background" in board ? (board.background?.tone || null) : (c.color || null))
       : (c.color || null);
     segments.push({
       kind: "board",
       uid: String(c.uid || ""),
-      title,
-      rawTitle: unnamed ? "" : String(rawBoardTitle || title).trim(),
+      title: named.title,
+      rawTitle: named.rawTitle,
       host: false,
       current: isCurrent,
-      placeholder: Boolean(isCurrent && unnamed),
+      placeholder: Boolean(isCurrent && named.placeholder),
       color: crumbColorVar(color) ? color : null,
       boardIndex: i,
     });

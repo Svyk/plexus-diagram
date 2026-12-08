@@ -51,8 +51,8 @@ import { boardsFromRefs, PIN_BOARDS_QUERY, pinOpenFallback, pinOpenPlan, pinPdfU
 import { pdfMacroUrl } from "./model/pdf.js";
 import { mountPdfPin } from "./view/pdf-pin-view.js";
 import { boardPath } from "./model/board-path.js";
-import { hostPageFromPull } from "./model/crumbs.js";
-import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
+import { hostPageFromPull, unnamedBoardPlaceholder } from "./model/crumbs.js";
+import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
 import { parseTrailBlock, renderTrailStrip, trailStrip } from "./model/trails.js";
 import { eachRegionButton, openRegionCrop, openRegionView, regionUidForButton, resetCropUrls } from "./view/region-crop.js";
 import { chromeObstacles } from "./view/avoid.js";
@@ -141,12 +141,17 @@ const NEW_BOARD_STRING = "{{[[diagram]]:Untitled board}}";
 const AUTO_PATTERN = "[:block/props {(limit :block/children nil) [:block/props]}]";
 const CONVERT_LABEL = "Open as Plexus board";
 const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus: Restore native diagram gives it back.";
-const ANCESTORS_PATTERN = "[:block/uid :block/string :block/props {:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id {:block/parents [:db/id]}]}]";
+const ANCESTORS_PATTERN = "[:block/uid :block/string :block/props {:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id {:block/parents [:db/id]} {(limit :block/children 20) [:block/uid :block/string :block/order :block/props]}]}]";
 const boardTitle = (s, resolve) => boardLabel(s, resolve);
 const currentUid = (rec) => rec.crumbs[rec.crumbs.length - 1].uid;
 
 function crumbCopy(list) {
-  return (list || []).map((c) => (c.color ? { uid: c.uid, title: c.title, color: c.color } : { uid: c.uid, title: c.title }));
+  return (list || []).map((c) => ({
+    uid: c.uid,
+    title: c.title,
+    ...(c.color ? { color: c.color } : {}),
+    ...(c.placeholderTitle ? { placeholderTitle: c.placeholderTitle } : {}),
+  }));
 }
 
 // Warm-memory-only preview for ancestor crumb hover (zero Roam reads).
@@ -983,6 +988,29 @@ export async function installPlexusDiagram({
     }
     return false;
   }
+  function warmPlaceholderFor(uid, { hostPage = null, rawBlock = null } = {}) {
+    if (!uid) return "";
+    let liveBoard = null;
+    for (const rec of mounts.values()) {
+      if (rec?.session?.uid === uid && rec.session.board) { liveBoard = rec.session.board; break; }
+    }
+    if (!liveBoard) {
+      for (const pooled of alive.values()) {
+        if (pooled?.session?.uid === uid && pooled.session.board) { liveBoard = pooled.session.board; break; }
+      }
+    }
+    let cachedBlock = null;
+    try { cachedBlock = cardCache?.blockOf?.(uid) || null; } catch { cachedBlock = null; }
+    let mini = null;
+    try { mini = atlasShell?.index?.()?.get?.(uid)?.mini || null; } catch { mini = null; }
+    const derived = unnamedBoardPlaceholder({
+      board: liveBoard,
+      rawBlock: cachedBlock || rawBlock || null,
+      mini,
+      hostPage,
+    });
+    return derived && !isUntitledBoard(derived) ? derived : "";
+  }
   function pathFor(uid) {
     const cached = pathCache.get(uid);
     if (cached) return cached.slice();
@@ -998,6 +1026,12 @@ export async function installPlexusDiagram({
     const parents = res?.[":block/parents"];
     if (!res || res[":block/uid"] !== uid || parentsUnloaded(parents)) return [self];
     const path = boardPath(parents, self, (id) => host.blockString?.(id));
+    for (const c of path) {
+      if (!c.placeholderTitle && isUntitledBoard(c.title)) {
+        const ph = warmPlaceholderFor(c.uid, { hostPage: hp });
+        if (ph) c.placeholderTitle = ph;
+      }
+    }
     pathCache.set(uid, path);
     return path.slice();
   }
@@ -4251,10 +4285,20 @@ export async function installPlexusDiagram({
   function renamedBoard(uid, title) {
     if (!uid || typeof title !== "string") return;
     const crumbTitle = title || UNTITLED_BOARD;
+    const ph = isUntitledBoard(crumbTitle) ? warmPlaceholderFor(uid, { hostPage: hostPageFor(uid) }) : "";
     clearPathCache();
     const fix = (list) => {
       let hit = false;
-      for (const c of list || []) if (c?.uid === uid && c.title !== crumbTitle) { c.title = crumbTitle; hit = true; }
+      for (const c of list || []) {
+        if (c?.uid !== uid) continue;
+        const nextPh = isUntitledBoard(crumbTitle) ? ph : "";
+        if (c.title !== crumbTitle || (c.placeholderTitle || "") !== nextPh) {
+          c.title = crumbTitle;
+          if (nextPh) c.placeholderTitle = nextPh;
+          else delete c.placeholderTitle;
+          hit = true;
+        }
+      }
       return hit;
     };
     for (const rec of mounts.values()) {

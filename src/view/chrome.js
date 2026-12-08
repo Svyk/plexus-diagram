@@ -385,8 +385,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   });
   // N5 + N2: rename the board you are in from its crumb. Clicking the current name (or the pencil) turns it into an
   // inline field sized to the text (never tiny); keys go to a focus-scoped window capture handler so nothing reaches
-  // Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name on a named board is
-  // refused with one short shake and keeps focus (on an unnamed placeholder board, Enter on empty simply cancels).
+  // Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name on Enter is
+  // refused with one short shake and keeps focus (blur on empty cancels quietly).
   let crumbItems = [];
   let crumbHostPage = hostPage || null;
   let crumbBoard = board || null;
@@ -406,23 +406,18 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (!r) return;
     const next = String(r.field.value || "").replace(/\s+/g, " ").trim();
     if (commit && !next) {
-      if (r.placeholder) {
-        // Unnamed placeholder board: pressing Enter with nothing typed cancels quietly.
-        commit = false;
-      } else {
-        // Refused: one shake, the field keeps focus.
-        r.field.setAttribute("aria-invalid", "true");
-        if (!reducedMotion()) {
-          try {
-            r.field.animate?.([
-              { transform: "translateX(0)" }, { transform: "translateX(-4px)" }, { transform: "translateX(4px)" },
-              { transform: "translateX(-2px)" }, { transform: "translateX(0)" },
-            ], { duration: 180, easing: "ease-out" });
-          } catch { /* no animation API */ }
-        }
-        try { r.field.focus({ preventScroll: true }); } catch { r.field.focus?.(); }
-        return;
+      // Refused: one shake, the field keeps focus (3.54.0 N5 behaviour on both named and unnamed boards).
+      r.field.setAttribute("aria-invalid", "true");
+      if (!reducedMotion()) {
+        try {
+          r.field.animate?.([
+            { transform: "translateX(0)" }, { transform: "translateX(-4px)" }, { transform: "translateX(4px)" },
+            { transform: "translateX(-2px)" }, { transform: "translateX(0)" },
+          ], { duration: 180, easing: "ease-out" });
+        } catch { /* no animation API */ }
       }
+      try { r.field.focus({ preventScroll: true }); } catch { r.field.focus?.(); }
+      return;
     }
     renaming = null;
     doc.defaultView?.removeEventListener?.("keydown", r.onKey, true);
@@ -505,6 +500,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter") { event.preventDefault?.(); endCrumbRename(true); }
       else if (event.key === "Escape") { event.preventDefault?.(); endCrumbRename(false); }
+      else if (event.key === "Tab") { event.preventDefault?.(); }
     };
     const onInput = () => { field.removeAttribute("aria-invalid"); fieldWidth(field, minCh); };
     const onBlur = () => {

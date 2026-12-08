@@ -5,9 +5,13 @@ import test from "node:test";
 import { createAtlasShell, pushRecent } from "../src/atlas-shell.js";
 import { createHost } from "../src/host/roam.js";
 import { createAtlasIndex } from "../src/model/atlas-index.js";
+import { buildBoard } from "../src/model/board.js";
+import { boardPath } from "../src/model/board-path.js";
+import { buildCrumbModel, unnamedBoardPlaceholder } from "../src/model/crumbs.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { initializeSettings, readSettings } from "../src/settings.js";
 import { mountBoardView } from "../src/view/board-view.js";
+import { createChrome } from "../src/view/chrome.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 
@@ -284,4 +288,143 @@ test("L1B-3: warm chevron switcher open issues zero Roam queries across q, async
   stub.dispatch(swBtn, "click", {});
   assert.ok(shell.finder()?.isOpen(), "switcher opened on second warm click");
   assert.deepEqual(counts, { q: 0, aq: 0, bq: 0, pull: 0, pm: 0, topQ: 0, topPull: 0 }, "second warm open = 0 queries");
+});
+
+test("L1B-4: crumb rename shakes and keeps focus on empty Enter (named and unnamed), and traps Tab without leaving the field", (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  t.after(() => restore());
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  const renames = [];
+  const leaked = [];
+  stub.document.addEventListener("keydown", (e) => leaked.push(e.key));
+
+  const dailyHost = { uid: "12-07-2026", title: "December 7th, 2026", daily: true, shortDate: "Dec 7" };
+  const unnamedBoard = buildBoard({
+    ":block/uid": "dlyB1",
+    ":block/string": "{{[[diagram]]}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      { ":block/uid": "dlyC1", ":block/string": "Daily scratch card", ":block/order": 0, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 220, ":h": 100 } }, ":block/children": [] },
+    ],
+  });
+  const chrome = createChrome({
+    doc: stub.document,
+    root,
+    settings: {},
+    timers: { later: () => () => {}, frame: () => () => {} },
+    crumbs: [{ uid: "dlyB1", title: "Untitled board" }],
+    hostPage: dailyHost,
+    board: unnamedBoard,
+    on: {
+      crumb: () => {},
+      renameCurrent: (title) => { renames.push(title); return Promise.resolve(true); },
+      switchBoard: () => {},
+    },
+  });
+  t.after(() => chrome.dispose());
+
+  // Open rename on unnamed placeholder board.
+  stub.dispatch(root.querySelector(".pxd-crumb--current"), "click", {});
+  const field = root.querySelector(".pxd-crumb__field");
+  assert.ok(field, "rename field opened");
+  assert.equal(field.value, "");
+  let shakes = 0;
+  field.animate = () => { shakes += 1; };
+
+  // Enter on empty field must refuse, shake, mark invalid, and keep focus (never close!).
+  const enterEv = stub.dispatch(field, "keydown", { key: "Enter" });
+  assert.equal(enterEv.defaultPrevented, true, "Enter defaultPrevented");
+  assert.equal(root.querySelector(".pxd-crumb__field"), field, "field stays open on empty Enter");
+  assert.equal(shakes, 1, "field shakes once");
+  assert.equal(field.getAttribute("aria-invalid"), "true", "field marked aria-invalid");
+  assert.equal(stub.document.activeElement, field, "field keeps focus");
+  assert.deepEqual(renames, [], "no rename committed");
+
+  // Tab and Shift+Tab must be trapped (preventDefault no-op, focus stays in field, field stays open).
+  const tabEv = stub.dispatch(field, "keydown", { key: "Tab" });
+  assert.equal(tabEv.defaultPrevented, true, "Tab is trapped with preventDefault");
+  assert.equal(root.querySelector(".pxd-crumb__field"), field, "Tab does not close field");
+  assert.equal(stub.document.activeElement, field, "focus stays on rename field after Tab");
+  const shiftTabEv = stub.dispatch(field, "keydown", { key: "Tab", shiftKey: true });
+  assert.equal(shiftTabEv.defaultPrevented, true, "Shift+Tab is trapped with preventDefault");
+  assert.equal(stub.document.activeElement, field, "focus stays on rename field after Shift+Tab");
+
+  assert.deepEqual(leaked, [], "no key leaked to Roam");
+});
+
+test("L1B-5: unnamed board shows the same contextual name as its own crumb and as an ancestor crumb inside its nested board", () => {
+  const dailyHost = { uid: "12-07-2026", title: "December 7th, 2026", daily: true, shortDate: "Dec 7" };
+  const parentRaw = {
+    ":block/uid": "dlyParent1",
+    ":block/string": "{{[[diagram]]}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/parents": [{ ":db/id": 1 }],
+    ":block/children": [
+      { ":block/uid": "c1", ":block/string": "Daily scratch card", ":block/order": 0, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 220, ":h": 100 } }, ":block/children": [] },
+      { ":block/uid": "dlyChild1", ":block/string": "{{[[diagram]]:Nested child}}", ":block/order": 1, ":block/props": { ":plexus": { ":v": 2, ":x": 260, ":y": 0, ":w": 220, ":h": 120 } }, ":block/children": [] },
+    ],
+  };
+  const parentBoard = buildBoard(parentRaw);
+  const childBoard = buildBoard({
+    ":block/uid": "dlyChild1",
+    ":block/string": "{{[[diagram]]:Nested child}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [],
+  });
+
+  // Own crumb when viewing the unnamed parent board.
+  const ownModel = buildCrumbModel({
+    hostPage: dailyHost,
+    crumbs: [{ uid: "dlyParent1", title: "Untitled board" }],
+    board: parentBoard,
+  });
+  const ownName = ownModel.current.title;
+  assert.equal(ownName, "Daily scratch card", "own crumb derives first card name");
+
+  // Ancestor crumb via boardPath + buildCrumbModel when viewing its nested child board.
+  const path = boardPath([parentRaw], { uid: "dlyChild1", title: "Nested child" });
+  const nestedModel = buildCrumbModel({
+    hostPage: dailyHost,
+    crumbs: path,
+    board: childBoard,
+  });
+  const ancestorSeg = nestedModel.segments.find((s) => s.uid === "dlyParent1");
+  assert.ok(ancestorSeg, "ancestor segment exists");
+  assert.equal(ancestorSeg.title, ownName, "ancestor crumb uses the same naming function and shows 'Daily scratch card', not 'Untitled board'");
+
+  // Also works when an unnamed ancestor has no children (daily fallback matches own crumb).
+  const emptyParentRaw = {
+    ":block/uid": "dlyEmpty1",
+    ":block/string": "{{[[diagram]]}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/parents": [{ ":db/id": 1 }],
+    ":block/children": [],
+  };
+  const emptyOwn = buildCrumbModel({
+    hostPage: dailyHost,
+    crumbs: [{ uid: "dlyEmpty1", title: "Untitled board" }],
+    board: buildBoard(emptyParentRaw),
+  });
+  const emptyAnc = buildCrumbModel({
+    hostPage: dailyHost,
+    crumbs: boardPath([emptyParentRaw], { uid: "dlyChild1", title: "Nested child" }),
+    board: childBoard,
+  });
+  assert.equal(
+    emptyAnc.segments.find((s) => s.uid === "dlyEmpty1").title,
+    emptyOwn.current.title,
+    "empty daily unnamed ancestor matches own crumb ('Board · Dec 7')",
+  );
+
+  // Also works when unnamedBoardPlaceholder is fed an Atlas mini preview.
+  assert.equal(
+    unnamedBoardPlaceholder({
+      mini: { rects: [{ type: "card", title: "Daily scratch card" }] },
+      hostPage: dailyHost,
+    }),
+    "Daily scratch card",
+  );
 });

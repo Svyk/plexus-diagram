@@ -2025,7 +2025,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (propsBox?.height) hard.push({ left: propsBox.left - (rootRect.left || 0), top: propsBox.top - (rootRect.top || 0), right: propsRight, bottom: propsBot });
       const placed = placeBarClear(
         { w: barW, h: barH },
-        { anchor: a.rect, soft, hard, gap, margin: CTX_MARGIN, bounds: { left: CTX_MARGIN, top: topLimit, right: rightLimit - CTX_MARGIN, bottom: H - CTX_MARGIN } },
+        {
+          anchor: a.rect,
+          soft,
+          hard,
+          gap,
+          gapBelow,
+          margin: CTX_MARGIN,
+          reach: a.kind === "edge" ? Infinity : 120,
+          bounds: { left: CTX_MARGIN, top: topLimit, right: rightLimit - CTX_MARGIN, bottom: H - CTX_MARGIN },
+        },
       );
       left = placed.left;
       top = placed.top;

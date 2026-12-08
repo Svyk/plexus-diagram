@@ -14961,7 +14961,9 @@ function buildBoardView(onFail, {
       return { budgets: sliceLog.slice(), shells: sliceShells };
     },
     openSlicesPending() {
-      return Boolean(edgeSlicing || queuedOverview());
+      let prebuild = true;
+      try { prebuild = notedSpeedFlags().canvasPrebuild !== false; } catch { prebuild = true; }
+      return Boolean(edgeSlicing || (prebuild && queuedOverview()));
     },
     overviewCanvasStats() {
       return { on: overviewCanvasOn(), draws: ovDraws, items: ovItems, links: ovLinks, shown: underlay.isShown() && underlayKind === "overview" };

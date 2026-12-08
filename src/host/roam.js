@@ -5007,7 +5007,32 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         }
         return finishJob(0);
       };
-      return { step, result: () => result, blocksRead: () => blocksRead };
+      const nextRead = () => {
+        if (phase === "done") return 0;
+        if (phase === "root") return 1;
+        if (phase === "items") {
+          const n = Math.min(limit, itemQueue.length);
+          const extra = sawNull && itemQueue.length <= limit && !sectionQueue.length && !pagePdfQueue.length && !pageUidQueue.length ? 1 : 0;
+          return n + extra;
+        }
+        if (phase === "sections") {
+          const n = Math.min(limit, sectionQueue.length);
+          const extra = sawNull && sectionQueue.length <= limit && !itemQueue.length && !pagePdfQueue.length && !pageUidQueue.length ? 1 : 0;
+          return n + extra;
+        }
+        if (phase === "pages-pdf") {
+          const n = Math.min(limit, pagePdfQueue.length);
+          const extra = sawNull && pagePdfQueue.length <= limit && !pageUidQueue.length ? 1 : 0;
+          return n + extra;
+        }
+        if (phase === "pages-uid") {
+          const n = Math.min(limit, pageUidQueue.length);
+          const extra = sawNull && pageUidQueue.length <= limit ? 1 : 0;
+          return n + extra;
+        }
+        return sawNull ? 1 : 0;
+      };
+      return { step, result: () => result, blocksRead: () => blocksRead, nextRead };
     },
 
     // RF-3: every connection block in the graph as [edgeUid, boardUid]: the children of a board's "Connections"

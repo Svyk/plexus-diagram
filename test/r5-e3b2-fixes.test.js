@@ -14,6 +14,7 @@ import {
   createHost,
 } from "../src/host/roam.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
+import { mountBig, settledIn } from "./fixtures/big-mount.js";
 
 afterEach(() => { noteSpeedFlags(null); resetSharedBgBudget(); });
 
@@ -428,5 +429,129 @@ test("E3B2-4: board deleted mid-sweep commits nothing and drops its cache entry;
   } finally {
     sweep.dispose();
     host.dispose();
+  }
+});
+
+test("E3B2-5a: card-sweep yields BEFORE a step that would exceed maxSliceBlocks (not after)", () => {
+  const fake = createFakeRoam({ echoDelay: 0, pullMany: true });
+  fake.seedPage({ title: "Cap Host", uid: "pgCap0001", children: [] });
+  // 120 direct cards: root (1) + 3 batches of 40. With maxSliceBlocks=80, root (1) + batch1 (40) = 41,
+  // and batch2 (40) would be 81 > 80, so slice 1 MUST yield before batch2.
+  fake.seedBoard({
+    uid: "bdCap0001",
+    parent: "pgCap0001",
+    string: "{{[[diagram]]:Cap Board}}",
+    props: { plexus: { v: 2 } },
+    children: Array.from({ length: 120 }, (_, i) => ({
+      uid: `capC${String(i).padStart(4, "0")}`,
+      string: `Card ${i}`,
+      props: { plexus: { x: 0, y: i * 30 } },
+    })),
+  });
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+
+  const runCapTest = ({ maxSliceBlocks, jobFactory }) => {
+    let t = 10000;
+    const idleQ = [];
+    const budget = createBgBudget({
+      win: { addEventListener() {}, removeEventListener() {} },
+      now: () => t,
+      ric: (fn) => { idleQ.push(fn); return idleQ.length; },
+      cic: () => {},
+      setTimer: (fn) => { idleQ.push(fn); return 1; },
+      clearTimer: () => {},
+      enabled: () => true,
+      gestureQuiet: () => false,
+    });
+    const slices = [];
+    let cur = null;
+    let done = false;
+    const sweep = createCardSweep({
+      budget,
+      now: () => t,
+      setTimer: (fn) => { idleQ.push(fn); return 1; },
+      clearTimer: () => {},
+      active: () => true,
+      isBlocked: () => false,
+      boardUids: () => ["bdCap0001"],
+      readStamps: (uids) => new Map(uids.map((u) => [u, 1])),
+      shownBoards: () => new Map(),
+      maxSliceBlocks,
+      sliceMs: 50,
+      partMs: 1,
+      cardListJob: (uid) => {
+        const inner = jobFactory(uid);
+        return {
+          step() {
+            const r = inner.step();
+            if (cur) cur.blocks += r.read || 0;
+            return r;
+          },
+          result: () => inner.result(),
+          ...(typeof inner.nextRead === "function" ? { nextRead: () => inner.nextRead() } : {}),
+        };
+      },
+      onBoardCards: () => {},
+      onBoardGone: () => {},
+      onLiveBoard: () => {},
+      scanChips: () => {},
+      onFinish: () => { done = true; },
+    });
+    sweep.start();
+    let guard = 0;
+    while (!done && guard < 100) {
+      guard += 1;
+      t += 100;
+      const fn = idleQ.shift();
+      if (!fn) continue;
+      cur = { blocks: 0 };
+      fn({ didTimeout: false, timeRemaining: () => 50 });
+      if (cur.blocks > 0) slices.push(cur.blocks);
+      cur = null;
+    }
+    sweep.dispose();
+    assert.equal(done, true, "sweep finishes");
+    return slices;
+  };
+
+  try {
+    // Real cardListJob with batch=40, maxSliceBlocks=80: no slice may read 81 blocks!
+    const realSlices = runCapTest({
+      maxSliceBlocks: 80,
+      jobFactory: (uid) => host.cardListJob(uid, { batch: 40 }),
+    });
+    for (const blocks of realSlices) {
+      assert.ok(blocks <= 80, `real cardListJob slice read ${blocks} blocks > maxSliceBlocks 80 (slices: ${realSlices})`);
+    }
+
+    // Stub job without nextRead() reading 40 blocks per step with maxSliceBlocks=60: yields before 2nd step (40, not 80)
+    const stubSlices = runCapTest({
+      maxSliceBlocks: 60,
+      jobFactory: (uid) => {
+        let left = 3;
+        return {
+          step() { left -= 1; return { done: left <= 0, read: 40 }; },
+          result: () => ({ uid, title: "Stub", cards: [] }),
+        };
+      },
+    });
+    assert.deepEqual(stubSlices, [40, 40, 40], `stub job yields before exceeding 60 (got ${stubSlices})`);
+  } finally {
+    host.dispose();
+  }
+});
+
+test("E3B2-5b: openSlicesPending() ignores queuedOverview() when canvasPrebuild is false at overview zoom", async () => {
+  const m = mountBig({ x: 300, y: 20, zoom: 0.1 }, {
+    flags: { overviewCanvas: true, canvasPrebuild: false },
+    fullscreen: true,
+    virtualClock: true,
+  });
+  try {
+    await settledIn(m);
+    assert.equal(m.view.overviewCanvasStats().on, true, "board is on overview canvas tier");
+    assert.equal(m.view.openSlicesPending(), false, "openSlicesPending must be false when canvasPrebuild is off at overview zoom");
+  } finally {
+    m.done();
   }
 });

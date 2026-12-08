@@ -172,12 +172,16 @@ export function createCardSweep({
           let job = null;
           try { job = cardListJob(uid, { pagePdfCache: sweep.pagePdfCache }); } catch { job = null; }
           if (job && typeof job.step === "function") {
-            sweep.activeJob = { uid, stamp, job };
+            sweep.activeJob = { uid, stamp, job, lastRead: 0 };
             break;
           }
         }
         // Fallback when the host does not expose cardListJob (e.g. legacy test stubs): 1 board per slice.
         if (typeof fallbackPull === "function") {
+          if (sliceBlocks > 0) {
+            sweep.i -= 1;
+            return "yield";
+          }
           fallbackPull(uid, next);
           sliceBlocks += maxSliceBlocks;
           if (sweep.i >= due.length) return finish();
@@ -199,6 +203,10 @@ export function createCardSweep({
       sweep.activeJob = null;
       return sweep.i >= due.length ? finish() : "yield";
     }
+    const estNext = typeof activeJob.job.nextRead === "function"
+      ? Math.max(1, Number(activeJob.job.nextRead()) || 1)
+      : Math.max(1, activeJob.lastRead || 1);
+    if (sliceBlocks > 0 && sliceBlocks + estNext > maxSliceBlocks) return "yield";
     let stepRes = null;
     let failed = false;
     try {
@@ -212,6 +220,7 @@ export function createCardSweep({
       return "yield";
     }
     const read = Math.max(1, Number(stepRes?.read) || 1);
+    activeJob.lastRead = read;
     sliceBlocks += read;
     if (stepRes?.done) {
       const res = typeof activeJob.job.result === "function" ? activeJob.job.result() : null;

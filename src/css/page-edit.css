@@ -200,7 +200,8 @@
   border-left: 0 !important;
 }
 
-.pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit :is(textarea, textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
+.pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit .rm-block-main textarea:not(.CodeMirror textarea):not(.rm-code-block textarea),
+.pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit :is(textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
   box-sizing: border-box;
   width: 100% !important;
   max-width: 100%;

@@ -759,16 +759,6 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   user-select: none;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pxd-root.pxd-root--docked .pxd-dock__bar .pxd-dock__indicator,
-  .pxd-root.pxd-root--docked .pxd-dock__bar .pxd-dock__btn,
-  .pxd-root.pxd-root--docked .pxd-dock__bar .pxd-dock__options.pxd-dock__options--flyout,
-  .pxd-root.pxd-root--docked .pxd-dock__bar .pxd-dock__more-menu {
-    transition: none;
-    animation: none;
-  }
-}
-
 /* ------------------------------------------------------------------ 2.2 board bar and tool dock
    Split: the top bar is the board bar (navigation, views, board actions) and the dock holds the tools.
    Classic sets no pxd-root--docked class, so none of the rules below apply and the 2.1 look stays.
@@ -1053,6 +1043,15 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   content: attr(data-label);
 }
 
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--dock-labels .pxd-dock__btn {
+  height: var(--pxd-dock-btn);
+  gap: 0;
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--dock-labels .pxd-dock__label {
+  display: none;
+}
+
 .pxd-root.pxd-root--docked .pxd-dock__indicator {
   position: absolute;
   top: 0;
@@ -1107,6 +1106,7 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   top: var(--pxd-opt-y, 0px);
   left: calc(100% + 8px);
   z-index: 4;
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
@@ -1206,6 +1206,10 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   display: flex;
 }
 
+.pxd-root.pxd-root--docked.pxd-root--dock-left[data-pxd-lod="overview"] .pxd-palette .pxd-dock__bar .pxd-dock__options.pxd-dock__options--flyout {
+  display: none;
+}
+
 .pxd-root.pxd-root--docked.pxd-root--dock-labels .pxd-palette.pxd-palette--tight .pxd-dock__btn {
   height: var(--pxd-dock-btn);
 }
@@ -1284,4 +1288,14 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   font-family: inherit;
   font-size: 10px;
   line-height: 1.2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root.pxd-root--docked .pxd-palette .pxd-dock__bar .pxd-dock__indicator,
+  .pxd-root.pxd-root--docked .pxd-palette .pxd-dock__bar .pxd-dock__btn,
+  .pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-palette .pxd-dock__bar .pxd-dock__options.pxd-dock__options--flyout,
+  .pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-palette .pxd-dock__bar .pxd-dock__more-menu {
+    transition: none;
+    animation: none;
+  }
 }

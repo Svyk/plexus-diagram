@@ -276,3 +276,205 @@ test("T1 themes and motion: light and dark (bp3-dark) tokens, 120-180ms motion, 
     f.restore();
   }
 });
+
+// Minimal CSS parser + cascade evaluator for specificity/order assertions on chrome.css.
+function parseCssRules(css) {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  let order = 0;
+  const walk = (text, media = null) => {
+    let i = 0;
+    while (i < text.length) {
+      while (i < text.length && /\s/.test(text[i])) i += 1;
+      if (i >= text.length) break;
+      const brace = text.indexOf("{", i);
+      if (brace < 0) break;
+      const header = text.slice(i, brace).trim();
+      let depth = 1;
+      let j = brace + 1;
+      while (j < text.length && depth > 0) {
+        if (text[j] === "{") depth += 1;
+        else if (text[j] === "}") depth -= 1;
+        j += 1;
+      }
+      const body = text.slice(brace + 1, j - 1);
+      if (header.startsWith("@media")) {
+        walk(body, header.slice(6).trim());
+      } else if (!header.startsWith("@")) {
+        const decls = {};
+        for (const line of body.split(";")) {
+          const colon = line.indexOf(":");
+          if (colon < 0) continue;
+          const prop = line.slice(0, colon).trim().toLowerCase();
+          const val = line.slice(colon + 1).trim();
+          if (prop) decls[prop] = val;
+        }
+        for (const sel of header.split(",").map((s) => s.trim()).filter(Boolean)) {
+          rules.push({ selector: sel, decls, media, order: order += 1 });
+        }
+      }
+      i = j;
+    }
+  };
+  walk(clean);
+  return rules;
+}
+
+function selectorSpecificity(sel) {
+  let b = 0;
+  let c = 0;
+  const count = (part) => {
+    let s = part;
+    s = s.replace(/:not\(([^)]*)\)/g, (_, inner) => { count(inner); return ""; });
+    s = s.replace(/::[\w-]+/g, () => { c += 1; return ""; });
+    s = s.replace(/\[[^\]]+\]/g, () => { b += 1; return ""; });
+    s = s.replace(/\.[a-zA-Z_][\w-]*/g, () => { b += 1; return ""; });
+    s = s.replace(/:[a-zA-Z_][\w-]*/g, () => { b += 1; return ""; });
+    s = s.replace(/(?:^|[\s>+~])([a-zA-Z][\w-]*)/g, () => { c += 1; return ""; });
+  };
+  count(sel);
+  return b * 1000 + c;
+}
+
+function matchCompound(el, compound) {
+  let rest = compound;
+  const notRe = /:not\(([^)]*)\)/g;
+  let m;
+  while ((m = notRe.exec(compound))) {
+    if (matchCompound(el, m[1].trim())) return false;
+  }
+  rest = rest.replace(/:not\([^)]*\)/g, "");
+  if (/:hover|:focus|::/.test(rest)) return false;
+  const attrs = [...rest.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
+  for (const [, name, val] of attrs) {
+    if (!(name in (el.attrs || {}))) return false;
+    if (val !== undefined && el.attrs[name] !== val) return false;
+  }
+  rest = rest.replace(/\[[^\]]+\]/g, "");
+  const classes = [...rest.matchAll(/\.([a-zA-Z_][\w-]*)/g)].map((x) => x[1]);
+  for (const cls of classes) {
+    if (!el.classes.includes(cls)) return false;
+  }
+  rest = rest.replace(/\.[a-zA-Z_][\w-]*/g, "").trim();
+  if (rest && rest !== "*" && el.tag !== rest.toLowerCase()) return false;
+  return true;
+}
+
+function matchChain(chain, selector) {
+  const tokens = selector.trim().split(/\s+/);
+  let idx = chain.length - 1;
+  if (!matchCompound(chain[idx], tokens[tokens.length - 1])) return false;
+  idx -= 1;
+  for (let t = tokens.length - 2; t >= 0; t -= 1) {
+    const tok = tokens[t];
+    if (tok === ">") {
+      t -= 1;
+      if (idx < 0 || !matchCompound(chain[idx], tokens[t])) return false;
+      idx -= 1;
+      continue;
+    }
+    while (idx >= 0 && !matchCompound(chain[idx], tok)) idx -= 1;
+    if (idx < 0) return false;
+    idx -= 1;
+  }
+  return true;
+}
+
+function resolveProp(rules, chain, prop, { reducedMotion = false } = {}) {
+  let best = null;
+  for (const r of rules) {
+    if (r.media) {
+      if (r.media.includes("prefers-reduced-motion: reduce")) {
+        if (!reducedMotion) continue;
+      } else {
+        continue;
+      }
+    }
+    if (!(prop in r.decls)) continue;
+    if (!matchChain(chain, r.selector)) continue;
+    const spec = selectorSpecificity(r.selector);
+    if (!best || spec > best.spec || (spec === best.spec && r.order > best.order)) {
+      best = { value: r.decls[prop], spec, order: r.order, selector: r.selector };
+    }
+  }
+  return best?.value ?? null;
+}
+
+test("T-fix 1: options flyout stays display:flex on narrow and tight left boards, and hides in overview LOD", async () => {
+  const rules = parseCssRules(await read("../src/css/chrome.css"));
+  const flyoutChain = (rootClasses, { rootAttrs = {}, tight = false } = {}) => [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", ...rootClasses], attrs: rootAttrs },
+    { tag: "div", classes: tight ? ["pxd-palette", "pxd-palette--tight"] : ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__options", "pxd-dock__options--flyout"], attrs: {} },
+  ];
+  assert.equal(
+    resolveProp(rules, flyoutChain(["pxd-root--dock-left", "pxd-root--narrow"]), "display"),
+    "flex",
+    "flyout must stay visible on narrow left boards (width < 560, height >= 560)",
+  );
+  assert.equal(
+    resolveProp(rules, flyoutChain(["pxd-root--dock-left"], { tight: true }), "display"),
+    "flex",
+    "flyout must stay visible on tight left boards",
+  );
+  assert.equal(
+    resolveProp(rules, flyoutChain(["pxd-root--dock-left"], { rootAttrs: { "data-pxd-lod": "overview" } }), "display"),
+    "none",
+    "overview LOD must hide the flyout",
+  );
+  assert.equal(
+    resolveProp(rules, flyoutChain(["pxd-root--dock-left"], { rootAttrs: { "data-pxd-lod": "overview" }, tight: true }), "display"),
+    "none",
+    "overview LOD must still hide the flyout even when pxd-palette--tight is set",
+  );
+  const narrowBottom = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-bottom", "pxd-root--narrow"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__options"], attrs: {} },
+  ];
+  assert.equal(resolveProp(rules, narrowBottom, "display"), "none", "narrow bottom dock still hides inline options");
+});
+
+test("T-fix 4: prefers-reduced-motion rules win over later dock/flyout/more-menu motion rules", async () => {
+  const rules = parseCssRules(await read("../src/css/chrome.css"));
+  const base = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-left"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+  ];
+  const indicator = [...base, { tag: "div", classes: ["pxd-dock__indicator"], attrs: {} }];
+  const btn = [...base, { tag: "button", classes: ["pxd-dock__btn"], attrs: {} }];
+  const flyout = [...base, { tag: "div", classes: ["pxd-dock__options", "pxd-dock__options--flyout"], attrs: {} }];
+  const moreMenu = [...base, { tag: "div", classes: ["pxd-dock__more-menu"], attrs: {} }];
+
+  assert.equal(resolveProp(rules, indicator, "transition", { reducedMotion: true }), "none");
+  assert.equal(resolveProp(rules, btn, "transition", { reducedMotion: true }), "none");
+  assert.equal(resolveProp(rules, flyout, "animation", { reducedMotion: true }), "none");
+  assert.equal(resolveProp(rules, flyout, "transition", { reducedMotion: true }), "none");
+  assert.equal(resolveProp(rules, moreMenu, "animation", { reducedMotion: true }), "none");
+});
+
+test("T-fix 12: dock-labels: true hides labels and keeps compact button height in left mode so labels never overflow 34px column", async () => {
+  const rules = parseCssRules(await read("../src/css/chrome.css"));
+  const leftBtn = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-left", "pxd-root--dock-labels"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+    { tag: "button", classes: ["pxd-dock__btn"], attrs: {} },
+  ];
+  const leftLabel = [...leftBtn, { tag: "span", classes: ["pxd-dock__label"], attrs: {} }];
+  assert.equal(resolveProp(rules, leftLabel, "display"), "none", "left mode hides button labels");
+  assert.equal(resolveProp(rules, leftBtn, "height"), "var(--pxd-dock-btn)", "left mode keeps square button height");
+
+  const bottomBtn = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-bottom", "pxd-root--dock-labels"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+    { tag: "button", classes: ["pxd-dock__btn"], attrs: {} },
+  ];
+  const bottomLabel = [...bottomBtn, { tag: "span", classes: ["pxd-dock__label"], attrs: {} }];
+  assert.equal(resolveProp(rules, bottomLabel, "display"), "block", "bottom mode still shows button labels");
+  assert.equal(resolveProp(rules, bottomBtn, "height"), "48px", "bottom mode still uses 48px button height");
+});

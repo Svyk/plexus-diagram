@@ -1,5 +1,6 @@
 // Round 5 live fix round L1-B: toolbar, crumbs, switcher, finder, panel, Atlas.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createAtlasShell, pushRecent } from "../src/atlas-shell.js";
@@ -8,8 +9,11 @@ import { createAtlasIndex } from "../src/model/atlas-index.js";
 import { buildBoard } from "../src/model/board.js";
 import { boardPath } from "../src/model/board-path.js";
 import { buildCrumbModel, unnamedBoardPlaceholder } from "../src/model/crumbs.js";
+import { recentChips } from "../src/model/finder-tree.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { initializeSettings, readSettings } from "../src/settings.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
+import { createBoardFinder } from "../src/view/board-finder.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
 import { createTooltip } from "../src/view/tooltip.js";
@@ -657,4 +661,186 @@ test("L1B-8: right rail fits ~300px and ~200px short boards without clipping, an
   editItem.click();
   assert.deepEqual(short.actions, ["edit"]);
   assert.equal(short.rail.querySelector(".pxd-rail__more-menu"), null, "rail More menu closes after pick");
+});
+
+test("L1B-10: finder tree guide lines render for depth >= 1 with visible theme tokens in light and dark modes", () => {
+  const css = readFileSync(new URL("../src/css/board-finder.css", import.meta.url), "utf8");
+  const afterMatch = css.match(/\.pxd-finder\.pxd-tokens\s+\.pxd-finder__row::after\s*\{([^}]*)\}/);
+  assert.ok(afterMatch, "row::after guide rule exists");
+  const body = afterMatch[1];
+  // Must render for depth >= 1 (not depth - 1 which hides all depth-1 guides under Pages / Daily notes).
+  assert.doesNotMatch(body, /--pxd-finder-depth,\s*0\)\s*-\s*1/, "guide width covers depth >= 1 (no - 1 hiding depth 1)");
+  assert.match(body, /width:\s*calc\(14px\s*\*\s*var\(--pxd-finder-depth,\s*0\)\)/, "guide width scales directly with depth");
+  // Must use --pxd-border-strong (not low-contrast --pxd-border at 0.65 opacity which was 1.18:1 on dark).
+  assert.match(body, /repeating-linear-gradient[\s\S]*--pxd-border-strong/, "guide lines use visible --pxd-border-strong token");
+  // Dark mode uses explicit theme-token contrast rule without prefers-color-scheme or hex literals.
+  assert.equal(css.includes("prefers-color-scheme"), false);
+  assert.equal(/#[0-9a-f]{3,6}\b/i.test(css), false);
+});
+
+test("L1B-11: finder Recent chips wrap cleanly without shrinking to empty/1-letter labels and name page, unnamed, and nested boards", (t) => {
+  const css = readFileSync(new URL("../src/css/board-finder.css", import.meta.url), "utf8");
+  const recentMatch = css.match(/\.pxd-finder\.pxd-tokens\s+\.pxd-finder__recent\s*\{([^}]*)\}/);
+  assert.ok(recentMatch, "recent container rule exists");
+  assert.match(recentMatch[1], /flex-wrap:\s*wrap/, "recent chips wrap instead of crushing 5 chips onto one 304px line");
+  const chipMatch = css.match(/\.pxd-finder\.pxd-tokens\s+button\.pxd-finder__chip\s*\{([^}]*)\}/);
+  assert.ok(chipMatch, "recent chip rule exists");
+  assert.match(chipMatch[1], /flex:\s*0\s+0\s+auto|flex-shrink:\s*0/, "recent chips never shrink past their label width");
+
+  // Data + view test with a named page board, an unnamed page board, an unnamed daily board, and a nested board.
+  const entries = [
+    { uid: "pgB1", title: "Sanitation Plan", pageTitle: "Ops/Quality", kind: "plexus", mini: null },
+    { uid: "unPg1", title: "", pageTitle: "Projects/Roadmap", kind: "plexus", mini: null },
+    { uid: "unDay1", title: "", day: "2026-12-07", pageUid: "12-07-2026", pageTitle: "December 7th, 2026", kind: "plexus", mini: { rects: [{ type: "card", title: "Daily scratch card" }] } },
+    { uid: "unDayEmpty", title: "", day: "2026-12-07", pageUid: "12-07-2026", pageTitle: "December 7th, 2026", kind: "plexus", mini: null },
+    { uid: "nestB1", title: "R5 C", parent: "pgB1", root: "pgB1", pageTitle: "Ops/Quality", kind: "plexus", mini: null },
+  ];
+  const byUid = new Map(entries.map((e) => [e.uid, e]));
+  const chips = recentChips(["pgB1", "unPg1", "unDay1", "unDayEmpty", "nestB1"], { get: (u) => byUid.get(u) });
+  assert.deepEqual(
+    chips.map((c) => c.name),
+    ["Sanitation Plan", "Roadmap", "Daily scratch card", "Mon, Dec 7, 2026", "R5 C"],
+    "recentChips produces readable names for page, unnamed page, unnamed daily, and nested boards",
+  );
+
+  // Rendered DOM chips inside createBoardFinder show full names in both light and dark themes.
+  for (const dark of [false, true]) {
+    const stub = createDomStub();
+    const restore = stub.install();
+    try {
+      if (dark) {
+        stub.document.body.classList.add("bp3-dark");
+      } else {
+        stub.document.body.style.backgroundColor = "rgb(255, 255, 255)";
+        stub.window.getComputedStyle = (node) => ({ backgroundColor: node?.style?.backgroundColor || "", getPropertyValue: () => "" });
+      }
+      const anchor = stub.document.createElement("div");
+      anchor._rect = { left: 0, top: 80, right: 200, bottom: 110, width: 200, height: 30 };
+      stub.document.body.append(anchor);
+      const finder = createBoardFinder({
+        doc: stub.document,
+        win: stub.window,
+        index: { version: () => 1, entries: () => entries, get: (u) => byUid.get(u) || null, subscribe: () => () => {} },
+        getRecent: () => ["pgB1", "unPg1", "unDay1", "unDayEmpty", "nestB1"],
+      });
+      finder.show({ node: anchor });
+      const labels = finder.root().querySelectorAll(".pxd-finder__chip-name").map((el) => el.textContent);
+      assert.deepEqual(labels, ["Sanitation Plan", "Roadmap", "Daily scratch card", "Mon, Dec 7, 2026", "R5 C"]);
+      assert.equal(finder.root().classList.contains(dark ? "pxd-tokens--dark" : "pxd-tokens--light"), true);
+      finder.destroy();
+    } finally {
+      restore();
+    }
+  }
+});
+
+test("L1B-12: Atlas watches bp3-dark while open, repaints on theme switch, and disconnects its observer on close", (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const observers = [];
+  const origMO = stub.window.MutationObserver;
+  const origGlobalMO = globalThis.MutationObserver;
+  class FakeMO {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target, opts) { this.targets.push({ target, opts }); }
+    disconnect() { this.disconnected = true; }
+    fire() { this.cb([{ type: "attributes", attributeName: "class" }]); }
+  }
+  stub.window.MutationObserver = FakeMO;
+  globalThis.MutationObserver = FakeMO;
+  t.after(() => {
+    stub.window.MutationObserver = origMO;
+    globalThis.MutationObserver = origGlobalMO;
+    restore();
+  });
+
+  const mount = stub.document.createElement("div");
+  mount.className = "roam-body-main";
+  stub.document.body.append(mount);
+  let themeIsDark = false;
+  stub.window.getComputedStyle = () => ({
+    backgroundColor: themeIsDark ? "rgb(30, 42, 53)" : "rgb(255, 255, 255)",
+    getPropertyValue: (name) => {
+      if (name === "--pxd-surface") return themeIsDark ? "#1e2a35" : "#ffffff";
+      if (name === "--pxd-card") return themeIsDark ? "#26333f" : "#ffffff";
+      if (name === "--pxd-text") return themeIsDark ? "#e6edf3" : "#1f2937";
+      return "";
+    },
+  });
+
+  const index = {
+    version: () => 1,
+    entries: () => [{ uid: "atB1", title: "Atlas Board", pageUid: "pg1", pageTitle: "Home", kind: "plexus", ancestors: [], orderPath: [0], boards: 0, cards: 2, mini: null }],
+    get: (u) => (u === "atB1" ? { uid: "atB1", title: "Atlas Board", pageUid: "pg1", pageTitle: "Home", kind: "plexus", ancestors: [], orderPath: [0], boards: 0, cards: 2, mini: null } : null),
+    subscribe: () => () => {},
+    ensureMinis: () => {},
+    names: () => ({ has: () => null, list: () => [] }),
+    created: () => new Set(),
+    refresh: () => Promise.resolve(),
+  };
+
+  let draws = 0;
+  const origCreateElement = stub.document.createElement.bind(stub.document);
+  stub.document.createElement = (tag) => {
+    const node = origCreateElement(tag);
+    if (tag === "canvas") {
+      node.getContext = () => ({
+        save() {}, restore() {}, setTransform() {}, clearRect() { draws += 1; },
+        fillRect() {}, strokeRect() {}, rect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+        quadraticCurveTo() {}, arcTo() {}, closePath() {}, fill() {}, stroke() {}, clip() {},
+        arc() {}, fillText() {}, measureText: (s) => ({ width: String(s || "").length * 7 }),
+        setLineDash() {},
+      });
+    }
+    return node;
+  };
+
+  const view = createAtlasView({
+    doc: stub.document,
+    win: stub.window,
+    mount: () => mount,
+    index,
+    actions: { canDrop: () => ({ ok: false }), move: async () => ({ ok: false }) },
+    insets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+  });
+  t.after(() => view.destroy());
+
+  // Closed: zero MutationObservers exist.
+  assert.equal(observers.length, 0, "no theme observer before Atlas opens");
+
+  // Open in light theme: exactly ONE theme observer attached.
+  view.show();
+  stub.flushFrames();
+  const root = stub.document.querySelector(".pxd-atlas");
+  assert.ok(root, "atlas root mounted");
+  assert.equal(root.classList.contains("pxd-tokens--dark"), false, "starts in light mode");
+  assert.equal(observers.length, 1, "one MutationObserver added on open");
+  assert.equal(observers[0].disconnected, false);
+
+  // Switch Roam to dark theme while Atlas stays open: class updates and canvas repaints.
+  const drawsBeforeDark = draws;
+  themeIsDark = true;
+  stub.document.body.classList.add("bp3-dark");
+  observers[0].fire();
+  stub.flushFrames();
+  assert.equal(root.classList.contains("pxd-tokens--dark"), true, "Atlas root switches to dark token class live");
+  assert.ok(draws > drawsBeforeDark, "Atlas canvas repaints when bp3-dark is added");
+
+  // Switch back to light theme while still open.
+  const drawsBeforeLight = draws;
+  themeIsDark = false;
+  stub.document.body.classList.remove("bp3-dark");
+  observers[0].fire();
+  stub.flushFrames();
+  assert.equal(root.classList.contains("pxd-tokens--dark"), false, "Atlas root switches back to light live");
+  assert.ok(draws > drawsBeforeLight, "Atlas canvas repaints when bp3-dark is removed");
+
+  // Close Atlas: observer is disconnected.
+  view.hide({ fade: false });
+  assert.equal(observers[0].disconnected, true, "theme observer disconnected on close");
 });

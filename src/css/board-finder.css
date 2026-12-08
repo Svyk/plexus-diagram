@@ -126,6 +126,7 @@
 .pxd-finder.pxd-tokens .pxd-finder__recent {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 0 8px 6px;
@@ -150,9 +151,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
-  max-width: 120px;
+  max-width: 140px;
   height: 24px;
   margin: 0;
   padding: 0 8px 0 6px;
@@ -228,17 +229,21 @@
   cursor: pointer;
 }
 
-/* Faint 1 px vertical guide lines per nesting level (depth >= 2), aligned under ancestor twisty centres. */
+/* 1 px vertical guide lines per nesting level (depth >= 1), aligned under ancestor twisty centres. */
 .pxd-finder.pxd-tokens .pxd-finder__row::after {
   content: "";
   position: absolute;
-  left: 27px;
+  left: 14px;
   top: 0;
   bottom: 0;
-  width: calc(14px * max(0, var(--pxd-finder-depth, 0) - 1));
-  background-image: repeating-linear-gradient(to right, var(--pxd-border) 0 1px, transparent 1px 14px);
-  opacity: 0.65;
+  width: calc(14px * var(--pxd-finder-depth, 0));
+  background-image: repeating-linear-gradient(to right, var(--pxd-border-strong) 0 1px, transparent 1px 14px);
+  opacity: 0.48;
   pointer-events: none;
+}
+
+.pxd-finder.pxd-tokens.pxd-tokens--dark .pxd-finder__row::after {
+  opacity: 0.62;
 }
 
 .pxd-finder.pxd-tokens .pxd-finder__row.pxd-finder__row--flat {

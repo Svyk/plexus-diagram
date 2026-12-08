@@ -495,6 +495,21 @@ export function boardMark(entry) {
 
 // Up to FINDER_RECENT_MAX recent boards: [{ uid, name, entry }]. A uid the index does not know (cold) takes its name
 // from `fallback(uid)`, and is left out when neither knows it.
+const recentEntryLabel = (entry) => {
+  const dn = displayName(entry);
+  if (!dn.dim || (dn.text && dn.text !== "Untitled")) return dn.text;
+  if (entry?.day && parseDay(entry.day)) {
+    const dl = dayLabel(entry.day, { long: true });
+    if (dl) return dl;
+  }
+  const rawPage = String(entry?.pageTitle || "").trim();
+  if (rawPage) {
+    const parts = splitTitle(rawPage);
+    return (parts.length ? parts[parts.length - 1] : rawPage).trim() || dn.text;
+  }
+  return dn.text;
+};
+
 export function recentChips(uids, { get = () => null, fallback = () => null, max = FINDER_RECENT_MAX } = {}) {
   const out = [];
   const seen = new Set();
@@ -504,7 +519,7 @@ export function recentChips(uids, { get = () => null, fallback = () => null, max
     seen.add(uid);
     let entry = null;
     try { entry = get(uid) || null; } catch { entry = null; }
-    if (entry) { out.push({ uid, name: displayName(entry).text, entry }); continue; }
+    if (entry) { out.push({ uid, name: recentEntryLabel(entry), entry }); continue; }
     let name = null;
     try { name = fallback(uid); } catch { name = null; }
     if (typeof name === "string" && name.trim()) out.push({ uid, name: name.trim(), entry: null });

@@ -271,6 +271,7 @@ export function createAtlasView({
   let settleTimer = null;
   let fadeTimer = null;
   let stopWatch = null;
+  let stopThemeWatch = null;
   let leftAt = 0;
   let refreshing = false;
   let menu = null;
@@ -425,7 +426,7 @@ export function createAtlasView({
     root.classList.toggle("pxd-tokens--dark", tone === "dark");
     root.classList.toggle("pxd-tokens--light", tone === "light");
     const key = previewThemeKey(doc, root);
-    if (key === themeKey && theme) return;
+    if (key === themeKey && theme) return false;
     themeKey = key;
     theme = previewTheme(doc, root);
     let style = null;
@@ -446,6 +447,24 @@ export function createAtlasView({
       chrome: read("--pxd-chrome-bg", COLOR_FALLBACK.chrome),
       font: theme?.font || COLOR_FALLBACK.font,
     };
+    return true;
+  };
+  const watchTheme = () => {
+    const MO = win?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== "function") return null;
+    const targets = new Set();
+    if (doc.documentElement) targets.add(doc.documentElement);
+    if (doc.body) targets.add(doc.body);
+    for (let node = root.parentElement; node; node = node.parentElement) targets.add(node);
+    if (!targets.size) return null;
+    const obs = new MO(() => {
+      if (!open || destroyed) return;
+      if (applyTheme()) invalidate();
+    });
+    for (const node of targets) {
+      try { obs.observe(node, { attributes: true, attributeFilter: ["class"] }); } catch { /* stub */ }
+    }
+    return () => { try { obs.disconnect(); } catch { /* gone */ } };
   };
 
   // ---------------------------------------------------------------- layout and camera
@@ -2089,6 +2108,8 @@ export function createAtlasView({
     detachAll();
     try { stopWatch?.(); } catch { /* watcher */ }
     stopWatch = null;
+    try { stopThemeWatch?.(); } catch { /* watcher */ }
+    stopThemeWatch = null;
     if (raf != null) win.cancelAnimationFrame?.(raf);
     raf = null;
     // The camera kept for the level is never a transitional one: the enter ease is undone, any other ease is finished.
@@ -2222,6 +2243,7 @@ export function createAtlasView({
       if (!wasOpen) {
         attach();
         try { stopWatch = typeof watchInsets === "function" ? watchInsets(onInsets) : null; } catch { stopWatch = null; }
+        try { stopThemeWatch = watchTheme(); } catch { stopThemeWatch = null; }
       }
       draw();
       stats.showMs = now() - t0;

@@ -358,3 +358,43 @@ test("P-fix #5: widening the panel beside an open reader clamps width to availab
   assert.equal(finalWidth, maxAvailable, "panel width clamps cleanly to available space leaving >= 420px canvas");
   assert.ok(1440 - railW - readW - 8 - finalWidth >= 420, "canvas stays >= 420px");
 });
+
+test("P-fix #6: tool picker popover is a direct child of panel with height bounded to panel and internal scroll", async (t) => {
+  const css = await readCss();
+  const rules = parseCssRules(css);
+
+  // Picker popover CSS must bound max-height relative to its panel containing block (100%) and scroll internally
+  const popChain = [
+    node("pxd-root"),
+    node("pxd-panel pxd-chrome"),
+    node("pxd-panel__picker-pop pxd-panel__picker-pop--open"),
+  ];
+  const maxH = winningProp(rules, popChain, "max-height")?.value || "";
+  assert.match(maxH, /100%/, `picker max-height must bound against panel height (100%), got: ${maxH}`);
+  const overflowY = winningProp(rules, popChain, "overflow-y")?.value || winningProp(rules, popChain, "overflow")?.value || "";
+  assert.match(overflowY, /auto|scroll/, `picker must scroll internally, got: ${overflowY}`);
+
+  // In the live DOM, pickerPop must be mounted directly under .pxd-panel (so 100% resolves to panel height, not header height)
+  const f = mountRealBoard({ width: 900, height: 280, fullscreen: false });
+  t.after(f.cleanup);
+
+  q(f.root, ".pxd-toolbar__add").click();
+  const panelEl = q(f.root, ".pxd-panel");
+  const headEl = q(f.root, ".pxd-panel__head");
+  const pickerBtn = q(f.root, ".pxd-panel__picker-btn");
+  const pickerPop = q(f.root, ".pxd-panel__picker-pop");
+  assert.ok(pickerPop.parentElement === panelEl, "pickerPop must be a direct child of .pxd-panel so 100% height tracks the panel");
+
+  // Measuring header height on open publishes --pxd-panel-head-h for exact positioning
+  headEl._rect = { left: 0, top: 0, width: 340, height: 42, right: 340, bottom: 42, x: 0, y: 0 };
+  pickerBtn.click();
+  assert.equal(pickerPop.style.display, "", "picker opens");
+  assert.equal(panelEl.style["--pxd-panel-head-h"], "42px", "panel publishes measured header height for picker bounds");
+
+  // Clicking a picker item still switches the active tab and closes the picker
+  const styleItem = qa(pickerPop, ".pxd-panel__picker-item").find((b) => b.dataset.tab === "style");
+  assert.ok(styleItem, "Style item exists in picker");
+  styleItem.click();
+  assert.equal(pickerPop.style.display, "none", "picking a tool closes picker");
+  assert.equal(q(f.root, ".pxd-panel__pane--style").style.display, "", "clicking picker item activates Style tab");
+});

@@ -107,14 +107,16 @@
 
 .pxd-root .pxd-panel__picker-pop {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(var(--pxd-panel-head-h, 42px) + 4px);
   right: 8px;
   z-index: 1000;
   box-sizing: border-box;
   width: 236px;
   max-width: calc(100% - 16px);
-  max-height: min(360px, calc(100vh - 140px));
-  overflow: auto;
+  max-height: min(360px, calc(100% - var(--pxd-panel-head-h, 42px) - 12px), calc(100vh - 140px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 6px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;

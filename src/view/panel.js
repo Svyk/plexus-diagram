@@ -118,7 +118,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
-      if (type === "click") { if (grid?.click(event)) return; trailClick(event); changedClick(event); searchClick(event); }
+      if (type === "click") { if (grid?.click(event) || pickerClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
       else if (type === "pointerdown") trailPointerDown(event);
       else if (type === "keydown") { if (pickerKey(event)) return; trailKey(event); contentsKey(event); }
@@ -188,7 +188,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   pickerBtn.setAttribute("aria-expanded", "false");
   el("span", "bp3-icon bp3-icon-caret-down", pickerBtn).setAttribute("aria-hidden", "true");
 
-  const pickerPop = el("div", "pxd-panel__picker-pop", head);
+  // Mount pickerPop directly on panel (not head) so 100% height bounds to the panel on short inline boards.
+  const pickerPop = el("div", "pxd-panel__picker-pop", panel);
   pickerPop.style.display = "none";
   pickerPop.setAttribute("role", "menu");
   pickerPop.setAttribute("aria-label", "Panel tools");
@@ -227,11 +228,22 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (next) {
       try { setTypesOpen(false); } catch { /* not built yet */ }
       try { setPopsOpen(null); } catch { /* not built yet */ }
+      const headH = Number(head.getBoundingClientRect?.().height) || 0;
+      if (headH > 0) panel.style.setProperty?.("--pxd-panel-head-h", `${Math.ceil(headH)}px`);
     }
     pickerPop.style.display = next ? "" : "none";
     pickerPop.classList.toggle("pxd-panel__picker-pop--open", next);
     pickerBtn.setAttribute("aria-expanded", next ? "true" : "false");
     syncRootPop();
+  };
+  const pickerClick = (event) => {
+    const b = event.target?.closest?.(".pxd-panel__picker-item");
+    const name = b?.dataset?.tab;
+    if (name && pickerPop.contains?.(b) && Object.prototype.hasOwnProperty.call(tabButtons, name)) {
+      setTab(name);
+      return true;
+    }
+    return false;
   };
   const paintNav = (active) => {
     for (const [name, b] of Object.entries(tabButtons)) {

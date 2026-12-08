@@ -864,7 +864,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 
 .pxd-port--top { left: 50%; top: 0; }
 .pxd-port--right { left: 100%; top: 50%; }
-.pxd-port--bottom { left: 50%; top: 100%; }
+.pxd-port--bottom { left: 50%; top: calc(100% + 11px * var(--pxd-inv-zoom, 1)); }
 .pxd-port--left { left: 0; top: 50%; }
 
 /* Grips exist only on hovered/selected items, like ports: invisible grips on idle items used to swallow

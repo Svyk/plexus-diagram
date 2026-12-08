@@ -1613,16 +1613,25 @@ test("F5: changing a layout inside the child board refreshes the card preview", 
   }
 });
 
-test("F5: breadcrumbs render only with two or more entries and a click calls onCrumb(index)", async () => {
+test("F5: breadcrumbs render the current board even at top level, hide when empty, and clicking an ancestor calls onCrumb(index)", async () => {
   const clicked = [];
-  const none = mountFixture({ viewOptions: { crumbs: [{ uid: "board0001", title: "Test" }] } });
+  const empty = mountFixture({ viewOptions: { crumbs: [] } });
   try {
-    await none.flush();
-    assert.equal(none.view.root.querySelector(".pxd-crumbs").style.display, "none");
-    assert.equal(none.view.root.querySelectorAll(".pxd-crumb").length, 0);
+    await empty.flush();
+    assert.equal(empty.view.root.querySelector(".pxd-crumbs").style.display, "none");
+    assert.equal(empty.view.root.querySelectorAll(".pxd-crumb").length, 0);
   } finally {
-    none.view.dispose();
-    none.restore();
+    empty.view.dispose();
+    empty.restore();
+  }
+  const single = mountFixture({ viewOptions: { crumbs: [{ uid: "board0001", title: "Test" }] } });
+  try {
+    await single.flush();
+    assert.equal(single.view.root.querySelector(".pxd-crumbs").style.display, "");
+    assert.equal(single.view.root.querySelector(".pxd-crumb--current").textContent, "Test");
+  } finally {
+    single.view.dispose();
+    single.restore();
   }
   const f = mountFixture({
     viewOptions: {
@@ -1658,7 +1667,8 @@ test("F5: setCrumbs paints a path that was missing when the board mounted", asyn
   try {
     await f.flush();
     const bar = f.view.root.querySelector(".pxd-crumbs");
-    assert.equal(bar.style.display, "none");
+    assert.equal(bar.style.display, "");
+    assert.equal(bar.querySelectorAll("button.pxd-crumb").length, 0);
     f.view.setCrumbs([
       { uid: "boardAAA1", title: "Root" },
       { uid: "midBBB001", title: "Two" },
@@ -1802,7 +1812,7 @@ test("levels section 10: a Boards panel row opens through onOpenDiagram, or the 
     try {
       await f.flush();
       f.stub.dispatch(f.view.root.querySelector(".pxd-toolbar__add"), "click", { button: 0 });
-      f.stub.dispatch([...f.view.root.querySelectorAll(".pxd-panel__tab")][2], "click", { button: 0 });
+      f.stub.dispatch([...f.view.root.querySelectorAll(".pxd-panel__tab")].find((b) => b.dataset.tab === "boards"), "click", { button: 0 });
       await f.flush();
       await tick(5);
       const row = [...f.view.root.querySelectorAll(".pxd-panel__board-row")].find((el) => el.textContent.includes("Other"));

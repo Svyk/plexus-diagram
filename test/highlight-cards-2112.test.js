@@ -205,12 +205,12 @@ test("map lod keeps the bar and the first line and paints no image", () => {
   }
 });
 
-test("the highlight header rule still matches display none and the card has no fill", () => {
+test("the highlight header rule still matches display none and the card uses an opaque fill", () => {
   const css = readFileSync(new URL("../src/css/highlight-card.css", import.meta.url), "utf8");
   const start = css.indexOf("PDF-2 highlight card.");
   assert.ok(start > 0);
   const slice = css.slice(start, css.indexOf("PDF-U2", start));
-  assert.match(slice, /\.pxd-root \.pxd-item\.pxd-item--highlight[\s\S]*background:\s*transparent/);
+  assert.match(slice, /\.pxd-root \.pxd-item\.pxd-item--highlight[\s\S]*background:\s*var\(--pxd-card\)/);
   assert.match(slice, /\.pxd-root \.pxd-item\.pxd-item--highlight:not\(\.pxd-item--collapsed\):not\(\.pxd-item--bare\) > \.pxd-item__header[\s\S]*display:\s*none;/);
   assert.equal(slice.includes(":not(.pxd-item--image)"), false);
   assert.match(slice, /\.pxd-root \.pxd-highlight-media \{/);

@@ -43,10 +43,16 @@ export function createBgBudget({
     return Math.max(0, cameraQuietMs - (now() - lastCamera));
   };
   let listening = false;
+  const firstInputWaiters = new Set();
   // A hover is not a gesture: pointermove counts only with a button down.
   const onInput = (ev) => {
     if (ev?.type === "pointermove" && !ev.buttons) return;
     lastInput = now();
+    if (firstInputWaiters.size) {
+      const list = [...firstInputWaiters];
+      firstInputWaiters.clear();
+      for (const fn of list) { try { fn(); } catch { /* ignore */ } }
+    }
   };
   const listen = () => {
     if (listening || typeof win?.addEventListener !== "function") return;
@@ -67,7 +73,7 @@ export function createBgBudget({
   // `since`: quiet also counts from this time (a job that must wait `quiet` ms after it was scheduled).
   // `delay`: wait this long before asking for the idle slice (the duty-cycle gap of a job in parts).
   // `urgent`: no duty-cycle wait before this job's slices (it still waits for quiet and still owes a gap to others).
-  function idle(fn, { timeout = 1500, quiet = quietMs, since = -Infinity, delay = 0, label = "", urgent = false } = {}) {
+  function idle(fn, { timeout = 1500, quiet = quietMs, since = -Infinity, delay = 0, label = "", urgent = false, sliceMs: jobSliceMs = sliceMs } = {}) {
     if (!enabled()) {
       let id = null;
       try { id = ric((d) => fn(d), { timeout }); } catch { id = null; }
@@ -77,6 +83,7 @@ export function createBgBudget({
     let idleId = null;
     let timerId = null;
     let cancelled = false;
+    const cap = Number.isFinite(jobSliceMs) && jobSliceMs > 0 ? Math.min(sliceMs, jobSliceMs) : sliceMs;
     const arm = () => {
       if (cancelled) return;
       idleId = ric(run, { timeout });
@@ -96,7 +103,7 @@ export function createBgBudget({
         didTimeout: false,
         timeRemaining: () => {
           if (quietFor() < quietMs || gestureWait() > 0) return 0;
-          const left = sliceMs - (now() - t0);
+          const left = cap - (now() - t0);
           const idleLeft = real ? (d.didTimeout ? 0 : real.timeRemaining()) : left;
           return Math.max(0, Math.min(left, idleLeft));
         },
@@ -123,22 +130,22 @@ export function createBgBudget({
     };
   }
 
-  // A job in parts: part(deadline) does one part and returns true when the job is finished. Parts run while the slice
-  // has `partMs` left (one at least per slice; a number or a function), then the job waits out its duty-cycle gap and
-  // the next quiet idle slice. Returns cancel().
-  function run(part, { timeout = 1500, quiet = quietMs, firstQuiet = quiet, partMs = 0, label = "", urgent = false } = {}) {
+  // A job in parts: part(deadline) does one part and returns true when the job is finished, or "yield" to stop this
+  // slice early and continue in the next quiet idle slice. Parts run while the slice has `partMs` left (one at least
+  // per slice; a number or a function), then the job waits out its duty-cycle gap and the next quiet idle slice.
+  function run(part, { timeout = 1500, quiet = quietMs, firstQuiet = quiet, partMs = 0, label = "", urgent = false, sliceMs: jobSliceMs = sliceMs } = {}) {
     let cancel = null;
     let stopped = false;
     const need = () => Math.max(0.001, typeof partMs === "function" ? Number(partMs()) || 0 : partMs);
     const slice = (deadline) => {
       if (stopped) return;
-      let done = false;
+      let res = false;
       do {
-        try { done = part(deadline) === true; } catch (err) { done = true; console.error("[plexus-diagram] background job", err); }
-      } while (!done && !stopped && deadline.timeRemaining() >= need());
-      if (!done && !stopped) cancel = idle(slice, { timeout, quiet, label, urgent });
+        try { res = part(deadline); } catch (err) { res = true; console.error("[plexus-diagram] background job", err); }
+      } while (res !== true && res !== "yield" && !stopped && deadline.timeRemaining() >= need());
+      if (res !== true && !stopped) cancel = idle(slice, { timeout, quiet, label, urgent, sliceMs: jobSliceMs });
     };
-    cancel = idle(slice, { timeout, quiet: firstQuiet, since: firstQuiet > quiet ? now() : -Infinity, label, urgent });
+    cancel = idle(slice, { timeout, quiet: firstQuiet, since: firstQuiet > quiet ? now() : -Infinity, label, urgent, sliceMs: jobSliceMs });
     return () => { stopped = true; cancel?.(); };
   }
 
@@ -154,9 +161,17 @@ export function createBgBudget({
       else if (holds.delete(key) && quietOn()) lastInput = now();
     },
     held: () => holds.size > 0,
+    onFirstInput: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      if (lastInput > -Infinity) { fn(); return () => {}; }
+      listen();
+      firstInputWaiters.add(fn);
+      return () => { firstInputWaiters.delete(fn); };
+    },
     quietFor,
     overruns,
     dispose() {
+      firstInputWaiters.clear();
       if (!listening) return;
       listening = false;
       for (const type of INPUT_EVENTS) {

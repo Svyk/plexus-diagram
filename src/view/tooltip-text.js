@@ -19,9 +19,12 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 export const TIP_TEXT = {
   // ---- board bar
   crumb: e(null, "Go back up to this board."),
-  "crumb.current": e(null, "The board you are looking at.", null, "Double-click to rename it."),
+  "crumb.page": e(null, "Open the host Roam page for this board."),
+  "crumb.daily": e(null, "Open the daily note page for this board."),
+  "crumb.current": e(null, "The board you are looking at.", null, "Click to rename it."),
   "crumb.rename": e("Rename board", "Rename the board you are looking at. Enter keeps the name, Esc puts the old one back."),
   "crumb.more": e("Hidden boards", "Show the boards between the first and the last crumb."),
+  "crumb.switch": e("Switch board", "Search and jump to any diagram in this graph."),
   "toolbar.diagrams": e("All diagrams", "Open the map of every diagram in the graph, centred on this board. Click again or press Esc to come back."),
   "toolbar.add": e("Add", "Open the panel to search the graph and drag pages, blocks and today's notes onto the board."),
   "toolbar.info": e("Info", "Show details for the selected card: references, attributes, tasks and the boards it sits on.", "I"),
@@ -68,7 +71,7 @@ export const TIP_TEXT = {
   "tool.board": e("Board", "Click to make a nested board you can open in place.", "W", LOCK),
   "tool.table": e("Table", "Click the board to make a Roam table. Cells edit in Roam.", "B", LOCK),
   "tool.connect": e("Connect", "Drag from one card to another to draw an arrow, which is saved as a Roam block. Over an image, hold ⌥ as you release to box a region as the end; ⌥-drag on a picture starts from a new region. Drag empty space to pan; Shift-drag to select.", "C", LOCK),
-  "dock.more": e("More tools", "The rest of the tools, when the board is too narrow to show them all."),
+  "dock.more": e("More tools", "The rest of the tools, when the board is too small to show them all."),
   "dock.look.block": e("Block look", "Show new cards, or the selected one, as a plain Roam block."),
   "dock.look.card": e("Card look", "Show new cards, or the selected one, with a title row."),
   "backtocontent": e("Back to content", "Fit the view back to your cards."),
@@ -84,6 +87,7 @@ export const TIP_TEXT = {
   "rail.fullscreen": e("Maximize", "Open this board full screen. Esc leaves it."),
   "rail.fullscreen:on": e("Minimize", "Return the board to its place on the page.", "Esc"),
   "rail.zoom": e("Zoom", "The current zoom. Click to return to 100%.", "⇧ 0"),
+  "rail.more": e("More controls", "The rest of the controls, when the board is too small to show them all."),
 
   // ---- background popover
   "bg.default": e("Use as default", "Use this pattern and tone for every board that does not set its own."),
@@ -298,6 +302,10 @@ export const TIP_TEXT = {
   "parse.highlight": e("Make highlight", "Ask Roam to highlight this text. Plexus does not write the highlight."),
 };
 
+const LOCKED_HINT = "Locked — stays active after each click. Press Esc or pick Select to unlock.";
+for (const [id, entry] of Object.entries(TIP_TEXT)) {
+  if (id.startsWith("tool.") && !id.includes(":")) TIP_TEXT[`${id}:locked`] = { ...entry, hint: LOCKED_HINT };
+}
 for (const c of PALETTE) TIP_TEXT[`swatch.${c}`] = e(cap(c), `Color the selection ${c}, or tone the board ${c}.`);
 for (const s of SHAPES) TIP_TEXT[`dock.shape.${s}`] = e(cap(s), `Draw ${s === "rounded" ? "rounded rectangles" : `${s}s`} with the Shape tool, or change the selected shape.`);
 for (const n of [16, 24, 32, 48]) {

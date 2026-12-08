@@ -39,23 +39,59 @@
   scrollbar-width: thin;
 }
 
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit {
   position: relative !important;
   left: auto !important;
   top: auto !important;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   width: 100% !important;
   height: auto !important;
   min-height: 0;
   max-height: 100%;
   transform: none !important;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   font-family: inherit;
-  font-size: 13px;
-  line-height: 19.5px;
+  font-size: inherit;
+  line-height: inherit;
   color: inherit;
+}
+
+/* L1A-3: when refs sit below the editor, the body itself is the one vertical scroller (matching display state),
+   so neither the outline nor expanded refs shrink into separate nested scrollbars. */
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs > .pxd-item__editor.pxd-page-edit {
+  flex: 0 0 auto;
+  max-height: none;
+  overflow: visible;
+}
+
+/* While the static ghost is still displayed during waitPageInput, take zero height so ghost+editor never stack. */
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit.pxd-page-edit--hydrating {
+  flex: 0 0 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  overflow: hidden !important;
+}
+
+/* R5 E2: keep linked references and the hydrating ghost in normal flow right below the page outline. */
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-refs,
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__ghost {
+  flex: 0 0 auto;
+}
+
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-refs.pxd-refs--open {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 /* An open overlay (autocomplete, date) must paint outside the card. The three
@@ -73,12 +109,14 @@
   overflow: visible;
 }
 
-.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar {
+.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar,
+.pxd-root .pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
-.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar-button {
+.pxd-root .pxd-item--page .pxd-page-edit::-webkit-scrollbar-button,
+.pxd-root .pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs::-webkit-scrollbar-button {
   display: none;
   width: 0;
   height: 0;
@@ -92,8 +130,8 @@
   display: none;
 }
 
-/* Roam's own page scroller would show a second bar (native ▲▼ on some builds). The card editor scrolls. */
-.pxd-root .pxd-item--page .pxd-page-edit :is(.rm-article-wrapper, .rm-zoom, .rm-zoom-item, .rm-blocks-wrapper) {
+/* Roam's own page scroller and renderPage wrappers would add horizontal inset or a second bar. The card editor owns both. */
+.pxd-root .pxd-item--page .pxd-page-edit :is(.rm-api-render--page, .rm-article-wrapper, .roam-article, .roam-log-page, .rm-zoom, .rm-zoom-item, .rm-blocks-wrapper, .rm-page__children, .rm-page-children, .rm-block__self) {
   overflow: visible !important;
   max-height: none !important;
   height: auto !important;
@@ -194,6 +232,7 @@
   border-left: 0 !important;
 }
 
+.pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit .rm-block-main textarea:not(.CodeMirror textarea):not(.rm-code-block textarea),
 .pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit :is(textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
   box-sizing: border-box;
   width: 100% !important;
@@ -204,10 +243,12 @@
   border: 0;
   background: transparent !important;
   box-shadow: none !important;
-  font-family: inherit;
+  font-family: inherit !important;
   font-size: 13px !important;
-  font-weight: inherit;
+  font-weight: inherit !important;
   line-height: 19.5px !important;
+  letter-spacing: normal !important;
+  transform: none !important;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: inherit;

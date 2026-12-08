@@ -79,7 +79,7 @@ const CONTROLS = `${E} .rm-block-main > :is(.controls, .rm-block__controls)`;
 test("PCW-1: outline page editor shows every bullet in the 16px box, 4px before the text", () => {
   assert.match(decl(`${CONTROLS} .rm-bullet`, "visibility"), /visible\s*!important/);
   assert.match(decl(`${CONTROLS} .rm-bullet`, "width"), /var\(--pxd-ol-bullet\)\s*!important/);
-  assert.match(decl(`${CONTROLS} .rm-bullet__inner`, "opacity"), /0\.72\s*!important/);
+  assert.match(decl(`${CONTROLS} .rm-bullet__inner`, "opacity"), /1\s*!important/);
   assert.match(decl(`${E} .rm-block-main:hover > :is(.controls, .rm-block__controls) .rm-bullet__inner`, "opacity"), /1\s*!important/);
   assert.match(decl(`${E} .rm-bullet--closed .rm-bullet__inner`, "box-shadow"), /0 0 0 3px/);
   // The controls are in flow: never absolute over the text, never clipping the bullet.

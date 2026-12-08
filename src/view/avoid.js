@@ -3,7 +3,7 @@
 
 import { placePopover } from "../relchips.js";
 
-export const CHROME_SELECTOR = ".pxd-toolbar, .pxd-dock, .pxd-rail, .pxd-minimap, .pxd-props, .pxd-panel";
+export const CHROME_SELECTOR = ".pxd-toolbar, .pxd-dock, .pxd-dock__options, .pxd-dock__more-menu, .pxd-rail, .pxd-minimap, .pxd-props, .pxd-panel";
 
 const visible = (node, win) => {
   if (!node || node.hidden || node.style?.display === "none") return false;

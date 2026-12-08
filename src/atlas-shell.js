@@ -138,6 +138,7 @@ export function createAtlasShell({
     try { p?.off?.(); } catch { /* index gone */ }
   };
   const seen = new Set();
+  const mountedMeta = new Map();
   const revealTimers = new Set();
   const checkTimers = new Set();
 
@@ -189,6 +190,9 @@ export function createAtlasShell({
 
   function buildNow() {
     index = make.index({ host, known: knownUids, flags: flagsNow, now });
+    for (const info of mountedMeta.values()) {
+      try { index.upsertBoard?.(info); } catch { /* index */ }
+    }
     actions = wrapActions(make.actions({ host, index, settings: { get: (id) => settings()?.[id] } }));
     view = make.view({
       doc,
@@ -487,34 +491,51 @@ export function createAtlasShell({
     } else prewarmCancel = later(run, 0);
   }
 
-  // The board finder (N1): a hover on either entry. It is made from the lazy piece with the index, and opens a board
-  // through the same path a tile does.
-  function showFinder(node, placement) {
-    if (disposed || !isActive() || !node?.isConnected) return;
+  // The board finder (N1 + S5A): a hover on either entry or a click on the board header's crumb chevron.
+  // Made from the lazy piece with the index, and opens a board through the same path a tile does.
+  function showFinder(node, placement, opts = {}) {
+    if (disposed || !isActive() || !node?.isConnected) return false;
     if (!finder) {
-      if (!build({ quiet: true })) return;
+      if (!build({ quiet: true })) return false;
       try {
         finder = make.finder({
           doc,
           win,
           index,
+          storage,
+          graph,
           getRecent: () => readRecent(storage, graph()),
           currentUid: () => onScreenUid(),
           readTitle: (uid) => {
             try { return host.pullEntity?.("[:block/string]", uid)?.[":block/string"] ?? null; } catch { return null; }
           },
           onOpen: (uid) => { if (uid && !disposed) openTileUid(uid); },
-          onOpenMap: () => open(),
+          onOpenMap: (focusUid) => open(focusUid ? { focusUid } : undefined),
         });
       } catch (error) {
         console.warn("[plexus-diagram] The board finder could not start", error);
         finder = null;
-        return;
+        return false;
       }
     }
-    finder.show({ node, placement });
+    finder.show({ node, placement, ...opts });
+    return true;
   }
-  const hideFinder = () => { try { finder?.hide?.({ refocus: false }); } catch { /* finder gone */ } };
+  function toggleFinder(node, placement = "below", opts = {}) {
+    if (disposed || !isActive() || !node?.isConnected) return false;
+    if (finder?.isOpen?.() && finder.anchorNode?.() === node) {
+      finder.hide({ refocus: true });
+      return false;
+    }
+    return showFinder(node, placement, { sticky: true, ...opts });
+  }
+  const hideFinder = (node = null) => {
+    try {
+      if (!finder?.isOpen?.()) return;
+      if (node && finder.anchorNode?.() !== node) return;
+      finder.hide({ refocus: false });
+    } catch { /* finder gone */ }
+  };
 
   const tab = createAtlasTab({
     doc,
@@ -610,6 +631,8 @@ export function createAtlasShell({
     actions: () => actions,
     view: () => view,
     finder: () => finder,
+    toggleFinder,
+    hideFinder,
     // What a finder row or tile does with a board, and the board it treats as on screen.
     openTile: (uid) => openTileUid(uid),
     onScreen: () => onScreenUid(),
@@ -637,9 +660,15 @@ export function createAtlasShell({
       hideFinder();
       return route.hashchange();
     },
-    // A board mounted (main, full screen or sidebar). The first one arms the idle prewarm.
-    boardMounted(uid) {
+    // A board mounted (main, full screen or sidebar) or created in the session.
+    // The first one arms the idle prewarm; in-memory mount data updates the index immediately without a query.
+    boardMounted(uid, info = null) {
       if (uid) seen.add(uid);
+      if (uid && info && typeof info === "object") {
+        const merged = { ...(mountedMeta.get(uid) || {}), ...info, uid };
+        mountedMeta.set(uid, merged);
+        try { index?.upsertBoard?.(merged); } catch { /* index */ }
+      }
       if (!prewarmed) {
         wantPrewarm = true;
         schedulePrewarm();

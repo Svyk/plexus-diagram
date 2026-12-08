@@ -3,7 +3,8 @@
 // Rows click-add beside the selection and drag onto the board with a custom MIME.
 
 import { askAiIcon } from "./ask-icon.js";
-import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT } from "../model/info.js";
+import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from "../model/info.js";
+import { PANEL_GROUPS, PANEL_PRIMARY_TABS, isKnownPanelTab, isSecondaryTab, mruSlotTab, panelTabMeta, recordPanelTab } from "../model/panel-nav.js";
 import { mountTimeline } from "./timeline.js";
 import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
@@ -23,6 +24,7 @@ import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
+import { createPropsPanel } from "./props-panel.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -116,10 +118,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
-      if (type === "click") { if (grid?.click(event)) return; trailClick(event); changedClick(event); searchClick(event); }
+      if (type === "click") { if (grid?.click(event) || pickerClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
       else if (type === "pointerdown") trailPointerDown(event);
-      else if (type === "keydown") { trailKey(event); contentsKey(event); }
+      else if (type === "keydown") { if (pickerKey(event)) return; trailKey(event); contentsKey(event); }
     });
   }
   let resizing = null;
@@ -131,16 +133,23 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     resizing = { x: event.clientX, w: measured || styled || PANEL_WIDTH_DEFAULT };
     try { resize.setPointerCapture?.(event.pointerId); } catch { /* no capture */ }
   });
+  const clampResizeWidth = (current, delta) => {
+    const limit = typeof on.maxWidth === "function" ? Number(on.maxWidth()) : NaN;
+    const max = Number.isFinite(limit) && limit > 0
+      ? Math.min(PANEL_WIDTH_MAX, Math.max(PANEL_WIDTH_MIN, limit))
+      : PANEL_WIDTH_MAX;
+    return nextPanelWidth(current, delta, { max });
+  };
   listen(resize, "pointermove", (event) => {
     if (!resizing) return;
-    const w = nextPanelWidth(resizing.w, resizing.x - event.clientX);
+    const w = clampResizeWidth(resizing.w, resizing.x - event.clientX);
     panel.style.width = `${w}px`;
     publishWidth(w);
     grid?.relayout();
   });
   listen(resize, "pointerup", (event) => {
     if (!resizing) return;
-    const next = nextPanelWidth(resizing.w, resizing.x - event.clientX);
+    const next = clampResizeWidth(resizing.w, resizing.x - event.clientX);
     resizing = null;
     panel.style.width = `${next}px`;
     publishWidth(next);
@@ -149,26 +158,160 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   });
   const head = el("div", "pxd-panel__head", panel);
   const tabs = el("div", "pxd-panel__tabs", head);
-  const tabBtn = (name, label, icon, on) => {
-    const b = el("button", `pxd-btn pxd-iconbtn pxd-panel__tab${on ? " pxd-panel__tab--on" : ""}`, tabs);
+  const tabButtons = {};
+  const primaryTabBtn = ({ id, label, icon }, on) => {
+    const b = el("button", `pxd-btn pxd-panel__tab pxd-panel__tab--primary${on ? " pxd-panel__tab--on" : ""}`, tabs);
     b.type = "button";
     b.title = label;
     b.setAttribute("aria-label", label);
-    b.dataset.tab = name;
-    b.setAttribute("data-tab", name);
+    b.dataset.tab = id;
+    b.setAttribute("data-tab", id);
     const i = el("span", `bp3-icon bp3-icon-${icon}`, b);
     i.setAttribute("aria-hidden", "true");
+    el("span", "pxd-panel__tab-label", b, label);
+    tabButtons[id] = b;
     return b;
   };
-  const tabSearch = tabBtn("search", "Search", "search", true);
-  const tabRelated = tabBtn("related", "Related", "diagram-tree");
-  const tabBoards = tabBtn("boards", "Boards", "applications");
-  const tabOutline = tabBtn("outline", "Contents", "list");
-  const tabJournal = tabBtn("journal", "Journal", "calendar");
-  const tabInfo = tabBtn("info", "Info", "info-sign");
-  const tabTrails = tabBtn("trails", "Trails", "flows");
-  const tabChanged = tabBtn("changed", "Changed", "history");
-  const tabButtons = { search: tabSearch, related: tabRelated, boards: tabBoards, outline: tabOutline, journal: tabJournal, info: tabInfo, trails: tabTrails, changed: tabChanged };
+  for (const def of PANEL_PRIMARY_TABS) primaryTabBtn(def, def.id === "search");
+
+  const mruWrap = el("div", "pxd-panel__mru", tabs);
+  const mruBtn = el("button", "pxd-btn pxd-panel__mru-btn", mruWrap);
+  mruBtn.type = "button";
+  const mruIcon = el("span", "bp3-icon bp3-icon-list", mruBtn);
+  mruIcon.setAttribute("aria-hidden", "true");
+  const mruLabel = el("span", "pxd-panel__tab-label", mruBtn, "Contents");
+  const pickerBtn = el("button", "pxd-btn pxd-panel__picker-btn", mruWrap);
+  pickerBtn.type = "button";
+  pickerBtn.title = "More tools";
+  pickerBtn.setAttribute("aria-label", "More tools");
+  pickerBtn.setAttribute("aria-haspopup", "menu");
+  pickerBtn.setAttribute("aria-expanded", "false");
+  el("span", "bp3-icon bp3-icon-caret-down", pickerBtn).setAttribute("aria-hidden", "true");
+
+  // Mount pickerPop directly on panel (not head) so 100% height bounds to the panel on short inline boards.
+  const pickerPop = el("div", "pxd-panel__picker-pop", panel);
+  pickerPop.style.display = "none";
+  pickerPop.setAttribute("role", "menu");
+  pickerPop.setAttribute("aria-label", "Panel tools");
+  const pickerItems = [];
+  for (const group of PANEL_GROUPS) {
+    el("div", "pxd-panel__picker-group", pickerPop, group.label);
+    for (const def of group.tabs) {
+      const b = el("button", "pxd-panel__tab pxd-panel__picker-item", pickerPop);
+      b.type = "button";
+      b.title = def.label;
+      b.setAttribute("role", "menuitemradio");
+      b.setAttribute("aria-checked", "false");
+      b.setAttribute("aria-label", def.label);
+      b.dataset.tab = def.id;
+      b.setAttribute("data-tab", def.id);
+      const ic = el("span", `bp3-icon bp3-icon-${def.icon} pxd-panel__picker-icon`, b);
+      ic.setAttribute("aria-hidden", "true");
+      const textCol = el("span", "pxd-panel__picker-text", b);
+      el("span", "pxd-panel__picker-title", textCol, def.label);
+      if (def.desc) el("span", "pxd-panel__picker-desc", textCol, def.desc);
+      const check = el("span", "pxd-panel__picker-check", b, "✓");
+      check.setAttribute("aria-hidden", "true");
+      tabButtons[def.id] = b;
+      pickerItems.push(b);
+    }
+  }
+  let previousOpenedTabs = [];
+  const pickerOpen = () => pickerPop.style.display !== "none";
+  const syncRootPop = () => {
+    let other = false;
+    try { other = typesOpen() || sortPop.style.display !== "none" || moreOpen(); } catch { other = false; }
+    root?.classList?.toggle?.("pxd-root--types-open", pickerOpen() || other);
+  };
+  let pickerOutsideOff = null;
+  const stopPickerOutside = () => {
+    if (pickerOutsideOff) { pickerOutsideOff(); pickerOutsideOff = null; }
+  };
+  const onPickerOutside = (event) => {
+    if (!pickerOpen()) { stopPickerOutside(); return; }
+    const u = event.target;
+    const inside = (n) => u && (n === u || n.contains?.(u));
+    if (inside(pickerPop) || inside(pickerBtn) || inside(mruBtn)) return;
+    setPickerOpen(false);
+  };
+  const setPickerOpen = (open) => {
+    const next = Boolean(open);
+    if (next) {
+      try { setTypesOpen(false); } catch { /* not built yet */ }
+      try { setPopsOpen(null); } catch { /* not built yet */ }
+      const headH = Number(head.getBoundingClientRect?.().height) || 0;
+      if (headH > 0) panel.style.setProperty?.("--pxd-panel-head-h", `${Math.ceil(headH)}px`);
+      if (!pickerOutsideOff && doc?.addEventListener) {
+        doc.addEventListener("pointerdown", onPickerOutside, true);
+        doc.addEventListener("click", onPickerOutside, true);
+        pickerOutsideOff = () => {
+          doc.removeEventListener("pointerdown", onPickerOutside, true);
+          doc.removeEventListener("click", onPickerOutside, true);
+        };
+      }
+    } else {
+      stopPickerOutside();
+    }
+    pickerPop.style.display = next ? "" : "none";
+    pickerPop.classList.toggle("pxd-panel__picker-pop--open", next);
+    pickerBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    syncRootPop();
+  };
+  const pickerClick = (event) => {
+    const b = event.target?.closest?.(".pxd-panel__picker-item");
+    const name = b?.dataset?.tab;
+    if (name && pickerPop.contains?.(b) && Object.prototype.hasOwnProperty.call(tabButtons, name)) {
+      setTab(name);
+      return true;
+    }
+    return false;
+  };
+  const paintNav = (active) => {
+    for (const [name, b] of Object.entries(tabButtons)) {
+      const on = active === name;
+      b.classList.toggle("pxd-panel__tab--on", on);
+      if (b.getAttribute("role") === "menuitemradio") b.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    const slotId = mruSlotTab(previousOpenedTabs, active);
+    const meta = panelTabMeta(slotId) || { id: "outline", label: "Contents", icon: "list" };
+    const slotOn = isSecondaryTab(active);
+    mruBtn.dataset.mruTab = meta.id;
+    mruBtn.setAttribute("data-mru-tab", meta.id);
+    mruBtn.title = meta.label;
+    mruBtn.setAttribute("aria-label", meta.label);
+    mruIcon.className = `bp3-icon bp3-icon-${meta.icon}`;
+    mruLabel.textContent = meta.label;
+    mruBtn.classList.toggle("pxd-panel__mru-btn--on", slotOn);
+    mruWrap.classList.toggle("pxd-panel__mru--on", slotOn);
+  };
+  const pickerKey = (event) => {
+    if (!pickerOpen()) return false;
+    const inPicker = event.target === pickerBtn || pickerBtn.contains?.(event.target)
+      || pickerPop.contains?.(event.target)
+      || event.target === mruBtn || mruBtn.contains?.(event.target);
+    if (!inPicker) return false;
+    if (event.key === "Escape") {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      setPickerOpen(false);
+      try { pickerBtn.focus?.({ preventScroll: true }); } catch { pickerBtn.focus?.(); }
+      return true;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!pickerItems.length) return true;
+      const idx = pickerItems.indexOf(doc.activeElement);
+      let nextIdx = 0;
+      if (event.key === "ArrowDown") nextIdx = idx < 0 ? 0 : (idx + 1) % pickerItems.length;
+      else if (event.key === "ArrowUp") nextIdx = idx < 0 ? pickerItems.length - 1 : (idx - 1 + pickerItems.length) % pickerItems.length;
+      else if (event.key === "End") nextIdx = pickerItems.length - 1;
+      try { pickerItems[nextIdx].focus?.({ preventScroll: true }); } catch { pickerItems[nextIdx].focus?.(); }
+      return true;
+    }
+    return false;
+  };
+  paintNav("search");
   const closeBtn = el("button", "pxd-btn pxd-iconbtn pxd-panel__close", head);
   closeBtn.type = "button";
   closeBtn.title = "Close";
@@ -177,6 +320,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const searchPane = el("div", "pxd-panel__pane pxd-panel__pane--search", panel);
   const relatedPane = el("div", "pxd-panel__pane pxd-panel__pane--related", panel);
   relatedPane.style.display = "none";
+  const stylePane = el("div", "pxd-panel__pane pxd-panel__pane--style", panel);
+  stylePane.style.display = "none";
+  let stylePanel = null;
+  let lastStyleState = null;
+  const ensureStylePanel = () => {
+    if (!stylePanel) stylePanel = createPropsPanel({ doc, root, container: stylePane, embedded: true, on: on.style || {} });
+    return stylePanel;
+  };
   const input = el("input", "pxd-input pxd-panel__input", searchPane);
   input.type = "text";
   input.setAttribute("aria-label", "Search pages and blocks");
@@ -233,10 +384,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   paintTypes();
   const setTypesOpen = (open) => {
-    if (open) { try { setPopsOpen(null); } catch { /* popovers not built yet */ } }
+    if (open) {
+      try { setPopsOpen(null); } catch { /* popovers not built yet */ }
+      setPickerOpen(false);
+    }
     typePop.style.display = open ? "" : "none";
     // The panel is its own stacking context, under the palette: lift it while the list is open.
-    root?.classList?.toggle?.("pxd-root--types-open", open);
+    syncRootPop();
     typeBtn.setAttribute("aria-expanded", open ? "true" : "false");
   };
   const typesOpen = () => typePop.style.display !== "none";
@@ -369,12 +523,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     moreBtn.classList.toggle("pxd-panel__more-btn--on", n > 0);
   };
   const setPopsOpen = (which) => {
+    if (which != null) setPickerOpen(false);
     sortPop.style.display = which === "sort" ? "" : "none";
     sortBtn.setAttribute("aria-expanded", which === "sort" ? "true" : "false");
     morePop.style.display = which === "more" ? "" : "none";
     moreBtn.setAttribute("aria-expanded", which === "more" ? "true" : "false");
     if (which === "more") loadUsers();
-    root?.classList?.toggle?.("pxd-root--types-open", which != null || typesOpen());
+    syncRootPop();
   };
   const filterRow = el("div", "pxd-panel__filters-row", filters);
   const tagInput = el("input", "pxd-panel__tag", filterRow);
@@ -1992,6 +2147,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(panel, "click", (event) => {
     const u = event.target;
     const inside = (n) => u && (n === u || n.contains?.(u));
+    if (pickerOpen() && !inside(pickerPop) && !inside(pickerBtn) && !inside(mruBtn)) setPickerOpen(false);
     if ((sortPop.style.display !== "none" && !inside(sortPop) && !inside(sortBtn)) || (moreOpen() && !inside(morePop) && !inside(moreBtn))) setPopsOpen(null);
     if (!typesOpen()) return;
     const t = event.target;
@@ -2064,6 +2220,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
 
   const setTab = (next) => {
+    if (!isKnownPanelTab(next)) return;
+    setPickerOpen(false);
     setTypesOpen(false);
     setPopsOpen(null);
     if (tab === "info" && next !== "info") unmountInfo();
@@ -2073,7 +2231,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       clearThumbRows();
     }
     tab = next;
-    for (const [name, b] of Object.entries(tabButtons)) b.classList.toggle("pxd-panel__tab--on", tab === name);
+    previousOpenedTabs = recordPanelTab(previousOpenedTabs, tab);
+    paintNav(tab);
     searchPane.style.display = tab === "search" ? "" : "none";
     relatedPane.style.display = tab === "related" ? "" : "none";
     boardsPane.style.display = tab === "boards" ? "" : "none";
@@ -2082,6 +2241,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoPane.style.display = tab === "info" ? "" : "none";
     trailsPane.style.display = tab === "trails" ? "" : "none";
     changedPane.style.display = tab === "changed" ? "" : "none";
+    stylePane.style.display = tab === "style" ? "" : "none";
     if (tab === "search" && panel.style.display !== "none") restoreEncryptedThumbs();
     if (tab === "changed") { on.loadChanged?.(); renderChanged(); }
     if (tab === "related") void loadRelated();
@@ -2090,6 +2250,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (tab === "journal") void loadJournal();
     if (tab === "info") void loadInfo();
     if (tab === "trails") renderTrails();
+    if (tab === "style") ensureStylePanel().refresh(lastStyleState || { items: [], edge: null, board: null });
   };
   const renderChanged = () => {
     let model = null;
@@ -2255,11 +2416,22 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     doc.addEventListener?.("pointermove", move);
     doc.addEventListener?.("pointerup", up);
   };
-  // One delegated listener for every tab button (FAST-1 listenersPerBoard).
-  listen(tabs, "click", (event) => {
-    const b = event.target?.closest?.(".pxd-panel__tab");
+  // One delegated listener on the header for primary tabs, MRU slot, and grouped tool picker (FAST-1 listenersPerBoard).
+  listen(head, "click", (event) => {
+    const target = event.target;
+    if (target === pickerBtn || pickerBtn.contains?.(target)) {
+      setPickerOpen(!pickerOpen());
+      return;
+    }
+    if (target === mruBtn || mruBtn.contains?.(target)) {
+      const slotId = mruBtn.dataset.mruTab || mruSlotTab(previousOpenedTabs, tab);
+      if (isSecondaryTab(tab) && tab === slotId) setPickerOpen(!pickerOpen());
+      else setTab(slotId);
+      return;
+    }
+    const b = target?.closest?.(".pxd-panel__tab");
     const name = b?.dataset?.tab;
-    if (name && tabs.contains?.(b) && Object.prototype.hasOwnProperty.call(tabButtons, name)) setTab(name);
+    if (name && head.contains?.(b) && Object.prototype.hasOwnProperty.call(tabButtons, name)) setTab(name);
   });
   listen(closeBtn, "click", () => api.close());
 
@@ -2505,7 +2677,22 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoMounted = false;
     const prev = infoScroll.querySelector(".pxd-panel__info-mount");
     if (prev) {
+      // L5-C: record any Plexus-mounted Roam window-id and blur before unmount so Roam clears focus.
+      try {
+        const focused = host?.api?.ui?.getFocusedBlock?.() || null;
+        const fWin = String(focused?.["window-id"] || "");
+        const active = doc?.activeElement;
+        if (fWin && active && prev.contains?.(active)) host?.noteFocusWindow?.(fWin);
+      } catch { /* api */ }
+      try {
+        const active = doc?.activeElement;
+        if (active && active !== doc.body && prev.contains?.(active)) active.blur?.();
+      } catch { /* blur */ }
+      // L6-D1: Roam ends its edit of the Info window (focused-block null) before the mount goes.
+      try { host?.endPlexusFocus?.({ within: prev }); } catch { /* host */ }
       try { host?.unmount?.(prev); } catch { /* already gone */ }
+      try { prev.replaceChildren?.(); } catch { /* stub */ }
+      try { host?.resyncStaleFocus?.(); } catch { /* host */ }
     }
   };
   // No heading: the Info heading list is an exact snapshot in unowned tests.
@@ -2714,6 +2901,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },
     currentTab: () => tab,
+    currentWidth: () => parseFloat(panel.style.width) || PANEL_WIDTH_DEFAULT,
+    setWidth(w) {
+      const next = nextPanelWidth(w, 0);
+      panel.style.width = `${next}px`;
+      publishWidth(next);
+      grid?.relayout();
+      return next;
+    },
+    previousTabs: () => [...previousOpenedTabs],
     setIndexing(arg, extra) {
       const info = arg && typeof arg === "object" ? arg : { pending: arg, ...(extra && typeof extra === "object" ? extra : {}) };
       const count = Math.max(0, Math.floor(Number(info.pending) || 0))
@@ -2840,7 +3036,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       renderViews();
     },
     close() {
+      setPickerOpen(false);
       setTypesOpen(false);
+      setPopsOpen(null);
       // A quiet re-search waiting for a name or a refresh has nothing to show on a hidden panel.
       clearSearchTimers();
       queryId += 1;
@@ -2852,6 +3050,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     toggle() { if (api.isOpen()) api.close(); else api.open(); },
     isOpen: () => panel.style.display !== "none",
+    isPickerOpen: () => pickerOpen(),
+    closePicker({ restoreFocus = false } = {}) {
+      if (!pickerOpen()) return false;
+      setPickerOpen(false);
+      if (restoreFocus) {
+        try { pickerBtn.focus?.({ preventScroll: true }); } catch { pickerBtn.focus?.(); }
+      }
+      return true;
+    },
+    setStyleState(state) {
+      lastStyleState = state || null;
+      if (api.isOpen() && tab === "style") ensureStylePanel().refresh(lastStyleState || { items: [], edge: null, board: null });
+    },
     setSelection(item) {
       selected = item && item.type !== "section" ? item : null;
       followInfoSelection = true;
@@ -2872,6 +3083,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       followInfoSelection = false;
       const wasOpen = api.isOpen();
       panel.style.display = "";
+      root.setAttribute("data-pxd-panel-open", "");
       setTab("info");
       if (!wasOpen) on.opened?.(true);
       renderCardTabs();
@@ -2888,12 +3100,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     dispose() {
       panelDisposed = true;
+      stopPickerOutside();
       clearSearchTimers();
       underTimer?.();
       underTimer = null;
       queryId += 1;
       journalId += 1;
       grid?.dispose();
+      stylePanel?.dispose?.();
+      stylePanel = null;
       clearThumbRows();
       unmountInfo();
       if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");

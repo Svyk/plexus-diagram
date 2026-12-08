@@ -19,6 +19,7 @@ export function tooltipDelay(value) {
 export function preferredSide(target, root) {
   if (target.closest?.(".pxd-toolbar")) return "below";
   if (target.closest?.(".pxd-rail")) return "left";
+  if (target.closest?.(".pxd-dock__options--flyout")) return "above";
   if (target.closest?.(".pxd-palette, .pxd-dock")) {
     if (root.classList?.contains("pxd-root--dock-left")) return "right";
     return root.classList?.contains("pxd-root--dock-top") ? "below" : "above";
@@ -76,6 +77,26 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
 
   const enabled = () => read("tooltips") !== false;
   const delay = () => tooltipDelay(read("tooltip-delay"));
+  const openDockFlyout = () => {
+    const f = root.querySelector?.(".pxd-dock__options--flyout");
+    if (!f || f.hidden || f.style.display === "none") return null;
+    return f;
+  };
+  const flyoutBlocksTarget = (target) => {
+    const f = openDockFlyout();
+    if (!f || !target) return false;
+    if (target.classList?.contains?.("pxd-dock__btn--on") || target.closest?.(".pxd-dock__btn--on")) return true;
+    if (target.classList?.contains?.("pxd-dock__more") || target.closest?.(".pxd-dock__more")) {
+      const onBtn = root.querySelector?.(".pxd-dock__btn--on");
+      if (onBtn?.classList?.contains?.("pxd-dock__btn--overflow")) return true;
+    }
+    return false;
+  };
+  const menuBlocksTarget = (target) => {
+    if (!target) return false;
+    if (target.getAttribute?.("aria-expanded") === "true" || target.closest?.('[aria-expanded="true"]')) return true;
+    return flyoutBlocksTarget(target);
+  };
   const closest = (node) => {
     const hit = node?.closest?.("[data-tip]");
     return hit && root.contains(hit) ? hit : null;
@@ -124,7 +145,30 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     const r = { left: tr.left - rr.left, top: tr.top - rr.top, width: tr.width, height: tr.height };
     const size = { width: tip.offsetWidth || 0, height: tip.offsetHeight || 0 };
     const bounds = { left: 0, top: 0, width: rr.width, height: rr.height };
-    const at = placeTip({ target: r, tip: size, bounds, side: preferredSide(target, root) });
+    let at = placeTip({ target: r, tip: size, bounds, side: preferredSide(target, root) });
+    const f = openDockFlyout();
+    if (f && target.closest?.(".pxd-palette, .pxd-dock") && !target.closest?.(".pxd-dock__options--flyout")) {
+      const frRaw = f.getBoundingClientRect?.();
+      if (frRaw && frRaw.width > 0 && frRaw.height > 0) {
+        const fr = { left: frRaw.left - rr.left, top: frRaw.top - rr.top, right: frRaw.right - rr.left, bottom: frRaw.bottom - rr.top };
+        const overlaps = at.left < fr.right && at.left + size.width > fr.left && at.top < fr.bottom && at.top + size.height > fr.top;
+        if (overlaps) {
+          const aboveTop = fr.top - GAP - size.height;
+          const belowTop = fr.bottom + GAP;
+          const targetMid = r.top + r.height / 2;
+          const flyMid = (fr.top + fr.bottom) / 2;
+          const preferAbove = targetMid <= flyMid;
+          const aboveFits = aboveTop >= MARGIN;
+          const belowFits = belowTop + size.height <= bounds.height - MARGIN;
+          let nextTop = at.top;
+          if (preferAbove && aboveFits) nextTop = aboveTop;
+          else if (!preferAbove && belowFits) nextTop = belowTop;
+          else if (aboveFits) nextTop = aboveTop;
+          else if (belowFits) nextTop = belowTop;
+          at = { ...at, top: Math.round(Math.max(MARGIN, Math.min(nextTop, bounds.height - size.height - MARGIN))) };
+        }
+      }
+    }
     tip.style.left = `${at.left}px`;
     tip.style.top = `${at.top}px`;
     tip.setAttribute("data-side", at.side);
@@ -142,12 +186,14 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     tip.style.display = "none";
   };
   // T-1: a control that was removed while its tooltip is up (the context bar rebuilds) takes the tooltip with it.
+  // Also hide immediately if the control just opened its own menu or popover (aria-expanded="true").
   const check = () => {
-    if (current && current.isConnected === false) hide();
-    if (pending && pending.target?.isConnected === false) { pending.cancel?.(); pending = null; }
+    if (current && (current.isConnected === false || menuBlocksTarget(current))) hide();
+    if (pending && (pending.target?.isConnected === false || menuBlocksTarget(pending.target))) { pending.cancel?.(); pending = null; }
   };
   const show = (target) => {
     if (!target || target.isConnected === false) return;
+    if (menuBlocksTarget(target)) { hide(); return; }
     const info = sync(target);
     if (!info) return;
     if (current && current !== target && current.getAttribute("aria-describedby") === ID) current.removeAttribute("aria-describedby");
@@ -169,6 +215,10 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     }
   };
   const schedule = (target) => {
+    if (menuBlocksTarget(target)) {
+      if (current === target || pending?.target === target) hide();
+      return;
+    }
     if (current === target || pending?.target === target) return;
     pending?.cancel?.();
     pending = null;
@@ -176,7 +226,10 @@ export function createTooltip({ doc = globalThis.document, root, timers, setting
     if (!enabled()) {
       // Off: hand the text back to the browser's native tooltip, written just before it would show.
       const info = sync(target);
-      if (info) target.title = info.key ? `${info.name} (${[].concat(info.key).join(" ")}). ${info.desc}` : `${info.name}. ${info.desc}`;
+      if (info) {
+        const head = info.key ? `${info.name} (${[].concat(info.key).join(" ")})` : info.extra ? `${info.name} ${info.extra}` : info.name;
+        target.title = `${head}. ${info.desc}`;
+      }
       return;
     }
     const wait = (current || Date.now() < warmUntil) ? 0 : delay();

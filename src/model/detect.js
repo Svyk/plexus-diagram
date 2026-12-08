@@ -76,6 +76,11 @@ export function compass(win) {
 
 const hasHighlighterText = (text) => typeof text === "string" && (text.includes('[data-tag^=".bg-"]') || text.includes("--cl-lh-"));
 
+const DETECT_SLICE_MS = 12;
+const DETECT_RULES_PER_STEP = 64;
+
+const defaultNow = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
+
 // Plexus's own stylesheet never marks the highlighter.
 function ownSheet(node) {
   try {
@@ -83,43 +88,62 @@ function ownSheet(node) {
   } catch { return false; }
 }
 
-// WS5: the stylesheet check without joining every rule of every sheet into one string (118-147 ms on Roam). First
-// the text of each <style> node, then only the sheets those did not cover: a <link>ed sheet, or a <style> whose rules
-// were added through the CSSOM (empty text). Each is checked rule by rule and the walk stops at the first match.
-// `sheetsPerStep` > 0 makes it resumable: step() checks the <style> text, then that many sheets per call.
-function styleScan(doc, { sheetsPerStep = 0 } = {}) {
+// WS5 / L4-D2: the stylesheet check without joining every rule of every sheet into one string (118-147 ms on Roam)
+// and without scanning one huge sheet's cssRules in a single 62-77 ms slice. First the text of each <style> node,
+// then only the sheets those did not cover: a <link>ed sheet, or a <style> whose rules were added through the CSSOM
+// (empty text). Each sheet's cssRules is fetched once and walked in bounded rule/time slices, stopping at first match.
+function styleScan(doc, { sheetsPerStep = 0, rulesPerStep = 0, sliceMs = 0, now = defaultNow } = {}) {
   const scanned = new Set();
+  const sliced = sheetsPerStep > 0 || rulesPerStep > 0 || sliceMs > 0;
   let phase = "styles";
+  let styleNodes = null;
+  let ni = 0;
   let sheets = null;
   let si = 0;
+  let curRules = null;
+  let ri = 0;
   let found = false;
-  const styles = () => {
-    try {
-      const nodes = typeof doc?.querySelectorAll === "function" ? doc.querySelectorAll("style") : [];
-      for (const node of nodes || []) {
-        if (ownSheet(node)) { scanned.add(node); continue; }
-        const text = String(node?.textContent || "");
-        if (!text) continue; // CSSOM-built: its rules are read below
-        scanned.add(node);
-        if (hasHighlighterText(text)) return true;
-      }
-    } catch { /* a hostile document stays undetected */ }
+
+  const stepBudget = (deadline) => {
+    if (!sliced) return Infinity;
+    const cap = sliceMs > 0 ? sliceMs : Infinity;
+    if (typeof deadline?.timeRemaining === "function") {
+      const rem = Math.max(0, Number(deadline.timeRemaining()) || 0);
+      if (rem <= 0) return Math.min(cap, 4);
+      return Math.min(cap, rem);
+    }
+    return cap;
+  };
+  const outOfTime = (t0, budget, deadline) => {
+    if (budget < Infinity && now() - t0 >= budget) return true;
+    if (typeof deadline?.timeRemaining === "function" && now() - t0 > 0 && deadline.timeRemaining() <= 1) return true;
     return false;
   };
-  const sheetHas = (sheet) => {
-    try {
-      const owner = sheet?.ownerNode;
-      if (owner && (scanned.has(owner) || ownSheet(owner))) return false;
-      const rules = sheet?.cssRules || sheet?.rules;
-      if (!rules) return false;
-      for (const rule of rules) if (hasHighlighterText(String(rule?.cssText || ""))) return true;
-    } catch { /* cross-origin sheet */ }
-    return false;
-  };
-  const step = () => {
+
+  const step = (deadline = null) => {
     if (phase === "done") return true;
+    const t0 = sliced ? now() : 0;
+    const budget = stepBudget(deadline);
     if (phase === "styles") {
-      if (styles()) { found = true; phase = "done"; return true; }
+      if (styleNodes === null) {
+        try {
+          const list = typeof doc?.querySelectorAll === "function" ? doc.querySelectorAll("style") : [];
+          styleNodes = list ? [...list] : [];
+        } catch { styleNodes = []; }
+      }
+      while (ni < styleNodes.length) {
+        const node = styleNodes[ni];
+        ni += 1;
+        try {
+          if (ownSheet(node)) { scanned.add(node); continue; }
+          const text = String(node?.textContent || "");
+          if (text) {
+            scanned.add(node);
+            if (hasHighlighterText(text)) { found = true; phase = "done"; return true; }
+          }
+        } catch { /* a hostile node stays undetected */ }
+        if (sliced && ni < styleNodes.length && outOfTime(t0, budget, deadline)) return false;
+      }
       try { sheets = doc?.styleSheets ? [...doc.styleSheets] : []; } catch { sheets = []; }
       phase = "sheets";
       if (sheetsPerStep > 0) {
@@ -128,9 +152,40 @@ function styleScan(doc, { sheetsPerStep = 0 } = {}) {
         return true;
       }
     }
-    const end = sheetsPerStep > 0 ? Math.min(sheets.length, si + sheetsPerStep) : sheets.length;
-    for (; si < end; si += 1) {
-      if (sheetHas(sheets[si])) { found = true; phase = "done"; return true; }
+    let sheetsRead = 0;
+    let rulesRead = 0;
+    while (si < sheets.length) {
+      if (curRules === null) {
+        if (sheetsPerStep > 0 && sheetsRead >= sheetsPerStep) break;
+        const sheet = sheets[si];
+        let skip = false;
+        try {
+          const owner = sheet?.ownerNode;
+          if (owner && (scanned.has(owner) || ownSheet(owner))) skip = true;
+        } catch { skip = true; }
+        if (skip) { si += 1; continue; }
+        let rules = null;
+        try { rules = sheet?.cssRules || sheet?.rules || null; } catch { rules = null; }
+        sheetsRead += 1;
+        if (!rules || !rules.length) { si += 1; continue; }
+        curRules = rules;
+        ri = 0;
+      }
+      while (ri < curRules.length) {
+        let cssText = "";
+        try { cssText = String(curRules[ri]?.cssText || ""); } catch { cssText = ""; }
+        ri += 1;
+        rulesRead += 1;
+        if (hasHighlighterText(cssText)) { found = true; phase = "done"; return true; }
+        if (sliced && ri < curRules.length) {
+          if ((rulesPerStep > 0 && rulesRead >= rulesPerStep) || outOfTime(t0, budget, deadline)) return false;
+        }
+      }
+      curRules = null;
+      si += 1;
+      if (sliced && si < sheets.length) {
+        if ((sheetsPerStep > 0 && sheetsRead >= sheetsPerStep) || (rulesPerStep > 0 && rulesRead >= rulesPerStep) || outOfTime(t0, budget, deadline)) return false;
+      }
     }
     if (si < sheets.length) return false;
     phase = "done";
@@ -203,25 +258,47 @@ export function highlighter(win, { styles = true, styleMarker } = {}) {
   return row("highlighter", "Colour highlighter", FOUND, plainVersion(global?.version));
 }
 
-// WS5: the stylesheet part of highlighter() as a background job (bg:detect was one 118-147 ms task). step() checks
-// the cheap signals and the <style> text first, then `sheetsPerStep` sheets per call; true when finished. result()
-// is the styleMarker to pass to highlighter() / integrations().
-export function highlighterJob(win, { sheetsPerStep = 1 } = {}) {
+function styleSheetCount(win) {
+  const doc = win?.document;
+  if (!doc) return "0:0";
+  let sheets = 0;
+  let styles = 0;
+  try { sheets = Number(doc.styleSheets?.length) || 0; } catch { sheets = 0; }
+  try { styles = typeof doc.querySelectorAll === "function" ? (Number(doc.querySelectorAll("style")?.length) || 0) : 0; } catch { styles = 0; }
+  return `${sheets}:${styles}`;
+}
+
+function highlighterQuick(win) {
+  const doc = win?.document;
+  try { return Boolean(highlighterGlobal(win)) || highlighterVars(win) || highlighterId(doc); } catch { return false; }
+}
+
+// WS5 / L4-D2: the stylesheet part of highlighter() as a background job (bg:detect used to run 62-77 ms on Roam's
+// largest sheet). step(deadline) checks cheap signals and <style> nodes first, then walks sheets in bounded rule and
+// time slices (<= sliceMs, default DETECT_SLICE_MS = 12 ms); true when finished.
+export function highlighterJob(win, { sheetsPerStep = 1, rulesPerStep = DETECT_RULES_PER_STEP, sliceMs = DETECT_SLICE_MS, now = defaultNow } = {}) {
   const doc = win?.document;
   let quick = null;
   let scan = null;
+  let scannedSheets = null;
   let marker = false;
   let done = false;
   return {
-    step() {
+    step(deadline = null) {
       if (done) return true;
       if (quick === null) {
-        try { quick = Boolean(highlighterGlobal(win)) || highlighterVars(win) || highlighterId(doc); } catch { quick = false; }
+        quick = highlighterQuick(win);
         if (quick || !doc) { marker = false; done = true; return true; }
-        scan = styleScan(doc, { sheetsPerStep: Math.max(1, Math.floor(Number(sheetsPerStep)) || 1) });
+        scannedSheets = styleSheetCount(win);
+        scan = styleScan(doc, {
+          sheetsPerStep: Math.max(1, Math.floor(Number(sheetsPerStep)) || 1),
+          rulesPerStep: Math.max(1, Math.floor(Number(rulesPerStep)) || DETECT_RULES_PER_STEP),
+          sliceMs: Number(sliceMs) > 0 ? Number(sliceMs) : DETECT_SLICE_MS,
+          now,
+        });
       }
       let finished = true;
-      try { finished = scan.step(); } catch { finished = true; }
+      try { finished = scan.step(deadline); } catch { finished = true; }
       if (!finished) return false;
       marker = scan.found();
       done = true;
@@ -229,6 +306,10 @@ export function highlighterJob(win, { sheetsPerStep = 1 } = {}) {
     },
     // The stylesheet marker; a global, the body vars or the extension's element already detect it without it.
     result: () => (done ? (quick ? true : marker) : null),
+    // True only when a real stylesheet scan completed (false on the quick path that scanned 0 sheets).
+    scanned: () => Boolean(done && scan !== null),
+    // Stylesheet count snapshot taken when the real stylesheet scan began.
+    sheetCount: () => scannedSheets,
   };
 }
 

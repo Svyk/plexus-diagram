@@ -83,6 +83,10 @@
   height: calc(12px * var(--pxd-inv-zoom, 1));
 }
 
+.pxd-root .pxd-item.pxd-item--page .pxd-port.pxd-port--bottom {
+  top: calc(100% + 13px * var(--pxd-inv-zoom, 1));
+}
+
 .pxd-root .pxd-item.pxd-item--page .pxd-grip.pxd-grip--corner {
   right: calc(-6px * var(--pxd-inv-zoom, 1));
   bottom: calc(-6px * var(--pxd-inv-zoom, 1));

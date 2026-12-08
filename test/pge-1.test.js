@@ -166,7 +166,7 @@ test("PGE: focus lands on the first frame the clicked row exists", async () => {
 
 test("PGE: page-edit CSS scrolls inside the card and hides the second title and mentions", () => {
   const css = readFileSync(new URL("../src/css/page-edit.css", import.meta.url), "utf8");
-  assert.match(css, /\.pxd-page-edit \{[^}]*overflow: auto/);
+  assert.match(css, /\.pxd-page-edit \{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.pxd-item--page\.pxd-item--editing \{[^}]*max-height: none/);
   assert.match(css, /\.rm-title-display/);
   assert.match(css, /\.rm-reference-main/);
@@ -178,5 +178,5 @@ test("an editing page card lets an open overlay paint outside the card", () => {
   assert.match(css, /\.pxd-item--page\.pxd-item--editing\.pxd-item--pop \{[^}]*overflow:\s*visible/);
   assert.match(css, /\.pxd-item--page\.pxd-item--editing\.pxd-item--pop > \.pxd-item__body \{[^}]*overflow:\s*visible/);
   assert.match(css, /\.pxd-item--editing\.pxd-item--pop[^{]*\.pxd-page-edit \{[^}]*overflow:\s*visible/);
-  assert.match(css, /\.pxd-page-edit \{[^}]*overflow: auto/);
+  assert.match(css, /\.pxd-page-edit \{[^}]*overflow-y:\s*auto/);
 });

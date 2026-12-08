@@ -37,7 +37,7 @@
 // Escape order: gesture, quick look, presentation, edit, focus, selection, popBoard, fullscreen.
 
 import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, MIN_SIZES, STICKY_SIZE } from "../model/schema.js";
-import { IMAGE_CARD_MIN_W } from "../model/image-aspect.js";
+import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, IMAGE_CARD_MIN_W, resizeImageRect, snapImageRect } from "../model/image-aspect.js";
 import { clampPdfCard } from "../model/pdf.js";
 import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
 import { tapEditItem } from "./tap-edit.js";
@@ -425,7 +425,8 @@ export function createInteractions({ actions, settings } = {}) {
       case "grip": {
         if (!t.uid || !r?.get(t.uid) || isPinned(t.uid)) return;
         if (!state.selection.has(t.uid)) selectItems([t.uid]);
-        begin({ kind: "resize", uid: t.uid, part: t.part || "corner", start: ev.world, rect0: { ...r.get(t.uid) } });
+        const imageAspect = call("imageAspectOf", t.uid) || null;
+        begin({ kind: "resize", uid: t.uid, part: t.part || "corner", start: ev.world, rect0: { ...r.get(t.uid) }, imageAspect });
         return;
       }
       case "edge-marker":
@@ -761,12 +762,25 @@ export function createInteractions({ actions, settings } = {}) {
       const min = MIN_SIZES[item.type] || MIN_SIZES.card;
       const r0 = g.rect0;
       const minW = item.type === "card"
-        && (item.kind === "image" || (item.kind === "block" && !item.kids && r0.w < min.w))
+        && (Boolean(g.imageAspect) || item.kind === "image" || (item.kind === "block" && !item.kids && r0.w < min.w))
         ? IMAGE_CARD_MIN_W
         : min.w;
       const next = { uid: g.uid, x: r0.x, y: r0.y, w: r0.w, h: r0.h };
-      if (g.part === "corner" || g.part === "right") next.w = Math.max(minW, r0.w + wdx);
-      if (g.part === "corner" || g.part === "bottom") next.h = Math.max(min.h, r0.h + wdy);
+      const fallbackAspect = !g.imageAspect && item.type === "card"
+        && item.kind === "image"
+        && (g.part === "corner" || g.part === "right" || (g.part === "bottom" && typeof actions?.imageAspectOf === "function"))
+        && r0.w > IMAGE_CARD_CHROME_X && r0.h > IMAGE_CARD_CHROME_Y
+        ? { ratio: (r0.w - IMAGE_CARD_CHROME_X) / (r0.h - IMAGE_CARD_CHROME_Y), chromeX: IMAGE_CARD_CHROME_X, chromeY: IMAGE_CARD_CHROME_Y }
+        : null;
+      const aspect = g.imageAspect || fallbackAspect;
+      if (aspect) {
+        const sized = resizeImageRect(r0, g.part, wdx, wdy, aspect, { minW, minH: min.h });
+        next.w = sized.w;
+        next.h = sized.h;
+      } else {
+        if (g.part === "corner" || g.part === "right") next.w = Math.max(minW, r0.w + wdx);
+        if (g.part === "corner" || g.part === "bottom") next.h = Math.max(min.h, r0.h + wdy);
+      }
       if (item.kind === "pdf") {
         const capped = clampPdfCard(next);
         if (g.part === "corner" || g.part === "right") next.w = Math.max(min.w, capped.w);
@@ -880,18 +894,33 @@ export function createInteractions({ actions, settings } = {}) {
           openTimer = setTimeout(() => { openTimer = null; call("openPage", target, { sidebar }); }, OPEN_DELAY_MS);
         } else if (!g.moved && !g.dup && g.pageRow && !ev.shift && !ev.alt && !ev.meta && !ev.ctrl && editingUid() !== g.target) {
           // PG-3: a click on a page card row edits that block.
-          call("enterEdit", g.target, { row: g.pageRow });
+          call("enterEdit", g.target, ev.client ? { row: g.pageRow, client: ev.client } : { row: g.pageRow });
         } else if (tapEditsCard({
           item: b?.items.get(g.target), text: g.text, wasOnly: g.wasOnly, oneClick: !g.wasOnly && call("oneClickEdit") === true,
           moved: g.moved, dup: g.dup, multi: g.multi, deferred: g.deferred, pageHeader: g.pageHeader, pageRow: g.pageRow,
           shift: ev.shift, alt: ev.alt, meta: ev.meta, ctrl: ev.ctrl, editing: editingUid() === g.target, tool: state.tool,
         })) {
           // E2: called inside the release, so the editor reads this event's point and puts the caret under it.
-          call("enterEdit", g.target);
+          call("enterEdit", g.target, ev.client ? { client: ev.client } : undefined);
         }
         break;
       case "resize":
-        if (g.moved && g.rect) call("commitRects", [g.rect]);
+        if (g.moved && g.rect) {
+          const item = b?.items.get(g.uid);
+          let commit = g.rect;
+          if (item && g.part === "corner" && g.imageAspect) {
+            const min = MIN_SIZES[item.type] || MIN_SIZES.card;
+            const snapped = snapImageRect(g.rect, g.imageAspect, { minW: IMAGE_CARD_MIN_W, minH: min.h });
+            if (snapped) commit = { ...g.rect, w: snapped.w, h: snapped.h };
+          }
+          if (item && g.part !== "bottom" && item.fixedH !== true) {
+            const fitH = call("tableFitHeightOf", g.uid, commit.w) ?? call("highlightFitHeightOf", g.uid, commit.w);
+            if (Number.isFinite(fitH) && fitH > 0) commit = { ...commit, h: fitH, keepAutoH: true };
+          } else if (item && g.part === "bottom" && (call("tableFitHeightOf", g.uid, commit.w) != null || call("highlightFitHeightOf", g.uid, commit.w) != null)) {
+            commit = { ...commit, pinH: true };
+          }
+          call("commitRects", [commit]);
+        }
         break;
       case "edge-end": {
         const hr = hitRects();
@@ -1262,6 +1291,7 @@ export function createInteractions({ actions, settings } = {}) {
     if (isEditing()) { call("exitEdit"); return true; }
     if (call("exitFocus")) return true;
     if (clearSelection()) return true;
+    if (state.locked) { setTool("select", false); return true; }
     if (call("popBoard")) return true;
     // BUG-6: the Escape that just closed Search, a popover or an overlay never also leaves fullscreen.
     if (call("overlayEscapeRecent")) return true;

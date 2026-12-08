@@ -424,9 +424,20 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
       out[":block/parents"] = topUid(out[":block/uid"]).slice(1).map((u) => ({ ":block/uid": u }));
       for (const k of out[":block/children"] || []) delete k[":block/children"];
     }
-    // Arrow homes ask for parents by this exact pattern. A broader board pull must not grow parents.
-    if (out && String(pattern) === HOME_PULL) {
-      out[":block/parents"] = topUid(out[":block/uid"]).slice(1).map(parentNode).filter(Boolean);
+    // Arrow homes and ANCESTORS_PATTERN ask for parents; a broader board pull must not grow parents.
+    const isAncestorsPull = String(pattern).includes("{:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id");
+    if (out && (String(pattern) === HOME_PULL || isAncestorsPull)) {
+      const chain = topUid(out[":block/uid"]).slice(1);
+      out[":block/parents"] = chain.map(parentNode).filter(Boolean);
+      if (isAncestorsPull) {
+        const pg = chain.length ? pages.get(chain[chain.length - 1]) : null;
+        if (pg) {
+          const pNode = { ":block/uid": pg.uid, ":node/title": pg.title };
+          const day = DAILY_UID.exec(pg.uid);
+          if (day) pNode[":log/id"] = Date.UTC(Number(day[3]), Number(day[1]) - 1, Number(day[2]));
+          out[":block/page"] = pNode;
+        }
+      }
     }
     // A PXD-9 tree read asks a placed card's ancestors by this exact pattern.
     if (out && String(pattern) === "[:block/uid {:block/parents [:block/uid]}]") {

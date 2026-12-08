@@ -385,7 +385,7 @@ test("R2: with a query typed and focus in the search box, Esc with a context men
   } finally { t.restore(); }
 });
 
-test("drop targets: a page container moves to the page; a nested board's own container empty space moves it out", async () => {
+test("drop targets: a page container moves to the page; dragging a nested chip onto its own page container moves it out", async () => {
   const seen = [];
   const actions = { canDrop: (uid, target) => { seen.push([uid, target]); return { ok: true, label: "ok" }; }, move: async () => ({ ok: false, label: "" }) };
   const list = [
@@ -398,7 +398,7 @@ test("drop targets: a page container moves to the page; a nested board's own con
     t.view.show({});
     t.zoomTo(0.8);
     const kid = t.view.tileScreenRect("kid");
-    const home = t.view.containerScreenRect("board:root");
+    const home = t.view.containerScreenRect("page:pg");
     const page2 = t.view.containerScreenRect("page:pg2");
     t.fire(t.canvas, "pointerdown", t.at(kid));
     t.fire(t.canvas, "pointermove", { clientX: home.left + home.x + home.w - 4, clientY: home.top + home.y + home.h - 4 });
@@ -570,7 +570,7 @@ test("right-click opens the tile menu; items follow the entry; a choice runs its
     t.view.show({});
     t.zoomTo(1);
     const rootRect = t.view.tileScreenRect("root");
-    t.fire(t.canvas, "contextmenu", t.at(rootRect));
+    t.fire(t.canvas, "contextmenu", t.at(rootRect, 0.5, 0.1));
     const labels = () => Array.from(t.root.querySelectorAll(".pxd-atlas__menu-item")).map((b) => b.textContent);
     assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Copy block reference"]);
     const kid = t.view.tileScreenRect("kid");

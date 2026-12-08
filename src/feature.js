@@ -43,6 +43,7 @@ import { installBoardRules } from "./model/board-rule.js";
 import { createResurface } from "./view/resurface-panel.js";
 import { closeOpenWhyPopovers } from "./view/why-pop.js";
 import { createCardCache } from "./model/card-cache.js";
+import { createCardSweep } from "./model/card-sweep.js";
 import { imageSrc } from "./model/export.js";
 import { closeAskAI } from "./view/ask-ai.js";
 import { imageRegionFrac, polygonClipPath } from "./model/image-region.js";
@@ -51,7 +52,8 @@ import { boardsFromRefs, PIN_BOARDS_QUERY, pinOpenFallback, pinOpenPlan, pinPdfU
 import { pdfMacroUrl } from "./model/pdf.js";
 import { mountPdfPin } from "./view/pdf-pin-view.js";
 import { boardPath } from "./model/board-path.js";
-import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
+import { hostPageFromPull, unnamedBoardPlaceholder } from "./model/crumbs.js";
+import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
 import { parseTrailBlock, renderTrailStrip, trailStrip } from "./model/trails.js";
 import { eachRegionButton, openRegionCrop, openRegionView, regionUidForButton, resetCropUrls } from "./view/region-crop.js";
 import { chromeObstacles } from "./view/avoid.js";
@@ -109,10 +111,10 @@ function pullVia(host, pattern, entity) {
   if (typeof host?.pull === "function") return host.pull(pattern, entity);
   return host?.api?.data?.pull?.(pattern, entity) ?? null;
 }
-import { bindErrorStats, bindSpeedFlagSource, clearErrorStats, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS } from "./settings.js";
+import { bindErrorStats, bindSpeedFlagSource, bindStyleMarkerRescan, clearErrorStats, clearStyleMarker, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS, styleSheetCount } from "./settings.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./view/pdf-reader-dark.js";
 import { sampleRoam } from "./view/theme-follow.js";
-import { highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
+import { highlighter, highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
@@ -140,12 +142,59 @@ const NEW_BOARD_STRING = "{{[[diagram]]:Untitled board}}";
 const AUTO_PATTERN = "[:block/props {(limit :block/children nil) [:block/props]}]";
 const CONVERT_LABEL = "Open as Plexus board";
 const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus: Restore native diagram gives it back.";
-const ANCESTORS_PATTERN = "[:block/uid :block/string {:block/parents [:block/uid :block/string :block/props {:block/parents [:db/id]}]}]";
+const ANCESTORS_PATTERN = "[:block/uid :block/string :block/props {:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id {:block/parents [:db/id]} {(limit :block/children 20) [:block/uid :block/string :block/order :block/props]}]}]";
 const boardTitle = (s, resolve) => boardLabel(s, resolve);
 const currentUid = (rec) => rec.crumbs[rec.crumbs.length - 1].uid;
 
 function crumbCopy(list) {
-  return (list || []).map((c) => ({ uid: c.uid, title: c.title }));
+  return (list || []).map((c) => ({
+    uid: c.uid,
+    title: c.title,
+    ...(c.color ? { color: c.color } : {}),
+    ...(c.placeholderTitle ? { placeholderTitle: c.placeholderTitle } : {}),
+  }));
+}
+
+// Warm-memory-only preview for ancestor crumb hover (zero Roam reads).
+export function warmBoardPreviewFrom(uid, { atlasIndex = null, cardCache = null } = {}) {
+  if (!uid) return null;
+  const warmBlockString = (id) => {
+    if (!id) return null;
+    try {
+      const b = cardCache?.blockOf?.(id);
+      if (typeof b?.[":block/string"] === "string") return b[":block/string"];
+      if (typeof b?.string === "string") return b.string;
+    } catch { /* cache miss */ }
+    try {
+      const e = atlasIndex?.get?.(id);
+      if (e) {
+        if (typeof e.title === "string" && e.title) return e.title;
+        if (typeof e.string === "string" && e.string) return e.string;
+      }
+    } catch { /* atlas not built */ }
+    return null;
+  };
+  const warmTitle = (rawString) => {
+    const resolved = boardTitle(rawString, warmBlockString);
+    if (resolved !== UNTITLED_BOARD) return resolved;
+    return parseBoardTitle(rawString) || UNTITLED_BOARD;
+  };
+  try {
+    const entry = atlasIndex?.get?.(uid) || null;
+    if (entry) {
+      const title = entry.title || (entry.string ? warmTitle(entry.string) : "") || UNTITLED_BOARD;
+      return { title, cards: entry.cards, boards: entry.boards, mini: entry.mini || null };
+    }
+  } catch { /* atlas not built */ }
+  try {
+    const block = cardCache?.blockOf?.(uid) || null;
+    if (block?.[":block/uid"]) {
+      const title = warmTitle(block[":block/string"]);
+      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
+      return { title, cards: kids, boards: 0, mini: null };
+    }
+  } catch { /* cache miss */ }
+  return null;
 }
 
 function sameTrail(a, b) {
@@ -236,6 +285,7 @@ export async function installPlexusDiagram({
   host: injectedHost,
   acquireSession: injectedAcquire,
   storage = globalThis.localStorage,
+  cardSweep: cardSweepOpts = null,
 }) {
   const doc = globalThis.document;
   const win = globalThis.window ?? globalThis;
@@ -364,6 +414,64 @@ export async function installPlexusDiagram({
   const convertButtons = new Map(); // native element -> { el, uid }
   const legacyUids = readLegacyEnhanced(host);
   const guardUids = new Set([...readEnhancedUidCache(storage), ...legacyUids]);
+  const discoveredBoards = new Set(); // enhanced (plexus.v === 2) boards found in the graph by the card sweep
+  const scannedBoards = new Set(); // bracketless {{diagram}} enhanced boards found off-thread by scanDiagramUids
+  const sweepBoardUids = () => (discoveredBoards.size || scannedBoards.size
+    ? new Set([...guardUids, ...discoveredBoards, ...scannedBoards])
+    : guardUids);
+  const discoverBoards = () => {
+    let found = null;
+    try {
+      if (typeof host.listEnhancedBoardUids === "function") {
+        found = host.listEnhancedBoardUids();
+      } else if (typeof host.listDiagramBlocks === "function") {
+        const rows = host.listDiagramBlocks();
+        if (Array.isArray(rows)) {
+          found = rows
+            .filter((row) => isDiagramString(row?.[":block/string"]) && readPlexus(row?.[":block/props"])?.v === 2)
+            .map((row) => row?.[":block/uid"])
+            .filter((uid) => typeof uid === "string" && uid);
+        }
+      }
+    } catch { found = null; }
+    if (!Array.isArray(found)) return;
+    discoveredBoards.clear();
+    for (const uid of found) {
+      if (typeof uid === "string" && uid) discoveredBoards.add(uid);
+    }
+  };
+  let scannedExtraDone = false;
+  const scanExtraBoardsOnce = () => {
+    if (scannedExtraDone || stopped || !active() || typeof host.scanDiagramUids !== "function") return;
+    scannedExtraDone = true;
+    Promise.resolve(host.scanDiagramUids()).then((uids) => {
+      if (stopped || !active() || !Array.isArray(uids) || !uids.length) return;
+      const known = sweepBoardUids();
+      const extra = uids.filter((uid) => typeof uid === "string" && uid && !known.has(uid));
+      if (!extra.length) return;
+      const cancel = sharedBgBudget().idle(() => {
+        if (stopped || !active()) return;
+        let rows = null;
+        try {
+          rows = typeof host.pullMany === "function" ? host.pullMany("[:block/uid :block/string :block/props]", extra) : null;
+        } catch { rows = null; }
+        if (!Array.isArray(rows)) return;
+        let added = false;
+        for (const row of rows) {
+          const uid = row?.[":block/uid"];
+          if (typeof uid !== "string" || !uid) continue;
+          if (!isDiagramString(row?.[":block/string"])) continue;
+          if (readPlexus(row?.[":block/props"])?.v !== 2) continue;
+          if (!scannedBoards.has(uid)) {
+            scannedBoards.add(uid);
+            added = true;
+          }
+        }
+        if (added) cardSweep.start();
+      }, { timeout: 5000, label: "cards-extra" });
+      lifecycle.add(cancel);
+    }).catch(() => { /* off-thread scan optional */ });
+  };
   let guardStyle = null;
   // RF-3: relation chips under connection blocks Roam renders outside a board. Fed by the same mutation observer.
   const relChips = createRelChips({ doc, win, host, graph: () => host.graph || graphFromHash(), openNested: (boardUid, edgeUid) => openNestedConnection(boardUid, edgeUid) });
@@ -596,10 +704,9 @@ export async function installPlexusDiagram({
     let board = null;
     let read = true;
     try {
-      // Structure only: priming every enhanced board's card stats here (PhD main board, at install and every
-      // minute) ran in idle slices under gestures on whatever board was open.
-      const pulled = host.pullBoard?.(uid, { prime: false });
-      board = pulled ? buildBoard(pulled) : null;
+      // Structure only: skipping refs and stat priming avoids pulling referenced pages on the fallback path.
+      const pulled = host.pullBoard?.(uid, { prime: false, skipRefs: true });
+      board = pulled ? buildBoard(pulled, { pdfOfPage: (title) => host.pdfOfPage?.(title) }) : null;
     } catch { board = null; read = false; }
     // The stamp is remembered only after a pull that did not throw, so a failed read is tried again.
     if (read) editSeen.set(uid, next.has(uid) ? next.get(uid) : null);
@@ -614,13 +721,27 @@ export async function installPlexusDiagram({
     if (cacheLoadMs == null) cacheLoadMs = Date.now() - started;
     boardChips.scan(doc?.body);
     cardChips.scan(doc?.body);
+    scanExtraBoardsOnce();
   };
-  // PXD-1 (speed flag slicedCards). The first refresh pulled all 277 enhanced boards of the PhD graph in one task
-  // 600 ms after install, the open board's 28k blocks among them: 2 s between its snapshot paint and live on a cold
-  // start. Now one board per background slice, and a board shown in a mount is not pulled: its session publishes
-  // its own cards (publishCards) once live.
-  let cardJob = null;
-  lifecycle.add(() => { cardJob?.(); cardJob = null; });
+  // E3-B: never run card-cache sweep slices while a board is opening, navigating into a board, running open slices,
+  // or while a board gesture is held.
+  let mountingDepth = 0;
+  const pendingOpens = new Map(); // uid -> expiresAt
+  const isBoardOpenPending = () => {
+    if (mountingDepth > 0 || sketchHandoffs.size > 0) return true;
+    if (pendingOpens.size) {
+      const now = Date.now();
+      for (const [uid, until] of pendingOpens) {
+        if (until <= now) pendingOpens.delete(uid);
+      }
+      if (pendingOpens.size > 0) return true;
+    }
+    for (const rec of mounts.values()) {
+      if (rec.dormant) continue;
+      try { if (rec.view?.openSlicesPending?.() === true) return true; } catch { /* view gone */ }
+    }
+    return false;
+  };
   const shownBoards = () => {
     const shown = new Map(); // uid -> its live board, or null while the mount is not live yet
     for (const rec of mounts.values()) {
@@ -632,60 +753,51 @@ export async function installPlexusDiagram({
     }
     return shown;
   };
+  // PXD-1 + E3-B (speed flag slicedCards): reads only each board's card list (no refs, no card subtrees) in bounded
+  // idle slices (12 ms / block cap), starts after first user input or a quiet period, and pauses during board opens
+  // and gestures. A board shown in a mount is never pulled: its session publishes its own cards once live.
+  const cardSweep = createCardSweep({
+    win,
+    budget: sharedBgBudget(),
+    active: () => active(),
+    isBlocked: isBoardOpenPending,
+    discoverBoards,
+    boardUids: sweepBoardUids,
+    editSeen,
+    readStamps: readCardStamps,
+    shownBoards,
+    cardListJob: typeof host.cardListJob === "function"
+      ? (uid, opts) => host.cardListJob(uid, { pageUidCache: pageUidByTitle, pagePdfCache: opts?.pagePdfCache })
+      : null,
+    fallbackPull: pullCards,
+    onBoardCards: (uid, res) => {
+      previewBoards.delete(uid);
+      cardCache.setBoard(uid, res?.title || "", res?.cards || []);
+    },
+    onBoardGone: (uid) => {
+      previewBoards.delete(uid);
+      cardCache.setBoard(uid, "", []);
+    },
+    onLiveBoard: (board) => noteCards(board),
+    scanChips: () => {
+      boardChips.scan(doc?.body);
+      cardChips.scan(doc?.body);
+    },
+    onFinish: finishCards,
+    ...(cardSweepOpts && typeof cardSweepOpts === "object" ? cardSweepOpts : {}),
+  });
+  lifecycle.add(() => { pendingOpens.clear(); cardSweep.dispose(); });
   function refreshCardCache() {
-    const started = Date.now();
     if (speedFlags().slicedCards === false) {
-      const uids = [...guardUids];
+      const started = Date.now();
+      discoverBoards();
+      const uids = [...sweepBoardUids()];
       const next = readCardStamps(uids);
       for (const uid of cardsDue(uids, next)) pullCards(uid, next);
       finishCards(started);
       return;
     }
-    if (cardJob) return;
-    let next = null;
-    let due = null;
-    let i = 0;
-    let scannedAt = Date.now();
-    const done = () => { cardJob = null; finishCards(started); return true; };
-    const part = () => {
-      if (stopped) { cardJob = null; return true; }
-      if (!next) {
-        const uids = [...guardUids];
-        next = readCardStamps(uids);
-        due = cardsDue(uids, next);
-        return due.length ? false : done();
-      }
-      const shown = shownBoards();
-      while (i < due.length) {
-        const uid = due[i++];
-        if (editSeen.has(uid) && editSeen.get(uid) === (next.has(uid) ? next.get(uid) : null)) continue;
-        if (next.gone?.has(uid)) {
-          editSeen.set(uid, null);
-          previewBoards.delete(uid);
-          cardCache.setBoard(uid, "", []);
-          continue;
-        }
-        if (shown.has(uid)) {
-          const board = shown.get(uid);
-          if (board) { editSeen.set(uid, next.has(uid) ? next.get(uid) : null); noteCards(board); }
-          continue;
-        }
-        pullCards(uid, next);
-        if (i >= due.length) return done();
-        // Chips for the boards read so far, at most every 2 s, not only when the whole sweep ends.
-        if (Date.now() - scannedAt > 2000) {
-          scannedAt = Date.now();
-          boardChips.scan(doc?.body);
-          cardChips.scan(doc?.body);
-        }
-        return false;
-      }
-      return done();
-    };
-    // A thrown part ends the job (bg-budget logs it): clear it so the next minute's tick runs again.
-    cardJob = sharedBgBudget().run(() => {
-      try { return part(); } catch (error) { cardJob = null; throw error; }
-    }, { label: "cards", partMs: 4 });
+    cardSweep.start();
   }
   function chipPreview(boardUid, cardUid) {
     let board = null;
@@ -925,6 +1037,11 @@ export async function installPlexusDiagram({
   // ancestor whose props have not loaded, is the same kind of miss. A structural edit or a route
   // change drops the cache, because either one can reparent a board.
   const pathCache = new Map();
+  const hostPageCache = new Map();
+  const clearPathCache = () => {
+    pathCache.clear();
+    hostPageCache.clear();
+  };
   function parentsUnloaded(parents) {
     if (!Array.isArray(parents)) return true;
     for (const node of parents) {
@@ -935,17 +1052,72 @@ export async function installPlexusDiagram({
     }
     return false;
   }
+  function warmPlaceholderFor(uid, { hostPage = null, rawBlock = null } = {}) {
+    if (!uid) return "";
+    let liveBoard = null;
+    for (const rec of mounts.values()) {
+      if (rec?.session?.uid === uid && rec.session.board) { liveBoard = rec.session.board; break; }
+    }
+    if (!liveBoard) {
+      for (const pooled of alive.values()) {
+        if (pooled?.session?.uid === uid && pooled.session.board) { liveBoard = pooled.session.board; break; }
+      }
+    }
+    let cachedBlock = null;
+    try { cachedBlock = cardCache?.blockOf?.(uid) || null; } catch { cachedBlock = null; }
+    let mini = null;
+    try { mini = atlasShell?.index?.()?.get?.(uid)?.mini || null; } catch { mini = null; }
+    const derived = unnamedBoardPlaceholder({
+      board: liveBoard,
+      rawBlock: cachedBlock || rawBlock || null,
+      mini,
+      hostPage,
+    });
+    return derived && !isUntitledBoard(derived) ? derived : "";
+  }
   function pathFor(uid) {
     const cached = pathCache.get(uid);
     if (cached) return cached.slice();
     const self = { uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) };
     let res = null;
     try { res = pullVia(host, ANCESTORS_PATTERN, [":block/uid", uid]); } catch { res = null; }
+    const hp = hostPageFromPull(res);
+    if (hp) hostPageCache.set(uid, hp);
+    const selfPlexus = readPlexus(res?.[":block/props"] ?? res?.props);
+    if (typeof selfPlexus?.bgColor === "string" && selfPlexus.bgColor && selfPlexus.bgColor !== "paper") {
+      self.color = selfPlexus.bgColor;
+    }
     const parents = res?.[":block/parents"];
     if (!res || res[":block/uid"] !== uid || parentsUnloaded(parents)) return [self];
     const path = boardPath(parents, self, (id) => host.blockString?.(id));
+    for (const c of path) {
+      if (!c.placeholderTitle && isUntitledBoard(c.title)) {
+        const ph = warmPlaceholderFor(c.uid, { hostPage: hp });
+        if (ph) c.placeholderTitle = ph;
+      }
+    }
     pathCache.set(uid, path);
     return path.slice();
+  }
+  function hostPageFor(uid) {
+    if (!uid) return null;
+    if (!hostPageCache.has(uid)) pathFor(uid);
+    return hostPageCache.get(uid) || null;
+  }
+  function openHostPage(rec, page) {
+    const uid = page?.uid;
+    if (!uid) return;
+    if (rec?.fullscreen && uid === pageUidFromHash(win.location?.hash || "")) {
+      setFullscreen(rec, false);
+      return;
+    }
+    try { void Promise.resolve(host.openPage?.(uid)).catch(() => {}); } catch { /* navigation */ }
+  }
+  // Warm-memory-only preview for ancestor crumb hover (zero new Roam reads).
+  function warmBoardPreview(uid) {
+    let atlasIndex = null;
+    try { atlasIndex = atlasShell?.index?.() || null; } catch { atlasIndex = null; }
+    return warmBoardPreviewFrom(uid, { atlasIndex, cardCache });
   }
   // The block tree wins when this board sits inside other boards. A top-level board keeps the
   // navigation trail (enter, back, forward) so a click history is not thrown away.
@@ -1501,14 +1673,14 @@ export async function installPlexusDiagram({
     }
   }
   // A painted snapshot that never got a live board (cancel, park, unmount).
-  function dropSnapPaint(rec, painted, { live = false } = {}) {
+  function dropSnapPaint(rec, painted, { live = false, slicesPending = false } = {}) {
     if (!painted) return;
     try { painted.gestureOff?.(); } catch { /* already off */ }
     try { painted.fsOff?.(); } catch { /* observers already gone */ }
     painted.fsOff = null;
     if (!live && painted.fullscreen) { try { applyFullscreenChrome(rec.mountEl, false, doc); } catch { /* mount gone */ } }
-    // E1: the hand-off to a live board cross-fades (boardsnap-paint.js); a cancelled one leaves at once.
-    try { removeBoardSnap(rec.mountEl, { fade: live && speedFlags().styledUnderlay !== false }); } catch { /* already gone */ }
+    // E1/E3: cross-fade only once first-open slices have settled; while slices are still pending cut cleanly so the fade never stutters.
+    try { removeBoardSnap(rec.mountEl, { fade: live && !slicesPending && speedFlags().styledUnderlay !== false }); } catch { /* already gone */ }
   }
 
   // Replay the one gesture made on the snapshot onto what is under it now.
@@ -1526,13 +1698,15 @@ export async function installPlexusDiagram({
     }
   }
 
-  function finishSnapHandoff(handoff) {
+  function finishSnapHandoff(handoff, info = null) {
     if (!handoff || handoff.finished) return;
     handoff.finished = true;
     const rec = handoff.rec;
+    const slicesPending = Boolean(info?.slicesPending || handoff.view?.openSlicesPending?.());
     try { replaySnapGesture(handoff, handoff.view); } catch { /* best-effort */ }
     noteLive(rec);
-    cancelSketchHandoff(rec);
+    cancelSketchHandoff(rec, { slicesPending });
+    cardSweep.poke();
   }
 
   // A view keeps its onFirstPaint for life, and a kept-alive view outlives the record it was first mounted for. Built
@@ -1540,10 +1714,10 @@ export async function installPlexusDiagram({
   // page leave the first record's native diagram is a detached page tree (86k nodes on the PhD board).
   function snapFirstPaint(handoff) {
     let pending = handoff;
-    return () => {
+    return (info) => {
       const once = pending;
       pending = null;
-      finishSnapHandoff(once);
+      finishSnapHandoff(once, info);
     };
   }
 
@@ -1743,7 +1917,7 @@ export async function installPlexusDiagram({
     }
   }
 
-  function cancelSketchHandoff(rec) {
+  function cancelSketchHandoff(rec, { slicesPending = false } = {}) {
     const handoff = rec ? sketchHandoffs.get(rec) : null;
     if (handoff) {
       handoff.cancelled = true;
@@ -1753,7 +1927,7 @@ export async function installPlexusDiagram({
       detachSketchInput(handoff);
       try { handoff.observer?.disconnect?.(); } catch { /* already gone */ }
       handoff.observer = null;
-      if (handoff.painted) dropSnapPaint(rec, handoff.painted, { live: handoff.live });
+      if (handoff.painted) dropSnapPaint(rec, handoff.painted, { live: handoff.live, slicesPending });
     }
     if (rec) try { removeSketch(rec.mountEl); } catch { /* already gone */ }
     if (rec?.snapPaint) {
@@ -1936,9 +2110,24 @@ export async function installPlexusDiagram({
       fullscreen: rec0.fullscreen,
       version: badge,
       onRequestFullscreen: (want) => setFullscreen(owner.rec, want === undefined ? !owner.rec.fullscreen : want),
-      onAllDiagrams: () => atlasShell?.toggle({ focusUid: currentUid(owner.rec) }),
+      onAllDiagrams: () => {
+        atlasShell?.hideFinder?.();
+        atlasShell?.toggle({ focusUid: currentUid(owner.rec) });
+      },
       isAtlasOpen: () => atlasShell?.isOpen() === true,
+      onSwitchBoard: (anchor, { returnFocus, setOpen } = {}) => {
+        const opened = atlasShell?.toggleFinder?.(anchor, "below", {
+          currentUid: currentUid(owner.rec),
+          returnFocus,
+          onClose: () => setOpen?.(false),
+        }) === true;
+        setOpen?.(opened);
+      },
+      onCloseSwitchBoard: (anchor) => { atlasShell?.hideFinder?.(anchor || null); },
       crumbs: rec0.crumbs.slice(),
+      hostPage: hostPageFor(currentUid(rec0)),
+      onHostPage: (page) => openHostPage(owner.rec, page),
+      previewBoard: (uid) => warmBoardPreview(uid),
       routeUid: rec0.uid,
       autofocus,
       initialViewport: viewport,
@@ -1976,8 +2165,11 @@ export async function installPlexusDiagram({
 
   function finishLive(rec, view, logging, t0) {
     rec.view = view;
+    pendingOpens.delete(rec.uid);
+    try { pendingOpens.delete(currentUid(rec)); } catch { /* gone */ }
     try { scheduleSketch(rec); } catch { /* the live board is already up */ }
     if (logging) perfLog.watchOpen(rec.mountEl, t0);
+    cardSweep.poke();
     return view;
   }
 
@@ -2117,6 +2309,67 @@ export async function installPlexusDiagram({
     }
   }
 
+  function mountIndexInfo(rec, uid = currentUid(rec)) {
+    if (!uid) return null;
+    const board = rec?.session?.board && rec.session.board.uid === uid ? rec.session.board : null;
+    const hp = hostPageCache.get(uid) || (rec?.uid ? hostPageCache.get(rec.uid) : null) || null;
+    const crumbs = Array.isArray(rec?.crumbs) ? rec.crumbs : [];
+    const idx = crumbs.findIndex((c) => c?.uid === uid);
+    const chain = idx >= 0 ? crumbs.slice(0, idx) : crumbs.filter((c) => c?.uid && c.uid !== uid);
+    const parent = chain.length ? chain[chain.length - 1].uid : null;
+    const rootUid = chain.length ? chain[0].uid : null;
+    const ancestors = chain.map((c) => c.uid).filter(Boolean);
+    let mini = null;
+    let cards = null;
+    if (board?.items instanceof Map) {
+      cards = board.items.size;
+      const rects = [];
+      for (const id of board.order || []) {
+        const it = board.items.get(id);
+        if (!it) continue;
+        rects.push({ type: it.type === "section" ? "section" : "card", title: it.title || it.string || "", color: it.color || null });
+        if (rects.length >= 24) break;
+      }
+      if (rects.length) mini = { count: cards, aspect: 1.6, rects, edges: [], empty: false };
+    }
+    const rawTitle = board?.title ?? crumbs[idx]?.title ?? "";
+    return {
+      uid,
+      ...(typeof board?.string === "string" && board.string ? { string: board.string } : {}),
+      ...(typeof rawTitle === "string" && rawTitle ? { title: rawTitle } : {}),
+      ...(hp?.uid ? { pageUid: hp.uid } : {}),
+      ...(hp?.title ? { pageTitle: hp.title } : {}),
+      ...(parent ? { parent, root: rootUid, ancestors } : {}),
+      kind: board?.enhanced === false ? "roam" : "plexus",
+      ...(cards != null ? { cards } : {}),
+      ...(mini ? { mini } : {}),
+    };
+  }
+  function noteBoardInAtlas(rec, uid = currentUid(rec)) {
+    if (!uid) return;
+    const info = mountIndexInfo(rec, uid);
+    atlasShell?.boardMounted(uid, info);
+    const board = rec?.session?.board;
+    if (!board || board.uid !== uid || !(board.items instanceof Map)) return;
+    const hp = hostPageCache.get(uid) || (rec?.uid ? hostPageCache.get(rec.uid) : null) || null;
+    const baseAncestors = Array.isArray(info?.ancestors) ? [...info.ancestors, uid] : [uid];
+    const rootUid = info?.root || uid;
+    for (const item of board.items.values()) {
+      if (item?.kind !== "board" || !item.uid || item.uid === uid) continue;
+      atlasShell?.boardMounted(item.uid, {
+        uid: item.uid,
+        ...(typeof item.string === "string" && item.string ? { string: item.string } : {}),
+        ...(typeof item.title === "string" && item.title ? { title: item.title } : {}),
+        ...(hp?.uid ? { pageUid: hp.uid } : {}),
+        ...(hp?.title ? { pageTitle: hp.title } : {}),
+        parent: uid,
+        root: rootUid,
+        ancestors: baseAncestors,
+        kind: "plexus",
+      });
+    }
+  }
+
   function watchRec(rec) {
     const session = rec.session;
     const offGone = session.on?.("gone", () => {
@@ -2126,13 +2379,14 @@ export async function installPlexusDiagram({
       else unmount(rec);
     });
     const offChange = session.on?.("change", (diff) => {
-      if (diff?.structural) pathCache.clear();
+      if (diff?.structural) clearPathCache();
       atlasShell?.touch(session.board?.uid || currentUid(rec));
       if (diff?.structural) atlasShell?.touchAll();
       scheduleSketch(rec);
       if (diff?.structural && session.board) {
         relChips.noteBoard(session.board);
         publishCards(session.board);
+        noteBoardInAtlas(rec, session.board.uid);
         publicEmit("change", { boardUid: session.board.uid });
       }
       // Restore (or an external props edit / undo) removed :plexus: give the native diagram back.
@@ -2487,7 +2741,7 @@ export async function installPlexusDiagram({
     rec.back = pooled.back ? [...pooled.back] : [];
     rec.forward = pooled.forward ? [...pooled.forward] : [];
     if (pooled.historyId) rec.historyId = pooled.historyId;
-    try { pooled.view?.setCrumbs?.(rec.crumbs); } catch { /* the parked view keeps the path it painted */ }
+    try { pooled.view?.setCrumbs?.(rec.crumbs, { hostPage: hostPageFor(currentUid(rec)) }); } catch { /* the parked view keeps the path it painted */ }
     resumeView(rec, pooled.view);
     try { pooled.view?.restoreViewport?.(pooled.viewport); } catch { /* the camera is optional */ }
     try { pooled.view?.setSettings?.(settings); } catch { /* settings are optional */ }
@@ -2658,7 +2912,7 @@ export async function installPlexusDiagram({
   }
   function reattach(rec, view) {
     rec.view = view;
-    try { view?.setCrumbs?.(rec.crumbs); } catch { /* the parked view keeps the path it painted */ }
+    try { view?.setCrumbs?.(rec.crumbs, { hostPage: hostPageFor(currentUid(rec)) }); } catch { /* the parked view keeps the path it painted */ }
     resumeView(rec, view);
     // Fullscreen may have been entered or left on the board shown meanwhile; the mount's state wins.
     try { view?.setFullscreen?.(Boolean(rec.fullscreen)); } catch { /* the view keeps its chrome */ }
@@ -2753,6 +3007,8 @@ export async function installPlexusDiagram({
               onLive: () => {
                 rec.off = watchRec(rec);
                 publishCards(rec.session?.board);
+                noteBoardInAtlas(rec, target);
+                if (!isSecondaryMount(rec)) atlasShell?.noteOpened(target);
               },
             });
           } catch (error) {
@@ -2768,6 +3024,8 @@ export async function installPlexusDiagram({
           rec.view = mountRecView(rec, { autofocus: true, viewport: viewport || null });
           rec.off = watchRec(rec);
           publishCards(rec.session?.board);
+          noteBoardInAtlas(rec, target);
+          if (!isSecondaryMount(rec)) atlasShell?.noteOpened(target);
         } catch (error) {
           noteMountFail(rec.uid, error);
           unmount(rec);
@@ -2796,6 +3054,8 @@ export async function installPlexusDiagram({
         rec.view = mountRecView(rec, { autofocus: true, viewport: viewport || null });
         rec.off = watchRec(rec);
         publishCards(rec.session?.board);
+        noteBoardInAtlas(rec, target);
+        if (!isSecondaryMount(rec)) atlasShell?.noteOpened(target);
       } catch (error) {
         noteMountFail(rec.uid, error);
         unmount(rec);
@@ -2803,7 +3063,17 @@ export async function installPlexusDiagram({
     });
   }
 
-  function mount(uid, native, { crumbs, virtual = false } = {}) {
+  function mount(uid, native, opts = {}) {
+    mountingDepth += 1;
+    try {
+      return mountInner(uid, native, opts);
+    } finally {
+      mountingDepth -= 1;
+      cardSweep.poke();
+    }
+  }
+
+  function mountInner(uid, native, { crumbs, virtual = false } = {}) {
     dropConvert(native);
     const mountEl = doc.createElement("div");
     mountEl.className = "pxd-mount";
@@ -2887,6 +3157,7 @@ export async function installPlexusDiagram({
               publishCards(rec.session?.board);
               openTail();
               applyVisibility(rec, sidebarWindows(), false);
+              noteBoardInAtlas(rec, uid);
             },
           });
         } else {
@@ -2913,7 +3184,7 @@ export async function installPlexusDiagram({
     recByMount.set(mountEl, rec);
     viewportWatch?.observe(mountEl);
     if (!deferred) applyVisibility(rec, sidebarWindows(), false);
-    atlasShell?.boardMounted(uid);
+    noteBoardInAtlas(rec, uid);
     if (!routeLeftZoomedDiagram(uid) && !isSecondaryMount(rec)) atlasShell?.noteOpened(uid);
     publicEmit("mount", { boardUid: uid });
     return rec;
@@ -3203,6 +3474,12 @@ export async function installPlexusDiagram({
     rec.mountEl.remove();
     setClassToken(rec.native, NATIVE_HIDDEN_CLASS, false);
     if (rec.titlePanel) rec.titlePanel.style.display = rec.titleDisplay;
+    if (!stopped && active() && rec.native?.isConnected !== false) {
+      const target = rec.native.closest?.(".roam-block-container") || rec.native;
+      sharedBgBudget().idle(() => {
+        if (!stopped && active() && target?.isConnected !== false) relChips.scan(target);
+      }, { timeout: 1500, label: "chips" });
+    }
   }
 
   const uidByNative = new WeakMap();
@@ -4024,7 +4301,7 @@ export async function installPlexusDiagram({
   function onNavigate() {
     if (coverHold && routeLeftZoomedDiagram(coverHold.uid)) dropCoverHold(true);
     mountFail.clear();
-    pathCache.clear();
+    clearPathCache();
     // The route changed. A uid classified on the previous page has to be read again.
     negativeUntil.clear();
     autoCache.clear();
@@ -4133,6 +4410,8 @@ export async function installPlexusDiagram({
       open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
     });
     markEnhanced(uid);
+    atlasShell?.boardMounted(uid, { uid, parentUid, string: NEW_BOARD_STRING, title: "", kind: "plexus", cards: 0 });
+    atlasShell?.noteOpened(uid);
     openDiagram(uid);
   }
 
@@ -4152,6 +4431,8 @@ export async function installPlexusDiagram({
       open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
     });
     markEnhanced(uid);
+    atlasShell?.boardMounted(uid, { uid, pageUid, pageTitle: title, parentUid: pageUid, string: boardString(UNTITLED_BOARD), title: "", kind: "plexus", cards: 0 });
+    atlasShell?.noteOpened(uid);
     return uid;
   }
 
@@ -4161,10 +4442,20 @@ export async function installPlexusDiagram({
   function renamedBoard(uid, title) {
     if (!uid || typeof title !== "string") return;
     const crumbTitle = title || UNTITLED_BOARD;
-    pathCache.clear();
+    const ph = isUntitledBoard(crumbTitle) ? warmPlaceholderFor(uid, { hostPage: hostPageFor(uid) }) : "";
+    clearPathCache();
     const fix = (list) => {
       let hit = false;
-      for (const c of list || []) if (c?.uid === uid && c.title !== crumbTitle) { c.title = crumbTitle; hit = true; }
+      for (const c of list || []) {
+        if (c?.uid !== uid) continue;
+        const nextPh = isUntitledBoard(crumbTitle) ? ph : "";
+        if (c.title !== crumbTitle || (c.placeholderTitle || "") !== nextPh) {
+          c.title = crumbTitle;
+          if (nextPh) c.placeholderTitle = nextPh;
+          else delete c.placeholderTitle;
+          hit = true;
+        }
+      }
       return hit;
     };
     for (const rec of mounts.values()) {
@@ -4181,11 +4472,12 @@ export async function installPlexusDiagram({
   // After an Atlas move and after its Undo: paths changed, so the crumbs of mounted boards are read again.
   function refreshCrumbsAfterMove() {
     pathCache.clear();
+    hostPageCache.clear();
     for (const rec of mounts.values()) {
       const uid = currentUid(rec);
       if (!uid || !rec.view?.setCrumbs) continue;
       rec.crumbs = trailFor(uid, rec.crumbs);
-      try { rec.view.setCrumbs(rec.crumbs.slice()); } catch { /* the view keeps the path it painted */ }
+      try { rec.view.setCrumbs(rec.crumbs.slice(), { hostPage: hostPageFor(uid) }); } catch { /* the view keeps the path it painted */ }
     }
   }
 
@@ -4884,6 +5176,7 @@ export async function installPlexusDiagram({
       leaving.set(other, until);
     }
     atlasShell?.forceFullscreen(uid);
+    pendingOpens.set(uid, Date.now() + FORCED_FULLSCREEN_MS);
     try { Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* host unavailable */ }
     return { rec: null, stale };
   }
@@ -5137,9 +5430,10 @@ export async function installPlexusDiagram({
       const cancelChips = sharedBgBudget().idle(() => { if (!stopped && active()) relChips.start(); }, { timeout: 5000, label: "chips" });
       lifecycle.add(cancelChips);
     }
-    refreshCardCache();
+    if (speedFlags().slicedCards === false) refreshCardCache();
     if (settings[SETTING_IDS.resurface] !== false) resurface.scan(doc.body);
   }, 600);
+  if (speedFlags().slicedCards !== false) cardSweep.armFirst();
   lifecycle.interval(() => {
     if (stopped || !active()) return;
     refreshCardCache();
@@ -5284,23 +5578,76 @@ export async function installPlexusDiagram({
   });
   // PXD-20 (speed flag lateDetect). The full detection reads every stylesheet's rules; it waits for the first quiet
   // idle slice instead of running before the board paints. The panel rows show the cheap detection until then.
+  let detectJob = null;
+  let cancelDetect = null;
+  const stopDetect = () => {
+    if (!cancelDetect) return;
+    const cancel = cancelDetect;
+    cancelDetect = null;
+    try { cancel(); } catch { /* gone */ }
+  };
+  const startDetect = () => {
+    if (stopped || speedFlags().lateDetect === false) return;
+    const sheets = styleSheetCount(win);
+    if (cancelDetect && detectJob && (!detectJob.sheetCount() || detectJob.sheetCount() === sheets)) return;
+    stopDetect();
+    const DETECT_SLICE_MS = 12;
+    const job = highlighterJob(win, { sheetsPerStep: 1, sliceMs: DETECT_SLICE_MS });
+    detectJob = job;
+    cancelDetect = sharedBgBudget().run((deadline) => {
+      if (stopped || detectJob !== job) return true;
+      if (!job.step(deadline)) return false;
+      cancelDetect = null;
+      if (job.scanned()) {
+        const count = job.sheetCount();
+        if (count !== styleSheetCount(win)) {
+          clearStyleMarker(win);
+          bindStyleMarkerRescan(win, startDetect);
+          try { refreshIntegrations(win, { styles: false }); } catch { /* settings panel may be absent */ }
+          startDetect();
+          return true;
+        }
+        try { refreshIntegrations(win, { styleMarker: job.result(), styleSheets: count, styleScanned: true }); } catch { /* settings panel may be absent */ }
+      } else {
+        // Quick path (0 sheets scanned): refresh live without pinning styleMarker=true.
+        try { refreshIntegrations(win, { styles: false }); } catch { /* settings panel may be absent */ }
+      }
+      return true;
+    }, { timeout: 5000, label: "detect", partMs: 4, sliceMs: DETECT_SLICE_MS });
+  };
   if (speedFlags().lateDetect === false) {
     try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }
   } else {
     // WS5: the stylesheet read in parts of one sheet (bg:detect was one 118-147 ms task), then the rows paint once.
-    const detectJob = highlighterJob(win, { sheetsPerStep: 1 });
-    const cancelDetect = sharedBgBudget().run(() => {
-      if (stopped) return true;
-      if (!detectJob.step()) return false;
-      try { refreshIntegrations(win, { styleMarker: detectJob.result() }); } catch { /* settings panel may be absent */ }
-      return true;
-    }, { timeout: 5000, label: "detect", partMs: 4 });
-    lifecycle.add(cancelDetect);
+    bindStyleMarkerRescan(win, startDetect);
+    startDetect();
   }
+  lifecycle.add(() => {
+    stopDetect();
+    detectJob = null;
+    clearStyleMarker(win);
+  });
   if (typeof win.addEventListener === "function") {
     for (const name of INTEGRATION_EVENTS) {
       lifecycle.event(win, name, () => {
-        try { refreshIntegrations(win); } catch { /* panel */ }
+        if (speedFlags().lateDetect === false) {
+          try { refreshIntegrations(win); } catch { /* panel */ }
+          return;
+        }
+        const sheets = styleSheetCount(win);
+        const job = detectJob;
+        if (job && job.scanned() && job.sheetCount() === sheets) {
+          try { refreshIntegrations(win, { styleMarker: job.result(), styleSheets: sheets, styleScanned: true }); } catch { /* panel */ }
+          return;
+        }
+        // E3-B2: never run a synchronous full stylesheet scan on an event; drop stale cache and run sliced check.
+        const running = Boolean(cancelDetect && job && (!job.sheetCount() || job.sheetCount() === sheets));
+        if (!running) {
+          clearStyleMarker(win);
+          bindStyleMarkerRescan(win, startDetect);
+          if (highlighter(win, { styles: false }).state !== "detected" || (job?.sheetCount() && job.sheetCount() !== sheets)) startDetect();
+        }
+        try { refreshIntegrations(win, { styles: false }); } catch { /* panel */ }
       });
     }
     // TSK-3. One set of window listeners for Task Status Tags, not one per board (FAST-1 listener budget).

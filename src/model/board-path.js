@@ -1,5 +1,6 @@
 import { isDiagramString } from "../discovery.js";
-import { boardLabel, readPlexus, UNTITLED_BOARD } from "./schema.js";
+import { unnamedBoardPlaceholder } from "./crumbs.js";
+import { boardLabel, isUntitledBoard, readPlexus, UNTITLED_BOARD } from "./schema.js";
 
 function blockString(node) {
   return String(node?.[":block/string"] ?? node?.string ?? "");
@@ -24,11 +25,36 @@ export function boardPath(parents, self, resolve) {
     if (!uid || uid === selfUid) continue;
     const string = blockString(node);
     if (!isDiagramString(string)) continue;
-    if (readPlexus(node?.[":block/props"] ?? node?.props)?.v !== 2) continue;
-    chain.push({ uid, title: boardLabel(string, resolve), depth: parentCount(node) });
+    const plexus = readPlexus(node?.[":block/props"] ?? node?.props);
+    if (plexus?.v !== 2) continue;
+    const color = typeof plexus?.bgColor === "string" && plexus.bgColor && plexus.bgColor !== "paper"
+      ? plexus.bgColor
+      : (typeof plexus?.color === "string" && plexus.color ? plexus.color : "");
+    const title = boardLabel(string, resolve);
+    let placeholderTitle = "";
+    if (isUntitledBoard(title)) {
+      const derived = unnamedBoardPlaceholder({ rawBlock: node });
+      if (derived && !isUntitledBoard(derived)) placeholderTitle = derived;
+    }
+    chain.push({
+      uid,
+      title,
+      ...(color ? { color } : {}),
+      ...(placeholderTitle ? { placeholderTitle } : {}),
+      depth: parentCount(node),
+    });
   }
   chain.sort((a, b) => a.depth - b.depth);
-  const out = chain.map(({ uid, title }) => ({ uid, title }));
-  if (selfUid) out.push({ uid: selfUid, title: self?.title || UNTITLED_BOARD });
+  const out = chain.map(({ uid, title, color, placeholderTitle }) => ({
+    uid,
+    title,
+    ...(color ? { color } : {}),
+    ...(placeholderTitle ? { placeholderTitle } : {}),
+  }));
+  if (selfUid) {
+    const selfColor = self?.color ? { color: self.color } : {};
+    const selfPlaceholder = self?.placeholderTitle ? { placeholderTitle: self.placeholderTitle } : {};
+    out.push({ uid: selfUid, title: self?.title || UNTITLED_BOARD, ...selfColor, ...selfPlaceholder });
+  }
   return out;
 }

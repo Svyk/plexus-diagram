@@ -78,6 +78,70 @@ export function imageCardHeight(picW, picH, cardW = DEFAULT_SIZES.card.w, opts =
   return imageCardSize(picW, picH, cardW, opts)?.h ?? null;
 }
 
+// Compute an aspect-preserving { w, h } during a grip resize of an image card.
+// `aspect` supplies the picture's inner width/height ratio and card chrome insets.
+export function resizeImageRect(r0, part, wdx, wdy, aspect, {
+  minW = IMAGE_CARD_MIN_W,
+  minH = IMAGE_CARD_MIN_H,
+} = {}) {
+  const ratio = positiveNumber(aspect?.ratio);
+  const chromeX = Number.isFinite(Number(aspect?.chromeX)) ? Number(aspect.chromeX) : IMAGE_CARD_CHROME_X;
+  const chromeY = Number.isFinite(Number(aspect?.chromeY)) ? Number(aspect.chromeY) : IMAGE_CARD_CHROME_Y;
+  if (!r0 || ratio === null) {
+    return {
+      w: part === "corner" || part === "right" ? Math.max(minW, r0.w + wdx) : r0.w,
+      h: part === "corner" || part === "bottom" ? Math.max(minH, r0.h + wdy) : r0.h,
+    };
+  }
+  const minInnerW = Math.max(1, minW - chromeX);
+  const minInnerH = Math.max(1, minH - chromeY);
+  // Keep both edges above their minimums without jumping larger than r0 on extreme banners/strips.
+  const floorW = Math.min(Math.max(minW, Math.round(minInnerH * ratio + chromeX)), Math.max(minW, r0.w));
+  const floorH = Math.min(Math.max(minH, Math.round(minInnerW / ratio + chromeY)), Math.max(minH, r0.h));
+  if (part === "corner") {
+    // Project pointer displacement onto the line through the start corner (r0.w, r0.h) with the picture's slope (ratio, 1),
+    // so the corner grip stays as close to the pointer as the locked slope allows without jumping at drag start.
+    const t = (wdx * ratio + wdy) / (ratio * ratio + 1);
+    const clampW = Math.min(minW, r0.w);
+    const clampH = Math.min(minH, r0.h);
+    const minT = Math.max((clampW - r0.w) / ratio, clampH - r0.h);
+    const clampedT = Math.max(minT, t);
+    const w = Math.max(clampW, Math.round(r0.w + clampedT * ratio));
+    const h = Math.max(clampH, Math.round(r0.h + clampedT));
+    return { w, h };
+  }
+  const driveByWidth = part === "right";
+  if (driveByWidth) {
+    const w = Math.max(floorW, Math.round(r0.w + wdx));
+    const h = Math.max(minH, Math.round((w - chromeX) / ratio + chromeY));
+    return { w, h };
+  }
+  const h = Math.max(floorH, Math.round(r0.h + wdy));
+  const w = Math.max(minW, Math.round((h - chromeY) * ratio + chromeX));
+  return { w, h };
+}
+
+// Snap an image card's { w, h } to the picture's exact aspect ratio (plus fixed chrome) on corner-resize release,
+// trimming any leftover letterbox or pillarbox without expanding into empty space.
+export function snapImageRect(rect, aspect, {
+  minW = IMAGE_CARD_MIN_W,
+  minH = IMAGE_CARD_MIN_H,
+} = {}) {
+  if (!rect) return null;
+  const ratio = positiveNumber(aspect?.ratio);
+  const chromeX = Number.isFinite(Number(aspect?.chromeX)) ? Number(aspect.chromeX) : IMAGE_CARD_CHROME_X;
+  const chromeY = Number.isFinite(Number(aspect?.chromeY)) ? Number(aspect.chromeY) : IMAGE_CARD_CHROME_Y;
+  if (ratio === null) return { w: rect.w, h: rect.h };
+  const curW = Math.max(minW, Math.round(rect.w));
+  const curH = Math.max(minH, Math.round(rect.h));
+  const innerW = Math.max(1, curW - chromeX);
+  const innerH = Math.max(1, curH - chromeY);
+  if (innerW / innerH <= ratio) {
+    return { w: curW, h: Math.max(minH, Math.round(innerW / ratio + chromeY)) };
+  }
+  return { w: Math.max(minW, Math.round(innerH * ratio + chromeX)), h: curH };
+}
+
 // True when `string` is a lone image block (`![](url)`), or a bare `((uid))` ref whose target block is a lone image.
 // Mixed text-and-image blocks and refs to non-image blocks return false.
 export function isLoneImageString(string, readBlock = null) {

@@ -8,18 +8,71 @@
   align-items: center;
   gap: 2px;
   max-height: calc(100% - 16px);
-  overflow: auto;
+  overflow: visible;
   box-sizing: border-box;
   width: var(--pxd-rail-w, 40px);
   padding: 4px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: var(--pxd-chrome-bg);
+  background: var(--pxd-bar-bg, var(--pxd-card));
   box-shadow: var(--pxd-shadow);
+}
+
+.pxd-root .pxd-rail.pxd-rail--has-more {
+  overflow: visible;
+}
+
+.pxd-root .pxd-rail__btn.pxd-rail__btn--overflow,
+.pxd-root .pxd-rail__extra.pxd-rail__extra--overflow {
+  display: none;
+}
+
+.pxd-root .pxd-rail__more-menu {
+  position: absolute;
+  right: calc(100% + 6px);
+  bottom: 0;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 156px;
+  padding: 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  box-shadow: var(--pxd-shadow);
+  outline: none;
+}
+
+.pxd-root .pxd-rail__more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pxd-text);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-rail__more-item:hover,
+.pxd-root .pxd-rail__more-item:focus-visible {
+  border-color: var(--pxd-border-strong);
+  background: color-mix(in srgb, var(--pxd-text) 10%, transparent);
+}
+
+.pxd-root .pxd-rail__more-label {
+  flex: 1 1 auto;
 }
 
 .pxd-root .pxd-rail__btn {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 28px;
@@ -29,9 +82,12 @@
 
 .pxd-root .pxd-rail__extra {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  width: 100%;
+  max-width: 100%;
 }
 
 .pxd-root .pxd-rail__zoom {
@@ -44,6 +100,8 @@
 .pxd-root .pxd-rail .pxd-rail__zoom,
 .pxd-root .pxd-rail .pxd-rail__badge {
   box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 100%;
   max-width: 100%;
   min-width: 0;
   padding: 2px 0;
@@ -51,7 +109,19 @@
   font-size: 9px;
   line-height: 1.2;
   text-align: center;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* L3B: "v3.55.0" clipped to "v3.5…" at 9px inside the 28px button box. Trim font size and use 2px of the rail's
+   side padding so the full version fits inside the 40px rail without widening it. */
+.pxd-root .pxd-rail .pxd-rail__badge {
+  width: calc(100% + 4px);
+  max-width: calc(100% + 4px);
+  margin: 0 -2px;
+  font-size: 7.5px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Hover answers on the first move over a rail control: no transition, no wait for the tooltip. */
@@ -141,23 +211,25 @@
   right: calc(var(--pxd-panel-right) + var(--pxd-panel-w, 340px) + var(--pxd-panel-gap));
 }
 
-/* The legend sits under the board bar, beside Properties, never on the bar's buttons. */
-.pxd-root .pxd-legend {
-  top: 56px;
-  left: 96px;
-  max-width: calc(100% - 160px);
+/* S4: on wide viewports where read-pane and panel coexist, keep panel cleanly left of read-pane. */
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-panel {
+  right: calc(var(--pxd-panel-right) + var(--pxd-read-w, 360px) + var(--pxd-panel-gap));
 }
 
-/* pxd-root--props-open comes from props-panel.js: a root :has() re-ran on every board mutation (stress board: 25 ms). */
-.pxd-root.pxd-root--props-open .pxd-legend {
-  left: 240px;
-  max-width: calc(100% - 304px);
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack)[data-pxd-panel-open] .pxd-minimap,
+.pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack)[data-pxd-panel-open] .pxd-minimap {
+  right: calc(var(--pxd-panel-right) + var(--pxd-read-w, 360px) + var(--pxd-panel-w, 340px) + var(--pxd-panel-gap) * 2);
+}
+
+/* S5B: Properties now lives inside the right panel (Tools -> Style), so the legend sits cleanly on the left
+   under the board bar (offset only when a left tool dock is active). */
+.pxd-root .pxd-legend {
+  top: 56px;
+  left: 8px;
+  max-width: calc(100% - 72px);
 }
 
 .pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-legend {
-  left: 152px;
-}
-
-.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--props-open .pxd-legend {
-  left: 296px;
+  left: 64px;
+  max-width: calc(100% - 128px);
 }

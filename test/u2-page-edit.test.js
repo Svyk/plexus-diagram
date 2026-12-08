@@ -153,7 +153,7 @@ test("U2: a single click on a selected page card edits that row at that characte
     await until(h.stub, () => focusCalls.length > 0 && focused);
     assert.equal(focusCalls.length, 1);
     assert.equal(focusCalls[0].location["block-uid"], target);
-    assert.equal(focusCalls[0].location["window-id"], "card");
+    assert.equal(focusCalls[0].location["window-id"], "card-body-outline-uid-Alpha");
     assert.deepEqual(focusCalls[0].selection, { start: 4, end: 4 });
     assert.equal(focused.id.endsWith(`-${target}`), true);
     assert.equal(focused.id.endsWith(`-${first}`), false);

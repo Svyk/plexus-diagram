@@ -14,6 +14,7 @@ import {
   normalizeItemLayout,
   normalizeSectionDefaults,
   boardLabel,
+  isUntitledBoard,
   parseBoardTitle,
   parseEdgeLabel,
   readPlexus,
@@ -928,6 +929,89 @@ export function boardPreview(item, { max = 60, maxEdges = Infinity, aspect = nul
     edges.push({ x1: (a.x - fx) / w, y1: (a.y - fy) / h, x2: (b.x - fx) / w, y2: (b.y - fy) / h });
   }
   return { count: child.items.size, aspect: target, rects, edges, bounds, empty: false };
+}
+
+const NEST_SKIP_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+
+// Sub-board nesting summary from an item's already-pulled children (zero extra Roam reads).
+// Direct sub-boards (including those inside sections) become chips; grandchildren show as `subCount` ("▸ N"),
+// and `depthCue` (0, 1 or 2) drives the stacked-sheet depth cue shared with the Atlas.
+export function boardNestSummary(item, resolve = null) {
+  const empty = { subBoards: [], totalSubBoards: 0, maxDepth: 0, depthCue: 0, cardCount: 0 };
+  const rawKids = Array.isArray(item?.content) ? item.content : Array.isArray(item?.[":block/children"]) ? item[":block/children"] : [];
+  if (!rawKids.length) return empty;
+  const sortKids = (list) => list.slice().sort((a, b) => (Number(a?.[":block/order"] ?? a?.order) || 0) - (Number(b?.[":block/order"] ?? b?.order) || 0));
+  const kidsOf = (node) => {
+    const k = node?.[":block/children"] ?? node?.children ?? node?.content;
+    return Array.isArray(k) ? sortKids(k) : [];
+  };
+  const collectBoards = (children, seen) => {
+    const boards = [];
+    let cards = 0;
+    for (const child of children) {
+      const uid = child?.[":block/uid"] ?? child?.uid ?? "";
+      if (!uid || seen.has(uid)) continue;
+      const plexus = readPlexus(child?.[":block/props"] ?? child?.props);
+      if (NEST_SKIP_MARKERS.has(plexus?.type)) continue;
+      const str = String(child?.[":block/string"] ?? child?.string ?? "");
+      const cls = classifyString(str);
+      if (cls.kind === "regions" || cls.kind === "region" || isDrawingString(str)) continue;
+      if (cls.kind === "board") {
+        seen.add(uid);
+        boards.push({ node: child, uid, string: str });
+        continue;
+      }
+      const isSection = plexus?.type === "section" || (!plexus && (Number(child?.[":block/heading"] ?? child?.heading) || 0) > 0 && kidsOf(child).length > 0);
+      if (isSection) {
+        const inner = collectBoards(kidsOf(child), seen);
+        for (const b of inner.boards) boards.push(b);
+        cards += inner.cards;
+      } else {
+        cards += 1;
+      }
+    }
+    return { boards, cards };
+  };
+  const depthInfo = (node, seen) => {
+    const nextSeen = new Set(seen);
+    const { boards, cards } = collectBoards(kidsOf(node), nextSeen);
+    if (!boards.length) return { direct: 0, total: 0, maxDepth: 0, cards };
+    let total = boards.length;
+    let maxDepth = 1;
+    for (const b of boards) {
+      const sub = depthInfo(b.node, nextSeen);
+      total += sub.total;
+      if (sub.maxDepth + 1 > maxDepth) maxDepth = sub.maxDepth + 1;
+    }
+    return { direct: boards.length, total, maxDepth, cards };
+  };
+  const seen = new Set(item?.uid ? [item.uid] : []);
+  const top = collectBoards(sortKids(rawKids), seen);
+  if (!top.boards.length) return { ...empty, cardCount: top.cards };
+  let totalSubBoards = top.boards.length;
+  let maxDepth = 1;
+  const subBoards = top.boards.map((b) => {
+    const sub = depthInfo(b.node, seen);
+    totalSubBoards += sub.total;
+    if (sub.maxDepth + 1 > maxDepth) maxDepth = sub.maxDepth + 1;
+    const rawTitle = parseBoardTitle(b.string);
+    const label = boardLabel(b.string, resolve);
+    return {
+      uid: b.uid,
+      title: label,
+      untitled: isUntitledBoard(rawTitle),
+      subCount: sub.direct,
+      descendantCount: sub.total,
+      cardCount: sub.cards,
+    };
+  });
+  return {
+    subBoards,
+    totalSubBoards,
+    maxDepth,
+    depthCue: Math.min(2, maxDepth),
+    cardCount: top.cards,
+  };
 }
 
 // Grow-only plan that keeps auto-fit sections around their members. `rects` are world rects (may hold live

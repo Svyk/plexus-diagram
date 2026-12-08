@@ -90,6 +90,7 @@ export function avoidObstacles(bar, obstacles, { topLimit = 0, margin = 8, bound
     if (!hit) return cur;
     const options = [
       { ...cur, left: hit.left - margin - cur.w },
+      { ...cur, left: hit.right + margin },
       { ...cur, top: hit.top - margin - cur.h },
       { ...cur, top: hit.bottom + margin },
     ];
@@ -117,8 +118,10 @@ export function edgeToolbarWidth({ icons = 6, dirButtons = 3 } = {}) {
 // Where a context bar goes so it misses `soft` (an arrow's end cards and its label, or a card sitting on the
 // preferred spot) and `hard` (board bar, dock, minimap, rail, reader). Tries above the anchor, below, then beside.
 // `anchor` is { x, y, w, h }; `bar` is { w, h }; `bounds` is { left, top, right, bottom } in the same space, `right`
-// and `bottom` the far edges the bar must stay inside. Returns { left, top, w, h, where }.
-export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, margin = 8, bounds = {} } = {}) {
+// and `bottom` the far edges the bar must stay inside. For a card anchor (`w > 1 || h > 1`), stepping past a soft
+// obstacle is bounded by `reach` (default 120 px edge-to-edge) so the bar never teleports across an unrelated card.
+// Returns { left, top, w, h, where }.
+export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, gapBelow = gap, margin = 8, bounds = {}, reach } = {}) {
   if (!bar || !anchor) return bar ? { ...bar, where: "fallback" } : null;
   const box = (b) => ({ left: b.left, top: b.top, right: b.left + b.w, bottom: b.top + b.h });
   const valid = (o) => o && o.right > o.left && o.bottom > o.top;
@@ -140,21 +143,51 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, mar
     top = Math.max(hi, Math.min(top, Math.max(hi, maxTop)));
     return { ...b, left, top };
   };
+  // Step horizontally clear of vertical hard obstacles (left tool dock, right zoom rail) while staying on the same row.
+  const clearHardX = (b, loose) => {
+    let c = slide(b, loose);
+    if (!c) return null;
+    for (let pass = 0; pass < 3; pass += 1) {
+      const hit = hardList.find((o) => overlaps(box(c), o));
+      if (!hit) return c;
+      const tries = [
+        slide({ ...c, left: hit.right + margin }, loose),
+        slide({ ...c, left: hit.left - margin - c.w }, loose),
+      ].filter((t) => t && fits(t) && !overlaps(box(t), hit));
+      const best = tries.find((t) => !hits(t, hardList)) || tries[0];
+      if (!best) return c;
+      c = best;
+    }
+    return c;
+  };
   // Fix L3 O-L3-1: the bar never lands on the card it belongs to. A spot beside a neighbour was slid back inside the
   // bounds and over the anchor (card top + 16 px), so the click meant to start editing hit the bar.
   const self = anchor.w > 0 && anchor.h > 0 ? { left: anchor.x, top: anchor.y, right: anchor.x + anchor.w, bottom: anchor.y + anchor.h } : null;
   const onSelf = (b) => Boolean(self) && overlaps(box(b), self);
   const clear = (b) => {
-    const c = slide(b, false);
+    const c = clearHardX(b, false);
     if (!c || !fits(c) || hits(c, softList) || hits(c, hardList) || onSelf(c)) return null;
     return c;
   };
+  const anchorBox = {
+    left: anchor.x,
+    top: anchor.y,
+    right: anchor.x + Math.max(0, anchor.w || 0),
+    bottom: anchor.y + Math.max(0, anchor.h || 0),
+  };
+  const distToAnchor = (b) => {
+    const dx = Math.max(0, anchorBox.left - (b.left + b.w), b.left - anchorBox.right);
+    const dy = Math.max(0, anchorBox.top - (b.top + b.h), b.top - anchorBox.bottom);
+    return Math.hypot(dx, dy);
+  };
+  const isPointAnchor = (Number(anchor.w) || 0) <= 1 && (Number(anchor.h) || 0) <= 1;
+  const maxReach = typeof reach === "number" ? reach : (isPointAnchor ? Infinity : 120);
   const midX = anchor.x + anchor.w / 2;
   const midY = anchor.y + anchor.h / 2;
   const at = (left, top, where) => ({ left, top, w: bar.w, h: bar.h, where });
   const primary = [
     at(midX - bar.w / 2, anchor.y - gap - bar.h, "above"),
-    at(midX - bar.w / 2, anchor.y + anchor.h + gap, "below"),
+    at(midX - bar.w / 2, anchor.y + anchor.h + gapBelow, "below"),
     at(anchor.x - gap - bar.w, midY - bar.h / 2, "beside"),
     at(anchor.x + anchor.w + gap, midY - bar.h / 2, "beside"),
   ];
@@ -162,29 +195,38 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, mar
     const hit = clear(c);
     if (hit) return hit;
   }
-  // Primary spots all land on an end. Step outside each obstacle: beside it first, then above and below it.
+  // Primary spots all land on an obstacle. Step outside each soft obstacle: beside first, then above and below.
+  // When `maxReach` is finite (cards), keep only spots within `maxReach` of the anchor and pick the nearest one
+  // (never jumping across an unrelated card).
+  const extras = [];
   for (const o of softList) {
-    const extra = [
+    const tries = [
       at(o.left - margin - bar.w, midY - bar.h / 2, "beside"),
       at(o.right + margin, midY - bar.h / 2, "beside"),
       at(midX - bar.w / 2, o.top - margin - bar.h, "above"),
       at(midX - bar.w / 2, o.bottom + margin, "below"),
     ];
-    for (const c of extra) {
+    for (const c of tries) {
       const hit = clear(c);
-      if (hit) return hit;
+      if (!hit) continue;
+      if (!Number.isFinite(maxReach)) return hit;
+      if (distToAnchor(hit) <= maxReach) extras.push(hit);
     }
   }
-  // Nothing is clear: over a neighbour rather than over the anchor (with no room above, that is below the card).
+  if (extras.length) {
+    extras.sort((p, q) => distToAnchor(p) - distToAnchor(q));
+    return extras[0];
+  }
+  // Nothing is clear within reach: over a neighbour rather than over the anchor or far across the board.
   for (const c of primary) {
-    const k = slide(c, true);
+    const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList) && !onSelf(k)) return { ...k, where: "fallback" };
   }
   for (const c of primary) {
-    const k = slide(c, true);
+    const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList)) return { ...k, where: "fallback" };
   }
-  const parked = slide(primary[0], true);
+  const parked = clearHardX(primary[0], true) || slide(primary[0], true);
   return parked || { ...primary[0], where: "fallback" };
 }
 
@@ -241,6 +283,31 @@ export function dockOverflow(widths, avail, { gap = 4, pad = 14, more = 32, keep
     hidden.unshift(shown.splice(at, 1)[0]);
   }
   return hidden;
+}
+
+// Where the left tool bar's options flyout opens: directly to the right of `bar`, vertically centred on the active
+// `button`, and clamped inside `bounds` (top/bottom) so nothing is clipped on short boards. Returns viewport coords
+// plus `relTop` relative to `bar.top` for bar-anchored CSS positioning.
+export function placeOptionsFlyout({ bar, button, flyout, bounds, gap = 8, margin = 8 } = {}) {
+  const bLeft = Number(bar?.left) || 0;
+  const bTop = Number(bar?.top) || 0;
+  const bRight = Number(bar?.right) || (bLeft + (Number(bar?.width) || 0));
+  const btnTop = Number(button?.top ?? bTop);
+  const btnH = Number(button?.height) || 0;
+  const fw = Math.max(0, Number(flyout?.w) || 0);
+  const fh = Math.max(0, Number(flyout?.h) || 0);
+  let left = Math.round(bRight + gap);
+  if (Number.isFinite(bounds?.right) && fw > 0) {
+    left = Math.min(left, Math.round(bounds.right - margin - fw));
+  }
+  if (Number.isFinite(bounds?.left)) {
+    left = Math.max(Math.round(bounds.left + margin), left);
+  }
+  const minTop = Number.isFinite(bounds?.top) ? bounds.top + margin : margin;
+  const maxTop = Number.isFinite(bounds?.bottom) ? Math.max(minTop, bounds.bottom - margin - fh) : Infinity;
+  const ideal = btnTop + btnH / 2 - fh / 2;
+  const top = Math.round(Math.max(minTop, Math.min(ideal, maxTop)));
+  return { left, top, relLeft: Math.round(left - bLeft), relTop: Math.round(top - bTop) };
 }
 
 // Quick Look and the card title: a display title, never the raw {{[[pdf]]: …}} macro or a ((ref)).

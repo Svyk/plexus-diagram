@@ -239,12 +239,12 @@ test("map lod keeps the bar and the first line of a text highlight", () => {
   }
 });
 
-test("highlight bar css stays under .pxd-root and does not paint a card fill", () => {
+test("highlight bar css stays under .pxd-root and uses an opaque card fill", () => {
   const css = readFileSync(new URL("../src/css/highlight-card.css", import.meta.url), "utf8");
   const start = css.indexOf("PDF-2 highlight card.");
   assert.ok(start > 0);
   const slice = css.slice(start, css.indexOf("PDF-U2", start));
-  assert.match(slice, /\.pxd-root \.pxd-item\.pxd-item--highlight[\s\S]*background:\s*transparent/);
+  assert.match(slice, /\.pxd-root \.pxd-item\.pxd-item--highlight[\s\S]*background:\s*var\(--pxd-card\)/);
   assert.match(slice, /\.pxd-root \.pxd-highlight-bar \{[\s\S]*position:\s*absolute;[\s\S]*left:\s*0;[\s\S]*top:\s*0;[\s\S]*bottom:\s*0;[\s\S]*width:\s*var\(--pxd-hl-bar-w,\s*3px\);/);
   assert.match(slice, /\.pxd-root \.pxd-highlight-bar\[data-color="yellow"\] \{ background: var\(--pxd-yellow-line\); \}/);
   assert.match(slice, /\.pxd-root:is\(\[data-pxd-lod="map"\],\[data-pxd-lod="overview"\]\) \.pxd-item\.pxd-item--highlight > \.pxd-item__body \{[\s\S]*display:\s*block;/);

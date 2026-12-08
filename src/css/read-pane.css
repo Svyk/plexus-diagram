@@ -85,7 +85,9 @@
   bottom: 0;
   width: 6px;
   cursor: col-resize;
-  z-index: 1;
+  z-index: 70;
+  user-select: none;
+  touch-action: none;
 }
 
 /* Roam's right sidebar, only while it holds a PDF. max-width only: flex-basis stays Roam's, so the drag handle still moves it. */
@@ -283,6 +285,8 @@
    split drops that floor and fits inside the pane. */
 .pxd-read .pxd-read__stage {
   position: relative;
+  z-index: 1;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   flex: 1 1 58%;
@@ -834,6 +838,21 @@ html.pxd-pdf-reader-dark:not(.rm-sidecar) .pxd-root .PdfHighlighter {
 
 .pxd-root.pxd-root--docked.pxd-root--dock-labels.pxd-root--read .pxd-dock__label {
   display: none;
+}
+
+/* A left tool bar stays pinned at the left edge and keeps overflow visible so its options flyout and More menu never clip. */
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read:not(.pxd-root--read-stack) .pxd-palette {
+  right: auto;
+  justify-content: flex-start;
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read .pxd-palette > * {
+  overflow: visible;
+  margin-inline: 0;
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read-stack .pxd-palette {
+  top: calc(27% + 24px);
 }
 
 /* U3. Selection bar below the selection (and below Roam's own tip). Borders carry meaning; no fills. */

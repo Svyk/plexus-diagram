@@ -4,9 +4,10 @@ import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { readNative } from "../host/migrate.js";
 import { boardPreview } from "./board.js";
 import { createNameTree, splitTitle } from "./atlas-names.js";
+import { crumbBoardName } from "./crumbs.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
-import { DEFAULT_SIZES, FIT_PAD, firstLine, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION } from "./schema.js";
+import { classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION, UNTITLED_BOARD } from "./schema.js";
 
 export const ATLAS_ASPECT = 5 / 3;
 export const MINI_MAX_RECTS = 120;
@@ -123,6 +124,7 @@ export function entryFromRow(row) {
     stamp: null,
     cards: null,
     boards: 0,
+    refs: null,
   };
 }
 
@@ -146,6 +148,7 @@ export function entriesFromRows(rows, { prev = null } = {}) {
       e.miniState = was.miniState;
       e.stamp = was.stamp;
       e.cards = was.cards;
+      e.refs = Array.isArray(was.refs) ? was.refs : null;
       if (e.kind === "roam" && (was.kind === "native" || was.kind === "empty")) e.kind = was.kind;
     }
     out.push(e);
@@ -221,6 +224,39 @@ export function membersPlan(top) {
 // Number of top-level items: every direct child that is not a container (Connections, snapshots, regions, trails, picture).
 export function topCount(top) {
   return membersPlan(top).items;
+}
+
+// Block-ref targets placed as cards on a board (Top + already-pulled section Members, skipping Connections and other
+// containers). Pure: zero extra Roam reads. Used by the board finder (S3) to nest cross-page board shortcuts.
+export function boardRefsFromTop(top, members = null) {
+  if (!isObject(top)) return [];
+  const selfUid = str(top[":block/uid"]);
+  const extra = members instanceof Map ? members : new Map(Object.entries(members || {}));
+  const out = [];
+  const seen = new Set();
+  const collect = (node) => {
+    const s = str(node?.[":block/string"]);
+    if (!s) return;
+    const cls = classifyString(s);
+    const uid = cls.kind === "block" && cls.refUid ? cls.refUid : (parseBoardRef(s)?.uid || "");
+    if (!uid || uid === selfUid || seen.has(uid)) return;
+    seen.add(uid);
+    out.push(uid);
+  };
+  for (const kid of kidsOf(top)) {
+    if (isContainerKid(kid)) continue;
+    collect(kid);
+    const sectionKids = extra.get(kid[":block/uid"]);
+    if (Array.isArray(sectionKids) && sectionKids.length) {
+      const sorted = sectionKids
+        .map((c, i) => ({ c, i }))
+        .sort((a, b) => (a.c?.[":block/order"] ?? a.i) - (b.c?.[":block/order"] ?? b.i) || a.i - b.i)
+        .map(({ c }) => c)
+        .filter(isObject);
+      for (const mk of sorted) if (!isContainerKid(mk)) collect(mk);
+    }
+  }
+  return out;
 }
 
 // The board's mini from Top and (when read) Members: Top's children with each member list attached as children.
@@ -315,21 +351,16 @@ export function miniFromNative(native, { max = MINI_MAX_RECTS, maxEdges = MINI_M
   return { count: nodes.length, aspect: target, rects, edges, bounds, empty: false };
 }
 
-// The name a tile shows: the title, else the first section title in the mini, else the first card title, else Untitled.
+// The name a tile shows: delegates to crumbBoardName (the one naming function shared with crumbs, finder and Atlas).
 export function displayName(entry) {
-  const title = str(entry?.title).trim();
-  if (title) return title;
-  const rects = Array.isArray(entry?.mini?.rects) ? entry.mini.rects : [];
-  const section = rects.find((r) => r.type === "section" && str(r.title).trim());
-  if (section) return section.title.trim();
-  const card = rects.find((r) => r.type !== "section" && str(r.title).trim());
-  if (card) return card.title.trim();
-  return UNTITLED;
+  const named = crumbBoardName({ title: str(entry?.title), rawTitle: str(entry?.title), mini: entry?.mini || null });
+  if (named.placeholder && named.title === UNTITLED_BOARD) return UNTITLED;
+  return named.title;
 }
 
 // True when displayName is not the board's own title (the view dims it).
 export function isDimName(entry) {
-  return !str(entry?.title).trim();
+  return crumbBoardName({ title: str(entry?.title), rawTitle: str(entry?.title), mini: entry?.mini || null }).placeholder;
 }
 
 // ---- time-budget loop ------------------------------------------------------------------------------------------
@@ -505,7 +536,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     if (!top) {
       s.done = true;
       s.top = { ":block/uid": uid };
-      finishMini(uid, null, "full", { cards: 0 });
+      finishMini(uid, null, "full", { cards: 0, refs: [] });
       return;
     }
     s.top = top;
@@ -526,28 +557,29 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     }
     const full = topIsFull(plan);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, cards: plan.items });
+    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, cards: plan.items, refs: boardRefsFromTop(top, s.members) });
   };
   const readNativeOf = (uid) => {
     const s = stateOf(uid);
     s.needNative = false;
     let native = null;
     try { native = readNative(host, uid); } catch { native = null; }
+    const refs = boardRefsFromTop(s.top, s.members);
     if (native && native.nodes.length) {
       s.native = true;
       s.done = true;
-      finishMini(uid, miniFromNative(native), "full", { kind: "native", cards: s.plan.items });
+      finishMini(uid, miniFromNative(native), "full", { kind: "native", cards: s.plan.items, refs });
       return;
     }
     const plan = s.plan;
     const full = topIsFull(plan);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", cards: plan.items });
+    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", cards: plan.items, refs });
   };
   const rebuild = (uid) => {
     const s = stateOf(uid);
     const complete = jobFor(uid, "members") === null;
-    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top");
+    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top", { refs: boardRefsFromTop(s.top, s.members) });
   };
   const readMembers = (uid) => {
     const s = stateOf(uid);
@@ -850,6 +882,84 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       if (!e || typeof title !== "string" || e.title === title) return;
       replaceEntry(uid, { title });
       emit({ membership: true, minis: [] });
+    },
+    // L2B-5: add or update a session-created or mounted board directly from in-memory mount data (zero Roam queries).
+    upsertBoard(info = {}) {
+      if (disposed || !isObject(info)) return false;
+      const uid = str(info.uid);
+      if (!uid) return false;
+      const rawTitle = typeof info.title === "string"
+        ? info.title.trim()
+        : (typeof info.string === "string" ? atlasTitle(info.string) : "");
+      const cleanTitle = isUntitledBoard(rawTitle) ? "" : rawTitle;
+      const existing = byUid.get(uid);
+      if (existing) {
+        const patch = {};
+        if (typeof info.string === "string" && info.string && info.string !== existing.string) patch.string = info.string;
+        if ((typeof info.title === "string" || typeof info.string === "string") && cleanTitle !== existing.title) patch.title = cleanTitle;
+        if (!existing.pageUid && str(info.pageUid)) patch.pageUid = str(info.pageUid);
+        if (!existing.pageTitle && str(info.pageTitle)) patch.pageTitle = str(info.pageTitle);
+        const nextDay = str(info.day) || dayOf(patch.pageUid || existing.pageUid, num(info.logId));
+        if (!existing.day && nextDay) patch.day = nextDay;
+        if (Number.isFinite(info.cards) && info.cards !== existing.cards) patch.cards = info.cards;
+        if (info.mini && !existing.mini) {
+          patch.mini = info.mini;
+          patch.miniState = "top";
+          patch.stamp = miniStamp(info.mini);
+        }
+        if (!Object.keys(patch).length) return false;
+        replaceEntry(uid, patch);
+        emit({ membership: true, minis: [] });
+        return true;
+      }
+      const parentCand = str(info.parent) || (byUid.has(str(info.parentUid)) ? str(info.parentUid) : "");
+      const parent = parentCand && parentCand !== uid ? parentCand : null;
+      const parentEntry = parent ? byUid.get(parent) : null;
+      const pageUid = str(info.pageUid) || parentEntry?.pageUid || "";
+      const pageTitle = str(info.pageTitle) || parentEntry?.pageTitle || "";
+      const day = str(info.day) || parentEntry?.day || dayOf(pageUid, num(info.logId));
+      const ancestors = Array.isArray(info.ancestors)
+        ? info.ancestors.filter((a) => typeof a === "string" && a && a !== uid)
+        : (parentEntry ? [...parentEntry.ancestors, parent] : (parent ? [parent] : []));
+      const rootUid = str(info.root) || parentEntry?.root || parent || null;
+      const order = num(info.order) ?? Number.MAX_SAFE_INTEGER;
+      const orderPath = Array.isArray(info.orderPath) && info.orderPath.length
+        ? info.orderPath.slice()
+        : (parentEntry ? [...parentEntry.orderPath, order] : [order]);
+      const entry = {
+        uid,
+        string: str(info.string),
+        title: cleanTitle,
+        kind: typeof info.kind === "string" && info.kind ? info.kind : "plexus",
+        restored: info.restored === true,
+        follow: Boolean(info.follow),
+        pageUid,
+        pageTitle,
+        day,
+        parentUid: str(info.parentUid) || parent || pageUid,
+        order,
+        ancestors,
+        orderPath,
+        parent,
+        root: rootUid,
+        created: num(info.created) ?? now(),
+        edited: num(info.edited) ?? now(),
+        mini: info.mini || null,
+        miniState: info.mini ? "top" : "none",
+        stamp: info.mini ? miniStamp(info.mini) : null,
+        cards: Number.isFinite(info.cards) ? info.cards : null,
+        boards: Number.isFinite(info.boards) ? info.boards : 0,
+        refs: Array.isArray(info.refs) ? info.refs : null,
+      };
+      let nextList = [...list, entry];
+      if (parent && byUid.has(parent)) {
+        const count = nextList.filter((e) => e.parent === parent).length;
+        nextList = nextList.map((e) => (e.uid === parent && e.boards !== count ? { ...e, boards: count } : e));
+      }
+      publish(nextList);
+      diagramPagesKnown(nextList);
+      emit({ membership: true, minis: [] });
+      return true;
     },
     // Patch one entry after a move or its Undo. `patch` carries parentUid and order and, when the caller knows them,
     // pageUid, pageTitle, ancestors and orderPath (Undo passes the exact fields it saved). What is missing is derived

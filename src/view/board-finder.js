@@ -8,12 +8,61 @@
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
 import { hostTone, markFloat } from "./float-surface.js";
 import { atlasTitle } from "../model/atlas-index.js";
-import { boardMark, buildFinderTree, countText, finderRows, highlightRanges, recentChips } from "../model/finder-tree.js";
+import { boardMark, buildFinderTree, countText, FINDER_SORTS, finderRows, highlightRanges, recentChips } from "../model/finder-tree.js";
 
 export const FINDER_CLOSE_MS = 300;
+export const FINDER_FOLDS_MAX = 500;
+export const FINDER_SORT_KEY = "plexus-diagram:finder-sort";
+const SORT_LABELS = { outline: "Outline", title: "Title", recent: "Recent" };
 const PEEK_W = 208;
 const PEEK_H = 124;
 const MARGIN = 12;
+
+export const finderFoldsKey = (graph) => `plexus-diagram:finder-folds:${graph || ""}`;
+
+function readSort(storage) {
+  if (!storage || typeof storage.getItem !== "function") return "outline";
+  try {
+    const raw = storage.getItem(FINDER_SORT_KEY);
+    return FINDER_SORTS.includes(raw) ? raw : "outline";
+  } catch { return "outline"; }
+}
+
+function writeSort(storage, mode) {
+  if (!storage || typeof storage.setItem !== "function") return;
+  try { storage.setItem(FINDER_SORT_KEY, mode); } catch { /* localStorage is a per-device convenience */ }
+}
+
+function trimFolds(map, max = FINDER_FOLDS_MAX) {
+  while (map.size > max) {
+    const first = map.keys().next().value;
+    map.delete(first);
+  }
+  return map;
+}
+
+function readFolds(storage, graph) {
+  const out = new Map();
+  if (!storage || typeof storage.getItem !== "function") return out;
+  try {
+    const raw = storage.getItem(finderFoldsKey(graph));
+    if (!raw) return out;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+    for (const [id, val] of Object.entries(obj)) {
+      if (id && typeof val === "boolean") out.set(id, val);
+    }
+  } catch { /* localStorage is a per-device convenience */ }
+  return trimFolds(out);
+}
+
+function writeFolds(storage, graph, folds) {
+  trimFolds(folds);
+  if (!storage || typeof storage.setItem !== "function") return;
+  try {
+    storage.setItem(finderFoldsKey(graph), JSON.stringify(Object.fromEntries(folds.entries())));
+  } catch { /* localStorage is a per-device convenience */ }
+}
 
 const isTextEntry = (node) => {
   if (!node || typeof node !== "object") return false;
@@ -39,6 +88,8 @@ export function createBoardFinder({
   doc = globalThis.document,
   win = globalThis.window,
   index,
+  storage,
+  graph = () => "",
   getRecent = () => [],
   currentUid = () => null,
   readTitle = () => null, // a recent board's block string while the index does not know it (cold only)
@@ -48,11 +99,16 @@ export function createBoardFinder({
 } = {}) {
   let root = null;
   let input = null;
+  let sortBtn = null;
   let recentEl = null;
   let listEl = null;
   let emptyEl = null;
+  let mapBtn = null;
   let peek = null;
   let peekCanvas = null;
+  let peekId = null;
+  let peekIndex = -1;
+  let peekTop = null;
   let open = false;
   let sticky = false; // the user clicked or typed in the flyout: leaving it no longer closes it
   let navMode = false; // Up/Down moved in the list since the last keystroke: Left/Right fold
@@ -60,16 +116,58 @@ export function createBoardFinder({
   let activeId = null;
   let tree = null;
   let treeVer = -1;
+  let treeSort = null;
+  let sortMode = "outline";
+  let sortLoaded = false;
   let rows = [];
+  let flat = false;
   let rowEls = new Map();
-  let folds = new Map(); // the user's own folds, kept while open
+  let folds = new Map(); // persisted per graph in localStorage; kept across close/reopen
+  let foldsGraph = null;
+  let foldsLoaded = false;
   let anchor = null;
   let closeTimer = null;
   let loaded = false;
   let unsubscribe = null;
   let destroyed = false;
   let restoreFocus = null;
+  let activeCurrentUid = null;
+  let activeReturnFocus = null;
+  let activeOnClose = null;
   const offs = [];
+
+  const resolveCurrentUid = () => activeCurrentUid || currentUid();
+
+  const resolveStorage = () => {
+    if (storage !== undefined) return storage;
+    try { return win?.localStorage || null; } catch { return null; }
+  };
+  const resolveGraph = () => {
+    try { return typeof graph === "function" ? String(graph() || "") : String(graph || ""); } catch { return ""; }
+  };
+  const ensureFolds = () => {
+    const g = resolveGraph();
+    if (foldsLoaded && foldsGraph === g) return;
+    foldsGraph = g;
+    foldsLoaded = true;
+    folds = readFolds(resolveStorage(), g);
+  };
+  const ensureSort = () => {
+    if (sortLoaded) return;
+    sortLoaded = true;
+    sortMode = readSort(resolveStorage());
+  };
+  const saveFolds = () => {
+    writeFolds(resolveStorage(), foldsGraph ?? resolveGraph(), folds);
+  };
+  const cycleSort = () => {
+    ensureSort();
+    const at = FINDER_SORTS.indexOf(sortMode);
+    sortMode = FINDER_SORTS[(at + 1) % FINDER_SORTS.length];
+    writeSort(resolveStorage(), sortMode);
+    hidePeek();
+    render();
+  };
 
   const el = (tag, cls, parent, text) => {
     const node = doc.createElement(tag);
@@ -102,14 +200,18 @@ export function createBoardFinder({
     input.setAttribute("aria-label", "Find a diagram");
     input.setAttribute("spellcheck", "false");
     input.setAttribute("autocomplete", "off");
+    sortBtn = el("button", "pxd-finder__sort", head);
+    sortBtn.type = "button";
+    sortBtn.tabIndex = -1;
+    sortBtn.setAttribute("data-act", "sort");
     recentEl = el("div", "pxd-finder__recent", root);
     listEl = el("div", "pxd-finder__list", root);
     listEl.setAttribute("role", "tree");
     emptyEl = el("div", "pxd-finder__empty", root);
     const foot = el("div", "pxd-finder__foot", root);
-    const map = el("button", "pxd-finder__map", foot, "Open map");
-    map.type = "button";
-    map.setAttribute("data-act", "map");
+    mapBtn = el("button", "pxd-finder__map", foot, "Open map");
+    mapBtn.type = "button";
+    mapBtn.setAttribute("data-act", "map");
     el("span", "pxd-finder__hint", foot, "↑↓ move · ⏎ open · esc close");
     peek = el("div", "pxd-finder__peek", root);
     peek.hidden = true;
@@ -122,11 +224,12 @@ export function createBoardFinder({
       sticky = true;
       event.stopPropagation?.();
     }, undefined, rootOffs);
-    // Fix R3: a press on a row, a twisty or the flyout's background does not take focus from the search field (the
-    // browser would move it to the body, and the flyout's keys with it). Buttons and the field itself still take it.
+    // Fix R3: a press on a row, a twisty, the sort toggle or the flyout's background does not take focus from the
+    // search field (the browser would move it to the body, and the flyout's keys with it). Other buttons and the field
+    // itself still take it.
     listen(root, "mousedown", (event) => {
       const t = event.target;
-      if (t === input || t?.closest?.("button, input, textarea, [contenteditable=\"true\"]")) return;
+      if (t === input || (t?.closest?.("button, input, textarea, [contenteditable=\"true\"]") && !t?.closest?.(".pxd-finder__twisty, .pxd-finder__sort"))) return;
       event.preventDefault?.();
     }, undefined, rootOffs);
     listen(root, "click", onClick, undefined, rootOffs);
@@ -137,6 +240,7 @@ export function createBoardFinder({
       navMode = false;
       query = String(input.value || "");
       activeId = null;
+      hidePeek();
       render();
     }, undefined, rootOffs);
     // Nothing the field gets reaches Roam's listeners up the tree.
@@ -148,10 +252,12 @@ export function createBoardFinder({
   // ---------------------------------------------------------------- data
 
   const ensureTree = () => {
+    ensureSort();
     const ver = Number(index?.version?.() ?? 0);
-    if (tree && ver === treeVer) return tree;
+    if (tree && ver === treeVer && treeSort === sortMode) return tree;
     treeVer = ver;
-    tree = buildFinderTree(index?.entries?.() || []);
+    treeSort = sortMode;
+    tree = buildFinderTree(index?.entries?.() || [], { sort: sortMode });
     return tree;
   };
   const cold = () => Number(index?.version?.() ?? 0) === 0 && !loaded;
@@ -164,19 +270,19 @@ export function createBoardFinder({
 
   // ---------------------------------------------------------------- render
 
-  const label = (parent, text, words) => {
-    const span = el("span", "pxd-finder__label", parent);
+  const highlightInto = (parent, text, words) => {
     const ranges = highlightRanges(text, words);
-    if (!ranges.length) { span.textContent = text; return span; }
+    if (!ranges.length) { parent.textContent = text; return parent; }
     let at = 0;
     for (const [a, b] of ranges) {
-      if (a > at) span.append(doc.createTextNode(text.slice(at, a)));
-      el("mark", "pxd-finder__hit", span, text.slice(a, b));
+      if (a > at) parent.append(doc.createTextNode(text.slice(at, a)));
+      el("mark", "pxd-finder__hit", parent, text.slice(a, b));
       at = b;
     }
-    if (at < text.length) span.append(doc.createTextNode(text.slice(at)));
-    return span;
+    if (at < text.length) parent.append(doc.createTextNode(text.slice(at)));
+    return parent;
   };
+  const label = (parent, text, words) => highlightInto(el("span", "pxd-finder__label", parent), text, words);
   const markEl = (parent, entry) => {
     const m = boardMark(entry);
     const dot = el("span", `pxd-finder__mark pxd-finder__mark--${m.kind}`, parent);
@@ -185,10 +291,16 @@ export function createBoardFinder({
     return dot;
   };
   const boardsUnder = (node) => {
-    let n = 0;
-    const walk = (x) => { for (const k of x.children) { if (k.kind === "board") n += 1; walk(k); } };
+    const seen = new Set();
+    const walk = (x) => {
+      for (const k of x.children) {
+        if (k.linked) continue;
+        if (k.kind === "board" && k.uid) seen.add(k.uid);
+        walk(k);
+      }
+    };
     walk(node);
-    return n;
+    return seen.size;
   };
 
   function renderRecent() {
@@ -197,7 +309,7 @@ export function createBoardFinder({
     recentEl.hidden = chips.length === 0 || Boolean(query.trim());
     if (recentEl.hidden) return;
     el("span", "pxd-finder__recent-label", recentEl, "Recent");
-    const here = currentUid();
+    const here = resolveCurrentUid();
     for (const chip of chips) {
       const b = el("button", "pxd-finder__chip", recentEl);
       b.type = "button";
@@ -213,9 +325,16 @@ export function createBoardFinder({
     if (!root) return;
     renderRecent();
     const t = ensureTree();
-    const here = currentUid();
+    if (sortBtn) {
+      const sortText = SORT_LABELS[sortMode] || "Outline";
+      sortBtn.textContent = `⇅ ${sortText}`;
+      sortBtn.setAttribute("title", `Sort by: ${sortText} (click to switch)`);
+      sortBtn.setAttribute("aria-label", `Sort diagrams: ${sortText}`);
+    }
+    const here = resolveCurrentUid();
     const out = finderRows(t, { query, open: folds, current: here });
     rows = out.rows;
+    flat = Boolean(out.flat);
     listEl.replaceChildren();
     rowEls = new Map();
     if (activeId && !rows.some((r) => r.node.id === activeId)) activeId = null;
@@ -228,23 +347,66 @@ export function createBoardFinder({
       r.setAttribute("aria-level", String(row.depth + 1));
       if (row.kids) r.setAttribute("aria-expanded", row.open ? "true" : "false");
       r.style.setProperty("--pxd-finder-depth", String(row.depth));
-      const twisty = el("span", "pxd-finder__twisty", r, row.kids ? "›" : "");
-      if (row.open) twisty.classList.add("pxd-finder__twisty--open");
-      if (node.kind === "board") {
-        markEl(r, node.entry);
-        if (node.prefix) el("span", "pxd-finder__day", r, node.prefix);
-        const l = label(r, node.label, out.words);
+      if (row.flat) {
+        r.classList.add("pxd-finder__row--flat");
+        const top = el("div", "pxd-finder__flat-top", r);
+        markEl(top, node.entry);
+        const l = label(top, node.label, out.words);
         if (node.dim) l.classList.add("pxd-finder__label--dim");
         const c = countText(node.entry);
         if (c) {
-          const cnt = el("span", "pxd-finder__count", r, c);
+          const cnt = el("span", "pxd-finder__count", top, c);
           cnt.setAttribute("title", `${c} ${c === "1" ? "card" : "cards"}`);
         }
+        const crumbText = Array.isArray(row.pathSegments) ? row.pathSegments.join(" › ") : "";
+        if (crumbText) highlightInto(el("div", "pxd-finder__crumb", r), crumbText, out.words);
+        r.setAttribute("title", crumbText ? `${node.label} — ${crumbText}` : node.label);
         if (node.uid === here) r.classList.add("pxd-finder__row--here");
       } else {
-        label(r, node.label, out.words);
-        const n = boardsUnder(node);
-        if (n) el("span", "pxd-finder__count", r, String(n));
+        if (row.revealed) r.classList.add("pxd-finder__row--revealed");
+        let twisty;
+        if (row.kids) {
+          twisty = el("button", "pxd-finder__twisty", r, "›");
+          twisty.type = "button";
+          twisty.tabIndex = -1;
+          twisty.setAttribute("aria-label", `${row.open ? "Collapse" : "Expand"} ${node.label}`);
+        } else {
+          twisty = el("span", "pxd-finder__twisty pxd-finder__twisty--leaf", r);
+          twisty.setAttribute("aria-hidden", "true");
+        }
+        if (row.open) twisty.classList.add("pxd-finder__twisty--open");
+        if (node.kind === "board") {
+          markEl(r, node.entry);
+          if (node.prefix) el("span", "pxd-finder__day", r, node.prefix);
+          const l = label(r, node.label, out.words);
+          if (node.dim) l.classList.add("pxd-finder__label--dim");
+          if (node.linked) {
+            r.classList.add("pxd-finder__row--linked");
+            el("span", "pxd-finder__link-glyph", r, "↗").setAttribute("aria-hidden", "true");
+            const from = node.pagePath ? `Linked from ${node.pagePath}` : "Linked board";
+            const extra = node.alsoOn > 0 ? ` · also on ${node.alsoOn} more` : "";
+            r.setAttribute("title", `${node.label} — ${from}${extra}`);
+          } else {
+            if (node.pageLabel) el("span", "pxd-finder__page-tag", r, node.pageLabel);
+            if (node.alsoOn > 0) {
+              const also = el("span", "pxd-finder__also", r, `also on ${node.alsoOn} more`);
+              const names = Array.isArray(node.alsoOnNames) && node.alsoOnNames.length ? `: ${node.alsoOnNames.join(", ")}` : "";
+              also.setAttribute("title", `Also linked on ${node.alsoOn} more ${node.alsoOn === 1 ? "board" : "boards"}${names}`);
+            }
+            const tip = node.pagePath && node.pagePath !== node.label ? `${node.label} — ${node.pagePath}` : node.label;
+            r.setAttribute("title", tip);
+          }
+          const c = countText(node.entry);
+          if (c) {
+            const cnt = el("span", "pxd-finder__count", r, c);
+            cnt.setAttribute("title", `${c} ${c === "1" ? "card" : "cards"}`);
+          }
+          if (node.uid === here) r.classList.add("pxd-finder__row--here");
+        } else {
+          label(r, node.label, out.words);
+          const n = boardsUnder(node);
+          if (n) el("span", "pxd-finder__count", r, String(n));
+        }
       }
       if (row.hit) r.classList.add("pxd-finder__row--hit");
       rowEls.set(node.id, r);
@@ -261,6 +423,18 @@ export function createBoardFinder({
     emptyEl.hidden = !empty;
     if (!activeId && query.trim()) activeId = rows.find((r) => r.hit && r.node.kind === "board")?.node.id || rows.find((r) => r.hit)?.node.id || null;
     paintActive();
+    if (peek && !peek.hidden) {
+      const at = activeId ? rows.findIndex((r) => r.node.id === activeId) : -1;
+      if (!activeId || activeId !== peekId || at !== peekIndex) {
+        hidePeek();
+      } else {
+        const r = rowEls.get(peekId);
+        const rr = r?.getBoundingClientRect?.();
+        const box = root?.getBoundingClientRect?.();
+        const top = rr && box ? Math.round(Math.max(0, rr.top - box.top - 8)) : null;
+        if (top != null && peekTop != null && top !== peekTop) hidePeek();
+      }
+    }
   }
 
   function paintActive() {
@@ -296,11 +470,20 @@ export function createBoardFinder({
     if (name) name.textContent = node.label;
     const rr = r.getBoundingClientRect?.();
     const box = root.getBoundingClientRect?.();
+    const vw = Number(win?.innerWidth) || 1024;
+    const flipLeft = Boolean(box && box.right + 8 + PEEK_W + 14 > vw && box.left > PEEK_W + 22);
+    peek.classList.toggle("pxd-finder__peek--left", flipLeft);
     const top = rr && box ? Math.max(0, rr.top - box.top - 8) : 0;
-    peek.style.top = `${Math.round(top)}px`;
+    peekTop = Math.round(top);
+    peekId = node.id;
+    peekIndex = rows.findIndex((x) => x.node.id === node.id);
+    peek.style.top = `${peekTop}px`;
     peek.hidden = false;
   }
   function hidePeek() {
+    peekId = null;
+    peekIndex = -1;
+    peekTop = null;
     if (peek) peek.hidden = true;
   }
 
@@ -317,37 +500,61 @@ export function createBoardFinder({
     let top;
     if (anchor.place === "below") {
       left = (r?.left ?? 0);
-      top = (r?.bottom ?? 0) + 4;
+      let bottom = (r?.bottom ?? 0);
+      try {
+        const bar = anchor.node.closest?.(".pxd-toolbar");
+        const br = bar?.getBoundingClientRect?.();
+        if (br && br.height > 0) bottom = Math.max(bottom, br.bottom);
+      } catch { /* no toolbar */ }
+      top = bottom + 4;
     } else {
       left = (r?.right ?? 0) + 4;
       top = (r?.top ?? 0) - 3;
     }
     left = Math.max(MARGIN, Math.min(left, vw - 320 - MARGIN));
     top = Math.max(MARGIN, top);
+    if (vh - top - MARGIN < 200) top = Math.max(MARGIN, vh - 200 - MARGIN);
     const maxH = Math.max(200, vh - top - MARGIN);
     root.style.left = `${Math.round(left)}px`;
     root.style.top = `${Math.round(top)}px`;
     root.style.maxHeight = `${Math.round(maxH)}px`;
   }
 
-  function show({ node = null, placement = "right" } = {}) {
+  function show({ node = null, placement = "right", sticky: stick = false, currentUid: showCurrentUid = null, returnFocus = null, onClose = null } = {}) {
     if (destroyed) return;
     if (!root) build();
+    const prevNode = anchor?.node || null;
+    const sameAnchor = Boolean(open && prevNode && prevNode === node);
+    if (open && !sameAnchor && activeOnClose) {
+      const prevClose = activeOnClose;
+      activeOnClose = null;
+      try { prevClose(); } catch { /* previous anchor gone */ }
+    }
     anchor = { node, place: placement === "below" ? "below" : "right" };
     cancelClose();
     const was = open;
-    if (!was) {
+    const switched = was && !sameAnchor;
+    if (!was || switched) {
       open = true;
-      sticky = false;
+      sticky = Boolean(stick);
+      activeCurrentUid = showCurrentUid || null;
+      activeReturnFocus = returnFocus || null;
+      activeOnClose = typeof onClose === "function" ? onClose : null;
       navMode = false;
       query = "";
       activeId = null;
-      folds = new Map();
+      ensureFolds();
+      ensureSort();
       if (input) input.value = "";
       const tone = hostTone(doc, win);
       root.classList.toggle("pxd-tokens--dark", tone === "dark");
       root.classList.toggle("pxd-tokens--light", tone === "light");
-      attach();
+      if (!was) attach();
+    } else {
+      if (stick) sticky = true;
+      if (showCurrentUid !== null) activeCurrentUid = showCurrentUid;
+      if (returnFocus !== null) activeReturnFocus = returnFocus;
+      if (typeof onClose === "function") activeOnClose = onClose;
     }
     place();
     root.hidden = false;
@@ -363,7 +570,7 @@ export function createBoardFinder({
         if (open) render();
       });
     }
-    if (!was && mayTakeFocus(doc)) {
+    if ((!was || switched) && (stick || mayTakeFocus(doc))) {
       restoreFocus = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
       try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
     }
@@ -372,6 +579,7 @@ export function createBoardFinder({
   function attach() {
     listen(win, "keydown", onKey, true);
     listen(win, "pointerdown", onOutside, true);
+    listen(win, "scroll", onAncestorScroll, { capture: true, passive: true });
     if (typeof index?.subscribe === "function") unsubscribe = index.subscribe(() => { if (open) render(); });
   }
 
@@ -384,15 +592,23 @@ export function createBoardFinder({
     unsubscribe = null;
     hidePeek();
     const hadFocus = root && doc.activeElement && root.contains?.(doc.activeElement);
+    const onAnchor = Boolean(anchor?.node && doc.activeElement && anchor.node.contains?.(doc.activeElement));
+    const retFocus = activeReturnFocus;
+    const closeCb = activeOnClose;
+    activeReturnFocus = null;
+    activeCurrentUid = null;
+    activeOnClose = null;
     root.classList.remove("pxd-finder--open");
     root.hidden = true;
     root.style.display = "none";
-    if (hadFocus) {
-      try { input.blur?.(); } catch { /* gone */ }
-      if (refocus && restoreFocus?.isConnected) { try { restoreFocus.focus({ preventScroll: true }); } catch { /* gone */ } }
+    if (hadFocus || (refocus && onAnchor && retFocus)) {
+      if (hadFocus) { try { input.blur?.(); } catch { /* gone */ } }
+      const target = retFocus?.isConnected ? retFocus : (restoreFocus?.isConnected ? restoreFocus : null);
+      if (refocus && target) { try { target.focus({ preventScroll: true }); } catch { /* gone */ } }
     }
     restoreFocus = null;
     anchor = null;
+    try { closeCb?.(); } catch { /* anchor gone */ }
   }
 
   function cancelClose() {
@@ -412,8 +628,13 @@ export function createBoardFinder({
   const toggle = (id, value) => {
     const row = rows.find((r) => r.node.id === id);
     if (!row?.kids) return false;
-    folds.set(id, value === undefined ? !row.open : value);
+    const next = value === undefined ? !row.open : value;
+    folds.delete(id);
+    folds.set(id, next);
+    trimFolds(folds);
+    saveFolds();
     render();
+    if (activeId === id) showPeek(rows.find((r) => r.node.id === activeId)?.node || null);
     return true;
   };
   const openNode = (node) => {
@@ -431,6 +652,19 @@ export function createBoardFinder({
     showPeek(rows[next].node);
   }
 
+  function tabStops() {
+    if (!root) return [];
+    const out = [];
+    if (input && !input.hidden && !input.disabled) out.push(input);
+    if (recentEl && !recentEl.hidden) {
+      for (const chip of recentEl.querySelectorAll?.(".pxd-finder__chip") || []) {
+        if (!chip.hidden && !chip.disabled) out.push(chip);
+      }
+    }
+    if (mapBtn && !mapBtn.hidden && !mapBtn.disabled) out.push(mapBtn);
+    return out;
+  }
+
   // Fix R3: focus anywhere in the flyout counts, not only a key aimed at it.
   function onKey(event) {
     if (!open || !(root?.contains?.(event.target) || root?.contains?.(doc.activeElement))) return;
@@ -441,6 +675,17 @@ export function createBoardFinder({
     const inField = event.target === input || doc.activeElement === input;
     const key = event.key;
     if (key === "Escape") { event.preventDefault?.(); hide(); return; }
+    if (key === "Tab") {
+      event.preventDefault?.();
+      const stops = tabStops();
+      if (!stops.length) return;
+      const at = stops.indexOf(doc.activeElement);
+      const next = event.shiftKey
+        ? (at <= 0 ? stops[stops.length - 1] : stops[at - 1])
+        : (at < 0 || at >= stops.length - 1 ? stops[0] : stops[at + 1]);
+      try { next.focus({ preventScroll: true }); } catch { next.focus?.(); }
+      return;
+    }
     if (!inField) return;
     if (key === "ArrowDown" || key === "ArrowUp") {
       event.preventDefault?.();
@@ -448,16 +693,24 @@ export function createBoardFinder({
       move(key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if ((key === "ArrowRight" || key === "ArrowLeft") && (navMode || !query) && activeId) {
+    if ((key === "ArrowRight" || key === "ArrowLeft") && !flat && (navMode || !query) && activeId) {
       event.preventDefault?.();
       const i = rowIndex();
       const row = rows[i];
       if (!row) return;
       if (key === "ArrowRight") {
         if (row.kids && !row.open) toggle(row.node.id, true);
-        else if (row.kids && rows[i + 1]) { activeId = rows[i + 1].node.id; paintActive(); }
+        else if (row.kids && rows[i + 1]) {
+          activeId = rows[i + 1].node.id;
+          paintActive();
+          showPeek(rows[i + 1].node);
+        }
       } else if (row.kids && row.open) toggle(row.node.id, false);
-      else if (row.node.parent && rowEls.has(row.node.parent)) { activeId = row.node.parent; paintActive(); }
+      else if (row.node.parent && rowEls.has(row.node.parent)) {
+        activeId = row.node.parent;
+        paintActive();
+        showPeek(rows.find((r) => r.node.id === activeId)?.node || null);
+      }
       return;
     }
     if (key === "Enter") {
@@ -474,10 +727,27 @@ export function createBoardFinder({
     hide({ refocus: false });
   }
 
+  function onAncestorScroll(event) {
+    if (!open || !anchor?.node) return;
+    const t = event?.target;
+    if (!t || root?.contains?.(t)) return;
+    if (t === doc || t === win) {
+      if (anchor.node.closest?.(".roam-article")) hide({ refocus: false });
+      return;
+    }
+    if (t.contains?.(anchor.node)) hide({ refocus: false });
+  }
+
   function onClick(event) {
     sticky = true;
     const t = event.target;
-    if (t?.closest?.("[data-act=\"map\"]")) { hide({ refocus: false }); onOpenMap(); return; }
+    if (t?.closest?.("[data-act=\"map\"]")) {
+      const focusUid = activeCurrentUid || null;
+      hide({ refocus: false });
+      onOpenMap(focusUid);
+      return;
+    }
+    if (t?.closest?.("[data-act=\"sort\"]")) { cycleSort(); keepFocus(); return; }
     const chip = t?.closest?.(".pxd-finder__chip");
     if (chip) { hide({ refocus: false }); onOpen(chip.getAttribute("data-uid")); return; }
     const r = t?.closest?.(".pxd-finder__row");
@@ -524,11 +794,12 @@ export function createBoardFinder({
     show,
     hide,
     isOpen: () => open,
+    anchorNode: () => anchor?.node || null,
     // The entry's own pointer: back on the entry keeps the flyout, leaving it starts the close delay.
     anchorEnter: () => cancelClose(),
     anchorLeave: () => scheduleClose(),
     root: () => root,
-    rows: () => rows.map((r) => ({ id: r.node.id, kind: r.node.kind, label: r.node.label, depth: r.depth, open: r.open, hit: r.hit })),
+    rows: () => rows.map((r) => ({ id: r.node.id, kind: r.node.kind, label: r.node.label, depth: r.depth, open: r.open, hit: r.hit, flat: Boolean(r.flat), pathSegments: r.pathSegments || null })),
     activeId: () => activeId,
     destroy() {
       if (destroyed) return;

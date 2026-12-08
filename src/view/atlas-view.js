@@ -8,12 +8,12 @@
 // no layout read and no Roam read (the canvas box comes from the caller's insets and the window size). One rAF, only
 // while something changes. Listeners attach on show and detach on hide. The view never touches history, location,
 // roamAlphaAPI or the host: opening, closing and navigation are the caller's `on…` callbacks.
-import { previewTheme, previewThemeKey } from "./board-preview-canvas.js";
+import { drawBoardPreview, previewTheme, previewThemeKey } from "./board-preview-canvas.js";
 import { floatOwnsKeys } from "./float-surface.js";
 import { COLOR_FALLBACK, drawAtlas } from "./atlas-draw.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
-  crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, parentTitle, parseDay, prepareQuery,
+  countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, parentTitle, parseDay, prepareQuery,
   searchKey, splitTitle, unionRect, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -243,9 +243,21 @@ export function createAtlasView({
   let pendingFocus = null;
   let hoverId = null;
   let hoverPart = null;
+  let hoverChipUid = null;
+  let highlightUid = null;
   let hoverText = "";
+  let peekEl = null;
+  let peekCanvas = null;
+  let peekTitleEl = null;
+  let peekMetaEl = null;
+  let peekEmptyEl = null;
+  let peekKidsEl = null;
+  let peekUid = null;
+  let peekTimer = null;
+  let peekPoint = null;
   let cursor = "";
   let matches = null;
+  let chipHits = null;
   let queryWords = [];
   let gesture = null;
   let raf = null;
@@ -259,6 +271,7 @@ export function createAtlasView({
   let settleTimer = null;
   let fadeTimer = null;
   let stopWatch = null;
+  let stopThemeWatch = null;
   let leftAt = 0;
   let refreshing = false;
   let menu = null;
@@ -413,7 +426,7 @@ export function createAtlasView({
     root.classList.toggle("pxd-tokens--dark", tone === "dark");
     root.classList.toggle("pxd-tokens--light", tone === "light");
     const key = previewThemeKey(doc, root);
-    if (key === themeKey && theme) return;
+    if (key === themeKey && theme) return false;
     themeKey = key;
     theme = previewTheme(doc, root);
     let style = null;
@@ -434,6 +447,24 @@ export function createAtlasView({
       chrome: read("--pxd-chrome-bg", COLOR_FALLBACK.chrome),
       font: theme?.font || COLOR_FALLBACK.font,
     };
+    return true;
+  };
+  const watchTheme = () => {
+    const MO = win?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== "function") return null;
+    const targets = new Set();
+    if (doc.documentElement) targets.add(doc.documentElement);
+    if (doc.body) targets.add(doc.body);
+    for (let node = root.parentElement; node; node = node.parentElement) targets.add(node);
+    if (!targets.size) return null;
+    const obs = new MO(() => {
+      if (!open || destroyed) return;
+      if (applyTheme()) invalidate();
+    });
+    for (const node of targets) {
+      try { obs.observe(node, { attributes: true, attributeFilter: ["class"] }); } catch { /* stub */ }
+    }
+    return () => { try { obs.disconnect(); } catch { /* gone */ } };
   };
 
   // ---------------------------------------------------------------- layout and camera
@@ -523,12 +554,15 @@ export function createAtlasView({
     return { tx: size.w / 2 - cx * z, ty: (size.h + TOOLBAR_SPACE) / 2 - cy * z, zoom: z };
   };
 
-  const setCam = (next, { animate = false, ms = MOTION_MS } = {}) => {
+  const COLD_FRAME_BUDGET_MS = 60;
+  let lastLongFrameAt = -Infinity;
+  const setCam = (next, { animate = false, ms = MOTION_MS, stallGuard = false } = {}) => {
     const to = { tx: next.tx, ty: next.ty, zoom: clampZoom(next.zoom) };
     if (animate && motionOn() && open) {
       return new Promise((resolve) => {
         camAnim?.resolve?.();
-        camAnim = { from: { ...cam }, to, start: now(), ms, resolve };
+        const t0 = now();
+        camAnim = { from: { ...cam }, to, start: t0, lastAt: t0, ms, frames: 0, stallGuard, resolve };
         invalidate();
       });
     }
@@ -551,21 +585,35 @@ export function createAtlasView({
     let more = false;
     const t = now();
     if (camAnim) {
-      const k = Math.min(1, (t - camAnim.start) / camAnim.ms);
-      const e = ease(k);
-      const { from, to } = camAnim;
-      // Zoom eases in log space so the move feels even at every scale.
-      const z = Math.exp(lerp(Math.log(from.zoom), Math.log(to.zoom), e));
-      const s = (z - from.zoom) / ((to.zoom - from.zoom) || 1);
-      const f = Math.abs(to.zoom - from.zoom) < 1e-9 ? e : s;
-      cam = { tx: lerp(from.tx, to.tx, f), ty: lerp(from.ty, to.ty, f), zoom: z };
-      if (k >= 1) {
-        cam = { ...to };
+      const elapsed = t - camAnim.start;
+      const dt = t - camAnim.lastAt;
+      // Cold-start navigation stalled a frame past budget: snap straight to the target instead of stuttering.
+      if ((camAnim.stallGuard || camAnim.frames === 0) && dt > COLD_FRAME_BUDGET_MS) {
+        lastLongFrameAt = t;
+        cam = { ...camAnim.to };
         const done = camAnim.resolve;
         camAnim = null;
         done?.();
         settleSoon();
-      } else more = true;
+      } else {
+        camAnim.frames += 1;
+        camAnim.lastAt = t;
+        const k = Math.min(1, elapsed / camAnim.ms);
+        const e = ease(k);
+        const { from, to } = camAnim;
+        // Zoom eases in log space so the move feels even at every scale.
+        const z = Math.exp(lerp(Math.log(from.zoom), Math.log(to.zoom), e));
+        const s = (z - from.zoom) / ((to.zoom - from.zoom) || 1);
+        const f = Math.abs(to.zoom - from.zoom) < 1e-9 ? e : s;
+        cam = { tx: lerp(from.tx, to.tx, f), ty: lerp(from.ty, to.ty, f), zoom: z };
+        if (k >= 1) {
+          cam = { ...to };
+          const done = camAnim.resolve;
+          camAnim = null;
+          done?.();
+          settleSoon();
+        } else more = true;
+      }
     }
     if (slide && t - slide.start >= MOTION_MS) slide = null;
     else if (slide) more = true;
@@ -583,11 +631,12 @@ export function createAtlasView({
     const d = gesture?.kind === "drag" ? gesture : null;
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors,
-      focusId, markId, hoverId, hoverPart, matches, hits, now, sliding: Boolean(slide),
+      focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide),
       drag: d ? {
         nodeId: d.nodeId,
+        chipUid: d.chipUid || null,
         ghost: d.ghost,
-        targetRect: d.targetNode ? rectOf(d.targetNode) : null,
+        targetRect: d.targetRect || (d.targetNode ? rectOf(d.targetNode) : null),
         ok: d.ok,
         label: d.label,
         px: d.p.x,
@@ -616,8 +665,12 @@ export function createAtlasView({
       list.push({ uid, d: dx * dx + dy * dy });
     };
     for (const n of visibleNodes(layout, view)) {
-      if (n.type === "tile") want(n.uid, n);
-      else if (n.type === "stack" && Array.isArray(n.samples)) for (const uid of n.samples) want(uid, n);
+      if (n.type === "tile") {
+        want(n.uid, n);
+        if (n.nested && Array.isArray(n.chips)) {
+          for (const c of n.chips) if (c.uid) want(c.uid, n);
+        }
+      } else if (n.type === "stack" && Array.isArray(n.samples)) for (const uid of n.samples) want(uid, n);
     }
     if (!list.length) return;
     list.sort((a, b) => a.d - b.d);
@@ -655,14 +708,29 @@ export function createAtlasView({
       }
       return;
     }
-    if (live()) invalidate();
+    if (live()) {
+      if (peekUid && Array.isArray(change?.minis) && change.minis.includes(peekUid) && peekPoint) renderPeek(peekUid, peekPoint);
+      invalidate();
+    }
   }
+
+  const targetForUid = (uid) => {
+    if (!uid || !layout) return null;
+    const direct = layout.tileOf?.get(uid);
+    if (direct) return { node: direct, rect: direct.rect };
+    const chipHit = layout.chipOf?.get(uid);
+    if (chipHit) return { node: chipHit.node, rect: chipHit.chip.rect };
+    const nestHit = layout.nestOf?.get(uid);
+    if (nestHit) return { node: nestHit, rect: nestHit.rect };
+    return null;
+  };
 
   function applyPendingFocus() {
     const p = pendingFocus;
     if (!p || entering || p.level !== level || !layout) return;
-    const target = layout.tileOf.get(p.uid);
-    if (!target) return;
+    const found = targetForUid(p.uid);
+    if (!found) return;
+    const target = found.node;
     pendingFocus = null;
     focusId = target.id;
     markId = target.id;
@@ -681,7 +749,7 @@ export function createAtlasView({
     for (const e of entries()) if (prefixesOf(e).includes(title)) n += 1;
     return n;
   };
-  const isMatchNode = (n) => (n.type === "tile" ? !n.recent && matches.has(n.uid) : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
+  const isMatchNode = (n) => (n.type === "tile" ? !n.recent && (matches.has(n.uid) || Boolean(n.nested && hits?.has(n.id))) : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
   // Search keeps its text across places. Per keystroke: the matches over the prepared diagram keys, one prefix
   // count per matching diagram, and a level relayout only when the level has empty sub-pages to filter.
   function searchNow({ move = true } = {}) {
@@ -705,6 +773,7 @@ export function createAtlasView({
       const had = matches;
       matches = null;
       hits = null;
+      chipHits = null;
       allBtn.style.display = "none";
       setCount(level ? plural(diagramsBelow(level), "diagram", "diagrams") : plural(all.length, "diagram", "diagrams"));
       if (had) invalidate();
@@ -718,12 +787,31 @@ export function createAtlasView({
       for (const p of prefixesOf(e)) below.set(p, (below.get(p) || 0) + 1);
     }
     hits = new Map();
+    chipHits = new Set();
     if (layout) {
       for (const n of layout.nodes) {
         if (n.type === "stack") {
           const c = below.get(n.fullTitle) || 0;
           if (c || matchesQuery(String(n.title || "").toLowerCase(), queryWords)) hits.set(n.id, c);
         } else if (n.type === "chip" && n.role !== "more" && matchesQuery(String(n.title || "").toLowerCase(), queryWords)) hits.set(n.id, 0);
+        else if (n.type === "tile" && n.nested) {
+          let sub = 0;
+          for (const d of n.descendants || []) if (matches.has(d)) sub += 1;
+          if (sub > 0) hits.set(n.id, sub);
+          for (const c of n.chips || []) {
+            if (!c.uid) continue;
+            if (matches.has(c.uid)) { chipHits.add(c.uid); continue; }
+            for (const d of n.descendants || []) {
+              if (!matches.has(d)) continue;
+              // Walk parent links in memory to see if `d` lives inside chip `c.uid`.
+              for (let cur = entryOf(d)?.parent; cur; cur = entryOf(cur)?.parent) {
+                if (cur === c.uid) { chipHits.add(c.uid); break; }
+                if (cur === n.uid) break;
+              }
+              if (chipHits.has(c.uid)) break;
+            }
+          }
+        }
       }
     }
     const here = level ? below.get(level) || 0 : matches.size;
@@ -1164,7 +1252,118 @@ export function createAtlasView({
     arrive(next, prev, { up });
   }
 
-  // ---------------------------------------------------------------- tip, cursor
+  // ---------------------------------------------------------------- tip, chip peek, cursor
+  const PEEK_W = 212;
+  const PEEK_CANVAS_W = 196;
+  const PEEK_CANVAS_H = 116;
+  const PEEK_DELAY_MS = 140;
+
+  const isDrawnOnMap = (uid) => Boolean(uid && lastFrame.visible?.some((n) => n.type === "tile" && n.uid === uid));
+
+  const ensurePeek = () => {
+    if (peekEl) return peekEl;
+    peekEl = el("div", "pxd-atlas__peek", root);
+    peekEl.setAttribute("role", "tooltip");
+    peekEl.style.display = "none";
+    const head = el("div", "pxd-atlas__peek-head", peekEl);
+    peekTitleEl = el("div", "pxd-atlas__peek-title", head);
+    peekMetaEl = el("div", "pxd-atlas__peek-meta", head);
+    const frame = el("div", "pxd-atlas__peek-frame", peekEl);
+    peekCanvas = el("canvas", "pxd-atlas__peek-canvas", frame);
+    peekCanvas.setAttribute("aria-hidden", "true");
+    peekEmptyEl = el("div", "pxd-atlas__peek-empty", frame);
+    peekKidsEl = el("div", "pxd-atlas__peek-kids", peekEl);
+    return peekEl;
+  };
+  const hidePeek = ({ destroy = false } = {}) => {
+    cancel(peekTimer);
+    peekTimer = null;
+    peekUid = null;
+    peekPoint = null;
+    if (!peekEl) return;
+    if (destroy) {
+      try { peekEl.remove(); } catch { /* gone */ }
+      peekEl = null;
+      peekCanvas = null;
+      peekTitleEl = null;
+      peekMetaEl = null;
+      peekEmptyEl = null;
+      peekKidsEl = null;
+    } else {
+      peekEl.style.display = "none";
+    }
+  };
+  const renderPeek = (uid, p) => {
+    if (!open || !uid) return;
+    const entry = entryOf(uid);
+    if (!entry) { hidePeek(); return; }
+    const boxEl = ensurePeek();
+    peekUid = uid;
+    peekPoint = p;
+    const name = displayName(entry);
+    peekTitleEl.textContent = name.text;
+    peekTitleEl.classList.toggle("pxd-atlas__peek-title--dim", Boolean(name.dim));
+    const meta = countsLine(entry);
+    peekMetaEl.textContent = meta || (entry.kind === "native" ? "Native diagram" : "Board");
+    const mini = entry.mini;
+    let pCtx = null;
+    try { pCtx = peekCanvas.getContext?.("2d") || null; } catch { pCtx = null; }
+    if (mini && !mini.empty && mini.rects?.length && pCtx) {
+      const scale = Math.min(2, dpr);
+      const cw = Math.round(PEEK_CANVAS_W * scale);
+      const ch = Math.round(PEEK_CANVAS_H * scale);
+      if (peekCanvas.width !== cw) peekCanvas.width = cw;
+      if (peekCanvas.height !== ch) peekCanvas.height = ch;
+      peekCanvas.style.width = `${PEEK_CANVAS_W}px`;
+      peekCanvas.style.height = `${PEEK_CANVAS_H}px`;
+      pCtx.setTransform?.(scale, 0, 0, scale, 0, 0);
+      pCtx.clearRect?.(0, 0, PEEK_CANVAS_W, PEEK_CANVAS_H);
+      drawBoardPreview(pCtx, mini, { x: 4, y: 4, w: PEEK_CANVAS_W - 8, h: PEEK_CANVAS_H - 8 }, theme || previewTheme(doc, root), { titles: true, edges: true });
+      peekCanvas.style.display = "";
+      peekEmptyEl.style.display = "none";
+    } else {
+      peekCanvas.style.display = "none";
+      peekEmptyEl.style.display = "";
+      peekEmptyEl.textContent = mini?.empty ? "Empty board" : "Preview loading…";
+      if (!mini && typeof index?.ensureMinis === "function") {
+        try { index.ensureMinis([uid]); } catch { /* index */ }
+      }
+    }
+    const kids = entries().filter((e) => e.parent === uid);
+    if (kids.length) {
+      const names = kids.slice(0, 3).map((k) => displayName(k).text);
+      const extra = kids.length > 3 ? ` +${kids.length - 3}` : "";
+      peekKidsEl.textContent = `Inside: ${names.join(", ")}${extra}`;
+      peekKidsEl.style.display = "";
+    } else {
+      peekKidsEl.textContent = "";
+      peekKidsEl.style.display = "none";
+    }
+    const px = p.x + 14 + PEEK_W <= size.w - 8 ? p.x + 14 : Math.max(8, p.x - PEEK_W - 12);
+    const py = Math.max(TOOLBAR_SPACE, Math.min(p.y + 12, size.h - 196));
+    boxEl.style.transform = `translate(${Math.round(px)}px, ${Math.round(py)}px)`;
+    boxEl.style.display = "";
+  };
+  const schedulePeek = (uid, p) => {
+    peekPoint = p;
+    if (peekUid === uid && peekEl && peekEl.style.display !== "none") {
+      const px = p.x + 14 + PEEK_W <= size.w - 8 ? p.x + 14 : Math.max(8, p.x - PEEK_W - 12);
+      const py = Math.max(TOOLBAR_SPACE, Math.min(p.y + 12, size.h - 196));
+      peekEl.style.transform = `translate(${Math.round(px)}px, ${Math.round(py)}px)`;
+      return;
+    }
+    cancel(peekTimer);
+    peekTimer = null;
+    if (peekEl && peekEl.style.display !== "none") {
+      renderPeek(uid, p);
+      return;
+    }
+    peekTimer = later(() => {
+      peekTimer = null;
+      if (hoverChipUid === uid && open) renderPeek(uid, peekPoint || p);
+    }, PEEK_DELAY_MS);
+  };
+
   const setCursor = (c) => {
     if (cursor === c) return;
     cursor = c;
@@ -1191,18 +1390,34 @@ export function createAtlasView({
     const hit = layout ? hitTest(layout, w.x, w.y) : null;
     const id = hit?.node?.id ?? null;
     const part = hit?.part ?? null;
-    if (id !== hoverId || part !== hoverPart) {
+    const chip = part === "chip" && hit.chip && !hit.chip.more ? hit.chip : null;
+    const nextChipUid = chip?.uid ?? null;
+    const nextHighlight = nextChipUid && isDrawnOnMap(nextChipUid) ? nextChipUid : null;
+    if (id !== hoverId || part !== hoverPart || nextChipUid !== hoverChipUid || nextHighlight !== highlightUid) {
       hoverId = id;
       hoverPart = part;
+      hoverChipUid = nextChipUid;
+      highlightUid = nextHighlight;
       invalidate();
     }
     const n = hit?.node;
     const leaf = n && (n.type === "stack" || n.type === "chip");
     const clickable = n && (n.type === "tile" || leaf || part === "header");
     setCursor(clickable ? "pointer" : "grab");
+    if (nextChipUid) {
+      if (nextHighlight) {
+        hidePeek();
+        showTip(lastFrame.clipped.get(`chip:${nextChipUid}`) || "", p);
+      } else {
+        hideTipNow();
+        schedulePeek(nextChipUid, p);
+      }
+      return;
+    }
+    hidePeek();
     // A container whose name was left out at this zoom is named by the tip anywhere over it; a stack or chip whose
     // name was clipped (or is shorter than its title) anywhere over it.
-    const named = n && (leaf || (n.type === "tile" ? part === "caption" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header" || lastFrame.omitted?.has(n.id)));
+    const named = n && (leaf || (n.type === "tile" ? part === "caption" || part === "header" || TILE_W * cam.zoom < LOD_FEW_PX : part === "header" || lastFrame.omitted?.has(n.id)));
     const clipped = named ? lastFrame.clipped.get(n.id) : "";
     const small = n?.type === "tile" && TILE_W * cam.zoom < LOD_FEW_PX && !clipped ? captionOf(n) : "";
     showTip(clipped || small, p);
@@ -1214,7 +1429,8 @@ export function createAtlasView({
   };
 
   // ---------------------------------------------------------------- drag and drop
-  const homeOf = (n) => {
+  const homeOf = (n, isChip = false) => {
+    if (isChip) return n?.parentId ?? null;
     // The container a dragged tile sits in, for "move out": the container around the board's own container when it
     // holds nested boards, else the container around the tile.
     const own = layout?.byId?.get(`board:${n.uid}`);
@@ -1225,14 +1441,19 @@ export function createAtlasView({
   const resolveTarget = (p) => {
     const g = gesture;
     const w = world(p);
-    // Still over the tile the drag started on: a wobble during a click, never a move (out, or to its own page).
-    const own = g.node?.rect;
+    // Still over the tile or chip the drag started on: a wobble during a click, never a move (out, or to its own page).
+    const own = g.dragRect || g.node?.rect;
     if (own && w.x >= own.x && w.x <= own.x + own.w && w.y >= own.y && w.y <= own.y + own.h) return null;
-    const hit = hitTest(layout, w.x, w.y, { skip: g.nodeId });
+    const hit = hitTest(layout, w.x, w.y, { skip: g.skipId || g.nodeId });
     const n = hit?.node;
     if (!n) return null;
     if (n.type === "tile") {
+      if (hit.part === "chip" && hit.chip?.uid) {
+        if (hit.chip.uid === g.uid) return null;
+        return { node: n, target: { type: "board", uid: hit.chip.uid }, targetRect: hit.chip.rect };
+      }
       if (n.recent || n.uid === g.uid) return null;
+      if (g.chipUid && n.uid === entryOf(g.uid)?.parent) return null;
       return { node: n, target: { type: "board", uid: n.uid } };
     }
     if (n.role === "board") {
@@ -1240,6 +1461,7 @@ export function createAtlasView({
       if (n.id === g.homeId && entryOf(g.uid)?.parent) return { node: n, target: { type: "out" } };
       return { node: n, target: { type: "board", uid: n.uid } };
     }
+    if (g.chipUid && n.id === g.homeId && entryOf(g.uid)?.parent) return { node: n, target: { type: "out" } };
     if (n.role === "page" && n.uid) return { node: n, target: { type: "page", uid: n.uid } };
     if (n.type === "stack" || (n.type === "chip" && n.role !== "more")) return { node: n, target: { type: "page", title: n.fullTitle } };
     return null;
@@ -1281,6 +1503,7 @@ export function createAtlasView({
     if (key !== g.targetKey) {
       g.targetKey = key;
       g.targetNode = r?.node || null;
+      g.targetRect = r?.targetRect || null;
       g.target = r?.target || null;
       if (r?.target) {
         let verdict;
@@ -1298,8 +1521,9 @@ export function createAtlasView({
       }
     }
     const k = Math.max(0.5, Math.min(1, cam.zoom));
-    const gw = g.node.rect.w * k;
-    const gh = g.node.rect.h * k;
+    const baseRect = g.chipUid ? { w: TILE_W, h: THUMB_H + 30 } : g.node.rect;
+    const gw = baseRect.w * k;
+    const gh = baseRect.h * k;
     g.ghost = { x: g.p.x - g.grab.x * gw, y: g.p.y - g.grab.y * gh, w: gw, h: gh };
   }
   const updateAutopan = (p) => {
@@ -1314,16 +1538,22 @@ export function createAtlasView({
   };
   const startDrag = (g) => {
     const n = g.hit.node;
+    const isChip = g.hit.part === "chip" && Boolean(g.hit.chip?.uid);
     const w = world(g.start);
+    const r = isChip ? g.hit.chip.rect : n.rect;
     g.kind = "drag";
     g.nodeId = n.id;
     g.node = n;
-    g.uid = n.uid;
-    g.homeId = homeOf(n);
-    g.grab = { x: (w.x - n.rect.x) / n.rect.w, y: (w.y - n.rect.y) / n.rect.h };
+    g.chipUid = isChip ? g.hit.chip.uid : null;
+    g.skipId = isChip ? `chip:${g.hit.chip.uid}` : n.id;
+    g.dragRect = r;
+    g.uid = isChip ? g.hit.chip.uid : n.uid;
+    g.homeId = homeOf(n, isChip);
+    g.grab = { x: (w.x - r.x) / Math.max(1, r.w), y: (w.y - r.y) / Math.max(1, r.h) };
     g.targetKey = null;
     g.crumbs = level != null ? readCrumbs() : [];
     hideTipNow();
+    hidePeek();
     setCursor("grabbing");
     closeMenu();
     closePopover();
@@ -1423,6 +1653,7 @@ export function createAtlasView({
   const showMenu = (items, p) => {
     closeMenu();
     closePopover();
+    hidePeek();
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);
@@ -1465,10 +1696,13 @@ export function createAtlasView({
     const g = gesture;
     if (!g) {
       if (ev.target === canvas) hover(p);
-      else if (hoverId || hoverText) {
+      else if (hoverId || hoverText || hoverChipUid || highlightUid) {
         hoverId = null;
         hoverPart = null;
+        hoverChipUid = null;
+        highlightUid = null;
         hideTipNow();
+        hidePeek();
         invalidate();
       }
       return;
@@ -1531,9 +1765,10 @@ export function createAtlasView({
       pendingFocus = null;
       focusId = n.id;
       invalidate();
-      if (ev.altKey) onGoTo(n.uid);
-      else if (ev.metaKey || ev.ctrlKey || ev.shiftKey) onOpenSidebar(n.uid);
-      else openTile(n.uid);
+      const targetUid = hit.part === "chip" && hit.chip?.uid ? hit.chip.uid : n.uid;
+      if (ev.altKey) onGoTo(targetUid);
+      else if (ev.metaKey || ev.ctrlKey || ev.shiftKey) onOpenSidebar(targetUid);
+      else openTile(targetUid);
       return;
     }
     if (hit.part !== "header") return;
@@ -1574,7 +1809,7 @@ export function createAtlasView({
       pendingFocus = null;
       focusId = n.id;
       invalidate();
-      openMenu(n, p);
+      openMenu(hit.part === "chip" && hit.chip?.uid ? { uid: hit.chip.uid } : n, p);
     } else if (n && (n.type === "stack" || (n.type === "chip" && n.role !== "more") || (n.role === "page" && n.fullTitle && hit.part === "header"))) {
       if (n.type !== "container") {
         pendingFocus = null;
@@ -1607,6 +1842,7 @@ export function createAtlasView({
       cam = { tx: p.x - (p.x - cam.tx) * k, ty: p.y - (p.y - cam.ty) * k, zoom: z };
     } else cam = { ...cam, tx: cam.tx - dx, ty: cam.ty - dy };
     hideTipNow();
+    hidePeek();
     invalidate();
     settleSoon();
   };
@@ -1746,10 +1982,13 @@ export function createAtlasView({
   };
   const onLeave = () => {
     leftAt = now();
-    if (hoverId || hoverText) {
+    if (hoverId || hoverText || hoverChipUid || highlightUid) {
       hoverId = null;
       hoverPart = null;
+      hoverChipUid = null;
+      highlightUid = null;
       hideTipNow();
+      hidePeek();
       invalidate();
     }
   };
@@ -1869,6 +2108,8 @@ export function createAtlasView({
     detachAll();
     try { stopWatch?.(); } catch { /* watcher */ }
     stopWatch = null;
+    try { stopThemeWatch?.(); } catch { /* watcher */ }
+    stopThemeWatch = null;
     if (raf != null) win.cancelAnimationFrame?.(raf);
     raf = null;
     // The camera kept for the level is never a transitional one: the enter ease is undone, any other ease is finished.
@@ -1896,8 +2137,11 @@ export function createAtlasView({
     closeMenu();
     closePopover();
     hideTipNow();
+    hidePeek({ destroy: true });
     hoverId = null;
     hoverPart = null;
+    hoverChipUid = null;
+    highlightUid = null;
     leftAt = 0;
     levelSeq += 1;
     entering = null;
@@ -1980,7 +2224,8 @@ export function createAtlasView({
           fitted = false;
           coldCam = { ...cam };
         }
-        const target = focusUid ? layout.tileOf.get(focusUid) : null;
+        const found = focusUid ? targetForUid(focusUid) : null;
+        const target = found?.node || null;
         pendingFocus = focusUid && !target ? { uid: focusUid, level } : null;
         if (target) {
           focusId = target.id;
@@ -1998,6 +2243,7 @@ export function createAtlasView({
       if (!wasOpen) {
         attach();
         try { stopWatch = typeof watchInsets === "function" ? watchInsets(onInsets) : null; } catch { stopWatch = null; }
+        try { stopThemeWatch = watchTheme(); } catch { stopThemeWatch = null; }
       }
       draw();
       stats.showMs = now() - t0;
@@ -2012,7 +2258,8 @@ export function createAtlasView({
     },
     hide({ fade = false } = {}) {
       if (!open) return;
-      if (fade && motionOn()) {
+      const budgetBlown = now() - lastLongFrameAt <= 250;
+      if (fade && motionOn() && !budgetBlown) {
         root.classList.add("pxd-atlas--fading");
         try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
         cancelGesture();
@@ -2025,18 +2272,21 @@ export function createAtlasView({
     level: () => shownLevel(),
     levelOf: (uid) => levelOfDiagram(entries(), uid, { created: createdNow() }),
     zoomIntoTile(uid) {
-      const n = layout?.tileOf?.get(uid);
-      if (!open || !n) return Promise.resolve();
+      const found = targetForUid(uid);
+      if (!open || !found) return Promise.resolve();
+      const n = found.node;
       if (!preZoomCam) preZoomCam = { ...(camAnim ? camAnim.to : cam) };
       pendingFocus = null;
       focusId = n.id;
-      const thumb = { x: n.rect.x, y: n.rect.y, w: n.rect.w, h: THUMB_H };
+      const r = found.rect;
+      const thumb = n.nested ? r : { x: r.x, y: r.y, w: r.w, h: THUMB_H };
       const to = fitCamera(thumb, size, { margin: 0, top: 0, maxZoom: MAX_ZOOM });
-      return setCam(to, { animate: true });
+      return setCam(to, { animate: true, stallGuard: true });
     },
     focusTile(uid) {
-      const n = layout?.tileOf?.get(uid);
-      if (!n) return;
+      const found = targetForUid(uid);
+      if (!found) return;
+      const n = found.node;
       pendingFocus = null;
       focusId = n.id;
       if (open && !tileVisible(n)) setCam(centreOn(n), { animate: true });
@@ -2074,11 +2324,11 @@ export function createAtlasView({
       };
       return handle;
     },
-    // Where a board's tile is on screen (CSS px relative to the canvas), for tests and the live harness.
+    // Where a board's tile (or nested chip) is on screen (CSS px relative to the canvas), for tests and the live harness.
     tileScreenRect(uid, { recent = false } = {}) {
-      const n = recent ? layout?.byId?.get(`recent:${uid}`) : layout?.tileOf?.get(uid);
-      if (!n) return null;
-      return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
+      const r = recent ? layout?.byId?.get(`recent:${uid}`)?.rect : targetForUid(uid)?.rect;
+      if (!r) return null;
+      return { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom, left: box.left, top: box.top };
     },
     nodeScreenRect(id) {
       const n = layout?.byId?.get(id);
@@ -2090,7 +2340,7 @@ export function createAtlasView({
       if (!n) return null;
       return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
     },
-    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
+    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;
       api.hide();

@@ -1,3 +1,4 @@
+import { isDiagramString } from "../discovery.js";
 import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
 import { isShowableCard, showPlacements } from "../model/deeplink.js";
 import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
@@ -19,12 +20,13 @@ import { assembleMeta, createMetaCache, IMAGE_META_PULL, META_REFS, USER_NAME_QU
 import { splitNeighbors } from "../model/neighbors.js";
 import { linkedRefRows } from "../model/linked-cards.js";
 import { coverModel, pdfMacroUrl, pdfPagePlan } from "../model/pdf.js";
-import { pdfOfPageNode } from "../model/pdf-page.js";
+import { pageCardRef, pdfOfPageNode } from "../model/pdf-page.js";
 import { SEM_PULL, relatedQueryText, semanticCandidates } from "../model/semantic.js";
 import { BROWSE_CHUNK, BROWSE_ROWS, BROWSE_SCAN, FILTER_BROWSE_MAX, FILTER_BROWSE_TTL_MS, browseCountBy, browseKey, browseOrdered, browseQuery, browseSpec, orderBrowse } from "../model/filter-browse.js";
 import { LINKED_REF_CAP } from "../model/refs.js";
 import { createCardCache } from "../model/card-cache.js";
-import { attrNameOf, classifyString, mergePropsForWrite, parseBoardTitle, plainKeys } from "../model/schema.js";
+import { attrNameOf, classifyString, mergePropsForWrite, normalizeItemLayout, parseBoardTitle, plainKeys, readPlexus } from "../model/schema.js";
+import { isDrawingString } from "../model/drawing-card.js";
 import { dailyTitle, dailyUid, journalRows } from "../model/journal.js";
 import { closeTab, normalizeTabs, openTab, tabStorageKey } from "../model/tabs.js";
 import { bindGuardStats, guardCallback } from "../guard.js";
@@ -75,6 +77,18 @@ const REF_BODY = `[:db/id :block/uid :block/string :node/title :block/order :blo
  {:block/page [:node/title :block/uid :pdf/url]}
  ${NATIVE_PULL}
  {(limit :block/children nil) ${REF_CHILD}}]`;
+// L3-A: pull-watch variants include bounded :block/_refs so external references to a page card trigger the existing
+// board/page watch (reusing the watch without adding a new one, and without adding :block/_refs to initial pullBoard).
+const REF_BODY_WATCH = `[:db/id :block/uid :block/string :node/title :block/order :block/heading :block/open :block/props :pdf/url
+ {:block/page [:node/title :block/uid :pdf/url]}
+ {(limit :block/_refs ${LINKED_REF_CAP + 2}) [:db/id]}
+ ${NATIVE_PULL}
+ {(limit :block/children nil) ${REF_CHILD}}]`;
+const PAGE_WATCH_PATTERN = `[:block/uid :block/string :block/order :block/heading :block/open :block/props
+ {(limit :block/_refs ${LINKED_REF_CAP + 2}) [:db/id]}
+ {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/open :block/props
+   {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/open :block/props
+     {(limit :block/children nil) ...}]}]}]`;
 // One outline level. Children are ids only, so the next pull is the next level. No recursive `...`.
 const LEVEL_ROOT = `[:db/id :block/uid :block/string :node/title :block/order :block/heading :block/open :block/props :pdf/url
  {:block/page [:node/title :block/uid :pdf/url]}
@@ -140,6 +154,18 @@ const OPEN_PATTERN = `[:db/id :block/uid :block/string :block/order :block/headi
    ${NATIVE_PULL}
    {(limit :block/children nil) [:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
      {:block/refs ${REF_BODY}}
+     ${NATIVE_PULL}
+     {(limit :block/children nil) ...}]}]}]`;
+const OPEN_WATCH_PATTERN = `[:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
+ {:block/page [:block/uid :pdf/url]}
+ {:block/parents [:block/uid :block/string :block/props {:block/parents [:db/id]}]}
+ ${NATIVE_PULL}
+ {:block/refs ${REF_BODY_WATCH}}
+ {(limit :block/children nil) [:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
+   {:block/refs ${REF_BODY_WATCH}}
+   ${NATIVE_PULL}
+   {(limit :block/children nil) [:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
+     {:block/refs ${REF_BODY_WATCH}}
      ${NATIVE_PULL}
      {(limit :block/children nil) ...}]}]}]`;
 
@@ -391,11 +417,22 @@ const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil
 // entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
 export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id {:block/_children ...}]}]";
 export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
+// L3-A: slim reverse-ref pull on [[diagram]] for the card sweep (uids + strings + props only, no parent chain).
+export const ENHANCED_BOARDS_PULL = "[{(limit :block/_refs nil) [:block/uid :block/string :block/props]}]";
 // Atlas Read 2: one board's top-level items, then section members and the Connections container six at a time.
 export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]";
 export const ATLAS_MEMBERS_LIMIT = 60;
 export const ATLAS_MEMBERS_MAX = 6;
 export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(limit :block/children ${Number.isInteger(limit) && limit > 0 ? limit : ATLAS_MEMBERS_LIMIT}) [:block/uid :block/string :block/order :block/props]}]`;
+// E3-B: card-cache sweep reads only the board root, direct children (1 child probe for heading-sections), section
+// members, and unresolved page title uids in bounded pull_many batches — never card subtrees or :block/refs.
+export const CARD_SWEEP_BATCH = 40;
+export const CARD_SWEEP_PAGE_KIDS = 10;
+export const CARD_SWEEP_ROOT_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/order]}]";
+export const CARD_SWEEP_ITEM_PULL = "[:block/uid :block/string :block/order :block/heading :block/props {(limit :block/children 1) [:block/uid]}]";
+export const CARD_SWEEP_KIDS_PULL = "[:block/uid {(limit :block/children nil) [:block/uid :block/order]}]";
+export const CARD_SWEEP_PAGE_PULL = `[:block/uid :node/title {(limit :block/children ${CARD_SWEEP_PAGE_KIDS}) [:block/uid :block/string :block/order]}]`;
+export const CARD_SWEEP_PAGE_UID_PULL = "[:block/uid :node/title]";
 // Loose like isDiagramString: hand-typed {{diagram}} and {{diagram ((uid))}} boards have no [[diagram]] ref.
 const ATLAS_SCAN_RE = "(?i)\\{\\{\\s*(\\[\\[)?diagram";
 const ATLAS_SCAN_QUERY = "[:find ?u :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?b :block/uid ?u]]";
@@ -963,25 +1000,50 @@ function countReads(data, stats) {
   });
 }
 
-// Fix F-L3-1: Roam keeps a local copy of a block's text while it is focused (app-state [:blocks uid :string]) and,
+// Fix F-L3-1 + L5-C: Roam keeps a local copy of a block's text while it is focused (app-state [:blocks uid :string]) and,
 // on the next focus change, saves that copy over the block when they differ. A mounted block component keeps the copy
-// equal to the stored text; a card's editor is a renderBlock window that is gone once the edit ends. Roam's undo puts
-// back the app-state saved with the edit, so it focuses that dead window again with the typed text as the copy, and the
-// next card or block that takes focus writes the undone text back. Mounting the block once, off screen, runs Roam's
-// own sync (copy := stored text, on mount); unmounting at once leaves Roam with no editor and nothing to save.
-const RENDER_BLOCK_WINDOW = "render-block-path-";
-function resyncStaleFocus(api) {
+// equal to the stored text; a card/panel editor is a renderBlock or renderPage window that is gone once the edit ends.
+// Roam's undo puts back the app-state saved with the edit, so it focuses that dead window again with the typed text as
+// the copy, and the next card or block that takes focus writes the undone text back. Mounting the block once, off screen,
+// runs Roam's own sync (copy := stored text, on mount); unmounting at once leaves Roam with no editor and nothing to save.
+const PLEXUS_WINDOW_PREFIXES = ["render-block-", "render-page-"];
+function isPlexusFocusWindow(windowId, ownedWindows) {
+  if (!windowId) return false;
+  for (const prefix of PLEXUS_WINDOW_PREFIXES) {
+    if (windowId.startsWith(prefix)) return true;
+  }
+  return Boolean(ownedWindows?.has?.(windowId));
+}
+// L6-D1: windows an Escape was just sent to (window-id -> time). Roam handles that Escape one task later and saves its
+// copy then; resetting the copy meanwhile (resyncStaleFocus) would make it save the stored text over the typed text.
+const endingFocus = new Map();
+const ENDING_MS = 1000;
+function isEnding(windowId) {
+  const at = endingFocus.get(windowId);
+  if (at == null) return false;
+  if (Date.now() - at < ENDING_MS) return true;
+  endingFocus.delete(windowId);
+  return false;
+}
+function resyncStaleFocus(api, ownedWindows = null) {
   let focused = null;
   try { focused = api?.ui?.getFocusedBlock?.() || null; } catch { return false; }
   const uid = String(focused?.["block-uid"] || "");
   const windowId = String(focused?.["window-id"] || "");
-  if (!uid || !windowId.startsWith(RENDER_BLOCK_WINDOW)) return false;
+  if (!uid || !isPlexusFocusWindow(windowId, ownedWindows)) return false;
+  if (isEnding(windowId)) return false;
   const doc = globalThis.document;
   const render = api?.ui?.components?.renderBlock;
   const unmount = api?.ui?.components?.unmountNode;
   if (!doc?.body || typeof doc.createElement !== "function" || typeof render !== "function" || typeof unmount !== "function") return false;
-  // A live editor of that window keeps its own copy in sync.
-  if (doc.getElementById?.(`block-input-${windowId}-${uid}`)) return false;
+  // A live mounted editor of that window keeps its own copy in sync.
+  const live = doc.getElementById?.(`block-input-${windowId}-${uid}`);
+  if (live && live.isConnected !== false) return false;
+  // If a detached element somehow kept DOM focus, blur it so it cannot capture keys.
+  const active = doc.activeElement;
+  if (active && active !== doc.body && active.isConnected === false) {
+    try { active.blur?.(); } catch { /* blur */ }
+  }
   const el = doc.createElement("div");
   el.className = "pxd-focus-resync";
   el.setAttribute?.("aria-hidden", "true");
@@ -990,6 +1052,149 @@ function resyncStaleFocus(api) {
   try { render({ uid, el, "open?": false }); } catch { /* block gone */ }
   try { unmount({ el }); } catch { /* not mounted */ }
   el.remove?.();
+  ownedWindows?.delete?.(windowId);
+  return true;
+}
+
+// L6-D1: resyncing the copy is not enough: Roam keeps :focused-block on the dead window and saves whatever copy it holds
+// at the next focus change, so a later change (Plexus undo, an API write, another device) is written over. Measured in
+// Roam (2026-12-08): blur() and unmountNode leave the focus set; Roam's own Escape on the block's textarea ends the edit
+// (focus null one task later, typed text saved) and selects the block blue; an Escape on <body> then clears that
+// selection. The key is sent with keyCode 27 and an empty `key`: Roam reads the keyCode, Plexus handlers read `key`, so
+// no board handler (exit edit, unlock, full screen) acts on it.
+const ROAM_ESCAPE_INIT = { key: "", code: "", keyCode: 27, which: 27, bubbles: true, cancelable: true };
+function sendRoamEscape(target) {
+  if (!target || typeof target.dispatchEvent !== "function") return false;
+  const win = target.ownerDocument?.defaultView || globalThis.window || globalThis;
+  const Ctor = win?.KeyboardEvent || globalThis.KeyboardEvent;
+  let event = null;
+  if (typeof Ctor === "function") {
+    try { event = new Ctor("keydown", ROAM_ESCAPE_INIT); } catch { event = null; }
+  }
+  if (!event) event = { type: "keydown", ...ROAM_ESCAPE_INIT };
+  if (event.keyCode !== 27) {
+    try {
+      Object.defineProperty(event, "keyCode", { get: () => 27 });
+      Object.defineProperty(event, "which", { get: () => 27 });
+    } catch { /* frozen */ }
+  }
+  try { target.dispatchEvent(event); } catch { return false; }
+  return true;
+}
+function selectedBlocks(api) {
+  try {
+    const list = api?.ui?.multiselect?.getSelected?.();
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+// Clears Roam's block selection only when every selected block sits in a Plexus window (never a user's selection).
+function clearPlexusSelection(api, ownedWindows) {
+  const list = selectedBlocks(api);
+  if (!list.length) return false;
+  if (!list.every((entry) => isPlexusFocusWindow(String(entry?.["window-id"] || ""), ownedWindows))) return false;
+  return sendRoamEscape(globalThis.document?.body);
+}
+const PLEXUS_EDIT_SCOPE = ".pxd-root, .pxd-panel, .pxd-item";
+// A dead window (its textarea is gone, e.g. after Roam's undo put the focus back on it): mount the block off screen,
+// move Roam's focus to that mount (its copy is the stored text, so the move saves nothing), and end it with Escape.
+const deadFocusRuns = new WeakMap();
+async function endDeadFocus(api, ownedWindows, uid, windowId) {
+  const doc = globalThis.document;
+  const render = api?.ui?.components?.renderBlock;
+  const unmount = api?.ui?.components?.unmountNode;
+  const setFocus = api?.ui?.setBlockFocusAndSelection;
+  if (!doc?.body || typeof doc.createElement !== "function" || typeof render !== "function" || typeof unmount !== "function" || typeof setFocus !== "function") return false;
+  const same = () => {
+    let f = null;
+    try { f = api.ui.getFocusedBlock?.() || null; } catch { return false; }
+    return String(f?.["block-uid"] || "") === uid && String(f?.["window-id"] || "") === windowId;
+  };
+  const el = doc.createElement("div");
+  el.className = "pxd-focus-resync";
+  el.setAttribute?.("aria-hidden", "true");
+  if (el.style) el.style.cssText = "position:fixed;left:-10000px;top:0;width:200px;visibility:hidden;pointer-events:none";
+  doc.body.appendChild(el);
+  const prevActive = doc.activeElement;
+  let ended = false;
+  try {
+    try { render({ uid, el, "open?": false }); } catch { return false; }
+    const inputOf = () => {
+      const stack = [...(el.children || [])];
+      while (stack.length) {
+        const node = stack.shift();
+        const id = String(node?.id || "");
+        if (id.startsWith("block-input-") && id.endsWith(`-${uid}`)) return node;
+        stack.push(...(node?.children || []));
+      }
+      return null;
+    };
+    const mounted = inputOf();
+    const id = String(mounted?.id || mounted?.getAttribute?.("id") || "");
+    const win = id ? id.slice("block-input-".length, id.length - uid.length - 1) : "";
+    if (!win || !same()) return false;
+    ownedWindows?.add?.(win);
+    await setFocus({ location: { "block-uid": uid, "window-id": win } });
+    let ta = null;
+    for (let i = 0; i < 20 && !ta; i++) {
+      const node = inputOf();
+      if (node && String(node.tagName || "").toUpperCase() === "TEXTAREA") ta = node;
+      else await new Promise((r) => setTimeout(r, 16));
+    }
+    let f = null;
+    try { f = api.ui.getFocusedBlock?.() || null; } catch { f = null; }
+    // Someone else took the focus meanwhile (the user clicked into a block): leave it.
+    if (!ta || String(f?.["window-id"] || "") !== win) return false;
+    sendRoamEscape(ta);
+    clearPlexusSelection(api, ownedWindows);
+    ended = true;
+    return true;
+  } finally {
+    try { unmount({ el }); } catch { /* not mounted */ }
+    el.remove?.();
+    if (ended && prevActive && prevActive !== doc.body && prevActive.isConnected !== false && doc.activeElement !== prevActive) {
+      try { prevActive.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    }
+  }
+}
+// L6-D1: end Roam's edit of a Plexus window for real (focused-block null, no blue selection left behind). `within` is
+// the Plexus element being closed; a live editor elsewhere (another extension's renderBlock, a real Roam edit) is left
+// alone. Returns true when it ended or started ending one.
+export function endPlexusFocus(api, ownedWindows = null, { within = null, retry = false } = {}) {
+  let focused = null;
+  try { focused = api?.ui?.getFocusedBlock?.() || null; } catch { return false; }
+  const uid = String(focused?.["block-uid"] || "");
+  const windowId = String(focused?.["window-id"] || "");
+  if (!uid || !isPlexusFocusWindow(windowId, ownedWindows)) {
+    if (!uid) clearPlexusSelection(api, ownedWindows);
+    return false;
+  }
+  const doc = globalThis.document;
+  const live = doc?.getElementById?.(`block-input-${windowId}-${uid}`) || null;
+  if (live && live.isConnected !== false) {
+    const ours = within ? Boolean(within === live || within.contains?.(live)) : Boolean(live.closest?.(PLEXUS_EDIT_SCOPE));
+    if (!ours) return false;
+    endingFocus.set(windowId, Date.now());
+    if (endingFocus.size > 32) endingFocus.delete(endingFocus.keys().next().value);
+    sendRoamEscape(live);
+    // An open autocomplete takes the first Escape for itself; the block is selected only once the edit ends.
+    if (!selectedBlocks(api).some((entry) => String(entry?.["block-uid"] || "") === uid)) sendRoamEscape(live);
+    clearPlexusSelection(api, ownedWindows);
+    return true;
+  }
+  // An Escape sent a moment ago is still being handled: that is not a dead window.
+  if (isEnding(windowId)) return true;
+  resyncStaleFocus(api, ownedWindows);
+  const key = api?.ui || api;
+  if (!key) return true;
+  const running = deadFocusRuns.get(key);
+  // A second call while one runs (an undo put the focus back meanwhile) looks again once that run is done.
+  if (running) { running.again = !retry; return true; }
+  const state = { again: false };
+  deadFocusRuns.set(key, state);
+  endDeadFocus(api, ownedWindows, uid, windowId).catch(() => false).finally(() => {
+    deadFocusRuns.delete(key);
+    if (state.again) endPlexusFocus(api, ownedWindows, { retry: true });
+  });
   return true;
 }
 
@@ -1013,6 +1218,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     }
   };
   const stats = { writes: 0, watches: 0, pageWatches: 0, renders: 0, items: {}, errors: 0 };
+  const ownedFocusWindows = new Set();
   bindGuardStats(stats);
   const data = countReads(api.data, stats);
   // add/removePullWatch count toward Roam's 1,500/min limiter too: they spend the write pacer's budget, so a burst of
@@ -2170,6 +2376,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const linkedMemo = new Map();
   const LINKED_MEMO_MS = 10000;
   const LINKED_MEMO_MAX = 256;
+  const forgetLinkedMemoForTitle = (title) => {
+    if (!title) return;
+    const prefix = `p:${title}|`;
+    for (const key of [...linkedMemo.keys()]) {
+      if (key.startsWith(prefix)) linkedMemo.delete(key);
+    }
+  };
+  const forgetLinkedForTitle = (title) => {
+    if (!title) return;
+    cache.forgetLinked?.(`page:${title}`);
+    forgetLinkedMemoForTitle(title);
+  };
   // A write makes the 150 ms read memo stale, and the linked-ref memo and PDF read-aheads with it.
   dropBurst = () => { burstMemo.clear(); linkedMemo.clear(); primedPdfPages.clear(); primedProps.clear(); };
   const liveCached = (id) => {
@@ -2561,7 +2779,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     return split;
   };
   const notifyPages = (slot, after) => {
-    for (const set of slot.pages.values()) for (const fn of set) fn(after);
+    for (const [title, set] of slot.pages) {
+      forgetLinkedForTitle(title);
+      for (const fn of set) fn(after);
+    }
   };
   // Sets row.onBoard: a block on a board (as a card or through a ref card), a page linked from a board.
   const markOnBoard = (candidates, timed) => {
@@ -2746,12 +2967,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     coverAsks.urls.add(url);
     return coverAsks.urls.size >= COVER_INDEX_URLS || Boolean(coverIndex && now - coverIndex.at < coverIndex.ttl);
   };
-  const readPdfCover = (url) => {
-    if (useCoverIndex(url)) {
+  const attachPageTitle = (out, pageTitle) => {
+    Object.defineProperty(out, "pageTitle", { value: pageTitle || "", enumerable: false });
+    return out;
+  };
+  const cloneCover = (cover) => attachPageTitle({ ...cover }, cover?.pageTitle || "");
+  const readPdfCover = (url, { fresh = false } = {}) => {
+    if (!fresh && useCoverIndex(url)) {
       const index = coverIndexNow();
       const page = pdfPagePlan(url, index.pages.get(url) || []);
-      if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null };
-      return { ...coverModel({ title: page.title, url, count: index.counts.get(page.uid) || 0 }), pageUid: page.uid };
+      if (!page) return attachPageTitle({ ...coverModel({ url, count: 0 }), pageUid: null }, "");
+      return attachPageTitle({ ...coverModel({ title: page.title, url, count: index.counts.get(page.uid) || 0 }), pageUid: page.uid }, page.title || "");
     }
     const pages = [];
     for (const row of queryRows(host, PDF_PAGE_QUERY, url)) {
@@ -2762,13 +2988,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       pages.push({ uid, title: typeof title === "string" ? title : "", url });
     }
     const page = pdfPagePlan(url, pages);
-    if (!page) return { ...coverModel({ url, count: 0 }), pageUid: null };
+    if (!page) return attachPageTitle({ ...coverModel({ url, count: 0 }), pageUid: null }, "");
     let count = 0;
     for (const row of queryRows(host, PDF_PAGE_BLOCKS_QUERY, page.uid)) {
       const cells = Array.isArray(row) ? row : [row];
       if (cells.some(hasPdfHighlight)) count++;
     }
-    return { ...coverModel({ title: page.title, url, count }), pageUid: page.uid };
+    if (coverIndex && Date.now() - coverIndex.at < coverIndex.ttl) {
+      coverIndex.pages.set(url, pages);
+      coverIndex.counts.set(page.uid, count);
+    }
+    return attachPageTitle({ ...coverModel({ title: page.title, url, count }), pageUid: page.uid }, page.title || "");
   };
   const gname = graph ?? graphName();
 
@@ -2894,7 +3124,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     tabs: createTabStore({ storage, graph: gname }),
 
     // One wide pull fills the session cache, so later card, page, and badge reads do not call Roam again.
-    pullBoard(uid, { light = false, deferRefs = false, prime: doPrime = true } = {}) {
+    pullBoard(uid, { light = false, deferRefs = false, prime: doPrime = true, skipRefs = false } = {}) {
       // P9: a board still showing an unverified stored model (an adopted open that was dropped, a held split taken
       // back) gets its check whatever path this pull takes.
       if (unverified.has(uid) && !checks.has(uid)) queueMicrotask(() => scheduleCheck(uid));
@@ -2978,8 +3208,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         }
         node = null;
         big = Boolean(plain?.[":block/uid"]) && treeSize(plain, SPLIT_WATCH_MIN) >= SPLIT_WATCH_MIN;
-        const refBlocks = plain?.[":block/uid"] && !big ? refBlocksOf(plain, OPEN_PULL_MAX_REFS) : 0;
-        if (!plain?.[":block/uid"] || (refBlocks > 0 && refBlocks <= OPEN_PULL_MAX_REFS)) {
+        const refBlocks = plain?.[":block/uid"] && !big && !skipRefs ? refBlocksOf(plain, OPEN_PULL_MAX_REFS) : 0;
+        if (!skipRefs && (!plain?.[":block/uid"] || (refBlocks > 0 && refBlocks <= OPEN_PULL_MAX_REFS))) {
           try { node = rawPull(OPEN_PATTERN, boardEntity); } catch { node = null; }
         }
         honored = Boolean(node?.[":block/uid"] && hasRefs(node));
@@ -3074,10 +3304,12 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // A keep-alive catch-up already shows its cards: their refs are read again in the first idle slice
       // (PhD main board: 1,000 refs, 0.54 s of the reattach task).
       // A big board's first open reads them in idle slices too (PhD main board: 0.64 s inside the open).
-      const refsLater = light && (deferRefs || big);
-      if (!refsLater) pullRefs();
-      // A small board's build makes a few single pulls; its catch-up stays free of inline reads.
-      else if (!honored && (big || found.uids.length + found.titles.length >= PRIME_BUILD_MIN)) primeForBuild(found);
+      const refsLater = !skipRefs && light && (deferRefs || big);
+      if (!skipRefs) {
+        if (!refsLater) pullRefs();
+        // A small board's build makes a few single pulls; its catch-up stays free of inline reads.
+        else if (!honored && (big || found.uids.length + found.titles.length >= PRIME_BUILD_MIN)) primeForBuild(found);
+      }
       boardCovers.set(uid, honored);
       // A keep-alive catch-up is light: the board shows at once. Badge and linked-ref
       // reads run when the browser is idle.
@@ -3113,7 +3345,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // prime: false (card-chip cache, chip and board-row previews, thumbnails): structure and refs only; badges and
       // linked refs are asked for on demand. A preview of the PhD main board on another board primed its stats in idle
       // parts under that board's gestures (C. botulinum: 53-146 ms frames on fit, hover and select).
-      if (!light) { if (doPrime && !derivedHit) prime(); } else {
+      if (doPrime) {
+        for (const title of found.titles) forgetLinkedMemoForTitle(title);
+      }
+      if (!light) {
+        if (doPrime && !derivedHit) prime();
+        else if (derivedHit) for (const title of found.titles) cache.forgetLinked?.(`page:${title}`);
+      } else {
+        if (big || derivedHit) for (const title of found.titles) cache.forgetLinked?.(`page:${title}`);
         // Linked refs stay in chunks of PRIME_CHUNK. Card stats are one pull:
         // 300 cards measured about 19 ms, inside one idle slice.
         const idle = globalThis.requestIdleCallback;
@@ -3424,7 +3663,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     watchBoard(uid, cb) {
       const covers = boardCovers.get(uid) === true;
       if (!covers && bigBoards.has(uid) && splitWatchOn()) return watchSplit(uid, cb);
-      const pattern = covers ? OPEN_PATTERN : BOARD_PATTERN;
+      const pattern = covers ? OPEN_WATCH_PATTERN : BOARD_PATTERN;
       let slot = watchedBoards.get(uid);
       if (!slot) {
         slot = { coversRefs: covers, n: 0, pages: new Map() };
@@ -3755,14 +3994,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         };
       }
       const entity = `[:node/title ${JSON.stringify(name)}]`;
-      const wrapped = (before, after) => cb(after);
-      watchData.addPullWatch(BOARD_PATTERN, entity, wrapped);
+      const wrapped = (before, after) => {
+        forgetLinkedForTitle(name);
+        cb(after);
+      };
+      watchData.addPullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
       stats.pageWatches++;
       let active = true;
       return () => {
         if (!active) return;
         active = false;
-        watchData.removePullWatch(BOARD_PATTERN, entity, wrapped);
+        watchData.removePullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
         stats.pageWatches--;
       };
     },
@@ -4150,12 +4392,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     async updateString(uid, string, user) {
-      stats.writes++;
+      let cur = null;
+      try { cur = rawPull("[:block/string]", eidKey(uid)); } catch { cur = null; }
+      if (typeof cur?.[":block/string"] === "string" && cur[":block/string"] === string) return;
       if (PDF_STRING_RE.test(String(string ?? ""))) dropCoverIndex();
       const block = { uid, string };
       if (user && typeof user === "string") block["user-uid"] = user;
-      await mutate(() => data.block.update({ block }));
-      noteWrite("update");
+      let wrote = false;
+      await mutate(() => {
+        let live = null;
+        try { live = rawPull("[:block/string]", eidKey(uid)); } catch { live = null; }
+        if (typeof live?.[":block/string"] === "string" && live[":block/string"] === string) return;
+        stats.writes++;
+        wrote = true;
+        return data.block.update({ block });
+      });
+      if (wrote) noteWrite("update");
       forgetUid(uid);
     },
 
@@ -4309,7 +4561,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.undo();
       } finally {
         lastWriteAt = Date.now();
-        if (done > 0) resyncStaleFocus(api);
+        if (done > 0) endPlexusFocus(api, ownedFocusWindows);
         if (entry) {
           if (done >= span) redoLog.push(entry);
           else {
@@ -4338,7 +4590,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.redo();
       } finally {
         lastWriteAt = Date.now();
-        if (done > 0) resyncStaleFocus(api);
+        if (done > 0) endPlexusFocus(api, ownedFocusWindows);
         if (entry) {
           if (done > 0) undoLog.push(done >= span ? entry : { n: done });
           if (done < span) redoLog.push({ n: span - done });
@@ -4353,8 +4605,16 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       nativeFloor = false;
     },
 
-    // Fix F-L3-1: see resyncStaleFocus. Also run before a card editor opens, for an undo Roam ran itself.
-    resyncStaleFocus() { return resyncStaleFocus(api); },
+    // Fix F-L3-1 + L5-C: see resyncStaleFocus. Also run on edit exit and before a card editor opens or board undo runs.
+    noteFocusWindow(windowId) {
+      const id = String(windowId || "");
+      if (!id) return;
+      ownedFocusWindows.add(id);
+      if (ownedFocusWindows.size > 64) ownedFocusWindows.delete(ownedFocusWindows.values().next().value);
+    },
+    resyncStaleFocus() { return resyncStaleFocus(api, ownedFocusWindows); },
+    // L6-D1: on every Plexus edit exit. See endPlexusFocus.
+    endPlexusFocus(opts) { return endPlexusFocus(api, ownedFocusWindows, opts); },
 
     openInSidebar(uid, type = "block") {
       return api.ui.rightSidebar.addWindow({ window: { type, "block-uid": uid } });
@@ -4475,19 +4735,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     invalidateCoverIndex() { dropCoverIndex(); },
 
     // Read-only cover. :pdf/url is a page attribute. Highlight blocks sit anywhere on that page.
-    pdfCover(string) {
+    pdfCover(string, opts = null) {
       const url = pdfMacroUrl(string);
-      if (!url) return { ...coverModel({ count: 0 }), pageUid: null };
+      if (!url) return attachPageTitle({ ...coverModel({ count: 0 }), pageUid: null }, "");
+      const fresh = Boolean(opts?.fresh);
       // A card paint asks twice and the picker once more; one turn shares one read, the next turn reads again.
-      if (!coverMemo) {
-        coverMemo = new Map();
-        queueMicrotask(() => { coverMemo = null; });
+      if (!fresh) {
+        if (!coverMemo) {
+          coverMemo = new Map();
+          queueMicrotask(() => { coverMemo = null; });
+        }
+        const memo = coverMemo.get(url);
+        if (memo) return cloneCover(memo);
       }
-      const memo = coverMemo.get(url);
-      if (memo) return { ...memo };
-      const cover = readPdfCover(url);
-      coverMemo?.set(url, cover);
-      return { ...cover };
+      const cover = readPdfCover(url, { fresh });
+      if (coverMemo) coverMemo.set(url, cover);
+      return cloneCover(cover);
     },
 
     // The pdf macro block, scoped to the :pdf/url page's refs. No file fetch.
@@ -4632,6 +4895,26 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return rows ? rows.filter((row) => row && typeof row === "object") : [];
     },
 
+    // L3-A: uids of every enhanced (plexus.v === 2) board referencing [[diagram]] in one cheap reverse-ref pull.
+    listEnhancedBoardUids() {
+      let node = null;
+      try { node = rawPull(ENHANCED_BOARDS_PULL, [":node/title", "diagram"]); } catch { node = null; }
+      const rows = node && typeof node === "object" ? pullRows(node[":block/_refs"]) : null;
+      if (!rows) return [];
+      const out = [];
+      const seen = new Set();
+      for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const uid = row[":block/uid"];
+        if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+        if (!isDiagramString(row[":block/string"])) continue;
+        if (readPlexus(row[":block/props"])?.v !== 2) continue;
+        seen.add(uid);
+        out.push(uid);
+      }
+      return out;
+    },
+
     // The Read 1 row of each uid (known diagrams and scanned ones that do not ref the "diagram" page). One pull_many.
     pullDiagramRows(uids) {
       const ids = [...new Set((uids || []).filter((id) => typeof id === "string" && id))];
@@ -4722,6 +5005,295 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       } catch { res = null; }
       const rows = pullRows(res);
       return rows ? rows.filter((row) => row && typeof row === "object" && !Array.isArray(row)) : [];
+    },
+
+    // E3-B: sliced card-list reader for the background card-cache sweep. Reads only the board root, its direct
+    // children (with a 1-child probe for heading sections), section children, and unresolved page title uids in
+    // batches of `batch` blocks, returning the exact same card list as buildBoard(pullBoard) -> noteCards without
+    // pulling card subtrees or referenced page bodies.
+    cardListJob(uid, { batch = CARD_SWEEP_BATCH, pageUidCache = null, pagePdfCache = null } = {}) {
+      const limit = Math.max(1, Math.floor(Number(batch)) || CARD_SWEEP_BATCH);
+      const sortKids = (kids) => (Array.isArray(kids) ? kids : [])
+        .map((c, i) => ({ c, i }))
+        .sort((a, b) => (a.c?.[":block/order"] ?? a.i) - (b.c?.[":block/order"] ?? b.i) || a.i - b.i)
+        .map(({ c }) => c);
+      const pullManyBatch = (pattern, entities) => {
+        if (!entities.length) return [];
+        let res = null;
+        if (typeof data.pull_many === "function") {
+          try { res = data.pull_many(pattern, entities); } catch { res = null; }
+        }
+        const rows = pullRows(res);
+        if (rows && rows.length === entities.length) return rows;
+        return entities.map((entity) => {
+          try { return rawPull(pattern, entity); } catch { return null; }
+        });
+      };
+      let phase = "root";
+      let boardTitle = "";
+      let result = null;
+      let blocksRead = 0;
+      let sawNull = false;
+      const childrenOf = new Map();
+      const infoOf = new Map();
+      const localPageUids = new Map();
+      const localPagePdfs = new Map();
+      const itemQueue = [];
+      const sectionQueue = [];
+      const pagePdfQueue = [];
+      const pagePdfQueued = new Set();
+      const pageUidQueue = [];
+      const pageUidQueued = new Set();
+      const specialSeen = { edges: false, snapshots: false, regions: false, trails: false, picture: false };
+
+      const hasCachedPageUid = (title) => Boolean(pageUidCache?.has?.(title) || localPageUids.has(title));
+      const getCachedPageUid = (title) => (pageUidCache?.has?.(title) ? pageUidCache.get(title) : localPageUids.get(title)) || "";
+      const hasCachedPagePdf = (title) => Boolean(pagePdfCache?.has?.(title) || localPagePdfs.has(title));
+      const getCachedPagePdf = (title) => (pagePdfCache?.has?.(title) ? pagePdfCache.get(title) : localPagePdfs.get(title)) || "";
+
+      const pruneUidQueue = () => {
+        for (let i = pageUidQueue.length - 1; i >= 0; i -= 1) {
+          if (hasCachedPageUid(pageUidQueue[i])) pageUidQueue.splice(i, 1);
+        }
+      };
+
+      const nextPagePhase = () => {
+        if (pagePdfQueue.length) return "pages-pdf";
+        pruneUidQueue();
+        if (pageUidQueue.length) return "pages-uid";
+        return null;
+      };
+
+      const buildResult = () => {
+        const cards = [];
+        const walk = (parentUid) => {
+          const kids = childrenOf.get(parentUid);
+          if (!kids) return;
+          for (const cuid of kids) {
+            const info = infoOf.get(cuid);
+            if (!info) continue;
+            if (info.type === "section") {
+              walk(cuid);
+            } else if (info.type === "card") {
+              let target = info.target || "";
+              if (!target && info.pdfRefTitle) target = getCachedPagePdf(info.pdfRefTitle);
+              if (!target && info.pageTitle) target = getCachedPageUid(info.pageTitle);
+              cards.push({ uid: info.uid, target, string: info.string });
+            }
+          }
+        };
+        walk(uid);
+        result = { uid, title: boardTitle, cards };
+      };
+
+      const finishJob = (read) => {
+        let totalRead = read;
+        if (sawNull) {
+          totalRead += 1;
+          blocksRead += 1;
+          let alive = true;
+          try {
+            const check = rawPull("[:block/uid]", eidKey(uid));
+            alive = Boolean(check && typeof check[":block/uid"] === "string" && check[":block/uid"]);
+          } catch {
+            alive = true;
+          }
+          if (!alive) {
+            result = null;
+            phase = "done";
+            return { done: true, read: totalRead };
+          }
+        }
+        buildResult();
+        phase = "done";
+        return { done: true, read: totalRead };
+      };
+
+      const step = () => {
+        if (phase === "done") return { done: true, read: 0 };
+        if (phase === "root") {
+          const root = rawPull(CARD_SWEEP_ROOT_PULL, eidKey(uid));
+          blocksRead += 1;
+          if (!root || typeof root[":block/uid"] !== "string") {
+            result = null;
+            phase = "done";
+            return { done: true, read: 1 };
+          }
+          boardTitle = parseBoardTitle(root[":block/string"] ?? "") || "";
+          const kids = sortKids(root[":block/children"]);
+          const kidUids = [];
+          for (const k of kids) {
+            const kid = k?.[":block/uid"];
+            if (typeof kid !== "string" || !kid) continue;
+            kidUids.push(kid);
+            itemQueue.push({ uid: kid, depth: 0 });
+          }
+          childrenOf.set(uid, kidUids);
+          if (itemQueue.length) {
+            phase = "items";
+            return { done: false, read: 1 };
+          }
+          return finishJob(1);
+        }
+        if (phase === "items") {
+          const part = itemQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_ITEM_PULL, part.map((entry) => eidKey(entry.uid)));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const entry = part[idx];
+              const child = rows[idx];
+              const cuid = child?.[":block/uid"];
+              if (typeof cuid !== "string" || !cuid) { sawNull = true; continue; }
+              const cplexus = readPlexus(child[":block/props"]);
+              if (entry.depth === 0) {
+                const marker = cplexus?.type;
+                if (marker === "edges" && !specialSeen.edges) { specialSeen.edges = true; continue; }
+                if (marker === "snapshots" && !specialSeen.snapshots) { specialSeen.snapshots = true; continue; }
+                if (marker === "regions" && !specialSeen.regions) { specialSeen.regions = true; continue; }
+                if (marker === "trails" && !specialSeen.trails) { specialSeen.trails = true; continue; }
+                if (marker === "picture") { specialSeen.picture = true; continue; }
+              }
+              const cstring = child[":block/string"] ?? "";
+              const heading = child[":block/heading"] || 0;
+              const hasKids = Array.isArray(child[":block/children"]) && child[":block/children"].length > 0;
+              let type = normalizeItemLayout(cplexus).type;
+              if (!cplexus && heading > 0 && hasKids) type = "section";
+              const cls = classifyString(cstring);
+              if (cls.kind === "regions" || cls.kind === "region") continue;
+              if (isDrawingString(cstring)) continue;
+              if (type === "section") {
+                infoOf.set(cuid, { type: "section", uid: cuid });
+                if (hasKids) sectionQueue.push({ uid: cuid, depth: entry.depth + 1 });
+              } else if (type === "card") {
+                let target = "";
+                let pageTitle = "";
+                let pdfRefTitle = "";
+                if (cls.kind === "block" && cls.refUid) {
+                  target = cls.refUid;
+                } else {
+                  const ref = (cls.kind === "page" || cls.kind === "note") ? pageCardRef(cstring) : null;
+                  if (ref) {
+                    pdfRefTitle = ref.title;
+                    if (cls.kind === "page") pageTitle = cls.title;
+                    const needsPdf = !hasCachedPagePdf(pdfRefTitle);
+                    const needsUid = Boolean(pageTitle) && !hasCachedPageUid(pageTitle);
+                    if ((needsPdf || needsUid) && !pagePdfQueued.has(pdfRefTitle)) {
+                      pagePdfQueued.add(pdfRefTitle);
+                      pagePdfQueue.push(pdfRefTitle);
+                    }
+                  } else if (cls.kind === "page" && cls.title) {
+                    pageTitle = cls.title;
+                    if (!hasCachedPageUid(pageTitle) && !pageUidQueued.has(pageTitle)) {
+                      pageUidQueued.add(pageTitle);
+                      pageUidQueue.push(pageTitle);
+                    }
+                  }
+                }
+                infoOf.set(cuid, { type: "card", uid: cuid, string: cstring, target, pageTitle, pdfRefTitle });
+              }
+            }
+            if (itemQueue.length) return { done: false, read: part.length };
+            if (sectionQueue.length) { phase = "sections"; return { done: false, read: part.length }; }
+            const nextPg = nextPagePhase();
+            if (nextPg) { phase = nextPg; return { done: false, read: part.length }; }
+            return finishJob(part.length);
+          }
+        }
+        if (phase === "sections") {
+          const part = sectionQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_KIDS_PULL, part.map((entry) => eidKey(entry.uid)));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const entry = part[idx];
+              const node = rows[idx];
+              if (!node || typeof node[":block/uid"] !== "string" || !node[":block/uid"]) { sawNull = true; continue; }
+              const kids = sortKids(node[":block/children"]);
+              const kidUids = [];
+              for (const k of kids) {
+                const kid = k?.[":block/uid"];
+                if (typeof kid !== "string" || !kid) continue;
+                kidUids.push(kid);
+                itemQueue.push({ uid: kid, depth: entry.depth });
+              }
+              childrenOf.set(entry.uid, kidUids);
+            }
+            if (itemQueue.length) { phase = "items"; return { done: false, read: part.length }; }
+            if (sectionQueue.length) return { done: false, read: part.length };
+            const nextPg = nextPagePhase();
+            if (nextPg) { phase = nextPg; return { done: false, read: part.length }; }
+            return finishJob(part.length);
+          }
+        }
+        if (phase === "pages-pdf") {
+          const part = pagePdfQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_PAGE_PULL, part.map((title) => [":node/title", title]));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const title = part[idx];
+              const row = rows[idx];
+              const pageUid = row?.[":block/uid"] || "";
+              if (pageUid) {
+                localPageUids.set(title, pageUid);
+                pageUidCache?.set?.(title, pageUid);
+              }
+              const pdfUid = pdfOfPageNode(row)?.pdfUid || "";
+              localPagePdfs.set(title, pdfUid);
+              pagePdfCache?.set?.(title, pdfUid);
+            }
+            if (pagePdfQueue.length) return { done: false, read: part.length };
+            pruneUidQueue();
+            if (pageUidQueue.length) { phase = "pages-uid"; return { done: false, read: part.length }; }
+          }
+          return finishJob(part.length);
+        }
+        if (phase === "pages-uid") {
+          const part = pageUidQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_PAGE_UID_PULL, part.map((title) => [":node/title", title]));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const title = part[idx];
+              const pageUid = rows[idx]?.[":block/uid"] || "";
+              if (pageUid) {
+                localPageUids.set(title, pageUid);
+                pageUidCache?.set?.(title, pageUid);
+              }
+            }
+            if (pageUidQueue.length) return { done: false, read: part.length };
+          }
+          return finishJob(part.length);
+        }
+        return finishJob(0);
+      };
+      const nextRead = () => {
+        if (phase === "done") return 0;
+        if (phase === "root") return 1;
+        if (phase === "items") {
+          const n = Math.min(limit, itemQueue.length);
+          const extra = sawNull && itemQueue.length <= limit && !sectionQueue.length && !pagePdfQueue.length && !pageUidQueue.length ? 1 : 0;
+          return n + extra;
+        }
+        if (phase === "sections") {
+          const n = Math.min(limit, sectionQueue.length);
+          const extra = sawNull && sectionQueue.length <= limit && !itemQueue.length && !pagePdfQueue.length && !pageUidQueue.length ? 1 : 0;
+          return n + extra;
+        }
+        if (phase === "pages-pdf") {
+          const n = Math.min(limit, pagePdfQueue.length);
+          const extra = sawNull && pagePdfQueue.length <= limit && !pageUidQueue.length ? 1 : 0;
+          return n + extra;
+        }
+        if (phase === "pages-uid") {
+          const n = Math.min(limit, pageUidQueue.length);
+          const extra = sawNull && pageUidQueue.length <= limit ? 1 : 0;
+          return n + extra;
+        }
+        return sawNull ? 1 : 0;
+      };
+      return { step, result: () => result, blocksRead: () => blocksRead, nextRead };
     },
 
     // RF-3: every connection block in the graph as [edgeUid, boardUid]: the children of a board's "Connections"
@@ -5945,7 +6517,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     // Mentions of a page or block. The info panel's cardInfo also asks which boards
     // contain the card; this query does not, so a page card can list references on mount.
-    linkedRefs(item, { limit = LINKED_REF_CAP } = {}) {
+    linkedRefs(item, { limit = LINKED_REF_CAP, fresh = false } = {}) {
       if (!item || item.type === "section") return [];
       const kind = item.target?.kind || item.kind || "self";
       const cardUid = String(item.uid ?? "");
@@ -5953,10 +6525,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const targetUid = kind === "block" ? String(item.target?.uid || "") : (pageTitle ? "" : cardUid);
       if (!pageTitle && !targetUid) return [];
       const cap = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : LINKED_REF_CAP;
-      if (pageTitle && cache.hasLinked(`page:${pageTitle}`)) {
+      const cacheKey = pageTitle ? `page:${pageTitle}` : "";
+      if (!fresh && cacheKey && cache.hasLinked(cacheKey) && Date.now() - cache.linkedAt(cacheKey) < LINKED_MEMO_MS) {
         const refs = [];
         const seen = new Set();
-        for (const row of cache.linkedOf(`page:${pageTitle}`)) {
+        for (const row of cache.linkedOf(cacheKey)) {
           const id = row?.uid;
           if (!id || id === cardUid || seen.has(id)) continue;
           seen.add(id);
@@ -5968,7 +6541,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (cap === 0) return [];
       const memoKey = `${pageTitle ? `p:${pageTitle}` : `b:${targetUid}`}|${cardUid}|${cap}`;
       const memo = linkedMemo.get(memoKey);
-      if (memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
+      if (!fresh && memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
       if (memo) linkedMemo.delete(memoKey);
       // WS5: one reverse-ref pull (live: 1.0 ms, against 142 ms for the query on a heavy page). Two extra rows so the
       // card and the target can be dropped and `cap` still filled. Only a pull that answered the pattern is used: one
@@ -5995,6 +6568,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         }
         if (linkedMemo.size >= LINKED_MEMO_MAX) linkedMemo.delete(linkedMemo.keys().next().value);
         linkedMemo.set(memoKey, { at: Date.now(), refs: refs.map((r) => ({ ...r })) });
+        if (cacheKey && cache.hasLinked(cacheKey)) cache.rememberLinked(cacheKey, refs.map((r) => ({ ...r })));
         stats.linkedPulls = (stats.linkedPulls || 0) + 1;
         return refs;
       }
@@ -6018,6 +6592,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         refs.push({ uid, string: String(row?.[1] ?? ""), pageTitle: row?.[2] || "" });
         if (refs.length >= cap) break;
       }
+      if (cacheKey && cache.hasLinked(cacheKey)) cache.rememberLinked(cacheKey, refs.map((r) => ({ ...r })));
       return refs;
     },
 

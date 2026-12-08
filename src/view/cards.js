@@ -6,15 +6,16 @@
 import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
-import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
-import { imageCardSize } from "../model/image-aspect.js";
+import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
+import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
 import { commentCount } from "../model/section6.js";
 import { commentBadgeCount } from "../model/comments.js";
-import { LINKED_REF_CAP, linkedRefCard, linkedRefLabel } from "../model/refs.js";
-import { boardPreview, descendantsOf, sectionNoteUid } from "../model/board.js";
+import { LINKED_REF_CAP, filterLinkedRefs, linkedRefCard, linkedRefLabel } from "../model/refs.js";
+import { boardNestSummary, boardPreview, descendantsOf, sectionNoteUid } from "../model/board.js";
+import { cancelPrefetch, schedulePrefetch } from "../prefetch.js";
 import { outsideBadgeText, outsideTip } from "../model/arrow-home.js";
 import { CARD_MIME } from "./panel.js";
 import { lodForZoom, rectsIntersect } from "../model/geometry.js";
@@ -43,7 +44,7 @@ import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceC
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
 import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
-import { mountRoamTable } from "./table-card.js";
+import { fitTableHost, mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
 import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from "./table-cells.js";
 import { blockUidFromNode, isComposingKey } from "./editor-keys.js";
@@ -162,6 +163,25 @@ export function isTextEntryTarget(target) {
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
+// L5-C: true only when target is a live, visible text entry element (never a detached or display:none/hidden node).
+export function isVisibleTextEntry(target) {
+  if (!isTextEntryTarget(target)) return false;
+  if (target.isConnected === false) return false;
+  for (let node = target; node && typeof node === "object"; node = node.parentElement) {
+    if (node.hidden === true || node.getAttribute?.("hidden") != null) return false;
+    const style = node.style;
+    if (style?.display === "none" || style?.visibility === "hidden") return false;
+    const view = node.ownerDocument?.defaultView;
+    if (typeof view?.getComputedStyle === "function" && node.nodeType === 1) {
+      try {
+        const cs = view.getComputedStyle(node);
+        if (cs?.display === "none" || cs?.visibility === "hidden") return false;
+      } catch { /* stub */ }
+    }
+  }
+  return true;
+}
+
 // A plain wheel over a page card body scrolls that body until it reaches an end. Cmd/Ctrl+wheel (a pinch) is the board's.
 export function pageBodyWantsWheel(target, event) {
   if (!target || typeof target.closest !== "function" || !event) return null;
@@ -184,9 +204,17 @@ function scrollRoom(el, dy) {
   return true;
 }
 
-function synthesizeBlockClick(host) {
+function synthesizeBlockClick(host, point = null) {
   if (!host?.dispatchEvent) return false;
-  const rect = host.getBoundingClientRect?.() || { left: 0, top: 0, height: 0 };
+  const rect = host.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
+  const left = Number(rect.left) || 0;
+  const top = Number(rect.top) || 0;
+  const width = Number(rect.width) || 0;
+  const height = Number(rect.height) || 0;
+  const px = Number(point?.x);
+  const py = Number(point?.y);
+  const clientX = Number.isFinite(px) && width > 0 ? Math.max(left + 1, Math.min(left + width - 1, px)) : left + 2;
+  const clientY = Number.isFinite(py) && height > 0 ? Math.max(top + 1, Math.min(top + height - 1, py)) : top + (height / 2);
   const init = {
     bubbles: true,
     cancelable: true,
@@ -194,21 +222,21 @@ function synthesizeBlockClick(host) {
     button: 0,
     buttons: 1,
     detail: 1,
-    clientX: (Number(rect.left) || 0) + 2,
-    clientY: (Number(rect.top) || 0) + ((Number(rect.height) || 0) / 2),
+    clientX,
+    clientY,
   };
+  const Ctor = host.ownerDocument?.defaultView?.MouseEvent || globalThis.MouseEvent;
   for (const type of ["mousedown", "mouseup", "click"]) {
-    const Ctor = globalThis.MouseEvent || globalThis.Event;
     const event = typeof Ctor === "function" ? new Ctor(type, init) : { type, ...init };
     host.dispatchEvent(event);
   }
   return true;
 }
 
-export function focusRoamInput(el) {
+export function focusRoamInput(el, point = null) {
   if (!el) return false;
   try { el.focus?.({ preventScroll: true }); } catch { try { el.focus?.(); } catch { /* unfocused */ } }
-  synthesizeBlockClick(el);
+  synthesizeBlockClick(el, point);
   return true;
 }
 
@@ -378,17 +406,27 @@ export function noteCaretAtPoint(doc, x, y) {
   };
 }
 
-// Window id is the segment of block-input-<window>-body-... on an input inside this card.
+// Window id is the full segment between `block-input-` and `-<rowUid>` (matching Roam's `block-input-${windowId}-${uid}`
+// id format for both `-body-outline-` and `render-page-path-` / `render-block-path-` embeds). Without a rowUid, fall back
+// to the prefix before `-body-` or `data-window-id`.
 // A wrong window id focuses the outline copy of the same block and Roam clears the embed.
-export function pageEditWindowId(editor) {
+export function pageEditWindowId(editor, rowUid = "") {
   if (!editor?.querySelectorAll) return "";
   const prefix = "block-input-";
+  const suffix = rowUid ? `-${rowUid}` : "";
+  let byBody = "";
   for (const node of editor.querySelectorAll(".rm-block__input, textarea, [id^='block-input-']")) {
     const id = String(node.id || node.getAttribute?.("id") || "");
     if (!id.startsWith(prefix)) continue;
-    const bodyAt = id.indexOf("-body-");
-    if (bodyAt > prefix.length) return id.slice(prefix.length, bodyAt);
+    if (suffix && id.endsWith(suffix) && id.length > prefix.length + suffix.length) {
+      return id.slice(prefix.length, id.length - suffix.length);
+    }
+    if (!byBody) {
+      const bodyAt = id.indexOf("-body-");
+      if (bodyAt > prefix.length) byBody = id.slice(prefix.length, bodyAt);
+    }
   }
+  if (byBody) return byBody;
   const own = editor.getAttribute?.("data-window-id");
   if (own) return String(own);
   const marked = editor.querySelector?.("[data-window-id]")?.getAttribute?.("data-window-id");
@@ -889,6 +927,7 @@ export function createItemRenderer({
   onTableShown = null,
   onBulletPointerDown = null,
   bulletClickSuppressed = null,
+  onRefRowClick = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -985,10 +1024,18 @@ export function createItemRenderer({
   // R4: a body that ends in a source chip carries SOURCE_BODY (source-chip.css). A :has() there put every image in
   // the style invalidation set of each :has() anchor above the board. Every path that empties a body drops it.
   const SOURCE_BODY = "pxd-item__body--source";
+  const dropFreezeWait = (rec) => {
+    const w = rec?.freezeWait;
+    if (!w) return;
+    rec.freezeWait = null;
+    try { w(); } catch { /* already off */ }
+  };
   const clearBody = (rec) => {
+    dropFreezeWait(rec);
     if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
+    rec.body?.classList?.remove?.("pxd-item__body--has-refs");
   };
   const appendSourceChip = (body, node) => {
     body.append(node);
@@ -1450,6 +1497,51 @@ export function createItemRenderer({
     else node.removeAttribute("hidden");
   };
 
+  const REF_ROW_INTERACTIVE = "a, button, input, label, select, textarea, img, .check-container, .pxd-task-check, .rm-checkbox, .rm-page-ref, .rm-block-ref, .rm-alias, [data-link-uid]";
+  const isRefRowInteractive = (target) => Boolean(target?.closest?.(REF_ROW_INTERACTIVE));
+  const hasTextSelectionIn = (node) => {
+    try {
+      const sel = doc?.defaultView?.getSelection?.();
+      if (!sel || sel.isCollapsed || !String(sel).length) return false;
+      const anchor = sel.anchorNode;
+      if (!anchor) return true;
+      return Boolean(node?.contains?.(anchor) || anchor === node);
+    } catch { return false; }
+  };
+
+  // L6-D2: Chrome never starts a text selection inside a draggable element; the press becomes a drag. So a row is a drag
+  // source only for a press off its letters (bullet, gutter, blank space after the text). A press on the letters
+  // drag-selects text as in Roam.
+  const REF_ROW_TEXT = ".rm-block__input, .rm-block-text, .pxd-rs__live";
+  const pressOnRefText = (event, row) => {
+    const target = event?.target;
+    const textEl = target?.closest?.(REF_ROW_TEXT);
+    if (!textEl || !row?.contains?.(textEl)) return false;
+    const x = Number(event.clientX);
+    const y = Number(event.clientY);
+    const range = Number.isFinite(x) && Number.isFinite(y) && typeof doc?.caretRangeFromPoint === "function"
+      ? (() => { try { return doc.caretRangeFromPoint(x, y); } catch { return null; } })()
+      : null;
+    const node = range?.startContainer;
+    if (!range || !node || node.nodeType !== 3 || typeof doc.createRange !== "function") {
+      // No caret API (or not over a text node): an element made only of text counts as letters.
+      return target !== textEl || Boolean(String(textEl.textContent || "").trim());
+    }
+    if (!textEl.contains?.(node)) return false;
+    const len = String(node.textContent || "").length;
+    const at = Math.max(0, Math.min(Number(range.startOffset) || 0, len));
+    const probe = doc.createRange();
+    const SLACK = 3;
+    for (const [a, b] of [[at - 1, at], [at, at + 1]]) {
+      if (a < 0 || b > len) continue;
+      try { probe.setStart(node, a); probe.setEnd(node, b); } catch { continue; }
+      for (const r of probe.getClientRects?.() || []) {
+        if (x >= r.left - SLACK && x <= r.right + SLACK && y >= r.top - SLACK && y <= r.bottom + SLACK) return true;
+      }
+    }
+    return false;
+  };
+
   const addRefRow = (list, rec, ref, on) => {
     const payload = linkedRefCard(ref?.uid);
     if (!payload) return;
@@ -1467,9 +1559,58 @@ export function createItemRenderer({
       live.textContent = String(ref.string || "");
     }
     armEmbedShield(liveWrap, live);
-    rec.roots.push(liveWrap);
-    for (const type of ["pointerdown", "mousedown", "dblclick"]) on(row, type, stopEvent);
+    if (rec.keepRefs?.length) {
+      if (!rec.tailRoots) rec.tailRoots = [];
+      rec.tailRoots.push(liveWrap);
+    } else {
+      rec.roots.push(liveWrap);
+    }
+    // L5-A: capture-phase stop keeps mousedown/pointerdown/click from reaching Roam's inner renderBlock React root
+    // (which would create a sticky blue block selection) without calling preventDefault, so HTML5 drag-out and native
+    // text drag-selection keep working. Plain clicks select the page card; links/refs/checkboxes still act natively.
+    let press = null;
+    const onRowDown = (event) => {
+      if ((event.button ?? 0) !== 0) return;
+      if (isRefRowInteractive(event.target)) return;
+      if (event.type === "pointerdown" || !press) {
+        press = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0, moved: false, dragged: false };
+        const drag = !pressOnRefText(event, row);
+        row.draggable = drag;
+        row.setAttribute("draggable", drag ? "true" : "false");
+      }
+      event.stopPropagation();
+    };
+    const onRowMove = (event) => {
+      if (!press || press.moved) return;
+      const dx = (Number(event.clientX) || 0) - press.x;
+      const dy = (Number(event.clientY) || 0) - press.y;
+      if (Math.hypot(dx, dy) >= 4) press.moved = true;
+    };
+    const onRowClick = (event) => {
+      if ((event.button ?? 0) !== 0) return;
+      if (isRefRowInteractive(event.target)) { press = null; return; }
+      const p = press;
+      press = null;
+      event.stopPropagation();
+      if (p?.dragged || p?.moved) return;
+      if (p && Math.hypot((Number(event.clientX) || 0) - p.x, (Number(event.clientY) || 0) - p.y) >= 4) return;
+      if (hasTextSelectionIn(row)) return;
+      onRefRowClick?.(rec.uid, event);
+    };
+    on(row, "pointerdown", onRowDown, true);
+    on(row, "mousedown", onRowDown, true);
+    on(row, "pointermove", onRowMove, true);
+    on(row, "click", onRowClick, true);
+    on(row, "dblclick", stopEvent, true);
     on(row, "dragstart", (event) => {
+      // L6-D2: a drag that began on the letters (selected text, a link, an inline image) is not a drag-out of the row
+      // and must not drop anything on the board.
+      if (row.getAttribute("draggable") === "false") {
+        event.stopPropagation();
+        event.preventDefault();
+        return;
+      }
+      if (press) press.dragged = true;
       event.stopPropagation();
       try {
         event.dataTransfer?.setData?.(CARD_MIME, payload);
@@ -1485,15 +1626,16 @@ export function createItemRenderer({
   // nothing; an older entry still paints first and is read again. Cleared on dispose and on a board switch; an edit
   // (a sync with dirty uids, expireContent) moves the epoch, so every entry paints first and is read again.
   const linkedMemo = new Map();
+  const refsOpen = new Set();
   let linkedEpoch = 0;
   const LINKED_MEMO_MAX = 400;
   const LINKED_FRESH_MS = 15000;
   const linkedKeyOf = (item) => `${item?.target?.kind || item?.kind || ""}\u0000${item?.target?.title || item?.title || ""}\u0000${item?.target?.uid || item?.uid || ""}`;
-  const readLinked = (item) => {
+  const readLinked = (item, { fresh = false } = {}) => {
     let refs = [];
     try {
-      const got = host?.linkedRefs?.(item, { limit: LINKED_REF_CAP });
-      if (Array.isArray(got)) refs = got.slice(0, LINKED_REF_CAP);
+      const got = host?.linkedRefs?.(item, fresh ? { limit: LINKED_REF_CAP, fresh: true } : { limit: LINKED_REF_CAP });
+      if (Array.isArray(got)) refs = filterLinkedRefs(got).slice(0, LINKED_REF_CAP);
     } catch { refs = []; }
     const key = linkedKeyOf(item);
     linkedMemo.delete(key);
@@ -1505,42 +1647,81 @@ export function createItemRenderer({
     const hit = linkedMemo.get(linkedKeyOf(item));
     return hit && hit.epoch === linkedEpoch && now() - hit.at < LINKED_FRESH_MS ? hit.refs : null;
   };
+  const LINKED_OPEN_MIN_MS = 1000;
   const mountLinkedRefs = (body, rec, item) => {
     const deferRead = virtual() && (typeof timers?.bgIdle === "function" || typeof timers?.idle === "function");
+    const key = linkedKeyOf(item);
+    const hadMemo = linkedMemo.has(key);
     const fresh = freshLinked(item);
-    let refs = fresh || (deferRead ? (linkedMemo.get(linkedKeyOf(item))?.refs || []) : readLinked(item));
+    let refs = fresh || (deferRead ? (linkedMemo.get(key)?.refs || []) : readLinked(item, { fresh: hadMemo }));
     // A pending background read: a click on the toggle reads now, so the drawer never opens on stale rows.
     let readPending = false;
+    let openedFresh = false;
+    let lastReadAt = now();
     const offs = [];
-    const on = (node, type, fn) => {
-      node.addEventListener(type, fn);
-      offs.push(() => node.removeEventListener(type, fn));
+    const on = (node, type, fn, capture = false) => {
+      node.addEventListener(type, fn, capture);
+      offs.push(() => node.removeEventListener(type, fn, capture));
     };
     let cancelRead = null;
     const refOff = () => {
       for (const off of offs.splice(0)) off();
       try { cancelRead?.(); } catch { /* already ran */ }
       cancelRead = null;
+      if (rec.refreshLinked === refreshLinked) rec.refreshLinked = null;
     };
     rec.refOff = refOff;
-    const wrap = el("div", "pxd-refs", body);
+    const wasOpen = refsOpen.has(item.uid);
+    const wrap = el("div", wasOpen ? "pxd-refs pxd-refs--open" : "pxd-refs", body);
     const toggle = el("button", "pxd-refs__toggle", wrap);
     toggle.type = "button";
     toggle.textContent = linkedRefLabel(refs.length);
     toggle.setAttribute("aria-label", toggle.textContent);
-    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", wasOpen ? "true" : "false");
     const list = el("div", "pxd-refs__list", wrap);
-    setHidden(list, true);
+    setHidden(list, !wasOpen);
     for (const type of ["pointerdown", "mousedown", "dblclick"]) on(toggle, type, stopEvent);
     let filled = false;
+    if (wasOpen) {
+      filled = true;
+      for (const ref of refs) addRefRow(list, rec, ref, on);
+    }
+    const applyRefs = (got) => {
+      const same = got.length === refs.length && got.every((ref, i) => ref?.uid === refs[i]?.uid);
+      refs = got;
+      if (same) return;
+      toggle.textContent = linkedRefLabel(refs.length);
+      toggle.setAttribute("aria-label", toggle.textContent);
+      if (!filled) return;
+      list.replaceChildren();
+      for (const ref of refs) addRefRow(list, rec, ref, on);
+    };
+    function refreshLinked() {
+      if (disposed || rec.refOff !== refOff || !wrap.isConnected) return;
+      if (readPending) {
+        try { cancelRead?.(); } catch { /* already ran */ }
+        cancelRead = null;
+        readPending = false;
+      }
+      lastReadAt = now();
+      applyRefs(readLinked(item, { fresh: true }));
+    }
+    rec.refreshLinked = refreshLinked;
     on(toggle, "click", (event) => {
       event.stopPropagation();
       event.preventDefault();
       const open = toggle.getAttribute("aria-expanded") !== "true";
+      if (open) refsOpen.add(item.uid);
+      else refsOpen.delete(item.uid);
       if (open && readPending) {
         try { cancelRead?.(); } catch { /* already ran */ }
         cancelRead = null;
+        openedFresh = true;
         run();
+      } else if (open && (!openedFresh || now() - lastReadAt >= LINKED_OPEN_MIN_MS)) {
+        openedFresh = true;
+        lastReadAt = now();
+        applyRefs(readLinked(item, { fresh: true }));
       }
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
       wrap.classList.toggle("pxd-refs--open", open);
@@ -1554,15 +1735,8 @@ export function createItemRenderer({
       cancelRead = null;
       readPending = false;
       if (disposed || rec.refOff !== refOff) return;
-      const got = readLinked(item);
-      const same = got.length === refs.length && got.every((ref, i) => ref?.uid === refs[i]?.uid);
-      refs = got;
-      if (same) return;
-      toggle.textContent = linkedRefLabel(refs.length);
-      toggle.setAttribute("aria-label", toggle.textContent);
-      if (!filled) return;
-      list.replaceChildren();
-      for (const ref of refs) addRefRow(list, rec, ref, on);
+      lastReadAt = now();
+      applyRefs(readLinked(item, { fresh: true }));
     }
     readPending = true;
     cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs") : timers.idle(run);
@@ -1660,7 +1834,21 @@ export function createItemRenderer({
     try { w.cancel?.(); } catch { /* already off */ }
     try { w.off?.(); } catch { /* already off */ }
   };
+  const unmountRootNodes = (nodes) => {
+    if (!nodes?.length) return;
+    for (const node of nodes) {
+      if (node.classList?.contains("pxd-item__editor--sticky")) {
+        try { host?.unmount?.(node); } catch { /* not mounted */ }
+        continue;
+      }
+      const live = node.querySelector?.(".pxd-rs__live");
+      if (!live && !node.classList?.contains("pxd-embed-live")) continue;
+      try { node.__pxdEmbedMo?.disconnect(); } catch { /* already gone */ }
+      try { host?.unmount?.(live || embedLive(node)); } catch { /* not a roam root */ }
+    }
+  };
   const unmountRoots = (rec) => {
+    dropFreezeWait(rec);
     try { rec.regionNode?.pxdUnmount?.(); } catch { /* already revoked */ }
     rec.regionNode = null;
     try { rec.drawingNode?.pxdUnmount?.(); } catch { /* already revoked */ }
@@ -1694,18 +1882,14 @@ export function createItemRenderer({
     try { rec.imgFitOff?.(); } catch { /* already off */ }
     rec.imgFitOff = null;
     rec.pdfReader = null;
-    if (!rec.roots?.length) return;
-    for (const node of rec.roots) {
-      if (node.classList?.contains("pxd-item__editor--sticky")) {
-        try { host?.unmount?.(node); } catch { /* not mounted */ }
-        continue;
-      }
-      const live = node.querySelector?.(".pxd-rs__live");
-      if (!live && !node.classList?.contains("pxd-embed-live")) continue;
-      try { node.__pxdEmbedMo?.disconnect(); } catch { /* already gone */ }
-      try { host?.unmount?.(live || embedLive(node)); } catch { /* not a roam root */ }
+    if (rec.roots?.length) {
+      unmountRootNodes(rec.roots);
+      rec.roots = [];
     }
-    rec.roots = [];
+    if (!rec.keepRefs?.length && rec.tailRoots?.length) {
+      unmountRootNodes(rec.tailRoots);
+      rec.tailRoots = null;
+    }
   };
 
   // PL-1: a row whose block is a {{[[diagram]]}} board (or an embed of one) cannot render through renderString.
@@ -1762,13 +1946,14 @@ export function createItemRenderer({
     });
     return node;
   };
-  const mountTableHost = (parent, uid, budget) => {
+  const mountTableHost = (parent, uid, budget, cardRect = null) => {
     const node = mountRoamTable(doc, parent, {
       uid,
       // open:false is display only: the table macro draws from the children, which must not list again as bullets.
       renderBlock: typeof host?.renderBlock === "function" ? (el, id) => host.renderBlock(el, id, { open: false }) : null,
       unmount: (el) => { try { host?.unmount?.(el); } catch { /* not a roam root */ } },
       portalParent: boardRoot(),
+      cardRect,
     });
     forgetTableCells(uid);
     if (budget) budget.roots.push(node);
@@ -1790,12 +1975,18 @@ export function createItemRenderer({
     const rows = staticTableRows(kids);
     return rows && rows.length ? rows : null;
   };
-  const mountStaticTable = (parent, uid, rows, budget, cls = "") => {
+  const mountStaticTable = (parent, uid, rows, budget, cls = "", cardRect = null) => {
     const node = el("div", "pxd-roam-table pxd-roam-table--static", parent);
     for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
+    node.__pxdTableFit = (nextRect) => fitTableHost(node, fit, fit, nextRect);
+    node.__pxdMeasureTableH = (w = null) => {
+      const rect = Number(w) > 0 ? { ...(cardRect || {}), w: Number(w) } : cardRect;
+      fitTableHost(node, fit, fit, rect);
+      return Number(node.__pxdScaledH) || 0;
+    };
     const wrap = el("div", "rm-table", fit);
     const table = el("table", "", wrap);
     const tbody = el("tbody", "", table);
@@ -1813,12 +2004,13 @@ export function createItemRenderer({
       }
     }
     forgetTableCells(uid);
+    node.__pxdTableFit(cardRect);
     const upgrade = () => {
       if (disposed || node.__pxdUpgraded || !node.isConnected) return;
       node.__pxdUpgraded = true;
       upgradedTables.add(String(uid));
       const host = node.parentElement || parent;
-      const live = mountTableHost(host, uid, budget);
+      const live = mountTableHost(host, uid, budget, cardRect);
       for (const name of String(cls || "").split(/\s+/)) if (name) live.classList.add(name);
       try { host.insertBefore(live, node); } catch { /* stays at the end */ }
       node.remove();
@@ -1829,9 +2021,10 @@ export function createItemRenderer({
   };
   // The table host for a card body or a row: static when staticTableOf allows it, else the live Roam table.
   const mountTableCard = (parent, tableUid, budget, { cardUid = "", kids = null, cls = "" } = {}) => {
+    const cardRect = cardUid ? (shells.get(cardUid)?.rect || lastRects?.get(cardUid) || null) : null;
     const rows = staticTableOf(tableUid, cardUid, kids);
-    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls);
-    const node = mountTableHost(parent, tableUid, budget);
+    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls, cardRect);
+    const node = mountTableHost(parent, tableUid, budget, cardRect);
     for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
     return node;
   };
@@ -2141,6 +2334,31 @@ export function createItemRenderer({
     rec.header.style.display = "";
     rec.header.setAttribute("data-tip", "sticky.drag");
   };
+  const setHeaderTitle = (headerEl, text) => {
+    if (!headerEl) return;
+    const value = String(text ?? "");
+    if (headerEl.hasAttribute?.("data-board-count") && !headerEl.classList?.contains("pxd-item__header--editing")) {
+      let span = headerEl.querySelector?.(".pxd-item__header-title") || null;
+      if (!span || headerEl.childNodes.length !== 1) {
+        headerEl.replaceChildren();
+        span = el("span", "pxd-item__header-title", headerEl);
+      }
+      span.textContent = value;
+      return;
+    }
+    headerEl.textContent = value;
+  };
+  const clearBoardNestChrome = (rec) => {
+    if (!rec) return;
+    rec.el?.classList?.remove("pxd-item--board-nested");
+    rec.el?.removeAttribute?.("data-depth-cue");
+    if (rec.header) {
+      rec.header.removeAttribute?.("data-board-count");
+      if (rec.header.querySelector?.(".pxd-item__header-title")) {
+        rec.header.textContent = rec.header.textContent || "";
+      }
+    }
+  };
   const dropStickyHeader = (rec) => {
     rec.header.removeAttribute("data-tip");
     rec.header.textContent = "";
@@ -2148,7 +2366,7 @@ export function createItemRenderer({
     rec.el.classList.remove("pxd-sticky--picking");
   };
 
-  const TRANSIENT_CLASSES = ["pxd-item--offscreen", "pxd-item--future", "pxd-item--fresh", "pxd-item--pulse", "pxd-item--flash", "pxd-item--roam-table", "pxd-item--into", "pxd-item--pdf-bar", "pxd-item--xfade"];
+  const TRANSIENT_CLASSES = ["pxd-item--offscreen", "pxd-item--future", "pxd-item--fresh", "pxd-item--pulse", "pxd-item--flash", "pxd-item--roam-table", "pxd-item--into", "pxd-item--pdf-bar", "pxd-item--xfade", "pxd-item--board-nested"];
   // PXD-9: cards whose block left the board's followed source. A mark only; the card stays until the user acts.
   let followLeft = null;
   let filterCardUid = null;
@@ -2255,6 +2473,7 @@ export function createItemRenderer({
       } else if (item.type === "card" && dueChip(item.content)?.overdue) cls.push("pxd-item--overdue");
     }
     // Classes other code toggles on the shell (offscreen shell, memory lane, pulse) survive the re-sync.
+    if (item.type !== "section" && item.kind !== "board" && !rec.refBoard) clearBoardNestChrome(rec);
     for (const keep of TRANSIENT_CLASSES) if (node.classList?.contains(keep)) cls.push(keep);
     node.className = cls.join(" ");
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
@@ -2296,7 +2515,7 @@ export function createItemRenderer({
       if (isSticky(item)) paintStickyHeader(rec, item);
       else {
         if (rec.stickyBits) dropStickyHeader(rec);
-        if (editing?.uid !== item.uid && !rec.renaming) rec.header.textContent = item.type === "text" ? "" : String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX);
+        if (editing?.uid !== item.uid && !rec.renaming) setHeaderTitle(rec.header, item.type === "text" ? "" : String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX));
         if (item.kind === "pdf" && editing?.uid !== item.uid && !rec.renaming) {
           const cover = pdfCoverOf(item);
           rec.pdfCover = cover;
@@ -2321,6 +2540,7 @@ export function createItemRenderer({
     if (item.type !== "section") paintOutside(rec, item.uid);
     if (item.type === "section" ? (item.laneView || rec.laneEl) : (item.laneMark || rec.laneMarkEl)) paintLane(rec, item);
     if (item.type === "card" && (item.kind === "block" || item.kind === "page")) armLinkHover(rec, item);
+    if (item.type === "card" && item.kind === "page") armPageCaret(rec);
   };
 
   // PXD-11. A bound lane draws a divider and a "label count" header per band; a card in it carries its value as a
@@ -2414,6 +2634,10 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(rec.uid);
     const baseH = item && revealing(item) ? revealHeight(item, shown.h) : shown.h;
     const nextH = rec.peekH > 0 ? rec.peekH : baseH;
+    const firstPlace = rec.placedW == null || rec.placedH == null;
+    const sizeChanged = firstPlace || rec.placedW !== shown.w || rec.placedH !== nextH;
+    rec.placedW = shown.w;
+    rec.placedH = nextH;
     rec.el.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
     rec.el.style.width = `${shown.w}px`;
     if (rec.kidsAnim) void rec.el.offsetHeight;
@@ -2426,6 +2650,10 @@ export function createItemRenderer({
       if (rec.el.style.minHeight) rec.el.style.minHeight = `${nextH}px`;
     }
     if (rec.shapeName) syncShape(rec, { type: "text", shape: rec.shapeName, w: rect.w, h: rect.h }, rect);
+    if (sizeChanged) {
+      const tableHost = tableHostOf(rec);
+      if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
+    }
   };
 
   const bindTracked = (rec, node, type, fn) => {
@@ -2473,6 +2701,7 @@ export function createItemRenderer({
     // The item left the board: its session-only zoom-in goes with it.
     cardFocus.delete(uid);
     revealCards.delete(uid);
+    refsOpen.delete(uid);
     if (hotRow?.card === uid) hotRow = null;
   };
 
@@ -2955,6 +3184,7 @@ export function createItemRenderer({
     lastBoard = board;
     if (prevBoardUid && board?.uid && prevBoardUid !== board.uid) {
       linkedMemo.clear();
+      refsOpen.clear();
       cardFocus.clear();
       revealCards.clear();
       hotRow = null;
@@ -3138,15 +3368,25 @@ export function createItemRenderer({
           if (rect) position(rec, rect);
           const key = contentKeyFor(item, rec.stickyLive);
           if (rec.contentKey !== null && rec.contentKey !== key && editing?.uid !== uid) {
-            // content changed under a mounted shell → remount on the next content pass
-            dropRowOffs(rec);
-            unmountRoots(rec);
-            clearBody(rec);
-            rec.contentKey = null;
-            mounted.delete(uid);
-            contentSched?.drop(uid);
-            rec.titleRendered = false;
-            if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
+            if (quieted) {
+              // R5 E1: while another card is being edited (quieted), scheduleContent is held; keep the visible
+              // DOM in place and let quiet(false) cleanly remount on exit instead of blanking the card to bare.
+              if (rec.type === "card" && !rec.frozen?.length) rec.frozen = directChildren(rec.body);
+              rec.contentKey = null;
+              mounted.delete(uid);
+              contentSched?.drop(uid);
+              rec.titleRendered = false;
+            } else {
+              // content changed under a mounted shell → remount on the next content pass
+              dropRowOffs(rec);
+              unmountRoots(rec);
+              clearBody(rec);
+              rec.contentKey = null;
+              mounted.delete(uid);
+              contentSched?.drop(uid);
+              rec.titleRendered = false;
+              if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
+            }
           }
           if (badgesOn()) renderBadges(rec);
         }
@@ -3927,78 +4167,150 @@ export function createItemRenderer({
     else flushDeferredAutoFit();
   };
 
-  const openBoard = (uid) => { if (onOpenBoard) onOpenBoard(uid); else host?.openBlock?.(uid); };
+  const openBoard = (uid, opts) => { if (onOpenBoard) onOpenBoard(uid, opts); else host?.openBlock?.(uid); };
 
   const commitBoardName = (uid, name) => (onRenameBoard || ((u, n) => session?.renameBoard?.(u, n)))(uid, name);
 
+  const BOARD_CARD_CHIPS_MAX = 12;
 
-  // Board card body: a thumbnail of the child board (padded frame, titled minis, section frames, hairline connections),
-  // the item count and, while untitled, a name field. `openUid` is the board the Open button navigates to.
-  const mountBoardBody = (body, item, { openUid = item.uid } = {}) => {
-    const innerW = Math.max(1, (Number(item.w) || 0) - 24);
-    const innerH = Math.max(40, (Number(item.h) || 0) - HEADER_H - META_H);
-    const preview = boardPreview(item, { aspect: innerW / innerH });
-    const wrap = el("div", "pxd-item__board", body);
-    const holder = el("div", "pxd-board-preview", wrap);
-    const refTitle = (r) => {
-      let title = r.title;
-      if (!title && r.ref) {
-        const text = host?.blockString?.(r.ref);
-        if (typeof text === "string") title = firstLine(text).slice(0, REF_TITLE_MAX);
-      }
-      if (!title && r.kind === "image") title = "Image";
-      return title || "";
-    };
-    // WS1: one <canvas> instead of a div per item and an SVG line per edge. No 2D context (Node stubs) or the flag
-    // off builds the DOM thumbnail below.
-    let painted = null;
-    if (!preview.empty && !flagOff("boardPreviewCanvas")) {
-      const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
-      try {
-        painted = renderBoardPreviewCanvas({
-          doc, holder, preview, item, host, root: boardRoot(), dpr: Math.min(ratio, 2),
-          size: { w: innerW, h: innerH }, titleOf: refTitle,
-        });
-      } catch { painted = null; }
+  // Board card body: when the board holds sub-boards, show them as clickable chips (with grandchild counts "▸ N")
+  // and mark the card with the stacked-sheet depth cue shared with the Atlas. Otherwise keep the thumbnail preview.
+  const mountBoardBody = (body, item, { openUid = item.uid, cardEl = null, headerEl = null } = {}) => {
+    const resolveRef = typeof host?.blockString === "function" ? (id) => host.blockString(id) : null;
+    const nest = boardNestSummary(item, resolveRef);
+    const hasSubBoards = nest.subBoards.length > 0;
+    if (cardEl) {
+      cardEl.classList.toggle("pxd-item--board-nested", hasSubBoards);
+      if (hasSubBoards) cardEl.setAttribute("data-depth-cue", String(nest.depthCue));
+      else cardEl.removeAttribute("data-depth-cue");
     }
-    if (preview.empty) {
-      el("div", "pxd-board-preview__empty", holder).textContent = "Empty board";
-    } else if (!painted) {
-      const canvas = el("div", "pxd-board-preview__canvas", holder);
-      const pct = (n) => `${Math.round(n * 10000) / 100}%`;
-      const addMini = (r) => {
-        const cls = ["pxd-mini"];
-        if (r.type === "section") cls.push("pxd-mini--section");
-        else if (r.type === "text") cls.push("pxd-mini--text");
-        if (r.color) cls.push(`pxd-c-${r.color}`);
-        if (r.w * innerW < TINY_MINI_PX) cls.push("pxd-mini--tiny");
-        const mini = el("div", cls.join(" "), canvas);
-        mini.style.left = pct(r.x);
-        mini.style.top = pct(r.y);
-        mini.style.width = pct(r.w);
-        mini.style.height = pct(r.h);
-        // Ref and image cards have no text of their own: use the referenced block's first line, or the kind.
-        const title = refTitle(r);
-        if (title) el("div", "pxd-mini__title", mini).textContent = title;
-      };
-      // Sections first, then the connection hairlines, then cards on top (rects arrive sections-first).
-      for (const r of preview.rects) if (r.type === "section") addMini(r);
-      if (preview.edges.length) {
-        const svg = doc.createElementNS(SVG_NS, "svg");
-        svg.setAttribute("class", "pxd-board-preview__edges");
-        svg.setAttribute("viewBox", "0 0 1 1");
-        svg.setAttribute("preserveAspectRatio", "none");
-        for (const e of preview.edges) {
-          const line = doc.createElementNS(SVG_NS, "line");
-          line.setAttribute("x1", String(e.x1));
-          line.setAttribute("y1", String(e.y1));
-          line.setAttribute("x2", String(e.x2));
-          line.setAttribute("y2", String(e.y2));
-          svg.append(line);
-        }
-        canvas.append(svg);
+    if (headerEl) {
+      const currentText = headerEl.textContent || "";
+      if (hasSubBoards) {
+        headerEl.setAttribute("data-board-count", String(nest.subBoards.length));
+        if (!headerEl.classList?.contains("pxd-item__header--editing")) setHeaderTitle(headerEl, currentText);
+      } else {
+        headerEl.removeAttribute("data-board-count");
+        if (headerEl.querySelector?.(".pxd-item__header-title")) headerEl.textContent = currentText;
       }
-      for (const r of preview.rects) if (r.type !== "section") addMini(r);
+    }
+    const wrap = el("div", "pxd-item__board", body);
+    let countLabel = "";
+    if (hasSubBoards) {
+      const nestBox = el("div", "pxd-board-nest", wrap);
+      const chipsWrap = el("div", "pxd-board-nest__chips", nestBox);
+      const overflow = nest.subBoards.length > BOARD_CARD_CHIPS_MAX;
+      const visible = overflow ? nest.subBoards.slice(0, BOARD_CARD_CHIPS_MAX - 1) : nest.subBoards;
+      for (const sub of visible) {
+        const chip = el("button", "pxd-board-nest__chip", chipsWrap);
+        chip.type = "button";
+        chip.dataset.board = sub.uid;
+        chip.setAttribute("data-board", sub.uid);
+        const parts = [sub.title];
+        if (sub.cardCount > 0) parts.push(`${sub.cardCount} ${sub.cardCount === 1 ? "card" : "cards"}`);
+        if (sub.subCount > 0) parts.push(`${sub.subCount} ${sub.subCount === 1 ? "board" : "boards"}`);
+        chip.setAttribute("title", parts.join(" · "));
+        chip.setAttribute("aria-label", sub.subCount > 0 ? `${sub.title}, ${sub.subCount} nested boards` : sub.title);
+        const glyph = el("span", "pxd-board-nest__icon", chip);
+        glyph.setAttribute("aria-hidden", "true");
+        glyph.textContent = "▦";
+        const lbl = el("span", sub.untitled ? "pxd-board-nest__label pxd-board-nest__label--dim" : "pxd-board-nest__label", chip);
+        lbl.textContent = sub.title;
+        if (sub.subCount > 0) {
+          const subBadge = el("span", "pxd-board-nest__sub", chip);
+          subBadge.textContent = `▸ ${sub.subCount}`;
+        }
+        for (const type of ["pointerdown", "mousedown", "dblclick"]) chip.addEventListener(type, stopEvent);
+        chip.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openBoard(sub.uid, { direct: true });
+        });
+        chip.addEventListener("pointerenter", () => schedulePrefetch([sub.uid], chip));
+        chip.addEventListener("pointerleave", () => cancelPrefetch(chip));
+      }
+      if (overflow) {
+        const more = el("button", "pxd-board-nest__chip pxd-board-nest__chip--more", chipsWrap);
+        more.type = "button";
+        more.textContent = `+ ${nest.subBoards.length - visible.length} more`;
+        for (const type of ["pointerdown", "mousedown", "dblclick"]) more.addEventListener(type, stopEvent);
+        more.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openBoard(openUid);
+        });
+      }
+      const metaParts = [];
+      if (nest.cardCount > 0) metaParts.push(`${nest.cardCount} ${nest.cardCount === 1 ? "card" : "cards"}`);
+      const bCount = nest.subBoards.length;
+      metaParts.push(nest.totalSubBoards > bCount
+        ? `${bCount} ${bCount === 1 ? "board" : "boards"} (${nest.totalSubBoards} total)`
+        : `${bCount} ${bCount === 1 ? "board" : "boards"}`);
+      countLabel = metaParts.join(" · ");
+    } else {
+      const innerW = Math.max(1, (Number(item.w) || 0) - 24);
+      const innerH = Math.max(40, (Number(item.h) || 0) - HEADER_H - META_H);
+      const preview = boardPreview(item, { aspect: innerW / innerH });
+      const holder = el("div", "pxd-board-preview", wrap);
+      const refTitle = (r) => {
+        let title = r.title;
+        if (!title && r.ref) {
+          const text = host?.blockString?.(r.ref);
+          if (typeof text === "string") title = firstLine(text).slice(0, REF_TITLE_MAX);
+        }
+        if (!title && r.kind === "image") title = "Image";
+        return title || "";
+      };
+      // WS1: one <canvas> instead of a div per item and an SVG line per edge. No 2D context (Node stubs) or the flag
+      // off builds the DOM thumbnail below.
+      let painted = null;
+      if (!preview.empty && !flagOff("boardPreviewCanvas")) {
+        const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
+        try {
+          painted = renderBoardPreviewCanvas({
+            doc, holder, preview, item, host, root: boardRoot(), dpr: Math.min(ratio, 2),
+            size: { w: innerW, h: innerH }, titleOf: refTitle,
+          });
+        } catch { painted = null; }
+      }
+      if (preview.empty) {
+        el("div", "pxd-board-preview__empty", holder).textContent = "Empty board";
+      } else if (!painted) {
+        const canvas = el("div", "pxd-board-preview__canvas", holder);
+        const pct = (n) => `${Math.round(n * 10000) / 100}%`;
+        const addMini = (r) => {
+          const cls = ["pxd-mini"];
+          if (r.type === "section") cls.push("pxd-mini--section");
+          else if (r.type === "text") cls.push("pxd-mini--text");
+          if (r.color) cls.push(`pxd-c-${r.color}`);
+          if (r.w * innerW < TINY_MINI_PX) cls.push("pxd-mini--tiny");
+          const mini = el("div", cls.join(" "), canvas);
+          mini.style.left = pct(r.x);
+          mini.style.top = pct(r.y);
+          mini.style.width = pct(r.w);
+          mini.style.height = pct(r.h);
+          // Ref and image cards have no text of their own: use the referenced block's first line, or the kind.
+          const title = refTitle(r);
+          if (title) el("div", "pxd-mini__title", mini).textContent = title;
+        };
+        // Sections first, then the connection hairlines, then cards on top (rects arrive sections-first).
+        for (const r of preview.rects) if (r.type === "section") addMini(r);
+        if (preview.edges.length) {
+          const svg = doc.createElementNS(SVG_NS, "svg");
+          svg.setAttribute("class", "pxd-board-preview__edges");
+          svg.setAttribute("viewBox", "0 0 1 1");
+          svg.setAttribute("preserveAspectRatio", "none");
+          for (const e of preview.edges) {
+            const line = doc.createElementNS(SVG_NS, "line");
+            line.setAttribute("x1", String(e.x1));
+            line.setAttribute("y1", String(e.y1));
+            line.setAttribute("x2", String(e.x2));
+            line.setAttribute("y2", String(e.y2));
+            svg.append(line);
+          }
+          canvas.append(svg);
+        }
+        for (const r of preview.rects) if (r.type !== "section") addMini(r);
+      }
+      countLabel = `${preview.count} ${preview.count === 1 ? "item" : "items"}`;
     }
     if (item.enhanced && isUntitledBoard(item.title)) {
       const input = el("input", "pxd-input pxd-item__board-name", wrap);
@@ -4024,7 +4336,7 @@ export function createItemRenderer({
       input.addEventListener("blur", commit);
     }
     const meta = el("div", "pxd-item__board-meta", wrap);
-    el("span", "pxd-item__board-count", meta).textContent = `${preview.count} ${preview.count === 1 ? "item" : "items"}`;
+    el("span", "pxd-item__board-count", meta).textContent = countLabel;
     const open = el("button", "pxd-btn pxd-item__open", meta);
     open.type = "button";
     open.textContent = "Open";
@@ -5132,6 +5444,7 @@ export function createItemRenderer({
     const refresh = () => {
       pending = null;
       if (disposed || rec.pageHolder !== holder || holder.isConnected === false) return;
+      if (editing?.uid !== rec.uid) rec.refreshLinked?.();
       let got;
       try { got = fetchPage(item.title, true); } catch { return; }
       Promise.resolve(got).then((p) => {
@@ -5912,7 +6225,7 @@ export function createItemRenderer({
     rec.refString = refString;
     rec.refBoard = classifyString(refString).kind === "board";
     rec.refTitle = rec.refBoard ? (boardLabel(refString, (id) => host?.blockString?.(id))) : firstLine(refString).slice(0, REF_TITLE_MAX);
-    if (!rec.renaming && rec.header) rec.header.textContent = String(rec.refTitle || live.title || "").slice(0, HEADER_TEXT_MAX);
+    if (!rec.renaming && rec.header) setHeaderTitle(rec.header, String(rec.refTitle || live.title || "").slice(0, HEADER_TEXT_MAX));
     if (rec.el) rec.el.setAttribute("aria-label", `${rec.refTitle || live.title || "Untitled"}, ${live.type}`);
     if (rec.refBoard) return;
     paintBlockString(rec, refString, live.target.uid);
@@ -6098,6 +6411,7 @@ export function createItemRenderer({
     rec.el.classList.remove("pxd-item--bare");
     rec.el.classList.remove("pxd-item--thumb");
     rec.el.classList.remove("pxd-item--roam-table");
+    if (item.kind !== "board") clearBoardNestChrome(rec);
     const budget = { n: 0, roots: [] };
     if (item.collapsed && !revealing(item)) {
       rec.revealPending = false;
@@ -6115,7 +6429,7 @@ export function createItemRenderer({
       syncEndpointHits(rec, item.content);
       watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
-      mountBoardBody(body, item);
+      mountBoardBody(body, item, { cardEl: rec.el, headerEl: rec.header });
     } else if (item.kind === "page") {
       if (item.open === false && !revealing(item)) {
         rec.revealPending = false;
@@ -6184,7 +6498,7 @@ export function createItemRenderer({
       else rec.refTitle = typeof refString === "string" ? firstLine(refString).slice(0, REF_TITLE_MAX) : "";
       const blockPoster = posterTitleOf(item);
       if (blockPoster) rec.refTitle = blockPoster;
-      if (editing?.uid !== item.uid) rec.header.textContent = String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX);
+      if (editing?.uid !== item.uid) setHeaderTitle(rec.header, String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX));
       if (isBoardRef) {
         if (item.open === false && !revealing(item)) {
           rec.revealPending = false;
@@ -6202,7 +6516,7 @@ export function createItemRenderer({
           h: item.h,
           title: rec.refTitle,
           enhanced: false,
-        }, { openUid: ref });
+        }, { openUid: ref, cardEl: rec.el, headerEl: rec.header });
       } else if (typeof refString === "string" && isQueryString(refString) && host?.renderBlock) {
         budget.roots.push(mountQuery(body, ref, refString));
       } else if (isRoamTableString(refString)) {
@@ -6482,7 +6796,40 @@ export function createItemRenderer({
         } catch { /* contents refresh with the next board pull */ }
       }
     } finally {
-      if (frozenKeep) dropFrozenFrame(rec.body, rec.freezeBefore);
+      if (frozenKeep && rec.freezeBefore?.length) {
+        const before = rec.freezeBefore;
+        const waiting = (rec.roots || []).filter(renderedRoot).filter((r) => !rootHasContent(r));
+        if (!waiting.length) {
+          dropFrozenFrame(rec.body, before);
+        } else {
+          // R5 E1: async Reagent/React mounts (tables, images) leave .pxd-rs__live empty until the next tick;
+          // keep the frozen frame visible until the new live root populates so the neighbour never flashes blank.
+          const MO = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
+          const mos = [];
+          let cancelTimer = null;
+          const finish = () => {
+            rec.freezeWait = null;
+            for (const mo of mos) { try { mo.disconnect(); } catch { /* already off */ } }
+            mos.length = 0;
+            try { cancelTimer?.(); } catch { /* already ran */ }
+            cancelTimer = null;
+            dropFrozenFrame(rec.body, before);
+          };
+          const check = () => {
+            if (disposed || waiting.every(rootHasContent)) finish();
+          };
+          if (typeof MO === "function") {
+            for (const root of waiting) {
+              const live = liveRootOf(root);
+              if (!live) continue;
+              const mo = new MO(check);
+              try { mo.observe(live, { childList: true, subtree: true }); mos.push(mo); } catch { /* stub */ }
+            }
+          }
+          cancelTimer = later(finish, 250);
+          rec.freezeWait = finish;
+        }
+      }
       rec.freezeKeep = false;
       rec.freezeBefore = null;
     }
@@ -6756,16 +7103,34 @@ export function createItemRenderer({
     };
     walk(node);
   };
-  const renderedRoot = (node) => {
-    if (!node || node.nodeType !== 1) return false;
-    if (node.classList?.contains("pxd-embed-live") || node.classList?.contains("pxd-rs__live") || node.classList?.contains("pxd-item__editor--sticky")) return true;
-    return Boolean(node.querySelector?.(".pxd-rs__live, .pxd-embed-live, .pxd-item__editor--sticky"));
+  const liveRootOf = (node) => {
+    if (!node || node.nodeType !== 1) return null;
+    if (node.classList?.contains("pxd-embed-live") || node.classList?.contains("pxd-rs__live") || node.classList?.contains("pxd-item__editor--sticky")) return node;
+    return node.querySelector?.(".pxd-rs__live, .pxd-embed-live, .pxd-item__editor--sticky") || null;
+  };
+  const renderedRoot = (node) => Boolean(liveRootOf(node));
+  const rootHasContent = (node) => {
+    const live = liveRootOf(node);
+    if (!live) return false;
+    if ((live.childNodes?.length || live.children?.length || 0) > 0) return true;
+    return String(live.textContent || "").trim().length > 0;
+  };
+  // R5 E1: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded yet,
+  // or whose subtree carries a <canvas>/<iframe>/<video>/<object> (cloneNode blanks canvas bitmaps and reloads iframes).
+  const canFreezeRoot = (node) => {
+    if (!rootHasContent(node)) return false;
+    if (node.querySelector?.("canvas, iframe, video, object")) return false;
+    for (const img of node.querySelectorAll?.("img") || []) {
+      if (img.complete === false || (img.complete === true && Number(img.naturalWidth) === 0)) return false;
+    }
+    return true;
   };
   // One public cloneNode per live root. Child copies stay inside that call, so a stepped clock counts roots.
   const holdQuiet = (rec, uid) => {
     if (!rec || editing?.uid === uid) return;
     const roots = (rec.roots || []).filter(renderedRoot);
     if (!roots.length) return;
+    if (!roots.every(canFreezeRoot)) return;
     const clones = [];
     for (const root of roots) {
       const parent = root.parentElement;
@@ -6994,7 +7359,9 @@ export function createItemRenderer({
     contentSched?.hold(false);
     // lastContent.zoom is the last content pass. setZoom during the edit is the live camera,
     // and a replay of the old pass would drop the note editor's counter-scale.
-    if (lastContent) fillContent({ ...lastContent, zoom: zoomCache });
+    // R5 E1: pass the live `lod` and `dirty: null` so a stale map-tier or single-card dirty pass cannot drop
+    // frozen table/image neighbours from `wanted` on edit exit.
+    if (lastContent) fillContent({ ...lastContent, tier: lod, zoom: zoomCache, dirty: null });
   };
   // Held for the whole edit. quiet(false) from the 700 ms outside-typing timer cannot release it.
   // Exit mounts the quieted bodies before it returns. The idle pump would leave them blank for a turn.
@@ -7254,6 +7621,74 @@ export function createItemRenderer({
     }
     return false;
   };
+  const imageAspectOf = (uid) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card") return null;
+    if (!isLoneImageCard(rec, item)) return null;
+    const chromeX = IMAGE_CARD_CHROME_X;
+    const chromeY = IMAGE_CARD_CHROME_Y;
+    const img = rec.body?.querySelector?.(".pxd-item__media img.rm-inline-img")
+      || rec.body?.querySelector?.(".pxd-item__media img")
+      || rec.body?.querySelector?.("img");
+    const natW = Number(img?.naturalWidth);
+    const natH = Number(img?.naturalHeight);
+    if (natW > 0 && natH > 0) return { ratio: natW / natH, chromeX, chromeY };
+    const r = rec.rect || lastRects?.get(uid);
+    const iw = (Number(r?.w) || Number(item.w) || 0) - chromeX;
+    const ih = (Number(r?.h) || Number(item.h) || 0) - chromeY;
+    if (iw > 0 && ih > 0) return { ratio: iw / ih, chromeX, chromeY };
+    return null;
+  };
+  const tableFitHeightOf = (uid, width = null) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card" || item.collapsed || editing?.uid === uid) return null;
+    const tableHost = tableHostOf(rec);
+    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid")) return null;
+    const w = Number(width) > 0 ? Number(width) : (Number(rec.rect?.w) || Number(item.w) || 0);
+    const scaledH = typeof tableHost.__pxdMeasureTableH === "function"
+      ? tableHost.__pxdMeasureTableH(w)
+      : (Number(tableHost.__pxdScaledH) || 0);
+    if (!(scaledH > 0)) return null;
+    const headerH = Number(rec.header?.offsetHeight) || 0;
+    let borderY = 0;
+    let padY = 0;
+    try {
+      const csEl = doc.defaultView?.getComputedStyle?.(rec.el);
+      borderY = (parseFloat(csEl?.borderTopWidth) || 0) + (parseFloat(csEl?.borderBottomWidth) || 0);
+      const csBody = doc.defaultView?.getComputedStyle?.(rec.body);
+      padY = (parseFloat(csBody?.paddingTop) || 0) + (parseFloat(csBody?.paddingBottom) || 0);
+    } catch { /* stub */ }
+    const chromeY = borderY + padY > 0 ? borderY + padY : (headerH > 0 ? 12 : 22);
+    const extra = tableHost.style?.overflowX === "auto" ? 8 : 0;
+    return Math.min(900, Math.max(MIN_SIZES.card.h, Math.ceil(headerH + scaledH + chromeY + extra)));
+  };
+  const highlightFitHeightOf = (uid, width = null) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card" || item.kind !== "highlight" || item.collapsed || editing?.uid === uid) return null;
+    const body = rec.body;
+    if (!body) return null;
+    const elSt = rec.el?.style;
+    const bodySt = body.style;
+    const savedElW = elSt ? elSt.width : null;
+    const savedBody = bodySt ? { flex: bodySt.flex, height: bodySt.height } : null;
+    const w = Number(width) > 0 ? Math.round(Number(width)) : 0;
+    if (elSt && w > 0) elSt.width = `${w}px`;
+    if (bodySt) { bodySt.flex = "0 0 auto"; bodySt.height = "auto"; }
+    const natural = Number(body.scrollHeight) || 0;
+    if (bodySt && savedBody) { bodySt.flex = savedBody.flex; bodySt.height = savedBody.height; }
+    if (elSt && w > 0) elSt.width = savedElW;
+    if (!(natural > 0)) return null;
+    const headerH = Number(rec.header?.offsetHeight) || 0;
+    let borderY = 0;
+    try {
+      const csEl = doc.defaultView?.getComputedStyle?.(rec.el);
+      borderY = (parseFloat(csEl?.borderTopWidth) || 0) + (parseFloat(csEl?.borderBottomWidth) || 0);
+    } catch { /* stub */ }
+    return Math.min(900, Math.max(MIN_SIZES.card.h, Math.ceil(headerH + natural + borderY)));
+  };
   // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
   const measureContent = (uid, opts = {}) => {
@@ -7279,6 +7714,10 @@ export function createItemRenderer({
       if (!sized) return null;
       return sized.w !== cardW ? sized : sized.h;
     }
+    const tableFit = tableFitHeightOf(uid, Number(item?.w) || null);
+    if (tableFit != null) return tableFit;
+    const highlightFit = highlightFitHeightOf(uid, Number(item?.w) || null);
+    if (highlightFit != null) return highlightFit;
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.
     const body = rec.body;
@@ -7819,13 +8258,18 @@ export function createItemRenderer({
   const clearEditFade = (e) => {
     e?.fadeCancel?.();
     e?.releaseCancel?.();
-    if (e) { e.fadeCancel = null; e.releaseCancel = null; }
+    e?.caretCancel?.();
+    if (e) { e.fadeCancel = null; e.releaseCancel = null; e.caretCancel = null; }
   };
   // The static layer stays in the body until the editor is opaque, then this drops it.
   const dropStaticLayer = (rec) => {
+    const keepRefOff = rec?.keepRefs?.length ? rec.refOff : null;
+    if (keepRefOff) rec.refOff = null;
     unmountRoots(rec);
+    if (keepRefOff) rec.refOff = keepRefOff;
     rec.ghost?.remove();
     rec.ghost = null;
+    rec.body?.querySelector?.(".pxd-page-edit--hydrating")?.classList?.remove?.("pxd-page-edit--hydrating");
   };
   const releaseEditLock = (rec) => {
     if (!rec?.el) return;
@@ -7968,11 +8412,11 @@ export function createItemRenderer({
     const rowEl = event.target?.closest?.("[data-pxd-row]");
     const row = hit?.row || rowEl?.getAttribute?.("data-pxd-row") || "";
     if (!row) return;
-    const offset = Number(hit?.offset);
+    const offset = hit ? Number(hit.offset) : Number.NaN;
     pagePointer = {
       uid: rec.uid,
       row,
-      offset: Number.isFinite(offset) ? offset : 0,
+      offset: Number.isFinite(offset) ? offset : null,
       x: Number.isFinite(x) ? x : 0,
       y: Number.isFinite(y) ? y : 0,
       selected: Boolean(rec.selected),
@@ -7994,7 +8438,11 @@ export function createItemRenderer({
       const dx = (Number(event.clientX) || 0) - pending.x;
       const dy = (Number(event.clientY) || 0) - pending.y;
       if ((dx * dx) + (dy * dy) > PAGE_CLICK_PX * PAGE_CLICK_PX) return;
-      enterEdit(rec.uid, { row: pending.row, offset: pending.offset });
+      enterEdit(rec.uid, {
+        row: pending.row,
+        ...(pending.offset != null ? { offset: pending.offset } : {}),
+        client: { x: pending.x, y: pending.y },
+      });
     };
     const onDbl = (event) => {
       if (disposed || editing?.uid === rec.uid) return;
@@ -8085,7 +8533,7 @@ export function createItemRenderer({
   };
 
   // onReady(input) runs once, as soon as the editor's input has focus and the caret: before Roam's hydrate-quiet wait.
-  const enterEdit = async (uid, { row = "", offset, onReady = null } = {}) => {
+  const enterEdit = async (uid, { row = "", offset, client = null, onReady = null } = {}) => {
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || rec.type === "section" || item.kind === "board" || item.kind === "drawing-ref" || rec.refBoard) return false;
@@ -8098,37 +8546,61 @@ export function createItemRenderer({
     let caretRow = String(row || "");
     const given = Number(offset);
     let caretOff = Number.isFinite(given) ? given : null;
+    let clickPoint = null;
     if (fresh) {
       if (!caretRow) caretRow = String(pending.row || "");
-      if (caretOff == null && (!row || row === pending.row)) {
+      if (caretOff == null && pending.offset != null && (!row || row === pending.row)) {
         const n = Number(pending.offset);
         if (Number.isFinite(n)) caretOff = n;
       }
+      if (Number.isFinite(pending.x) && Number.isFinite(pending.y)) clickPoint = { x: pending.x, y: pending.y };
     }
     if (isSticky(item)) return focusSticky(uid, onReady);
     // P32-5: with the reading pane, a PDF card never edits in place. The editor would mount Roam's reader
     // inside the card (the huge page on select). Open, Enter and the Open pill go to the pane instead.
     if (item.kind === "pdf" && onReadPane) return false;
-    // window.event lives only for this turn. Read the dblclick before the first await, while the rest
-    // string is still in the card. A keyboard Enter has no letter to land on, so it keeps Roam's caret.
+    // Read click point before the first await, while the static rest DOM is still in the card.
+    // Prefer explicit `client` from the pointer handler; fall back to window.event only when absent.
     const click = doc.defaultView?.event;
     let ownHit = false;
-    if (item.kind !== "page" && caretOff == null) {
-      const type = String(click?.type || "");
-      const mouse = type === "dblclick" || type === "click" || type === "pointerdown" || type === "pointerup" || type === "mousedown" || type === "mouseup";
-      const x = Number(click?.clientX);
-      const y = Number(click?.clientY);
-      const target = click?.target;
-      if (mouse && Number.isFinite(x) && Number.isFinite(y) && (!target || rec.el.contains?.(target))) {
-        const hit = noteCaretAtPoint(doc, x, y);
-        if (hit && (!hit.uid || hit.uid === uid)) {
-          ownHit = true;
-          const mark = hit.task ? (TASK_MARK.exec(String(item.string || ""))?.[0].length || 0) : 0;
-          caretOff = hit.offset + mark;
-        } else if (hit?.uid && speedOf().childCaret !== false && rec.body?.querySelector?.(`[data-pxd-row="${hit.uid}"]`)) {
-          // UX3 A3: a child row. The editor focuses that block, at the clicked letter, with the row kept in place.
-          caretRow = hit.uid;
-          caretOff = hit.offset;
+    if (!clickPoint && Number.isFinite(Number(client?.x)) && Number.isFinite(Number(client?.y))) {
+      clickPoint = { x: Number(client.x), y: Number(client.y) };
+    }
+    if (caretOff == null) {
+      let x = Number(client?.x);
+      let y = Number(client?.y);
+      let hasPoint = Number.isFinite(x) && Number.isFinite(y);
+      if (!hasPoint && click) {
+        const type = String(click?.type || "");
+        const mouse = type === "dblclick" || type === "click" || type === "pointerdown" || type === "pointerup" || type === "mousedown" || type === "mouseup";
+        const cx = Number(click?.clientX);
+        const cy = Number(click?.clientY);
+        const target = click?.target;
+        if (mouse && Number.isFinite(cx) && Number.isFinite(cy) && (!target || rec.el.contains?.(target))) {
+          x = cx;
+          y = cy;
+          hasPoint = true;
+          if (!clickPoint) clickPoint = { x, y };
+        }
+      }
+      if (hasPoint) {
+        if (item.kind === "page") {
+          const hit = pageCaretAtPoint(doc, x, y);
+          if (hit?.row && (!caretRow || hit.row === caretRow)) {
+            caretRow = hit.row;
+            caretOff = hit.offset;
+          }
+        } else {
+          const hit = noteCaretAtPoint(doc, x, y);
+          if (hit && (!hit.uid || hit.uid === uid)) {
+            ownHit = true;
+            const mark = hit.task ? (TASK_MARK.exec(String(item.string || ""))?.[0].length || 0) : 0;
+            caretOff = hit.offset + mark;
+          } else if (hit?.uid && speedOf().childCaret !== false && rec.body?.querySelector?.(`[data-pxd-row="${hit.uid}"]`)) {
+            // UX3 A3: a child row. The editor focuses that block, at the clicked letter, with the row kept in place.
+            caretRow = hit.uid;
+            caretOff = hit.offset;
+          }
         }
       }
     }
@@ -8215,10 +8687,21 @@ export function createItemRenderer({
     ghost.setAttribute("aria-hidden", "true");
     // Focus edit: the card's own text and the crumb stay in place above the editor, so the focused rows do not move.
     const head = focusUid ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-item__string") || node.classList?.contains("pxd-focus__crumb")) : [];
+    // R5 E2: on page cards, keep the linked-references block live in place below the editor so it never vanishes on entry.
+    const tail = pageEdit ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-refs")) : [];
+    rec.keepRefs = tail.length ? tail : null;
+    if (tail.length) rec.body?.classList?.add?.("pxd-item__body--has-refs");
+    else rec.body?.classList?.remove?.("pxd-item__body--has-refs");
     rec.headRoots = head.filter((node) => (rec.roots || []).includes(node));
     if (rec.headRoots.length) rec.roots = rec.roots.filter((node) => !rec.headRoots.includes(node));
-    for (const node of [...(rec.body.children || [])]) if (!head.includes(node)) ghost.append(node);
-    rec.body.append(ghost);
+    rec.tailRoots = tail.length
+      ? (rec.roots || []).filter((node) => tail.some((t) => t === node || t.contains?.(node)))
+      : [];
+    if (rec.tailRoots.length) rec.roots = rec.roots.filter((node) => !rec.tailRoots.includes(node));
+    for (const node of [...(rec.body.children || [])]) if (!head.includes(node) && !tail.includes(node)) ghost.append(node);
+    const tailAnchor = tail[0] || null;
+    if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(ghost, tailAnchor);
+    else rec.body.append(ghost);
     if (focusUid) {
       rec.el.classList.add("pxd-item--focusedit");
       const top = Number(ghost.offsetTop) || 0;
@@ -8227,7 +8710,9 @@ export function createItemRenderer({
     rec.ghost = ghost;
     rec.contentKey = null;
     mounted.delete(uid);
-    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit" : "pxd-item__editor", rec.body);
+    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit pxd-page-edit--hydrating" : "pxd-item__editor");
+    if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(editor, tailAnchor);
+    else rec.body.append(editor);
     if (taskPad) editor.style.setProperty("--pxd-task-pad", `${taskPad}px`);
     // UX3 A4: a child's Roam bullet in a note editor focuses that block on the card, as the display bullet does.
     // Capture on the editor, registered before Roam mounts its root here, so Roam's own zoom never runs.
@@ -8264,7 +8749,8 @@ export function createItemRenderer({
         if (editing?.editor !== editor) return;
         const active = doc.activeElement;
         if (!active || !editor.contains?.(active)) return;
-        const scroller = pageEdit ? editor : rec.body;
+        const bodyBox = rec.keepRefs?.length ? rec.body?.getBoundingClientRect?.() : null;
+        const scroller = pageEdit && !(rec.keepRefs?.length && Number(bodyBox?.height) > 0) ? editor : rec.body;
         const box = scroller?.getBoundingClientRect?.();
         const row = active.getBoundingClientRect?.();
         if (!box || !row || !(box.height > 0)) return;
@@ -8340,8 +8826,9 @@ export function createItemRenderer({
     renderBadges(rec);
     syncKidsBadge(rec, item);
     if (lockH > 0) rec.el.style.minHeight = `${lockH}px`;
-    if (pageEdit || reduced || emptyRest) dropStaticLayer(rec);
-    else rec.el.classList.add("pxd-item--xfade");
+    // R5 E2: page cards hold their static ghost until renderPage mounts its input so existing children do not flash blank.
+    if (!pageEdit && (reduced || emptyRest)) dropStaticLayer(rec);
+    else if (!pageEdit) rec.el.classList.add("pxd-item--xfade");
     lastOutsideDown = -Infinity;
     attachFocusGuard();
     attachFloor(editing);
@@ -8386,21 +8873,28 @@ export function createItemRenderer({
     let placedScroll = null;
     // PCW-3: Roam already put the caret (setBlockFocusAndSelection, or the textarea its empty-page prompt made).
     let placed = false;
+    let triedWin = "";
     if (pageEdit) {
       input = await waitPageInput(editor, caretRow, uid);
       if (disposed || editing !== currentEdit) return false;
-      // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
-      if (prevScroll > 0) editor.scrollTop = prevScroll;
+      dropStaticLayer(rec);
+      // The editor (and body when linked refs share its single scroller) opens at the rest outline's scroll, not line 1.
+      const setPageScroll = (v) => {
+        editor.scrollTop = v;
+        if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = v;
+      };
+      if (prevScroll > 0) setPageScroll(prevScroll);
       if (input && rowOffset !== null) {
         const inputOffset = (Number(input.getBoundingClientRect?.().top) || 0) - (Number(rec.body.getBoundingClientRect?.().top) || 0);
-        placedScroll = pageEditScrollTop(editor.scrollTop, inputOffset, rowOffset, zoomCache);
-        editor.scrollTop = placedScroll;
+        const curScroll = rec.keepRefs?.length && Number(rec.body?.scrollTop) > 0 ? rec.body.scrollTop : editor.scrollTop;
+        placedScroll = pageEditScrollTop(curScroll, inputOffset, rowOffset, zoomCache);
+        setPageScroll(placedScroll);
       } else if (!caretRow) {
         placedScroll = prevScroll;
         // Enter or a header double-click on a scrolled card: the caret goes to the first block in view, not to the
         // first block of the page (focusing that one scrolled the card back to the top).
         if (prevScroll > 0 && input) {
-          const top = Number(editor.getBoundingClientRect?.().top) || 0;
+          const top = Number((rec.keepRefs?.length ? rec.body : editor)?.getBoundingClientRect?.().top) || 0;
           for (const node of editor.querySelectorAll?.(".rm-block__input") || []) {
             if ((Number(node.getBoundingClientRect?.().top) || 0) >= top) { input = node; break; }
           }
@@ -8408,9 +8902,11 @@ export function createItemRenderer({
       }
       // The window id comes from an input inside this editor, so the caret hits the embed, not the outline.
       if (input && caretOff != null && caretRow) {
-        const win = pageEditWindowId(editor);
+        const win = pageEditWindowId(editor, caretRow);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
+          host?.noteFocusWindow?.(win);
+          triedWin = win;
           let res = null;
           try {
             res = place({
@@ -8424,7 +8920,14 @@ export function createItemRenderer({
           }
           // Roam focuses the textarea within a frame or two. Only when it did not does the synthetic click run.
           for (let i = 0; i < 3; i += 1) {
-            if (pageFocusLanded(editor, caretRow)) { placed = true; break; }
+            if (pageFocusLanded(editor, caretRow)) {
+              placed = true;
+              const active = doc.activeElement;
+              if (!currentEdit.edited && !currentEdit.dirty?.size && typeof active?.setSelectionRange === "function" && active.selectionStart !== caretOff) {
+                try { active.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
+              }
+              break;
+            }
             if (i === 2) break;
             await frameOrSoon();
             if (disposed || editing !== currentEdit) return false;
@@ -8444,9 +8947,10 @@ export function createItemRenderer({
       if (disposed || editing !== currentEdit) return false;
       // The click on the row's view did not land (Roam focused another block): ask Roam for the row, as page cards do.
       if (noteRow && caretOff != null && early && !String(early.id || "").endsWith(`-${noteRow}`)) {
-        const win = pageEditWindowId(editor);
+        const win = pageEditWindowId(editor, noteRow);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (win && typeof place === "function") {
+          host?.noteFocusWindow?.(win);
           try {
             place({ location: { "block-uid": noteRow, "window-id": win }, selection: { start: caretOff, end: caretOff } });
           } catch { /* api */ }
@@ -8496,13 +9000,106 @@ export function createItemRenderer({
         return;
       }
     };
-    scaleCardEditor(editor, zoomCache, rest);
-    if (input && !placed) focusRoamInput(input);
-    if (input && !placed && pageEdit && caretOff != null && typeof input.setSelectionRange === "function") {
-      try { input.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
+    const findPageTextarea = () => {
+      const active = doc.activeElement;
+      if (active && editor.contains?.(active) && typeof active.setSelectionRange === "function") {
+        const id = String(active.id || "");
+        if (!caretRow || !id || id.endsWith(`-${caretRow}`)) return active;
+      }
+      if (caretRow) {
+        for (const node of editor.querySelectorAll?.("textarea, .rm-block__input") || []) {
+          if (typeof node.setSelectionRange !== "function") continue;
+          if (String(node.id || node.getAttribute?.("id") || "").endsWith(`-${caretRow}`)) return node;
+        }
+      }
+      const ta = editor.querySelector?.("textarea");
+      if (typeof ta?.setSelectionRange === "function") return ta;
+      return typeof input?.setSelectionRange === "function" ? input : null;
+    };
+    let pageCaretPending = Boolean(pageEdit && caretOff != null);
+    let pageCaretApplied = placed;
+    let pageCaretSynced = false;
+    const cancelPageCaret = () => {
+      pageCaretPending = false;
+      currentEdit.caretCancel?.();
+      currentEdit.caretCancel = null;
+    };
+    const placePageCaret = ({ syncRoam = false } = {}) => {
+      if (!pageCaretPending || editing !== currentEdit) return false;
+      if (currentEdit.edited || currentEdit.dirty?.size) { cancelPageCaret(); return true; }
+      const node = findPageTextarea();
+      if (!node) return false;
+      if (syncRoam && !pageCaretSynced && caretRow) {
+        const place = host?.api?.ui?.setBlockFocusAndSelection;
+        if (typeof place === "function") {
+          let focused = null;
+          try { focused = host?.api?.ui?.getFocusedBlock?.() || null; } catch { focused = null; }
+          const focusedWin = (focused?.["block-uid"] === caretRow && focused?.["window-id"]) ? String(focused["window-id"]) : "";
+          const liveWin = focusedWin || pageEditWindowId(editor, caretRow);
+          const needsResync = Boolean(liveWin) && (liveWin !== triedWin || (Boolean(focusedWin) && (!placed || node.selectionStart !== caretOff)));
+          if (needsResync) {
+            pageCaretSynced = true;
+            triedWin = liveWin;
+            host?.noteFocusWindow?.(liveWin);
+            try {
+              place({
+                location: { "block-uid": caretRow, "window-id": liveWin },
+                selection: { start: caretOff, end: caretOff },
+              });
+            } catch { /* api */ }
+          }
+        }
+      }
+      // On first apply, always place caretOff. On later settle checks, only restore if Roam reset a non-zero caret to 0.
+      const shouldSet = !pageCaretApplied
+        ? (node.selectionStart !== caretOff || node.selectionEnd !== caretOff)
+        : (caretOff > 0 && node.selectionStart === 0 && node.selectionEnd === 0);
+      if (shouldSet) {
+        try { node.setSelectionRange(caretOff, caretOff); } catch { /* range */ }
+      }
+      pageCaretApplied = true;
+      return true;
+    };
+    if (pageCaretPending) {
+      const onPageCaretFocus = () => {
+        if (!pageCaretPending || editing !== currentEdit) return;
+        // Do not disarm on focusin: Roam's post-focus selection sync often resets selectionStart to 0 afterwards.
+        placePageCaret({ syncRoam: true });
+      };
+      const onPageCaretUser = () => cancelPageCaret();
+      const prevInputOff = editor.__pxdInputOff;
+      editor.addEventListener("focusin", onPageCaretFocus, true);
+      editor.addEventListener("keydown", onPageCaretUser, true);
+      editor.addEventListener("keyup", onPageCaretUser, true);
+      editor.addEventListener("pointerdown", onPageCaretUser, true);
+      editor.__pxdInputOff = () => {
+        editor.removeEventListener("focusin", onPageCaretFocus, true);
+        editor.removeEventListener("keydown", onPageCaretUser, true);
+        editor.removeEventListener("keyup", onPageCaretUser, true);
+        editor.removeEventListener("pointerdown", onPageCaretUser, true);
+        prevInputOff?.();
+      };
     }
+    scaleCardEditor(editor, zoomCache, rest);
+    if (input && !placed) {
+      focusRoamInput(input, clickPoint);
+      // When Roam swaps a view div into a textarea asynchronously after the click, wait briefly for the textarea
+      // before finishing caret placement so setBlockFocusAndSelection + setSelectionRange target the real textarea.
+      if (pageEdit && caretOff != null && !findPageTextarea()) {
+        const waitStart = now();
+        while (!findPageTextarea() && now() - waitStart < NOTE_INPUT_MS) {
+          await frameOrSoon();
+          if (disposed || editing !== currentEdit) return false;
+        }
+      }
+    }
+    placePageCaret({ syncRoam: true });
     placeNoteCaret();
-    if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
+    if (pageEdit && placedScroll != null) {
+      currentEdit.placedScroll = placedScroll;
+      editor.scrollTop = placedScroll;
+      if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
+    }
     // A page row is 20px. Fitting the textarea to scrollHeight is what made one rest line wrap and shove the rows below.
     if (!pageEdit) fitEditorText(editor);
     // Roam writes an explicit textarea height when a note editor focuses. Apply the counter-scale again
@@ -8510,14 +9107,32 @@ export function createItemRenderer({
     // The synthetic click lands at the textarea's left edge, so the range is set again after it.
     scaleCardEditor(editor, zoomCache, rest);
     placeNoteCaret();
+    const retryPageCaret = (triesLeft) => {
+      if (!pageCaretPending || editing !== currentEdit) return;
+      placePageCaret({ syncRoam: true });
+      if (triesLeft > 0) frameLater(() => retryPageCaret(triesLeft - 1));
+    };
+    if (pageCaretPending) {
+      currentEdit.caretCancel = later(() => {
+        currentEdit.caretCancel = null;
+        if (!pageCaretPending || editing !== currentEdit) return;
+        placePageCaret({ syncRoam: true });
+        pageCaretPending = false;
+      }, 60);
+    }
     frameLater(() => {
       if (editing !== currentEdit) return;
       scaleCardEditor(editor, zoomCache, rest);
       if (!pageEdit) {
         fitEditorText(editor);
         placeNoteCaret();
+      } else if (pageCaretPending) {
+        retryPageCaret(2);
       }
-      if (pageEdit && placedScroll != null) editor.scrollTop = placedScroll;
+      if (pageEdit && placedScroll != null) {
+        editor.scrollTop = placedScroll;
+        if (rec.keepRefs?.length && rec.body) rec.body.scrollTop = placedScroll;
+      }
     });
     if (editing === currentEdit && editor.contains?.(doc.activeElement)) {
       currentEdit.ready = true;
@@ -8706,6 +9321,34 @@ export function createItemRenderer({
     || (live && e?.item && (live.string !== e.item.string || (Number(live.childCount) || 0) !== (Number(e.item.childCount) || 0)))
   );
 
+  // L5-C: record any Roam window-id mounted inside this Plexus editor and blur any focused element inside it
+  // before unmountNode runs (unmountNode destroys React without firing onBlur, leaving Roam's focused-block stuck).
+  const noteEditorFocusWindows = (editor) => {
+    if (!editor) return;
+    const win = pageEditWindowId(editor);
+    if (win) host?.noteFocusWindow?.(win);
+    try {
+      const focused = host?.api?.ui?.getFocusedBlock?.() || null;
+      const fUid = String(focused?.["block-uid"] || "");
+      const fWin = String(focused?.["window-id"] || "");
+      if (fWin) {
+        const active = doc.activeElement;
+        if (editor.contains?.(active)) host?.noteFocusWindow?.(fWin);
+        else if (fUid) {
+          const matched = pageEditWindowId(editor, fUid);
+          if (matched === fWin) host?.noteFocusWindow?.(fWin);
+        }
+      }
+    } catch { /* api */ }
+  };
+  const blurEditor = (editor) => {
+    if (!editor) return;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && editor.contains?.(active)) {
+      try { active.blur?.(); } catch { /* blur */ }
+    }
+  };
+
   // `fit: false` leaves the card's height alone (the caller fits it itself, e.g. Fit height while editing).
   const exitEdit = async ({ silent = false, fit = true } = {}) => {
     const pop = menuRoot?.querySelector?.(".bp3-popover-open");
@@ -8717,6 +9360,7 @@ export function createItemRenderer({
       // The live block stays mounted. Blur it so Roam saves, and drop the typing state.
       const active = doc.activeElement;
       if (active && e.editor.contains?.(active)) active.blur?.();
+      try { host?.endPlexusFocus?.({ within: e.editor }); } catch { /* host */ }
       endStickyEdit();
       return;
     }
@@ -8728,12 +9372,22 @@ export function createItemRenderer({
     clearEditFade(e);
     detachFocusGuard();
     const { rec, editor, uid, item } = e;
-    // PCW-3: where the page editor was scrolled; the rest outline comes back at the same place, not at line 1.
-    const editScroll = item?.kind === "page" ? Math.max(0, Number(editor?.scrollTop) || 0) : 0;
+    // PCW-3: where the page editor (or body when linked refs share its scroller) was scrolled; the rest outline comes back there.
+    const bodyS = Number(rec.body?.scrollTop) || 0;
+    const edS = Number(editor?.scrollTop) || 0;
+    const initS = Number(e.placedScroll) || 0;
+    const editScroll = item?.kind === "page"
+      ? Math.max(0, rec.keepRefs?.length
+        ? (bodyS !== initS ? bodyS : (edS !== initS ? edS : Math.max(bodyS, edS)))
+        : edS)
+      : 0;
     let fitPlan = null;
     // E3: read before the flush clears the typed set.
     const typedIn = Boolean(e.edited || e.dirty?.size);
+    noteEditorFocusWindows(editor);
     const flush = flushTyped(e);
+    // L5-C: flushTyped skips blur when nothing was typed (dirty.size === 0); always blur before unmount so Roam clears focus.
+    blurEditor(editor);
     applyEditorCounterScale(editor, 1);
     const contentH = Number(editor.scrollHeight) || 0;
     for (const type of EDITOR_STOPPED) editor.removeEventListener(type, stopEvent);
@@ -8741,15 +9395,23 @@ export function createItemRenderer({
     editor.__pxdCaretOff?.();
     editor.__pxdInputOff?.();
     markEditingBody(false);
+    rec.keepRefs = null;
+    rec.body?.classList?.remove?.("pxd-item__body--has-refs");
     dropStaticLayer(rec);
+    unmountRootNodes(rec.tailRoots);
+    rec.tailRoots = null;
     for (const node of rec.headRoots || []) {
       try { host?.unmount?.(node); } catch { /* not a roam root */ }
     }
     rec.headRoots = null;
     rec.el.classList.remove("pxd-item--focusedit");
     rec.el.style.removeProperty?.("--pxd-focus-top");
+    // L6-D1: Roam ends its own edit of this window (focused-block null, typed text saved) while the textarea is mounted.
+    try { host?.endPlexusFocus?.({ within: editor }); } catch { /* host */ }
     try { host?.unmount?.(editor); } catch { /* not mounted */ }
     editor.remove();
+    // L5-C: if Roam still holds focus on this now-unmounted Plexus window (e.g. render-page-…), resync it once no flush waits.
+    if (!pendingFlushes.size) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
     rec.el.classList.remove("pxd-item--editing");
     releaseEditLock(rec);
     rec.contentKey = null;
@@ -8785,7 +9447,10 @@ export function createItemRenderer({
     // E3: the typed text lands first (its own undo step), then the height change: one Cmd+Z after exit undoes the
     // layout only, a second the text. Fix R3: the card is measured only once that text is in, so a block-ref or child
     // edit shows its new text; and only when the card is still there, not fixed, and not being edited again.
-    if (flush.promise) await flush.promise;
+    if (flush.promise) {
+      await flush.promise;
+      if (!disposed && !pendingFlushes.size && !editing) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
+    }
     if (disposed || editing?.uid === uid || reopening.has(uid) || shells.get(uid) !== rec) return;
     const cur = lastBoard?.items.get(uid) || fitPlan?.live;
     // A written block other than the card's own string (a ref target, a child row) shows only after the rest body
@@ -8867,10 +9532,11 @@ export function createItemRenderer({
       }
       if (node && !clicked) {
         // Roam's view div: ask Roam for the block in this editor's window and give it 2 frames before clicking.
-        const win = pageEditWindowId(editor);
+        const win = pageEditWindowId(editor, childUid);
         const place = host?.api?.ui?.setBlockFocusAndSelection;
         if (askedAt < 0 && win && typeof place === "function") {
           askedAt = i;
+          host?.noteFocusWindow?.(win);
           try { place({ location: { "block-uid": childUid, "window-id": win }, selection: { start: 0, end: 0 } }); } catch { /* api */ }
         } else if (askedAt < 0 || i - askedAt >= 2) {
           clicked = true;
@@ -8952,7 +9618,7 @@ export function createItemRenderer({
       h.removeEventListener("dblclick", stopEvent);
       const next = String(h.textContent || "").trim();
       const live = lastBoard?.items.get(uid) || item;
-      h.textContent = live.title || "";
+      setHeaderTitle(h, live.title || "");
       h.classList.toggle("pxd-item__header--muted", isUntitledBoard(live.title));
       if (commit && next !== seed) commitBoardName(uid, next);
     };
@@ -9116,6 +9782,7 @@ export function createItemRenderer({
     stopShellBg();
     tellPane({ open: false });
     linkedMemo.clear();
+    refsOpen.clear();
     if (freshTimer) { try { freshTimer(); } catch { /* already ran */ } freshTimer = null; }
     freshPending.clear();
     autoFittedImages.clear();
@@ -9144,14 +9811,23 @@ export function createItemRenderer({
       clearEditFade(e);
       editing = null;
       detachFocusGuard();
+      noteEditorFocusWindows(e.editor);
       try { flushTyped(e, { now: true }); } catch { /* host gone */ }
+      blurEditor(e.editor);
       for (const type of EDITOR_STOPPED) e.editor.removeEventListener(type, stopEvent);
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();
       e.editor.__pxdInputOff?.();
+      e.rec.keepRefs = null;
+      e.rec.body?.classList?.remove?.("pxd-item__body--has-refs");
+      unmountRootNodes(e.rec.tailRoots);
+      e.rec.tailRoots = null;
       e.rec.ghost?.remove();
       e.rec.ghost = null;
+      try { host?.endPlexusFocus?.({ within: e.editor }); } catch { /* host */ }
       try { host?.unmount?.(e.editor); } catch { /* not mounted */ }
+      e.editor.remove?.();
+      if (!pendingFlushes.size) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }
     }
     stopFrames();
     contentSched?.dispose();
@@ -9159,6 +9835,7 @@ export function createItemRenderer({
     for (const snap of [...snapshots]) dropSnapshot(snap);
     for (const uid of [...shells.keys()]) {
       const rec = shells.get(uid);
+      rec.keepRefs = null;
       dropPeekListeners(rec);
       try { rec.focusOff?.(); } catch { /* already off */ }
       try { rec.pageCaretOff?.(); } catch { /* already off */ }
@@ -9204,6 +9881,9 @@ export function createItemRenderer({
     previewRects,
     previewSectionRects,
     resetRects,
+    imageAspectOf,
+    tableFitHeightOf,
+    highlightFitHeightOf,
     measureContent,
     toggleKids,
     focusInside,
@@ -9414,11 +10094,26 @@ export function createItemRenderer({
         }
       }
     },
+    refreshLinkedRefs() {
+      linkedEpoch += 1;
+      for (const [uid, rec] of shells) {
+        if (!mounted.has(uid) || editing?.uid === uid) continue;
+        try { rec.refreshLinked?.(); } catch { /* host */ }
+      }
+    },
     expireContent(uids) {
       if (uids?.length) linkedEpoch += 1;
       for (const uid of uids || []) {
         const rec = shells.get(uid);
         if (!rec || editing?.uid === uid) continue;
+        if (quieted) {
+          if (rec.type === "card" && !rec.frozen?.length) rec.frozen = directChildren(rec.body);
+          rec.contentKey = null;
+          mounted.delete(uid);
+          contentSched?.drop(uid);
+          rec.titleRendered = false;
+          continue;
+        }
         dropRowOffs(rec);
         unmountRoots(rec);
         clearBody(rec);
@@ -9429,7 +10124,7 @@ export function createItemRenderer({
         if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
         onPageLayout?.(uid);
       }
-      if (uids?.length && lastContent) fillContent(lastContent);
+      if (uids?.length && lastContent && !quieted) fillContent(lastContent);
     },
     openPdf,
     readInline,

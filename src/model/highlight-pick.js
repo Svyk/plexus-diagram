@@ -1,12 +1,15 @@
 // PDF-3 picker. Group highlight rows, place at most 45, expand a date's children. No writes.
 
 import { highlightNote } from "./highlight.js";
+import { clearRight } from "./linked-cards.js";
 import { plainKeys } from "./schema.js";
 
 const NAMES = new Set(["red", "orange", "yellow", "green", "blue", "purple", "pink"]);
 const GROUP_RE = /^\[\[[^\[\]]+\]\]$/;
 const COLOR_TOKEN = /#h\/([A-Za-z]+)/;
 const TOKEN = /#h\/[A-Za-z]+/g;
+const IMAGE_MD_RE = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/[^\s)]+)\)/i;
+const IMAGE_MD_ALL = /!\[[^\]]*\]\([^)]*\)/g;
 const CARD_W = 300;
 const CARD_H = 140;
 const GAP = 24;
@@ -45,9 +48,15 @@ function colorOf(string) {
   return NAMES.has(name) ? name : "gray";
 }
 
+function imageUrlOf(string) {
+  if (typeof string !== "string") return "";
+  const match = IMAGE_MD_RE.exec(string);
+  return match ? match[2] : "";
+}
+
 function snippetOf(string) {
   if (typeof string !== "string") return "";
-  return string.replace(TOKEN, " ").replace(/[ \t]{2,}/g, " ").trim().slice(0, 80);
+  return string.replace(IMAGE_MD_ALL, " ").replace(TOKEN, " ").replace(/[ \t]{2,}/g, " ").trim().slice(0, 80);
 }
 
 function groupOf(ancestors) {
@@ -73,10 +82,15 @@ function placedSet(placed) {
 function rowFrom(node, ancestors, placed) {
   const record = highlightRecord(node.props);
   const uid = typeof node.uid === "string" ? node.uid : "";
+  const raw = typeof node.string === "string" ? node.string : "";
+  const imageUrl = imageUrlOf(raw);
+  const isArea = record?.type === "area" || Boolean(imageUrl) || raw.includes("![");
   return {
     uid,
-    color: colorOf(node.string),
-    snippet: snippetOf(node.string),
+    color: colorOf(raw),
+    snippet: snippetOf(raw),
+    ...(isArea ? { image: true } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
     page: record ? pageOf(record) : null,
     group: groupOf(ancestors),
     placed: uid !== "" && placed.has(uid),
@@ -120,7 +134,7 @@ function slot(index, mode) {
   return { col: index % COLS, row: Math.floor(index / COLS) };
 }
 
-export function placeHighlights(rows, { mode, origin, cap } = {}) {
+export function placeHighlights(rows, { mode, origin, cap, avoid } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const eligible = list.filter((row) => isObject(row)
     && typeof row.uid === "string"
@@ -140,6 +154,15 @@ export function placeHighlights(rows, { mode, origin, cap } = {}) {
       h: CARD_H,
     };
   });
+  const obstacles = Array.isArray(avoid) ? avoid : [];
+  if (items.length && obstacles.length) {
+    const minX = Math.min(...items.map((c) => c.x));
+    const minY = Math.min(...items.map((c) => c.y));
+    const maxR = Math.max(...items.map((c) => c.x + c.w));
+    const maxB = Math.max(...items.map((c) => c.y + c.h));
+    const dx = clearRight({ x: minX, y: minY, w: maxR - minX, h: maxB - minY }, obstacles);
+    if (dx > 0) for (const card of items) card.x += dx;
+  }
   return { items, omitted: eligible.length - take.length };
 }
 

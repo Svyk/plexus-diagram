@@ -124,7 +124,7 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.motion]: "full",
   [SETTING_IDS.enterInCard]: "newline",
   [SETTING_IDS.toolbarLayout]: "split",
-  [SETTING_IDS.dockPosition]: "bottom",
+  [SETTING_IDS.dockPosition]: "left",
   [SETTING_IDS.dockStyle]: "pill",
   [SETTING_IDS.dockLabels]: false,
   [SETTING_IDS.chromeDensity]: "comfortable",
@@ -185,7 +185,7 @@ const ENUMS = Object.freeze({
   [SETTING_IDS.motion]: ["full", "reduced", "none"],
   [SETTING_IDS.enterInCard]: ["newline", "child"],
   [SETTING_IDS.toolbarLayout]: ["split", "classic", "dock-only"],
-  [SETTING_IDS.dockPosition]: ["bottom", "left", "top"],
+  [SETTING_IDS.dockPosition]: ["left", "bottom", "top"],
   [SETTING_IDS.dockStyle]: ["pill", "strip"],
   [SETTING_IDS.chromeDensity]: ["comfortable", "compact"],
   [SETTING_IDS.tooltipDelay]: TOOLTIP_DELAYS,
@@ -343,12 +343,21 @@ export function readSettings(extensionAPI) {
   return out;
 }
 
+// One-time migration marker: 3.54.1 persisted dock-position="bottom"; move existing installs to "left" once.
+export const DOCK_LEFT_MIGRATED_KEY = "dock-left-migrated";
+
 // The panel is built after this runs. Reset reads the same object at click time.
 let settingsStore = null;
 
 export async function initializeSettings(extensionAPI) {
   settingsStore = extensionAPI ?? null;
   if (extensionAPI.settings.canSet === false) return;
+  if (extensionAPI.settings.get(DOCK_LEFT_MIGRATED_KEY) == null) {
+    if (extensionAPI.settings.get(SETTING_IDS.dockPosition) === "bottom") {
+      await extensionAPI.settings.set(SETTING_IDS.dockPosition, "left");
+    }
+    await extensionAPI.settings.set(DOCK_LEFT_MIGRATED_KEY, true);
+  }
   for (const [id, value] of Object.entries(DEFAULTS)) {
     if (extensionAPI.settings.get(id) == null) {
       await extensionAPI.settings.set(id, value);
@@ -496,6 +505,7 @@ const INTEGRATION_SWITCH_IDS = new Set([
 ]);
 
 const integrationText = new Map();
+const integrationListeners = new Map(); // statusId -> Set<(text) => void>
 const liveSwitches = new Map();
 
 function integrationHost(win) {
@@ -529,44 +539,117 @@ function reactOf() {
 
 function integrationStatusComponent(statusId) {
   return function IntegrationStatus() {
-    const text = integrationText.get(statusId) || "";
+    const current = integrationText.get(statusId) || "";
     const React = reactOf();
-    if (!React) return text;
+    if (!React) return current;
+    let text = current;
+    if (typeof React.useState === "function" && typeof React.useEffect === "function") {
+      const [shown, setShown] = React.useState(() => integrationText.get(statusId) || "");
+      React.useEffect(() => {
+        let listeners = integrationListeners.get(statusId);
+        if (!listeners) {
+          listeners = new Set();
+          integrationListeners.set(statusId, listeners);
+        }
+        const onUpdate = (next) => setShown(next);
+        listeners.add(onUpdate);
+        setShown(integrationText.get(statusId) || "");
+        return () => {
+          listeners.delete(onUpdate);
+          if (listeners.size === 0) integrationListeners.delete(statusId);
+        };
+      }, []);
+      text = shown;
+    }
     try { return React.createElement("span", { className: "pxd-integration-status" }, text); }
     catch { return text; }
   };
 }
 
-function statusSettingRow(statusId, label) {
+function statusSettingRow(statusId, label, description) {
   return {
     id: statusId,
     name: label,
-    description: integrationText.get(statusId) || `${label}: not installed`,
+    description,
     action: { type: "reactComponent", component: integrationStatusComponent(statusId) },
   };
 }
 
 function paintIntegrationRows() {
-  const list = panelRef?.settings;
-  if (!list) return;
-  for (const entry of list) {
-    if (!integrationText.has(entry.id)) continue;
-    entry.description = integrationText.get(entry.id);
+  for (const [statusId, listeners] of integrationListeners) {
+    const text = integrationText.get(statusId) || "";
+    for (const fn of [...listeners]) {
+      try { fn(text); } catch { /* unmounted */ }
+    }
   }
 }
 
+export function styleSheetCount(win) {
+  const doc = win?.document;
+  if (!doc) return "0:0";
+  let sheets = 0;
+  let styles = 0;
+  try { sheets = Number(doc.styleSheets?.length) || 0; } catch { sheets = 0; }
+  try { styles = typeof doc.querySelectorAll === "function" ? (Number(doc.querySelectorAll("style")?.length) || 0) : 0; } catch { styles = 0; }
+  return `${sheets}:${styles}`;
+}
+
+const knownStyleMarker = new WeakMap(); // host -> { marker: boolean, sheets: string }
+const styleRescanHook = new WeakMap(); // host -> () => void
+
+export function bindStyleMarkerRescan(win, fn) {
+  const host = integrationHost(win);
+  if (!host || typeof host !== "object") return;
+  if (typeof fn === "function") styleRescanHook.set(host, fn);
+  else styleRescanHook.delete(host);
+}
+
+export function clearStyleMarker(win) {
+  const host = integrationHost(win);
+  if (!host || typeof host !== "object") return;
+  knownStyleMarker.delete(host);
+  styleRescanHook.delete(host);
+}
+
 // Re-reads detection. feature.js calls this on INTEGRATION_EVENTS (ready/unload).
+// E3-B + E3-B2: caches only real stylesheet-scan results keyed by stylesheet count; drops the entry when the count
+// changes and lets the sliced background check re-run (never a synchronous full scan on an event).
 export function refreshIntegrations(win, opts) {
-  syncIntegrationText(win, opts);
+  const host = integrationHost(win);
+  let effective = opts;
+  if (host && typeof host === "object") {
+    const sheets = styleSheetCount(host);
+    if (typeof opts?.styleMarker === "boolean") {
+      const targetSheets = typeof opts.styleSheets === "string" ? opts.styleSheets : sheets;
+      if (opts.styleScanned !== false && targetSheets === sheets) {
+        knownStyleMarker.set(host, { marker: opts.styleMarker, sheets });
+      } else {
+        knownStyleMarker.delete(host);
+      }
+    } else if (opts?.styles !== false) {
+      const cached = knownStyleMarker.get(host);
+      if (cached && cached.sheets === sheets) {
+        effective = { ...(opts || {}), styleMarker: cached.marker };
+      } else {
+        if (cached) knownStyleMarker.delete(host);
+        const rescan = styleRescanHook.get(host);
+        if (rescan) {
+          effective = { ...(opts || {}), styles: false };
+          try { rescan(); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+  syncIntegrationText(win, effective);
   paintIntegrationRows();
 }
 
 const SETTING_ROWS = {
-  [STATUS_IDS.betterTasks]: () => statusSettingRow(STATUS_IDS.betterTasks, "Better Tasks"),
-  [STATUS_IDS.taskStatusTags]: () => statusSettingRow(STATUS_IDS.taskStatusTags, "Task Status Tags"),
-  [STATUS_IDS.roamPlexus]: () => statusSettingRow(STATUS_IDS.roamPlexus, "Roam Plexus"),
-  [STATUS_IDS.compass]: () => statusSettingRow(STATUS_IDS.compass, "Compass"),
-  [STATUS_IDS.highlighter]: () => statusSettingRow(STATUS_IDS.highlighter, "Colour highlighter"),
+  [STATUS_IDS.betterTasks]: () => statusSettingRow(STATUS_IDS.betterTasks, "Better Tasks", "Due dates, projects, and repeating task completion."),
+  [STATUS_IDS.taskStatusTags]: () => statusSettingRow(STATUS_IDS.taskStatusTags, "Task Status Tags", "Custom task status pills on board cards."),
+  [STATUS_IDS.roamPlexus]: () => statusSettingRow(STATUS_IDS.roamPlexus, "Roam Plexus", "Shared drawings and regions with Roam Plexus."),
+  [STATUS_IDS.compass]: () => statusSettingRow(STATUS_IDS.compass, "Compass", "Graph links and context shared with Compass."),
+  [STATUS_IDS.highlighter]: () => statusSettingRow(STATUS_IDS.highlighter, "Colour highlighter", "Text highlight colour tags on cards."),
   [SETTING_IDS.enabled]: () => switchRow(SETTING_IDS.enabled, "Enabled", "Turn the diagram overlay on or off."),
   [SETTING_IDS.autoEnhance]: () => switchRow(SETTING_IDS.autoEnhance, "Every diagram is a Plexus board", "On (the default): every {{[[diagram]]}} opens as a Plexus board. Nothing is saved until you change the board; a diagram with Roam shapes keeps Roam's view with an Open as Plexus board button. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus."),
   [SETTING_IDS.atlasTab]: () => switchRow(SETTING_IDS.atlasTab, "Plexus Diagrams in the left sidebar", "Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; the command Plexus: All diagrams does too."),
@@ -578,14 +661,14 @@ const SETTING_ROWS = {
   [SETTING_IDS.emptyDrag]: () => selectRow(SETTING_IDS.emptyDrag, "Drag on empty canvas", "Pan: dragging empty space moves the board, and Shift-drag draws a selection box. Select: dragging empty space draws the box.", ["pan", "select"]),
   [SETTING_IDS.showMinimap]: () => switchRow(SETTING_IDS.showMinimap, "Show minimap", "Show the small map of the whole board."),
   [SETTING_IDS.showBoardTrail]: () => switchRow(SETTING_IDS.showBoardTrail, "Show board trail", "Show the row of boards you have opened. Off leaves that row hidden. The path inside nested boards stays."),
-  [SETTING_IDS.showPalette]: () => switchRow(SETTING_IDS.showPalette, "Show tool palette", "Show the tool palette along the bottom of the board."),
+  [SETTING_IDS.showPalette]: () => switchRow(SETTING_IDS.showPalette, "Show tool palette", "Show the floating tool bar on the board."),
   [SETTING_IDS.motion]: () => selectRow(SETTING_IDS.motion, "Motion", "Full, reduced, or none. A system reduced-motion setting shortens Full.", ["full", "reduced", "none"]),
   [SETTING_IDS.toolbarLayout]: () => selectRow(SETTING_IDS.toolbarLayout, "Toolbar layout", "Split: board bar on top, tools in the dock. Classic: the 2.1 look, tools in the top bar. Dock only: hide the top bar until the pointer is near the top edge.", ["split", "classic", "dock-only"]),
-  [SETTING_IDS.dockPosition]: () => selectRow(SETTING_IDS.dockPosition, "Tool dock position", "Where the tool dock sits. A board can override this from its More menu.", ["bottom", "left", "top"]),
+  [SETTING_IDS.dockPosition]: () => selectRow(SETTING_IDS.dockPosition, "Tool dock position", "Where the tool bar sits: Left (default), Bottom, or Top. A board can override this from its More menu.", ["left", "bottom", "top"]),
   [SETTING_IDS.dockStyle]: () => selectRow(SETTING_IDS.dockStyle, "Dock shape", "Pill is a rounded floating dock. Strip is a flat bar.", ["pill", "strip"]),
   [SETTING_IDS.dockLabels]: () => switchRow(SETTING_IDS.dockLabels, "Show tool names under icons", "Label each tool in the dock."),
   [SETTING_IDS.chromeDensity]: () => selectRow(SETTING_IDS.chromeDensity, "Button size", "Comfortable or compact buttons for both bars.", ["comfortable", "compact"]),
-  [SETTING_IDS.dockOptions]: () => switchRow(SETTING_IDS.dockOptions, "Show tool options in the dock", "Show the active tool's quick options (colors, look, shape) next to the dock."),
+  [SETTING_IDS.dockOptions]: () => switchRow(SETTING_IDS.dockOptions, "Show tool options in the dock", "Show the active tool's quick options (colors, look, shape) beside the tool bar."),
   [SETTING_IDS.tooltips]: () => switchRow(SETTING_IDS.tooltips, "Hover tooltips", "Show a name, shortcut and one-line description when you hover or focus a control. Off falls back to the browser's plain tooltip."),
   [SETTING_IDS.tooltipDelay]: () => selectRow(SETTING_IDS.tooltipDelay, "Tooltip delay", "How long to hover before a tooltip shows. Keyboard focus always shows it at once.", TOOLTIP_DELAYS),
   [SETTING_IDS.controlsPosition]: () => selectRow(SETTING_IDS.controlsPosition, "Controls", "Rail is the vertical stack on the right. Bar is the horizontal zoom group.", ["rail", "bar"]),

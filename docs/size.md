@@ -1,24 +1,24 @@
 # Bundle size
 
-Measured 2026-12-07. The size gate fails when an artifact is at or over its budget. 1 KB = 1024 bytes.
+Measured 2026-12-08. The size gate fails when an artifact is at or over its budget. 1 KB = 1024 bytes.
 
 | artifact | bytes | budget |
 | --- | ---: | --- |
-| extension.js | 2679358 | 921600 (900 KB) |
-| extension.css | 276546 | 92160 (90 KB) |
+| extension.js | 2766652 | 921600 (900 KB) |
+| extension.css | 300384 | 92160 (90 KB) |
 
-Start code in extension.js: 2055794 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
+Start code in extension.js: 2120084 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
 
 | piece | code bytes | CSS bytes | stored bytes |
 | --- | ---: | ---: | ---: |
-| changelog | 167077 | 0 | 81884 |
-| parse | 545846 | 20959 | 275616 |
-| read | 82964 | 18660 | 44436 |
-| ai | 110354 | 13590 | 61424 |
-| views | 42718 | 6755 | 24092 |
+| changelog | 170951 | 0 | 83628 |
+| parse | 545846 | 20959 | 275624 |
+| read | 84315 | 18724 | 45084 |
+| ai | 110354 | 13590 | 61436 |
+| views | 42740 | 6755 | 24104 |
 | io | 11368 | 0 | 6660 |
-| tools | 117139 | 26128 | 61480 |
-| atlas | 118335 | 17425 | 66132 |
+| tools | 130957 | 30947 | 69172 |
+| atlas | 144465 | 21687 | 79020 |
 
 Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 
@@ -26,19 +26,19 @@ Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 
 | bytes | module |
 | ---: | --- |
-| 623801 | `<stdin>` |
-| 300880 | `src/view/board-view.js` |
-| 192673 | `src/view/cards.js` |
-| 121825 | `src/host/roam.js` |
-| 108559 | `src/session.js` |
-| 93283 | `src/feature.js` |
-| 49419 | `src/view/chrome.js` |
-| 36659 | `src/view/edges.js` |
-| 31991 | `src/view/interactions.js` |
-| 29886 | `src/settings.js` |
-| 26995 | `src/view/tooltip-text.js` |
-| 25746 | `src/model/board.js` |
-| 23078 | `src/host/image-index.js` |
-| 22550 | `src/view/page-chips.js` |
-| 19970 | `src/relchips.js` |
+| 646814 | `<stdin>` |
+| 306722 | `src/view/board-view.js` |
+| 204832 | `src/view/cards.js` |
+| 129648 | `src/host/roam.js` |
+| 108576 | `src/session.js` |
+| 98238 | `src/feature.js` |
+| 65521 | `src/view/chrome.js` |
+| 36628 | `src/view/edges.js` |
+| 33446 | `src/view/interactions.js` |
+| 30925 | `src/settings.js` |
+| 27500 | `src/view/tooltip-text.js` |
+| 27452 | `src/model/board.js` |
+| 23091 | `src/host/image-index.js` |
+| 22545 | `src/view/page-chips.js` |
+| 20304 | `src/relchips.js` |
 

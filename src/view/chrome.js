@@ -7,15 +7,20 @@ import { changelogEntry } from "../model/changelog.js";
 import { changelogText } from "../changelog-text.js";
 import { buildColorPicker } from "./color-picker.js";
 import { placeNearAnchor } from "./avoid.js";
-import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, readerLimit } from "../model/card-face.js";
+import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, placeOptionsFlyout, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
 import { renderEndpointPicker } from "./edge-endpoints.js";
+import { buildCrumbModel, crumbColorVar } from "../model/crumbs.js";
+import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
 
 const CTX_GAP = 12;
 // A card's connect port reaches 6 px past its edge and the bar's hover bridge 14 px past the bar, so a bar above a
 // card leaves this much more room: pressing the top port never lands on the bar.
 const CTX_PORT_CLEAR = 12;
+// Bottom ports sit 11px (standard/table) or 13px (page) past the card bottom (+6px radius = 17/19px), so a bar
+// placed below leaves enough room for the port plus the 4px ::before hover bridge without overlapping the port.
+const CTX_BOTTOM_PORT_CLEAR = 16;
 // What a card covers for the arrow bar: its ports (6 px) and the bar's bridges (14 px above and below, 8 px aside).
 const PORT_REACH = { x: 14, y: 20 };
 const CTX_EDGE_CLEARANCE = 28;
@@ -51,6 +56,7 @@ const PALETTE_LIST = [
   ["connect", "Connect", "C", "flows"],
 ];
 
+const PALETTE_META = new Map(PALETTE_LIST.map(([id, label, key, icon]) => [id, { label, key, icon }]));
 const LAYOUTS = ["split", "classic", "dock-only"];
 const DOCK_STYLES = ["pill", "strip"];
 const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "section", "board", "table"], ["connect"]];
@@ -64,7 +70,7 @@ const POPOVER_GAP = 6;
 const PATTERN_LABELS = { dots: "Dots", lines: "Lines", cross: "Cross", grid: "Grid", plain: "Plain" };
 const NOTE_KINDS = ["note", "block", "page"];
 
-export function createChrome({ doc = globalThis.document, root, version = "", settings, timers, on = {}, crumbs = [] } = {}) {
+export function createChrome({ doc = globalThis.document, root, version = "", settings, timers, on = {}, crumbs = [], hostPage = null, board = null } = {}) {
   const setting = (k) => (typeof settings?.get === "function" ? settings.get(k) : settings?.[k]);
   const listeners = [];
   let listenCap = 256;
@@ -185,30 +191,141 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const crumbsEl = el("div", "pxd-toolbar__group pxd-crumbs", toolbar);
   let overflow = [];
   let crumbMenu = null;
-  const closeCrumbMenu = () => { crumbMenu?.remove(); crumbMenu = null; };
+  let crumbPreview = null;
+  let crumbPreviewTimer = null;
+  let crumbPreviewUid = null;
+  let switcherOpen = false;
+  // Built once so re-rendering the crumb row preserves the trigger's DOM identity (the finder anchors to it) and adds
+  // zero listeners; its click runs through the single delegated listener on crumbsEl.
+  let switchBtn = null;
+  if (typeof on.switchBoard === "function") {
+    switchBtn = el("button", "pxd-crumb__switch", null);
+    switchBtn.type = "button";
+    tip(switchBtn, "crumb.switch");
+    switchBtn.setAttribute("aria-label", "Switch board");
+    switchBtn.setAttribute("aria-haspopup", "dialog");
+    switchBtn.setAttribute("aria-expanded", "false");
+    el("span", "bp3-icon bp3-icon-chevron-down", switchBtn).setAttribute("aria-hidden", "true");
+  }
+  const closeCrumbPreview = () => {
+    crumbPreviewTimer?.();
+    crumbPreviewTimer = null;
+    crumbPreviewUid = null;
+    crumbPreview?.remove();
+    crumbPreview = null;
+  };
+  const showCrumbPreview = (uid, anchor) => {
+    if (switcherOpen || !uid || typeof on.previewBoard !== "function") return;
+    let info = null;
+    try { info = on.previewBoard(uid); } catch { info = null; }
+    if (!info) return;
+    closeCrumbPreview();
+    crumbPreviewUid = uid;
+    crumbPreview = el("div", "pxd-crumb-preview", crumbsEl);
+    crumbPreview.setAttribute("role", "tooltip");
+    const head = el("div", "pxd-crumb-preview__head", crumbPreview);
+    el("div", "pxd-crumb-preview__title", head, info.title || "Board");
+    const parts = [];
+    if (Number.isFinite(info.cards)) parts.push(`${info.cards} ${info.cards === 1 ? "card" : "cards"}`);
+    if (Number(info.boards) > 0) parts.push(`${info.boards} ${info.boards === 1 ? "board" : "boards"}`);
+    if (parts.length) el("div", "pxd-crumb-preview__meta", head, parts.join(" · "));
+    if (info.mini && !info.mini.empty && info.mini.rects?.length) {
+      const frame = el("div", "pxd-crumb-preview__frame", crumbPreview);
+      try {
+        const c = doc.createElement("canvas");
+        c.className = "pxd-crumb-preview__canvas";
+        const ctx2 = c.getContext?.("2d");
+        if (ctx2 && ctx2.canvas === c) {
+          const dpr = Math.min(2, Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1);
+          c.width = Math.round(180 * dpr);
+          c.height = Math.round(104 * dpr);
+          c.style.width = "180px";
+          c.style.height = "104px";
+          ctx2.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+          drawBoardPreview(ctx2, info.mini, { x: 4, y: 4, w: 172, h: 96 }, previewTheme(doc, root), { titles: true, edges: true });
+          frame.append(c);
+        }
+      } catch { /* stub canvas */ }
+    }
+    try {
+      const ar = anchor?.getBoundingClientRect?.();
+      const cr = crumbsEl.getBoundingClientRect?.();
+      if (ar && cr && ar.width) crumbPreview.style.left = `${Math.max(0, Math.round(ar.left - cr.left))}px`;
+    } catch { /* no layout */ }
+  };
+  const closeCrumbMenu = () => {
+    crumbMenu?.remove();
+    crumbMenu = null;
+    crumbsEl.querySelector?.(".pxd-crumb__more")?.setAttribute("aria-expanded", "false");
+  };
+  const addCrumbGlyph = (parent, entry) => {
+    if (entry.kind === "daily") {
+      el("span", "pxd-crumb__icon pxd-crumb__icon--daily bp3-icon bp3-icon-calendar", parent).setAttribute("aria-hidden", "true");
+    } else if (entry.kind === "page") {
+      el("span", "pxd-crumb__icon pxd-crumb__icon--page bp3-icon bp3-icon-document", parent).setAttribute("aria-hidden", "true");
+    } else if (entry.color) {
+      const dot = el("span", "pxd-crumb__dot", parent);
+      dot.setAttribute("aria-hidden", "true");
+      const cssCol = crumbColorVar(entry.color);
+      if (cssCol) dot.style.background = cssCol;
+    } else if (entry.host === false && (crumbHostPage || entry.current)) {
+      el("span", "pxd-crumb__icon pxd-crumb__icon--board bp3-icon bp3-icon-grid-view", parent).setAttribute("aria-hidden", "true");
+    }
+  };
   const openCrumbMenu = () => {
     closeCrumbMenu();
+    closeCrumbPreview();
     if (!overflow.length) return;
     crumbMenu = el("div", "pxd-crumb-menu", crumbsEl);
+    crumbsEl.querySelector?.(".pxd-crumb__more")?.setAttribute("aria-expanded", "true");
+    on.chromeRebuilt?.();
     for (const entry of overflow) {
-      const b = el("button", "pxd-btn pxd-crumb", crumbMenu, entry.title);
+      const b = el("button", "pxd-btn pxd-crumb", crumbMenu);
       b.type = "button";
       tip(b, "crumb");
       b.setAttribute("aria-label", entry.title);
-      b.dataset.index = String(entry.index);
-      b.setAttribute("data-index", String(entry.index));
+      b.dataset.index = String(entry.boardIndex);
+      b.setAttribute("data-index", String(entry.boardIndex));
       if (typeof entry.uid === "string" && entry.uid) {
         b.dataset.board = entry.uid;
         b.setAttribute("data-board", entry.uid);
       }
+      addCrumbGlyph(b, entry);
+      el("span", "pxd-crumb__label", b, entry.title);
     }
   };
+  // Clicking the switcher chevron must not bubble mousedown/pointerdown out of the crumb bar or blur an active rename field.
+  const guardSwitchRename = (event) => {
+    if (!event.target?.closest?.(".pxd-crumb__switch")) return;
+    event.stopPropagation?.();
+    if (renaming) event.preventDefault?.();
+  };
+  listen(crumbsEl, "pointerdown", guardSwitchRename);
+  listen(crumbsEl, "mousedown", guardSwitchRename);
   // One delegated listener; re-rendering the row never adds listeners.
   listen(crumbsEl, "click", (event) => {
+    closeCrumbPreview();
+    const swHit = event.target?.closest?.(".pxd-crumb__switch");
+    if (swHit) {
+      event.preventDefault?.();
+      event.stopPropagation();
+      closeCrumbMenu();
+      if (renaming) endCrumbRename(false);
+      on.switchBoard?.(swHit);
+      return;
+    }
     if (event.target?.closest?.(".pxd-crumb__edit")) {
       event.preventDefault?.();
       event.stopPropagation();
       beginCrumbRename();
+      return;
+    }
+    if (event.target?.closest?.(".pxd-crumb--current") && !event.target?.closest?.(".pxd-crumb__field")) {
+      if (typeof on.renameCurrent === "function") {
+        event.preventDefault?.();
+        event.stopPropagation();
+        beginCrumbRename();
+      }
       return;
     }
     if (event.target?.closest?.(".pxd-crumb__more")) {
@@ -218,8 +335,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       else openCrumbMenu();
       return;
     }
-    const hit = event.target?.closest?.(".pxd-crumb[data-index]");
-    const raw = hit?.dataset?.index ?? hit?.getAttribute?.("data-index");
+    const hostHit = event.target?.closest?.(".pxd-crumb--host");
+    if (hostHit) {
+      event.preventDefault?.();
+      event.stopPropagation();
+      closeCrumbMenu();
+      if (crumbHostPage) on.hostPage?.(crumbHostPage);
+      return;
+    }
+    const hit = event.target?.closest?.(".pxd-crumb");
+    const raw = hit && !hit.classList?.contains?.("pxd-crumb--current") ? (hit.dataset?.index ?? hit.getAttribute?.("data-index")) : null;
     if (raw == null) return;
     const index = Number(raw);
     if (!Number.isFinite(index)) return;
@@ -228,29 +353,69 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     closeCrumbMenu();
     on.crumb?.(index);
   });
+  const onCrumbHoverIn = (event) => {
+    if (renaming || crumbMenu || switcherOpen || typeof on.previewBoard !== "function") return;
+    const btn = event.target?.closest?.(".pxd-crumb");
+    if (!btn || btn.classList?.contains?.("pxd-crumb--current") || btn.classList?.contains?.("pxd-crumb--host") || !crumbsEl.contains(btn)) return;
+    const uid = btn.getAttribute("data-board") || "";
+    if (!uid || uid === crumbPreviewUid) return;
+    crumbPreviewTimer?.();
+    crumbPreviewTimer = timers.later(() => {
+      crumbPreviewTimer = null;
+      showCrumbPreview(uid, btn);
+    }, 160);
+  };
+  const onCrumbHoverOut = (event) => {
+    const btn = event.target?.closest?.(".pxd-crumb");
+    if (!btn || btn.classList?.contains?.("pxd-crumb--current") || btn.classList?.contains?.("pxd-crumb--host")) return;
+    if (btn.contains?.(event.relatedTarget)) return;
+    closeCrumbPreview();
+  };
+  let previewHoverOff = null;
+  const setPreviewHoverBound = (want) => {
+    if (want && !previewHoverOff) {
+      crumbsEl.addEventListener("pointerover", onCrumbHoverIn);
+      crumbsEl.addEventListener("pointerout", onCrumbHoverOut);
+      previewHoverOff = () => {
+        crumbsEl.removeEventListener("pointerover", onCrumbHoverIn);
+        crumbsEl.removeEventListener("pointerout", onCrumbHoverOut);
+        previewHoverOff = null;
+      };
+    } else if (!want && previewHoverOff) {
+      previewHoverOff();
+    }
+  };
   listen(root, "pointerdown", (event) => {
+    closeCrumbPreview();
     if (!crumbMenu) return;
     if (crumbMenu.contains(event.target)) return;
     if (event.target?.closest?.(".pxd-crumb__more")) return;
     closeCrumbMenu();
   });
-  // N5: rename the board you are in from its crumb. An input sized to the text replaces the crumb's label; keys go to a
-  // window capture handler scoped to the field (Roam's document listeners take Enter before a bubble listener), so
-  // nothing reaches Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name is
-  // refused with one short shake and the field keeps focus. Crumbs that arrive while editing wait until it ends.
+  // N5 + N2: rename the board you are in from its crumb. Clicking the current name (or the pencil) turns it into an
+  // inline field sized to the text (never tiny); keys go to a focus-scoped window capture handler so nothing reaches
+  // Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name on Enter is
+  // refused with one short shake and keeps focus (blur on empty cancels quietly).
   let crumbItems = [];
-  let renaming = null; // { cur, field, seed, width, onKey, offBlur }
+  let crumbHostPage = hostPage || null;
+  let crumbBoard = board || null;
+  let currentModel = null;
+  let renaming = null; // { cur, field, seed, placeholder, minCh, width, onKey, offBlur, uid }
   let pendingCrumbs = null;
   const reducedMotion = () => {
     try { return Boolean(doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); } catch { return false; }
   };
-  const fieldWidth = (field) => { field.style.width = `${Math.max(4, String(field.value || "").length + 1)}ch`; };
+  const fieldWidth = (field, minCh = 8) => {
+    const len = String(field.value || "").length;
+    const target = Math.max(minCh, Math.min(38, len + 2));
+    field.style.width = `${target}ch`;
+  };
   const endCrumbRename = (commit) => {
     const r = renaming;
     if (!r) return;
     const next = String(r.field.value || "").replace(/\s+/g, " ").trim();
     if (commit && !next) {
-      // Refused: one shake, the field keeps focus.
+      // Refused: one shake, the field keeps focus (3.54.0 N5 behaviour on both named and unnamed boards).
       r.field.setAttribute("aria-invalid", "true");
       if (!reducedMotion()) {
         try {
@@ -266,15 +431,23 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     renaming = null;
     doc.defaultView?.removeEventListener?.("keydown", r.onKey, true);
     r.offBlur();
-    const changed = commit && next !== r.seed;
-    const list = pendingCrumbs || crumbItems;
+    const changed = commit && Boolean(next) && next !== r.seed;
+    const pending = pendingCrumbs;
     pendingCrumbs = null;
+    const list = pending ? pending.list : crumbItems;
+    const nextOpts = pending ? pending.opts : undefined;
     const tail = list[list.length - 1];
     const last = tail && tail.uid === r.uid ? tail : null;
     const prev = last ? last.title : r.seed;
-    if (changed && last) last.title = next;
+    const prevRaw = last ? last.rawTitle : undefined;
+    const prevBoardTitle = crumbBoard && crumbBoard.uid === r.uid ? crumbBoard.title : undefined;
+    if (changed && last) {
+      last.title = next;
+      last.rawTitle = next;
+      if (crumbBoard && crumbBoard.uid === r.uid) crumbBoard = { ...crumbBoard, title: next };
+    }
     const hadFocus = doc.activeElement === r.field;
-    renderCrumbs(list);
+    renderCrumbs(list, nextOpts);
     if (hadFocus) { try { root?.focus?.({ preventScroll: true }); } catch { /* root */ } }
     if (!changed) return;
     // The crumb eases from its old width to the new text's.
@@ -288,7 +461,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       } catch { /* no layout */ }
     }
     const revert = () => {
-      if (last && last.title === next) { last.title = prev; if (!renaming) renderCrumbs(crumbItems); }
+      if (last && last.title === next) {
+        last.title = prev;
+        if (prevRaw === undefined) delete last.rawTitle;
+        else last.rawTitle = prevRaw;
+        if (crumbBoard && crumbBoard.uid === r.uid && prevBoardTitle !== undefined) crumbBoard = { ...crumbBoard, title: prevBoardTitle };
+        if (!renaming) renderCrumbs(crumbItems);
+      }
     };
     try {
       void Promise.resolve(on.renameCurrent?.(next)).then((ok) => { if (ok === false) revert(); }, revert);
@@ -302,16 +481,25 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const cur = crumbsEl.querySelector(".pxd-crumb--current");
     const last = crumbItems[crumbItems.length - 1];
     if (!cur || !last) return false;
-    const seed = String(last.title || "");
+    closeCrumbPreview();
+    closeCrumbMenu();
+    if (switcherOpen) on.closeSwitchBoard?.(switchBtn);
+    const isPlaceholder = Boolean(currentModel?.placeholder);
+    const seed = isPlaceholder ? "" : String(currentModel?.rawTitle || last.title || "");
+    const minCh = isPlaceholder ? 14 : 8;
     let width = 0;
     try { width = cur.getBoundingClientRect().width; } catch { width = 0; }
     const field = doc.createElement("input");
     field.className = "pxd-crumb__field pxd-input";
     field.type = "text";
     field.value = seed;
+    if (isPlaceholder) {
+      field.placeholder = "Name this board…";
+      field.setAttribute("placeholder", "Name this board…");
+    }
     field.setAttribute("aria-label", "Board name");
     field.setAttribute("spellcheck", "false");
-    fieldWidth(field);
+    fieldWidth(field, minCh);
     cur.replaceChildren(field);
     cur.classList.add("pxd-crumb--editing");
     const onKey = (event) => {
@@ -321,8 +509,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter") { event.preventDefault?.(); endCrumbRename(true); }
       else if (event.key === "Escape") { event.preventDefault?.(); endCrumbRename(false); }
+      else if (event.key === "Tab") { event.preventDefault?.(); }
     };
-    const onInput = () => { field.removeAttribute("aria-invalid"); fieldWidth(field); };
+    const onInput = () => { field.removeAttribute("aria-invalid"); fieldWidth(field, minCh); };
     const onBlur = () => {
       // Blur keeps a name; an empty field on blur puts the old name back instead of holding focus hostage.
       if (!renaming) return;
@@ -333,55 +522,71 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     field.addEventListener("input", onInput);
     field.addEventListener("blur", onBlur);
     field.addEventListener("pointerdown", stop);
+    field.addEventListener("click", stop);
     field.addEventListener("dblclick", stop);
     const offBlur = () => {
       field.removeEventListener("input", onInput);
       field.removeEventListener("blur", onBlur);
       field.removeEventListener("pointerdown", stop);
+      field.removeEventListener("click", stop);
       field.removeEventListener("dblclick", stop);
     };
-    renaming = { cur, field, seed, width, onKey, offBlur, uid: last.uid };
+    renaming = { cur, field, seed, placeholder: isPlaceholder, minCh, width, onKey, offBlur, uid: last.uid };
     doc.defaultView?.addEventListener?.("keydown", onKey, true);
     try { field.focus({ preventScroll: true }); } catch { field.focus?.(); }
     try { field.select?.(); } catch { /* no selection */ }
     return true;
   };
 
-  const renderCrumbs = (list) => {
-    if (renaming) { pendingCrumbs = list; return; }
+  const renderCrumbs = (list, opts = undefined) => {
+    if (renaming) { pendingCrumbs = { list, opts }; return; }
+    if (opts && "hostPage" in opts) crumbHostPage = opts.hostPage || null;
+    if (opts && "board" in opts) crumbBoard = opts.board || null;
     crumbItems = Array.isArray(list) ? list : [];
     closeCrumbMenu();
+    closeCrumbPreview();
     crumbsEl.replaceChildren();
     on.chromeRebuilt?.();
     overflow = [];
-    const items = Array.isArray(list) ? list : [];
-    crumbsEl.style.display = items.length < 2 ? "none" : "";
-    if (items.length < 2) return;
-    const last = items.length - 1;
-    let shown = items.map((c, i) => i);
-    if (items.length > MAX_CRUMBS) {
-      shown = [0, last - 2, last - 1, last];
-      overflow = [];
-      for (let i = 1; i < last - 2; i += 1) overflow.push({ index: i, title: items[i].title, uid: items[i].uid });
+    const model = buildCrumbModel({
+      hostPage: crumbHostPage,
+      crumbs: crumbItems,
+      board: crumbBoard,
+      maxVisible: MAX_CRUMBS,
+    });
+    currentModel = model.current;
+    overflow = model.overflow;
+    crumbsEl.style.display = model.segments.length < 1 ? "none" : "";
+    const hasBoardAncestor = model.visible.some((c) => !c.current && !c.host && c.uid) || overflow.length > 0;
+    setPreviewHoverBound(Boolean(typeof on.previewBoard === "function" && hasBoardAncestor));
+    if (model.segments.length < 1) {
+      if (switcherOpen) {
+        on.closeSwitchBoard?.(switchBtn);
+        setSwitcherOpen(false);
+      }
+      return;
     }
-    shown.forEach((i, n) => {
+    model.visible.forEach((c, n) => {
       if (n === 1 && overflow.length) {
         const more = el("button", "pxd-crumb__more", crumbsEl, "…");
         more.type = "button";
         tip(more, "crumb.more");
-        more.setAttribute("data-tip-extra", overflow.map((c) => c.title).join(" › "));
+        more.setAttribute("data-tip-extra", overflow.map((e) => e.title).join(" › "));
         more.setAttribute("aria-label", "Hidden boards");
         more.setAttribute("aria-haspopup", "menu");
+        more.setAttribute("aria-expanded", "false");
         el("span", "pxd-crumb__sep", crumbsEl, "›");
       }
-      const c = items[i];
-      if (i === last) {
-        const cur = el("span", "pxd-crumb pxd-crumb--current", crumbsEl, c.title);
+      if (c.current) {
+        const curCls = c.placeholder ? "pxd-crumb pxd-crumb--current pxd-crumb--placeholder" : "pxd-crumb pxd-crumb--current";
+        const cur = el("span", curCls, crumbsEl);
         tip(cur, "crumb.current");
         cur.setAttribute("aria-label", c.title);
+        addCrumbGlyph(cur, c);
+        el("span", "pxd-crumb__label", cur, c.title);
         if (typeof on.renameCurrent === "function") {
-          // A faint pencil on hover; it holds no text, so the crumb's text stays the title.
-          const pen = el("button", "pxd-crumb__edit", crumbsEl);
+          // Faint pencil on hover (always gently visible on unnamed placeholders so naming is obvious).
+          const pen = el("button", c.placeholder ? "pxd-crumb__edit pxd-crumb__edit--visible" : "pxd-crumb__edit", crumbsEl);
           pen.type = "button";
           tip(pen, "crumb.rename");
           pen.setAttribute("aria-label", "Rename board");
@@ -389,18 +594,35 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         }
         return;
       }
-      const b = el("button", "pxd-btn pxd-crumb", crumbsEl, c.title);
+      if (c.host) {
+        const cls = c.kind === "daily" ? "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--daily" : "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--page";
+        const b = el("button", cls, crumbsEl);
+        b.type = "button";
+        tip(b, c.kind === "daily" ? "crumb.daily" : "crumb.page");
+        b.setAttribute("aria-label", c.title);
+        b.setAttribute("data-host-page", "true");
+        b.setAttribute("data-page-title", c.title);
+        if (c.uid) b.setAttribute("data-page-uid", c.uid);
+        addCrumbGlyph(b, c);
+        el("span", "pxd-crumb__label", b, c.title);
+        el("span", "pxd-crumb__sep", crumbsEl, "›");
+        return;
+      }
+      const b = el("button", "pxd-btn pxd-crumb", crumbsEl);
       b.type = "button";
       tip(b, "crumb");
       b.setAttribute("aria-label", c.title);
-      b.dataset.index = String(i);
-      b.setAttribute("data-index", String(i));
+      b.dataset.index = String(c.boardIndex);
+      b.setAttribute("data-index", String(c.boardIndex));
       if (typeof c.uid === "string" && c.uid) {
         b.dataset.board = c.uid;
         b.setAttribute("data-board", c.uid);
       }
+      addCrumbGlyph(b, c);
+      el("span", "pxd-crumb__label", b, c.title);
       el("span", "pxd-crumb__sep", crumbsEl, "›");
     });
+    if (switchBtn) crumbsEl.append(switchBtn);
   };
   renderCrumbs(crumbs);
   const toolGroup = el("div", "pxd-toolbar__group pxd-toolbar__tools", toolbar);
@@ -417,13 +639,19 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const addBtn = iconButton(group2, "pxd-toolbar__add", "plus", "Add", "Add cards from the graph", () => on.togglePanel?.());
   iconButton(group2, "pxd-toolbar__info", "info-sign", "Info", "Card info (I)", () => on.openInfo?.());
   const linksBtn = iconButton(group2, "pxd-toolbar__links", LINK_ICONS.all, LINK_LABELS.all, "Graph links (L)", () => (on.openLinksMenu ? on.openLinksMenu(linksBtn) : on.cycleLinks?.()));
+  linksBtn.setAttribute("aria-haspopup", "menu");
+  linksBtn.setAttribute("aria-expanded", "false");
   const groupView = el("div", "pxd-toolbar__group", toolbar);
   const tableBtn = iconButton(groupView, "pxd-toolbar__table", "th", "Table", "Table view", () => on.toggleTable?.());
   tableBtn.setAttribute("aria-pressed", "false");
   const kanbanBtn = iconButton(groupView, "pxd-toolbar__kanban", "layout-auto", "Kanban", "Kanban view", () => on.toggleKanban?.());
   kanbanBtn.setAttribute("aria-pressed", "false");
   const bgBtn = iconButton(groupView, "pxd-toolbar__bg", "style", "Background", "Background pattern and tone", () => (popover.isOpen() ? popover.close() : popover.open()));
+  bgBtn.setAttribute("aria-haspopup", "dialog");
+  bgBtn.setAttribute("aria-expanded", "false");
   const lensBtn = iconButton(groupView, "pxd-toolbar__lens", "tag", "Tags", "Tag lens: keep cards with one tag bright", () => on.toggleLens?.());
+  lensBtn.setAttribute("aria-haspopup", "dialog");
+  lensBtn.setAttribute("aria-expanded", "false");
   const focusBtn = iconButton(groupView, "pxd-toolbar__focus", "eye-open", "Focus", "Focus mode: fade everything but the selection", () => on.toggleFocus?.());
   iconButton(groupView, "pxd-toolbar__present", "presentation", "Present", "Present this board", () => on.present?.());
   const pictureBtn = iconButton(groupView, "pxd-toolbar__picture", "camera", "Picture", "Refresh the static picture", () => on.refreshPicture?.());
@@ -432,6 +660,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const r = moreBtn.getBoundingClientRect();
     on.openMore?.({ x: r.left, y: r.bottom, w: r.width, h: r.height });
   });
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
   const group3 = el("div", "pxd-toolbar__group pxd-toolbar__zoom", toolbar);
   iconButton(group3, "pxd-toolbar__zoom-out", "minus", "Zoom out", "Zoom out (Cmd −)", () => on.zoomOut?.());
   const zoomLabel = button(group3, "pxd-toolbar__zoom", "100%", "Zoom to 100% (Shift 0)", () => on.zoomReset?.());
@@ -454,6 +684,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     listen(logEl, "pointerdown", (event) => event.stopPropagation());
   };
   const badge = button(toolbar, "pxd-badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  if (version) badge.setAttribute("data-tip-extra", `v${version}`);
   const sync = el("span", "pxd-sync", toolbar);
   tip(sync, "sync", "idle");
   sync.setAttribute("aria-label", "Synced");
@@ -470,17 +701,29 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     i.setAttribute("aria-hidden", "true");
     return b;
   };
-  railBtn("pxd-rail__zoom-in", "plus", "zoom in", () => on.zoomIn?.());
-  railBtn("pxd-rail__zoom-out", "minus", "zoom out", () => on.zoomOut?.());
-  railBtn("pxd-rail__fit", "zoom-to-fit", "fit view", () => on.fit?.());
+  const railZoomIn = railBtn("pxd-rail__zoom-in", "plus", "zoom in", () => on.zoomIn?.());
+  const railZoomOut = railBtn("pxd-rail__zoom-out", "minus", "zoom out", () => on.zoomOut?.());
+  const railFit = railBtn("pxd-rail__fit", "zoom-to-fit", "fit view", () => on.fit?.());
   const railMinimap = railBtn("pxd-rail__minimap", "eye-open", "Toggle Minimap", () => on.toggleMinimap?.());
-  railBtn("pxd-rail__png", "media", "Save PNG", () => on.savePng?.());
-  railBtn("pxd-rail__outline", "list", "Open outline in sidebar", () => on.openOutline?.());
+  const railPng = railBtn("pxd-rail__png", "media", "Save PNG", () => on.savePng?.());
+  const railOutline = railBtn("pxd-rail__outline", "list", "Open outline in sidebar", () => on.openOutline?.());
   const railEdit = railBtn("pxd-rail__edit", "edit", "Edit Block", () => on.editBlock?.());
   const railFull = railBtn("pxd-rail__fullscreen", "maximize", "Maximize", () => on.toggleFullscreen?.());
   const railExtra = el("div", "pxd-rail__extra", railEl);
   const railZoom = button(railExtra, "pxd-rail__zoom", "100%", "Zoom to 100% (Shift 0)", () => on.zoomReset?.());
   const railBadge = button(railExtra, "pxd-badge pxd-rail__badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  if (version) railBadge.setAttribute("data-tip-extra", `v${version}`);
+  // Overflow priority on short boards: hide railExtra first, then move lower-priority buttons (edit -> outline -> png -> minimap) into More.
+  const railItems = [
+    { id: "zoom-in", btn: railZoomIn, icon: "plus", label: "Zoom in", fn: () => on.zoomIn?.(), overflow: false },
+    { id: "zoom-out", btn: railZoomOut, icon: "minus", label: "Zoom out", fn: () => on.zoomOut?.(), overflow: false },
+    { id: "fit", btn: railFit, icon: "zoom-to-fit", label: "Fit view", fn: () => on.fit?.(), overflow: false },
+    { id: "minimap", btn: railMinimap, icon: "eye-open", label: "Toggle Minimap", fn: () => on.toggleMinimap?.(), overflow: true, prio: 4 },
+    { id: "png", btn: railPng, icon: "media", label: "Save PNG", fn: () => on.savePng?.(), overflow: true, prio: 3 },
+    { id: "outline", btn: railOutline, icon: "list", label: "Open outline in sidebar", fn: () => on.openOutline?.(), overflow: true, prio: 2 },
+    { id: "edit", btn: railEdit, icon: "edit", label: "Edit Block", fn: () => on.editBlock?.(), overflow: true, prio: 1 },
+    { id: "fullscreen", btn: railFull, icon: "maximize", label: "Maximize", fn: () => on.toggleFullscreen?.(), overflow: false },
+  ];
   const palette = el("div", "pxd-palette pxd-dock pxd-chrome", root);
   const paletteBar = el("div", "pxd-palette__bar pxd-dock__bar", palette);
   const dockIndicator = el("span", "pxd-dock__indicator", paletteBar);
@@ -544,7 +787,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let indLast = "";
   const dockSig = () => {
     let sig = `${activeTool}|${palette.style.display}|${dockOptions.style.display}|${String(palette.className).replace("pxd-palette--tight", "")}|`;
-    for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense") sig += `${name},`;
+    for (const name of String(root.className || "").split(" ")) {
+      if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense" || name === "pxd-root--read" || name === "pxd-root--read-stack") sig += `${name},`;
+    }
     for (const [id, b] of paletteButtons) if (b.style.display === "none") sig += `-${id}`;
     return sig;
   };
@@ -561,8 +806,41 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockIndicator.style.setProperty("--pxd-ind-w", `${box.w}px`);
     dockIndicator.style.setProperty("--pxd-ind-h", `${box.h}px`);
   };
+  const positionOptionsFlyout = () => {
+    if (!dockOptions.classList.contains("pxd-dock__options--flyout") || dockOptions.style.display === "none") return;
+    const b = paletteButtons.get(activeTool);
+    if (!b || b.style.display === "none") return;
+    const rr = root.getBoundingClientRect?.();
+    const br = paletteBar.getBoundingClientRect?.();
+    if (!rr || !br || !(rr.width > 0 && rr.height > 0) || !(br.width > 0 && br.height > 0)) return;
+    const anchor = b.classList.contains("pxd-dock__btn--overflow") && dockMore ? dockMore : b;
+    let btnR = anchor.getBoundingClientRect?.();
+    if ((!btnR || !(btnR.width > 0 && btnR.height > 0)) && anchor !== dockMore && dockMore) {
+      btnR = dockMore.getBoundingClientRect?.();
+    }
+    if (!btnR || !(btnR.width > 0 && btnR.height > 0)) return;
+    const tb = toolbar.getBoundingClientRect?.();
+    const topBound = Math.max(rr.top || 0, tb?.height ? tb.bottom : (rr.top || 0));
+    const readEl = root.classList?.contains?.("pxd-root--read") ? root.querySelector?.(".pxd-read") : null;
+    const readEdge = readEl ? readerLimit(rr, readEl.getBoundingClientRect?.()) : null;
+    const rightBound = readEdge?.right != null ? (rr.left || 0) + readEdge.right : (rr.right || (rr.left || 0) + (rr.width || 0));
+    const bottomBound = readEdge?.bottom != null ? (rr.top || 0) + readEdge.bottom : (rr.bottom || (rr.top || 0) + (rr.height || 0));
+    const fw = px(dockOptions.offsetWidth) || 180;
+    const fh = px(dockOptions.offsetHeight) || 96;
+    const at = placeOptionsFlyout({
+      bar: br,
+      button: btnR,
+      flyout: { w: fw, h: fh },
+      bounds: { left: rr.left || 0, top: topBound, right: rightBound, bottom: bottomBound },
+      gap: 8,
+      margin: 8,
+    });
+    dockOptions.style.setProperty("--pxd-opt-x", `${at.relLeft}px`);
+    dockOptions.style.setProperty("--pxd-opt-y", `${at.relTop}px`);
+  };
   const layoutDock = ({ reuse = false } = {}) => {
     const sig = dockSig();
+    fitRail();
     if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
     if (!reuse) dockNatural.clear();
     fitDock();
@@ -575,62 +853,309 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockBoxLast = visible ? box : null;
     dockDirty = !visible;
     paintIndicator(box);
+    positionOptionsFlyout();
   };
   // One row inside the board. When the tools do not fit: labels, separators and tool options go first, then the
   // trailing tools move behind a "…" button that opens them as a menu (the active tool stays in the row).
   const DOCK_PAD = 14;
   const DOCK_GAP = 4;
-  const DOCK_VERT_RESERVE = 120;
+  const DOCK_VERT_RESERVE = 104;
+  const DOCK_STACK_RESERVE = 64;
   let dockMore = null;
+  let dockMoreOffs = [];
   let dockMenu = null;
+  let dockMenuOffs = [];
   let dockFitKey = "";
+  let railMore = null;
+  let railMoreOffs = [];
+  let railMenu = null;
+  let railMenuOffs = [];
+  let railFitKey = "";
+  let railExtraNaturalH = 0;
+  let railExtraNaturalBadge = null;
+  let clearDismissTail = null;
+  const swallowDismissTail = (dismissTarget = null) => {
+    clearDismissTail?.();
+    const tailOffs = [];
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      if (clearDismissTail === cleanup) clearDismissTail = null;
+      tailOffs.splice(0).forEach((off) => off());
+    };
+    const sameGesture = (target) => !dismissTarget || target === dismissTarget || Boolean(dismissTarget.contains?.(target) || target?.contains?.(dismissTarget));
+    const eat = (ev) => {
+      if (ev.type === "pointerdown") { cleanup(); return; }
+      if (!root.contains?.(ev.target)) { cleanup(); return; }
+      if (ev.type === "click" && !sameGesture(ev.target)) { cleanup(); return; }
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      ev.stopImmediatePropagation?.();
+      if (ev.type === "click") cleanup();
+    };
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) {
+      doc.addEventListener(type, eat, true);
+      tailOffs.push(() => doc.removeEventListener(type, eat, true));
+    }
+    const cancel = timers.later(cleanup, 400);
+    tailOffs.push(() => cancel?.());
+    clearDismissTail = cleanup;
+  };
   // WS3: natural (not overflowed, not tight) size of each tool and of the options strip, per orientation and look.
   // A refit with them known reads nothing after its writes: the board's size (one read) and the cached sizes decide.
   const dockNatural = new Map();
   let dockNaturalSig = "";
-  const closeDockMenu = () => {
+  const addLocal = (offs, node, type, fn, opts) => {
+    node.addEventListener(type, fn, opts);
+    offs.push(() => node.removeEventListener(type, fn, opts));
+  };
+  const localButton = (offs, parent, cls, label, title, onClick) => {
+    const b = el("button", `pxd-btn ${cls}`, parent, label || undefined);
+    b.type = "button";
+    tip(b, tipIdForClass(cls));
+    const name = String(label || "").trim() || title || "";
+    if (name) b.setAttribute("aria-label", name);
+    addLocal(offs, b, "click", (event) => { event.preventDefault(); event.stopPropagation(); onClick?.(event); });
+    addLocal(offs, b, "pointerdown", (event) => event.stopPropagation());
+    addLocal(offs, b, "dblclick", (event) => {
+      event.stopPropagation();
+      if (typeof b.__pxdLock !== "function") return;
+      event.preventDefault();
+      b.__pxdLock();
+    });
+    return b;
+  };
+  const localIconButton = (offs, parent, cls, icon, label, title, onClick) => {
+    const b = localButton(offs, parent, `pxd-iconbtn ${cls}`, "", title || label, onClick);
+    b.setAttribute("aria-label", label);
+    const i = el("span", `bp3-icon bp3-icon-${icon}`, b);
+    i.setAttribute("aria-hidden", "true");
+    return b;
+  };
+  const clearDockMore = () => {
+    dockMoreOffs.splice(0).forEach((off) => off());
+    dockMore?.remove();
+    dockMore = null;
+  };
+  const dockMenuOwnsEscape = (event) => {
+    if (!dockMenu) return false;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active !== doc.documentElement) {
+      return Boolean(root.contains?.(active) || dockMenu.contains?.(active));
+    }
+    return Boolean(root.contains?.(event.target) || dockMenu.contains?.(event.target));
+  };
+  const closeDockMenu = ({ restoreFocus = false } = {}) => {
+    const refocus = restoreFocus && dockMore && dockMore.isConnected !== false;
+    dockMenuOffs.splice(0).forEach((off) => off());
     dockMenu?.remove();
     dockMenu = null;
+    paletteBar.classList.remove("pxd-dock__bar--more-open");
+    if (dockOptions.hidden) {
+      dockOptions.hidden = false;
+      dockOptions.removeAttribute("aria-hidden");
+    }
     dockMore?.setAttribute("aria-expanded", "false");
+    if (refocus) {
+      try { dockMore.focus?.({ preventScroll: true }); } catch { dockMore.focus?.(); }
+    }
+  };
+  const clearRailMore = () => {
+    railMoreOffs.splice(0).forEach((off) => off());
+    railMore?.remove();
+    railMore = null;
+    railEl.classList.remove("pxd-rail--has-more");
+  };
+  const closeRailMenu = ({ restoreFocus = false } = {}) => {
+    const refocus = restoreFocus && railMore && railMore.isConnected !== false;
+    railMenuOffs.splice(0).forEach((off) => off());
+    railMenu?.remove();
+    railMenu = null;
+    railMore?.setAttribute("aria-expanded", "false");
+    if (refocus) {
+      try { railMore.focus?.({ preventScroll: true }); } catch { railMore.focus?.(); }
+    }
+  };
+  const railMenuOwnsEscape = (event) => {
+    if (!railMenu) return false;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active !== doc.documentElement) {
+      return Boolean(root.contains?.(active) || railMenu.contains?.(active));
+    }
+    return Boolean(root.contains?.(event.target) || railMenu.contains?.(event.target));
+  };
+  const handleRailMenuEscape = (event) => {
+    if (event.key !== "Escape" || !railMenuOwnsEscape(event)) return false;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    event.stopImmediatePropagation?.();
+    closeRailMenu({ restoreFocus: true });
+    return true;
+  };
+  const fitRail = () => {
+    if (railEl.style.display === "none") return;
+    const rootH = px(root.clientHeight) || Math.floor(px(root.getBoundingClientRect?.()?.height));
+    const avail = Math.max(0, Math.floor(rootH) - 16);
+    if (!(avail > 0)) return;
+    const activeItems = railItems.filter((it) => it.btn.style.display !== "none");
+    const showBadge = railBadge.style.display !== "none";
+    const pad = 10;
+    const gap = 2;
+    const measuredBtn = Math.max(px(railZoomIn.offsetHeight), px(railZoomIn.scrollHeight));
+    const btnH = Math.max(28, measuredBtn);
+    if (railExtraNaturalBadge !== showBadge) {
+      railExtraNaturalBadge = showBadge;
+      railExtraNaturalH = 0;
+    }
+    if (!railExtra.classList.contains("pxd-rail__extra--overflow")) {
+      const boxH = Math.max(px(railExtra.offsetHeight), px(railExtra.scrollHeight));
+      const kidsH = (px(railZoom.offsetHeight) || 26) + (showBadge ? gap + (px(railBadge.offsetHeight) || 26) : 0);
+      const measuredExtra = Math.max(boxH, kidsH);
+      if (measuredExtra > 0) railExtraNaturalH = measuredExtra;
+    }
+    const extraH = railExtraNaturalH || (showBadge ? 54 : 26);
+    const key = `${avail}|${activeItems.length}|${showBadge}|${btnH}|${extraH}`;
+    if (key === railFitKey) return;
+    railFitKey = key;
+    closeRailMenu();
+    const heightOf = (n) => (n > 0 ? n * btnH + (n - 1) * gap + pad : pad);
+    const fullBtnsH = heightOf(activeItems.length);
+    const hideExtra = fullBtnsH + gap + extraH > avail;
+    railExtra.classList.toggle("pxd-rail__extra--overflow", hideExtra);
+    const gone = [];
+    if (fullBtnsH > avail) {
+      const candidates = activeItems.filter((it) => it.overflow).sort((a, b) => a.prio - b.prio);
+      let visibleCount = activeItems.length;
+      for (const it of candidates) {
+        if (heightOf(visibleCount + (gone.length ? 1 : 0)) <= avail) break;
+        gone.push(it);
+        visibleCount -= 1;
+      }
+    }
+    const goneSet = new Set(gone);
+    for (const it of railItems) it.btn.classList.toggle("pxd-rail__btn--overflow", goneSet.has(it));
+    clearRailMore();
+    if (!gone.length) return;
+    railEl.classList.add("pxd-rail--has-more");
+    railMore = localIconButton(railMoreOffs, railEl, "pxd-rail__btn pxd-rail__more", "more", "More controls", "More controls", () => {
+      if (railMenu) { closeRailMenu(); return; }
+      railMenu = el("div", "pxd-rail__more-menu", railEl);
+      railMenu.setAttribute("role", "menu");
+      railMenu.tabIndex = -1;
+      for (const it of gone) {
+        const item = localButton(railMenuOffs, railMenu, "pxd-rail__more-item", "", it.label, () => { closeRailMenu(); it.fn(); });
+        item.setAttribute("aria-label", it.label);
+        item.setAttribute("role", "menuitem");
+        const ic = el("span", `bp3-icon bp3-icon-${it.icon}`, item);
+        ic.setAttribute("aria-hidden", "true");
+        el("span", "pxd-rail__more-label", item, it.label);
+      }
+      railMore.setAttribute("aria-expanded", "true");
+      on.chromeRebuilt?.();
+      try { railMenu.focus?.({ preventScroll: true }); } catch { railMenu.focus?.(); }
+      const onOut = (event) => {
+        if (!railMenu) return;
+        if (railMenu.contains(event.target) || railMore?.contains?.(event.target)) return;
+        if (root.contains?.(event.target)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          swallowDismissTail(event.target);
+        }
+        closeRailMenu();
+      };
+      addLocal(railMenuOffs, doc, "pointerdown", onOut, true);
+      const winTarget = doc.defaultView || doc;
+      addLocal(railMenuOffs, winTarget, "keydown", handleRailMenuEscape, true);
+    });
+    railMore.setAttribute("aria-haspopup", "menu");
+    railMore.setAttribute("aria-expanded", "false");
+  };
+  const handleDockMenuEscape = (event) => {
+    if (event.key !== "Escape" || !dockMenuOwnsEscape(event)) return false;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    event.stopImmediatePropagation?.();
+    closeDockMenu({ restoreFocus: true });
+    return true;
+  };
+  const positionDockMenu = (itemCount = 0) => {
+    if (!dockMenu) return;
+    const rr = root.getBoundingClientRect?.();
+    const br = paletteBar.getBoundingClientRect?.();
+    if (!rr || !br || !(rr.height > 0) || !(br.height > 0)) return;
+    const tb = toolbar.getBoundingClientRect?.();
+    const topEdge = Math.max(rr.top || 0, tb?.height ? tb.bottom : (rr.top || 0));
+    const readEl = root.classList?.contains?.("pxd-root--read-stack") ? root.querySelector?.(".pxd-read") : null;
+    const readEdge = readEl ? readerLimit(rr, readEl.getBoundingClientRect?.()) : null;
+    const rawBottom = readEdge?.bottom != null ? (rr.top || 0) + readEdge.bottom : (rr.bottom || (rr.top || 0) + (rr.height || 0));
+    const margin = 8;
+    const topBound = topEdge + margin;
+    const bottomBound = rawBottom - margin;
+    const vertical = root.classList.contains("pxd-root--dock-left") || root.classList.contains("pxd-root--dock-right");
+    if (vertical) {
+      const maxH = Math.max(32, Math.floor(bottomBound - topBound));
+      const rawH = px(dockMenu.offsetHeight) || px(dockMenu.scrollHeight) || (Math.max(1, itemCount) * 30 + 10);
+      const clampedH = Math.min(rawH, maxH);
+      const idealTop = (br.bottom || (br.top || 0) + (br.height || 0)) - clampedH;
+      const top = Math.round(Math.max(topBound, Math.min(idealTop, Math.max(topBound, bottomBound - clampedH))));
+      dockMenu.style.top = `${Math.round(top - (br.top || 0))}px`;
+      dockMenu.style.bottom = "auto";
+      dockMenu.style.maxHeight = `${maxH}px`;
+      dockMenu.style.overflowY = "auto";
+    } else {
+      const dockTop = root.classList.contains("pxd-root--dock-top");
+      const avail = dockTop
+        ? bottomBound - ((br.bottom || (br.top || 0) + (br.height || 0)) + 6)
+        : (br.top || 0) - 6 - topBound;
+      const maxH = Math.max(32, Math.floor(avail));
+      dockMenu.style.maxHeight = `${maxH}px`;
+      dockMenu.style.overflowY = "auto";
+    }
   };
   const fitDock = () => {
     // A left/right dock is a column: tools stack, so measure heights against the board height.
     const vertical = root.classList.contains("pxd-root--dock-left") || root.classList.contains("pxd-root--dock-right");
+    const flyout = dockOptions.classList.contains("pxd-dock__options--flyout");
+    const read = root.classList.contains("pxd-root--read");
+    const readStack = vertical && root.classList.contains("pxd-root--read-stack");
     const avail = vertical
-      ? Math.max(0, px(root.clientHeight) - DOCK_VERT_RESERVE)
+      ? Math.max(0, readStack ? Math.floor(px(root.clientHeight) * 0.54) - DOCK_STACK_RESERVE : px(root.clientHeight) - DOCK_VERT_RESERVE)
       : px(palette.clientWidth) || px(palette.offsetWidth);
     if (!(avail > 0) || palette.style.display === "none") return;
     const tools = [...paletteButtons].filter(([, b]) => b.style.display !== "none");
     const labels = root.classList.contains("pxd-root--dock-labels");
     const dense = root.classList.contains("pxd-root--dense");
-    const key = `${vertical}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
+    const key = `${vertical}|${flyout}|${read}|${readStack}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
     if (key === dockFitKey) return;
     dockFitKey = key;
     closeDockMenu();
-    let look = `${vertical}|${labels}|${dense}`;
+    let look = `${vertical}|${labels}|${dense}|${read}`;
     for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock-")) look += `|${name}`;
     if (look !== dockNaturalSig) { dockNatural.clear(); dockNaturalSig = look; }
     const optKey = `opt:${activeTool}|${dockOptions.style.display}`;
     let btnW = tools.map(([id]) => dockNatural.get(id));
-    let optW = dockNatural.get(optKey);
+    let optW = flyout ? 0 : dockNatural.get(optKey);
     const size = (node) => px(vertical ? node.offsetHeight : node.offsetWidth);
     if (!(btnW.every((n) => n > 0) && optW !== undefined)) {
       // Unknown sizes: back to the natural row, then measure (one layout, after these writes).
       palette.classList.remove("pxd-palette--tight");
       for (const [, b] of paletteButtons) b.classList.remove("pxd-dock__btn--overflow");
-      dockMore?.remove();
-      dockMore = null;
+      clearDockMore();
       btnW = tools.map(([id, b]) => {
         const n = size(b);
         if (n > 0) dockNatural.set(id, n);
         return n || 36;
       });
-      optW = size(dockOptions);
+      optW = flyout ? 0 : size(dockOptions);
       if (btnW.length && tools.every(([id]) => dockNatural.has(id))) dockNatural.set(optKey, optW);
     }
     const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
-    const full = natural + (optW ? optW + DOCK_GAP : 0)
-      + paletteBar.querySelectorAll(".pxd-dock__sep").length * (1 + DOCK_GAP);
+    const sepCount = [...paletteBar.querySelectorAll(".pxd-dock__sep")]
+      .filter((s) => !(dockOptions.contains(s) && (flyout || dockOptions.style.display === "none")))
+      .length;
+    const full = natural + (optW ? optW + DOCK_GAP : 0) + sepCount * (1 + DOCK_GAP);
     const tight = tools.length > 0 && full > avail;
     const keepAt = tools.findIndex(([id]) => id === activeTool);
     const hidden = tight ? dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt }) : [];
@@ -639,20 +1164,51 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     // Writes only from here.
     palette.classList.toggle("pxd-palette--tight", tight);
     for (const [id, b] of paletteButtons) b.classList.toggle("pxd-dock__btn--overflow", goneIds.has(id));
-    dockMore?.remove();
-    dockMore = null;
+    clearDockMore();
     if (!gone.length) return;
-    dockMore = iconButton(paletteBar, "pxd-palette__btn pxd-dock__btn pxd-dock__more", "more", "More tools", "More tools", () => {
+    dockMore = localIconButton(dockMoreOffs, paletteBar, "pxd-palette__btn pxd-dock__btn pxd-dock__more", "more", "More tools", "More tools", () => {
       if (dockMenu) { closeDockMenu(); return; }
       dockMenu = el("div", "pxd-dock__more-menu", paletteBar);
       dockMenu.setAttribute("role", "menu");
+      dockMenu.tabIndex = -1;
       for (const [id, b] of gone) {
-        const label = b.getAttribute("aria-label") || id;
-        const item = button(dockMenu, "pxd-dock__more-item", label, label, () => { closeDockMenu(); on.setTool?.(id, false); });
+        const meta = PALETTE_META.get(id);
+        const label = meta?.label || b.getAttribute("aria-label") || id;
+        const item = localButton(dockMenuOffs, dockMenu, "pxd-dock__more-item", "", label, () => { closeDockMenu(); on.setTool?.(id, false); });
+        item.setAttribute("aria-label", label);
         item.setAttribute("role", "menuitem");
         item.setAttribute("data-tool", id);
+        item.__pxdLock = () => { closeDockMenu(); on.setTool?.(id, true); };
+        if (meta?.icon) {
+          const ic = el("span", `bp3-icon bp3-icon-${meta.icon}`, item);
+          ic.setAttribute("aria-hidden", "true");
+        }
+        el("span", "pxd-dock__more-label", item, label);
+        if (meta?.key) el("kbd", "pxd-dock__more-key", item, meta.key);
       }
+      paletteBar.classList.add("pxd-dock__bar--more-open");
+      if (dockOptions.classList.contains("pxd-dock__options--flyout")) {
+        dockOptions.hidden = true;
+        dockOptions.setAttribute("aria-hidden", "true");
+      }
+      positionDockMenu(gone.length);
       dockMore.setAttribute("aria-expanded", "true");
+      on.chromeRebuilt?.();
+      try { dockMenu.focus?.({ preventScroll: true }); } catch { dockMenu.focus?.(); }
+      const onOut = (event) => {
+        if (!dockMenu) return;
+        if (dockMenu.contains(event.target) || dockMore?.contains?.(event.target)) return;
+        if (root.contains?.(event.target)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          swallowDismissTail(event.target);
+        }
+        closeDockMenu();
+      };
+      addLocal(dockMenuOffs, doc, "pointerdown", onOut, true);
+      const winTarget = doc.defaultView || doc;
+      addLocal(dockMenuOffs, winTarget, "keydown", handleDockMenuEscape, true);
     });
     dockMore.setAttribute("aria-haspopup", "menu");
     dockMore.setAttribute("aria-expanded", "false");
@@ -675,6 +1231,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         ro.observe(root);
         ro.observe(palette);
         ro.observe(paletteBar);
+        ro.observe(railEl);
         listeners.push(() => ro.disconnect());
       } catch { /* no observer: every scheduled pass measures */ }
     }
@@ -692,10 +1249,20 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const applyDockOptions = () => {
     paintPending();
+    const flyout = root.classList.contains("pxd-root--docked") && root.classList.contains("pxd-root--dock-left");
+    dockOptions.classList.toggle("pxd-dock__options--flyout", flyout);
     const sets = optionSets.get(activeTool) || [];
     const show = sets.length > 0 && setting("dock-options") !== false;
     dockOptions.style.display = show ? "" : "none";
     for (const node of new Set([colorOpts, lookOpts, shapeOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
+    if (!show || !flyout) {
+      dockOptions.style.removeProperty?.("--pxd-opt-x");
+      dockOptions.style.removeProperty?.("--pxd-opt-y");
+      if (dockOptions.hidden) {
+        dockOptions.hidden = false;
+        dockOptions.removeAttribute("aria-hidden");
+      }
+    }
   };
 
   // Board bar visibility for the dock-only layout: near the top edge, or focus inside, or a popover/menu from it is open.
@@ -704,12 +1271,24 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let barFocus = false;
   let revealOff = null;
   const barHeld = () => {
-    if (popover.isOpen() || crumbMenu) return true;
+    if (popover.isOpen() || crumbMenu || switcherOpen) return true;
     return Boolean(root.querySelector?.(".pxd-menu"));
   };
   const paintBar = () => {
     const dockOnly = root.classList.contains("pxd-root--layout-dock-only");
     toolbar.classList.toggle("pxd-toolbar--hidden", dockOnly && !(barNear || barFocus || barHeld()));
+  };
+  const setSwitcherOpen = (open) => {
+    const next = Boolean(open);
+    if (next) closeCrumbPreview();
+    if (switcherOpen === next) return;
+    switcherOpen = next;
+    if (switchBtn) {
+      switchBtn.classList.toggle("pxd-crumb__switch--open", next);
+      switchBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+    if (next) on.chromeRebuilt?.();
+    paintBar();
   };
   const onRootMove = (event) => {
     const r = root.getBoundingClientRect();
@@ -758,7 +1337,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     toolGroup.style.display = docked ? "none" : "";
     const dockSetting = setting("dock-position");
     const own = DOCK_POSITIONS.includes(boardDock) ? boardDock : null;
-    const side = own ?? (DOCK_POSITIONS.includes(dockSetting) ? dockSetting : "bottom");
+    const side = own ?? (DOCK_POSITIONS.includes(dockSetting) ? dockSetting : "left");
     for (const name of DOCK_POSITIONS) root.classList.toggle(`pxd-root--dock-${name}`, docked && name === side);
     const styleSetting = setting("dock-style");
     const shape = DOCK_STYLES.includes(styleSetting) ? styleSetting : "pill";
@@ -777,18 +1356,25 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     setCrumbs: renderCrumbs,
     renameCrumb: () => beginCrumbRename(),
     isRenamingCrumb: () => Boolean(renaming),
+    setSwitcherOpen,
+    switchButton: switchBtn,
     setTool(tool, locked) {
+      const isLocked = Boolean(locked);
       for (const [id, b] of toolButtons) {
         b.classList.toggle("pxd-tool--active", id === tool);
-        b.classList.toggle("pxd-tool--locked", id === tool && Boolean(locked));
+        b.classList.toggle("pxd-tool--locked", id === tool && isLocked);
+        if (id === tool && isLocked) b.setAttribute("data-tip-state", "locked");
+        else b.removeAttribute("data-tip-state");
       }
       activeTool = tool;
-      activeLocked = Boolean(locked);
+      activeLocked = isLocked;
       for (const [id, b] of paletteButtons) {
         b.classList.toggle("pxd-palette__btn--on", id === tool);
         b.classList.toggle("pxd-dock__btn--on", id === tool);
-        b.classList.toggle("pxd-tool--locked", id === tool && Boolean(locked));
-        b.classList.toggle("pxd-dock__btn--locked", id === tool && Boolean(locked));
+        b.classList.toggle("pxd-tool--locked", id === tool && isLocked);
+        b.classList.toggle("pxd-dock__btn--locked", id === tool && isLocked);
+        if (id === tool && isLocked) b.setAttribute("data-tip-state", "locked");
+        else b.removeAttribute("data-tip-state");
       }
       applyDockOptions();
       scheduleDock();
@@ -799,6 +1385,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     layoutDock,
     scheduleDock,
+    isMoreOpen: () => Boolean(dockMenu || railMenu),
+    closeMore: () => { closeDockMenu(); closeRailMenu(); },
+    closeMoreOnEscape: (event) => handleDockMenuEscape(event) || handleRailMenuEscape(event),
     setBoardDock(value) {
       const next = DOCK_POSITIONS.includes(value) ? value : null;
       if (next === boardDock) return;
@@ -851,6 +1440,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       railFull.setAttribute("aria-label", title);
       const icon = railFull.querySelector(".bp3-icon");
       if (icon) icon.className = `bp3-icon bp3-icon-${on ? "minimize" : "maximize"}`;
+      scheduleDock();
     },
     applyControls,
     // Called on every panel open/close: a floating context bar re-clears the panel now, not at the next pan.
@@ -876,6 +1466,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     setBackground(state) { popover.setState(state); },
     bgButton: bgBtn,
+    moreButton: moreBtn,
+    linksButton: linksBtn,
   };
 
   // ---------------------------------------------------------------- background popover
@@ -910,6 +1502,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       popEl.style.display = "";
       placeNearAnchor(popEl, bgBtn.getBoundingClientRect(), root, { gap: POPOVER_GAP, skip: bgBtn.closest?.(".pxd-toolbar, .pxd-dock") || null });
       bgBtn.classList.add("pxd-btn--active");
+      bgBtn.setAttribute("aria-expanded", "true");
+      on.chromeRebuilt?.();
       const onDown = (event) => {
         if (popEl.contains(event.target) || bgBtn.contains(event.target)) return;
         popover.close();
@@ -928,6 +1522,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       bgOffs.splice(0).forEach((off) => off());
       popEl.style.display = "none";
       bgBtn.classList.remove("pxd-btn--active");
+      bgBtn.setAttribute("aria-expanded", "false");
     },
     setState({ pattern, tone, override } = {}) {
       bgState = { pattern: pattern ?? null, tone: tone ?? null, override: Boolean(override) };
@@ -992,6 +1587,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   // One popover at a time, placed like the color picker: clear of the dock, board bar, rail and panels.
   const openEdgePop = (btn, fill) => {
     const wasOpen = btn.getAttribute("aria-expanded") === "true";
+    closeCrumbPreview();
+    closeDockMenu();
     closeEdgePops();
     if (wasOpen) return;
     const pop = el("div", "pxd-ctx__pop", ctx);
@@ -1001,12 +1598,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     placeNearAnchor(pop, btn.getBoundingClientRect(), root, { gap: 4, origin: ctx });
     const onDown = (event) => {
       if (pop.contains(event.target) || btn.contains(event.target)) return;
+      closeCrumbPreview();
+      closeDockMenu();
       closeEdgePops();
     };
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault?.();
       event.stopPropagation?.();
+      closeCrumbPreview();
+      closeDockMenu();
       closeEdgePops();
     };
     doc.addEventListener("pointerdown", onDown, true);
@@ -1018,6 +1619,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const buildCtx = (kind, model) => {
+    closeCrumbPreview();
+    closeDockMenu();
     closeEdgePops();
     ctx.replaceChildren();
     on.chromeRebuilt?.();
@@ -1336,9 +1939,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const W = rootRect.width || 0;
     const Hroot = rootRect.height || 0;
     const gap = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_PORT_CLEAR;
+    const gapBelow = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_BOTTOM_PORT_CLEAR;
     // The bar never covers the toolbar (two rows tall) or an open side panel: it flips below / stays left of them.
     const tb = toolbar.getBoundingClientRect();
-    const propsEl = root.querySelector?.(".pxd-props");
+    const rawProps = root.querySelector?.(".pxd-props");
+    const propsEl = rawProps && !rawProps.classList?.contains?.("pxd-props--embedded") ? rawProps : null;
     const propsBox = propsEl ? propsEl.getBoundingClientRect() : null;
     const propsRight = propsBox?.width ? propsBox.right - (rootRect.left || 0) : 0;
     const propsBot = propsBox?.height ? propsBox.bottom - (rootRect.top || 0) : 0;
@@ -1369,7 +1974,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const barH = ctx.offsetHeight || 36;
     const rightLimit = stops.length ? room : Math.max(barW + CTX_MARGIN, W - railClear);
     let top = a.rect.y - gap - barH;
-    if (top < topLimit) top = a.rect.y + a.rect.h + gap; // flip below near the top edge
+    if (top < topLimit) top = a.rect.y + a.rect.h + gapBelow; // flip below near the top edge
     if (top + barH > H - CTX_MARGIN && a.rect.y - gap - barH >= topLimit) top = a.rect.y - gap - barH;
     // Never below the board area's bottom edge (a stacked reader starts there).
     if (top + barH > H - CTX_MARGIN) top = H - CTX_MARGIN - barH;
@@ -1382,22 +1987,23 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (below + barH <= H - CTX_MARGIN) top = Math.max(top, below);
       else left = Math.max(left, propsRight + CTX_MARGIN);
     }
-    // The tool dock is never covered: above the card, or clear above the dock.
+    // The tool dock is never covered: above the card or dock when horizontal; stepped right via avoidObstacles when on the left.
     const dockEl = palette.style.display !== "none" ? palette : null;
+    const dockLeft = root.classList?.contains?.("pxd-root--dock-left");
     const db = dockEl ? (paletteBar.getBoundingClientRect?.() || null) : null;
-    if (db?.width && db?.height) {
+    if (db?.width && db?.height && !dockLeft) {
       const dock = { left: db.left - (rootRect.left || 0), top: db.top - (rootRect.top || 0), right: db.right - (rootRect.left || 0), bottom: db.bottom - (rootRect.top || 0) };
       const placed = avoidDock({ left, top, w: barW, h: barH }, { card: a.rect, dock, gap, topLimit, margin: CTX_MARGIN });
       top = placed.top;
     }
-    // The minimap and the zoom rail are obstacles too: the bar steps aside instead of landing on them.
+    // The minimap, zoom rail, tool bar and any open options flyout are obstacles too: the bar steps aside instead of landing on them.
     const asRoot = (node) => {
       if (!node || node.style?.display === "none") return null;
       const b = node.getBoundingClientRect?.();
       if (!b?.width || !b?.height) return null;
       return { left: b.left - (rootRect.left || 0), top: b.top - (rootRect.top || 0), right: b.right - (rootRect.left || 0), bottom: b.bottom - (rootRect.top || 0) };
     };
-    const blocks = [asRoot(minimap), asRoot(railEl), dockEl ? asRoot(paletteBar) : null].filter(Boolean);
+    const blocks = [asRoot(minimap), asRoot(railEl), dockEl ? asRoot(paletteBar) : null, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
     if (a.kind !== "edge" && blocks.length) {
       const placed = avoidObstacles({ left, top, w: barW, h: barH }, blocks, { topLimit, margin: CTX_MARGIN, bounds: { right: rightLimit, bottom: H } });
       left = placed.left;
@@ -1419,7 +2025,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (propsBox?.height) hard.push({ left: propsBox.left - (rootRect.left || 0), top: propsBox.top - (rootRect.top || 0), right: propsRight, bottom: propsBot });
       const placed = placeBarClear(
         { w: barW, h: barH },
-        { anchor: a.rect, soft, hard, gap, margin: CTX_MARGIN, bounds: { left: CTX_MARGIN, top: topLimit, right: rightLimit - CTX_MARGIN, bottom: H - CTX_MARGIN } },
+        {
+          anchor: a.rect,
+          soft,
+          hard,
+          gap,
+          gapBelow,
+          margin: CTX_MARGIN,
+          reach: a.kind === "edge" ? Infinity : 120,
+          bounds: { left: CTX_MARGIN, top: topLimit, right: rightLimit - CTX_MARGIN, bottom: H - CTX_MARGIN },
+        },
       );
       left = placed.left;
       top = placed.top;
@@ -1588,11 +2203,22 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const dispose = () => {
+    if (switcherOpen) {
+      switcherOpen = false;
+      on.closeSwitchBoard?.(switchBtn);
+    }
     if (renaming) {
       doc.defaultView?.removeEventListener?.("keydown", renaming.onKey, true);
       renaming.offBlur();
       renaming = null;
     }
+    closeCrumbPreview();
+    setPreviewHoverBound(false);
+    clearDismissTail?.();
+    closeDockMenu();
+    clearDockMore();
+    closeRailMenu();
+    clearRailMore();
     closeEdgePops();
     toastTimer?.();
     mmFrame?.();

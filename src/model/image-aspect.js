@@ -98,8 +98,16 @@ export function resizeImageRect(r0, part, wdx, wdy, aspect, {
   // Keep both edges above their minimums without jumping larger than r0 on extreme banners/strips.
   const floorW = Math.min(Math.max(minW, Math.round(minInnerH * ratio + chromeX)), Math.max(minW, r0.w));
   const floorH = Math.min(Math.max(minH, Math.round(minInnerW / ratio + chromeY)), Math.max(minH, r0.h));
-  const driveByWidth = part === "right"
-    || (part === "corner" && Math.abs(wdx / Math.max(1, r0.w)) >= Math.abs(wdy / Math.max(1, r0.h)));
+  let driveByWidth = part === "right";
+  if (part === "corner") {
+    // Fit the picture aspect inside the pointer box from drag start so the grip never leaps past the pointer
+    // when the card's starting ratio differs from the image's ratio.
+    const ptrW = Math.max(floorW, r0.w + wdx);
+    const ptrH = Math.max(floorH, r0.h + wdy);
+    const innerW = Math.max(minInnerW, ptrW - chromeX);
+    const innerH = Math.max(minInnerH, ptrH - chromeY);
+    driveByWidth = innerW / innerH <= ratio;
+  }
   if (driveByWidth) {
     const w = Math.max(floorW, Math.round(r0.w + wdx));
     const h = Math.max(minH, Math.round((w - chromeX) / ratio + chromeY));

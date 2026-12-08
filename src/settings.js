@@ -505,6 +505,7 @@ const INTEGRATION_SWITCH_IDS = new Set([
 ]);
 
 const integrationText = new Map();
+const integrationListeners = new Map(); // statusId -> Set<(text) => void>
 const liveSwitches = new Map();
 
 function integrationHost(win) {
@@ -538,29 +539,48 @@ function reactOf() {
 
 function integrationStatusComponent(statusId) {
   return function IntegrationStatus() {
-    const text = integrationText.get(statusId) || "";
+    const current = integrationText.get(statusId) || "";
     const React = reactOf();
-    if (!React) return text;
+    if (!React) return current;
+    let text = current;
+    if (typeof React.useState === "function" && typeof React.useEffect === "function") {
+      const [shown, setShown] = React.useState(() => integrationText.get(statusId) || "");
+      React.useEffect(() => {
+        let listeners = integrationListeners.get(statusId);
+        if (!listeners) {
+          listeners = new Set();
+          integrationListeners.set(statusId, listeners);
+        }
+        const onUpdate = (next) => setShown(next);
+        listeners.add(onUpdate);
+        setShown(integrationText.get(statusId) || "");
+        return () => {
+          listeners.delete(onUpdate);
+          if (listeners.size === 0) integrationListeners.delete(statusId);
+        };
+      }, []);
+      text = shown;
+    }
     try { return React.createElement("span", { className: "pxd-integration-status" }, text); }
     catch { return text; }
   };
 }
 
-function statusSettingRow(statusId, label) {
+function statusSettingRow(statusId, label, description) {
   return {
     id: statusId,
     name: label,
-    description: integrationText.get(statusId) || `${label}: not installed`,
+    description,
     action: { type: "reactComponent", component: integrationStatusComponent(statusId) },
   };
 }
 
 function paintIntegrationRows() {
-  const list = panelRef?.settings;
-  if (!list) return;
-  for (const entry of list) {
-    if (!integrationText.has(entry.id)) continue;
-    entry.description = integrationText.get(entry.id);
+  for (const [statusId, listeners] of integrationListeners) {
+    const text = integrationText.get(statusId) || "";
+    for (const fn of [...listeners]) {
+      try { fn(text); } catch { /* unmounted */ }
+    }
   }
 }
 
@@ -625,11 +645,11 @@ export function refreshIntegrations(win, opts) {
 }
 
 const SETTING_ROWS = {
-  [STATUS_IDS.betterTasks]: () => statusSettingRow(STATUS_IDS.betterTasks, "Better Tasks"),
-  [STATUS_IDS.taskStatusTags]: () => statusSettingRow(STATUS_IDS.taskStatusTags, "Task Status Tags"),
-  [STATUS_IDS.roamPlexus]: () => statusSettingRow(STATUS_IDS.roamPlexus, "Roam Plexus"),
-  [STATUS_IDS.compass]: () => statusSettingRow(STATUS_IDS.compass, "Compass"),
-  [STATUS_IDS.highlighter]: () => statusSettingRow(STATUS_IDS.highlighter, "Colour highlighter"),
+  [STATUS_IDS.betterTasks]: () => statusSettingRow(STATUS_IDS.betterTasks, "Better Tasks", "Due dates, projects, and repeating task completion."),
+  [STATUS_IDS.taskStatusTags]: () => statusSettingRow(STATUS_IDS.taskStatusTags, "Task Status Tags", "Custom task status pills on board cards."),
+  [STATUS_IDS.roamPlexus]: () => statusSettingRow(STATUS_IDS.roamPlexus, "Roam Plexus", "Shared drawings and regions with Roam Plexus."),
+  [STATUS_IDS.compass]: () => statusSettingRow(STATUS_IDS.compass, "Compass", "Graph links and context shared with Compass."),
+  [STATUS_IDS.highlighter]: () => statusSettingRow(STATUS_IDS.highlighter, "Colour highlighter", "Text highlight colour tags on cards."),
   [SETTING_IDS.enabled]: () => switchRow(SETTING_IDS.enabled, "Enabled", "Turn the diagram overlay on or off."),
   [SETTING_IDS.autoEnhance]: () => switchRow(SETTING_IDS.autoEnhance, "Every diagram is a Plexus board", "On (the default): every {{[[diagram]]}} opens as a Plexus board. Nothing is saved until you change the board; a diagram with Roam shapes keeps Roam's view with an Open as Plexus board button. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus."),
   [SETTING_IDS.atlasTab]: () => switchRow(SETTING_IDS.atlasTab, "Plexus Diagrams in the left sidebar", "Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; the command Plexus: All diagrams does too."),

@@ -144,7 +144,7 @@ function makeEnv({ matchAt = 5 } = {}) {
   const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)) };
   const lifecycle = createLifecycle();
   const panel = createSettingsPanel(extensionAPI);
-  const rowText = (id) => panel.settings.find((r) => r.id === id)?.description || "";
+  const rowText = (id) => panel.settings.find((r) => r.id === id)?.action?.component?.() || "";
 
   return {
     win,

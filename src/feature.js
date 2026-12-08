@@ -111,10 +111,10 @@ function pullVia(host, pattern, entity) {
   if (typeof host?.pull === "function") return host.pull(pattern, entity);
   return host?.api?.data?.pull?.(pattern, entity) ?? null;
 }
-import { bindErrorStats, bindSpeedFlagSource, clearErrorStats, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS } from "./settings.js";
+import { bindErrorStats, bindSpeedFlagSource, bindStyleMarkerRescan, clearErrorStats, clearStyleMarker, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS, styleSheetCount } from "./settings.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./view/pdf-reader-dark.js";
 import { sampleRoam } from "./view/theme-follow.js";
-import { highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
+import { highlighter, highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
@@ -5439,26 +5439,74 @@ export async function installPlexusDiagram({
   // PXD-20 (speed flag lateDetect). The full detection reads every stylesheet's rules; it waits for the first quiet
   // idle slice instead of running before the board paints. The panel rows show the cheap detection until then.
   let detectJob = null;
+  let cancelDetect = null;
+  const stopDetect = () => {
+    if (!cancelDetect) return;
+    const cancel = cancelDetect;
+    cancelDetect = null;
+    try { cancel(); } catch { /* gone */ }
+  };
+  const startDetect = () => {
+    if (stopped || speedFlags().lateDetect === false) return;
+    const sheets = styleSheetCount(win);
+    if (cancelDetect && detectJob && (!detectJob.sheetCount() || detectJob.sheetCount() === sheets)) return;
+    stopDetect();
+    const job = highlighterJob(win, { sheetsPerStep: 1 });
+    detectJob = job;
+    cancelDetect = sharedBgBudget().run(() => {
+      if (stopped || detectJob !== job) return true;
+      if (!job.step()) return false;
+      cancelDetect = null;
+      if (job.scanned()) {
+        const count = job.sheetCount();
+        if (count !== styleSheetCount(win)) {
+          clearStyleMarker(win);
+          bindStyleMarkerRescan(win, startDetect);
+          try { refreshIntegrations(win, { styles: false }); } catch { /* settings panel may be absent */ }
+          startDetect();
+          return true;
+        }
+        try { refreshIntegrations(win, { styleMarker: job.result(), styleSheets: count, styleScanned: true }); } catch { /* settings panel may be absent */ }
+      } else {
+        // Quick path (0 sheets scanned): refresh live without pinning styleMarker=true.
+        try { refreshIntegrations(win, { styles: false }); } catch { /* settings panel may be absent */ }
+      }
+      return true;
+    }, { timeout: 5000, label: "detect", partMs: 4 });
+  };
   if (speedFlags().lateDetect === false) {
     try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }
   } else {
     // WS5: the stylesheet read in parts of one sheet (bg:detect was one 118-147 ms task), then the rows paint once.
-    detectJob = highlighterJob(win, { sheetsPerStep: 1 });
-    const cancelDetect = sharedBgBudget().run(() => {
-      if (stopped) return true;
-      if (!detectJob.step()) return false;
-      try { refreshIntegrations(win, { styleMarker: detectJob.result() }); } catch { /* settings panel may be absent */ }
-      return true;
-    }, { timeout: 5000, label: "detect", partMs: 4 });
-    lifecycle.add(cancelDetect);
+    bindStyleMarkerRescan(win, startDetect);
+    startDetect();
   }
+  lifecycle.add(() => {
+    stopDetect();
+    detectJob = null;
+    clearStyleMarker(win);
+  });
   if (typeof win.addEventListener === "function") {
     for (const name of INTEGRATION_EVENTS) {
       lifecycle.event(win, name, () => {
-        // E3-B: reuse the background check's result if finished, else let detectJob finish without a second full scan.
-        const marker = detectJob?.result?.();
-        const opts = detectJob ? (typeof marker === "boolean" ? { styleMarker: marker } : { styles: false }) : undefined;
-        try { refreshIntegrations(win, opts); } catch { /* panel */ }
+        if (speedFlags().lateDetect === false) {
+          try { refreshIntegrations(win); } catch { /* panel */ }
+          return;
+        }
+        const sheets = styleSheetCount(win);
+        const job = detectJob;
+        if (job && job.scanned() && job.sheetCount() === sheets) {
+          try { refreshIntegrations(win, { styleMarker: job.result(), styleSheets: sheets, styleScanned: true }); } catch { /* panel */ }
+          return;
+        }
+        // E3-B2: never run a synchronous full stylesheet scan on an event; drop stale cache and run sliced check.
+        const running = Boolean(cancelDetect && job && (!job.sheetCount() || job.sheetCount() === sheets));
+        if (!running) {
+          clearStyleMarker(win);
+          bindStyleMarkerRescan(win, startDetect);
+          if (highlighter(win, { styles: false }).state !== "detected" || (job?.sheetCount() && job.sheetCount() !== sheets)) startDetect();
+        }
+        try { refreshIntegrations(win, { styles: false }); } catch { /* panel */ }
       });
     }
     // TSK-3. One set of window listeners for Task Status Tags, not one per board (FAST-1 listener budget).

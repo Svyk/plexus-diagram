@@ -203,6 +203,21 @@ export function highlighter(win, { styles = true, styleMarker } = {}) {
   return row("highlighter", "Colour highlighter", FOUND, plainVersion(global?.version));
 }
 
+function styleSheetCount(win) {
+  const doc = win?.document;
+  if (!doc) return "0:0";
+  let sheets = 0;
+  let styles = 0;
+  try { sheets = Number(doc.styleSheets?.length) || 0; } catch { sheets = 0; }
+  try { styles = typeof doc.querySelectorAll === "function" ? (Number(doc.querySelectorAll("style")?.length) || 0) : 0; } catch { styles = 0; }
+  return `${sheets}:${styles}`;
+}
+
+function highlighterQuick(win) {
+  const doc = win?.document;
+  try { return Boolean(highlighterGlobal(win)) || highlighterVars(win) || highlighterId(doc); } catch { return false; }
+}
+
 // WS5: the stylesheet part of highlighter() as a background job (bg:detect was one 118-147 ms task). step() checks
 // the cheap signals and the <style> text first, then `sheetsPerStep` sheets per call; true when finished. result()
 // is the styleMarker to pass to highlighter() / integrations().
@@ -210,14 +225,16 @@ export function highlighterJob(win, { sheetsPerStep = 1 } = {}) {
   const doc = win?.document;
   let quick = null;
   let scan = null;
+  let scannedSheets = null;
   let marker = false;
   let done = false;
   return {
     step() {
       if (done) return true;
       if (quick === null) {
-        try { quick = Boolean(highlighterGlobal(win)) || highlighterVars(win) || highlighterId(doc); } catch { quick = false; }
+        quick = highlighterQuick(win);
         if (quick || !doc) { marker = false; done = true; return true; }
+        scannedSheets = styleSheetCount(win);
         scan = styleScan(doc, { sheetsPerStep: Math.max(1, Math.floor(Number(sheetsPerStep)) || 1) });
       }
       let finished = true;
@@ -229,6 +246,10 @@ export function highlighterJob(win, { sheetsPerStep = 1 } = {}) {
     },
     // The stylesheet marker; a global, the body vars or the extension's element already detect it without it.
     result: () => (done ? (quick ? true : marker) : null),
+    // True only when a real stylesheet scan completed (false on the quick path that scanned 0 sheets).
+    scanned: () => Boolean(done && scan !== null),
+    // Stylesheet count snapshot taken when the real stylesheet scan began.
+    sheetCount: () => scannedSheets,
   };
 }
 

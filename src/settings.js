@@ -564,18 +564,60 @@ function paintIntegrationRows() {
   }
 }
 
-const knownStyleMarker = new WeakMap();
+export function styleSheetCount(win) {
+  const doc = win?.document;
+  if (!doc) return "0:0";
+  let sheets = 0;
+  let styles = 0;
+  try { sheets = Number(doc.styleSheets?.length) || 0; } catch { sheets = 0; }
+  try { styles = typeof doc.querySelectorAll === "function" ? (Number(doc.querySelectorAll("style")?.length) || 0) : 0; } catch { styles = 0; }
+  return `${sheets}:${styles}`;
+}
+
+const knownStyleMarker = new WeakMap(); // host -> { marker: boolean, sheets: string }
+const styleRescanHook = new WeakMap(); // host -> () => void
+
+export function bindStyleMarkerRescan(win, fn) {
+  const host = integrationHost(win);
+  if (!host || typeof host !== "object") return;
+  if (typeof fn === "function") styleRescanHook.set(host, fn);
+  else styleRescanHook.delete(host);
+}
+
+export function clearStyleMarker(win) {
+  const host = integrationHost(win);
+  if (!host || typeof host !== "object") return;
+  knownStyleMarker.delete(host);
+  styleRescanHook.delete(host);
+}
 
 // Re-reads detection. feature.js calls this on INTEGRATION_EVENTS (ready/unload).
-// E3-B: remembers a finished highlighterJob's styleMarker per window so later refreshes never re-scan every stylesheet.
+// E3-B + E3-B2: caches only real stylesheet-scan results keyed by stylesheet count; drops the entry when the count
+// changes and lets the sliced background check re-run (never a synchronous full scan on an event).
 export function refreshIntegrations(win, opts) {
   const host = integrationHost(win);
   let effective = opts;
   if (host && typeof host === "object") {
+    const sheets = styleSheetCount(host);
     if (typeof opts?.styleMarker === "boolean") {
-      knownStyleMarker.set(host, opts.styleMarker);
-    } else if (opts?.styles !== false && knownStyleMarker.has(host)) {
-      effective = { ...(opts || {}), styleMarker: knownStyleMarker.get(host) };
+      const targetSheets = typeof opts.styleSheets === "string" ? opts.styleSheets : sheets;
+      if (opts.styleScanned !== false && targetSheets === sheets) {
+        knownStyleMarker.set(host, { marker: opts.styleMarker, sheets });
+      } else {
+        knownStyleMarker.delete(host);
+      }
+    } else if (opts?.styles !== false) {
+      const cached = knownStyleMarker.get(host);
+      if (cached && cached.sheets === sheets) {
+        effective = { ...(opts || {}), styleMarker: cached.marker };
+      } else {
+        if (cached) knownStyleMarker.delete(host);
+        const rescan = styleRescanHook.get(host);
+        if (rescan) {
+          effective = { ...(opts || {}), styles: false };
+          try { rescan(); } catch { /* ignore */ }
+        }
+      }
     }
   }
   syncIntegrationText(win, effective);

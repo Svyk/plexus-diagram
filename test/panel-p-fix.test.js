@@ -300,3 +300,24 @@ test("P-fix #3: minimap shifts left of panel when rail, reader, and panel are al
   assert.ok(noRail?.value?.includes("--pxd-panel-w"), `expected minimap right to include --pxd-panel-w without rail (got ${noRail?.value})`);
   assert.ok(noRail?.value?.includes("--pxd-read-w"), `expected minimap right to include --pxd-read-w without rail (got ${noRail?.value})`);
 });
+
+test("P-fix #4: Mod+Alt+\\ does not toggle panel when editing a card with focus dropped to body", async (t) => {
+  const f = mountRealBoard({ width: 1200, height: 800 });
+  t.after(f.cleanup);
+
+  const cardEl = q(f.root, '.pxd-item[data-uid="cardPFix1"]');
+  assert.ok(cardEl, "card mounted");
+  f.stub.dispatch(cardEl, "dblclick", { clientX: 60, clientY: 60 });
+  for (let i = 0; i < 4; i += 1) {
+    f.stub.flushFrames();
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(cardEl.classList.contains("pxd-item--editing"), true, "card entered edit mode");
+
+  // Simulate Roam dropping focus to <body> mid-edit
+  f.stub.document.body.focus();
+  const ev = f.stub.dispatch(f.stub.window, "keydown", { key: "\\", code: "Backslash", metaKey: true, altKey: true });
+  const panelEl = q(f.root, ".pxd-panel");
+  assert.equal(panelEl?.style?.display === "", false, "Mod+Alt+\\ must not open panel while editing with focus on body");
+  assert.equal(ev.defaultPrevented, false, "Mod+Alt+\\ yields to edit focus recovery instead of preventing default");
+});

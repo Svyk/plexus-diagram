@@ -13172,16 +13172,16 @@ function buildBoardView(onFail, {
     } else if (!ownsKeyboard()) {
       return;
     }
+    const tableKey = ownershipOf({ target: event.target, active: doc.activeElement, pointerTarget: tablePointer, boardRoot: root });
+    if (keyGate(event, tableKey).yield) return;
+    // Roam dropped focus to <body> mid-edit: put it back on the editor instead of running a board shortcut.
+    if (!inputFocused && itemsR.isEditing() && event.key !== "Escape") { itemsR.recoverFocus(); return; }
     if (!inputFocused && setting("enable-shortcuts", true) !== false && isTogglePanelShortcut(event)) {
       event.preventDefault();
       event.stopPropagation();
       panel.toggle();
       return;
     }
-    const tableKey = ownershipOf({ target: event.target, active: doc.activeElement, pointerTarget: tablePointer, boardRoot: root });
-    if (keyGate(event, tableKey).yield) return;
-    // Roam dropped focus to <body> mid-edit: put it back on the editor instead of running a board shortcut.
-    if (!inputFocused && itemsR.isEditing() && event.key !== "Escape") { itemsR.recoverFocus(); return; }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ".") {
       const typingElsewhere = inputFocused && !itemsR.isEditing() && !event.target?.closest?.("[data-pxd-row]");
       if (!typingElsewhere) {

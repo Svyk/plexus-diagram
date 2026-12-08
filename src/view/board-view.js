@@ -11044,6 +11044,12 @@ function buildBoardView(onFail, {
         // A click that changed neither the camera nor the selection has nothing to settle.
         if (stepOn() && !info?.moved && gestureKey() === gestureSnap) {
           itemsR.setPaused(false);
+          // L3B: setGesturing(true) hid the context bar; if a frame fired mid-press and cleared dirty.selection
+          // (or the card was already selected), restore the bar now that the gesture ended.
+          if (selectionOwnsBar() && !itemsR.isEditing() && !enteringEdit && !chrome.ctx.isOpen()) {
+            dirty.selection = true;
+            schedule();
+          }
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
           else refreshBadges();

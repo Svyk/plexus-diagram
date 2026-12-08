@@ -502,6 +502,41 @@ test("L3B-7: image corner resize follows projection live and snaps to picture ra
   assert.deepEqual(snapImageRect({ w: 470, h: 236 }, { ratio: 2, chromeX: 2, chromeY: 2 }, { minW: 120, minH: 80 }), { w: 470, h: 236 });
 });
 
+test("L3B-8: card context toolbar appears on first selection even when an animation frame fires between pointerdown and pointerup", (t) => {
+  const f = mountBoard({ width: 1440, height: 800, fullscreen: true });
+  t.after(f.cleanup);
+
+  const ctx = q(f.root, ".pxd-ctx");
+  assert.ok(ctx, "context toolbar element exists");
+  assert.equal(ctx.style.display, "none", "starts hidden with nothing selected");
+
+  // 1. Click unselected card where rAF fires mid-press (straddling a 16ms vsync boundary)
+  const pt = { x: 100, y: 80 };
+  f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: pt, world: pt, target: { kind: "item", uid: "cardL3B01", part: "body" } });
+  // Animation frame runs while button is held down (gesturing === true): hides ctx and clears dirty.selection
+  f.stub.flushFrames();
+  assert.equal(ctx.style.display, "none", "ctx stays hidden while gesturing");
+
+  // Release at same point (no drag movement)
+  f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 1, screen: pt, world: pt, target: { kind: "item", uid: "cardL3B01", part: "body" } });
+  f.stub.flushFrames();
+  f.stub.flushTimers();
+  f.stub.flushFrames();
+
+  assert.equal(ctx.style.display, "", "context toolbar appears after first-selection click spanning a frame");
+
+  // 2. Clicking the already-selected card (with one-click edit off) across a frame restores the context toolbar too
+  f.view.controller.handle({ type: "pointerdown", button: 0, pointerId: 2, screen: pt, world: pt, target: { kind: "item", uid: "cardL3B01", part: "header" } });
+  f.stub.flushFrames();
+  f.view.controller.handle({ type: "pointerup", button: 0, pointerId: 2, screen: pt, world: pt, target: { kind: "item", uid: "cardL3B01", part: "header" } });
+  f.stub.flushFrames();
+  f.stub.flushTimers();
+  f.stub.flushFrames();
+
+  assert.equal(ctx.style.display, "", "context toolbar stays visible after re-clicking selected card across a frame");
+});
+
+
 
 
 

@@ -421,3 +421,190 @@ test("N-fix 2: nested Atlas cards never draw header divider over first chip row 
     }
   }
 });
+
+test("N-fix 4: nested card CSS composes selection halo with depth cue, keeps count pill right-aligned on wb shortcuts, and ellipsizes wrapped title in both themes", () => {
+  const extCss = read("../src/extension.css");
+  // (a) Selection halo composes with depth cue 1 and 2.
+  const selCue1 = /\.pxd-item--board-nested\.pxd-item--selected\[data-depth-cue="1"\]\s*\{([^}]+)\}/.exec(extCss);
+  const selCue2 = /\.pxd-item--board-nested\.pxd-item--selected\[data-depth-cue="2"\]\s*\{([^}]+)\}/.exec(extCss);
+  assert.ok(selCue1, "selected + depth-cue=1 rule exists");
+  assert.ok(selCue2, "selected + depth-cue=2 rule exists");
+  assert.match(selCue1[1], /0 0 0 2px var\(--pxd-accent-soft\)/, "depth-cue=1 keeps selection halo");
+  assert.match(selCue1[1], /4px 4px 0/, "depth-cue=1 keeps stacked sheet shadow");
+  assert.match(selCue2[1], /0 0 0 2px var\(--pxd-accent-soft\)/, "depth-cue=2 keeps selection halo");
+  assert.match(selCue2[1], /8px 8px 0/, "depth-cue=2 keeps second stacked sheet shadow");
+
+  // (b) Whiteboard shortcut nested header beats .pxd-item--wb display:block with display:flex.
+  assert.match(
+    extCss,
+    /\.pxd-root \.pxd-item\.pxd-item--card\.pxd-item--block\.pxd-item--wb\.pxd-item--board-nested\s*>\s*\.pxd-item__header[^{]*\{[^}]*display:\s*flex/s,
+    "wb shortcut nested header overrides display:block with display:flex",
+  );
+
+  // (c) Title span owns ellipsis so long titles never push ::after count out of view.
+  const titleRule = /\.pxd-item__header-title\s*\{([^}]+)\}/.exec(extCss);
+  assert.ok(titleRule, ".pxd-item__header-title rule exists");
+  assert.match(titleRule[1], /min-width:\s*0/);
+  assert.match(titleRule[1], /text-overflow:\s*ellipsis/);
+  assert.match(titleRule[1], /overflow:\s*hidden/);
+
+  // DOM check in both light and dark themes for both direct nested board and whiteboard shortcut.
+  const childBoards = [
+    { ":block/uid": "subA", ":block/string": "{{[[diagram]]:Child A}}", ":block/order": 0, ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] },
+    { ":block/uid": "subB", ":block/string": "{{[[diagram]]:Child B}}", ":block/order": 1, ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] },
+  ];
+  for (const dark of [false, true]) {
+    const stub = createDomStub();
+    const restore = stub.install();
+    try {
+      const doc = stub.document;
+      if (dark) doc.body.classList.add("bp3-dark");
+      const root = doc.createElement("div");
+      root.className = "pxd-root";
+      const itemsLayer = doc.createElement("div");
+      const sectionsLayer = doc.createElement("div");
+      root.append(sectionsLayer, itemsLayer);
+      doc.body.append(root);
+      const idleQ = [];
+      const r = createItemRenderer({
+        doc,
+        host: {
+          renderString(node, string) { node.textContent = string; },
+          renderBlock() {},
+          unmount() {},
+          blockString: (id) => (id === "targetBoard" ? "{{[[diagram]]:Very Long Whiteboard Shortcut Title That Should Ellipsize Cleanly}}" : ""),
+          pullBoard: (id) => (id === "targetBoard" ? { ":block/uid": "targetBoard", ":block/children": childBoards } : null),
+        },
+        session: {},
+        itemsLayer,
+        sectionsLayer,
+        timers: { idle: (fn) => { idleQ.push(fn); return () => {}; }, later: () => () => {} },
+      });
+      const b = buildBoard({
+        ":block/uid": "topBoard4",
+        ":block/string": "{{[[diagram]]:Top}}",
+        ":block/props": { ":plexus": { ":v": 2 } },
+        ":block/children": [
+          {
+            ":block/uid": "directB",
+            ":block/string": "{{[[diagram]]:Very Long Direct Nested Board Title That Should Ellipsize}}",
+            ":block/order": 0,
+            ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 260, ":h": 180, ":v": 2 } },
+            ":block/children": childBoards,
+          },
+          {
+            ":block/uid": "shortcutB",
+            ":block/string": "((targetBoard))",
+            ":block/order": 1,
+            ":block/props": { ":plexus": { ":x": 300, ":y": 0, ":w": 260, ":h": 180 } },
+            ":block/children": [],
+          },
+        ],
+      });
+      r.sync({ board: b, rects: worldRects(b), structural: true });
+      r.setLod("detail", 1);
+      r.scheduleContent({ visibleRect: { x: -100, y: -100, w: 1200, h: 900 }, zoom: 1, tier: "detail" });
+      while (idleQ.length) idleQ.shift()({ timeRemaining: () => 20, didTimeout: false });
+      // Re-sync once more to confirm sync() preserves the wrapped title span.
+      r.sync({ board: b, rects: worldRects(b), structural: false });
+
+      for (const [uid, expectWb] of [["directB", false], ["shortcutB", true]]) {
+        const card = itemsLayer.querySelector(`[data-uid=${uid}]`);
+        const header = card.querySelector(".pxd-item__header");
+        assert.ok(card.classList.contains("pxd-item--board-nested"), `dark=${dark} ${uid}: board-nested class`);
+        assert.equal(card.classList.contains("pxd-item--wb"), expectWb, `dark=${dark} ${uid}: wb class`);
+        assert.equal(header.getAttribute("data-board-count"), "2", `dark=${dark} ${uid}: count pill attr`);
+        const titleSpan = header.querySelector(".pxd-item__header-title");
+        assert.ok(titleSpan, `dark=${dark} ${uid}: header title wrapped in .pxd-item__header-title`);
+        assert.ok(titleSpan.textContent.includes("Very Long"), `dark=${dark} ${uid}: title text inside span`);
+      }
+      r.dispose();
+    } finally { restore(); }
+  }
+});
+
+test("N-fix 5: stale board-nested class, data-depth-cue, and data-board-count clear when a board card stops being a board", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const root = doc.createElement("div");
+    root.className = "pxd-root";
+    const itemsLayer = doc.createElement("div");
+    const sectionsLayer = doc.createElement("div");
+    root.append(sectionsLayer, itemsLayer);
+    doc.body.append(root);
+    const childBoards = [
+      { ":block/uid": "sub1", ":block/string": "{{[[diagram]]:Child 1}}", ":block/order": 0, ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] },
+    ];
+    let targetIsBoard = true;
+    const idleQ = [];
+    const flushIdle = () => { while (idleQ.length) idleQ.shift()({ timeRemaining: () => 20, didTimeout: false }); };
+    const r = createItemRenderer({
+      doc,
+      host: {
+        renderString(node, string) { node.textContent = string; },
+        renderBlock() {},
+        unmount() {},
+        blockString: (id) => (id === "refTarget" ? (targetIsBoard ? "{{[[diagram]]:Linked Hub}}" : "Plain referenced note") : ""),
+        pullBoard: (id) => (id === "refTarget" && targetIsBoard ? { ":block/uid": "refTarget", ":block/children": childBoards } : null),
+        pullTree: () => [],
+      },
+      session: {},
+      itemsLayer,
+      sectionsLayer,
+      timers: { idle: (fn) => { idleQ.push(fn); return () => {}; }, later: () => () => {} },
+    });
+    const makeBoard = (editedText) => buildBoard({
+      ":block/uid": "topBoard5",
+      ":block/string": "{{[[diagram]]:Top}}",
+      ":block/props": { ":plexus": { ":v": 2 } },
+      ":block/children": [
+        {
+          ":block/uid": "cardEdited",
+          ":block/string": editedText,
+          ":block/order": 0,
+          ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 260, ":h": 180, ":v": 2 } },
+          ":block/children": childBoards,
+        },
+        {
+          ":block/uid": "cardRef",
+          ":block/string": "((refTarget))",
+          ":block/order": 1,
+          ":block/props": { ":plexus": { ":x": 300, ":y": 0, ":w": 260, ":h": 180 } },
+          ":block/children": [],
+        },
+      ],
+    });
+    const vis = { visibleRect: { x: -100, y: -100, w: 1200, h: 900 }, zoom: 1, tier: "detail" };
+    const b1 = makeBoard("{{[[diagram]]:Nested Hub}}");
+    r.sync({ board: b1, rects: worldRects(b1), structural: true });
+    r.setLod("detail", 1);
+    r.scheduleContent(vis);
+    flushIdle();
+
+    for (const uid of ["cardEdited", "cardRef"]) {
+      const card = itemsLayer.querySelector(`[data-uid=${uid}]`);
+      assert.ok(card.classList.contains("pxd-item--board-nested"), `${uid} starts nested`);
+      assert.equal(card.getAttribute("data-depth-cue"), "1", `${uid} starts with depth cue`);
+      assert.equal(card.querySelector(".pxd-item__header").getAttribute("data-board-count"), "1", `${uid} starts with count`);
+    }
+
+    // 1) cardEdited changes text to plain note; 2) refTarget stops being a board.
+    targetIsBoard = false;
+    const b2 = makeBoard("Just a regular note now");
+    r.sync({ board: b2, rects: worldRects(b2), structural: true, dirty: new Set(["cardEdited", "cardRef"]) });
+    r.refreshCard?.("cardRef");
+    r.scheduleContent(vis);
+    flushIdle();
+
+    for (const uid of ["cardEdited", "cardRef"]) {
+      const card = itemsLayer.querySelector(`[data-uid=${uid}]`);
+      const header = card.querySelector(".pxd-item__header");
+      assert.equal(card.classList.contains("pxd-item--board-nested"), false, `${uid}: board-nested cleared`);
+      assert.equal(card.hasAttribute("data-depth-cue"), false, `${uid}: data-depth-cue cleared`);
+      assert.equal(header.hasAttribute("data-board-count"), false, `${uid}: data-board-count cleared`);
+    }
+    r.dispose();
+  } finally { restore(); }
+});

@@ -2142,6 +2142,31 @@ export function createItemRenderer({
     rec.header.style.display = "";
     rec.header.setAttribute("data-tip", "sticky.drag");
   };
+  const setHeaderTitle = (headerEl, text) => {
+    if (!headerEl) return;
+    const value = String(text ?? "");
+    if (headerEl.hasAttribute?.("data-board-count") && !headerEl.classList?.contains("pxd-item__header--editing")) {
+      let span = headerEl.querySelector?.(".pxd-item__header-title") || null;
+      if (!span || headerEl.childNodes.length !== 1) {
+        headerEl.replaceChildren();
+        span = el("span", "pxd-item__header-title", headerEl);
+      }
+      span.textContent = value;
+      return;
+    }
+    headerEl.textContent = value;
+  };
+  const clearBoardNestChrome = (rec) => {
+    if (!rec) return;
+    rec.el?.classList?.remove("pxd-item--board-nested");
+    rec.el?.removeAttribute?.("data-depth-cue");
+    if (rec.header) {
+      rec.header.removeAttribute?.("data-board-count");
+      if (rec.header.querySelector?.(".pxd-item__header-title")) {
+        rec.header.textContent = rec.header.textContent || "";
+      }
+    }
+  };
   const dropStickyHeader = (rec) => {
     rec.header.removeAttribute("data-tip");
     rec.header.textContent = "";
@@ -2256,6 +2281,7 @@ export function createItemRenderer({
       } else if (item.type === "card" && dueChip(item.content)?.overdue) cls.push("pxd-item--overdue");
     }
     // Classes other code toggles on the shell (offscreen shell, memory lane, pulse) survive the re-sync.
+    if (item.type !== "section" && item.kind !== "board" && !rec.refBoard) clearBoardNestChrome(rec);
     for (const keep of TRANSIENT_CLASSES) if (node.classList?.contains(keep)) cls.push(keep);
     node.className = cls.join(" ");
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
@@ -2297,7 +2323,7 @@ export function createItemRenderer({
       if (isSticky(item)) paintStickyHeader(rec, item);
       else {
         if (rec.stickyBits) dropStickyHeader(rec);
-        if (editing?.uid !== item.uid && !rec.renaming) rec.header.textContent = item.type === "text" ? "" : String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX);
+        if (editing?.uid !== item.uid && !rec.renaming) setHeaderTitle(rec.header, item.type === "text" ? "" : String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX));
         if (item.kind === "pdf" && editing?.uid !== item.uid && !rec.renaming) {
           const cover = pdfCoverOf(item);
           rec.pdfCover = cover;
@@ -3946,8 +3972,14 @@ export function createItemRenderer({
       else cardEl.removeAttribute("data-depth-cue");
     }
     if (headerEl) {
-      if (hasSubBoards) headerEl.setAttribute("data-board-count", String(nest.subBoards.length));
-      else headerEl.removeAttribute("data-board-count");
+      const currentText = headerEl.textContent || "";
+      if (hasSubBoards) {
+        headerEl.setAttribute("data-board-count", String(nest.subBoards.length));
+        if (!headerEl.classList?.contains("pxd-item__header--editing")) setHeaderTitle(headerEl, currentText);
+      } else {
+        headerEl.removeAttribute("data-board-count");
+        if (headerEl.querySelector?.(".pxd-item__header-title")) headerEl.textContent = currentText;
+      }
     }
     const wrap = el("div", "pxd-item__board", body);
     let countLabel = "";
@@ -5979,7 +6011,7 @@ export function createItemRenderer({
     rec.refString = refString;
     rec.refBoard = classifyString(refString).kind === "board";
     rec.refTitle = rec.refBoard ? (boardLabel(refString, (id) => host?.blockString?.(id))) : firstLine(refString).slice(0, REF_TITLE_MAX);
-    if (!rec.renaming && rec.header) rec.header.textContent = String(rec.refTitle || live.title || "").slice(0, HEADER_TEXT_MAX);
+    if (!rec.renaming && rec.header) setHeaderTitle(rec.header, String(rec.refTitle || live.title || "").slice(0, HEADER_TEXT_MAX));
     if (rec.el) rec.el.setAttribute("aria-label", `${rec.refTitle || live.title || "Untitled"}, ${live.type}`);
     if (rec.refBoard) return;
     paintBlockString(rec, refString, live.target.uid);
@@ -6165,6 +6197,7 @@ export function createItemRenderer({
     rec.el.classList.remove("pxd-item--bare");
     rec.el.classList.remove("pxd-item--thumb");
     rec.el.classList.remove("pxd-item--roam-table");
+    if (item.kind !== "board") clearBoardNestChrome(rec);
     const budget = { n: 0, roots: [] };
     if (item.collapsed && !revealing(item)) {
       rec.revealPending = false;
@@ -6251,7 +6284,7 @@ export function createItemRenderer({
       else rec.refTitle = typeof refString === "string" ? firstLine(refString).slice(0, REF_TITLE_MAX) : "";
       const blockPoster = posterTitleOf(item);
       if (blockPoster) rec.refTitle = blockPoster;
-      if (editing?.uid !== item.uid) rec.header.textContent = String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX);
+      if (editing?.uid !== item.uid) setHeaderTitle(rec.header, String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX));
       if (isBoardRef) {
         if (item.open === false && !revealing(item)) {
           rec.revealPending = false;
@@ -9019,7 +9052,7 @@ export function createItemRenderer({
       h.removeEventListener("dblclick", stopEvent);
       const next = String(h.textContent || "").trim();
       const live = lastBoard?.items.get(uid) || item;
-      h.textContent = live.title || "";
+      setHeaderTitle(h, live.title || "");
       h.classList.toggle("pxd-item__header--muted", isUntitledBoard(live.title));
       if (commit && next !== seed) commitBoardName(uid, next);
     };

@@ -8525,6 +8525,7 @@ function buildBoardView(onFail, {
       event.preventDefault?.();
       event.stopPropagation?.();
       closeLens();
+      noteOverlayClosed();
     };
     doc.addEventListener("pointerdown", onDown, true);
     doc.addEventListener("keydown", onKey, true);
@@ -11152,6 +11153,7 @@ function buildBoardView(onFail, {
     closeOverlay: () => {
       if (outsideMenu) { closeOutsideMenu(); noteOverlayClosed(); return true; }
       if (linksMenu) { closeLinksMenu(); noteOverlayClosed(); return true; }
+      if (lensPop.style.display !== "none") { closeLens(); noteOverlayClosed(); return true; }
       if (whyPop) { whyPop.close(); whyPop = null; noteOverlayClosed(); return true; }
       if (contextsDrawer) { contextsDrawer.close(); contextsDrawer = null; noteOverlayClosed(); return true; }
       if (memoryLane) { memoryLane.close(); memoryLane = null; clearLaneMarks(); noteOverlayClosed(); return true; }
@@ -13299,6 +13301,7 @@ function buildBoardView(onFail, {
     if (event.key === "Escape" && chrome.popover.isOpen()) { chrome.popover.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === "Escape" && chrome.toolbar.closeMoreOnEscape?.(event)) { noteOverlayClosed(); return; }
     if (event.key === "Escape" && chrome.changelog?.isOpen()) { chrome.changelog.close(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
+    if (event.key === "Escape" && lensPop.style.display !== "none") { closeLens(); noteOverlayClosed(); event.preventDefault(); event.stopPropagation(); return; }
     if (!event.metaKey && !event.ctrlKey && !event.altKey && String(event.key).toLowerCase() === "q" && hasOpenRoamOverlay(doc)) return;
     if (presenter.isActive() && !["Escape", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "PageDown", "PageUp", " ", "p", "P"].includes(event.key)) return;
     // A live reader takes Escape before the board chain (selection, up a level, board fullscreen).

@@ -318,4 +318,44 @@ test("L3B-3: context toolbar hover strip clears top and bottom ports on regular,
   }
 });
 
+test("L3B-4: Escape closes the Tag lens first and keeps fullscreen; a second Escape continues the normal Escape chain", (t) => {
+  const f = mountBoard({ width: 1440, height: 800, fullscreen: true });
+  t.after(f.cleanup);
+
+  const lensBtn = q(f.root, ".pxd-toolbar__lens");
+  const lensPop = q(f.root, ".pxd-lens");
+  assert.ok(lensBtn && lensPop, "Tag lens button and popover exist");
+
+  // Select a card so we can also verify the second Escape continues the normal Escape chain (clear selection -> leave fullscreen)
+  f.view.controller.select(["cardL3B01"]);
+  f.stub.flushFrames();
+
+  lensBtn.click();
+  assert.equal(lensPop.style.display, "", "Tag lens opens");
+  assert.equal(lensBtn.getAttribute("aria-expanded"), "true");
+
+  // 1st Escape: closes Tag lens, keeps fullscreen and keeps card selection
+  const cardShell = q(f.root, '.pxd-item[data-uid="cardL3B01"]');
+  const ev1 = f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+  assert.equal(ev1.defaultPrevented, true, "1st Escape consumed by Tag lens");
+  assert.equal(lensPop.style.display, "none", "Tag lens closes on 1st Escape");
+  assert.equal(lensBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(f.isFullscreen(), true, "fullscreen is kept when Escape closes Tag lens");
+  assert.equal(cardShell.classList.contains("pxd-item--selected"), true, "card selection stays intact after closing lens");
+
+  // 2nd Escape: continues normal Escape chain (clears card selection, still keeps fullscreen)
+  f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+  f.stub.flushFrames();
+  assert.equal(cardShell.classList.contains("pxd-item--selected"), false, "2nd Escape clears card selection");
+  assert.equal(f.isFullscreen(), true, "still in fullscreen after clearing selection");
+
+  // Reopen Tag lens with no selection: 1st Escape closes lens and keeps fullscreen
+  lensBtn.click();
+  assert.equal(lensPop.style.display, "", "Tag lens reopens");
+  f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+  assert.equal(lensPop.style.display, "none", "Tag lens closes on Escape with no selection");
+  assert.equal(f.isFullscreen(), true, "fullscreen is kept when Escape closes Tag lens with no selection");
+});
+
+
 

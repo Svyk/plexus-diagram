@@ -1014,12 +1014,24 @@ function isPlexusFocusWindow(windowId, ownedWindows) {
   }
   return Boolean(ownedWindows?.has?.(windowId));
 }
+// L6-D1: windows an Escape was just sent to (window-id -> time). Roam handles that Escape one task later and saves its
+// copy then; resetting the copy meanwhile (resyncStaleFocus) would make it save the stored text over the typed text.
+const endingFocus = new Map();
+const ENDING_MS = 1000;
+function isEnding(windowId) {
+  const at = endingFocus.get(windowId);
+  if (at == null) return false;
+  if (Date.now() - at < ENDING_MS) return true;
+  endingFocus.delete(windowId);
+  return false;
+}
 function resyncStaleFocus(api, ownedWindows = null) {
   let focused = null;
   try { focused = api?.ui?.getFocusedBlock?.() || null; } catch { return false; }
   const uid = String(focused?.["block-uid"] || "");
   const windowId = String(focused?.["window-id"] || "");
   if (!uid || !isPlexusFocusWindow(windowId, ownedWindows)) return false;
+  if (isEnding(windowId)) return false;
   const doc = globalThis.document;
   const render = api?.ui?.components?.renderBlock;
   const unmount = api?.ui?.components?.unmountNode;
@@ -1041,6 +1053,148 @@ function resyncStaleFocus(api, ownedWindows = null) {
   try { unmount({ el }); } catch { /* not mounted */ }
   el.remove?.();
   ownedWindows?.delete?.(windowId);
+  return true;
+}
+
+// L6-D1: resyncing the copy is not enough: Roam keeps :focused-block on the dead window and saves whatever copy it holds
+// at the next focus change, so a later change (Plexus undo, an API write, another device) is written over. Measured in
+// Roam (2026-12-08): blur() and unmountNode leave the focus set; Roam's own Escape on the block's textarea ends the edit
+// (focus null one task later, typed text saved) and selects the block blue; an Escape on <body> then clears that
+// selection. The key is sent with keyCode 27 and an empty `key`: Roam reads the keyCode, Plexus handlers read `key`, so
+// no board handler (exit edit, unlock, full screen) acts on it.
+const ROAM_ESCAPE_INIT = { key: "", code: "", keyCode: 27, which: 27, bubbles: true, cancelable: true };
+function sendRoamEscape(target) {
+  if (!target || typeof target.dispatchEvent !== "function") return false;
+  const win = target.ownerDocument?.defaultView || globalThis.window || globalThis;
+  const Ctor = win?.KeyboardEvent || globalThis.KeyboardEvent;
+  let event = null;
+  if (typeof Ctor === "function") {
+    try { event = new Ctor("keydown", ROAM_ESCAPE_INIT); } catch { event = null; }
+  }
+  if (!event) event = { type: "keydown", ...ROAM_ESCAPE_INIT };
+  if (event.keyCode !== 27) {
+    try {
+      Object.defineProperty(event, "keyCode", { get: () => 27 });
+      Object.defineProperty(event, "which", { get: () => 27 });
+    } catch { /* frozen */ }
+  }
+  try { target.dispatchEvent(event); } catch { return false; }
+  return true;
+}
+function selectedBlocks(api) {
+  try {
+    const list = api?.ui?.multiselect?.getSelected?.();
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+// Clears Roam's block selection only when every selected block sits in a Plexus window (never a user's selection).
+function clearPlexusSelection(api, ownedWindows) {
+  const list = selectedBlocks(api);
+  if (!list.length) return false;
+  if (!list.every((entry) => isPlexusFocusWindow(String(entry?.["window-id"] || ""), ownedWindows))) return false;
+  return sendRoamEscape(globalThis.document?.body);
+}
+const PLEXUS_EDIT_SCOPE = ".pxd-root, .pxd-panel, .pxd-item";
+// A dead window (its textarea is gone, e.g. after Roam's undo put the focus back on it): mount the block off screen,
+// move Roam's focus to that mount (its copy is the stored text, so the move saves nothing), and end it with Escape.
+const deadFocusRuns = new WeakMap();
+async function endDeadFocus(api, ownedWindows, uid, windowId) {
+  const doc = globalThis.document;
+  const render = api?.ui?.components?.renderBlock;
+  const unmount = api?.ui?.components?.unmountNode;
+  const setFocus = api?.ui?.setBlockFocusAndSelection;
+  if (!doc?.body || typeof doc.createElement !== "function" || typeof render !== "function" || typeof unmount !== "function" || typeof setFocus !== "function") return false;
+  const same = () => {
+    let f = null;
+    try { f = api.ui.getFocusedBlock?.() || null; } catch { return false; }
+    return String(f?.["block-uid"] || "") === uid && String(f?.["window-id"] || "") === windowId;
+  };
+  const el = doc.createElement("div");
+  el.className = "pxd-focus-resync";
+  el.setAttribute?.("aria-hidden", "true");
+  if (el.style) el.style.cssText = "position:fixed;left:-10000px;top:0;width:200px;visibility:hidden;pointer-events:none";
+  doc.body.appendChild(el);
+  const prevActive = doc.activeElement;
+  let ended = false;
+  try {
+    try { render({ uid, el, "open?": false }); } catch { return false; }
+    const inputOf = () => {
+      const stack = [...(el.children || [])];
+      while (stack.length) {
+        const node = stack.shift();
+        const id = String(node?.id || "");
+        if (id.startsWith("block-input-") && id.endsWith(`-${uid}`)) return node;
+        stack.push(...(node?.children || []));
+      }
+      return null;
+    };
+    const mounted = inputOf();
+    const id = String(mounted?.id || mounted?.getAttribute?.("id") || "");
+    const win = id ? id.slice("block-input-".length, id.length - uid.length - 1) : "";
+    if (!win || !same()) return false;
+    ownedWindows?.add?.(win);
+    await setFocus({ location: { "block-uid": uid, "window-id": win } });
+    let ta = null;
+    for (let i = 0; i < 20 && !ta; i++) {
+      const node = inputOf();
+      if (node && String(node.tagName || "").toUpperCase() === "TEXTAREA") ta = node;
+      else await new Promise((r) => setTimeout(r, 16));
+    }
+    let f = null;
+    try { f = api.ui.getFocusedBlock?.() || null; } catch { f = null; }
+    // Someone else took the focus meanwhile (the user clicked into a block): leave it.
+    if (!ta || String(f?.["window-id"] || "") !== win) return false;
+    sendRoamEscape(ta);
+    clearPlexusSelection(api, ownedWindows);
+    ended = true;
+    return true;
+  } finally {
+    try { unmount({ el }); } catch { /* not mounted */ }
+    el.remove?.();
+    if (ended && prevActive && prevActive !== doc.body && prevActive.isConnected !== false && doc.activeElement !== prevActive) {
+      try { prevActive.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    }
+  }
+}
+// L6-D1: end Roam's edit of a Plexus window for real (focused-block null, no blue selection left behind). `within` is
+// the Plexus element being closed; a live editor elsewhere (another extension's renderBlock, a real Roam edit) is left
+// alone. Returns true when it ended or started ending one.
+export function endPlexusFocus(api, ownedWindows = null, { within = null, retry = false } = {}) {
+  let focused = null;
+  try { focused = api?.ui?.getFocusedBlock?.() || null; } catch { return false; }
+  const uid = String(focused?.["block-uid"] || "");
+  const windowId = String(focused?.["window-id"] || "");
+  if (!uid || !isPlexusFocusWindow(windowId, ownedWindows)) {
+    if (!uid) clearPlexusSelection(api, ownedWindows);
+    return false;
+  }
+  const doc = globalThis.document;
+  const live = doc?.getElementById?.(`block-input-${windowId}-${uid}`) || null;
+  if (live && live.isConnected !== false) {
+    const ours = within ? Boolean(within === live || within.contains?.(live)) : Boolean(live.closest?.(PLEXUS_EDIT_SCOPE));
+    if (!ours) return false;
+    endingFocus.set(windowId, Date.now());
+    if (endingFocus.size > 32) endingFocus.delete(endingFocus.keys().next().value);
+    sendRoamEscape(live);
+    // An open autocomplete takes the first Escape for itself; the block is selected only once the edit ends.
+    if (!selectedBlocks(api).some((entry) => String(entry?.["block-uid"] || "") === uid)) sendRoamEscape(live);
+    clearPlexusSelection(api, ownedWindows);
+    return true;
+  }
+  // An Escape sent a moment ago is still being handled: that is not a dead window.
+  if (isEnding(windowId)) return true;
+  resyncStaleFocus(api, ownedWindows);
+  const key = api?.ui || api;
+  if (!key) return true;
+  const running = deadFocusRuns.get(key);
+  // A second call while one runs (an undo put the focus back meanwhile) looks again once that run is done.
+  if (running) { running.again = !retry; return true; }
+  const state = { again: false };
+  deadFocusRuns.set(key, state);
+  endDeadFocus(api, ownedWindows, uid, windowId).catch(() => false).finally(() => {
+    deadFocusRuns.delete(key);
+    if (state.again) endPlexusFocus(api, ownedWindows, { retry: true });
+  });
   return true;
 }
 
@@ -4407,7 +4561,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.undo();
       } finally {
         lastWriteAt = Date.now();
-        if (done > 0) resyncStaleFocus(api, ownedFocusWindows);
+        if (done > 0) endPlexusFocus(api, ownedFocusWindows);
         if (entry) {
           if (done >= span) redoLog.push(entry);
           else {
@@ -4436,7 +4590,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (; done < span; done++) await data.redo();
       } finally {
         lastWriteAt = Date.now();
-        if (done > 0) resyncStaleFocus(api, ownedFocusWindows);
+        if (done > 0) endPlexusFocus(api, ownedFocusWindows);
         if (entry) {
           if (done > 0) undoLog.push(done >= span ? entry : { n: done });
           if (done < span) redoLog.push({ n: span - done });
@@ -4459,6 +4613,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (ownedFocusWindows.size > 64) ownedFocusWindows.delete(ownedFocusWindows.values().next().value);
     },
     resyncStaleFocus() { return resyncStaleFocus(api, ownedFocusWindows); },
+    // L6-D1: on every Plexus edit exit. See endPlexusFocus.
+    endPlexusFocus(opts) { return endPlexusFocus(api, ownedFocusWindows, opts); },
 
     openInSidebar(uid, type = "block") {
       return api.ui.rightSidebar.addWindow({ window: { type, "block-uid": uid } });

@@ -9317,6 +9317,7 @@ export function createItemRenderer({
       // The live block stays mounted. Blur it so Roam saves, and drop the typing state.
       const active = doc.activeElement;
       if (active && e.editor.contains?.(active)) active.blur?.();
+      try { host?.endPlexusFocus?.({ within: e.editor }); } catch { /* host */ }
       endStickyEdit();
       return;
     }
@@ -9362,6 +9363,8 @@ export function createItemRenderer({
     rec.headRoots = null;
     rec.el.classList.remove("pxd-item--focusedit");
     rec.el.style.removeProperty?.("--pxd-focus-top");
+    // L6-D1: Roam ends its own edit of this window (focused-block null, typed text saved) while the textarea is mounted.
+    try { host?.endPlexusFocus?.({ within: editor }); } catch { /* host */ }
     try { host?.unmount?.(editor); } catch { /* not mounted */ }
     editor.remove();
     // L5-C: if Roam still holds focus on this now-unmounted Plexus window (e.g. render-page-…), resync it once no flush waits.
@@ -9778,6 +9781,7 @@ export function createItemRenderer({
       e.rec.tailRoots = null;
       e.rec.ghost?.remove();
       e.rec.ghost = null;
+      try { host?.endPlexusFocus?.({ within: e.editor }); } catch { /* host */ }
       try { host?.unmount?.(e.editor); } catch { /* not mounted */ }
       e.editor.remove?.();
       if (!pendingFlushes.size) { try { host?.resyncStaleFocus?.(); } catch { /* host */ } }

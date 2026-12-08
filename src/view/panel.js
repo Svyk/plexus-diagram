@@ -2688,6 +2688,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         const active = doc?.activeElement;
         if (active && active !== doc.body && prev.contains?.(active)) active.blur?.();
       } catch { /* blur */ }
+      // L6-D1: Roam ends its edit of the Info window (focused-block null) before the mount goes.
+      try { host?.endPlexusFocus?.({ within: prev }); } catch { /* host */ }
       try { host?.unmount?.(prev); } catch { /* already gone */ }
       try { prev.replaceChildren?.(); } catch { /* stub */ }
       try { host?.resyncStaleFocus?.(); } catch { /* host */ }

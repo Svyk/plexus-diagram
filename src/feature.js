@@ -2248,6 +2248,67 @@ export async function installPlexusDiagram({
     }
   }
 
+  function mountIndexInfo(rec, uid = currentUid(rec)) {
+    if (!uid) return null;
+    const board = rec?.session?.board && rec.session.board.uid === uid ? rec.session.board : null;
+    const hp = hostPageCache.get(uid) || (rec?.uid ? hostPageCache.get(rec.uid) : null) || null;
+    const crumbs = Array.isArray(rec?.crumbs) ? rec.crumbs : [];
+    const idx = crumbs.findIndex((c) => c?.uid === uid);
+    const chain = idx >= 0 ? crumbs.slice(0, idx) : crumbs.filter((c) => c?.uid && c.uid !== uid);
+    const parent = chain.length ? chain[chain.length - 1].uid : null;
+    const rootUid = chain.length ? chain[0].uid : null;
+    const ancestors = chain.map((c) => c.uid).filter(Boolean);
+    let mini = null;
+    let cards = null;
+    if (board?.items instanceof Map) {
+      cards = board.items.size;
+      const rects = [];
+      for (const id of board.order || []) {
+        const it = board.items.get(id);
+        if (!it) continue;
+        rects.push({ type: it.type === "section" ? "section" : "card", title: it.title || it.string || "", color: it.color || null });
+        if (rects.length >= 24) break;
+      }
+      if (rects.length) mini = { count: cards, aspect: 1.6, rects, edges: [], empty: false };
+    }
+    const rawTitle = board?.title ?? crumbs[idx]?.title ?? "";
+    return {
+      uid,
+      ...(typeof board?.string === "string" && board.string ? { string: board.string } : {}),
+      ...(typeof rawTitle === "string" && rawTitle ? { title: rawTitle } : {}),
+      ...(hp?.uid ? { pageUid: hp.uid } : {}),
+      ...(hp?.title ? { pageTitle: hp.title } : {}),
+      ...(parent ? { parent, root: rootUid, ancestors } : {}),
+      kind: board?.enhanced === false ? "roam" : "plexus",
+      ...(cards != null ? { cards } : {}),
+      ...(mini ? { mini } : {}),
+    };
+  }
+  function noteBoardInAtlas(rec, uid = currentUid(rec)) {
+    if (!uid) return;
+    const info = mountIndexInfo(rec, uid);
+    atlasShell?.boardMounted(uid, info);
+    const board = rec?.session?.board;
+    if (!board || board.uid !== uid || !(board.items instanceof Map)) return;
+    const hp = hostPageCache.get(uid) || (rec?.uid ? hostPageCache.get(rec.uid) : null) || null;
+    const baseAncestors = Array.isArray(info?.ancestors) ? [...info.ancestors, uid] : [uid];
+    const rootUid = info?.root || uid;
+    for (const item of board.items.values()) {
+      if (item?.kind !== "board" || !item.uid || item.uid === uid) continue;
+      atlasShell?.boardMounted(item.uid, {
+        uid: item.uid,
+        ...(typeof item.string === "string" && item.string ? { string: item.string } : {}),
+        ...(typeof item.title === "string" && item.title ? { title: item.title } : {}),
+        ...(hp?.uid ? { pageUid: hp.uid } : {}),
+        ...(hp?.title ? { pageTitle: hp.title } : {}),
+        parent: uid,
+        root: rootUid,
+        ancestors: baseAncestors,
+        kind: "plexus",
+      });
+    }
+  }
+
   function watchRec(rec) {
     const session = rec.session;
     const offGone = session.on?.("gone", () => {
@@ -2264,6 +2325,7 @@ export async function installPlexusDiagram({
       if (diff?.structural && session.board) {
         relChips.noteBoard(session.board);
         publishCards(session.board);
+        noteBoardInAtlas(rec, session.board.uid);
         publicEmit("change", { boardUid: session.board.uid });
       }
       // Restore (or an external props edit / undo) removed :plexus: give the native diagram back.
@@ -2884,6 +2946,8 @@ export async function installPlexusDiagram({
               onLive: () => {
                 rec.off = watchRec(rec);
                 publishCards(rec.session?.board);
+                noteBoardInAtlas(rec, target);
+                if (!isSecondaryMount(rec)) atlasShell?.noteOpened(target);
               },
             });
           } catch (error) {
@@ -2899,6 +2963,8 @@ export async function installPlexusDiagram({
           rec.view = mountRecView(rec, { autofocus: true, viewport: viewport || null });
           rec.off = watchRec(rec);
           publishCards(rec.session?.board);
+          noteBoardInAtlas(rec, target);
+          if (!isSecondaryMount(rec)) atlasShell?.noteOpened(target);
         } catch (error) {
           noteMountFail(rec.uid, error);
           unmount(rec);
@@ -2927,6 +2993,8 @@ export async function installPlexusDiagram({
         rec.view = mountRecView(rec, { autofocus: true, viewport: viewport || null });
         rec.off = watchRec(rec);
         publishCards(rec.session?.board);
+        noteBoardInAtlas(rec, target);
+        if (!isSecondaryMount(rec)) atlasShell?.noteOpened(target);
       } catch (error) {
         noteMountFail(rec.uid, error);
         unmount(rec);
@@ -3028,6 +3096,7 @@ export async function installPlexusDiagram({
               publishCards(rec.session?.board);
               openTail();
               applyVisibility(rec, sidebarWindows(), false);
+              noteBoardInAtlas(rec, uid);
             },
           });
         } else {
@@ -3054,7 +3123,7 @@ export async function installPlexusDiagram({
     recByMount.set(mountEl, rec);
     viewportWatch?.observe(mountEl);
     if (!deferred) applyVisibility(rec, sidebarWindows(), false);
-    atlasShell?.boardMounted(uid);
+    noteBoardInAtlas(rec, uid);
     if (!routeLeftZoomedDiagram(uid) && !isSecondaryMount(rec)) atlasShell?.noteOpened(uid);
     publicEmit("mount", { boardUid: uid });
     return rec;
@@ -4280,6 +4349,8 @@ export async function installPlexusDiagram({
       open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
     });
     markEnhanced(uid);
+    atlasShell?.boardMounted(uid, { uid, parentUid, string: NEW_BOARD_STRING, title: "", kind: "plexus", cards: 0 });
+    atlasShell?.noteOpened(uid);
     openDiagram(uid);
   }
 
@@ -4299,6 +4370,8 @@ export async function installPlexusDiagram({
       open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
     });
     markEnhanced(uid);
+    atlasShell?.boardMounted(uid, { uid, pageUid, pageTitle: title, parentUid: pageUid, string: boardString(UNTITLED_BOARD), title: "", kind: "plexus", cards: 0 });
+    atlasShell?.noteOpened(uid);
     return uid;
   }
 

@@ -578,7 +578,12 @@ function captionBand(r, zoom) {
 function drawCaption(ctx, n, s, r, cap, zoom, entry, out) {
   const { colors } = s;
   const name = s.nameOf(n.uid);
-  const prefix = entry?.day ? dayLabel(entry.day, { long: Boolean(n.recent) }) : "";
+  // In Recent, a board that has a name or a derived card/section placeholder shows that name directly
+  // instead of a long date prefix crowding it off the tile; only an empty unnamed daily board falls back to the date.
+  const hasShownName = !name.dim || (name.text && name.text !== "Untitled");
+  const prefix = entry?.day && (!n.recent || !hasShownName)
+    ? dayLabel(entry.day, { long: Boolean(n.recent) })
+    : "";
   const { font, lineH, cy } = cap;
   const capTop = r.y + THUMB_H * zoom;
   const pad = clamp(8 * zoom, 4, 8);
@@ -606,13 +611,15 @@ function drawCaption(ctx, n, s, r, cap, zoom, entry, out) {
     const pw = ctx.measureText(`${p.text}  `).width;
     x += pw;
     maxW -= pw;
-    full = `${prefix} · ${name.text}`;
+    full = n.recent && !hasShownName ? prefix : `${prefix} · ${name.text}`;
   }
-  ctx.font = `${name.dim ? 400 : 600} ${font.toFixed(1)}px ${colors.font}`;
-  const fit = fitLabel(ctx, name.text, maxW);
-  ctx.fillStyle = name.dim ? colors.muted : colors.text;
-  if (fit.text) ctx.fillText(fit.text, x, cy);
-  if (fit.clipped) out.clipped.set(n.id, full);
+  if (!(n.recent && prefix && !hasShownName)) {
+    ctx.font = `${name.dim ? 400 : 600} ${font.toFixed(1)}px ${colors.font}`;
+    const fit = fitLabel(ctx, name.text, maxW);
+    ctx.fillStyle = name.dim ? colors.muted : colors.text;
+    if (fit.text) ctx.fillText(fit.text, x, cy);
+    if (fit.clipped) out.clipped.set(n.id, full);
+  }
   if (n.via && lineH >= font + 4) {
     const pf = Math.max(9, font - 1.5);
     ctx.font = `500 ${pf.toFixed(1)}px ${colors.font}`;

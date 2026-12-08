@@ -4,6 +4,8 @@
 // lives (daily page, page, namespace, parent board). Cost follows diagrams and drawn nodes, never titles.
 
 import { parentTitle, splitTitle } from "./atlas-names.js";
+import { crumbBoardName } from "./crumbs.js";
+import { UNTITLED_BOARD } from "./schema.js";
 
 export const TILE_W = 220;
 export const THUMB_H = 132;
@@ -92,15 +94,15 @@ const cmpText = (a, b) => {
   return a < b ? -1 : a > b ? 1 : 0;
 };
 
-// Display name (section 3): the title, else the first section title in the mini, else the first card title,
-// else Untitled. `dim` marks a name the user did not type.
+// Display name (section 3): delegates to crumbBoardName (the one naming function shared with crumbs, finder and Atlas).
+// `dim` marks a name the user did not type.
 export function displayName(entry) {
-  const title = String(entry?.title || "").trim();
-  if (title) return { text: title, dim: false };
-  const rects = entry?.mini?.rects || [];
-  for (const r of rects) if (r?.type === "section" && String(r.title || "").trim()) return { text: String(r.title).trim(), dim: true };
-  for (const r of rects) if (r?.type !== "section" && String(r?.title || "").trim()) return { text: String(r.title).trim(), dim: true };
-  return { text: "Untitled", dim: true };
+  const title = String(entry?.title || "");
+  const named = crumbBoardName({ title, rawTitle: title, mini: entry?.mini || null });
+  if (named.placeholder) {
+    return { text: named.title === UNTITLED_BOARD ? "Untitled" : named.title, dim: true };
+  }
+  return { text: named.title, dim: false };
 }
 
 export function countsLine(entry) {

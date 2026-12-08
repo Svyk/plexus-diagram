@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readCss } from "../build.mjs";
+import { createAtlasShell } from "../src/atlas-shell.js";
 import { createHost } from "../src/host/roam.js";
+import { createAtlasIndex, displayName as indexDisplayName } from "../src/model/atlas-index.js";
+import { displayName as layoutDisplayName, layoutAtlas } from "../src/model/atlas-layout.js";
+import { crumbBoardName } from "../src/model/crumbs.js";
 import { PANEL_WIDTH_MIN } from "../src/model/info.js";
 import { MIN_CANVAS_WIDTH, PANEL_GAP, panelShedPlan, RAIL_SPACE } from "../src/model/panel-nav.js";
 import { readPaneKey } from "../src/model/pdf.js";
 import { acquireSession, resetSessions } from "../src/session.js";
+import { drawAtlas } from "../src/view/atlas-draw.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
 import { createTooltip } from "../src/view/tooltip.js";
@@ -352,4 +357,187 @@ test("L2B-4: top-bar menu tooltips stay hidden while their menu is open and menu
     "Links menu",
   );
 });
+
+test("L2B-5: session-created and newly mounted boards enter the finder index and Recent without opening Atlas or issuing a query", async (t) => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  t.after(restore);
+
+  let readCalls = 0;
+  const host = {
+    listDiagramBlocks: () => {
+      readCalls += 1;
+      return [
+        {
+          ":block/uid": "oldBd0001",
+          ":block/string": "{{[[diagram]]:Existing Board}}",
+          ":block/props": { plexus: { v: 2 } },
+          ":block/order": 0,
+          ":block/_children": [{ ":block/uid": "pageWork1", ":node/title": "Work" }],
+        },
+      ];
+    },
+    pullDiagramRows: () => { readCalls += 1; return []; },
+    pullBlock: () => null,
+    pullEntity: () => { readCalls += 1; return null; },
+    listNamespaceTitles: () => [],
+  };
+  const shell = createAtlasShell({
+    doc: stub.document,
+    win: stub.window,
+    host,
+    storage: stub.window.localStorage,
+    graph: () => "g-l2b5",
+    idle: (fn) => { fn(); return () => {}; },
+    factories: {
+      index: (opts) => createAtlasIndex({
+        ...opts,
+        timers: {
+          task: (fn) => { queueMicrotask(fn); return () => {}; },
+          idle: (fn) => { queueMicrotask(() => fn({ timeRemaining: () => 50 })); return () => {}; },
+        },
+      }),
+    },
+  });
+  t.after(() => shell.dispose());
+
+  // Prewarm once at session start (simulating initial graph read)
+  shell.prewarm();
+  await shell.index().refresh();
+  assert.ok(shell.index().version() > 0, "index is warm");
+  assert.ok(shell.index().get("oldBd0001"), "existing board is indexed");
+  const readsAfterWarm = readCalls;
+
+  // Now create/mount two brand-new boards in the same session without opening Atlas
+  shell.boardMounted("newSess01", {
+    uid: "newSess01",
+    string: "{{[[diagram]]:Session Board}}",
+    title: "Session Board",
+    pageUid: "pageWork1",
+    pageTitle: "Work",
+    kind: "plexus",
+    cards: 2,
+  });
+  shell.noteOpened("newSess01");
+
+  shell.boardMounted("newDly001", {
+    uid: "newDly001",
+    string: "{{[[diagram]]:Untitled board}}",
+    title: "Untitled board",
+    pageUid: "12-07-2026",
+    pageTitle: "December 7th, 2026",
+    day: "2026-12-07",
+    kind: "plexus",
+    cards: 1,
+    mini: { count: 1, aspect: 1.6, rects: [{ type: "card", title: "Daily scratch card", x: 0, y: 0, w: 0.5, h: 0.3 }], edges: [], empty: false },
+  });
+  shell.noteOpened("newDly001");
+
+  assert.equal(readCalls, readsAfterWarm, "adding mounted session boards must issue zero Roam queries");
+  assert.ok(shell.index().get("newSess01"), "new named board is in index immediately");
+  assert.ok(shell.index().get("newDly001"), "new unnamed daily board is in index immediately");
+
+  // Open the board finder directly (Atlas was never opened)
+  const anchor = stub.document.createElement("button");
+  stub.document.body.append(anchor);
+  shell.toggleFinder(anchor, "below");
+  assert.equal(readCalls, readsAfterWarm, "opening finder after session mount issues zero queries");
+
+  const finderRoot = stub.document.querySelector(".pxd-finder");
+  assert.ok(finderRoot, "finder mounted");
+  const recentLabels = [...finderRoot.querySelectorAll(".pxd-finder__chip-name")].map((n) => n.textContent);
+  assert.ok(recentLabels.includes("Session Board"), `Recent must include Session Board (got ${JSON.stringify(recentLabels)})`);
+  assert.ok(recentLabels.includes("Daily scratch card"), `Recent must include Daily scratch card (got ${JSON.stringify(recentLabels)})`);
+
+  // Search finds both newly mounted boards
+  const search = finderRoot.querySelector(".pxd-finder__search");
+  search.value = "Session Board";
+  stub.dispatch(search, "input");
+  const sessionHits = [...finderRoot.querySelectorAll(".pxd-finder__label")].map((n) => n.textContent);
+  assert.ok(sessionHits.some((t) => t.includes("Session Board")), `search must find Session Board (got ${JSON.stringify(sessionHits)})`);
+
+  search.value = "Daily scratch";
+  stub.dispatch(search, "input");
+  const dailyHits = [...finderRoot.querySelectorAll(".pxd-finder__label")].map((n) => n.textContent);
+  assert.ok(dailyHits.some((t) => t.includes("Daily scratch card")), `search must find Daily scratch card (got ${JSON.stringify(dailyHits)})`);
+});
+
+test("L2B-6: Atlas tiles, Recent tiles, crumbs, and finder agree on names via crumbBoardName", () => {
+  const unnamedDaily = {
+    uid: "dlyUnnamed1",
+    title: "Untitled board",
+    string: "{{[[diagram]]:Untitled board}}",
+    kind: "plexus",
+    pageUid: "12-07-2026",
+    pageTitle: "December 7th, 2026",
+    day: "2026-12-07",
+    parent: null,
+    orderPath: [0],
+    cards: 1,
+    boards: 1,
+    mini: { count: 1, aspect: 1.6, rects: [{ type: "card", title: "Daily scratch card", x: 0.1, y: 0.1, w: 0.5, h: 0.3 }], edges: [], empty: false },
+  };
+  const namedNestedDaily = {
+    uid: "dlyChild001",
+    title: "R6 Daily child",
+    string: "{{[[diagram]]:R6 Daily child}}",
+    kind: "plexus",
+    pageUid: "12-07-2026",
+    pageTitle: "December 7th, 2026",
+    day: "2026-12-07",
+    parent: "dlyUnnamed1",
+    orderPath: [0, 0],
+    cards: 2,
+    boards: 0,
+    mini: { count: 2, aspect: 1.6, rects: [{ type: "card", title: "Note A", x: 0.1, y: 0.1, w: 0.4, h: 0.3 }], edges: [], empty: false },
+  };
+
+  // Both Atlas displayName helpers match crumbBoardName
+  const crumbUnnamed = crumbBoardName({ title: unnamedDaily.title, rawTitle: unnamedDaily.title, mini: unnamedDaily.mini });
+  assert.equal(crumbUnnamed.title, "Daily scratch card");
+  assert.deepEqual(layoutDisplayName(unnamedDaily), { text: "Daily scratch card", dim: true }, "atlas-layout displayName derives card placeholder for 'Untitled board'");
+  assert.equal(indexDisplayName(unnamedDaily), "Daily scratch card", "atlas-index displayName derives card placeholder for 'Untitled board'");
+  assert.deepEqual(layoutDisplayName(namedNestedDaily), { text: "R6 Daily child", dim: false });
+  assert.equal(indexDisplayName(namedNestedDaily), "R6 Daily child");
+
+  // Drawing Recent tiles in Atlas: named nested daily board shows "R6 Daily child" (not "Mon, Dec 7, 2026"),
+  // and unnamed daily board shows "Daily scratch card" (not "Untitled…").
+  const entries = [unnamedDaily, namedNestedDaily];
+  const byUid = new Map(entries.map((e) => [e.uid, e]));
+  const layout = layoutAtlas(entries, { recent: ["dlyChild001", "dlyUnnamed1"], aspect: 1.6 });
+  const drawn = [];
+  const ctx = {
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+    rect() {}, fillRect() {}, strokeRect() {}, clearRect() {}, fill() {}, stroke() {}, clip() {},
+    setTransform() {}, setLineDash() {}, translate() {}, scale() {},
+    measureText: (txt) => ({ width: String(txt || "").length * 5 }),
+    fillText: (txt, x, y) => { drawn.push({ text: String(txt), x, y }); },
+  };
+  drawAtlas(ctx, {
+    size: { w: 1200, h: 800 },
+    dpr: 1,
+    cam: { tx: 0, ty: 0, zoom: 1 },
+    layout,
+    entryOf: (uid) => byUid.get(uid) || null,
+    nameOf: (uid) => layoutDisplayName(byUid.get(uid) || {}),
+    theme: { dark: false, bg: "#fff", card: "#fff", border: "#ccc", text: "#111", muted: "#555", accent: "#088", line: "#888" },
+    colors: {
+      font: "sans-serif", bg: "#fff", surface: "#fff", card: "#fff", chrome: "#fff",
+      border: "#ccc", borderStrong: "#888", text: "#111", muted: "#555", accent: "#088",
+      accentSoft: "rgba(0,136,136,0.18)", danger: "#c00",
+    },
+  });
+
+  const recentChild = layout.byId.get("recent:dlyChild001");
+  const recentUnnamed = layout.byId.get("recent:dlyUnnamed1");
+  assert.ok(recentChild && recentUnnamed, "both recent tiles are in layout");
+  const inRect = (r) => drawn.filter((d) => d.x >= r.x && d.x <= r.x + r.w && d.y >= r.y && d.y <= r.y + r.h).map((d) => d.text);
+  const childTexts = inRect(recentChild.rect);
+  const unnamedTexts = inRect(recentUnnamed.rect);
+  assert.ok(childTexts.some((txt) => txt.includes("R6 Daily child")), `Recent tile for named nested daily board must draw 'R6 Daily child' (got ${JSON.stringify(childTexts)})`);
+  assert.ok(!childTexts.some((txt) => txt.includes("Mon, Dec 7, 2026")), `Recent tile for named nested daily board must not crowd caption with long date (got ${JSON.stringify(childTexts)})`);
+  assert.ok(unnamedTexts.some((txt) => txt.includes("Daily scratch card")), `Recent tile for unnamed daily board must draw 'Daily scratch card' (got ${JSON.stringify(unnamedTexts)})`);
+  assert.ok(!unnamedTexts.some((txt) => /Untitled/i.test(txt)), `Recent tile for unnamed daily board must not show Untitled (got ${JSON.stringify(unnamedTexts)})`);
+});
+
 

@@ -138,6 +138,7 @@ export function createAtlasShell({
     try { p?.off?.(); } catch { /* index gone */ }
   };
   const seen = new Set();
+  const mountedMeta = new Map();
   const revealTimers = new Set();
   const checkTimers = new Set();
 
@@ -189,6 +190,9 @@ export function createAtlasShell({
 
   function buildNow() {
     index = make.index({ host, known: knownUids, flags: flagsNow, now });
+    for (const info of mountedMeta.values()) {
+      try { index.upsertBoard?.(info); } catch { /* index */ }
+    }
     actions = wrapActions(make.actions({ host, index, settings: { get: (id) => settings()?.[id] } }));
     view = make.view({
       doc,
@@ -656,9 +660,15 @@ export function createAtlasShell({
       hideFinder();
       return route.hashchange();
     },
-    // A board mounted (main, full screen or sidebar). The first one arms the idle prewarm.
-    boardMounted(uid) {
+    // A board mounted (main, full screen or sidebar) or created in the session.
+    // The first one arms the idle prewarm; in-memory mount data updates the index immediately without a query.
+    boardMounted(uid, info = null) {
       if (uid) seen.add(uid);
+      if (uid && info && typeof info === "object") {
+        const merged = { ...(mountedMeta.get(uid) || {}), ...info, uid };
+        mountedMeta.set(uid, merged);
+        try { index?.upsertBoard?.(merged); } catch { /* index */ }
+      }
       if (!prewarmed) {
         wantPrewarm = true;
         schedulePrewarm();

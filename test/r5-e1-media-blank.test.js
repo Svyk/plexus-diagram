@@ -293,15 +293,19 @@ test("E1: a model sync during edit (quieted) does not clear an adjacent image or
 
     await h.settle(h.r.enterEdit("newCard04"));
 
-    // While typing in newCard04 (quieted), a sync arrives where imgCard03's contentKey changes (e.g. caption/prop update).
+    // While typing in newCard04 (quieted), a sync arrives where imgCard03's contentKey-tracked string changes
+    // (e.g. alt/caption update), followed by expireContent during the same edit.
     const nextBoard = buildBoard(rawBoard([
-      { ...noteNode("imgCard03", "![](https://example.com/a.png)", 0, 0, 0), ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 240, ":h": 160, ":border": "blue" } } },
+      noteNode("imgCard03", "![updated caption](https://example.com/a.png)", 0, 0, 0),
       noteNode("newCard04", "hello", 280, 0, 1),
     ]));
     h.r.sync({ board: nextBoard, rects: worldRects(nextBoard), dirty: new Set(["imgCard03", "newCard04"]), structural: false });
+    assert.ok(h.r.shellOf("imgCard03").querySelector("img"), "image must not vanish on sync while typing in the new card");
+    assert.equal(h.r.shellOf("imgCard03").classList.contains("pxd-item--bare"), false, "image card must not flip to bare on sync while quieted");
 
-    assert.ok(h.r.shellOf("imgCard03").querySelector("img"), "image must not vanish while typing in the new card");
-    assert.equal(h.r.shellOf("imgCard03").classList.contains("pxd-item--bare"), false, "image card must not flip to bare while quieted");
+    h.r.expireContent(["imgCard03"]);
+    assert.ok(h.r.shellOf("imgCard03").querySelector("img"), "image must not vanish on expireContent while quieted");
+    assert.equal(h.r.shellOf("imgCard03").classList.contains("pxd-item--bare"), false, "image card must not flip to bare on expireContent while quieted");
   } finally {
     h.done();
   }

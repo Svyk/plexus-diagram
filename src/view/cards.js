@@ -6558,12 +6558,7 @@ export function createItemRenderer({
             }
           }
           cancelTimer = later(finish, 250);
-          rec.freezeWait = () => {
-            for (const mo of mos) { try { mo.disconnect(); } catch { /* already off */ } }
-            mos.length = 0;
-            try { cancelTimer?.(); } catch { /* already ran */ }
-            cancelTimer = null;
-          };
+          rec.freezeWait = finish;
         }
       }
       rec.freezeKeep = false;

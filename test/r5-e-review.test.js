@@ -758,3 +758,118 @@ test("E-fix #4: highlight image cards are excluded from 2px-chrome aspect lock (
     restore();
   }
 });
+
+test("E-fix #6: cancelling dropFreezeWait removes the orphaned before clone instead of leaving duplicate frozen nodes", async () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const doc = stub.document;
+  const root = doc.createElement("div");
+  root.className = "pxd-root";
+  const itemsLayer = doc.createElement("div");
+  const sectionsLayer = doc.createElement("div");
+  root.append(sectionsLayer, itemsLayer);
+  doc.body.append(root);
+  let mountCount = 0;
+  let flushSecond = null;
+  const host = {
+    renderString(node, string) { node.textContent = string; },
+    renderBlock(node, uid, opts) {
+      if (opts && opts.open === false) {
+        mountCount += 1;
+        if (mountCount === 1) {
+          const tbl = doc.createElement("table");
+          tbl.textContent = "Row 1";
+          node.append(tbl);
+          return;
+        }
+        flushSecond = () => {
+          const tbl = doc.createElement("table");
+          tbl.textContent = "Row 1 hydrated";
+          node.append(tbl);
+        };
+        return;
+      }
+      const ta = doc.createElement("textarea");
+      ta.className = "rm-block__input";
+      ta.id = `block-input-WIN1-body-outline-page0001-${uid}`;
+      ta.setSelectionRange = () => {};
+      node.append(ta);
+    },
+    unmount() {},
+    blockString: () => null,
+    pullTree: () => [],
+    pullBoard: () => null,
+    linkedRefs: () => [],
+    api: { ui: { setBlockFocusAndSelection() {} } },
+  };
+  const idleQueue = [];
+  const frames = [];
+  const laterQueue = [];
+  const timers = {
+    idle(fn) { idleQueue.push(fn); return () => {}; },
+    frame(fn) { frames.push(fn); return () => { const i = frames.indexOf(fn); if (i >= 0) frames.splice(i, 1); }; },
+    later(fn) { laterQueue.push(fn); return () => { const i = laterQueue.indexOf(fn); if (i >= 0) laterQueue.splice(i, 1); }; },
+  };
+  const settleLocal = async (promise) => {
+    let done = false;
+    let value;
+    promise.then((v) => { done = true; value = v; });
+    for (let i = 0; i < 80 && !done; i += 1) {
+      stub.flushFrames();
+      const batch = frames.splice(0, frames.length);
+      for (const fn of batch) fn();
+      await new Promise((res) => setTimeout(res, 4));
+    }
+    assert.equal(done, true);
+    return value;
+  };
+  const r = createItemRenderer({ doc, host, session: {}, itemsLayer, sectionsLayer, timers });
+  const board = buildBoard({
+    ":block/uid": "boardFrz1",
+    ":block/string": "{{[[diagram]]:Frz}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      {
+        ":block/uid": "tblFrz001",
+        ":block/string": "Table",
+        ":block/order": 0,
+        ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 360, ":h": 220 } },
+        ":block/children": [{ ":block/uid": "tblFrzBlk", ":block/string": "{{[[table]]}}", ":block/order": 0, ":block/children": [] }],
+      },
+      {
+        ":block/uid": "newFrz001",
+        ":block/string": "",
+        ":block/order": 1,
+        ":block/props": { ":plexus": { ":x": 400, ":y": 0, ":w": 240, ":h": 140 } },
+        ":block/children": [],
+      },
+    ],
+  });
+  const visible = { x: -10000, y: -10000, w: 20000, h: 20000 };
+  try {
+    r.sync({ board, rects: worldRects(board), dirty: null, structural: true });
+    r.setLod("detail", 1);
+    r.scheduleContent({ visibleRect: visible, zoom: 1, tier: "detail" });
+    while (idleQueue.length) idleQueue.shift()({ timeRemaining: () => 1000, didTimeout: false });
+
+    // First edit freezes tblFrz001 into a .pxd-quiet clone.
+    await settleLocal(r.enterEdit("newFrz001"));
+    assert.equal(r.shellOf("tblFrz001").querySelectorAll(".pxd-quiet").length, 1);
+
+    // Exit edit starts async table restore, keeping the `before` clone under rec.freezeWait.
+    await settleLocal(r.exitEdit());
+    assert.ok(flushSecond, "async restore started");
+    // Live table populates, then a new edit starts BEFORE the freezeWait MO/timer finishes,
+    // cancelling rec.freezeWait via holdQuiet -> unmountRoots -> dropFreezeWait.
+    flushSecond();
+    await settleLocal(r.enterEdit("newFrz001"));
+
+    // Only the fresh frozen clone should exist; the old `before` clone must be removed on cancel.
+    const quietClones = r.shellOf("tblFrz001").querySelectorAll(".pxd-quiet");
+    assert.equal(quietClones.length, 1, `expected 1 frozen clone after cancelling freezeWait, got ${quietClones.length}`);
+    assert.equal(r.shellOf("tblFrz001").querySelectorAll("table").length, 1, "no orphaned duplicate table clone");
+  } finally {
+    r.dispose();
+    restore();
+  }
+});

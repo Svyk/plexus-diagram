@@ -2069,6 +2069,56 @@ function buildBoardView(onFail, {
     onTableShown,
     onBulletPointerDown: (event, info) => tearOff?.bulletDown(event, info),
     bulletClickSuppressed: () => tearOff?.clickSuppressed() === true,
+    onRefRowClick: (uid, event) => {
+      if (!uid || !board()?.items.has(uid)) return;
+      if (itemsR.isEditing() && itemsR.editingUid() !== uid) void exitEdit();
+      const multi = Boolean(event?.metaKey || event?.ctrlKey || event?.shiftKey);
+      if (multi) {
+        const next = new Set(selection.items);
+        if (next.has(uid)) next.delete(uid);
+        else next.add(uid);
+        ctl.select([...next]);
+      } else {
+        const alreadyOnly = selection.items.length === 1 && selection.items[0] === uid && !selection.edge && !selection.link;
+        if (!alreadyOnly) ctl.select([uid]);
+        else if (!gesturing && !itemsR.isEditing() && !enteringEdit && !chrome.ctx.isOpen()) {
+          dirty.selection = true;
+          schedule();
+        }
+      }
+      // L5-A: clear any Roam block multiselect inside this board (never touching selections outside the board).
+      const ui = host?.api?.ui;
+      let inBoard = Boolean(root.querySelector?.(".block-highlight-blue"));
+      if (!inBoard && typeof ui?.multiselect?.getSelectedBlocks === "function") {
+        try {
+          const list = ui.multiselect.getSelectedBlocks();
+          if (Array.isArray(list) && list.length) {
+            inBoard = list.some((entry) => {
+              const bUid = String(entry?.["block-uid"] || entry?.uid || "");
+              return Boolean(bUid && root.querySelector?.(`[data-uid="${bUid}"], [data-pxd-row="${bUid}"]`));
+            });
+          }
+        } catch { /* api */ }
+      }
+      if (inBoard) {
+        try {
+          if (typeof ui?.clearBlockSelection === "function") ui.clearBlockSelection();
+          else if (typeof ui?.multiselect?.clear === "function") ui.multiselect.clear();
+          else if (typeof ui?.multiselect?.clearSelection === "function") ui.multiselect.clearSelection();
+          else if (typeof ui?.multiselect?.setSelectedBlocks === "function") ui.multiselect.setSelectedBlocks([]);
+        } catch { /* api */ }
+        try {
+          for (const node of root.querySelectorAll?.(".block-highlight-blue") || []) {
+            node.classList?.remove?.("block-highlight-blue");
+          }
+        } catch { /* dom */ }
+      }
+      try {
+        const active = doc.activeElement;
+        const onBoard = Boolean(active) && (active === root || root.contains?.(active)) && !isTextEntryTarget(active);
+        if (!itemsR.isEditing() && !onBoard) root.focus({ preventScroll: true });
+      } catch { /* stub */ }
+    },
     onEditChange: (uid) => {
       if (uid) {
         dropSweepShield();

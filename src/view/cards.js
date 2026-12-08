@@ -927,6 +927,7 @@ export function createItemRenderer({
   onTableShown = null,
   onBulletPointerDown = null,
   bulletClickSuppressed = null,
+  onRefRowClick = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -1496,6 +1497,18 @@ export function createItemRenderer({
     else node.removeAttribute("hidden");
   };
 
+  const REF_ROW_INTERACTIVE = "a, button, input, label, select, textarea, img, .check-container, .pxd-task-check, .rm-checkbox, .rm-page-ref, .rm-block-ref, .rm-alias, [data-link-uid]";
+  const isRefRowInteractive = (target) => Boolean(target?.closest?.(REF_ROW_INTERACTIVE));
+  const hasTextSelectionIn = (node) => {
+    try {
+      const sel = doc?.defaultView?.getSelection?.();
+      if (!sel || sel.isCollapsed || !String(sel).length) return false;
+      const anchor = sel.anchorNode;
+      if (!anchor) return true;
+      return Boolean(node?.contains?.(anchor) || anchor === node);
+    } catch { return false; }
+  };
+
   const addRefRow = (list, rec, ref, on) => {
     const payload = linkedRefCard(ref?.uid);
     if (!payload) return;
@@ -1519,8 +1532,42 @@ export function createItemRenderer({
     } else {
       rec.roots.push(liveWrap);
     }
-    for (const type of ["pointerdown", "mousedown", "dblclick"]) on(row, type, stopEvent);
+    // L5-A: capture-phase stop keeps mousedown/pointerdown/click from reaching Roam's inner renderBlock React root
+    // (which would create a sticky blue block selection) without calling preventDefault, so HTML5 drag-out and native
+    // text drag-selection keep working. Plain clicks select the page card; links/refs/checkboxes still act natively.
+    let press = null;
+    const onRowDown = (event) => {
+      if ((event.button ?? 0) !== 0) return;
+      if (isRefRowInteractive(event.target)) return;
+      if (event.type === "pointerdown" || !press) {
+        press = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0, moved: false, dragged: false };
+      }
+      event.stopPropagation();
+    };
+    const onRowMove = (event) => {
+      if (!press || press.moved) return;
+      const dx = (Number(event.clientX) || 0) - press.x;
+      const dy = (Number(event.clientY) || 0) - press.y;
+      if (Math.hypot(dx, dy) >= 4) press.moved = true;
+    };
+    const onRowClick = (event) => {
+      if ((event.button ?? 0) !== 0) return;
+      if (isRefRowInteractive(event.target)) { press = null; return; }
+      const p = press;
+      press = null;
+      event.stopPropagation();
+      if (p?.dragged || p?.moved) return;
+      if (p && Math.hypot((Number(event.clientX) || 0) - p.x, (Number(event.clientY) || 0) - p.y) >= 4) return;
+      if (hasTextSelectionIn(row)) return;
+      onRefRowClick?.(rec.uid, event);
+    };
+    on(row, "pointerdown", onRowDown, true);
+    on(row, "mousedown", onRowDown, true);
+    on(row, "pointermove", onRowMove, true);
+    on(row, "click", onRowClick, true);
+    on(row, "dblclick", stopEvent, true);
     on(row, "dragstart", (event) => {
+      if (press) press.dragged = true;
       event.stopPropagation();
       try {
         event.dataTransfer?.setData?.(CARD_MIME, payload);
@@ -1569,9 +1616,9 @@ export function createItemRenderer({
     let openedFresh = false;
     let lastReadAt = now();
     const offs = [];
-    const on = (node, type, fn) => {
-      node.addEventListener(type, fn);
-      offs.push(() => node.removeEventListener(type, fn));
+    const on = (node, type, fn, capture = false) => {
+      node.addEventListener(type, fn, capture);
+      offs.push(() => node.removeEventListener(type, fn, capture));
     };
     let cancelRead = null;
     const refOff = () => {

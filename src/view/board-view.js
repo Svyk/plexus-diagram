@@ -5081,6 +5081,7 @@ function buildBoardView(onFail, {
     try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
     resumeObservers();
     try { itemsR.resumeShells?.(); } catch { /* shells */ }
+    try { itemsR.refreshLinkedRefs?.(); } catch { /* linked */ }
     timers.resumeBg();
     armCoverWarm();
     // The DOM was kept while parked. Only a board that changed meanwhile needs the full pass (a change that lands

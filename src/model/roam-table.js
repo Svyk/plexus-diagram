@@ -217,7 +217,7 @@ export function appendTable(t, { parent, plexus, order, caption } = {}) {
     open: false,
     ...(order !== undefined ? { order } : {}),
   });
-  const root = t.create({ parent: card, string: TABLE_ROOT, order: 0 });
+  const root = t.create({ parent: card, string: TABLE_ROOT, order: 0, open: false });
   for (let r = 0; r < TABLE_ROWS; r += 1) {
     let cell = t.create({ parent: root, string: "", order: r });
     for (let c = 1; c < TABLE_COLS; c += 1) cell = t.create({ parent: cell, string: "", order: 0 });

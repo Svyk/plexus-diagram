@@ -2,7 +2,7 @@
 // and the tests share one function. Roam stays in the host.
 
 export const LINKED_REF_CAP = 20;
-const UID_RE = /^[A-Za-z0-9_-]{9}$/;
+const UID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 
 export function linkedRefLabel(count) {
   const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;

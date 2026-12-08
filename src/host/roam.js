@@ -1,3 +1,4 @@
+import { isDiagramString } from "../discovery.js";
 import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
 import { isShowableCard, showPlacements } from "../model/deeplink.js";
 import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
@@ -76,6 +77,18 @@ const REF_BODY = `[:db/id :block/uid :block/string :node/title :block/order :blo
  {:block/page [:node/title :block/uid :pdf/url]}
  ${NATIVE_PULL}
  {(limit :block/children nil) ${REF_CHILD}}]`;
+// L3-A: pull-watch variants include bounded :block/_refs so external references to a page card trigger the existing
+// board/page watch (reusing the watch without adding a new one, and without adding :block/_refs to initial pullBoard).
+const REF_BODY_WATCH = `[:db/id :block/uid :block/string :node/title :block/order :block/heading :block/open :block/props :pdf/url
+ {:block/page [:node/title :block/uid :pdf/url]}
+ {(limit :block/_refs ${LINKED_REF_CAP + 2}) [:db/id]}
+ ${NATIVE_PULL}
+ {(limit :block/children nil) ${REF_CHILD}}]`;
+const PAGE_WATCH_PATTERN = `[:block/uid :block/string :block/order :block/heading :block/open :block/props
+ {(limit :block/_refs ${LINKED_REF_CAP + 2}) [:db/id]}
+ {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/open :block/props
+   {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/open :block/props
+     {(limit :block/children nil) ...}]}]}]`;
 // One outline level. Children are ids only, so the next pull is the next level. No recursive `...`.
 const LEVEL_ROOT = `[:db/id :block/uid :block/string :node/title :block/order :block/heading :block/open :block/props :pdf/url
  {:block/page [:node/title :block/uid :pdf/url]}
@@ -141,6 +154,18 @@ const OPEN_PATTERN = `[:db/id :block/uid :block/string :block/order :block/headi
    ${NATIVE_PULL}
    {(limit :block/children nil) [:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
      {:block/refs ${REF_BODY}}
+     ${NATIVE_PULL}
+     {(limit :block/children nil) ...}]}]}]`;
+const OPEN_WATCH_PATTERN = `[:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
+ {:block/page [:block/uid :pdf/url]}
+ {:block/parents [:block/uid :block/string :block/props {:block/parents [:db/id]}]}
+ ${NATIVE_PULL}
+ {:block/refs ${REF_BODY_WATCH}}
+ {(limit :block/children nil) [:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
+   {:block/refs ${REF_BODY_WATCH}}
+   ${NATIVE_PULL}
+   {(limit :block/children nil) [:db/id :block/uid :block/string :block/order :block/heading :block/open :block/props
+     {:block/refs ${REF_BODY_WATCH}}
      ${NATIVE_PULL}
      {(limit :block/children nil) ...}]}]}]`;
 
@@ -392,6 +417,8 @@ const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil
 // entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
 export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id {:block/_children ...}]}]";
 export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
+// L3-A: slim reverse-ref pull on [[diagram]] for the card sweep (uids + strings + props only, no parent chain).
+export const ENHANCED_BOARDS_PULL = "[{(limit :block/_refs nil) [:block/uid :block/string :block/props]}]";
 // Atlas Read 2: one board's top-level items, then section members and the Connections container six at a time.
 export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]";
 export const ATLAS_MEMBERS_LIMIT = 60;
@@ -2180,6 +2207,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const linkedMemo = new Map();
   const LINKED_MEMO_MS = 10000;
   const LINKED_MEMO_MAX = 256;
+  const forgetLinkedMemoForTitle = (title) => {
+    if (!title) return;
+    const prefix = `p:${title}|`;
+    for (const key of [...linkedMemo.keys()]) {
+      if (key.startsWith(prefix)) linkedMemo.delete(key);
+    }
+  };
+  const forgetLinkedForTitle = (title) => {
+    if (!title) return;
+    cache.forgetLinked?.(`page:${title}`);
+    forgetLinkedMemoForTitle(title);
+  };
   // A write makes the 150 ms read memo stale, and the linked-ref memo and PDF read-aheads with it.
   dropBurst = () => { burstMemo.clear(); linkedMemo.clear(); primedPdfPages.clear(); primedProps.clear(); };
   const liveCached = (id) => {
@@ -2571,7 +2610,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     return split;
   };
   const notifyPages = (slot, after) => {
-    for (const set of slot.pages.values()) for (const fn of set) fn(after);
+    for (const [title, set] of slot.pages) {
+      forgetLinkedForTitle(title);
+      for (const fn of set) fn(after);
+    }
   };
   // Sets row.onBoard: a block on a board (as a card or through a ref card), a page linked from a board.
   const markOnBoard = (candidates, timed) => {
@@ -3134,10 +3176,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // prime: false (card-chip cache, chip and board-row previews, thumbnails): structure and refs only; badges and
       // linked refs are asked for on demand. A preview of the PhD main board on another board primed its stats in idle
       // parts under that board's gestures (C. botulinum: 53-146 ms frames on fit, hover and select).
+      if (doPrime) {
+        for (const title of found.titles) forgetLinkedMemoForTitle(title);
+      }
       if (!light) {
         if (doPrime && !derivedHit) prime();
         else if (derivedHit) for (const title of found.titles) cache.forgetLinked?.(`page:${title}`);
       } else {
+        if (big || derivedHit) for (const title of found.titles) cache.forgetLinked?.(`page:${title}`);
         // Linked refs stay in chunks of PRIME_CHUNK. Card stats are one pull:
         // 300 cards measured about 19 ms, inside one idle slice.
         const idle = globalThis.requestIdleCallback;
@@ -3448,7 +3494,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     watchBoard(uid, cb) {
       const covers = boardCovers.get(uid) === true;
       if (!covers && bigBoards.has(uid) && splitWatchOn()) return watchSplit(uid, cb);
-      const pattern = covers ? OPEN_PATTERN : BOARD_PATTERN;
+      const pattern = covers ? OPEN_WATCH_PATTERN : BOARD_PATTERN;
       let slot = watchedBoards.get(uid);
       if (!slot) {
         slot = { coversRefs: covers, n: 0, pages: new Map() };
@@ -3779,14 +3825,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         };
       }
       const entity = `[:node/title ${JSON.stringify(name)}]`;
-      const wrapped = (before, after) => cb(after);
-      watchData.addPullWatch(BOARD_PATTERN, entity, wrapped);
+      const wrapped = (before, after) => {
+        forgetLinkedForTitle(name);
+        cb(after);
+      };
+      watchData.addPullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
       stats.pageWatches++;
       let active = true;
       return () => {
         if (!active) return;
         active = false;
-        watchData.removePullWatch(BOARD_PATTERN, entity, wrapped);
+        watchData.removePullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
         stats.pageWatches--;
       };
     },
@@ -4667,6 +4716,26 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       try { node = rawPull(ATLAS_LIST_PULL, [":node/title", "diagram"]); } catch { node = null; }
       const rows = node && typeof node === "object" ? pullRows(node[":block/_refs"]) : null;
       return rows ? rows.filter((row) => row && typeof row === "object") : [];
+    },
+
+    // L3-A: uids of every enhanced (plexus.v === 2) board referencing [[diagram]] in one cheap reverse-ref pull.
+    listEnhancedBoardUids() {
+      let node = null;
+      try { node = rawPull(ENHANCED_BOARDS_PULL, [":node/title", "diagram"]); } catch { node = null; }
+      const rows = node && typeof node === "object" ? pullRows(node[":block/_refs"]) : null;
+      if (!rows) return [];
+      const out = [];
+      const seen = new Set();
+      for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const uid = row[":block/uid"];
+        if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+        if (!isDiagramString(row[":block/string"])) continue;
+        if (readPlexus(row[":block/props"])?.v !== 2) continue;
+        seen.add(uid);
+        out.push(uid);
+      }
+      return out;
     },
 
     // The Read 1 row of each uid (known diagrams and scanned ones that do not ref the "diagram" page). One pull_many.

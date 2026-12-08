@@ -414,6 +414,64 @@ export async function installPlexusDiagram({
   const convertButtons = new Map(); // native element -> { el, uid }
   const legacyUids = readLegacyEnhanced(host);
   const guardUids = new Set([...readEnhancedUidCache(storage), ...legacyUids]);
+  const discoveredBoards = new Set(); // enhanced (plexus.v === 2) boards found in the graph by the card sweep
+  const scannedBoards = new Set(); // bracketless {{diagram}} enhanced boards found off-thread by scanDiagramUids
+  const sweepBoardUids = () => (discoveredBoards.size || scannedBoards.size
+    ? new Set([...guardUids, ...discoveredBoards, ...scannedBoards])
+    : guardUids);
+  const discoverBoards = () => {
+    let found = null;
+    try {
+      if (typeof host.listEnhancedBoardUids === "function") {
+        found = host.listEnhancedBoardUids();
+      } else if (typeof host.listDiagramBlocks === "function") {
+        const rows = host.listDiagramBlocks();
+        if (Array.isArray(rows)) {
+          found = rows
+            .filter((row) => isDiagramString(row?.[":block/string"]) && readPlexus(row?.[":block/props"])?.v === 2)
+            .map((row) => row?.[":block/uid"])
+            .filter((uid) => typeof uid === "string" && uid);
+        }
+      }
+    } catch { found = null; }
+    if (!Array.isArray(found)) return;
+    discoveredBoards.clear();
+    for (const uid of found) {
+      if (typeof uid === "string" && uid) discoveredBoards.add(uid);
+    }
+  };
+  let scannedExtraDone = false;
+  const scanExtraBoardsOnce = () => {
+    if (scannedExtraDone || stopped || !active() || typeof host.scanDiagramUids !== "function") return;
+    scannedExtraDone = true;
+    Promise.resolve(host.scanDiagramUids()).then((uids) => {
+      if (stopped || !active() || !Array.isArray(uids) || !uids.length) return;
+      const known = sweepBoardUids();
+      const extra = uids.filter((uid) => typeof uid === "string" && uid && !known.has(uid));
+      if (!extra.length) return;
+      const cancel = sharedBgBudget().idle(() => {
+        if (stopped || !active()) return;
+        let rows = null;
+        try {
+          rows = typeof host.pullMany === "function" ? host.pullMany("[:block/uid :block/string :block/props]", extra) : null;
+        } catch { rows = null; }
+        if (!Array.isArray(rows)) return;
+        let added = false;
+        for (const row of rows) {
+          const uid = row?.[":block/uid"];
+          if (typeof uid !== "string" || !uid) continue;
+          if (!isDiagramString(row?.[":block/string"])) continue;
+          if (readPlexus(row?.[":block/props"])?.v !== 2) continue;
+          if (!scannedBoards.has(uid)) {
+            scannedBoards.add(uid);
+            added = true;
+          }
+        }
+        if (added) cardSweep.start();
+      }, { timeout: 5000, label: "cards-extra" });
+      lifecycle.add(cancel);
+    }).catch(() => { /* off-thread scan optional */ });
+  };
   let guardStyle = null;
   // RF-3: relation chips under connection blocks Roam renders outside a board. Fed by the same mutation observer.
   const relChips = createRelChips({ doc, win, host, graph: () => host.graph || graphFromHash(), openNested: (boardUid, edgeUid) => openNestedConnection(boardUid, edgeUid) });
@@ -663,6 +721,7 @@ export async function installPlexusDiagram({
     if (cacheLoadMs == null) cacheLoadMs = Date.now() - started;
     boardChips.scan(doc?.body);
     cardChips.scan(doc?.body);
+    scanExtraBoardsOnce();
   };
   // E3-B: never run card-cache sweep slices while a board is opening, navigating into a board, running open slices,
   // or while a board gesture is held.
@@ -702,7 +761,8 @@ export async function installPlexusDiagram({
     budget: sharedBgBudget(),
     active: () => active(),
     isBlocked: isBoardOpenPending,
-    boardUids: () => guardUids,
+    discoverBoards,
+    boardUids: sweepBoardUids,
     editSeen,
     readStamps: readCardStamps,
     shownBoards,
@@ -730,7 +790,8 @@ export async function installPlexusDiagram({
   function refreshCardCache() {
     if (speedFlags().slicedCards === false) {
       const started = Date.now();
-      const uids = [...guardUids];
+      discoverBoards();
+      const uids = [...sweepBoardUids()];
       const next = readCardStamps(uids);
       for (const uid of cardsDue(uids, next)) pullCards(uid, next);
       finishCards(started);

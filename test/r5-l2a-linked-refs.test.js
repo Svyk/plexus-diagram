@@ -74,12 +74,12 @@ function makePageRenderer({ linkedRefs, nowFn = () => Date.now() }) {
   };
 }
 
-test("L2A-4: linked-refs count uses the same 9-char uid filter as linkedRefCard so label matches rendered rows", () => {
+test("L2A-4: linked-refs count uses the same uid filter as linkedRefCard so label matches rendered rows", () => {
   const raw = [
     { uid: "refGood01", string: "First valid mention" },
     { uid: "short", string: "Bad short uid" },
     { uid: "refGood02", string: "Second valid mention" },
-    { uid: "tooLongUid12345", string: "Bad long uid" },
+    { uid: "bad space uid", string: "Bad space uid" },
   ];
   assert.deepEqual(filterLinkedRefs(raw).map((r) => r.uid), ["refGood01", "refGood02"]);
   assert.equal(linkedRefCard("refGood01"), "((refGood01))");

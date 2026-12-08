@@ -98,6 +98,28 @@
   display: none;
 }
 
+/* A {{[[table]]}} block's own children are the table rows: never render them as an outline or show its fold caret. */
+.pxd-root .pxd-roam-table .roam-block-container > .rm-block-children,
+.pxd-root .pxd-roam-table .rm-block > .rm-block-children,
+.pxd-root .pxd-table-overlay .roam-block-container > .rm-block-children,
+.pxd-root .pxd-table-overlay .rm-block > .rm-block-children {
+  display: none !important;
+}
+.pxd-root .pxd-roam-table .roam-block-container > .rm-block-main > :is(.controls, .rm-block__controls),
+.pxd-root .pxd-roam-table .rm-block > .rm-block-main > :is(.controls, .rm-block__controls),
+.pxd-root .pxd-table-overlay .roam-block-container > .rm-block-main > :is(.controls, .rm-block__controls),
+.pxd-root .pxd-table-overlay .rm-block > .rm-block-main > :is(.controls, .rm-block__controls) {
+  display: none;
+}
+.pxd-root .pxd-roam-table :is(.roam-table, .rm-table, .rg-root) :is(.roam-block-container, .rm-block) > .rm-block-children,
+.pxd-root .pxd-table-overlay :is(.roam-table, .rm-table, .rg-root) :is(.roam-block-container, .rm-block) > .rm-block-children {
+  display: block !important;
+}
+.pxd-root .pxd-roam-table :is(.roam-table, .rm-table, .rg-root) :is(.roam-block-container, .rm-block) > .rm-block-main > :is(.controls, .rm-block__controls),
+.pxd-root .pxd-table-overlay :is(.roam-table, .rm-table, .rg-root) :is(.roam-block-container, .rm-block) > .rm-block-main > :is(.controls, .rm-block__controls) {
+  display: revert;
+}
+
 /* A Roam Grid table fills its card. Roam Grid caps .rg-root at --rg-max-width and the viewport at
    min(68vh, 720px), so a card dragged bigger kept the grid at its old size. The card is the container:
    every box from the card down to the viewport takes the card height, and the viewport scrolls. */

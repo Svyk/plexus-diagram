@@ -28,10 +28,12 @@ export function fitTableHost(host, fit, scope, cardRect = null) {
     ? hostW
     : (Number(cardRect?.w) > 26 ? Math.max(0, Number(cardRect.w) - 26) : 0);
   if (!(availW > 0)) { clearFit(); host.__pxdScaledH = 0; return false; }
-  // Measure natural unscaled table width before deciding whether to scale down.
+  // Measure natural unscaled table dimensions only (never sibling outline children in fit).
   clearFit();
-  const naturalW = Math.max(Number(table.scrollWidth) || 0, Number(table.offsetWidth) || 0, Number(fit.scrollWidth) || 0);
-  const naturalH = Math.max(Number(table.scrollHeight) || 0, Number(table.offsetHeight) || 0, Number(fit.scrollHeight) || 0);
+  const tableW = Math.max(Number(table.scrollWidth) || 0, Number(table.offsetWidth) || 0);
+  const tableH = Math.max(Number(table.scrollHeight) || 0, Number(table.offsetHeight) || 0);
+  const naturalW = tableW > 0 ? tableW : (Number(fit.scrollWidth) || 0);
+  const naturalH = tableH > 0 ? tableH : (Number(fit.scrollHeight) || 0);
   let scale = 1;
   if (naturalW > availW + 1) {
     scale = Math.max(0.25, Math.min(1, Math.round((availW / naturalW) * 10000) / 10000));

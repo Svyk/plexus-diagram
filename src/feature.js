@@ -5394,11 +5394,12 @@ export async function installPlexusDiagram({
   });
   // PXD-20 (speed flag lateDetect). The full detection reads every stylesheet's rules; it waits for the first quiet
   // idle slice instead of running before the board paints. The panel rows show the cheap detection until then.
+  let detectJob = null;
   if (speedFlags().lateDetect === false) {
     try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }
   } else {
     // WS5: the stylesheet read in parts of one sheet (bg:detect was one 118-147 ms task), then the rows paint once.
-    const detectJob = highlighterJob(win, { sheetsPerStep: 1 });
+    detectJob = highlighterJob(win, { sheetsPerStep: 1 });
     const cancelDetect = sharedBgBudget().run(() => {
       if (stopped) return true;
       if (!detectJob.step()) return false;
@@ -5410,7 +5411,10 @@ export async function installPlexusDiagram({
   if (typeof win.addEventListener === "function") {
     for (const name of INTEGRATION_EVENTS) {
       lifecycle.event(win, name, () => {
-        try { refreshIntegrations(win); } catch { /* panel */ }
+        // E3-B: reuse the background check's result if finished, else let detectJob finish without a second full scan.
+        const marker = detectJob?.result?.();
+        const opts = detectJob ? (typeof marker === "boolean" ? { styleMarker: marker } : { styles: false }) : undefined;
+        try { refreshIntegrations(win, opts); } catch { /* panel */ }
       });
     }
     // TSK-3. One set of window listeners for Task Status Tags, not one per board (FAST-1 listener budget).

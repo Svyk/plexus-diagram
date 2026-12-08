@@ -555,9 +555,21 @@ function paintIntegrationRows() {
   }
 }
 
+const knownStyleMarker = new WeakMap();
+
 // Re-reads detection. feature.js calls this on INTEGRATION_EVENTS (ready/unload).
+// E3-B: remembers a finished highlighterJob's styleMarker per window so later refreshes never re-scan every stylesheet.
 export function refreshIntegrations(win, opts) {
-  syncIntegrationText(win, opts);
+  const host = integrationHost(win);
+  let effective = opts;
+  if (host && typeof host === "object") {
+    if (typeof opts?.styleMarker === "boolean") {
+      knownStyleMarker.set(host, opts.styleMarker);
+    } else if (opts?.styles !== false && knownStyleMarker.has(host)) {
+      effective = { ...(opts || {}), styleMarker: knownStyleMarker.get(host) };
+    }
+  }
+  syncIntegrationText(win, effective);
   paintIntegrationRows();
 }
 

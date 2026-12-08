@@ -24,6 +24,7 @@
 
 .pxd-atlas.pxd-tokens.pxd-atlas--fading {
   opacity: 0;
+  will-change: opacity;
   pointer-events: none;
 }
 

@@ -4323,7 +4323,8 @@ function buildBoardView(onFail, {
   const armZoomAnim = () => {
     const ms = motionProfile(currentMotion()).zoomMs;
     if (zoomOff) { zoomOff(); zoomOff = null; }
-    if (ms <= 0) {
+    // E3: never start a zoom transition while first-open or settle slices are still attaching on the main thread.
+    if (ms <= 0 || edgeSlicing || slicing || queuedOverview()) {
       setRootFlag("zooming", false);
       dropZoomLayer();
       return;
@@ -13687,7 +13688,11 @@ function buildBoardView(onFail, {
         // overview, shells still queued) takes the snapshot off on the next frame. Detail zoom, and
         // overviewFast off, take it off in the frame that finishes the in-view shells.
         if (typeof onFirstPaint === "function") {
-          const fire = () => { if (!disposed) { try { onFirstPaint(); } catch { /* the owner's hook */ } } };
+          const fire = () => {
+            if (!disposed) {
+              try { onFirstPaint({ slicesPending: Boolean(edgeSlicing || queuedOverview()) }); } catch { /* the owner's hook */ }
+            }
+          };
           const done = () => {
             if (disposed) return;
             if (queuedOverview()) timers.frame(fire);
@@ -14809,6 +14814,9 @@ function buildBoardView(onFail, {
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {
       return { budgets: sliceLog.slice(), shells: sliceShells };
+    },
+    openSlicesPending() {
+      return Boolean(edgeSlicing || queuedOverview());
     },
     overviewCanvasStats() {
       return { on: overviewCanvasOn(), draws: ovDraws, items: ovItems, links: ovLinks, shown: underlay.isShown() && underlayKind === "overview" };

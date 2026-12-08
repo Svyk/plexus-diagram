@@ -523,12 +523,14 @@ export function createAtlasView({
     return { tx: size.w / 2 - cx * z, ty: (size.h + TOOLBAR_SPACE) / 2 - cy * z, zoom: z };
   };
 
+  const COLD_FRAME_BUDGET_MS = 60;
+  let lastLongFrameAt = -Infinity;
   const setCam = (next, { animate = false, ms = MOTION_MS } = {}) => {
     const to = { tx: next.tx, ty: next.ty, zoom: clampZoom(next.zoom) };
     if (animate && motionOn() && open) {
       return new Promise((resolve) => {
         camAnim?.resolve?.();
-        camAnim = { from: { ...cam }, to, start: now(), ms, resolve };
+        camAnim = { from: { ...cam }, to, start: now(), ms, frames: 0, resolve };
         invalidate();
       });
     }
@@ -551,21 +553,33 @@ export function createAtlasView({
     let more = false;
     const t = now();
     if (camAnim) {
-      const k = Math.min(1, (t - camAnim.start) / camAnim.ms);
-      const e = ease(k);
-      const { from, to } = camAnim;
-      // Zoom eases in log space so the move feels even at every scale.
-      const z = Math.exp(lerp(Math.log(from.zoom), Math.log(to.zoom), e));
-      const s = (z - from.zoom) / ((to.zoom - from.zoom) || 1);
-      const f = Math.abs(to.zoom - from.zoom) < 1e-9 ? e : s;
-      cam = { tx: lerp(from.tx, to.tx, f), ty: lerp(from.ty, to.ty, f), zoom: z };
-      if (k >= 1) {
-        cam = { ...to };
+      const elapsed = t - camAnim.start;
+      // Cold-start navigation stalled the first frame past budget: snap straight to the target instead of stuttering.
+      if (camAnim.frames === 0 && elapsed > COLD_FRAME_BUDGET_MS) {
+        lastLongFrameAt = t;
+        cam = { ...camAnim.to };
         const done = camAnim.resolve;
         camAnim = null;
         done?.();
         settleSoon();
-      } else more = true;
+      } else {
+        camAnim.frames += 1;
+        const k = Math.min(1, elapsed / camAnim.ms);
+        const e = ease(k);
+        const { from, to } = camAnim;
+        // Zoom eases in log space so the move feels even at every scale.
+        const z = Math.exp(lerp(Math.log(from.zoom), Math.log(to.zoom), e));
+        const s = (z - from.zoom) / ((to.zoom - from.zoom) || 1);
+        const f = Math.abs(to.zoom - from.zoom) < 1e-9 ? e : s;
+        cam = { tx: lerp(from.tx, to.tx, f), ty: lerp(from.ty, to.ty, f), zoom: z };
+        if (k >= 1) {
+          cam = { ...to };
+          const done = camAnim.resolve;
+          camAnim = null;
+          done?.();
+          settleSoon();
+        } else more = true;
+      }
     }
     if (slide && t - slide.start >= MOTION_MS) slide = null;
     else if (slide) more = true;
@@ -2012,7 +2026,8 @@ export function createAtlasView({
     },
     hide({ fade = false } = {}) {
       if (!open) return;
-      if (fade && motionOn()) {
+      const budgetBlown = now() - lastLongFrameAt <= 250;
+      if (fade && motionOn() && !budgetBlown) {
         root.classList.add("pxd-atlas--fading");
         try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
         cancelGesture();

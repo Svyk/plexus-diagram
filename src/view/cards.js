@@ -1785,13 +1785,14 @@ export function createItemRenderer({
     });
     return node;
   };
-  const mountTableHost = (parent, uid, budget) => {
+  const mountTableHost = (parent, uid, budget, cardRect = null) => {
     const node = mountRoamTable(doc, parent, {
       uid,
       // open:false is display only: the table macro draws from the children, which must not list again as bullets.
       renderBlock: typeof host?.renderBlock === "function" ? (el, id) => host.renderBlock(el, id, { open: false }) : null,
       unmount: (el) => { try { host?.unmount?.(el); } catch { /* not a roam root */ } },
       portalParent: boardRoot(),
+      cardRect,
     });
     forgetTableCells(uid);
     if (budget) budget.roots.push(node);
@@ -1813,13 +1814,13 @@ export function createItemRenderer({
     const rows = staticTableRows(kids);
     return rows && rows.length ? rows : null;
   };
-  const mountStaticTable = (parent, uid, rows, budget, cls = "") => {
+  const mountStaticTable = (parent, uid, rows, budget, cls = "", cardRect = null) => {
     const node = el("div", "pxd-roam-table pxd-roam-table--static", parent);
     for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
-    node.__pxdTableFit = (cardRect) => fitTableHost(node, fit, fit, cardRect);
+    node.__pxdTableFit = (nextRect) => fitTableHost(node, fit, fit, nextRect);
     const wrap = el("div", "rm-table", fit);
     const table = el("table", "", wrap);
     const tbody = el("tbody", "", table);
@@ -1837,12 +1838,13 @@ export function createItemRenderer({
       }
     }
     forgetTableCells(uid);
+    node.__pxdTableFit(cardRect);
     const upgrade = () => {
       if (disposed || node.__pxdUpgraded || !node.isConnected) return;
       node.__pxdUpgraded = true;
       upgradedTables.add(String(uid));
       const host = node.parentElement || parent;
-      const live = mountTableHost(host, uid, budget);
+      const live = mountTableHost(host, uid, budget, cardRect);
       for (const name of String(cls || "").split(/\s+/)) if (name) live.classList.add(name);
       try { host.insertBefore(live, node); } catch { /* stays at the end */ }
       node.remove();
@@ -1853,9 +1855,10 @@ export function createItemRenderer({
   };
   // The table host for a card body or a row: static when staticTableOf allows it, else the live Roam table.
   const mountTableCard = (parent, tableUid, budget, { cardUid = "", kids = null, cls = "" } = {}) => {
+    const cardRect = cardUid ? (shells.get(cardUid)?.rect || lastRects?.get(cardUid) || null) : null;
     const rows = staticTableOf(tableUid, cardUid, kids);
-    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls);
-    const node = mountTableHost(parent, tableUid, budget);
+    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls, cardRect);
+    const node = mountTableHost(parent, tableUid, budget, cardRect);
     for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
     return node;
   };
@@ -2438,6 +2441,10 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(rec.uid);
     const baseH = item && revealing(item) ? revealHeight(item, shown.h) : shown.h;
     const nextH = rec.peekH > 0 ? rec.peekH : baseH;
+    const firstPlace = rec.placedW == null || rec.placedH == null;
+    const sizeChanged = firstPlace || rec.placedW !== shown.w || rec.placedH !== nextH;
+    rec.placedW = shown.w;
+    rec.placedH = nextH;
     rec.el.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
     rec.el.style.width = `${shown.w}px`;
     if (rec.kidsAnim) void rec.el.offsetHeight;
@@ -2450,8 +2457,10 @@ export function createItemRenderer({
       if (rec.el.style.minHeight) rec.el.style.minHeight = `${nextH}px`;
     }
     if (rec.shapeName) syncShape(rec, { type: "text", shape: rec.shapeName, w: rect.w, h: rect.h }, rect);
-    const tableHost = tableHostOf(rec);
-    if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
+    if (sizeChanged) {
+      const tableHost = tableHostOf(rec);
+      if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
+    }
   };
 
   const bindTracked = (rec, node, type, fn) => {

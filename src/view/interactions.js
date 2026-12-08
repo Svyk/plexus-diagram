@@ -768,7 +768,7 @@ export function createInteractions({ actions, settings } = {}) {
       const next = { uid: g.uid, x: r0.x, y: r0.y, w: r0.w, h: r0.h };
       const fallbackAspect = !g.imageAspect && item.type === "card"
         && (item.kind === "image" || (item.kind === "highlight" && item.highlight?.image === true))
-        && (g.part === "corner" || g.part === "right")
+        && (g.part === "corner" || g.part === "right" || g.part === "bottom")
         && r0.w > IMAGE_CARD_CHROME_X && r0.h > IMAGE_CARD_CHROME_Y
         ? { ratio: (r0.w - IMAGE_CARD_CHROME_X) / (r0.h - IMAGE_CARD_CHROME_Y), chromeX: IMAGE_CARD_CHROME_X, chromeY: IMAGE_CARD_CHROME_Y }
         : null;

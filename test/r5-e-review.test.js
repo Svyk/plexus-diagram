@@ -4,8 +4,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
+import { createHost } from "../src/host/roam.js";
+import { acquireSession, resetSessions } from "../src/session.js";
+import { mountBoardView } from "../src/view/board-view.js";
 import { createItemRenderer } from "../src/view/cards.js";
+import { createInteractions } from "../src/view/interactions.js";
+import { fitTableHost, mountRoamTable } from "../src/view/table-card.js";
+import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
 
 const OUTLINE_CSS = readFileSync(new URL("../src/css/ux3-outline.css", import.meta.url), "utf8");
 const PAGE_EDIT_CSS = readFileSync(new URL("../src/css/page-edit.css", import.meta.url), "utf8");
@@ -344,5 +351,304 @@ test("E-fix #5: page-card edit drops 48px bottom padding when refs follow (no :h
     assert.equal(body.classList.contains("pxd-item__body--has-refs"), false, "has-refs cleared on exitEdit");
   } finally {
     h.done();
+  }
+});
+
+test("E-fix #3a: dragging a card next to a table (or moving a table without resizing) triggers zero table fits", async () => {
+  resetSessions();
+  resetSharedBgBudget();
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  fake.seedBoard({
+    uid: "bFix3001",
+    props: { "rf-diagram": { keep: 1 }, plexus: { v: 2 } },
+    children: [
+      {
+        uid: "tblFix01",
+        string: "Table",
+        props: { plexus: { x: 40, y: 40, w: 480, h: 260 } },
+        children: [{ uid: "tblFixBlk1", string: "{{[[table]]}}", children: [] }],
+      },
+      {
+        uid: "noteFix1",
+        string: "Neighbour card",
+        props: { plexus: { x: 560, y: 40, w: 220, h: 120 } },
+      },
+    ],
+  });
+  let scrollReads = 0;
+  const baseHost = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  const host = {
+    ...baseHost,
+    renderString(node, string) { node.textContent = string; },
+    renderBlock(el, uid) {
+      const wrap = stub.document.createElement("div");
+      wrap.className = "roam-table";
+      const table = stub.document.createElement("table");
+      Object.defineProperty(table, "scrollWidth", { get() { scrollReads += 1; return 440; }, configurable: true });
+      Object.defineProperty(table, "scrollHeight", { get() { return 180; }, configurable: true });
+      wrap.append(table);
+      el.append(wrap);
+      el.dataset.rendered = uid;
+    },
+    unmount() {},
+  };
+  const session = acquireSession("bFix3001", { host, linkDelay: 0 });
+  stub.localStorage.setItem("plexus-diagram:vp:g:bFix3001", JSON.stringify({ x: 0, y: 0, zoom: 1 }));
+  const mountEl = stub.document.createElement("div");
+  mountEl.className = "pxd-mount";
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "3.54.1" });
+  const flush = async () => {
+    stub.flushFrames();
+    await new Promise((r) => setTimeout(r, 2));
+    stub.flushIdle();
+    stub.flushFrames();
+  };
+  try {
+    for (let i = 0; i < 4; i += 1) await flush();
+    const tblHost = view.root.querySelector('.pxd-item[data-uid="tblFix01"] .pxd-roam-table');
+    assert.ok(tblHost, "table host mounted");
+    let fitCalls = 0;
+    const origFit = tblHost.__pxdTableFit;
+    tblHost.__pxdTableFit = (...args) => { fitCalls += 1; return origFit(...args); };
+    scrollReads = 0;
+
+    // Drag the neighbour card next to the table across several pointermoves and release.
+    const start = { x: 600, y: 80 };
+    view.controller.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: start, world: start, target: { kind: "item", uid: "noteFix1" } });
+    for (let step = 1; step <= 5; step += 1) {
+      const p = { x: 600 + step * 20, y: 80 + step * 10 };
+      view.controller.handle({ type: "pointermove", pointerId: 1, screen: p, world: p, target: { kind: "canvas" } });
+    }
+    const end = { x: 700, y: 130 };
+    view.controller.handle({ type: "pointerup", button: 0, pointerId: 1, screen: end, world: end, target: { kind: "canvas" } });
+    await new Promise((r) => setTimeout(r, 10));
+    await flush();
+    assert.equal(session.board.items.get("noteFix1").x, 660, "neighbour card actually moved");
+
+    // Also move the table card itself (x/y change, same w/h) and run a sync with unchanged size.
+    const tStart = { x: 100, y: 60 };
+    const tEnd = { x: 160, y: 110 };
+    view.controller.handle({ type: "pointerdown", button: 0, pointerId: 2, screen: tStart, world: tStart, target: { kind: "item", uid: "tblFix01" } });
+    view.controller.handle({ type: "pointermove", pointerId: 2, screen: tEnd, world: tEnd, target: { kind: "canvas" } });
+    view.controller.handle({ type: "pointerup", button: 0, pointerId: 2, screen: tEnd, world: tEnd, target: { kind: "canvas" } });
+    await new Promise((r) => setTimeout(r, 10));
+    await flush();
+    assert.equal(session.board.items.get("tblFix01").x, 100, "table card actually moved from x=40 to x=100");
+
+    assert.equal(fitCalls, 0, "dragging a neighbour card or moving a table without size change must trigger zero table fits");
+    assert.equal(scrollReads, 0, "dragging without size change must trigger zero table layout reads");
+  } finally {
+    view.dispose();
+    resetSessions();
+    resetSharedBgBudget();
+    restore();
+  }
+});
+
+test("E-fix #3b: table MutationObserver ignores attribute churn and ResizeObserver coalesces to one fit per frame", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const doc = stub.document;
+  const observedMo = [];
+  const observedRo = [];
+  const OrigMo = stub.window.MutationObserver;
+  const OrigRo = stub.window.ResizeObserver;
+  stub.window.MutationObserver = class extends OrigMo {
+    constructor(cb) { super(cb); this._cb = cb; observedMo.push(this); }
+    observe(target, opts = {}) { this._opts = opts; return super.observe(target, opts); }
+  };
+  stub.window.ResizeObserver = class extends OrigRo {
+    constructor(cb) { super(cb); this._cb = cb; observedRo.push(this); }
+  };
+  try {
+    const parent = doc.createElement("div");
+    doc.body.append(parent);
+    let scrollReads = 0;
+    const host = mountRoamTable(doc, parent, {
+      uid: "tblMo01",
+      renderBlock(el) {
+        const wrap = doc.createElement("div");
+        wrap.className = "roam-table";
+        const table = doc.createElement("table");
+        Object.defineProperty(table, "scrollWidth", { get() { scrollReads += 1; return 440; }, configurable: true });
+        Object.defineProperty(table, "scrollHeight", { get() { return 180; }, configurable: true });
+        wrap.append(table);
+        el.append(wrap);
+      },
+    });
+    host._rect = { left: 0, top: 0, width: 240, height: 200, right: 240, bottom: 200 };
+    stub.flushFrames();
+    scrollReads = 0;
+
+    // 1. MutationObserver must not watch attributes, and synthetic attribute churn must trigger zero fits.
+    assert.ok(observedMo.length >= 1, "MutationObserver registered");
+    const mo = observedMo[observedMo.length - 1];
+    assert.notEqual(mo._opts?.attributes, true, "MutationObserver must not observe attributes");
+    mo._cb([{ type: "attributes", attributeName: "class" }, { type: "attributes", attributeName: "style" }]);
+    stub.flushFrames();
+    assert.equal(scrollReads, 0, "attribute churn must trigger zero fits");
+
+    // 2. Multiple ResizeObserver callbacks in one frame must coalesce via rAF to one fit per frame.
+    assert.ok(observedRo.length >= 1, "ResizeObserver registered");
+    const ro = observedRo[observedRo.length - 1];
+    ro._cb([]);
+    ro._cb([]);
+    ro._cb([]);
+    ro._cb([]);
+    assert.equal(scrollReads, 0, "ResizeObserver must defer fit to rAF (no synchronous write-then-read)");
+    stub.flushFrames();
+    assert.equal(scrollReads, 1, "burst of ResizeObserver callbacks produces exactly one fit per frame");
+
+    // 3. Burst of direct __pxdTableFit size changes in the same frame also runs at most one write-then-read per frame.
+    scrollReads = 0;
+    host.__pxdTableFit({ w: 260, h: 200 });
+    host.__pxdTableFit({ w: 280, h: 200 });
+    host.__pxdTableFit({ w: 300, h: 200 });
+    assert.equal(scrollReads, 1, "rapid size changes run at most one fit in the current frame");
+    stub.flushFrames();
+    assert.equal(scrollReads, 2, "trailing size change settles in one fit on the next frame");
+
+    host.__pxdEmbedMo.disconnect();
+  } finally {
+    restore();
+  }
+});
+
+test("E-fix #8: 0.25 scale floor allows horizontal scroll, static tables fit on first mount, and fallbackAspect includes bottom grip", () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const doc = stub.document;
+  try {
+    // 8a. At 0.25 scale floor, overflowX is NOT hidden (allows horizontal scroll).
+    const host = doc.createElement("div");
+    host.className = "pxd-roam-table";
+    host._rect = { left: 0, top: 0, width: 180, height: 200, right: 180, bottom: 200 };
+    const fit = doc.createElement("div");
+    fit.className = "pxd-roam-table__fit";
+    const table = doc.createElement("table");
+    table.scrollWidth = 1200; // 180 / 1200 = 0.15 < 0.25 -> clamped at 0.25 -> 300px > 180px
+    table.scrollHeight = 200;
+    fit.append(table);
+    host.append(fit);
+    fitTableHost(host, fit, fit, { w: 206, h: 220 });
+    assert.equal(fit.style.transform, "scale(0.25)");
+    assert.notEqual(host.style.overflowX, "hidden", "at 0.25 scale floor, horizontal overflow must not be hidden");
+    assert.equal(host.style.overflowX, "auto", "at 0.25 scale floor, horizontal scroll is enabled");
+
+    // When NOT floored (fits inside availW), overflowX is hidden cleanly.
+    table.scrollWidth = 400; // 180 / 400 = 0.45 >= 0.25
+    fitTableHost(host, fit, fit, { w: 206, h: 220 });
+    assert.equal(fit.style.transform, "scale(0.45)");
+    assert.equal(host.style.overflowX, "hidden");
+
+    // 8b. Static table on a big board fits on first mount (without requiring a resize gesture).
+    const origCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const node = origCreate(tag);
+      if (String(tag).toLowerCase() === "table") {
+        node.scrollWidth = 440;
+        node.scrollHeight = 160;
+      }
+      return node;
+    };
+    const root = doc.createElement("div");
+    root.className = "pxd-root";
+    const itemsLayer = doc.createElement("div");
+    const sectionsLayer = doc.createElement("div");
+    root.append(sectionsLayer, itemsLayer);
+    doc.body.append(root);
+    const idleQueue = [];
+    const r = createItemRenderer({
+      doc,
+      host: {
+        renderString(node, s) { node.textContent = s; },
+        renderBlock() {},
+        unmount() {},
+        blockString: () => null,
+        pullTree: () => [],
+        pullBoard: () => null,
+        linkedRefs: () => [],
+      },
+      session: {},
+      itemsLayer,
+      sectionsLayer,
+      timers: { idle(fn) { idleQueue.push(fn); return () => {}; }, later() { return () => {}; } },
+    });
+    // Seed > 400 cards (VIRTUAL_MIN = CARD_REFS_MAX) so fastTableCards mounts the static table.
+    const kids = [{
+      ":block/uid": "stTbl0001",
+      ":block/string": "{{[[table]]}}",
+      ":block/order": 0,
+      ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 240, ":h": 180 } },
+      ":block/children": [
+        {
+          ":block/uid": "stRow0001",
+          ":block/string": "Col A",
+          ":block/order": 0,
+          ":block/children": [{ ":block/uid": "stRow0002", ":block/string": "Col B", ":block/order": 0, ":block/children": [] }],
+        },
+      ],
+    }];
+    for (let i = 1; i <= 405; i += 1) {
+      kids.push({
+        ":block/uid": `padC${String(i).padStart(5, "0")}`,
+        ":block/string": `Card ${i}`,
+        ":block/order": i,
+        ":block/props": { ":plexus": { ":x": i * 300, ":y": 400, ":w": 200, ":h": 100 } },
+        ":block/children": [],
+      });
+    }
+    const board = buildBoard({
+      ":block/uid": "boardSt01",
+      ":block/string": "{{[[diagram]]:Static}}",
+      ":block/props": { ":plexus": { ":v": 2 } },
+      ":block/children": kids,
+    });
+    r.sync({ board, rects: worldRects(board), dirty: null, structural: true });
+    r.setLod("detail", 1);
+    r.scheduleContent({ visibleRect: { x: -100, y: -100, w: 600, h: 400 }, zoom: 1, tier: "detail" });
+    let guard = 0;
+    while (idleQueue.length && guard++ < 100) idleQueue.shift()({ timeRemaining: () => 1000, didTimeout: false });
+    const staticHost = r.shellOf("stTbl0001")?.querySelector(".pxd-roam-table--static");
+    assert.ok(staticHost, "static table mounted on big board");
+    const staticFit = staticHost.querySelector(".pxd-roam-table__fit");
+    assert.match(String(staticFit?.style?.transform || ""), /^scale\(/, "static table must fit on first mount");
+    r.dispose();
+
+    // 8c. fallbackAspect includes bottom grip when imageAspectOf returns null.
+    const imgBoard = buildBoard({
+      ":block/uid": "boardFb01",
+      ":block/string": "{{[[diagram]]:FB}}",
+      ":block/props": { ":plexus": { ":v": 2 } },
+      ":block/children": [{
+        ":block/uid": "imgFb0001",
+        ":block/string": "![](https://example.com/pending.png)",
+        ":block/order": 0,
+        ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 302, ":h": 152 } },
+        ":block/children": [],
+      }],
+    });
+    const imgRects = worldRects(imgBoard);
+    let previewed = null;
+    const ctrl = createInteractions({
+      actions: {
+        board: () => imgBoard,
+        rects: () => imgRects,
+        viewport: () => ({ x: 0, y: 0, zoom: 1 }),
+        imageAspectOf: () => null,
+        previewRects(list) { previewed = list; },
+        resizeItem() {},
+      },
+    });
+    ctrl.handle({ type: "pointerdown", button: 0, pointerId: 1, screen: { x: 150, y: 152 }, world: { x: 150, y: 152 }, target: { kind: "grip", uid: "imgFb0001", part: "bottom" } });
+    ctrl.handle({ type: "pointermove", pointerId: 1, screen: { x: 150, y: 252 }, world: { x: 150, y: 252 }, target: { kind: "canvas" } });
+    assert.ok(previewed && previewed.length === 1);
+    assert.equal(previewed[0].h, 252, "bottom grip increases height by +100");
+    assert.equal(previewed[0].w, 502, "bottom grip fallbackAspect preserves 2:1 ratio (250 * 2 + 2 = 502)");
+  } finally {
+    restore();
   }
 });

@@ -10,24 +10,24 @@ function drawBlock(renderBlock, el, uid) {
 }
 
 export function fitTableHost(host, fit, scope, cardRect = null) {
-  if (!host || !fit) return;
+  if (!host || !fit) return false;
   const clearFit = () => {
     if (!fit.style) return;
-    fit.style.transform = "";
-    fit.style.transformOrigin = "";
-    fit.style.width = "";
-    fit.style.marginBottom = "";
-    if (host.style) host.style.overflowX = "";
+    if (fit.style.transform) fit.style.transform = "";
+    if (fit.style.transformOrigin) fit.style.transformOrigin = "";
+    if (fit.style.width) fit.style.width = "";
+    if (fit.style.marginBottom) fit.style.marginBottom = "";
+    if (host.style?.overflowX) host.style.overflowX = "";
   };
-  if (host.classList?.contains?.("pxd-roam-table--grid")) { clearFit(); return; }
+  if (host.classList?.contains?.("pxd-roam-table--grid")) { clearFit(); return false; }
   const root = scope || fit;
   const table = root.querySelector?.("table") || root.querySelector?.(".roam-table, .rm-table");
-  if (!table) { clearFit(); return; }
+  if (!table) { clearFit(); return false; }
   const hostW = Number(host.clientWidth) || 0;
   const availW = hostW > 0
     ? hostW
     : (Number(cardRect?.w) > 26 ? Math.max(0, Number(cardRect.w) - 26) : 0);
-  if (!(availW > 0)) { clearFit(); return; }
+  if (!(availW > 0)) { clearFit(); return false; }
   // Measure natural unscaled table width before deciding whether to scale down.
   clearFit();
   const naturalW = Math.max(Number(table.scrollWidth) || 0, Number(table.offsetWidth) || 0, Number(fit.scrollWidth) || 0);
@@ -36,13 +36,15 @@ export function fitTableHost(host, fit, scope, cardRect = null) {
     fit.style.transformOrigin = "top left";
     fit.style.transform = `scale(${scale})`;
     fit.style.width = `${naturalW}px`;
-    if (host.style) host.style.overflowX = "hidden";
+    // At the 0.25 scale floor the scaled table can still exceed availW; allow horizontal scroll instead of clipping.
+    if (host.style) host.style.overflowX = naturalW * scale > availW + 1 ? "auto" : "hidden";
     const naturalH = Math.max(Number(table.scrollHeight) || 0, Number(table.offsetHeight) || 0, Number(fit.scrollHeight) || 0);
     if (naturalH > 0) fit.style.marginBottom = `${Math.round(naturalH * scale - naturalH)}px`;
   }
+  return true;
 }
 
-export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, unmount } = {}) {
+export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, unmount, cardRect = null } = {}) {
   const host = doc.createElement("div");
   host.className = "pxd-roam-table pxd-rs";
   if (uid) host.setAttribute("data-pxd-table", String(uid));
@@ -65,30 +67,72 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
   const rec = { host, grid: false, overlay: null };
   drawBlock(renderBlock, live, uid);
 
+  const view = doc.defaultView || globalThis.window || globalThis;
+  const rafFn = typeof view.requestAnimationFrame === "function"
+    ? (fn) => view.requestAnimationFrame(fn)
+    : (typeof globalThis.requestAnimationFrame === "function" ? (fn) => globalThis.requestAnimationFrame(fn) : null);
+  const cafFn = typeof view.cancelAnimationFrame === "function"
+    ? (id) => view.cancelAnimationFrame(id)
+    : (typeof globalThis.cancelAnimationFrame === "function" ? (id) => globalThis.cancelAnimationFrame(id) : null);
+
   const seeGrid = () => Boolean(live.querySelector?.("[data-roam-grid-uid], .rg-root"));
-  let lastCardRect = null;
-  const fitNativeTable = (cardRect = null) => {
-    if (cardRect && typeof cardRect === "object") lastCardRect = cardRect;
+  let lastCardRect = cardRect && typeof cardRect === "object" ? cardRect : null;
+  let fitRaf = null;
+  let fittedThisFrame = false;
+  let fitPending = false;
+  const flushFitFrame = () => {
+    fitRaf = null;
+    fittedThisFrame = false;
+    if (!fitPending) return;
+    fitPending = false;
     fitTableHost(host, fit, live, lastCardRect);
   };
-  const syncGrid = () => {
+  const armFitFrame = () => {
+    if (fitRaf != null) return;
+    if (rafFn) fitRaf = rafFn(flushFitFrame);
+    else flushFitFrame();
+  };
+  const scheduleFit = () => {
+    fitPending = true;
+    armFitFrame();
+  };
+  const fitNativeTable = (nextRect = null) => {
+    if (nextRect && typeof nextRect === "object") lastCardRect = nextRect;
+    if (fittedThisFrame) {
+      scheduleFit();
+      return;
+    }
+    const measured = fitTableHost(host, fit, live, lastCardRect);
+    if (measured && rafFn) {
+      fittedThisFrame = true;
+      armFitFrame();
+    }
+  };
+  const syncGrid = ({ deferred = false } = {}) => {
     rec.grid = seeGrid();
     host.classList.toggle("pxd-roam-table--grid", rec.grid);
-    fitNativeTable();
+    if (rec.grid) {
+      fitTableHost(host, fit, live, lastCardRect);
+      return;
+    }
+    if (deferred) scheduleFit();
+    else fitNativeTable();
   };
 
-  const view = doc.defaultView || globalThis.window || globalThis;
   const Obs = view.MutationObserver || globalThis.MutationObserver;
   let mo = null;
   if (typeof Obs === "function") {
-    mo = new Obs(() => syncGrid());
-    try { mo.observe(live, { childList: true, subtree: true, attributes: true }); } catch { /* stub */ }
+    mo = new Obs((records) => {
+      if (Array.isArray(records) && records.length > 0 && !records.some((r) => !r || r.type === "childList")) return;
+      syncGrid({ deferred: true });
+    });
+    try { mo.observe(live, { childList: true, subtree: true }); } catch { /* stub */ }
   }
   const Ro = view.ResizeObserver || globalThis.ResizeObserver;
   let ro = null;
   if (typeof Ro === "function") {
     try {
-      ro = new Ro(() => fitNativeTable());
+      ro = new Ro(() => scheduleFit());
       ro.observe(host);
     } catch { ro = null; }
   }
@@ -146,6 +190,12 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
 
   host.__pxdEmbedMo = {
     disconnect() {
+      if (fitRaf != null) {
+        try { cafFn?.(fitRaf); } catch { /* already off */ }
+        fitRaf = null;
+      }
+      fitPending = false;
+      fittedThisFrame = false;
       try { mo?.disconnect(); } catch { /* already off */ }
       mo = null;
       try { ro?.disconnect(); } catch { /* already off */ }

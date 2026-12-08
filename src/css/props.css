@@ -147,7 +147,9 @@
   overflow: hidden;
 }
 
-.pxd-root .pxd-props.pxd-props--embedded {
+.pxd-root .pxd-props.pxd-props--embedded,
+.pxd-root .pxd-panel .pxd-props.pxd-props--embedded,
+.pxd-root .pxd-panel .pxd-panel__pane--style .pxd-props.pxd-props--embedded {
   position: static;
   left: auto;
   top: auto;
@@ -160,6 +162,12 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+
+/* Outline mode keeps .pxd-panel visible while hiding legacy floating .pxd-props; keep embedded Style interactive. */
+.pxd-root.pxd-root--outline:not(.pxd-root--kanban) .pxd-panel .pxd-props.pxd-props--embedded {
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .pxd-root .pxd-props--embedded .pxd-props__body {

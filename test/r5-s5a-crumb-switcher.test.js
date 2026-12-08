@@ -948,3 +948,91 @@ test("S5A-fix #5: renderCrumbs with no segments and no host page closes an open 
     restore();
   }
 });
+
+test("S5A-fix #6 & #7: chevron focus-visible outline uses !important and motion-off disables chevron transitions", () => {
+  const extCss = read("../src/extension.css");
+  assert.match(
+    extCss,
+    /\.pxd-root\s+button\.pxd-crumb__switch:focus-visible\s*\{[^}]*outline:[^;]*!important;/,
+    "focus-visible outline uses !important like focus.css",
+  );
+  assert.match(
+    extCss,
+    /\.pxd-root\.pxd-root--motion-off\s+button\.pxd-crumb__switch\s*,[\s\S]*?\.pxd-root\.pxd-root--motion-off\s+button\.pxd-crumb__switch\s+\.bp3-icon\s*\{[^}]*transition:\s*none;/,
+    "motion-off disables both chevron button and icon transitions",
+  );
+});
+
+test("S5A-fix #8: scrolling .roam-article closes an inline board's open switcher and removes the passive scroll listener on close", () => {
+  const stub = createDomStub({ width: 1200, height: 760 });
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const topbarBtn = doc.createElement("button");
+    topbarBtn.className = "rm-topbar__btn";
+    topbarBtn._rect = { left: 900, top: 8, right: 924, bottom: 32, width: 24, height: 24 };
+    const article = doc.createElement("div");
+    article.className = "roam-article";
+    const boardRoot = doc.createElement("div");
+    boardRoot.className = "pxd-root";
+    const toolbar = doc.createElement("div");
+    toolbar.className = "pxd-toolbar";
+    toolbar._rect = { left: 40, top: 120, right: 840, bottom: 158, width: 800, height: 38 };
+    const sw = doc.createElement("button");
+    sw.className = "pxd-crumb__switch";
+    sw._rect = { left: 220, top: 128, right: 240, bottom: 148, width: 20, height: 20 };
+    const cardBody = doc.createElement("div");
+    cardBody.className = "pxd-item__body";
+    toolbar.append(sw);
+    boardRoot.append(toolbar, cardBody);
+    article.append(boardRoot);
+    doc.body.append(topbarBtn, article);
+
+    const idx = fakeIndex();
+    const finder = createBoardFinder({
+      doc,
+      win: stub.window,
+      index: idx,
+      storage: stub.window.localStorage,
+      graph: () => "G",
+    });
+
+    const scrollBase = stub.window.listeners.get("scroll")?.size || 0;
+    let closes = 0;
+    finder.show({
+      node: sw,
+      placement: "below",
+      sticky: true,
+      currentUid: "b2",
+      returnFocus: boardRoot,
+      onClose: () => { closes += 1; },
+    });
+    assert.equal(finder.isOpen(), true);
+    assert.equal(stub.window.listeners.get("scroll")?.size || 0, scrollBase + 1, "one scroll listener attached while open");
+
+    // Scrolling inside the finder list or inside a card body does not close the switcher.
+    const listEl = finder.root().querySelector(".pxd-finder__list");
+    stub.dispatch(listEl, "scroll", {});
+    assert.equal(finder.isOpen(), true, "scrolling finder list keeps switcher open");
+    stub.dispatch(cardBody, "scroll", {});
+    assert.equal(finder.isOpen(), true, "scrolling unrelated card body keeps switcher open");
+
+    // Scrolling .roam-article closes the inline switcher and removes the scroll listener.
+    stub.dispatch(article, "scroll", {});
+    assert.equal(finder.isOpen(), false, "scrolling .roam-article closes inline board switcher");
+    assert.equal(closes, 1, "onClose fired on article scroll");
+    assert.equal(stub.window.listeners.get("scroll")?.size || 0, scrollBase, "scroll listener removed on close");
+
+    // Topbar-anchored finder (outside .roam-article) stays open when .roam-article scrolls.
+    finder.show({ node: topbarBtn, placement: "below", sticky: true });
+    assert.equal(finder.isOpen(), true);
+    stub.dispatch(article, "scroll", {});
+    assert.equal(finder.isOpen(), true, "topbar finder unaffected by .roam-article scroll");
+    finder.hide();
+    assert.equal(stub.window.listeners.get("scroll")?.size || 0, scrollBase, "scroll listener removed after hide");
+
+    finder.destroy();
+  } finally {
+    restore();
+  }
+});

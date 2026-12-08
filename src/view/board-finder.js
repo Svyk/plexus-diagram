@@ -579,6 +579,7 @@ export function createBoardFinder({
   function attach() {
     listen(win, "keydown", onKey, true);
     listen(win, "pointerdown", onOutside, true);
+    listen(win, "scroll", onAncestorScroll, { capture: true, passive: true });
     if (typeof index?.subscribe === "function") unsubscribe = index.subscribe(() => { if (open) render(); });
   }
 
@@ -724,6 +725,17 @@ export function createBoardFinder({
     const t = event.target;
     if (root.contains?.(t) || anchor?.node?.contains?.(t)) return;
     hide({ refocus: false });
+  }
+
+  function onAncestorScroll(event) {
+    if (!open || !anchor?.node) return;
+    const t = event?.target;
+    if (!t || root?.contains?.(t)) return;
+    if (t === doc || t === win) {
+      if (anchor.node.closest?.(".roam-article")) hide({ refocus: false });
+      return;
+    }
+    if (t.contains?.(anchor.node)) hide({ refocus: false });
   }
 
   function onClick(event) {

@@ -3078,7 +3078,8 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 }
 
 .pxd-root button.pxd-crumb__switch:focus-visible {
-  outline: 2px solid var(--pxd-accent);
+  /* !important matches focus.css: another Roam extension ships `:focus { outline: none !important }`. */
+  outline: 2px solid var(--pxd-accent) !important;
   outline-offset: -1px;
   color: var(--pxd-text);
 }
@@ -3090,6 +3091,11 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 
 .pxd-root button.pxd-crumb__switch.pxd-crumb__switch--open .bp3-icon {
   transform: rotate(180deg);
+}
+
+.pxd-root.pxd-root--motion-off button.pxd-crumb__switch,
+.pxd-root.pxd-root--motion-off button.pxd-crumb__switch .bp3-icon {
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

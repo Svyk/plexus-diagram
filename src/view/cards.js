@@ -7899,7 +7899,10 @@ export function createItemRenderer({
   };
   // The static layer stays in the body until the editor is opaque, then this drops it.
   const dropStaticLayer = (rec) => {
+    const keepRefOff = rec?.keepRefs?.length ? rec.refOff : null;
+    if (keepRefOff) rec.refOff = null;
     unmountRoots(rec);
+    if (keepRefOff) rec.refOff = keepRefOff;
     rec.ghost?.remove();
     rec.ghost = null;
   };
@@ -8291,10 +8294,15 @@ export function createItemRenderer({
     ghost.setAttribute("aria-hidden", "true");
     // Focus edit: the card's own text and the crumb stay in place above the editor, so the focused rows do not move.
     const head = focusUid ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-item__string") || node.classList?.contains("pxd-focus__crumb")) : [];
+    // R5 E2: on page cards, keep the linked-references block live in place below the editor so it never vanishes on entry.
+    const tail = pageEdit ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-refs")) : [];
+    rec.keepRefs = tail.length ? tail : null;
     rec.headRoots = head.filter((node) => (rec.roots || []).includes(node));
     if (rec.headRoots.length) rec.roots = rec.roots.filter((node) => !rec.headRoots.includes(node));
-    for (const node of [...(rec.body.children || [])]) if (!head.includes(node)) ghost.append(node);
-    rec.body.append(ghost);
+    for (const node of [...(rec.body.children || [])]) if (!head.includes(node) && !tail.includes(node)) ghost.append(node);
+    const tailAnchor = tail[0] || null;
+    if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(ghost, tailAnchor);
+    else rec.body.append(ghost);
     if (focusUid) {
       rec.el.classList.add("pxd-item--focusedit");
       const top = Number(ghost.offsetTop) || 0;
@@ -8303,7 +8311,9 @@ export function createItemRenderer({
     rec.ghost = ghost;
     rec.contentKey = null;
     mounted.delete(uid);
-    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit" : "pxd-item__editor", rec.body);
+    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit" : "pxd-item__editor");
+    if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(editor, tailAnchor);
+    else rec.body.append(editor);
     if (taskPad) editor.style.setProperty("--pxd-task-pad", `${taskPad}px`);
     // UX3 A4: a child's Roam bullet in a note editor focuses that block on the card, as the display bullet does.
     // Capture on the editor, registered before Roam mounts its root here, so Roam's own zoom never runs.
@@ -8416,8 +8426,9 @@ export function createItemRenderer({
     renderBadges(rec);
     syncKidsBadge(rec, item);
     if (lockH > 0) rec.el.style.minHeight = `${lockH}px`;
-    if (pageEdit || reduced || emptyRest) dropStaticLayer(rec);
-    else rec.el.classList.add("pxd-item--xfade");
+    // R5 E2: page cards hold their static ghost until renderPage mounts its input so existing children do not flash blank.
+    if (!pageEdit && (reduced || emptyRest)) dropStaticLayer(rec);
+    else if (!pageEdit) rec.el.classList.add("pxd-item--xfade");
     lastOutsideDown = -Infinity;
     attachFocusGuard();
     attachFloor(editing);
@@ -8446,7 +8457,8 @@ export function createItemRenderer({
         if (editing !== currentEdit) return;
         currentEdit.fadeCancel = null;
         rec.el.classList.remove("pxd-item--xfade");
-        dropStaticLayer(rec);
+        rec.keepRefs = null;
+    dropStaticLayer(rec);
       }, EDIT_FADE_MS);
     }
     let input = null;
@@ -8465,6 +8477,7 @@ export function createItemRenderer({
     if (pageEdit) {
       input = await waitPageInput(editor, caretRow, uid);
       if (disposed || editing !== currentEdit) return false;
+      dropStaticLayer(rec);
       // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
       if (prevScroll > 0) editor.scrollTop = prevScroll;
       if (input && rowOffset !== null) {
@@ -8817,6 +8830,7 @@ export function createItemRenderer({
     editor.__pxdCaretOff?.();
     editor.__pxdInputOff?.();
     markEditingBody(false);
+    rec.keepRefs = null;
     dropStaticLayer(rec);
     for (const node of rec.headRoots || []) {
       try { host?.unmount?.(node); } catch { /* not a roam root */ }

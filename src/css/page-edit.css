@@ -43,7 +43,7 @@
   position: relative !important;
   left: auto !important;
   top: auto !important;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   width: 100% !important;
   height: auto !important;
   min-height: 0;
@@ -53,9 +53,15 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   font-family: inherit;
-  font-size: 13px;
-  line-height: 19.5px;
+  font-size: inherit;
+  line-height: inherit;
   color: inherit;
+}
+
+/* R5 E2: keep linked references and the hydrating ghost in normal flow right below the page outline. */
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-refs,
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__ghost {
+  flex: 0 0 auto;
 }
 
 /* An open overlay (autocomplete, date) must paint outside the card. The three
@@ -194,7 +200,7 @@
   border-left: 0 !important;
 }
 
-.pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit :is(textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
+.pxd-root .pxd-item.pxd-item--page .pxd-item__editor.pxd-page-edit :is(textarea, textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
   box-sizing: border-box;
   width: 100% !important;
   max-width: 100%;
@@ -204,10 +210,12 @@
   border: 0;
   background: transparent !important;
   box-shadow: none !important;
-  font-family: inherit;
+  font-family: inherit !important;
   font-size: 13px !important;
-  font-weight: inherit;
+  font-weight: inherit !important;
   line-height: 19.5px !important;
+  letter-spacing: normal !important;
+  transform: none !important;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: inherit;

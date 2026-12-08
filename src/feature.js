@@ -5591,11 +5591,12 @@ export async function installPlexusDiagram({
     const sheets = styleSheetCount(win);
     if (cancelDetect && detectJob && (!detectJob.sheetCount() || detectJob.sheetCount() === sheets)) return;
     stopDetect();
-    const job = highlighterJob(win, { sheetsPerStep: 1 });
+    const DETECT_SLICE_MS = 12;
+    const job = highlighterJob(win, { sheetsPerStep: 1, sliceMs: DETECT_SLICE_MS });
     detectJob = job;
-    cancelDetect = sharedBgBudget().run(() => {
+    cancelDetect = sharedBgBudget().run((deadline) => {
       if (stopped || detectJob !== job) return true;
-      if (!job.step()) return false;
+      if (!job.step(deadline)) return false;
       cancelDetect = null;
       if (job.scanned()) {
         const count = job.sheetCount();
@@ -5612,7 +5613,7 @@ export async function installPlexusDiagram({
         try { refreshIntegrations(win, { styles: false }); } catch { /* settings panel may be absent */ }
       }
       return true;
-    }, { timeout: 5000, label: "detect", partMs: 4 });
+    }, { timeout: 5000, label: "detect", partMs: 4, sliceMs: DETECT_SLICE_MS });
   };
   if (speedFlags().lateDetect === false) {
     try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }

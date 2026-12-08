@@ -43,6 +43,7 @@ import { installBoardRules } from "./model/board-rule.js";
 import { createResurface } from "./view/resurface-panel.js";
 import { closeOpenWhyPopovers } from "./view/why-pop.js";
 import { createCardCache } from "./model/card-cache.js";
+import { createCardSweep } from "./model/card-sweep.js";
 import { imageSrc } from "./model/export.js";
 import { closeAskAI } from "./view/ask-ai.js";
 import { imageRegionFrac, polygonClipPath } from "./model/image-region.js";
@@ -284,6 +285,7 @@ export async function installPlexusDiagram({
   host: injectedHost,
   acquireSession: injectedAcquire,
   storage = globalThis.localStorage,
+  cardSweep: cardSweepOpts = null,
 }) {
   const doc = globalThis.document;
   const win = globalThis.window ?? globalThis;
@@ -644,9 +646,8 @@ export async function installPlexusDiagram({
     let board = null;
     let read = true;
     try {
-      // Structure only: priming every enhanced board's card stats here (PhD main board, at install and every
-      // minute) ran in idle slices under gestures on whatever board was open.
-      const pulled = host.pullBoard?.(uid, { prime: false });
+      // Structure only: skipping refs and stat priming avoids pulling referenced pages on the fallback path.
+      const pulled = host.pullBoard?.(uid, { prime: false, skipRefs: true });
       board = pulled ? buildBoard(pulled) : null;
     } catch { board = null; read = false; }
     // The stamp is remembered only after a pull that did not throw, so a failed read is tried again.
@@ -663,12 +664,25 @@ export async function installPlexusDiagram({
     boardChips.scan(doc?.body);
     cardChips.scan(doc?.body);
   };
-  // PXD-1 (speed flag slicedCards). The first refresh pulled all 277 enhanced boards of the PhD graph in one task
-  // 600 ms after install, the open board's 28k blocks among them: 2 s between its snapshot paint and live on a cold
-  // start. Now one board per background slice, and a board shown in a mount is not pulled: its session publishes
-  // its own cards (publishCards) once live.
-  let cardJob = null;
-  lifecycle.add(() => { cardJob?.(); cardJob = null; });
+  // E3-B: never run card-cache sweep slices while a board is opening, navigating into a board, running open slices,
+  // or while a board gesture is held.
+  let mountingDepth = 0;
+  const pendingOpens = new Map(); // uid -> expiresAt
+  const isBoardOpenPending = () => {
+    if (mountingDepth > 0 || sketchHandoffs.size > 0) return true;
+    if (pendingOpens.size) {
+      const now = Date.now();
+      for (const [uid, until] of pendingOpens) {
+        if (until <= now) pendingOpens.delete(uid);
+      }
+      if (pendingOpens.size > 0) return true;
+    }
+    for (const rec of mounts.values()) {
+      if (rec.dormant) continue;
+      try { if (rec.view?.openSlicesPending?.() === true) return true; } catch { /* view gone */ }
+    }
+    return false;
+  };
   const shownBoards = () => {
     const shown = new Map(); // uid -> its live board, or null while the mount is not live yet
     for (const rec of mounts.values()) {
@@ -680,60 +694,49 @@ export async function installPlexusDiagram({
     }
     return shown;
   };
+  // PXD-1 + E3-B (speed flag slicedCards): reads only each board's card list (no refs, no card subtrees) in bounded
+  // idle slices (12 ms / block cap), starts after first user input or a quiet period, and pauses during board opens
+  // and gestures. A board shown in a mount is never pulled: its session publishes its own cards once live.
+  const cardSweep = createCardSweep({
+    win,
+    budget: sharedBgBudget(),
+    active: () => active(),
+    isBlocked: isBoardOpenPending,
+    boardUids: () => guardUids,
+    editSeen,
+    readStamps: readCardStamps,
+    shownBoards,
+    cardListJob: typeof host.cardListJob === "function"
+      ? (uid) => host.cardListJob(uid, { pageUidCache: pageUidByTitle })
+      : null,
+    fallbackPull: pullCards,
+    onBoardCards: (uid, res) => {
+      previewBoards.delete(uid);
+      cardCache.setBoard(uid, res?.title || "", res?.cards || []);
+    },
+    onBoardGone: (uid) => {
+      previewBoards.delete(uid);
+      cardCache.setBoard(uid, "", []);
+    },
+    onLiveBoard: (board) => noteCards(board),
+    scanChips: () => {
+      boardChips.scan(doc?.body);
+      cardChips.scan(doc?.body);
+    },
+    onFinish: finishCards,
+    ...(cardSweepOpts && typeof cardSweepOpts === "object" ? cardSweepOpts : {}),
+  });
+  lifecycle.add(() => { pendingOpens.clear(); cardSweep.dispose(); });
   function refreshCardCache() {
-    const started = Date.now();
     if (speedFlags().slicedCards === false) {
+      const started = Date.now();
       const uids = [...guardUids];
       const next = readCardStamps(uids);
       for (const uid of cardsDue(uids, next)) pullCards(uid, next);
       finishCards(started);
       return;
     }
-    if (cardJob) return;
-    let next = null;
-    let due = null;
-    let i = 0;
-    let scannedAt = Date.now();
-    const done = () => { cardJob = null; finishCards(started); return true; };
-    const part = () => {
-      if (stopped) { cardJob = null; return true; }
-      if (!next) {
-        const uids = [...guardUids];
-        next = readCardStamps(uids);
-        due = cardsDue(uids, next);
-        return due.length ? false : done();
-      }
-      const shown = shownBoards();
-      while (i < due.length) {
-        const uid = due[i++];
-        if (editSeen.has(uid) && editSeen.get(uid) === (next.has(uid) ? next.get(uid) : null)) continue;
-        if (next.gone?.has(uid)) {
-          editSeen.set(uid, null);
-          previewBoards.delete(uid);
-          cardCache.setBoard(uid, "", []);
-          continue;
-        }
-        if (shown.has(uid)) {
-          const board = shown.get(uid);
-          if (board) { editSeen.set(uid, next.has(uid) ? next.get(uid) : null); noteCards(board); }
-          continue;
-        }
-        pullCards(uid, next);
-        if (i >= due.length) return done();
-        // Chips for the boards read so far, at most every 2 s, not only when the whole sweep ends.
-        if (Date.now() - scannedAt > 2000) {
-          scannedAt = Date.now();
-          boardChips.scan(doc?.body);
-          cardChips.scan(doc?.body);
-        }
-        return false;
-      }
-      return done();
-    };
-    // A thrown part ends the job (bg-budget logs it): clear it so the next minute's tick runs again.
-    cardJob = sharedBgBudget().run(() => {
-      try { return part(); } catch (error) { cardJob = null; throw error; }
-    }, { label: "cards", partMs: 4 });
+    cardSweep.start();
   }
   function chipPreview(boardUid, cardUid) {
     let board = null;
@@ -1642,6 +1645,7 @@ export async function installPlexusDiagram({
     try { replaySnapGesture(handoff, handoff.view); } catch { /* best-effort */ }
     noteLive(rec);
     cancelSketchHandoff(rec, { slicesPending });
+    cardSweep.poke();
   }
 
   // A view keeps its onFirstPaint for life, and a kept-alive view outlives the record it was first mounted for. Built
@@ -2100,8 +2104,11 @@ export async function installPlexusDiagram({
 
   function finishLive(rec, view, logging, t0) {
     rec.view = view;
+    pendingOpens.delete(rec.uid);
+    try { pendingOpens.delete(currentUid(rec)); } catch { /* gone */ }
     try { scheduleSketch(rec); } catch { /* the live board is already up */ }
     if (logging) perfLog.watchOpen(rec.mountEl, t0);
+    cardSweep.poke();
     return view;
   }
 
@@ -2927,7 +2934,17 @@ export async function installPlexusDiagram({
     });
   }
 
-  function mount(uid, native, { crumbs, virtual = false } = {}) {
+  function mount(uid, native, opts = {}) {
+    mountingDepth += 1;
+    try {
+      return mountInner(uid, native, opts);
+    } finally {
+      mountingDepth -= 1;
+      cardSweep.poke();
+    }
+  }
+
+  function mountInner(uid, native, { crumbs, virtual = false } = {}) {
     dropConvert(native);
     const mountEl = doc.createElement("div");
     mountEl.className = "pxd-mount";
@@ -5019,6 +5036,7 @@ export async function installPlexusDiagram({
       leaving.set(other, until);
     }
     atlasShell?.forceFullscreen(uid);
+    pendingOpens.set(uid, Date.now() + FORCED_FULLSCREEN_MS);
     try { Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* host unavailable */ }
     return { rec: null, stale };
   }
@@ -5272,9 +5290,10 @@ export async function installPlexusDiagram({
       const cancelChips = sharedBgBudget().idle(() => { if (!stopped && active()) relChips.start(); }, { timeout: 5000, label: "chips" });
       lifecycle.add(cancelChips);
     }
-    refreshCardCache();
+    if (speedFlags().slicedCards === false) refreshCardCache();
     if (settings[SETTING_IDS.resurface] !== false) resurface.scan(doc.body);
   }, 600);
+  if (speedFlags().slicedCards !== false) cardSweep.armFirst();
   lifecycle.interval(() => {
     if (stopped || !active()) return;
     refreshCardCache();
@@ -5419,11 +5438,12 @@ export async function installPlexusDiagram({
   });
   // PXD-20 (speed flag lateDetect). The full detection reads every stylesheet's rules; it waits for the first quiet
   // idle slice instead of running before the board paints. The panel rows show the cheap detection until then.
+  let detectJob = null;
   if (speedFlags().lateDetect === false) {
     try { refreshIntegrations(win); } catch { /* settings panel may be absent */ }
   } else {
     // WS5: the stylesheet read in parts of one sheet (bg:detect was one 118-147 ms task), then the rows paint once.
-    const detectJob = highlighterJob(win, { sheetsPerStep: 1 });
+    detectJob = highlighterJob(win, { sheetsPerStep: 1 });
     const cancelDetect = sharedBgBudget().run(() => {
       if (stopped) return true;
       if (!detectJob.step()) return false;
@@ -5435,7 +5455,10 @@ export async function installPlexusDiagram({
   if (typeof win.addEventListener === "function") {
     for (const name of INTEGRATION_EVENTS) {
       lifecycle.event(win, name, () => {
-        try { refreshIntegrations(win); } catch { /* panel */ }
+        // E3-B: reuse the background check's result if finished, else let detectJob finish without a second full scan.
+        const marker = detectJob?.result?.();
+        const opts = detectJob ? (typeof marker === "boolean" ? { styleMarker: marker } : { styles: false }) : undefined;
+        try { refreshIntegrations(win, opts); } catch { /* panel */ }
       });
     }
     // TSK-3. One set of window listeners for Task Status Tags, not one per board (FAST-1 listener budget).

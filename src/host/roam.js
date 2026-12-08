@@ -24,7 +24,8 @@ import { SEM_PULL, relatedQueryText, semanticCandidates } from "../model/semanti
 import { BROWSE_CHUNK, BROWSE_ROWS, BROWSE_SCAN, FILTER_BROWSE_MAX, FILTER_BROWSE_TTL_MS, browseCountBy, browseKey, browseOrdered, browseQuery, browseSpec, orderBrowse } from "../model/filter-browse.js";
 import { LINKED_REF_CAP } from "../model/refs.js";
 import { createCardCache } from "../model/card-cache.js";
-import { attrNameOf, classifyString, mergePropsForWrite, parseBoardTitle, plainKeys } from "../model/schema.js";
+import { attrNameOf, classifyString, mergePropsForWrite, normalizeItemLayout, parseBoardTitle, plainKeys, readPlexus } from "../model/schema.js";
+import { isDrawingString } from "../model/drawing-card.js";
 import { dailyTitle, dailyUid, journalRows } from "../model/journal.js";
 import { closeTab, normalizeTabs, openTab, tabStorageKey } from "../model/tabs.js";
 import { bindGuardStats, guardCallback } from "../guard.js";
@@ -396,6 +397,13 @@ export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :b
 export const ATLAS_MEMBERS_LIMIT = 60;
 export const ATLAS_MEMBERS_MAX = 6;
 export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(limit :block/children ${Number.isInteger(limit) && limit > 0 ? limit : ATLAS_MEMBERS_LIMIT}) [:block/uid :block/string :block/order :block/props]}]`;
+// E3-B: card-cache sweep reads only the board root, direct children (1 child probe for heading-sections), section
+// members, and unresolved page title uids in bounded pull_many batches — never card subtrees or :block/refs.
+export const CARD_SWEEP_BATCH = 40;
+export const CARD_SWEEP_ROOT_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/order]}]";
+export const CARD_SWEEP_ITEM_PULL = "[:block/uid :block/string :block/order :block/heading :block/props {(limit :block/children 1) [:block/uid]}]";
+export const CARD_SWEEP_KIDS_PULL = "[:block/uid {(limit :block/children nil) [:block/uid :block/order]}]";
+export const CARD_SWEEP_PAGE_PULL = "[:block/uid :node/title]";
 // Loose like isDiagramString: hand-typed {{diagram}} and {{diagram ((uid))}} boards have no [[diagram]] ref.
 const ATLAS_SCAN_RE = "(?i)\\{\\{\\s*(\\[\\[)?diagram";
 const ATLAS_SCAN_QUERY = "[:find ?u :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?b :block/uid ?u]]";
@@ -2894,7 +2902,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     tabs: createTabStore({ storage, graph: gname }),
 
     // One wide pull fills the session cache, so later card, page, and badge reads do not call Roam again.
-    pullBoard(uid, { light = false, deferRefs = false, prime: doPrime = true } = {}) {
+    pullBoard(uid, { light = false, deferRefs = false, prime: doPrime = true, skipRefs = false } = {}) {
       // P9: a board still showing an unverified stored model (an adopted open that was dropped, a held split taken
       // back) gets its check whatever path this pull takes.
       if (unverified.has(uid) && !checks.has(uid)) queueMicrotask(() => scheduleCheck(uid));
@@ -2978,8 +2986,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         }
         node = null;
         big = Boolean(plain?.[":block/uid"]) && treeSize(plain, SPLIT_WATCH_MIN) >= SPLIT_WATCH_MIN;
-        const refBlocks = plain?.[":block/uid"] && !big ? refBlocksOf(plain, OPEN_PULL_MAX_REFS) : 0;
-        if (!plain?.[":block/uid"] || (refBlocks > 0 && refBlocks <= OPEN_PULL_MAX_REFS)) {
+        const refBlocks = plain?.[":block/uid"] && !big && !skipRefs ? refBlocksOf(plain, OPEN_PULL_MAX_REFS) : 0;
+        if (!skipRefs && (!plain?.[":block/uid"] || (refBlocks > 0 && refBlocks <= OPEN_PULL_MAX_REFS))) {
           try { node = rawPull(OPEN_PATTERN, boardEntity); } catch { node = null; }
         }
         honored = Boolean(node?.[":block/uid"] && hasRefs(node));
@@ -3074,10 +3082,12 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // A keep-alive catch-up already shows its cards: their refs are read again in the first idle slice
       // (PhD main board: 1,000 refs, 0.54 s of the reattach task).
       // A big board's first open reads them in idle slices too (PhD main board: 0.64 s inside the open).
-      const refsLater = light && (deferRefs || big);
-      if (!refsLater) pullRefs();
-      // A small board's build makes a few single pulls; its catch-up stays free of inline reads.
-      else if (!honored && (big || found.uids.length + found.titles.length >= PRIME_BUILD_MIN)) primeForBuild(found);
+      const refsLater = !skipRefs && light && (deferRefs || big);
+      if (!skipRefs) {
+        if (!refsLater) pullRefs();
+        // A small board's build makes a few single pulls; its catch-up stays free of inline reads.
+        else if (!honored && (big || found.uids.length + found.titles.length >= PRIME_BUILD_MIN)) primeForBuild(found);
+      }
       boardCovers.set(uid, honored);
       // A keep-alive catch-up is light: the board shows at once. Badge and linked-ref
       // reads run when the browser is idle.
@@ -4722,6 +4732,194 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       } catch { res = null; }
       const rows = pullRows(res);
       return rows ? rows.filter((row) => row && typeof row === "object" && !Array.isArray(row)) : [];
+    },
+
+    // E3-B: sliced card-list reader for the background card-cache sweep. Reads only the board root, its direct
+    // children (with a 1-child probe for heading sections), section children, and unresolved page title uids in
+    // batches of `batch` blocks, returning the exact same card list as buildBoard(pullBoard) -> noteCards without
+    // pulling card subtrees or referenced page bodies.
+    cardListJob(uid, { batch = CARD_SWEEP_BATCH, pageUidCache = null } = {}) {
+      const limit = Math.max(1, Math.floor(Number(batch)) || CARD_SWEEP_BATCH);
+      const sortKids = (kids) => (Array.isArray(kids) ? kids : [])
+        .map((c, i) => ({ c, i }))
+        .sort((a, b) => (a.c?.[":block/order"] ?? a.i) - (b.c?.[":block/order"] ?? b.i) || a.i - b.i)
+        .map(({ c }) => c);
+      const pullManyBatch = (pattern, entities) => {
+        if (!entities.length) return [];
+        if (typeof data.pull_many === "function") {
+          const res = data.pull_many(pattern, entities);
+          if (Array.isArray(res)) return res;
+        }
+        return entities.map((entity) => rawPull(pattern, entity));
+      };
+      let phase = "root";
+      let boardTitle = "";
+      let result = null;
+      let blocksRead = 0;
+      const childrenOf = new Map();
+      const infoOf = new Map();
+      const localPageUids = new Map();
+      const itemQueue = [];
+      const sectionQueue = [];
+      const pageQueue = [];
+      const pageQueued = new Set();
+      const specialSeen = { edges: false, snapshots: false, regions: false, trails: false, picture: false };
+
+      const buildResult = () => {
+        const cards = [];
+        const walk = (parentUid) => {
+          const kids = childrenOf.get(parentUid);
+          if (!kids) return;
+          for (const cuid of kids) {
+            const info = infoOf.get(cuid);
+            if (!info) continue;
+            if (info.type === "section") {
+              walk(cuid);
+            } else if (info.type === "card") {
+              let target = info.target || "";
+              if (!target && info.pageTitle) {
+                target = pageUidCache?.get?.(info.pageTitle) || localPageUids.get(info.pageTitle) || "";
+              }
+              cards.push({ uid: info.uid, target, string: info.string });
+            }
+          }
+        };
+        walk(uid);
+        result = { uid, title: boardTitle, cards };
+      };
+
+      const step = () => {
+        if (phase === "done") return { done: true, read: 0 };
+        if (phase === "root") {
+          const root = rawPull(CARD_SWEEP_ROOT_PULL, eidKey(uid));
+          blocksRead += 1;
+          if (!root || typeof root[":block/uid"] !== "string") {
+            result = null;
+            phase = "done";
+            return { done: true, read: 1 };
+          }
+          boardTitle = parseBoardTitle(root[":block/string"] ?? "") || "";
+          const kids = sortKids(root[":block/children"]);
+          const kidUids = [];
+          for (const k of kids) {
+            const kid = k?.[":block/uid"];
+            if (typeof kid !== "string" || !kid) continue;
+            kidUids.push(kid);
+            itemQueue.push({ uid: kid, depth: 0 });
+          }
+          childrenOf.set(uid, kidUids);
+          if (itemQueue.length) {
+            phase = "items";
+            return { done: false, read: 1 };
+          }
+          buildResult();
+          phase = "done";
+          return { done: true, read: 1 };
+        }
+        if (phase === "items") {
+          const part = itemQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_ITEM_PULL, part.map((entry) => eidKey(entry.uid)));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const entry = part[idx];
+              const child = rows[idx];
+              const cuid = child?.[":block/uid"];
+              if (typeof cuid !== "string" || !cuid) continue;
+              const cplexus = readPlexus(child[":block/props"]);
+              if (entry.depth === 0) {
+                const marker = cplexus?.type;
+                if (marker === "edges" && !specialSeen.edges) { specialSeen.edges = true; continue; }
+                if (marker === "snapshots" && !specialSeen.snapshots) { specialSeen.snapshots = true; continue; }
+                if (marker === "regions" && !specialSeen.regions) { specialSeen.regions = true; continue; }
+                if (marker === "trails" && !specialSeen.trails) { specialSeen.trails = true; continue; }
+                if (marker === "picture") { specialSeen.picture = true; continue; }
+              }
+              const cstring = child[":block/string"] ?? "";
+              const heading = child[":block/heading"] || 0;
+              const hasKids = Array.isArray(child[":block/children"]) && child[":block/children"].length > 0;
+              let type = normalizeItemLayout(cplexus).type;
+              if (!cplexus && heading > 0 && hasKids) type = "section";
+              const cls = classifyString(cstring);
+              if (cls.kind === "regions" || cls.kind === "region") continue;
+              if (isDrawingString(cstring)) continue;
+              if (type === "section") {
+                infoOf.set(cuid, { type: "section", uid: cuid });
+                if (hasKids) sectionQueue.push({ uid: cuid, depth: entry.depth + 1 });
+              } else if (type === "card") {
+                let target = "";
+                let pageTitle = "";
+                if (cls.kind === "block" && cls.refUid) target = cls.refUid;
+                else if (cls.kind === "page" && cls.title) {
+                  pageTitle = cls.title;
+                  if (pageUidCache?.has?.(pageTitle)) {
+                    target = pageUidCache.get(pageTitle) || "";
+                  } else if (!pageQueued.has(pageTitle)) {
+                    pageQueued.add(pageTitle);
+                    pageQueue.push(pageTitle);
+                  }
+                }
+                infoOf.set(cuid, { type: "card", uid: cuid, string: cstring, target, pageTitle });
+              }
+            }
+            if (itemQueue.length) return { done: false, read: part.length };
+            if (sectionQueue.length) { phase = "sections"; return { done: false, read: part.length }; }
+            if (pageQueue.length) { phase = "pages"; return { done: false, read: part.length }; }
+            buildResult();
+            phase = "done";
+            return { done: true, read: part.length };
+          }
+        }
+        if (phase === "sections") {
+          const part = sectionQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_KIDS_PULL, part.map((entry) => eidKey(entry.uid)));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const entry = part[idx];
+              const node = rows[idx];
+              const kids = sortKids(node?.[":block/children"]);
+              const kidUids = [];
+              for (const k of kids) {
+                const kid = k?.[":block/uid"];
+                if (typeof kid !== "string" || !kid) continue;
+                kidUids.push(kid);
+                itemQueue.push({ uid: kid, depth: entry.depth });
+              }
+              childrenOf.set(entry.uid, kidUids);
+            }
+            if (itemQueue.length) { phase = "items"; return { done: false, read: part.length }; }
+            if (sectionQueue.length) return { done: false, read: part.length };
+            if (pageQueue.length) { phase = "pages"; return { done: false, read: part.length }; }
+            buildResult();
+            phase = "done";
+            return { done: true, read: part.length };
+          }
+        }
+        if (phase === "pages") {
+          const part = pageQueue.splice(0, limit);
+          if (part.length) {
+            const rows = pullManyBatch(CARD_SWEEP_PAGE_PULL, part.map((title) => [":node/title", title]));
+            blocksRead += part.length;
+            for (let idx = 0; idx < part.length; idx += 1) {
+              const title = part[idx];
+              const pageUid = rows[idx]?.[":block/uid"] || "";
+              if (pageUid) {
+                localPageUids.set(title, pageUid);
+                pageUidCache?.set?.(title, pageUid);
+              }
+            }
+            if (pageQueue.length) return { done: false, read: part.length };
+          }
+          buildResult();
+          phase = "done";
+          return { done: true, read: part.length };
+        }
+        buildResult();
+        phase = "done";
+        return { done: true, read: 0 };
+      };
+      return { step, result: () => result, blocksRead: () => blocksRead };
     },
 
     // RF-3: every connection block in the graph as [edgeUid, boardUid]: the children of a board's "Connections"

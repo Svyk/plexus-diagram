@@ -4347,7 +4347,11 @@ function buildBoardView(onFail, {
   }
   function hideHover() {
     cancelHoverGrace();
-    if (hoverUid) { hoverUid = null; chrome.ctx.hide(); chromeZoneCache = null; }
+    if (hoverUid) {
+      hoverUid = null;
+      // L5-B: never hide a selection-owned context toolbar when clearing stale hover state on pan/zoom.
+      if (!selectionOwnsBar()) { chrome.ctx.hide(); chromeZoneCache = null; }
+    }
   }
   const markViewport = () => { dirty.viewport = true; schedule(); };
   const markAll = () => { dirty.all = true; dirty.structural = true; schedule(); };
@@ -5409,6 +5413,11 @@ function buildBoardView(onFail, {
     markEdgeZoom();
     settleAttach();
     dirty.minimap = true;
+    // L5-B: after a wheel pan or rail zoom settles, restore a hidden selection toolbar placed for the new camera.
+    if (selectionOwnsBar() && !gesturing && !itemsR.isEditing() && !enteringEdit && !panelDrag()) {
+      if (!chrome.ctx.isOpen()) dirty.selection = true;
+      else dirty.viewport = true;
+    }
     schedule();
     updateBackToContent();
     refreshBadges();
@@ -5435,6 +5444,11 @@ function buildBoardView(onFail, {
     markEdgeZoom();
     vpStore.set(vpId, vp);
     dirty.minimap = true;
+    // L5-B: after a wheel pan or rail zoom settles, restore a hidden selection toolbar placed for the new camera.
+    if (selectionOwnsBar() && !gesturing && !itemsR.isEditing() && !enteringEdit && !panelDrag()) {
+      if (!chrome.ctx.isOpen()) dirty.selection = true;
+      else dirty.viewport = true;
+    }
     updateBackToContent();
     const fromCanvas = tier === "overview" && underlayKind === "overview" && underlay.isShown();
     queueSettleParts([
@@ -11042,6 +11056,7 @@ function buildBoardView(onFail, {
     fitSelection,
     onSelection: (sel) => {
       selection = { items: sel.items || [], edge: sel.edge || null, link: sel.link || null, region: sel.region || null };
+      if (selectionOwnsBar()) { cancelHoverGrace(); hoverUid = null; }
       dirty.selection = true;
       panel.setSelection(singleItem());
       syncRegionMarks();
@@ -12241,8 +12256,12 @@ function buildBoardView(onFail, {
         event.stopPropagation();
         event.preventDefault();
         const uid = loneCard.getAttribute?.("data-uid") || loneCard.dataset?.uid;
-        if (uid && !event.shiftKey && !event.metaKey && !event.ctrlKey && !selection.items.includes(uid)) {
-          ctl.select([uid]);
+        if (uid && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+          if (!selection.items.includes(uid)) ctl.select([uid]);
+          else if (!gesturing && !itemsR.isEditing() && !enteringEdit && !chrome.ctx.isOpen()) {
+            dirty.selection = true;
+            schedule();
+          }
         }
         return;
       }
@@ -14193,8 +14212,9 @@ function buildBoardView(onFail, {
       syncChildEnds();
       syncRegionMarks();
       if (!gesturing && !itemsR.isEditing() && !enteringEdit && chrome.ctx.isOpen()) showCtx();
-    } else if (dirty.viewport && chrome.ctx.isOpen()) {
-      chrome.ctx.reposition();
+    } else if (dirty.viewport) {
+      if (chrome.ctx.isOpen()) chrome.ctx.reposition();
+      else if (selectionOwnsBar() && !gesturing && !wheelLayer && !itemsR.isEditing() && !enteringEdit && !panelDrag()) showCtx();
     }
     if (dirty.viewport && !gesturing && liftedUids.size + (liftHoverUid ? 1 : 0) + selection.items.length > 0) scheduleLiftIdle();
     // The filtering card left the board (deleted, moved out): its filter ends with it.

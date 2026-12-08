@@ -525,12 +525,13 @@ export function createAtlasView({
 
   const COLD_FRAME_BUDGET_MS = 60;
   let lastLongFrameAt = -Infinity;
-  const setCam = (next, { animate = false, ms = MOTION_MS } = {}) => {
+  const setCam = (next, { animate = false, ms = MOTION_MS, stallGuard = false } = {}) => {
     const to = { tx: next.tx, ty: next.ty, zoom: clampZoom(next.zoom) };
     if (animate && motionOn() && open) {
       return new Promise((resolve) => {
         camAnim?.resolve?.();
-        camAnim = { from: { ...cam }, to, start: now(), ms, frames: 0, resolve };
+        const t0 = now();
+        camAnim = { from: { ...cam }, to, start: t0, lastAt: t0, ms, frames: 0, stallGuard, resolve };
         invalidate();
       });
     }
@@ -554,8 +555,9 @@ export function createAtlasView({
     const t = now();
     if (camAnim) {
       const elapsed = t - camAnim.start;
-      // Cold-start navigation stalled the first frame past budget: snap straight to the target instead of stuttering.
-      if (camAnim.frames === 0 && elapsed > COLD_FRAME_BUDGET_MS) {
+      const dt = t - camAnim.lastAt;
+      // Cold-start navigation stalled a frame past budget: snap straight to the target instead of stuttering.
+      if ((camAnim.stallGuard || camAnim.frames === 0) && dt > COLD_FRAME_BUDGET_MS) {
         lastLongFrameAt = t;
         cam = { ...camAnim.to };
         const done = camAnim.resolve;
@@ -564,6 +566,7 @@ export function createAtlasView({
         settleSoon();
       } else {
         camAnim.frames += 1;
+        camAnim.lastAt = t;
         const k = Math.min(1, elapsed / camAnim.ms);
         const e = ease(k);
         const { from, to } = camAnim;
@@ -2047,7 +2050,7 @@ export function createAtlasView({
       focusId = n.id;
       const thumb = { x: n.rect.x, y: n.rect.y, w: n.rect.w, h: THUMB_H };
       const to = fitCamera(thumb, size, { margin: 0, top: 0, maxZoom: MAX_ZOOM });
-      return setCam(to, { animate: true });
+      return setCam(to, { animate: true, stallGuard: true });
     },
     focusTile(uid) {
       const n = layout?.tileOf?.get(uid);

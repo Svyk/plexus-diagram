@@ -6,6 +6,7 @@ import test from "node:test";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createItemRenderer } from "../src/view/cards.js";
 import { createInteractions } from "../src/view/interactions.js";
@@ -870,6 +871,57 @@ test("E-fix #6: cancelling dropFreezeWait removes the orphaned before clone inst
     assert.equal(r.shellOf("tblFrz001").querySelectorAll("table").length, 1, "no orphaned duplicate table clone");
   } finally {
     r.dispose();
+    restore();
+  }
+});
+
+test("E-fix #11: Atlas zoomIntoTile stall guard cuts to end state on ANY frame over budget (not only frame 0)", async () => {
+  const stub = createDomStub({ width: 1000, height: 700 });
+  const restore = stub.install();
+  const frames = [];
+  let t = 1000;
+  stub.window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  stub.window.performance = { now: () => t };
+  const entries = [
+    { uid: "b11", title: "Board 11", pageTitle: "Page 11", pageUid: "p11", cardCount: 10, updatedAt: 1000 },
+  ];
+  const index = {
+    entries: () => entries,
+    get: (uid) => entries.find((e) => e.uid === uid) || null,
+    on: () => () => {},
+  };
+  let view = null;
+  try {
+    view = createAtlasView({
+      doc: stub.document,
+      win: stub.window,
+      index,
+      insets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+    });
+    view.show({});
+    for (const fn of frames.splice(0)) fn();
+
+    let resolved = false;
+    view.zoomIntoTile("b11").then(() => { resolved = true; });
+    assert.equal(resolved, false);
+
+    // Frame 0 runs normally within budget (16 ms): animation continues.
+    t += 16;
+    for (const fn of frames.splice(0)) fn();
+    await Promise.resolve();
+    assert.equal(resolved, false, "normal frame 0 continues animating");
+    assert.equal(frames.length, 1, "frame 1 is queued");
+
+    // Frame 1 stalls for 90 ms (> 60 ms budget, total elapsed 106 ms < 180 ms duration):
+    // must cut immediately to the end state instead of stuttering through remaining frames.
+    t += 90;
+    for (const fn of frames.splice(0)) fn();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(resolved, true, "over-budget mid-animation frame cuts straight to end state");
+    assert.equal(frames.length, 0, "no further animation frames queued after mid-zoom stall");
+  } finally {
+    view?.destroy?.();
     restore();
   }
 });

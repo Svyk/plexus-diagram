@@ -682,17 +682,28 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     i.setAttribute("aria-hidden", "true");
     return b;
   };
-  railBtn("pxd-rail__zoom-in", "plus", "zoom in", () => on.zoomIn?.());
-  railBtn("pxd-rail__zoom-out", "minus", "zoom out", () => on.zoomOut?.());
-  railBtn("pxd-rail__fit", "zoom-to-fit", "fit view", () => on.fit?.());
+  const railZoomIn = railBtn("pxd-rail__zoom-in", "plus", "zoom in", () => on.zoomIn?.());
+  const railZoomOut = railBtn("pxd-rail__zoom-out", "minus", "zoom out", () => on.zoomOut?.());
+  const railFit = railBtn("pxd-rail__fit", "zoom-to-fit", "fit view", () => on.fit?.());
   const railMinimap = railBtn("pxd-rail__minimap", "eye-open", "Toggle Minimap", () => on.toggleMinimap?.());
-  railBtn("pxd-rail__png", "media", "Save PNG", () => on.savePng?.());
-  railBtn("pxd-rail__outline", "list", "Open outline in sidebar", () => on.openOutline?.());
+  const railPng = railBtn("pxd-rail__png", "media", "Save PNG", () => on.savePng?.());
+  const railOutline = railBtn("pxd-rail__outline", "list", "Open outline in sidebar", () => on.openOutline?.());
   const railEdit = railBtn("pxd-rail__edit", "edit", "Edit Block", () => on.editBlock?.());
   const railFull = railBtn("pxd-rail__fullscreen", "maximize", "Maximize", () => on.toggleFullscreen?.());
   const railExtra = el("div", "pxd-rail__extra", railEl);
   const railZoom = button(railExtra, "pxd-rail__zoom", "100%", "Zoom to 100% (Shift 0)", () => on.zoomReset?.());
   const railBadge = button(railExtra, "pxd-badge pxd-rail__badge", version ? `v${version}` : "", "Show changelog", toggleLog);
+  // Overflow priority on short boards: hide railExtra first, then move lower-priority buttons (edit -> outline -> png -> minimap) into More.
+  const railItems = [
+    { id: "zoom-in", btn: railZoomIn, icon: "plus", label: "Zoom in", fn: () => on.zoomIn?.(), overflow: false },
+    { id: "zoom-out", btn: railZoomOut, icon: "minus", label: "Zoom out", fn: () => on.zoomOut?.(), overflow: false },
+    { id: "fit", btn: railFit, icon: "zoom-to-fit", label: "Fit view", fn: () => on.fit?.(), overflow: false },
+    { id: "minimap", btn: railMinimap, icon: "eye-open", label: "Toggle Minimap", fn: () => on.toggleMinimap?.(), overflow: true, prio: 4 },
+    { id: "png", btn: railPng, icon: "media", label: "Save PNG", fn: () => on.savePng?.(), overflow: true, prio: 3 },
+    { id: "outline", btn: railOutline, icon: "list", label: "Open outline in sidebar", fn: () => on.openOutline?.(), overflow: true, prio: 2 },
+    { id: "edit", btn: railEdit, icon: "edit", label: "Edit Block", fn: () => on.editBlock?.(), overflow: true, prio: 1 },
+    { id: "fullscreen", btn: railFull, icon: "maximize", label: "Maximize", fn: () => on.toggleFullscreen?.(), overflow: false },
+  ];
   const palette = el("div", "pxd-palette pxd-dock pxd-chrome", root);
   const paletteBar = el("div", "pxd-palette__bar pxd-dock__bar", palette);
   const dockIndicator = el("span", "pxd-dock__indicator", paletteBar);
@@ -809,6 +820,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const layoutDock = ({ reuse = false } = {}) => {
     const sig = dockSig();
+    fitRail();
     if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
     if (!reuse) dockNatural.clear();
     fitDock();
@@ -834,6 +846,40 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let dockMenu = null;
   let dockMenuOffs = [];
   let dockFitKey = "";
+  let railMore = null;
+  let railMoreOffs = [];
+  let railMenu = null;
+  let railMenuOffs = [];
+  let railFitKey = "";
+  let clearDismissTail = null;
+  const swallowDismissTail = (dismissTarget = null) => {
+    clearDismissTail?.();
+    const tailOffs = [];
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      if (clearDismissTail === cleanup) clearDismissTail = null;
+      tailOffs.splice(0).forEach((off) => off());
+    };
+    const sameGesture = (target) => !dismissTarget || target === dismissTarget || Boolean(dismissTarget.contains?.(target) || target?.contains?.(dismissTarget));
+    const eat = (ev) => {
+      if (ev.type === "pointerdown") { cleanup(); return; }
+      if (!root.contains?.(ev.target)) { cleanup(); return; }
+      if (ev.type === "click" && !sameGesture(ev.target)) { cleanup(); return; }
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      ev.stopImmediatePropagation?.();
+      if (ev.type === "click") cleanup();
+    };
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) {
+      doc.addEventListener(type, eat, true);
+      tailOffs.push(() => doc.removeEventListener(type, eat, true));
+    }
+    const cancel = timers.later(cleanup, 400);
+    tailOffs.push(() => cancel?.());
+    clearDismissTail = cleanup;
+  };
   // WS3: natural (not overflowed, not tight) size of each tool and of the options strip, per orientation and look.
   // A refit with them known reads nothing after its writes: the board's size (one read) and the cached sizes decide.
   const dockNatural = new Map();
@@ -843,7 +889,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     offs.push(() => node.removeEventListener(type, fn, opts));
   };
   const localButton = (offs, parent, cls, label, title, onClick) => {
-    const b = el("button", `pxd-btn ${cls}`, parent, label);
+    const b = el("button", `pxd-btn ${cls}`, parent, label || undefined);
     b.type = "button";
     tip(b, tipIdForClass(cls));
     const name = String(label || "").trim() || title || "";
@@ -892,6 +938,104 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (refocus) {
       try { dockMore.focus?.({ preventScroll: true }); } catch { dockMore.focus?.(); }
     }
+  };
+  const clearRailMore = () => {
+    railMoreOffs.splice(0).forEach((off) => off());
+    railMore?.remove();
+    railMore = null;
+    railEl.classList.remove("pxd-rail--has-more");
+  };
+  const closeRailMenu = ({ restoreFocus = false } = {}) => {
+    const refocus = restoreFocus && railMore && railMore.isConnected !== false;
+    railMenuOffs.splice(0).forEach((off) => off());
+    railMenu?.remove();
+    railMenu = null;
+    railMore?.setAttribute("aria-expanded", "false");
+    if (refocus) {
+      try { railMore.focus?.({ preventScroll: true }); } catch { railMore.focus?.(); }
+    }
+  };
+  const railMenuOwnsEscape = (event) => {
+    if (!railMenu) return false;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active !== doc.documentElement) {
+      return Boolean(root.contains?.(active) || railMenu.contains?.(active));
+    }
+    return Boolean(root.contains?.(event.target) || railMenu.contains?.(event.target));
+  };
+  const handleRailMenuEscape = (event) => {
+    if (event.key !== "Escape" || !railMenuOwnsEscape(event)) return false;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    event.stopImmediatePropagation?.();
+    closeRailMenu({ restoreFocus: true });
+    return true;
+  };
+  const fitRail = () => {
+    if (railEl.style.display === "none") return;
+    const avail = Math.max(0, px(root.clientHeight) - 16);
+    if (!(avail > 0)) return;
+    const activeItems = railItems.filter((it) => it.btn.style.display !== "none");
+    const showBadge = railBadge.style.display !== "none";
+    const key = `${avail}|${activeItems.length}|${showBadge}`;
+    if (key === railFitKey) return;
+    railFitKey = key;
+    closeRailMenu();
+    const pad = 10;
+    const gap = 2;
+    const btnH = px(railZoomIn.offsetHeight) || 28;
+    const extraH = px(railExtra.offsetHeight) || (showBadge ? 40 : 20);
+    const heightOf = (n) => (n > 0 ? n * btnH + (n - 1) * gap + pad : pad);
+    const fullBtnsH = heightOf(activeItems.length);
+    const hideExtra = fullBtnsH + gap + extraH > avail;
+    railExtra.classList.toggle("pxd-rail__extra--overflow", hideExtra);
+    const gone = [];
+    if (fullBtnsH > avail) {
+      const candidates = activeItems.filter((it) => it.overflow).sort((a, b) => a.prio - b.prio);
+      let visibleCount = activeItems.length;
+      for (const it of candidates) {
+        if (heightOf(visibleCount + (gone.length ? 1 : 0)) <= avail) break;
+        gone.push(it);
+        visibleCount -= 1;
+      }
+    }
+    const goneSet = new Set(gone);
+    for (const it of railItems) it.btn.classList.toggle("pxd-rail__btn--overflow", goneSet.has(it));
+    clearRailMore();
+    if (!gone.length) return;
+    railEl.classList.add("pxd-rail--has-more");
+    railMore = localIconButton(railMoreOffs, railEl, "pxd-rail__btn pxd-rail__more", "more", "More controls", "More controls", () => {
+      if (railMenu) { closeRailMenu(); return; }
+      railMenu = el("div", "pxd-rail__more-menu", railEl);
+      railMenu.setAttribute("role", "menu");
+      railMenu.tabIndex = -1;
+      for (const it of gone) {
+        const item = localButton(railMenuOffs, railMenu, "pxd-rail__more-item", "", it.label, () => { closeRailMenu(); it.fn(); });
+        item.setAttribute("aria-label", it.label);
+        item.setAttribute("role", "menuitem");
+        const ic = el("span", `bp3-icon bp3-icon-${it.icon}`, item);
+        ic.setAttribute("aria-hidden", "true");
+        el("span", "pxd-rail__more-label", item, it.label);
+      }
+      railMore.setAttribute("aria-expanded", "true");
+      try { railMenu.focus?.({ preventScroll: true }); } catch { railMenu.focus?.(); }
+      const onOut = (event) => {
+        if (!railMenu) return;
+        if (railMenu.contains(event.target) || railMore?.contains?.(event.target)) return;
+        if (root.contains?.(event.target)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          swallowDismissTail(event.target);
+        }
+        closeRailMenu();
+      };
+      addLocal(railMenuOffs, doc, "pointerdown", onOut, true);
+      const winTarget = doc.defaultView || doc;
+      addLocal(railMenuOffs, winTarget, "keydown", handleRailMenuEscape, true);
+    });
+    railMore.setAttribute("aria-haspopup", "menu");
+    railMore.setAttribute("aria-expanded", "false");
   };
   const handleDockMenuEscape = (event) => {
     if (event.key !== "Escape" || !dockMenuOwnsEscape(event)) return false;
@@ -1018,6 +1162,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       const onOut = (event) => {
         if (!dockMenu) return;
         if (dockMenu.contains(event.target) || dockMore?.contains?.(event.target)) return;
+        if (root.contains?.(event.target)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          swallowDismissTail(event.target);
+        }
         closeDockMenu();
       };
       addLocal(dockMenuOffs, doc, "pointerdown", onOut, true);
@@ -1197,9 +1347,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     layoutDock,
     scheduleDock,
-    isMoreOpen: () => Boolean(dockMenu),
-    closeMore: () => closeDockMenu(),
-    closeMoreOnEscape: handleDockMenuEscape,
+    isMoreOpen: () => Boolean(dockMenu || railMenu),
+    closeMore: () => { closeDockMenu(); closeRailMenu(); },
+    closeMoreOnEscape: (event) => handleDockMenuEscape(event) || handleRailMenuEscape(event),
     setBoardDock(value) {
       const next = DOCK_POSITIONS.includes(value) ? value : null;
       if (next === boardDock) return;
@@ -1252,6 +1402,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       railFull.setAttribute("aria-label", title);
       const icon = railFull.querySelector(".bp3-icon");
       if (icon) icon.className = `bp3-icon bp3-icon-${on ? "minimize" : "maximize"}`;
+      scheduleDock();
     },
     applyControls,
     // Called on every panel open/close: a floating context bar re-clears the panel now, not at the next pan.
@@ -2010,8 +2161,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     }
     closeCrumbPreview();
     setPreviewHoverBound(false);
+    clearDismissTail?.();
     closeDockMenu();
     clearDockMore();
+    closeRailMenu();
+    clearRailMore();
     closeEdgePops();
     toastTimer?.();
     mmFrame?.();

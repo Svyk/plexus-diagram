@@ -12,6 +12,7 @@ import { acquireSession, resetSessions } from "../src/session.js";
 import { initializeSettings, readSettings } from "../src/settings.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
+import { createTooltip } from "../src/view/tooltip.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 
@@ -427,4 +428,233 @@ test("L1B-5: unnamed board shows the same contextual name as its own crumb and a
     }),
     "Daily scratch card",
   );
+});
+
+test("L1B-6: tool tooltip hides while that tool's flyout is open and never overlaps an open flyout", (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  t.after(() => restore());
+
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  root._rect = { left: 0, top: 0, right: 900, bottom: 560, width: 900, height: 560 };
+  stub.document.body.append(root);
+
+  const timers = { later: (fn) => { fn(); return () => {}; }, frame: (fn) => { fn(); return () => {}; } };
+  const chrome = createChrome({
+    doc: stub.document,
+    root,
+    version: "3.54.1",
+    settings: { get: (k) => (k === "tooltip-delay" ? "instant" : undefined) },
+    timers,
+    on: {},
+  });
+  const tooltip = createTooltip({
+    doc: stub.document,
+    root,
+    timers,
+    setting: (k) => (k === "tooltip-delay" ? "instant" : undefined),
+  });
+  t.after(() => { tooltip.dispose(); chrome.dispose(); });
+
+  const dockBtns = root.querySelectorAll(".pxd-dock__btn");
+  let y = 100;
+  for (const b of dockBtns) {
+    b._rect = { left: 12, top: y, right: 46, bottom: y + 34, width: 34, height: 34 };
+    Object.defineProperties(b, {
+      offsetLeft: { configurable: true, value: 4 },
+      offsetTop: { configurable: true, value: y - 96 },
+      offsetWidth: { configurable: true, value: 34 },
+      offsetHeight: { configurable: true, value: 34 },
+    });
+    y += 37;
+  }
+  const stickyBtn = dockBtns.find((b) => b.dataset.tool === "sticky");
+  const textBtn = dockBtns.find((b) => b.dataset.tool === "text");
+  const flyout = root.querySelector(".pxd-dock__options");
+  // Place flyout right next to Sticky button.
+  flyout._rect = {
+    left: 60,
+    top: stickyBtn._rect.top - 6,
+    right: 220,
+    bottom: stickyBtn._rect.bottom + 36,
+    width: 160,
+    height: 76,
+  };
+  Object.defineProperties(flyout, {
+    offsetWidth: { configurable: true, value: 160 },
+    offsetHeight: { configurable: true, value: 76 },
+  });
+  Object.defineProperties(tooltip.el, {
+    offsetWidth: { configurable: true, value: 180 },
+    offsetHeight: { configurable: true, value: 72 },
+  });
+
+  // Activate & lock Sticky so its colour flyout is open.
+  chrome.toolbar.setTool("sticky", true);
+  assert.equal(flyout.style.display, "", "sticky options flyout is visible");
+
+  // Hovering the active Sticky button while its flyout is open must NOT show the tooltip over the flyout.
+  stub.dispatch(stickyBtn, "pointerover", { buttons: 0 });
+  assert.equal(tooltip.isVisible(), false, "tooltip stays hidden for the tool whose flyout is open");
+
+  // Hovering an adjacent tool (Text, right above Sticky) while Sticky's flyout is open must NOT overlap the flyout.
+  stub.dispatch(textBtn, "pointerover", { buttons: 0 });
+  if (tooltip.isVisible()) {
+    const tl = parseFloat(tooltip.el.style.left);
+    const tt = parseFloat(tooltip.el.style.top);
+    const tr = tl + 180;
+    const tb = tt + 72;
+    const overlaps = tl < flyout._rect.right && tr > flyout._rect.left && tt < flyout._rect.bottom && tb > flyout._rect.top;
+    assert.equal(overlaps, false, `adjacent tooltip (${tl},${tt}..${tr},${tb}) must not overlap open flyout (${flyout._rect.left},${flyout._rect.top}..${flyout._rect.right},${flyout._rect.bottom})`);
+  }
+});
+
+test("L1B-7: outside click closing the More menu is consumed and does not place a sticky or change selection", async (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  fake.seedBoard({
+    uid: "boardMore1",
+    title: "More Test",
+    children: [{ uid: "cardMore1", string: "Existing card", props: { plexus: { x: 200, y: 80, w: 200, h: 100 } } }],
+  });
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  const session = acquireSession("boardMore1", { host, settings: null, linkDelay: 0 });
+  const mountEl = stub.document.createElement("div");
+  mountEl._rect = { left: 0, top: 0, right: 900, bottom: 280, width: 900, height: 280 };
+  stub.document.body.append(mountEl);
+
+  const view = mountBoardView({
+    host,
+    session,
+    mountEl,
+    version: "3.54.1",
+    autofocus: true,
+  });
+  t.after(() => {
+    view.dispose();
+    session.release();
+    resetSessions();
+    restore();
+  });
+  view.root._rect = { left: 0, top: 0, right: 900, bottom: 280, width: 900, height: 280 };
+  stub.flushFrames();
+
+  // Size dock buttons so More appears on the 280px board.
+  const dockBtns = view.root.querySelectorAll(".pxd-dock__btn");
+  let y = 5;
+  for (const b of dockBtns) {
+    Object.defineProperties(b, {
+      offsetLeft: { configurable: true, value: 5 },
+      offsetTop: { configurable: true, value: y },
+      offsetWidth: { configurable: true, value: 34 },
+      offsetHeight: { configurable: true, value: 34 },
+    });
+    b._rect = { left: 13, top: 60 + y, right: 47, bottom: 60 + y + 34, width: 34, height: 34 };
+    y += 37;
+  }
+  const bar = view.root.querySelector(".pxd-dock__bar");
+  bar._rect = { left: 8, top: 60, right: 52, bottom: 260, width: 44, height: 200 };
+  stub.dispatch(view.root.querySelector(".pxd-palette"), "pointerenter", {});
+
+  // Select existing card, activate Sticky tool, then open More menu.
+  view.root.focus();
+  stub.dispatch(view.root, "keydown", { key: "a", metaKey: true });
+  stub.flushFrames();
+  const cardEl = view.root.querySelectorAll(".pxd-item").find((el) => el.getAttribute("data-uid") === "cardMore1");
+  assert.ok(cardEl.classList.contains("pxd-item--selected"), "card initially selected");
+
+  const stickyBtn = dockBtns.find((b) => b.dataset.tool === "sticky");
+  stickyBtn.click();
+  const moreBtn = view.root.querySelector(".pxd-dock__more");
+  assert.ok(moreBtn, "More button exists");
+  moreBtn.click();
+  assert.ok(view.root.querySelector(".pxd-dock__more-menu"), "More menu opened");
+
+  const countBefore = session.board.items.size;
+  const writesBefore = fake.writesLog().length;
+
+  // Outside click on the board viewport to close the More menu.
+  const viewport = view.root.querySelector(".pxd-viewport") || view.root;
+  const pdEv = stub.dispatch(viewport, "pointerdown", { button: 0, clientX: 500, clientY: 160, pointerId: 1 });
+  stub.dispatch(viewport, "pointerup", { button: 0, clientX: 500, clientY: 160, pointerId: 1 });
+  stub.dispatch(viewport, "click", { button: 0, clientX: 500, clientY: 160 });
+  await session.idle();
+  stub.flushFrames();
+
+  assert.equal(view.root.querySelector(".pxd-dock__more-menu"), null, "More menu closed");
+  assert.equal(pdEv.defaultPrevented, true, "closing pointerdown was consumed");
+  assert.equal(session.board.items.size, countBefore, "no sticky placed by the closing click");
+  assert.equal(fake.writesLog().length, writesBefore, "zero writes from closing click");
+  assert.ok(cardEl.classList.contains("pxd-item--selected"), "existing selection unchanged by closing click");
+});
+
+test("L1B-8: right rail fits ~300px and ~200px short boards without clipping, and overflows lower-priority controls into More", (t) => {
+  const runAt = (height) => {
+    const stub = createDomStub();
+    const restore = stub.install();
+    const root = stub.document.createElement("div");
+    root.className = "pxd-root";
+    root._rect = { left: 0, top: 0, right: 900, bottom: height, width: 900, height };
+    stub.document.body.append(root);
+    const actions = [];
+    const chrome = createChrome({
+      doc: stub.document,
+      root,
+      version: "3.54.1",
+      settings: { get: () => undefined },
+      timers: { later: () => () => {}, frame: (fn) => { fn(); return () => {}; } },
+      on: {
+        savePng: () => actions.push("png"),
+        openOutline: () => actions.push("outline"),
+        editBlock: () => actions.push("edit"),
+        toggleMinimap: () => actions.push("minimap"),
+      },
+    });
+    const rail = root.querySelector(".pxd-rail");
+    for (const b of rail.querySelectorAll(".pxd-rail__btn")) {
+      Object.defineProperties(b, { offsetHeight: { configurable: true, value: 28 }, offsetWidth: { configurable: true, value: 28 } });
+    }
+    const extra = rail.querySelector(".pxd-rail__extra");
+    Object.defineProperties(extra, { offsetHeight: { configurable: true, value: 40 }, offsetWidth: { configurable: true, value: 30 } });
+    chrome.toolbar.layoutDock();
+    return { stub, restore, root, chrome, rail, extra, actions };
+  };
+
+  // Tall board (560px): all 8 buttons + extra visible, no More button.
+  const tall = runAt(560);
+  t.after(() => { tall.chrome.dispose(); tall.restore(); });
+  assert.equal(tall.extra.classList.contains("pxd-rail__extra--overflow"), false, "560px keeps zoom/badge extra");
+  assert.equal(tall.rail.querySelector(".pxd-rail__more"), null, "560px needs no rail More");
+
+  // 300px inline board (height budget = 284px): extra hides so all 8 buttons (248px) fit with zero clip.
+  const mid = runAt(300);
+  t.after(() => { mid.chrome.dispose(); mid.restore(); });
+  assert.equal(mid.extra.classList.contains("pxd-rail__extra--overflow"), true, "300px hides extra so version badge is never clipped");
+  const visibleBtns300 = mid.rail.querySelectorAll(".pxd-rail__btn").filter((b) => !b.classList.contains("pxd-rail__btn--overflow"));
+  const h300 = visibleBtns300.length * 28 + Math.max(0, visibleBtns300.length - 1) * 2 + 10;
+  assert.ok(h300 <= 300 - 16, `300px rail content (${h300}px) fits within 284px budget without clipping`);
+
+  // Very short board (200px, budget = 184px): overflows lower-priority buttons into More while keeping zoom/fit/fullscreen.
+  const short = runAt(200);
+  t.after(() => { short.chrome.dispose(); short.restore(); });
+  assert.equal(short.extra.classList.contains("pxd-rail__extra--overflow"), true);
+  const railMore = short.rail.querySelector(".pxd-rail__more");
+  assert.ok(railMore, "200px board shows rail More button");
+  const visible200 = short.rail.querySelectorAll(".pxd-rail__btn").filter((b) => !b.classList.contains("pxd-rail__btn--overflow"));
+  const h200 = visible200.length * 28 + Math.max(0, visible200.length - 1) * 2 + 10;
+  assert.ok(h200 <= 200 - 16, `200px rail content (${h200}px) fits within 184px budget without clipping`);
+  assert.ok(!short.rail.querySelector(".pxd-rail__fullscreen").classList.contains("pxd-rail__btn--overflow"), "Maximize stays visible");
+  assert.ok(!short.rail.querySelector(".pxd-rail__zoom-in").classList.contains("pxd-rail__btn--overflow"), "Zoom in stays visible");
+
+  // Clicking rail More opens menu with overflowed items; clicking an item fires its action and closes the menu.
+  railMore.click();
+  const menu = short.rail.querySelector(".pxd-rail__more-menu");
+  assert.ok(menu, "rail More menu opens");
+  const editItem = menu.querySelectorAll(".pxd-rail__more-item").find((el) => /edit block/i.test(el.textContent));
+  assert.ok(editItem, "overflowed Edit Block appears in rail More menu");
+  editItem.click();
+  assert.deepEqual(short.actions, ["edit"]);
+  assert.equal(short.rail.querySelector(".pxd-rail__more-menu"), null, "rail More menu closes after pick");
 });

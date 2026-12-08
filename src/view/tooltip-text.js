@@ -87,6 +87,7 @@ export const TIP_TEXT = {
   "rail.fullscreen": e("Maximize", "Open this board full screen. Esc leaves it."),
   "rail.fullscreen:on": e("Minimize", "Return the board to its place on the page.", "Esc"),
   "rail.zoom": e("Zoom", "The current zoom. Click to return to 100%.", "⇧ 0"),
+  "rail.more": e("More controls", "The rest of the controls, when the board is too small to show them all."),
 
   // ---- background popover
   "bg.default": e("Use as default", "Use this pattern and tone for every board that does not set its own."),

@@ -10906,6 +10906,7 @@ function buildBoardView(onFail, {
     onTool: (tool, locked) => {
       root.dataset.tool = tool;
       root.setAttribute("data-tool", tool);
+      if (tooltip.isVisible()) tooltip.hide();
       chrome.toolbar.setTool(tool, locked);
     },
     onHover: (uid) => {

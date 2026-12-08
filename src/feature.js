@@ -146,7 +146,49 @@ const boardTitle = (s, resolve) => boardLabel(s, resolve);
 const currentUid = (rec) => rec.crumbs[rec.crumbs.length - 1].uid;
 
 function crumbCopy(list) {
-  return (list || []).map((c) => ({ uid: c.uid, title: c.title }));
+  return (list || []).map((c) => (c.color ? { uid: c.uid, title: c.title, color: c.color } : { uid: c.uid, title: c.title }));
+}
+
+// Warm-memory-only preview for ancestor crumb hover (zero Roam reads).
+export function warmBoardPreviewFrom(uid, { atlasIndex = null, cardCache = null } = {}) {
+  if (!uid) return null;
+  const warmBlockString = (id) => {
+    if (!id) return null;
+    try {
+      const b = cardCache?.blockOf?.(id);
+      if (typeof b?.[":block/string"] === "string") return b[":block/string"];
+      if (typeof b?.string === "string") return b.string;
+    } catch { /* cache miss */ }
+    try {
+      const e = atlasIndex?.get?.(id);
+      if (e) {
+        if (typeof e.title === "string" && e.title) return e.title;
+        if (typeof e.string === "string" && e.string) return e.string;
+      }
+    } catch { /* atlas not built */ }
+    return null;
+  };
+  const warmTitle = (rawString) => {
+    const resolved = boardTitle(rawString, warmBlockString);
+    if (resolved !== UNTITLED_BOARD) return resolved;
+    return parseBoardTitle(rawString) || UNTITLED_BOARD;
+  };
+  try {
+    const entry = atlasIndex?.get?.(uid) || null;
+    if (entry) {
+      const title = entry.title || (entry.string ? warmTitle(entry.string) : "") || UNTITLED_BOARD;
+      return { title, cards: entry.cards, boards: entry.boards, mini: entry.mini || null };
+    }
+  } catch { /* atlas not built */ }
+  try {
+    const block = cardCache?.blockOf?.(uid) || null;
+    if (block?.[":block/uid"]) {
+      const title = warmTitle(block[":block/string"]);
+      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
+      return { title, cards: kids, boards: 0, mini: null };
+    }
+  } catch { /* cache miss */ }
+  return null;
 }
 
 function sameTrail(a, b) {
@@ -975,23 +1017,9 @@ export async function installPlexusDiagram({
   }
   // Warm-memory-only preview for ancestor crumb hover (zero new Roam reads).
   function warmBoardPreview(uid) {
-    if (!uid) return null;
-    try {
-      const entry = atlasShell?.index?.()?.get?.(uid) || null;
-      if (entry) {
-        const title = entry.title || parseBoardTitle(entry.string) || UNTITLED_BOARD;
-        return { title, cards: entry.cards, boards: entry.boards, mini: entry.mini || null };
-      }
-    } catch { /* atlas not built */ }
-    try {
-      const block = cardCache?.blockOf?.(uid) || null;
-      if (block?.[":block/uid"]) {
-        const title = boardTitle(block[":block/string"], (id) => host.blockString?.(id));
-        const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
-        return { title, cards: kids, boards: 0, mini: null };
-      }
-    } catch { /* cache miss */ }
-    return null;
+    let atlasIndex = null;
+    try { atlasIndex = atlasShell?.index?.() || null; } catch { atlasIndex = null; }
+    return warmBoardPreviewFrom(uid, { atlasIndex, cardCache });
   }
   // The block tree wins when this board sits inside other boards. A top-level board keeps the
   // navigation trail (enter, back, forward) so a click history is not thrown away.

@@ -12,6 +12,9 @@ import { acquireSession, resetSessions } from "../src/session.js";
 import { isTextEntryTarget } from "../src/view/cards.js";
 import { buildCrumbModel, hostPageFromPull, unnamedBoardPlaceholder } from "../src/model/crumbs.js";
 import { buildBoard } from "../src/model/board.js";
+import { createLifecycle } from "../src/lifecycle.js";
+import * as featureMod from "../src/feature.js";
+import { createCardCache } from "../src/model/card-cache.js";
 
 afterEach(() => resetSessions());
 
@@ -305,4 +308,172 @@ test("N-fix 1: ancestor crumb hover preview keeps working after selecting a card
     assert.ok(root.querySelector(".pxd-crumb-preview"), "preview opens after edge popover closes");
     chrome.dispose();
   } finally { restore(); }
+});
+
+test("N-fix 3: warmBoardPreview makes zero host reads and resolves refs only from warm memory", () => {
+  assert.equal(typeof featureMod.warmBoardPreviewFrom, "function", "warmBoardPreviewFrom exported");
+  const cache = createCardCache();
+  cache.rememberBlock("warmRef", { ":block/uid": "warmRef", ":block/string": "Sanitation Hub\nsecond line" });
+  cache.rememberBlock("bWarm", { ":block/uid": "bWarm", ":block/string": "{{[[diagram]]:((warmRef))}}", ":block/children": [{ ":block/uid": "k1" }] });
+  cache.rememberBlock("bCold", { ":block/uid": "bCold", ":block/string": "{{[[diagram]]:((coldRef))}}", ":block/children": [] });
+  cache.rememberBlock("bAtlas", { ":block/uid": "bAtlas", ":block/string": "{{[[diagram]]:((atlasRef))}}", ":block/children": [] });
+  const fakeAtlas = new Map([["atlasRef", { uid: "atlasRef", title: "Atlas Title" }]]);
+  assert.deepEqual(
+    featureMod.warmBoardPreviewFrom("bWarm", { atlasIndex: fakeAtlas, cardCache: cache }),
+    { title: "Sanitation Hub", cards: 1, boards: 0, mini: null },
+  );
+  assert.deepEqual(
+    featureMod.warmBoardPreviewFrom("bAtlas", { atlasIndex: fakeAtlas, cardCache: cache }),
+    { title: "Atlas Title", cards: 0, boards: 0, mini: null },
+  );
+  assert.deepEqual(
+    featureMod.warmBoardPreviewFrom("bCold", { atlasIndex: fakeAtlas, cardCache: cache }),
+    { title: "((coldRef))", cards: 0, boards: 0, mini: null },
+  );
+  const featSrc = read("../src/feature.js");
+  const fnStart = featSrc.indexOf("function warmBoardPreview(");
+  const fnBody = featSrc.slice(fnStart, featSrc.indexOf("\n  //", fnStart + 1));
+  assert.equal(/\bhost\./.test(fnBody), false, "warmBoardPreview never reads from host");
+});
+
+test("N-fix 6: crumbCopy preserves color across Back/Forward and hover preview makes zero host reads", async () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  const savedLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const savedMO = Object.getOwnPropertyDescriptor(globalThis, "MutationObserver");
+  const savedSI = Object.getOwnPropertyDescriptor(globalThis, "setInterval");
+  const savedCI = Object.getOwnPropertyDescriptor(globalThis, "clearInterval");
+  const intervals = new Map();
+  let nextId = 1;
+  const loc = { hash: "#/app/g/page/rootBd001", href: "https://roamresearch.com/#/app/g/page/rootBd001" };
+  Object.defineProperty(globalThis, "location", { value: loc, configurable: true, writable: true });
+  stub.window.location = loc;
+  Object.defineProperty(globalThis, "MutationObserver", { value: class { observe() {} disconnect() {} }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "setInterval", { value: (cb) => { const id = nextId++; intervals.set(id, cb); return id; }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "clearInterval", { value: (id) => intervals.delete(id), configurable: true, writable: true });
+  const app = stub.document.createElement("div");
+  if (!stub.document.head) stub.document.head = stub.document.createElement("head");
+  app.className = "roam-app";
+  const blockWrap = stub.document.createElement("div");
+  blockWrap.id = "block-input-w-body-outline-rootBd001";
+  const native = stub.document.createElement("div");
+  native.className = "rm-diagram";
+  const origClosest = native.closest.bind(native);
+  native.closest = (sel) => (sel === '[id^="block-input-"]' ? blockWrap : origClosest(sel));
+  blockWrap.append(native);
+  app.append(blockWrap);
+  stub.document.body.append(app);
+
+  let hostReads = 0;
+  const pullMap = {
+    rootBd001: {
+      ":block/uid": "rootBd001",
+      ":block/string": "{{[[diagram]]:Root}}",
+      ":block/props": { ":plexus": { ":v": 2, ":bgColor": "teal" } },
+      ":block/page": { ":block/uid": "pg1", ":node/title": "My Life" },
+      ":block/parents": [{ ":block/uid": "pg1", ":node/title": "My Life", ":block/parents": [] }],
+    },
+    childBd01: {
+      ":block/uid": "childBd01",
+      ":block/string": "{{[[diagram]]:Child}}",
+      ":block/props": { ":plexus": { ":v": 2, ":bgColor": "sage" } },
+      ":block/page": { ":block/uid": "pg1", ":node/title": "My Life" },
+      ":block/parents": [
+        { ":block/uid": "pg1", ":node/title": "My Life", ":block/parents": [] },
+        { ":block/uid": "rootBd001", ":block/string": "{{[[diagram]]:Root}}", ":block/props": { ":plexus": { ":v": 2, ":bgColor": "teal" } }, ":block/parents": [{ ":db/id": 1 }] },
+      ],
+    },
+  };
+  const host = {
+    api: {
+      data: {
+        pull: (pattern, ref) => {
+          hostReads += 1;
+          const uid = Array.isArray(ref) ? ref[1] : null;
+          if (pattern === "[:block/props]") return { ":block/props": pullMap[uid]?.[":block/props"] ?? null };
+          return pullMap[uid] || null;
+        },
+      },
+      ui: { getFocusedBlock: () => null },
+    },
+    stats: { writes: 0, watches: 0, renders: 0 },
+    pullNative: () => { hostReads += 1; return null; },
+    pageUid: () => { hostReads += 1; return null; },
+    blockString: (id) => { hostReads += 1; return pullMap[id]?.[":block/string"] ?? null; },
+    q: () => { hostReads += 1; return []; },
+    generateUid: () => "newBoard1",
+    createBlock: async () => "x",
+    openBlock: async () => {},
+    openPage: async () => {},
+    setOpen: async () => {},
+  };
+  const views = [];
+  let latestCrumbs = null;
+  const mountView = (args) => {
+    latestCrumbs = args.crumbs;
+    const v = {
+      args,
+      setCrumbs(list) { latestCrumbs = list; },
+      setFullscreen() {},
+      setSettings() {},
+      restoreViewport() {},
+      viewport() { return { x: 0, y: 0, zoom: 1 }; },
+      focusUid() {},
+      dispose() {},
+    };
+    views.push(v);
+    return v;
+  };
+  const acquireSession = (id) => ({
+    uid: id,
+    board: { uid: id, enhanced: true, items: new Map(), order: [], title: id === "rootBd001" ? "Root" : "Child" },
+    on: () => () => {},
+    retain() {},
+    pauseWatches() {},
+    resumeWatches() {},
+    release() {},
+  });
+  const reg = { addCommand: async () => {}, removeCommand: async () => {} };
+  const extensionAPI = {
+    settings: { get: (id) => (id === "auto-enhance" ? false : null) },
+    ui: { commandPalette: reg, slashCommand: reg, blockContextMenu: reg },
+    platform: { isMobile: () => false },
+  };
+  const storageMap = new Map();
+  const storage = { getItem: (k) => storageMap.get(k) ?? null, setItem: (k, v) => { storageMap.set(k, String(v)); } };
+  const lifecycle = createLifecycle();
+  try {
+    await featureMod.installPlexusDiagram({ extensionAPI, lifecycle, version: "x", mountView, host, acquireSession, storage });
+    for (let i = 0; i < 2; i += 1) for (const cb of [...intervals.values()]) cb();
+    assert.ok(views.length >= 1, "root board mounted");
+    assert.equal(latestCrumbs[0].color, "teal", "root crumb has teal color");
+
+    // Hover preview path must make zero host reads.
+    const readsBefore = hostReads;
+    views[0].args.previewBoard("rootBd001");
+    assert.equal(hostReads, readsBefore, "crumb hover preview makes zero host reads");
+
+    // Navigate into nested child board, then Back, then Forward -> colors survive crumbCopy.
+    views[0].args.onRequestFullscreen(true);
+    views[0].args.onOpenBoard("childBd01");
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(latestCrumbs.map((c) => [c.uid, c.color]), [["rootBd001", "teal"], ["childBd01", "sage"]]);
+    const activeView = views[views.length - 1];
+    activeView.args.onHistoryBack();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(latestCrumbs.map((c) => [c.uid, c.color]), [["rootBd001", "teal"]], "Back preserves crumb color");
+    views[views.length - 1].args.onHistoryForward();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(latestCrumbs.map((c) => [c.uid, c.color]), [["rootBd001", "teal"], ["childBd01", "sage"]], "Forward preserves crumb colors");
+  } finally {
+    await lifecycle.dispose().catch(() => {});
+    if (savedLoc) Object.defineProperty(globalThis, "location", savedLoc); else delete globalThis.location;
+    if (savedMO) Object.defineProperty(globalThis, "MutationObserver", savedMO); else delete globalThis.MutationObserver;
+    if (savedSI) Object.defineProperty(globalThis, "setInterval", savedSI); else delete globalThis.setInterval;
+    if (savedCI) Object.defineProperty(globalThis, "clearInterval", savedCI); else delete globalThis.clearInterval;
+    restore();
+  }
 });

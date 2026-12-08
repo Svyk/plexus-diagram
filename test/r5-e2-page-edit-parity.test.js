@@ -92,10 +92,10 @@ for (const dark of [false, true]) {
       dark,
       pageBlocks: [],
       linkedRefs: [
-        { uid: "ref00001", string: "Ref one", page: "Page A" },
-        { uid: "ref00002", string: "Ref two", page: "Page B" },
-        { uid: "ref00003", string: "Ref three", page: "Page C" },
-        { uid: "ref00004", string: "Ref four", page: "Page D" },
+        { uid: "ref000001", string: "Ref one", page: "Page A" },
+        { uid: "ref000002", string: "Ref two", page: "Page B" },
+        { uid: "ref000003", string: "Ref three", page: "Page C" },
+        { uid: "ref000004", string: "Ref four", page: "Page D" },
       ],
     });
     try {

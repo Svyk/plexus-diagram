@@ -3125,7 +3125,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // prime: false (card-chip cache, chip and board-row previews, thumbnails): structure and refs only; badges and
       // linked refs are asked for on demand. A preview of the PhD main board on another board primed its stats in idle
       // parts under that board's gestures (C. botulinum: 53-146 ms frames on fit, hover and select).
-      if (!light) { if (doPrime && !derivedHit) prime(); } else {
+      if (!light) {
+        if (doPrime && !derivedHit) prime();
+        else if (derivedHit) for (const title of found.titles) cache.forgetLinked?.(`page:${title}`);
+      } else {
         // Linked refs stay in chunks of PRIME_CHUNK. Card stats are one pull:
         // 300 cards measured about 19 ms, inside one idle slice.
         const idle = globalThis.requestIdleCallback;
@@ -6256,7 +6259,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     // Mentions of a page or block. The info panel's cardInfo also asks which boards
     // contain the card; this query does not, so a page card can list references on mount.
-    linkedRefs(item, { limit = LINKED_REF_CAP } = {}) {
+    linkedRefs(item, { limit = LINKED_REF_CAP, fresh = false } = {}) {
       if (!item || item.type === "section") return [];
       const kind = item.target?.kind || item.kind || "self";
       const cardUid = String(item.uid ?? "");
@@ -6264,10 +6267,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const targetUid = kind === "block" ? String(item.target?.uid || "") : (pageTitle ? "" : cardUid);
       if (!pageTitle && !targetUid) return [];
       const cap = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : LINKED_REF_CAP;
-      if (pageTitle && cache.hasLinked(`page:${pageTitle}`)) {
+      const cacheKey = pageTitle ? `page:${pageTitle}` : "";
+      if (!fresh && cacheKey && cache.hasLinked(cacheKey) && Date.now() - cache.linkedAt(cacheKey) < LINKED_MEMO_MS) {
         const refs = [];
         const seen = new Set();
-        for (const row of cache.linkedOf(`page:${pageTitle}`)) {
+        for (const row of cache.linkedOf(cacheKey)) {
           const id = row?.uid;
           if (!id || id === cardUid || seen.has(id)) continue;
           seen.add(id);
@@ -6279,7 +6283,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (cap === 0) return [];
       const memoKey = `${pageTitle ? `p:${pageTitle}` : `b:${targetUid}`}|${cardUid}|${cap}`;
       const memo = linkedMemo.get(memoKey);
-      if (memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
+      if (!fresh && memo && Date.now() - memo.at < LINKED_MEMO_MS) return memo.refs.map((r) => ({ ...r }));
       if (memo) linkedMemo.delete(memoKey);
       // WS5: one reverse-ref pull (live: 1.0 ms, against 142 ms for the query on a heavy page). Two extra rows so the
       // card and the target can be dropped and `cap` still filled. Only a pull that answered the pattern is used: one
@@ -6306,6 +6310,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         }
         if (linkedMemo.size >= LINKED_MEMO_MAX) linkedMemo.delete(linkedMemo.keys().next().value);
         linkedMemo.set(memoKey, { at: Date.now(), refs: refs.map((r) => ({ ...r })) });
+        if (cacheKey && cache.hasLinked(cacheKey)) cache.rememberLinked(cacheKey, refs.map((r) => ({ ...r })));
         stats.linkedPulls = (stats.linkedPulls || 0) + 1;
         return refs;
       }
@@ -6329,6 +6334,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         refs.push({ uid, string: String(row?.[1] ?? ""), pageTitle: row?.[2] || "" });
         if (refs.length >= cap) break;
       }
+      if (cacheKey && cache.hasLinked(cacheKey)) cache.rememberLinked(cacheKey, refs.map((r) => ({ ...r })));
       return refs;
     },
 

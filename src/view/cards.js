@@ -13,7 +13,7 @@ import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
 import { commentCount } from "../model/section6.js";
 import { commentBadgeCount } from "../model/comments.js";
-import { LINKED_REF_CAP, linkedRefCard, linkedRefLabel } from "../model/refs.js";
+import { LINKED_REF_CAP, filterLinkedRefs, linkedRefCard, linkedRefLabel } from "../model/refs.js";
 import { boardNestSummary, boardPreview, descendantsOf, sectionNoteUid } from "../model/board.js";
 import { cancelPrefetch, schedulePrefetch } from "../prefetch.js";
 import { outsideBadgeText, outsideTip } from "../model/arrow-home.js";
@@ -1522,11 +1522,11 @@ export function createItemRenderer({
   const LINKED_MEMO_MAX = 400;
   const LINKED_FRESH_MS = 15000;
   const linkedKeyOf = (item) => `${item?.target?.kind || item?.kind || ""}\u0000${item?.target?.title || item?.title || ""}\u0000${item?.target?.uid || item?.uid || ""}`;
-  const readLinked = (item) => {
+  const readLinked = (item, { fresh = false } = {}) => {
     let refs = [];
     try {
-      const got = host?.linkedRefs?.(item, { limit: LINKED_REF_CAP });
-      if (Array.isArray(got)) refs = got.slice(0, LINKED_REF_CAP);
+      const got = host?.linkedRefs?.(item, fresh ? { limit: LINKED_REF_CAP, fresh: true } : { limit: LINKED_REF_CAP });
+      if (Array.isArray(got)) refs = filterLinkedRefs(got).slice(0, LINKED_REF_CAP);
     } catch { refs = []; }
     const key = linkedKeyOf(item);
     linkedMemo.delete(key);
@@ -1538,12 +1538,17 @@ export function createItemRenderer({
     const hit = linkedMemo.get(linkedKeyOf(item));
     return hit && hit.epoch === linkedEpoch && now() - hit.at < LINKED_FRESH_MS ? hit.refs : null;
   };
+  const LINKED_OPEN_MIN_MS = 1000;
   const mountLinkedRefs = (body, rec, item) => {
     const deferRead = virtual() && (typeof timers?.bgIdle === "function" || typeof timers?.idle === "function");
+    const key = linkedKeyOf(item);
+    const hadMemo = linkedMemo.has(key);
     const fresh = freshLinked(item);
-    let refs = fresh || (deferRead ? (linkedMemo.get(linkedKeyOf(item))?.refs || []) : readLinked(item));
+    let refs = fresh || (deferRead ? (linkedMemo.get(key)?.refs || []) : readLinked(item, { fresh: hadMemo }));
     // A pending background read: a click on the toggle reads now, so the drawer never opens on stale rows.
     let readPending = false;
+    let openedFresh = false;
+    let lastReadAt = now();
     const offs = [];
     const on = (node, type, fn) => {
       node.addEventListener(type, fn);
@@ -1571,6 +1576,16 @@ export function createItemRenderer({
       filled = true;
       for (const ref of refs) addRefRow(list, rec, ref, on);
     }
+    const applyRefs = (got) => {
+      const same = got.length === refs.length && got.every((ref, i) => ref?.uid === refs[i]?.uid);
+      refs = got;
+      if (same) return;
+      toggle.textContent = linkedRefLabel(refs.length);
+      toggle.setAttribute("aria-label", toggle.textContent);
+      if (!filled) return;
+      list.replaceChildren();
+      for (const ref of refs) addRefRow(list, rec, ref, on);
+    };
     on(toggle, "click", (event) => {
       event.stopPropagation();
       event.preventDefault();
@@ -1580,7 +1595,12 @@ export function createItemRenderer({
       if (open && readPending) {
         try { cancelRead?.(); } catch { /* already ran */ }
         cancelRead = null;
+        openedFresh = true;
         run();
+      } else if (open && (!openedFresh || now() - lastReadAt >= LINKED_OPEN_MIN_MS)) {
+        openedFresh = true;
+        lastReadAt = now();
+        applyRefs(readLinked(item, { fresh: true }));
       }
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
       wrap.classList.toggle("pxd-refs--open", open);
@@ -1594,15 +1614,8 @@ export function createItemRenderer({
       cancelRead = null;
       readPending = false;
       if (disposed || rec.refOff !== refOff) return;
-      const got = readLinked(item);
-      const same = got.length === refs.length && got.every((ref, i) => ref?.uid === refs[i]?.uid);
-      refs = got;
-      if (same) return;
-      toggle.textContent = linkedRefLabel(refs.length);
-      toggle.setAttribute("aria-label", toggle.textContent);
-      if (!filled) return;
-      list.replaceChildren();
-      for (const ref of refs) addRefRow(list, rec, ref, on);
+      lastReadAt = now();
+      applyRefs(readLinked(item, { fresh: true }));
     }
     readPending = true;
     cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs") : timers.idle(run);

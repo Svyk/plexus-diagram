@@ -2136,6 +2136,7 @@ function buildBoardView(onFail, {
     onReadPane: (detail) => {
       if (!detail?.open) {
         readPane?.close?.({ notify: false });
+        if (!disposed && panel?.isOpen?.()) panel.setWidth?.(panelWidth);
         if (!disposed) armCoverWarmLater(700, { replace: true });
         return;
       }
@@ -2462,8 +2463,14 @@ function buildBoardView(onFail, {
       const face = coverImageFor(url);
       return face?.state === "ready" && face.src ? face.src : "";
     },
-    onClose: () => { itemsR?.closeEmbed?.(); },
-    onLayout: () => { reconcileRightPanes("resize"); },
+    onClose: () => {
+      itemsR?.closeEmbed?.();
+      if (!disposed && panel?.isOpen?.()) panel.setWidth?.(panelWidth);
+    },
+    onLayout: (_box, meta) => {
+      if (meta?.source === "open" || meta?.source === "coexist") return;
+      reconcileRightPanes(meta?.source === "split" ? "split" : "resize");
+    },
     onSwitch: (uid) => { itemsR?.openPdf?.(uid); },
     onSnapshot: (liveEl, info) => takeCoverSnapshot(liveEl, info),
     // WS10: on a big board a reading change repaints the two cards whose reading class flips, not every shell (a
@@ -9750,6 +9757,7 @@ function buildBoardView(onFail, {
       isOnBoard,
       opened: (open) => {
         if (open) reconcileRightPanes("panel");
+        else if (readPane?.isOpen?.()) readPane.setCoexistWidth?.(null, { notify: false });
         chrome.toolbar.setPanel(open);
         if (!open) {
           sendPending = null;
@@ -9961,26 +9969,50 @@ function buildBoardView(onFail, {
   });
   reconcileRightPanes = (opening = "resize") => {
     if (disposed || sheddingRight) return;
-    const mountWidth = size.width || rootRect.width || Number(root.getBoundingClientRect?.()?.width) || 0;
+    const liveW = Number(root.getBoundingClientRect?.()?.width) || 0;
+    const mountWidth = liveW || size.width || rootRect.width || 0;
     const panelOpen = panel.isOpen?.() === true;
     const readOpen = readPane?.isOpen?.() === true;
     if (!panelOpen && !readOpen) return;
-    const readBox = readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 };
+    if (panelOpen && !readOpen) {
+      if (panel.currentWidth?.() !== panelWidth) panel.setWidth?.(panelWidth);
+      return;
+    }
+    if (readOpen && !panelOpen) {
+      readPane?.setCoexistWidth?.(null, { notify: false });
+      return;
+    }
+    const readBox = opening === "split"
+      ? (readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 })
+      : (readPane?.preferredBox?.() || readPane?.box?.() || { width: 360, stacked: mountWidth > 0 && mountWidth < 720 });
     const plan = panelShedPlan({
       mountWidth,
       panelOpen,
       readOpen,
-      panelWidth: panel.currentWidth?.() || panelWidth,
+      panelWidth,
       readWidth: readBox.width,
       readStacked: readBox.stacked,
       hasRail: root.classList.contains("pxd-root--rail"),
-      opening,
+      opening: opening === "split" ? "resize" : opening,
     });
-    if (!plan.closePanel && !plan.closeRead) return;
     sheddingRight = true;
     try {
-      if (plan.closePanel && panelOpen) panel.close();
-      if (plan.closeRead && readOpen) readPane?.close?.({ notify: true });
+      if (plan.fitsBoth) {
+        panel.setWidth?.(plan.panelWidth);
+        if (opening !== "split") {
+          const cap = plan.readWidth < readBox.width ? plan.readWidth : null;
+          readPane?.setCoexistWidth?.(cap, { notify: false });
+        }
+        return;
+      }
+      if (plan.closePanel && panelOpen) {
+        panel.close();
+        readPane?.setCoexistWidth?.(null, { notify: false });
+      }
+      if (plan.closeRead && readOpen) {
+        readPane?.close?.({ notify: true });
+        panel.setWidth?.(panelWidth);
+      }
     } finally {
       sheddingRight = false;
     }

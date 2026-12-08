@@ -2887,6 +2887,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     currentTab: () => tab,
     currentWidth: () => parseFloat(panel.style.width) || PANEL_WIDTH_DEFAULT,
+    setWidth(w) {
+      const next = nextPanelWidth(w, 0);
+      panel.style.width = `${next}px`;
+      publishWidth(next);
+      grid?.relayout();
+      return next;
+    },
     previousTabs: () => [...previousOpenedTabs],
     setIndexing(arg, extra) {
       const info = arg && typeof arg === "object" ? arg : { pending: arg, ...(extra && typeof extra === "object" ? extra : {}) };
@@ -3061,6 +3068,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       followInfoSelection = false;
       const wasOpen = api.isOpen();
       panel.style.display = "";
+      root.setAttribute("data-pxd-panel-open", "");
       setTab("info");
       if (!wasOpen) on.opened?.(true);
       renderCardTabs();

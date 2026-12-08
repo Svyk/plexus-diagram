@@ -353,6 +353,7 @@ export function createReadPane({
   let openFlag = false;
   let mountW = 0;
   let lastBox = { width: 360, stacked: false };
+  let coexistWidth = null;
   let liveBlock = "";
   let watchOff = null;
   let watchTitle = "";
@@ -407,9 +408,12 @@ export function createReadPane({
     if (w > 0) return w;
     return mountW;
   };
-  const applyBox = (override) => {
-    const given = override != null ? override : storedWidth();
-    const box = readPaneWidth(mountWidthNow(), given);
+  const applyBox = (override, { notify = true, source = "layout" } = {}) => {
+    const base = override != null ? override : storedWidth();
+    let box = readPaneWidth(mountWidthNow(), base);
+    if (override == null && !box.stacked && coexistWidth != null) {
+      box = readPaneWidth(mountWidthNow(), Math.min(box.width, coexistWidth));
+    }
     lastBox = box;
     root?.classList?.toggle("pxd-root--read", true);
     root?.classList?.toggle("pxd-root--read-stack", box.stacked);
@@ -422,7 +426,9 @@ export function createReadPane({
       pane.style.height = "";
     }
     try { root?.style?.setProperty?.("--pxd-read-w", `${box.width}px`); } catch { /* stub */ }
-    try { onLayout?.(box); } catch { /* host */ }
+    if (notify) {
+      try { onLayout?.(box, { source }); } catch { /* host */ }
+    }
     return box;
   };
   const endSplit = () => {
@@ -1998,19 +2004,20 @@ export function createReadPane({
   listen(split, "pointerdown", (event) => {
     if (event.button != null && event.button !== 0) return;
     event.stopPropagation();
-    const box = readPaneWidth(mountWidthNow(), storedWidth());
+    const box = lastBox.stacked ? readPaneWidth(mountWidthNow(), storedWidth()) : lastBox;
     if (box.stacked) return;
+    coexistWidth = null;
     const startX = Number(event.clientX) || 0;
     const startW = box.width;
     endSplit();
     splitMove = (ev) => {
       ev.stopPropagation?.();
       const dx = startX - (Number(ev.clientX) || 0);
-      applyBox(startW + dx);
+      applyBox(startW + dx, { source: "split" });
     };
     splitUp = (ev) => {
       ev.stopPropagation?.();
-      const width = applyBox(startW + (startX - (Number(ev.clientX) || 0))).width;
+      const width = applyBox(startW + (startX - (Number(ev.clientX) || 0)), { source: "split" }).width;
       endSplit();
       writeWidth(width);
       // P32-3: a new pane width is a new reading width, unless the zoom is the user's own.
@@ -2639,6 +2646,7 @@ export function createReadPane({
     ocrSha = "";
     if (wasOpen) emitSnapshot("close");
     openFlag = false;
+    coexistWidth = null;
     endSplit();
     releaseWatch();
     endPress();
@@ -2704,11 +2712,12 @@ export function createReadPane({
       const fresh = !pane.isConnected;
       if (fresh) root.append(pane);
       openFlag = true;
+      coexistWidth = null;
       paintTools();
       emitReading(current.cardUid);
       titleNode.textContent = shownTitle();
       ensureMotion();
-      applyBox();
+      applyBox(undefined, { source: "open" });
       if (fresh) startEnter();
       const jumping = typeof next.page === "number";
       // Read + Outline in a narrow pane: a jump shows the page tab, or the reader is not there to move.
@@ -2773,6 +2782,18 @@ export function createReadPane({
     },
     isOpen: () => openFlag && Boolean(pane.isConnected),
     box: () => ({ ...lastBox }),
+    preferredBox: () => readPaneWidth(mountWidthNow(), storedWidth()),
+    setCoexistWidth(w, { notify = false } = {}) {
+      const n = Number(w);
+      coexistWidth = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+      if (!openFlag) return lastBox;
+      const shape = layoutShape();
+      const page = readerField() ? pageNowOf() : 0;
+      const box = applyBox(undefined, { notify, source: "coexist" });
+      applyModeClass();
+      if (layoutShape() !== shape) keepPageAfterResize(page);
+      return box;
+    },
     cardUid: () => current.cardUid || "",
     refreshCards() { paintSwitcher(); },
     setTitle(title) {

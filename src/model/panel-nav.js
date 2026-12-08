@@ -4,6 +4,7 @@
 import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from "./info.js";
 
 export const MIN_CANVAS_WIDTH = 420;
+export const READ_WIDTH_MIN = 360;
 export const PANEL_GAP = 8;
 export const RAIL_SPACE = 56;
 export const EDGE_SPACE = 8;
@@ -90,34 +91,51 @@ export function isTogglePanelShortcut(ev) {
 }
 
 // Decide whether panel.js and read-pane.js can coexist without crushing .pxd-viewport below MIN_CANVAS_WIDTH.
-// When they cannot fit together:
-// - opening read-pane closes panel;
-// - opening panel closes read-pane;
-// - shrinking the viewport while both are open sheds panel first, preserving read-pane.
+// When both are wanted:
+// - if current widths leave >= MIN_CANVAS_WIDTH, keep both;
+// - else shrink panel (down to PANEL_WIDTH_MIN), then reader (down to READ_WIDTH_MIN) before closing anything;
+// - close a pane only when even both minimums leave the canvas under MIN_CANVAS_WIDTH (or reader is stacked):
+//   opening read-pane closes panel; opening panel closes read-pane; shrinking the viewport sheds panel first.
 export function panelShedPlan({
   mountWidth = 0,
   panelOpen = false,
   readOpen = false,
   panelWidth = PANEL_WIDTH_DEFAULT,
-  readWidth = 360,
+  readWidth = READ_WIDTH_MIN,
   readStacked = false,
   hasRail = true,
   opening = "resize",
 } = {}) {
   const mount = Number(mountWidth);
+  const pW = Number(panelWidth) > 0 ? Math.round(Number(panelWidth)) : PANEL_WIDTH_DEFAULT;
+  const rW = readStacked ? 0 : (Number(readWidth) > 0 ? Math.round(Number(readWidth)) : READ_WIDTH_MIN);
   if (!Number.isFinite(mount) || mount <= 0) {
-    return { fitsBoth: true, closePanel: false, closeRead: false, canvasWidth: 0 };
+    return { fitsBoth: true, closePanel: false, closeRead: false, panelWidth: pW, readWidth: rW, canvasWidth: 0 };
   }
   const rail = hasRail ? RAIL_SPACE : EDGE_SPACE;
-  const pW = Number(panelWidth) > 0 ? Number(panelWidth) : PANEL_WIDTH_DEFAULT;
-  const rW = readStacked ? 0 : (Number(readWidth) > 0 ? Number(readWidth) : 360);
+  const budget = Math.floor(mount - rail - PANEL_GAP - MIN_CANVAS_WIDTH);
+  if (!readStacked && pW + rW <= budget) {
+    const canvasWidth = Math.round(mount - rail - rW - PANEL_GAP - pW);
+    return { fitsBoth: true, closePanel: false, closeRead: false, panelWidth: pW, readWidth: rW, canvasWidth };
+  }
+  if (!readStacked && PANEL_WIDTH_MIN + READ_WIDTH_MIN <= budget) {
+    const nextPanel = Math.max(PANEL_WIDTH_MIN, Math.min(pW, budget - rW));
+    const nextRead = Math.max(READ_WIDTH_MIN, Math.min(rW, budget - nextPanel));
+    const canvasWidth = Math.round(mount - rail - nextRead - PANEL_GAP - nextPanel);
+    return {
+      fitsBoth: true,
+      closePanel: false,
+      closeRead: false,
+      panelWidth: nextPanel,
+      readWidth: nextRead,
+      canvasWidth,
+    };
+  }
   const canvasWidth = readStacked ? 0 : Math.round(mount - rail - rW - PANEL_GAP - pW);
-  const fitsBoth = !readStacked && canvasWidth >= MIN_CANVAS_WIDTH;
-  if (fitsBoth) return { fitsBoth: true, closePanel: false, closeRead: false, canvasWidth };
-  if (opening === "read") return { fitsBoth: false, closePanel: Boolean(panelOpen), closeRead: false, canvasWidth };
-  if (opening === "panel") return { fitsBoth: false, closePanel: false, closeRead: Boolean(readOpen), canvasWidth };
-  if (panelOpen && readOpen) return { fitsBoth: false, closePanel: true, closeRead: false, canvasWidth };
-  return { fitsBoth: false, closePanel: false, closeRead: false, canvasWidth };
+  if (opening === "read") return { fitsBoth: false, closePanel: Boolean(panelOpen), closeRead: false, panelWidth: pW, readWidth: rW, canvasWidth };
+  if (opening === "panel") return { fitsBoth: false, closePanel: false, closeRead: Boolean(readOpen), panelWidth: pW, readWidth: rW, canvasWidth };
+  if (panelOpen && readOpen) return { fitsBoth: false, closePanel: true, closeRead: false, panelWidth: pW, readWidth: rW, canvasWidth };
+  return { fitsBoth: false, closePanel: false, closeRead: false, panelWidth: pW, readWidth: rW, canvasWidth };
 }
 
 // Maximum panel width that still leaves >= MIN_CANVAS_WIDTH alongside an open non-stacked reader.

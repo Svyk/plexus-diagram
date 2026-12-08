@@ -185,6 +185,7 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
         return node;
       },
       replaceChildren(...nodes) {
+        el._text = undefined;
         kids.forEach((child) => { child.parentElement = null; });
         kids = [];
         el.append(...nodes);

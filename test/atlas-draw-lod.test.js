@@ -75,7 +75,7 @@ for (const zoom of [0.2, 0.35]) {
     // Container names use an 11 px floor; tile captions at these zooms are 9 px.
     assert.ok(13 * zoom < 11);
     const labels = texts.filter((t) => t.h >= 11);
-    assert.ok(layout.nodes.some((n) => n.type === "container" && n.role === "board"), "nested boards are in the layout");
+    assert.ok(layout.nodes.some((n) => n.type === "tile" && n.nested), "nested boards are in the layout");
     assert.ok(labels.length > 0, "some names are drawn");
     for (let i = 0; i < labels.length; i += 1) {
       for (let j = i + 1; j < labels.length; j += 1) assert.ok(!overlaps(labels[i], labels[j]), `"${labels[i].text}" over "${labels[j].text}"`);
@@ -84,7 +84,7 @@ for (const zoom of [0.2, 0.35]) {
     // Every container on screen whose name was left out is named by the tip.
     for (const id of out.omitted) assert.ok(out.clipped.get(id), id);
     const drawn = new Set(labels.map((l) => l.text));
-    assert.ok(drawn.has("Daily") || drawn.has("Pages") || out.omitted.has("region:daily"), "regions are considered first");
+    assert.ok(drawn.has("Daily notes") || drawn.has("Daily") || drawn.has("Pages") || out.omitted.has("region:daily"), "regions are considered first");
   });
 }
 

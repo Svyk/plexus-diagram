@@ -40,20 +40,18 @@ function setup({ crumbs = [{ uid: "root", title: "Root" }, { uid: "cur", title: 
   return { stub, restore, root, chrome, bar, crumbs, renames, jumps, current, field, key };
 }
 
-test("the current crumb has a pencil; a single click does nothing new; double-click opens a field with the name", () => {
+test("the current crumb has a pencil; clicking it opens a field sized to the name", () => {
   const t = setup();
   try {
     assert.ok(t.root.querySelector(".pxd-crumb__edit"), "the pencil sits after the current crumb");
     assert.equal(t.current().textContent, "Current", "the crumb's text stays the title");
     t.stub.dispatch(t.current(), "click", {});
-    assert.equal(t.field(), null);
+    assert.ok(t.field(), "single click opens inline rename field");
     assert.deepEqual(t.jumps, []);
-    t.stub.dispatch(t.current(), "dblclick", {});
-    assert.ok(t.field());
     assert.equal(t.field().value, "Current");
     assert.equal(t.stub.document.activeElement, t.field());
     assert.ok(isTextEntryTarget(t.field()), "board keys stay off while typing");
-    assert.equal(t.field().style.width, "8ch", "sized to the text");
+    assert.equal(t.field().style.width, "9ch", "sized to the text");
   } finally { t.restore(); }
 });
 

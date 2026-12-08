@@ -18,6 +18,18 @@ export const RECENT_MAX = 8;
 export const MAX_DEPTH = 3;
 export const THUMB_ASPECT = TILE_W / THUMB_H;
 
+// Nested board cards (a board holding child boards shows its children as chips instead of recursive green frames).
+export const NEST_W_COMPACT = TILE_W;
+export const NEST_W_WIDE = 320;
+export const NEST_HEAD_H = 34;
+export const NEST_FOOT_H = 24;
+export const NEST_CHIP_H = 24;
+export const NEST_CHIP_GAP = 5;
+export const NEST_CHIP_PAD = 8;
+export const NEST_CHIPS_MAX = 8;
+export const NEST_SHEET_PX = 4;
+export const NEST_MAX_DEPTH_CUE = 2;
+
 // Levels (spec-plexus-levels.md sections 4 and 13).
 export const PAGE_OPEN_MAX = 6;
 export const STACK_W = 220;
@@ -152,24 +164,85 @@ function prepare(entries) {
   const childrenOf = (uid) => kids.get(uid) || [];
 
   const tile = (e, via = null, role = "board") => ({ kind: "tile", role, id: `tile:${e.uid}`, uid: e.uid, via, pageUid: e.pageUid ?? null, drop: { type: "board", uid: e.uid } });
-  const flatten = (e, out) => {
-    for (const k of childrenOf(e.uid)) {
-      out.push(tile(k, e.uid));
-      flatten(k, out);
+  const descMemo = new Map();
+  const descendantStats = (uid) => {
+    const hit = descMemo.get(uid);
+    if (hit) return hit;
+    const direct = childrenOf(uid);
+    if (!direct.length) {
+      const empty = { total: 0, maxDepth: 0, descendants: [] };
+      descMemo.set(uid, empty);
+      return empty;
     }
+    let total = 0;
+    let maxDepth = 0;
+    const descendants = [];
+    for (const k of direct) {
+      descendants.push(k.uid);
+      total += 1;
+      const sub = descendantStats(k.uid);
+      total += sub.total;
+      if (sub.maxDepth + 1 > maxDepth) maxDepth = sub.maxDepth + 1;
+      for (const d of sub.descendants) descendants.push(d);
+    }
+    const res = { total, maxDepth, descendants };
+    descMemo.set(uid, res);
+    return res;
   };
-  const boardItem = (e, depth) => {
+  const boardItem = (e) => {
     const list = childrenOf(e.uid);
     if (!list.length) return tile(e);
-    const node = { kind: "container", role: "board", id: `board:${e.uid}`, uid: e.uid, title: e.title || "", pageUid: e.pageUid ?? null, drop: { type: "board", uid: e.uid }, children: [tile(e)] };
-    for (const k of list) {
-      if (depth < MAX_DEPTH) node.children.push(boardItem(k, depth + 1));
-      else {
-        node.children.push(tile(k));
-        flatten(k, node.children);
-      }
+    const stats = descendantStats(e.uid);
+    const depthCue = Math.min(NEST_MAX_DEPTH_CUE, stats.maxDepth);
+    const hiddenLevels = Math.max(0, stats.maxDepth - 1);
+    const cols = list.length >= 4 ? 2 : 1;
+    const w = cols === 2 ? NEST_W_WIDE : NEST_W_COMPACT;
+    const sheetReserve = depthCue * NEST_SHEET_PX;
+    const frontW = w - sheetReserve;
+    const overflow = list.length > NEST_CHIPS_MAX;
+    const shown = overflow ? list.slice(0, NEST_CHIPS_MAX - 1) : list;
+    const chipSpecs = shown.map((k) => {
+      const sub = descendantStats(k.uid);
+      return {
+        uid: k.uid,
+        title: k.title || "",
+        subCount: childrenOf(k.uid).length,
+        descendantCount: sub.total,
+        drop: { type: "board", uid: k.uid },
+      };
+    });
+    if (overflow) chipSpecs.push({ more: true, moreCount: list.length - shown.length, drop: null });
+    const rows = Math.ceil(chipSpecs.length / cols);
+    const innerW = frontW - 2 * NEST_CHIP_PAD;
+    const chipW = cols === 2 ? (innerW - NEST_CHIP_GAP) / 2 : innerW;
+    const chipsH = rows * NEST_CHIP_H + Math.max(0, rows - 1) * NEST_CHIP_GAP;
+    const minFrontH = THUMB_H + CAPTION_H - sheetReserve;
+    const frontH = Math.max(minFrontH, NEST_HEAD_H + NEST_CHIP_PAD + chipsH + NEST_CHIP_PAD + NEST_FOOT_H);
+    const h = frontH + sheetReserve;
+    for (let i = 0; i < chipSpecs.length; i += 1) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      chipSpecs[i].rx = NEST_CHIP_PAD + col * (chipW + NEST_CHIP_GAP);
+      chipSpecs[i].ry = NEST_HEAD_H + NEST_CHIP_PAD + row * (NEST_CHIP_H + NEST_CHIP_GAP);
+      chipSpecs[i].rw = chipW;
+      chipSpecs[i].rh = NEST_CHIP_H;
     }
-    return node;
+    return {
+      kind: "nest",
+      role: "board",
+      id: `tile:${e.uid}`,
+      uid: e.uid,
+      pageUid: e.pageUid ?? null,
+      drop: { type: "board", uid: e.uid },
+      w,
+      h,
+      depthCue,
+      hiddenLevels,
+      subBoardCount: list.length,
+      totalSubBoards: stats.total,
+      chipSpecs,
+      descendants: stats.descendants,
+    };
   };
   return { byUid, top, parentOf, boardItem };
 }
@@ -395,6 +468,7 @@ function buildLevel(prep, level, { names, created, allChips, chipFilter }) {
 // (`_pos`) for `emit`. No node objects are built here, so trying many widths stays cheap.
 function measure(node, maxW) {
   if (node.kind === "tile") return { w: TILE_W, h: tileH(node.via) };
+  if (node.kind === "nest") return { w: node.w, h: node.h };
   if (node.kind === "stack") return { w: STACK_W, h: STACK_H };
   if (node.kind === "chip") return { w: CHIP_W, h: CHIP_H };
   const head = headerOf(node.role);
@@ -437,6 +511,10 @@ function emit(node, x, y, depth, out) {
     out.push({ ...tileOut(node), depth, rect: { x, y, w: TILE_W, h: tileH(node.via) } });
     return;
   }
+  if (node.kind === "nest") {
+    out.push(nestOut(node, x, y, depth));
+    return;
+  }
   if (node.kind === "stack" || node.kind === "chip") {
     out.push(leafOut(node, depth, node.kind === "stack" ? { x, y, w: STACK_W, h: STACK_H } : { x, y, w: CHIP_W, h: CHIP_H }));
     return;
@@ -451,6 +529,32 @@ function tileOut(t) {
   if (t.via) out.via = t.via;
   if (t.recent) out.recent = true;
   if (t.drop) out.drop = t.drop;
+  return out;
+}
+
+function nestOut(n, x, y, depth) {
+  const chips = n.chipSpecs.map((c) => {
+    const rect = { x: x + c.rx, y: y + c.ry, w: c.rw, h: c.rh };
+    if (c.more) return { more: true, moreCount: c.moreCount, drop: null, rect };
+    return { uid: c.uid, title: c.title, subCount: c.subCount, descendantCount: c.descendantCount, drop: c.drop, rect };
+  });
+  const out = {
+    id: n.id,
+    type: "tile",
+    role: "board",
+    uid: n.uid,
+    nested: true,
+    depthCue: n.depthCue,
+    hiddenLevels: n.hiddenLevels,
+    subBoardCount: n.subBoardCount,
+    totalSubBoards: n.totalSubBoards,
+    chips,
+    descendants: n.descendants,
+    depth,
+    rect: { x, y, w: n.w, h: n.h },
+  };
+  if (n.pageUid != null) out.pageUid = n.pageUid;
+  if (n.drop) out.drop = n.drop;
   return out;
 }
 
@@ -608,6 +712,8 @@ function layoutLevel(prep, level, { aspect, names, created, allChips, chipFilter
 function finish(nodes, bounds, arrangement = "single") {
   const byId = new Map();
   const tileOf = new Map();
+  const chipOf = new Map();
+  const nestOf = new Map();
   // `end`: index after the node's subtree, so culling can skip a whole container that is off screen.
   const stack = [];
   for (let i = 0; i < nodes.length; i += 1) {
@@ -618,9 +724,13 @@ function finish(nodes, bounds, arrangement = "single") {
     else n.end = i + 1;
     byId.set(n.id, n);
     if (n.type === "tile" && !n.recent) tileOf.set(n.uid, n);
+    if (n.nested) {
+      for (const c of n.chips || []) if (c.uid) chipOf.set(c.uid, { node: n, chip: c });
+      for (const d of n.descendants || []) nestOf.set(d, n);
+    }
   }
   while (stack.length) nodes[stack.pop()].end = nodes.length;
-  return { nodes, bounds, byId, tileOf, arrangement };
+  return { nodes, bounds, byId, tileOf, chipOf, nestOf, arrangement };
 }
 
 const contains = (outer, inner) => inner.x >= outer.x - 0.01 && inner.y >= outer.y - 0.01
@@ -646,6 +756,14 @@ export function hitTest(layout, x, y, { skip = null } = {}) {
   }
   if (!hit) return null;
   const r = hit.rect;
+  if (hit.type === "tile" && hit.nested) {
+    for (const c of hit.chips || []) {
+      if (c.uid && skip === `chip:${c.uid}`) continue;
+      const cr = c.rect;
+      if (x >= cr.x && x < cr.x + cr.w && y >= cr.y && y < cr.y + cr.h) return { node: hit, part: "chip", chip: c };
+    }
+    return { node: hit, part: y < r.y + NEST_HEAD_H ? "header" : "body" };
+  }
   let part;
   if (hit.type === "tile") part = y < r.y + THUMB_H ? "thumb" : "caption";
   else if (hit.type === "stack" || hit.type === "chip") part = "body";

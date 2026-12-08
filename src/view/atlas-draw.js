@@ -3,7 +3,8 @@
 // reads nothing from Roam and nothing from layout: it gets the layout, the camera and the index's entries.
 import { drawBoardPreview } from "./board-preview-canvas.js";
 import {
-  CAPTION_H, HEADER_H, LOD_FEW_PX, LOD_FEW_RECTS, LOD_FULL_PX, LOD_PLAIN_PX, LOD_TINT_PX, PAD, REGION_HEADER_H, STACK_W, THUMB_H, TILE_W,
+  CAPTION_H, HEADER_H, LOD_FEW_PX, LOD_FEW_RECTS, LOD_FULL_PX, LOD_PLAIN_PX, LOD_TINT_PX,
+  NEST_CHIP_PAD, NEST_FOOT_H, NEST_HEAD_H, NEST_SHEET_PX, PAD, REGION_HEADER_H, STACK_W, THUMB_H, TILE_W,
   countsLine, dayLabel, displayName, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -204,6 +205,10 @@ function drawBadge(ctx, entry, box, colors) {
 }
 
 function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
+  if (n.nested) {
+    drawNestedBoard(ctx, n, s, rect, out, { ghost });
+    return;
+  }
   const { colors, cam } = s;
   const entry = s.entryOf(n.uid);
   const r = ghost ? rect : screenRect(rect, cam);
@@ -211,6 +216,7 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   if (sw < 2) return;
   const zoom = sw / TILE_W;
   const focused = !ghost && (s.focusId === n.id || s.markId === n.id);
+  const highlighted = !ghost && Boolean(s.highlightUid && s.highlightUid === n.uid);
   const dimmed = !ghost && s.matches && !s.matches.has(n.uid);
   const dragged = !ghost && s.drag?.nodeId === n.id;
   ctx.save();
@@ -221,11 +227,12 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.fillStyle = entry?.mini && !entry.mini.empty ? colors.accentSoft : colors.border;
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.restore();
-    if (focused) ring(ctx, r, colors.accent, 2);
+    if (highlighted) ring(ctx, r, colors.accent, 2.5);
+    else if (focused) ring(ctx, r, colors.accent, 2);
     return;
   }
   const plain = sw < LOD_PLAIN_PX;
-  const hover = !ghost && s.hoverId === n.id;
+  const hover = !ghost && (s.hoverId === n.id || highlighted);
   const radius = clamp(8 * zoom, 2, 8);
   if (plain) {
     ctx.fillStyle = colors.card;
@@ -273,7 +280,276 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   if (entry && sw >= LOD_FEW_PX) drawBadge(ctx, entry, box, colors);
   if (cap.show) drawCaption(ctx, n, s, r, cap, zoom, entry, out);
   ctx.restore();
-  if (focused) ring(ctx, r, colors.accent, 2);
+  if (highlighted) ring(ctx, r, colors.accent, 2.5);
+  else if (focused) ring(ctx, r, colors.accent, 2);
+}
+
+// A crisp 4-pane whiteboard icon, stroked inside (x, y, size, size).
+function boardGlyph(ctx, x, y, size, color) {
+  const s = Math.max(4, size);
+  const g = Math.max(1, s * 0.14);
+  const cell = (s - g) / 2;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, cell, cell);
+  ctx.fillRect(x + cell + g, y, cell, cell);
+  ctx.fillRect(x, y + cell + g, cell, cell);
+  ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.55;
+  ctx.fillRect(x + cell + g, y + cell + g, cell, cell);
+  ctx.restore();
+}
+
+// A board that holds child boards: solid card with a bottom-right stacked-sheet depth cue (1 outline for children,
+// 2 for grandchildren+), a left accent rail, title row (board icon, bold name, child count) and direct child chips.
+function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
+  const { colors, cam } = s;
+  const entry = s.entryOf(n.uid);
+  const r = ghost ? rect : screenRect(rect, cam);
+  const sw = r.w;
+  if (sw < 2) return;
+  const zoom = sw / Math.max(1, n.rect.w);
+  const focused = !ghost && (s.focusId === n.id || s.markId === n.id);
+  const highlighted = !ghost && Boolean(s.highlightUid && s.highlightUid === n.uid);
+  const selfMatch = Boolean(s.matches && s.matches.has(n.uid));
+  const subMatch = Boolean(s.matches && (s.hits?.get(n.id) || 0) > 0);
+  const dimmed = !ghost && Boolean(s.matches) && !selfMatch && !subMatch;
+  const dragged = !ghost && s.drag?.nodeId === n.id && !s.drag?.chipUid;
+  const sheets = Math.max(1, Math.min(2, Number(n.depthCue) || 1));
+  const sheet = Math.max(1.5, NEST_SHEET_PX * Math.min(1, zoom));
+  const f = { x: r.x, y: r.y, w: Math.max(2, r.w - sheets * sheet), h: Math.max(2, r.h - sheets * sheet) };
+
+  ctx.save();
+  if (dimmed) ctx.globalAlpha = 0.22;
+  if (dragged) ctx.globalAlpha = 0.3;
+  if (ghost) ctx.globalAlpha = 0.92;
+
+  if (sw < LOD_TINT_PX) {
+    // Stacked silhouette that still reads as a nested board at distant map zoom.
+    for (let k = sheets; k >= 1; k -= 1) {
+      ctx.fillStyle = colors.border;
+      ctx.fillRect(f.x + k * sheet, f.y + k * sheet, f.w, f.h);
+    }
+    ctx.fillStyle = colors.card;
+    ctx.fillRect(f.x, f.y, f.w, f.h);
+    ctx.fillStyle = colors.accentSoft;
+    ctx.fillRect(f.x, f.y, f.w, f.h);
+    ctx.fillStyle = colors.accent;
+    ctx.fillRect(f.x, f.y, Math.max(2, f.w * 0.14), f.h);
+    ctx.restore();
+    if (highlighted) ring(ctx, r, colors.accent, 2.5);
+    else if (focused) ring(ctx, r, colors.accent, 2);
+    return;
+  }
+
+  const plain = sw < LOD_PLAIN_PX;
+  const hoverCard = !ghost && ((s.hoverId === n.id && s.hoverPart !== "chip") || highlighted);
+  const radius = clamp(8 * zoom, 2, 8);
+  const drawSheet = (x, y, edge, isFront) => {
+    if (plain) {
+      ctx.fillStyle = colors.card;
+      ctx.fillRect(x, y, f.w, f.h);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = edge;
+      ctx.strokeRect(x + 0.5, y + 0.5, f.w - 1, f.h - 1);
+    } else {
+      rr(ctx, x + 0.5, y + 0.5, f.w - 1, f.h - 1, radius);
+      ctx.fillStyle = colors.card;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = edge;
+      ctx.stroke();
+    }
+    if (isFront) {
+      // Quiet 3px left accent rail distinguishing nested board cards from page stacks and leaf tiles.
+      const railW = clamp(3 * zoom, 2, 3);
+      ctx.save();
+      if (!plain) {
+        rr(ctx, x + 0.5, y + 0.5, f.w - 1, f.h - 1, radius);
+        ctx.clip();
+      }
+      ctx.fillStyle = colors.accent;
+      ctx.globalAlpha = (ctx.globalAlpha ?? 1) * (hoverCard ? 1 : 0.72);
+      ctx.fillRect(x, y, railW, f.h);
+      ctx.restore();
+    }
+  };
+  for (let k = sheets; k >= 1; k -= 1) drawSheet(f.x + k * sheet, f.y + k * sheet, colors.border, false);
+  drawSheet(f.x, f.y, hoverCard ? colors.accent : colors.border, true);
+
+  const headH = NEST_HEAD_H * zoom;
+  const footH = NEST_FOOT_H * zoom;
+  const font = clamp(13 * zoom, 9, 13);
+  const fullHeadH = Math.max(headH, font + 6);
+  const chipTop = (NEST_HEAD_H + NEST_CHIP_PAD) * zoom;
+  const silhouette = sw < 72 || fullHeadH + 1 >= chipTop;
+  const effHeadH = silhouette ? headH : fullHeadH;
+  const bodyBox = { x: f.x + 6 * zoom, y: f.y + effHeadH, w: Math.max(0, f.w - 12 * zoom), h: Math.max(0, f.h - effHeadH - footH) };
+  if (!ghost) out.thumbRects.push({ ...bodyBox });
+
+  if (silhouette) {
+    // At map zoom where the header cannot fit cleanly above the first chip row: draw subtle chip bars.
+    const count = Math.min(3, (n.chips || []).length);
+    const padX = Math.max(4, 7 * zoom);
+    const titleY = f.y + Math.max(3, headH * 0.35);
+    const titleH = Math.max(2, headH * 0.3);
+    const barsTop = Math.max(bodyBox.y, titleY + titleH + 2);
+    const availH = Math.max(0, f.y + f.h - 3 - barsTop);
+    const barH = Math.max(2, Math.min(5, availH / Math.max(1, count * 1.7)));
+    const gap = Math.max(2, barH * 0.65);
+    ctx.fillStyle = THUMB_FILL;
+    ctx.fillRect(f.x + padX, titleY, (f.w - 2 * padX) * 0.65, titleH);
+    ctx.fillStyle = colors.border;
+    for (let i = 0; i < count; i += 1) {
+      const by = barsTop + i * (barH + gap);
+      if (by + barH <= f.y + f.h - 3) ctx.fillRect(f.x + padX, by, f.w - 2 * padX, barH);
+    }
+    ctx.restore();
+    if (highlighted) ring(ctx, r, colors.accent, 2.5);
+    else if (focused) ring(ctx, r, colors.accent, 2);
+    return;
+  }
+
+  // Title row: board glyph + bold board name + child board count pill (or search match badge).
+  const pad = clamp(9 * zoom, 5, 10);
+  const cy = f.y + effHeadH / 2;
+  const glyphSz = clamp(12 * zoom, 8, 12);
+  const gx = f.x + pad + 2;
+  boardGlyph(ctx, gx, cy - glyphSz / 2, glyphSz, colors.accent);
+
+  const matchCount = s.hits?.get(n.id);
+  let rightEdge = f.x + f.w - pad;
+  if (matchCount) {
+    badge(ctx, s, String(matchCount), rightEdge, cy);
+    ctx.font = `700 11px ${colors.font}`;
+    rightEdge -= ctx.measureText(String(matchCount)).width + 16;
+  } else if (sw >= LOD_FEW_PX) {
+    const countLabel = String(n.subBoardCount || 0);
+    const cf = Math.max(9, font - 2);
+    ctx.font = `600 ${cf.toFixed(1)}px ${colors.font}`;
+    const cw = Math.max(18, ctx.measureText(countLabel).width + 10);
+    const ch = Math.max(14, cf + 5);
+    const cx = rightEdge - cw;
+    rr(ctx, cx, cy - ch / 2, cw, ch, ch / 2);
+    ctx.fillStyle = colors.accentSoft;
+    ctx.fill();
+    ctx.fillStyle = colors.accent;
+    ctx.textBaseline = "middle";
+    ctx.fillText(countLabel, cx + (cw - ctx.measureText(countLabel).width) / 2, cy);
+    rightEdge = cx - 6;
+  }
+
+  const name = s.nameOf(n.uid);
+  const tx = gx + glyphSz + 6;
+  ctx.font = `${name.dim ? 400 : 700} ${font.toFixed(1)}px ${colors.font}`;
+  ctx.textBaseline = "middle";
+  const fit = fitLabel(ctx, name.text, Math.max(0, rightEdge - tx));
+  ctx.fillStyle = name.dim ? colors.muted : colors.text;
+  if (fit.text) ctx.fillText(fit.text, tx, cy);
+  if (!ghost) {
+    out.captions.push({ x: f.x, y: cy - font / 2 - 2, w: f.w, h: font + 4 });
+    if (fit.clipped) out.clipped.set(n.id, name.text);
+  }
+
+  // Subtle divider below header.
+  ctx.beginPath();
+  ctx.moveTo(f.x + pad, f.y + effHeadH + 0.5);
+  ctx.lineTo(f.x + f.w - pad, f.y + effHeadH + 0.5);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = colors.border;
+  ctx.save();
+  ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.55;
+  ctx.stroke();
+  ctx.restore();
+
+  // Direct child board chips.
+  const dx = rect.x - n.rect.x;
+  const dy = rect.y - n.rect.y;
+  const chipFont = clamp(11.5 * zoom, 8.5, 11.5);
+  const chipR = clamp(5 * zoom, 2, 5);
+  for (const c of n.chips || []) {
+    const cr = ghost
+      ? { x: r.x + (c.rect.x - n.rect.x) * zoom, y: r.y + (c.rect.y - n.rect.y) * zoom, w: c.rect.w * zoom, h: c.rect.h * zoom }
+      : screenRect({ x: c.rect.x + dx, y: c.rect.y + dy, w: c.rect.w, h: c.rect.h }, cam);
+    if (cr.w < 4 || cr.h < 4) continue;
+    const isMore = Boolean(c.more);
+    const chipHover = !ghost && !isMore && s.hoverId === n.id && s.hoverPart === "chip" && s.hoverChipUid === c.uid;
+    const chipMatched = !ghost && !isMore && (Boolean(s.matches?.has(c.uid)) || Boolean(s.chipHits?.has(c.uid)));
+    const chipDragged = !ghost && !isMore && s.drag?.chipUid === c.uid;
+
+    ctx.save();
+    if (chipDragged) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.35;
+    if (plain) {
+      ctx.fillStyle = chipHover || chipMatched ? colors.accentSoft : THUMB_FILL;
+      ctx.fillRect(cr.x, cr.y, cr.w, cr.h);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = chipHover || chipMatched ? colors.accent : colors.border;
+      ctx.strokeRect(cr.x + 0.5, cr.y + 0.5, cr.w - 1, cr.h - 1);
+    } else {
+      rr(ctx, cr.x + 0.5, cr.y + 0.5, cr.w - 1, cr.h - 1, chipR);
+      ctx.fillStyle = chipHover || chipMatched ? colors.accentSoft : THUMB_FILL;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = chipHover || chipMatched ? colors.accent : colors.border;
+      ctx.stroke();
+    }
+
+    const cPad = clamp(6 * zoom, 3, 6);
+    const cCy = cr.y + cr.h / 2;
+    ctx.textBaseline = "middle";
+
+    if (isMore) {
+      ctx.font = `600 ${chipFont.toFixed(1)}px ${colors.font}`;
+      ctx.fillStyle = colors.muted;
+      const mf = fitLabel(ctx, `+ ${c.moreCount} more`, cr.w - 2 * cPad);
+      if (mf.text) ctx.fillText(mf.text, cr.x + cPad, cCy);
+      ctx.restore();
+      continue;
+    }
+
+    let cLeft = cr.x + cPad;
+    if (cr.h >= 13) {
+      const cg = clamp(9 * zoom, 6, 9);
+      boardGlyph(ctx, cLeft, cCy - cg / 2, cg, chipHover || chipMatched ? colors.accent : colors.muted);
+      cLeft += cg + 5;
+    }
+    let cRight = cr.x + cr.w - cPad;
+    if (c.subCount > 0 && cr.w >= 54) {
+      const subText = `▸ ${c.subCount}`;
+      ctx.font = `600 ${Math.max(8.5, chipFont - 1).toFixed(1)}px ${colors.font}`;
+      const subW = ctx.measureText(subText).width;
+      if (cRight - cLeft > subW + 24) {
+        ctx.fillStyle = chipHover || chipMatched ? colors.accent : colors.muted;
+        ctx.fillText(subText, cRight - subW, cCy);
+        cRight -= subW + 5;
+      }
+    }
+    const cName = s.nameOf(c.uid);
+    ctx.font = `${cName.dim ? 400 : 500} ${chipFont.toFixed(1)}px ${colors.font}`;
+    const cf = fitLabel(ctx, cName.text, Math.max(0, cRight - cLeft));
+    ctx.fillStyle = cName.dim ? colors.muted : colors.text;
+    if (cf.text) ctx.fillText(cf.text, cLeft, cCy);
+    if (!ghost && cf.clipped) out.clipped.set(`chip:${c.uid}`, c.subCount > 0 ? `${cName.text} (▸ ${c.subCount})` : cName.text);
+    ctx.restore();
+  }
+
+  // Footer counts line (cards + nested boards).
+  if (sw >= LOD_FEW_PX && footH >= 12) {
+    const parts = [];
+    if (Number.isFinite(entry?.cards) && entry.cards > 0) parts.push(`${entry.cards} ${entry.cards === 1 ? "card" : "cards"}`);
+    const direct = n.subBoardCount || 0;
+    const total = n.totalSubBoards || direct;
+    parts.push(total > direct ? `${direct} ${direct === 1 ? "board" : "boards"} (${total} total)` : `${direct} ${direct === 1 ? "board" : "boards"}`);
+    const footText = parts.join(" · ");
+    ctx.font = `500 ${Math.max(9, font - 2).toFixed(1)}px ${colors.font}`;
+    ctx.fillStyle = colors.muted;
+    ctx.textBaseline = "middle";
+    const ff = fitLabel(ctx, footText, f.w - 2 * pad);
+    if (ff.text) ctx.fillText(ff.text, f.x + pad, f.y + f.h - footH / 2);
+  }
+
+  ctx.restore();
+  if (highlighted) ring(ctx, r, colors.accent, 2.5);
+  else if (focused) ring(ctx, r, colors.accent, 2);
 }
 
 function ring(ctx, r, color, width) {
@@ -586,7 +862,11 @@ export function drawAtlas(ctx, s) {
       ring(ctx, r, d.ok ? s.colors.accent : s.colors.danger, 2.5);
     }
     const node = s.layout?.byId?.get(d.nodeId);
-    if (node && d.ghost) drawTile(ctx, node, s, d.ghost, out, { ghost: true });
+    if (d.chipUid && d.ghost) {
+      drawTile(ctx, { id: `chip:${d.chipUid}`, type: "tile", role: "board", uid: d.chipUid, rect: d.ghost }, s, d.ghost, out, { ghost: true });
+    } else if (node && d.ghost) {
+      drawTile(ctx, node, s, d.ghost, out, { ghost: true });
+    }
     if (d.label) drawPill(ctx, s, d.label, d.px + 14, d.py + 18, d.ok);
   }
   out.ms = (s.now?.() ?? 0) - t0;

@@ -182,7 +182,7 @@ test("should-fix 8: an Undo of a crumb rename (the board's title changes under i
   }
 });
 
-test("Fix R4 note 2: an Undo that leaves the board untitled tells the feature \"\" (the crumb reads Untitled board)", async () => {
+test("Fix R4 note 2: an Undo that leaves the board untitled tells the feature \"\" (the crumb shows its contextual placeholder)", async () => {
   const calls = [];
   const f = mount({
     cards: [{ uid: "cardN5003", string: "Note" }],
@@ -193,7 +193,9 @@ test("Fix R4 note 2: an Undo that leaves the board untitled tells the feature \"
     f.session.board.title = "";
     f.session.listeners.change?.({ dirty: [] });
     assert.deepEqual(calls, [["board0001", ""]], "the Atlas entry keeps its empty title");
-    assert.equal(f.view.root.querySelector(".pxd-crumb--current").textContent, "Untitled board");
+    const cur = f.view.root.querySelector(".pxd-crumb--current");
+    assert.equal(cur.textContent, "Note");
+    assert.equal(cur.classList.contains("pxd-crumb--placeholder"), true);
   } finally {
     f.view.dispose();
     f.restore();

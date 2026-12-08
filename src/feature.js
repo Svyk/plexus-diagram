@@ -51,6 +51,7 @@ import { boardsFromRefs, PIN_BOARDS_QUERY, pinOpenFallback, pinOpenPlan, pinPdfU
 import { pdfMacroUrl } from "./model/pdf.js";
 import { mountPdfPin } from "./view/pdf-pin-view.js";
 import { boardPath } from "./model/board-path.js";
+import { hostPageFromPull } from "./model/crumbs.js";
 import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
 import { parseTrailBlock, renderTrailStrip, trailStrip } from "./model/trails.js";
 import { eachRegionButton, openRegionCrop, openRegionView, regionUidForButton, resetCropUrls } from "./view/region-crop.js";
@@ -140,7 +141,7 @@ const NEW_BOARD_STRING = "{{[[diagram]]:Untitled board}}";
 const AUTO_PATTERN = "[:block/props {(limit :block/children nil) [:block/props]}]";
 const CONVERT_LABEL = "Open as Plexus board";
 const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus: Restore native diagram gives it back.";
-const ANCESTORS_PATTERN = "[:block/uid :block/string {:block/parents [:block/uid :block/string :block/props {:block/parents [:db/id]}]}]";
+const ANCESTORS_PATTERN = "[:block/uid :block/string :block/props {:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id {:block/parents [:db/id]}]}]";
 const boardTitle = (s, resolve) => boardLabel(s, resolve);
 const currentUid = (rec) => rec.crumbs[rec.crumbs.length - 1].uid;
 
@@ -925,6 +926,11 @@ export async function installPlexusDiagram({
   // ancestor whose props have not loaded, is the same kind of miss. A structural edit or a route
   // change drops the cache, because either one can reparent a board.
   const pathCache = new Map();
+  const hostPageCache = new Map();
+  const clearPathCache = () => {
+    pathCache.clear();
+    hostPageCache.clear();
+  };
   function parentsUnloaded(parents) {
     if (!Array.isArray(parents)) return true;
     for (const node of parents) {
@@ -941,11 +947,51 @@ export async function installPlexusDiagram({
     const self = { uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) };
     let res = null;
     try { res = pullVia(host, ANCESTORS_PATTERN, [":block/uid", uid]); } catch { res = null; }
+    const hp = hostPageFromPull(res);
+    if (hp) hostPageCache.set(uid, hp);
+    const selfPlexus = readPlexus(res?.[":block/props"] ?? res?.props);
+    if (typeof selfPlexus?.bgColor === "string" && selfPlexus.bgColor && selfPlexus.bgColor !== "paper") {
+      self.color = selfPlexus.bgColor;
+    }
     const parents = res?.[":block/parents"];
     if (!res || res[":block/uid"] !== uid || parentsUnloaded(parents)) return [self];
     const path = boardPath(parents, self, (id) => host.blockString?.(id));
     pathCache.set(uid, path);
     return path.slice();
+  }
+  function hostPageFor(uid) {
+    if (!uid) return null;
+    if (!hostPageCache.has(uid)) pathFor(uid);
+    return hostPageCache.get(uid) || null;
+  }
+  function openHostPage(rec, page) {
+    const uid = page?.uid;
+    if (!uid) return;
+    if (rec?.fullscreen && uid === pageUidFromHash(win.location?.hash || "")) {
+      setFullscreen(rec, false);
+      return;
+    }
+    try { void Promise.resolve(host.openPage?.(uid)).catch(() => {}); } catch { /* navigation */ }
+  }
+  // Warm-memory-only preview for ancestor crumb hover (zero new Roam reads).
+  function warmBoardPreview(uid) {
+    if (!uid) return null;
+    try {
+      const entry = atlasShell?.index?.()?.get?.(uid) || null;
+      if (entry) {
+        const title = entry.title || parseBoardTitle(entry.string) || UNTITLED_BOARD;
+        return { title, cards: entry.cards, boards: entry.boards, mini: entry.mini || null };
+      }
+    } catch { /* atlas not built */ }
+    try {
+      const block = cardCache?.blockOf?.(uid) || null;
+      if (block?.[":block/uid"]) {
+        const title = boardTitle(block[":block/string"], (id) => host.blockString?.(id));
+        const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
+        return { title, cards: kids, boards: 0, mini: null };
+      }
+    } catch { /* cache miss */ }
+    return null;
   }
   // The block tree wins when this board sits inside other boards. A top-level board keeps the
   // navigation trail (enter, back, forward) so a click history is not thrown away.
@@ -1939,6 +1985,9 @@ export async function installPlexusDiagram({
       onAllDiagrams: () => atlasShell?.toggle({ focusUid: currentUid(owner.rec) }),
       isAtlasOpen: () => atlasShell?.isOpen() === true,
       crumbs: rec0.crumbs.slice(),
+      hostPage: hostPageFor(currentUid(rec0)),
+      onHostPage: (page) => openHostPage(owner.rec, page),
+      previewBoard: (uid) => warmBoardPreview(uid),
       routeUid: rec0.uid,
       autofocus,
       initialViewport: viewport,
@@ -2126,7 +2175,7 @@ export async function installPlexusDiagram({
       else unmount(rec);
     });
     const offChange = session.on?.("change", (diff) => {
-      if (diff?.structural) pathCache.clear();
+      if (diff?.structural) clearPathCache();
       atlasShell?.touch(session.board?.uid || currentUid(rec));
       if (diff?.structural) atlasShell?.touchAll();
       scheduleSketch(rec);
@@ -2487,7 +2536,7 @@ export async function installPlexusDiagram({
     rec.back = pooled.back ? [...pooled.back] : [];
     rec.forward = pooled.forward ? [...pooled.forward] : [];
     if (pooled.historyId) rec.historyId = pooled.historyId;
-    try { pooled.view?.setCrumbs?.(rec.crumbs); } catch { /* the parked view keeps the path it painted */ }
+    try { pooled.view?.setCrumbs?.(rec.crumbs, { hostPage: hostPageFor(currentUid(rec)) }); } catch { /* the parked view keeps the path it painted */ }
     resumeView(rec, pooled.view);
     try { pooled.view?.restoreViewport?.(pooled.viewport); } catch { /* the camera is optional */ }
     try { pooled.view?.setSettings?.(settings); } catch { /* settings are optional */ }
@@ -2658,7 +2707,7 @@ export async function installPlexusDiagram({
   }
   function reattach(rec, view) {
     rec.view = view;
-    try { view?.setCrumbs?.(rec.crumbs); } catch { /* the parked view keeps the path it painted */ }
+    try { view?.setCrumbs?.(rec.crumbs, { hostPage: hostPageFor(currentUid(rec)) }); } catch { /* the parked view keeps the path it painted */ }
     resumeView(rec, view);
     // Fullscreen may have been entered or left on the board shown meanwhile; the mount's state wins.
     try { view?.setFullscreen?.(Boolean(rec.fullscreen)); } catch { /* the view keeps its chrome */ }
@@ -4024,7 +4073,7 @@ export async function installPlexusDiagram({
   function onNavigate() {
     if (coverHold && routeLeftZoomedDiagram(coverHold.uid)) dropCoverHold(true);
     mountFail.clear();
-    pathCache.clear();
+    clearPathCache();
     // The route changed. A uid classified on the previous page has to be read again.
     negativeUntil.clear();
     autoCache.clear();
@@ -4161,7 +4210,7 @@ export async function installPlexusDiagram({
   function renamedBoard(uid, title) {
     if (!uid || typeof title !== "string") return;
     const crumbTitle = title || UNTITLED_BOARD;
-    pathCache.clear();
+    clearPathCache();
     const fix = (list) => {
       let hit = false;
       for (const c of list || []) if (c?.uid === uid && c.title !== crumbTitle) { c.title = crumbTitle; hit = true; }
@@ -4181,11 +4230,12 @@ export async function installPlexusDiagram({
   // After an Atlas move and after its Undo: paths changed, so the crumbs of mounted boards are read again.
   function refreshCrumbsAfterMove() {
     pathCache.clear();
+    hostPageCache.clear();
     for (const rec of mounts.values()) {
       const uid = currentUid(rec);
       if (!uid || !rec.view?.setCrumbs) continue;
       rec.crumbs = trailFor(uid, rec.crumbs);
-      try { rec.view.setCrumbs(rec.crumbs.slice()); } catch { /* the view keeps the path it painted */ }
+      try { rec.view.setCrumbs(rec.crumbs.slice(), { hostPage: hostPageFor(uid) }); } catch { /* the view keeps the path it painted */ }
     }
   }
 

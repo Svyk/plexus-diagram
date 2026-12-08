@@ -19,7 +19,9 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 export const TIP_TEXT = {
   // ---- board bar
   crumb: e(null, "Go back up to this board."),
-  "crumb.current": e(null, "The board you are looking at.", null, "Double-click to rename it."),
+  "crumb.page": e(null, "Open the host Roam page for this board."),
+  "crumb.daily": e(null, "Open the daily note page for this board."),
+  "crumb.current": e(null, "The board you are looking at.", null, "Click to rename it."),
   "crumb.rename": e("Rename board", "Rename the board you are looking at. Enter keeps the name, Esc puts the old one back."),
   "crumb.more": e("Hidden boards", "Show the boards between the first and the last crumb."),
   "toolbar.diagrams": e("All diagrams", "Open the map of every diagram in the graph, centred on this board. Click again or press Esc to come back."),

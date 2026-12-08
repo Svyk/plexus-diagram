@@ -11,6 +11,8 @@ import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, r
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
 import { renderEndpointPicker } from "./edge-endpoints.js";
+import { buildCrumbModel, crumbColorVar } from "../model/crumbs.js";
+import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
 
 const CTX_GAP = 12;
 // A card's connect port reaches 6 px past its edge and the bar's hover bridge 14 px past the bar, so a bar above a
@@ -64,7 +66,7 @@ const POPOVER_GAP = 6;
 const PATTERN_LABELS = { dots: "Dots", lines: "Lines", cross: "Cross", grid: "Grid", plain: "Plain" };
 const NOTE_KINDS = ["note", "block", "page"];
 
-export function createChrome({ doc = globalThis.document, root, version = "", settings, timers, on = {}, crumbs = [] } = {}) {
+export function createChrome({ doc = globalThis.document, root, version = "", settings, timers, on = {}, crumbs = [], hostPage = null, board = null } = {}) {
   const setting = (k) => (typeof settings?.get === "function" ? settings.get(k) : settings?.[k]);
   const listeners = [];
   let listenCap = 256;
@@ -185,30 +187,105 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const crumbsEl = el("div", "pxd-toolbar__group pxd-crumbs", toolbar);
   let overflow = [];
   let crumbMenu = null;
+  let crumbPreview = null;
+  let crumbPreviewTimer = null;
+  let crumbPreviewUid = null;
+  const closeCrumbPreview = () => {
+    crumbPreviewTimer?.();
+    crumbPreviewTimer = null;
+    crumbPreviewUid = null;
+    crumbPreview?.remove();
+    crumbPreview = null;
+  };
+  const showCrumbPreview = (uid, anchor) => {
+    if (!uid || typeof on.previewBoard !== "function") return;
+    let info = null;
+    try { info = on.previewBoard(uid); } catch { info = null; }
+    if (!info) return;
+    closeCrumbPreview();
+    crumbPreviewUid = uid;
+    crumbPreview = el("div", "pxd-crumb-preview", crumbsEl);
+    crumbPreview.setAttribute("role", "tooltip");
+    const head = el("div", "pxd-crumb-preview__head", crumbPreview);
+    el("div", "pxd-crumb-preview__title", head, info.title || "Board");
+    const parts = [];
+    if (Number.isFinite(info.cards)) parts.push(`${info.cards} ${info.cards === 1 ? "card" : "cards"}`);
+    if (Number(info.boards) > 0) parts.push(`${info.boards} ${info.boards === 1 ? "board" : "boards"}`);
+    if (parts.length) el("div", "pxd-crumb-preview__meta", head, parts.join(" · "));
+    if (info.mini && !info.mini.empty && info.mini.rects?.length) {
+      const frame = el("div", "pxd-crumb-preview__frame", crumbPreview);
+      try {
+        const c = doc.createElement("canvas");
+        c.className = "pxd-crumb-preview__canvas";
+        const ctx2 = c.getContext?.("2d");
+        if (ctx2 && ctx2.canvas === c) {
+          const dpr = Math.min(2, Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1);
+          c.width = Math.round(180 * dpr);
+          c.height = Math.round(104 * dpr);
+          c.style.width = "180px";
+          c.style.height = "104px";
+          ctx2.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+          drawBoardPreview(ctx2, info.mini, { x: 4, y: 4, w: 172, h: 96 }, previewTheme(doc, root), { titles: true, edges: true });
+          frame.append(c);
+        }
+      } catch { /* stub canvas */ }
+    }
+    try {
+      const ar = anchor?.getBoundingClientRect?.();
+      const cr = crumbsEl.getBoundingClientRect?.();
+      if (ar && cr && ar.width) crumbPreview.style.left = `${Math.max(0, Math.round(ar.left - cr.left))}px`;
+    } catch { /* no layout */ }
+  };
   const closeCrumbMenu = () => { crumbMenu?.remove(); crumbMenu = null; };
+  const addCrumbGlyph = (parent, entry) => {
+    if (entry.kind === "daily") {
+      el("span", "pxd-crumb__icon pxd-crumb__icon--daily bp3-icon bp3-icon-calendar", parent).setAttribute("aria-hidden", "true");
+    } else if (entry.kind === "page") {
+      el("span", "pxd-crumb__icon pxd-crumb__icon--page bp3-icon bp3-icon-document", parent).setAttribute("aria-hidden", "true");
+    } else if (entry.color) {
+      const dot = el("span", "pxd-crumb__dot", parent);
+      dot.setAttribute("aria-hidden", "true");
+      const cssCol = crumbColorVar(entry.color);
+      if (cssCol) dot.style.background = cssCol;
+    } else if (entry.host === false && (crumbHostPage || entry.current)) {
+      el("span", "pxd-crumb__icon pxd-crumb__icon--board bp3-icon bp3-icon-grid-view", parent).setAttribute("aria-hidden", "true");
+    }
+  };
   const openCrumbMenu = () => {
     closeCrumbMenu();
+    closeCrumbPreview();
     if (!overflow.length) return;
     crumbMenu = el("div", "pxd-crumb-menu", crumbsEl);
     for (const entry of overflow) {
-      const b = el("button", "pxd-btn pxd-crumb", crumbMenu, entry.title);
+      const b = el("button", "pxd-btn pxd-crumb", crumbMenu);
       b.type = "button";
       tip(b, "crumb");
       b.setAttribute("aria-label", entry.title);
-      b.dataset.index = String(entry.index);
-      b.setAttribute("data-index", String(entry.index));
+      b.dataset.index = String(entry.boardIndex);
+      b.setAttribute("data-index", String(entry.boardIndex));
       if (typeof entry.uid === "string" && entry.uid) {
         b.dataset.board = entry.uid;
         b.setAttribute("data-board", entry.uid);
       }
+      addCrumbGlyph(b, entry);
+      el("span", "pxd-crumb__label", b, entry.title);
     }
   };
   // One delegated listener; re-rendering the row never adds listeners.
   listen(crumbsEl, "click", (event) => {
+    closeCrumbPreview();
     if (event.target?.closest?.(".pxd-crumb__edit")) {
       event.preventDefault?.();
       event.stopPropagation();
       beginCrumbRename();
+      return;
+    }
+    if (event.target?.closest?.(".pxd-crumb--current") && !event.target?.closest?.(".pxd-crumb__field")) {
+      if (typeof on.renameCurrent === "function") {
+        event.preventDefault?.();
+        event.stopPropagation();
+        beginCrumbRename();
+      }
       return;
     }
     if (event.target?.closest?.(".pxd-crumb__more")) {
@@ -218,8 +295,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       else openCrumbMenu();
       return;
     }
-    const hit = event.target?.closest?.(".pxd-crumb[data-index]");
-    const raw = hit?.dataset?.index ?? hit?.getAttribute?.("data-index");
+    const hostHit = event.target?.closest?.(".pxd-crumb--host");
+    if (hostHit) {
+      event.preventDefault?.();
+      event.stopPropagation();
+      closeCrumbMenu();
+      if (crumbHostPage) on.hostPage?.(crumbHostPage);
+      return;
+    }
+    const hit = event.target?.closest?.(".pxd-crumb");
+    const raw = hit && !hit.classList?.contains?.("pxd-crumb--current") ? (hit.dataset?.index ?? hit.getAttribute?.("data-index")) : null;
     if (raw == null) return;
     const index = Number(raw);
     if (!Number.isFinite(index)) return;
@@ -228,53 +313,106 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     closeCrumbMenu();
     on.crumb?.(index);
   });
+  const onCrumbHoverIn = (event) => {
+    if (renaming || crumbMenu || typeof on.previewBoard !== "function") return;
+    const btn = event.target?.closest?.(".pxd-crumb");
+    if (!btn || btn.classList?.contains?.("pxd-crumb--current") || btn.classList?.contains?.("pxd-crumb--host") || !crumbsEl.contains(btn)) return;
+    const uid = btn.getAttribute("data-board") || "";
+    if (!uid || uid === crumbPreviewUid) return;
+    crumbPreviewTimer?.();
+    crumbPreviewTimer = timers.later(() => {
+      crumbPreviewTimer = null;
+      showCrumbPreview(uid, btn);
+    }, 160);
+  };
+  const onCrumbHoverOut = (event) => {
+    const btn = event.target?.closest?.(".pxd-crumb");
+    if (!btn || btn.classList?.contains?.("pxd-crumb--current") || btn.classList?.contains?.("pxd-crumb--host")) return;
+    if (btn.contains?.(event.relatedTarget)) return;
+    closeCrumbPreview();
+  };
+  let previewHoverOff = null;
+  const setPreviewHoverBound = (want) => {
+    if (want && !previewHoverOff) {
+      crumbsEl.addEventListener("pointerover", onCrumbHoverIn);
+      crumbsEl.addEventListener("pointerout", onCrumbHoverOut);
+      previewHoverOff = () => {
+        crumbsEl.removeEventListener("pointerover", onCrumbHoverIn);
+        crumbsEl.removeEventListener("pointerout", onCrumbHoverOut);
+        previewHoverOff = null;
+      };
+    } else if (!want && previewHoverOff) {
+      previewHoverOff();
+    }
+  };
   listen(root, "pointerdown", (event) => {
+    closeCrumbPreview();
     if (!crumbMenu) return;
     if (crumbMenu.contains(event.target)) return;
     if (event.target?.closest?.(".pxd-crumb__more")) return;
     closeCrumbMenu();
   });
-  // N5: rename the board you are in from its crumb. An input sized to the text replaces the crumb's label; keys go to a
-  // window capture handler scoped to the field (Roam's document listeners take Enter before a bubble listener), so
-  // nothing reaches Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name is
-  // refused with one short shake and the field keeps focus. Crumbs that arrive while editing wait until it ends.
+  // N5 + N2: rename the board you are in from its crumb. Clicking the current name (or the pencil) turns it into an
+  // inline field sized to the text (never tiny); keys go to a focus-scoped window capture handler so nothing reaches
+  // Roam or the board. Enter or blur keeps the name, Escape puts the old one back; an empty name on a named board is
+  // refused with one short shake and keeps focus (on an unnamed placeholder board, Enter on empty simply cancels).
   let crumbItems = [];
-  let renaming = null; // { cur, field, seed, width, onKey, offBlur }
+  let crumbHostPage = hostPage || null;
+  let crumbBoard = board || null;
+  let currentModel = null;
+  let renaming = null; // { cur, field, seed, placeholder, minCh, width, onKey, offBlur, uid }
   let pendingCrumbs = null;
   const reducedMotion = () => {
     try { return Boolean(doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); } catch { return false; }
   };
-  const fieldWidth = (field) => { field.style.width = `${Math.max(4, String(field.value || "").length + 1)}ch`; };
+  const fieldWidth = (field, minCh = 8) => {
+    const len = String(field.value || "").length;
+    const target = Math.max(minCh, Math.min(38, len + 2));
+    field.style.width = `${target}ch`;
+  };
   const endCrumbRename = (commit) => {
     const r = renaming;
     if (!r) return;
     const next = String(r.field.value || "").replace(/\s+/g, " ").trim();
     if (commit && !next) {
-      // Refused: one shake, the field keeps focus.
-      r.field.setAttribute("aria-invalid", "true");
-      if (!reducedMotion()) {
-        try {
-          r.field.animate?.([
-            { transform: "translateX(0)" }, { transform: "translateX(-4px)" }, { transform: "translateX(4px)" },
-            { transform: "translateX(-2px)" }, { transform: "translateX(0)" },
-          ], { duration: 180, easing: "ease-out" });
-        } catch { /* no animation API */ }
+      if (r.placeholder) {
+        // Unnamed placeholder board: pressing Enter with nothing typed cancels quietly.
+        commit = false;
+      } else {
+        // Refused: one shake, the field keeps focus.
+        r.field.setAttribute("aria-invalid", "true");
+        if (!reducedMotion()) {
+          try {
+            r.field.animate?.([
+              { transform: "translateX(0)" }, { transform: "translateX(-4px)" }, { transform: "translateX(4px)" },
+              { transform: "translateX(-2px)" }, { transform: "translateX(0)" },
+            ], { duration: 180, easing: "ease-out" });
+          } catch { /* no animation API */ }
+        }
+        try { r.field.focus({ preventScroll: true }); } catch { r.field.focus?.(); }
+        return;
       }
-      try { r.field.focus({ preventScroll: true }); } catch { r.field.focus?.(); }
-      return;
     }
     renaming = null;
     doc.defaultView?.removeEventListener?.("keydown", r.onKey, true);
     r.offBlur();
-    const changed = commit && next !== r.seed;
-    const list = pendingCrumbs || crumbItems;
+    const changed = commit && Boolean(next) && next !== r.seed;
+    const pending = pendingCrumbs;
     pendingCrumbs = null;
+    const list = pending ? pending.list : crumbItems;
+    const nextOpts = pending ? pending.opts : undefined;
     const tail = list[list.length - 1];
     const last = tail && tail.uid === r.uid ? tail : null;
     const prev = last ? last.title : r.seed;
-    if (changed && last) last.title = next;
+    const prevRaw = last ? last.rawTitle : undefined;
+    const prevBoardTitle = crumbBoard && crumbBoard.uid === r.uid ? crumbBoard.title : undefined;
+    if (changed && last) {
+      last.title = next;
+      last.rawTitle = next;
+      if (crumbBoard && crumbBoard.uid === r.uid) crumbBoard = { ...crumbBoard, title: next };
+    }
     const hadFocus = doc.activeElement === r.field;
-    renderCrumbs(list);
+    renderCrumbs(list, nextOpts);
     if (hadFocus) { try { root?.focus?.({ preventScroll: true }); } catch { /* root */ } }
     if (!changed) return;
     // The crumb eases from its old width to the new text's.
@@ -288,7 +426,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       } catch { /* no layout */ }
     }
     const revert = () => {
-      if (last && last.title === next) { last.title = prev; if (!renaming) renderCrumbs(crumbItems); }
+      if (last && last.title === next) {
+        last.title = prev;
+        if (prevRaw === undefined) delete last.rawTitle;
+        else last.rawTitle = prevRaw;
+        if (crumbBoard && crumbBoard.uid === r.uid && prevBoardTitle !== undefined) crumbBoard = { ...crumbBoard, title: prevBoardTitle };
+        if (!renaming) renderCrumbs(crumbItems);
+      }
     };
     try {
       void Promise.resolve(on.renameCurrent?.(next)).then((ok) => { if (ok === false) revert(); }, revert);
@@ -302,16 +446,24 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const cur = crumbsEl.querySelector(".pxd-crumb--current");
     const last = crumbItems[crumbItems.length - 1];
     if (!cur || !last) return false;
-    const seed = String(last.title || "");
+    closeCrumbPreview();
+    closeCrumbMenu();
+    const isPlaceholder = Boolean(currentModel?.placeholder);
+    const seed = isPlaceholder ? "" : String(currentModel?.rawTitle || last.title || "");
+    const minCh = isPlaceholder ? 14 : 8;
     let width = 0;
     try { width = cur.getBoundingClientRect().width; } catch { width = 0; }
     const field = doc.createElement("input");
     field.className = "pxd-crumb__field pxd-input";
     field.type = "text";
     field.value = seed;
+    if (isPlaceholder) {
+      field.placeholder = "Name this board…";
+      field.setAttribute("placeholder", "Name this board…");
+    }
     field.setAttribute("aria-label", "Board name");
     field.setAttribute("spellcheck", "false");
-    fieldWidth(field);
+    fieldWidth(field, minCh);
     cur.replaceChildren(field);
     cur.classList.add("pxd-crumb--editing");
     const onKey = (event) => {
@@ -322,7 +474,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (event.key === "Enter") { event.preventDefault?.(); endCrumbRename(true); }
       else if (event.key === "Escape") { event.preventDefault?.(); endCrumbRename(false); }
     };
-    const onInput = () => { field.removeAttribute("aria-invalid"); fieldWidth(field); };
+    const onInput = () => { field.removeAttribute("aria-invalid"); fieldWidth(field, minCh); };
     const onBlur = () => {
       // Blur keeps a name; an empty field on blur puts the old name back instead of holding focus hostage.
       if (!renaming) return;
@@ -333,55 +485,64 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     field.addEventListener("input", onInput);
     field.addEventListener("blur", onBlur);
     field.addEventListener("pointerdown", stop);
+    field.addEventListener("click", stop);
     field.addEventListener("dblclick", stop);
     const offBlur = () => {
       field.removeEventListener("input", onInput);
       field.removeEventListener("blur", onBlur);
       field.removeEventListener("pointerdown", stop);
+      field.removeEventListener("click", stop);
       field.removeEventListener("dblclick", stop);
     };
-    renaming = { cur, field, seed, width, onKey, offBlur, uid: last.uid };
+    renaming = { cur, field, seed, placeholder: isPlaceholder, minCh, width, onKey, offBlur, uid: last.uid };
     doc.defaultView?.addEventListener?.("keydown", onKey, true);
     try { field.focus({ preventScroll: true }); } catch { field.focus?.(); }
     try { field.select?.(); } catch { /* no selection */ }
     return true;
   };
 
-  const renderCrumbs = (list) => {
-    if (renaming) { pendingCrumbs = list; return; }
+  const renderCrumbs = (list, opts = undefined) => {
+    if (renaming) { pendingCrumbs = { list, opts }; return; }
+    if (opts && "hostPage" in opts) crumbHostPage = opts.hostPage || null;
+    if (opts && "board" in opts) crumbBoard = opts.board || null;
     crumbItems = Array.isArray(list) ? list : [];
     closeCrumbMenu();
+    closeCrumbPreview();
     crumbsEl.replaceChildren();
     on.chromeRebuilt?.();
     overflow = [];
-    const items = Array.isArray(list) ? list : [];
-    crumbsEl.style.display = items.length < 2 ? "none" : "";
-    if (items.length < 2) return;
-    const last = items.length - 1;
-    let shown = items.map((c, i) => i);
-    if (items.length > MAX_CRUMBS) {
-      shown = [0, last - 2, last - 1, last];
-      overflow = [];
-      for (let i = 1; i < last - 2; i += 1) overflow.push({ index: i, title: items[i].title, uid: items[i].uid });
-    }
-    shown.forEach((i, n) => {
+    const model = buildCrumbModel({
+      hostPage: crumbHostPage,
+      crumbs: crumbItems,
+      board: crumbBoard,
+      maxVisible: MAX_CRUMBS,
+    });
+    currentModel = model.current;
+    overflow = model.overflow;
+    crumbsEl.style.display = model.segments.length < 1 ? "none" : "";
+    const hasBoardAncestor = model.visible.some((c) => !c.current && !c.host && c.uid) || overflow.length > 0;
+    setPreviewHoverBound(Boolean(typeof on.previewBoard === "function" && hasBoardAncestor));
+    if (model.segments.length < 1) return;
+    model.visible.forEach((c, n) => {
       if (n === 1 && overflow.length) {
         const more = el("button", "pxd-crumb__more", crumbsEl, "…");
         more.type = "button";
         tip(more, "crumb.more");
-        more.setAttribute("data-tip-extra", overflow.map((c) => c.title).join(" › "));
+        more.setAttribute("data-tip-extra", overflow.map((e) => e.title).join(" › "));
         more.setAttribute("aria-label", "Hidden boards");
         more.setAttribute("aria-haspopup", "menu");
         el("span", "pxd-crumb__sep", crumbsEl, "›");
       }
-      const c = items[i];
-      if (i === last) {
-        const cur = el("span", "pxd-crumb pxd-crumb--current", crumbsEl, c.title);
+      if (c.current) {
+        const curCls = c.placeholder ? "pxd-crumb pxd-crumb--current pxd-crumb--placeholder" : "pxd-crumb pxd-crumb--current";
+        const cur = el("span", curCls, crumbsEl);
         tip(cur, "crumb.current");
         cur.setAttribute("aria-label", c.title);
+        addCrumbGlyph(cur, c);
+        el("span", "pxd-crumb__label", cur, c.title);
         if (typeof on.renameCurrent === "function") {
-          // A faint pencil on hover; it holds no text, so the crumb's text stays the title.
-          const pen = el("button", "pxd-crumb__edit", crumbsEl);
+          // Faint pencil on hover (always gently visible on unnamed placeholders so naming is obvious).
+          const pen = el("button", c.placeholder ? "pxd-crumb__edit pxd-crumb__edit--visible" : "pxd-crumb__edit", crumbsEl);
           pen.type = "button";
           tip(pen, "crumb.rename");
           pen.setAttribute("aria-label", "Rename board");
@@ -389,16 +550,32 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         }
         return;
       }
-      const b = el("button", "pxd-btn pxd-crumb", crumbsEl, c.title);
+      if (c.host) {
+        const cls = c.kind === "daily" ? "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--daily" : "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--page";
+        const b = el("button", cls, crumbsEl);
+        b.type = "button";
+        tip(b, c.kind === "daily" ? "crumb.daily" : "crumb.page");
+        b.setAttribute("aria-label", c.title);
+        b.setAttribute("data-host-page", "true");
+        b.setAttribute("data-page-title", c.title);
+        if (c.uid) b.setAttribute("data-page-uid", c.uid);
+        addCrumbGlyph(b, c);
+        el("span", "pxd-crumb__label", b, c.title);
+        el("span", "pxd-crumb__sep", crumbsEl, "›");
+        return;
+      }
+      const b = el("button", "pxd-btn pxd-crumb", crumbsEl);
       b.type = "button";
       tip(b, "crumb");
       b.setAttribute("aria-label", c.title);
-      b.dataset.index = String(i);
-      b.setAttribute("data-index", String(i));
+      b.dataset.index = String(c.boardIndex);
+      b.setAttribute("data-index", String(c.boardIndex));
       if (typeof c.uid === "string" && c.uid) {
         b.dataset.board = c.uid;
         b.setAttribute("data-board", c.uid);
       }
+      addCrumbGlyph(b, c);
+      el("span", "pxd-crumb__label", b, c.title);
       el("span", "pxd-crumb__sep", crumbsEl, "›");
     });
   };
@@ -992,6 +1169,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   // One popover at a time, placed like the color picker: clear of the dock, board bar, rail and panels.
   const openEdgePop = (btn, fill) => {
     const wasOpen = btn.getAttribute("aria-expanded") === "true";
+    closeCrumbPreview();
+    setPreviewHoverBound(false);
     closeEdgePops();
     if (wasOpen) return;
     const pop = el("div", "pxd-ctx__pop", ctx);
@@ -1001,13 +1180,17 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     placeNearAnchor(pop, btn.getBoundingClientRect(), root, { gap: 4, origin: ctx });
     const onDown = (event) => {
       if (pop.contains(event.target) || btn.contains(event.target)) return;
-      closeEdgePops();
+      closeCrumbPreview();
+    setPreviewHoverBound(false);
+    closeEdgePops();
     };
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault?.();
       event.stopPropagation?.();
-      closeEdgePops();
+      closeCrumbPreview();
+    setPreviewHoverBound(false);
+    closeEdgePops();
     };
     doc.addEventListener("pointerdown", onDown, true);
     doc.addEventListener("keydown", onKey, true);
@@ -1018,6 +1201,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const buildCtx = (kind, model) => {
+    closeCrumbPreview();
+    setPreviewHoverBound(false);
     closeEdgePops();
     ctx.replaceChildren();
     on.chromeRebuilt?.();
@@ -1593,6 +1778,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       renaming.offBlur();
       renaming = null;
     }
+    closeCrumbPreview();
+    setPreviewHoverBound(false);
     closeEdgePops();
     toastTimer?.();
     mmFrame?.();

@@ -1,0 +1,189 @@
+// Pure breadcrumb model (Round 5 N2): host page / daily note detection, unnamed board context placeholders,
+// and middle-collapsing layout that always preserves the host page and the current board.
+import {
+  BOARD_TONES,
+  PALETTE,
+  UNTITLED_BOARD,
+  dailyPageTitle,
+  firstLine,
+  hexColor,
+  isUntitledBoard,
+  plainText,
+} from "./schema.js";
+
+const DAILY_UID_RE = /^(\d{2})-(\d{2})-(\d{4})$/;
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const PLACEHOLDER_MAX = 38;
+
+// Rejects raw Roam block UIDs or bare ((uid)) references so they never masquerade as a board title.
+export function looksLikeUid(s) {
+  const t = String(s ?? "").trim();
+  if (!t) return true;
+  if (/^\(\([\w-]{6,64}\)\)$/.test(t)) return true;
+  // Roam UIDs are 9-character base64url strings containing digits/mixed case without spaces.
+  if (/^[A-Za-z0-9_-]{9}$/.test(t) && /\d/.test(t) && /[a-z]/.test(t) && /[A-Z]/.test(t)) return true;
+  return false;
+}
+
+export function formatDailyShort(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}`;
+}
+
+function dateFromDailyUid(uid) {
+  const m = DAILY_UID_RE.exec(String(uid ?? ""));
+  if (!m) return null;
+  const month = Number(m[1]) - 1;
+  const day = Number(m[2]);
+  const year = Number(m[3]);
+  if (month < 0 || month > 11 || day < 1 || day > 31) return null;
+  return new Date(year, month, day);
+}
+
+function shortDateFromTitle(title) {
+  const m = /^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,\s*(\d{4})$/.exec(String(title ?? "").trim());
+  if (!m) return "";
+  const idx = MONTHS_FULL.findIndex((mon) => mon.toLowerCase() === m[1].toLowerCase());
+  if (idx < 0) return "";
+  return `${MONTHS_SHORT[idx]} ${Number(m[2])}`;
+}
+
+// Extracts the host Roam page (normal page or daily note) from the existing ANCESTORS_PATTERN pull.
+export function hostPageFromPull(pulled) {
+  if (!pulled || typeof pulled !== "object") return null;
+  const rawPage = pulled[":block/page"] ?? pulled.page ?? null;
+  let page = Array.isArray(rawPage) ? rawPage[0] : rawPage;
+  if (!page || typeof page !== "object") {
+    const parents = Array.isArray(pulled[":block/parents"] ?? pulled.parents) ? (pulled[":block/parents"] ?? pulled.parents) : [];
+    page = parents.find((p) => {
+      if (!p || typeof p !== "object") return false;
+      if (typeof (p[":node/title"] ?? p.title) === "string" && (p[":node/title"] ?? p.title)) return true;
+      if (p[":log/id"] != null) return true;
+      return DAILY_UID_RE.test(String(p[":block/uid"] ?? p.uid ?? ""));
+    }) || null;
+  }
+  if (!page) return null;
+  const uid = String(page[":block/uid"] ?? page.uid ?? "");
+  const rawTitle = String(page[":node/title"] ?? page.title ?? "").trim();
+  const logId = page[":log/id"];
+  const uidDate = dateFromDailyUid(uid);
+  const daily = Boolean(logId != null || uidDate);
+  let title = rawTitle;
+  let shortDate = "";
+  if (daily) {
+    const date = uidDate || (Number.isFinite(Number(logId)) ? new Date(Number(logId)) : null);
+    if (!title && date) title = dailyPageTitle(date);
+    shortDate = date ? formatDailyShort(date) : shortDateFromTitle(title);
+  }
+  if (!title) return null;
+  return { uid, title, daily, shortDate };
+}
+
+function cleanCandidate(raw) {
+  const text = plainText(firstLine(String(raw ?? "")), PLACEHOLDER_MAX + 12).trim();
+  if (!text || /^\{\{/.test(text) || looksLikeUid(text)) return "";
+  return text.length > PLACEHOLDER_MAX ? `${text.slice(0, PLACEHOLDER_MAX - 1).trimEnd()}…` : text;
+}
+
+// Quiet contextual placeholder for an unnamed board ({{[[diagram]]}} or "Untitled board"):
+// 1) first section title, 2) first card title, 3) daily "Board · Dec 7", 4) "Untitled board".
+export function unnamedBoardPlaceholder({ board = null, hostPage = null } = {}) {
+  if (board?.items instanceof Map && Array.isArray(board.order)) {
+    for (const uid of board.order) {
+      const it = board.items.get(uid);
+      if (it?.type !== "section") continue;
+      const cand = cleanCandidate(it.title || it.string);
+      if (cand) return cand;
+    }
+    for (const uid of board.order) {
+      const it = board.items.get(uid);
+      if (!it || it.type === "section") continue;
+      if (it.kind === "board" && isUntitledBoard(it.title)) continue;
+      const cand = cleanCandidate(it.title || it.string);
+      if (cand) return cand;
+    }
+  }
+  if (hostPage?.daily && hostPage?.shortDate) return `Board · ${hostPage.shortDate}`;
+  return UNTITLED_BOARD;
+}
+
+export function crumbColorVar(color) {
+  const c = String(color ?? "").trim();
+  if (!c || c === "paper") return null;
+  if (PALETTE.includes(c) || (BOARD_TONES.includes(c) && c !== "paper")) return `var(--pxd-${c}-line)`;
+  return hexColor(c);
+}
+
+// Full display model for the breadcrumb row.
+// `crumbs` stays the board-only navigation trail (preserving Escape/Back and onCrumb indices);
+// `hostPage` is prepended visually as the location anchor and never collapses.
+export function buildCrumbModel({ hostPage = null, crumbs = [], board = null, maxVisible = 4 } = {}) {
+  const list = Array.isArray(crumbs) ? crumbs : [];
+  const cap = Math.max(2, Number(maxVisible) || 4);
+  const segments = [];
+
+  if (hostPage && typeof hostPage.title === "string" && hostPage.title.trim()) {
+    segments.push({
+      kind: hostPage.daily ? "daily" : "page",
+      uid: String(hostPage.uid || ""),
+      title: hostPage.title.trim(),
+      host: true,
+      current: false,
+      placeholder: false,
+      color: null,
+      boardIndex: -1,
+    });
+  }
+
+  const lastBoardIdx = list.length - 1;
+  for (let i = 0; i < list.length; i += 1) {
+    const c = list[i] || {};
+    const isCurrent = i === lastBoardIdx;
+    const rawBoardTitle = isCurrent && board ? String(board.title ?? "") : String(c.rawTitle ?? c.title ?? "");
+    const unnamed = isCurrent
+      ? (board ? isUntitledBoard(board.title) : isUntitledBoard(c.rawTitle ?? c.title))
+      : isUntitledBoard(c.title);
+    const title = isCurrent && unnamed
+      ? unnamedBoardPlaceholder({ board, hostPage })
+      : (!looksLikeUid(c.title) && String(c.title || "").trim()) || (unnamed ? unnamedBoardPlaceholder({ board: isCurrent ? board : null, hostPage }) : UNTITLED_BOARD);
+    const color = isCurrent
+      ? (board?.background?.tone || c.color || null)
+      : (c.color || null);
+    segments.push({
+      kind: "board",
+      uid: String(c.uid || ""),
+      title,
+      rawTitle: unnamed ? "" : String(rawBoardTitle || title).trim(),
+      host: false,
+      current: isCurrent,
+      placeholder: Boolean(isCurrent && unnamed),
+      color: crumbColorVar(color) ? color : null,
+      boardIndex: i,
+    });
+  }
+
+  if (segments.length <= cap) {
+    return {
+      segments,
+      visible: segments,
+      overflow: [],
+      current: segments[segments.length - 1] || null,
+      hostPage: hostPage || null,
+    };
+  }
+
+  // Always keep segment 0 (host page when present, else root board) and the last (cap - 1) segments (always includes current).
+  const tailCount = Math.max(1, cap - 1);
+  const cutEnd = segments.length - tailCount;
+  const visible = [segments[0], ...segments.slice(cutEnd)];
+  const overflow = segments.slice(1, cutEnd);
+  return {
+    segments,
+    visible,
+    overflow,
+    current: segments[segments.length - 1] || null,
+    hostPage: hostPage || null,
+  };
+}

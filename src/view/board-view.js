@@ -13339,10 +13339,14 @@ function buildBoardView(onFail, {
       const inside = root.contains?.(event.target) || root.contains?.(doc.activeElement);
       if (!inside && !itemsR.isEditing()) return;
       // Mod+Alt+\ toggles the panel even when panel.open("search") autofocused its search box,
-      // but never inside a Roam block editor (card editor or Info panel mount).
-      const inRoamEdit = itemsR.isEditing()
-        || Boolean(event.target?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"))
-        || Boolean(doc.activeElement?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor"));
+      // but never inside a Roam block editor (card editor or Info panel mount). Check that any
+      // matched .rm-block__input sits inside this board root — the board itself is hosted inside
+      // Roam's diagram block .rm-block__input ancestor.
+      const roamEditInside = (node) => {
+        const hit = node?.closest?.(".rm-block-input, .rm-block__input, .pxd-panel__info-mount, .pxd-item__editor");
+        return Boolean(hit && hit !== root && root.contains?.(hit));
+      };
+      const inRoamEdit = itemsR.isEditing() || roamEditInside(event.target) || roamEditInside(doc.activeElement);
       if (!inRoamEdit && setting("enable-shortcuts", true) !== false && ownsKeyboard() && isTogglePanelShortcut(event)) {
         event.preventDefault();
         event.stopPropagation();

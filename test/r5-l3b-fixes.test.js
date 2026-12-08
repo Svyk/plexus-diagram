@@ -401,6 +401,44 @@ test("L3B-5: rail version badge fits full version inside 40px rail and exposes v
   assert.ok(badgeOff.title.includes("v3.55.0"), `native title fallback includes full version (got: ${badgeOff.title})`);
 });
 
+test("L3B-6: Cmd+Option+\\ toggles panel closed on second press even while panel search input has focus inside a Roam .rm-block__input host", (t) => {
+  const f = mountBoard({ width: 1440, height: 800, fullscreen: true, wrapInRmBlock: true });
+  t.after(f.cleanup);
+
+  const panelEl = q(f.root, ".pxd-panel");
+  const searchInput = q(f.root, ".pxd-panel__input");
+  assert.ok(panelEl && searchInput, "panel and search input exist");
+  assert.equal(panelEl.style.display, "none", "panel starts closed");
+
+  // 1st press with focus on board root -> opens panel and focuses search input
+  f.root.focus();
+  const ev1 = f.stub.dispatch(f.stub.window, "keydown", { key: "\\", code: "Backslash", metaKey: true, altKey: true });
+  assert.equal(ev1.defaultPrevented, true, "1st Cmd+Option+\\ consumed");
+  assert.equal(panelEl.style.display, "", "panel opens on 1st press");
+  assert.equal(f.stub.document.activeElement, searchInput, "panel search input is focused");
+
+  // 2nd press directly targeting the focused search input (macOS sends key: "«", code: "Backslash") -> must close panel
+  const ev2 = f.stub.dispatch(searchInput, "keydown", { key: "«", code: "Backslash", metaKey: true, altKey: true });
+  assert.equal(ev2.defaultPrevented, true, "2nd Cmd+Option+\\ consumed from search input");
+  assert.equal(panelEl.style.display, "none", "panel closes on 2nd press from inside its own search field");
+
+  // Reopen and verify a nested Roam editor inside .pxd-panel__info-mount is NOT hijacked
+  f.root.focus();
+  f.stub.dispatch(f.stub.window, "keydown", { key: "\\", code: "Backslash", metaKey: true, altKey: true });
+  assert.equal(panelEl.style.display, "", "panel reopens");
+  const infoMount = f.stub.document.createElement("div");
+  infoMount.className = "pxd-panel__info-mount";
+  const roamTa = f.stub.document.createElement("textarea");
+  roamTa.className = "rm-block-input";
+  infoMount.append(roamTa);
+  panelEl.append(infoMount);
+  roamTa.focus();
+  const evEdit = f.stub.dispatch(roamTa, "keydown", { key: "\\", code: "Backslash", metaKey: true, altKey: true });
+  assert.equal(evEdit.defaultPrevented, false, "Cmd+Option+\\ inside embedded Roam editor is not hijacked");
+  assert.equal(panelEl.style.display, "", "panel stays open when editing a Roam block inside Info");
+});
+
+
 
 
 

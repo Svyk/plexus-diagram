@@ -277,3 +277,26 @@ test("P-fix #2: mounted board yields Escape and arrow keys to open panel tool pi
   assert.equal(cardEl.classList.contains("pxd-item--selected"), true, "Escape on picker must not clear board selection");
   assert.ok(f.stub.document.activeElement === pickerBtn, `Escape returns focus to picker trigger (got ${f.stub.document.activeElement?.className})`);
 });
+
+test("P-fix #3: minimap shifts left of panel when rail, reader, and panel are all open", async () => {
+  const css = await readCss();
+  const rules = parseCssRules(css);
+
+  // Rail + reader + panel open: minimap must clear rail, reader, AND panel
+  const withRailChain = [
+    node("pxd-root pxd-root--rail pxd-root--read", { "data-pxd-panel-open": "" }),
+    node("pxd-minimap"),
+  ];
+  const withRail = winningProp(rules, withRailChain, "right");
+  assert.ok(withRail?.value?.includes("--pxd-panel-w"), `expected minimap right to include --pxd-panel-w with rail+reader+panel (got ${withRail?.value} from ${withRail?.sel})`);
+  assert.ok(withRail?.value?.includes("--pxd-read-w"), `expected minimap right to include --pxd-read-w (got ${withRail?.value})`);
+
+  // Reader + panel open without rail: minimap still clears both reader and panel
+  const noRailChain = [
+    node("pxd-root pxd-root--read", { "data-pxd-panel-open": "" }),
+    node("pxd-minimap"),
+  ];
+  const noRail = winningProp(rules, noRailChain, "right");
+  assert.ok(noRail?.value?.includes("--pxd-panel-w"), `expected minimap right to include --pxd-panel-w without rail (got ${noRail?.value})`);
+  assert.ok(noRail?.value?.includes("--pxd-read-w"), `expected minimap right to include --pxd-read-w without rail (got ${noRail?.value})`);
+});

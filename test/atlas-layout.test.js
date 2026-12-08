@@ -74,29 +74,34 @@ test("a page with one diagram costs one tile; many tiles wrap inside the level's
   for (let i = 0; i < tiles.length; i += 1) for (let j = i + 1; j < tiles.length; j += 1) assert.ok(!overlaps(tiles[i].rect, tiles[j].rect), `${tiles[i].id} overlaps ${tiles[j].id}`);
 });
 
-test("nested boards: a board that holds boards is a container whose first child is its own tile", () => {
+test("nested boards: a board that holds boards is a nested board card whose direct children are chips", () => {
   const layout = layoutAtlas([
     board("root"),
     board("kid1", { parent: "root", orderPath: [0, 2] }),
     board("kid0", { parent: "root", orderPath: [0, 1] }),
   ]);
-  assert.deepEqual(childIds(layout, "board:root"), ["tile:root", "tile:kid0", "tile:kid1"]);
-  const c = layout.byId.get("board:root");
+  const c = layout.byId.get("tile:root");
+  assert.equal(c.type, "tile");
   assert.equal(c.role, "board");
+  assert.equal(c.nested, true);
+  assert.equal(c.depthCue, 1);
+  assert.deepEqual(c.chips.map((k) => k.uid), ["kid0", "kid1"]);
   assert.deepEqual(c.drop, { type: "board", uid: "root" });
-  assert.equal(layout.byId.get("tile:kid0").parentId, "board:root");
+  assert.equal(layout.chipOf.get("kid0")?.node.id, "tile:root");
 });
 
-test("containers nest to depth 3; deeper boards are tiles in the depth 3 container with a parent line", () => {
+test("deeply nested boards stay as one card with chips, grandchild counts and depthCue capped at 2", () => {
   const chain = [board("d1")];
   for (let i = 2; i <= 6; i += 1) chain.push(board(`d${i}`, { parent: `d${i - 1}`, orderPath: Array(i).fill(0) }));
   const layout = layoutAtlas(chain);
-  assert.deepEqual(ids(layout, "board"), ["board:d1", "board:d2", "board:d3"]);
-  assert.deepEqual(childIds(layout, "board:d3"), ["tile:d3", "tile:d4", "tile:d5", "tile:d6"]);
-  assert.equal(layout.byId.get("tile:d4").via, undefined, "a direct child of the depth 3 board needs no parent line");
-  assert.equal(layout.byId.get("tile:d5").via, "d4");
-  assert.equal(layout.byId.get("tile:d6").via, "d5");
-  assert.equal(layout.byId.get("tile:d6").rect.h, THUMB_H + CAPTION_H_PARENT);
+  assert.deepEqual(ids(layout, "board"), []);
+  const top = layout.byId.get("tile:d1");
+  assert.equal(top.nested, true);
+  assert.equal(top.depthCue, 2);
+  assert.equal(top.subBoardCount, 1);
+  assert.equal(top.totalSubBoards, 5);
+  assert.deepEqual(top.chips.map((k) => [k.uid, k.subCount]), [["d2", 1]]);
+  assert.equal(layout.nestOf.get("d6")?.id, "tile:d1");
 });
 
 test("root rules: skip an empty link, a small leaf is a page container, the rest a stack; no namespace containers", () => {
@@ -198,27 +203,30 @@ test("a parent that is not in the index, or a parent cycle, leaves the board at 
   assert.ok(layout.tileOf.has("x") && layout.tileOf.has("y"));
 });
 
-test("drop meaning: board tiles and board containers take boards, page containers take pages, the rest nothing", () => {
+test("drop meaning: board tiles and child chips take boards, page containers take pages, the rest nothing", () => {
   const layout = layoutAtlas([board("r"), board("k", { parent: "r", orderPath: [0, 1] }), daily("d", "2026-12-06")], { recent: ["r"] });
-  assert.deepEqual(layout.byId.get("tile:k").drop, { type: "board", uid: "k" });
-  assert.deepEqual(layout.byId.get("board:r").drop, { type: "board", uid: "r" });
+  assert.deepEqual(layout.chipOf.get("k").chip.drop, { type: "board", uid: "k" });
+  assert.deepEqual(layout.byId.get("tile:r").drop, { type: "board", uid: "r" });
   assert.deepEqual(layout.byId.get("page:pg").drop, { type: "page", uid: "pg" });
   for (const id of ["year:2026", "month:2026-12", "region:pages", "region:daily", "region:recent", "recent:r"]) assert.equal(layout.byId.get(id).drop, undefined, id);
 });
 
 test("hit test finds the deepest node and the band; culling keeps only what a view rect touches", () => {
-  const layout = layoutAtlas([board("r"), board("k", { parent: "r", orderPath: [0, 1] })]);
-  const k = layout.byId.get("tile:k").rect;
-  assert.deepEqual([hitTest(layout, k.x + 5, k.y + 5).node.id, hitTest(layout, k.x + 5, k.y + 5).part], ["tile:k", "thumb"]);
-  assert.equal(hitTest(layout, k.x + 5, k.y + THUMB_H + 5).part, "caption");
-  const c = layout.byId.get("board:r").rect;
-  assert.deepEqual([hitTest(layout, c.x + 3, c.y + 3).node.id, hitTest(layout, c.x + 3, c.y + 3).part], ["board:r", "header"]);
-  assert.equal(hitTest(layout, k.x + 5, k.y + 5, { skip: "tile:k" }).node.id, "board:r");
+  const layout = layoutAtlas([board("r"), board("k", { parent: "r", orderPath: [0, 1] }), board("other", { orderPath: [2] })]);
+  const rNode = layout.byId.get("tile:r");
+  const chip = rNode.chips[0];
+  assert.deepEqual([hitTest(layout, chip.rect.x + 5, chip.rect.y + 5).node.id, hitTest(layout, chip.rect.x + 5, chip.rect.y + 5).part], ["tile:r", "chip"]);
+  assert.equal(hitTest(layout, chip.rect.x + 5, chip.rect.y + 5).chip.uid, "k");
+  assert.deepEqual([hitTest(layout, rNode.rect.x + 5, rNode.rect.y + 5).node.id, hitTest(layout, rNode.rect.x + 5, rNode.rect.y + 5).part], ["tile:r", "header"]);
+  const o = layout.byId.get("tile:other").rect;
+  assert.deepEqual([hitTest(layout, o.x + 5, o.y + 5).node.id, hitTest(layout, o.x + 5, o.y + 5).part], ["tile:other", "thumb"]);
+  assert.equal(hitTest(layout, o.x + 5, o.y + THUMB_H + 5).part, "caption");
+  assert.equal(hitTest(layout, o.x + 5, o.y + 5, { skip: "tile:other" }).node.id, "page:pg");
   assert.equal(hitTest(layout, -50, -50), null);
   const all = visibleNodes(layout, { x: -1e6, y: -1e6, w: 2e6, h: 2e6 });
   assert.equal(all.length, layout.nodes.length);
-  const some = visibleNodes(layout, { x: k.x, y: k.y, w: 4, h: 4 });
-  assert.ok(some.some((n) => n.id === "tile:k"));
+  const some = visibleNodes(layout, { x: o.x, y: o.y, w: 4, h: 4 });
+  assert.ok(some.some((n) => n.id === "tile:other"));
   assert.ok(!some.some((n) => n.id === "tile:r"));
   assert.equal(visibleNodes(layout, { x: -1000, y: -1000, w: 10, h: 10 }).length, 0);
 });
@@ -372,7 +380,7 @@ test("a level: diagrams, sub-pages, empty sub-pages stacked in that order; no sk
   assert.equal(layout.level, "Projects");
   assert.deepEqual(layout.nodes.filter((n) => n.depth === 0).map((n) => n.id), ["section:diagrams", "section:subpages", "section:empty"]);
   for (const id of ["section:diagrams", "section:subpages", "section:empty"]) assert.equal(layout.byId.get(id).role, "region");
-  assert.deepEqual(childIds(layout, "section:diagrams"), ["board:own1", "tile:own2"], "outline order; a nested board is a container");
+  assert.deepEqual(childIds(layout, "section:diagrams"), ["tile:own1", "tile:own2"], "outline order; a nested board is a card with chips");
   assert.deepEqual(childIds(layout, "section:subpages"), ["stack:Projects/Alpha"], "Alpha has one kid and is still itself");
   const alpha = layout.byId.get("stack:Projects/Alpha");
   assert.deepEqual([alpha.diagrams, alpha.subPages, alpha.samples], [2, 1, ["a1", "x1"]]);
@@ -522,12 +530,12 @@ test("root rule 2 counts nested boards: one board holding 6 nested boards is a s
   assert.equal(root.byId.get("page:pa"), undefined, "no page container with all its tiles");
   assert.equal(root.tileOf.has("pa-n0"), false);
   assert.equal(root.byId.get("page:pb").type, "container", "1 board and 5 nested ones stay a container");
-  assert.ok(root.tileOf.has("pb-n4"));
+  assert.ok(root.chipOf.has("pb-n4"));
   assert.equal(levelOfDiagram(list, "pa-n3"), "Projects/Alpha", "a nested board of the folded page is in the page's level");
   assert.equal(levelOfDiagram(list, "pa-top"), "Projects/Alpha");
   assert.equal(levelOfDiagram(list, "pb-n3"), null, "the container page's nested board shows at the root");
   const level = layoutAtlas(list, { level: "Projects/Alpha" });
-  assert.deepEqual(childIds(level, "section:diagrams"), ["board:pa-top"], "the board is a container in the level");
-  assert.deepEqual(childIds(level, "board:pa-top"), ["tile:pa-top", ...[0, 1, 2, 3, 4, 5].map((i) => `tile:pa-n${i}`)]);
-  assert.ok(level.tileOf.has("pa-n3"));
+  assert.deepEqual(childIds(level, "section:diagrams"), ["tile:pa-top"], "the board is a nested card in the level");
+  assert.deepEqual(level.byId.get("tile:pa-top").chips.map((c) => c.uid), [0, 1, 2, 3, 4, 5].map((i) => `pa-n${i}`));
+  assert.ok(level.chipOf.has("pa-n3"));
 });

@@ -14,7 +14,8 @@ import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../mo
 import { commentCount } from "../model/section6.js";
 import { commentBadgeCount } from "../model/comments.js";
 import { LINKED_REF_CAP, linkedRefCard, linkedRefLabel } from "../model/refs.js";
-import { boardPreview, descendantsOf, sectionNoteUid } from "../model/board.js";
+import { boardNestSummary, boardPreview, descendantsOf, sectionNoteUid } from "../model/board.js";
+import { cancelPrefetch, schedulePrefetch } from "../prefetch.js";
 import { outsideBadgeText, outsideTip } from "../model/arrow-home.js";
 import { CARD_MIME } from "./panel.js";
 import { lodForZoom, rectsIntersect } from "../model/geometry.js";
@@ -2148,7 +2149,7 @@ export function createItemRenderer({
     rec.el.classList.remove("pxd-sticky--picking");
   };
 
-  const TRANSIENT_CLASSES = ["pxd-item--offscreen", "pxd-item--future", "pxd-item--fresh", "pxd-item--pulse", "pxd-item--flash", "pxd-item--roam-table", "pxd-item--into", "pxd-item--pdf-bar", "pxd-item--xfade"];
+  const TRANSIENT_CLASSES = ["pxd-item--offscreen", "pxd-item--future", "pxd-item--fresh", "pxd-item--pulse", "pxd-item--flash", "pxd-item--roam-table", "pxd-item--into", "pxd-item--pdf-bar", "pxd-item--xfade", "pxd-item--board-nested"];
   // PXD-9: cards whose block left the board's followed source. A mark only; the card stays until the user acts.
   let followLeft = null;
   let filterCardUid = null;
@@ -3927,78 +3928,144 @@ export function createItemRenderer({
     else flushDeferredAutoFit();
   };
 
-  const openBoard = (uid) => { if (onOpenBoard) onOpenBoard(uid); else host?.openBlock?.(uid); };
+  const openBoard = (uid, opts) => { if (onOpenBoard) onOpenBoard(uid, opts); else host?.openBlock?.(uid); };
 
   const commitBoardName = (uid, name) => (onRenameBoard || ((u, n) => session?.renameBoard?.(u, n)))(uid, name);
 
+  const BOARD_CARD_CHIPS_MAX = 12;
 
-  // Board card body: a thumbnail of the child board (padded frame, titled minis, section frames, hairline connections),
-  // the item count and, while untitled, a name field. `openUid` is the board the Open button navigates to.
-  const mountBoardBody = (body, item, { openUid = item.uid } = {}) => {
-    const innerW = Math.max(1, (Number(item.w) || 0) - 24);
-    const innerH = Math.max(40, (Number(item.h) || 0) - HEADER_H - META_H);
-    const preview = boardPreview(item, { aspect: innerW / innerH });
-    const wrap = el("div", "pxd-item__board", body);
-    const holder = el("div", "pxd-board-preview", wrap);
-    const refTitle = (r) => {
-      let title = r.title;
-      if (!title && r.ref) {
-        const text = host?.blockString?.(r.ref);
-        if (typeof text === "string") title = firstLine(text).slice(0, REF_TITLE_MAX);
-      }
-      if (!title && r.kind === "image") title = "Image";
-      return title || "";
-    };
-    // WS1: one <canvas> instead of a div per item and an SVG line per edge. No 2D context (Node stubs) or the flag
-    // off builds the DOM thumbnail below.
-    let painted = null;
-    if (!preview.empty && !flagOff("boardPreviewCanvas")) {
-      const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
-      try {
-        painted = renderBoardPreviewCanvas({
-          doc, holder, preview, item, host, root: boardRoot(), dpr: Math.min(ratio, 2),
-          size: { w: innerW, h: innerH }, titleOf: refTitle,
-        });
-      } catch { painted = null; }
+  // Board card body: when the board holds sub-boards, show them as clickable chips (with grandchild counts "▸ N")
+  // and mark the card with the stacked-sheet depth cue shared with the Atlas. Otherwise keep the thumbnail preview.
+  const mountBoardBody = (body, item, { openUid = item.uid, cardEl = null, headerEl = null } = {}) => {
+    const resolveRef = typeof host?.blockString === "function" ? (id) => host.blockString(id) : null;
+    const nest = boardNestSummary(item, resolveRef);
+    const hasSubBoards = nest.subBoards.length > 0;
+    if (cardEl) {
+      cardEl.classList.toggle("pxd-item--board-nested", hasSubBoards);
+      if (hasSubBoards) cardEl.setAttribute("data-depth-cue", String(nest.depthCue));
+      else cardEl.removeAttribute("data-depth-cue");
     }
-    if (preview.empty) {
-      el("div", "pxd-board-preview__empty", holder).textContent = "Empty board";
-    } else if (!painted) {
-      const canvas = el("div", "pxd-board-preview__canvas", holder);
-      const pct = (n) => `${Math.round(n * 10000) / 100}%`;
-      const addMini = (r) => {
-        const cls = ["pxd-mini"];
-        if (r.type === "section") cls.push("pxd-mini--section");
-        else if (r.type === "text") cls.push("pxd-mini--text");
-        if (r.color) cls.push(`pxd-c-${r.color}`);
-        if (r.w * innerW < TINY_MINI_PX) cls.push("pxd-mini--tiny");
-        const mini = el("div", cls.join(" "), canvas);
-        mini.style.left = pct(r.x);
-        mini.style.top = pct(r.y);
-        mini.style.width = pct(r.w);
-        mini.style.height = pct(r.h);
-        // Ref and image cards have no text of their own: use the referenced block's first line, or the kind.
-        const title = refTitle(r);
-        if (title) el("div", "pxd-mini__title", mini).textContent = title;
-      };
-      // Sections first, then the connection hairlines, then cards on top (rects arrive sections-first).
-      for (const r of preview.rects) if (r.type === "section") addMini(r);
-      if (preview.edges.length) {
-        const svg = doc.createElementNS(SVG_NS, "svg");
-        svg.setAttribute("class", "pxd-board-preview__edges");
-        svg.setAttribute("viewBox", "0 0 1 1");
-        svg.setAttribute("preserveAspectRatio", "none");
-        for (const e of preview.edges) {
-          const line = doc.createElementNS(SVG_NS, "line");
-          line.setAttribute("x1", String(e.x1));
-          line.setAttribute("y1", String(e.y1));
-          line.setAttribute("x2", String(e.x2));
-          line.setAttribute("y2", String(e.y2));
-          svg.append(line);
+    if (headerEl) {
+      if (hasSubBoards) headerEl.setAttribute("data-board-count", String(nest.subBoards.length));
+      else headerEl.removeAttribute("data-board-count");
+    }
+    const wrap = el("div", "pxd-item__board", body);
+    let countLabel = "";
+    if (hasSubBoards) {
+      const nestBox = el("div", "pxd-board-nest", wrap);
+      const chipsWrap = el("div", "pxd-board-nest__chips", nestBox);
+      const overflow = nest.subBoards.length > BOARD_CARD_CHIPS_MAX;
+      const visible = overflow ? nest.subBoards.slice(0, BOARD_CARD_CHIPS_MAX - 1) : nest.subBoards;
+      for (const sub of visible) {
+        const chip = el("button", "pxd-board-nest__chip", chipsWrap);
+        chip.type = "button";
+        chip.dataset.board = sub.uid;
+        chip.setAttribute("data-board", sub.uid);
+        const parts = [sub.title];
+        if (sub.cardCount > 0) parts.push(`${sub.cardCount} ${sub.cardCount === 1 ? "card" : "cards"}`);
+        if (sub.subCount > 0) parts.push(`${sub.subCount} ${sub.subCount === 1 ? "board" : "boards"}`);
+        chip.setAttribute("title", parts.join(" · "));
+        chip.setAttribute("aria-label", sub.subCount > 0 ? `${sub.title}, ${sub.subCount} nested boards` : sub.title);
+        const glyph = el("span", "pxd-board-nest__icon", chip);
+        glyph.setAttribute("aria-hidden", "true");
+        glyph.textContent = "▦";
+        const lbl = el("span", sub.untitled ? "pxd-board-nest__label pxd-board-nest__label--dim" : "pxd-board-nest__label", chip);
+        lbl.textContent = sub.title;
+        if (sub.subCount > 0) {
+          const subBadge = el("span", "pxd-board-nest__sub", chip);
+          subBadge.textContent = `▸ ${sub.subCount}`;
         }
-        canvas.append(svg);
+        for (const type of ["pointerdown", "mousedown", "dblclick"]) chip.addEventListener(type, stopEvent);
+        chip.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openBoard(sub.uid, { direct: true });
+        });
+        chip.addEventListener("pointerenter", () => schedulePrefetch([sub.uid], chip));
+        chip.addEventListener("pointerleave", () => cancelPrefetch(chip));
       }
-      for (const r of preview.rects) if (r.type !== "section") addMini(r);
+      if (overflow) {
+        const more = el("button", "pxd-board-nest__chip pxd-board-nest__chip--more", chipsWrap);
+        more.type = "button";
+        more.textContent = `+ ${nest.subBoards.length - visible.length} more`;
+        for (const type of ["pointerdown", "mousedown", "dblclick"]) more.addEventListener(type, stopEvent);
+        more.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openBoard(openUid);
+        });
+      }
+      const metaParts = [];
+      if (nest.cardCount > 0) metaParts.push(`${nest.cardCount} ${nest.cardCount === 1 ? "card" : "cards"}`);
+      const bCount = nest.subBoards.length;
+      metaParts.push(nest.totalSubBoards > bCount
+        ? `${bCount} ${bCount === 1 ? "board" : "boards"} (${nest.totalSubBoards} total)`
+        : `${bCount} ${bCount === 1 ? "board" : "boards"}`);
+      countLabel = metaParts.join(" · ");
+    } else {
+      const innerW = Math.max(1, (Number(item.w) || 0) - 24);
+      const innerH = Math.max(40, (Number(item.h) || 0) - HEADER_H - META_H);
+      const preview = boardPreview(item, { aspect: innerW / innerH });
+      const holder = el("div", "pxd-board-preview", wrap);
+      const refTitle = (r) => {
+        let title = r.title;
+        if (!title && r.ref) {
+          const text = host?.blockString?.(r.ref);
+          if (typeof text === "string") title = firstLine(text).slice(0, REF_TITLE_MAX);
+        }
+        if (!title && r.kind === "image") title = "Image";
+        return title || "";
+      };
+      // WS1: one <canvas> instead of a div per item and an SVG line per edge. No 2D context (Node stubs) or the flag
+      // off builds the DOM thumbnail below.
+      let painted = null;
+      if (!preview.empty && !flagOff("boardPreviewCanvas")) {
+        const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
+        try {
+          painted = renderBoardPreviewCanvas({
+            doc, holder, preview, item, host, root: boardRoot(), dpr: Math.min(ratio, 2),
+            size: { w: innerW, h: innerH }, titleOf: refTitle,
+          });
+        } catch { painted = null; }
+      }
+      if (preview.empty) {
+        el("div", "pxd-board-preview__empty", holder).textContent = "Empty board";
+      } else if (!painted) {
+        const canvas = el("div", "pxd-board-preview__canvas", holder);
+        const pct = (n) => `${Math.round(n * 10000) / 100}%`;
+        const addMini = (r) => {
+          const cls = ["pxd-mini"];
+          if (r.type === "section") cls.push("pxd-mini--section");
+          else if (r.type === "text") cls.push("pxd-mini--text");
+          if (r.color) cls.push(`pxd-c-${r.color}`);
+          if (r.w * innerW < TINY_MINI_PX) cls.push("pxd-mini--tiny");
+          const mini = el("div", cls.join(" "), canvas);
+          mini.style.left = pct(r.x);
+          mini.style.top = pct(r.y);
+          mini.style.width = pct(r.w);
+          mini.style.height = pct(r.h);
+          // Ref and image cards have no text of their own: use the referenced block's first line, or the kind.
+          const title = refTitle(r);
+          if (title) el("div", "pxd-mini__title", mini).textContent = title;
+        };
+        // Sections first, then the connection hairlines, then cards on top (rects arrive sections-first).
+        for (const r of preview.rects) if (r.type === "section") addMini(r);
+        if (preview.edges.length) {
+          const svg = doc.createElementNS(SVG_NS, "svg");
+          svg.setAttribute("class", "pxd-board-preview__edges");
+          svg.setAttribute("viewBox", "0 0 1 1");
+          svg.setAttribute("preserveAspectRatio", "none");
+          for (const e of preview.edges) {
+            const line = doc.createElementNS(SVG_NS, "line");
+            line.setAttribute("x1", String(e.x1));
+            line.setAttribute("y1", String(e.y1));
+            line.setAttribute("x2", String(e.x2));
+            line.setAttribute("y2", String(e.y2));
+            svg.append(line);
+          }
+          canvas.append(svg);
+        }
+        for (const r of preview.rects) if (r.type !== "section") addMini(r);
+      }
+      countLabel = `${preview.count} ${preview.count === 1 ? "item" : "items"}`;
     }
     if (item.enhanced && isUntitledBoard(item.title)) {
       const input = el("input", "pxd-input pxd-item__board-name", wrap);
@@ -4024,7 +4091,7 @@ export function createItemRenderer({
       input.addEventListener("blur", commit);
     }
     const meta = el("div", "pxd-item__board-meta", wrap);
-    el("span", "pxd-item__board-count", meta).textContent = `${preview.count} ${preview.count === 1 ? "item" : "items"}`;
+    el("span", "pxd-item__board-count", meta).textContent = countLabel;
     const open = el("button", "pxd-btn pxd-item__open", meta);
     open.type = "button";
     open.textContent = "Open";
@@ -6115,7 +6182,7 @@ export function createItemRenderer({
       syncEndpointHits(rec, item.content);
       watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
-      mountBoardBody(body, item);
+      mountBoardBody(body, item, { cardEl: rec.el, headerEl: rec.header });
     } else if (item.kind === "page") {
       if (item.open === false && !revealing(item)) {
         rec.revealPending = false;
@@ -6202,7 +6269,7 @@ export function createItemRenderer({
           h: item.h,
           title: rec.refTitle,
           enhanced: false,
-        }, { openUid: ref });
+        }, { openUid: ref, cardEl: rec.el, headerEl: rec.header });
       } else if (typeof refString === "string" && isQueryString(refString) && host?.renderBlock) {
         budget.roots.push(mountQuery(body, ref, refString));
       } else if (isRoamTableString(refString)) {

@@ -477,3 +477,89 @@
   background: transparent;
   color: var(--pxd-muted);
 }
+
+/* Nested chip hover peek: shows a cached preview of a child board without any new Roam read. */
+.pxd-atlas.pxd-tokens .pxd-atlas__peek {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  width: 212px;
+  padding: 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 9px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  pointer-events: none;
+  transition: opacity 140ms ease-out;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 6px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-title {
+  overflow: hidden;
+  color: var(--pxd-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-title--dim {
+  color: var(--pxd-muted);
+  font-weight: 500;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-meta {
+  color: var(--pxd-muted);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-frame {
+  position: relative;
+  width: 196px;
+  height: 116px;
+  overflow: hidden;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-surface);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-canvas {
+  display: block;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__peek-kids {
+  margin-top: 6px;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-atlas.pxd-tokens .pxd-atlas__peek {
+    transition: none;
+  }
+}

@@ -2076,7 +2076,7 @@ function buildBoardView(onFail, {
       else if (r && opts?.shrink) easeHeights([uid]); // E3: the card eases down to its text
       return session.growToFit?.(uid, h, opts);
     },
-    onOpenBoard: (uid) => { void openBoard(uid); },
+    onOpenBoard: (uid, opts) => { void openBoard(uid, opts); },
     onRenameBoard: (uid, title) => session.renameBoard?.(uid, title),
     onRenamePage: (from, to) => {
       const n = Number(host?.pageRefCount?.(from)) || 0;
@@ -5778,15 +5778,16 @@ function buildBoardView(onFail, {
   let crumbList = Array.isArray(crumbs) ? crumbs.slice() : [];
   // The board block a card opens: the card itself (nested board), or the target of a whiteboard-shortcut
   // card (a ((ref)) to a {{[[diagram]]}} block). `uid` is an item uid, or a referenced uid the card renderer passes.
-  const boardTargetOf = (uid) => {
+  const boardTargetOf = (uid, opts) => {
     const item = board()?.items.get(uid);
     if (item?.kind === "board") return uid;
+    if (opts?.direct && uid) return uid;
     const ref = item ? (item.kind === "block" ? item.target?.uid : null) : uid;
     if (!ref || typeof host?.blockString !== "function") return null;
     return classifyString(host.blockString(ref)).kind === "board" ? ref : null;
   };
   const openBoard = async (uid, opts) => {
-    const target = boardTargetOf(uid);
+    const target = boardTargetOf(uid, opts);
     if (!target) return;
     if (itemsR.isEditing()) await exitEdit();
     if (disposed) return;

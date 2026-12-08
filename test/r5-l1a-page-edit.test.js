@@ -222,3 +222,57 @@ test("L1A-4: one-click edit into a page card places the caret at the clicked off
     h.done();
   }
 });
+
+test("L1A-5: linked references expanded before edit stay expanded after exiting edit, and stay collapsed when collapsed", async () => {
+  const h = makePageHarness({
+    pageBlocks: [
+      { uid: "pxR5p1", string: "First child line", children: [] },
+    ],
+    linkedRefs: [
+      { uid: "refA10001", string: "Backlink one" },
+      { uid: "refA20002", string: "Backlink two" },
+    ],
+  });
+  try {
+    const card = h.shell();
+    const toggleBefore = card.querySelector(".pxd-refs__toggle");
+    assert.ok(toggleBefore, "linked refs toggle exists");
+    assert.equal(toggleBefore.getAttribute("aria-expanded"), "false");
+
+    // Expand linked references before entering edit.
+    h.host.renderPage = (el) => {
+      const inp = h.doc.createElement("div");
+      inp.className = "rm-block__input rm-block__input--view";
+      inp.id = "block-input-render-page-path-uid-Pg-pxR5p1";
+      el.append(inp);
+    };
+    h.stub.dispatch(toggleBefore, "click", {});
+    assert.equal(toggleBefore.getAttribute("aria-expanded"), "true");
+    assert.equal(card.querySelectorAll(".pxd-refs__row").length, 2);
+
+    // Enter edit, then exit edit.
+    const entered = await settlePromise(h.stub, h.r.enterEdit(h.uid, { row: "pxR5p1" }));
+    assert.equal(entered, true);
+    assert.equal(card.querySelector(".pxd-refs__toggle")?.getAttribute("aria-expanded"), "true", "stays open during edit");
+
+    await settlePromise(h.stub, h.r.exitEdit({ silent: true }));
+    const toggleAfter = card.querySelector(".pxd-refs__toggle");
+    const refsAfter = card.querySelector(".pxd-refs");
+    const listAfter = card.querySelector(".pxd-refs__list");
+    assert.equal(toggleAfter?.getAttribute("aria-expanded"), "true", "stays expanded after exitEdit");
+    assert.equal(refsAfter?.classList.contains("pxd-refs--open"), true, "pxd-refs--open preserved after exitEdit");
+    assert.equal(Boolean(listAfter?.hidden), false, "refs list visible after exitEdit");
+    assert.equal(card.querySelectorAll(".pxd-refs__row").length, 2, "linked ref rows remounted after exitEdit");
+
+    // Collapse linked references, enter and exit edit again -> stays collapsed.
+    h.stub.dispatch(toggleAfter, "click", {});
+    assert.equal(toggleAfter.getAttribute("aria-expanded"), "false");
+    await settlePromise(h.stub, h.r.enterEdit(h.uid, { row: "pxR5p1" }));
+    await settlePromise(h.stub, h.r.exitEdit({ silent: true }));
+    assert.equal(card.querySelector(".pxd-refs__toggle")?.getAttribute("aria-expanded"), "false", "stays collapsed after exitEdit");
+    assert.equal(Boolean(card.querySelector(".pxd-refs__list")?.hidden), true, "refs list stays hidden when collapsed");
+    assert.equal(card.querySelectorAll(".pxd-refs__row").length, 0, "no ref rows mounted when collapsed");
+  } finally {
+    h.done();
+  }
+});

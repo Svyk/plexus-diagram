@@ -1506,6 +1506,7 @@ export function createItemRenderer({
   // nothing; an older entry still paints first and is read again. Cleared on dispose and on a board switch; an edit
   // (a sync with dirty uids, expireContent) moves the epoch, so every entry paints first and is read again.
   const linkedMemo = new Map();
+  const refsOpen = new Set();
   let linkedEpoch = 0;
   const LINKED_MEMO_MAX = 400;
   const LINKED_FRESH_MS = 15000;
@@ -1544,20 +1545,27 @@ export function createItemRenderer({
       cancelRead = null;
     };
     rec.refOff = refOff;
-    const wrap = el("div", "pxd-refs", body);
+    const wasOpen = refsOpen.has(item.uid);
+    const wrap = el("div", wasOpen ? "pxd-refs pxd-refs--open" : "pxd-refs", body);
     const toggle = el("button", "pxd-refs__toggle", wrap);
     toggle.type = "button";
     toggle.textContent = linkedRefLabel(refs.length);
     toggle.setAttribute("aria-label", toggle.textContent);
-    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", wasOpen ? "true" : "false");
     const list = el("div", "pxd-refs__list", wrap);
-    setHidden(list, true);
+    setHidden(list, !wasOpen);
     for (const type of ["pointerdown", "mousedown", "dblclick"]) on(toggle, type, stopEvent);
     let filled = false;
+    if (wasOpen) {
+      filled = true;
+      for (const ref of refs) addRefRow(list, rec, ref, on);
+    }
     on(toggle, "click", (event) => {
       event.stopPropagation();
       event.preventDefault();
       const open = toggle.getAttribute("aria-expanded") !== "true";
+      if (open) refsOpen.add(item.uid);
+      else refsOpen.delete(item.uid);
       if (open && readPending) {
         try { cancelRead?.(); } catch { /* already ran */ }
         cancelRead = null;
@@ -2542,6 +2550,7 @@ export function createItemRenderer({
     // The item left the board: its session-only zoom-in goes with it.
     cardFocus.delete(uid);
     revealCards.delete(uid);
+    refsOpen.delete(uid);
     if (hotRow?.card === uid) hotRow = null;
   };
 
@@ -3024,6 +3033,7 @@ export function createItemRenderer({
     lastBoard = board;
     if (prevBoardUid && board?.uid && prevBoardUid !== board.uid) {
       linkedMemo.clear();
+      refsOpen.clear();
       cardFocus.clear();
       revealCards.clear();
       hotRow = null;
@@ -9439,6 +9449,7 @@ export function createItemRenderer({
     stopShellBg();
     tellPane({ open: false });
     linkedMemo.clear();
+    refsOpen.clear();
     if (freshTimer) { try { freshTimer(); } catch { /* already ran */ } freshTimer = null; }
     freshPending.clear();
     autoFittedImages.clear();

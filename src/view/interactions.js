@@ -909,9 +909,9 @@ export function createInteractions({ actions, settings } = {}) {
           const item = b?.items.get(g.uid);
           let commit = g.rect;
           if (item && g.part !== "bottom" && item.fixedH !== true) {
-            const fitH = call("tableFitHeightOf", g.uid, g.rect.w);
+            const fitH = call("tableFitHeightOf", g.uid, g.rect.w) ?? call("highlightFitHeightOf", g.uid, g.rect.w);
             if (Number.isFinite(fitH) && fitH > 0) commit = { ...g.rect, h: fitH, keepAutoH: true };
-          } else if (item && g.part === "bottom" && call("tableFitHeightOf", g.uid, g.rect.w) != null) {
+          } else if (item && g.part === "bottom" && (call("tableFitHeightOf", g.uid, g.rect.w) != null || call("highlightFitHeightOf", g.uid, g.rect.w) != null)) {
             commit = { ...g.rect, pinH: true };
           }
           call("commitRects", [commit]);

@@ -11141,6 +11141,7 @@ function buildBoardView(onFail, {
     commitRects: (list) => session.commitRects?.(list),
     imageAspectOf: (uid) => itemsR.imageAspectOf?.(uid) || null,
     tableFitHeightOf: (uid, w) => itemsR.tableFitHeightOf?.(uid, w) ?? null,
+    highlightFitHeightOf: (uid, w) => itemsR.highlightFitHeightOf?.(uid, w) ?? null,
     createCard: (p) => { typeAhead.arm(); return Promise.resolve(session.createCard?.({ x: p.x, y: p.y, ...(pendingFor("card") || {}) })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },
     createTable: (p) => Promise.resolve(session.createTable?.({ x: p.x, y: p.y, w: p.w, h: p.h })).then((uid) => { if (uid) freshItems.add(uid); return uid; }),
     // A task card is a plain TODO block. Plexus writes the marker only; attributes come from Better Tasks.

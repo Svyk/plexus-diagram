@@ -7537,6 +7537,31 @@ export function createItemRenderer({
     const extra = tableHost.style?.overflowX === "auto" ? 8 : 0;
     return Math.min(900, Math.max(MIN_SIZES.card.h, Math.ceil(headerH + scaledH + chromeY + extra)));
   };
+  const highlightFitHeightOf = (uid, width = null) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card" || item.kind !== "highlight" || item.collapsed || editing?.uid === uid) return null;
+    const body = rec.body;
+    if (!body) return null;
+    const elSt = rec.el?.style;
+    const bodySt = body.style;
+    const savedElW = elSt ? elSt.width : null;
+    const savedBody = bodySt ? { flex: bodySt.flex, height: bodySt.height } : null;
+    const w = Number(width) > 0 ? Math.round(Number(width)) : 0;
+    if (elSt && w > 0) elSt.width = `${w}px`;
+    if (bodySt) { bodySt.flex = "0 0 auto"; bodySt.height = "auto"; }
+    const natural = Number(body.scrollHeight) || 0;
+    if (bodySt && savedBody) { bodySt.flex = savedBody.flex; bodySt.height = savedBody.height; }
+    if (elSt && w > 0) elSt.width = savedElW;
+    if (!(natural > 0)) return null;
+    const headerH = Number(rec.header?.offsetHeight) || 0;
+    let borderY = 0;
+    try {
+      const csEl = doc.defaultView?.getComputedStyle?.(rec.el);
+      borderY = (parseFloat(csEl?.borderTopWidth) || 0) + (parseFloat(csEl?.borderBottomWidth) || 0);
+    } catch { /* stub */ }
+    return Math.min(900, Math.max(MIN_SIZES.card.h, Math.ceil(headerH + natural + borderY)));
+  };
   // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
   const measureContent = (uid, opts = {}) => {
@@ -7564,6 +7589,8 @@ export function createItemRenderer({
     }
     const tableFit = tableFitHeightOf(uid, Number(item?.w) || null);
     if (tableFit != null) return tableFit;
+    const highlightFit = highlightFitHeightOf(uid, Number(item?.w) || null);
+    if (highlightFit != null) return highlightFit;
     // The body is a flex child of a fixed-height card, so its scrollHeight is clamped to the box. Let it take its
     // natural height for the read (a one-off user action), then put the inline styles back.
     const body = rec.body;
@@ -9681,6 +9708,7 @@ export function createItemRenderer({
     resetRects,
     imageAspectOf,
     tableFitHeightOf,
+    highlightFitHeightOf,
     measureContent,
     toggleKids,
     focusInside,

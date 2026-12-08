@@ -696,7 +696,7 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
 
   const attachEndpoint = (input, blockUid) => {
     const container = input.closest?.(".roam-block-container") || input.parentElement;
-    if (!container || container.closest?.(".pxd-root")) return;
+    if (!container || container.closest?.(".pxd-root") || container.closest?.(".pxd-native-hidden")) return;
     for (const child of container.children || []) {
       if (child.classList?.contains(CHIP_CLASS) && (child.getAttribute("data-edge") || child.getAttribute("data-end"))) return;
     }
@@ -787,11 +787,13 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
     let inBoard = null;
     const found = [];
     const attachFound = () => {
+      const uids = cache.uids();
+      let ends;
       for (const input of found.slice(0, SCAN_CAP)) {
-        const uid = uidFromElementId(input.id, cache.uids());
+        const uid = uidFromElementId(input.id, uids);
         if (uid) { attach(input, uid); continue; }
-        if (input.closest?.(".pxd-root")) continue;
-        const ends = cache.endpointUids?.();
+        if (input.closest?.(".pxd-root") || input.closest?.(".pxd-native-hidden")) continue;
+        if (ends === undefined) ends = cache.endpointUids?.() || null;
         if (!ends?.size) continue;
         const endUid = uidFromElementId(input.id, ends);
         if (endUid) attachEndpoint(input, endUid);
@@ -808,13 +810,18 @@ export function createRelChips({ doc = globalThis.document, win = globalThis.win
       if (disposed || !cache.size() || !node || node.nodeType !== 1) { phase = "done"; return true; }
       if (phase === "start") {
         for (const chip of chips) if (chip.isConnected === false) chips.delete(chip);
-        if (node.classList?.contains(CHIP_CLASS) || node.classList?.contains(POP_CLASS)) { phase = "done"; return true; }
+        if (node.classList?.contains(CHIP_CLASS) || node.classList?.contains(POP_CLASS)
+          || node.classList?.contains("pxd-native-hidden") || node.closest?.(".pxd-native-hidden")) {
+          phase = "done";
+          return true;
+        }
         if (node.classList?.contains("roam-block") && isInput(node)) found.push(node);
         if (typeof node.querySelectorAll === "function") {
-          let boards = null;
-          try { boards = [...node.querySelectorAll(".pxd-root")]; } catch { boards = null; }
-          inBoard = boards?.length
-            ? (el) => boards.some((b) => (typeof b.contains === "function" ? b.contains(el) : el.closest?.(".pxd-root") === b))
+          const boards = [];
+          try { boards.push(...node.querySelectorAll(".pxd-root")); } catch { /* stub */ }
+          try { boards.push(...node.querySelectorAll(".pxd-native-hidden")); } catch { /* stub */ }
+          inBoard = boards.length
+            ? (el) => boards.some((b) => (typeof b.contains === "function" ? b.contains(el) : (el.closest?.(".pxd-root") === b || el.closest?.(".pxd-native-hidden") === b)))
             : null;
           list = node.querySelectorAll(BLOCK_SELECTOR);
         }

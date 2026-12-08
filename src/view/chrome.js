@@ -7,7 +7,7 @@ import { changelogEntry } from "../model/changelog.js";
 import { changelogText } from "../changelog-text.js";
 import { buildColorPicker } from "./color-picker.js";
 import { placeNearAnchor } from "./avoid.js";
-import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, readerLimit } from "../model/card-face.js";
+import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, placeOptionsFlyout, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
 import { renderEndpointPicker } from "./edge-endpoints.js";
@@ -53,6 +53,7 @@ const PALETTE_LIST = [
   ["connect", "Connect", "C", "flows"],
 ];
 
+const PALETTE_META = new Map(PALETTE_LIST.map(([id, label, key, icon]) => [id, { label, key, icon }]));
 const LAYOUTS = ["split", "classic", "dock-only"];
 const DOCK_STYLES = ["pill", "strip"];
 const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "section", "board", "table"], ["connect"]];
@@ -721,7 +722,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let indLast = "";
   const dockSig = () => {
     let sig = `${activeTool}|${palette.style.display}|${dockOptions.style.display}|${String(palette.className).replace("pxd-palette--tight", "")}|`;
-    for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense") sig += `${name},`;
+    for (const name of String(root.className || "").split(" ")) {
+      if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense" || name === "pxd-root--read" || name === "pxd-root--read-stack") sig += `${name},`;
+    }
     for (const [id, b] of paletteButtons) if (b.style.display === "none") sig += `-${id}`;
     return sig;
   };
@@ -738,6 +741,38 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockIndicator.style.setProperty("--pxd-ind-w", `${box.w}px`);
     dockIndicator.style.setProperty("--pxd-ind-h", `${box.h}px`);
   };
+  const positionOptionsFlyout = () => {
+    if (!dockOptions.classList.contains("pxd-dock__options--flyout") || dockOptions.style.display === "none") return;
+    const b = paletteButtons.get(activeTool);
+    if (!b || b.style.display === "none") return;
+    const rr = root.getBoundingClientRect?.();
+    const br = paletteBar.getBoundingClientRect?.();
+    if (!rr || !br || !(rr.width > 0 && rr.height > 0) || !(br.width > 0 && br.height > 0)) return;
+    const anchor = b.classList.contains("pxd-dock__btn--overflow") && dockMore ? dockMore : b;
+    let btnR = anchor.getBoundingClientRect?.();
+    if ((!btnR || !(btnR.width > 0 && btnR.height > 0)) && anchor !== dockMore && dockMore) {
+      btnR = dockMore.getBoundingClientRect?.();
+    }
+    if (!btnR || !(btnR.width > 0 && btnR.height > 0)) return;
+    const tb = toolbar.getBoundingClientRect?.();
+    const topBound = Math.max(rr.top || 0, tb?.height ? tb.bottom : (rr.top || 0));
+    const readEl = root.classList?.contains?.("pxd-root--read") ? root.querySelector?.(".pxd-read") : null;
+    const readEdge = readEl ? readerLimit(rr, readEl.getBoundingClientRect?.()) : null;
+    const rightBound = readEdge?.right != null ? (rr.left || 0) + readEdge.right : (rr.right || (rr.left || 0) + (rr.width || 0));
+    const bottomBound = readEdge?.bottom != null ? (rr.top || 0) + readEdge.bottom : (rr.bottom || (rr.top || 0) + (rr.height || 0));
+    const fw = px(dockOptions.offsetWidth) || 180;
+    const fh = px(dockOptions.offsetHeight) || 96;
+    const at = placeOptionsFlyout({
+      bar: br,
+      button: btnR,
+      flyout: { w: fw, h: fh },
+      bounds: { left: rr.left || 0, top: topBound, right: rightBound, bottom: bottomBound },
+      gap: 8,
+      margin: 8,
+    });
+    dockOptions.style.setProperty("--pxd-opt-x", `${at.relLeft}px`);
+    dockOptions.style.setProperty("--pxd-opt-y", `${at.relTop}px`);
+  };
   const layoutDock = ({ reuse = false } = {}) => {
     const sig = dockSig();
     if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
@@ -752,62 +787,162 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockBoxLast = visible ? box : null;
     dockDirty = !visible;
     paintIndicator(box);
+    positionOptionsFlyout();
   };
   // One row inside the board. When the tools do not fit: labels, separators and tool options go first, then the
   // trailing tools move behind a "…" button that opens them as a menu (the active tool stays in the row).
   const DOCK_PAD = 14;
   const DOCK_GAP = 4;
-  const DOCK_VERT_RESERVE = 120;
+  const DOCK_VERT_RESERVE = 104;
+  const DOCK_STACK_RESERVE = 64;
   let dockMore = null;
+  let dockMoreOffs = [];
   let dockMenu = null;
+  let dockMenuOffs = [];
   let dockFitKey = "";
   // WS3: natural (not overflowed, not tight) size of each tool and of the options strip, per orientation and look.
   // A refit with them known reads nothing after its writes: the board's size (one read) and the cached sizes decide.
   const dockNatural = new Map();
   let dockNaturalSig = "";
-  const closeDockMenu = () => {
+  const addLocal = (offs, node, type, fn, opts) => {
+    node.addEventListener(type, fn, opts);
+    offs.push(() => node.removeEventListener(type, fn, opts));
+  };
+  const localButton = (offs, parent, cls, label, title, onClick) => {
+    const b = el("button", `pxd-btn ${cls}`, parent, label);
+    b.type = "button";
+    tip(b, tipIdForClass(cls));
+    const name = String(label || "").trim() || title || "";
+    if (name) b.setAttribute("aria-label", name);
+    addLocal(offs, b, "click", (event) => { event.preventDefault(); event.stopPropagation(); onClick?.(event); });
+    addLocal(offs, b, "pointerdown", (event) => event.stopPropagation());
+    addLocal(offs, b, "dblclick", (event) => {
+      event.stopPropagation();
+      if (typeof b.__pxdLock !== "function") return;
+      event.preventDefault();
+      b.__pxdLock();
+    });
+    return b;
+  };
+  const localIconButton = (offs, parent, cls, icon, label, title, onClick) => {
+    const b = localButton(offs, parent, `pxd-iconbtn ${cls}`, "", title || label, onClick);
+    b.setAttribute("aria-label", label);
+    const i = el("span", `bp3-icon bp3-icon-${icon}`, b);
+    i.setAttribute("aria-hidden", "true");
+    return b;
+  };
+  const clearDockMore = () => {
+    dockMoreOffs.splice(0).forEach((off) => off());
+    dockMore?.remove();
+    dockMore = null;
+  };
+  const dockMenuOwnsEscape = (event) => {
+    if (!dockMenu) return false;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active !== doc.documentElement) {
+      return Boolean(root.contains?.(active) || dockMenu.contains?.(active));
+    }
+    return Boolean(root.contains?.(event.target) || dockMenu.contains?.(event.target));
+  };
+  const closeDockMenu = ({ restoreFocus = false } = {}) => {
+    const refocus = restoreFocus && dockMore && dockMore.isConnected !== false;
+    dockMenuOffs.splice(0).forEach((off) => off());
     dockMenu?.remove();
     dockMenu = null;
+    paletteBar.classList.remove("pxd-dock__bar--more-open");
+    if (dockOptions.hidden) {
+      dockOptions.hidden = false;
+      dockOptions.removeAttribute("aria-hidden");
+    }
     dockMore?.setAttribute("aria-expanded", "false");
+    if (refocus) {
+      try { dockMore.focus?.({ preventScroll: true }); } catch { dockMore.focus?.(); }
+    }
+  };
+  const handleDockMenuEscape = (event) => {
+    if (event.key !== "Escape" || !dockMenuOwnsEscape(event)) return false;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    event.stopImmediatePropagation?.();
+    closeDockMenu({ restoreFocus: true });
+    return true;
+  };
+  const positionDockMenu = (itemCount = 0) => {
+    if (!dockMenu) return;
+    const rr = root.getBoundingClientRect?.();
+    const br = paletteBar.getBoundingClientRect?.();
+    if (!rr || !br || !(rr.height > 0) || !(br.height > 0)) return;
+    const tb = toolbar.getBoundingClientRect?.();
+    const topEdge = Math.max(rr.top || 0, tb?.height ? tb.bottom : (rr.top || 0));
+    const readEl = root.classList?.contains?.("pxd-root--read-stack") ? root.querySelector?.(".pxd-read") : null;
+    const readEdge = readEl ? readerLimit(rr, readEl.getBoundingClientRect?.()) : null;
+    const rawBottom = readEdge?.bottom != null ? (rr.top || 0) + readEdge.bottom : (rr.bottom || (rr.top || 0) + (rr.height || 0));
+    const margin = 8;
+    const topBound = topEdge + margin;
+    const bottomBound = rawBottom - margin;
+    const vertical = root.classList.contains("pxd-root--dock-left") || root.classList.contains("pxd-root--dock-right");
+    if (vertical) {
+      const maxH = Math.max(32, Math.floor(bottomBound - topBound));
+      const rawH = px(dockMenu.offsetHeight) || px(dockMenu.scrollHeight) || (Math.max(1, itemCount) * 30 + 10);
+      const clampedH = Math.min(rawH, maxH);
+      const idealTop = (br.bottom || (br.top || 0) + (br.height || 0)) - clampedH;
+      const top = Math.round(Math.max(topBound, Math.min(idealTop, Math.max(topBound, bottomBound - clampedH))));
+      dockMenu.style.top = `${Math.round(top - (br.top || 0))}px`;
+      dockMenu.style.bottom = "auto";
+      dockMenu.style.maxHeight = `${maxH}px`;
+      dockMenu.style.overflowY = "auto";
+    } else {
+      const dockTop = root.classList.contains("pxd-root--dock-top");
+      const avail = dockTop
+        ? bottomBound - ((br.bottom || (br.top || 0) + (br.height || 0)) + 6)
+        : (br.top || 0) - 6 - topBound;
+      const maxH = Math.max(32, Math.floor(avail));
+      dockMenu.style.maxHeight = `${maxH}px`;
+      dockMenu.style.overflowY = "auto";
+    }
   };
   const fitDock = () => {
     // A left/right dock is a column: tools stack, so measure heights against the board height.
     const vertical = root.classList.contains("pxd-root--dock-left") || root.classList.contains("pxd-root--dock-right");
+    const flyout = dockOptions.classList.contains("pxd-dock__options--flyout");
+    const read = root.classList.contains("pxd-root--read");
+    const readStack = vertical && root.classList.contains("pxd-root--read-stack");
     const avail = vertical
-      ? Math.max(0, px(root.clientHeight) - DOCK_VERT_RESERVE)
+      ? Math.max(0, readStack ? Math.floor(px(root.clientHeight) * 0.54) - DOCK_STACK_RESERVE : px(root.clientHeight) - DOCK_VERT_RESERVE)
       : px(palette.clientWidth) || px(palette.offsetWidth);
     if (!(avail > 0) || palette.style.display === "none") return;
     const tools = [...paletteButtons].filter(([, b]) => b.style.display !== "none");
     const labels = root.classList.contains("pxd-root--dock-labels");
     const dense = root.classList.contains("pxd-root--dense");
-    const key = `${vertical}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
+    const key = `${vertical}|${flyout}|${read}|${readStack}|${avail}|${activeTool}|${tools.length}|${labels}|${dense}`;
     if (key === dockFitKey) return;
     dockFitKey = key;
     closeDockMenu();
-    let look = `${vertical}|${labels}|${dense}`;
+    let look = `${vertical}|${labels}|${dense}|${read}`;
     for (const name of String(root.className || "").split(" ")) if (name.startsWith("pxd-root--dock-")) look += `|${name}`;
     if (look !== dockNaturalSig) { dockNatural.clear(); dockNaturalSig = look; }
     const optKey = `opt:${activeTool}|${dockOptions.style.display}`;
     let btnW = tools.map(([id]) => dockNatural.get(id));
-    let optW = dockNatural.get(optKey);
+    let optW = flyout ? 0 : dockNatural.get(optKey);
     const size = (node) => px(vertical ? node.offsetHeight : node.offsetWidth);
     if (!(btnW.every((n) => n > 0) && optW !== undefined)) {
       // Unknown sizes: back to the natural row, then measure (one layout, after these writes).
       palette.classList.remove("pxd-palette--tight");
       for (const [, b] of paletteButtons) b.classList.remove("pxd-dock__btn--overflow");
-      dockMore?.remove();
-      dockMore = null;
+      clearDockMore();
       btnW = tools.map(([id, b]) => {
         const n = size(b);
         if (n > 0) dockNatural.set(id, n);
         return n || 36;
       });
-      optW = size(dockOptions);
+      optW = flyout ? 0 : size(dockOptions);
       if (btnW.length && tools.every(([id]) => dockNatural.has(id))) dockNatural.set(optKey, optW);
     }
     const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
-    const full = natural + (optW ? optW + DOCK_GAP : 0)
-      + paletteBar.querySelectorAll(".pxd-dock__sep").length * (1 + DOCK_GAP);
+    const sepCount = [...paletteBar.querySelectorAll(".pxd-dock__sep")]
+      .filter((s) => !(dockOptions.contains(s) && (flyout || dockOptions.style.display === "none")))
+      .length;
+    const full = natural + (optW ? optW + DOCK_GAP : 0) + sepCount * (1 + DOCK_GAP);
     const tight = tools.length > 0 && full > avail;
     const keepAt = tools.findIndex(([id]) => id === activeTool);
     const hidden = tight ? dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt }) : [];
@@ -816,20 +951,44 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     // Writes only from here.
     palette.classList.toggle("pxd-palette--tight", tight);
     for (const [id, b] of paletteButtons) b.classList.toggle("pxd-dock__btn--overflow", goneIds.has(id));
-    dockMore?.remove();
-    dockMore = null;
+    clearDockMore();
     if (!gone.length) return;
-    dockMore = iconButton(paletteBar, "pxd-palette__btn pxd-dock__btn pxd-dock__more", "more", "More tools", "More tools", () => {
+    dockMore = localIconButton(dockMoreOffs, paletteBar, "pxd-palette__btn pxd-dock__btn pxd-dock__more", "more", "More tools", "More tools", () => {
       if (dockMenu) { closeDockMenu(); return; }
       dockMenu = el("div", "pxd-dock__more-menu", paletteBar);
       dockMenu.setAttribute("role", "menu");
+      dockMenu.tabIndex = -1;
       for (const [id, b] of gone) {
-        const label = b.getAttribute("aria-label") || id;
-        const item = button(dockMenu, "pxd-dock__more-item", label, label, () => { closeDockMenu(); on.setTool?.(id, false); });
+        const meta = PALETTE_META.get(id);
+        const label = meta?.label || b.getAttribute("aria-label") || id;
+        const item = localButton(dockMenuOffs, dockMenu, "pxd-dock__more-item", "", label, () => { closeDockMenu(); on.setTool?.(id, false); });
+        item.setAttribute("aria-label", label);
         item.setAttribute("role", "menuitem");
         item.setAttribute("data-tool", id);
+        item.__pxdLock = () => { closeDockMenu(); on.setTool?.(id, true); };
+        if (meta?.icon) {
+          const ic = el("span", `bp3-icon bp3-icon-${meta.icon}`, item);
+          ic.setAttribute("aria-hidden", "true");
+        }
+        el("span", "pxd-dock__more-label", item, label);
+        if (meta?.key) el("kbd", "pxd-dock__more-key", item, meta.key);
       }
+      paletteBar.classList.add("pxd-dock__bar--more-open");
+      if (dockOptions.classList.contains("pxd-dock__options--flyout")) {
+        dockOptions.hidden = true;
+        dockOptions.setAttribute("aria-hidden", "true");
+      }
+      positionDockMenu(gone.length);
       dockMore.setAttribute("aria-expanded", "true");
+      try { dockMenu.focus?.({ preventScroll: true }); } catch { dockMenu.focus?.(); }
+      const onOut = (event) => {
+        if (!dockMenu) return;
+        if (dockMenu.contains(event.target) || dockMore?.contains?.(event.target)) return;
+        closeDockMenu();
+      };
+      addLocal(dockMenuOffs, doc, "pointerdown", onOut, true);
+      const winTarget = doc.defaultView || doc;
+      addLocal(dockMenuOffs, winTarget, "keydown", handleDockMenuEscape, true);
     });
     dockMore.setAttribute("aria-haspopup", "menu");
     dockMore.setAttribute("aria-expanded", "false");
@@ -869,10 +1028,20 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const applyDockOptions = () => {
     paintPending();
+    const flyout = root.classList.contains("pxd-root--docked") && root.classList.contains("pxd-root--dock-left");
+    dockOptions.classList.toggle("pxd-dock__options--flyout", flyout);
     const sets = optionSets.get(activeTool) || [];
     const show = sets.length > 0 && setting("dock-options") !== false;
     dockOptions.style.display = show ? "" : "none";
     for (const node of new Set([colorOpts, lookOpts, shapeOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
+    if (!show || !flyout) {
+      dockOptions.style.removeProperty?.("--pxd-opt-x");
+      dockOptions.style.removeProperty?.("--pxd-opt-y");
+      if (dockOptions.hidden) {
+        dockOptions.hidden = false;
+        dockOptions.removeAttribute("aria-hidden");
+      }
+    }
   };
 
   // Board bar visibility for the dock-only layout: near the top edge, or focus inside, or a popover/menu from it is open.
@@ -935,7 +1104,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     toolGroup.style.display = docked ? "none" : "";
     const dockSetting = setting("dock-position");
     const own = DOCK_POSITIONS.includes(boardDock) ? boardDock : null;
-    const side = own ?? (DOCK_POSITIONS.includes(dockSetting) ? dockSetting : "bottom");
+    const side = own ?? (DOCK_POSITIONS.includes(dockSetting) ? dockSetting : "left");
     for (const name of DOCK_POSITIONS) root.classList.toggle(`pxd-root--dock-${name}`, docked && name === side);
     const styleSetting = setting("dock-style");
     const shape = DOCK_STYLES.includes(styleSetting) ? styleSetting : "pill";
@@ -955,17 +1124,22 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     renameCrumb: () => beginCrumbRename(),
     isRenamingCrumb: () => Boolean(renaming),
     setTool(tool, locked) {
+      const isLocked = Boolean(locked);
       for (const [id, b] of toolButtons) {
         b.classList.toggle("pxd-tool--active", id === tool);
-        b.classList.toggle("pxd-tool--locked", id === tool && Boolean(locked));
+        b.classList.toggle("pxd-tool--locked", id === tool && isLocked);
+        if (id === tool && isLocked) b.setAttribute("data-tip-state", "locked");
+        else b.removeAttribute("data-tip-state");
       }
       activeTool = tool;
-      activeLocked = Boolean(locked);
+      activeLocked = isLocked;
       for (const [id, b] of paletteButtons) {
         b.classList.toggle("pxd-palette__btn--on", id === tool);
         b.classList.toggle("pxd-dock__btn--on", id === tool);
-        b.classList.toggle("pxd-tool--locked", id === tool && Boolean(locked));
-        b.classList.toggle("pxd-dock__btn--locked", id === tool && Boolean(locked));
+        b.classList.toggle("pxd-tool--locked", id === tool && isLocked);
+        b.classList.toggle("pxd-dock__btn--locked", id === tool && isLocked);
+        if (id === tool && isLocked) b.setAttribute("data-tip-state", "locked");
+        else b.removeAttribute("data-tip-state");
       }
       applyDockOptions();
       scheduleDock();
@@ -976,6 +1150,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     layoutDock,
     scheduleDock,
+    isMoreOpen: () => Boolean(dockMenu),
+    closeMore: () => closeDockMenu(),
+    closeMoreOnEscape: handleDockMenuEscape,
     setBoardDock(value) {
       const next = DOCK_POSITIONS.includes(value) ? value : null;
       if (next === boardDock) return;
@@ -1170,6 +1347,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const openEdgePop = (btn, fill) => {
     const wasOpen = btn.getAttribute("aria-expanded") === "true";
     closeCrumbPreview();
+    closeDockMenu();
     closeEdgePops();
     if (wasOpen) return;
     const pop = el("div", "pxd-ctx__pop", ctx);
@@ -1180,6 +1358,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const onDown = (event) => {
       if (pop.contains(event.target) || btn.contains(event.target)) return;
       closeCrumbPreview();
+      closeDockMenu();
       closeEdgePops();
     };
     const onKey = (event) => {
@@ -1187,6 +1366,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       event.preventDefault?.();
       event.stopPropagation?.();
       closeCrumbPreview();
+      closeDockMenu();
       closeEdgePops();
     };
     doc.addEventListener("pointerdown", onDown, true);
@@ -1199,6 +1379,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
 
   const buildCtx = (kind, model) => {
     closeCrumbPreview();
+    closeDockMenu();
     closeEdgePops();
     ctx.replaceChildren();
     on.chromeRebuilt?.();
@@ -1563,22 +1744,23 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (below + barH <= H - CTX_MARGIN) top = Math.max(top, below);
       else left = Math.max(left, propsRight + CTX_MARGIN);
     }
-    // The tool dock is never covered: above the card, or clear above the dock.
+    // The tool dock is never covered: above the card or dock when horizontal; stepped right via avoidObstacles when on the left.
     const dockEl = palette.style.display !== "none" ? palette : null;
+    const dockLeft = root.classList?.contains?.("pxd-root--dock-left");
     const db = dockEl ? (paletteBar.getBoundingClientRect?.() || null) : null;
-    if (db?.width && db?.height) {
+    if (db?.width && db?.height && !dockLeft) {
       const dock = { left: db.left - (rootRect.left || 0), top: db.top - (rootRect.top || 0), right: db.right - (rootRect.left || 0), bottom: db.bottom - (rootRect.top || 0) };
       const placed = avoidDock({ left, top, w: barW, h: barH }, { card: a.rect, dock, gap, topLimit, margin: CTX_MARGIN });
       top = placed.top;
     }
-    // The minimap and the zoom rail are obstacles too: the bar steps aside instead of landing on them.
+    // The minimap, zoom rail, tool bar and any open options flyout are obstacles too: the bar steps aside instead of landing on them.
     const asRoot = (node) => {
       if (!node || node.style?.display === "none") return null;
       const b = node.getBoundingClientRect?.();
       if (!b?.width || !b?.height) return null;
       return { left: b.left - (rootRect.left || 0), top: b.top - (rootRect.top || 0), right: b.right - (rootRect.left || 0), bottom: b.bottom - (rootRect.top || 0) };
     };
-    const blocks = [asRoot(minimap), asRoot(railEl), dockEl ? asRoot(paletteBar) : null].filter(Boolean);
+    const blocks = [asRoot(minimap), asRoot(railEl), dockEl ? asRoot(paletteBar) : null, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
     if (a.kind !== "edge" && blocks.length) {
       const placed = avoidObstacles({ left, top, w: barW, h: barH }, blocks, { topLimit, margin: CTX_MARGIN, bounds: { right: rightLimit, bottom: H } });
       left = placed.left;
@@ -1776,6 +1958,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     }
     closeCrumbPreview();
     setPreviewHoverBound(false);
+    closeDockMenu();
+    clearDockMore();
     closeEdgePops();
     toastTimer?.();
     mmFrame?.();

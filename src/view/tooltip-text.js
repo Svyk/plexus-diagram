@@ -70,7 +70,7 @@ export const TIP_TEXT = {
   "tool.board": e("Board", "Click to make a nested board you can open in place.", "W", LOCK),
   "tool.table": e("Table", "Click the board to make a Roam table. Cells edit in Roam.", "B", LOCK),
   "tool.connect": e("Connect", "Drag from one card to another to draw an arrow, which is saved as a Roam block. Over an image, hold ⌥ as you release to box a region as the end; ⌥-drag on a picture starts from a new region. Drag empty space to pan; Shift-drag to select.", "C", LOCK),
-  "dock.more": e("More tools", "The rest of the tools, when the board is too narrow to show them all."),
+  "dock.more": e("More tools", "The rest of the tools, when the board is too small to show them all."),
   "dock.look.block": e("Block look", "Show new cards, or the selected one, as a plain Roam block."),
   "dock.look.card": e("Card look", "Show new cards, or the selected one, with a title row."),
   "backtocontent": e("Back to content", "Fit the view back to your cards."),
@@ -300,6 +300,10 @@ export const TIP_TEXT = {
   "parse.highlight": e("Make highlight", "Ask Roam to highlight this text. Plexus does not write the highlight."),
 };
 
+const LOCKED_HINT = "Locked — stays active after each click. Press Esc or pick Select to unlock.";
+for (const [id, entry] of Object.entries(TIP_TEXT)) {
+  if (id.startsWith("tool.") && !id.includes(":")) TIP_TEXT[`${id}:locked`] = { ...entry, hint: LOCKED_HINT };
+}
 for (const c of PALETTE) TIP_TEXT[`swatch.${c}`] = e(cap(c), `Color the selection ${c}, or tone the board ${c}.`);
 for (const s of SHAPES) TIP_TEXT[`dock.shape.${s}`] = e(cap(s), `Draw ${s === "rounded" ? "rounded rectangles" : `${s}s`} with the Shape tool, or change the selected shape.`);
 for (const n of [16, 24, 32, 48]) {

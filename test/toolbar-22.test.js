@@ -45,7 +45,7 @@ const rulesOf = (css) => {
 test("TB-1: split is the default layout, hides the top-bar tools, and shows the dock", (t) => {
   const f = setup();
   t.after(f.restore);
-  for (const cls of ["pxd-root--layout-split", "pxd-root--docked", "pxd-root--dock-bottom", "pxd-root--dock-pill"]) assert.ok(has(f.root, cls), cls);
+  for (const cls of ["pxd-root--layout-split", "pxd-root--docked", "pxd-root--dock-left", "pxd-root--dock-pill"]) assert.ok(has(f.root, cls), cls);
   assert.ok(!has(f.root, "pxd-root--layout-classic") && !has(f.root, "pxd-root--layout-dock-only"));
   const tools = q(f.root, ".pxd-toolbar__tools");
   assert.ok(tools, "tool group keeps its class and stays in the DOM");
@@ -81,7 +81,7 @@ test("TB-1: every dock rule is gated on pxd-root--docked, so classic is untouche
 test("TB-1: settings carry the six new ids with the spec defaults", () => {
   const d = settingsDefaults();
   assert.equal(d["toolbar-layout"], "split");
-  assert.equal(d["dock-position"], "bottom");
+  assert.equal(d["dock-position"], "left");
   assert.equal(d["dock-style"], "pill");
   assert.equal(d["dock-labels"], false);
   assert.equal(d["chrome-density"], "comfortable");
@@ -89,7 +89,7 @@ test("TB-1: settings carry the six new ids with the spec defaults", () => {
   assert.equal(normalizeSetting("toolbar-layout", "dock-only"), "dock-only");
   assert.equal(normalizeSetting("toolbar-layout", "bogus"), "split");
   assert.equal(normalizeSetting("dock-position", "left"), "left");
-  assert.equal(normalizeSetting("dock-position", "right"), "bottom");
+  assert.equal(normalizeSetting("dock-position", "right"), "left");
   assert.equal(normalizeSetting("dock-style", "strip"), "strip");
   assert.equal(normalizeSetting("chrome-density", "compact"), "compact");
 });

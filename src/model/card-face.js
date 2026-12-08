@@ -90,6 +90,7 @@ export function avoidObstacles(bar, obstacles, { topLimit = 0, margin = 8, bound
     if (!hit) return cur;
     const options = [
       { ...cur, left: hit.left - margin - cur.w },
+      { ...cur, left: hit.right + margin },
       { ...cur, top: hit.top - margin - cur.h },
       { ...cur, top: hit.bottom + margin },
     ];
@@ -241,6 +242,31 @@ export function dockOverflow(widths, avail, { gap = 4, pad = 14, more = 32, keep
     hidden.unshift(shown.splice(at, 1)[0]);
   }
   return hidden;
+}
+
+// Where the left tool bar's options flyout opens: directly to the right of `bar`, vertically centred on the active
+// `button`, and clamped inside `bounds` (top/bottom) so nothing is clipped on short boards. Returns viewport coords
+// plus `relTop` relative to `bar.top` for bar-anchored CSS positioning.
+export function placeOptionsFlyout({ bar, button, flyout, bounds, gap = 8, margin = 8 } = {}) {
+  const bLeft = Number(bar?.left) || 0;
+  const bTop = Number(bar?.top) || 0;
+  const bRight = Number(bar?.right) || (bLeft + (Number(bar?.width) || 0));
+  const btnTop = Number(button?.top ?? bTop);
+  const btnH = Number(button?.height) || 0;
+  const fw = Math.max(0, Number(flyout?.w) || 0);
+  const fh = Math.max(0, Number(flyout?.h) || 0);
+  let left = Math.round(bRight + gap);
+  if (Number.isFinite(bounds?.right) && fw > 0) {
+    left = Math.min(left, Math.round(bounds.right - margin - fw));
+  }
+  if (Number.isFinite(bounds?.left)) {
+    left = Math.max(Math.round(bounds.left + margin), left);
+  }
+  const minTop = Number.isFinite(bounds?.top) ? bounds.top + margin : margin;
+  const maxTop = Number.isFinite(bounds?.bottom) ? Math.max(minTop, bounds.bottom - margin - fh) : Infinity;
+  const ideal = btnTop + btnH / 2 - fh / 2;
+  const top = Math.round(Math.max(minTop, Math.min(ideal, maxTop)));
+  return { left, top, relLeft: Math.round(left - bLeft), relTop: Math.round(top - bTop) };
 }
 
 // Quick Look and the card title: a display title, never the raw {{[[pdf]]: …}} macro or a ((ref)).

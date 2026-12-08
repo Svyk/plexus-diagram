@@ -673,3 +673,14 @@ body.roam-body.dark .pxd-root .pxd-present-hud,
 .pxd-root.pxd-root--presenting .pxd-ctx {
   display: none;
 }
+
+@keyframes pxd-dock-flyout-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}

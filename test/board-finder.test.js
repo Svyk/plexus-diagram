@@ -340,3 +340,34 @@ test("S3: linked cross-page board renders link glyph, opens target board, and sh
     assert.equal(p4Twisty.tagName, "SPAN", "capped parent has no noisy duplicate child");
   } finally { t.restore(); }
 });
+
+test("F-fix 1: flat search leaves ArrowLeft/ArrowRight to the search field even after ArrowDown", () => {
+  const t = makeHarness();
+  try {
+    t.finder.show({ node: t.anchor });
+    const root = t.finder.root();
+    const input = root.querySelector(".pxd-finder__search");
+    input.value = "swing";
+    t.stub.dispatch(input, "input", {});
+    assert.ok(t.finder.rows().every((r) => r.flat), "in flat search");
+    t.key("ArrowDown");
+    const active = t.finder.activeId();
+    assert.ok(active, "ArrowDown selects a flat search row");
+
+    const left = t.key("ArrowLeft");
+    const right = t.key("ArrowRight");
+    assert.equal(left.defaultPrevented, false, "ArrowLeft moves caret in flat search");
+    assert.equal(right.defaultPrevented, false, "ArrowRight moves caret in flat search");
+    assert.equal(left.propagationStopped, true, "Roam still does not see ArrowLeft");
+    assert.equal(right.propagationStopped, true, "Roam still does not see ArrowRight");
+    assert.equal(t.finder.activeId(), active, "selection unchanged by caret movement");
+
+    // Clearing the query returns to tree mode where ArrowLeft folds again.
+    input.value = "";
+    t.stub.dispatch(input, "input", {});
+    t.key("ArrowDown");
+    assert.equal(t.finder.activeId(), DAILY_ID);
+    const foldLeft = t.key("ArrowLeft");
+    assert.equal(foldLeft.defaultPrevented, true, "tree mode ArrowLeft still folds");
+  } finally { t.restore(); }
+});

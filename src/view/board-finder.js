@@ -108,6 +108,7 @@ export function createBoardFinder({
   let sortMode = "outline";
   let sortLoaded = false;
   let rows = [];
+  let flat = false;
   let rowEls = new Map();
   let folds = new Map(); // persisted per graph in localStorage; kept across close/reopen
   let foldsGraph = null;
@@ -314,6 +315,7 @@ export function createBoardFinder({
     const here = currentUid();
     const out = finderRows(t, { query, open: folds, current: here });
     rows = out.rows;
+    flat = Boolean(out.flat);
     listEl.replaceChildren();
     rowEls = new Map();
     if (activeId && !rows.some((r) => r.node.id === activeId)) activeId = null;
@@ -592,7 +594,7 @@ export function createBoardFinder({
       move(key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if ((key === "ArrowRight" || key === "ArrowLeft") && (navMode || !query) && activeId) {
+    if ((key === "ArrowRight" || key === "ArrowLeft") && !flat && (navMode || !query) && activeId) {
       event.preventDefault?.();
       const i = rowIndex();
       const row = rows[i];

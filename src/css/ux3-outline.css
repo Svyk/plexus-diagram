@@ -421,6 +421,11 @@
   padding-bottom: 48px;
 }
 
+/* When linked references follow the editor, drop the 48px bottom cushion so refs do not jump on entry. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs > .pxd-item__editor.pxd-page-edit {
+  padding-bottom: 0;
+}
+
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main {
   position: relative;
   display: flex;

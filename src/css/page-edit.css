@@ -39,6 +39,10 @@
   scrollbar-width: thin;
 }
 
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs {
+  overflow-y: auto;
+}
+
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit {
   position: relative !important;
   left: auto !important;
@@ -58,10 +62,27 @@
   color: inherit;
 }
 
+/* While the static ghost is still displayed during waitPageInput, take zero height so ghost+editor never stack. */
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit.pxd-page-edit--hydrating {
+  flex: 0 0 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  overflow: hidden !important;
+}
+
 /* R5 E2: keep linked references and the hydrating ghost in normal flow right below the page outline. */
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-refs,
 .pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__ghost {
   flex: 0 0 auto;
+}
+
+.pxd-root .pxd-item.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-refs.pxd-refs--open {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 /* An open overlay (autocomplete, date) must paint outside the card. The three

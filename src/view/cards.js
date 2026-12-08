@@ -996,6 +996,7 @@ export function createItemRenderer({
     if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
+    rec.body?.classList?.remove?.("pxd-item__body--has-refs");
   };
   const appendSourceChip = (body, node) => {
     body.append(node);
@@ -1474,7 +1475,12 @@ export function createItemRenderer({
       live.textContent = String(ref.string || "");
     }
     armEmbedShield(liveWrap, live);
-    rec.roots.push(liveWrap);
+    if (rec.keepRefs?.length) {
+      if (!rec.tailRoots) rec.tailRoots = [];
+      rec.tailRoots.push(liveWrap);
+    } else {
+      rec.roots.push(liveWrap);
+    }
     for (const type of ["pointerdown", "mousedown", "dblclick"]) on(row, type, stopEvent);
     on(row, "dragstart", (event) => {
       event.stopPropagation();
@@ -1667,6 +1673,19 @@ export function createItemRenderer({
     try { w.cancel?.(); } catch { /* already off */ }
     try { w.off?.(); } catch { /* already off */ }
   };
+  const unmountRootNodes = (nodes) => {
+    if (!nodes?.length) return;
+    for (const node of nodes) {
+      if (node.classList?.contains("pxd-item__editor--sticky")) {
+        try { host?.unmount?.(node); } catch { /* not mounted */ }
+        continue;
+      }
+      const live = node.querySelector?.(".pxd-rs__live");
+      if (!live && !node.classList?.contains("pxd-embed-live")) continue;
+      try { node.__pxdEmbedMo?.disconnect(); } catch { /* already gone */ }
+      try { host?.unmount?.(live || embedLive(node)); } catch { /* not a roam root */ }
+    }
+  };
   const unmountRoots = (rec) => {
     dropFreezeWait(rec);
     try { rec.regionNode?.pxdUnmount?.(); } catch { /* already revoked */ }
@@ -1702,18 +1721,14 @@ export function createItemRenderer({
     try { rec.imgFitOff?.(); } catch { /* already off */ }
     rec.imgFitOff = null;
     rec.pdfReader = null;
-    if (!rec.roots?.length) return;
-    for (const node of rec.roots) {
-      if (node.classList?.contains("pxd-item__editor--sticky")) {
-        try { host?.unmount?.(node); } catch { /* not mounted */ }
-        continue;
-      }
-      const live = node.querySelector?.(".pxd-rs__live");
-      if (!live && !node.classList?.contains("pxd-embed-live")) continue;
-      try { node.__pxdEmbedMo?.disconnect(); } catch { /* already gone */ }
-      try { host?.unmount?.(live || embedLive(node)); } catch { /* not a roam root */ }
+    if (rec.roots?.length) {
+      unmountRootNodes(rec.roots);
+      rec.roots = [];
     }
-    rec.roots = [];
+    if (!rec.keepRefs?.length && rec.tailRoots?.length) {
+      unmountRootNodes(rec.tailRoots);
+      rec.tailRoots = null;
+    }
   };
 
   // PL-1: a row whose block is a {{[[diagram]]}} board (or an embed of one) cannot render through renderString.
@@ -7928,6 +7943,7 @@ export function createItemRenderer({
     if (keepRefOff) rec.refOff = keepRefOff;
     rec.ghost?.remove();
     rec.ghost = null;
+    rec.body?.querySelector?.(".pxd-page-edit--hydrating")?.classList?.remove?.("pxd-page-edit--hydrating");
   };
   const releaseEditLock = (rec) => {
     if (!rec?.el) return;
@@ -8320,8 +8336,14 @@ export function createItemRenderer({
     // R5 E2: on page cards, keep the linked-references block live in place below the editor so it never vanishes on entry.
     const tail = pageEdit ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-refs")) : [];
     rec.keepRefs = tail.length ? tail : null;
+    if (tail.length) rec.body?.classList?.add?.("pxd-item__body--has-refs");
+    else rec.body?.classList?.remove?.("pxd-item__body--has-refs");
     rec.headRoots = head.filter((node) => (rec.roots || []).includes(node));
     if (rec.headRoots.length) rec.roots = rec.roots.filter((node) => !rec.headRoots.includes(node));
+    rec.tailRoots = tail.length
+      ? (rec.roots || []).filter((node) => tail.some((t) => t === node || t.contains?.(node)))
+      : [];
+    if (rec.tailRoots.length) rec.roots = rec.roots.filter((node) => !rec.tailRoots.includes(node));
     for (const node of [...(rec.body.children || [])]) if (!head.includes(node) && !tail.includes(node)) ghost.append(node);
     const tailAnchor = tail[0] || null;
     if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(ghost, tailAnchor);
@@ -8334,7 +8356,7 @@ export function createItemRenderer({
     rec.ghost = ghost;
     rec.contentKey = null;
     mounted.delete(uid);
-    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit" : "pxd-item__editor");
+    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit pxd-page-edit--hydrating" : "pxd-item__editor");
     if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(editor, tailAnchor);
     else rec.body.append(editor);
     if (taskPad) editor.style.setProperty("--pxd-task-pad", `${taskPad}px`);
@@ -8480,8 +8502,7 @@ export function createItemRenderer({
         if (editing !== currentEdit) return;
         currentEdit.fadeCancel = null;
         rec.el.classList.remove("pxd-item--xfade");
-        rec.keepRefs = null;
-    dropStaticLayer(rec);
+        dropStaticLayer(rec);
       }, EDIT_FADE_MS);
     }
     let input = null;
@@ -8854,7 +8875,10 @@ export function createItemRenderer({
     editor.__pxdInputOff?.();
     markEditingBody(false);
     rec.keepRefs = null;
+    rec.body?.classList?.remove?.("pxd-item__body--has-refs");
     dropStaticLayer(rec);
+    unmountRootNodes(rec.tailRoots);
+    rec.tailRoots = null;
     for (const node of rec.headRoots || []) {
       try { host?.unmount?.(node); } catch { /* not a roam root */ }
     }
@@ -9262,6 +9286,10 @@ export function createItemRenderer({
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();
       e.editor.__pxdInputOff?.();
+      e.rec.keepRefs = null;
+      e.rec.body?.classList?.remove?.("pxd-item__body--has-refs");
+      unmountRootNodes(e.rec.tailRoots);
+      e.rec.tailRoots = null;
       e.rec.ghost?.remove();
       e.rec.ghost = null;
       try { host?.unmount?.(e.editor); } catch { /* not mounted */ }
@@ -9272,6 +9300,7 @@ export function createItemRenderer({
     for (const snap of [...snapshots]) dropSnapshot(snap);
     for (const uid of [...shells.keys()]) {
       const rec = shells.get(uid);
+      rec.keepRefs = null;
       dropPeekListeners(rec);
       try { rec.focusOff?.(); } catch { /* already off */ }
       try { rec.pageCaretOff?.(); } catch { /* already off */ }

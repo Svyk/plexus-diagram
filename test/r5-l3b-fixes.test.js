@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createHost } from "../src/host/roam.js";
@@ -7,6 +8,7 @@ import { MIN_CANVAS_WIDTH, PANEL_GAP, RAIL_SPACE } from "../src/model/panel-nav.
 import { readPaneKey } from "../src/model/pdf.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { mountBoardView } from "../src/view/board-view.js";
+import { createChrome } from "../src/view/chrome.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 
@@ -260,4 +262,60 @@ test("L3B-2: first PDF highlight updates reader without reopen, updates PDF card
   dlg.close();
   assert.equal(cardHlBtn.getAttribute("aria-expanded"), "false", "closing picker clears aria-expanded");
 });
+
+test("L3B-3: context toolbar hover strip clears top and bottom ports on regular, table, and page cards (above and below)", (t) => {
+  const extCss = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8");
+  const pageCss = readFileSync(new URL("../src/css/page-card.css", import.meta.url), "utf8");
+  const ctxCss = readFileSync(new URL("../src/css/ctx-toolbar.css", import.meta.url), "utf8");
+
+  const PORT_R = 6; // 12px port centred at top offset (margin-top: -6px)
+  const stdBottomOffset = Number(/\.pxd-port--bottom\s*\{[^}]*top:\s*calc\(100%\s*\+\s*(\d+(?:\.\d+)?)px/.exec(extCss)?.[1]);
+  const pageBottomOffset = Number(/\.pxd-item--page\s+\.pxd-port\.pxd-port--bottom\s*\{[^}]*top:\s*calc\(100%\s*\+\s*(\d+(?:\.\d+)?)px/.exec(pageCss)?.[1]);
+  assert.ok(Number.isFinite(stdBottomOffset) && stdBottomOffset >= 10, `std bottom port offset ${stdBottomOffset}`);
+  assert.ok(Number.isFinite(pageBottomOffset) && pageBottomOffset >= 12, `page bottom port offset ${pageBottomOffset}`);
+
+  const baseBridgeH = Number(/\.pxd-root \.pxd-ctx::before,\s*\.pxd-root \.pxd-ctx::after\s*\{[^}]*height:\s*(\d+(?:\.\d+)?)px/.exec(ctxCss)?.[1]);
+  const belowOverrideMatch = /\.pxd-root \.pxd-ctx\.pxd-ctx--below::before\s*\{[^}]*height:\s*(\d+(?:\.\d+)?)px/.exec(ctxCss);
+  const belowBridgeH = belowOverrideMatch ? Number(belowOverrideMatch[1]) : baseBridgeH;
+  assert.ok(belowBridgeH > 0, "hover bridge above below-toolbar remains reachable (> 0px)");
+
+  const stub = createDomStub({ width: 1200, height: 900 });
+  const restore = stub.install();
+  t.after(restore);
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  root._rect = { left: 0, top: 0, right: 1200, bottom: 900, width: 1200, height: 900, x: 0, y: 0 };
+  stub.document.body.append(root);
+  const chrome = createChrome({ doc: stub.document, root, version: "3.55.0", settings: {}, timers: { later: () => () => {}, frame: () => () => {} }, on: {} });
+  const ctx = q(root, ".pxd-ctx");
+  ctx._rect = { left: 0, top: 0, right: 320, bottom: 36, width: 320, height: 36, x: 0, y: 0 };
+
+  const cards = [
+    { label: "regular", kind: "note", bottomPortBottom: stdBottomOffset + PORT_R },
+    { label: "table", kind: "table", bottomPortBottom: stdBottomOffset + PORT_R },
+    { label: "page", kind: "page", bottomPortBottom: pageBottomOffset + PORT_R },
+  ];
+
+  for (const spec of cards) {
+    // Above card: ::after bridge must stop above top port (card.y - 6)
+    const mid = { x: 400, y: 300, w: 240, h: 160 };
+    chrome.ctx.show("card", { kind: spec.kind }, () => ({ kind: "items", rect: mid }));
+    const aboveTop = Number.parseFloat(ctx.style.top);
+    assert.equal(ctx.classList.contains("pxd-ctx--below"), false, `${spec.label} bar placed above`);
+    assert.ok(aboveTop + 36 + baseBridgeH <= mid.y - PORT_R, `${spec.label} above bridge clears top port`);
+
+    // Below card (near top edge): ::before bridge must stop strictly below the bottom port
+    const high = { x: 400, y: 20, w: 240, h: 120 };
+    chrome.ctx.show("card", { kind: spec.kind }, () => ({ kind: "items", rect: high }));
+    const belowTop = Number.parseFloat(ctx.style.top);
+    assert.equal(ctx.classList.contains("pxd-ctx--below"), true, `${spec.label} bar placed below`);
+    const bridgeTop = belowTop - belowBridgeH;
+    const portBottom = high.y + high.h + spec.bottomPortBottom;
+    assert.ok(
+      bridgeTop > portBottom,
+      `${spec.label} below-bar ::before top (${bridgeTop}) must clear bottom port bottom (${portBottom})`,
+    );
+  }
+});
+
 

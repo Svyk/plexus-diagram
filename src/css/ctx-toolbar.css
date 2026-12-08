@@ -58,6 +58,12 @@
   bottom: 100%;
 }
 
+/* L3B: bottom ports sit 11px (regular/table) or 13px (page) past the card bottom (+6px radius = 17/19px).
+   Cap the ::before hover bridge on a below-card toolbar so it never covers the bottom port while staying reachable. */
+.pxd-root .pxd-ctx.pxd-ctx--below::before {
+  height: 4px;
+}
+
 .pxd-root .pxd-ctx::after {
   top: 100%;
 }

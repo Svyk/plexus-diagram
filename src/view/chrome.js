@@ -1170,7 +1170,6 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const openEdgePop = (btn, fill) => {
     const wasOpen = btn.getAttribute("aria-expanded") === "true";
     closeCrumbPreview();
-    setPreviewHoverBound(false);
     closeEdgePops();
     if (wasOpen) return;
     const pop = el("div", "pxd-ctx__pop", ctx);
@@ -1181,16 +1180,14 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const onDown = (event) => {
       if (pop.contains(event.target) || btn.contains(event.target)) return;
       closeCrumbPreview();
-    setPreviewHoverBound(false);
-    closeEdgePops();
+      closeEdgePops();
     };
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault?.();
       event.stopPropagation?.();
       closeCrumbPreview();
-    setPreviewHoverBound(false);
-    closeEdgePops();
+      closeEdgePops();
     };
     doc.addEventListener("pointerdown", onDown, true);
     doc.addEventListener("keydown", onKey, true);
@@ -1202,7 +1199,6 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
 
   const buildCtx = (kind, model) => {
     closeCrumbPreview();
-    setPreviewHoverBound(false);
     closeEdgePops();
     ctx.replaceChildren();
     on.chromeRebuilt?.();

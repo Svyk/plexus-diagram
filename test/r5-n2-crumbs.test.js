@@ -263,3 +263,46 @@ test("N2 chrome: ancestor hover preview shows warm board info without any Roam r
   assert.match(css, /\.pxd-crumb__dot/);
   assert.match(css, /\.pxd-crumb-preview/);
 });
+
+test("N-fix 1: ancestor crumb hover preview keeps working after selecting a card or opening/closing an edge popover", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const root = stub.document.createElement("div");
+    root.className = "pxd-root";
+    stub.document.body.append(root);
+    const laterQ = [];
+    const chrome = createChrome({
+      doc: stub.document,
+      root,
+      settings: {},
+      timers: { later: (fn) => { laterQ.push(fn); return () => {}; }, frame: () => () => {} },
+      crumbs: [{ uid: "anc1", title: "Operations", color: "teal" }, { uid: "cur1", title: "IEH Samples" }],
+      hostPage: { uid: "pg1", title: "My Life", daily: false, shortDate: "" },
+      on: {
+        crumb: () => {},
+        previewBoard: (uid) => (uid === "anc1" ? { title: "Operations", cards: 14, boards: 3, mini: null } : null),
+      },
+    });
+    const ancBtn = root.querySelector("[data-board=anc1]");
+    const anchor = () => ({ rect: { x: 100, y: 100, w: 120, h: 80 }, kind: "card" });
+
+    // Selecting a card builds the context bar; ancestor crumb hover must stay bound.
+    chrome.ctx.show("card", { kind: "note" }, anchor);
+    stub.dispatch(ancBtn, "pointerover", {});
+    while (laterQ.length) laterQ.shift()();
+    assert.ok(root.querySelector(".pxd-crumb-preview"), "preview opens after selecting a card");
+    stub.dispatch(ancBtn, "pointerout", {});
+
+    // Selecting an edge and toggling an edge popover must also keep hover preview bound.
+    chrome.ctx.show("edge", { style: "solid", shape: "curve", dir: "forward" }, () => ({ rect: { x: 100, y: 100, w: 80, h: 20 }, kind: "edge" }));
+    const popBtn = root.querySelector(".pxd-ctx__pop-btn");
+    assert.ok(popBtn, "edge context bar has a popover button");
+    stub.dispatch(popBtn, "click", {});
+    stub.dispatch(stub.document, "keydown", { key: "Escape" });
+    stub.dispatch(ancBtn, "pointerover", {});
+    while (laterQ.length) laterQ.shift()();
+    assert.ok(root.querySelector(".pxd-crumb-preview"), "preview opens after edge popover closes");
+    chrome.dispose();
+  } finally { restore(); }
+});

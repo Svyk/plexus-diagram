@@ -45,6 +45,7 @@ export function createCardSweep({
   let offFirstInput = null;
   let sweep = null; // { started, next, due, i, scannedAt, activeJob }
   let pendingStart = false;
+  let firstEarliest = 0;
   let sliceDeadline = null;
   let sliceBlocks = 0;
 
@@ -79,10 +80,11 @@ export function createCardSweep({
     clearFirstListeners();
     clearFirstTimer();
     if (stopped) return;
+    const wait = Math.max(inputQuietMs, firstEarliest - now());
     firstTimer = setTimer(() => {
       firstTimer = null;
       if (!stopped && active()) start();
-    }, inputQuietMs);
+    }, wait);
   };
 
   const scheduleDefer = () => {
@@ -276,6 +278,7 @@ export function createCardSweep({
     if (stopped) return;
     clearFirstListeners();
     clearFirstTimer();
+    firstEarliest = now() + firstQuietMs;
     let fired = false;
     const triggerInput = () => {
       if (fired) return;

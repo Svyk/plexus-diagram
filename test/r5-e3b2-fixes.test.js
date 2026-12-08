@@ -2,10 +2,16 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { createBgBudget, resetSharedBgBudget } from "../src/bg-budget.js";
+import { BG_QUIET_MS, createBgBudget, resetSharedBgBudget } from "../src/bg-budget.js";
+import { installPlexusDiagram } from "../src/feature.js";
+import { createLifecycle } from "../src/lifecycle.js";
 import { buildBoard } from "../src/model/board.js";
 import { createCardCache } from "../src/model/card-cache.js";
-import { createCardSweep } from "../src/model/card-sweep.js";
+import {
+  CARD_SWEEP_FIRST_QUIET_MS,
+  CARD_SWEEP_INPUT_QUIET_MS,
+  createCardSweep,
+} from "../src/model/card-sweep.js";
 import { parseBoardTitle } from "../src/model/schema.js";
 import { noteSpeedFlags } from "../src/settings.js";
 import {
@@ -553,5 +559,320 @@ test("E3B2-5b: openSlicesPending() ignores queuedOverview() when canvasPrebuild 
     assert.equal(m.view.openSlicesPending(), false, "openSlicesPending must be false when canvasPrebuild is off at overview zoom");
   } finally {
     m.done();
+  }
+});
+
+test("E3B2-6: first card-sweep uses later of (first input + 1.2s) and (install + 8s) (owned clock)", () => {
+  const makeClock = () => {
+    let t = 10000;
+    const idleQ = [];
+    const timers = [];
+    const listeners = new Map();
+    const win = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+      dispatchEvent(ev) { for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev); return true; },
+    };
+    let tid = 1;
+    const setTimer = (fn, ms) => { const id = tid++; timers.push({ id, at: t + Math.max(0, ms), fn, cleared: false }); return id; };
+    const clearTimer = (id) => { const e = timers.find((x) => x.id === id); if (e) e.cleared = true; };
+    const ric = (fn) => { idleQ.push(fn); return idleQ.length; };
+    const cic = () => {};
+    const budget = createBgBudget({ win, now: () => t, ric, cic, setTimer, clearTimer, enabled: () => true, gestureQuiet: () => true });
+    const stepTime = (ms) => {
+      const target = t + ms;
+      while (true) {
+        const next = timers.filter((e) => !e.cleared && e.at <= target).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        t = Math.max(t, next.at);
+        next.cleared = true;
+        next.fn();
+      }
+      t = target;
+    };
+    const runIdle = () => {
+      const list = idleQ.splice(0);
+      for (const fn of list) fn({ didTimeout: false, timeRemaining: () => 50 });
+    };
+    return { win, budget, now: () => t, setTimer, clearTimer, stepTime, runIdle };
+  };
+
+  // Case A: early input at ~1s must NOT cut the 8s first-quiet floor down to 1.2s
+  const c1 = makeClock();
+  let reads1 = 0;
+  const s1 = createCardSweep({
+    budget: c1.budget,
+    now: c1.now,
+    setTimer: c1.setTimer,
+    clearTimer: c1.clearTimer,
+    active: () => true,
+    isBlocked: () => false,
+    boardUids: () => ["b1"],
+    readStamps: () => { reads1 += 1; return new Map([["b1", 1]]); },
+    shownBoards: () => new Map(),
+    cardListJob: (uid) => ({ step: () => ({ done: true, read: 1 }), result: () => ({ uid, title: "B1", cards: [] }) }),
+  });
+  s1.armFirst();
+  c1.stepTime(1000);
+  c1.win.dispatchEvent({ type: "pointerdown", buttons: 0 });
+  // Advance past 1000 + 1200 + BG_QUIET_MS (to ~3000ms after install): MUST still be 0
+  c1.stepTime(CARD_SWEEP_INPUT_QUIET_MS + BG_QUIET_MS + 500);
+  c1.runIdle();
+  assert.equal(reads1, 0, "early input at 1s must not cut 8s first-quiet floor");
+  // Still 0 just before 8s
+  c1.stepTime(CARD_SWEEP_FIRST_QUIET_MS - 1000 - (CARD_SWEEP_INPUT_QUIET_MS + BG_QUIET_MS + 500) - 100);
+  c1.runIdle();
+  assert.equal(reads1, 0, "still waiting just before install + 8s");
+  // Starts once install + 8s elapses
+  c1.stepTime(200);
+  c1.runIdle();
+  assert.equal(reads1, 1, "starts once install + 8s floor elapses");
+  s1.dispose();
+
+  // Case B: late input at 7.5s delays past install + 8s until input + 1.2s (= 8.7s)
+  const c2 = makeClock();
+  let reads2 = 0;
+  const s2 = createCardSweep({
+    budget: c2.budget,
+    now: c2.now,
+    setTimer: c2.setTimer,
+    clearTimer: c2.clearTimer,
+    active: () => true,
+    isBlocked: () => false,
+    boardUids: () => ["b1"],
+    readStamps: () => { reads2 += 1; return new Map([["b1", 1]]); },
+    shownBoards: () => new Map(),
+    cardListJob: (uid) => ({ step: () => ({ done: true, read: 1 }), result: () => ({ uid, title: "B1", cards: [] }) }),
+  });
+  s2.armFirst();
+  c2.stepTime(CARD_SWEEP_FIRST_QUIET_MS - 500); // 7500ms
+  c2.win.dispatchEvent({ type: "pointerdown", buttons: 0 });
+  c2.stepTime(600); // 8100ms (> 8000ms, but only 600ms after input < 1200ms)
+  c2.runIdle();
+  assert.equal(reads2, 0, "late input at 7.5s extends wait past 8s until input + 1.2s");
+  c2.stepTime(CARD_SWEEP_INPUT_QUIET_MS - 600 + BG_QUIET_MS + 100); // past 8700ms + bg quiet
+  c2.runIdle();
+  assert.equal(reads2, 1, "starts after late input + 1.2s");
+  s2.dispose();
+});
+
+test("E3B2-7: restoring a board to native removes .pxd-native-hidden and schedules a relChips rescan of that row", async () => {
+  const saved = {};
+  const globals = ["document", "window", "location", "MutationObserver", "IntersectionObserver", "requestIdleCallback", "cancelIdleCallback"];
+  for (const key of globals) saved[key] = Object.getOwnPropertyDescriptor(globalThis, key);
+  const define = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+
+  const makeEl = (tag = "div") => {
+    const cls = new Set();
+    const attrs = new Map();
+    const el = {
+      tag,
+      nodeType: 1,
+      children: [],
+      parentElement: null,
+      style: { display: "" },
+      dataset: {},
+      id: "",
+      textContent: "",
+      closestMap: {},
+      classList: {
+        add: (...n) => n.forEach((x) => cls.add(x)),
+        remove: (...n) => n.forEach((x) => cls.delete(x)),
+        contains: (x) => cls.has(x),
+        toggle: (x, f) => { const on = f ?? !cls.has(x); if (on) cls.add(x); else cls.delete(x); return on; },
+      },
+      get className() { return [...cls].join(" "); },
+      set className(v) { cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+      get isConnected() { let cur = this; while (cur.parentElement) cur = cur.parentElement; return cur === doc.root; },
+      addEventListener() {},
+      removeEventListener() {},
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === "class") this.className = v; },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : k === "class" ? this.className : null; },
+      append(c) { c.remove?.(); c.parentElement = this; this.children.push(c); },
+      appendChild(c) { this.append(c); return c; },
+      insertBefore(c, ref) {
+        c.remove?.();
+        c.parentElement = this;
+        const i = ref ? this.children.indexOf(ref) : -1;
+        if (i >= 0) this.children.splice(i, 0, c);
+        else this.children.push(c);
+        return c;
+      },
+      after(n) { n.remove?.(); const p = this.parentElement; p.children.splice(p.children.indexOf(this) + 1, 0, n); n.parentElement = p; },
+      remove() { const p = this.parentElement; if (!p) return; const i = p.children.indexOf(this); if (i >= 0) p.children.splice(i, 1); this.parentElement = null; },
+      matches(s) {
+        if (s === '[id^="block-input-"]') return this.id.startsWith("block-input-");
+        if (s.includes(",")) return s.split(",").some((part) => this.matches(part.trim()));
+        if (s.startsWith(".") && !s.includes(" ")) return cls.has(s.slice(1));
+        return false;
+      },
+      closest(s) {
+        if (this.closestMap[s]) return this.closestMap[s];
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (cur.matches?.(s)) return cur;
+        }
+        return null;
+      },
+      contains(n) { for (let c = n; c; c = c.parentElement) if (c === this) return true; return false; },
+      querySelectorAll(s) {
+        const out = [];
+        for (const c of this.children) {
+          if (c.nodeType !== 1) continue;
+          if (c.matches?.(s)) out.push(c);
+          out.push(...c.querySelectorAll(s));
+        }
+        return out;
+      },
+      querySelector(s) { return this.querySelectorAll(s)[0] ?? null; },
+    };
+    return el;
+  };
+  const doc = {
+    root: null, head: null, body: null, app: null,
+    addEventListener() {}, removeEventListener() {},
+    createElement: (t) => makeEl(t),
+    createElementNS: (_ns, t) => makeEl(t),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t ?? ""), remove() {} }),
+    getElementById: () => null,
+    querySelector: (s) => doc.root.querySelector(s),
+    querySelectorAll: (s) => doc.root.querySelectorAll(s),
+  };
+  doc.root = makeEl("html");
+  doc.head = makeEl("head");
+  doc.body = makeEl("body");
+  doc.app = makeEl("div");
+  doc.app.classList.add("roam-app");
+  doc.root.append(doc.head);
+  doc.root.append(doc.body);
+  doc.body.append(doc.app);
+
+  const idleQ = [];
+  let idleId = 0;
+  const ric = (fn) => { idleId += 1; idleQ.push({ id: idleId, fn }); return idleId; };
+  const cic = (id) => { const i = idleQ.findIndex((e) => e.id === id); if (i >= 0) idleQ.splice(i, 1); };
+  const win = { document: doc, requestIdleCallback: ric, cancelIdleCallback: cic, addEventListener() {}, removeEventListener() {} };
+  define("document", doc);
+  define("window", win);
+  define("location", { hash: "#/app/Svy" });
+  define("MutationObserver", class { observe() {} disconnect() {} });
+  define("IntersectionObserver", undefined);
+  define("requestIdleCallback", ric);
+  define("cancelIdleCallback", cic);
+
+  // A board container whose native .rm-diagram holds a block row that is a connection endpoint.
+  const boardRow = doc.createElement("div");
+  boardRow.className = "roam-block-container";
+  boardRow.setAttribute("data-block-uid", "bdNat0001");
+  const boardInput = doc.createElement("div");
+  boardInput.id = "block-input-w-body-outline-bdNat0001";
+  const native = doc.createElement("div");
+  native.className = "rm-diagram";
+  const innerRow = doc.createElement("div");
+  innerRow.className = "roam-block-container";
+  innerRow.setAttribute("data-block-uid", "endNat001");
+  const innerMain = doc.createElement("div");
+  innerMain.className = "rm-block-main";
+  const innerInput = doc.createElement("div");
+  innerInput.className = "roam-block";
+  innerInput.id = "block-input-w-body-outline-endNat001";
+  innerMain.append(innerInput);
+  innerRow.append(innerMain);
+  native.append(innerRow);
+  boardInput.append(native);
+  boardRow.append(boardInput);
+  doc.app.append(boardRow);
+
+  const listeners = new Map();
+  const liveBoard = {
+    uid: "bdNat0001",
+    title: "Native Board",
+    enhanced: true,
+    items: new Map(),
+    order: [],
+    edges: new Map([["edgeNat01", { uid: "edgeNat01", string: "((endNat001)) → rel → ((endNat002))" }]]),
+  };
+  const acquireSession = () => ({
+    uid: "bdNat0001",
+    board: liveBoard,
+    on(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, new Set());
+      listeners.get(ev).add(fn);
+      return () => listeners.get(ev)?.delete(fn);
+    },
+    release() {},
+  });
+  const host = {
+    api: { data: { pull: (p) => (p === "[:block/props]" ? { ":block/props": { ":plexus": { ":v": 2 } } } : null) } },
+    stats: { writes: 0, watches: 0, renders: 0, reads: 0 },
+    pageUid: () => null,
+    blockString: () => "",
+    listConnectionRefs: () => [["edgeNat01", "othBd0001", "((endNat001)) → rel → ((endNat002))", "Other"]],
+    q: () => [],
+    generateUid: () => "newBd0001",
+    createBlock: async (a) => a.uid,
+    openBlock: async () => {},
+    setOpen: async () => {},
+    viewports: { get: () => null },
+    pullBoard: () => null,
+  };
+  const registry = () => ({ addCommand: async () => {}, removeCommand: async () => {} });
+  const extensionAPI = {
+    settings: {
+      get: (id) => {
+        if (id === "fullscreen-on-zoom" || id === "auto-enhance") return false;
+        if (id === "speed-flags") return "lateChips=0,bgBudget=0";
+        return null;
+      },
+    },
+    ui: { commandPalette: registry(), slashCommand: registry(), blockContextMenu: registry() },
+    platform: { isMobile: () => false },
+  };
+  const map = new Map();
+  const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)) };
+  storage.setItem("plexus-diagram:collapsed:Svy:bdNat0001", "1");
+  const lifecycle = createLifecycle();
+  noteSpeedFlags({ lateChips: false, bgBudget: false });
+
+  try {
+    await installPlexusDiagram({
+      extensionAPI,
+      lifecycle,
+      version: "x",
+      mountView: (args) => {
+        const root = doc.createElement("div");
+        root.className = "pxd-root";
+        args.mountEl.append(root);
+        return { root, viewport: () => ({ x: 0, y: 0, zoom: 1 }), snapshotSource: () => null, dispose() { root.remove(); } };
+      },
+      host,
+      acquireSession,
+      storage,
+      cardSweep: { firstQuietMs: 60000 },
+    });
+
+    assert.equal(native.classList.contains("pxd-native-hidden"), true, "native hidden while board mounted");
+    assert.equal(native.querySelector(".pxd-relchip"), null, "endpoint chip skipped while inside .pxd-native-hidden");
+
+    // Restore board to native: session marks board unenhanced -> unmount removes .pxd-native-hidden
+    liveBoard.enhanced = false;
+    for (const fn of [...(listeners.get("change") || [])]) fn({ structural: true });
+
+    assert.equal(native.classList.contains("pxd-native-hidden"), false, "native unhidden after restore");
+    // Drain any scheduled idle callbacks / microtasks
+    await Promise.resolve();
+    while (idleQ.length) {
+      const next = idleQ.shift();
+      next.fn({ didTimeout: false, timeRemaining: () => 50 });
+    }
+    assert.ok(native.querySelector(".pxd-relchip"), "relChips rescan attached endpoint chip after restoring native");
+  } finally {
+    await lifecycle.dispose().catch(() => {});
+    for (const key of globals) {
+      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
+      else delete globalThis[key];
+    }
   }
 });

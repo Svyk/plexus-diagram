@@ -3344,6 +3344,12 @@ export async function installPlexusDiagram({
     rec.mountEl.remove();
     setClassToken(rec.native, NATIVE_HIDDEN_CLASS, false);
     if (rec.titlePanel) rec.titlePanel.style.display = rec.titleDisplay;
+    if (!stopped && active() && rec.native?.isConnected !== false) {
+      const target = rec.native.closest?.(".roam-block-container") || rec.native;
+      sharedBgBudget().idle(() => {
+        if (!stopped && active() && target?.isConnected !== false) relChips.scan(target);
+      }, { timeout: 1500, label: "chips" });
+    }
   }
 
   const uidByNative = new WeakMap();

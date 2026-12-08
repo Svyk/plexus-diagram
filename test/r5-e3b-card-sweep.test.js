@@ -446,7 +446,7 @@ test("E3-B: first sweep waits for first user input or quiet period, never runs a
   assert.equal(reads1, 1, "starts once quiet period elapses");
   s1.dispose();
 
-  // Path B: user input arrives early -> waits CARD_SWEEP_INPUT_QUIET_MS after input
+  // Path B: user input arrives before quiet window ends -> waits the later of (input + inputQuietMs) and (install + firstQuietMs)
   const h2 = clockHarness();
   let reads2 = 0;
   const s2 = createCardSweep({
@@ -468,14 +468,14 @@ test("E3-B: first sweep waits for first user input or quiet period, never runs a
     onFinish: () => {},
   });
   s2.armFirst();
-  h2.stepTime(1000);
+  h2.stepTime(CARD_SWEEP_FIRST_QUIET_MS - 400);
   h2.input("pointerdown");
   h2.stepTime(CARD_SWEEP_INPUT_QUIET_MS - 100);
   h2.runIdle();
   assert.equal(reads2, 0, "does not start before post-input quiet period");
   h2.stepTime(200 + BG_QUIET_MS);
   h2.runIdle();
-  assert.equal(reads2, 1, "starts after first user input + quiet period");
+  assert.equal(reads2, 1, "starts after later of (first input + quiet) and (install + firstQuietMs)");
   s2.dispose();
 });
 

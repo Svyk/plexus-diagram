@@ -815,7 +815,7 @@ export function setHighlightCount(btn, count) {
   return text;
 }
 
-export function openHighlightDialog(doc, { rows, origin, onPlace, onClose } = {}) {
+export function openHighlightDialog(doc, { rows, origin, avoid, onPlace, onClose } = {}) {
   let rowsState = (Array.isArray(rows) ? rows : []).map((row) => ({ ...row, selected: false }));
   const at = origin && typeof origin === "object" ? origin : { x: 0, y: 0 };
   const root = doc.createElement("div");
@@ -975,7 +975,8 @@ export function openHighlightDialog(doc, { rows, origin, onPlace, onClose } = {}
     }
   };
   const place = (mode) => {
-    const result = placeHighlights(rowsState, { mode, origin: at });
+    const obstacles = typeof avoid === "function" ? avoid() : avoid;
+    const result = placeHighlights(rowsState, { mode, origin: at, avoid: obstacles });
     if (!result.items.length) return;
     onPlace?.(result.items, { omitted: result.omitted || 0 });
     close();
@@ -12644,6 +12645,17 @@ function buildBoardView(onFail, {
     const node = openHighlightDialog(doc, {
       rows,
       origin,
+      avoid: () => {
+        const b = board();
+        const r = rects();
+        const out = [];
+        for (const it of b?.items.values() || []) {
+          if (it.type === "section") continue;
+          const ir = r.get(it.uid);
+          if (ir) out.push(ir);
+        }
+        return out;
+      },
       onPlace: (items, { omitted = 0 } = {}) => {
         if (!items?.length) return;
         if (omitted > 0) toast(`Placed ${items.length}. ${omitted} left: run Add highlights again.`);

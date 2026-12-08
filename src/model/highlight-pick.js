@@ -1,6 +1,7 @@
 // PDF-3 picker. Group highlight rows, place at most 45, expand a date's children. No writes.
 
 import { highlightNote } from "./highlight.js";
+import { clearRight } from "./linked-cards.js";
 import { plainKeys } from "./schema.js";
 
 const NAMES = new Set(["red", "orange", "yellow", "green", "blue", "purple", "pink"]);
@@ -133,7 +134,7 @@ function slot(index, mode) {
   return { col: index % COLS, row: Math.floor(index / COLS) };
 }
 
-export function placeHighlights(rows, { mode, origin, cap } = {}) {
+export function placeHighlights(rows, { mode, origin, cap, avoid } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const eligible = list.filter((row) => isObject(row)
     && typeof row.uid === "string"
@@ -153,6 +154,15 @@ export function placeHighlights(rows, { mode, origin, cap } = {}) {
       h: CARD_H,
     };
   });
+  const obstacles = Array.isArray(avoid) ? avoid : [];
+  if (items.length && obstacles.length) {
+    const minX = Math.min(...items.map((c) => c.x));
+    const minY = Math.min(...items.map((c) => c.y));
+    const maxR = Math.max(...items.map((c) => c.x + c.w));
+    const maxB = Math.max(...items.map((c) => c.y + c.h));
+    const dx = clearRight({ x: minX, y: minY, w: maxR - minX, h: maxB - minY }, obstacles);
+    if (dx > 0) for (const card of items) card.x += dx;
+  }
   return { items, omitted: eligible.length - take.length };
 }
 

@@ -4,7 +4,7 @@
 import { drawBoardPreview } from "./board-preview-canvas.js";
 import {
   CAPTION_H, HEADER_H, LOD_FEW_PX, LOD_FEW_RECTS, LOD_FULL_PX, LOD_PLAIN_PX, LOD_TINT_PX,
-  NEST_FOOT_H, NEST_HEAD_H, NEST_SHEET_PX, PAD, REGION_HEADER_H, STACK_W, THUMB_H, TILE_W,
+  NEST_CHIP_PAD, NEST_FOOT_H, NEST_HEAD_H, NEST_SHEET_PX, PAD, REGION_HEADER_H, STACK_W, THUMB_H, TILE_W,
   countsLine, dayLabel, displayName, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -379,21 +379,28 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   const headH = NEST_HEAD_H * zoom;
   const footH = NEST_FOOT_H * zoom;
   const font = clamp(13 * zoom, 9, 13);
-  const effHeadH = sw >= 72 ? Math.max(headH, font + 6) : headH;
+  const fullHeadH = Math.max(headH, font + 6);
+  const chipTop = (NEST_HEAD_H + NEST_CHIP_PAD) * zoom;
+  const silhouette = sw < 72 || fullHeadH + 1 >= chipTop;
+  const effHeadH = silhouette ? headH : fullHeadH;
   const bodyBox = { x: f.x + 6 * zoom, y: f.y + effHeadH, w: Math.max(0, f.w - 12 * zoom), h: Math.max(0, f.h - effHeadH - footH) };
   if (!ghost) out.thumbRects.push({ ...bodyBox });
 
-  if (sw < 72) {
-    // At map zoom between 28px and 72px: draw subtle chip bars so the card visually reads as holding sub-boards.
+  if (silhouette) {
+    // At map zoom where the header cannot fit cleanly above the first chip row: draw subtle chip bars.
     const count = Math.min(3, (n.chips || []).length);
     const padX = Math.max(4, 7 * zoom);
-    const barH = Math.max(2, Math.min(5, bodyBox.h / Math.max(1, count * 1.7)));
+    const titleY = f.y + Math.max(3, headH * 0.35);
+    const titleH = Math.max(2, headH * 0.3);
+    const barsTop = Math.max(bodyBox.y, titleY + titleH + 2);
+    const availH = Math.max(0, f.y + f.h - 3 - barsTop);
+    const barH = Math.max(2, Math.min(5, availH / Math.max(1, count * 1.7)));
     const gap = Math.max(2, barH * 0.65);
     ctx.fillStyle = THUMB_FILL;
-    ctx.fillRect(f.x + padX, f.y + Math.max(3, headH * 0.35), (f.w - 2 * padX) * 0.65, Math.max(2, headH * 0.3));
+    ctx.fillRect(f.x + padX, titleY, (f.w - 2 * padX) * 0.65, titleH);
     ctx.fillStyle = colors.border;
     for (let i = 0; i < count; i += 1) {
-      const by = bodyBox.y + i * (barH + gap);
+      const by = barsTop + i * (barH + gap);
       if (by + barH <= f.y + f.h - 3) ctx.fillRect(f.x + padX, by, f.w - 2 * padX, barH);
     }
     ctx.restore();

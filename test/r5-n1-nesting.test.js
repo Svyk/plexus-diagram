@@ -346,3 +346,78 @@ test("N1 Atlas draw: nested board cards paint nothing outside their rect at ever
     } finally { restore(); }
   }
 });
+
+test("N-fix 2: nested Atlas cards never draw header divider over first chip row across zoom 0.25-0.40", () => {
+  const cases = [
+    {
+      label: "compact",
+      list: [
+        board("rc", { title: "Compact Hub", cards: 4, boards: 2 }),
+        board("kc1", { title: "One", parent: "rc", orderPath: [0, 0] }),
+        board("kc2", { title: "Two", parent: "rc", orderPath: [0, 1] }),
+      ],
+      uid: "rc",
+    },
+    {
+      label: "wide",
+      list: [
+        board("rw", { title: "Wide Hub", cards: 8, boards: 5 }),
+        board("kw1", { title: "One", parent: "rw", orderPath: [0, 0] }),
+        board("kw2", { title: "Two", parent: "rw", orderPath: [0, 1] }),
+        board("kw3", { title: "Three", parent: "rw", orderPath: [0, 2] }),
+        board("kw4", { title: "Four", parent: "rw", orderPath: [0, 3] }),
+        board("kw5", { title: "Five", parent: "rw", orderPath: [0, 4] }),
+      ],
+      uid: "rw",
+    },
+  ];
+  const size = { w: 2000, h: 1500 };
+  for (const tc of cases) {
+    const layout = layoutAtlas(tc.list);
+    const node = layout.byId.get(`tile:${tc.uid}`);
+    const byUid = new Map(tc.list.map((e) => [e.uid, e]));
+    const one = { nodes: [node], byId: new Map([[node.id, node]]), tileOf: new Map([[node.uid, node]]), bounds: node.rect };
+    for (const zoom of [0.25, 0.30, 0.35, 0.40]) {
+      const dividers = [];
+      const rects = [];
+      let lastMove = null;
+      const ctx = {
+        font: "10px sans-serif", fillStyle: "", strokeStyle: "", lineWidth: 1, globalAlpha: 1, textBaseline: "alphabetic",
+        save() {}, restore() {}, setTransform() {}, clearRect() {}, beginPath() { lastMove = null; }, fill() {}, stroke() {}, clip() {}, setLineDash() {},
+        fillRect(x, y, w, h) { rects.push({ what: "fillRect", x, y, w, h, fill: ctx.fillStyle }); },
+        strokeRect(x, y, w, h) { rects.push({ what: "strokeRect", x, y, w, h }); },
+        rect(x, y, w, h) { rects.push({ what: "rect", x, y, w, h }); },
+        roundRect(x, y, w, h) { rects.push({ what: "roundRect", x, y, w, h }); },
+        moveTo(x, y) { lastMove = { x, y }; },
+        lineTo(x, y) {
+          if (lastMove && Math.abs(lastMove.y - y) < 0.01 && Math.abs(x - lastMove.x) > 10) {
+            dividers.push({ y, x1: lastMove.x, x2: x });
+          }
+          lastMove = { x, y };
+        },
+        measureText(text) { return { width: String(text).length * (Number(/([\d.]+)px/.exec(ctx.font)?.[1]) || 10) * 0.55 }; },
+        fillText() {},
+      };
+      const cam = { tx: 40 - node.rect.x * zoom, ty: 60 - node.rect.y * zoom, zoom };
+      drawAtlas(ctx, {
+        size, dpr: 1, cam, layout: one, entryOf: (u) => byUid.get(u) || null, nameOf: (u) => displayName(byUid.get(u) || {}),
+        theme: { font: "sans-serif", text: "#111", muted: "#666", card: "#fff", border: "#ccc", surface: "#fff", colors: {} },
+        colors: COLOR_FALLBACK, focusId: null, markId: null, hoverId: null, hoverPart: null, matches: null, now: () => 0,
+      });
+      const firstChipWorld = node.chips[0].rect;
+      const firstChipY = 60 + (firstChipWorld.y - node.rect.y) * zoom;
+      if (dividers.length > 0) {
+        const divY = dividers[0].y;
+        assert.ok(firstChipY > divY + 0.5, `${tc.label} zoom ${zoom}: first chip y (${firstChipY.toFixed(2)}) must be below divider (${divY.toFixed(2)})`);
+      } else {
+        // Silhouette LOD: title bar and chip bars must not overlap.
+        const bars = rects.filter((m) => m.what === "fillRect" && m.x > 40 && m.y > 60 && m.h <= 6);
+        assert.ok(bars.length >= 2, `${tc.label} zoom ${zoom}: silhouette draws title + chip bars`);
+        assert.ok(bars[1].y >= bars[0].y + bars[0].h, `${tc.label} zoom ${zoom}: first chip bar (${bars[1].y}) below title bar bottom (${bars[0].y + bars[0].h})`);
+      }
+      if (zoom === 0.40) {
+        assert.equal(dividers.length, 1, `${tc.label} zoom 0.40: full header + divider drawn`);
+      }
+    }
+  }
+});

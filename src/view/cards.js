@@ -1509,6 +1509,39 @@ export function createItemRenderer({
     } catch { return false; }
   };
 
+  // L6-D2: Chrome never starts a text selection inside a draggable element; the press becomes a drag. So a row is a drag
+  // source only for a press off its letters (bullet, gutter, blank space after the text). A press on the letters
+  // drag-selects text as in Roam.
+  const REF_ROW_TEXT = ".rm-block__input, .rm-block-text, .pxd-rs__live";
+  const pressOnRefText = (event, row) => {
+    const target = event?.target;
+    const textEl = target?.closest?.(REF_ROW_TEXT);
+    if (!textEl || !row?.contains?.(textEl)) return false;
+    const x = Number(event.clientX);
+    const y = Number(event.clientY);
+    const range = Number.isFinite(x) && Number.isFinite(y) && typeof doc?.caretRangeFromPoint === "function"
+      ? (() => { try { return doc.caretRangeFromPoint(x, y); } catch { return null; } })()
+      : null;
+    const node = range?.startContainer;
+    if (!range || !node || node.nodeType !== 3 || typeof doc.createRange !== "function") {
+      // No caret API (or not over a text node): an element made only of text counts as letters.
+      return target !== textEl || Boolean(String(textEl.textContent || "").trim());
+    }
+    if (!textEl.contains?.(node)) return false;
+    const len = String(node.textContent || "").length;
+    const at = Math.max(0, Math.min(Number(range.startOffset) || 0, len));
+    const probe = doc.createRange();
+    const SLACK = 3;
+    for (const [a, b] of [[at - 1, at], [at, at + 1]]) {
+      if (a < 0 || b > len) continue;
+      try { probe.setStart(node, a); probe.setEnd(node, b); } catch { continue; }
+      for (const r of probe.getClientRects?.() || []) {
+        if (x >= r.left - SLACK && x <= r.right + SLACK && y >= r.top - SLACK && y <= r.bottom + SLACK) return true;
+      }
+    }
+    return false;
+  };
+
   const addRefRow = (list, rec, ref, on) => {
     const payload = linkedRefCard(ref?.uid);
     if (!payload) return;
@@ -1541,6 +1574,9 @@ export function createItemRenderer({
       if (isRefRowInteractive(event.target)) return;
       if (event.type === "pointerdown" || !press) {
         press = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0, moved: false, dragged: false };
+        const drag = !pressOnRefText(event, row);
+        row.draggable = drag;
+        row.setAttribute("draggable", drag ? "true" : "false");
       }
       event.stopPropagation();
     };
@@ -1567,6 +1603,13 @@ export function createItemRenderer({
     on(row, "click", onRowClick, true);
     on(row, "dblclick", stopEvent, true);
     on(row, "dragstart", (event) => {
+      // L6-D2: a drag that began on the letters (selected text, a link, an inline image) is not a drag-out of the row
+      // and must not drop anything on the board.
+      if (row.getAttribute("draggable") === "false") {
+        event.stopPropagation();
+        event.preventDefault();
+        return;
+      }
       if (press) press.dragged = true;
       event.stopPropagation();
       try {

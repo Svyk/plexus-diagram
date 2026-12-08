@@ -162,12 +162,13 @@ test("L5-A2: drag-selecting text or dragging a ref row out does NOT select the p
     assert.deepEqual(opened, [["page", "targetPg1"]], "link inside ref row navigated");
     assert.deepEqual(f.view.controller.getSelection().items, ["pxR9t01"], "link click did not hijack selection");
 
-    // 4. HTML5 drag-out still sets CARD_MIME and does not preventDefault pointerdown
-    const down = f.stub.dispatch(rowText, "pointerdown", { button: 0, clientX: 80, clientY: 180, pointerId: 4 });
+    // 4. HTML5 drag-out still sets CARD_MIME and does not preventDefault pointerdown.
+    // L6-D2: a drag-out starts off the row's letters (a press on the letters selects text instead).
+    const down = f.stub.dispatch(row, "pointerdown", { button: 0, clientX: 80, clientY: 180, pointerId: 4 });
     assert.equal(down.defaultPrevented, false, "pointerdown on ref row keeps HTML5 drag alive");
     const data = {};
     const dt = { effectAllowed: "", setData: (k, v) => { data[k] = v; }, getData: (k) => data[k] || "" };
-    const drag = f.stub.dispatch(rowText, "dragstart", { dataTransfer: dt });
+    const drag = f.stub.dispatch(row, "dragstart", { dataTransfer: dt });
     assert.equal(drag.defaultPrevented, false);
     assert.equal(dt.getData(CARD_MIME), linkedRefCard("pxR9rf2"));
   } finally {

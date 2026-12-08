@@ -633,6 +633,12 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   padding: 4px 0;
   border-top: 1px solid var(--pxd-border);
 }
+/* L6-D2: the letters of a linked-reference row select like Roam text; the rest of the row drags it out. */
+.pxd-root .pxd-world .pxd-refs__row .rm-block__input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pxd-root .pxd-world .pxd-refs__row .rm-block__input > span { cursor: text; }
 
 .pxd-rs { position: relative; }
 

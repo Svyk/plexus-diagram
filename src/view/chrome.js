@@ -285,11 +285,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       el("span", "pxd-crumb__label", b, entry.title);
     }
   };
-  // Clicking the switcher chevron while renaming must not blur the rename field (which would commit and rebuild crumbs).
+  // Clicking the switcher chevron must not bubble mousedown/pointerdown out of the crumb bar or blur an active rename field.
   const guardSwitchRename = (event) => {
-    if (!renaming) return;
     if (!event.target?.closest?.(".pxd-crumb__switch")) return;
-    event.preventDefault?.();
+    event.stopPropagation?.();
+    if (renaming) event.preventDefault?.();
   };
   listen(crumbsEl, "pointerdown", guardSwitchRename);
   listen(crumbsEl, "mousedown", guardSwitchRename);

@@ -1276,6 +1276,7 @@ export function createInteractions({ actions, settings } = {}) {
     if (isEditing()) { call("exitEdit"); return true; }
     if (call("exitFocus")) return true;
     if (clearSelection()) return true;
+    if (state.locked) { setTool("select", false); return true; }
     if (call("popBoard")) return true;
     // BUG-6: the Escape that just closed Search, a popover or an overlay never also leaves fullscreen.
     if (call("overlayEscapeRecent")) return true;

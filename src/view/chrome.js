@@ -1338,7 +1338,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const gap = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_PORT_CLEAR;
     // The bar never covers the toolbar (two rows tall) or an open side panel: it flips below / stays left of them.
     const tb = toolbar.getBoundingClientRect();
-    const propsEl = root.querySelector?.(".pxd-props");
+    const rawProps = root.querySelector?.(".pxd-props");
+    const propsEl = rawProps && !rawProps.classList?.contains?.("pxd-props--embedded") ? rawProps : null;
     const propsBox = propsEl ? propsEl.getBoundingClientRect() : null;
     const propsRight = propsBox?.width ? propsBox.right - (rootRect.left || 0) : 0;
     const propsBot = propsBox?.height ? propsBox.bottom - (rootRect.top || 0) : 0;

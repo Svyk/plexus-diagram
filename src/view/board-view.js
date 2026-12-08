@@ -129,7 +129,6 @@ import { mountKanban } from "./kanban-view.js";
 import { laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
-import { createPropsPanel } from "./props-panel.js";
 import { PANEL_WIDTH_DEFAULT, nextPanelWidth } from "../model/info.js";
 import { isTogglePanelShortcut, panelShedPlan } from "../model/panel-nav.js";
 import { LONG_PRESS_CANCEL_PX, LONG_PRESS_MS, longPressAt } from "../model/touch.js";
@@ -5298,7 +5297,6 @@ function buildBoardView(onFail, {
       wheelLayer = false;
       zoomWheel = false;
       world.style.willChange = worldLayerStyle();
-      propsPanel.place();
     }
     syncShellHold();
     const fromCanvas = tier === "overview" && underlayKind === "overview" && underlay.isShown();
@@ -5330,7 +5328,6 @@ function buildBoardView(onFail, {
       wheelLayer = false;
       zoomWheel = false;
       world.style.willChange = worldLayerStyle();
-      propsPanel.place();
     }
     syncShellHold();
     markEdgeZoom();
@@ -5348,7 +5345,6 @@ function buildBoardView(onFail, {
       () => { try { pdfFlip?.settle?.(); } catch { /* pdf */ } },
       () => scheduleSharpCovers(),
       () => considerCoverWarm(),
-      () => { if (!gesturing && !wheelLayer) propsPanel.place(); },
       () => releaseZoomLayerSoon(),
       () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
     ]);
@@ -9887,6 +9883,19 @@ function buildBoardView(onFail, {
       ensureTimeline: () => loadTimelineRows(),
       openDay: (pageUid) => { try { host?.openInSidebar?.(pageUid, "block"); } catch { /* host */ } },
       showOnBoard: (uids) => pulseTimeline(uids),
+      style: {
+        setItemStyle: (patch) => { if (selection.items.length) void session.setItemStyle?.(selection.items, patch); },
+        resetItems: () => { if (selection.items.length) void session.resetItemStyle?.(selection.items); },
+        setSectionStyle: (patch) => { if (selection.items.length) void session.setSectionStyle?.(selection.items, patch); },
+        resetSections: () => { if (selection.items.length) void session.resetSectionStyle?.(selection.items); },
+        setEdge: (patch) => { if (selection.edge) void session.updateEdge?.(selection.edge, patch); },
+        resetEdge: () => { if (selection.edge) void session.updateEdge?.(selection.edge, { dir: "one", route: "curve", dash: "solid", weight: 1, color: null }); },
+        setDefaults: (patch) => { void session.setSectionDefaults?.(patch); },
+        resetDefaults: () => { void session.resetSectionDefaults?.(); },
+        setBackground: (patch) => {
+          Promise.resolve(session.setBoardBackground?.(patch)).then((ok) => { if (ok === false && !disposed) toast("This board can't store a background"); }).catch(() => {});
+        },
+      },
     },
   });
   reconcileRightPanes = (opening = "resize") => {
@@ -10028,28 +10037,10 @@ function buildBoardView(onFail, {
     if (it && it.type !== "section") panel.addInfoTab(it);
     else panel.open("info");
   };
-  const propsPanel = createPropsPanel({
-    doc,
-    root,
-    storage,
-    on: {
-      setItemStyle: (patch) => { if (selection.items.length) void session.setItemStyle?.(selection.items, patch); },
-      resetItems: () => { if (selection.items.length) void session.resetItemStyle?.(selection.items); },
-      setSectionStyle: (patch) => { if (selection.items.length) void session.setSectionStyle?.(selection.items, patch); },
-      resetSections: () => { if (selection.items.length) void session.resetSectionStyle?.(selection.items); },
-      setEdge: (patch) => { if (selection.edge) void session.updateEdge?.(selection.edge, patch); },
-      resetEdge: () => { if (selection.edge) void session.updateEdge?.(selection.edge, { dir: "one", route: "curve", dash: "solid", weight: 1, color: null }); },
-      setDefaults: (patch) => { void session.setSectionDefaults?.(patch); },
-      resetDefaults: () => { void session.resetSectionDefaults?.(); },
-      setBackground: (patch) => {
-        Promise.resolve(session.setBoardBackground?.(patch)).then((ok) => { if (ok === false && !disposed) toast("This board can't store a background"); }).catch(() => {});
-      },
-    },
-  });
   const syncProps = () => {
     const b = board();
     if (!b) return;
-    propsPanel.refresh({
+    panel.setStyleState?.({
       items: selection.items.map((id) => b.items.get(id)).filter(Boolean),
       edge: selection.edge ? b.edges.get(selection.edge) : null,
       board: b,
@@ -10909,7 +10900,6 @@ function buildBoardView(onFail, {
           itemsR.setPaused(false);
           if (!stepOn()) {
             applyLod();
-            propsPanel.place();
             paintGrid();
             chrome.toolbar.setZoom(vp.zoom);
             beginSlice();
@@ -10924,7 +10914,6 @@ function buildBoardView(onFail, {
             scheduleSharpCovers();
             return;
           }
-          propsPanel.place();
           paintGrid();
           chrome.toolbar.setZoom(vp.zoom);
           vpStore.set(vpId, vp);
@@ -13863,11 +13852,7 @@ function buildBoardView(onFail, {
       // offsetHeight in place() forces layout. During a gesture or a wheel burst the toolbar height
       // does not change, and that read was the long task on a 300-card board; the settle places it.
       // The frame that just built shells must not read it either: that read lands on the next frame.
-      // A zoom step places it from the settle parts, not from this frame.
-      if (!zoomStep && !gesturing && !wheelLayer) {
-        if (itemsChanged) timers.frame(() => { if (!disposed && !suspended && !gesturing && !wheelLayer) propsPanel.place(); });
-        else propsPanel.place();
-      }
+      // S5B: style controls live inside the right panel, so no left-edge placement work is needed here.
     }
     if (dirty.viewport && !gesturing && liftedUids.size + (liftHoverUid ? 1 : 0) + selection.items.length > 0) liftBurst = true;
     const selectedEdgeDirty = Boolean(selection.edge && edgesDue && (dirty.all || dirty.structural || dirty.edges.has(selection.edge)));
@@ -14985,7 +14970,6 @@ function buildBoardView(onFail, {
       step(() => { try { stopPdfTextFeed?.(); } catch { /* gone */ } stopPdfTextFeed = null; pdfText?.stop?.(); });
       step(() => pdfNames?.dispose());
       step(() => panel.dispose());
-      step(() => propsPanel.dispose());
       step(() => tooltip.dispose());
       step(() => chrome.dispose());
       step(() => listeners.splice(0).forEach((off) => { try { off(); } catch { /* already off */ } }));

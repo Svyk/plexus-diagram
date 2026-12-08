@@ -33,7 +33,7 @@ const BOARDS = [
 test("the panel has primary Search and Info tabs plus grouped Sources and Tools tabs", (t) => {
   const f = setup();
   t.after(f.restore);
-  assert.deepEqual(tabs(f).map((b) => b.getAttribute("aria-label")), ["Search", "Info", "Related", "Journal", "Contents", "Trails", "Changed", "Boards"]);
+  assert.deepEqual(tabs(f).map((b) => b.getAttribute("aria-label")), ["Search", "Info", "Related", "Journal", "Contents", "Trails", "Changed", "Boards", "Style"]);
   assert.deepEqual([...tabs(f)].map((b) => b.querySelector(".bp3-icon")?.className.split(/\s+/).slice(0, 2).join(" ")), [
     "bp3-icon bp3-icon-search",
     "bp3-icon bp3-icon-info-sign",
@@ -43,9 +43,10 @@ test("the panel has primary Search and Info tabs plus grouped Sources and Tools 
     "bp3-icon bp3-icon-flows",
     "bp3-icon bp3-icon-history",
     "bp3-icon bp3-icon-applications",
+    "bp3-icon bp3-icon-style",
   ]);
   assert.ok([...tabs(f)].every((b) => b.title && b.getAttribute("aria-label")));
-  assert.deepEqual(tabs(f).map((b) => b.dataset.tab), ["search", "info", "related", "journal", "outline", "trails", "changed", "boards"]);
+  assert.deepEqual(tabs(f).map((b) => b.dataset.tab), ["search", "info", "related", "journal", "outline", "trails", "changed", "boards", "style"]);
   assert.deepEqual(shown(f), ["pxd-panel__pane--search"]);
   assert.deepEqual(tabs(f).filter((b) => classes(b).includes("pxd-panel__tab--on")).map((b) => b.dataset.tab), ["search"]);
 });

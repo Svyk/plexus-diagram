@@ -140,6 +140,61 @@
   margin-top: 2px;
 }
 
+/* S5B: Embedded Style tool inside the right panel (.pxd-panel__pane--style). */
+.pxd-root .pxd-panel__pane--style {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.pxd-root .pxd-props.pxd-props--embedded {
+  position: static;
+  left: auto;
+  top: auto;
+  z-index: auto;
+  width: 100%;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pxd-root .pxd-props--embedded .pxd-props__body {
+  padding: 8px 10px 12px;
+  gap: 10px;
+}
+
+.pxd-root .pxd-props--embedded .pxd-props__group {
+  padding-top: 8px;
+  gap: 6px;
+}
+
+.pxd-root .pxd-props__scope {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.bp3-dark .pxd-root .pxd-props__scope,
+body.bt-theme-dark .pxd-root .pxd-props__scope,
+.rm-dark-theme .pxd-root .pxd-props__scope,
+body.roam-body.dark .pxd-root .pxd-props__scope,
+.pxd-root--dark .pxd-props__scope {
+  border-color: var(--pxd-accent);
+  background: transparent;
+}
+
 .pxd-root .pxd-picker {
   display: flex;
   flex-direction: column;

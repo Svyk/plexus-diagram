@@ -24,6 +24,7 @@ import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
+import { createPropsPanel } from "./props-panel.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -277,6 +278,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const searchPane = el("div", "pxd-panel__pane pxd-panel__pane--search", panel);
   const relatedPane = el("div", "pxd-panel__pane pxd-panel__pane--related", panel);
   relatedPane.style.display = "none";
+  const stylePane = el("div", "pxd-panel__pane pxd-panel__pane--style", panel);
+  stylePane.style.display = "none";
+  let stylePanel = null;
+  let lastStyleState = null;
+  const ensureStylePanel = () => {
+    if (!stylePanel) stylePanel = createPropsPanel({ doc, root, container: stylePane, embedded: true, on: on.style || {} });
+    return stylePanel;
+  };
   const input = el("input", "pxd-input pxd-panel__input", searchPane);
   input.type = "text";
   input.setAttribute("aria-label", "Search pages and blocks");
@@ -2190,6 +2199,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoPane.style.display = tab === "info" ? "" : "none";
     trailsPane.style.display = tab === "trails" ? "" : "none";
     changedPane.style.display = tab === "changed" ? "" : "none";
+    stylePane.style.display = tab === "style" ? "" : "none";
     if (tab === "search" && panel.style.display !== "none") restoreEncryptedThumbs();
     if (tab === "changed") { on.loadChanged?.(); renderChanged(); }
     if (tab === "related") void loadRelated();
@@ -2198,6 +2208,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (tab === "journal") void loadJournal();
     if (tab === "info") void loadInfo();
     if (tab === "trails") renderTrails();
+    if (tab === "style") ensureStylePanel().refresh(lastStyleState || { items: [], edge: null, board: null });
   };
   const renderChanged = () => {
     let model = null;
@@ -2975,6 +2986,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     toggle() { if (api.isOpen()) api.close(); else api.open(); },
     isOpen: () => panel.style.display !== "none",
+    setStyleState(state) {
+      lastStyleState = state || null;
+      if (api.isOpen() && tab === "style") ensureStylePanel().refresh(lastStyleState || { items: [], edge: null, board: null });
+    },
     setSelection(item) {
       selected = item && item.type !== "section" ? item : null;
       followInfoSelection = true;
@@ -3017,6 +3032,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       queryId += 1;
       journalId += 1;
       grid?.dispose();
+      stylePanel?.dispose?.();
+      stylePanel = null;
       clearThumbRows();
       unmountInfo();
       if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");

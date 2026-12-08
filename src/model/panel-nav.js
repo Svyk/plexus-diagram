@@ -31,6 +31,7 @@ export const PANEL_GROUPS = Object.freeze([
       Object.freeze({ id: "trails", label: "Trails", icon: "flows", desc: "Guided walkthroughs" }),
       Object.freeze({ id: "changed", label: "Changed", icon: "history", desc: "Edits since last visit" }),
       Object.freeze({ id: "boards", label: "Boards", icon: "applications", desc: "Saved views & shortcuts" }),
+      Object.freeze({ id: "style", label: "Style", icon: "style", desc: "Selection, defaults & canvas" }),
     ]),
   }),
 ]);

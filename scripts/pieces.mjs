@@ -133,7 +133,8 @@ export const DEFERRED = {
       },
       "replay": [
         "setSelection",
-        "setIndexing"
+        "setIndexing",
+        "setStyleState"
       ]
     }
   },

@@ -37,8 +37,9 @@ test("WS2: no root-level :has() is left in rail, tabs and text-layer css; the ro
     assert.deepEqual(rootHasSelectors(css(name)), [], name);
     assert.doesNotMatch(css(name), /\.pxd-root:has\(/, name);
   }
-  assert.match(css("rail.css"), /\.pxd-root\.pxd-root--props-open \.pxd-legend \{[^}]*left:\s*240px/);
-  assert.match(css("rail.css"), /\.pxd-root\.pxd-root--docked\.pxd-root--dock-left\.pxd-root--props-open \.pxd-legend \{[^}]*left:\s*296px/);
+  assert.match(css("rail.css"), /\.pxd-root \.pxd-legend \{[^}]*left:\s*8px/);
+  assert.match(css("rail.css"), /\.pxd-root\.pxd-root--docked\.pxd-root--dock-left \.pxd-legend \{[^}]*left:\s*64px/);
+  assert.doesNotMatch(css("rail.css"), /pxd-root--props-open/);
   assert.match(css("tabs.css"), /\.pxd-root\.pxd-root--fstabs:not\(\.pxd-root--has-fstabs\) > \.pxd-toolbar/);
   assert.match(css("text-layer.css"), /\.pxd-root\.pxd-root--pdf-drag\.pxd-root--pdf-blocked \{[^}]*cursor:\s*not-allowed/);
   const ext = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8");

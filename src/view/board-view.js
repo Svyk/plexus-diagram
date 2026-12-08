@@ -4332,7 +4332,8 @@ function buildBoardView(onFail, {
   const armZoomAnim = () => {
     const ms = motionProfile(currentMotion()).zoomMs;
     if (zoomOff) { zoomOff(); zoomOff = null; }
-    if (ms <= 0) {
+    // E3: never start a zoom transition while first-open or settle slices are still attaching on the main thread.
+    if (ms <= 0 || edgeSlicing || slicing || queuedOverview()) {
       setRootFlag("zooming", false);
       dropZoomLayer();
       return;
@@ -10464,7 +10465,7 @@ function buildBoardView(onFail, {
       ctl.select([uid]);
       itemsR.ensureShell?.(uid);
       // Editing at map zoom is unreadable: bring the card to a working zoom first.
-      if (tier !== "detail") { fitSelection([uid]); applyLod(); }
+      if (tier !== "detail") { fitSelection([uid]); applyLod(); scheduleContent(); }
       // v3.49: an existing note or block card (double-click, Enter) has no textarea for ~100 ms while Roam mounts the
       // editor; keys typed then went to board shortcuts (h, r, t, n). Keep them for the textarea, as for a new card.
       const armedHere = !typeAhead.isArmed() && armsOnEdit(uid);
@@ -11111,6 +11112,7 @@ function buildBoardView(onFail, {
     updateEdge: (uid, patch) => session.updateEdge?.(uid, patch),
     commitMove: (uids, dx, dy) => session.commitMove?.(uids, dx, dy),
     commitRects: (list) => session.commitRects?.(list),
+    imageAspectOf: (uid) => itemsR.imageAspectOf?.(uid) || null,
     createCard: (p) => { typeAhead.arm(); return Promise.resolve(session.createCard?.({ x: p.x, y: p.y, ...(pendingFor("card") || {}) })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },
     createTable: (p) => Promise.resolve(session.createTable?.({ x: p.x, y: p.y, w: p.w, h: p.h })).then((uid) => { if (uid) freshItems.add(uid); return uid; }),
     // A task card is a plain TODO block. Plexus writes the marker only; attributes come from Better Tasks.
@@ -13820,7 +13822,11 @@ function buildBoardView(onFail, {
         // overview, shells still queued) takes the snapshot off on the next frame. Detail zoom, and
         // overviewFast off, take it off in the frame that finishes the in-view shells.
         if (typeof onFirstPaint === "function") {
-          const fire = () => { if (!disposed) { try { onFirstPaint(); } catch { /* the owner's hook */ } } };
+          const fire = () => {
+            if (!disposed) {
+              try { onFirstPaint({ slicesPending: Boolean(edgeSlicing || queuedOverview()) }); } catch { /* the owner's hook */ }
+            }
+          };
           const done = () => {
             if (disposed) return;
             if (queuedOverview()) timers.frame(fire);
@@ -14941,6 +14947,9 @@ function buildBoardView(onFail, {
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {
       return { budgets: sliceLog.slice(), shells: sliceShells };
+    },
+    openSlicesPending() {
+      return Boolean(edgeSlicing || queuedOverview());
     },
     overviewCanvasStats() {
       return { on: overviewCanvasOn(), draws: ovDraws, items: ovItems, links: ovLinks, shown: underlay.isShown() && underlayKind === "overview" };

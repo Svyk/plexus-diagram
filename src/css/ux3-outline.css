@@ -261,13 +261,26 @@
   height: calc(var(--pxd-ol-lh) * 14px * var(--pxd-ed-z, 1));
   margin: 0 !important;
   padding: 0 !important;
+  border: 0 !important;
+  transform: none !important;
+  scale: none !important;
   visibility: visible;
 }
 
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) .rm-block-children .rm-bullet__inner {
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) .rm-block-children .rm-bullet__inner,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--editing > .pxd-item__body > .pxd-item__editor:not(.pxd-page-edit) .rm-block-children .roam-block-container:focus-within > .rm-block-main .rm-bullet__inner {
   width: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
   height: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
+  min-width: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
+  min-height: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
+  max-width: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
+  max-height: calc(var(--pxd-ol-dot) * var(--pxd-ed-z, 1)) !important;
   margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-sizing: border-box !important;
+  transform: none !important;
+  scale: none !important;
   border-radius: 50%;
   background-color: var(--pxd-muted);
 }
@@ -395,12 +408,22 @@
   padding-left: 0;
 }
 
+/* R5 E2: keep linked references and the hydrating ghost aligned with the outline's resting 12px inset. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > :is(.pxd-refs, .pxd-item__ghost) {
+  padding-left: var(--pxd-ol-caret);
+}
+
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit {
   --pxd-ol-row: 22px;
   --pxd-ol-pad: 0px;
   box-sizing: border-box;
   padding-left: var(--pxd-ol-caret);
   padding-bottom: 48px;
+}
+
+/* When linked references follow the editor, drop the 48px bottom cushion so refs do not jump on entry. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body.pxd-item__body--has-refs > .pxd-item__editor.pxd-page-edit {
+  padding-bottom: 0;
 }
 
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main {
@@ -510,36 +533,87 @@
   height: calc(var(--pxd-ol-lh) * 1em);
   margin: 0 !important;
   padding: 0 !important;
+  border: 0 !important;
+  transform: none !important;
+  scale: none !important;
   overflow: visible !important;
   cursor: grab;
 }
 
+/* R5 E2: lock focused, active and ancestor bullets to the exact 5px dot so host themes (:focus-within,
+   .rm-block--focused, .rm-bullet--active) cannot scale or border-inflate the edited bullet over siblings. */
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) .rm-bullet__inner {
   width: var(--pxd-ol-dot) !important;
   height: var(--pxd-ol-dot) !important;
+  min-width: var(--pxd-ol-dot) !important;
+  min-height: var(--pxd-ol-dot) !important;
+  max-width: var(--pxd-ol-dot) !important;
+  max-height: var(--pxd-ol-dot) !important;
   margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-sizing: border-box !important;
+  transform: none !important;
+  scale: none !important;
   border-radius: 50%;
   background-color: var(--pxd-muted);
   opacity: 0.72 !important;
   transition: opacity 120ms;
 }
 
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(.roam-block-container:focus-within, .rm-block--focused) > .rm-block-main > :is(.controls, .rm-block__controls) :is(.rm-bullet, .rm-bullet--active, .rm-bullet--selected) .rm-bullet__inner {
+  width: var(--pxd-ol-dot) !important;
+  height: var(--pxd-ol-dot) !important;
+  min-width: var(--pxd-ol-dot) !important;
+  min-height: var(--pxd-ol-dot) !important;
+  max-width: var(--pxd-ol-dot) !important;
+  max-height: var(--pxd-ol-dot) !important;
+  padding: 0 !important;
+  border: 0 !important;
+  transform: none !important;
+  scale: none !important;
+}
+
+/* Strip host theme glow/ring on open bullets only; keep .rm-bullet--closed's collapsed ring intact. */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) .rm-bullet:not(.rm-bullet--closed) .rm-bullet__inner,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(.roam-block-container:focus-within, .rm-block--focused) > .rm-block-main > :is(.controls, .rm-block__controls) :is(.rm-bullet, .rm-bullet--active, .rm-bullet--selected):not(.rm-bullet--closed) .rm-bullet__inner {
+  box-shadow: none !important;
+}
+
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main:hover > :is(.controls, .rm-block__controls) .rm-bullet__inner {
   opacity: 1 !important;
 }
 
-/* Roam's closed bullet: the dot with a soft ring, as at rest. */
-.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-bullet--closed .rm-bullet__inner {
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 30%, transparent);
+/* Roam's closed bullet: the dot with a soft ring, as at rest (both unfocused and focused). */
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-bullet--closed .rm-bullet__inner,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > :is(.controls, .rm-block__controls) .rm-bullet--closed .rm-bullet__inner,
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(.roam-block-container:focus-within, .rm-block--focused) > .rm-block-main > :is(.controls, .rm-block__controls) .rm-bullet--closed .rm-bullet__inner {
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 30%, transparent) !important;
 }
 
 /* The text starts after the controls' 16px + 4px; no second inset. */
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit :is(textarea.rm-block-input, textarea.rm-block__input, .rm-block__input, .rm-block__input--view, .rm-block-text) {
   padding: var(--pxd-ol-pad) 0 !important;
   min-height: var(--pxd-ol-row) !important;
+  font-family: inherit !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
   line-height: var(--pxd-ol-lh) !important;
+  letter-spacing: normal !important;
+  transform: none !important;
+  scale: none !important;
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main textarea:not(.CodeMirror textarea):not(.rm-code-block textarea) {
+  font-family: inherit !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: var(--pxd-ol-lh) !important;
+  letter-spacing: normal !important;
+  transform: none !important;
+  scale: none !important;
 }
 
 .pxd-root .pxd-item.pxd-item--ol.pxd-item--page.pxd-item--editing > .pxd-item__body > .pxd-item__editor.pxd-page-edit .rm-block-main > .rm-autocomplete__wrapper {

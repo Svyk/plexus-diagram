@@ -1575,14 +1575,14 @@ export async function installPlexusDiagram({
     }
   }
   // A painted snapshot that never got a live board (cancel, park, unmount).
-  function dropSnapPaint(rec, painted, { live = false } = {}) {
+  function dropSnapPaint(rec, painted, { live = false, slicesPending = false } = {}) {
     if (!painted) return;
     try { painted.gestureOff?.(); } catch { /* already off */ }
     try { painted.fsOff?.(); } catch { /* observers already gone */ }
     painted.fsOff = null;
     if (!live && painted.fullscreen) { try { applyFullscreenChrome(rec.mountEl, false, doc); } catch { /* mount gone */ } }
-    // E1: the hand-off to a live board cross-fades (boardsnap-paint.js); a cancelled one leaves at once.
-    try { removeBoardSnap(rec.mountEl, { fade: live && speedFlags().styledUnderlay !== false }); } catch { /* already gone */ }
+    // E1/E3: cross-fade only once first-open slices have settled; while slices are still pending cut cleanly so the fade never stutters.
+    try { removeBoardSnap(rec.mountEl, { fade: live && !slicesPending && speedFlags().styledUnderlay !== false }); } catch { /* already gone */ }
   }
 
   // Replay the one gesture made on the snapshot onto what is under it now.
@@ -1600,13 +1600,14 @@ export async function installPlexusDiagram({
     }
   }
 
-  function finishSnapHandoff(handoff) {
+  function finishSnapHandoff(handoff, info = null) {
     if (!handoff || handoff.finished) return;
     handoff.finished = true;
     const rec = handoff.rec;
+    const slicesPending = Boolean(info?.slicesPending || handoff.view?.openSlicesPending?.());
     try { replaySnapGesture(handoff, handoff.view); } catch { /* best-effort */ }
     noteLive(rec);
-    cancelSketchHandoff(rec);
+    cancelSketchHandoff(rec, { slicesPending });
   }
 
   // A view keeps its onFirstPaint for life, and a kept-alive view outlives the record it was first mounted for. Built
@@ -1614,10 +1615,10 @@ export async function installPlexusDiagram({
   // page leave the first record's native diagram is a detached page tree (86k nodes on the PhD board).
   function snapFirstPaint(handoff) {
     let pending = handoff;
-    return () => {
+    return (info) => {
       const once = pending;
       pending = null;
-      finishSnapHandoff(once);
+      finishSnapHandoff(once, info);
     };
   }
 
@@ -1817,7 +1818,7 @@ export async function installPlexusDiagram({
     }
   }
 
-  function cancelSketchHandoff(rec) {
+  function cancelSketchHandoff(rec, { slicesPending = false } = {}) {
     const handoff = rec ? sketchHandoffs.get(rec) : null;
     if (handoff) {
       handoff.cancelled = true;
@@ -1827,7 +1828,7 @@ export async function installPlexusDiagram({
       detachSketchInput(handoff);
       try { handoff.observer?.disconnect?.(); } catch { /* already gone */ }
       handoff.observer = null;
-      if (handoff.painted) dropSnapPaint(rec, handoff.painted, { live: handoff.live });
+      if (handoff.painted) dropSnapPaint(rec, handoff.painted, { live: handoff.live, slicesPending });
     }
     if (rec) try { removeSketch(rec.mountEl); } catch { /* already gone */ }
     if (rec?.snapPaint) {

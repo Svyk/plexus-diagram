@@ -690,28 +690,38 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media,
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .pxd-rs,
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .pxd-rs__live,
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-api-render--block,
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .roam-block-container,
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-block-main,
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-block__input,
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .hoverparent,
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-inline-img__resize,
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .react-resizable {
   height: 100%;
+  width: 100%;
 }
 
-.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .pxd-rs__live > span {
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .pxd-rs__live > span,
+.pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-block__input > span {
   display: block;
+  width: 100%;
   height: 100%;
 }
 
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-inline-img__resize,
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .react-resizable {
   width: 100% !important;
+  height: 100% !important;
   max-width: 100% !important;
+  max-height: 100% !important;
 }
 
 .pxd-root .pxd-item.pxd-item--image > .pxd-item__body > .pxd-item__media .rm-inline-img {
   display: block;
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: none;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: none !important;
   object-fit: contain;
   object-position: center;
 }
@@ -720,28 +730,38 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media,
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs,
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs__live,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-api-render--block,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .roam-block-container,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-block-main,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-block__input,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .hoverparent,
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-inline-img__resize,
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .react-resizable {
   height: 100%;
+  width: 100%;
 }
 
-.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs__live > span {
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .pxd-rs__live > span,
+.pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-block__input > span {
   display: block;
+  width: 100%;
   height: 100%;
 }
 
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-inline-img__resize,
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .react-resizable {
   width: 100% !important;
+  height: 100% !important;
   max-width: 100% !important;
+  max-height: 100% !important;
 }
 
 .pxd-root .pxd-item.pxd-item--lone-image > .pxd-item__body:not(.pxd-item__body--source) > .pxd-item__media .rm-inline-img {
   display: block;
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: none;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: none !important;
   object-fit: contain;
   object-position: center;
 }

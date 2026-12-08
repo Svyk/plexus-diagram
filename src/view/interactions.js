@@ -37,7 +37,7 @@
 // Escape order: gesture, quick look, presentation, edit, focus, selection, popBoard, fullscreen.
 
 import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, MIN_SIZES, STICKY_SIZE } from "../model/schema.js";
-import { IMAGE_CARD_MIN_W } from "../model/image-aspect.js";
+import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, IMAGE_CARD_MIN_W, resizeImageRect } from "../model/image-aspect.js";
 import { clampPdfCard } from "../model/pdf.js";
 import { TABLE_SIZE, tableUidOf } from "../model/roam-table.js";
 import { tapEditItem } from "./tap-edit.js";
@@ -425,7 +425,8 @@ export function createInteractions({ actions, settings } = {}) {
       case "grip": {
         if (!t.uid || !r?.get(t.uid) || isPinned(t.uid)) return;
         if (!state.selection.has(t.uid)) selectItems([t.uid]);
-        begin({ kind: "resize", uid: t.uid, part: t.part || "corner", start: ev.world, rect0: { ...r.get(t.uid) } });
+        const imageAspect = call("imageAspectOf", t.uid) || null;
+        begin({ kind: "resize", uid: t.uid, part: t.part || "corner", start: ev.world, rect0: { ...r.get(t.uid) }, imageAspect });
         return;
       }
       case "edge-marker":
@@ -761,12 +762,25 @@ export function createInteractions({ actions, settings } = {}) {
       const min = MIN_SIZES[item.type] || MIN_SIZES.card;
       const r0 = g.rect0;
       const minW = item.type === "card"
-        && (item.kind === "image" || (item.kind === "block" && !item.kids && r0.w < min.w))
+        && (Boolean(g.imageAspect) || item.kind === "image" || (item.kind === "block" && !item.kids && r0.w < min.w))
         ? IMAGE_CARD_MIN_W
         : min.w;
       const next = { uid: g.uid, x: r0.x, y: r0.y, w: r0.w, h: r0.h };
-      if (g.part === "corner" || g.part === "right") next.w = Math.max(minW, r0.w + wdx);
-      if (g.part === "corner" || g.part === "bottom") next.h = Math.max(min.h, r0.h + wdy);
+      const fallbackAspect = !g.imageAspect && item.type === "card"
+        && item.kind === "image"
+        && (g.part === "corner" || g.part === "right" || (g.part === "bottom" && typeof actions?.imageAspectOf === "function"))
+        && r0.w > IMAGE_CARD_CHROME_X && r0.h > IMAGE_CARD_CHROME_Y
+        ? { ratio: (r0.w - IMAGE_CARD_CHROME_X) / (r0.h - IMAGE_CARD_CHROME_Y), chromeX: IMAGE_CARD_CHROME_X, chromeY: IMAGE_CARD_CHROME_Y }
+        : null;
+      const aspect = g.imageAspect || fallbackAspect;
+      if (aspect) {
+        const sized = resizeImageRect(r0, g.part, wdx, wdy, aspect, { minW, minH: min.h });
+        next.w = sized.w;
+        next.h = sized.h;
+      } else {
+        if (g.part === "corner" || g.part === "right") next.w = Math.max(minW, r0.w + wdx);
+        if (g.part === "corner" || g.part === "bottom") next.h = Math.max(min.h, r0.h + wdy);
+      }
       if (item.kind === "pdf") {
         const capped = clampPdfCard(next);
         if (g.part === "corner" || g.part === "right") next.w = Math.max(min.w, capped.w);

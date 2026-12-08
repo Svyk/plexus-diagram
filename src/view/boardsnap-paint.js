@@ -278,14 +278,26 @@ export const SNAP_FADE_MS = 140;
 // transition ran on the compositor over a live board whose tiles were not rastered yet: frames with the arrows and no
 // cards (QA5 nested enter, B #39-#41 and C #85-#87, 3 ms apart). A main-thread opacity commits with the content under it.
 export const SNAP_FADE_HOLD = 2;
+// Cold-start stall guard: if a hold frame itself took longer than this budget, skip the fade and cut cleanly.
+export const SNAP_BUDGET_BLOWN_MS = 60;
 const mainFadeOn = () => { try { return notedSpeedFlags().mainFade !== false; } catch { return false; } };
 function fadeOnMain(node, raf, nowMs) {
   let held = 0;
   let t0 = 0;
+  let prev = nowMs();
   const step = () => {
     if (!node.parentElement) return;
-    if (held < SNAP_FADE_HOLD) { held += 1; raf(step); return; }
     const t = nowMs();
+    if (held < SNAP_FADE_HOLD) {
+      if (t - prev > SNAP_BUDGET_BLOWN_MS) {
+        try { node.remove(); } catch { /* already gone */ }
+        return;
+      }
+      prev = t;
+      held += 1;
+      raf(step);
+      return;
+    }
     if (!t0) t0 = t;
     const k = Math.min(1, (t - t0) / SNAP_FADE_MS);
     node.style.opacity = String(Math.round((1 - k) * 1000) / 1000);
@@ -310,6 +322,7 @@ export function removeBoardSnap(mountEl, { fade = false } = {}) {
         node.removeAttribute?.("data-pxd-snap");
         node.setAttribute?.("aria-hidden", "true");
         node.style.pointerEvents = "none";
+        node.style.willChange = "opacity";
         if (mainFadeOn()) {
           const clock = win?.performance || globalThis.performance;
           fadeOnMain(node, raf, () => (typeof clock?.now === "function" ? clock.now() : Date.now()));

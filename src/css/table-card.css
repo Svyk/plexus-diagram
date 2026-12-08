@@ -1,7 +1,9 @@
 .pxd-root .pxd-roam-table {
   width: 100%;
+  height: 100%;
   max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
   overflow-x: auto;
   overflow-y: auto;
   word-break: normal;
@@ -13,7 +15,22 @@
 
 .pxd-root .pxd-roam-table__fit {
   display: block;
-  min-width: min-content;
+  width: 100%;
+  min-width: 0;
+}
+
+.pxd-root .pxd-roam-table:not(.pxd-roam-table--grid) .roam-table,
+.pxd-root .pxd-roam-table:not(.pxd-roam-table--grid) .rm-table {
+  width: 100%;
+  max-width: none;
+  overflow: visible;
+}
+
+.pxd-root .pxd-roam-table:not(.pxd-roam-table--grid) .roam-table > table,
+.pxd-root .pxd-roam-table:not(.pxd-roam-table--grid) .rm-table > table {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
 }
 
 .pxd-root .pxd-item.pxd-item--roam-table > .pxd-item__body {
@@ -91,6 +108,8 @@
 }
 .pxd-root .pxd-roam-table--grid > .pxd-roam-table__fit {
   flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   height: 100%;
 }
@@ -102,6 +121,8 @@
   display: block;
 }
 .pxd-root .pxd-roam-table--grid .rg-root {
+  width: 100%;
+  min-width: 0;
   max-width: none;
   height: 100%;
   margin: 0;

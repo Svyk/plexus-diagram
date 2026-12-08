@@ -189,3 +189,21 @@ body.bt-theme-dark .pxd-root .pxd-highlight-chip__more,
 .pxd-root[data-pxd-lod="overview"] .pxd-highlight-chip__more {
   display: none;
 }
+
+/* Override Roam inline image sizing inside area highlight cards so images scale with card width without clipping footer/note. */
+.pxd-root .pxd-highlight-media .rm-inline-img__resize,
+.pxd-root .pxd-highlight-media .react-resizable {
+  width: 100% !important;
+  height: auto !important;
+  max-width: 100% !important;
+  max-height: none !important;
+}
+
+.pxd-root .pxd-highlight-media .rm-inline-img {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+  max-width: 100% !important;
+  max-height: none !important;
+  object-fit: contain;
+}

@@ -7,7 +7,7 @@ import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
 import { DEFAULT_SIZES, FONT_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
-import { imageCardSize } from "../model/image-aspect.js";
+import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
@@ -44,7 +44,7 @@ import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceC
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
 import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
-import { mountRoamTable } from "./table-card.js";
+import { fitTableHost, mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
 import { findCell, forgetTableCells, measureCell, revealCell, watchTable } from "./table-cells.js";
 import { blockUidFromNode, isComposingKey } from "./editor-keys.js";
@@ -986,10 +986,18 @@ export function createItemRenderer({
   // R4: a body that ends in a source chip carries SOURCE_BODY (source-chip.css). A :has() there put every image in
   // the style invalidation set of each :has() anchor above the board. Every path that empties a body drops it.
   const SOURCE_BODY = "pxd-item__body--source";
+  const dropFreezeWait = (rec) => {
+    const w = rec?.freezeWait;
+    if (!w) return;
+    rec.freezeWait = null;
+    try { w(); } catch { /* already off */ }
+  };
   const clearBody = (rec) => {
+    dropFreezeWait(rec);
     if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
+    rec.body?.classList?.remove?.("pxd-item__body--has-refs");
   };
   const appendSourceChip = (body, node) => {
     body.append(node);
@@ -1468,7 +1476,12 @@ export function createItemRenderer({
       live.textContent = String(ref.string || "");
     }
     armEmbedShield(liveWrap, live);
-    rec.roots.push(liveWrap);
+    if (rec.keepRefs?.length) {
+      if (!rec.tailRoots) rec.tailRoots = [];
+      rec.tailRoots.push(liveWrap);
+    } else {
+      rec.roots.push(liveWrap);
+    }
     for (const type of ["pointerdown", "mousedown", "dblclick"]) on(row, type, stopEvent);
     on(row, "dragstart", (event) => {
       event.stopPropagation();
@@ -1661,7 +1674,21 @@ export function createItemRenderer({
     try { w.cancel?.(); } catch { /* already off */ }
     try { w.off?.(); } catch { /* already off */ }
   };
+  const unmountRootNodes = (nodes) => {
+    if (!nodes?.length) return;
+    for (const node of nodes) {
+      if (node.classList?.contains("pxd-item__editor--sticky")) {
+        try { host?.unmount?.(node); } catch { /* not mounted */ }
+        continue;
+      }
+      const live = node.querySelector?.(".pxd-rs__live");
+      if (!live && !node.classList?.contains("pxd-embed-live")) continue;
+      try { node.__pxdEmbedMo?.disconnect(); } catch { /* already gone */ }
+      try { host?.unmount?.(live || embedLive(node)); } catch { /* not a roam root */ }
+    }
+  };
   const unmountRoots = (rec) => {
+    dropFreezeWait(rec);
     try { rec.regionNode?.pxdUnmount?.(); } catch { /* already revoked */ }
     rec.regionNode = null;
     try { rec.drawingNode?.pxdUnmount?.(); } catch { /* already revoked */ }
@@ -1695,18 +1722,14 @@ export function createItemRenderer({
     try { rec.imgFitOff?.(); } catch { /* already off */ }
     rec.imgFitOff = null;
     rec.pdfReader = null;
-    if (!rec.roots?.length) return;
-    for (const node of rec.roots) {
-      if (node.classList?.contains("pxd-item__editor--sticky")) {
-        try { host?.unmount?.(node); } catch { /* not mounted */ }
-        continue;
-      }
-      const live = node.querySelector?.(".pxd-rs__live");
-      if (!live && !node.classList?.contains("pxd-embed-live")) continue;
-      try { node.__pxdEmbedMo?.disconnect(); } catch { /* already gone */ }
-      try { host?.unmount?.(live || embedLive(node)); } catch { /* not a roam root */ }
+    if (rec.roots?.length) {
+      unmountRootNodes(rec.roots);
+      rec.roots = [];
     }
-    rec.roots = [];
+    if (!rec.keepRefs?.length && rec.tailRoots?.length) {
+      unmountRootNodes(rec.tailRoots);
+      rec.tailRoots = null;
+    }
   };
 
   // PL-1: a row whose block is a {{[[diagram]]}} board (or an embed of one) cannot render through renderString.
@@ -1763,13 +1786,14 @@ export function createItemRenderer({
     });
     return node;
   };
-  const mountTableHost = (parent, uid, budget) => {
+  const mountTableHost = (parent, uid, budget, cardRect = null) => {
     const node = mountRoamTable(doc, parent, {
       uid,
       // open:false is display only: the table macro draws from the children, which must not list again as bullets.
       renderBlock: typeof host?.renderBlock === "function" ? (el, id) => host.renderBlock(el, id, { open: false }) : null,
       unmount: (el) => { try { host?.unmount?.(el); } catch { /* not a roam root */ } },
       portalParent: boardRoot(),
+      cardRect,
     });
     forgetTableCells(uid);
     if (budget) budget.roots.push(node);
@@ -1791,12 +1815,13 @@ export function createItemRenderer({
     const rows = staticTableRows(kids);
     return rows && rows.length ? rows : null;
   };
-  const mountStaticTable = (parent, uid, rows, budget, cls = "") => {
+  const mountStaticTable = (parent, uid, rows, budget, cls = "", cardRect = null) => {
     const node = el("div", "pxd-roam-table pxd-roam-table--static", parent);
     for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
+    node.__pxdTableFit = (nextRect) => fitTableHost(node, fit, fit, nextRect);
     const wrap = el("div", "rm-table", fit);
     const table = el("table", "", wrap);
     const tbody = el("tbody", "", table);
@@ -1814,12 +1839,13 @@ export function createItemRenderer({
       }
     }
     forgetTableCells(uid);
+    node.__pxdTableFit(cardRect);
     const upgrade = () => {
       if (disposed || node.__pxdUpgraded || !node.isConnected) return;
       node.__pxdUpgraded = true;
       upgradedTables.add(String(uid));
       const host = node.parentElement || parent;
-      const live = mountTableHost(host, uid, budget);
+      const live = mountTableHost(host, uid, budget, cardRect);
       for (const name of String(cls || "").split(/\s+/)) if (name) live.classList.add(name);
       try { host.insertBefore(live, node); } catch { /* stays at the end */ }
       node.remove();
@@ -1830,9 +1856,10 @@ export function createItemRenderer({
   };
   // The table host for a card body or a row: static when staticTableOf allows it, else the live Roam table.
   const mountTableCard = (parent, tableUid, budget, { cardUid = "", kids = null, cls = "" } = {}) => {
+    const cardRect = cardUid ? (shells.get(cardUid)?.rect || lastRects?.get(cardUid) || null) : null;
     const rows = staticTableOf(tableUid, cardUid, kids);
-    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls);
-    const node = mountTableHost(parent, tableUid, budget);
+    if (rows) return mountStaticTable(parent, tableUid, rows, budget, cls, cardRect);
+    const node = mountTableHost(parent, tableUid, budget, cardRect);
     for (const name of String(cls || "").split(/\s+/)) if (name) node.classList.add(name);
     return node;
   };
@@ -2441,6 +2468,10 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(rec.uid);
     const baseH = item && revealing(item) ? revealHeight(item, shown.h) : shown.h;
     const nextH = rec.peekH > 0 ? rec.peekH : baseH;
+    const firstPlace = rec.placedW == null || rec.placedH == null;
+    const sizeChanged = firstPlace || rec.placedW !== shown.w || rec.placedH !== nextH;
+    rec.placedW = shown.w;
+    rec.placedH = nextH;
     rec.el.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
     rec.el.style.width = `${shown.w}px`;
     if (rec.kidsAnim) void rec.el.offsetHeight;
@@ -2453,6 +2484,10 @@ export function createItemRenderer({
       if (rec.el.style.minHeight) rec.el.style.minHeight = `${nextH}px`;
     }
     if (rec.shapeName) syncShape(rec, { type: "text", shape: rec.shapeName, w: rect.w, h: rect.h }, rect);
+    if (sizeChanged) {
+      const tableHost = tableHostOf(rec);
+      if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
+    }
   };
 
   const bindTracked = (rec, node, type, fn) => {
@@ -3165,15 +3200,25 @@ export function createItemRenderer({
           if (rect) position(rec, rect);
           const key = contentKeyFor(item, rec.stickyLive);
           if (rec.contentKey !== null && rec.contentKey !== key && editing?.uid !== uid) {
-            // content changed under a mounted shell → remount on the next content pass
-            dropRowOffs(rec);
-            unmountRoots(rec);
-            clearBody(rec);
-            rec.contentKey = null;
-            mounted.delete(uid);
-            contentSched?.drop(uid);
-            rec.titleRendered = false;
-            if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
+            if (quieted) {
+              // R5 E1: while another card is being edited (quieted), scheduleContent is held; keep the visible
+              // DOM in place and let quiet(false) cleanly remount on exit instead of blanking the card to bare.
+              if (rec.type === "card" && !rec.frozen?.length) rec.frozen = directChildren(rec.body);
+              rec.contentKey = null;
+              mounted.delete(uid);
+              contentSched?.drop(uid);
+              rec.titleRendered = false;
+            } else {
+              // content changed under a mounted shell → remount on the next content pass
+              dropRowOffs(rec);
+              unmountRoots(rec);
+              clearBody(rec);
+              rec.contentKey = null;
+              mounted.delete(uid);
+              contentSched?.drop(uid);
+              rec.titleRendered = false;
+              if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
+            }
           }
           if (badgesOn()) renderBadges(rec);
         }
@@ -6582,7 +6627,40 @@ export function createItemRenderer({
         } catch { /* contents refresh with the next board pull */ }
       }
     } finally {
-      if (frozenKeep) dropFrozenFrame(rec.body, rec.freezeBefore);
+      if (frozenKeep && rec.freezeBefore?.length) {
+        const before = rec.freezeBefore;
+        const waiting = (rec.roots || []).filter(renderedRoot).filter((r) => !rootHasContent(r));
+        if (!waiting.length) {
+          dropFrozenFrame(rec.body, before);
+        } else {
+          // R5 E1: async Reagent/React mounts (tables, images) leave .pxd-rs__live empty until the next tick;
+          // keep the frozen frame visible until the new live root populates so the neighbour never flashes blank.
+          const MO = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
+          const mos = [];
+          let cancelTimer = null;
+          const finish = () => {
+            rec.freezeWait = null;
+            for (const mo of mos) { try { mo.disconnect(); } catch { /* already off */ } }
+            mos.length = 0;
+            try { cancelTimer?.(); } catch { /* already ran */ }
+            cancelTimer = null;
+            dropFrozenFrame(rec.body, before);
+          };
+          const check = () => {
+            if (disposed || waiting.every(rootHasContent)) finish();
+          };
+          if (typeof MO === "function") {
+            for (const root of waiting) {
+              const live = liveRootOf(root);
+              if (!live) continue;
+              const mo = new MO(check);
+              try { mo.observe(live, { childList: true, subtree: true }); mos.push(mo); } catch { /* stub */ }
+            }
+          }
+          cancelTimer = later(finish, 250);
+          rec.freezeWait = finish;
+        }
+      }
       rec.freezeKeep = false;
       rec.freezeBefore = null;
     }
@@ -6856,16 +6934,34 @@ export function createItemRenderer({
     };
     walk(node);
   };
-  const renderedRoot = (node) => {
-    if (!node || node.nodeType !== 1) return false;
-    if (node.classList?.contains("pxd-embed-live") || node.classList?.contains("pxd-rs__live") || node.classList?.contains("pxd-item__editor--sticky")) return true;
-    return Boolean(node.querySelector?.(".pxd-rs__live, .pxd-embed-live, .pxd-item__editor--sticky"));
+  const liveRootOf = (node) => {
+    if (!node || node.nodeType !== 1) return null;
+    if (node.classList?.contains("pxd-embed-live") || node.classList?.contains("pxd-rs__live") || node.classList?.contains("pxd-item__editor--sticky")) return node;
+    return node.querySelector?.(".pxd-rs__live, .pxd-embed-live, .pxd-item__editor--sticky") || null;
+  };
+  const renderedRoot = (node) => Boolean(liveRootOf(node));
+  const rootHasContent = (node) => {
+    const live = liveRootOf(node);
+    if (!live) return false;
+    if ((live.childNodes?.length || live.children?.length || 0) > 0) return true;
+    return String(live.textContent || "").trim().length > 0;
+  };
+  // R5 E1: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded yet,
+  // or whose subtree carries a <canvas>/<iframe>/<video>/<object> (cloneNode blanks canvas bitmaps and reloads iframes).
+  const canFreezeRoot = (node) => {
+    if (!rootHasContent(node)) return false;
+    if (node.querySelector?.("canvas, iframe, video, object")) return false;
+    for (const img of node.querySelectorAll?.("img") || []) {
+      if (img.complete === false || (img.complete === true && Number(img.naturalWidth) === 0)) return false;
+    }
+    return true;
   };
   // One public cloneNode per live root. Child copies stay inside that call, so a stepped clock counts roots.
   const holdQuiet = (rec, uid) => {
     if (!rec || editing?.uid === uid) return;
     const roots = (rec.roots || []).filter(renderedRoot);
     if (!roots.length) return;
+    if (!roots.every(canFreezeRoot)) return;
     const clones = [];
     for (const root of roots) {
       const parent = root.parentElement;
@@ -7094,7 +7190,9 @@ export function createItemRenderer({
     contentSched?.hold(false);
     // lastContent.zoom is the last content pass. setZoom during the edit is the live camera,
     // and a replay of the old pass would drop the note editor's counter-scale.
-    if (lastContent) fillContent({ ...lastContent, zoom: zoomCache });
+    // R5 E1: pass the live `lod` and `dirty: null` so a stale map-tier or single-card dirty pass cannot drop
+    // frozen table/image neighbours from `wanted` on edit exit.
+    if (lastContent) fillContent({ ...lastContent, tier: lod, zoom: zoomCache, dirty: null });
   };
   // Held for the whole edit. quiet(false) from the 700 ms outside-typing timer cannot release it.
   // Exit mounts the quieted bodies before it returns. The idle pump would leave them blank for a turn.
@@ -7353,6 +7451,25 @@ export function createItemRenderer({
       return typeof refStr === "string" && classifyString(refStr).kind === "image";
     }
     return false;
+  };
+  const imageAspectOf = (uid) => {
+    const rec = shells.get(uid);
+    const item = lastBoard?.items.get(uid);
+    if (!rec || !item || item.type !== "card") return null;
+    if (!isLoneImageCard(rec, item)) return null;
+    const chromeX = IMAGE_CARD_CHROME_X;
+    const chromeY = IMAGE_CARD_CHROME_Y;
+    const img = rec.body?.querySelector?.(".pxd-item__media img.rm-inline-img")
+      || rec.body?.querySelector?.(".pxd-item__media img")
+      || rec.body?.querySelector?.("img");
+    const natW = Number(img?.naturalWidth);
+    const natH = Number(img?.naturalHeight);
+    if (natW > 0 && natH > 0) return { ratio: natW / natH, chromeX, chromeY };
+    const r = rec.rect || lastRects?.get(uid);
+    const iw = (Number(r?.w) || Number(item.w) || 0) - chromeX;
+    const ih = (Number(r?.h) || Number(item.h) || 0) - chromeY;
+    if (iw > 0 && ih > 0) return { ratio: iw / ih, chromeX, chromeY };
+    return null;
   };
   // World-unit height of a mounted card's header plus body content (or { w, h } when a tall or small lone-image card narrows);
   // null when there is nothing to measure.
@@ -7923,9 +8040,13 @@ export function createItemRenderer({
   };
   // The static layer stays in the body until the editor is opaque, then this drops it.
   const dropStaticLayer = (rec) => {
+    const keepRefOff = rec?.keepRefs?.length ? rec.refOff : null;
+    if (keepRefOff) rec.refOff = null;
     unmountRoots(rec);
+    if (keepRefOff) rec.refOff = keepRefOff;
     rec.ghost?.remove();
     rec.ghost = null;
+    rec.body?.querySelector?.(".pxd-page-edit--hydrating")?.classList?.remove?.("pxd-page-edit--hydrating");
   };
   const releaseEditLock = (rec) => {
     if (!rec?.el) return;
@@ -8315,10 +8436,21 @@ export function createItemRenderer({
     ghost.setAttribute("aria-hidden", "true");
     // Focus edit: the card's own text and the crumb stay in place above the editor, so the focused rows do not move.
     const head = focusUid ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-item__string") || node.classList?.contains("pxd-focus__crumb")) : [];
+    // R5 E2: on page cards, keep the linked-references block live in place below the editor so it never vanishes on entry.
+    const tail = pageEdit ? [...(rec.body.children || [])].filter((node) => node.classList?.contains("pxd-refs")) : [];
+    rec.keepRefs = tail.length ? tail : null;
+    if (tail.length) rec.body?.classList?.add?.("pxd-item__body--has-refs");
+    else rec.body?.classList?.remove?.("pxd-item__body--has-refs");
     rec.headRoots = head.filter((node) => (rec.roots || []).includes(node));
     if (rec.headRoots.length) rec.roots = rec.roots.filter((node) => !rec.headRoots.includes(node));
-    for (const node of [...(rec.body.children || [])]) if (!head.includes(node)) ghost.append(node);
-    rec.body.append(ghost);
+    rec.tailRoots = tail.length
+      ? (rec.roots || []).filter((node) => tail.some((t) => t === node || t.contains?.(node)))
+      : [];
+    if (rec.tailRoots.length) rec.roots = rec.roots.filter((node) => !rec.tailRoots.includes(node));
+    for (const node of [...(rec.body.children || [])]) if (!head.includes(node) && !tail.includes(node)) ghost.append(node);
+    const tailAnchor = tail[0] || null;
+    if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(ghost, tailAnchor);
+    else rec.body.append(ghost);
     if (focusUid) {
       rec.el.classList.add("pxd-item--focusedit");
       const top = Number(ghost.offsetTop) || 0;
@@ -8327,7 +8459,9 @@ export function createItemRenderer({
     rec.ghost = ghost;
     rec.contentKey = null;
     mounted.delete(uid);
-    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit" : "pxd-item__editor", rec.body);
+    const editor = el("div", pageEdit ? "pxd-item__editor pxd-page-edit pxd-page-edit--hydrating" : "pxd-item__editor");
+    if (tailAnchor && tailAnchor.parentElement === rec.body && typeof rec.body.insertBefore === "function") rec.body.insertBefore(editor, tailAnchor);
+    else rec.body.append(editor);
     if (taskPad) editor.style.setProperty("--pxd-task-pad", `${taskPad}px`);
     // UX3 A4: a child's Roam bullet in a note editor focuses that block on the card, as the display bullet does.
     // Capture on the editor, registered before Roam mounts its root here, so Roam's own zoom never runs.
@@ -8440,8 +8574,9 @@ export function createItemRenderer({
     renderBadges(rec);
     syncKidsBadge(rec, item);
     if (lockH > 0) rec.el.style.minHeight = `${lockH}px`;
-    if (pageEdit || reduced || emptyRest) dropStaticLayer(rec);
-    else rec.el.classList.add("pxd-item--xfade");
+    // R5 E2: page cards hold their static ghost until renderPage mounts its input so existing children do not flash blank.
+    if (!pageEdit && (reduced || emptyRest)) dropStaticLayer(rec);
+    else if (!pageEdit) rec.el.classList.add("pxd-item--xfade");
     lastOutsideDown = -Infinity;
     attachFocusGuard();
     attachFloor(editing);
@@ -8489,6 +8624,7 @@ export function createItemRenderer({
     if (pageEdit) {
       input = await waitPageInput(editor, caretRow, uid);
       if (disposed || editing !== currentEdit) return false;
+      dropStaticLayer(rec);
       // The editor opens at the rest outline's scroll (rows are the same height in both), not at line 1.
       if (prevScroll > 0) editor.scrollTop = prevScroll;
       if (input && rowOffset !== null) {
@@ -8841,7 +8977,11 @@ export function createItemRenderer({
     editor.__pxdCaretOff?.();
     editor.__pxdInputOff?.();
     markEditingBody(false);
+    rec.keepRefs = null;
+    rec.body?.classList?.remove?.("pxd-item__body--has-refs");
     dropStaticLayer(rec);
+    unmountRootNodes(rec.tailRoots);
+    rec.tailRoots = null;
     for (const node of rec.headRoots || []) {
       try { host?.unmount?.(node); } catch { /* not a roam root */ }
     }
@@ -9249,6 +9389,10 @@ export function createItemRenderer({
       e.editor.__pxdBulletOff?.();
       e.editor.__pxdCaretOff?.();
       e.editor.__pxdInputOff?.();
+      e.rec.keepRefs = null;
+      e.rec.body?.classList?.remove?.("pxd-item__body--has-refs");
+      unmountRootNodes(e.rec.tailRoots);
+      e.rec.tailRoots = null;
       e.rec.ghost?.remove();
       e.rec.ghost = null;
       try { host?.unmount?.(e.editor); } catch { /* not mounted */ }
@@ -9259,6 +9403,7 @@ export function createItemRenderer({
     for (const snap of [...snapshots]) dropSnapshot(snap);
     for (const uid of [...shells.keys()]) {
       const rec = shells.get(uid);
+      rec.keepRefs = null;
       dropPeekListeners(rec);
       try { rec.focusOff?.(); } catch { /* already off */ }
       try { rec.pageCaretOff?.(); } catch { /* already off */ }
@@ -9304,6 +9449,7 @@ export function createItemRenderer({
     previewRects,
     previewSectionRects,
     resetRects,
+    imageAspectOf,
     measureContent,
     toggleKids,
     focusInside,
@@ -9519,6 +9665,14 @@ export function createItemRenderer({
       for (const uid of uids || []) {
         const rec = shells.get(uid);
         if (!rec || editing?.uid === uid) continue;
+        if (quieted) {
+          if (rec.type === "card" && !rec.frozen?.length) rec.frozen = directChildren(rec.body);
+          rec.contentKey = null;
+          mounted.delete(uid);
+          contentSched?.drop(uid);
+          rec.titleRendered = false;
+          continue;
+        }
         dropRowOffs(rec);
         unmountRoots(rec);
         clearBody(rec);
@@ -9529,7 +9683,7 @@ export function createItemRenderer({
         if (rec.type === "card") { rec.bare = true; rec.el.classList.add("pxd-item--bare"); }
         onPageLayout?.(uid);
       }
-      if (uids?.length && lastContent) fillContent(lastContent);
+      if (uids?.length && lastContent && !quieted) fillContent(lastContent);
     },
     openPdf,
     readInline,

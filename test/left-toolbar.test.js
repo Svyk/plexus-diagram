@@ -5,12 +5,16 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { avoidObstacles, dockOverflow, placeOptionsFlyout } from "../src/model/card-face.js";
+import { createHost } from "../src/host/roam.js";
+import { acquireSession, resetSessions } from "../src/session.js";
 import { createSettingsPanel, normalizeSetting, settingsDefaults } from "../src/settings.js";
 import { CHROME_SELECTOR, chromeObstacles } from "../src/view/avoid.js";
+import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
 import { preferredSide } from "../src/view/tooltip.js";
 import { tipEntry } from "../src/view/tooltip-text.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
 
 const timers = { later: () => () => {}, frame(fn) { fn(); return () => {}; } };
 const read = (rel) => readFile(new URL(rel, import.meta.url), "utf8");
@@ -477,4 +481,203 @@ test("T-fix 12: dock-labels: true hides labels and keeps compact button height i
   const bottomLabel = [...bottomBtn, { tag: "span", classes: ["pxd-dock__label"], attrs: {} }];
   assert.equal(resolveProp(rules, bottomLabel, "display"), "block", "bottom mode still shows button labels");
   assert.equal(resolveProp(rules, bottomBtn, "height"), "48px", "bottom mode still uses 48px button height");
+});
+
+test("T-fix 2a: More menu closes on outside-root pointerdown and chrome-button pointerdown (capture phase)", (t) => {
+  const f = setup({}, {}, { height: 280 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.chrome.toolbar.setTool("select", false);
+  f.chrome.toolbar.layoutDock();
+  const more = f.root.querySelector(".pxd-dock__more");
+  assert.ok(more);
+
+  // Outside-root click (e.g. Roam body outside .pxd-root) closes the menu.
+  more.click();
+  assert.ok(f.root.querySelector(".pxd-dock__more-menu"), "menu opens");
+  f.stub.dispatch(f.stub.document.body, "pointerdown", {});
+  assert.equal(Boolean(f.root.querySelector(".pxd-dock__more-menu")), false, "outside-root pointerdown closes menu");
+
+  // Chrome-button click (whose pointerdown calls stopPropagation) also closes the menu.
+  more.click();
+  assert.ok(f.root.querySelector(".pxd-dock__more-menu"));
+  const bgBtn = f.root.querySelector(".pxd-toolbar__bg");
+  f.stub.dispatch(bgBtn, "pointerdown", {});
+  assert.equal(Boolean(f.root.querySelector(".pxd-dock__more-menu")), false, "chrome-button pointerdown closes menu");
+
+  // Inside-menu pointerdown keeps it open.
+  more.click();
+  const item = f.root.querySelector(".pxd-dock__more-item");
+  f.stub.dispatch(item, "pointerdown", {});
+  assert.ok(f.root.querySelector(".pxd-dock__more-menu"), "pointerdown inside menu keeps it open");
+});
+
+test("T-fix 2b: Escape closes More menu (focus-scoped), never reaches Roam, and never pops the crumb", async (t) => {
+  // Standalone chrome: focus-scoped Escape closes menu and never reaches document (Roam).
+  const f = setup({}, {}, { height: 280 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.chrome.toolbar.setTool("select", false);
+  f.chrome.toolbar.layoutDock();
+  const more = f.root.querySelector(".pxd-dock__more");
+  let roamSaw = 0;
+  const onRoamKey = (ev) => { if (ev.key === "Escape") roamSaw += 1; };
+  f.stub.document.addEventListener("keydown", onRoamKey);
+  t.after(() => f.stub.document.removeEventListener("keydown", onRoamKey));
+
+  more.click();
+  assert.ok(f.root.querySelector(".pxd-dock__more-menu"));
+  const ev = f.stub.dispatch(f.stub.document.activeElement || more, "keydown", { key: "Escape" });
+  assert.equal(Boolean(f.root.querySelector(".pxd-dock__more-menu")), false, "Escape closes More menu");
+  assert.equal(ev.defaultPrevented, true, "Escape is prevented");
+  assert.equal(roamSaw, 0, "Escape must not reach Roam");
+
+  // When focus is in an external Roam input outside .pxd-root, Escape belongs to Roam.
+  more.click();
+  const roamInput = f.stub.document.createElement("textarea");
+  f.stub.document.body.append(roamInput);
+  roamInput.focus();
+  f.stub.dispatch(roamInput, "keydown", { key: "Escape" });
+  assert.ok(f.root.querySelector(".pxd-dock__more-menu"), "focus outside root leaves More menu alone");
+  assert.equal(roamSaw, 1, "Roam still receives Escape when focus is outside root");
+
+  // Full board-view: Escape closes More menu without popping the breadcrumb or reaching Roam.
+  const stub = createDomStub({ width: 900, height: 280 });
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  fake.seedBoard({ uid: "board0001", string: "{{[[diagram]]}} Child", children: [] });
+  const session = acquireSession("board0001", { host, linkDelay: 0 });
+  const mountEl = stub.document.createElement("div");
+  mountEl.className = "pxd-mount";
+  stub.document.body.append(mountEl);
+  const popped = [];
+  let roamBoardSaw = 0;
+  const onDocEsc = (e) => { if (e.key === "Escape") roamBoardSaw += 1; };
+  stub.document.addEventListener("keydown", onDocEsc);
+  const view = mountBoardView({
+    host,
+    session,
+    mountEl,
+    version: "3.54.1",
+    crumbs: [{ uid: "rootAAAA1", title: "Root" }, { uid: "board0001", title: "Child" }],
+    onCrumb: (i) => popped.push(i),
+    autofocus: true,
+  });
+  t.after(() => {
+    stub.document.removeEventListener("keydown", onDocEsc);
+    view.dispose();
+    session.release();
+    resetSessions();
+    restore();
+  });
+  stub.flushFrames();
+  view.root._rect = R(0, 0, 900, 280);
+  for (const b of view.root.querySelectorAll(".pxd-dock__btn")) {
+    Object.defineProperties(b, { offsetHeight: { configurable: true, value: 34 }, offsetWidth: { configurable: true, value: 34 } });
+  }
+  stub.dispatch(view.root.querySelector(".pxd-palette"), "pointerenter", {});
+  const bvMore = view.root.querySelector(".pxd-dock__more");
+  assert.ok(bvMore, "board view shows More button on 280px board");
+  bvMore.click();
+  assert.ok(view.root.querySelector(".pxd-dock__more-menu"), "board view opens More menu");
+  stub.dispatch(stub.window, "keydown", { key: "Escape" });
+  assert.equal(Boolean(view.root.querySelector(".pxd-dock__more-menu")), false, "Escape closes More menu in board view");
+  assert.deepEqual(popped, [], "Escape closing More menu must NOT pop the crumb");
+  assert.equal(roamBoardSaw, 0, "Escape closing More menu must NOT reach Roam");
+
+  // Second Escape (menu already closed) pops the crumb as usual.
+  stub.dispatch(stub.window, "keydown", { key: "Escape" });
+  assert.deepEqual(popped, [0], "next Escape pops the crumb once More menu is closed");
+});
+
+test("T-fix 2c: opening More menu hides the options flyout and closing restores it", async (t) => {
+  const f = setup({}, {}, { height: 280 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.chrome.toolbar.setTool("card", false);
+  f.chrome.toolbar.layoutDock();
+  assert.equal(f.opts.style.display, "");
+  assert.ok(!f.opts.hidden);
+  const more = f.root.querySelector(".pxd-dock__more");
+  assert.ok(more);
+
+  more.click();
+  assert.ok(f.root.querySelector(".pxd-dock__more-menu"));
+  assert.equal(f.opts.hidden, true, "flyout is hidden while More menu is open");
+  assert.ok(has(f.bar, "pxd-dock__bar--more-open"), "bar marks More menu open");
+
+  // CSS cascade also guarantees display:none beats tight flyout specificity.
+  const rules = parseCssRules(await read("../src/css/chrome.css"));
+  const chain = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-left"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette", "pxd-palette--tight"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar", "pxd-dock__bar--more-open"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__options", "pxd-dock__options--flyout"], attrs: {} },
+  ];
+  assert.equal(resolveProp(rules, chain, "display"), "none", "CSS hides flyout while bar has more-open");
+
+  // Closing the menu restores the flyout.
+  f.stub.dispatch(f.stub.document.body, "pointerdown", {});
+  assert.equal(f.opts.hidden, false, "flyout restores when More menu closes");
+  assert.ok(!has(f.bar, "pxd-dock__bar--more-open"));
+});
+
+test("T-fix 2d: More menu clamps inside short board with max-height and overflow-y: auto", async (t) => {
+  const f = setup({}, {}, { height: 220 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  const tb = f.root.querySelector(".pxd-toolbar");
+  tb._rect = R(8, 8, 892, 42);
+  f.bar._rect = R(8, 60, 52, 204);
+  f.chrome.toolbar.setTool("select", false);
+  f.chrome.toolbar.layoutDock();
+  const more = f.root.querySelector(".pxd-dock__more");
+  assert.ok(more);
+  more.click();
+  const menu = f.root.querySelector(".pxd-dock__more-menu");
+  assert.ok(menu);
+  const maxH = Number.parseFloat(menu.style.maxHeight);
+  assert.ok(Number.isFinite(maxH) && maxH > 0 && maxH <= 220 - 42 - 16, `maxHeight (${maxH}) must fit between toolbar and root bottom`);
+  assert.equal(menu.style.overflowY, "auto", "menu enables vertical scrolling when clamped");
+  const topInRoot = f.bar._rect.top + Number.parseFloat(menu.style.top);
+  assert.ok(topInRoot >= 42 + 8, `menu top (${topInRoot}) must not clip above root or under toolbar`);
+  assert.ok(topInRoot + Math.min(maxH, 240) <= 220 - 8, "menu bottom stays inside root");
+
+  const rules = parseCssRules(await read("../src/css/chrome.css"));
+  const menuChain = [
+    { tag: "div", classes: ["pxd-root", "pxd-root--docked", "pxd-root--dock-left"], attrs: {} },
+    { tag: "div", classes: ["pxd-palette"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__bar"], attrs: {} },
+    { tag: "div", classes: ["pxd-dock__more-menu"], attrs: {} },
+  ];
+  assert.equal(resolveProp(rules, menuChain, "overflow-y"), "auto");
+});
+
+test("T-fix 6: listener count stays flat over 20 tool switches and More menu opens on a short board", (t) => {
+  const f = setup({}, {}, { height: 280 });
+  t.after(() => { f.chrome.dispose(); f.restore(); });
+  f.chrome.toolbar.setTool("select", false);
+  f.chrome.toolbar.layoutDock();
+  const baseline = f.stub.listenerCount();
+  const cycle = ["card", "text", "sticky", "shape", "section", "board", "connect", "select"];
+  for (let i = 0; i < 20; i += 1) {
+    f.chrome.toolbar.setTool(cycle[i % cycle.length], false);
+    f.chrome.toolbar.layoutDock();
+  }
+  assert.equal(f.stub.listenerCount(), baseline, "listener count stays flat across 20 tool switches on a short board");
+  for (let i = 0; i < 10; i += 1) {
+    const more = f.root.querySelector(".pxd-dock__more");
+    assert.ok(more);
+    more.click();
+    assert.ok(f.root.querySelector(".pxd-dock__more-menu"));
+    f.stub.dispatch(f.stub.document.body, "pointerdown", {});
+    assert.equal(Boolean(f.root.querySelector(".pxd-dock__more-menu")), false);
+  }
+  assert.equal(f.stub.listenerCount(), baseline, "listener count stays flat across More menu open/close cycles");
+});
+
+test("T-fix 8: closeEdgePops() indentation matches closeDockMenu() in openEdgePop", async () => {
+  const src = await read("../src/view/chrome.js");
+  const pairs = [...src.matchAll(/([ \t]+)closeDockMenu\(\);\r?\n([ \t]+)closeEdgePops\(\);/g)];
+  assert.ok(pairs.length >= 3, "expected at least 3 closeDockMenu/closeEdgePops pairs");
+  for (const [, a, b] of pairs) {
+    assert.equal(b, a, "closeEdgePops() must have the same indentation as closeDockMenu()");
+  }
 });

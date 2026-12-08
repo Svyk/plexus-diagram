@@ -1210,6 +1210,10 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   display: none;
 }
 
+.pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-palette .pxd-dock__bar.pxd-dock__bar--more-open .pxd-dock__options.pxd-dock__options--flyout {
+  display: none;
+}
+
 .pxd-root.pxd-root--docked.pxd-root--dock-labels .pxd-palette.pxd-palette--tight .pxd-dock__btn {
   height: var(--pxd-dock-btn);
 }
@@ -1226,12 +1230,14 @@ body.roam-body.dark .pxd-root .pxd-panel__outline-row:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  box-sizing: border-box;
   min-width: 156px;
   padding: 4px;
   border: 1px solid var(--pxd-dock-border);
   border-radius: 10px;
   background: var(--pxd-chrome-bg);
   box-shadow: var(--pxd-dock-shadow);
+  overflow-y: auto;
 }
 
 .pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-dock__more-menu {

@@ -30,10 +30,11 @@ export function presetRange(id, today = new Date()) {
   return null;
 }
 
-// "YYYY-MM-DD" (an <input type=date> value) to a local Date, or null.
+// "YYYY-MM-DD" (an <input type=date> value) to a local Date, or null. A year under 1000 is a year still being typed
+// (and Date would move 0-99 into the 1900s): not a date.
 export function parseDay(text) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text ?? ""));
-  if (!m) return null;
+  if (!m || Number(m[1]) < 1000) return null;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return d.getMonth() === Number(m[2]) - 1 ? d : null;
 }
@@ -49,12 +50,12 @@ export function rangeDays(start, end, cap = CAL_MAX_DAYS) {
   let a = day(start);
   let b = day(end);
   if (a > b) [a, b] = [b, a];
+  // R3-4: the total is arithmetic on calendar days (UTC, so a daylight-saving change does not shift it); only the
+  // capped days are built.
+  const utc = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const total = Math.round((utc(b) - utc(a)) / 86400000) + 1;
   const days = [];
-  let total = 0;
-  for (let d = a; d <= b; d = addDays(d, 1)) {
-    total += 1;
-    if (days.length < cap) days.push(d);
-  }
+  for (let i = 0; i < Math.min(total, cap); i += 1) days.push(i ? addDays(a, i) : a);
   return { days, capped: total > cap, total };
 }
 

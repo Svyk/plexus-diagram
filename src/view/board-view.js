@@ -18,7 +18,7 @@ import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
-import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, fileKind, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
+import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";
 import { unnamedBoardPlaceholder } from "../model/crumbs.js";
 import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
@@ -2815,7 +2815,7 @@ function buildBoardView(onFail, {
     const uids = picked.length ? picked : [...b.items.keys()];
     const { cards, total } = chatCards(uids.map((uid) => {
       const rect = r.get(uid);
-      return { uid, text: chatTextOf(b.items.get(uid)), x: rect?.x, y: rect?.y };
+      return { uid, text: () => chatTextOf(b.items.get(uid)), x: rect?.x, y: rect?.y };
     }));
     if (!cards.length) { toast(picked.length ? "The selected cards have no text to ask about" : "This board has no text to ask about"); return null; }
     const chatDoc = boardChatDoc({ title: b.title || "", cards, total, selected: picked.length > 0 });
@@ -6737,7 +6737,9 @@ function buildBoardView(onFail, {
   // written until every file is done, then all cards land in one undo step, in a row, selected. A file that fails
   // leaves no card and the pick gives one toast.
   const uploadFiles = async (picked, { at = null, toolbar = false } = {}) => {
-    const files = Array.from(picked || []).filter(Boolean).slice(0, UPLOAD_MAX_FILES);
+    const all = Array.from(picked || []).filter(Boolean);
+    const files = all.slice(0, UPLOAD_MAX_FILES);
+    const leftOut = all.length - files.length;
     if (!files.length || disposed) return;
     if (typeof host?.uploadFile !== "function") { toast("Upload is not available here"); return; }
     measure();
@@ -6768,6 +6770,7 @@ function buildBoardView(onFail, {
     const clear = () => { for (const gh of ghosts) gh.g.remove(); };
     const results = new Array(files.length).fill(null);
     const failed = [];
+    const cut = [];
     const titles = new Set();
     const bitmapFn = resolveCreateBitmap();
     for (let i = 0; i < files.length; i += 1) {
@@ -6777,8 +6780,9 @@ function buildBoardView(onFail, {
       mark(i, kind === "text" ? "Reading…" : "Uploading…", "pxd-upload-ghost--busy");
       try {
         if (kind === "text") {
-          const text = typeof file.text === "function" ? await file.text() : "";
-          results[i] = { string: uploadString("text", { text, name }), ...sizeOf(kind) };
+          const read = await readUploadText(file);
+          if (read.cut) cut.push(name);
+          results[i] = { string: uploadString("text", { text: read.text, name }), ...sizeOf(kind) };
         } else if (kind === "pdf") {
           let sha = "";
           try { sha = await sha256Hex(new Uint8Array(await file.arrayBuffer())); } catch { sha = ""; }
@@ -6817,15 +6821,23 @@ function buildBoardView(onFail, {
     const spots = rowLayout(ok.map((r) => ({ w: r.w, h: r.h })), start);
     const rows = ok.map((r, i) => ({ ...r, x: spots[i].x, y: spots[i].y }));
     clear();
+    // One toast for the pick (a toast replaces the one before): failures, then text cut short, then files left out.
+    const notes = [];
     if (failed.length) {
-      toast(ok.length ? `Couldn't upload ${failed.length === 1 ? failed[0] : `${failed.length} files`}` : (files.length === 1 ? `Couldn't upload ${failed[0]}` : "Couldn't upload the files"));
+      notes.push(ok.length ? `Couldn't upload ${failed.length === 1 ? failed[0] : `${failed.length} files`}` : (files.length === 1 ? `Couldn't upload ${failed[0]}` : "Couldn't upload the files"));
     }
+    const limit = UPLOAD_TEXT_MAX.toLocaleString("en-US");
+    if (cut.length) notes.push(`Only the first ${limit} characters of ${cut.length === 1 ? cut[0] : `${cut.length} text files`} were added`);
+    if (leftOut > 0) notes.push(`${leftOut} ${leftOut === 1 ? "file was" : "files were"} left out (${UPLOAD_MAX_FILES} at a time)`);
+    if (notes.length) toast(notes.join(". "));
     if (!rows.length) return;
     const made = await Promise.resolve(session.addUploadCards?.(rows)).catch(() => null);
     if (disposed || !Array.isArray(made) || !made.length) return;
     ctl.select(made);
     if (toolbar) fitTo(boundsOf(rows), { maxZoom: Math.max(vp.zoom, 0.25) });
   };
+  let dropUploadInput = null;
+  const UPLOAD_FOCUS_GRACE_MS = 1000;
   const pickUploadFiles = (opts) => {
     if (disposed) return;
     const input = doc.createElement("input");
@@ -6836,13 +6848,30 @@ function buildBoardView(onFail, {
     input.setAttribute("accept", UPLOAD_ACCEPT);
     input.className = "pxd-upload-input";
     input.style.display = "none";
-    const done = () => { input.remove(); };
+    // R3-11: the input goes on change or cancel, when the view is disposed, when a new pick starts, and, for a browser
+    // with no `cancel` event (Safari before 16.4), a moment after the window gets focus back from the closed dialog
+    // (a change that comes in that moment still runs).
+    let cancelLate = null;
+    const onFocus = () => {
+      cancelLate?.();
+      cancelLate = timers.later(() => { cancelLate = null; done(); }, UPLOAD_FOCUS_GRACE_MS, "upload-input");
+    };
+    const done = () => {
+      cancelLate?.();
+      cancelLate = null;
+      win?.removeEventListener?.("focus", onFocus);
+      input.remove();
+      if (dropUploadInput === done) dropUploadInput = null;
+    };
+    dropUploadInput?.();
+    dropUploadInput = done;
     input.addEventListener("change", () => {
       const files = Array.from(input.files || []);
       done();
       if (files.length) void uploadFiles(files, opts);
     }, { once: true });
     input.addEventListener("cancel", done, { once: true });
+    win?.addEventListener?.("focus", onFocus);
     doc.body.append(input);
     try { input.click(); } catch { done(); }
   };
@@ -10632,6 +10661,7 @@ function buildBoardView(onFail, {
   const menu = createMenu({
     doc,
     root,
+    motion: () => setting("motion", "full"),
     timers: { setTimeout: (fn, ms) => timers.later(fn, ms, "menu-hover"), clearTimeout: (cancel) => { if (typeof cancel === "function") cancel(); } },
     galleries: typeof shapeGallery === "function" ? {
       shape: ({ pick }) => shapeGallery({ onPick: (shape) => pick(`new-shape:${shape}`), current: pendingStyle.shape?.shape || null }),
@@ -15812,6 +15842,7 @@ function buildBoardView(onFail, {
       guardSelection(false);
       closePdfPagesDialog();
       closeCalendarDialog();
+      dropUploadInput?.();
       if (getFigureImages() === figureImages) setFigureImages(null);
       const step = (fn) => {
         try { fn(); } catch (error) { console.warn("[plexus-diagram] dispose step failed", error); }

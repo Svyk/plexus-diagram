@@ -23,7 +23,9 @@ export function fileKind(file) {
   return "file";
 }
 
-const cleanName = (name) => String(name || "file").replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim() || "file";
+// R3-8: a file's name becomes a link label in block text. Brackets, braces, backticks and # are Roam syntax there
+// (a link, a component, code, a tag): each becomes a space.
+const cleanName = (name) => String(name || "file").replace(/[[\](){}`#]/g, " ").replace(/\s+/g, " ").trim() || "file";
 
 // The block string a non-PDF upload becomes. Text files hold their own text; everything else a link to the upload.
 export function uploadString(kind, { url = "", name = "", text = "" } = {}) {
@@ -35,6 +37,18 @@ export function uploadString(kind, { url = "", name = "", text = "" } = {}) {
     return body || cleanName(name);
   }
   return `[${cleanName(name)}](${url})`;
+}
+
+// R3-5: a text file is read only as far as its card can hold: UPLOAD_TEXT_MAX characters are at most four UTF-8
+// bytes each, so that many bytes always cover them. `cut` is true when the card cannot hold the whole file.
+const UPLOAD_TEXT_BYTES = UPLOAD_TEXT_MAX * 4;
+export async function readUploadText(file) {
+  if (!file) return { text: "", cut: false };
+  const size = Number(file.size);
+  const sliced = typeof file.slice === "function" && Number.isFinite(size) && size > UPLOAD_TEXT_BYTES;
+  const part = sliced ? file.slice(0, UPLOAD_TEXT_BYTES) : file;
+  const text = typeof part?.text === "function" ? String(await part.text()) : "";
+  return { text, cut: sliced || text.replace(/\r\n?/g, "\n").trim().length > UPLOAD_TEXT_MAX };
 }
 
 // Sizes in, positions out: a row from `at` (its top-left), UPLOAD_GAP apart.

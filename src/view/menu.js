@@ -6,6 +6,8 @@
 // pointer travels toward it (the safe path); typing filters every item, submenus included, and Enter runs the first
 // match; a gallery item (item.gallery) shows a component from `galleries` in place of its rows.
 
+import { motionAllowed } from "./motion.js";
+import { isComposingKey } from "./editor-keys.js";
 import { chromeObstacles, placeNearAnchor, pointAnchor } from "./avoid.js";
 import { askAiIcon } from "./ask-icon.js";
 
@@ -73,7 +75,7 @@ export function filterMenu(items, query) {
   return ranked.slice(0, FILTER_CAP);
 }
 
-export function createMenu({ doc = globalThis.document, root, on = {}, timers = null, galleries = null } = {}) {
+export function createMenu({ doc = globalThis.document, root, on = {}, timers = null, galleries = null, motion = null } = {}) {
   let menuEl = null;
   let offs = [];
   const entries = new Map(); // element -> { item, level }
@@ -272,11 +274,8 @@ export function createMenu({ doc = globalThis.document, root, on = {}, timers = 
     return level;
   };
 
-  const motionOn = () => {
-    const win = doc.defaultView;
-    if (typeof win?.matchMedia !== "function") return false;
-    try { return !win.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
-  };
+  // R3-6: the board's Motion setting (motion() gives its level) and the OS query.
+  const motionOn = () => motionAllowed(typeof motion === "function" ? motion() : "full", doc.defaultView, { unknown: false });
 
   const close = () => {
     if (!menuEl) return;
@@ -407,6 +406,8 @@ export function createMenu({ doc = globalThis.document, root, on = {}, timers = 
       }
       return undefined;
     }
+    // R3-9: a key that confirms or edits an IME composition belongs to the composition, not to the filter or a pick.
+    if (isComposingKey(event)) return undefined;
     const typed = typeof key === "string" && key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey && (key !== " " || query);
     if (typed) {
       event.preventDefault?.();

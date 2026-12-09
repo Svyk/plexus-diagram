@@ -188,3 +188,10 @@
     transition: none;
   }
 }
+
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-mind__node,
+.pxd-root.pxd-root--motion-off .pxd-mind__link,
+.pxd-root.pxd-root--motion-off .pxd-mind__count {
+  transition: none;
+}

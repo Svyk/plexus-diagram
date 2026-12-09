@@ -1017,6 +1017,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Find related to the selected card",
       "Toggle ref arrows",
       "Convert all Roam diagrams to Plexus boards",
+      "Copy speed report",
     ]);
     t.env.focused = null;
     const row = t.doc.querySelectorAll(".pxd-commands__row").find((node) => node.textContent === "Enhance this diagram");
@@ -3024,4 +3025,18 @@ test("Fix BC should-fix 2 and 4: Show on board opens one board straight away; th
     await t.lifecycle.dispose().catch(() => {});
     t.restore();
   }
+});
+
+test("R6 D6.2: Copy speed report (commands sheet) copies the slow-moment report as text", async () => {
+  await withEnv({ enhanced: ["boardAAA1"] }, async (t) => {
+    const copied = [];
+    t.env.win.navigator = { clipboard: { writeText: async (text) => { copied.push(text); } } };
+    await t.install();
+    await runPaletteAction(t, "Copy speed report");
+    await settle();
+    assert.equal(copied.length, 1);
+    assert.match(copied[0], /^Plexus speed report /);
+    assert.equal(t.commands.palette.has("Plexus: Copy speed report"), false);
+    assert.equal(t.commands.slash.has("Plexus: Copy speed report"), false);
+  });
 });

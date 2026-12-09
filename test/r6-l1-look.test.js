@@ -7,6 +7,7 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 import { createAtlasShell } from "../src/atlas-shell.js";
 import { displayName, layoutAtlas } from "../src/model/atlas-layout.js";
 import { CAME_FROM, COLOR_FALLBACK, drawAtlas } from "../src/view/atlas-draw.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
 import { createPressGrow, growFrames, PICTURE_FADE_AT, pictureFrames, PRESS_GROW_CLASS, pressSurface } from "../src/view/press-grow.js";
 
 function clock() {
@@ -250,4 +251,61 @@ test("L1-3 the board you came from is marked, but not with the selection ring", 
     theme: THEME, colors: COLOR_FALLBACK, focusId: tileA.id, markId: tileA.id, hoverId: null, hoverPart: null, matches: null, now: () => 0,
   });
   assert.equal(shapes.filter((s) => s.op === "fill" && s.style === COLOR_FALLBACK.accent).length, 0);
+});
+
+// ---- item 4: far out at the top level -------------------------------------------------------------------------------
+function mapView(list, recent = []) {
+  const stub = createDomStub({ width: 1400, height: 900 });
+  const restore = stub.install();
+  const doc = stub.document;
+  const mount = doc.createElement("div");
+  doc.body.append(mount);
+  const index = { entries: () => list, get: (uid) => list.find((e) => e.uid === uid) || null, version: () => 1, subscribe: () => () => {}, refresh: () => Promise.resolve(), ensureMinis() {} };
+  const noop = () => {};
+  const view = createAtlasView({
+    doc, win: stub.window, mount,
+    insets: () => ({ top: 40, right: 0, bottom: 0, left: 0 }),
+    watchInsets: () => () => {},
+    index,
+    getRecent: () => recent,
+    flags: { atlasMotion: false },
+    onOpen: noop, onOpenSidebar: noop, onGoTo: noop, onOpenPage: noop, onNew: noop, onConvert: noop, onCopyRef: noop, onClose: noop,
+  });
+  const canvas = mount.querySelector(".pxd-atlas__canvas");
+  const texts = () => canvas.__ctx.ops.filter((o) => o[0] === "fillText").map((o) => o[2]);
+  const zoomTo = (z) => {
+    const cur = view.stats().camera.zoom;
+    stub.dispatch(canvas, "wheel", { ctrlKey: true, deltaY: -100 * Math.log(z / cur), clientX: 700, clientY: 450 });
+    stub.flushFrames();
+  };
+  return { stub, restore, view, texts, zoomTo };
+}
+
+test("L1-4 far out at the top level the Recent heading stays and the tiles keep their names", () => {
+  const list = [];
+  for (let p = 0; p < 12; p += 1) for (let k = 0; k < 3; k += 1) list.push(board(`p${p}b${k}`, { pageUid: `pg${p}`, pageTitle: `Topic ${p}`, orderPath: [k] }));
+  const t = mapView(list, list.slice(0, 6).map((e) => e.uid));
+  try {
+    t.view.show({});
+    t.zoomTo(0.31);
+    const z = t.view.stats().camera.zoom;
+    assert.ok(Math.abs(z - 0.31) < 0.02, `at about 31 % (${z.toFixed(3)})`);
+    const all = t.texts();
+    assert.ok(all.includes("Recent"), "the Recent heading is drawn");
+    const names = all.filter((x) => /^Board p\d+b\d$/.test(x));
+    assert.ok(names.length >= 10, `tiles are named far out (${names.length})`);
+  } finally { t.restore(); }
+});
+
+test("L1-4 far out in a level a sub-page's stack is named like a tile", () => {
+  const list = [];
+  for (let i = 0; i < 30; i += 1) list.push(board(`g${i}`, { orderPath: [i] }));
+  for (let i = 0; i < 6; i += 1) list.push(board(`s${i}`, { pageUid: `pgS${i}`, pageTitle: `Garden/Bed ${i}`, orderPath: [0] }));
+  const t = mapView(list);
+  try {
+    t.view.show({ level: "Garden" });
+    t.zoomTo(0.25);
+    const stacks = t.texts().filter((x) => /^Bed \d$/.test(x));
+    assert.ok(stacks.length >= 3, `stacks named far out (${stacks.length})`);
+  } finally { t.restore(); }
 });

@@ -154,15 +154,26 @@ function drawHeader(ctx, n, s, r, role, out) {
   const fit = fitLabel(ctx, text, r.w - 2 * pad);
   if (!fit.text) return omit();
   const cramped = head < font + 2;
-  const cy = cramped ? r.y + font / 2 + 2 : r.y + head / 2 + 1;
-  const plate = { x: r.x + pad - 3, y: cy - font / 2 - 2, w: fit.width + 6, h: font + 4 };
-  if (plate.y + plate.h > r.y + r.h) return omit();
+  let cy = cramped ? r.y + font / 2 + 2 : r.y + head / 2 + 1;
+  let plate = { x: r.x + pad - 3, y: cy - font / 2 - 2, w: fit.width + 6, h: font + 4 };
+  const free = (p) => !out.labels.some((t) => overlaps(p, t)) && !out.tileRects.some((t) => overlaps(p, t));
+  // The header band holds the name: tiles start below it. A name taller than its band can reach into the tiles; then
+  // (R6 L1) a region's name sits just above the region, in the gap regions keep between them, when that strip is free,
+  // so far out the top-level names (Recent, Daily notes, Pages) stay readable instead of dropping one by one.
+  let above = false;
+  if (cramped && !free(plate)) {
+    if (role !== "region" && role !== "recent") return omit();
+    const up = { ...plate, y: r.y - plate.h - 1 };
+    if (!free(up)) return omit();
+    plate = up;
+    cy = up.y + up.h / 2;
+    above = true;
+  }
+  if (plate.y + plate.h > r.y + r.h && !above) return omit();
   for (const taken of out.labels) if (overlaps(plate, taken)) return omit();
-  // The header band holds the name: tiles start below it. A name taller than its band can reach into the tiles.
-  if (cramped) for (const t of out.tileRects) if (overlaps(plate, t)) return omit();
   out.labels.push(plate);
   if (fit.clipped || full !== text) out.clipped.set(n.id, full);
-  if (cramped && role !== "region" && role !== "recent") {
+  if (cramped && !above && role !== "region" && role !== "recent") {
     // Far out the band is thinner than the name: a plate keeps it readable over the container's own fill.
     ctx.fillStyle = s.colors.chrome;
     ctx.fillRect(plate.x, plate.y, plate.w, plate.h);
@@ -614,7 +625,7 @@ export const EMPTY_GONE_TEXT = "Its block is gone";
 const FAR_NAME_FONT = 11;
 const FAR_NAME_MAX_W = 160;
 
-// R6 N1-e: far out in a page level a tile is too small for its caption. Its name is drawn in a small plate centred
+// R6 N1-e: far out a tile is too small for its caption (R6 L1: at the top level too, not only in a page level). Its name is drawn in a small plate centred
 // on the tile at a fixed, readable size; a plate that would cover another name is left out (the tip still names it).
 // Any tile whose name this frame did not draw gets one: a wide board with boards inside drops its title row as a
 // silhouette while it is still wider than a caption needs.
@@ -623,10 +634,11 @@ function drawFarNames(ctx, s, out) {
   ctx.font = `600 ${FAR_NAME_FONT}px ${s.colors.font}`;
   ctx.textBaseline = "middle";
   for (const n of out.visible) {
-    if (n.type !== "tile") continue;
+    if (n.type !== "tile" && n.type !== "stack") continue;
     const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
     if (out.named.has(n.id) || r.w < 6) continue;
-    const text = s.nameOf(n.uid)?.text || "";
+    // R6 L1: a sub-page's stack is named the same way as a tile.
+    const text = n.type === "stack" ? n.title || "" : s.nameOf(n.uid)?.text || "";
     if (!text) continue;
     const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
     if (!fit.text) continue;
@@ -843,7 +855,10 @@ function drawStack(ctx, n, s, rect, out) {
     ctx.textBaseline = "middle";
     const fit = fitLabel(ctx, n.title || "", f.x + f.w - pad - tx - (s.hits?.get(n.id) ? 28 : 0));
     ctx.fillStyle = colors.text;
-    if (fit.text) ctx.fillText(fit.text, tx, cy);
+    if (fit.text) {
+      ctx.fillText(fit.text, tx, cy);
+      out.named.add(n.id);
+    }
     const full = n.fullTitle || n.title || "";
     if (fit.clipped || full !== n.title || space) out.clipped.set(n.id, space ? `${full}\nNamespace · no page yet` : full);
     out.captions.push({ x: f.x, y: cy - font / 2 - 2, w: f.w, h: font + 4 });

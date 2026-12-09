@@ -690,7 +690,7 @@ export function createAtlasView({
     const lifting = Boolean(g0?.arrange && !g0.target);
     const d = g0 && !lifting ? g0 : null;
     lastFrame = drawAtlas(ctx, {
-      size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: level != null,
+      size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: true,
       focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
@@ -2893,7 +2893,7 @@ export function createAtlasView({
       if (!n) return null;
       return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
     },
-    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
+    stats: () => ({ ...stats, captions: lastFrame?.captions?.length || 0, farNames: lastFrame?.farNames || 0, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;
       api.hide();

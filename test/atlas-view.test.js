@@ -201,7 +201,8 @@ test("level of detail follows the on-screen tile width", () => {
     assert.ok(!t.texts().some((s) => s.includes("3 cards")), "no counts under 110 px");
 
     t.zoomTo((LOD_TINT_PX - 10) / TILE_W);
-    assert.ok(!t.texts().some((s) => s.includes("Name a")), "no caption on a tinted tile");
+    // R6 L1: a tinted tile draws no caption of its own; far out its name comes as a plate (as in a page level).
+    assert.equal(t.view.stats().captions, 0, "no caption on a tinted tile");
   } finally { t.restore(); }
 });
 

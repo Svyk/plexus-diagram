@@ -10642,6 +10642,7 @@ function buildBoardView(onFail, {
   const menu = createMenu({
     doc,
     root,
+    motion: () => setting("motion", "full"),
     timers: { setTimeout: (fn, ms) => timers.later(fn, ms, "menu-hover"), clearTimeout: (cancel) => { if (typeof cancel === "function") cancel(); } },
     galleries: typeof shapeGallery === "function" ? {
       shape: ({ pick }) => shapeGallery({ onPick: (shape) => pick(`new-shape:${shape}`), current: pendingStyle.shape?.shape || null }),

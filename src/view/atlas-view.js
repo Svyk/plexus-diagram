@@ -10,6 +10,7 @@
 // roamAlphaAPI or the host: opening, closing and navigation are the caller's `on…` callbacks.
 import { drawBoardPreview, previewTheme, previewThemeKey } from "./board-preview-canvas.js";
 import { floatOwnsKeys } from "./float-surface.js";
+import { motionAllowed } from "./motion.js";
 import { boardMark } from "../model/finder-tree.js";
 import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
 import {
@@ -337,10 +338,8 @@ export function createAtlasView({
       try { target.removeEventListener(type, fn, opts); } catch { /* gone */ }
     }
   };
-  const motionOn = () => {
-    if (!flagOn("atlasMotion")) return false;
-    try { return !win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches; } catch { return true; }
-  };
+  // R3-6: Plexus's Motion setting as well as the OS query.
+  const motionOn = () => flagOn("atlasMotion") && motionAllowed(setting("motion", "full"), win);
   const entryOf = (uid) => (uid ? index?.get?.(uid) || null : null);
   const nameOf = (uid) => displayName(entryOf(uid));
   const entries = () => index?.entries?.() || [];

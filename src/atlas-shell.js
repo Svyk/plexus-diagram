@@ -11,6 +11,7 @@ import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
 import { createBoardFinder } from "./view/board-finder.js";
 import { createPressGrow } from "./view/press-grow.js";
+import { motionAllowed } from "./view/motion.js";
 
 export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
@@ -169,11 +170,7 @@ export function createAtlasShell({
   let press = null;
   const pressGrow = () => {
     if (!press && !disposed) {
-      const reduced = () => {
-        const m = setting("motion", "full");
-        if (m === "reduced" || m === "none") return true;
-        try { return Boolean(win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); } catch { return false; }
-      };
+      const reduced = () => !motionAllowed(setting("motion", "full"), win);
       try { press = make.press({ doc, win, later, reduced }); } catch { press = null; }
     }
     return press;

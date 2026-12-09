@@ -394,6 +394,18 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   }
 }
 
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-menu,
+.pxd-root.pxd-root--motion-off .pxd-menu__sub--open,
+.pxd-root.pxd-root--motion-off .pxd-menu-ghost {
+  animation: none;
+}
+
+.pxd-root.pxd-root--motion-off .pxd-menu__item--pressed:not(.pxd-menu__item--parent),
+.pxd-root.pxd-root--motion-off .pxd-menu__item:not(.pxd-menu__item--disabled):not(.pxd-menu__item--parent):active {
+  transform: none;
+}
+
 /* ------------------------------------------------------------------ panel tabs, boards, outline */
 
 .pxd-root .pxd-panel__tabs {

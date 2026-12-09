@@ -2446,6 +2446,88 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { custom, wrap };
   }
 
+  // R3-1: one undo entry for a change that creates, moves and deletes blocks and may pass Roam's native chunk (Turn into
+  // sub-board, Move into new board). wrap(t) records, before each write, what that write is about to change. Undo plays
+  // the inverses in reverse order, so each recorded sibling index is right again when it is used (a deleted block comes
+  // back as its whole subtree, same uids), then puts back the first props and string of every block still there.
+  // Only moves between parents are recorded exactly; these transactions do not reorder blocks inside one parent.
+  function structUndo() {
+    const steps = [];
+    const made = new Set();
+    const dropped = new Set();
+    const propsBefore = new Map();
+    const stringBefore = new Map();
+    const placeOf = (id) => {
+      const hit = ix().get(id);
+      if (!hit?.parent) return null;
+      return { parent: hit.parent[UID] || uid, order: kidsOf(hit.parent).indexOf(hit.node) };
+    };
+    const treeOps = (node, parent, order, out) => {
+      const id = node[UID];
+      if (made.has(id)) return out;
+      out.push({ op: "create", uid: id, parent, order, string: node[STR] ?? "", props: node[PROPS] ? plainKeys(clone(node[PROPS])) : undefined, open: node[OPEN] });
+      kidsOf(node).forEach((k, i) => treeOps(k, id, i, out));
+      return out;
+    };
+    const madeUnder = (node) => {
+      if (made.has(node[UID])) dropped.add(node[UID]);
+      for (const k of kidsOf(node)) madeUnder(k);
+    };
+    const custom = {
+      when: "over-native-limit",
+      forward: [],
+      async undo() {
+        const ops = [];
+        for (const s of [...steps].reverse()) {
+          if (s.op === "tree") ops.push(...s.ops);
+          else if (s.op !== "delete" || !dropped.has(s.uid)) ops.push(s);
+        }
+        for (const [id, plexus] of propsBefore) ops.push({ op: "props", uid: id, plexus });
+        for (const [id, string] of stringBefore) ops.push({ op: "string", uid: id, string });
+        await execute(ops);
+      },
+      async redo() { await execute(custom.forward); },
+    };
+    const wrap = (t) => {
+      const create = t.create.bind(t);
+      const move = t.move.bind(t);
+      const del = t.del.bind(t);
+      const props = t.props.bind(t);
+      const string = t.string.bind(t);
+      t.create = (spec) => {
+        const id = create(spec);
+        made.add(id);
+        steps.push({ op: "delete", uid: id });
+        return id;
+      };
+      t.move = (id, parent, order) => {
+        if (!made.has(id)) {
+          const at = placeOf(id);
+          if (at) steps.push({ op: "move", uid: id, parent: at.parent, order: at.order });
+        }
+        move(id, parent, order);
+      };
+      t.del = (id) => {
+        const hit = ix().get(id);
+        if (hit?.node) {
+          madeUnder(hit.node);
+          const at = placeOf(id);
+          if (at && !made.has(id)) steps.push({ op: "tree", ops: treeOps(hit.node, at.parent, at.order, []) });
+        }
+        del(id);
+      };
+      t.props = (id, plexus) => {
+        if (!made.has(id) && !propsBefore.has(id) && rawNode(id)) propsBefore.set(id, clone(readPlexus(rawNode(id)[PROPS])));
+        props(id, plexus);
+      };
+      t.string = (id, s) => {
+        if (!made.has(id) && !stringBefore.has(id) && rawNode(id)) stringBefore.set(id, rawNode(id)[STR] ?? "");
+        string(id, s);
+      };
+    };
+    return { custom, wrap };
+  }
+
   // Custom undo for a drag or resize that may pass the native chunk size (see commit()). wrap(t) records the pre-write
   // state of every block the transaction moves or rewrites; track.undo takes the hooks' inverse ops.
   function dragUndo() {
@@ -4195,7 +4277,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     wrapInBoard(uids) {
+      const undo = structUndo();
       return txn((t) => {
+        undo.wrap(t);
         const top = topLevelOf(board, uids);
         const b = boundsOf(top.map((id) => rects.get(id)));
         if (!b) return null;
@@ -4204,13 +4288,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         moveItemsInto(t, top, boardUid, { x: b.x, y: b.y }, { x: 0, y: 0 });
         applyFit(t, [boardUid]);
         return boardUid;
-      });
+      }, undo.custom);
     },
 
     // R6 ruling 7: Turn into sub-board. A board card takes the section's place and name, the section's cards move
     // into it (the "Move into new board" path), and the emptied section goes, with any line drawn to the frame itself.
     sectionToBoard(sectionUid, { title = "" } = {}) {
+      const undo = structUndo();
       return txn((t) => {
+        undo.wrap(t);
         const sec = board.items.get(sectionUid);
         const r = rects.get(sectionUid);
         if (!sec || sec.type !== "section" || !r) return null;
@@ -4224,7 +4310,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         t.del(sectionUid);
         applyFit(t, [boardUid]);
         return boardUid;
-      });
+      }, undo.custom);
     },
 
     moveIntoBoard(uids, boardUid) {

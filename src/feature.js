@@ -2,7 +2,7 @@ import pkg from "../package.json" with { type: "json" };
 import { createHost } from "./host/roam.js";
 import { acquireSession as acquireSessionDefault, hasSession } from "./session.js";
 import { resetSharedTaskProbe, sharedTaskProbe } from "./long-tasks.js";
-import { bindBgBudgetFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
+import { bindBgBudgetFlag, bindBgGateFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
 import { clearPinnedToast, mountBoardView, viewportStorageId } from "./view/board-view.js";
 import {
   captureSketch,
@@ -112,11 +112,12 @@ function pullVia(host, pattern, entity) {
   if (typeof host?.pull === "function") return host.pull(pattern, entity);
   return host?.api?.data?.pull?.(pattern, entity) ?? null;
 }
-import { bindErrorStats, bindSpeedFlagSource, bindStyleMarkerRescan, clearErrorStats, clearStyleMarker, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS, styleSheetCount } from "./settings.js";
+import { bindErrorStats, defaultSpeedFlags, bindSpeedFlagSource, bindStyleMarkerRescan, clearErrorStats, clearStyleMarker, normalizeSetting, noteSpeedFlags, notedSpeedFlags, onSettingsChange, parseSpeedFlags, readSettings, refreshIntegrations, SETTING_IDS, styleSheetCount } from "./settings.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./view/pdf-reader-dark.js";
 import { sampleRoam } from "./view/theme-follow.js";
 import { highlighter, highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
+import { createSlowLog } from "./slow-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
 import { markFloat } from "./view/float-surface.js";
@@ -421,6 +422,11 @@ export async function installPlexusDiagram({
   let historySeq = 0;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
+  bindBgGateFlag(() => speedFlags().idleGate !== false);
+  // R6 D6.2: the slow-moment log (memory only; "Plexus: Copy speed report" in the commands sheet).
+  const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
+  if (speedFlags().slowLog !== false) slowLog.start();
+  lifecycle.add(() => slowLog.stop());
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
   const liveSettings = { get: (id) => settings[id] };
   let stopped = false;
@@ -1673,6 +1679,25 @@ export async function installPlexusDiagram({
     rec.openSnap = false;
     rec.openPaint = null;
   }
+  // What Plexus was doing during a slow moment [start, end] (performance.now ms): the opens in progress or that
+  // overlapped it, and its own jobs by label.
+  function slowContext({ start, end }) {
+    const open = [];
+    for (const e of openPerf.opens) {
+      if (!Number.isFinite(e.startMs) || e.startMs > end || e.startMs + (Number(e.liveMs) || 0) < start) continue;
+      open.push(`${e.kind}${e.snap ? " from snapshot" : ""}`);
+    }
+    // An open that never goes live (a dormant sidebar copy) is not the moment's: only one that started in the last 30 s.
+    for (const rec of mounts.values()) if (rec.openT0 != null && rec.openT0 <= end && end - rec.openT0 < 30000) open.push(`${rec.openKind || "main"} (not live yet)`);
+    const by = new Map();
+    for (const sp of sharedTaskProbe().spans()) {
+      if (sp.start + sp.ms < start || sp.start > end) continue;
+      const name = typeof sp.name === "string" ? sp.name : "?";
+      by.set(name, (by.get(name) || 0) + sp.ms);
+    }
+    const jobs = [...by].map(([name, ms]) => ({ name, ms })).sort((a, b) => b.ms - a.ms);
+    return { open, jobs };
+  }
   function publishOpen(rec, entry) {
     openPerf.lastOpen = entry;
     openPerf.opens.push(entry);
@@ -1697,6 +1722,8 @@ export async function installPlexusDiagram({
     else settle();
   }
   function noteLive(rec) {
+    // R6 S7: background work waits GATE_LIVE_MS from here.
+    try { sharedBgBudget().noteLive(); } catch { /* budget */ }
     if (rec.openT0 == null || !rec.openPaint) return;
     const entry = {
       uid: currentUid(rec),
@@ -1707,6 +1734,7 @@ export async function installPlexusDiagram({
       liveMs: Math.round((perfNow() - rec.openT0) * 10) / 10,
       queriesBeforePaint: rec.openPaint.queries,
       queriesBeforeLive: readsNow() - (rec.openReads0 || 0),
+      startMs: Math.round(rec.openT0),
     };
     rec.openT0 = null;
     publishOpen(rec, entry);
@@ -1837,7 +1865,8 @@ export async function installPlexusDiagram({
       if (!ok) { fail(null); return; }
     }
     // P8 U3: after a sliced read the view mounts in the next task, so the acquire and the mount are two tasks.
-    if (handoff.reader && !handoff.splitMount) {
+    // R6 F1b S5 (viewFirst): without a sliced read too (a board whose split watch is still held reads in the acquire).
+    if ((handoff.reader || speedFlags().viewFirst !== false) && !handoff.splitMount) {
       handoff.splitMount = true;
       nextTask(() => {
         if (handoff.cancelled || stopped || mounts.get(rec.native) !== rec || rec.view !== standIn) return;
@@ -4769,7 +4798,25 @@ export async function installPlexusDiagram({
     ["Plexus: Find related to the selected card", findRelatedCommand],
     ["Plexus: Toggle ref arrows", toggleRefArrowsCommand],
     ["Plexus: Convert all Roam diagrams to Plexus boards", convertAllCommand],
+    ["Plexus: Copy speed report", copySpeedReportCommand],
   ];
+
+  function changedSpeedFlags() {
+    const now = speedFlags();
+    const base = defaultSpeedFlags();
+    const out = {};
+    for (const k of Object.keys(base)) if (now[k] !== undefined && now[k] !== base[k]) out[k] = now[k];
+    return out;
+  }
+  // R6 D6.2: the slow moments as text, for a bug report. No titles, block text or graph name.
+  async function copySpeedReportCommand() {
+    const text = slowLog.report({ version: badge, flags: changedSpeedFlags() });
+    const clip = win?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
+    let ok = false;
+    try { if (typeof clip?.writeText === "function") { await clip.writeText(text); ok = true; } } catch { ok = false; }
+    say(ok ? `Speed report copied (${slowLog.moments().length} slow moments)` : "Could not copy the speed report");
+    return ok;
+  }
 
   function runCommand(label, fn) {
     return (context) => {
@@ -5472,6 +5519,10 @@ export async function installPlexusDiagram({
     pieces: pieceLog,
     loadPieces: pieceLoadAll,
     bgOverruns: () => sharedBgBudget().overruns.slice(),
+    // R6: the idle gate's state and the slow-moment log, for the live checks.
+    bgGate: () => sharedBgBudget().gateState(),
+    slowMoments: () => slowLog.moments(),
+    speedReport: () => slowLog.report({ version: badge, flags: changedSpeedFlags() }),
     // PXD-26: the background budget's recent slices by job, [{ name: "bg:<label>", start, ms }] (2 ms and up, the
     // last 600 spans of any kind), for the live speed checks: which job a 50-100 ms task was.
     bgSpans: () => sharedTaskProbe().spans().filter((s) => typeof s.name === "string" && s.name.startsWith("bg:")).map((s) => ({ name: s.name, start: Math.round(s.start), ms: Math.round(s.ms * 10) / 10 })),
@@ -5496,6 +5547,25 @@ export async function installPlexusDiagram({
   });
 
   syncGuard();
+  // R6 F1b S6 (speed flag paintFirst, decision D7): the boards already on the page paint from their snapshots first.
+  // The map shell, the commands, the document scans and the style detection follow once that frame is painted
+  // (3.55.0 set all of them up before the first mount: 85-312 ms from Plexus code to a snapshot on a reload).
+  let paintedFirst = false;
+  if (speedFlags().paintFirst !== false && snapAllowed() && doc && active()) {
+    // A dispose during these waits stops the rest of the start; the last disposer below is not registered yet.
+    lifecycle.add(() => { stopped = true; });
+    await warmSnapshots();
+    if (stopped) return;
+    // The speed log is armed before these opens so their samples are recorded.
+    syncSpeedLog();
+    for (const diagram of doc.querySelectorAll(".rm-diagram")) consider(diagram);
+    paintedFirst = true;
+    // Only the browser's own frames paint; a stubbed or test clock would hold the start until someone flushes it.
+    if (browserFrames()) {
+      await new Promise((resolve) => afterPaint(resolve));
+      if (stopped) return;
+    }
+  }
   atlasShell = createAtlasShell({
     active: () => active(),
     doc,
@@ -5828,7 +5898,13 @@ export async function installPlexusDiagram({
   syncSpeedLog();
   rememberPin(win.location?.hash || doc?.location?.hash || "");
   // Boards already on the page paint from their snapshots when the warm read is quick.
-  if (snapAllowed()) {
+  if (snapAllowed() && !paintedFirst) {
+    await warmSnapshots();
+    if (stopped) return;
+  }
+  reconcile();
+
+  async function warmSnapshots() {
     let cap = null;
     let warmed = false;
     const waitFrom = perfNow();
@@ -5838,9 +5914,10 @@ export async function installPlexusDiagram({
     ]);
     if (cap) clearTimeout(cap);
     openPerf.warm = { waitedMs: Math.round(perfNow() - waitFrom), warmed };
-    if (stopped) return;
   }
-  reconcile();
+  function browserFrames() {
+    try { return /\[native code\]/.test(Function.prototype.toString.call(win.requestAnimationFrame)); } catch { return false; }
+  }
 }
 
 export { enhancedUidGuardCss, findDiagramUidFromEl, isDiagramString, readEnhancedUidCache, writeEnhancedUidCache };

@@ -265,7 +265,9 @@ function installEnv({ idb, flags = null, sidebar = false } = {}) {
     args.mountEl.append(root);
     return { root, viewport: () => ({ x: 0, y: 0, zoom: 1 }), snapshotSource: () => (typeof shot.snapSource === "function" ? shot.snapSource() : null), dispose() { root.remove(); } };
   };
-  const registry = () => ({ addCommand: async () => {}, removeCommand: async () => {} });
+  // R6 S6: whether a snapshot was on screen when each command was registered.
+  const commands = [];
+  const registry = () => ({ addCommand: async (c) => { commands.push({ label: c?.label, snap: Boolean(doc.querySelector(".pxd-snap-root")) }); }, removeCommand: async () => {} });
   const extensionAPI = {
     settings: { get: (id) => (id === "fullscreen-on-zoom" || id === "auto-enhance" ? false : id === "speed-flags" ? flags : null) },
     ui: { commandPalette: registry(), slashCommand: registry(), blockContextMenu: registry() },
@@ -284,7 +286,7 @@ function installEnv({ idb, flags = null, sidebar = false } = {}) {
     native.closestMap[".rm-sidebar-window"] = pane;
   }
   return {
-    doc, host, writes, seen, acquired, reads, lifecycle, win, watchers,
+    doc, host, writes, seen, acquired, reads, lifecycle, win, watchers, commands,
     install: () => installPlexusDiagram({ extensionAPI, lifecycle, version: "x", mountView, host, acquireSession, storage }),
     restore() {
       for (const key of globals) {
@@ -740,5 +742,48 @@ test("P8 U2: a capture in parts is stored once though snapshotSource() makes a n
     await env.lifecycle.dispose().catch(() => {});
     env.restore();
     if (savedRic) Object.defineProperty(globalThis, "requestIdleCallback", savedRic); else delete globalThis.requestIdleCallback;
+  }
+});
+
+// R6 F1b S5 (viewFirst): a snapshot open with no sliced read (slicedMount off here; live, a board whose split watch is
+// still held) acquires in one task and mounts the live view in the next, as the sliced path does.
+test("R6 S5: without a sliced read the acquire and the live mount are two tasks; viewFirst off keeps one", async () => {
+  for (const [flags, split] of [['{"slicedMount":false}', true], ['{"slicedMount":false,"viewFirst":false}', false]]) {
+    const idb = await seededIdb();
+    const env = installEnv({ idb, flags });
+    const afterAcquire = [];
+    const push = env.acquired.push.bind(env.acquired);
+    env.acquired.push = (...x) => {
+      queueMicrotask(() => afterAcquire.push(env.seen.length));
+      return push(...x);
+    };
+    try {
+      await env.install();
+      for (let i = 0; i < 100 && env.seen.length === 0; i += 1) await tick(10);
+      assert.equal(env.acquired.length, 1, flags);
+      assert.equal(env.seen.length, 1, flags);
+      assert.deepEqual(afterAcquire, [split ? 0 : 1], `${flags}: the view mounts ${split ? "in a later task" : "in the acquire's task"}`);
+    } finally {
+      await env.lifecycle.dispose().catch(() => {});
+      env.restore();
+    }
+  }
+});
+
+// R6 F1b S6 (paintFirst, D7): on start the snapshot of a board already on the page paints before Plexus registers its
+// commands (and before the map shell, the scans and the style detection); paintFirst off keeps the 3.55.0 order.
+test("R6 S6: the start paints the stored snapshot before it registers the commands; paintFirst off keeps the old order", async () => {
+  for (const [flags, first] of [[null, true], ['{"paintFirst":false}', false]]) {
+    const idb = await seededIdb();
+    const env = installEnv({ idb, flags });
+    try {
+      await env.install();
+      assert.ok(env.commands.length > 0, "commands registered");
+      assert.equal(env.commands[0].snap, first, `${flags}: snapshot on screen at the first command: ${env.commands[0].snap}`);
+      assert.ok(env.doc.querySelector(".pxd-snap-root") || env.seen.length, "the board painted");
+    } finally {
+      await env.lifecycle.dispose().catch(() => {});
+      env.restore();
+    }
   }
 });

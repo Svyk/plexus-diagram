@@ -17,6 +17,27 @@ export const BG_GAP_MIN_MS = 5;
 // tail's reader, captures and primes ran inside pan bursts and the first seconds after live on the PhD main board.
 export const BG_CAMERA_QUIET_MS = 500;
 const INPUT_EVENTS = ["wheel", "pointerdown", "pointermove", "keydown", "touchstart", "touchmove"];
+// R6 F1b S7 (speed flag idleGate, decision D5): background work waits until GATE_LIVE_MS after a board went live
+// (noteLive) and GATE_INPUT_MS without pointer, wheel or key input, then runs in slices of GATE_SLICE_MS or less that
+// stop when input is pending. Three exceptions: a job marked `direct` (what the user asked for: the content of cards
+// in view, covers, search while it is open) keeps the rules above and is never held; a job marked `view` (work for
+// cards in view) runs before the other held jobs; a held job that has waited STARVE_MS runs slices of
+// STARVE_SLICE_MS or less in idle callbacks even while input continues.
+export const GATE_LIVE_MS = 3000;
+export const GATE_INPUT_MS = 1000;
+export const GATE_SLICE_MS = 8;
+export const STARVE_MS = 20000;
+export const STARVE_SLICE_MS = 4;
+// A held job that waits for a `view` job looks again after this long.
+const VIEW_WAIT_MS = 50;
+const DIRECT_LOOK_MS = 100;
+const flagTrue = (v) => {
+  if (typeof v === "function") { try { return v() === true; } catch { return false; } }
+  return v === true;
+};
+const defaultInputPending = (win) => () => {
+  try { return Boolean(win?.navigator?.scheduling?.isInputPending?.({ includeContinuous: true })); } catch { return false; }
+};
 
 export function createBgBudget({
   win = globalThis,
@@ -31,8 +52,31 @@ export function createBgBudget({
   enabled = () => true,
   gestureQuiet = () => false,
   cameraQuietMs = BG_CAMERA_QUIET_MS,
+  gate = () => false,
+  gateLiveMs = GATE_LIVE_MS,
+  gateInputMs = GATE_INPUT_MS,
+  gateSliceMs = GATE_SLICE_MS,
+  starveMs = STARVE_MS,
+  starveSliceMs = STARVE_SLICE_MS,
+  inputPending = defaultInputPending(win),
 } = {}) {
   let lastInput = -Infinity;
+  let liveAt = -Infinity;
+  const gateOn = () => { try { return enabled() === true && gate() === true; } catch { return false; } };
+  // Jobs scheduled with a `view` option (a boolean or a function read at each slice), until they end or are cancelled.
+  const viewJobs = new Set();
+  const viewWaiting = (self) => {
+    for (const j of viewJobs) if (j !== self && flagTrue(j.view)) return true;
+    return false;
+  };
+  // How long the gate still holds a job back (0 = free to run).
+  const gateWait = (job) => {
+    if (!gateOn()) return 0;
+    const w = Math.max(0, gateLiveMs - (now() - liveAt), gateInputMs - (now() - lastInput));
+    if (w > 0) return w;
+    return !flagTrue(job.view) && viewWaiting(job) ? VIEW_WAIT_MS : 0;
+  };
+  const pendingInput = () => { try { return inputPending() === true; } catch { return false; } };
   let lastCamera = -Infinity;
   const holds = new Set();
   const quietOn = () => { try { return gestureQuiet() === true; } catch { return false; } };
@@ -73,7 +117,9 @@ export function createBgBudget({
   // `since`: quiet also counts from this time (a job that must wait `quiet` ms after it was scheduled).
   // `delay`: wait this long before asking for the idle slice (the duty-cycle gap of a job in parts).
   // `urgent`: no duty-cycle wait before this job's slices (it still waits for quiet and still owes a gap to others).
-  function idle(fn, { timeout = 1500, quiet = quietMs, since = -Infinity, delay = 0, label = "", urgent = false, sliceMs: jobSliceMs = sliceMs } = {}) {
+  // `direct`: never held by the gate. `view`: held, but before the jobs without it. Both a boolean or a function.
+  // `job`: the state a job in parts shares across its slices (run() passes it).
+  function idle(fn, { timeout = 1500, quiet = quietMs, since = -Infinity, delay = 0, label = "", urgent = false, sliceMs: jobSliceMs = sliceMs, direct = false, view = false, job: shared = null } = {}) {
     if (!enabled()) {
       let id = null;
       try { id = ric((d) => fn(d), { timeout }); } catch { id = null; }
@@ -83,27 +129,45 @@ export function createBgBudget({
     let idleId = null;
     let timerId = null;
     let cancelled = false;
+    const job = shared || { since: -Infinity, view, own: true };
+    if (job.own && view) viewJobs.add(job);
+    const done = () => { if (job.own) viewJobs.delete(job); };
     const cap = Number.isFinite(jobSliceMs) && jobSliceMs > 0 ? Math.min(sliceMs, jobSliceMs) : sliceMs;
     const arm = () => {
       if (cancelled) return;
       idleId = ric(run, { timeout });
     };
+    const later = (wait) => {
+      timerId = setTimer(() => { timerId = null; arm(); }, Math.ceil(wait));
+      try { timerId?.unref?.(); } catch { /* fake timer */ }
+    };
     const run = (d) => {
       idleId = null;
       if (cancelled) return;
-      const wait = Math.max(quiet - Math.min(quietFor(), now() - since), urgent ? 0 : nextAt - now(), gestureWait());
+      const gated = gateOn() && !flagTrue(direct);
+      const wait = Math.max(quiet - Math.min(quietFor(), now() - since), urgent ? 0 : nextAt - now(), gestureWait(), gated ? gateWait(job) : 0);
+      let starved = false;
       if (wait > 0) {
-        timerId = setTimer(() => { timerId = null; arm(); }, Math.ceil(wait));
-        try { timerId?.unref?.(); } catch { /* fake timer */ }
-        return;
-      }
+        if (!gated || job.since === -Infinity || now() - job.since < starveMs) {
+          if (gated && job.since === -Infinity) job.since = now();
+          // A job whose `direct` can turn true (search opened) looks again soon.
+          later(gated && typeof direct === "function" ? Math.min(wait, DIRECT_LOOK_MS) : wait);
+          return;
+        }
+        // Held STARVE_MS: a short slice in a real idle period, whatever the input.
+        if (d?.didTimeout || (typeof d?.timeRemaining === "function" && d.timeRemaining() <= 0)) { arm(); return; }
+        starved = true;
+      } else job.since = -Infinity;
+      done();
       const t0 = now();
       const real = typeof d?.timeRemaining === "function" ? d : null;
+      const sliceCap = starved ? Math.min(cap, starveSliceMs) : gated ? Math.min(cap, gateSliceMs) : cap;
       const deadline = {
         didTimeout: false,
         timeRemaining: () => {
-          if (quietFor() < quietMs || gestureWait() > 0) return 0;
-          const left = cap - (now() - t0);
+          if (!starved && (quietFor() < quietMs || gestureWait() > 0)) return 0;
+          if (gated && !starved && pendingInput()) return 0;
+          const left = sliceCap - (now() - t0);
           const idleLeft = real ? (d.didTimeout ? 0 : real.timeRemaining()) : left;
           return Math.max(0, Math.min(left, idleLeft));
         },
@@ -123,6 +187,7 @@ export function createBgBudget({
     } else arm();
     return () => {
       cancelled = true;
+      done();
       if (idleId != null) cic(idleId);
       if (timerId != null) clearTimer(timerId);
       idleId = null;
@@ -133,9 +198,12 @@ export function createBgBudget({
   // A job in parts: part(deadline) does one part and returns true when the job is finished, or "yield" to stop this
   // slice early and continue in the next quiet idle slice. Parts run while the slice has `partMs` left (one at least
   // per slice; a number or a function), then the job waits out its duty-cycle gap and the next quiet idle slice.
-  function run(part, { timeout = 1500, quiet = quietMs, firstQuiet = quiet, partMs = 0, label = "", urgent = false, sliceMs: jobSliceMs = sliceMs } = {}) {
+  function run(part, { timeout = 1500, quiet = quietMs, firstQuiet = quiet, partMs = 0, label = "", urgent = false, sliceMs: jobSliceMs = sliceMs, direct = false, view = false } = {}) {
     let cancel = null;
     let stopped = false;
+    const job = { since: -Infinity, view, own: false };
+    if (view) viewJobs.add(job);
+    const end = () => { viewJobs.delete(job); };
     const need = () => Math.max(0.001, typeof partMs === "function" ? Number(partMs()) || 0 : partMs);
     const slice = (deadline) => {
       if (stopped) return;
@@ -143,16 +211,21 @@ export function createBgBudget({
       do {
         try { res = part(deadline); } catch (err) { res = true; console.error("[plexus-diagram] background job", err); }
       } while (res !== true && res !== "yield" && !stopped && deadline.timeRemaining() >= need());
-      if (res !== true && !stopped) cancel = idle(slice, { timeout, quiet, label, urgent, sliceMs: jobSliceMs });
+      if (res !== true && !stopped) cancel = idle(slice, { timeout, quiet, label, urgent, sliceMs: jobSliceMs, direct, job });
+      else end();
     };
-    cancel = idle(slice, { timeout, quiet: firstQuiet, since: firstQuiet > quiet ? now() : -Infinity, label, urgent, sliceMs: jobSliceMs });
-    return () => { stopped = true; cancel?.(); };
+    cancel = idle(slice, { timeout, quiet: firstQuiet, since: firstQuiet > quiet ? now() : -Infinity, label, urgent, sliceMs: jobSliceMs, direct, job });
+    return () => { stopped = true; end(); cancel?.(); };
   }
 
   return {
     idle,
     run,
     noteInput: () => { lastInput = now(); },
+    // A board went live: the gate holds background work GATE_LIVE_MS from here.
+    noteLive: () => { liveAt = now(); },
+    // What the gate holds now, for the live checks: { on, liveMs, inputMs, views }.
+    gateState: () => ({ on: gateOn(), liveMs: Math.round(now() - liveAt), inputMs: Math.round(now() - lastInput), views: viewJobs.size }),
     // The camera moved (any cause: wheel, drag, Fit, zoom buttons, an eased move).
     noteCamera: () => { lastCamera = now(); },
     // hold(key, true) while a gesture runs; hold(key, false) at its settle starts the input quiet from there.
@@ -185,10 +258,12 @@ export function createBgBudget({
 let shared = null;
 let flagOn = () => true;
 let quietFlag = () => false;
+let gateFlag = () => false;
 export function bindBgBudgetFlag(fn) { flagOn = typeof fn === "function" ? fn : () => true; }
 export function bindBgGestureFlag(fn) { quietFlag = typeof fn === "function" ? fn : () => false; }
+export function bindBgGateFlag(fn) { gateFlag = typeof fn === "function" ? fn : () => false; }
 export function sharedBgBudget() {
-  if (!shared) shared = createBgBudget({ enabled: () => flagOn(), gestureQuiet: () => quietFlag() });
+  if (!shared) shared = createBgBudget({ enabled: () => flagOn(), gestureQuiet: () => quietFlag(), gate: () => gateFlag() });
   return shared;
 }
 export function resetSharedBgBudget() {

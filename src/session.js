@@ -2429,8 +2429,22 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const ops = [...made].reverse().map((id) => ({ op: "delete", uid: id }));
         for (const [id, plexus] of before) if (!made.includes(id)) ops.push({ op: "props", uid: id, plexus });
         await execute(ops);
-        for (const pageUid of pages) {
-          try { await host.deletePage?.(pageUid); } catch { /* a page someone wrote on stays */ }
+        // R3-2: a page goes only once it is empty. Roam can apply the block deletes after execute resolves, so a page
+        // that still holds only this insert's blocks is looked at again; any other block (a highlight made on the
+        // PDF since) keeps the page, now and for good.
+        const ours = new Set(made);
+        for (const { uid: pageUid, title } of pages) {
+          for (let tries = 0; tries < 15; tries += 1) {
+            const page = title ? host.pullPage?.(title) : null;
+            if (!page || page[UID] !== pageUid) break;
+            const kids = page[KIDS] || [];
+            if (!kids.length) {
+              try { await host.deletePage?.(pageUid); } catch { /* left for the user */ }
+              break;
+            }
+            if (kids.some((k) => !ours.has(k?.[UID]))) break;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
         }
       },
       async redo() { await execute(custom.forward); },
@@ -2441,7 +2455,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const page = typeof t.page === "function" ? t.page.bind(t) : null;
       t.create = (spec) => { const id = create(spec); made.push(id); return id; };
       t.props = (id, plexus) => { if (!before.has(id) && rawNode(id)) before.set(id, clone(rawPlexus(id))); props(id, plexus); };
-      if (page) t.page = (spec) => { const id = page(spec); if (id) pages.push(id); return id; };
+      if (page) t.page = (spec) => { const id = page(spec); if (id) pages.push({ uid: id, title: spec?.title }); return id; };
     };
     return { custom, wrap };
   }

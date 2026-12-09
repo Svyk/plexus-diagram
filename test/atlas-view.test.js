@@ -779,6 +779,39 @@ test("D6a: a container whose name is left out at this zoom is named by the hover
   } finally { t.restore(); }
 });
 
+test("Q1 (live): the hover tip goes when a context menu opens over it and when the map changes level", () => {
+  const list = [];
+  for (let i = 0; i < 24; i += 1) list.push(entry(`t${i}`, { orderPath: [i], pageUid: `p${i}`, pageTitle: `Topic number ${i}` }));
+  const t = setup({ list });
+  try {
+    t.view.show({});
+    t.zoomTo(0.2);
+    const tip = t.root.querySelector(".pxd-atlas__tip");
+    const showAny = () => {
+      for (let i = 0; i < 24; i += 1) {
+        const r = t.view.containerScreenRect(`page:p${i}`);
+        if (!r || r.x < 0 || r.y < 60 || r.x + r.w > 1200 || r.y + r.h > 860) continue;
+        if (t.texts().some((s) => s.startsWith("Topic"))) continue;
+        const p = { clientX: r.left + r.x + r.w / 2, clientY: r.top + r.y + 1 };
+        t.fire(t.canvas, "pointermove", p);
+        if (tip.style.display === "") return { p, i };
+      }
+      return null;
+    };
+    const shown = showAny();
+    assert.ok(shown, "a tip is up over a page header");
+    t.fire(t.canvas, "contextmenu", shown.p);
+    assert.ok(t.root.querySelector(".pxd-atlas__menu"), "the page menu opened");
+    assert.equal(tip.style.display, "none", "the tip does not stay up under the menu");
+    t.key("Escape");
+    const again = showAny();
+    assert.ok(again, "a tip is up again");
+    t.view.show({ level: `Topic number ${again.i}` });
+    t.stub.flushFrames();
+    assert.equal(tip.style.display, "none", "a new level starts without the old level's tip");
+  } finally { t.restore(); }
+});
+
 // ---------------------------------------------------------------- levels (spec-plexus-levels.md sections 4, 5, 7, 8, 9)
 
 // Unit A's name tree, fed as the index feeds it: the titles with "/" from the query, and the first parts checked by

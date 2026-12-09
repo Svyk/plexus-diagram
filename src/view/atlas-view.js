@@ -1487,6 +1487,11 @@ export function createAtlasView({
   // the level just left.
   function arrive(next, prev, { up = false } = {}) {
     cancelGesture();
+    // The tip named something in the level being left; the pointer has not moved, so no hover would clear it.
+    if (hoverText) {
+      hoverText = "";
+      tip.style.display = "none";
+    }
     entering = null;
     pendingFocus = null;
     level = next;
@@ -2096,6 +2101,8 @@ export function createAtlasView({
     closeMenu();
     closePopover();
     hidePeek();
+    // The hover tip sits under the menu (lower layer) and would show through it.
+    hideTipNow();
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);

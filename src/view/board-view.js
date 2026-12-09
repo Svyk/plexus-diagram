@@ -8301,6 +8301,12 @@ function buildBoardView(onFail, {
       case "same-size": if (uids.length) void session.sameSize?.(uids, uids[uids.length - 1], arg); break;
       case "wrap-section": if (uids.length) void session.wrapInSection?.(uids); break;
       case "wrap-board": wrapBoardSel(uids); break;
+      case "section-to-board": {
+        // R6: a sub-board named after the section takes its place and its cards move in (session.sectionToBoard).
+        if (!item || item.type !== "section") break;
+        Promise.resolve(session.sectionToBoard?.(item.uid, { title: item.title || plainText(item.string || "", 120) })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
+        break;
+      }
       default: break;
     }
   };

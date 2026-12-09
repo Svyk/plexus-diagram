@@ -4051,6 +4051,26 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
+    // R6 ruling 7: Turn into sub-board. A board card takes the section's place and name, the section's cards move
+    // into it (the "Move into new board" path), and the emptied section goes, with any line drawn to the frame itself.
+    sectionToBoard(sectionUid, { title = "" } = {}) {
+      return txn((t) => {
+        const sec = board.items.get(sectionUid);
+        const r = rects.get(sectionUid);
+        if (!sec || sec.type !== "section" || !r) return null;
+        const inside = new Set([sectionUid, ...descendantsOf(board, sectionUid)]);
+        const card = { x: r.x, y: r.y, w: Math.min(480, Math.max(240, r.w)), h: Math.min(360, Math.max(180, r.h)) };
+        const boardUid = makeBoard(t, card, String(title || ""), inside, r);
+        const members = [...(sec.members || [])].filter((id) => board.items.has(id));
+        const b = boundsOf(members.map((id) => rects.get(id)).filter(Boolean));
+        if (b) moveItemsInto(t, members, boardUid, { x: b.x, y: b.y }, { x: 0, y: 0 });
+        for (const e of board.edges.values()) if (e.from === sectionUid || e.to === sectionUid) t.del(e.uid);
+        t.del(sectionUid);
+        applyFit(t, [boardUid]);
+        return boardUid;
+      });
+    },
+
     moveIntoBoard(uids, boardUid) {
       if (!board || destroyed) return Promise.resolve(null);
       const target = board.items.get(boardUid);

@@ -494,6 +494,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.bucket ? [make("bucket-write", "Write section to graph", { disabled: empty }), make("bucket-unbind", "Unbind")] : []),
         c.locked ? make("unlock-contents", "Unlock") : make("lock-contents", "Lock"),
         make("present-section", "Present this section"),
+        make("section-to-board", "Turn into sub-board", { disabled: empty }),
         make("layout-dates", "Lay out by date"),
         make("date-source", "Date source", {
           children: [

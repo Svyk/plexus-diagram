@@ -7654,7 +7654,9 @@ function buildBoardView(onFail, {
       case "new-sticky": void createAt("sticky", world); break;
       case "new-shape": if (arg) void createShapeFromMenu(arg, world); break;
       case "new-mind-map":
-        Promise.resolve(session.createMindMapAt?.({ point: { x: world.x, y: world.y } })).catch(() => {});
+        Promise.resolve(session.createMindMapAt?.({ point: { x: world.x, y: world.y } }))
+          .then((uid) => { if (typeof uid === "string" && uid && !disposed) { freshItems.add(uid); ctl.select([uid]); void enterEdit(uid); } })
+          .catch(() => {});
         break;
       case "new-section": {
         const d = DEFAULT_SIZES.section;

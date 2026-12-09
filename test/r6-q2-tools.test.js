@@ -564,3 +564,19 @@ test("Q2: a mind map keeps its tree frame when a sibling is added and when it is
     assert.deepEqual(rect(), { ...full, x: full.x + 30, y: full.y - 10 }, "a move shifts the frame and keeps its size");
   } finally { resetSessions(); restore(); }
 });
+
+// Live check: Add ▸ Mind map dropped a map that was neither selected nor open for typing, unlike the Mind map tool
+// and Add ▸ Shape.
+test("Q2: Add ▸ Mind map selects the new map and opens its root for typing, like the Mind map tool", async () => {
+  const { mountM1 } = await import("./fixtures/r6-m1-mount.js");
+  const root = { ":block/uid": "mind0001", ":block/string": "", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [] };
+  const f = mountM1({ children: [root], host: editHost(), session: { createMindMapAt: () => Promise.resolve("mind0001") } });
+  const pump = setInterval(() => { f.stub.flushFrames(); f.stub.flushIdle?.(); }, 2);
+  try {
+    f.openCanvasMenu();
+    f.pick("new-mind-map");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(f.root.querySelector('[data-uid="mind0001"]')?.classList.contains("pxd-item--selected"), "the new map is selected");
+    assert.ok(f.root.querySelector('[data-mind-node="mind0001"]')?.classList.contains("pxd-mind__node--editing"), "its root is open for typing");
+  } finally { clearInterval(pump); f.done(); }
+});

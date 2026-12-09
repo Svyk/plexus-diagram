@@ -7,6 +7,7 @@
 // match; a gallery item (item.gallery) shows a component from `galleries` in place of its rows.
 
 import { motionAllowed } from "./motion.js";
+import { isComposingKey } from "./editor-keys.js";
 import { chromeObstacles, placeNearAnchor, pointAnchor } from "./avoid.js";
 import { askAiIcon } from "./ask-icon.js";
 
@@ -405,6 +406,8 @@ export function createMenu({ doc = globalThis.document, root, on = {}, timers = 
       }
       return undefined;
     }
+    // R3-9: a key that confirms or edits an IME composition belongs to the composition, not to the filter or a pick.
+    if (isComposingKey(event)) return undefined;
     const typed = typeof key === "string" && key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey && (key !== " " || query);
     if (typed) {
       event.preventDefault?.();

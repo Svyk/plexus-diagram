@@ -449,7 +449,9 @@ export async function installPlexusDiagram({
   bindBgGateFlag(() => speedFlags().idleGate !== false);
   // R6 D6.2: the slow-moment log (memory only; "Plexus: Copy speed report" in the commands sheet).
   const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
-  if (speedFlags().slowLog !== false) slowLog.start();
+  // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
+  const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
+  syncSlowLog();
   lifecycle.add(() => slowLog.stop());
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
   const liveSettings = { get: (id) => settings[id] };
@@ -4458,6 +4460,7 @@ export async function installPlexusDiagram({
 
   function reconcile() {
     if (stopped) return;
+    syncSlowLog();
     if (active()) atlasShell?.reconcile();
     else atlasShell?.removeEntries();
     if (!active() && surface) closeSurface({ history: false });
@@ -5205,7 +5208,7 @@ export async function installPlexusDiagram({
       syncPdfReaderDark();
       syncSidebarPdfGated();
     }
-    if (id === SETTING_IDS.speedFlags) noteSpeedFlags(next);
+    if (id === SETTING_IDS.speedFlags) { noteSpeedFlags(next); syncSlowLog(); }
     if (id === SETTING_IDS.speedLog) syncSpeedLog();
     if (id === SETTING_IDS.resurface) {
       if (next === false) {

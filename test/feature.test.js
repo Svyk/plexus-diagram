@@ -3343,6 +3343,33 @@ test("Q1-R 2: an outside-arrow jump from an inline board opens the other board o
   });
 });
 
+test("Q1-R 6: turning the slow log flag off or on takes effect without a reload", async () => {
+  let flags = '{"slowLog":false}';
+  await withEnv({ enhanced: ["boardAAA1"], settings: {} }, async (t) => {
+    const get = t.extensionAPI.settings.get;
+    t.extensionAPI.settings.get = (id) => (id === "speed-flags" ? flags : get(id));
+    const active = new Set();
+    const win = globalThis.window;
+    const prevPO = win.PerformanceObserver;
+    win.PerformanceObserver = class { observe(o) { this.o = o; active.add(this); } disconnect() { active.delete(this); } };
+    try {
+      await t.install();
+      t.tick();
+      assert.equal(active.size, 0, "off: no observer");
+      flags = '{"slowLog":true}';
+      t.tick();
+      assert.equal(active.size, 1, "on: the slow log observes without a reload");
+      t.tick();
+      assert.equal(active.size, 1, "one observer, not one per pass");
+      flags = '{"slowLog":false}';
+      t.tick();
+      assert.equal(active.size, 0, "off again: the observer is gone");
+    } finally {
+      if (prevPO === undefined) delete win.PerformanceObserver; else win.PerformanceObserver = prevPO;
+    }
+  });
+});
+
 test("R6 F1b S2: leaving full screen on the surface closes it", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

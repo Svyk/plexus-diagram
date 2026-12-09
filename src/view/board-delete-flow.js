@@ -1,0 +1,169 @@
+// R7 A1-a: Delete board from an Atlas tile, end to end. One fresh read when the dialog is asked for (never on open, pan,
+// zoom or hover), one Roam write for the delete, then the tile fades, the level closes the gap and every store keyed
+// by the deleted uids lets go. Undo rebuilds the subtree with the same uids, paced under the write cap.
+import { readDeletePlan, rebuildSnapshot, UNDO_MS } from "../model/board-delete.js";
+import { createDeleteDialog } from "./board-delete-dialog.js";
+
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+// Toast progress shows once a rebuild has run this long.
+const PROGRESS_AFTER_MS = 1000;
+
+export function createBoardDeleter({
+  doc = globalThis.document,
+  win = doc?.defaultView || globalThis.window,
+  host,
+  index = () => null,
+  view = () => null,
+  later = (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
+  motion = () => true,
+  busy = () => null, // uids -> reason the delete must wait, or null
+  forget = () => [], // uids -> storage keys removed (the feature's stores)
+  forgetShell = () => {}, // uids -> the shell's own lists (recent, visited, arranged)
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((resolve) => { later(resolve, ms); }),
+} = {}) {
+  let dialog = null;
+  let working = false;
+  let last = null;
+
+  const toast = (opts) => {
+    const v = view();
+    return v?.isOpen?.() ? v.toast(opts) : { update() {}, close() {} };
+  };
+  const fresh = {
+    pull: (pattern, eid) => host?.api?.data?.pull?.(pattern, eid) ?? null,
+    pullMany: (pattern, uids) => host?.pullMany?.(pattern, uids) ?? [],
+  };
+  const exists = (uid) => {
+    try { return Boolean(host?.blockExists?.(uid)); } catch { return true; }
+  };
+  const busyWhy = (uids) => {
+    try { return busy(uids) || null; } catch { return null; }
+  };
+
+  function ask(uid) {
+    if (!uid || working || dialog?.isOpen?.()) return null;
+    const why = busyWhy([uid]);
+    if (why) { toast({ message: why, ms: 3500 }); return null; }
+    const followUids = [];
+    for (const e of index()?.entries?.() || []) if (e?.follow && e.uid) followUids.push(e.uid);
+    let plan = null;
+    try { plan = readDeletePlan(fresh, uid, { followUids }); } catch { plan = null; }
+    if (!plan) { toast({ message: "This board no longer exists", ms: 3000 }); return null; }
+    const inner = busyWhy([...plan.summary.uids]);
+    if (inner) { toast({ message: inner, ms: 3500 }); return null; }
+    const before = doc?.activeElement ?? null;
+    let motionOn = true;
+    try { motionOn = motion() !== false; } catch { motionOn = true; }
+    dialog = createDeleteDialog({
+      doc,
+      win,
+      plan,
+      motion: motionOn,
+      later,
+      onConfirm: () => confirm(plan),
+      onClose: () => {
+        dialog = null;
+        if (before?.isConnected && !working) { try { before.focus?.({ preventScroll: true }); } catch { /* focus */ } }
+      },
+    });
+    return dialog;
+  }
+
+  // The write, then (not awaited by the dialog) the fade, the index and the stores.
+  async function confirm(plan) {
+    if (working) return false;
+    if (!exists(plan.uid)) {
+      toast({ message: "This board no longer exists", ms: 3000 });
+      return false;
+    }
+    const why = busyWhy([...plan.summary.uids]);
+    if (why) { toast({ message: why, ms: 3500 }); return false; }
+    working = true;
+    try {
+      await host.deleteBlock(plan.uid);
+    } catch (error) {
+      working = false;
+      console.warn("[plexus-diagram] Delete board failed", plan.uid, error);
+      toast({ message: "Could not delete the board", ms: 3500 });
+      return false;
+    }
+    void settle(plan);
+    return true;
+  }
+
+  async function settle(plan) {
+    try {
+      try { await view()?.dropTiles?.(plan.boardUids); } catch { /* fade */ }
+      try { index()?.removeBoards?.(plan.boardUids); } catch { /* index */ }
+      let keys = [];
+      try { keys = forget(plan.boardUids) || []; } catch { keys = []; }
+      try { forgetShell(plan.boardUids); } catch { /* lists */ }
+      last = { uid: plan.uid, keys, undone: false };
+      const message = `Deleted "${plan.title}" (${plural(plan.summary.blocks, "block")})`;
+      if (plan.undoable) toast({ message, ms: UNDO_MS, action: { label: "Undo", run: () => { void undo(plan); } } });
+      else toast({ message, ms: 6000 });
+    } finally {
+      working = false;
+    }
+  }
+
+  async function undo(plan) {
+    if (working || !plan?.snapshot) return false;
+    if (exists(plan.uid)) return false;
+    if (!exists(plan.snapshot.parentUid)) {
+      toast({ message: "The place this board was in is gone; it cannot come back", ms: 4000 });
+      return false;
+    }
+    working = true;
+    const started = now();
+    let handle = null;
+    try {
+      const res = await rebuildSnapshot(plan.snapshot, {
+        create: (op) => host.createBlock({
+          parentUid: op.parentUid,
+          order: op.order,
+          uid: op.uid,
+          string: op.string,
+          props: op.props,
+          open: op.open,
+          viewType: op.viewType,
+          heading: op.heading,
+          textAlign: op.textAlign,
+        }),
+        exists,
+        sleep,
+        now,
+        onProgress: ({ done, total }) => {
+          if (now() - started < PROGRESS_AFTER_MS) return;
+          const text = `Restoring "${plan.title}": ${done} of ${total} blocks`;
+          if (!handle) handle = toast({ message: text, ms: 0 });
+          else handle.update(text);
+        },
+      });
+      if (last?.uid === plan.uid) last.undone = res.ok;
+      const ix = index();
+      try { ix?.touchAll?.(); } catch { /* index */ }
+      try { void ix?.refresh?.(); } catch { /* index */ }
+      handle?.close?.();
+      toast({ message: res.ok ? `Restored "${plan.title}"` : "Could not restore the board", ms: 3000 });
+      return res.ok;
+    } catch (error) {
+      console.warn("[plexus-diagram] Undo delete failed", plan.uid, error);
+      handle?.close?.();
+      toast({ message: "Could not restore every block of the board", ms: 4000 });
+      return false;
+    } finally {
+      working = false;
+    }
+  }
+
+  return {
+    ask,
+    undo,
+    isOpen: () => Boolean(dialog?.isOpen?.()),
+    working: () => working,
+    last: () => (last ? { ...last, keys: [...last.keys] } : null),
+    close() { dialog?.close?.(); },
+  };
+}

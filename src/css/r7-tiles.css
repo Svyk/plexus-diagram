@@ -1,0 +1,186 @@
+/* R7 A1-a: Delete board (tile menu item, dialog). Classes spelled only by the Atlas piece, so these rules load with it. */
+
+.pxd-atlas.pxd-tokens .pxd-atlas__menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--danger {
+  color: var(--pxd-red-line);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--danger:hover {
+  background: color-mix(in srgb, var(--pxd-red-line) 12%, transparent);
+  color: var(--pxd-red-line);
+}
+
+.pxd-atlas-del {
+  position: fixed;
+  inset: 0;
+  z-index: 34;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 96px;
+  background: rgba(17, 20, 24, 0.28);
+  outline: none;
+}
+
+.pxd-atlas-del__box {
+  box-sizing: border-box;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  padding: 16px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  box-shadow: var(--pxd-shadow);
+  font-size: 13px;
+}
+
+.pxd-atlas-del__title {
+  margin-bottom: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pxd-atlas-del__line {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.pxd-atlas-del__line--undo {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__show {
+  margin: 0 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas-del__refs {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  list-style: none;
+}
+
+.pxd-atlas-del__ref {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 2px 0;
+  line-height: 1.35;
+}
+
+.pxd-atlas-del__ref-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas-del__ref-page {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas-del__ref--more {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-del__hint {
+  min-height: 1.4em;
+  margin: 4px 0 0;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-del__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Two classes and the element: Roam's `button` and Blueprint's `.bp3-dark button` colours do not win. */
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn {
+  position: relative;
+  margin: 0;
+  padding: 5px 12px;
+  overflow: hidden;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: none;
+  user-select: none;
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn:hover {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn--danger,
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn--danger:hover {
+  border-color: var(--pxd-red-line);
+  background: var(--pxd-card);
+  color: var(--pxd-red-line);
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 2px;
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pxd-atlas-del__fill {
+  position: absolute;
+  inset: 0;
+  background: var(--pxd-red-line);
+  opacity: 0.22;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 120ms ease-out;
+  pointer-events: none;
+}
+
+.pxd-atlas-del__label {
+  position: relative;
+}
+
+.pxd-atlas-del__btn--holding .pxd-atlas-del__fill {
+  transform: scaleX(1);
+  transition: transform 1000ms linear;
+}
+
+.pxd-atlas-del--still .pxd-atlas-del__fill,
+.pxd-atlas-del--still .pxd-atlas-del__btn--holding .pxd-atlas-del__fill {
+  transition: none;
+}

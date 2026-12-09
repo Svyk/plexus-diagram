@@ -101,6 +101,7 @@ import {
 } from "./discovery.js";
 import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
+import { staleBoardKeys } from "./model/board-delete.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
 import { createBoardWarm, warmPrefetch } from "./board-warm.js";
@@ -5690,6 +5691,51 @@ export async function installPlexusDiagram({
     if (!uid) boardWarm.cancel();
     else void boardWarm.warm(uid);
   }
+
+  // R7 A1-a: why a board cannot be deleted right now (null when it can): a block of it is being edited, or a board of it
+  // on screen still has writes in flight.
+  function deleteBusyReason(uids) {
+    const set = new Set((uids || []).filter(Boolean));
+    if (!set.size) return null;
+    let focused = null;
+    try { focused = host.api?.ui?.getFocusedBlock?.()?.["block-uid"] ?? null; } catch { focused = null; }
+    if (focused && set.has(focused)) return "A block in this board is being edited. Finish the edit first.";
+    for (const rec of mounts.values()) {
+      let on = rec.uid;
+      try { on = currentUid(rec) || rec.uid; } catch { on = rec.uid; }
+      if (!set.has(rec.uid) && !set.has(on)) continue;
+      if (rec.session?.busy) return "This board is still saving. Try again in a moment.";
+    }
+    for (const entry of kept) if (set.has(entry.uid) && entry.session?.busy) return "This board is still saving. Try again in a moment.";
+    return null;
+  }
+
+  // R7 A1-a: everything this window keeps by a deleted board's uid (and its nested boards' uids) goes. Returns the
+  // storage keys it removed.
+  function forgetDeletedBoards(uids) {
+    const set = new Set((uids || []).filter(Boolean));
+    if (!set.size) return [];
+    if (surfaceLive()) {
+      let shown = null;
+      try { shown = surfaceUid(); } catch { shown = null; }
+      if (shown && set.has(shown)) closeSurface();
+    }
+    for (const entry of kept.filter((item) => set.has(item.uid))) dropKept(entry);
+    warmOpen(null);
+    for (const uid of set) {
+      try { host.tabs?.close?.(uid); } catch { /* tabs */ }
+      try { void snapStore.remove(uid); } catch { /* snapshots */ }
+      try { void modelStore.forget(uid); } catch { /* models */ }
+      try { cardCache.forgetBlock(uid); } catch { /* cards */ }
+    }
+    try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
+    clearPathCache();
+    const keys = [];
+    try { for (let i = 0; i < (storage?.length ?? 0); i += 1) keys.push(storage.key(i)); } catch { /* storage */ }
+    const stale = staleBoardKeys(keys, [...set]);
+    for (const key of stale) { try { storage.removeItem(key); } catch { /* storage */ } }
+    return stale;
+  }
   lifecycle.add(() => boardWarm.cancel());
 
   // After the page's own boards are mounted, so a board inline on it flips instead of mounting twice.
@@ -6012,6 +6058,8 @@ export async function installPlexusDiagram({
     },
     convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),
     onMoved: refreshCrumbsAfterMove,
+    deleteBusy: deleteBusyReason,
+    forgetBoards: forgetDeletedBoards,
   });
   atlasShell.load();
   // R6 F1b D2: a reload with the surface open opens it again once the page is drawn.

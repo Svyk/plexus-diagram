@@ -3720,6 +3720,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
     // P9. The stored models (src/host/model-store.js) this host reads trusted opens from and keeps fresh reads in.
     useModelStore(store) { modelStore = store || null; },
+    // R7 A1-a: deleted boards leave the cover-index list (P9) and the host's per-uid caches.
+    forgetBoards(uids) {
+      const gone = new Set((uids || []).filter(Boolean));
+      if (!gone.size) return;
+      const list = coverBoardList();
+      const kept = list.filter((u) => !gone.has(u));
+      if (kept.length !== list.length) {
+        coverBoards = kept;
+        try { storage?.setItem?.(coverBoardsKey(), JSON.stringify(kept)); } catch { /* quota or private mode */ }
+      }
+      for (const uid of gone) forgetUid(uid);
+    },
     // True while a board that went live from a stored model has not been read again: nothing destructive may act on
     // what it shows. onBoardVerified(uid, fn) calls fn once when that read lands (at once when already verified).
     boardUnverified(uid) { return unverified.has(String(uid ?? "")); },

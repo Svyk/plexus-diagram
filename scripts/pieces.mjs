@@ -98,7 +98,10 @@ export const PIECES = {
     "src/model/convert-run.js",
     "src/view/atlas-view.js",
     "src/view/board-finder.js",
-    "src/view/convert-dialog.js"
+    "src/view/convert-dialog.js",
+    "src/model/board-delete.js",
+    "src/view/board-delete-dialog.js",
+    "src/view/board-delete-flow.js"
   ]
 };
 

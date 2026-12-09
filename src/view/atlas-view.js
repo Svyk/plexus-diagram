@@ -23,6 +23,8 @@ import {
 const TOOLBAR_SPACE = 56;
 const DRAG_PX = 4;
 const MOTION_MS = 180;
+// R7 A1-a: a deleted board's tile fades out over this long before the level closes the gap.
+const TILE_FADE_MS = 160;
 const FADE_MS = 100;
 const SETTLE_MS = 140;
 const RETURN_MS = 2000;
@@ -90,12 +92,15 @@ export function pageMenuItems({ exists = null, canOpenPage = true, canSidebar = 
 }
 
 // The tile menu for an entry: [label, action id] in order.
-export function tileMenuItems(e, { canRename = false } = {}) {
+// R7 A1-a: Delete is last, after a divider, and only for Plexus boards (a native diagram that was never enhanced is
+// not ours to delete).
+export function tileMenuItems(e, { canRename = false, canDelete = false } = {}) {
   const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
   if (canRename && e) items.push(["Rename", "rename"]);
   if (e?.parent) items.push(["Move out to page", "out"]);
   if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", "convert"]);
   items.push(["Copy block reference", "copyref"]);
+  if (canDelete && e?.kind === "plexus") items.push(["Delete board\u2026", "delete", { danger: true, divider: true }]);
   return items;
 }
 
@@ -124,6 +129,8 @@ export function createAtlasView({
   onOpenPageTitle = null,
   onNewPage = null,
   onRename = null,
+  // R7 A1-a: asks to delete a Plexus board (the shell reads it and shows the dialog); null: no Delete in the menu.
+  onDelete = null,
   // R6 N1-d: where a page level's hand-placed tiles are kept ({ get(key), set(key, positions | null) }); null: none.
   arrangement = null,
   // R6 F1b S4: the board tile under the pointer (uid), or null when it leaves the tiles.
@@ -251,6 +258,9 @@ export function createAtlasView({
   let fitted = false;
   let preZoomCam = null;
   let focusId = null;
+  // R7 A1-a: tiles of deleted boards fading out ({ uids, start, ms }), and the tile that takes focus after the relayout.
+  let fading = null;
+  let focusAfterDrop = null;
   let markId = null;
   // show({ focusUid }) for a tile the layout does not have yet (New diagram, then Back before the index read the
   // board): { uid, level }, applied once on the next layout at that level that has the tile. Dropped on any other
@@ -544,6 +554,13 @@ export function createAtlasView({
       for (const n of old.nodes) from.set(n.id, n.rect);
       slide = { from, start: now() };
     } else slide = null;
+    if (focusAfterDrop && fading && !fading.uids.has(focusAfterDrop) && layout.tileOf.has(focusAfterDrop)) {
+      focusId = layout.tileOf.get(focusAfterDrop).id;
+    }
+    if (fading && ![...fading.uids].some((u) => layout.tileOf.has(u))) {
+      fading = null;
+      focusAfterDrop = null;
+    }
     if (focusId && !layout.byId.has(focusId)) {
       const uid = old?.byId?.get(focusId)?.uid;
       focusId = uid && layout.tileOf.has(uid) ? layout.tileOf.get(uid).id : null;
@@ -633,6 +650,11 @@ export function createAtlasView({
   };
 
   // ---------------------------------------------------------------- drawing
+  function fadeOf(n) {
+    if (!fading || n.type !== "tile" || !fading.uids.has(n.uid)) return null;
+    if (fading.ms <= 0) return 0;
+    return Math.max(0, 1 - (now() - fading.start) / fading.ms);
+  }
   function invalidate() {
     if (!open || raf != null || destroyed) return;
     raf = win.requestAnimationFrame?.(frame) ?? null;
@@ -675,6 +697,7 @@ export function createAtlasView({
     }
     if (slide && t - slide.start >= MOTION_MS) slide = null;
     else if (slide) more = true;
+    if (fading && t - fading.start < fading.ms) more = true;
     if (autopan && gesture?.kind === "drag") {
       cam = { ...cam, tx: cam.tx + autopan.dx, ty: cam.ty + autopan.dy };
       updateDrag();
@@ -692,6 +715,7 @@ export function createAtlasView({
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: true,
       focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
+      fade: fading ? fadeOf : null,
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
         nodeId: d.nodeId,
@@ -2068,8 +2092,10 @@ export function createAtlasView({
       convert: () => onConvert(n.uid),
       copyref: () => onCopyRef(n.uid),
       rename: () => beginRename(n.uid),
+      delete: () => onDelete(n.uid),
     };
-    showMenu(tileMenuItems(entryOf(n.uid), { canRename: typeof onRename === "function" }).map(([label, id]) => [label, runs[id]]), p);
+    const items = tileMenuItems(entryOf(n.uid), { canRename: typeof onRename === "function", canDelete: typeof onDelete === "function" });
+    showMenu(items.map(([label, id, look]) => [label, runs[id], look]), p);
   };
   // Right-click on a stack, a chip or a page container header (section 5).
   const openPageMenu = (n, p) => {
@@ -2105,13 +2131,19 @@ export function createAtlasView({
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);
-    items.forEach(([label], i) => {
-      const b = el("button", "pxd-atlas__menu-item", menu, label);
+    let seps = 0;
+    items.forEach(([label, , look], i) => {
+      if (look?.divider) {
+        const sep = el("div", "pxd-atlas__menu-sep", menu);
+        sep.setAttribute("role", "separator");
+        seps += 1;
+      }
+      const b = el("button", look?.danger ? "pxd-atlas__menu-item pxd-atlas__menu-item--danger" : "pxd-atlas__menu-item", menu, label);
       b.type = "button";
       b.setAttribute("role", "menuitem");
       b.dataset.i = String(i);
     });
-    const mh = items.length * 30 + 10;
+    const mh = items.length * 30 + seps * 9 + 10;
     const x = Math.max(4, Math.min(p.x, size.w - 210));
     const y = Math.max(4, Math.min(p.y, size.h - mh - 4));
     menu.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
@@ -2810,6 +2842,27 @@ export function createAtlasView({
       focusId = n.id;
       if (open && !tileVisible(n)) setCam(centreOn(n), { animate: true });
       else invalidate();
+    },
+    // R7 A1-a: the tiles of deleted boards fade out (TILE_FADE_MS, none under reduced motion); resolves when they are gone,
+    // and the caller then drops them from the index (the level relays out with the usual slide). Focus moves to the
+    // neighbour tile: right, then left, below, above.
+    dropTiles(uids) {
+      const set = new Set((uids || []).filter(Boolean));
+      if (!set.size) return Promise.resolve();
+      closeMenu();
+      let next = null;
+      const n = layout ? [...set].map((u) => layout.tileOf.get(u)).find(Boolean) : null;
+      if (n) {
+        for (const dir of ["right", "left", "down", "up"]) {
+          const cand = neighbourTile(layout, n.id, dir);
+          if (cand && cand.type === "tile" && !set.has(cand.uid)) { next = cand; break; }
+        }
+      }
+      focusAfterDrop = next?.uid ?? null;
+      const ms = open && motionOn() ? TILE_FADE_MS : 0;
+      fading = { uids: set, start: now(), ms };
+      invalidate();
+      return new Promise((resolve) => { if (ms > 0) later(resolve, ms); else resolve(); });
     },
     toast({ message = "", action = null, ms = TOAST_MS } = {}) {
       // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.

@@ -10,7 +10,7 @@ import { createAtlasIndex } from "./model/atlas-index.js";
 import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
 import { createBoardFinder } from "./view/board-finder.js";
-import { createPressGrow } from "./view/press-grow.js";
+import { createPressGrow, pressSurface } from "./view/press-grow.js";
 import { motionAllowed } from "./view/motion.js";
 
 export const RECENT_MAX = 12;
@@ -194,13 +194,19 @@ export function createAtlasShell({
     }
     later(fn, 16);
   };
+  // R6 L1: the colour the board will have, from the index entry and the look settings (no Roam read).
+  const surfaceOf = (uid) => {
+    let bg = null;
+    try { bg = index?.get?.(uid)?.bg ?? null; } catch { bg = null; }
+    return pressSurface({ bg, defTone: setting("board-tone", "none"), flat: setting("look-canvas", "dots") === "flat-grey" });
+  };
   function startPress(uid) {
     const g = pressGrow();
     if (!g || !uid) return null;
     let pressed = null;
     try { pressed = view?.isOpen?.() ? view.pressPicture?.(uid) || null : null; } catch { pressed = null; }
     const to = boardRect();
-    try { return g.grow({ from: pressed?.rect || null, to, picture: pressed?.picture || null, uid }); } catch { return null; }
+    try { return g.grow({ from: pressed?.rect || null, to, picture: pressed?.picture || null, uid, surface: surfaceOf(uid) }); } catch { return null; }
   }
   // The board is on screen: the grow fades out over it.
   const settlePress = (uid) => { try { press?.settle?.(uid); } catch { /* grow */ } };

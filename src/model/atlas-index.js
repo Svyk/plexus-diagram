@@ -7,7 +7,7 @@ import { createNameTree, splitTitle } from "./atlas-names.js";
 import { crumbBoardName } from "./crumbs.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
-import { classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION, UNTITLED_BOARD } from "./schema.js";
+import { boardColor, classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION, UNTITLED_BOARD } from "./schema.js";
 
 export const ATLAS_ASPECT = 5 / 3;
 export const MINI_MAX_RECTS = 120;
@@ -108,6 +108,8 @@ export function entryFromRow(row) {
     kind: plexus?.v === SCHEMA_VERSION ? "plexus" : "roam",
     restored: plexus?.native === true,
     follow: Boolean(readFollow(plexus)) || Boolean(parseBoardRef(string)),
+    // R6 L1: the board's own background colour (a tone or a hex), for the open's panel.
+    bg: boardColor(plexus?.bgColor) || null,
     pageUid: pageLink.uid,
     pageTitle: pageLink.title,
     day: dayOf(pageLink.uid, pageLink.logId),

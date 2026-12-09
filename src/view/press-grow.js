@@ -6,6 +6,7 @@
 // paints, `settle` fades the element out over it (the cross-fade); closing a board back to the map plays `shrink`.
 // Start code: small, no Roam reads, no writes.
 
+import { BOARD_TONES, hexColor } from "../model/schema.js";
 import { hostTone } from "./float-surface.js";
 
 export const PRESS_GROW_CLASS = "pxd-press-grow";
@@ -17,6 +18,9 @@ export const BARE_SCALE = 0.97;
 // A board that never reports its paint: the element goes anyway.
 export const HOLD_MAX_MS = 6000;
 const EASE = "cubic-bezier(0.2, 0, 0, 1)";
+// R6 L1: the pressed tile's picture is gone by this share of the growth (keyframe offsets are in eased progress), so
+// the panel reads as the tile turning into the board, not as the tile's pixels blown up to the window.
+export const PICTURE_FADE_AT = 0.4;
 
 const finite = (n) => Number.isFinite(Number(n));
 export function validRect(r) {
@@ -34,9 +38,10 @@ export function mapTransform(from, to) {
 }
 
 // Keyframes for an open: grow from `from` to `to`, or the bare fade-in, or (reduced motion) a plain fade.
+// Frame 0 of a grow is the tile exactly as drawn: full opacity on the tile's rectangle.
 export function growFrames({ from = null, to, reduced = false } = {}) {
   if (reduced) return [{ opacity: 0 }, { opacity: 1 }];
-  if (validRect(from) && validRect(to)) return [{ transform: mapTransform(from, to), opacity: 0.9 }, { transform: "none", opacity: 1 }];
+  if (validRect(from) && validRect(to)) return [{ transform: mapTransform(from, to), opacity: 1 }, { transform: "none", opacity: 1 }];
   return [{ transform: `scale(${BARE_SCALE})`, opacity: 0 }, { transform: "none", opacity: 1 }];
 }
 
@@ -44,6 +49,22 @@ export function growFrames({ from = null, to, reduced = false } = {}) {
 export function shrinkFrames({ from, to, reduced = false } = {}) {
   if (reduced || !validRect(from) || !validRect(to)) return [{ opacity: 0.9 }, { opacity: 0 }];
   return [{ transform: "none", opacity: 0.95 }, { transform: mapTransform(to, from), opacity: 0.35 }];
+}
+
+// The tile's picture inside the growing panel: as drawn at first, gone by PICTURE_FADE_AT of the growth.
+export function pictureFrames() {
+  return [{ opacity: 1, offset: 0 }, { opacity: 0, offset: PICTURE_FADE_AT }, { opacity: 0, offset: 1 }];
+}
+
+// The colour the board will have, for the panel's plain surface (board-view's applyBackground, without the pattern): the
+// board's own colour (a tone or a hex), else the Flat grey canvas, else the default tone setting, else the canvas token.
+export function pressSurface({ bg = null, defTone = "none", flat = false } = {}) {
+  const hex = hexColor(bg);
+  if (hex) return { hex };
+  if (BOARD_TONES.includes(bg)) return { tone: bg };
+  if (flat) return { flat: true };
+  if (BOARD_TONES.includes(defTone)) return { tone: defTone };
+  return {};
 }
 
 export function prefersReducedMotion(win) {
@@ -66,11 +87,22 @@ export function createPressGrow({
     s.width = `${Math.max(1, Math.round(r.w))}px`;
     s.height = `${Math.max(1, Math.round(r.h))}px`;
   };
-  const animate = (node, frames, ms) => {
+  const animate = (node, frames, ms, easing = EASE) => {
     if (typeof node?.animate !== "function") return null;
-    try { return node.animate(frames, { duration: ms, easing: EASE, fill: "both" }); } catch { return null; }
+    try { return node.animate(frames, { duration: ms, easing, fill: "both" }); } catch { return null; }
   };
-  const makeNode = (r, picture, extra) => {
+  // The panel's plain surface in the board's colour (pressSurface); the tone rules are in press-grow.css.
+  const paint = (node, surface) => {
+    try {
+      if (surface?.hex) node.style.backgroundColor = surface.hex;
+      else if (surface?.tone === "paper") node.classList.add(`${PRESS_GROW_CLASS}--paper`);
+      else if (surface?.tone) {
+        node.classList.add(`${PRESS_GROW_CLASS}--tone`);
+        node.style.setProperty("--pxd-press-line", `var(--pxd-${surface.tone}-line)`);
+      } else if (surface?.flat) node.classList.add(`${PRESS_GROW_CLASS}--flat`);
+    } catch { /* the canvas token then */ }
+  };
+  const makeNode = (r, picture, extra, surface = null) => {
     if (!doc?.createElement || !doc.body) return null;
     const node = doc.createElement("div");
     // No Web Animations: a still panel would only hide the board, so there is no feedback element at all.
@@ -84,11 +116,17 @@ export function createPressGrow({
       else if (tone === "light") node.classList.add("pxd-tokens--light");
     } catch { /* default tokens */ }
     node.setAttribute?.("aria-hidden", "true");
+    paint(node, surface);
     place(node, r);
+    // The picture rides in a layer of its own, so it fades on its own clock while the panel grows.
     if (picture) {
       try {
+        const layer = doc.createElement("div");
+        layer.className = `${PRESS_GROW_CLASS}__layer`;
         picture.classList?.add?.(`${PRESS_GROW_CLASS}__pic`);
-        node.append(picture);
+        layer.append(picture);
+        node.append(layer);
+        node.pictureLayer = layer;
       } catch { /* a plain panel then */ }
     }
     doc.body.append(node);
@@ -100,15 +138,17 @@ export function createPressGrow({
   };
 
   // Starts the grow and returns its handle. `to` is the rectangle the board will cover; `from` the pressed tile (null:
-  // the bare fade); `picture` an element (a canvas copy of the tile) or null for a plain card-coloured panel.
-  function grow({ from = null, to, picture = null, uid = null } = {}) {
+  // the bare fade); `picture` an element (a canvas copy of the tile) or null; `surface` the board's colour
+  // (pressSurface). The picture shows only on a grow from the tile: a fade or a bare open is the plain surface.
+  function grow({ from = null, to, picture = null, uid = null, surface = null } = {}) {
     if (current) current.cancel();
     if (!validRect(to)) return null;
-    const node = makeNode(to, picture, null);
-    if (!node) return null;
     const isReduced = (() => { try { return reduced() === true; } catch { return false; } })();
     const bare = !validRect(from);
+    const node = makeNode(to, bare || isReduced ? null : picture, null, surface);
+    if (!node) return null;
     const anim = animate(node, growFrames({ from, to, reduced: isReduced }), bare || isReduced ? BARE_MS : GROW_MS);
+    if (node.pictureLayer) animate(node.pictureLayer, pictureFrames(), GROW_MS);
     let ended = false;
     let settling = false;
     let stopHold = null;
@@ -155,9 +195,9 @@ export function createPressGrow({
   }
 
   // Closing a board back to the map: its rectangle shrinks into the tile, then goes. Fire and forget.
-  function shrink({ from, to, picture = null } = {}) {
+  function shrink({ from, to } = {}) {
     if (!validRect(from)) return null;
-    const node = makeNode(from, picture, `${PRESS_GROW_CLASS}--shrink`);
+    const node = makeNode(from, null, `${PRESS_GROW_CLASS}--shrink`);
     if (!node) return null;
     const isReduced = (() => { try { return reduced() === true; } catch { return false; } })();
     const anim = animate(node, shrinkFrames({ from, to, reduced: isReduced }), isReduced ? BARE_MS : GROW_MS);

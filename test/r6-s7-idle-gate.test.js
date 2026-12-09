@@ -157,3 +157,44 @@ test("S7: the gate off keeps the 3.55.0 rules (300 ms quiet, no wait after live)
   h.run(400);
   assert.equal(ran, 1);
 });
+
+test("Q1-R 7: without requestIdleCallback a starved job runs its slices and does not spin on zero-delay timers", () => {
+  let t = 10000;
+  const timers = [];
+  const zero = [];
+  const listeners = new Map();
+  const win = { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };
+  const prevST = globalThis.setTimeout;
+  const prevCT = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms) => { const e = { fn, ms }; zero.push(e); return e; };
+  globalThis.clearTimeout = (e) => { const i = zero.indexOf(e); if (i >= 0) zero.splice(i, 1); };
+  try {
+    const budget = createBgBudget({
+      win, // no requestIdleCallback: the built-in fallback
+      now: () => t,
+      setTimer: (fn, ms) => { const e = { at: t + ms, fn }; timers.push(e); return e; },
+      clearTimer: (e) => { const i = timers.indexOf(e); if (i >= 0) timers.splice(i, 1); },
+      gate: () => true,
+      inputPending: () => false,
+    });
+    let parts = 0;
+    let fires = 0;
+    budget.run(() => { t += 1; parts += 1; return parts >= 100000; }, { label: "derived", partMs: 1 });
+    const step = (ms) => {
+      t += ms;
+      for (const e of timers.splice(0)) { if (e.at <= t) e.fn(); else timers.push(e); }
+      for (const e of zero.splice(0)) { fires += 1; e.fn(); }
+    };
+    const runFor = (ms) => { const end = t + ms; while (t < end) step(4); };
+    for (let i = 0; i < 115; i += 1) { listeners.get("wheel")?.({ type: "wheel" }); runFor(200); }
+    const before = { parts, fires };
+    for (let i = 0; i < 5; i += 1) { listeners.get("wheel")?.({ type: "wheel" }); runFor(200); }
+    const ran = parts - before.parts;
+    const spun = fires - before.fires;
+    assert.ok(ran > 0, `a job held 20 s gets slices without requestIdleCallback (ran ${ran})`);
+    assert.ok(spun <= 40, `no zero-delay spin: ${spun} fallback callbacks in 1 s`);
+  } finally {
+    globalThis.setTimeout = prevST;
+    globalThis.clearTimeout = prevCT;
+  }
+});

@@ -5481,9 +5481,12 @@ export async function installPlexusDiagram({
     try { return readEnhanced(host.api, uid) || autoKind(uid) === "virtual"; } catch { return false; }
   }
   function crumbsFromUids(uids) {
-    const list = (uids || []).filter((u) => typeof u === "string" && u);
-    const last = list[list.length - 1];
+    const all = (uids || []).filter((u) => typeof u === "string" && u);
+    const last = all[all.length - 1];
     if (!last) return [];
+    // Q1-R 11: a stored trail (sessionStorage, localStorage, history.state) can name blocks since deleted or turned back
+    // into native diagrams. Its first uid is what mounts, so a first uid that does not open leaves the last board alone.
+    const list = surfaceOpenable(all[0]) ? all.filter((u) => u === last || surfaceOpenable(u)) : [last];
     const titled = list.map((uid) => ({ uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) }));
     return trailFor(last, titled);
   }

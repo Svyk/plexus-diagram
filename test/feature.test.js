@@ -3458,6 +3458,26 @@ test("R6 F1b S2 off: openOnSurface off opens a map tile through Roam's route as 
   });
 });
 
+test("Q1-R 11: a stored trail whose first uid is gone or not a board opens its last board alone", async () => {
+  for (const first of ["goneAAA01", "plainAAA1"]) {
+    await withEnv(SURF, async (t) => {
+      n4History(t);
+      const m = new Map();
+      m.set("plexus-diagram:surface", JSON.stringify({ uid: "boardBBB1", uids: [first, "boardBBB1"], hash: SURF.hash, t: 1 }));
+      t.env.win.sessionStorage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+      await surfInstall(t);
+      if (first === "plainAAA1") t.strings.set("plainAAA1", "an ordinary block");
+      t.tick();
+      await settle(); await settle();
+      assert.ok(surfaceBox(t), `reopened (${first})`);
+      assert.equal(t.views.length, 1);
+      assert.deepEqual(t.views[0].args.crumbs.map((c) => c.uid), ["boardBBB1"], `no crumb for ${first}`);
+      assert.deepEqual(globalThis.window.__plexusDiagram.mounts().map((r) => r.uid), ["boardBBB1"], `the stored list's first uid is not mounted (${first})`);
+      assert.deepEqual(globalThis.window.__plexusDiagram.surfaceUid(), "boardBBB1");
+    });
+  }
+});
+
 test("R6 F1b D2: a reload with the surface open opens it again; a gone board and another page do not", async () => {
   const session = () => {
     const m = new Map();

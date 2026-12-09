@@ -8,7 +8,7 @@ import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 // A mounted board view on a fake session, with a pointer that can click the board.
-async function boardView(children = [], { session: extra = {}, props = {}, before = null } = {}) {
+async function boardView(children = [], { session: extra = {}, props = {}, before = null, host: hostExtra = {} } = {}) {
   const stub = createDomStub();
   const restoreDom = stub.install();
   before?.(stub);
@@ -25,6 +25,7 @@ async function boardView(children = [], { session: extra = {}, props = {}, befor
   const host = {
     graph: "g", renderString(el, s) { el.textContent = s; }, renderBlock() {}, renderPage() {}, unmount() {},
     pagePreview: () => ({ uid: "pg", exists: true, blocks: [] }), pullTree: () => [], blockString: () => null, pageUid: () => null, invalidateUndo() {},
+    ...hostExtra,
   };
   const mountEl = stub.document.createElement("div");
   stub.document.body.append(mountEl);
@@ -428,4 +429,44 @@ test("Q2-R: a teardown during a mind node edit writes what was typed", async () 
     clearInterval(pump);
     view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
   }
+});
+
+test("Q2-R: mind node markup waits for the budgeted queue at paint, for any map size", async () => {
+  const { createMindBody } = await import("../src/view/mind-view.js");
+  const { mindLayout } = await import("../src/model/mind-tree.js");
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  try {
+    const tree = { uid: "mrq2root", string: "Topic", open: true, children: Array.from({ length: 20 }, (_, i) => ({ uid: `mrq2k${String(i).padStart(3, "0")}`, string: `[[Made up ${i}]]`, open: true, children: [] })) };
+    const L = mindLayout(tree, { measure: (s) => ({ w: 8 * String(s).length, h: 20 }) });
+    const body = stub.document.createElement("div");
+    let rendered = 0;
+    const queued = [];
+    const view = createMindBody({ doc: stub.document, body, renderText: (parent, s) => { rendered += 1; const r = stub.document.createElement("span"); r.textContent = s; parent.append(r); return r; }, queueRich: (uid) => queued.push(uid) });
+    view.paint(L);
+    assert.equal(rendered, 0, "no Roam render inside the paint of a small map");
+    assert.equal(queued.length, 20, "every node with markup is queued");
+    view.upgrade(queued[0]);
+    assert.equal(rendered, 1, "the queue's upgrade renders that node");
+    view.dispose();
+  } finally { restoreDom(); }
+});
+
+test("Q2-R: a 151-node mind map still renders a [[page]] node as a link", async () => {
+  const item = (uid, string, plexus, order, kids = []) => ({ ":block/uid": uid, ":block/string": string, ":block/order": order, ":block/props": plexus ? { ":plexus": plexus } : {}, ":block/open": true, ":block/children": kids });
+  const kids = Array.from({ length: 150 }, (_, i) => item(`mq2n${String(i).padStart(5, "0")}`, i === 149 ? "See [[Made up page]]" : `Node ${i}`, null, i));
+  const f = await boardView([item("mq2big001", "Topic", { ":x": 0, ":y": 0, ":mind": {} }, 0, kids)], {
+    host: { renderString(el, s) { el.replaceChildren(); const m = /\[\[([^\]]+)\]\]/.exec(s); if (!m) { el.textContent = s; return; } const a = globalThis.document.createElement("span"); a.className = "rm-page-ref"; a.textContent = m[1]; el.append(a); } },
+  });
+  try {
+    assert.equal(f.board.items.get("mq2big001").mindLayout.order.length, 151, "151 nodes drawn");
+    // The camera at 100% on the far node, so the map is drawn as DOM, not as the overview canvas.
+    const n = f.board.items.get("mq2big001").mindLayout.nodes.get("mq2n00149");
+    const it = f.board.items.get("mq2big001");
+    f.view.restoreViewport({ x: -(it.x + n.x - (it.mindDx || 0)) + 300, y: -(it.y + n.y - (it.mindDy || 0)) + 200, zoom: 1 });
+    for (let i = 0; i < 8; i += 1) { await f.settle(); await new Promise((r) => setTimeout(r, 30)); }
+    const node = f.view.root.querySelector('[data-mind-node="mq2n00149"]');
+    assert.ok(node, "the node is drawn");
+    assert.ok(node.querySelector(".rm-page-ref"), "its [[page]] is a link");
+  } finally { f.close(); }
 });

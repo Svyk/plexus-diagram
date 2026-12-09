@@ -1860,6 +1860,7 @@ export function createItemRenderer({
     dropFreezeWait(rec);
     if (rec.mind) {
       if (mindEdit?.card === rec.uid) dropMindEdit();
+      stopMindRich(rec);
       try { rec.mind.dispose(); } catch { /* already gone */ }
       rec.mind = null;
     }
@@ -8734,6 +8735,50 @@ export function createItemRenderer({
   // The tree is one body (mind-view.js). A node is edited with Roam's own block editor mounted in the node's text box,
   // the same renderBlock-and-focus path a card uses; it ends with the L6 rule (endPlexusFocus inside that box).
   let mindEdit = null; // { card, node, holder, root, dirty }
+  // A map's node text goes through the card rows' budgeted queue: plain at paint, Roam's rendering in idle slices, the
+  // nodes the observer reports on screen (or near it) first. Without an observer every queued node is wanted.
+  const startMindRich = (rec) => {
+    stopMindRich(rec);
+    const q = { sched: null, io: null };
+    q.sched = createRowScheduler({
+      idle: (fn) => idle(fn, true),
+      now,
+      budgetMs: CHUNK_MS,
+      render: (uid) => { if (!disposed && rec.mindRich === q) rec.mind?.upgrade(uid); },
+    });
+    const IO = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
+    if (typeof IO === "function") {
+      try {
+        q.io = new IO((entries) => {
+          for (const en of entries) {
+            const id = en.target?.getAttribute?.("data-mind-node");
+            if (id) q.sched?.want(id, en.isIntersecting);
+          }
+        }, { rootMargin: "50%" });
+      } catch { q.io = null; }
+    }
+    rec.mindRich = q;
+    return q;
+  };
+  const stopMindRich = (rec) => {
+    const q = rec.mindRich;
+    if (!q) return;
+    rec.mindRich = null;
+    q.sched?.dispose?.();
+    try { q.io?.disconnect?.(); } catch { /* already off */ }
+  };
+  const queueMindRich = (rec, uid, node) => {
+    const q = rec.mindRich || startMindRich(rec);
+    q.sched.reopen(uid, { wanted: !q.io });
+    // A fresh observe reports the node's state at once, so a node already on screen is wanted on the next callback.
+    if (q.io) { try { q.io.unobserve(node); q.io.observe(node); } catch { q.sched.want(uid, true); } }
+  };
+  const dropMindRich = (rec, uid, node) => {
+    const q = rec.mindRich;
+    if (!q) return;
+    q.sched.want(uid, false);
+    try { q.io?.unobserve?.(node); } catch { /* gone */ }
+  };
   const mountMind = (rec, item) => {
     if (!rec.mind) {
       rec.mind = createMindBody({
@@ -8741,6 +8786,8 @@ export function createItemRenderer({
         body: rec.body,
         renderText: (parent, string, nodeUid) => renderRowRoot(parent, string, "pxd-rs", nodeUid),
         unmount: (node) => unmountRootNodes([node]),
+        queueRich: (uid, node) => queueMindRich(rec, uid, node),
+        dropRich: (uid, node) => dropMindRich(rec, uid, node),
       });
     }
     paintMind(rec, item);

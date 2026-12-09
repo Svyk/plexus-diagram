@@ -23,7 +23,12 @@ export const mindFont = (depth) => (depth === 0 ? 17 : depth === 1 ? 14 : 13);
 const MAX_W = (depth) => (depth === 0 ? 280 : 240);
 const PAD_X = (depth) => (depth === 0 ? 16 : 11);
 const PAD_Y = (depth) => (depth === 0 ? 9 : 5);
-const CHAR = 0.56; // average advance in em for the UI font
+// Average advance in em for the UI font at each depth's weight (root 700, first branches 600, the rest 400; Inter
+// measured in Roam). Q3: one figure for all three made bold titles a few px too wide for their box, so "Alpha" broke
+// into "Alph / a".
+const CHAR_AT = (depth) => (depth === 0 ? 0.58 : depth === 1 ? 0.57 : 0.56);
+// The node's border, inside its box (box-sizing: border-box in mind.css): root 2px, first branches 1.5px a side.
+const BORDER = (depth) => (depth === 0 ? 4 : depth === 1 ? 3 : 0);
 const LINE = 1.35;
 const MAX_LINES = 6;
 
@@ -31,8 +36,9 @@ const MAX_LINES = 6;
 export function nodeSize(text, depth) {
   const font = mindFont(depth);
   const s = String(text || "");
-  const pad = PAD_X(depth);
+  const pad = PAD_X(depth) + BORDER(depth) / 2;
   const inner = MAX_W(depth) - pad * 2;
+  const CHAR = CHAR_AT(depth);
   const words = s.split(/\s+/).filter(Boolean);
   const adv = (t) => t.length * font * CHAR;
   let lines = 1;
@@ -53,7 +59,7 @@ export function nodeSize(text, depth) {
   widest = Math.max(widest, cur);
   lines = Math.min(MAX_LINES, lines);
   const minW = depth === 0 ? 96 : 44;
-  const w = Math.round(Math.max(minW, Math.min(MAX_W(depth), widest + pad * 2)));
+  const w = Math.ceil(Math.max(minW, Math.min(MAX_W(depth), widest + pad * 2 + 1)));
   const h = Math.round(lines * font * LINE + PAD_Y(depth) * 2);
   return { w, h, font, lines };
 }

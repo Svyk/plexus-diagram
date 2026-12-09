@@ -129,3 +129,20 @@ test("Q3: a mind map's shell keeps its mind class through a class re-sync, and n
     assert.ok(!shell()?.classList.contains("pxd-item--fixedh"), "a map never shows the fixed-height pin");
   } finally { f.close(); }
 });
+
+// Live: "Alpha", "Beta" and "Zero" broke into "Alph / a" in first-branch boxes: the width estimate left out the box's
+// border and used the regular weight's advance for bold type.
+test("Q3: a node's box is wide enough for its title at its weight, inside its border", () => {
+  // Advances measured for Inter in Roam (em per character): 600 at 14 px, 700 at 17 px.
+  const measured = { 1: { Alpha: 0.559, Beta: 0.551, Zero: 0.557 }, 0: { Root: 0.566 } };
+  const padX = { 0: 16, 1: 11 };
+  const border = { 0: 4, 1: 3 };
+  for (const depth of [0, 1]) {
+    for (const [word, em] of Object.entries(measured[depth])) {
+      const s = nodeSize(word, depth);
+      const text = word.length * s.font * em;
+      assert.ok(s.w - padX[depth] * 2 - border[depth] >= text, `${word} at depth ${depth}: ${s.w} px box fits ${text.toFixed(1)} px of text`);
+      assert.equal(s.lines, 1);
+    }
+  }
+});

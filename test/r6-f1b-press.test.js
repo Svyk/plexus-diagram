@@ -72,20 +72,21 @@ test("S1 grow: one fixed element at the board's rectangle, settles after the gro
     assert.equal(stub.document.querySelectorAll(`.${PRESS_GROW_CLASS}`).length, 1);
     assert.equal(h.node.style.left, "0px");
     assert.equal(h.node.style.height, "560px");
-    assert.equal(anims.length, 1);
+    // R6 L1: the panel's grow, plus the picture's own fade in a layer.
+    assert.equal(anims.length, 2);
     assert.equal(anims[0].opts.duration, GROW_MS);
     assert.ok(h.node.contains(pic), "the tile's picture rides inside");
     g.settle("other");
-    assert.equal(anims.length, 1, "a paint of another board does not settle it");
+    assert.equal(anims.length, 2, "a paint of another board does not settle it");
     g.settle("b1");
-    assert.equal(anims.length, 1, "the fade waits for the grow to finish");
+    assert.equal(anims.length, 2, "the fade waits for the grow to finish");
     anims[0].finish();
     await Promise.resolve();
     await Promise.resolve();
-    assert.equal(anims.length, 2);
-    assert.deepEqual(anims[1].frames, [{ opacity: 1 }, { opacity: 0 }]);
-    assert.equal(anims[1].opts.duration, SETTLE_MS);
-    anims[1].finish();
+    assert.equal(anims.length, 3);
+    assert.deepEqual(anims[2].frames, [{ opacity: 1 }, { opacity: 0 }]);
+    assert.equal(anims[2].opts.duration, SETTLE_MS);
+    anims[2].finish();
     assert.equal(stub.document.querySelectorAll(`.${PRESS_GROW_CLASS}`).length, 0, "nothing left behind");
     assert.deepEqual(done, [["grow", "settled"]]);
     assert.equal(g.current(), null);
@@ -215,8 +216,10 @@ test("S1 shell: an open from a finder row (no tile on screen) plays the bare fad
 test("Q1-R 5: the press panel takes the Plexus tokens and the host's tone, not class markers of its own", async () => {
   const { readFileSync } = await import("node:fs");
   const css = readFileSync(new URL("../src/css/press-grow.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(/i, "no colour literals: the card, border and shadow tokens");
-  for (const tok of ["--pxd-card", "--pxd-border", "--pxd-shadow"]) assert.match(css, new RegExp(`var\\(${tok}\\)`), tok);
+  // R6 L1: Paper and Flat grey carry background.css's and looks.css's literal values, each with a dark value.
+  const tokensOnly = css.replace(/[^{}]*--(paper|flat)[^{}]*\{[^}]*\}/g, "");
+  assert.doesNotMatch(tokensOnly, /#[0-9a-f]{3,8}\b|rgba?\(/i, "no colour literals: the surface, border and shadow tokens");
+  for (const tok of ["--pxd-surface", "--pxd-border", "--pxd-shadow"]) assert.match(css, new RegExp(`var\\(${tok}\\)`), tok);
   assert.doesNotMatch(css, /bp3-dark|bt-theme-dark|rm-dark-theme|roam-body/, "the tone comes from hostTone, not the stylesheet");
 
   for (const [bg, dark] of [["rgb(32, 33, 36)", true], ["rgb(255, 255, 255)", false]]) {

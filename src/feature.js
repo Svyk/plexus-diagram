@@ -5485,6 +5485,8 @@ export async function installPlexusDiagram({
     const trail = uids?.length ? crumbsFromUids(uids) : trailFor(uid, seedCrumbs(uid));
     if (!trail.length || trail[trail.length - 1].uid !== uid) return false;
     if (surface && !surfaceLive()) dropSurface();
+    // A step (Back or Forward onto a surface entry) pushes no entry; the reload record follows only an actual open.
+    const opened = () => { if (step) surfaceRoute.remember(uidsOf(trail)); return true; };
     let switched = false;
     if (surface) {
       // The board is inline on the page beneath (its own mount, not the surface's): that mount takes the surface, so
@@ -5494,7 +5496,7 @@ export async function installPlexusDiagram({
         const rec = surface.rec;
         if (!sameTrail(rec.crumbs, trail)) visit(rec, trail, { fromHistory: step });
         if (focus) focusWhenLive(rec, focus);
-        return true;
+        return opened();
       }
       closeSurface({ history: false });
       switched = true;
@@ -5522,7 +5524,7 @@ export async function installPlexusDiagram({
       if (!sameTrail(flip.crumbs, trail)) visit(flip, trail, { fromHistory: true });
       if (focus) focusWhenLive(flip, focus);
       try { atlasShell?.boardPainted(uid); } catch { /* shell */ }
-      return true;
+      return opened();
     }
     const article = doc.querySelector?.(".roam-article") || doc.body;
     const box = doc.createElement("div");
@@ -5550,7 +5552,7 @@ export async function installPlexusDiagram({
     }
     if (currentUid(rec) !== uid) visit(rec, trail, { fromHistory: true });
     if (focus) focusWhenLive(rec, focus);
-    return true;
+    return opened();
   }
   // Closes the surface. `history`: back past its entries (Back to the page, the exit button, Esc). false: Roam routed
   // or is about to, and its entries stay so a Back comes to the board again.

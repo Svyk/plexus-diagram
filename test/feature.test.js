@@ -3270,6 +3270,43 @@ test("R6 F1b S2 (D1.4): a Roam route change closes the surface; Back to its entr
   });
 });
 
+test("Q1-R 8: a Back onto a surface entry that does not reopen leaves no reload record; one that reopens keeps it", async () => {
+  const store = () => {
+    const m = new Map();
+    return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  };
+  for (const gone of [false, true]) {
+    await withEnv(SURF, async (t) => {
+      const h = n4History(t);
+      const s = store();
+      t.env.win.sessionStorage = s;
+      await surfInstall(t);
+      shell().openTile("boardBBB1");
+      await settle(); await settle();
+      poolAll(t);
+      assert.ok(s.getItem("plexus-diagram:surface"), "opened: remembered");
+      const href = globalThis.location.href;
+      h.entries.splice(h.index + 1);
+      h.entries.push({ state: null });
+      h.index += 1;
+      t.setHash("#/app/Svy/page/pageOTHER1");
+      await settle();
+      assert.equal(s.getItem("plexus-diagram:surface"), null, "a route change forgets");
+      if (gone) t.strings.delete("boardBBB1");
+      globalThis.location = { hash: SURF.hash, href };
+      h.back();
+      await settle(); await settle();
+      if (gone) {
+        assert.equal(surfaceBox(t), null, "the board is gone: not reopened");
+        assert.equal(s.getItem("plexus-diagram:surface"), null, "a refused landing does not re-arm the reload restore");
+      } else {
+        assert.ok(surfaceBox(t), "reopened");
+        assert.deepEqual(JSON.parse(s.getItem("plexus-diagram:surface")).uids, ["boardBBB1"], "an actual reopen is remembered");
+      }
+    });
+  }
+});
+
 test("Q1 (live): Back across a Roam route onto a board that lives on the page flips the page's mount, no second copy", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

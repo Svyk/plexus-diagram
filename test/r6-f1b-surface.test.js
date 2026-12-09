@@ -162,13 +162,18 @@ test("D2: a reload reopens from sessionStorage; localStorage only when the sessi
   assert.deepEqual(surfaceEntryOf(e.h.state).uids, ["boardAAA1"]);
 });
 
-test("D2: every open and step is remembered; an ordinary landing forgets", () => {
-  const { h, route, session, local } = make();
+test("D2: every open and push is remembered; a landing on a surface entry is not (Q1-R 8); an ordinary landing forgets", () => {
+  const { h, route, pops, session, local } = make();
   route.open(["boardAAA1"]);
   assert.deepEqual(JSON.parse(session.getItem(SURFACE_SESSION_KEY)).uids, ["boardAAA1"]);
   assert.deepEqual(JSON.parse(local.getItem(surfaceLocalKey("G"))).uids, ["boardAAA1"]);
   route.push(["boardBBB1"]);
   h.back();
+  assert.deepEqual(pops.at(-1), { kind: "surface", uids: ["boardAAA1"] });
+  // The caller remembers only when the surface really opens (a landing in the quiet window, or onto a gone board, is
+  // refused and must not re-arm the reload restore).
+  assert.deepEqual(JSON.parse(session.getItem(SURFACE_SESSION_KEY)).uids, ["boardBBB1"], "the landing alone writes nothing");
+  route.remember(["boardAAA1"]);
   assert.deepEqual(JSON.parse(session.getItem(SURFACE_SESSION_KEY)).uids, ["boardAAA1"]);
   h.back();
   assert.equal(session.getItem(SURFACE_SESSION_KEY), null);

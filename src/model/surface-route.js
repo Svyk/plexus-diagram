@@ -10,7 +10,8 @@
 //
 // D2: the open surface is also kept in sessionStorage and in one localStorage record { uid, uids, hash, t }. A reload
 // reopens it from sessionStorage; the localStorage record is used only when sessionStorage has none and the record's
-// hash is the hash on screen (a new window on the same page). Closing clears both.
+// hash is the hash on screen (a new window on the same page). Closing clears both. A Back or Forward onto a surface
+// entry is remembered by the caller once the surface opens.
 
 export const SURFACE_STATE_KEY = "pxdSurface";
 export const SURFACE_SESSION_KEY = "plexus-diagram:surface";
@@ -173,10 +174,9 @@ export function createSurfaceRoute({
       }
       return { kind: "closed" };
     }
-    if (onHash) {
-      remember(e.uids);
-      return { kind: "surface", uids: e.uids };
-    }
+    // Q1-R 8: not remembered here. The caller may refuse the landing (the quiet window after a leave, a gone board);
+    // it calls remember() once the surface really opens, so a refused landing never re-arms the reload restore.
+    if (onHash) return { kind: "surface", uids: e.uids };
     if (atlasEntry(state)) return { kind: "atlas" };
     forget();
     return { kind: "other" };

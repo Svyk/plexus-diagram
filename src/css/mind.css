@@ -103,7 +103,9 @@
 .pxd-root .pxd-mind__node--editing .rm-bullet,
 .pxd-root .pxd-mind__node--editing .controls,
 .pxd-root .pxd-mind__node--editing .block-expand,
-.pxd-root .pxd-mind__node--editing .rm-block-separator {
+/* Roam ends each block row with a bare 24 px spacer div; in a node it squeezes the textarea and the text wraps. */
+.pxd-root .pxd-mind__node--editing .rm-block-separator,
+.pxd-root .pxd-mind__node--editing .rm-block-main > div:not([class]):last-child {
   display: none;
 }
 

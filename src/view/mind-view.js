@@ -1,7 +1,8 @@
 // S1-b: a mind map card's body. The card's block is the root and its outline is the tree (model/mind-tree.js lays it
 // out). One SVG draws every connector; each node is a positioned box keyed by its block uid, reused across repaints
-// so a change moves (and glides) only what moved. A node's text is plain until it has Roam markup, which goes through
-// the card rows' renderer (links, bold, tags, refs); on a big map that waits until the node is near the screen.
+// so a change moves (and glides) only what moved. A node's text paints plain; one with Roam markup is handed to
+// `queueRich`, the card rows' budgeted queue, which upgrades it through the rows' renderer (links, bold, tags, refs)
+// in idle slices, nodes on screen first. With no queue (a bare body) markup renders at once.
 // Nothing here writes: the bubble and the node presses call back into the board view.
 import { cssColor } from "../model/schema.js";
 import { MIND_PAD, mindBranchColor, mindLinkPath } from "../model/mind-tree.js";
@@ -11,8 +12,6 @@ export { MIND_PAD };
 const SVG_NS = "http://www.w3.org/2000/svg";
 // Strings with Roam markup render through the row renderer; plain text stays a text node.
 const MARKUP = /\[\[|\(\(|\*\*|__|\^\^|~~|#|\{\{|\]\(|`|\$\$|::/;
-// Past this many nodes, markup renders when a node comes near the screen.
-const EAGER_MARKUP = 150;
 
 export const mindHasMarkup = (s) => MARKUP.test(String(s || ""));
 
@@ -21,7 +20,9 @@ export function createMindBody({
   body,
   renderText = null,
   unmount = null,
-  observe = null,
+  // queueRich(uid, nodeEl): a node whose text has markup waits for upgrade(uid); dropRich(uid, nodeEl): it left.
+  queueRich = null,
+  dropRich = null,
 } = {}) {
   const el = (tag, cls, parent) => {
     const node = doc.createElement(tag);
@@ -39,32 +40,32 @@ export function createMindBody({
   const bubbles = new Map(); // uid -> button
   let layout = null;
   let selected = "";
-  let io = null;
 
-  const textOf = (rec, string, uid, eager) => {
+  const textOf = (rec, string, uid, now) => {
     if (rec.root) { try { unmount?.(rec.root); } catch { /* unmount */ } rec.root = null; }
     rec.text.replaceChildren();
     rec.rich = false;
-    if (renderText && mindHasMarkup(string) && eager) {
+    const markup = Boolean(renderText && mindHasMarkup(string));
+    if (markup && (now || typeof queueRich !== "function")) {
+      rec.pendingRich = false;
       rec.root = renderText(rec.text, string, uid) || null;
       rec.rich = true;
     } else {
       rec.text.textContent = layout?.nodes.get(uid)?.text || String(string || "");
-      rec.pendingRich = Boolean(renderText && mindHasMarkup(string));
+      rec.pendingRich = markup;
+      if (markup) queueRich(uid, rec.el);
     }
   };
 
   const upgrade = (uid) => {
     const rec = nodes.get(uid);
     if (!rec || rec.rich || !rec.pendingRich || rec.editing) return;
-    rec.pendingRich = false;
     textOf(rec, rec.string, uid, true);
   };
 
   const paint = (nextLayout, { dx = 0, dy = 0, dark = false } = {}) => {
     layout = nextLayout;
     if (!layout) return;
-    const eager = layout.order.length <= EAGER_MARKUP;
     root.dataset.dir = layout.mind?.dir || "right";
     root.classList.toggle("pxd-mind--mono", layout.mind?.colors === "mono");
     const seen = new Set();
@@ -80,7 +81,6 @@ export function createMindBody({
         const text = el("div", "pxd-mind__text", node);
         rec = { el: node, text, string: null, depth: n.depth, root: null, x: NaN, y: NaN, w: 0, h: 0, color: "", rich: false, pendingRich: false };
         nodes.set(uid, rec);
-        if (observe && !eager) observe(node, () => upgrade(uid));
       }
       if (rec.depth !== n.depth) {
         rec.el.classList.remove(`pxd-mind__node--d${Math.min(rec.depth, 2)}`);
@@ -98,7 +98,7 @@ export function createMindBody({
         rec.color = color;
       }
       rec.el.style.setProperty("--pxd-mind-fs", `${n.font}px`);
-      if (rec.string !== n.string && !rec.editing) { rec.string = n.string; textOf(rec, n.string, uid, eager); }
+      if (rec.string !== n.string && !rec.editing) { rec.string = n.string; textOf(rec, n.string, uid, false); }
       rec.el.classList.toggle("pxd-mind__node--closed", n.hidden > 0);
       rec.el.classList.toggle("pxd-mind__node--selected", uid === selected);
       // The count bubble of a closed node (or one past the node cap): a click opens it.
@@ -123,6 +123,7 @@ export function createMindBody({
     for (const [uid, rec] of nodes) {
       if (seen.has(uid)) continue;
       if (rec.root) { try { unmount?.(rec.root); } catch { /* unmount */ } }
+      if (rec.pendingRich) { try { dropRich?.(uid, rec.el); } catch { /* queue */ } }
       rec.el.remove();
       nodes.delete(uid);
     }
@@ -186,7 +187,6 @@ export function createMindBody({
     },
     upgrade,
     dispose() {
-      io?.disconnect?.();
       for (const rec of nodes.values()) if (rec.root) { try { unmount?.(rec.root); } catch { /* unmount */ } }
       nodes.clear();
       links.clear();

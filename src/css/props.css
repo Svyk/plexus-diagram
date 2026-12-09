@@ -385,7 +385,7 @@ body.roam-body.dark .pxd-root,
 }
 
 /* Round 6 shapes: the text fits the shape's inner box (cards.js sets the padding from shapeInner). */
-.pxd-root .pxd-item--text.pxd-item--shape[style*="--pxd-shape-pad"] > .pxd-item__body {
+.pxd-root .pxd-item--text.pxd-item--shape.pxd-item--shape-pad > .pxd-item__body {
   box-sizing: border-box;
   padding: var(--pxd-shape-pad);
 }

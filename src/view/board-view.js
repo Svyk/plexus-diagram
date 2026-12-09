@@ -7331,7 +7331,6 @@ function buildBoardView(onFail, {
     } else {
       const d = SHAPE_MENU_SIZE;
       uid = await Promise.resolve(session.createText?.({ x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h, shape })).catch(() => null);
-      if (uid) freshItems.add(uid);
     }
     if (typeof uid === "string" && uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
   };
@@ -7687,7 +7686,9 @@ function buildBoardView(onFail, {
       case "new-sticky": void createAt("sticky", world); break;
       case "new-shape": if (arg) void createShapeFromMenu(arg, world); break;
       case "new-mind-map":
-        Promise.resolve(session.createMindMapAt?.({ point: { x: world.x, y: world.y } })).catch(() => {});
+        Promise.resolve(session.createMindMapAt?.({ point: { x: world.x, y: world.y } }))
+          .then((uid) => { if (typeof uid === "string" && uid && !disposed) { freshItems.add(uid); ctl.select([uid]); void enterEdit(uid); } })
+          .catch(() => {});
         break;
       case "new-section": {
         const d = DEFAULT_SIZES.section;
@@ -8377,8 +8378,10 @@ function buildBoardView(onFail, {
   // Transient "next item" style from the dock options: per creation tool, in memory only, gone with the view.
   const pendingStyle = {};
   // S1-a: the Shape tool's last pick is kept per device, so the next shape drawn is the kind picked last time.
-  const lastShape = () => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } };
-  const rememberShape = (shape) => { if (!isShape(shape)) return; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
+  // Read once: placeKind runs on every pointer move while the tool is armed, and storage is a synchronous read.
+  let shapePick = (() => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } })();
+  const lastShape = () => shapePick;
+  const rememberShape = (shape) => { if (!isShape(shape)) return; shapePick = shape; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
   if (lastShape()) pendingStyle.shape = { shape: lastShape() };
   const pendingFor = (tool) => (ctl.getTool?.() === tool ? pendingStyle[tool] || null : null);
   // S1-a: what the armed create tool will place, and its size in board units (the ghost and the click use both).
@@ -11734,9 +11737,12 @@ function buildBoardView(onFail, {
       if (p.look === "sticky" && sticky?.color) spec.color = sticky.color;
       const shaped = pendingFor("shape");
       if (p.shape && shaped?.shape) spec.shape = shaped.shape;
-      // A sticky persists even when it is left empty; only plain text is swept when it ends blank.
-      return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky") freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
+      // A sticky or a shape persists even when it is left empty (a blank shape is a diagram element, as from Add ▸
+      // Shape); only plain text is swept when it ends blank.
+      return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky" && !p.shape) freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
     },
+    // The Mind map tool's click: the root lands centred on the point, like the Add menu's Mind map.
+    createMindMapAt: (p) => { typeAhead.arm(); return Promise.resolve(session.createMindMapAt?.({ point: p.point })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },
     createSection: (p) => session.createSection?.({ rect: p.rect, ...(pendingFor("section")?.color ? { color: pendingFor("section").color } : {}) }),
     createBoard: (p) => Promise.resolve(session.createBoard?.({ rect: p.rect })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); return uid; }),
     moveIntoBoard: async (uids, boardUid, dx = 0, dy = 0) => {
@@ -13721,27 +13727,51 @@ function buildBoardView(onFail, {
   // A press inside a map. The count bubble opens its node; a node is picked (and can be dragged onto another node to
   // become its child, or between two to reorder); the root is picked and the press goes on to move the map.
   let mindDrag = null;
-  const mindLocal = (item, client) => {
-    const holder = itemsR.shellOf?.(item.uid)?.querySelector?.(".pxd-mind");
+  // The holder's rect and scale are read once, when the drag starts; a move maps through them with no layout read.
+  const mindFrameOf = (uid) => {
+    const holder = itemsR.shellOf?.(uid)?.querySelector?.(".pxd-mind");
     const box = holder?.getBoundingClientRect?.();
     const width = Number(holder?.offsetWidth) || 0;
     if (!box || !(box.width > 0) || !(width > 0)) return null;
-    const scale = box.width / width;
-    return { x: (client.x - box.left) / scale + (item.mindDx || 0), y: (client.y - box.top) / scale + (item.mindDy || 0) };
+    return { holder, left: box.left, top: box.top, scale: box.width / width };
   };
-  const clearMindDrop = () => {
-    for (const node of root.querySelectorAll?.(".pxd-mind__node--drop-child, .pxd-mind__node--drop-before, .pxd-mind__node--drop-after") || []) {
-      node.classList.remove("pxd-mind__node--drop-child", "pxd-mind__node--drop-before", "pxd-mind__node--drop-after");
-    }
+  const mindLocal = (item, frame, client) => ({
+    x: (client.x - frame.left) / frame.scale + (item.mindDx || 0),
+    y: (client.y - frame.top) / frame.scale + (item.mindDy || 0),
+  });
+  // Only the one node that carries the drop class is touched, and only when the target or the mode changes.
+  const setMindDrop = (d, drop) => {
+    const key = drop ? `${drop.mode}:${drop.target}` : "";
+    if (key === d.dropKey) return;
+    if (d.dropEl) d.dropEl.classList.remove(`pxd-mind__node--drop-${d.dropMode}`);
+    d.dropKey = key;
+    d.dropEl = null;
+    d.dropMode = "";
+    if (!drop) return;
+    const sel = `[data-mind-node="${drop.target}"]`;
+    const el = d.frame?.holder?.querySelector?.(sel) || itemsR.shellOf?.(d.card)?.querySelector?.(sel);
+    if (!el) return;
+    el.classList.add(`pxd-mind__node--drop-${drop.mode}`);
+    d.dropEl = el;
+    d.dropMode = drop.mode;
+  };
+  const stepMindDrag = (d) => {
+    d.stopFrame = null;
+    const live = board()?.items.get(d.card);
+    if (!d.frame) d.frame = live?.mindLayout ? mindFrameOf(d.card) : null;
+    const p = live?.mindLayout && d.frame ? mindLocal(live, d.frame, d.at) : null;
+    d.drop = p ? mindDropAt(live.mindLayout, d.node, p) : null;
+    setMindDrop(d, d.drop);
   };
   const endMindDrag = (commit) => {
     const d = mindDrag;
     mindDrag = null;
     if (!d) return;
     for (const [type, fn] of d.offs) doc.removeEventListener(type, fn, true);
+    // A drop answers the last pointer position, even when its frame has not run yet.
+    if (d.stopFrame) { d.stopFrame(); if (commit) stepMindDrag(d); }
     d.el?.classList.remove("pxd-mind__node--dragging");
-    clearMindDrop();
-    root.classList.remove("pxd-root--mind-drag");
+    setMindDrop(d, null);
     if (commit && d.moved && d.drop) void session.moveMindNode?.(d.node, d.drop.parent, d.drop.order);
   };
   const mindPress = (event) => {
@@ -13772,17 +13802,13 @@ function buildBoardView(onFail, {
     event.preventDefault();
     try { root.focus({ preventScroll: true }); } catch { /* stub */ }
     const start = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 };
-    const d = { card: item.uid, node, el: nodeEl, start, moved: false, drop: null, offs: [] };
+    const d = { card: item.uid, node, el: nodeEl, start, at: start, moved: false, drop: null, offs: [], frame: null, stopFrame: null, dropEl: null, dropKey: "", dropMode: "" };
     const onMove = (ev) => {
       const at = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
       if (!d.moved && Math.hypot(at.x - start.x, at.y - start.y) < 4) return;
-      if (!d.moved) { d.moved = true; nodeEl.classList.add("pxd-mind__node--dragging"); root.classList.add("pxd-root--mind-drag"); }
-      const live = board()?.items.get(d.card);
-      const p = live?.mindLayout ? mindLocal(live, at) : null;
-      const drop = p ? mindDropAt(live.mindLayout, d.node, p) : null;
-      d.drop = drop;
-      clearMindDrop();
-      if (drop) itemsR.shellOf?.(d.card)?.querySelector?.(`[data-mind-node="${drop.target}"]`)?.classList.add(`pxd-mind__node--drop-${drop.mode}`);
+      if (!d.moved) { d.moved = true; nodeEl.classList.add("pxd-mind__node--dragging"); }
+      d.at = at;
+      if (!d.stopFrame) d.stopFrame = timers.frame(() => { if (mindDrag === d) stepMindDrag(d); });
     };
     const onUp = () => endMindDrag(true);
     const onCancel = () => endMindDrag(false);
@@ -15866,6 +15892,7 @@ function buildBoardView(onFail, {
       step(() => { followCtl?.dispose(); followCtl = null; });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());
+      step(() => endMindDrag(false));
       step(() => { regionMark?.destroy?.(); regionMark = null; });
       step(() => visitStore.set(boardUid, Date.now()));
       step(() => closeViewDialog());

@@ -334,15 +334,15 @@ test("S1-a placement ghost: the object's outline at its real size, centred on th
     stub.document.body.append(layer);
     const ghost = createPlacementGhost({ doc: stub.document, parent: layer });
     ghost.show("diamond", { w: 240, h: 240 }, { x: 500, y: 300 });
-    const path = layer.querySelector(".pxd-ghost");
+    const path = layer.querySelector(".pxd-place-ghost");
     assert.equal(path.getAttribute("d"), shapePath({ x: -120, y: -120, w: 240, h: 240 }, "diamond"));
     assert.equal(path.getAttribute("transform"), "translate(500 300)");
     assert.equal(path.getAttribute("data-kind"), "diamond");
     ghost.show("mindmap", { w: 300, h: 120 }, { x: 0, y: 0 });
-    assert.equal(layer.querySelectorAll(".pxd-ghost").length, 1, "one ghost, moved, not a new node per move");
+    assert.equal(layer.querySelectorAll(".pxd-place-ghost").length, 1, "one ghost, moved, not a new node per move");
     assert.equal(path.getAttribute("d"), ghostPath("mindmap", { x: -150, y: -60, w: 300, h: 120 }));
     ghost.hide();
-    assert.equal(layer.querySelectorAll(".pxd-ghost").length, 0);
+    assert.equal(layer.querySelectorAll(".pxd-place-ghost").length, 0);
     assert.equal(ghost.shown(), false);
   } finally { restore(); }
 });

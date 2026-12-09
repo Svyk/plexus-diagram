@@ -1860,6 +1860,7 @@ export function createItemRenderer({
     dropFreezeWait(rec);
     if (rec.mind) {
       if (mindEdit?.card === rec.uid) dropMindEdit();
+      stopMindRich(rec);
       try { rec.mind.dispose(); } catch { /* already gone */ }
       rec.mind = null;
     }
@@ -2278,6 +2279,7 @@ export function createItemRenderer({
       rec.shapeName = "";
       rec.shapeKey = "";
       setVar(rec.el, "--pxd-shape-pad", "");
+      rec.el.classList.remove("pxd-item--shape-pad");
       return;
     }
     if (!rec.shapeEl) {
@@ -2300,7 +2302,11 @@ export function createItemRenderer({
     rec.shapeEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
     rec.shapePath.setAttribute("d", shapePath({ x: 0, y: 0, w, h }, name));
     // The text sits in the shape's inner box (a triangle's text stays off its slopes). The legacy six keep their box.
-    setVar(rec.el, "--pxd-shape-pad", shapePadding(w, h, name));
+    // The padding rule keys on a class, never on the style attribute: a [style] test left of a combinator would
+    // re-match every card body under any element whose inline style changes (the world on every pan frame).
+    const pad = shapePadding(w, h, name);
+    setVar(rec.el, "--pxd-shape-pad", pad);
+    rec.el.classList.toggle("pxd-item--shape-pad", Boolean(pad));
     rec.shapeKey = key;
   };
 
@@ -2807,7 +2813,7 @@ export function createItemRenderer({
   // kept 65 shells attached after a 1 s pan at 18% and redrew the whole canvas 8 times a second.
   const liveBody = (uid, rec) => mounted.has(uid) && !rec.refBoard && lastBoard?.items.get(uid)?.kind !== "board" && !canvasCards();
   const keepAttached = (uid, rec, active) => (rec.type === "section" && sectionPinned()) || uid === selectedPrimary || rec.hover
-    || editing?.uid === uid || liveBody(uid, rec) || uid === active;
+    || editing?.uid === uid || mindEdit?.card === uid || liveBody(uid, rec) || uid === active;
   // Detach box. W4: a pan back and forth at map zoom re-attached the shells it had just passed with a 1.25x box; the
   // cull keeps 1.8x while few shells are attached (FAR_WIDE_MAX). detachFar, the trim before a tier flip, stays tight.
   const FAR_WIDE_MAX = 450;
@@ -7042,7 +7048,7 @@ export function createItemRenderer({
 
   const unmountContent = (uid) => {
     const rec = shells.get(uid);
-    if (!rec || editing?.uid === uid) return;
+    if (!rec || editing?.uid === uid || mindEdit?.card === uid) return;
     dropRowOffs(rec);
     unmountRoots(rec);
     if (rec.type === "section") {
@@ -8729,6 +8735,50 @@ export function createItemRenderer({
   // The tree is one body (mind-view.js). A node is edited with Roam's own block editor mounted in the node's text box,
   // the same renderBlock-and-focus path a card uses; it ends with the L6 rule (endPlexusFocus inside that box).
   let mindEdit = null; // { card, node, holder, root, dirty }
+  // A map's node text goes through the card rows' budgeted queue: plain at paint, Roam's rendering in idle slices, the
+  // nodes the observer reports on screen (or near it) first. Without an observer every queued node is wanted.
+  const startMindRich = (rec) => {
+    stopMindRich(rec);
+    const q = { sched: null, io: null };
+    q.sched = createRowScheduler({
+      idle: (fn) => idle(fn, true),
+      now,
+      budgetMs: CHUNK_MS,
+      render: (uid) => { if (!disposed && rec.mindRich === q) rec.mind?.upgrade(uid); },
+    });
+    const IO = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
+    if (typeof IO === "function") {
+      try {
+        q.io = new IO((entries) => {
+          for (const en of entries) {
+            const id = en.target?.getAttribute?.("data-mind-node");
+            if (id) q.sched?.want(id, en.isIntersecting);
+          }
+        }, { rootMargin: "50%" });
+      } catch { q.io = null; }
+    }
+    rec.mindRich = q;
+    return q;
+  };
+  const stopMindRich = (rec) => {
+    const q = rec.mindRich;
+    if (!q) return;
+    rec.mindRich = null;
+    q.sched?.dispose?.();
+    try { q.io?.disconnect?.(); } catch { /* already off */ }
+  };
+  const queueMindRich = (rec, uid, node) => {
+    const q = rec.mindRich || startMindRich(rec);
+    q.sched.reopen(uid, { wanted: !q.io });
+    // A fresh observe reports the node's state at once, so a node already on screen is wanted on the next callback.
+    if (q.io) { try { q.io.unobserve(node); q.io.observe(node); } catch { q.sched.want(uid, true); } }
+  };
+  const dropMindRich = (rec, uid, node) => {
+    const q = rec.mindRich;
+    if (!q) return;
+    q.sched.want(uid, false);
+    try { q.io?.unobserve?.(node); } catch { /* gone */ }
+  };
   const mountMind = (rec, item) => {
     if (!rec.mind) {
       rec.mind = createMindBody({
@@ -8736,6 +8786,8 @@ export function createItemRenderer({
         body: rec.body,
         renderText: (parent, string, nodeUid) => renderRowRoot(parent, string, "pxd-rs", nodeUid),
         unmount: (node) => unmountRootNodes([node]),
+        queueRich: (uid, node) => queueMindRich(rec, uid, node),
+        dropRich: (uid, node) => dropMindRich(rec, uid, node),
       });
     }
     paintMind(rec, item);
@@ -8749,11 +8801,13 @@ export function createItemRenderer({
     for (const rec of shells.values()) if (rec.mind && rec.uid !== cardUid) rec.mind.select("");
     mindOf(cardUid)?.select(nodeUid || "");
   };
-  // Drops the editor without waiting (the card is unmounting).
-  const dropMindEdit = () => {
+  // Ends the editor without waiting (the card is unmounting, the board is going away). What was typed and Roam has not
+  // stored yet is flushed first, on every path, so a teardown never drops the last keys; `now` writes it at once.
+  const dropMindEdit = ({ now: writeNow = false } = {}) => {
     const cur = mindEdit;
     if (!cur) return;
     mindEdit = null;
+    try { flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" }, { now: writeNow }); } catch { /* host gone */ }
     cur.holder.removeEventListener?.("input", cur.onInput, true);
     try { host?.endPlexusFocus?.({ within: cur.holder }); } catch { /* host */ }
     if (cur.root) unmountRootNodes([cur.root]);
@@ -8764,8 +8818,7 @@ export function createItemRenderer({
     const cur = mindEdit;
     if (!cur) return false;
     noteEditorFocusWindows(cur.holder);
-    // Text Roam has not saved yet is written once its own save had a chance (the card editor's rule).
-    flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" });
+    // Text Roam has not saved yet is written once its own save had a chance (the card editor's rule): dropMindEdit flushes.
     dropMindEdit();
     const rec = shells.get(cur.card);
     const item = lastBoard?.items.get(cur.card);
@@ -8800,21 +8853,36 @@ export function createItemRenderer({
     holder.addEventListener?.("input", cur.onInput, true);
     mindEdit = cur;
     try { cur.root = host.renderBlock(holder, nodeUid, { open: false }) || null; } catch { cur.root = null; }
-    const start = now();
-    let input = holder.querySelector?.("textarea") || null;
-    let clicked = false;
-    while (!input && now() - start < NOTE_INPUT_MS) {
-      // Roam swaps its view div for a textarea only on a click, so the click goes in as soon as the view exists.
-      const viewNode = clicked ? null : holder.querySelector?.(".rm-block__input");
-      if (viewNode) { clicked = true; focusRoamInput(viewNode); }
-      await new Promise((resolve) => { frameLater(resolve); });
+    // Roam swaps its view div for a textarea only on a click, so the click goes in as soon as the view exists.
+    const takeInput = async () => {
+      const start = now();
+      let input = holder.querySelector?.("textarea") || null;
+      let clicked = false;
+      while (!input && now() - start < NOTE_INPUT_MS) {
+        const viewNode = clicked ? null : holder.querySelector?.(".rm-block__input");
+        if (viewNode) { clicked = true; focusRoamInput(viewNode); }
+        await new Promise((resolve) => { frameLater(resolve); });
+        if (disposed || mindEdit !== cur) return null;
+        input = holder.querySelector?.("textarea") || null;
+      }
+      if (!input) return null;
+      try { input.focus?.({ preventScroll: true }); } catch { /* focus */ }
+      const end = String(input.value || "").length;
+      try { input.setSelectionRange?.(end, end); } catch { /* range */ }
+      return input;
+    };
+    let input = await takeInput();
+    // Roam hydrates a block it has just rendered a few frames later and drops the textarea it made on the click (the
+    // card editor's FIX-CARD-1 case). Wait for that, then take the editor again if focus left the node.
+    if (input) {
+      await waitHydrateQuiet(holder, HYDRATE_CAP_MS);
       if (disposed || mindEdit !== cur) return false;
-      input = holder.querySelector?.("textarea") || null;
+      if (!holder.contains?.(doc.activeElement)) input = await takeInput();
     }
-    if (!input) return false;
-    try { input.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    if (disposed || mindEdit !== cur) return false;
+    // No editor came up: end the edit, so the node does not stay in edit with nothing to type in.
+    if (!input) { dropMindEdit(); return false; }
     const end = String(input.value || "").length;
-    try { input.setSelectionRange?.(end, end); } catch { /* range */ }
     if (text) {
       let done = false;
       try { done = doc.execCommand?.("insertText", false, text) === true; } catch { done = false; }
@@ -9648,7 +9716,8 @@ export function createItemRenderer({
     trackPopover = Boolean(pop);
     if (trackPopover) nudgeEditorMenus(doc);
     const e = editing;
-    if (!e) return;
+    // A mind map node is an edit too: whatever ends an edit ends it.
+    if (!e) { if (mindEdit) await exitMindEdit(); return; }
     if (e.sticky) {
       // The live block stays mounted. Blur it so Roam saves, and drop the typing state.
       const active = doc.activeElement;
@@ -10094,6 +10163,8 @@ export function createItemRenderer({
       doc.removeEventListener?.("pointerdown", onOutsidePeek, true);
       outsidePeekOn = false;
     }
+    // A mind map node being edited writes its typed text now, like the card editor below.
+    dropMindEdit({ now: true });
     // Fix R4: exits still waiting for Roam's save write now; nothing would be left to write them later.
     try { flushPending(); } catch { /* host gone */ }
     undoKeyWatch(false);
@@ -10223,7 +10294,7 @@ export function createItemRenderer({
     mindLayoutOf: (cardUid) => mindOf(cardUid)?.layout() || null,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
-    isEditing: () => Boolean(editing),
+    isEditing: () => Boolean(editing || mindEdit),
     recoverFocus,
     autocompleteOpen,
     renameSection,

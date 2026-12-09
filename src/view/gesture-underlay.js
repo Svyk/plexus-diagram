@@ -228,6 +228,21 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   // Map and detail tiers: a card is --pxd-card under its palette fill, with a 1px border in its line colour
   // (--pxd-border-strong for an uncoloured card) and an 8px radius (extension.css .pxd-item).
   // S1-b: a mind map on the canvas tiers is its tree (connectors in branch colours, node boxes), not a card box.
+  // The connectors of one layout, one Path2D per branch colour. A layout object is rebuilt when its tree changes, so
+  // the paths are kept with it and a pan or zoom repaint builds none.
+  const mindPaths = new WeakMap();
+  const mindLinkGroups = (L, Path) => {
+    let groups = mindPaths.get(L);
+    if (groups) return groups;
+    const byName = new Map();
+    for (const [p, k] of L.links) {
+      const name = mindBranchColor(L, k) || "";
+      byName.set(name, (byName.get(name) || "") + mindLinkPath(L, p, k));
+    }
+    groups = [...byName].map(([name, d]) => ({ name, path: new Path(d) }));
+    mindPaths.set(L, groups);
+    return groups;
+  };
   const paintMinds = (ctx, minds, c) => {
     const round = typeof ctx.roundRect === "function";
     const Path = globalThis.Path2D;
@@ -236,15 +251,18 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       const ox = rect.x - (mind.dx || 0);
       const oy = rect.y - (mind.dy || 0);
       ctx.lineWidth = 1.5;
-      for (const [p, k] of L.links) {
-        const name = mindBranchColor(L, k);
-        ctx.strokeStyle = name && c.palette?.[name] ? c.palette[name] : c.borderStrong;
-        if (typeof Path === "function" && typeof ctx.translate === "function") {
-          ctx.save?.();
-          ctx.translate(ox, oy);
-          ctx.stroke(new Path(mindLinkPath(L, p, k)));
-          ctx.restore?.();
-        } else {
+      if (typeof Path === "function" && typeof ctx.translate === "function") {
+        ctx.save?.();
+        ctx.translate(ox, oy);
+        for (const { name, path } of mindLinkGroups(L, Path)) {
+          ctx.strokeStyle = name && c.palette?.[name] ? c.palette[name] : c.borderStrong;
+          ctx.stroke(path);
+        }
+        ctx.restore?.();
+      } else {
+        for (const [p, k] of L.links) {
+          const name = mindBranchColor(L, k);
+          ctx.strokeStyle = name && c.palette?.[name] ? c.palette[name] : c.borderStrong;
           const a = L.nodes.get(p);
           const b = L.nodes.get(k);
           ctx.beginPath();

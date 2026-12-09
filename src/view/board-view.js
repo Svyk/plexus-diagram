@@ -2815,7 +2815,7 @@ function buildBoardView(onFail, {
     const uids = picked.length ? picked : [...b.items.keys()];
     const { cards, total } = chatCards(uids.map((uid) => {
       const rect = r.get(uid);
-      return { uid, text: chatTextOf(b.items.get(uid)), x: rect?.x, y: rect?.y };
+      return { uid, text: () => chatTextOf(b.items.get(uid)), x: rect?.x, y: rect?.y };
     }));
     if (!cards.length) { toast(picked.length ? "The selected cards have no text to ask about" : "This board has no text to ask about"); return null; }
     const chatDoc = boardChatDoc({ title: b.title || "", cards, total, selected: picked.length > 0 });

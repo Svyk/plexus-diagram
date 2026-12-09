@@ -6,13 +6,24 @@ export const CHAT_MAX_CHARS = 2000;
 
 const squash = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
-// cards: [{ uid, text, x, y }]. Empty texts are dropped; the rest are read top to bottom, then left to right.
+// cards: [{ uid, text, x, y }], read top to bottom, then left to right. `text` may be a function: R3-7, the cards are put
+// in reading order first and texts are read in that order only until `cap` cards with text are found, so a board of
+// thousands reads about `cap` texts. Empty texts are dropped. `total` counts the cards with text, taking the unread
+// ones as holding text.
 export function chatCards(cards, cap = CHAT_MAX_CARDS) {
-  const list = (cards || [])
-    .map((c) => ({ ...c, text: squash(c.text).slice(0, CHAT_MAX_CHARS) }))
-    .filter((c) => c.uid && c.text)
+  const sorted = (cards || [])
+    .filter((c) => c?.uid)
     .sort((a, b) => (Math.round(a.y ?? 0) - Math.round(b.y ?? 0)) || ((a.x ?? 0) - (b.x ?? 0)));
-  return { cards: list.slice(0, cap), total: list.length, capped: list.length > cap };
+  const out = [];
+  let empty = 0;
+  for (const c of sorted) {
+    if (out.length >= cap) break;
+    const text = squash(typeof c.text === "function" ? c.text() : c.text).slice(0, CHAT_MAX_CHARS);
+    if (text) out.push({ ...c, text });
+    else empty += 1;
+  }
+  const total = sorted.length - empty;
+  return { cards: out, total, capped: total > out.length };
 }
 
 // The Ask AI document: one paragraph per card, no pages (so no page citations), titled for its chip.

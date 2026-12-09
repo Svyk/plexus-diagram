@@ -241,6 +241,8 @@ export function mindNeighbor(layout, uid, key) {
 
 // Where a dragged node lands when dropped at local point p: onto a node (as its last child) or between two siblings.
 // Returns { parent, order, target, mode: "child" | "before" | "after" } or null. A node never lands in its own subtree.
+// How far from a node (board units, along the sibling axis) a drop in the gap between siblings still counts.
+const MIND_GAP_DROP = 40;
 export function mindDropAt(layout, dragUid, p) {
   const blocked = new Set();
   const mark = (u) => { blocked.add(u); for (const k of layout.nodes.get(u)?.kids || []) mark(k); };
@@ -257,6 +259,26 @@ export function mindDropAt(layout, dragUid, p) {
     else if (n.depth > 0 && t > 0.75) best = { mode: "after", target: uid };
     else best = { mode: "child", target: uid };
     break;
+  }
+  // Q3: in the gap between two siblings (wider than the pads above), the nearest node in that column takes the drop
+  // before or after it, so "between two" works anywhere between them, not only within a few units of a node.
+  if (!best) {
+    const vertical = layout.mind?.dir === "down";
+    let near = Infinity;
+    for (const uid of layout.order) {
+      if (blocked.has(uid)) continue;
+      const n = layout.nodes.get(uid);
+      if (!(n.depth > 0)) continue;
+      const across = vertical ? p.y >= n.y - 6 && p.y <= n.y + n.h + 6 : p.x >= n.x - 6 && p.x <= n.x + n.w + 6;
+      if (!across) continue;
+      const lo = vertical ? n.x : n.y;
+      const hi = vertical ? n.x + n.w : n.y + n.h;
+      const at = vertical ? p.x : p.y;
+      const d = at < lo ? lo - at : at > hi ? at - hi : 0;
+      if (d > MIND_GAP_DROP || d >= near) continue;
+      near = d;
+      best = { mode: at < lo ? "before" : "after", target: uid };
+    }
   }
   if (!best) return null;
   const n = layout.nodes.get(best.target);

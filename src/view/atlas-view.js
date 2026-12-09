@@ -124,6 +124,8 @@ export function createAtlasView({
   onRename = null,
   // R6 N1-d: where a page level's hand-placed tiles are kept ({ get(key), set(key, positions | null) }); null: none.
   arrangement = null,
+  // R6 F1b S4: the board tile under the pointer (uid), or null when it leaves the tiles.
+  onHoverBoard = null,
 } = {}) {
   const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
   const setting = (key, def) => {
@@ -1713,10 +1715,17 @@ export function createAtlasView({
     const c = n.type === "tile" && g.hit.part === "chip" && g.hit.chip ? (g.hit.chip.more ? MORE_CHIP : g.hit.chip.uid || null) : null;
     return { id: n.id, chip: c };
   }
+  let hoverBoardUid = null;
+  const noteHoverBoard = (uid) => {
+    if (uid === hoverBoardUid) return;
+    hoverBoardUid = uid;
+    try { onHoverBoard?.(uid); } catch { /* warming is optional */ }
+  };
   const hover = (p) => {
     const w = world(p);
     const hit = hitAt(w);
     const id = hit?.node?.id ?? null;
+    noteHoverBoard(hit?.node?.type === "tile" && hit.node.uid ? hit.node.uid : null);
     const part = hit?.part ?? null;
     const chip = part === "chip" && hit.chip ? hit.chip : null;
     const nextChipUid = chip ? (chip.more ? MORE_CHIP : chip.uid ?? null) : null;
@@ -2130,7 +2139,8 @@ export function createAtlasView({
     const g = gesture;
     if (!g) {
       if (ev.target === canvas) hover(p);
-      else if (hoverId || hoverText || hoverChipUid || highlightUid) {
+      else noteHoverBoard(null);
+      if (ev.target !== canvas && (hoverId || hoverText || hoverChipUid || highlightUid)) {
         hoverId = null;
         hoverPart = null;
         hoverChipUid = null;
@@ -2467,6 +2477,7 @@ export function createAtlasView({
   };
   const onLeave = () => {
     leftAt = now();
+    noteHoverBoard(null);
     if (hoverId || hoverText || hoverChipUid || highlightUid) {
       hoverId = null;
       hoverPart = null;
@@ -2815,6 +2826,32 @@ export function createAtlasView({
         close,
       };
       return handle;
+    },
+    // R6 F1b S1: the pressed tile in client px, clipped to the canvas, and a copy of its pixels for the open's grow.
+    // One drawImage of the tile's region; null while closed or when the tile is not laid out.
+    pressPicture(uid) {
+      const r = open ? targetForUid(uid)?.rect : null;
+      if (!r) return null;
+      const x0 = Math.max(0, r.x * cam.zoom + cam.tx);
+      const y0 = Math.max(0, r.y * cam.zoom + cam.ty);
+      const x1 = Math.min(size.w, (r.x + r.w) * cam.zoom + cam.tx);
+      const y1 = Math.min(size.h, (r.y + r.h) * cam.zoom + cam.ty);
+      if (x1 - x0 < 2 || y1 - y0 < 2) return null;
+      const rect = { x: box.left + x0, y: box.top + y0, w: x1 - x0, h: y1 - y0 };
+      let picture = null;
+      try {
+        const sw = Math.max(1, Math.round((x1 - x0) * dpr));
+        const sh = Math.max(1, Math.round((y1 - y0) * dpr));
+        const c = doc.createElement("canvas");
+        c.width = sw;
+        c.height = sh;
+        const ctx = c.getContext?.("2d");
+        if (ctx) {
+          ctx.drawImage(canvas, Math.round(x0 * dpr), Math.round(y0 * dpr), sw, sh, 0, 0, sw, sh);
+          picture = c;
+        }
+      } catch { picture = null; }
+      return { rect, picture };
     },
     // Where a board's tile (or nested chip) is on screen (CSS px relative to the canvas), for tests and the live harness.
     tileScreenRect(uid, { recent = false } = {}) {

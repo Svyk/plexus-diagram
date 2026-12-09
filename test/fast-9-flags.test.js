@@ -102,6 +102,7 @@ const ALL_ON = {
   inPlaceHistory: false,
   idleGate: true,
   slowLog: true, viewFirst: true, paintFirst: true,
+  openOnSurface: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

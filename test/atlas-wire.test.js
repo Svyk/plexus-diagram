@@ -352,7 +352,7 @@ test("feature wiring: forced full screen in both mount branches, cover on paint 
   assert.match(src, /An adopted board is already painted[^\n]*\n\s*atlasShell\?\.boardPainted\(uid\);/);
   // Fix BC: an in-place entry from before a reload on the same hash is not a navigation either (feature.test.js).
   // Fix R3: the board history sees every popstate, the Atlas's too (an owed board step is written once the Atlas closes).
-  assert.match(src, /function onPopstate\(event\) \{\n\s*const atlasTook = atlasShell\?\.popstate\(event\) === true;\n\s*const boardTook = boardPopstate\(event\);\n\s*if \(atlasTook \|\| boardTook\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(boardHistory\.stale\(event\)\) return;\n\s*onNavigate\(\);/);
+  assert.match(src, /function onPopstate\(event\) \{\n\s*const surfaceTook = surfacePopstate\(event\);\n\s*const atlasTook = atlasShell\?\.popstate\(event\) === true;\n\s*const boardTook = boardPopstate\(event\);\n\s*if \(surfaceTook \|\| atlasTook \|\| boardTook\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(boardHistory\.stale\(event\)\) return;\n\s*onNavigate\(\);/);
   assert.match(src, /lifecycle\.event\(win, "popstate", onPopstate\)/);
   assert.match(src, /function onHash\(event\) \{\n(?:\s*closeChooser\(\);\n)?\s*atlasShell\?\.hashchange\(\);/);
   assert.match(src, /function refreshCrumbsAfterMove\(\) \{\n\s*pathCache\.clear\(\);/);

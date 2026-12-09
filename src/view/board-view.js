@@ -32,7 +32,7 @@ import { boardContents } from "../model/contents.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
-import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
+import { boardLink, copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
 import { createHayIndex, extractItemImageKeys, findOnBoard } from "../model/find.js";
 import { readMindPreset, writeMindPreset } from "../model/mindmap.js";
 import { mindDropAt, mindNeighbor } from "../model/mind-tree.js";
@@ -1114,6 +1114,9 @@ function buildBoardView(onFail, {
   // R6 N1-a: the header's Back button. `backInfo()` → { label } | null (hidden); `onBack()` goes there.
   onBack = null,
   backInfo = null,
+  // R6 F1b S2: true while the board is on the surface; its full screen does not follow the route.
+  holdFullscreen = null,
+  keysElsewhere = null, // R6 F1b S2: true while this board is parked under the surface (another board has the keys)
   initialViewport = null,
   routeUid = session.uid,
   autofocus = false,
@@ -7727,6 +7730,12 @@ function buildBoardView(onFail, {
         break;
       }
       case "export-canvas": void view.exportCanvas({ download: true }); break;
+      // R6 F1b D3: the board's own route (its zoomed block). A board on the surface has no URL of its own on screen.
+      case "copy-board-link": {
+        const link = boardLink({ graph, boardUid, origin: win?.location?.href || "" });
+        if (link) copyText(link, "Link copied");
+        break;
+      }
       case "import-canvas": {
         const input = doc.createElement("input");
         input.type = "file";
@@ -13567,6 +13576,7 @@ function buildBoardView(onFail, {
   };
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
+    if (keysElsewhere?.() === true) return false;
     const active = doc.activeElement;
     // A Plexus floating surface (finder, board chooser, Parse PDF) has the keys while focus is inside it.
     if (inFloat(active)) return false;
@@ -14541,7 +14551,9 @@ function buildBoardView(onFail, {
     if (motionMq?.addEventListener) listen(motionMq, "change", () => { if (!disposed) applyMotion(); });
   } catch { /* no matchMedia */ }
   try { themeFollow?.start?.(); } catch { /* theme */ }
-  routeOff = watchRouteExit({ boardUid: routeUid, onExit: () => { if (isFullscreen) requestFullscreen(false); }, win });
+  // R6 F1b S2: a board on the surface (or flipped onto it) is full screen over a route that is not its own: the
+  // feature closes it when Roam routes; the route check would take it out of full screen on its own history entries.
+  routeOff = watchRouteExit({ boardUid: routeUid, onExit: () => { if (isFullscreen && holdFullscreen?.() !== true) requestFullscreen(false); }, win });
 
   // ------------------------------------------------------------ render frame
   let firstPainted = false;

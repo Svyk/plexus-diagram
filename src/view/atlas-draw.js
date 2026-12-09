@@ -273,11 +273,14 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
       edges: sw >= LOD_FULL_PX,
       titleOf: (rect2) => rect2.title || (rect2.kind === "image" ? "Image" : ""),
     });
-  } else if (mini?.empty && sw >= LOD_FEW_PX) {
+  } else if ((mini?.empty || entry?.gone) && sw >= LOD_FEW_PX) {
+    // R6 N1-e: an honest body. A board with no items says so; a board whose block is gone says that.
     ctx.font = `500 11px ${colors.font}`;
     ctx.fillStyle = colors.muted;
     ctx.textBaseline = "middle";
-    ctx.fillText("Empty", box.x + box.w / 2 - 16, box.y + box.h / 2);
+    const fit = fitLabel(ctx, entry?.gone ? EMPTY_GONE_TEXT : EMPTY_BOARD_TEXT, box.w - 12);
+    if (fit.text) ctx.fillText(fit.text, box.x + (box.w - fit.width) / 2, box.y + box.h / 2);
+    out.bodyNotes = (out.bodyNotes || 0) + 1;
   }
   if (entry && sw >= LOD_FEW_PX) drawBadge(ctx, entry, box, colors);
   if (cap.show) drawCaption(ctx, n, s, r, cap, zoom, entry, out);
@@ -584,6 +587,40 @@ function ring(ctx, r, color, width) {
 // Where a tile's caption goes. `reserve`: the band under the thumbnail is thinner than the caption, so the caption takes
 // the foot of the tile and the thumbnail shrinks to make room. No caption on a tile narrower than 72 px.
 const MIN_CAPTION_TILE_PX = 72;
+export const EMPTY_BOARD_TEXT = "Empty board";
+export const EMPTY_GONE_TEXT = "Its block is gone";
+const FAR_NAME_FONT = 11;
+const FAR_NAME_MAX_W = 160;
+
+// R6 N1-e: far out in a page level a tile is too small for its caption. Its name is drawn in a small plate centred
+// on the tile at a fixed, readable size; a plate that would cover another name is left out (the tip still names it).
+function drawFarNames(ctx, s, out) {
+  ctx.save();
+  ctx.font = `600 ${FAR_NAME_FONT}px ${s.colors.font}`;
+  ctx.textBaseline = "middle";
+  for (const n of out.visible) {
+    if (n.type !== "tile") continue;
+    const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
+    if (r.w >= MIN_CAPTION_TILE_PX || r.w < 6) continue;
+    const text = s.nameOf(n.uid)?.text || "";
+    if (!text) continue;
+    const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
+    if (!fit.text) continue;
+    const plate = { x: r.x + r.w / 2 - fit.width / 2 - 4, y: r.y + r.h / 2 - FAR_NAME_FONT / 2 - 3, w: fit.width + 8, h: FAR_NAME_FONT + 6 };
+    let taken = false;
+    for (const t of out.labels) if (overlaps(plate, t)) { taken = true; break; }
+    if (taken) continue;
+    out.labels.push(plate);
+    if (fit.clipped) out.clipped.set(n.id, text);
+    ctx.fillStyle = s.colors.chrome;
+    rr(ctx, plate.x, plate.y, plate.w, plate.h, 4);
+    ctx.fill();
+    ctx.fillStyle = s.focusId === n.id || s.hoverId === n.id ? s.colors.accent : s.colors.text;
+    ctx.fillText(fit.text, plate.x + 4, plate.y + plate.h / 2);
+    out.farNames = (out.farNames || 0) + 1;
+  }
+  ctx.restore();
+}
 const MIN_THUMB_SHARE = 0.45;
 function captionBand(r, zoom) {
   const font = clamp(13 * zoom, 9, 13);
@@ -923,6 +960,7 @@ export function drawAtlas(ctx, s) {
       if (s.press?.id === n.id && !s.press.chip) drawPressed(ctx, s, screenRect(rect, cam));
     }
   }
+  if (s.farNames) drawFarNames(ctx, s, out);
   if (s.lift) {
     if (!lifted && liftId) {
       const n = s.layout?.byId?.get(liftId);

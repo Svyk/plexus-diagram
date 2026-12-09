@@ -27,6 +27,7 @@ const RETURN_MS = 2000;
 const EDGE_PX = 48;
 const EDGE_SPEED = 16;
 const MIN_FIT_TILE_PX = 120;
+const LEVEL_TOP_MAX = 48; // R6 N1-e: the top margin of a short level
 const TOAST_MS = 4000;
 const CLICK_GUARD_MS = 450;
 // R6 N1-b: a tile's `+ N more` list gets a filter field above this many boards.
@@ -563,7 +564,16 @@ export function createAtlasView({
     return { x: lerp(from.x, n.rect.x, t), y: lerp(from.y, n.rect.y, t), w: lerp(from.w, n.rect.w, t), h: lerp(from.h, n.rect.h, t) };
   };
 
-  const fitAll = () => fitCamera(layout?.bounds, size, { top: TOOLBAR_SPACE, margin: 24, maxZoom: 1 });
+  // R6 N1-e: in a page level a short layout sits near the top with even margins instead of floating in the middle.
+  // Its side margin is the one fitCamera gives (centred), its top margin the same, at most LEVEL_TOP_MAX.
+  const fitAll = () => {
+    const fit = fitCamera(layout?.bounds, size, { top: TOOLBAR_SPACE, margin: 24, maxZoom: 1 });
+    const b = layout?.bounds;
+    if (level == null || !b || !(b.w > 0) || !(b.h > 0)) return fit;
+    const side = Math.max(24, (size.w - b.w * fit.zoom) / 2);
+    const ty = TOOLBAR_SPACE + Math.min(side, LEVEL_TOP_MAX) - b.y * fit.zoom;
+    return ty < fit.ty ? { ...fit, ty } : fit;
+  };
   const fitRect = (rect, maxZoom = 1) => fitCamera(rect, size, { top: TOOLBAR_SPACE, margin: 32, maxZoom });
   const firstCamera = () => {
     const fit = fitAll();
@@ -678,7 +688,7 @@ export function createAtlasView({
     const lifting = Boolean(g0?.arrange && !g0.target);
     const d = g0 && !lifting ? g0 : null;
     lastFrame = drawAtlas(ctx, {
-      size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors,
+      size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: level != null,
       focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {

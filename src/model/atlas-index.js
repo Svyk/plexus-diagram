@@ -525,7 +525,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   const finishMini = (uid, mini, miniState, extra = {}) => {
     const e = byUid.get(uid);
     if (!e) return;
-    replaceEntry(uid, { mini, miniState, stamp: miniStamp(mini), ...extra });
+    replaceEntry(uid, { mini, miniState, stamp: miniStamp(mini), gone: false, ...extra });
     pendingMinis.add(uid);
   };
   const readTop = (uid) => {
@@ -536,7 +536,8 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     if (!top) {
       s.done = true;
       s.top = { ":block/uid": uid };
-      finishMini(uid, null, "full", { cards: 0, refs: [] });
+      // R6 N1-e: the block is not there any more (deleted since the list was read): its tile says so.
+      finishMini(uid, null, "full", { cards: 0, refs: [], gone: true });
       return;
     }
     s.top = top;

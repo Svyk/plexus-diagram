@@ -80,7 +80,7 @@ import {
 import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
-import { SHAPES } from "./model/shapes.js";
+import { isShape, shapeDefaultSize } from "./model/shapes.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
 import { CARD_REFS_MAX, cardRefLinks, cardRefsOn, mergeLinks, treeLinks } from "./model/card-refs.js";
@@ -102,7 +102,7 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "landmark", "glyph", "size"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
@@ -3879,11 +3879,22 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           layout.look = "sticky";
           layout.color = styleColor(color) || STICKY_COLOR;
         }
-        if (SHAPES.includes(shape)) layout.shape = shape;
+        if (isShape(shape)) layout.shape = shape;
         const id = t.create({ parent, string, plexus: serializeItemLayout(layout) });
         applyFit(t, [id]);
         return id;
       });
+    },
+
+    // S1-a: a shape centred on `point` (world), at its kind's default size unless `size` is given. One undo step.
+    // For the Add menu and the Shape tool.
+    createShapeAt({ shape = "rectangle", point, size } = {}) {
+      const kind = isShape(shape) ? shape : "rectangle";
+      const def = shapeDefaultSize(kind);
+      const w = Number.isFinite(size?.w) && size.w > 0 ? size.w : def.w;
+      const h = Number.isFinite(size?.h) && size.h > 0 ? size.h : def.h;
+      const p = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : { x: 0, y: 0 };
+      return session.createText({ x: p.x - w / 2, y: p.y - h / 2, w, h, shape: kind });
     },
 
     createSection({ rect, title = "Section", color, look, axis } = {}) {
@@ -4634,6 +4645,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           for (const k of ITEM_STYLE_KEYS) {
             if (!Object.prototype.hasOwnProperty.call(patch, k)) continue;
             nextPatch[k] = patch[k] == null ? undefined : patch[k];
+          }
+          // S1-a: a new kind keeps the larger of the shape's size and the kind's default size.
+          const item = board.items.get(id);
+          if (item.type === "text" && isShape(nextPatch.shape)) {
+            const r = rects.get(id);
+            const def = shapeDefaultSize(nextPatch.shape);
+            const w = item.w ?? r?.w ?? 0;
+            const h = item.h ?? r?.h ?? 0;
+            if (w < def.w || h < def.h) { nextPatch.w = Math.max(w, def.w); nextPatch.h = Math.max(h, def.h); }
           }
           const next = itemPlexus(id, nextPatch);
           if (stable(next) !== stable(rawPlexus(id))) { t.props(id, next); n++; }

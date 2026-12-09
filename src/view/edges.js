@@ -14,6 +14,8 @@ import { highlightPill } from "../model/pdf-chips.js";
 import { whyTip } from "../model/why.js";
 import { paintSuggest } from "./suggest-lines.js";
 import { notedSpeedFlags } from "../settings.js";
+import { isShape, shapePath } from "../model/shapes.js";
+import { createPlacementGhost } from "./placement-ghost.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PAIR_OFFSET = 18;
@@ -1349,10 +1351,23 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     });
   };
 
-  const setMarquee = (rect, kind = "select") => {
+  let shapeMarquee = null;
+  // S1-a: the create tools' placement ghost (null clears it).
+  const placement = createPlacementGhost({ doc, parent: overlaySvg });
+  const setPlacementGhost = (kind, size, at) => { if (!kind) placement.hide(); else placement.show(kind, size, at); };
+  const setMarquee = (rect, kind = "select", shape = "") => {
+    if (!rect || kind !== "shape") { shapeMarquee?.remove(); shapeMarquee = null; }
     if (!rect) {
       marquee?.remove();
       marquee = null;
+      return;
+    }
+    // S1-a: the Shape tool's drag shows the shape itself, as it will land.
+    if (kind === "shape") {
+      marquee?.remove();
+      marquee = null;
+      if (!shapeMarquee) shapeMarquee = mk("path", "pxd-marquee pxd-marquee--shape", overlaySvg);
+      shapeMarquee.setAttribute("d", shapePath(rect, isShape(shape) ? shape : "rectangle"));
       return;
     }
     if (!marquee) marquee = mk("rect", "pxd-marquee", overlaySvg);
@@ -1676,6 +1691,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     setTempWire,
     setGuides,
     setMarquee,
+    setPlacementGhost,
     setLasso,
     setRegionPen,
     setGhosts,

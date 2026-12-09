@@ -70,7 +70,9 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | `fixedH` | note, block and text cards (never sections or stickies) | `true`: the height was set by hand (a resize that changes it); the card keeps it on edit exit and its text scrolls inside. `false`: automatic; written on every new note, block or text card in the write that creates it, and by Fit height, the bottom-grip double-click and Reset size; on an edit exit that changed the text or children the card grows or shrinks to its rest body | Missing (every card written before this release): the card grows when its text needs it but never shrinks. An edit exit that changed nothing writes nothing |
 | `titleSize` | section | Integer 10–48 | 18 is omitted |
 | `titleColor` `titleFill` `areaFill` | section | Palette name or `#rrggbb` | None |
-| `shape` | text | `rectangle` `rounded` `ellipse` `diamond` `parallelogram` `cylinder` | None |
+| `shape` | text | One of the 35 ids in `SHAPES` (src/model/shapes.js), e.g. `rectangle` `roundedRectangle` `ellipse` `diamond` `terminator` `file`. The old id `rounded` still reads as `roundedRectangle` and is never rewritten | None |
+| `borderWidth` | shaped text | `regular` (3 px) `thick` (6 px) | Thin (2 px) is omitted |
+| `borderStyle` | shaped text | `dashed` | Solid is omitted |
 | `landmark` | card, text, section | `true` | Absent. `false` is not stored |
 | `glyph` | landmark | One or two Unicode characters | Empty means no glyph. Dropped when `landmark` is not true |
 | `size` | landmark | `S` `L` | `M` is omitted. Dropped when `landmark` is not true |

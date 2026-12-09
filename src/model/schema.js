@@ -1,4 +1,4 @@
-import { SHAPES } from "./shapes.js";
+import { isShape } from "./shapes.js";
 import { isContainerString, parseRegion } from "./regions.js";
 
 export const PLEXUS_KEY = "plexus";
@@ -42,7 +42,7 @@ export const NATIVE_SWATCHES = [
   "#000000", "#a7b6c2", "#ffffff", "#f55656", "#ff66a1", "#c274c2",
   "#ad99ff", "#48aff0", "#2ee6d6", "#3dcc91", "#ffb366", "#f2b824", "#c99765",
 ];
-export const ITEM_STYLE_KEYS = ["fontSize", "textColor", "align", "fill", "border", "shape"];
+export const ITEM_STYLE_KEYS = ["fontSize", "textColor", "align", "fill", "border", "shape", "borderWidth", "borderStyle"];
 export const SECTION_STYLE_KEYS = ["titleSize", "titleColor", "titleFill", "areaFill", "border"];
 
 const ARROW_TOKENS = Object.values(ARROWS);
@@ -160,7 +160,10 @@ export function normalizeItemLayout(plexus) {
     titleColor: section ? styleColor(p.titleColor) : undefined,
     titleFill: section ? styleColor(p.titleFill) : undefined,
     areaFill: section ? styleColor(p.areaFill) : undefined,
-    shape: type === "text" && SHAPES.includes(p.shape) ? p.shape : undefined,
+    shape: type === "text" && isShape(p.shape) ? p.shape : undefined,
+    // S1-a: a shape's border width (thin is the default and is not stored) and dashed style.
+    borderWidth: type === "text" && isShape(p.shape) && (p.borderWidth === "regular" || p.borderWidth === "thick") ? p.borderWidth : undefined,
+    borderStyle: type === "text" && isShape(p.shape) && p.borderStyle === "dashed" ? "dashed" : undefined,
     landmark: p.landmark === true ? true : undefined,
     glyph: p.landmark === true ? (clampGlyph(p.glyph) || undefined) : undefined,
     // M is the detail default and is omitted. S and L are the only stored sizes. landmark:false is never stored.
@@ -239,7 +242,11 @@ export function serializeItemLayout(layout) {
   if (l.type === "section" && l.keepOrder === true) out.keepOrder = true;
   if (type === "text") {
     if (TEXT_LOOKS.includes(l.look)) out.look = l.look;
-    if (SHAPES.includes(l.shape)) out.shape = l.shape;
+    if (isShape(l.shape)) {
+      out.shape = l.shape;
+      if (l.borderWidth === "regular" || l.borderWidth === "thick") out.borderWidth = l.borderWidth;
+      if (l.borderStyle === "dashed") out.borderStyle = "dashed";
+    }
   } else if (type === "section" && SECTION_LOOKS.includes(l.look)) {
     out.look = l.look;
     if (l.look === "lane") {

@@ -19,7 +19,7 @@ import { cancelPrefetch, schedulePrefetch } from "../prefetch.js";
 import { outsideBadgeText, outsideTip } from "../model/arrow-home.js";
 import { CARD_MIME } from "./panel.js";
 import { lodForZoom, rectsIntersect } from "../model/geometry.js";
-import { SHAPES, shapePath } from "../model/shapes.js";
+import { isShape, shapeDash, shapePadding, shapePath, shapeStrokeWidth } from "../model/shapes.js";
 import { fillFromTags, highlighterTags } from "../model/highlighter.js";
 import { highlightNote } from "../model/highlight.js";
 import { paletteEntries, paletteVars, statusApi, statusLook, statusPalette } from "../model/status-tags.js";
@@ -158,8 +158,9 @@ export function isTextEntryTarget(target) {
   // Not ".rm-block__input": the board is mounted inside the diagram block's own view-mode div of that class,
   // so an ancestor match would make every key on the board look like typing. Roam's editor is a textarea
   // (caught above). An ancestor that contains the board is a host wrapper, not an input.
-  // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask");
+  // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
+  // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards.
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
@@ -652,6 +653,7 @@ function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", cover
   const parts = [
     item.kind, item.enhanced ? "e" : "", item.string, item.collapsed ? "c" : "", item.open === false ? "x" : "", item.kids ? "k" : "",
     item.fontSize || "", item.textColor || "", item.align || "", item.fill || "", item.border || "",
+    item.borderWidth || "", item.borderStyle || "",
     item.titleSize || "", item.titleColor || "", item.titleFill || "", item.areaFill || "",
     taskBlockOn(item) ? `tb${taskNamesSig()}${statusSig}` : "",
     item.kind === "pdf" ? (pdfOpen ? "o" : "") : (pdfOpen ? "h" : ""),
@@ -2244,6 +2246,12 @@ export function createItemRenderer({
     setVar(node, "--pxd-fill", propsFill || tagFill?.color || accent || "");
     setVar(node, "--pxd-line", cssColor(item.border, "line") || accent || "");
     node.style.textAlign = item.align || "";
+    // S1-a: a shape's border width, dash and text align (thin, solid, centred when unset).
+    const shaped = item.type === "text" && isShape(item.shape);
+    setVar(node, "--pxd-shape-sw", shaped && item.borderWidth ? String(shapeStrokeWidth(item.borderWidth)) : "");
+    setVar(node, "--pxd-shape-dash", shaped ? shapeDash(item.borderStyle, item.borderWidth) : "");
+    setVar(node, "--pxd-shape-align", shaped && item.align ? item.align : "");
+    setVar(node, "--pxd-shape-justify", shaped && item.align ? ({ left: "flex-start", right: "flex-end" }[item.align] || "center") : "");
     const stickyHex = item.type === "text" && item.look === "sticky" && !item.shape
       ? (hexColor(item.fill) || accent || "")
       : "";
@@ -2252,11 +2260,12 @@ export function createItemRenderer({
   };
 
   const syncShape = (rec, item, size) => {
-    const name = item?.type === "text" && SHAPES.includes(item.shape) ? item.shape : "";
+    const name = item?.type === "text" && isShape(item.shape) ? item.shape : "";
     if (!name) {
       if (rec.shapeEl) { rec.shapeEl.remove(); rec.shapeEl = null; rec.shapePath = null; }
       rec.shapeName = "";
       rec.shapeKey = "";
+      setVar(rec.el, "--pxd-shape-pad", "");
       return;
     }
     if (!rec.shapeEl) {
@@ -2278,6 +2287,8 @@ export function createItemRenderer({
     if (rec.shapeKey === key) return;
     rec.shapeEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
     rec.shapePath.setAttribute("d", shapePath({ x: 0, y: 0, w, h }, name));
+    // The text sits in the shape's inner box (a triangle's text stays off its slopes). The legacy six keep their box.
+    setVar(rec.el, "--pxd-shape-pad", shapePadding(w, h, name));
     rec.shapeKey = key;
   };
 

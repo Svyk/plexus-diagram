@@ -330,6 +330,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(type === "section" && layout.look === "lane" ? { axis: layout.axis || "horizontal" } : {}),
         ...(type === "section" && layout.look === "lane" && readLaneBind(cplexus) ? (() => { const b = readLaneBind(cplexus); return { laneAttr: b.name, laneBands: b.bands }; })() : {}),
         ...(type === "text" && layout.shape ? { shape: layout.shape } : {}),
+        ...(type === "text" && layout.shape && layout.borderWidth ? { borderWidth: layout.borderWidth } : {}),
+        ...(type === "text" && layout.shape && layout.borderStyle ? { borderStyle: layout.borderStyle } : {}),
         open: type === "card" ? child[":block/open"] !== false : undefined,
         autofit: !(type === "section" && layout.fit === false),
         keepOrder: type === "section" && layout.keepOrder === true,
@@ -913,6 +915,7 @@ export function boardPreview(item, { max = 60, maxEdges = Infinity, aspect = nul
     rects.push({
       x: (r.x - fx) / w, y: (r.y - fy) / h, w: r.w / w, h: r.h / h,
       type: it.type, kind: it.kind, color: it.color, title,
+      ...(it.type === "text" && it.shape ? { shape: it.shape } : {}),
       ...(!title && it.kind === "block" && it.target?.uid ? { ref: it.target.uid } : {}),
     });
   }

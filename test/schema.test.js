@@ -292,11 +292,11 @@ test("style keys: card font 10-48, section title, hex, animated dash, defaults",
 
 test("shape is kept on text, and dropped for a card or an unknown name", () => {
   assert.equal(normalizeItemLayout({ type: "text", shape: "diamond" }).shape, "diamond");
-  assert.equal(normalizeItemLayout({ type: "text", shape: "hexagon" }).shape, undefined);
+  assert.equal(normalizeItemLayout({ type: "text", shape: "spiral" }).shape, undefined);
   assert.equal(normalizeItemLayout({ type: "card", shape: "diamond" }).shape, undefined);
   assert.equal(normalizeItemLayout({ type: "section", shape: "ellipse" }).shape, undefined);
   assert.equal(serializeItemLayout({ type: "text", x: 1, shape: "diamond" }).shape, "diamond");
-  assert.equal(serializeItemLayout({ type: "text", x: 1, shape: "hexagon" }).shape, undefined);
+  assert.equal(serializeItemLayout({ type: "text", x: 1, shape: "spiral" }).shape, undefined);
   assert.equal(serializeItemLayout({ type: "card", x: 1, shape: "diamond" }).shape, undefined);
   assert.equal(serializeItemLayout(normalizeItemLayout({ type: "text", shape: "cylinder" })).shape, "cylinder");
 });

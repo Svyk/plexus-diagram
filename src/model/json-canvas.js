@@ -3,6 +3,7 @@
 // Text, file and link nodes become cards, groups become sections, edges become arrows.
 // Export writes cards, text items and sections back with their world rects and the board's arrows.
 import { PALETTE, UNTITLED_BOARD, boardString, classifyString, edgeString } from "./schema.js";
+import { canonicalShape, isShape } from "./shapes.js";
 
 export const CANVAS_MAX_NODES = 2000;
 export const CANVAS_MAX_EDGES = 4000;
@@ -15,6 +16,16 @@ const PALETTE_HEX = {
   teal: "#0d9488", blue: "#2563eb", indigo: "#4f46e5", purple: "#9333ea", pink: "#db2777",
 };
 const SIDES = ["top", "right", "bottom", "left"];
+// Shapes ride on styleAttributes.shape, the key the Advanced Canvas plugin for Obsidian reads. Its names where it has
+// the shape; Plexus names otherwise (a canvas app that does not know one draws a plain card).
+const SHAPE_OUT = { ellipse: "circle", predefinedProcess: "predefined-process", cylinder: "database", terminator: "pill" };
+const SHAPE_IN = Object.fromEntries(Object.entries(SHAPE_OUT).map(([k, v]) => [v, k]));
+const shapeIn = (v) => {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().toLowerCase();
+  const name = SHAPE_IN[s] || s;
+  return isShape(name) ? name : undefined;
+};
 const URL_RE = /^https?:\/\/\S+$/i;
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -157,6 +168,7 @@ export function parseCanvas(text) {
       subpath: typeof n.subpath === "string" ? n.subpath : "",
       url: typeof n.url === "string" ? n.url : "",
       label: typeof n.label === "string" ? n.label : "",
+      shape: type === "text" && isObj(n.styleAttributes) ? shapeIn(n.styleAttributes.shape) : undefined,
     });
   }
   const edges = [];
@@ -235,7 +247,7 @@ export function canvasToTree(parsed, { title = UNTITLED_BOARD } = {}) {
     const p = parentId ? nodes.find((g) => g.id === parentId) : null;
     const { node } = built.get(n.id);
     const plexus = {
-      type: n.type === "group" ? "section" : "card",
+      type: n.type === "group" ? "section" : n.shape ? "text" : "card",
       x: round1(n.x - (p?.x ?? 0)),
       y: round1(n.y - (p?.y ?? 0)),
       w: round1(n.w),
@@ -243,6 +255,7 @@ export function canvasToTree(parsed, { title = UNTITLED_BOARD } = {}) {
       v: 2,
     };
     if (n.color) plexus.color = n.color;
+    if (n.shape) plexus.shape = n.shape;
     node[":block/props"] = { plexus };
     if (n.type === "group") counts.sections += 1;
     else counts.cards += 1;
@@ -327,7 +340,9 @@ function nodeOf(item, r, resolve) {
   // A card that is one block ref (a ref, highlight, region or PDF card) shows its target: write what it shows.
   else if (cls.kind === "block") text = blocksToText(item.title || string, item.content, resolve);
   else text = blocksToText(string, item.type === "card" ? item.content : [], resolve);
-  return { ...base, type: "text", text };
+  const out = { ...base, type: "text", text };
+  if (item.type === "text" && isShape(item.shape)) { const k = canonicalShape(item.shape); out.styleAttributes = { shape: SHAPE_OUT[k] || k }; }
+  return out;
 }
 
 // The board as a JSON Canvas object: groups first (outer before inner) so they draw behind, then the

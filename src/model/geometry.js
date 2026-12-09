@@ -1,4 +1,4 @@
-import { SHAPES, shapePoint } from "./shapes.js";
+import { isShape, shapePoint } from "./shapes.js";
 
 const num = (n) => {
   const r = Math.round(n * 1000) / 1000;
@@ -284,7 +284,7 @@ export function pointInRect(p, r) {
 }
 
 export function sidePoint(rect, side) {
-  if (rect && SHAPES.includes(rect.shape)) return shapePoint(rect, rect.shape, side);
+  if (rect && isShape(rect.shape)) return shapePoint(rect, rect.shape, side);
   switch (side) {
     case "top": return { x: rect.x + rect.w / 2, y: rect.y };
     case "bottom": return { x: rect.x + rect.w / 2, y: rect.y + rect.h };

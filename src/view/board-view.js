@@ -219,8 +219,10 @@ import { commentTargetUid } from "../model/comments.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
 import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js";
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
+import { isShape, shapeDefaultSize } from "../model/shapes.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
 
 // The board under the pointer. Focus inside a board wins over this; fullscreen does not.
 let pointerBoard = null;
@@ -4877,7 +4879,7 @@ function buildBoardView(onFail, {
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item) });
+      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}) });
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
@@ -5069,7 +5071,7 @@ function buildBoardView(onFail, {
       if (!rect || itemsR.attachedUid(uid)) continue;
       const hit = Boolean(canvasSearch?.has(uid));
       const dim = Boolean((canvasSearch && !hit) || (canvasFocus && !canvasFocus.has(uid)));
-      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item) });
+      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}) });
     }
     const edges = [];
     for (const e of b.edges.values()) {
@@ -8004,7 +8006,21 @@ function buildBoardView(onFail, {
   let openInfo = () => {};
   // Transient "next item" style from the dock options: per creation tool, in memory only, gone with the view.
   const pendingStyle = {};
+  // S1-a: the Shape tool's last pick is kept per device, so the next shape drawn is the kind picked last time.
+  const lastShape = () => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } };
+  const rememberShape = (shape) => { if (!isShape(shape)) return; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
+  if (lastShape()) pendingStyle.shape = { shape: lastShape() };
   const pendingFor = (tool) => (ctl.getTool?.() === tool ? pendingStyle[tool] || null : null);
+  // S1-a: what the armed create tool will place, and its size in board units (the ghost and the click use both).
+  const placeKind = (tool) => (tool === "shape" ? (pendingFor("shape")?.shape || lastShape() || "rectangle") : tool);
+  const placeSize = (tool) => (tool === "shape" ? shapeDefaultSize(placeKind(tool)) : tool === "mindmap" ? session.mindMapPlaceSize?.() || null : null);
+  let ghostOn = false;
+  const showPlacementGhost = (tool, world) => {
+    const size = tool && world ? placeSize(tool) : null;
+    if (!size) { if (ghostOn) { edgesR?.setPlacementGhost?.(null); ghostOn = false; } return; }
+    edgesR?.setPlacementGhost?.(placeKind(tool), size, world);
+    ghostOn = true;
+  };
   const setPending = (key, value) => {
     const tool = ctl.getTool?.();
     if (!["card", "sticky", "section", "shape"].includes(tool)) return;
@@ -8012,6 +8028,7 @@ function buildBoardView(onFail, {
     if (value === null || value === undefined) delete next[key];
     else next[key] = value;
     pendingStyle[tool] = next;
+    if (tool === "shape" && key === "shape") rememberShape(value);
     chrome.toolbar.setPending?.(pendingStyle);
   };
   let tooltipCheck = () => {};
@@ -8341,8 +8358,11 @@ function buildBoardView(onFail, {
         else setPending("look", look);
       },
       setShape: (shape) => {
-        if (selection.items.length) void session.setItemStyle?.(selection.items.slice(), { shape });
-        else setPending("shape", shape);
+        if (selection.items.length) {
+          void session.setItemStyle?.(selection.items.slice(), { shape });
+          rememberShape(shape);
+          pendingStyle.shape = { ...(pendingStyle.shape || {}), shape };
+        } else setPending("shape", shape);
       },
       edit: () => { const it = singleItem(); if (it) void enterEdit(it.uid); },
       openSidebar: () => openItemInSidebar(singleItem()),
@@ -8532,6 +8552,7 @@ function buildBoardView(onFail, {
       },
     },
   });
+  if (pendingStyle.shape) chrome.toolbar.setPending?.(pendingStyle);
   // PL-3: one hover tooltip for every chrome control, read live from the `tooltips` / `tooltip-delay` settings.
   const tooltip = createTooltip({ doc, root, timers, setting: readSetting });
   tooltipCheck = () => tooltip.check();
@@ -11160,7 +11181,9 @@ function buildBoardView(onFail, {
         }, RESUME_MS, "gesture-end");
       }
     },
-    showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind),
+    showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind, kind === "shape" ? placeKind("shape") : ""),
+    showPlacementGhost: (tool, world) => showPlacementGhost(tool, world),
+    placeSize: (tool) => placeSize(tool),
     showLasso: (points) => edgesR.setLasso(points),
     showRegionPen: (points) => edgesR.setRegionPen?.(points),
     showGuides: (guides) => edgesR.setGuides(guides),
@@ -12629,6 +12652,12 @@ function buildBoardView(onFail, {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
+    // S1-a: an armed Shape or Mind map tool shows what a click would place, at its real size, under the pointer.
+    const armed = ctl.getTool?.();
+    if ((armed === "shape" || armed === "mindmap") && !gesturing && !event.buttons && !event.target?.closest?.(".pxd-chrome")) {
+      const local = { x: (event.clientX || 0) - (rootRect.left || 0), y: (event.clientY || 0) - (rootRect.top || 0) };
+      showPlacementGhost(armed, screenToWorld(vp, local));
+    } else if (ghostOn) showPlacementGhost(null);
     // v3.50: the child-row connect dot follows the hovered row (no write when the row is the same).
     if (!gesturing) itemsR.rowPortOver?.(event);
     if (tearOff?.dragging()) return;
@@ -12673,7 +12702,7 @@ function buildBoardView(onFail, {
   listen(root, "scroll", pinScroll(root));
   if (mountEl) listen(mountEl, "scroll", () => { if (isFullscreen) pinScroll(mountEl)(); });
   listen(root, "pointerenter", () => { pointerInside = true; pointerBoard = root; });
-  listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
+  listen(root, "pointerleave", () => { if (ghostOn) showPlacementGhost(null); tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
     const anchor = highlightDialogAnchor;

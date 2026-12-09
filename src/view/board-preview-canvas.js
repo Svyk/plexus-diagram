@@ -4,6 +4,7 @@
 // Returns null when the document has no real 2D canvas (Node DOM stubs): the caller builds the DOM thumbnail instead.
 import { PALETTE } from "../model/schema.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
+import { isShape, traceShape } from "../model/shapes.js";
 
 export const TINY_MINI_PX = 28;
 const TITLE_FONT_PX = 9;
@@ -217,6 +218,16 @@ export function drawBoardPreview(ctx, preview, box, theme, opts = {}) {
     const pal = paletteOf(r);
     const section = r.type === "section";
     if (r.type === "text") {
+      // A shaped text item shows its outline in the thumbnail (shapes.js), then its title.
+      if (r.shape && isShape(r.shape) && typeof ctx.moveTo === "function") {
+        ctx.beginPath();
+        traceShape(ctx, b, r.shape);
+        ctx.fillStyle = pal?.fill || theme.card;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = pal?.line || theme.line;
+        ctx.stroke();
+      }
       drawTitle(r, b, pal, false);
       return;
     }

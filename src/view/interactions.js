@@ -66,8 +66,11 @@ function dayTargetOf(b, hit) {
 }
 
 export const TOOL_KEYS = Object.fromEntries(SHORTCUTS.filter((row) => row.letter).map((row) => [row.letter, row.tool]));
-export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "section", "board", "table", "connect"];
+export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect"];
 const SHAPE_PLACE = { w: 160, h: 100 };
+// A drag smaller than this drops the default size, as a click does.
+// S1-a: a drag draws at least this box; a click drops the kind's default size (actions.placeSize).
+const SHAPE_MIN = { w: 40, h: 30 };
 export const DRAG_THRESHOLD_PX = 4;
 // A held arrow key repeats ~30 times a second. Repeats are previewed and written as one move on key-up or after this much quiet.
 export const NUDGE_IDLE_MS = 250;
@@ -224,6 +227,7 @@ export function createInteractions({ actions, settings } = {}) {
 
   const setTool = (tool, lock = false) => {
     if (!TOOLS.includes(tool)) return;
+    if (tool !== state.tool) call("showPlacementGhost", null);
     state.tool = tool;
     state.locked = Boolean(lock) && !STICKY_TOOLS.has(tool);
     call("onTool", state.tool, state.locked);
@@ -524,7 +528,8 @@ export function createInteractions({ actions, settings } = {}) {
       begin({ kind: "board-draw", start: ev.world });
       return;
     }
-    if (state.tool === "card" || state.tool === "task" || state.tool === "text" || state.tool === "sticky" || state.tool === "shape" || state.tool === "table") {
+    if (state.tool === "card" || state.tool === "task" || state.tool === "text" || state.tool === "sticky" || state.tool === "shape" || state.tool === "mindmap" || state.tool === "table") {
+      call("showPlacementGhost", null);
       begin({ kind: "place", tool: state.tool, start: ev.world });
       return;
     }
@@ -755,6 +760,12 @@ export function createInteractions({ actions, settings } = {}) {
       call("showMarquee", g.rect, g.kind === "board-draw" ? "board" : "section");
       return;
     }
+    // S1-a: the Shape tool drags out the shape's size; the outline follows the pointer.
+    if (g.kind === "place" && g.tool === "shape") {
+      g.rect = normRect(g.start, ev.world);
+      call("showMarquee", g.rect, "shape");
+      return;
+    }
     if (g.kind === "resize") {
       const b = board();
       const item = b?.items.get(g.uid);
@@ -847,12 +858,25 @@ export function createInteractions({ actions, settings } = {}) {
         return;
       }
       case "place": {
-        if (!g.moved) {
+        if (g.moved && g.tool === "shape" && g.rect) {
+          const r = { ...g.rect, w: Math.max(SHAPE_MIN.w, g.rect.w), h: Math.max(SHAPE_MIN.h, g.rect.h) };
+          end();
+          Promise.resolve(call("createText", { x: r.x, y: r.y, w: r.w, h: r.h, shape: "rectangle" }))
+            .then((uid) => { if (uid) { selectItems([uid]); call("enterEdit", uid); } }).catch(() => {});
+          afterToolUse();
+          return;
+        }
+        if (!g.moved || g.tool === "shape" || g.tool === "mindmap") {
           let p;
           if (g.tool === "sticky") {
             p = call("createText", { x: g.start.x - STICKY_SIZE.w / 2, y: g.start.y - STICKY_SIZE.h / 2, w: STICKY_SIZE.w, h: STICKY_SIZE.h, look: "sticky" });
           } else if (g.tool === "shape") {
-            p = call("createText", { x: g.start.x - SHAPE_PLACE.w / 2, y: g.start.y - SHAPE_PLACE.h / 2, w: SHAPE_PLACE.w, h: SHAPE_PLACE.h, shape: "rectangle" });
+            const d = call("placeSize", "shape") || SHAPE_PLACE;
+            p = call("createText", { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h, shape: "rectangle" });
+          } else if (g.tool === "mindmap") {
+            // S1-b: the map's root lands centred on the click (a drag places it at the drag's centre).
+            const at = g.rect ? { x: g.rect.x + g.rect.w / 2, y: g.rect.y + g.rect.h / 2 } : g.start;
+            p = call("createMindMapAt", { point: at });
           } else if (g.tool === "table") {
             const d = TABLE_SIZE;
             p = call("createTable", { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h });

@@ -2,7 +2,7 @@
 import { arrowHeadPath, arrowSize, edgePath } from "./geometry.js";
 import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD } from "./schema.js";
-import { SHAPES, shapePath } from "./shapes.js";
+import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 
 const HEX = {
   light: {
@@ -151,12 +151,17 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       }
     } else if (item.type === "text") {
       const size = item.fontSize || 16;
-      if (SHAPES.includes(item.shape)) {
+      if (isShape(item.shape)) {
         const paint = item.fill ? hex(item.fill)[1] : theme.card;
         const stroke = item.border ? hex(item.border)[0] : (item.color ? line : theme.border);
         const ink = item.textColor ? hex(item.textColor)[2] : theme.text;
-        body.push(`<path d="${shapePath(r, item.shape)}" fill="${paint}" stroke="${stroke}" stroke-width="2"/>`);
-        body.push(`<text x="${n1(r.x + r.w / 2)}" y="${n1(r.y + r.h / 2)}" font-size="${size}" text-anchor="middle" dominant-baseline="central" fill="${ink}">${esc(titleOf(item))}</text>`);
+        const dash = shapeDash(item.borderStyle, item.borderWidth);
+        body.push(`<path d="${shapePath(r, item.shape)}" fill="${paint}" stroke="${stroke}" stroke-width="${shapeStrokeWidth(item.borderWidth)}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
+        const inner = shapeInner(r, item.shape);
+        // S1-a: text align left or right sits on that edge of the inner box.
+        const anchor = item.align === "left" ? "start" : item.align === "right" ? "end" : "middle";
+        const tx = anchor === "start" ? inner.x : anchor === "end" ? inner.x + inner.w : inner.x + inner.w / 2;
+        body.push(`<text x="${n1(tx)}" y="${n1(inner.y + inner.h / 2)}" font-size="${size}" text-anchor="${anchor}" dominant-baseline="central" fill="${ink}">${esc(titleOf(item))}</text>`);
       } else if (item.look === "sticky") {
         const paper = item.fill ? hex(item.fill)[1] : (item.color ? fill : hex("yellow")[1]);
         const ink = item.textColor ? hex(item.textColor)[2] : (item.color ? text : hex("yellow")[2]);

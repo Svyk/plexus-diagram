@@ -102,6 +102,7 @@ import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute } from "./model/surface-route.js";
+import { createBoardWarm } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
 import { createConvertDialog } from "./view/convert-dialog.js";
@@ -5503,6 +5504,20 @@ export async function installPlexusDiagram({
       try { article.append(surface.box); } catch { /* the reconcile below unmounts it */ }
     }
   }
+  // ---- R6 F1b S4: warm on hover (board-warm.js) ------------------------------------------------------------------
+  const boardWarm = createBoardWarm({
+    snaps: snapStore,
+    keys: (uid) => [uid, snapKey(uid, "fullscreen")],
+    prefetch: (uid) => host.prefetchBoard?.(uid),
+    Image: win.Image ?? globalThis.Image,
+    active: () => !stopped && active(),
+  });
+  function warmOpen(uid) {
+    if (!uid) boardWarm.cancel();
+    else void boardWarm.warm(uid);
+  }
+  lifecycle.add(() => boardWarm.cancel());
+
   // After the page's own boards are mounted, so a board inline on it flips instead of mounting twice.
   function surfaceRestoreTick() {
     if (!surfaceRestore || !doc?.querySelector?.(".roam-article")) return;
@@ -5747,6 +5762,7 @@ export async function installPlexusDiagram({
     // R6 F1b S2: an open from the map, the finder or the switcher shows on the surface; false takes Roam's route.
     openBoard: (uid) => openSurface(uid),
     beforeLeave: () => leaveSurface(),
+    warmBoard: (uid) => warmOpen(uid),
     createBoard: createAtlasBoard,
     renameBoard: renameAtlasBoard,
     // R6 N1-d: hand-arranged page levels follow the person across devices in the extension's settings; without them,

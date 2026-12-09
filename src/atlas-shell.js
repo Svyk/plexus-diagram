@@ -16,6 +16,8 @@ export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
 // openBlock and mount on a big graph, short enough that a later ordinary zoom to the same board is not forced.
 export const FORCED_FULLSCREEN_MS = 5000;
+// R6 F1b S4: the rest on a tile or a finder row that warms the board's open.
+export const HOVER_WARM_MS = 150;
 const PREWARM_IDLE_TIMEOUT_MS = 2000;
 const REVEAL_TRIES = 8;
 const REVEAL_STEP_MS = 250;
@@ -104,6 +106,7 @@ export function createAtlasShell({
   openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
   openBoard = () => false, // R6 F1b S2: shows the board on the surface (no route); false: Roam's route opens it
   beforeLeave = () => {}, // R6 F1b S2: a leave for a Roam page or block; the surface steps aside first
+  warmBoard = () => {}, // R6 F1b S4: warms one board's open (its snapshot read, its pictures decoded); uid null cancels
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
   renameBoard = async () => false, // R6 N1-c: renames a board from its tile (one write, one undo step); true when it wrote
   // R6 N1-d: the store for hand-arranged page levels ({ read() -> object | null, write(object) }), one value for all
@@ -205,6 +208,24 @@ export function createAtlasShell({
   // The board is on screen: the grow fades out over it.
   const settlePress = (uid) => { try { press?.settle?.(uid); } catch { /* grow */ } };
 
+  // R6 F1b S4: a rest of HOVER_WARM_MS on a tile or a finder row warms that board's open. One board at a time; moving
+  // to another board or off the boards cancels it. The warm itself is the feature's (no watch, no write).
+  let hoverUid = null;
+  let hoverCancel = null;
+  function hoverBoard(uid) {
+    const next = typeof uid === "string" && uid ? uid : null;
+    if (next === hoverUid) return;
+    hoverUid = next;
+    if (hoverCancel) { hoverCancel(); hoverCancel = null; }
+    try { warmBoard(null); } catch { /* warm */ }
+    if (!next || disposed || !isActive()) return;
+    hoverCancel = later(() => {
+      hoverCancel = null;
+      if (hoverUid !== next || disposed) return;
+      try { warmBoard(next); } catch { /* warm */ }
+    }, HOVER_WARM_MS);
+  }
+
   // R6 N1-d: hand-arranged levels. Opening, panning and hovering write nothing; a drop or a Tidy up writes once,
   // debounced, and places that no longer exist are left out of the next save (the view saves only live tiles).
   let arranged = null;
@@ -297,6 +318,7 @@ export function createAtlasShell({
       flags: (name) => flagsNow()[name],
       perf,
       onOpen: openTileUid,
+      onHoverBoard: (uid) => hoverBoard(uid),
       onOpenSidebar: (uid) => { try { host.openInSidebar?.(uid, "block"); } catch { /* sidebar */ } },
       onGoTo: goToBlock,
       onOpenPage: openPage,
@@ -643,6 +665,7 @@ export function createAtlasShell({
           },
           onOpen: (uid) => { if (uid && !disposed) openTileUid(uid); },
           onOpenMap: (focusUid) => open(focusUid ? { focusUid } : undefined),
+          onHoverBoard: (uid) => hoverBoard(uid),
         });
       } catch (error) {
         console.warn("[plexus-diagram] The board finder could not start", error);
@@ -851,6 +874,7 @@ export function createAtlasShell({
       checkTimers.clear();
       const ours = route.mine();
       try { press?.cancel?.(); } catch { /* grow */ }
+      if (hoverCancel) { hoverCancel(); hoverCancel = null; }
       route.dispose();
       tab.dispose();
       topbar.dispose();

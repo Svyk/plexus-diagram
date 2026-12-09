@@ -95,6 +95,8 @@ export function createBoardFinder({
   readTitle = () => null, // a recent board's block string while the index does not know it (cold only)
   onOpen = () => {},
   onOpenMap = () => {},
+  // R6 F1b S4: the board row under the pointer (uid), or null when it leaves the rows.
+  onHoverBoard = null,
   closeMs = FINDER_CLOSE_MS,
 } = {}) {
   let root = null;
@@ -219,7 +221,7 @@ export function createBoardFinder({
     el("div", "pxd-finder__peek-name", peek);
     // Built on the root once: they act only while it is shown.
     listen(root, "pointerenter", () => cancelClose(), undefined, rootOffs);
-    listen(root, "pointerleave", () => scheduleClose(), undefined, rootOffs);
+    listen(root, "pointerleave", () => { noteHoverBoard(null); scheduleClose(); }, undefined, rootOffs);
     listen(root, "pointerdown", (event) => {
       sticky = true;
       event.stopPropagation?.();
@@ -775,8 +777,16 @@ export function createBoardFinder({
     }
   }
 
+  let hoverBoardUid = null;
+  const noteHoverBoard = (uid) => {
+    if (uid === hoverBoardUid) return;
+    hoverBoardUid = uid;
+    try { onHoverBoard?.(uid); } catch { /* warming is optional */ }
+  };
   function onOver(event) {
     const r = event.target?.closest?.(".pxd-finder__row");
+    const node = r ? rows.find((x) => x.node.id === r.getAttribute("data-id"))?.node || null : null;
+    noteHoverBoard(node?.kind === "board" && node.uid ? node.uid : null);
     if (!r) {
       // Off the rows (the search box, the recent chips, the footer): the preview goes with the row it showed.
       const t = event.target;

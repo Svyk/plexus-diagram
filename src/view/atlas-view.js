@@ -124,6 +124,8 @@ export function createAtlasView({
   onRename = null,
   // R6 N1-d: where a page level's hand-placed tiles are kept ({ get(key), set(key, positions | null) }); null: none.
   arrangement = null,
+  // R6 F1b S4: the board tile under the pointer (uid), or null when it leaves the tiles.
+  onHoverBoard = null,
 } = {}) {
   const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
   const setting = (key, def) => {
@@ -1713,10 +1715,17 @@ export function createAtlasView({
     const c = n.type === "tile" && g.hit.part === "chip" && g.hit.chip ? (g.hit.chip.more ? MORE_CHIP : g.hit.chip.uid || null) : null;
     return { id: n.id, chip: c };
   }
+  let hoverBoardUid = null;
+  const noteHoverBoard = (uid) => {
+    if (uid === hoverBoardUid) return;
+    hoverBoardUid = uid;
+    try { onHoverBoard?.(uid); } catch { /* warming is optional */ }
+  };
   const hover = (p) => {
     const w = world(p);
     const hit = hitAt(w);
     const id = hit?.node?.id ?? null;
+    noteHoverBoard(hit?.node?.type === "tile" && hit.node.uid ? hit.node.uid : null);
     const part = hit?.part ?? null;
     const chip = part === "chip" && hit.chip ? hit.chip : null;
     const nextChipUid = chip ? (chip.more ? MORE_CHIP : chip.uid ?? null) : null;
@@ -2130,7 +2139,8 @@ export function createAtlasView({
     const g = gesture;
     if (!g) {
       if (ev.target === canvas) hover(p);
-      else if (hoverId || hoverText || hoverChipUid || highlightUid) {
+      else noteHoverBoard(null);
+      if (ev.target !== canvas && (hoverId || hoverText || hoverChipUid || highlightUid)) {
         hoverId = null;
         hoverPart = null;
         hoverChipUid = null;
@@ -2467,6 +2477,7 @@ export function createAtlasView({
   };
   const onLeave = () => {
     leftAt = now();
+    noteHoverBoard(null);
     if (hoverId || hoverText || hoverChipUid || highlightUid) {
       hoverId = null;
       hoverPart = null;

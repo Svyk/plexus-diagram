@@ -531,3 +531,36 @@ test("Q2-R: a mind map's connectors are one Path2D per branch colour, built once
     assert.equal(built, 2, `the paths are built once for the layout (${built} built over two paints)`);
   } finally { globalThis.Path2D = realPath; }
 });
+
+test("Q2: a mind map keeps its tree frame when a sibling is added and when it is moved (the session's fast patches)", async () => {
+  const { createFakeRoam } = await import("./fixtures/fake-roam.js");
+  const { createHost } = await import("../src/host/roam.js");
+  const { acquireSession, resetSessions } = await import("../src/session.js");
+  resetSessions();
+  const stub = createDomStub();
+  const restore = stub.install();
+  const fake = createFakeRoam({ echoDelay: 0 });
+  fake.seedBoard({
+    uid: "brdQ2f", string: "{{[[diagram]]:B}}", props: { plexus: { v: 2 } },
+    children: [
+      { uid: "mapQ2f01", string: "Topic", props: { plexus: { x: 100, y: 200, mind: {} } }, children: [
+        { uid: "kidQ2f01", string: "First", children: [] }, { uid: "kidQ2f02", string: "Second", children: [] },
+      ] },
+      { uid: "noteQ2f1", string: "Plain note", props: { plexus: { x: 600, y: 0, w: 240, h: 120 } }, children: [] },
+    ],
+  });
+  const host = createHost({ api: fake.api, storage: stub.localStorage, graph: "g" });
+  const session = acquireSession("brdQ2f", { host, raf: (fn) => fn(), linkDelay: 0, settings: { "graph-links": "off" } });
+  const rect = () => { const it = session.board.items.get("mapQ2f01"); return { x: it.x, y: it.y, w: it.w, h: it.h, mind: Boolean(it.mind) }; };
+  try {
+    const full = rect();
+    assert.ok(full.mind && full.w !== 280, "the map's frame wraps its tree");
+    await fake.api.data.block.create({ location: { "parent-uid": "brdQ2f", order: 0 }, block: { uid: "newQ2f01", string: "Added", props: { plexus: { x: -400, y: 0 } } } });
+    await fake.flush();
+    assert.ok(session.board.items.has("newQ2f01"), "the added card is on the board");
+    assert.deepEqual(rect(), full, "a sibling added before the map leaves the map's frame as built");
+    await session.commitMove(["mapQ2f01"], 30, -10);
+    await fake.flush();
+    assert.deepEqual(rect(), { ...full, x: full.x + 30, y: full.y - 10 }, "a move shifts the frame and keeps its size");
+  } finally { resetSessions(); restore(); }
+});

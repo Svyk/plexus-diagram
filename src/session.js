@@ -814,10 +814,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const item = board.items.get(child[UID]);
         if (item) {
           const layout = normalizeItemLayout(readPlexus(child[PROPS]));
-          const x = layout.x ?? item.x;
-          const y = layout.y ?? item.y;
-          const w = layout.w ?? item.w;
-          const h = layout.h ?? item.h;
+          // A mind map stores its root's point and no size: the frame is that point plus the tree's offset, sized by
+          // the tree, and the tree did not change here.
+          const mind = Boolean(item.mind && item.mindLayout);
+          const x = layout.x != null ? layout.x + (mind ? item.mindDx || 0 : 0) : item.x;
+          const y = layout.y != null ? layout.y + (mind ? item.mindDy || 0 : 0) : item.y;
+          const w = mind ? item.w : layout.w ?? item.w;
+          const h = mind ? item.h : layout.h ?? item.h;
           if (x !== item.x || y !== item.y || w !== item.w || h !== item.h) changed.set(item.uid, { ...item, x, y, w, h });
         }
         walk(child);
@@ -925,10 +928,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (hasLayout !== prev.hasLayout) return null;
     const size = DEFAULT_SIZES[prev.type];
     if (!size) return null;
-    const x = hasLayout ? layout.x : prev.x;
-    const y = hasLayout ? layout.y : prev.y;
-    const w = layout.w ?? size.w;
-    const h = layout.h ?? size.h;
+    // A mind map's frame is its stored root point plus the tree's offset, sized by the tree (unchanged here).
+    const mind = Boolean(prev.mind && prev.mindLayout);
+    const x = hasLayout ? layout.x + (mind ? prev.mindDx || 0 : 0) : prev.x;
+    const y = hasLayout ? layout.y + (mind ? prev.mindDy || 0 : 0) : prev.y;
+    const w = mind ? prev.w : layout.w ?? size.w;
+    const h = mind ? prev.h : layout.h ?? size.h;
     const order = child[ORD] ?? index;
     const rev = outlineRev.get(prev.uid);
     let same = x === prev.x && y === prev.y && w === prev.w && h === prev.h && order === prev.order && (!rev || rev === prev.outlineRev);

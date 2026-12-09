@@ -1099,6 +1099,7 @@ function buildBoardView(onFail, {
   backInfo = null,
   // R6 F1b S2: true while the board is on the surface; its full screen does not follow the route.
   holdFullscreen = null,
+  keysElsewhere = null, // R6 F1b S2: true while this board is parked under the surface (another board has the keys)
   initialViewport = null,
   routeUid = session.uid,
   autofocus = false,
@@ -13188,6 +13189,7 @@ function buildBoardView(onFail, {
   };
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
+    if (keysElsewhere?.() === true) return false;
     const active = doc.activeElement;
     // A Plexus floating surface (finder, board chooser, Parse PDF) has the keys while focus is inside it.
     if (inFloat(active)) return false;

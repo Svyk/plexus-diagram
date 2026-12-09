@@ -3118,6 +3118,34 @@ test("R6 F1b S2 (live gate): Back from a board opened from the map closes it to 
   });
 });
 
+test("R6 F1b S2 (live gate): a board full screen on its route stays full screen under the surface, parked and without the keys", async () => {
+  await withEnv({ ...SURF, hash: "#/app/Svy/page/boardAAA1", settings: { "fullscreen-on-zoom": true } }, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    const under = t.views[0];
+    assert.equal(under.args.fullscreen, true, "full screen on its own route");
+    under.parked = 0;
+    under.woken = 0;
+    under.suspend = () => { under.parked += 1; };
+    under.resume = () => { under.woken += 1; };
+    under.root = t.doc.createElement("div");
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "on the surface");
+    assert.deepEqual(under.fullscreen, [], "not set inline: no relayout of the board under the surface");
+    assert.equal(under.parked, 1, "its jobs pause");
+    assert.equal(under.args.keysElsewhere(), true, "it owns no keys");
+    assert.equal(t.views[1].args.keysElsewhere(), false, "the surface's board has them");
+    h.back();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null);
+    assert.equal(under.woken, 1, "woken on close");
+    assert.equal(under.args.keysElsewhere(), false);
+    assert.equal(under.disposed, 0);
+  });
+});
+
 test("R6 F1b S2: the board inline on the page flips to full screen in place and goes back intact (one live mount)", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

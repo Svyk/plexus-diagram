@@ -2226,6 +2226,7 @@ export async function installPlexusDiagram({
         setFullscreen(owner.rec, next);
       },
       holdFullscreen: () => Boolean(owner.rec.surface),
+      keysElsewhere: () => Boolean(owner.rec.underSurface),
       onAllDiagrams: () => {
         atlasShell?.hideFinder?.();
         atlasShell?.toggle({ focusUid: currentUid(owner.rec) });
@@ -5395,7 +5396,8 @@ export async function installPlexusDiagram({
       if (r.surface || r.fullscreen || isSecondaryMount(r) || !r.view || r.view.sketchStandIn === true || pageLeft(r)) continue;
       if (r.uid === uid || currentUid(r) === uid || r.uid === trail[0].uid) { flip = r; break; }
     }
-    // A board full screen on its own route goes inline under the surface, so one view owns the keys; back on close.
+    // A board full screen on its own route stays full screen behind the surface, parked: its jobs pause and it owns no
+    // keys (setting it inline relaid out the whole board, 200-300 ms on every open over it). Woken on close.
     const under = [];
     for (const r of mounts.values()) if (r !== flip && r.fullscreen && !r.surface && !isSecondaryMount(r)) under.push(r);
     if (flip) {
@@ -5403,7 +5405,7 @@ export async function installPlexusDiagram({
       flip.surface = surface;
       flip.back = [];
       flip.forward = [];
-      for (const r of under) setFullscreen(r, false);
+      parkUnder(under);
       setFullscreen(flip, true);
       if (!step) surfaceRoute.open(uidsOf(trail));
       if (!sameTrail(flip.crumbs, trail)) visit(flip, trail, { fromHistory: true });
@@ -5418,14 +5420,14 @@ export async function installPlexusDiagram({
     box.append(anchor);
     try { article.append(box); } catch { return false; }
     surface = { kind: "own", rec: null, hash, under, box, anchor };
-    for (const r of under) setFullscreen(r, false);
+    parkUnder(under);
     let rec = null;
     try { rec = mount(trail[0].uid, anchor, { crumbs: trail, surface }); } catch { rec = null; }
     if (!rec || mounts.get(anchor) !== rec) {
       const s = surface;
       surface = null;
       try { box.remove(); } catch { /* gone */ }
-      for (const r of s.under) if (mounts.get(r.native) === r) setFullscreen(r, true);
+      for (const r of s.under) wakeUnder(r);
       return false;
     }
     surface.rec = rec;
@@ -5460,10 +5462,20 @@ export async function installPlexusDiagram({
       if (rec) unmount(rec);
       try { s.box?.remove(); } catch { /* gone */ }
     }
-    for (const r of s.under || []) {
-      if (mounts.get(r.native) === r && !r.fullscreen && !routeLeftZoomedDiagram(r.uid)) setFullscreen(r, true);
-    }
+    for (const r of s.under || []) wakeUnder(r);
     return true;
+  }
+  function parkUnder(list) {
+    for (const r of list) {
+      r.underSurface = true;
+      try { r.view?.suspend?.(); } catch { /* view gone */ }
+    }
+  }
+  function wakeUnder(r) {
+    if (!r.underSurface) return;
+    r.underSurface = false;
+    if (mounts.get(r.native) !== r) return;
+    try { r.view?.resume?.(); } catch { /* view gone */ }
   }
   // The surface's mount went away under it (an error unmounted it).
   function dropSurface() {

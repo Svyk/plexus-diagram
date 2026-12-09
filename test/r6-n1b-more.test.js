@@ -184,3 +184,23 @@ test("Q1-R 12: in the `+ N more` filter an Enter or arrow that confirms an IME c
     assert.deepEqual(t.opened(), ["kid13"], "the next plain Enter opens");
   } finally { t.restore(); }
 });
+
+test("Q1 (live): a real press on `+ N more` (pointerdown, pointerup, then the browser's click) leaves the list open", () => {
+  const t = setup(family(14));
+  try {
+    t.view.show({ level: "Garden" });
+    t.zoomTo(1);
+    const more = t.view.nestChipScreenRect("root", "more");
+    const p = t.at(more);
+    t.fire(t.canvas, "pointerdown", p);
+    t.fire(t.canvas, "pointerup", p);
+    t.fire(t.canvas, "click", p);
+    assert.ok(t.root.querySelector(".pxd-atlas__nest"), "the click that ends the press does not close the list it opened");
+    assert.deepEqual(t.opened(), []);
+    const out = { clientX: 5, clientY: 880 };
+    t.fire(t.canvas, "pointerdown", out);
+    t.fire(t.canvas, "pointerup", out);
+    t.fire(t.canvas, "click", out);
+    assert.equal(t.root.querySelector(".pxd-atlas__nest"), null, "a press elsewhere still closes it");
+  } finally { t.restore(); }
+});

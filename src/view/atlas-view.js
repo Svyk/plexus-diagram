@@ -2545,6 +2545,9 @@ export function createAtlasView({
       else openPopover();
       return;
     }
+    // A press on the canvas is the pointer handlers' (pointerdown already closed what it should). Its trailing click
+    // must not close the `+ N more` list that the same press opened on pointerup.
+    if (ev.target === canvas) return;
     closePopover();
     const crumb = ev.target?.closest?.("button.pxd-atlas__crumb");
     if (crumb && crumbsEl.contains(crumb)) {

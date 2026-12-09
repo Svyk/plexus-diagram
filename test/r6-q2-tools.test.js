@@ -290,3 +290,21 @@ test("Q2-R: a rounded rectangle is stored as \"rounded\", which 3.55.0 keeps, an
   assert.equal(canonicalShape(out.shape), "roundedRectangle", "it draws as the kind that was picked");
   assert.equal(serializeItemLayout({ type: "text", x: 0, y: 0, w: 200, h: 120, shape: "triangle" }).shape, "triangle", "other kinds keep their ids");
 });
+
+// Review item 7: the placement ghost had the Alt-drag previews' class, and an unscoped rule for it dimmed those.
+test("Q2-R: the placement ghost has its own class, and no unscoped .pxd-ghost rule reaches the drag previews", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = (await readFile(new URL("../extension.css", import.meta.url), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const unscoped = [];
+  for (const block of css.split("}")) for (const sel of block.split("{")[0].split(",")) if (/^\s*\.pxd-ghost\b/.test(sel)) unscoped.push(sel.trim());
+  assert.deepEqual(unscoped, [], "every .pxd-ghost rule is scoped under the board root");
+  const f = await boardView([], { session: { mindMapPlaceSize: () => ({ w: 156, h: 40 }) } });
+  try {
+    f.view.controller.setTool("card");
+    f.stub.dispatch(f.view.root, "pointerenter", {});
+    f.stub.dispatch(f.view.root, "pointermove", { clientX: 300, clientY: 200, buttons: 0 });
+    const ghost = f.view.root.querySelector("path.pxd-place-ghost");
+    assert.ok(ghost, "the placement ghost is drawn with its own class");
+    assert.equal(ghost.classList.contains("pxd-ghost"), false, "not the drag previews' class");
+  } finally { f.close(); }
+});

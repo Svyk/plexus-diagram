@@ -76,7 +76,7 @@ export function createPlacementGhost({ doc = globalThis.document, parent } = {})
     if (!parent || !size || !at || !(size.w > 0) || !(size.h > 0)) { hide(); return; }
     if (!node) {
       node = doc.createElementNS(SVG_NS, "path");
-      node.setAttribute("class", "pxd-ghost");
+      node.setAttribute("class", "pxd-place-ghost");
       node.setAttribute("aria-hidden", "true");
       parent.append(node);
     }

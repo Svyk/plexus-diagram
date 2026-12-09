@@ -168,8 +168,9 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* S1-a: the placement ghost under the pointer while the Shape or Mind map tool is armed. */
-.pxd-ghost {
+/* S1-a: the placement ghost under the pointer while a create tool is armed. Its own class: .pxd-ghost belongs to
+   the Alt-drag previews (edges.js) and the drag ghosts, which keep their 3.55.0 look. */
+.pxd-root path.pxd-place-ghost {
   fill: color-mix(in srgb, var(--pxd-accent) 8%, transparent);
   stroke: var(--pxd-accent);
   stroke-width: 1.5px;

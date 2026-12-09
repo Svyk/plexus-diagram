@@ -242,7 +242,7 @@ async function placing() {
   const made = [];
   const record = (name) => (spec) => { made.push([name, spec]); return Promise.resolve(null); };
   const f = await boardView([], { session: { createCard: record("card"), createText: record("text"), createSection: record("section"), createBoard: record("board"), createTable: record("table"), createMindMapAt: record("mindmap"), mindMapPlaceSize: () => ({ w: 180, h: 48 }) } });
-  const ghosts = () => f.view.root.querySelectorAll("path.pxd-ghost");
+  const ghosts = () => f.view.root.querySelectorAll("path.pxd-place-ghost");
   // A real pointer enters the board before it moves on it.
   const moveTo = (x, y, extra = {}) => { f.stub.dispatch(f.view.root, "pointerenter", {}); f.stub.dispatch(f.view.root, "pointermove", { clientX: x, clientY: y, buttons: 0, ...extra }); };
   return { ...f, made, ghosts, moveTo };
@@ -314,7 +314,7 @@ test("P1-c: the ghost leaves on Escape, a tool change, leaving the board, chrome
     assert.equal(f.ghosts().length, 1);
     const root = f.view.root;
     f.view.dispose();
-    assert.equal(root.querySelectorAll("path.pxd-ghost").length, 0, "unmount");
+    assert.equal(root.querySelectorAll("path.pxd-place-ghost").length, 0, "unmount");
     assert.deepEqual(f.made, []);
   } finally { f.close(); }
 });

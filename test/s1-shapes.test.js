@@ -164,7 +164,7 @@ test("S1-a SVG/PNG export: border width, dashes and text align follow the shape'
   ]));
   const svg = boardToSvg(board, worldRects(board), {});
   assert.match(svg, /stroke-width="6" stroke-dasharray="18 12"\/>/);
-  assert.match(svg, /<text x="0" y="50"[^>]*text-anchor="start"[^>]*>Left<\/text>/);
+  assert.match(svg, /<text x="8" y="50"[^>]*text-anchor="start"[^>]*>Left<\/text>/, "inside the body padding (Q3)");
 });
 
 test("S1-a JSON Canvas: shapes go out on styleAttributes.shape and come back as shaped text items", () => {

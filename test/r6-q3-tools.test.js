@@ -489,3 +489,19 @@ test("Q3: a section or board drag below the minimum lands on the outline shown w
     assert.deepEqual(outline, made, `${tool} ${JSON.stringify(to)}: the outline while drawing is the box that lands`);
   }
 });
+
+// Live: a thick dashed right-aligned shape exported its text on the very edge, under the 6 px stroke; on screen it sits
+// inside the card body's 8 px padding.
+test("Q3: in the SVG export a left or right aligned shape's text keeps the body padding inside the border", () => {
+  for (const [align, anchor, want] of [["right", "end", 192], ["left", "start", 8], [undefined, "middle", 100]]) {
+    const b = buildBoard({
+      ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+      ":block/children": [{ ":block/uid": "shapeQ3h1", ":block/string": "Thick dash", ":block/order": 0, ":block/props": { ":plexus": { ":type": "text", ":x": 0, ":y": 0, ":w": 200, ":h": 200, ":shape": "rectangle", ":borderWidth": "thick", ":borderStyle": "dashed", ...(align ? { ":align": align } : {}) } }, ":block/children": [] }],
+    });
+    const svg = boardToSvg(b, worldRects(b), { padding: 0 });
+    const text = svg.match(/<text x="([-\d.]+)"[^>]*text-anchor="(\w+)"[^>]*>Thick dash<\/text>/);
+    assert.ok(text, `${align}: the title is drawn`);
+    assert.equal(text[2], anchor);
+    assert.equal(Number(text[1]), want, `${align}: text x`);
+  }
+});

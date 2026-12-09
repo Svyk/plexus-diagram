@@ -111,3 +111,21 @@ test("Q3: focus dropped to the page with no press outside (Roam re-rendering the
     assert.ok(f.editingNode(), "the node is still in edit");
   } finally { f.close(); }
 });
+
+// Live: after Tab and Enter added nodes, the map's shell lost pxd-item--mind (the shell's class re-sync rebuilt its
+// class list, and only the body render set it). A click on a node then picked nothing.
+test("Q3: a mind map's shell keeps its mind class through a class re-sync, and never shows as fixed height", async () => {
+  const f = await mindBoard();
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    const shell = () => f.view.root.querySelector('.pxd-item[data-uid="mindQ3a01"]');
+    assert.ok(shell()?.classList.contains("pxd-item--mind"), "mounted as a map");
+    f.view.controller.select(["mindQ3a01"]);
+    f.stub.flushFrames();
+    await new Promise((r) => setTimeout(r, 20));
+    f.stub.flushFrames();
+    assert.ok(shell()?.classList.contains("pxd-item--selected"), "the shell re-synced its classes");
+    assert.ok(shell()?.classList.contains("pxd-item--mind"), "still a map after the re-sync");
+    assert.ok(!shell()?.classList.contains("pxd-item--fixedh"), "a map never shows the fixed-height pin");
+  } finally { f.close(); }
+});

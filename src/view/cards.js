@@ -2448,7 +2448,10 @@ export function createItemRenderer({
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
-    if (item.type !== "section" && item.fixedH === true && !isSticky(item)) cls.push("pxd-item--fixedh");
+    // Q3: a mind map's class is set where its body mounts; a class re-sync without a body render must keep it (the
+    // board's node picks, drags and keys find the map by it). A map sizes to its tree, so it never shows fixed height.
+    if (item.type !== "section" && item.mind) cls.push("pxd-item--mind");
+    if (item.type !== "section" && item.fixedH === true && !isSticky(item) && !item.mind) cls.push("pxd-item--fixedh");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -2508,7 +2511,7 @@ export function createItemRenderer({
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
     else node.removeAttribute("data-pxd-hover");
     if (item.type !== "section") paintMoved(node, item.uid);
-    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item);
+    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item) && !item.mind;
     if (fixedTip || rec.fixedTip) {
       // E3: the bottom grip says the height is fixed and how to hand it back to the text (never on a sticky).
       const grip = node.querySelector?.(".pxd-grip--bottom");

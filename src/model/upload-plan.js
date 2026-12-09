@@ -23,7 +23,9 @@ export function fileKind(file) {
   return "file";
 }
 
-const cleanName = (name) => String(name || "file").replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim() || "file";
+// R3-8: a file's name becomes a link label in block text. Brackets, braces, backticks and # are Roam syntax there
+// (a link, a component, code, a tag): each becomes a space.
+const cleanName = (name) => String(name || "file").replace(/[[\](){}`#]/g, " ").replace(/\s+/g, " ").trim() || "file";
 
 // The block string a non-PDF upload becomes. Text files hold their own text; everything else a link to the upload.
 export function uploadString(kind, { url = "", name = "", text = "" } = {}) {

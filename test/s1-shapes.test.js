@@ -335,7 +335,8 @@ test("S1-a placement ghost: the object's outline at its real size, centred on th
     const ghost = createPlacementGhost({ doc: stub.document, parent: layer });
     ghost.show("diamond", { w: 240, h: 240 }, { x: 500, y: 300 });
     const path = layer.querySelector(".pxd-ghost");
-    assert.equal(path.getAttribute("d"), shapePath({ x: 380, y: 180, w: 240, h: 240 }, "diamond"));
+    assert.equal(path.getAttribute("d"), shapePath({ x: -120, y: -120, w: 240, h: 240 }, "diamond"));
+    assert.equal(path.getAttribute("transform"), "translate(500 300)");
     assert.equal(path.getAttribute("data-kind"), "diamond");
     ghost.show("mindmap", { w: 300, h: 120 }, { x: 0, y: 0 });
     assert.equal(layer.querySelectorAll(".pxd-ghost").length, 1, "one ghost, moved, not a new node per move");

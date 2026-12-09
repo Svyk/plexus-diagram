@@ -7,8 +7,12 @@ import test from "node:test";
 import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { dockOverflow } from "../src/model/card-face.js";
+import { TABLE_SIZE } from "../src/model/roam-table.js";
+import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, STICKY_SIZE } from "../src/model/schema.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
+import { createInteractions } from "../src/view/interactions.js";
+import { ghostPath } from "../src/view/placement-ghost.js";
 import { SHORTCUTS, findShortcut } from "../src/view/shortcuts.js";
 import { tipEntry } from "../src/view/tooltip-text.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -224,5 +228,150 @@ test("P1-b: the fold ends for 12 and 20 tools at any height, loses none, and is 
       for (let i = 0; i < 5; i += 1) for (const obs of [...f.stub.observers]) obs.cb?.([]);
       assert.equal(state(), first, `stable at ${height}px`);
     } finally { f.close(); }
+  }
+});
+
+// ------------------------------------------------------------------ P1-c a placement ghost for every create tool
+
+const MAKE_TOOLS = ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"];
+const SIZES = { card: DEFAULT_SIZES.card, task: DEFAULT_SIZES.card, text: DEFAULT_SIZES.text, sticky: STICKY_SIZE, section: DEFAULT_SIZES.section, board: DEFAULT_BOARD_CARD, table: TABLE_SIZE };
+
+// A view whose session records every create, with a pointer that can move over the board.
+async function placing() {
+  const made = [];
+  const record = (name) => (spec) => { made.push([name, spec]); return Promise.resolve(null); };
+  const f = await boardView([], { session: { createCard: record("card"), createText: record("text"), createSection: record("section"), createBoard: record("board"), createTable: record("table"), createMindMapAt: record("mindmap"), mindMapPlaceSize: () => ({ w: 180, h: 48 }) } });
+  const ghosts = () => f.view.root.querySelectorAll("path.pxd-ghost");
+  // A real pointer enters the board before it moves on it.
+  const moveTo = (x, y, extra = {}) => { f.stub.dispatch(f.view.root, "pointerenter", {}); f.stub.dispatch(f.view.root, "pointermove", { clientX: x, clientY: y, buttons: 0, ...extra }); };
+  return { ...f, made, ghosts, moveTo };
+}
+
+test("P1-c: every create tool shows its own ghost at its default size under the pointer, and writes nothing", async () => {
+  const f = await placing();
+  try {
+    for (const tool of MAKE_TOOLS) {
+      f.view.controller.setTool(tool);
+      f.moveTo(300, 200);
+      assert.equal(f.ghosts().length, 1, `${tool} has a ghost`);
+      const path = f.ghosts()[0];
+      assert.equal(path.getAttribute("data-kind"), tool === "shape" ? "rectangle" : tool);
+      const size = SIZES[tool] || (tool === "mindmap" ? { w: 180, h: 48 } : null);
+      if (size) assert.equal(path.getAttribute("d"), ghostPath(tool, { x: -size.w / 2, y: -size.h / 2, w: size.w, h: size.h }), `${tool} at its default size`);
+      assert.match(path.getAttribute("transform"), /^translate\(-?[\d.]+ -?[\d.]+\)$/);
+      assert.equal(path.getAttribute("aria-hidden"), "true");
+    }
+    for (const tool of ["select", "hand", "connect"]) {
+      f.view.controller.setTool(tool);
+      f.moveTo(310, 210);
+      assert.equal(f.ghosts().length, 0, `${tool} makes nothing, so no ghost`);
+    }
+    assert.deepEqual(f.made, [], "no graph write from arming or moving");
+    assert.deepEqual(f.calls, []);
+  } finally { f.close(); }
+});
+
+test("P1-c: moving the pointer changes only the ghost's transform", async () => {
+  const f = await placing();
+  try {
+    f.view.controller.setTool("card");
+    f.moveTo(300, 200);
+    const path = f.ghosts()[0];
+    const writes = [];
+    const real = path.setAttribute.bind(path);
+    path.setAttribute = (name, value) => { writes.push(name); real(name, value); };
+    const before = path.getAttribute("transform");
+    f.moveTo(360, 240);
+    f.moveTo(420, 250);
+    assert.equal(f.ghosts()[0], path, "the same node");
+    assert.deepEqual([...new Set(writes)], ["transform"]);
+    assert.notEqual(path.getAttribute("transform"), before);
+  } finally { f.close(); }
+});
+
+test("P1-c: the ghost leaves on Escape, a tool change, leaving the board, chrome and unmount", async () => {
+  const f = await placing();
+  try {
+    f.view.controller.setTool("section");
+    f.moveTo(300, 200);
+    assert.equal(f.ghosts().length, 1);
+    await f.press("Escape");
+    assert.equal(f.view.controller.getTool(), "select", "Escape goes back to Select");
+    assert.equal(f.ghosts().length, 0);
+    f.view.controller.setTool("board");
+    f.moveTo(300, 200);
+    f.stub.dispatch(f.view.root, "pointerleave", {});
+    assert.equal(f.ghosts().length, 0, "off the board");
+    f.moveTo(300, 200);
+    f.view.controller.setTool("select");
+    assert.equal(f.ghosts().length, 0, "tool change");
+    f.view.controller.setTool("card");
+    f.moveTo(300, 200);
+    f.stub.dispatch(f.view.root.querySelector(".pxd-dock__btn"), "pointermove", { clientX: 20, clientY: 200, buttons: 0 });
+    assert.equal(f.ghosts().length, 0, "over the tool bar");
+    f.moveTo(300, 200);
+    assert.equal(f.ghosts().length, 1);
+    const root = f.view.root;
+    f.view.dispose();
+    assert.equal(root.querySelectorAll("path.pxd-ghost").length, 0, "unmount");
+    assert.deepEqual(f.made, []);
+  } finally { f.close(); }
+});
+
+test("P1-c: a key arms a tool and its ghost shows at once under a resting pointer", async () => {
+  const f = await placing();
+  try {
+    f.moveTo(300, 200);
+    assert.equal(f.ghosts().length, 0);
+    await f.press("n");
+    assert.equal(f.view.controller.getTool(), "card");
+    assert.equal(f.ghosts().length, 1);
+    await f.press("g");
+    assert.equal(f.ghosts()[0].getAttribute("data-kind"), "section");
+    // The camera moves under the resting pointer: the ghost stays under it, not on the old board point.
+    const before = f.ghosts()[0].getAttribute("transform");
+    await f.press("=", { metaKey: true });
+    await f.settle();
+    assert.notEqual(f.ghosts()[0].getAttribute("transform"), before);
+  } finally { f.close(); }
+});
+
+test("P1-c: each create tool places once, centred on the click, then returns to Select unless locked; Escape in a drag writes nothing", async () => {
+  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:T}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] });
+  const calls = [];
+  const actions = new Proxy({
+    board: () => board, rects: () => worldRects(board), viewport: () => ({ x: 0, y: 0, zoom: 1 }), size: () => ({ width: 800, height: 600 }),
+  }, { get: (o, k) => (k in o ? o[k] : (...a) => { calls.push([k, ...a]); }) });
+  const ctl = createInteractions({ actions, settings: { get: () => undefined } });
+  const ev = (type, p) => ({ type, button: 0, pointerId: 1, isPrimary: true, screen: { ...p }, world: { ...p }, client: { ...p }, target: { kind: "board" } });
+  const creates = () => calls.filter((c) => /^create/.test(c[0]));
+  const makers = { card: "createCard", task: "createTask", text: "createText", sticky: "createText", section: "createSection", board: "createBoard", table: "createTable" };
+  for (const [tool, maker] of Object.entries(makers)) {
+    calls.length = 0;
+    ctl.setTool(tool);
+    ctl.handle(ev("pointerdown", { x: 600, y: 500 }));
+    assert.ok(calls.some((c) => c[0] === "showPlacementGhost" && c[1] === null), `${tool}: the ghost goes on the press`);
+    assert.deepEqual(creates(), [], `${tool}: nothing written before the release`);
+    ctl.handle(ev("pointerup", { x: 600, y: 500 }));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(creates().map((c) => c[0]), [maker], `${tool}: one write`);
+    const spec = creates()[0][1];
+    const rect = spec.rect || spec;
+    const size = SIZES[tool];
+    assert.deepEqual([rect.x, rect.y], [600 - size.w / 2, 500 - size.h / 2], `${tool}: centred on the click`);
+    assert.equal(ctl.getTool(), "select", `${tool}: back to Select`);
+    ctl.setTool(tool, true);
+    ctl.handle(ev("pointerdown", { x: 600, y: 500 }));
+    ctl.handle(ev("pointerup", { x: 600, y: 500 }));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(ctl.getTool(), tool, `${tool}: a locked tool stays`);
+    calls.length = 0;
+    ctl.handle(ev("pointerdown", { x: 100, y: 100 }));
+    ctl.handle(ev("pointermove", { x: 700, y: 600 }));
+    ctl.escape();
+    ctl.handle(ev("pointerup", { x: 700, y: 600 }));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(creates(), [], `${tool}: Escape in a drag writes nothing`);
+    assert.equal(ctl.getTool(), "select");
   }
 });

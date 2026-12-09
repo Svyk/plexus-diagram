@@ -861,11 +861,15 @@ test("E3B2-7: restoring a board to native removes .pxd-native-hidden and schedul
     for (const fn of [...(listeners.get("change") || [])]) fn({ structural: true });
 
     assert.equal(native.classList.contains("pxd-native-hidden"), false, "native unhidden after restore");
-    // Drain any scheduled idle callbacks / microtasks
-    await Promise.resolve();
-    while (idleQ.length) {
-      const next = idleQ.shift();
-      next.fn({ didTimeout: false, timeRemaining: () => 50 });
+    // The rescan is an idle job on the shared background budget, whose duty-cycle gap follows the real clock: after a
+    // slow slice it waits on a real timer before asking for the next idle callback. Drain until the chip is there.
+    const until = Date.now() + 3000;
+    while (!native.querySelector(".pxd-relchip") && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      while (idleQ.length) {
+        const next = idleQ.shift();
+        next.fn({ didTimeout: false, timeRemaining: () => 50 });
+      }
     }
     assert.ok(native.querySelector(".pxd-relchip"), "relChips rescan attached endpoint chip after restoring native");
   } finally {

@@ -2431,7 +2431,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     const pages = [];
     const before = new Map();
     const custom = {
-      when: "over-native-limit",
+      // Q3: an insert that made pages always takes this entry. Roam's own undo of a page create deletes the page with
+      // whatever was added to it since (a highlight on a new PDF's page), and a small upload stays under the native chunk.
+      get when() { return pages.length ? "always" : "over-native-limit"; },
       forward: [],
       async undo() {
         const ops = [...made].reverse().map((id) => ({ op: "delete", uid: id }));

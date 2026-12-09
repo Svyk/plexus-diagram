@@ -55,3 +55,17 @@
 .pxd-root path.pxd-ghost[data-color="indigo"] { stroke: var(--pxd-indigo-line); fill: color-mix(in srgb, var(--pxd-indigo-line) 14%, transparent); }
 .pxd-root path.pxd-ghost[data-color="purple"] { stroke: var(--pxd-purple-line); fill: color-mix(in srgb, var(--pxd-purple-line) 14%, transparent); }
 .pxd-root path.pxd-ghost[data-color="pink"] { stroke: var(--pxd-pink-line); fill: color-mix(in srgb, var(--pxd-pink-line) 14%, transparent); }
+
+/* Q2: while a create tool is armed the ghost shows what a click makes, so the empty-board hint would only draw
+   across it. */
+.pxd-root[data-tool="card"] .pxd-empty,
+.pxd-root[data-tool="task"] .pxd-empty,
+.pxd-root[data-tool="text"] .pxd-empty,
+.pxd-root[data-tool="sticky"] .pxd-empty,
+.pxd-root[data-tool="shape"] .pxd-empty,
+.pxd-root[data-tool="mindmap"] .pxd-empty,
+.pxd-root[data-tool="section"] .pxd-empty,
+.pxd-root[data-tool="board"] .pxd-empty,
+.pxd-root[data-tool="table"] .pxd-empty {
+  visibility: hidden;
+}

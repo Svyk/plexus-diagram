@@ -68,3 +68,21 @@ test("Q2: the mind map ghost is the root pill at the size that lands, with its b
   // The stubs start at the pill's right edge and reach well past it, so they read as branches.
   assert.ok(Math.max(...xs) >= 78 + 40, `stubs reach past the pill (max x ${Math.max(...xs)})`);
 });
+
+test("Q2: the empty-board hint hides while any create tool is armed, so it does not draw across the ghost", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { CREATE_TOOLS } = await import("../src/view/interactions.js");
+  const css = await readFile(new URL("../src/css/r6-wire.css", import.meta.url), "utf8");
+  const rule = css.match(/([^{}]*\.pxd-empty[^{}]*)\{\s*visibility:\s*hidden;\s*\}/);
+  assert.ok(rule, "a rule hides the hint");
+  for (const tool of CREATE_TOOLS) assert.ok(rule[1].includes(`.pxd-root[data-tool="${tool}"] .pxd-empty`), `${tool} hides the hint`);
+  // The view keeps the root's data-tool in step with the armed tool, which the rule keys on.
+  const f = await boardView();
+  try {
+    f.view.controller.setTool("mindmap");
+    assert.equal(f.view.root.getAttribute("data-tool"), "mindmap");
+    f.view.controller.setTool("select");
+    assert.equal(f.view.root.getAttribute("data-tool"), "select");
+  } finally { f.close(); }
+});
+

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
+import { dockOverflow } from "../src/model/card-face.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
 import { SHORTCUTS, findShortcut } from "../src/view/shortcuts.js";
@@ -110,4 +111,118 @@ test("P1-a: O arms the tool on the board, and does nothing while a text field or
     await map.press("o");
     assert.equal(map.view.controller.getTool(), "select", "a printable key on a picked node edits the node, not the tool");
   } finally { map.close(); }
+});
+
+// ------------------------------------------------------------------ P1-b the dock always fits its tools
+
+const ALL = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect"];
+
+// A left dock on a board of this height, with 34px buttons (what chrome.css draws).
+function dockAt(height, on = {}) {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  root._rect = { left: 0, top: 0, right: 900, bottom: height, width: 900, height };
+  stub.document.body.append(root);
+  const chrome = createChrome({ doc: stub.document, root, version: "1.0.0", settings: { get: () => undefined }, timers, on });
+  for (const b of root.querySelectorAll(".pxd-dock__btn")) Object.defineProperties(b, { offsetHeight: { configurable: true, value: 34 }, offsetWidth: { configurable: true, value: 34 } });
+  const row = () => root.querySelectorAll(".pxd-dock__btn").filter((b) => !has(b, "pxd-dock__more"));
+  const shown = () => row().filter((b) => !has(b, "pxd-dock__btn--overflow")).map((b) => b.dataset.tool);
+  const folded = () => row().filter((b) => has(b, "pxd-dock__btn--overflow")).map((b) => b.dataset.tool);
+  const more = () => root.querySelector(".pxd-dock__more");
+  chrome.toolbar.layoutDock();
+  return { stub, root, chrome, shown, folded, more, close: () => { chrome.dispose(); restore(); } };
+}
+
+test("P1-b: all 12 tools show with no fold on a 560px inline board and on taller ones", () => {
+  for (const height of [560, 700, 1000]) {
+    const f = dockAt(height);
+    try {
+      assert.deepEqual(f.shown(), ALL, `at ${height}px`);
+      assert.equal(Boolean(f.more()), false, `no More at ${height}px`);
+    } finally { f.close(); }
+  }
+});
+
+test("P1-b: a short board folds the last tools into More, in order, at any height, and loses none", () => {
+  for (const height of [110, 160, 240, 320, 420, 500, 556]) {
+    const f = dockAt(height);
+    try {
+      assert.ok(f.more(), `More at ${height}px`);
+      assert.ok(f.folded().length > 0);
+      assert.deepEqual([...f.shown(), ...f.folded()], ALL, `at ${height}px the fold is the tail of the row`);
+      f.more().click();
+      const listed = f.root.querySelectorAll(".pxd-dock__more-item").map((b) => b.getAttribute("data-tool"));
+      assert.deepEqual(listed, f.folded(), "every folded tool is in the list");
+    } finally { f.close(); }
+  }
+});
+
+test("P1-b: picking a folded tool arms it and shows it on the More button; the row does not reshuffle", () => {
+  const picked = [];
+  const f = dockAt(320, { setTool: (id, lock) => picked.push([id, lock]) });
+  try {
+    const before = f.shown();
+    f.more().click();
+    f.root.querySelectorAll(".pxd-dock__more-item").find((b) => b.getAttribute("data-tool") === "connect").click();
+    assert.deepEqual(picked, [["connect", false]]);
+    f.chrome.toolbar.setTool("connect", false);
+    f.chrome.toolbar.layoutDock();
+    assert.deepEqual(f.shown(), before, "the same tools stay in the row");
+    const more = f.more();
+    assert.equal(has(more, "pxd-dock__btn--on"), true);
+    assert.ok(more.querySelector(".bp3-icon-flows"), "it wears the armed tool's icon");
+    assert.equal(more.getAttribute("aria-label"), "More tools (Connect is on)");
+    more.click();
+    const on = f.root.querySelectorAll(".pxd-dock__more-item--on").map((b) => b.getAttribute("data-tool"));
+    assert.deepEqual(on, ["connect"], "the list marks it");
+    f.chrome.toolbar.closeMore();
+    f.chrome.toolbar.setTool("connect", true);
+    f.chrome.toolbar.layoutDock();
+    assert.equal(has(f.more(), "pxd-dock__btn--locked"), true, "and its lock");
+    f.chrome.toolbar.setTool("select", false);
+    f.chrome.toolbar.layoutDock();
+    assert.equal(has(f.more(), "pxd-dock__btn--on"), false);
+    assert.ok(f.more().querySelector(".bp3-icon-more"));
+  } finally { f.close(); }
+});
+
+test("P1-b: the overview tier never folds, since it shows three buttons", () => {
+  const f = dockAt(240);
+  try {
+    assert.ok(f.more());
+    f.root.setAttribute("data-pxd-lod", "overview");
+    f.chrome.toolbar.layoutDock({ reuse: true });
+    assert.equal(Boolean(f.more()), false);
+    assert.deepEqual(f.folded(), []);
+    f.root.setAttribute("data-pxd-lod", "detail");
+    f.chrome.toolbar.layoutDock({ reuse: true });
+    assert.ok(f.more(), "it folds again on the way back");
+  } finally { f.close(); }
+});
+
+// The layout ends: the fold is a single pass over the list, and a resize observer that fires again after it changes
+// nothing, so the observer has no reason to fire a third time.
+test("P1-b: the fold ends for 12 and 20 tools at any height, loses none, and is stable under the resize observer", () => {
+  for (const count of [12, 20]) {
+    const sizes = Array(count).fill(34);
+    for (let avail = 0; avail <= 1200; avail += 7) {
+      const hidden = dockOverflow(sizes, avail, { gap: 3, pad: 12, more: 34 });
+      const shown = sizes.map((_, i) => i).filter((i) => !hidden.includes(i));
+      assert.deepEqual([...shown, ...hidden], sizes.map((_, i) => i), `${count} tools at ${avail}: the tail folds, none lost`);
+      assert.ok(shown.length >= 1);
+      const used = 12 + shown.length * 34 + 3 * (shown.length - 1) + (hidden.length ? 3 + 34 : 0);
+      if (shown.length > 1) assert.ok(used <= avail, `${count} tools at ${avail}: what shows fits`);
+    }
+  }
+  for (const height of [110, 280, 465, 560, 900]) {
+    const f = dockAt(height);
+    try {
+      const state = () => JSON.stringify([f.shown(), f.folded(), f.root.querySelectorAll(".pxd-dock__more").length, f.root.querySelector(".pxd-palette").className]);
+      const first = state();
+      for (let i = 0; i < 5; i += 1) for (const obs of [...f.stub.observers]) obs.cb?.([]);
+      assert.equal(state(), first, `stable at ${height}px`);
+    } finally { f.close(); }
+  }
 });

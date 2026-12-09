@@ -1,0 +1,17 @@
+/* Round 6: the armed tool inside the dock's More tools button and list. */
+
+.pxd-root.pxd-root--docked .pxd-dock__btn.pxd-dock__more--holds::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__more-item.pxd-dock__more-item--on {
+  background: color-mix(in srgb, var(--pxd-accent) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--pxd-accent);
+}

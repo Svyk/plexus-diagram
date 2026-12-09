@@ -107,8 +107,8 @@ test("L1-1 the surface follows the board's colour, else the canvas look, else th
     assert.ok(paper.node.classList.contains(`${PRESS_GROW_CLASS}--paper`));
     const hex = g.grow({ to: BOARD, uid: "c", surface: { hex: "#1a2b3c" } });
     assert.equal(hex.node.style.backgroundColor, "#1a2b3c");
-    const flat = g.grow({ to: BOARD, uid: "e", surface: { flat: true } });
-    assert.ok(flat.node.classList.contains(`${PRESS_GROW_CLASS}--flat`));
+    const flat = g.shrink({ from: BOARD, to: TILE, surface: { flat: true } });
+    assert.ok(flat.node.classList.contains(`${PRESS_GROW_CLASS}--flat`), "the close's panel too");
     const plain = g.grow({ to: BOARD, uid: "d", surface: {} });
     for (const c of ["--tone", "--paper", "--flat"]) assert.equal(plain.node.classList.contains(`${PRESS_GROW_CLASS}${c}`), false);
     g.cancel();
@@ -121,7 +121,24 @@ test("L1-1 the surface follows the board's colour, else the canvas look, else th
   for (const v of ["--paper", "--flat"]) assert.match(css, new RegExp(`${v}\\.pxd-tokens--dark \\{`), `${v} has a dark value`);
 });
 
-test("L1-1 the shell gives the panel the board's colour from its index entry and the look settings", () => {
+test("L1-2 the close moves from its first frame, in the board's colour", () => {
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const { doc, anims } = animDoc(stub);
+    const g = createPressGrow({ doc, win: stub.window, later: clock().later, reduced: () => false });
+    const s = g.shrink({ from: BOARD, to: TILE, surface: { tone: "blue" } });
+    const a = anims.find((x) => x.node === s.node);
+    const m = /^cubic-bezier\(([\d.]+), ([\d.]+),/.exec(a.opts.easing);
+    assert.ok(m, a.opts.easing);
+    // The first control point on the time axis at 0: the curve leaves at full speed (the open's ease starts at rest).
+    assert.equal(Number(m[1]), 0);
+    assert.ok(s.node.classList.contains(`${PRESS_GROW_CLASS}--tone`));
+    assert.equal(s.node.querySelector(`.${PRESS_GROW_CLASS}__layer`), null, "nothing of the live board is copied");
+  } finally { restore(); }
+});
+
+test("L1-1/2 the shell gives the panel the board's colour from its index entry and the look settings", () => {
   const stub = createDomStub({ width: 1000, height: 700 });
   const restore = stub.install();
   try {

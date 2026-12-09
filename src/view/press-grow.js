@@ -18,6 +18,9 @@ export const BARE_SCALE = 0.97;
 // A board that never reports its paint: the element goes anyway.
 export const HOLD_MAX_MS = 6000;
 const EASE = "cubic-bezier(0.2, 0, 0, 1)";
+// R6 L1: the close moves from its first frame (the open's ease starts at rest, which read as the board cutting to a still
+// panel for two frames before it shrank).
+const EASE_CLOSE = "cubic-bezier(0, 0, 0.2, 1)";
 // R6 L1: the pressed tile's picture is gone by this share of the growth (keyframe offsets are in eased progress), so
 // the panel reads as the tile turning into the board, not as the tile's pixels blown up to the window.
 export const PICTURE_FADE_AT = 0.4;
@@ -194,13 +197,14 @@ export function createPressGrow({
     return handle;
   }
 
-  // Closing a board back to the map: its rectangle shrinks into the tile, then goes. Fire and forget.
-  function shrink({ from, to } = {}) {
+  // Closing a board back to the map: its rectangle, in the board's colour, shrinks into the tile, then goes. Fire and
+  // forget. Nothing of the live board is captured: the board's surface stands in for it.
+  function shrink({ from, to, surface = null } = {}) {
     if (!validRect(from)) return null;
-    const node = makeNode(from, null, `${PRESS_GROW_CLASS}--shrink`);
+    const node = makeNode(from, null, `${PRESS_GROW_CLASS}--shrink`, surface);
     if (!node) return null;
     const isReduced = (() => { try { return reduced() === true; } catch { return false; } })();
-    const anim = animate(node, shrinkFrames({ from, to, reduced: isReduced }), isReduced ? BARE_MS : GROW_MS);
+    const anim = animate(node, shrinkFrames({ from, to, reduced: isReduced }), isReduced ? BARE_MS : GROW_MS, EASE_CLOSE);
     let ended = false;
     const finish = () => {
       if (ended) return;

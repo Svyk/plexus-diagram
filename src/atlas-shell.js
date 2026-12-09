@@ -424,7 +424,7 @@ export function createAtlasShell({
     if (!g || !from) return;
     let to = null;
     try { to = view?.pressPicture?.(uid)?.rect || null; } catch { to = null; }
-    try { g.shrink({ from, to }); } catch { /* grow */ }
+    try { g.shrink({ from, to, surface: surfaceOf(uid) }); } catch { /* grow */ }
   }
 
   function revealBlock(uid) {

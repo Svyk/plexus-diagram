@@ -211,3 +211,26 @@ test("S1 shell: an open from a finder row (no tile on screen) plays the bare fad
     assert.equal(t.stub.document.querySelector(`.${PRESS_GROW_CLASS}`), null);
   } finally { t.restore(); }
 });
+
+test("Q1-R 5: the press panel takes the Plexus tokens and the host's tone, not class markers of its own", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/css/press-grow.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(/i, "no colour literals: the card, border and shadow tokens");
+  for (const tok of ["--pxd-card", "--pxd-border", "--pxd-shadow"]) assert.match(css, new RegExp(`var\\(${tok}\\)`), tok);
+  assert.doesNotMatch(css, /bp3-dark|bt-theme-dark|rm-dark-theme|roam-body/, "the tone comes from hostTone, not the stylesheet");
+
+  for (const [bg, dark] of [["rgb(32, 33, 36)", true], ["rgb(255, 255, 255)", false]]) {
+    const stub = createDomStub({});
+    const restore = stub.install();
+    try {
+      const { doc } = animDoc(stub);
+      const win = Object.create(stub.window);
+      win.getComputedStyle = () => ({ backgroundColor: bg });
+      const g = createPressGrow({ doc, win, later: clock().later, reduced: () => false });
+      const h = g.grow({ to: { x: 0, y: 40, w: 800, h: 560 }, uid: "b1" });
+      assert.ok(h.node.classList.contains("pxd-tokens"), "a token scope");
+      assert.equal(h.node.classList.contains("pxd-tokens--dark"), dark, `a dark host (no class marker) gives the dark tokens: ${bg}`);
+      g.cancel?.();
+    } finally { restore(); }
+  }
+});

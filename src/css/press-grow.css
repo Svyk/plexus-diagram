@@ -1,5 +1,6 @@
 /* R6 F1b S1: the open's grow and the close's shrink (src/view/press-grow.js). One fixed element on <body>, above the
-   map and the full-screen board, never hit-tested. It animates transform and opacity only. */
+   map and the full-screen board, never hit-tested. It animates transform and opacity only.
+   Colours: the element carries .pxd-tokens (plus --dark from hostTone), like the other body-level Plexus surfaces. */
 .pxd-press-grow.pxd-press-grow {
   position: fixed;
   z-index: 19;
@@ -8,10 +9,10 @@
   overflow: hidden;
   pointer-events: none;
   transform-origin: 0 0;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--pxd-border);
   border-radius: 8px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(17, 20, 24, 0.10), 0 8px 24px rgba(17, 20, 24, 0.14);
+  background: var(--pxd-card);
+  box-shadow: var(--pxd-shadow);
   contain: strict;
   will-change: transform, opacity;
 }
@@ -20,13 +21,4 @@
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.bp3-dark .pxd-press-grow.pxd-press-grow,
-body.bt-theme-dark .pxd-press-grow.pxd-press-grow,
-.rm-dark-theme .pxd-press-grow.pxd-press-grow,
-body.roam-body.dark .pxd-press-grow.pxd-press-grow {
-  border-color: #3b4b58;
-  background: #30404d;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }

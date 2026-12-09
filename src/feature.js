@@ -1,6 +1,6 @@
 import pkg from "../package.json" with { type: "json" };
 import { createHost } from "./host/roam.js";
-import { clearBodyState } from "./body-state.js";
+import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./body-state.js";
 import { acquireSession as acquireSessionDefault, hasSession } from "./session.js";
 import { resetSharedTaskProbe, sharedTaskProbe } from "./long-tasks.js";
 import { bindBgBudgetFlag, bindBgGateFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
@@ -571,6 +571,9 @@ export async function installPlexusDiagram({
     cache: cardCache,
     enabled: () => settings[SETTING_IDS.cardChips] !== false,
     pageUid: () => openPageUid(),
+    // R6 S2 (coveredChips): the main page's outline under a full-screen board gets its chips when the board leaves.
+    covered: (article) => speedFlags().coveredChips !== false && hasBodyState(doc?.body, BODY_FULLSCREEN)
+      && Boolean(article?.closest?.(".roam-main")),
     onOpen: ({ boardUid, cardUid, sidebar }) => { void openPublic(boardUid, { card: cardUid, sidebar }); },
     onPreview: ({ boardUid, cardUid }) => chipPreview(boardUid, cardUid),
     // N2: +N lists the boards the chips do not show.
@@ -715,6 +718,7 @@ export async function installPlexusDiagram({
   });
   lifecycle.add(() => relChips.dispose());
   lifecycle.add(() => boardChips.dispose());
+  lifecycle.add(onBodyState(doc?.body, (name, on) => { if (name === BODY_FULLSCREEN && !on) cardChips.resume(); }));
   lifecycle.add(() => cardChips.dispose());
   lifecycle.add(() => zoomChip.drop());
   lifecycle.add(() => schedulePrefetch.dispose());

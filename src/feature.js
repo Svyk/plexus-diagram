@@ -53,7 +53,7 @@ import { pdfMacroUrl } from "./model/pdf.js";
 import { mountPdfPin } from "./view/pdf-pin-view.js";
 import { boardPath } from "./model/board-path.js";
 import { hostPageFromPull, unnamedBoardPlaceholder } from "./model/crumbs.js";
-import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, UNTITLED_BOARD } from "./model/schema.js";
+import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, setBoardTitle, UNTITLED_BOARD } from "./model/schema.js";
 import { parseTrailBlock, renderTrailStrip, trailStrip } from "./model/trails.js";
 import { eachRegionButton, openRegionCrop, openRegionView, regionUidForButton, resetCropUrls } from "./view/region-crop.js";
 import { chromeObstacles } from "./view/avoid.js";
@@ -4499,6 +4499,22 @@ export async function installPlexusDiagram({
     return uid;
   }
 
+  // R6 N1-c: a board renamed from its Atlas tile (F2, the tile menu, or a new tile's name field). Only the title part of
+  // its own block string changes (setBoardTitle): one write, one undo step. Every crumb that shows it follows.
+  async function renameAtlasBoard(uid, title) {
+    const clean = String(title ?? "").replace(/\s+/g, " ").trim();
+    if (!uid || !clean) return false;
+    let cur = null;
+    try { cur = host.blockString?.(uid); } catch { cur = null; }
+    if (typeof cur !== "string") return false;
+    const next = setBoardTitle(cur, clean);
+    if (next !== cur) {
+      try { await host.updateString(uid, next); } catch { return false; }
+    }
+    renamedBoard(uid, clean);
+    return true;
+  }
+
   // N5: a board renamed from its crumb. Every trail that holds it (mounted boards and their Back and Forward entries)
   // takes the new name, so a later crumb or Back shows it; the Atlas index reads membership again on its next refresh.
   // Fix R4: title "" is an untitled board: its crumbs read "Untitled board", its Atlas entry keeps "".
@@ -5473,6 +5489,7 @@ export async function installPlexusDiagram({
       return false;
     },
     createBoard: createAtlasBoard,
+    renameBoard: renameAtlasBoard,
     convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),
     onMoved: refreshCrumbsAfterMove,
   });

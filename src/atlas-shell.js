@@ -99,6 +99,7 @@ export function createAtlasShell({
   onScreenUid = () => null, // the board shown in the main window, if any
   openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
+  renameBoard = async () => false, // R6 N1-c: renames a board from its tile (one write, one undo step); true when it wrote
   convertOne = async () => {}, // Plexus: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
   factories = {},
@@ -211,6 +212,7 @@ export function createAtlasShell({
       onGoTo: goToBlock,
       onOpenPage: openPage,
       onNew: newDiagram,
+      onRename: (uid, title) => renameBoard(uid, title),
       onLevel,
       onOpenPageTitle: openPageTitle,
       onNewPage: newPage,
@@ -341,8 +343,10 @@ export function createAtlasShell({
   // a namespace with no page (the feature's createBoard calls ensurePage; the shell tells the index it made it).
   // A call while an earlier one is still awaiting createBoard is ignored (a double-click makes one board).
   let creating = false;
+  // R6 N1-c: New diagram makes the board and stays in the map: the view selects the new tile and puts its name in
+  // edit. Opening it stays a second act (a click, a double-click or Enter on the selected tile).
   async function newDiagram({ pageTitle = null } = {}) {
-    if (creating) return;
+    if (creating) return null;
     const title = asLevel(pageTitle);
     const made = title ? !pageKnown(title) : false;
     let uid = null;
@@ -350,15 +354,15 @@ export function createAtlasShell({
     try { uid = await createBoard({ pageTitle: title }); } catch (error) {
       if (view?.isOpen?.()) view.toast({ message: "Could not create the board", ms: 3000 });
       console.warn("[plexus-diagram] New diagram failed", error);
-      return;
+      return null;
     } finally {
       creating = false;
     }
-    if (!uid) return;
+    if (!uid) return null;
     if (made) { try { index?.noteCreated?.(title); } catch { /* index */ } }
     index?.touchAll?.();
     dropPendingFocus();
-    route.openTile(uid, { onScreen: null, willPaint: true });
+    return { uid };
   }
 
   // The view asks for a level (enter, crumb, Esc up, Go to). The route pushes the visit and shows it in this call; a

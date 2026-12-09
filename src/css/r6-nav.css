@@ -169,3 +169,33 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+
+/* R6 N1-c: a tile's name in edit, over its caption. */
+.pxd-atlas.pxd-tokens input.pxd-atlas__rename {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  height: 28px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft), var(--pxd-shadow);
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__rename::placeholder {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__rename.pxd-atlas__rename--refused {
+  border-style: dashed;
+  box-shadow: 0 0 0 3px var(--pxd-accent-soft), var(--pxd-shadow);
+}

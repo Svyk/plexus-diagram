@@ -950,7 +950,7 @@ test("Esc ladder: popover, then search, then up a level, then close", () => {
   } finally { t.restore(); }
 });
 
-test("New sub-page: the popover checks the name, says Open for a page that exists, creates through onNewPage and enters it; a failure is a toast", async () => {
+test("New sub-page: the popover checks the name, says Open for a page that exists, creates through onNewPage and stays in the level (R6 N1-c); a failure is a toast", async () => {
   const made = [];
   let answer = { ok: true };
   const t = levelSetup({ opts: () => ({ onNewPage: async (title) => { made.push(title); return answer; } }) });
@@ -977,7 +977,9 @@ test("New sub-page: the popover checks the name, says Open for a page that exist
     await flush(t);
     assert.deepEqual(made, ["Work/New"]);
     assert.equal(t.root.querySelector(".pxd-atlas__pop"), null);
-    assert.deepEqual(logOf(t, "level").at(-1), ["level", "Work/New", { fromId: null }]);
+    // R6 N1-c: a new sub-page stays in this level, selected; the view does not enter it.
+    assert.deepEqual(logOf(t, "level"), []);
+    assert.equal(t.view.stats().level, "Work");
     answer = { ok: false, reason: "Roam refused the page" };
     t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
     t.root.querySelector(".pxd-atlas__pop-input").value = "Other";

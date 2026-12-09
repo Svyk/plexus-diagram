@@ -87,8 +87,9 @@ export function pageMenuItems({ exists = null, canOpenPage = true, canSidebar = 
 }
 
 // The tile menu for an entry: [label, action id] in order.
-export function tileMenuItems(e) {
+export function tileMenuItems(e, { canRename = false } = {}) {
   const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
+  if (canRename && e) items.push(["Rename", "rename"]);
   if (e?.parent) items.push(["Move out to page", "out"]);
   if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", "convert"]);
   items.push(["Copy block reference", "copyref"]);
@@ -119,6 +120,7 @@ export function createAtlasView({
   onLevel = null,
   onOpenPageTitle = null,
   onNewPage = null,
+  onRename = null,
 } = {}) {
   const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
   const setting = (key, def) => {
@@ -291,6 +293,7 @@ export function createAtlasView({
   let pendingPopover = null;
   let pop = null;
   let nest = null;
+  let ren = null;
   let emptyEl = null;
   let hits = null;
   let layoutGen = 0;
@@ -649,6 +652,7 @@ export function createAtlasView({
     });
     stats.draws += 1;
     stats.lastDrawMs = now() - t0;
+    if (ren) placeRename();
   }
 
   // ---------------------------------------------------------------- thumbnails and refresh
@@ -1052,6 +1056,125 @@ export function createAtlasView({
     if (canOpen) act(exists === false ? "Create & open page" : "Open page", "open", "pxd-atlas__quiet");
   }
 
+  // ---------------------------------------------------------------- create in place and rename (R6 N1-c)
+  // Moves the camera only as much as needed to show `r` whole below the toolbar.
+  function revealRect(r) {
+    const z = cam.zoom;
+    const sx = r.x * z + cam.tx;
+    const sy = r.y * z + cam.ty;
+    const sw = r.w * z;
+    const sh = r.h * z;
+    const m = 16;
+    const top = TOOLBAR_SPACE + 8;
+    let dx = 0;
+    let dy = 0;
+    if (sx < m) dx = m - sx;
+    else if (sx + sw > size.w - m) dx = Math.max(m - sx, size.w - m - (sx + sw));
+    if (sy < top) dy = top - sy;
+    else if (sy + sh > size.h - m) dy = Math.max(top - sy, size.h - m - (sy + sh));
+    if (!dx && !dy) return;
+    fitted = false;
+    void setCam({ ...cam, tx: cam.tx + dx, ty: cam.ty + dy }, { animate: true });
+  }
+  // A place in this level (a sub-page's stack or chip) shown selected, without entering it.
+  function selectPlace(title) {
+    relayout(false);
+    const n = layout?.byId?.get(`stack:${title}`) || layout?.byId?.get(`chip:${title}`) || null;
+    if (!n) { invalidate(); return; }
+    pendingFocus = null;
+    focusId = n.id;
+    revealRect(n.rect);
+    invalidate();
+  }
+  async function newHere(pageTitle, at = null) {
+    finishRename(true);
+    let res;
+    try { res = await onNew(at ? { pageTitle, at } : { pageTitle }); } catch { res = null; }
+    const uid = typeof res === "string" ? res : res?.uid || null;
+    if (!uid || destroyed || !open) return;
+    bornTile(uid);
+  }
+  // The new board's tile eases in, selected, with its name in edit. A board that lands under another page's stack
+  // selects that stack.
+  function bornTile(uid) {
+    layoutGen += 1;
+    relayout(false);
+    const n = layout?.tileOf?.get(uid) || null;
+    if (!n) {
+      const e = entryOf(uid);
+      if (e?.pageTitle) selectPlace(e.pageTitle);
+      return;
+    }
+    pendingFocus = null;
+    focusId = n.id;
+    if (motionOn()) {
+      const r = n.rect;
+      const k = 0.86;
+      slide = { from: new Map([[n.id, { x: r.x + (r.w * (1 - k)) / 2, y: r.y + (r.h * (1 - k)) / 2, w: r.w * k, h: r.h * k }]]), start: now() };
+    }
+    revealRect(n.rect);
+    invalidate();
+    beginRename(uid, { fresh: true });
+  }
+  // The tile's name in a field over its caption: Enter keeps a non-empty name (one write, one undo step), Esc keeps
+  // the name it had, an empty name is refused. Keys are taken by the window-capture handler; Roam never sees them.
+  function beginRename(uid, { fresh = false } = {}) {
+    if (typeof onRename !== "function" || !open) return false;
+    const n = layout?.tileOf?.get(uid);
+    if (!n) return false;
+    closeMenu();
+    closePopover();
+    finishRename(true);
+    const name = nameOf(uid);
+    const input = el("input", "pxd-atlas__rename", root);
+    input.type = "text";
+    input.setAttribute("aria-label", "Board name");
+    input.setAttribute("placeholder", "Untitled");
+    input.setAttribute("spellcheck", "false");
+    input.value = fresh || name.dim ? "" : name.text;
+    input.addEventListener("keydown", (ev) => { ev.stopPropagation?.(); });
+    input.addEventListener("blur", () => { if (ren?.input === input) finishRename(true); });
+    ren = { uid, id: n.id, input, original: input.value };
+    focusId = n.id;
+    placeRename();
+    try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
+    try { input.select?.(); } catch { /* selection */ }
+    return true;
+  }
+  function placeRename() {
+    if (!ren) return;
+    const n = layout?.byId?.get(ren.id);
+    if (!n) { finishRename(false); return; }
+    const r = rectOf(n);
+    const z = cam.zoom;
+    const sw = r.w * z;
+    const w = Math.max(180, sw - 12);
+    const x = r.x * z + cam.tx + (sw - w) / 2;
+    const y = r.y * z + cam.ty + r.h * z - 32;
+    ren.input.style.width = `${Math.round(w)}px`;
+    ren.input.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  // `commit`: write a non-empty, changed name. Returns true when a field was open.
+  function finishRename(commit) {
+    const r = ren;
+    if (!r) return false;
+    const clean = String(r.input.value ?? "").replace(/\s+/g, " ").trim();
+    ren = null;
+    try { r.input.remove(); } catch { /* gone */ }
+    if (commit && clean && clean !== r.original) {
+      void Promise.resolve(onRename(r.uid, clean)).then((ok) => {
+        if (ok && !destroyed) { layoutGen += 1; invalidate(); }
+      }).catch(() => {});
+    }
+    try { if (open) canvas.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    return true;
+  }
+  function refuseRename() {
+    if (!ren) return;
+    ren.input.classList.add("pxd-atlas__rename--refused");
+    ren.input.setAttribute("aria-invalid", "true");
+  }
+
   // ---------------------------------------------------------------- New sub-page popover (section 7)
   function closePopover() {
     const hadNest = closeNest();
@@ -1223,15 +1346,21 @@ export function createAtlasView({
     }
     const mine = pop;
     const full = `${mine.prefix}${check.name}`;
+    const existed = hasName(full) === true;
     mine.busy = true;
     let res;
     try { res = await onNewPage(full); } catch (error) { res = { ok: false, reason: String(error?.message || "") }; }
     mine.busy = false;
     if (destroyed || pop !== mine) return;
     if (res?.ok) {
-      layoutGen += 1;
       closePopover();
-      requestLevel(res.title || full, {});
+      // A page that was already there: Open enters it. R6 N1-c: a new sub-page appears selected in this level instead.
+      if (existed) {
+        requestLevel(res.title || full);
+        return;
+      }
+      layoutGen += 1;
+      selectPlace(res.title || full);
       return;
     }
     api.toast({ message: res?.reason || "Could not make the page" });
@@ -1757,8 +1886,9 @@ export function createAtlasView({
       out: () => doMove(n.uid, { type: "out" }),
       convert: () => onConvert(n.uid),
       copyref: () => onCopyRef(n.uid),
+      rename: () => beginRename(n.uid),
     };
-    showMenu(tileMenuItems(entryOf(n.uid)).map(([label, id]) => [label, runs[id]]), p);
+    showMenu(tileMenuItems(entryOf(n.uid), { canRename: typeof onRename === "function" }).map(([label, id]) => [label, runs[id]]), p);
   };
   // Right-click on a stack, a chip or a page container header (section 5).
   const openPageMenu = (n, p) => {
@@ -1768,7 +1898,7 @@ export function createAtlasView({
       enter: () => requestLevel(title, { fromId: n.id }),
       page: () => openPageTitle(title, n, { sidebar: false }),
       pageSidebar: () => openPageTitle(title, n, { sidebar: true }),
-      newHere: () => onNew({ pageTitle: title }),
+      newHere: () => { void newHere(title); },
       subHere: () => {
         if (level === title) openPopover();
         else {
@@ -1814,6 +1944,7 @@ export function createAtlasView({
     stop(ev);
     finishEntry();
     if (ev.button !== 0) return;
+    finishRename(true);
     if (menu) closeMenu();
     closePopover();
     const p = local(ev);
@@ -1960,6 +2091,13 @@ export function createAtlasView({
       }
       invalidate();
       openPageMenu(n, p);
+    } else if (level != null && (!n || n.type === "container")) {
+      // R6 N1-c: empty space in a level: New diagram here (the tile lands at the point when the level is arranged).
+      const at = { x: w.x, y: w.y };
+      const lvl = level;
+      const items = [["New diagram here", () => { void newHere(lvl, at); }]];
+      if (typeof onNewPage === "function" && canNestUnder(lvl)) items.push(["New sub-page", () => openPopover()]);
+      showMenu(items, p);
     } else {
       closeMenu();
       closePopover();
@@ -2020,6 +2158,22 @@ export function createAtlasView({
     // A Plexus floating surface over the Atlas (the finder, the board chooser, Ask AI), or a modal one anywhere (Convert
     // all), has every key while focus is in it.
     if (floatOwnsKeys(root, t, doc.activeElement)) return;
+    // R6 N1-c: the tile name field has its keys: Enter keeps a non-empty name, Esc keeps the old one.
+    if (ren && t === ren.input) {
+      ev.stopPropagation?.();
+      if (ev.key === "Enter") {
+        ev.preventDefault?.();
+        if (String(ren.input.value ?? "").trim()) finishRename(true);
+        else refuseRename();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault?.();
+        finishRename(false);
+      } else if (ren.input.classList.contains("pxd-atlas__rename--refused")) {
+        ren.input.classList.remove("pxd-atlas__rename--refused");
+        ren.input.removeAttribute("aria-invalid");
+      }
+      return;
+    }
     // The `+ N more` list has the keys while it is open: arrows move, Enter opens, Esc closes; typing stays in its field.
     if (nest) {
       const key = ev.key;
@@ -2082,6 +2236,12 @@ export function createAtlasView({
     }
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (gesture?.kind === "drag") return;
+    if (key === "F2") {
+      handled();
+      const n = layout?.byId?.get(focusId);
+      if (n?.type === "tile" && n.uid) beginRename(n.uid);
+      return;
+    }
     finishEntry();
     if (key === "/") { handled(); focusSearch(); return; }
     if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown") {
@@ -2218,7 +2378,7 @@ export function createAtlasView({
     }
     const act = ev.target?.closest?.(".pxd-atlas__empty-row button");
     if (act && emptyEl?.contains(act)) {
-      if (act.dataset.act === "new") onNew({ pageTitle: shownLevel() });
+      if (act.dataset.act === "new") void newHere(shownLevel());
       else if (act.dataset.act === "open") openPageTitle(shownLevel(), null, { sidebar: Boolean(ev.shiftKey) });
     }
   };
@@ -2248,7 +2408,7 @@ export function createAtlasView({
     listen(search, "keydown", onSearchKey);
     for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
     listen(fitBtn, "click", onFit);
-    listen(newBtn, "click", () => { if (live()) onNew({ pageTitle: shownLevel() }); });
+    listen(newBtn, "click", () => { if (live()) void newHere(shownLevel()); });
     listen(closeBtn, "click", () => { if (live()) onClose(); });
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
@@ -2419,6 +2579,7 @@ export function createAtlasView({
     },
     hide({ fade = false } = {}) {
       if (!open) return;
+      finishRename(true);
       const budgetBlown = now() - lastLongFrameAt <= 250;
       if (fade && motionOn() && !budgetBlown) {
         root.classList.add("pxd-atlas--fading");

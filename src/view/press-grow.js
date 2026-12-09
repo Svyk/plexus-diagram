@@ -77,7 +77,12 @@ export function createPressGrow({
     if (typeof node.animate !== "function") return null;
     node.className = `${PRESS_GROW_CLASS} pxd-tokens${extra ? ` ${extra}` : ""}${picture ? "" : ` ${PRESS_GROW_CLASS}--plain`}`;
     // The tone comes from the host (class markers, then the painted background), never the OS setting.
-    try { if (hostTone(doc, win) === "dark") node.classList.add("pxd-tokens--dark"); } catch { /* light tokens */ }
+    // A light host also says so: extension.css falls back to the OS dark setting for a scope with no light marker.
+    try {
+      const tone = hostTone(doc, win);
+      if (tone === "dark") node.classList.add("pxd-tokens--dark");
+      else if (tone === "light") node.classList.add("pxd-tokens--light");
+    } catch { /* default tokens */ }
     node.setAttribute?.("aria-hidden", "true");
     place(node, r);
     if (picture) {

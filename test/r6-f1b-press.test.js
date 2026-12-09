@@ -234,3 +234,23 @@ test("Q1-R 5: the press panel takes the Plexus tokens and the host's tone, not c
     } finally { restore(); }
   }
 });
+
+test("Q1-R 5b: on a light host the press panel opts out of the OS dark-mode token fallback", async () => {
+  // extension.css paints `.pxd-tokens:not(.pxd-tokens--light)` dark under prefers-color-scheme: dark, so a light Roam on
+  // a dark Mac needs the light marker, as the map and the finder set it.
+  for (const [bg, light] of [["rgb(255, 255, 255)", true], ["rgb(32, 33, 36)", false], ["rgb(128, 128, 128)", false]]) {
+    const stub = createDomStub({});
+    const restore = stub.install();
+    try {
+      const { doc } = animDoc(stub);
+      const win = Object.create(stub.window);
+      win.getComputedStyle = () => ({ backgroundColor: bg });
+      const g = createPressGrow({ doc, win, later: clock().later, reduced: () => false });
+      const h = g.grow({ to: { x: 0, y: 40, w: 800, h: 560 }, uid: "b1" });
+      assert.equal(h.node.classList.contains("pxd-tokens--light"), light, `light marker for ${bg}`);
+      g.cancel?.();
+      const s = g.shrink({ from: { x: 0, y: 40, w: 800, h: 560 }, to: { x: 10, y: 10, w: 100, h: 80 } });
+      assert.equal(s.node.classList.contains("pxd-tokens--light"), light, `shrink: light marker for ${bg}`);
+    } finally { restore(); }
+  }
+});

@@ -57,3 +57,14 @@ test("Q2: a click with the Mind map tool places a map through the session, centr
     assert.equal(f.view.controller.getTool(), "select", "the tool returns to Select");
   } finally { f.close(); }
 });
+
+test("Q2: the mind map ghost is the root pill at the size that lands, with its branch stubs outside it", async () => {
+  const { ghostPath } = await import("../src/view/placement-ghost.js");
+  const rect = { x: -78, y: -20, w: 156, h: 40 };
+  const d = ghostPath("mindmap", rect);
+  const xs = [...d.matchAll(/[MLHC]\s*(-?[\d.]+)/g)].map((m) => Number(m[1]));
+  // The pill spans the whole rect: its top edge runs from the left arc to the right arc.
+  assert.match(d, /^M-58 -20H58A20 20 0 0 1 78 0/, "the root pill fills the rect");
+  // The stubs start at the pill's right edge and reach well past it, so they read as branches.
+  assert.ok(Math.max(...xs) >= 78 + 40, `stubs reach past the pill (max x ${Math.max(...xs)})`);
+});

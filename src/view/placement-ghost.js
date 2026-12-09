@@ -48,14 +48,13 @@ export function ghostPath(kind, rect) {
   if (isShape(kind)) return shapePath(rect, kind);
   if (Object.hasOwn(LOOKS, kind)) return LOOKS[kind](rect);
   if (kind === "mindmap") {
-    // The root pill and two stub branches: reads as "a map starts here".
+    // The root pill at the size that lands, and two stub branches past its right edge: reads as "a map starts here".
+    // The rect is the root alone, so the stubs sit outside it rather than inside the pill.
     const { x, y, w, h } = rect;
-    const rh = Math.min(h, 40);
-    const rw = Math.min(w, 140);
-    const ry = y + (h - rh) / 2;
-    const root = rounded(x, ry, rw, rh, rh / 2);
-    const sx = x + rw, cy = y + h / 2, ex = x + w;
-    return `${root}M${sx} ${cy}C${sx + 20} ${cy} ${ex - 30} ${y + 6} ${ex} ${y + 6}M${sx} ${cy}C${sx + 20} ${cy} ${ex - 30} ${y + h - 6} ${ex} ${y + h - 6}`;
+    const root = rounded(x, y, w, h, h / 2);
+    const sx = x + w, cy = y + h / 2, ex = sx + 32, dy = Math.max(14, h * 0.7);
+    const stub = (ty) => `M${sx} ${cy}C${sx + 16} ${cy} ${ex - 16} ${ty} ${ex} ${ty}H${ex + 28}`;
+    return root + stub(cy - dy) + stub(cy + dy);
   }
   return rounded(rect.x, rect.y, rect.w, rect.h, 8);
 }

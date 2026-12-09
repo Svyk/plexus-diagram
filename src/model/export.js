@@ -1,7 +1,7 @@
 // Pure exporters: a standalone SVG picture of a board and a Markdown outline. No DOM, no external refs.
 import { arrowHeadPath, arrowSize, dotGrid, edgePath, gridBackground } from "./geometry.js";
 import { boundsOf } from "./board.js";
-import { PALETTE, UNTITLED_BOARD, plainText } from "./schema.js";
+import { PALETTE, UNTITLED_BOARD, itemLabel, plainText } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 import { mindBranchColor, mindLinkPath, nodeLines } from "./mind-tree.js";
 
@@ -198,6 +198,9 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
+  // X2-2: a card that is only a block ref shows the referenced block's first line on screen (refTitle in cards.js), not
+  // "((uid))". itemLabel is the same rule the lists use; without blockText the old title stays.
+  const shownTitle = (item) => (blockText && item.kind === "block" && item.target?.uid && !item.title ? itemLabel(item, blockText) : titleOf(item));
   // X2-3: a section as the screen paints it (.pxd-section, .pxd-c-<palette>, applyStyle in cards.js): fill only from a
   // palette colour (transparent in dark) or the area fill, border from the border key, the colour or --pxd-border-strong,
   // title from the title colour, the palette text or --pxd-muted. No colour means no fill.
@@ -284,9 +287,9 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       const paint = sectionPaint(item);
       body.push(`<rect x="${n1(r.x)}" y="${n1(r.y)}" width="${n1(r.w)}" height="${n1(r.h)}" rx="${rx}" fill="${paint.fill || "none"}" stroke="${paint.line}" stroke-width="2"/>`);
       if (lane && item.axis !== "vertical") {
-        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + r.h / 2)}" font-size="16" font-weight="700" dominant-baseline="central" fill="${paint.text}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + r.h / 2)}" font-size="16" font-weight="700" dominant-baseline="central" fill="${paint.text}">${esc(shownTitle(item))}</text>`);
       } else {
-        body.push(`<text x="${n1(r.x + 4)}" y="${n1(r.y - 10)}" font-size="16" font-weight="700" fill="${paint.text}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x + 4)}" y="${n1(r.y - 10)}" font-size="16" font-weight="700" fill="${paint.text}">${esc(shownTitle(item))}</text>`);
       }
     } else if (item.type === "text") {
       const size = item.fontSize || 16;
@@ -302,7 +305,7 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         const anchor = item.align === "left" ? "start" : item.align === "right" ? "end" : "middle";
         const pad = Math.min(SHAPE_TEXT_PAD, inner.w / 2);
         const tx = anchor === "start" ? inner.x + pad : anchor === "end" ? inner.x + inner.w - pad : inner.x + inner.w / 2;
-        body.push(`<text x="${n1(tx)}" y="${n1(inner.y + inner.h / 2)}" font-size="${size}" text-anchor="${anchor}" dominant-baseline="central" fill="${ink}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(tx)}" y="${n1(inner.y + inner.h / 2)}" font-size="${size}" text-anchor="${anchor}" dominant-baseline="central" fill="${ink}">${esc(shownTitle(item))}</text>`);
       } else if (item.look === "sticky") {
         const paper = item.fill ? hex(item.fill)[1] : (item.color ? fill : hex("yellow")[1]);
         const ink = item.textColor ? hex(item.textColor)[2] : (item.color ? text : hex("yellow")[2]);
@@ -310,9 +313,9 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
           defs.push(`<filter id="pxd-sticky-shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="2" stdDeviation="1.5" flood-color="#1c1917" flood-opacity="0.22"/></filter>`);
         }
         body.push(`<rect x="${n1(r.x)}" y="${n1(r.y)}" width="${n1(r.w)}" height="${n1(r.h)}" rx="2" fill="${paper}" filter="url(#pxd-sticky-shadow)"/>`);
-        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + size + 8)}" font-size="${size}" fill="${ink}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + size + 8)}" font-size="${size}" fill="${ink}">${esc(shownTitle(item))}</text>`);
       } else {
-        body.push(`<text x="${n1(r.x)}" y="${n1(r.y + size)}" font-size="${size}" fill="${theme.text}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x)}" y="${n1(r.y + size)}" font-size="${size}" fill="${theme.text}">${esc(shownTitle(item))}</text>`);
       }
     } else if (item.mind && item.mindLayout) {
       body.push(mindSvg(item, r, { hex, theme, dark, blockText }));
@@ -326,7 +329,7 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         const iy = r.y + 8;
         body.push(`<image href="${esc(picture)}" x="${n1(ix)}" y="${n1(iy)}" width="${n1(Math.max(1, r.w - 16))}" height="${n1(Math.max(1, r.h - 16))}" preserveAspectRatio="xMidYMid meet"/>`);
       } else {
-        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + 26)}" font-size="14" font-weight="600" fill="${theme.text}" clip-path="url(#${clip})">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + 26)}" font-size="14" font-weight="600" fill="${theme.text}" clip-path="url(#${clip})">${esc(shownTitle(item))}</text>`);
       }
     }
   }

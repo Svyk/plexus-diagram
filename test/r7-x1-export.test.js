@@ -185,7 +185,7 @@ test("X1-b a mind map node that holds a block ref shows the referenced text", ()
 
 // ------------------------------------------------------------------ the view: every picture path
 
-function mountExport({ rootPlexus = {}, settings = {}, computed = {}, picture = false } = {}) {
+function mountExport({ rootPlexus = {}, settings = {}, computed = {}, picture = false, extra = [], blocks = {} } = {}) {
   const stub = createDomStub({ width: 1200, height: 800 });
   const restoreDom = stub.install();
   const realNow = globalThis.performance.now;
@@ -198,6 +198,7 @@ function mountExport({ rootPlexus = {}, settings = {}, computed = {}, picture = 
     ":block/children": [
       { ":block/uid": "cardA", ":block/string": "Outside card", ":block/order": 0, ":block/props": { ":plexus": { ":x": 24, ":y": 48, ":w": 200, ":h": 100 } }, ":block/children": [] },
       { ":block/uid": "cardB", ":block/string": "Second card", ":block/order": 1, ":block/props": { ":plexus": { ":x": 400, ":y": 48, ":w": 200, ":h": 100 } }, ":block/children": [] },
+      ...extra,
       ...(picture ? [{ ":block/uid": "pict0001", ":block/string": "![Made up](https://example.invalid/old.png)", ":block/order": 2, ":block/props": { ":plexus": { ":type": "picture", ":at": "2026-01-01T00:00:00.000Z" } }, ":block/children": [] }] : []),
     ],
   };
@@ -230,7 +231,7 @@ function mountExport({ rootPlexus = {}, settings = {}, computed = {}, picture = 
     graph: "Svy",
     renderString(el, string) { el.textContent = string; },
     renderBlock() {}, unmount() {},
-    blockString: () => null,
+    blockString: (uid) => blocks[uid] ?? null,
     uploadFile: async () => "https://example.invalid/picture.png",
   };
   const mountEl = stub.document.createElement("div");
@@ -357,4 +358,32 @@ test("X2-3 an uncoloured section exports with no fill and the strong border, lig
     assert.equal(attrOf(rect, "fill-opacity"), null, `no fill-opacity on ${w}`);
     assert.equal(attrOf(rect, "stroke"), stroke, `stroke of ${w} (${dark ? "dark" : "light"})`);
   }
+});
+
+// X2-2: a card that is only a block ref exports the referenced block's first line, as its header shows on screen.
+test("X2-2 a card whose title is only a block ref exports the text the card shows, not ((uid))", async () => {
+  const b = buildBoard({
+    ":block/uid": "board0003",
+    ":block/string": "{{[[diagram]]:Made up}}",
+    ":block/children": [
+      blk("refCard1", 0, "((refBed0001))", { x: 0, y: 0, w: 240, h: 100 }),
+      blk("refCard2", 1, "((refGone01))", { x: 300, y: 0, w: 240, h: 100 }),
+      blk("ownCard1", 2, "Plain title", { x: 600, y: 0, w: 240, h: 100 }),
+    ],
+  });
+  const blocks = { refBed0001: "Raised bed by the fence\nsecond line" };
+  const svg = boardToSvg(b, worldRects(b), { blockText: (u) => blocks[u] });
+  assert.ok(svg.includes(">Raised bed by the fence</text>"), "the referenced block's first line");
+  assert.ok(!svg.includes("((refBed0001))"), "no raw ref");
+  assert.ok(!svg.includes("((refGone01))") && svg.includes(">Block reference</text>"), "an unknown ref reads as a block reference");
+  assert.ok(svg.includes(">Plain title</text>"), "an own title is unchanged");
+  // The view's export reads the host cache for it.
+  const f = mountExport({
+    extra: [{ ":block/uid": "refCard3", ":block/string": "((refSoil001))", ":block/order": 5, ":block/props": { ":plexus": { ":x": 24, ":y": 300, ":w": 200, ":h": 100 } }, ":block/children": [] }],
+    blocks: { refSoil001: "Soil test kit" },
+  });
+  try {
+    const out = await f.view.exportSvg({ download: false });
+    assert.ok(out.includes(">Soil test kit</text>") && !out.includes("((refSoil001))"), "the view export shows the card's text");
+  } finally { f.restore(); }
 });

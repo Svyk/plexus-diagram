@@ -7299,7 +7299,6 @@ function buildBoardView(onFail, {
     } else {
       const d = SHAPE_MENU_SIZE;
       uid = await Promise.resolve(session.createText?.({ x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h, shape })).catch(() => null);
-      if (uid) freshItems.add(uid);
     }
     if (typeof uid === "string" && uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
   };
@@ -11695,8 +11694,9 @@ function buildBoardView(onFail, {
       if (p.look === "sticky" && sticky?.color) spec.color = sticky.color;
       const shaped = pendingFor("shape");
       if (p.shape && shaped?.shape) spec.shape = shaped.shape;
-      // A sticky persists even when it is left empty; only plain text is swept when it ends blank.
-      return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky") freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
+      // A sticky or a shape persists even when it is left empty (a blank shape is a diagram element, as from Add ▸
+      // Shape); only plain text is swept when it ends blank.
+      return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky" && !p.shape) freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
     },
     // The Mind map tool's click: the root lands centred on the point, like the Add menu's Mind map.
     createMindMapAt: (p) => { typeAhead.arm(); return Promise.resolve(session.createMindMapAt?.({ point: p.point })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },

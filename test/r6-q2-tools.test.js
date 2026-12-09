@@ -191,3 +191,91 @@ test("Q2-R: a shape card carries a class for its text padding, and plain text do
     assert.equal(other.classList.contains("pxd-item--shape-pad"), false, "plain text has no shape padding");
   } finally { f.close(); }
 });
+
+// Review item 5: an empty shape is a diagram element and stays, from the Shape tool (click or drag) as from the menu.
+function editHost() {
+  return {
+    graph: "g", renderString(el, s) { el.textContent = s; }, renderPage() {}, unmount() {},
+    renderBlock(holder, uid) {
+      const doc = holder.ownerDocument || globalThis.document;
+      const ta = doc.createElement("textarea");
+      ta.className = "rm-block-input rm-block__input";
+      ta.id = `block-input-WIN1-${uid}`;
+      ta.value = "";
+      ta.setSelectionRange = () => {};
+      holder.append(ta);
+      ta.focus();
+    },
+    pagePreview: () => ({ uid: "pg", exists: true, blocks: [] }), pullTree: () => [], blockString: () => "", pageUid: () => null, invalidateUndo() {},
+    endPlexusFocus() {},
+  };
+}
+
+async function shapeEdit(drag) {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  resetSharedBgBudget();
+  const blank = { ":block/uid": "shpQ2b001", ":block/string": "", ":block/order": 0, ":block/props": { ":plexus": { ":type": "text", ":x": 200, ":y": 100, ":w": 200, ":h": 200, ":shape": "rectangle" } }, ":block/children": [] };
+  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [blank] });
+  const deleted = [];
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {},
+    createText: () => Promise.resolve("shpQ2b001"),
+    deleteItems: (uids) => { deleted.push(...uids); return Promise.resolve(null); },
+  };
+  for (const name of ["commitMove", "commitRects", "setString", "undo", "redo"]) session[name] = () => Promise.resolve(null);
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host: editHost(), session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  const pump = setInterval(() => { stub.flushFrames(); stub.flushIdle(); }, 2);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    await wait(20);
+    view.controller.setTool("shape");
+    const at = { button: 0, buttons: 1, pointerId: 1, isPrimary: true, clientX: 300, clientY: 200 };
+    stub.dispatch(view.root, "pointerenter", {});
+    stub.dispatch(view.root, "pointerdown", at);
+    if (drag) stub.dispatch(stub.document, "pointermove", { ...at, clientX: 420, clientY: 330 });
+    stub.dispatch(drag ? stub.document : view.root, "pointerup", { ...at, buttons: 0, clientX: drag ? 420 : 300, clientY: drag ? 330 : 200 });
+    await wait(400);
+    const editingNow = view.root.querySelector('[data-uid="shpQ2b001"]')?.classList.contains("pxd-item--editing");
+    stub.dispatch(stub.window, "keydown", { key: "Escape" });
+    stub.dispatch(stub.window, "keyup", { key: "Escape" });
+    await wait(400);
+    return { deleted, editingNow };
+  } finally {
+    clearInterval(pump);
+    view.dispose(); resetSharedBgBudget(); restoreDom();
+  }
+}
+
+test("Q2-R: a blank shape from the Shape tool stays after its edit ends, on a click and on a drag", async () => {
+  for (const drag of [false, true]) {
+    const r = await shapeEdit(drag);
+    assert.equal(r.editingNow, true, `${drag ? "drag" : "click"}: the new shape went into edit`);
+    assert.deepEqual(r.deleted, [], `${drag ? "drag" : "click"}: the blank shape is kept`);
+  }
+});
+
+test("Q2-R: a blank shape from Add ▸ Shape stays after its edit ends, with and without the session's createShapeAt", async () => {
+  const { mountM1, cardPull } = await import("./fixtures/r6-m1-mount.js");
+  for (const viaSession of [false, true]) {
+    const deleted = [];
+    const blank = cardPull("text0001", "", 200, 100, { ":type": "text", ":shape": "diamond" });
+    const session = { deleteItems: (uids) => { deleted.push(...uids); return Promise.resolve(null); } };
+    if (viaSession) session.createShapeAt = () => Promise.resolve("text0001");
+    const f = mountM1({ children: [blank], session, host: editHost(), options: { shapeGallery: null } });
+    const pump = setInterval(() => { f.stub.flushFrames(); f.stub.flushIdle?.(); }, 2);
+    try {
+      f.openCanvasMenu();
+      f.pick("new-shape:diamond");
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(f.root.querySelector('[data-uid="text0001"]')?.classList.contains("pxd-item--editing"), true, "the shape went into edit");
+      f.stub.dispatch(f.stub.window, "keydown", { key: "Escape" });
+      f.stub.dispatch(f.stub.window, "keyup", { key: "Escape" });
+      await new Promise((r) => setTimeout(r, 400));
+      assert.deepEqual(deleted, [], `${viaSession ? "createShapeAt" : "fallback"}: the blank shape is kept`);
+    } finally { clearInterval(pump); f.done(); }
+  }
+});

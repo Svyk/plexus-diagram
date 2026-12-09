@@ -385,3 +385,47 @@ test("Q2-R: a mind node drag reads the map's rect once, updates once a frame, to
     assert.equal(moves.length, 1, "dispose does not drop the node");
   } finally { f.close(); }
 });
+
+test("Q2-R: a teardown during a mind node edit writes what was typed", async () => {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const realNow = globalThis.performance.now;
+  resetSharedBgBudget();
+  const board = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [{ ":block/uid": "mindQ2e01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [] }],
+  });
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {},
+  };
+  for (const name of ["commitMove", "commitRects", "deleteItems", "setString", "undo", "redo"]) session[name] = () => Promise.resolve(null);
+  const log = [];
+  const writes = [];
+  const host = { ...hydratingHost(log), blockString: (uid) => (uid === "mindQ2e01" ? "Topic" : null), updateString: (uid, s) => { writes.push([uid, s]); return Promise.resolve(); } };
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  const pump = setInterval(() => { stub.flushFrames(); stub.flushIdle(); }, 2);
+  const until = async (ok, ms = 3000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5)); };
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    view.controller.select(["mindQ2e01"]);
+    stub.dispatch(stub.window, "keydown", { key: "Enter" });
+    stub.dispatch(stub.window, "keyup", { key: "Enter" });
+    const holder = () => view.root.querySelector('[data-mind-node="mindQ2e01"]');
+    const ta = () => { const ae = stub.document.activeElement; return ae && ae.tagName?.toLowerCase() === "textarea" && holder()?.contains(ae) ? ae : null; };
+    await until(() => log.includes("hydrate") && ta());
+    assert.ok(ta(), "the node is in edit");
+    assert.ok(view.root.querySelector(".pxd-mind__node--editing"), "the node shows as edited");
+    const input = ta();
+    input.value = "Topic and more";
+    stub.dispatch(input, "input", {});
+    view.dispose();
+    await until(() => writes.length > 0, 500);
+    assert.deepEqual(writes, [["mindQ2e01", "Topic and more"]], "the typed text is written when the board goes away mid-edit");
+  } finally {
+    clearInterval(pump);
+    view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
+  }
+});

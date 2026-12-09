@@ -2812,7 +2812,7 @@ export function createItemRenderer({
   // kept 65 shells attached after a 1 s pan at 18% and redrew the whole canvas 8 times a second.
   const liveBody = (uid, rec) => mounted.has(uid) && !rec.refBoard && lastBoard?.items.get(uid)?.kind !== "board" && !canvasCards();
   const keepAttached = (uid, rec, active) => (rec.type === "section" && sectionPinned()) || uid === selectedPrimary || rec.hover
-    || editing?.uid === uid || liveBody(uid, rec) || uid === active;
+    || editing?.uid === uid || mindEdit?.card === uid || liveBody(uid, rec) || uid === active;
   // Detach box. W4: a pan back and forth at map zoom re-attached the shells it had just passed with a 1.25x box; the
   // cull keeps 1.8x while few shells are attached (FAR_WIDE_MAX). detachFar, the trim before a tier flip, stays tight.
   const FAR_WIDE_MAX = 450;
@@ -7047,7 +7047,7 @@ export function createItemRenderer({
 
   const unmountContent = (uid) => {
     const rec = shells.get(uid);
-    if (!rec || editing?.uid === uid) return;
+    if (!rec || editing?.uid === uid || mindEdit?.card === uid) return;
     dropRowOffs(rec);
     unmountRoots(rec);
     if (rec.type === "section") {
@@ -8754,11 +8754,13 @@ export function createItemRenderer({
     for (const rec of shells.values()) if (rec.mind && rec.uid !== cardUid) rec.mind.select("");
     mindOf(cardUid)?.select(nodeUid || "");
   };
-  // Drops the editor without waiting (the card is unmounting).
-  const dropMindEdit = () => {
+  // Ends the editor without waiting (the card is unmounting, the board is going away). What was typed and Roam has not
+  // stored yet is flushed first, on every path, so a teardown never drops the last keys; `now` writes it at once.
+  const dropMindEdit = ({ now: writeNow = false } = {}) => {
     const cur = mindEdit;
     if (!cur) return;
     mindEdit = null;
+    try { flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" }, { now: writeNow }); } catch { /* host gone */ }
     cur.holder.removeEventListener?.("input", cur.onInput, true);
     try { host?.endPlexusFocus?.({ within: cur.holder }); } catch { /* host */ }
     if (cur.root) unmountRootNodes([cur.root]);
@@ -8769,8 +8771,7 @@ export function createItemRenderer({
     const cur = mindEdit;
     if (!cur) return false;
     noteEditorFocusWindows(cur.holder);
-    // Text Roam has not saved yet is written once its own save had a chance (the card editor's rule).
-    flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" });
+    // Text Roam has not saved yet is written once its own save had a chance (the card editor's rule): dropMindEdit flushes.
     dropMindEdit();
     const rec = shells.get(cur.card);
     const item = lastBoard?.items.get(cur.card);
@@ -9668,7 +9669,8 @@ export function createItemRenderer({
     trackPopover = Boolean(pop);
     if (trackPopover) nudgeEditorMenus(doc);
     const e = editing;
-    if (!e) return;
+    // A mind map node is an edit too: whatever ends an edit ends it.
+    if (!e) { if (mindEdit) await exitMindEdit(); return; }
     if (e.sticky) {
       // The live block stays mounted. Blur it so Roam saves, and drop the typing state.
       const active = doc.activeElement;
@@ -10114,6 +10116,8 @@ export function createItemRenderer({
       doc.removeEventListener?.("pointerdown", onOutsidePeek, true);
       outsidePeekOn = false;
     }
+    // A mind map node being edited writes its typed text now, like the card editor below.
+    dropMindEdit({ now: true });
     // Fix R4: exits still waiting for Roam's save write now; nothing would be left to write them later.
     try { flushPending(); } catch { /* host gone */ }
     undoKeyWatch(false);
@@ -10243,7 +10247,7 @@ export function createItemRenderer({
     mindLayoutOf: (cardUid) => mindOf(cardUid)?.layout() || null,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
-    isEditing: () => Boolean(editing),
+    isEditing: () => Boolean(editing || mindEdit),
     recoverFocus,
     autocompleteOpen,
     renameSection,

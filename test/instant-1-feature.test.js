@@ -742,3 +742,28 @@ test("P8 U2: a capture in parts is stored once though snapshotSource() makes a n
     if (savedRic) Object.defineProperty(globalThis, "requestIdleCallback", savedRic); else delete globalThis.requestIdleCallback;
   }
 });
+
+// R6 F1b S5 (viewFirst): a snapshot open with no sliced read (slicedMount off here; live, a board whose split watch is
+// still held) acquires in one task and mounts the live view in the next, as the sliced path does.
+test("R6 S5: without a sliced read the acquire and the live mount are two tasks; viewFirst off keeps one", async () => {
+  for (const [flags, split] of [['{"slicedMount":false}', true], ['{"slicedMount":false,"viewFirst":false}', false]]) {
+    const idb = await seededIdb();
+    const env = installEnv({ idb, flags });
+    const afterAcquire = [];
+    const push = env.acquired.push.bind(env.acquired);
+    env.acquired.push = (...x) => {
+      queueMicrotask(() => afterAcquire.push(env.seen.length));
+      return push(...x);
+    };
+    try {
+      await env.install();
+      for (let i = 0; i < 100 && env.seen.length === 0; i += 1) await tick(10);
+      assert.equal(env.acquired.length, 1, flags);
+      assert.equal(env.seen.length, 1, flags);
+      assert.deepEqual(afterAcquire, [split ? 0 : 1], `${flags}: the view mounts ${split ? "in a later task" : "in the acquire's task"}`);
+    } finally {
+      await env.lifecycle.dispose().catch(() => {});
+      env.restore();
+    }
+  }
+});

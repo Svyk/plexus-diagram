@@ -2738,6 +2738,11 @@ export function createItemRenderer({
   // Map zoom used to build all 150 priority shells in the go-live frame (~245 ms). One chunk is
   // this many shells. A frozen clock never expires PUMP_MS, so the cap is what ends the chunk.
   const OPEN_CHUNK = 30;
+  // R6 F1b S5 (viewFirst): a big detail open builds this many shells, nearest the centre, in its first live frame.
+  const VIEW_FIRST_NOW = 16;
+  const viewFirstOn = () => { try { return speedOf().viewFirst !== false; } catch { return false; } };
+  // Set by a viewFirst open: once the in-view shells exist, the rest of the queue takes background slices.
+  let restInBg = false;
   const PUMP_MS = 12;
   // WS8: a background chunk (bgRun "shells") stops after 4 ms of builds, a frame chunk after 8 ms. Live sidebar-open had
   // one 161 ms bg:shells chunk: heavy shells (board previews, PDF covers) all inside the 12 ms check.
@@ -3091,6 +3096,8 @@ export function createItemRenderer({
     }
     let fast = false;
     try { fast = lod !== "detail" && speedOf().overviewFast !== false && typeof timers?.bgRun === "function"; } catch { fast = false; }
+    // R6 F1b S5: after a viewFirst open's in-view shells, the off-screen rest waits for the background budget too.
+    if (!fast && restInBg && !pendingView && typeof timers?.bgRun === "function") fast = true;
     if (fast) {
       shellBg = timers.bgRun(() => pumpChunk(), { label: "shells", partMs: 4 });
       return;
@@ -3268,6 +3275,8 @@ export function createItemRenderer({
         if (view && rect && rectsIntersect(rect, view)) now.push(uid);
         else later.push(uid);
       }
+      // R6 F1b S5: the first handful below is not in view; viewFirst splits only cards the camera sees.
+      const sawView = now.length > 0;
       // A camera over empty space used to build every shell in this frame.
       if (!now.length && view) {
         const cx = view.x + view.w / 2;
@@ -3284,7 +3293,9 @@ export function createItemRenderer({
       // OPEN_CHUNK now, including in-view sections, and does not wait: the next chunks are frames, then the budget.
       let fast = false;
       try { fast = lod !== "detail" && speedOf().overviewFast !== false; } catch { fast = false; }
-      if (view && ((fast && now.length > OPEN_CHUNK) || now.length > OPEN_NOW_MAX)) {
+      const viewOpen = !fast && view && sawView && now.length > VIEW_FIRST_NOW && viewFirstOn();
+      restInBg = Boolean(viewOpen);
+      if (view && ((fast && now.length > OPEN_CHUNK) || now.length > OPEN_NOW_MAX || viewOpen)) {
         const cx = view.x + view.w / 2;
         const cy = view.y + view.h / 2;
         const dist = (uid) => {
@@ -3305,6 +3316,18 @@ export function createItemRenderer({
           for (const uid of board.order) if (first.has(uid)) now.push(uid);
           const tail = [...restPriority, ...ranked.filter((uid) => !first.has(uid) && !restSet.has(uid))];
           later.unshift(...tail);
+        } else if (viewOpen) {
+          // R6 F1b S5: the VIEW_FIRST_NOW cards nearest the centre now, every other in-view card in priority frames
+          // of PUMP_FRAME_MS, nearest first; live (and the snapshot) still waits for all of them. Up to 150 shells in
+          // one frame, and every other extension's observer of the cards added, was the 276 ms go-live frame of the
+          // crumb back to a cold PhD main board.
+          const keep = new Set(ranked.slice(0, VIEW_FIRST_NOW));
+          const rest = ranked.slice(VIEW_FIRST_NOW);
+          now.length = 0;
+          for (const uid of board.order) if (keep.has(uid)) now.push(uid);
+          pendingView = new Set(rest);
+          priorityLeft = rest.length;
+          later.unshift(...rest);
         } else {
           // 3.30.0: the nearest OPEN_NOW_MAX, sections included only when they are that near. Live waits.
           const keep = new Set(ranked.slice(0, OPEN_NOW_MAX));
@@ -6940,6 +6963,8 @@ export function createItemRenderer({
   // CHUNK_MS slice at a time, instead of waiting on requestIdleCallback, which a busy Roam starves for hundreds of ms
   // (live move/trackpad: 868 ms from in view to readable). Margin bodies keep the idle callback.
   const inViewRows = new Set();
+  // The last content pass named an attach rect, so a body outside inViewRows is in the margin, not in view.
+  let marginOnly = false;
   const contentSoon = (fn) => {
     // Space slices by one 60 Hz frame (16 ms) with a real timeRemaining countdown so wheel-zoom frames always paint
     // between mounts instead of stacking back-to-back 0 ms timers before composite.
@@ -6958,6 +6983,9 @@ export function createItemRenderer({
         try { soon = speedOf().contentSoon !== false; } catch { soon = true; }
         if (soon) return contentSoon(fn);
       }
+      // R6 F1b S5: on a big board, bodies left after the in-view ones (the margin of the content rect) mount in
+      // background slices: they wait out the idle gate after live and after input, then go 8 ms at a time.
+      if (marginOnly && !inViewRows.size && virtual() && viewFirstOn() && typeof timers?.bgIdle === "function") return timers.bgIdle(fn, "content-margin");
       return timers?.idle ? timers.idle(fn, "content") : idle(fn);
     },
     now,
@@ -7301,6 +7329,7 @@ export function createItemRenderer({
     // WS8: bodies inside attachRect (the view plus a little) go first, light then heavy, nearest first; the margin of
     // visibleRect follows in one bucket by distance. Before, every light margin body mounted ahead of a heavy one in view.
     const inView = attachRect && attachRect !== visibleRect ? attachRect : null;
+    marginOnly = Boolean(inView);
     inViewRows.clear();
     for (const uid of next) {
       const rec = shells.get(uid);

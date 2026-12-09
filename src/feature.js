@@ -1591,7 +1591,8 @@ export async function installPlexusDiagram({
       if (!Number.isFinite(e.startMs) || e.startMs > end || e.startMs + (Number(e.liveMs) || 0) < start) continue;
       open.push(`${e.kind}${e.snap ? " from snapshot" : ""}`);
     }
-    for (const rec of mounts.values()) if (rec.openT0 != null && rec.openT0 <= end) open.push(`${rec.openKind || "main"} (not live yet)`);
+    // An open that never goes live (a dormant sidebar copy) is not the moment's: only one that started in the last 30 s.
+    for (const rec of mounts.values()) if (rec.openT0 != null && rec.openT0 <= end && end - rec.openT0 < 30000) open.push(`${rec.openKind || "main"} (not live yet)`);
     const by = new Map();
     for (const sp of sharedTaskProbe().spans()) {
       if (sp.start + sp.ms < start || sp.start > end) continue;
@@ -1768,7 +1769,8 @@ export async function installPlexusDiagram({
       if (!ok) { fail(null); return; }
     }
     // P8 U3: after a sliced read the view mounts in the next task, so the acquire and the mount are two tasks.
-    if (handoff.reader && !handoff.splitMount) {
+    // R6 F1b S5 (viewFirst): without a sliced read too (a board whose split watch is still held reads in the acquire).
+    if ((handoff.reader || speedFlags().viewFirst !== false) && !handoff.splitMount) {
       handoff.splitMount = true;
       nextTask(() => {
         if (handoff.cancelled || stopped || mounts.get(rec.native) !== rec || rec.view !== standIn) return;

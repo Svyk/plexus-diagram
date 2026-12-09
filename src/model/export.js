@@ -107,7 +107,10 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
     const a = rects.get(edge.from);
     const b = rects.get(edge.to);
     if (!a || !b) continue;
-    drawnEdges.push({ edge, path: edgePath({ a, b, fromSide: edge.fromSide, toSide: edge.toSide, route: edge.route }) });
+    // Q3: an end on a mind map node meets that node, not the map's frame.
+    const na = mindNodeRect(board.items.get(edge.from), a, edge.fromBlock);
+    const nb = mindNodeRect(board.items.get(edge.to), b, edge.toBlock);
+    drawnEdges.push({ edge, path: edgePath({ a: na || a, b: nb || b, fromSide: na ? "auto" : edge.fromSide, toSide: nb ? "auto" : edge.toSide, route: edge.route }) });
   }
   const rawBounds = boundsOf(included.map((i) => rects.get(i.uid))) ?? { x: 0, y: 0, w: 0, h: 0 };
   const bounds = { x: rawBounds.x, y: rawBounds.y, w: rawBounds.w, h: rawBounds.h };
@@ -251,6 +254,13 @@ function mindSvg(item, r, { hex, theme, dark }) {
   }
   parts.push("</g>");
   return parts.join("");
+}
+
+// A mind node's box in board units, for an arrow that ends on it; null when the end is the whole item.
+function mindNodeRect(item, r, block) {
+  const n = block && item?.mind ? item.mindLayout?.nodes?.get(block) : null;
+  if (!n) return null;
+  return { x: r.x - (item.mindDx || 0) + n.x, y: r.y - (item.mindDy || 0) + n.y, w: n.w, h: n.h };
 }
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();

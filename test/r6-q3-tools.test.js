@@ -5,6 +5,7 @@ import test from "node:test";
 import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mindDropAt, mindLayout, nodeSize } from "../src/model/mind-tree.js";
+import { boardToSvg } from "../src/model/export.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
@@ -318,3 +319,34 @@ test("Q3: Show as card opens the outline at a height for its rows; a round trip 
     assert.ok(Math.abs(map1.x - map0.x) < 0.2 && Math.abs(map1.y - map0.y) < 0.2, `the frame is back where it was: ${JSON.stringify([map0, map1])}`);
   } finally { resetSessions(); restore(); }
 });
+
+// Live: in the SVG export an arrow to a mind node ended on the map's frame, nowhere near the node.
+test("Q3: in the SVG export an arrow to or from a mind node meets that node's box", () => {
+  const b = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      { ":block/uid": "mindQ3f01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [
+        { ":block/uid": "kidQ3f001", ":block/string": "One", ":block/order": 0, ":block/open": true, ":block/children": [] },
+        { ":block/uid": "kidQ3f002", ":block/string": "Two", ":block/order": 1, ":block/open": true, ":block/children": [] },
+        { ":block/uid": "kidQ3f003", ":block/string": "Three", ":block/order": 2, ":block/open": true, ":block/children": [] },
+      ] },
+      { ":block/uid": "cardQ3f02", ":block/string": "Other", ":block/order": 1, ":block/props": { ":plexus": { ":x": 900, ":y": -400, ":w": 200, ":h": 100 } } },
+      { ":block/uid": "contQ3f01", ":block/string": "Connections", ":block/order": 2, ":block/props": { ":plexus": { ":type": "edges" } }, ":block/children": [
+        { ":block/uid": "edgeQ3f01", ":block/string": "((cardQ3f02)) → ((kidQ3f003))", ":block/order": 0, ":block/props": { ":plexus": { ":type": "edge", ":from": "cardQ3f02", ":to": "mindQ3f01", ":fromSide": "bottom", ":toSide": "bottom", ":toBlock": "kidQ3f003" } } },
+        { ":block/uid": "edgeQ3f02", ":block/string": "((kidQ3f001)) → ((cardQ3f02))", ":block/order": 1, ":block/props": { ":plexus": { ":type": "edge", ":from": "mindQ3f01", ":to": "cardQ3f02", ":fromSide": "right", ":toSide": "bottom", ":fromBlock": "kidQ3f001" } } },
+      ] },
+    ],
+  });
+  const rects = worldRects(b);
+  const item = b.items.get("mindQ3f01");
+  const r = rects.get("mindQ3f01");
+  const box = (uid) => { const n = item.mindLayout.nodes.get(uid); return { x: r.x - (item.mindDx || 0) + n.x, y: r.y - (item.mindDy || 0) + n.y, w: n.w, h: n.h }; };
+  const onBox = (p, q) => p.x >= q.x - 1 && p.x <= q.x + q.w + 1 && p.y >= q.y - 1 && p.y <= q.y + q.h + 1;
+  const svg = boardToSvg(b, rects, { padding: 10 });
+  const ds = [...svg.matchAll(/<path d="M(-?[\d.]+) (-?[\d.]+)[^"]*?(-?[\d.]+) (-?[\d.]+)" fill="none" stroke="[^"]+" stroke-width="1"\/>/g)];
+  assert.ok(ds.length === 2, `two arrows drawn (got ${ds.length})`);
+  const ends = ds.map((m) => ({ start: { x: +m[1], y: +m[2] }, end: { x: +m[3], y: +m[4] } }));
+  assert.ok(onBox(ends[0].end, box("kidQ3f003")), `the arrow to Three ends on Three (end ${JSON.stringify(ends[0].end)}, box ${JSON.stringify(box("kidQ3f003"))})`);
+  assert.ok(onBox(ends[1].start, box("kidQ3f001")), `the arrow from One starts on One (start ${JSON.stringify(ends[1].start)}, box ${JSON.stringify(box("kidQ3f001"))})`);
+});
+

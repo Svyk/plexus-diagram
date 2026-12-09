@@ -217,7 +217,8 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   const sw = r.w;
   if (sw < 2) return;
   const zoom = sw / TILE_W;
-  const focused = !ghost && (s.focusId === n.id || s.markId === n.id);
+  const focused = !ghost && s.focusId === n.id;
+  const marked = !ghost && !focused && s.markId === n.id;
   const highlighted = !ghost && Boolean(s.highlightUid && s.highlightUid === n.uid);
   const dimmed = !ghost && s.matches && !s.matches.has(n.uid);
   const dragged = !ghost && s.drag?.nodeId === n.id;
@@ -231,6 +232,7 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
     if (highlighted) ring(ctx, r, colors.accent, 2.5);
     else if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
   const plain = sw < LOD_PLAIN_PX;
@@ -287,6 +289,7 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   ctx.restore();
   if (highlighted) ring(ctx, r, colors.accent, 2.5);
   else if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
 }
 
 // A crisp 4-pane whiteboard icon, stroked inside (x, y, size, size).
@@ -323,7 +326,8 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   const sw = r.w;
   if (sw < 2) return;
   const zoom = sw / Math.max(1, n.rect.w);
-  const focused = !ghost && (s.focusId === n.id || s.markId === n.id);
+  const focused = !ghost && s.focusId === n.id;
+  const marked = !ghost && !focused && s.markId === n.id;
   const highlighted = !ghost && Boolean(s.highlightUid && s.highlightUid === n.uid);
   const selfMatch = Boolean(s.matches && s.matches.has(n.uid));
   const subMatch = Boolean(s.matches && (s.hits?.get(n.id) || 0) > 0);
@@ -353,6 +357,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
     if (highlighted) ring(ctx, r, colors.accent, 2.5);
     else if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
 
@@ -421,6 +426,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
     if (highlighted) ring(ctx, r, colors.accent, 2.5);
     else if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
 
@@ -574,6 +580,21 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   ctx.restore();
   if (highlighted) ring(ctx, r, colors.accent, 2.5);
   else if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
+}
+
+// R6 L1: the board you came from (markId). Not a ring, which is the selection: a short accent bar centred just inside
+// the top edge, like a tab marker. It answers "where was I" without looking selected, and paints nothing outside.
+export const CAME_FROM = Object.freeze({ maxW: 44, minW: 8, share: 0.24, h: 3 });
+function cameFrom(ctx, r, colors) {
+  if (r.w < 6 || r.h < 4) return;
+  const w = clamp(r.w * CAME_FROM.share, CAME_FROM.minW, Math.min(CAME_FROM.maxW, r.w - 2));
+  const h = Math.min(CAME_FROM.h, Math.max(2, r.h / 4));
+  ctx.save();
+  ctx.fillStyle = colors.accent;
+  rr(ctx, r.x + (r.w - w) / 2, r.y + 1, w, h, h / 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function ring(ctx, r, color, width) {
@@ -746,7 +767,8 @@ function drawStack(ctx, n, s, rect, out) {
   const sw = r.w;
   if (sw < 2) return;
   const zoom = sw / STACK_W;
-  const focused = s.focusId === n.id || s.markId === n.id;
+  const focused = s.focusId === n.id;
+  const marked = !focused && s.markId === n.id;
   const dimmed = Boolean(s.matches) && !s.hits?.has(n.id);
   const hover = s.hoverId === n.id;
   const space = n.role === "namespace";
@@ -757,6 +779,7 @@ function drawStack(ctx, n, s, rect, out) {
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.restore();
     if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
   const plain = sw < LOD_PLAIN_PX;
@@ -835,6 +858,7 @@ function drawStack(ctx, n, s, rect, out) {
   }
   ctx.restore();
   if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
 }
 
 // A small pill with a number, right-aligned at (x, cy): how many diagrams below a stack match the search.
@@ -854,7 +878,8 @@ function drawChip(ctx, n, s, rect, out) {
   const { colors, cam } = s;
   const r = screenRect(rect, cam);
   if (r.w < 2) return;
-  const focused = s.focusId === n.id || s.markId === n.id;
+  const focused = s.focusId === n.id;
+  const marked = !focused && s.markId === n.id;
   const more = n.role === "more";
   const dimmed = Boolean(s.matches) && !more && !s.hits?.has(n.id);
   const space = n.role === "namespace";
@@ -865,6 +890,7 @@ function drawChip(ctx, n, s, rect, out) {
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.restore();
     if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
   rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, r.h / 2);
@@ -889,6 +915,7 @@ function drawChip(ctx, n, s, rect, out) {
   } else if (!more) out.clipped.set(n.id, n.fullTitle || n.title || "");
   ctx.restore();
   if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
 }
 
 // ---------------------------------------------------------------- frame

@@ -5,6 +5,8 @@ import test from "node:test";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createAtlasShell } from "../src/atlas-shell.js";
+import { displayName, layoutAtlas } from "../src/model/atlas-layout.js";
+import { CAME_FROM, COLOR_FALLBACK, drawAtlas } from "../src/view/atlas-draw.js";
 import { createPressGrow, growFrames, PICTURE_FADE_AT, pictureFrames, PRESS_GROW_CLASS, pressSurface } from "../src/view/press-grow.js";
 
 function clock() {
@@ -192,4 +194,60 @@ test("L1-1/2 the shell gives the panel the board's colour from its index entry a
     node = anims.at(-1).node;
     assert.ok(node.classList.contains(`${PRESS_GROW_CLASS}--flat`), "a board with no colour of its own on the Flat grey canvas");
   } finally { restore(); }
+});
+
+// ---- item 3: the came-from mark ------------------------------------------------------------------------------------
+
+const MINI = { count: 1, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 }, rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.2, type: "card", kind: "block", color: null, title: "A card" }], edges: [] };
+const THEME = { font: "sans-serif", text: "#111111", muted: "#666666", card: "#ffffff", border: "#cccccc", surface: "#ffffff", colors: {} };
+const board = (uid, extra = {}) => ({ uid, title: `Board ${uid}`, kind: "plexus", pageUid: "pgG", pageTitle: "Garden", orderPath: [0], mini: MINI, miniState: "full", cards: 2, boards: 0, parent: null, root: null, ancestors: [], ...extra });
+
+// Records each fill and stroke with its style, line width and the last path's box.
+function shapeRecorder() {
+  const shapes = [];
+  let path = null;
+  const ctx = {
+    font: "10px sans-serif", fillStyle: "", strokeStyle: "", lineWidth: 1, globalAlpha: 1, textBaseline: "alphabetic",
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, clip() {}, setLineDash() {}, moveTo() {}, lineTo() {},
+    fillRect() {}, strokeRect() {}, fillText() {},
+    beginPath() { path = null; },
+    rect(x, y, w, h) { path = { x, y, w, h }; },
+    roundRect(x, y, w, h) { path = { x, y, w, h }; },
+    fill() { if (path) shapes.push({ op: "fill", style: ctx.fillStyle, ...path }); },
+    stroke() { if (path) shapes.push({ op: "stroke", style: ctx.strokeStyle, width: ctx.lineWidth, ...path }); },
+    measureText(text) { return { width: String(text).length * 6 }; },
+  };
+  return { ctx, shapes };
+}
+
+test("L1-3 the board you came from is marked, but not with the selection ring", () => {
+  const list = [board("a", { orderPath: [0] }), board("b", { orderPath: [1] }), board("c", { orderPath: [2] })];
+  const layout = layoutAtlas(list, { level: "Garden" });
+  const byUid = new Map(list.map((e) => [e.uid, e]));
+  const tileA = layout.nodes.find((n) => n.uid === "a" && n.type === "tile");
+  const tileB = layout.nodes.find((n) => n.uid === "b" && n.type === "tile");
+  for (const zoom of [0.3, 0.6, 1]) {
+    const cam = { tx: 20, ty: 20, zoom };
+    const { ctx, shapes } = shapeRecorder();
+    drawAtlas(ctx, {
+      size: { w: 2000, h: 1400 }, dpr: 1, cam, layout, entryOf: (uid) => byUid.get(uid) || null, nameOf: (uid) => displayName(byUid.get(uid) || {}),
+      theme: THEME, colors: COLOR_FALLBACK, focusId: tileA.id, markId: tileB.id, hoverId: null, hoverPart: null, matches: null, now: () => 0,
+    });
+    const sr = (n) => ({ x: n.rect.x * zoom + 20, y: n.rect.y * zoom + 20, w: n.rect.w * zoom, h: n.rect.h * zoom });
+    const ringAround = (r) => shapes.find((s) => s.op === "stroke" && s.style === COLOR_FALLBACK.accent && s.width >= 2 && Math.abs(s.x - (r.x - 3)) < 0.01 && Math.abs(s.w - (r.w + 6)) < 0.01);
+    const a = sr(tileA);
+    const b = sr(tileB);
+    assert.ok(ringAround(a), `zoom ${zoom}: the selection keeps its ring`);
+    assert.equal(ringAround(b), undefined, `zoom ${zoom}: the came-from tile has no ring`);
+    const mark = shapes.find((s) => s.op === "fill" && s.style === COLOR_FALLBACK.accent && s.x >= b.x && s.x + s.w <= b.x + b.w && s.y >= b.y && s.y + s.h <= b.y + 8);
+    assert.ok(mark, `zoom ${zoom}: a short accent bar inside the came-from tile's top edge`);
+    assert.ok(mark.w <= CAME_FROM.maxW && mark.w < b.w / 2 && mark.h <= CAME_FROM.h, "short and thin, unlike a ring");
+  }
+  // The same tile selected and came-from: one ring, no extra mark.
+  const { ctx, shapes } = shapeRecorder();
+  drawAtlas(ctx, {
+    size: { w: 2000, h: 1400 }, dpr: 1, cam: { tx: 20, ty: 20, zoom: 1 }, layout, entryOf: (uid) => byUid.get(uid) || null, nameOf: (uid) => displayName(byUid.get(uid) || {}),
+    theme: THEME, colors: COLOR_FALLBACK, focusId: tileA.id, markId: tileA.id, hoverId: null, hoverPart: null, matches: null, now: () => 0,
+  });
+  assert.equal(shapes.filter((s) => s.op === "fill" && s.style === COLOR_FALLBACK.accent).length, 0);
 });

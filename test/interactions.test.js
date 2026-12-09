@@ -584,7 +584,7 @@ test("board tool: one click creates exactly one default-size board centered on t
   assert.equal(h.named("createCard").length, 0);
 });
 
-test("board tool: a drag creates one board of the dragged rect; a tiny drag falls back to the default", async () => {
+test("board tool: a drag creates one board of the dragged rect; a tiny drag grows to the minimum from its start corner (Q3)", async () => {
   const h = harness();
   h.ctl.setTool("board");
   h.ctl.handle(h.ev("pointerdown", { x: 1300, y: 100 }));
@@ -600,7 +600,7 @@ test("board tool: a drag creates one board of the dragged rect; a tiny drag fall
   h.ctl.handle(h.ev("pointermove", { x: 2050, y: 130 }));
   h.ctl.handle(h.ev("pointerup", { x: 2050, y: 130 }));
   await tick();
-  assert.deepEqual(h.named("createBoard")[1][1].rect, { x: 1840, y: -10, w: 320, h: 220 });
+  assert.deepEqual(h.named("createBoard")[1][1].rect, { x: 2000, y: 100, w: 200, h: 80 });
 });
 
 test("board tool over an existing item still draws (items count as empty space)", async () => {

@@ -11,6 +11,7 @@ import { mindDropAt, mindLayout, nodeLines, nodeSize } from "../src/model/mind-t
 import { boardToSvg } from "../src/model/export.js";
 import { buildMenu, flattenMenu } from "../src/view/menu-model.js";
 import { mountBoardView } from "../src/view/board-view.js";
+import { createInteractions } from "../src/view/interactions.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 // A host whose renderBlock acts like Roam: a click on the view div swaps in a focused textarea.
@@ -458,5 +459,33 @@ test("Q3: Escape puts down an armed Connect or Hand tool and stays on the board 
     stub.dispatch(view.root, "keydown", { key: "Escape" });
     assert.ok(btn("select").classList.contains("pxd-dock__btn--on"), `Escape puts ${tool} down`);
     assert.deepEqual(popped, [], `Escape with ${tool} armed does not leave the board`);
+  }
+});
+
+test("Q3: a section or board drag below the minimum lands on the outline shown while drawing, grown from the start corner", async () => {
+  const board = buildBoard({ ":block/uid": "boardQ3dr", ":block/string": "{{[[diagram]]:T}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] });
+  const calls = [];
+  const actions = new Proxy({
+    board: () => board, rects: () => worldRects(board), viewport: () => ({ x: 0, y: 0, zoom: 1 }), size: () => ({ width: 1200, height: 900 }),
+  }, { get: (o, k) => (k in o ? o[k] : (...a) => { calls.push([k, ...a]); }) });
+  const ctl = createInteractions({ actions, settings: { get: () => undefined } });
+  const ev = (type, p) => ({ type, button: 0, pointerId: 1, isPrimary: true, screen: { ...p }, world: { ...p }, client: { ...p }, target: { kind: "board" } });
+  const cases = [
+    ["board", "createBoard", { x: 500, y: 500 }, { x: 620, y: 560 }, { x: 500, y: 500, w: 200, h: 80 }],
+    ["board", "createBoard", { x: 500, y: 500 }, { x: 450, y: 470 }, { x: 300, y: 420, w: 200, h: 80 }],
+    ["section", "createSection", { x: 500, y: 500 }, { x: 560, y: 540 }, { x: 500, y: 500, w: 160, h: 100 }],
+    ["board", "createBoard", { x: 500, y: 500 }, { x: 900, y: 800 }, { x: 500, y: 500, w: 400, h: 300 }],
+  ];
+  for (const [tool, maker, from, to, want] of cases) {
+    calls.length = 0;
+    ctl.setTool(tool);
+    ctl.handle(ev("pointerdown", from));
+    ctl.handle(ev("pointermove", to));
+    const outline = calls.filter((c) => c[0] === "showMarquee" && c[1]).at(-1)?.[1];
+    ctl.handle(ev("pointerup", to));
+    await new Promise((r) => setTimeout(r, 0));
+    const made = calls.find((c) => c[0] === maker)?.[1]?.rect;
+    assert.deepEqual(made, want, `${tool} ${JSON.stringify(to)}: lands grown from the start corner`);
+    assert.deepEqual(outline, made, `${tool} ${JSON.stringify(to)}: the outline while drawing is the box that lands`);
   }
 });

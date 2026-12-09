@@ -8,9 +8,10 @@ import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 // A mounted board view on a fake session, with a pointer that can click the board.
-async function boardView(children = [], { session: extra = {}, props = {} } = {}) {
+async function boardView(children = [], { session: extra = {}, props = {}, before = null } = {}) {
   const stub = createDomStub();
   const restoreDom = stub.install();
+  before?.(stub);
   const realNow = globalThis.performance.now;
   globalThis.performance.now = () => 1_000_000;
   resetSharedBgBudget();
@@ -307,4 +308,23 @@ test("Q2-R: the placement ghost has its own class, and no unscoped .pxd-ghost ru
     assert.ok(ghost, "the placement ghost is drawn with its own class");
     assert.equal(ghost.classList.contains("pxd-ghost"), false, "not the drag previews' class");
   } finally { f.close(); }
+});
+
+// Review item 9: with the Shape tool armed and no pick stored, each pointer move read localStorage twice.
+test("Q2-R: the Shape tool reads the stored pick once, not on every pointer move", async () => {
+  const { SHAPE_TOOL_KEY } = await import("../src/view/board-view.js");
+  let reads = 0;
+  const g = await boardView([], { before: () => {
+    const store = globalThis.localStorage;
+    const get = store.getItem.bind(store);
+    store.getItem = (k) => { if (k === SHAPE_TOOL_KEY) reads += 1; return get(k); };
+  } });
+  try {
+    const before = reads;
+    g.view.controller.setTool("shape");
+    g.stub.dispatch(g.view.root, "pointerenter", {});
+    for (let i = 0; i < 20; i += 1) g.stub.dispatch(g.view.root, "pointermove", { clientX: 200 + i, clientY: 200, buttons: 0 });
+    assert.ok(g.view.root.querySelector("path.pxd-place-ghost"), "the ghost follows the pointer");
+    assert.ok(reads - before <= 1, `stored pick read ${reads - before} times over 20 moves`);
+  } finally { g.close(); }
 });

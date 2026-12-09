@@ -8338,8 +8338,10 @@ function buildBoardView(onFail, {
   // Transient "next item" style from the dock options: per creation tool, in memory only, gone with the view.
   const pendingStyle = {};
   // S1-a: the Shape tool's last pick is kept per device, so the next shape drawn is the kind picked last time.
-  const lastShape = () => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } };
-  const rememberShape = (shape) => { if (!isShape(shape)) return; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
+  // Read once: placeKind runs on every pointer move while the tool is armed, and storage is a synchronous read.
+  let shapePick = (() => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } })();
+  const lastShape = () => shapePick;
+  const rememberShape = (shape) => { if (!isShape(shape)) return; shapePick = shape; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
   if (lastShape()) pendingStyle.shape = { shape: lastShape() };
   const pendingFor = (tool) => (ctl.getTool?.() === tool ? pendingStyle[tool] || null : null);
   // S1-a: what the armed create tool will place, and its size in board units (the ghost and the click use both).

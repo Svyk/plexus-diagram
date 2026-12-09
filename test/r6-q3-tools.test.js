@@ -380,3 +380,54 @@ test("Q3: a mind map's menu leaves out Fit height and Reset size; a card's keeps
   assert.ok(map.includes("mind-show") && map.includes("mind-rotate"), "the map's own items stay");
   assert.ok(card.includes("fit-height") && card.includes("reset-size"), "still on a card");
 });
+
+// Live: drag-panning across a 500-node map moved the whole map; its frame is invisible, so the empty space between
+// the branches looks like canvas and should act like it. The map still moves from its root.
+test("Q3: a drag that starts on empty space inside a mind map's frame pans; it does not move the map", async () => {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const realNow = globalThis.performance.now;
+  resetSharedBgBudget();
+  const board = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [{ ":block/uid": "mindQ3h01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [
+      { ":block/uid": "kidQ3h001", ":block/string": "One", ":block/order": 0, ":block/open": true, ":block/children": [] },
+      { ":block/uid": "kidQ3h002", ":block/string": "Two", ":block/order": 1, ":block/open": true, ":block/children": [] },
+    ] }],
+  });
+  const moved = [];
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {},
+    moveMindNode: () => Promise.resolve(true),
+    commitMove: (...a) => { moved.push(a); return Promise.resolve(null); },
+  };
+  for (const name of ["commitRects", "deleteItems", "setString", "undo", "redo"]) session[name] = () => Promise.resolve(null);
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host: editingHost(), session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  try {
+    for (let i = 0; i < 10; i += 1) { stub.flushFrames(); stub.flushIdle(); await new Promise((r) => setTimeout(r, 5)); }
+    const holder = view.root.querySelector(".pxd-item--mind .pxd-mind");
+    assert.ok(holder, "the map is drawn");
+    const drag = (el, from, to) => {
+      stub.dispatch(el, "pointerdown", { button: 0, clientX: from.x, clientY: from.y, pointerId: 1, isPrimary: true });
+      for (let i = 1; i <= 6; i += 1) {
+        stub.dispatch(stub.document, "pointermove", { clientX: from.x + ((to.x - from.x) * i) / 6, clientY: from.y + ((to.y - from.y) * i) / 6, pointerId: 1, buttons: 1 });
+        stub.flushFrames();
+      }
+      stub.dispatch(stub.document, "pointerup", { clientX: to.x, clientY: to.y, pointerId: 1 });
+      stub.flushFrames();
+    };
+    drag(holder, { x: 40, y: 200 }, { x: 140, y: 260 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(moved.length === 0, `the map stayed (moves: ${JSON.stringify(moved)})`);
+    // The root still carries the map.
+    const root = view.root.querySelector('[data-mind-node="mindQ3h01"]');
+    drag(root, { x: 30, y: 40 }, { x: 130, y: 100 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(moved.length === 1 && moved[0][0].includes("mindQ3h01"), `a drag from the root moves the map (moves: ${JSON.stringify(moved)})`);
+  } finally {
+    view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
+  }
+});

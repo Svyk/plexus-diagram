@@ -12143,6 +12143,9 @@ function buildBoardView(onFail, {
     const border = t.closest(".pxd-section__edge");
     if (border) return { kind: "section-border", uid: border.closest(".pxd-section")?.dataset?.uid || border.closest(".pxd-section")?.getAttribute?.("data-uid") };
     const item = t.closest(".pxd-item");
+    // Q3: a mind map's frame is not drawn, so the space between its branches is canvas (a drag there pans, as on a
+    // 500-node map that fills the view). Its nodes and count bubbles carry the map.
+    if (item?.classList?.contains("pxd-item--mind") && !t.closest("[data-mind-node], [data-mind-open], .pxd-item__header")) return { kind: "empty" };
     if (item) {
       const hit = { kind: "item", uid: item.dataset?.uid || item.getAttribute?.("data-uid"), part: t.closest(".pxd-item__header") ? "header" : "body" };
       const regionMark = t.closest("[data-pxd-region]");

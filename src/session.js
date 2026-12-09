@@ -2413,6 +2413,37 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     })).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
   }
 
+  // R6 M1-d: one undo entry for an insert that may pass Roam's native chunk (an upload pick). Small
+  // inserts stay native. wrap(t) records the plexus of each block a fit rewrites before its first write; undo deletes
+  // the new blocks, puts those props back, then deletes the pages the insert created once they are empty.
+  function insertUndo() {
+    const made = [];
+    const pages = [];
+    const before = new Map();
+    const custom = {
+      when: "over-native-limit",
+      forward: [],
+      async undo() {
+        const ops = [...made].reverse().map((id) => ({ op: "delete", uid: id }));
+        for (const [id, plexus] of before) if (!made.includes(id)) ops.push({ op: "props", uid: id, plexus });
+        await execute(ops);
+        for (const pageUid of pages) {
+          try { await host.deletePage?.(pageUid); } catch { /* a page someone wrote on stays */ }
+        }
+      },
+      async redo() { await execute(custom.forward); },
+    };
+    const wrap = (t) => {
+      const create = t.create.bind(t);
+      const props = t.props.bind(t);
+      const page = typeof t.page === "function" ? t.page.bind(t) : null;
+      t.create = (spec) => { const id = create(spec); made.push(id); return id; };
+      t.props = (id, plexus) => { if (!before.has(id) && rawNode(id)) before.set(id, clone(rawPlexus(id))); props(id, plexus); };
+      if (page) t.page = (spec) => { const id = page(spec); if (id) pages.push(id); return id; };
+    };
+    return { custom, wrap };
+  }
+
   // Custom undo for a drag or resize that may pass the native chunk size (see commit()). wrap(t) records the pre-write
   // state of every block the transaction moves or rewrites; track.undo takes the hooks' inverse ops.
   function dragUndo() {
@@ -4159,6 +4190,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       rects = worldRects(board);
       publish();
       return true;
+    },
+
+    // R6 M1-d: one pick of uploaded files, in one undo step. A row is either a PDF page card ({ pdf: true, title, x, y,
+    // pageUid?, newPage?, url? }, as addPdfPageCards) or a plain card ({ string, x, y, w?, h? }).
+    addUploadCards(list) {
+      const rows = capBulk(list ?? [], emit).filter((row) => row && (row.pdf ? typeof row.title === "string" && row.title : typeof row.string === "string" && row.string));
+      if (!rows.length) return Promise.resolve([]);
+      const undo = insertUndo();
+      return txn((t) => {
+        undo.wrap(t);
+        const ids = [];
+        for (const row of rows) {
+          if (!row.pdf) {
+            ids.push(cardAt(t, row.string, row.x, row.y, row.w || row.h ? { w: row.w, h: row.h } : null));
+            continue;
+          }
+          let pageUid = row.pageUid || null;
+          if (row.newPage) pageUid = t.page({ uid: pageUid || undefined, title: row.title });
+          if (row.url && pageUid) {
+            const string = `{{[[pdf]]: ${row.url}}}`;
+            const pdfUid = t.create({ parent: pageUid, order: 0, string });
+            pendingPdfPages.set(row.title, { pageUid, title: row.title, pdfUid, string });
+          }
+          ids.push(cardAt(t, pageCardString(row.title), row.x, row.y, DEFAULT_SIZES.pdf));
+        }
+        applyFit(t, ids);
+        return ids;
+      }, undo.custom);
     },
 
     // PDF cards that link the PDF's page. Each row: { title, x, y, pageUid?, newPage?: true, url? }.

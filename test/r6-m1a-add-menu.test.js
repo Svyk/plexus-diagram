@@ -28,7 +28,7 @@ test("M1-a: the Add part is grouped in Heptabase's order with Roam's words, each
   }
   groups.push(group);
   assert.deepEqual(groups.slice(0, 4), [
-    ["new-card", "new-task"],
+    ["new-card", "new-task", "upload-files"],
     ["add-journal", "add-page"],
     ["new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing"],
     ["new-board", "new-shortcut", "template"],

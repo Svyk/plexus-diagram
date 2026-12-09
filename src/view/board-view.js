@@ -18,6 +18,7 @@ import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
+import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, fileKind, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { unnamedBoardPlaceholder } from "../model/crumbs.js";
 import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
@@ -6672,6 +6673,120 @@ function buildBoardView(onFail, {
     });
     pagePicker = picker;
   };
+  // R6 M1-d: Upload files… One pick, many files, each through the drop's mapping (images, PDFs to their own page)
+  // plus video, audio, text and other files. A placeholder per file shows its state while it uploads; nothing is
+  // written until every file is done, then all cards land in one undo step, in a row, selected. A file that fails
+  // leaves no card and the pick gives one toast.
+  const uploadFiles = async (picked, { at = null, toolbar = false } = {}) => {
+    const files = Array.from(picked || []).filter(Boolean).slice(0, UPLOAD_MAX_FILES);
+    if (!files.length || disposed) return;
+    if (typeof host?.uploadFile !== "function") { toast("Upload is not available here"); return; }
+    measure();
+    const cw = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
+    const ch = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    const pdfSize = { w: DEFAULT_SIZES.pdf?.w || cw, h: DEFAULT_SIZES.pdf?.h || 420 };
+    const sizeOf = (kind) => (kind === "pdf" ? pdfSize : { w: cw, h: ch });
+    const kinds = files.map(fileKind);
+    const center = screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
+    const start = (toolbar || !at ? rightOfContent([...rects().values()]) : null) || at || center;
+    const ghosts = rowLayout(kinds.map(sizeOf), start).map((slot, i) => {
+      const g = el("div", "pxd-upload-ghost", world);
+      g.style.left = `${slot.x}px`;
+      g.style.top = `${slot.y}px`;
+      g.style.width = `${slot.w}px`;
+      g.style.height = `${slot.h}px`;
+      el("div", "pxd-upload-ghost__name", g).textContent = String(files[i]?.name || "File");
+      const state = el("div", "pxd-upload-ghost__state", g);
+      state.textContent = "Waiting…";
+      return { g, state };
+    });
+    const mark = (i, text, cls) => {
+      const gh = ghosts[i];
+      if (!gh) return;
+      gh.state.textContent = text;
+      if (cls) gh.g.classList.add(cls);
+    };
+    const clear = () => { for (const gh of ghosts) gh.g.remove(); };
+    const results = new Array(files.length).fill(null);
+    const failed = [];
+    const titles = new Set();
+    const bitmapFn = resolveCreateBitmap();
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const kind = kinds[i];
+      const name = String(file?.name || "file");
+      mark(i, kind === "text" ? "Reading…" : "Uploading…", "pxd-upload-ghost--busy");
+      try {
+        if (kind === "text") {
+          const text = typeof file.text === "function" ? await file.text() : "";
+          results[i] = { string: uploadString("text", { text, name }), ...sizeOf(kind) };
+        } else if (kind === "pdf") {
+          let sha = "";
+          try { sha = await sha256Hex(new Uint8Array(await file.arrayBuffer())); } catch { sha = ""; }
+          const found = sha ? host?.findPdfPage?.({ sha }) : null;
+          let known = "";
+          try { known = found?.uid && !found.pdfUid ? host?.pdfPageUrl?.(found.uid) || "" : ""; } catch { known = ""; }
+          if (found?.title && found.pdfUid) results[i] = { pdf: true, title: found.title, ...pdfSize };
+          else if (found?.title && known) results[i] = { pdf: true, title: found.title, pageUid: found.uid, url: known, ...pdfSize };
+          else {
+            const url = String(await host.uploadFile(file) || "");
+            if (!url) throw new Error("upload-failed");
+            if (found?.title) results[i] = { pdf: true, title: found.title, pageUid: found.uid, url, ...pdfSize };
+            else {
+              const title = uniquePageTitle(pdfPageBaseTitle({ fileName: name }), (t) => titles.has(t) || host?.pageExists?.(t) === true);
+              titles.add(title);
+              results[i] = { pdf: true, title, newPage: true, pageUid: host?.generateUid?.() || undefined, url, ...pdfSize };
+            }
+          }
+        } else {
+          const dimPromise = kind === "image" ? readBitmapSize(file, bitmapFn) : null;
+          const url = String(await host.uploadFile(file) || "");
+          if (!url) throw new Error("upload-failed");
+          const dim = dimPromise ? await dimPromise.catch(() => null) : null;
+          const fit = dim ? imageCardSize(dim.w, dim.h, cw) : null;
+          results[i] = { string: uploadString(kind, { url, name }), ...(fit || sizeOf(kind)) };
+        }
+        mark(i, "Done", "pxd-upload-ghost--done");
+      } catch (err) {
+        if (err?.message === "upload-unavailable") { clear(); if (!disposed) toast("Upload is not available here"); return; }
+        failed.push(name);
+        mark(i, "Failed", "pxd-upload-ghost--failed");
+      }
+      if (disposed) { clear(); return; }
+    }
+    const ok = results.filter(Boolean);
+    const spots = rowLayout(ok.map((r) => ({ w: r.w, h: r.h })), start);
+    const rows = ok.map((r, i) => ({ ...r, x: spots[i].x, y: spots[i].y }));
+    clear();
+    if (failed.length) {
+      toast(ok.length ? `Couldn't upload ${failed.length === 1 ? failed[0] : `${failed.length} files`}` : (files.length === 1 ? `Couldn't upload ${failed[0]}` : "Couldn't upload the files"));
+    }
+    if (!rows.length) return;
+    const made = await Promise.resolve(session.addUploadCards?.(rows)).catch(() => null);
+    if (disposed || !Array.isArray(made) || !made.length) return;
+    ctl.select(made);
+    if (toolbar) fitTo(boundsOf(rows), { maxZoom: Math.max(vp.zoom, 0.25) });
+  };
+  const pickUploadFiles = (opts) => {
+    if (disposed) return;
+    const input = doc.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.setAttribute("multiple", "");
+    input.accept = UPLOAD_ACCEPT;
+    input.setAttribute("accept", UPLOAD_ACCEPT);
+    input.className = "pxd-upload-input";
+    input.style.display = "none";
+    const done = () => { input.remove(); };
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files || []);
+      done();
+      if (files.length) void uploadFiles(files, opts);
+    }, { once: true });
+    input.addEventListener("cancel", done, { once: true });
+    doc.body.append(input);
+    try { input.click(); } catch { done(); }
+  };
   // R6 M1-c: a whiteboard shortcut is a card holding {{[[embed]]: ((board))}}. The picker opens at the point that
   // asked for it; the board being placed on is listed but refused (a shortcut to itself shows nothing new).
   const addShortcut = (at = null) => {
@@ -6965,8 +7080,8 @@ function buildBoardView(onFail, {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
-      case "canvas": return { canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "canvas": return { canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
+      case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -7560,6 +7675,7 @@ function buildBoardView(onFail, {
       case "add-yesterday": { const d = new Date(); addDaily([new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)], world); break; }
       case "add-page": addPage(world); break;
       case "new-shortcut": addShortcut(world); break;
+      case "upload-files": pickUploadFiles(mc.kind === "canvas" && menuCtx ? { at: world } : { toolbar: true }); break;
       case "add-week": addDaily(weekDates(), world); break;
       case "background": chrome.popover.open(); break;
       case "bar-table": setTable(!tableMode); break;

@@ -313,6 +313,7 @@ export function buildMenu(kind, ctx = {}) {
         make("new-card", "Card", { hint: "N", icon: "document", keywords: "note new" }),
         ...(c.taskTool === false ? [] : [make("new-task", "Task", { hint: "K", icon: "tick-circle", keywords: "todo new" })]),
         ...(chat ? [make("new-chat", "Chat", { icon: "ask-ai", disabled: chatOff, note: chatOff ? (chat.reason || "Needs the Live AI Assistant extension") : undefined, keywords: "ask ai question" })] : []),
+        make("upload-files", "Upload files…", { icon: "upload", keywords: "image pdf picture file video audio", disabled: c.canUpload === false, note: c.canUpload === false ? "Upload is not available here" : undefined }),
         sep(),
         make("add-journal", "Journal", {
           icon: "calendar",
@@ -674,6 +675,7 @@ export function buildMenu(kind, ctx = {}) {
         make("add-page", "Add page…"),
         make("add-today", "Add today's journal"),
         make("add-week", "Add this week's journals"),
+        make("upload-files", "Upload files…", { disabled: c.canUpload === false }),
         sep(),
         make("background", "Background…"),
         ...propChipItems(c.chips),

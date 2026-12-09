@@ -6836,6 +6836,8 @@ function buildBoardView(onFail, {
     ctl.select(made);
     if (toolbar) fitTo(boundsOf(rows), { maxZoom: Math.max(vp.zoom, 0.25) });
   };
+  let dropUploadInput = null;
+  const UPLOAD_FOCUS_GRACE_MS = 1000;
   const pickUploadFiles = (opts) => {
     if (disposed) return;
     const input = doc.createElement("input");
@@ -6846,13 +6848,30 @@ function buildBoardView(onFail, {
     input.setAttribute("accept", UPLOAD_ACCEPT);
     input.className = "pxd-upload-input";
     input.style.display = "none";
-    const done = () => { input.remove(); };
+    // R3-11: the input goes on change or cancel, when the view is disposed, when a new pick starts, and, for a browser
+    // with no `cancel` event (Safari before 16.4), a moment after the window gets focus back from the closed dialog
+    // (a change that comes in that moment still runs).
+    let cancelLate = null;
+    const onFocus = () => {
+      cancelLate?.();
+      cancelLate = timers.later(() => { cancelLate = null; done(); }, UPLOAD_FOCUS_GRACE_MS, "upload-input");
+    };
+    const done = () => {
+      cancelLate?.();
+      cancelLate = null;
+      win?.removeEventListener?.("focus", onFocus);
+      input.remove();
+      if (dropUploadInput === done) dropUploadInput = null;
+    };
+    dropUploadInput?.();
+    dropUploadInput = done;
     input.addEventListener("change", () => {
       const files = Array.from(input.files || []);
       done();
       if (files.length) void uploadFiles(files, opts);
     }, { once: true });
     input.addEventListener("cancel", done, { once: true });
+    win?.addEventListener?.("focus", onFocus);
     doc.body.append(input);
     try { input.click(); } catch { done(); }
   };
@@ -15823,6 +15842,7 @@ function buildBoardView(onFail, {
       guardSelection(false);
       closePdfPagesDialog();
       closeCalendarDialog();
+      dropUploadInput?.();
       if (getFigureImages() === figureImages) setFigureImages(null);
       const step = (fn) => {
         try { fn(); } catch (error) { console.warn("[plexus-diagram] dispose step failed", error); }

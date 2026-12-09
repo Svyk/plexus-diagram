@@ -7023,6 +7023,20 @@ function buildBoardView(onFail, {
     }
     if (typeof uid === "string" && uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
   };
+  // A new sub-whiteboard stays on this board, selected, with its name in edit (Heptabase does the same).
+  // The shell mounts a frame or two after the create resolves; at map zoom it stays selected only.
+  const renameNewBoard = (uid) => {
+    if (!uid || disposed) return;
+    ctl.select([uid]);
+    if (tier !== "detail") return;
+    const run = (left) => {
+      if (disposed || selection.items.length !== 1 || selection.items[0] !== uid) return;
+      itemsR.ensureShell?.(uid);
+      if (itemsR.renameBoard?.(uid)) return;
+      if (left > 0) timers.frame(() => run(left - 1));
+    };
+    run(30);
+  };
   let openHalo = () => {};
   let closeHalo = () => {};
   let contextLineFor = async () => "";
@@ -7413,7 +7427,7 @@ function buildBoardView(onFail, {
       }
       case "new-board": {
         const d = DEFAULT_BOARD_CARD;
-        Promise.resolve(session.createBoard?.({ rect: { x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h } })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
+        Promise.resolve(session.createBoard?.({ rect: { x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h } })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); }).catch(() => {});
         break;
       }
       case "new-drawing": {
@@ -11347,7 +11361,7 @@ function buildBoardView(onFail, {
       return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky") freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
     },
     createSection: (p) => session.createSection?.({ rect: p.rect, ...(pendingFor("section")?.color ? { color: pendingFor("section").color } : {}) }),
-    createBoard: (p) => session.createBoard?.({ rect: p.rect }),
+    createBoard: (p) => Promise.resolve(session.createBoard?.({ rect: p.rect })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); return uid; }),
     moveIntoBoard: async (uids, boardUid, dx = 0, dy = 0) => {
       const fly = startFlyInto(uids, boardUid);
       const res = await session.moveIntoBoard?.(uids, boardUid);

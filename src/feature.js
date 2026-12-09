@@ -444,6 +444,9 @@ export async function installPlexusDiagram({
   let surfaceRestoreHosted = null;
   // A leave for a Roam page closed the surface: a landing on its entry in this window does not reopen it.
   let surfaceQuietUntil = 0;
+  // The hash the main window was last drawn for. A popstate onto another hash lands across a route: the DOM still shows
+  // the page being left, so its mounts are not candidates for the surface (they go when Roam draws the landing page).
+  let drawnHash = null;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
@@ -4470,6 +4473,7 @@ export async function installPlexusDiagram({
 
   function reconcile() {
     if (stopped) return;
+    drawnHash = hashNow();
     syncSlowLog();
     if (active()) atlasShell?.reconcile();
     else atlasShell?.removeEntries();
@@ -5493,7 +5497,8 @@ export async function installPlexusDiagram({
   // `step`: a Back or Forward landed on a surface entry, which already holds the trail (no new entry). Returns true
   // when the surface shows `uid`.
   // `focus`: a card (or arrow) to centre and select once the board is live, as enterNested does off the surface.
-  function openSurface(uid, { uids = null, step = false, focus = null } = {}) {
+  // `outgoing`: a landing across a route; every mount on screen is the page being left, so none is flipped.
+  function openSurface(uid, { uids = null, step = false, focus = null, outgoing = false } = {}) {
     if (stopped || !surfaceOn() || !surfaceOpenable(uid)) return false;
     const trail = uids?.length ? crumbsFromUids(uids) : trailFor(uid, seedCrumbs(uid));
     if (!trail.length || trail[trail.length - 1].uid !== uid) return false;
@@ -5517,7 +5522,7 @@ export async function installPlexusDiagram({
     const hash = hashNow();
     // The board (or the root of its trail) inline on the page underneath: that mount goes full screen in place.
     let flip = null;
-    for (const r of mounts.values()) {
+    for (const r of outgoing ? [] : mounts.values()) {
       if (r.surface || r.fullscreen || isSecondaryMount(r) || !r.view || r.view.sketchStandIn === true || pageLeft(r)) continue;
       if (r.uid === uid || currentUid(r) === uid || r.uid === trail[0].uid) { flip = r; break; }
     }
@@ -5614,6 +5619,8 @@ export async function installPlexusDiagram({
   }
   // Every popstate, before the Atlas's and the board history's. True when it was the surface's alone.
   function surfacePopstate(event) {
+    const across = drawnHash != null && hashNow() !== drawnHash;
+    drawnHash = hashNow();
     const hit = surfaceRoute.popstate(event);
     if (hit.kind === "closed") return true;
     if (hit.kind === "surface") {
@@ -5621,7 +5628,8 @@ export async function installPlexusDiagram({
       const uid = hit.uids[hit.uids.length - 1];
       // Back across a route: Roam has not drawn the page yet. A board that lives on that page mounts there in a moment;
       // the restore waits for that mount and flips it, as after a reload, instead of mounting a second copy over it.
-      if (!surface && surfaceOn() && surfaceOpenable(uid) && boardOnPageUnder(hit.uids) && !inlineMountOf(hit.uids)) {
+      // A copy inline on the page being left does not count: it leaves with that page.
+      if (!surface && surfaceOn() && surfaceOpenable(uid) && boardOnPageUnder(hit.uids) && (across || !inlineMountOf(hit.uids))) {
         surfaceRestore = hit.uids.slice();
         surfaceRestoreStep = true;
         surfaceRestoreHosted = true;
@@ -5629,7 +5637,7 @@ export async function installPlexusDiagram({
         lifecycle.timeout(() => surfaceRestoreTick(), 120);
         return true;
       }
-      if (openSurface(uid, { uids: hit.uids, step: true })) return true;
+      if (openSurface(uid, { uids: hit.uids, step: true, outgoing: across })) return true;
       // The board is gone (or the surface is off): never reopened; the page underneath shows.
       if (surface) closeSurface({ history: false });
       return true;

@@ -3369,6 +3369,47 @@ test("Q1 (live): Back across a Roam route onto a board that lives on the page fl
   });
 });
 
+test("Q1 (live): Back across a route from the page that holds the board inline reopens it on a holder, not by flipping the outgoing copy", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    t.env.ancestors = { boardBBB1: { ":block/uid": "boardBBB1", ":block/string": "{{[[diagram]]:Other}}", ":block/page": { ":block/uid": "pageOTHER1", ":node/title": "Other" }, ":block/parents": [{ ":block/uid": "pageOTHER1", ":node/title": "Other" }] } };
+    const article = await surfInstall(t);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "B on a holder of its own over Home");
+    const href = globalThis.location.href;
+    // Cmd-click on the page crumb: Roam routes to B's own page, which draws B inline.
+    h.entries.splice(h.index + 1);
+    h.entries.push({ state: null });
+    h.index += 1;
+    t.setHash("#/app/Svy/page/pageOTHER1");
+    await settle();
+    t.tick();
+    await settle();
+    assert.equal(surfaceBox(t), null, "closed by the route change");
+    for (const n of [...article.children]) n.remove();
+    addNative(t.doc, "boardBBB1", { parent: article });
+    t.tick();
+    await settle(); await settle();
+    poolAll(t);
+    // Back: the hash is Home's before popstate fires, while the DOM still shows Other with B inline.
+    globalThis.location = { hash: SURF.hash, href };
+    h.back();
+    await settle(); await settle();
+    // Roam then draws Home: Other's article content (and its inline B) leaves.
+    for (const n of [...article.children]) if (!n.cls?.has?.("pxd-surface") && !String(n.className || "").includes("pxd-surface")) n.remove();
+    t.tick();
+    await settle(); await settle();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    t.tick();
+    await settle(); await settle();
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), "boardBBB1", "B is on the surface again after Roam drew Home");
+    assert.ok(surfaceBox(t), "on a holder of its own");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
 test("Q1-R 1: with the surface up, the map opening a board inline on the page beneath flips that mount, no second copy", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

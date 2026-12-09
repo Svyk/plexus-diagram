@@ -8809,10 +8809,38 @@ export function createItemRenderer({
     mindEdit = null;
     try { flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" }, { now: writeNow }); } catch { /* host gone */ }
     cur.holder.removeEventListener?.("input", cur.onInput, true);
+    cur.guardOff?.();
     try { host?.endPlexusFocus?.({ within: cur.holder }); } catch { /* host */ }
     if (cur.root) unmountRootNodes([cur.root]);
     try { host?.unmount?.(cur.holder); } catch { /* not mounted */ }
     mindOf(cur.card)?.setEditing(cur.node, false);
+  };
+  // Q3: the card editor's focus-loss rule for a mind node. When focus leaves the node for a real target, or after a
+  // press outside it (a crumb, the map, a panel), the edit ends as if Esc was pressed, so the node does not keep its
+  // edit look with Roam's focus gone. Focus dropped to <body> with no outside press is Roam re-rendering the block
+  // (the hydrate swap) and leaves the edit alone.
+  const guardMindEdit = (cur) => {
+    let lastDown = 0;
+    let leave = null;
+    const onDown = (event) => { if (!cur.holder.contains?.(event.target)) lastDown = now(); };
+    const onOut = (event) => {
+      if (event.relatedTarget && cur.holder.contains?.(event.relatedTarget)) return;
+      leave?.();
+      leave = later(() => {
+        leave = null;
+        if (mindEdit !== cur || disposed) return;
+        if (cur.holder.contains?.(doc.activeElement)) return;
+        if (!focusLost(doc.activeElement) || lastDown > now() - 300) void exitMindEdit();
+      }, 160);
+    };
+    doc.addEventListener?.("pointerdown", onDown, true);
+    cur.holder.addEventListener?.("focusout", onOut);
+    cur.guardOff = () => {
+      leave?.();
+      leave = null;
+      doc.removeEventListener?.("pointerdown", onDown, true);
+      cur.holder.removeEventListener?.("focusout", onOut);
+    };
   };
   const exitMindEdit = async () => {
     const cur = mindEdit;
@@ -8882,6 +8910,7 @@ export function createItemRenderer({
     if (disposed || mindEdit !== cur) return false;
     // No editor came up: end the edit, so the node does not stay in edit with nothing to type in.
     if (!input) { dropMindEdit(); return false; }
+    guardMindEdit(cur);
     const end = String(input.value || "").length;
     if (text) {
       let done = false;

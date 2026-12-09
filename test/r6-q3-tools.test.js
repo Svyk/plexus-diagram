@@ -146,3 +146,81 @@ test("Q3: a node's box is wide enough for its title at its weight, inside its bo
     }
   }
 });
+
+// Live: a node dragged into the gap between two siblings (between their boxes, not within a few px of one) showed no
+// drop mark and landed nowhere.
+test("Q3: a drop anywhere in the gap between two siblings lands between them", () => {
+  const tree = { uid: "R", string: "Root", open: true, children: [
+    { uid: "A", string: "Zero", open: true, children: [] },
+    { uid: "B", string: "Alpha", open: true, children: [] },
+    { uid: "C", string: "Beta", open: true, children: [{ uid: "C1", string: "Beta one", open: true, children: [] }] },
+  ] };
+  const L = mindLayout(tree, {});
+  const a = L.nodes.get("A");
+  const b = L.nodes.get("B");
+  const midY = (a.y + a.h + b.y) / 2;
+  assert.ok(b.y - (a.y + a.h) > 12, "there is a real gap between the siblings");
+  const drop = mindDropAt(L, "C1", { x: a.x + a.w / 2, y: midY });
+  assert.ok(drop && drop.parent === "R" && (drop.order === 1), `lands between Zero and Alpha: ${JSON.stringify(drop)}`);
+  // Far from any column, nothing.
+  assert.equal(mindDropAt(L, "C1", { x: a.x + a.w / 2, y: a.y - 200 }), null);
+});
+
+// Live: Escape during a node drag did nothing; the drop on release moved the node anyway.
+test("Q3: Escape during a mind node drag puts it back; the release writes nothing", async () => {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const realNow = globalThis.performance.now;
+  resetSharedBgBudget();
+  const board = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [{ ":block/uid": "mindQ3d01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [
+      { ":block/uid": "kidQ3d001", ":block/string": "One", ":block/order": 0, ":block/open": true, ":block/children": [] },
+      { ":block/uid": "kidQ3d002", ":block/string": "Two", ":block/order": 1, ":block/open": true, ":block/children": [] },
+    ] }],
+  });
+  const moves = [];
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {},
+    moveMindNode: (...a) => { moves.push(a); return Promise.resolve(true); },
+  };
+  for (const name of ["commitMove", "commitRects", "deleteItems", "setString", "undo", "redo"]) session[name] = () => Promise.resolve(null);
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host: editingHost(), session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  try {
+    for (let i = 0; i < 10; i += 1) { stub.flushFrames(); stub.flushIdle(); await new Promise((r) => setTimeout(r, 5)); }
+    const node = view.root.querySelector('[data-mind-node="kidQ3d002"]');
+    const target = view.root.querySelector('[data-mind-node="kidQ3d001"]');
+    assert.ok(node && target, "both nodes are drawn");
+    // The map's holder at the client origin, scale 1: a client point is a layout point minus the frame offset.
+    const item = board.items.get("mindQ3d01");
+    const holder = node.parentElement;
+    const L = item.mindLayout;
+    holder._rect = { left: 0, top: 0, x: 0, y: 0, width: 1000, height: 1000, right: 1000, bottom: 1000 };
+    const one = L.nodes.get("kidQ3d001");
+    const at = { clientX: one.x + one.w / 2 - (item.mindDx || 0), clientY: one.y + one.h / 2 - (item.mindDy || 0) };
+    const drag = () => {
+      stub.dispatch(node, "pointerdown", { button: 0, clientX: at.clientX, clientY: at.clientY + 60, pointerId: 1, isPrimary: true });
+      // The board takes a press on a card as a grab on the first move and replays it; the drag starts there.
+      stub.dispatch(stub.document, "pointermove", { clientX: at.clientX, clientY: at.clientY + 55, pointerId: 1 });
+      stub.dispatch(stub.document, "pointermove", { ...at, pointerId: 1 });
+      stub.flushFrames();
+    };
+    drag();
+    stub.dispatch(stub.document, "pointerup", { ...at, pointerId: 1 });
+    stub.flushFrames();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(moves.length, 1, "a plain drop onto the other node moves it");
+    drag();
+    stub.dispatch(stub.window, "keydown", { key: "Escape" });
+    stub.dispatch(stub.document, "pointerup", { ...at, pointerId: 1 });
+    stub.flushFrames();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(moves.length, 1, "no move after Escape");
+    assert.ok(!view.root.querySelector(".pxd-mind__node--dragging"), "the node's drag look is gone");
+  } finally {
+    view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
+  }
+});

@@ -13824,6 +13824,13 @@ function buildBoardView(onFail, {
     // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
     // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
     if (isComposingKey(event)) return;
+    // Q3: Escape during a mind node drag puts the node back: no move is written.
+    if (event.key === "Escape" && mindDrag) {
+      event.preventDefault();
+      event.stopPropagation();
+      endMindDrag(false);
+      return;
+    }
     // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
     // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
     // runs, so the board behind it does not change.

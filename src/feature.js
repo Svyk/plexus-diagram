@@ -5423,6 +5423,25 @@ export async function installPlexusDiagram({
   });
 
   syncGuard();
+  // R6 F1b S6 (speed flag paintFirst, decision D7): the boards already on the page paint from their snapshots first.
+  // The map shell, the commands, the document scans and the style detection follow once that frame is painted
+  // (3.55.0 set all of them up before the first mount: 85-312 ms from Plexus code to a snapshot on a reload).
+  let paintedFirst = false;
+  if (speedFlags().paintFirst !== false && snapAllowed() && doc && active()) {
+    // A dispose during these waits stops the rest of the start; the last disposer below is not registered yet.
+    lifecycle.add(() => { stopped = true; });
+    await warmSnapshots();
+    if (stopped) return;
+    // The speed log is armed before these opens so their samples are recorded.
+    syncSpeedLog();
+    for (const diagram of doc.querySelectorAll(".rm-diagram")) consider(diagram);
+    paintedFirst = true;
+    // Only the browser's own frames paint; a stubbed or test clock would hold the start until someone flushes it.
+    if (browserFrames()) {
+      await new Promise((resolve) => afterPaint(resolve));
+      if (stopped) return;
+    }
+  }
   atlasShell = createAtlasShell({
     active: () => active(),
     doc,
@@ -5739,7 +5758,13 @@ export async function installPlexusDiagram({
   syncSpeedLog();
   rememberPin(win.location?.hash || doc?.location?.hash || "");
   // Boards already on the page paint from their snapshots when the warm read is quick.
-  if (snapAllowed()) {
+  if (snapAllowed() && !paintedFirst) {
+    await warmSnapshots();
+    if (stopped) return;
+  }
+  reconcile();
+
+  async function warmSnapshots() {
     let cap = null;
     let warmed = false;
     const waitFrom = perfNow();
@@ -5749,9 +5774,10 @@ export async function installPlexusDiagram({
     ]);
     if (cap) clearTimeout(cap);
     openPerf.warm = { waitedMs: Math.round(perfNow() - waitFrom), warmed };
-    if (stopped) return;
   }
-  reconcile();
+  function browserFrames() {
+    try { return /\[native code\]/.test(Function.prototype.toString.call(win.requestAnimationFrame)); } catch { return false; }
+  }
 }
 
 export { enhancedUidGuardCss, findDiagramUidFromEl, isDiagramString, readEnhancedUidCache, writeEnhancedUidCache };

@@ -265,7 +265,9 @@ function installEnv({ idb, flags = null, sidebar = false } = {}) {
     args.mountEl.append(root);
     return { root, viewport: () => ({ x: 0, y: 0, zoom: 1 }), snapshotSource: () => (typeof shot.snapSource === "function" ? shot.snapSource() : null), dispose() { root.remove(); } };
   };
-  const registry = () => ({ addCommand: async () => {}, removeCommand: async () => {} });
+  // R6 S6: whether a snapshot was on screen when each command was registered.
+  const commands = [];
+  const registry = () => ({ addCommand: async (c) => { commands.push({ label: c?.label, snap: Boolean(doc.querySelector(".pxd-snap-root")) }); }, removeCommand: async () => {} });
   const extensionAPI = {
     settings: { get: (id) => (id === "fullscreen-on-zoom" || id === "auto-enhance" ? false : id === "speed-flags" ? flags : null) },
     ui: { commandPalette: registry(), slashCommand: registry(), blockContextMenu: registry() },
@@ -284,7 +286,7 @@ function installEnv({ idb, flags = null, sidebar = false } = {}) {
     native.closestMap[".rm-sidebar-window"] = pane;
   }
   return {
-    doc, host, writes, seen, acquired, reads, lifecycle, win, watchers,
+    doc, host, writes, seen, acquired, reads, lifecycle, win, watchers, commands,
     install: () => installPlexusDiagram({ extensionAPI, lifecycle, version: "x", mountView, host, acquireSession, storage }),
     restore() {
       for (const key of globals) {
@@ -761,6 +763,24 @@ test("R6 S5: without a sliced read the acquire and the live mount are two tasks;
       assert.equal(env.acquired.length, 1, flags);
       assert.equal(env.seen.length, 1, flags);
       assert.deepEqual(afterAcquire, [split ? 0 : 1], `${flags}: the view mounts ${split ? "in a later task" : "in the acquire's task"}`);
+    } finally {
+      await env.lifecycle.dispose().catch(() => {});
+      env.restore();
+    }
+  }
+});
+
+// R6 F1b S6 (paintFirst, D7): on start the snapshot of a board already on the page paints before Plexus registers its
+// commands (and before the map shell, the scans and the style detection); paintFirst off keeps the 3.55.0 order.
+test("R6 S6: the start paints the stored snapshot before it registers the commands; paintFirst off keeps the old order", async () => {
+  for (const [flags, first] of [[null, true], ['{"paintFirst":false}', false]]) {
+    const idb = await seededIdb();
+    const env = installEnv({ idb, flags });
+    try {
+      await env.install();
+      assert.ok(env.commands.length > 0, "commands registered");
+      assert.equal(env.commands[0].snap, first, `${flags}: snapshot on screen at the first command: ${env.commands[0].snap}`);
+      assert.ok(env.doc.querySelector(".pxd-snap-root") || env.seen.length, "the board painted");
     } finally {
       await env.lifecycle.dispose().catch(() => {});
       env.restore();

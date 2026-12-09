@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { resetSharedBgBudget } from "../src/bg-budget.js";
+import { createHost } from "../src/host/roam.js";
+import { acquireSession, resetSessions } from "../src/session.js";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mindDropAt, mindLayout, nodeLines, nodeSize } from "../src/model/mind-tree.js";
 import { boardToSvg } from "../src/model/export.js";
@@ -429,5 +432,31 @@ test("Q3: a drag that starts on empty space inside a mind map's frame pans; it d
     assert.ok(moved.length === 1 && moved[0][0].includes("mindQ3h01"), `a drag from the root moves the map (moves: ${JSON.stringify(moved)})`);
   } finally {
     view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
+  }
+});
+
+test("Q3: Escape puts down an armed Connect or Hand tool and stays on the board (fullscreen and the crumb level stay)", (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  fake.seedBoard({ uid: "boardQ3esc", title: "Q3 esc", children: [{ uid: "cardQ3esc", string: "A", props: { plexus: { x: 40, y: 40, w: 220, h: 120 } } }] });
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  const session = acquireSession("boardQ3esc", { host, settings: null, linkDelay: 0 });
+  const mountEl = stub.document.createElement("div");
+  mountEl._rect = { left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600 };
+  stub.document.body.append(mountEl);
+  const popped = [];
+  const view = mountBoardView({ host, session, mountEl, version: "q3", crumbs: [{ uid: "rootQ3esc", title: "Root" }, { uid: "boardQ3esc", title: "Q3 esc" }], onCrumb: (i) => popped.push(i), autofocus: true });
+  t.after(() => { view.dispose(); session.release(); resetSessions(); restore(); });
+  view.root._rect = { left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600 };
+  stub.flushFrames();
+  const btn = (tool) => view.root.querySelectorAll(".pxd-dock__btn").find((b) => b.dataset.tool === tool);
+  for (const tool of ["connect", "hand"]) {
+    stub.dispatch(btn(tool), "click", {});
+    assert.ok(btn(tool).classList.contains("pxd-dock__btn--on"), `${tool} armed`);
+    view.root.focus();
+    stub.dispatch(view.root, "keydown", { key: "Escape" });
+    assert.ok(btn("select").classList.contains("pxd-dock__btn--on"), `Escape puts ${tool} down`);
+    assert.deepEqual(popped, [], `Escape with ${tool} armed does not leave the board`);
   }
 });

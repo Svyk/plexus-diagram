@@ -1324,7 +1324,8 @@ export function createInteractions({ actions, settings } = {}) {
     if (isEditing()) { call("exitEdit"); return true; }
     if (call("exitFocus")) return true;
     // A one-shot create tool goes first: its ghost is the thing on screen. A locked tool waits behind the selection.
-    if (!state.locked && CREATE_TOOLS.has(state.tool)) { setTool("select", false); return true; }
+    // Q3: Connect and Hand count too; before, Escape with one armed fell through to leaving the board or fullscreen.
+    if (!state.locked && state.tool !== "select") { setTool("select", false); return true; }
     if (clearSelection()) return true;
     if (state.locked) { setTool("select", false); return true; }
     if (call("popBoard")) return true;

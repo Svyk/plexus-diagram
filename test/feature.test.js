@@ -3331,6 +3331,18 @@ test("Q1-R 1: with the surface up, the map opening a board inline on the page be
   });
 });
 
+test("Q1-R 2: an outside-arrow jump from an inline board opens the other board on the surface with the card focused", async () => {
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    await surfInstall(t, { inline: true });
+    t.views[0].args.onOpenBoard("boardBBB1", { focus: "cardFAR01" });
+    await settle(); await settle();
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), "boardBBB1", "on the surface");
+    const shown = t.views[t.views.length - 1];
+    assert.ok(shown.focused.includes("cardFAR01"), "the far card is centred and selected");
+  });
+});
+
 test("R6 F1b S2: leaving full screen on the surface closes it", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

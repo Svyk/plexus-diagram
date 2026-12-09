@@ -2330,7 +2330,7 @@ export async function installPlexusDiagram({
         }
         // Levels section 10: a primary inline board opens the child on its own zoomed route, full screen.
         // R6 F1b S2: on the surface instead when it is on: this mount flips onto it and dives (one live mount).
-        if (inlinePrimary(owner.rec) && openSurface(child, { uids: uidsOf(trail) })) return;
+        if (inlinePrimary(owner.rec) && openSurface(child, { uids: uidsOf(trail), focus: opts?.focus || null })) return;
         if (inlinePrimary(owner.rec)) {
           if (!readEnhanced(host.api, child) && autoKind(child) !== "virtual") openDiagram(child);
           else enterOnZoomed(trail[0]?.uid || owner.rec.uid, trail, opts?.focus || null);
@@ -2630,6 +2630,9 @@ export async function installPlexusDiagram({
   let nestOpen = 0;
   function enterNested(rec, trail, edgeUid) {
     visit(rec, trail);
+    focusWhenLive(rec, edgeUid);
+  }
+  function focusWhenLive(rec, edgeUid) {
     // The board's data may still be loading right after a mount (snapshot stand-in, deferred prime): retry.
     const focus = (left) => {
       if (stopped || mounts.get(rec.native) !== rec) return;
@@ -5473,7 +5476,8 @@ export async function installPlexusDiagram({
   }
   // `step`: a Back or Forward landed on a surface entry, which already holds the trail (no new entry). Returns true
   // when the surface shows `uid`.
-  function openSurface(uid, { uids = null, step = false } = {}) {
+  // `focus`: a card (or arrow) to centre and select once the board is live, as enterNested does off the surface.
+  function openSurface(uid, { uids = null, step = false, focus = null } = {}) {
     if (stopped || !surfaceOn() || !surfaceOpenable(uid)) return false;
     const trail = uids?.length ? crumbsFromUids(uids) : trailFor(uid, seedCrumbs(uid));
     if (!trail.length || trail[trail.length - 1].uid !== uid) return false;
@@ -5486,6 +5490,7 @@ export async function installPlexusDiagram({
       if (!own || own === surface.rec) {
         const rec = surface.rec;
         if (!sameTrail(rec.crumbs, trail)) visit(rec, trail, { fromHistory: step });
+        if (focus) focusWhenLive(rec, focus);
         return true;
       }
       closeSurface({ history: false });
@@ -5512,6 +5517,7 @@ export async function installPlexusDiagram({
       // A switch from the board that was up is a jump on the surface: one more entry, as a visit there makes.
       if (!step) { if (switched) surfaceRoute.push(uidsOf(trail)); else surfaceRoute.open(uidsOf(trail)); }
       if (!sameTrail(flip.crumbs, trail)) visit(flip, trail, { fromHistory: true });
+      if (focus) focusWhenLive(flip, focus);
       try { atlasShell?.boardPainted(uid); } catch { /* shell */ }
       return true;
     }
@@ -5540,6 +5546,7 @@ export async function installPlexusDiagram({
       surfaceRoute.open(uidsOf(trail));
     }
     if (currentUid(rec) !== uid) visit(rec, trail, { fromHistory: true });
+    if (focus) focusWhenLive(rec, focus);
     return true;
   }
   // Closes the surface. `history`: back past its entries (Back to the page, the exit button, Esc). false: Roam routed

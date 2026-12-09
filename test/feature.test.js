@@ -3166,6 +3166,29 @@ test("R6 F1b S2 (live gate): a board full screen on its route stays full screen 
   });
 });
 
+test("Q1-R 10: an unload with a board on the surface removes its holder, wakes the parked board and keeps the stored trail", async () => {
+  await withEnv({ ...SURF, hash: "#/app/Svy/page/boardAAA1", settings: { "fullscreen-on-zoom": true } }, async (t) => {
+    n4History(t);
+    const m = new Map();
+    t.env.win.sessionStorage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+    await surfInstall(t, { inline: true });
+    const under = t.views[0];
+    under.woken = 0;
+    under.suspend = () => {};
+    under.resume = () => { under.woken += 1; };
+    under.root = t.doc.createElement("div");
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "on the surface");
+    await t.lifecycle.dispose();
+    assert.equal(surfaceBox(t), null, "the holder left the article");
+    assert.equal(t.doc.querySelector(".pxd-surface-anchor"), null, "and its anchor");
+    assert.equal(under.woken, 1, "the parked board was woken");
+    assert.deepEqual(JSON.parse(m.get("plexus-diagram:surface")).uids, ["boardBBB1"], "an extension reload reopens it");
+  });
+});
+
 test("R6 F1b S2: the board inline on the page flips to full screen in place and goes back intact (one live mount)", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

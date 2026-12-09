@@ -947,6 +947,16 @@ export async function installPlexusDiagram({
 
   // Runs last on dispose (disposers unwind in reverse): tear every mount down, restore native Roam.
   lifecycle.add(() => {
+    // Q1-R 10: the surface's holder and anchor leave the article and parked boards wake; not closeSurface(), which would
+    // forget the stored trail that an extension reload reopens.
+    const s = surface;
+    surface = null;
+    if (s) {
+      if (s.rec) s.rec.surface = null;
+      for (const r of s.under || []) wakeUnder(r);
+      try { s.anchor?.remove(); } catch { /* gone */ }
+      try { s.box?.remove(); } catch { /* gone */ }
+    }
     for (const native of [...convertButtons.keys()]) dropConvert(native);
     for (const rec of [...mounts.values()]) unmount(rec);
     dropCoverHold(true);

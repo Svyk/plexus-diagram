@@ -65,7 +65,21 @@
   color: var(--pxd-text);
   font: inherit;
   font-size: 12px;
-  color-scheme: light dark;
+  color-scheme: light;
+}
+
+/* R3-3: the native date picker and spinners follow Roam's theme, never the OS one (same dark markers as ask-ai.css). */
+.bp3-dark .pxd-root .pxd-cal__date,
+.bp3-dark .pxd-root .pxd-cal__columns,
+body.bt-theme-dark .pxd-root .pxd-cal__date,
+body.bt-theme-dark .pxd-root .pxd-cal__columns,
+.rm-dark-theme .pxd-root .pxd-cal__date,
+.rm-dark-theme .pxd-root .pxd-cal__columns,
+body.roam-body.dark .pxd-root .pxd-cal__date,
+body.roam-body.dark .pxd-root .pxd-cal__columns,
+.pxd-root.pxd-root--dark .pxd-cal__date,
+.pxd-root.pxd-root--dark .pxd-cal__columns {
+  color-scheme: dark;
 }
 
 .pxd-root .pxd-cal__columns {

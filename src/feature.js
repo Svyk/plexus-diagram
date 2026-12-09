@@ -409,6 +409,7 @@ export async function installPlexusDiagram({
   let surface = null;
   // A restore waits for Roam's article (a reload); null once tried.
   let surfaceRestore = null;
+  let surfaceRestoreUntil = 0;
   // A leave for a Roam page closed the surface: a landing on its entry in this window does not reopen it.
   let surfaceQuietUntil = 0;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
@@ -5483,7 +5484,13 @@ export async function installPlexusDiagram({
       if (surface) closeSurface({ history: false });
       return true;
     }
-    if (hit.kind === "atlas" || !surface) return false;
+    if (!surface) return false;
+    // Back onto a map level: the board closes to the map (kept, so Forward or its tile brings it back at once), as Back
+    // from a board on its route does. Left open, the map would treat it as the board on screen and close onto it.
+    if (hit.kind === "atlas") {
+      closeSurface({ history: false });
+      return false;
+    }
     // Back below the surface: on the same hash it only closes; across a route Roam navigates as well.
     const same = hashNow() === surface.hash;
     closeSurface({ history: false });
@@ -5522,6 +5529,13 @@ export async function installPlexusDiagram({
   function surfaceRestoreTick() {
     if (!surfaceRestore || !doc?.querySelector?.(".roam-article")) return;
     const uids = surfaceRestore;
+    // The board inline on the page is still mounting: wait for its view so the restore flips it (one live mount).
+    const ends = new Set([uids[0], uids[uids.length - 1]]);
+    const waiting = [...mounts.values()].some((r) => !r.surface && !isSecondaryMount(r) && ends.has(r.uid) && (!r.view || r.view.sketchStandIn === true));
+    if (waiting && Date.now() < surfaceRestoreUntil) {
+      lifecycle.timeout(() => surfaceRestoreTick(), 120);
+      return;
+    }
     surfaceRestore = null;
     if (!surface && surfaceOn()) openSurface(uids[uids.length - 1], { uids });
   }
@@ -5786,6 +5800,7 @@ export async function installPlexusDiagram({
   atlasShell.load();
   // R6 F1b D2: a reload with the surface open opens it again once the page is drawn.
   try { surfaceRestore = surfaceOn() ? surfaceRoute.restore() : null; } catch { surfaceRestore = null; }
+  surfaceRestoreUntil = Date.now() + 5000;
   lifecycle.add(() => { surfaceRoute.dispose(); });
   lifecycle.add(() => {
     convertAllDialog?.close();

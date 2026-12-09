@@ -270,6 +270,7 @@ function setup({ enhanced = [], legacy = null, settings = {}, hash = "" } = {}) 
       throw new Error("mount failed");
     }
     const view = { args, disposed: 0, fullscreen: [], focused: [], dispose() { this.disposed += 1; }, setFullscreen(v) { this.fullscreen.push(v); }, focusUid(uid) { this.focused.push(uid); } };
+    if (env.standIn) view.sketchStandIn = true; // a mount whose live view is not ready yet; the test clears it
     views.push(view);
     return view;
   };
@@ -3090,6 +3091,33 @@ test("R6 F1b S2: Back closes the surface; Forward reopens the same view (keep-al
   });
 });
 
+test("R6 F1b S2 (live gate): Back from a board opened from the map closes it to the map; its tile opens it again", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    t.env.win.location = globalThis.location; // the map's entries carry the page URL
+    await surfInstall(t);
+    // The map's level entry, as the map pushes it when it opens over the page (its view is not built here).
+    h.pushState({ pxdAtlas: shell().route.token, level: "Level", depth: 1 }, "", globalThis.location.href);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "on the surface");
+    h.back();
+    await settle(); await settle();
+    assert.equal(h.state.pxdAtlas, shell().route.token, "Back lands on the map level");
+    assert.equal(surfaceBox(t), null, "the surface closed under it");
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), null, "the map does not treat the board as on screen");
+    assert.equal(t.views[0].disposed, 0, "kept");
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    assert.ok(surfaceBox(t), "the tile opens it again");
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), "boardBBB1");
+    assert.equal(t.views.length, 1, "from the keep-alive pool");
+    assert.deepEqual(h.state.pxdSurface?.uids, ["boardBBB1"]);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
 test("R6 F1b S2: the board inline on the page flips to full screen in place and goes back intact (one live mount)", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);
@@ -3241,6 +3269,28 @@ test("R6 F1b D2: a reload with the surface open opens it again; a gone board and
     await settle(); await settle();
     assert.equal(surfaceBox(t), null);
     assert.equal(s.getItem("plexus-diagram:surface"), null, "closed: a reload keeps it closed");
+  });
+  await withEnv(SURF, async (t) => {
+    // The board inline on the page, its live view still coming when the restore runs: the restore waits for it and
+    // flips that mount (one live mount), as an open from the map does.
+    const h = n4History(t);
+    const s = session();
+    s.setItem("plexus-diagram:surface", JSON.stringify({ uid: "boardAAA1", uids: ["boardAAA1"], hash: SURF.hash, t: 1 }));
+    t.env.win.sessionStorage = s;
+    t.env.standIn = true;
+    await surfInstall(t, { inline: true });
+    t.tick();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null, "no holder while the page's board is still mounting");
+    t.views[0].sketchStandIn = false;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    t.tick();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null, "no holder of its own");
+    assert.equal(t.views.length, 1, "one live mount");
+    assert.equal(lastFull(t.views[0]), true, "the page's board went full screen");
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), "boardAAA1");
+    assert.equal(h.entries.length, 2);
   });
   await withEnv(SURF, async (t) => {
     n4History(t);

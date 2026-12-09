@@ -470,3 +470,32 @@ test("Q2-R: a 151-node mind map still renders a [[page]] node as a link", async 
     assert.ok(node.querySelector(".rm-page-ref"), "its [[page]] is a link");
   } finally { f.close(); }
 });
+
+test("Q2-R: a mind map's change key is built in the layout walk: it stops at the node cap and still sees what is drawn", async () => {
+  const { MIND_NODE_CAP } = await import("../src/model/mind-tree.js");
+  // 1 + 60 + 60 * 49 = 3,001 nodes; the layout draws the first 2,000 in outline order.
+  let lateReads = 0;
+  const node = (uid, string, order, kids = [], late = false) => {
+    const n = { ":block/uid": uid, ":block/order": order, ":block/open": true, ":block/props": {}, ":block/children": kids };
+    Object.defineProperty(n, ":block/string", { enumerable: true, get() { if (late) lateReads += 1; return string; } });
+    return n;
+  };
+  const make = (lastText = "Last") => {
+    let seen = 0;
+    const branches = Array.from({ length: 60 }, (_, b) => {
+      seen += 1;
+      const late = seen + 1 > MIND_NODE_CAP; // outline index of this branch: the root is 1
+      const kids = Array.from({ length: 49 }, (_, i) => { seen += 1; return node(`mk${b}x${i}`, b === 59 && i === 48 ? lastText : `Leaf ${b}.${i}`, i, [], seen + 1 > MIND_NODE_CAP); });
+      return node(`mk${b}`, `Branch ${b}`, b, kids, late);
+    });
+    return buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+      ":block/children": [{ ":block/uid": "mkroot001", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": branches }] });
+  };
+  const a = make();
+  const item = a.items.get("mkroot001");
+  assert.equal(item.mindLayout.order.length, MIND_NODE_CAP, "the layout stops at the cap");
+  assert.equal(lateReads, 0, `no node past the cap is read for the change key (${lateReads} reads)`);
+  assert.equal(make("Last, edited").items.get("mkroot001").mindKey, item.mindKey, "an edit past the cap does not change what is drawn");
+  const b = make();
+  assert.equal(b.items.get("mkroot001").mindKey, item.mindKey, "the same tree gives the same key");
+});

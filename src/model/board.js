@@ -35,7 +35,7 @@ import { withTitle } from "./linked-cards.js";
 import { readWhy } from "./why.js";
 import { edgeMayTarget, endpointHitsKey } from "./endpoints.js";
 import { pageCardRef, pdfOfPageNode, pdfPageName } from "./pdf-page.js";
-import { MIND_PAD, mindLayout, mindSig } from "./mind-tree.js";
+import { MIND_PAD, mindLayout } from "./mind-tree.js";
 
 const AUTO_GAP = 40;
 const AUTO_OFFSET = 48;
@@ -383,7 +383,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         item.w = mindLayoutOf.bounds.w + MIND_PAD * 2;
         item.h = mindLayoutOf.bounds.h + MIND_PAD * 2;
         item.fixedH = true;
-        item.mindKey = mindSig({ uid: cuid, string: cstring, children: cardKids }, layout.mind);
+        item.mindKey = mindLayoutOf.sig;
       }
       items.set(cuid, item);
       preorder.push(cuid);

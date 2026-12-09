@@ -67,30 +67,29 @@ const uidOf = (n) => n?.[":block/uid"] ?? n?.uid ?? "";
 const strOf = (n) => String(n?.[":block/string"] ?? n?.string ?? "");
 const openOf = (n) => (n?.[":block/open"] ?? n?.open) !== false;
 
-// A cheap signature of what the layout reads: uids, text, open state and order.
-export function mindSig(root, mind) {
-  const parts = [mind?.dir, mind?.spacing, mind?.colors];
-  const walk = (n, d) => {
-    parts.push(`${d}|${uidOf(n)}|${openOf(n) ? 1 : 0}|${strOf(n)}`);
-    for (const k of kidsOf(n)) walk(k, d + 1);
-  };
-  walk(root, 0);
-  return parts.join("\u0001");
-}
-
-const countAll = (n) => { let c = 0; for (const k of kidsOf(n)) c += 1 + countAll(k); return c; };
+// Descendants of a node that are not drawn (closed, or past the cap): a count, so order does not matter and no sort.
+const countAll = (n) => {
+  const k = n?.[":block/children"] ?? n?.children;
+  if (!Array.isArray(k)) return 0;
+  let c = k.length;
+  for (const x of k) c += countAll(x);
+  return c;
+};
 
 // Lays the outline out. root: a pull node ({:block/uid, :block/string, :block/children, :block/open}) or the plain
 // {uid, string, children, open} form. Returns positions relative to the root node's top-left at (0, 0):
 // { rootUid, nodes: Map uid -> node, order: [uid], links: [[parentUid, childUid]], bounds: {x, y, w, h} }.
 // A node: { uid, parentUid, depth, x, y, w, h, font, text, string, branch, side, kids: [uid], hidden, open, index }.
 // hidden: descendants not drawn (a closed node, or past the node cap).
+// sig: a signature of what the layout read (uids, text, open state and order of the drawn nodes, and each hidden
+// count), built in the same walk, so it stops at the cap like the layout.
 export function mindLayout(root, mindIn = null) {
   const mind = readMind(mindIn) || { ...DEFAULT_MIND };
   const gap = MIND_MAP_GAPS[mind.spacing] || MIND_MAP_GAPS.normal;
   const nodes = new Map();
   const order = [];
   let count = 0;
+  const sig = [mind.dir, mind.spacing, mind.colors];
   const build = (n, depth, parentUid, branch, side, index) => {
     const uid = uidOf(n);
     const string = strOf(n);
@@ -105,13 +104,15 @@ export function mindLayout(root, mindIn = null) {
     nodes.set(uid, node);
     order.push(uid);
     count += 1;
+    sig.push(`${depth}|${uid}|${openOf(n) ? 1 : 0}|${string}`);
     if (!kids.length) return node;
-    if (!open) { node.hidden = countAll(n); return node; }
+    if (!open) { node.hidden = countAll(n); sig.push(`-${node.hidden}`); return node; }
     kids.forEach((k, i) => {
       if (count >= MIND_NODE_CAP) { node.hidden += 1 + countAll(k); return; }
       const child = build(k, depth + 1, uid, depth === 0 ? i : branch, side, i);
       node.kids.push(child.uid);
     });
+    if (node.hidden) sig.push(`+${node.hidden}`);
     return node;
   };
   const rootNode = build(root, 0, null, -1, 0, 0);
@@ -170,7 +171,7 @@ export function mindLayout(root, mindIn = null) {
     else x1 = Math.max(x1, n.x + n.w + BUBBLE);
   }
   return {
-    rootUid: rootNode.uid, mind, nodes, order, links,
+    rootUid: rootNode.uid, mind, nodes, order, links, sig: sig.join("\u0001"),
     bounds: { x: Math.floor(x0), y: Math.floor(y0), w: Math.ceil(x1 - Math.floor(x0)), h: Math.ceil(y1 - Math.floor(y0)) },
   };
 }

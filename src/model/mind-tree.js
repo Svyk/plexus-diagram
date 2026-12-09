@@ -33,6 +33,30 @@ const LINE = 1.35;
 const MAX_LINES = 6;
 
 // Estimated box for a node's text: one line up to the max width, then wrapping (up to six lines).
+// Q3: the lines a node's text breaks into, by the same estimate nodeSize uses, for pictures drawn without a DOM (the SVG
+// export drew every node as one line, so a long title ran out of its box). Past six lines the last one ends in "…".
+export function nodeLines(text, depth) {
+  const font = mindFont(depth);
+  const pad = PAD_X(depth) + BORDER(depth) / 2;
+  const inner = MAX_W(depth) - pad * 2;
+  const step = font * CHAR_AT(depth);
+  const fit = Math.max(1, Math.floor(inner / step));
+  const out = [];
+  let cur = "";
+  for (const word of String(text || "").split(/\s+/).filter(Boolean)) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (next.length * step <= inner || !cur) cur = next;
+    else { out.push(cur); cur = word; }
+    while (cur.length > fit) { out.push(cur.slice(0, fit)); cur = cur.slice(fit); }
+  }
+  if (cur || !out.length) out.push(cur);
+  if (out.length > MAX_LINES) {
+    out.length = MAX_LINES;
+    out[MAX_LINES - 1] = `${out[MAX_LINES - 1].slice(0, Math.max(0, fit - 1))}…`;
+  }
+  return out;
+}
+
 export function nodeSize(text, depth) {
   const font = mindFont(depth);
   const s = String(text || "");

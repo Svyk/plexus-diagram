@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
-import { mindDropAt, mindLayout, nodeSize } from "../src/model/mind-tree.js";
+import { mindDropAt, mindLayout, nodeLines, nodeSize } from "../src/model/mind-tree.js";
 import { boardToSvg } from "../src/model/export.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -350,3 +350,22 @@ test("Q3: in the SVG export an arrow to or from a mind node meets that node's bo
   assert.ok(onBox(ends[1].start, box("kidQ3f001")), `the arrow from One starts on One (start ${JSON.stringify(ends[1].start)}, box ${JSON.stringify(box("kidQ3f001"))})`);
 });
 
+// Live: the SVG export drew a long node title as one line that ran out of its box under the next card.
+test("Q3: in the SVG export a long mind node title wraps into the lines its box was sized for", () => {
+  const long = "Zero with a long title that needs two lines at least";
+  for (const depth of [0, 1, 2]) {
+    const lines = nodeLines(long, depth);
+    assert.ok(lines.length === nodeSize(long, depth).lines, `depth ${depth}: ${lines.length} lines, sized for ${nodeSize(long, depth).lines}`);
+    assert.ok(lines.join(" ") === long, `depth ${depth}: the words are kept in order`);
+  }
+  const b = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [{ ":block/uid": "mindQ3g01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [
+      { ":block/uid": "kidQ3g001", ":block/string": long, ":block/order": 0, ":block/open": true, ":block/children": [] },
+    ] }],
+  });
+  const svg = boardToSvg(b, worldRects(b), { padding: 10 });
+  const text = svg.match(/<text[^>]*>(?:(?!<\/text>).)*Zero(?:(?!<\/text>).)*<\/text>/)?.[0] || "";
+  const spans = (text.match(/<tspan /g) || []).length;
+  assert.ok(spans === nodeSize(long, 1).lines && spans >= 2, `the title is drawn as ${spans} lines`);
+});

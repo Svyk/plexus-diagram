@@ -3,7 +3,7 @@ import { arrowHeadPath, arrowSize, edgePath } from "./geometry.js";
 import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
-import { mindBranchColor, mindLinkPath } from "./mind-tree.js";
+import { mindBranchColor, mindLinkPath, nodeLines } from "./mind-tree.js";
 
 const HEX = {
   light: {
@@ -243,7 +243,12 @@ function mindSvg(item, r, { hex, theme, dark }) {
     }
     const anchor = n.depth === 0 ? "middle" : "start";
     const tx = n.depth === 0 ? n.x + n.w / 2 : n.x + 11;
-    parts.push(`<text x="${n1(tx)}" y="${n1(n.y + n.h / 2)}" font-size="${n.font}"${n.depth < 2 ? ` font-weight="${n.depth === 0 ? 700 : 600}"` : ""} text-anchor="${anchor}" dominant-baseline="central" fill="${theme.text}">${esc(oneLine(n.text))}</text>`);
+    // Q3: wrapped the way the node is sized, centred on the box.
+    const lines = nodeLines(oneLine(n.text), n.depth);
+    const lh = n.font * 1.35;
+    const y0 = n.y + n.h / 2 - ((lines.length - 1) * lh) / 2;
+    const spans = lines.length === 1 ? esc(lines[0]) : lines.map((t, i) => `<tspan x="${n1(tx)}" y="${n1(y0 + i * lh)}">${esc(t)}</tspan>`).join("");
+    parts.push(`<text x="${n1(tx)}" y="${n1(y0)}" font-size="${n.font}"${n.depth < 2 ? ` font-weight="${n.depth === 0 ? 700 : 600}"` : ""} text-anchor="${anchor}" dominant-baseline="central" fill="${theme.text}">${spans}</text>`);
     if (n.hidden) {
       const vertical = L.mind?.dir === "down";
       const bx = vertical ? n.x + n.w / 2 - 11 : n.x + n.w + 4;

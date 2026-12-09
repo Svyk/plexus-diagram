@@ -10003,6 +10003,7 @@ export function createItemRenderer({
     const finish = (commit) => {
       if (!rec.renaming) return;
       rec.renaming = false;
+      if (boardRename?.header === h) boardRename = null;
       h.contentEditable = "false";
       h.removeAttribute("contenteditable");
       h.classList.remove("pxd-item__header--editing");
@@ -10027,8 +10028,20 @@ export function createItemRenderer({
     h.addEventListener("blur", onBlur);
     h.addEventListener("pointerdown", stopEvent);
     h.addEventListener("dblclick", stopEvent);
+    boardRename = { header: h, untouched: () => String(h.textContent || "").trim() === seed, cancel: () => finish(false) };
     try { h.focus({ preventScroll: true }); } catch { h.focus?.(); }
     try { const d = h.ownerDocument; const r = d.createRange(); r.selectNodeContents(h); const sel = d.getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch { /* no selection API */ }
+    return true;
+  };
+  // Q3: the name field has nothing of its own to undo while its text is the name it started with, so Cmd+Z there ends
+  // the rename and the board's undo runs (a new board's first Cmd+Z removes the board, as in a Roam block).
+  let boardRename = null;
+  const dropUntouchedRename = (target) => {
+    const r = boardRename;
+    if (!r || !r.header.isConnected || !(target === r.header || r.header.contains?.(target))) return false;
+    if (!r.untouched()) return false;
+    boardRename = null;
+    r.cancel();
     return true;
   };
 
@@ -10331,6 +10344,7 @@ export function createItemRenderer({
     autocompleteOpen,
     renameSection,
     renameBoard,
+    dropUntouchedRename,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
     // The rect a shell is painted at now (a preview may differ from the model).

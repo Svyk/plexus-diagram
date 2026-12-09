@@ -14063,6 +14063,10 @@ function buildBoardView(onFail, {
       return;
     }
     const isUndoKey = (event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z";
+    // Q3: Cmd+Z in a board name field still holding its first name goes to the board's undo, not the empty field.
+    if (isUndoKey && !event.shiftKey && itemsR.dropUntouchedRename?.(event.target)) {
+      try { root.focus?.({ preventScroll: true }); } catch { /* stub */ }
+    }
     const visibleInputFocused = isVisibleTextEntry(event.target) || isVisibleTextEntry(doc.activeElement);
     const inputFocused = isUndoKey
       ? visibleInputFocused

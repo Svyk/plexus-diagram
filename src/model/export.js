@@ -25,8 +25,8 @@ const HEX = {
   },
 };
 const THEME = {
-  light: { bg: "#ffffff", card: "#ffffff", border: "#d0d7de", text: "#1f2937", muted: "#5f6b7c", edge: "#6b7a8a" },
-  dark: { bg: "#1e2a35", card: "#26333f", border: "#3b4b58", text: "#e6edf3", muted: "#a7b6c2", edge: "#a7b6c2" },
+  light: { bg: "#ffffff", card: "#ffffff", border: "#d0d7de", strong: "#8b98a5", text: "#1f2937", muted: "#5f6b7c", edge: "#6b7a8a" },
+  dark: { bg: "#1e2a35", card: "#26333f", border: "#3b4b58", strong: "#6b7f91", text: "#e6edf3", muted: "#a7b6c2", edge: "#a7b6c2" },
 };
 
 // XML 1.0 refuses C0 controls other than tab, newline and return (and U+FFFE/U+FFFF); one in a card's text (PDF
@@ -198,6 +198,26 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
+  // X2-3: a section as the screen paints it (.pxd-section, .pxd-c-<palette>, applyStyle in cards.js): fill only from a
+  // palette colour (transparent in dark) or the area fill, border from the border key, the colour or --pxd-border-strong,
+  // title from the title colour, the palette text or --pxd-muted. No colour means no fill.
+  const sectionPaint = (item) => {
+    const d = item.sectionDefaults || {};
+    const role = (value, k) => {
+      if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) return value;
+      if (!PALETTE.includes(value)) return "";
+      return k === 1 && dark ? "" : HEX[mode][value][k];
+    };
+    const palette = PALETTE.includes(item.color) ? item.color : "";
+    const area = item.areaFill ?? d.areaFill;
+    const border = item.border ?? d.border;
+    const titleColor = item.titleColor ?? d.titleColor;
+    return {
+      fill: area ? role(area, 1) : role(palette, 1),
+      line: role(border, 0) || role(item.color, 0) || theme.strong,
+      text: role(titleColor, 2) || role(palette, 2) || theme.muted,
+    };
+  };
   const included = [];
   for (const uid of board.order) {
     if (included.length >= maxItems) break;
@@ -261,11 +281,12 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
     if (item.type === "section") {
       const lane = item.look === "lane";
       const rx = lane ? 0 : 12;
-      body.push(`<rect x="${n1(r.x)}" y="${n1(r.y)}" width="${n1(r.w)}" height="${n1(r.h)}" rx="${rx}" fill="${fill}" fill-opacity="${dark ? 0.6 : 1}" stroke="${line}" stroke-width="2"/>`);
+      const paint = sectionPaint(item);
+      body.push(`<rect x="${n1(r.x)}" y="${n1(r.y)}" width="${n1(r.w)}" height="${n1(r.h)}" rx="${rx}" fill="${paint.fill || "none"}" stroke="${paint.line}" stroke-width="2"/>`);
       if (lane && item.axis !== "vertical") {
-        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + r.h / 2)}" font-size="16" font-weight="700" dominant-baseline="central" fill="${text}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + r.h / 2)}" font-size="16" font-weight="700" dominant-baseline="central" fill="${paint.text}">${esc(titleOf(item))}</text>`);
       } else {
-        body.push(`<text x="${n1(r.x + 4)}" y="${n1(r.y - 10)}" font-size="16" font-weight="700" fill="${text}">${esc(titleOf(item))}</text>`);
+        body.push(`<text x="${n1(r.x + 4)}" y="${n1(r.y - 10)}" font-size="16" font-weight="700" fill="${paint.text}">${esc(titleOf(item))}</text>`);
       }
     } else if (item.type === "text") {
       const size = item.fontSize || 16;

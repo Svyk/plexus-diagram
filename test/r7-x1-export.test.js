@@ -323,3 +323,38 @@ test("X1-a the static picture keeps its plain light canvas", async () => {
     assert.ok(!svgs[0].includes("#e5f3f2"));
   } finally { raster.restore(); f.restore(); }
 });
+
+// X2-3: sections export as the screen paints them (.pxd-section: no colour, no fill; dark palette fills are transparent).
+function sectionBoard() {
+  return buildBoard({
+    ":block/uid": "board0002",
+    ":block/string": "{{[[diagram]]:Made up}}",
+    ":block/children": [
+      blk("sPlain", 0, "Plain shelf", { type: "section", x: 0, y: 0, w: 300, h: 200 }),
+      blk("sGreen", 1, "Green shelf", { type: "section", x: 400, y: 0, w: 310, h: 200, color: "green" }),
+      blk("sHex", 2, "Own colour shelf", { type: "section", x: 800, y: 0, w: 320, h: 200, color: "#123456" }),
+      blk("sArea", 3, "Filled shelf", { type: "section", x: 1200, y: 0, w: 330, h: 200, areaFill: "teal" }),
+    ],
+  });
+}
+const sectionRectOf = (svg, w) => new RegExp(`<rect [^>]*width="${w}" height="200"[^>]*/>`).exec(svg)?.[0] || "";
+const attrOf = (tag, name) => new RegExp(` ${name}="([^"]*)"`).exec(tag)?.[1] ?? null;
+
+test("X2-3 an uncoloured section exports with no fill and the strong border, light and dark, as on screen", () => {
+  const b = sectionBoard();
+  const cases = [
+    // [dark, width, fill, stroke]
+    [false, 300, "none", "#8b98a5"], [true, 300, "none", "#6b7f91"],
+    [false, 310, "#f0fdf4", "#16a34a"], [true, 310, "none", "#4ade80"],
+    [false, 320, "none", "#123456"], [true, 320, "none", "#123456"],
+    [false, 330, "#f0fdfa", "#8b98a5"],
+  ];
+  for (const [dark, w, fill, stroke] of cases) {
+    const svg = boardToSvg(b, worldRects(b), { dark });
+    const rect = sectionRectOf(svg, w);
+    assert.ok(rect, `section ${w} drawn`);
+    assert.equal(attrOf(rect, "fill"), fill, `fill of ${w} (${dark ? "dark" : "light"})`);
+    assert.equal(attrOf(rect, "fill-opacity"), null, `no fill-opacity on ${w}`);
+    assert.equal(attrOf(rect, "stroke"), stroke, `stroke of ${w} (${dark ? "dark" : "light"})`);
+  }
+});

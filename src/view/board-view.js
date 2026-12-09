@@ -17,6 +17,7 @@ import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { unnamedBoardPlaceholder } from "../model/crumbs.js";
 import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
@@ -1088,6 +1089,7 @@ function buildBoardView(onFail, {
   hostPage = null,
   onHostPage = null,
   previewBoard = null,
+  shortcutFace = null,
   onOpenBoard = null,
   // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
   // full screen; without it the host opens the block.
@@ -2161,6 +2163,15 @@ function buildBoardView(onFail, {
     },
     onOpenBoard: (uid, opts) => { void openBoard(uid, opts); },
     onRenameBoard: (uid, title) => session.renameBoard?.(uid, title),
+    shortcutInfo: (uid) => {
+      let trail = [session.uid];
+      try { trail = [...crumbList.map((c) => c?.uid), session.uid]; } catch { /* crumbs not set up yet */ }
+      const self = selfShortcut(uid, trail);
+      let face = null;
+      try { face = typeof shortcutFace === "function" ? shortcutFace(uid) : null; } catch { face = null; }
+      return face ? { ...face, self } : (self ? { self } : null);
+    },
+    onRemoveShortcut: (uid) => { if (uid && !disposed) { ctl.select([uid]); ctl.deleteSelection(false); } },
     onRenamePage: (from, to) => {
       const n = Number(host?.pageRefCount?.(from)) || 0;
       const go = () => host?.renamePage?.(from, to);
@@ -5929,7 +5940,9 @@ function buildBoardView(onFail, {
     if (!target) return;
     if (itemsR.isEditing()) await exitEdit();
     if (disposed) return;
-    if (onOpenBoard) onOpenBoard(target, opts);
+    // R6: a card that points at another board is a shortcut; the crumbs show where that board really lives.
+    const via = target !== uid && board()?.items.get(uid)?.kind === "block" ? { ...(opts || {}), via: "shortcut" } : opts;
+    if (onOpenBoard) onOpenBoard(target, via);
     else host?.openBlock?.(target);
   };
   const openOwnPage = (item) => {
@@ -6659,6 +6672,50 @@ function buildBoardView(onFail, {
     });
     pagePicker = picker;
   };
+  // R6 M1-c: a whiteboard shortcut is a card holding {{[[embed]]: ((board))}}. The picker opens at the point that
+  // asked for it; the board being placed on is listed but refused (a shortcut to itself shows nothing new).
+  const addShortcut = (at = null) => {
+    if (disposed) return;
+    measure();
+    const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
+    const client = worldToScreen(vp, spot);
+    let boards = null;
+    pagePicker?.close();
+    pagePicker = openPagePicker({
+      doc,
+      heading: "Whiteboard shortcut",
+      placeholder: "Search boards…",
+      hint: "Pick a board to show here",
+      none: "No matching boards",
+      initial: true,
+      at: { x: client.x + rootRect.left, y: client.y + rootRect.top },
+      search: (text) => {
+        if (!boards) {
+          try { boards = host?.listBoards?.() || []; } catch { boards = []; }
+        }
+        const words = String(text || "").trim().toLowerCase();
+        const rows = [];
+        for (const b of boards) {
+          if (rows.length >= 40) break;
+          const title = b.title || "Untitled board";
+          if (words && !`${title}\n${b.pageTitle || ""}`.toLowerCase().includes(words)) continue;
+          rows.push({ title, value: b.uid, meta: b.uid === session.uid ? "This board" : (b.pageTitle || "Board") });
+        }
+        return rows;
+      },
+      onPick: async (target) => {
+        if (!target || disposed) return false;
+        if (target === session.uid) {
+          chrome.toast.show({ message: "A board cannot hold a shortcut to itself" });
+          return false;
+        }
+        const d = DEFAULT_BOARD_CARD;
+        const uid = await session.createCard?.({ x: spot.x - d.w / 2, y: spot.y - d.h / 2, string: shortcutString(target), w: d.w, h: d.h });
+        if (uid && !disposed) ctl.select([uid]);
+        return Boolean(uid);
+      },
+    });
+  };
   // ------------------------------------------------------------ clipboard actions
   const pastePoint = () => {
     measure(); // the Roam page may have scrolled since the last measure
@@ -6945,7 +7002,7 @@ function buildBoardView(onFail, {
         const rowUid = extra?.rowUid && extra.rowUid !== item?.uid ? extra.rowUid : null;
         const highlightCount = item?.type === "card" ? collectCardHighlights(item, { rowUid }).length : 0;
         const tearRow = rowUid && item?.type === "card" ? { rowUid, rowDefaultMode: item.kind === "note" ? "move" : "ref" } : {};
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -7502,6 +7559,7 @@ function buildBoardView(onFail, {
       case "add-today": addDaily([new Date()], world); break;
       case "add-yesterday": { const d = new Date(); addDaily([new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)], world); break; }
       case "add-page": addPage(world); break;
+      case "new-shortcut": addShortcut(world); break;
       case "add-week": addDaily(weekDates(), world); break;
       case "background": chrome.popover.open(); break;
       case "bar-table": setTable(!tableMode); break;
@@ -10012,7 +10070,7 @@ function buildBoardView(onFail, {
         if (onOpenDiagram) onOpenDiagram(uid);
         else host?.openBlock?.(uid);
       },
-      addBoardCard: (uid) => addStringsBeside([`((${uid}))`]),
+      addBoardCard: (uid) => addStringsBeside([shortcutString(uid)]),
       getOutline: () => boardContents(board()),
       outlineClick: (uid) => { fitSelection([uid]); ctl.select([uid]); },
       contentsClick: ({ kind, uid }) => {
@@ -12397,7 +12455,7 @@ function buildBoardView(onFail, {
     const open = event.target?.closest?.(".pxd-item__open");
     if (open) {
       const uid = open.getAttribute?.("data-open-board") || open.closest?.(".pxd-item[data-uid]")?.getAttribute?.("data-uid");
-      if (uid) void openBoard(uid);
+      if (uid) void openBoard(uid, open.classList?.contains?.("pxd-shortcut__open") ? { via: "shortcut" } : undefined);
     }
     if (!leavesBoardPointer(event.target) && !inReaderText(event.target)) event.stopPropagation();
   });

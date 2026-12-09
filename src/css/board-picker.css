@@ -93,3 +93,7 @@ body.roam-body.dark .pxd-addboard.pxd-addboard {
 .pxd-addboard__empty.pxd-addboard__empty {
   color: var(--pxd-muted);
 }
+
+.pxd-addboard.pxd-addboard.pxd-addboard--at {
+  transform: none;
+}

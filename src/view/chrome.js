@@ -584,6 +584,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         cur.setAttribute("aria-label", c.title);
         addCrumbGlyph(cur, c);
         el("span", "pxd-crumb__label", cur, c.title);
+        if (c.via === "shortcut") {
+          const via = el("span", "pxd-crumb__via", cur);
+          via.setAttribute("title", "Opened through a shortcut");
+          el("span", "bp3-icon bp3-icon-share", via).setAttribute("aria-hidden", "true");
+          el("span", "pxd-crumb__via-text", via, "via shortcut");
+        }
         if (typeof on.renameCurrent === "function") {
           // Faint pencil on hover (always gently visible on unnamed placeholders so naming is obvious).
           const pen = el("button", c.placeholder ? "pxd-crumb__edit pxd-crumb__edit--visible" : "pxd-crumb__edit", crumbsEl);

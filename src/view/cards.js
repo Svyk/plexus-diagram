@@ -895,6 +895,8 @@ export function createItemRenderer({
   onOpenBoard,
   onRenameBoard,
   onRenamePage,
+  shortcutInfo = null,
+  onRemoveShortcut = null,
   onBadgeClick,
   onPageLayout,
   onTaskChip,
@@ -4175,6 +4177,119 @@ export function createItemRenderer({
 
   // Board card body: when the board holds sub-boards, show them as clickable chips (with grandchild counts "▸ N")
   // and mark the card with the stacked-sheet depth cue shared with the Atlas. Otherwise keep the thumbnail preview.
+  // R6 whiteboard shortcut face. Memory only: shortcutInfo reads the map index, the card cache and the open
+  // snapshots, never the target's blocks, and no live board mounts inside the card.
+  const SHORTCUT_PLACE_H = 20;
+  const SHORTCUT_CHIPS_H = 26;
+  const SHORTCUT_CHIPS_MAX = 4;
+  const mountShortcutBody = (rec, item, ref, { gone = false } = {}) => {
+    const body = rec.body;
+    rec.el.classList.add("pxd-item--shortcut");
+    rec.el.classList.toggle("pxd-item--shortcut-gone", gone);
+    const wrap = el("div", "pxd-shortcut", body);
+    const guard = (node) => { for (const type of ["pointerdown", "mousedown", "dblclick"]) node.addEventListener(type, stopEvent); };
+    if (gone) {
+      el("div", "pxd-shortcut__gone", wrap).textContent = "The original board was deleted";
+      const rm = el("button", "pxd-shortcut__remove", wrap);
+      rm.type = "button";
+      rm.textContent = "Remove shortcut";
+      guard(rm);
+      rm.addEventListener("click", (event) => { event.stopPropagation(); onRemoveShortcut?.(item.uid); });
+      return;
+    }
+    let face = null;
+    try { face = typeof shortcutInfo === "function" ? shortcutInfo(ref) : null; } catch { face = null; }
+    const where = el("div", "pxd-shortcut__where", wrap);
+    const mark = el("span", "pxd-shortcut__mark bp3-icon bp3-icon-share", where);
+    mark.setAttribute("aria-hidden", "true");
+    el("span", "pxd-shortcut__place", where).textContent = face?.place || "Board shortcut";
+    const kids = Array.isArray(face?.kids) && !face?.self ? face.kids : [];
+    const innerW = Math.max(1, (Number(item.w) || 0) - 24);
+    const innerH = Math.max(24, (Number(item.h) || 0) - HEADER_H - META_H - SHORTCUT_PLACE_H - (kids.length ? SHORTCUT_CHIPS_H : 0));
+    const holder = el("div", "pxd-shortcut__preview", wrap);
+    holder.style.height = `${innerH}px`;
+    const mini = face?.mini && !face.mini.empty && Array.isArray(face.mini.rects) && face.mini.rects.length ? face.mini : null;
+    if (face?.self) {
+      el("div", "pxd-shortcut__note", holder).textContent = "Shortcut to a board you are inside";
+    } else if (!mini) {
+      el("div", "pxd-shortcut__note", holder).textContent = face ? "Open it once to see a preview" : "Preview not loaded yet";
+    } else {
+      // Letterbox the board's own aspect inside the card.
+      const aspect = Number(mini.aspect) > 0 ? Number(mini.aspect) : innerW / innerH;
+      let w = innerW;
+      let h = w / aspect;
+      if (h > innerH) { h = innerH; w = h * aspect; }
+      w = Math.max(1, Math.round(w));
+      h = Math.max(1, Math.round(h));
+      const box = el("div", "pxd-shortcut__frame", holder);
+      box.style.width = `${w}px`;
+      box.style.height = `${h}px`;
+      let painted = null;
+      if (!flagOff("boardPreviewCanvas")) {
+        const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
+        try {
+          painted = renderBoardPreviewCanvas({ doc, holder: box, preview: mini, item: { ...item, w: w + 24 }, host, root: boardRoot(), dpr: Math.min(ratio, 2), size: { w, h } });
+        } catch { painted = null; }
+      }
+      if (!painted) {
+        const canvas = el("div", "pxd-board-preview__canvas", box);
+        const pct = (n) => `${Math.round(n * 10000) / 100}%`;
+        for (const r of mini.rects) {
+          const cls = ["pxd-mini"];
+          if (r.type === "section") cls.push("pxd-mini--section");
+          else if (r.type === "text") cls.push("pxd-mini--text");
+          if (r.color) cls.push(`pxd-c-${r.color}`);
+          const m = el("div", cls.join(" "), canvas);
+          m.style.left = pct(r.x);
+          m.style.top = pct(r.y);
+          m.style.width = pct(r.w);
+          m.style.height = pct(r.h);
+        }
+      }
+    }
+    if (kids.length) {
+      const chips = el("div", "pxd-board-nest__chips pxd-shortcut__chips", wrap);
+      const over = kids.length > SHORTCUT_CHIPS_MAX;
+      const shown = over ? kids.slice(0, SHORTCUT_CHIPS_MAX - 1) : kids;
+      for (const sub of shown) {
+        const chip = el("button", "pxd-board-nest__chip", chips);
+        chip.type = "button";
+        chip.setAttribute("data-board", sub.uid);
+        chip.setAttribute("title", sub.title);
+        const glyph = el("span", "pxd-board-nest__icon", chip);
+        glyph.setAttribute("aria-hidden", "true");
+        glyph.textContent = "▦";
+        el("span", "pxd-board-nest__label", chip).textContent = sub.title;
+        guard(chip);
+        chip.addEventListener("click", (event) => { event.stopPropagation(); openBoard(sub.uid, { direct: true }); });
+      }
+      if (over) {
+        const more = el("button", "pxd-board-nest__chip pxd-board-nest__chip--more", chips);
+        more.type = "button";
+        more.textContent = `+ ${kids.length - shown.length} more`;
+        guard(more);
+        more.addEventListener("click", (event) => { event.stopPropagation(); openBoard(ref, { via: "shortcut" }); });
+      }
+    }
+    const foot = el("div", "pxd-shortcut__foot", wrap);
+    const parts = [];
+    const cards = Number(face?.cards);
+    const boards = Number(face?.boards);
+    if (cards > 0) parts.push(`${cards} ${cards === 1 ? "card" : "cards"}`);
+    if (boards > 0) parts.push(`${boards} ${boards === 1 ? "board" : "boards"}`);
+    el("span", "pxd-shortcut__count", foot).textContent = parts.join(" · ");
+    const open = el("button", "pxd-item__open pxd-shortcut__open", foot);
+    open.type = "button";
+    open.textContent = "Open";
+    open.setAttribute("aria-label", "Open the board");
+    open.dataset.action = "open";
+    open.setAttribute("data-open-board", ref);
+    guard(open);
+    open.addEventListener("click", (event) => { event.stopPropagation(); openBoard(ref, { via: "shortcut" }); });
+    open.addEventListener("pointerenter", () => schedulePrefetch([ref], open));
+    open.addEventListener("pointerleave", () => cancelPrefetch(open));
+  };
+
   const mountBoardBody = (body, item, { openUid = item.uid, cardEl = null, headerEl = null } = {}) => {
     const resolveRef = typeof host?.blockString === "function" ? (id) => host.blockString(id) : null;
     const nest = boardNestSummary(item, resolveRef);
@@ -6493,13 +6608,26 @@ export function createItemRenderer({
       const ref = item.target.uid;
       const refString = host?.blockString?.(ref);
       const isBoardRef = typeof refString === "string" && classifyString(refString).kind === "board";
+      // R6: an embed shortcut whose board is gone still reads as a shortcut, with a way to remove it.
+      const shortcutGone = item.shortcut === true && typeof refString !== "string";
       if (isBoardRef) rec.refTitle = boardLabel(refString, (id) => host?.blockString?.(id));
+      else if (shortcutGone) rec.refTitle = "Board shortcut";
       else if (typeof refString === "string" && isQueryString(refString)) rec.refTitle = "Query";
       else rec.refTitle = typeof refString === "string" ? firstLine(refString).slice(0, REF_TITLE_MAX) : "";
       const blockPoster = posterTitleOf(item);
       if (blockPoster) rec.refTitle = blockPoster;
       if (editing?.uid !== item.uid) setHeaderTitle(rec.header, String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX));
-      if (isBoardRef) {
+      if (shortcutGone) {
+        mountShortcutBody(rec, item, ref, { gone: true });
+      } else if (isBoardRef && typeof shortcutInfo === "function") {
+        if (item.open === false && !revealing(item)) {
+          rec.revealPending = false;
+          rec.roots = budget.roots;
+          rec.contentKey = contentKeyFor(item);
+          return;
+        }
+        mountShortcutBody(rec, item, ref);
+      } else if (isBoardRef) {
         if (item.open === false && !revealing(item)) {
           rec.revealPending = false;
           rec.roots = budget.roots;

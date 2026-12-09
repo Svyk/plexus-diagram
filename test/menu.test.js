@@ -22,7 +22,7 @@ test("buildMenu knows all seven kinds and returns [] for an unknown one", () => 
 
 test("canvas menu ids, in order, with paste gated by canPaste", () => {
   // R6 M1-a: the Add groups first, then paste, view and the Board and Export submenus.
-  const want = ["new-card", "new-task", "add-journal", "add-page", "new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing", "new-board", "template", "paste", "paste-clone", "select-all", "fit-all", "fold-menu", "board-sub", "export"];
+  const want = ["new-card", "new-task", "add-journal", "add-page", "new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing", "new-board", "new-shortcut", "template", "paste", "paste-clone", "select-all", "fit-all", "fold-menu", "board-sub", "export"];
   assert.deepEqual(ids(buildMenu("canvas", {})), want);
   assert.equal(byId(buildMenu("canvas", { canPaste: false }), "paste").disabled, true);
   assert.equal(byId(buildMenu("canvas", { canPaste: false }), "paste-clone").disabled, true);

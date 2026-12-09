@@ -93,6 +93,7 @@ import { sharedBgBudget } from "./bg-budget.js";
 import { notedSpeedFlags } from "./settings.js";
 import { executeImport, planImport, readNative, readV06Entry } from "./host/migrate.js";
 import { CHILD_GROW_H, kidsHeightPlan, rememberUnfoldedSize } from "./model/card-children.js";
+import { embedRefUid } from "./model/shortcut.js";
 
 const UID = ":block/uid";
 const STR = ":block/string";
@@ -2857,7 +2858,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   const withCardLook = (layout, string) => {
     const look = lookForNewString(string, setting("default-card-look", "block"));
-    return look ? { ...layout, look } : layout;
+    const out = look ? { ...layout, look } : layout;
+    // R6: an embed of a board is a whiteboard shortcut; the mark keeps it one after that board is deleted.
+    const embedded = embedRefUid(string);
+    if (embedded) {
+      let text = null;
+      try { text = host.blockString?.(embedded); } catch { text = null; }
+      if (typeof text === "string" && classifyString(text).kind === "board") return { ...out, shortcut: true };
+    }
+    return out;
   };
 
   // `into` names the section the card must join (an AI tool's target); otherwise the container under its centre.

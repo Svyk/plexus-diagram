@@ -31,7 +31,7 @@ test("M1-a: the Add part is grouped in Heptabase's order with Roam's words, each
     ["new-card", "new-task"],
     ["add-journal", "add-page"],
     ["new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing"],
-    ["new-board", "template"],
+    ["new-board", "new-shortcut", "template"],
   ]);
   for (const item of menu) if (!item.separator) assert.ok(item.icon, `${item.id} has an icon`);
   assert.equal(byId(menu, "new-card").label, "Card");

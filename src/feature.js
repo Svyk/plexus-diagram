@@ -103,6 +103,7 @@ import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
+import { childBoards, shortcutPlace, snapPreview } from "./model/shortcut.js";
 import { createConvertDialog } from "./view/convert-dialog.js";
 import { createSyncHold } from "./host/sync-hold.js";
 
@@ -152,6 +153,7 @@ function crumbCopy(list) {
     title: c.title,
     ...(c.color ? { color: c.color } : {}),
     ...(c.placeholderTitle ? { placeholderTitle: c.placeholderTitle } : {}),
+    ...(c.via ? { via: c.via } : {}),
   }));
 }
 
@@ -195,6 +197,31 @@ export function warmBoardPreviewFrom(uid, { atlasIndex = null, cardCache = null 
     }
   } catch { /* cache miss */ }
   return null;
+}
+
+export function shortcutFaceFrom(uid, { atlasIndex = null, cardCache = null, snapStore = null } = {}) {
+  const base = warmBoardPreviewFrom(uid, { atlasIndex, cardCache });
+  let entry = null;
+  try { entry = atlasIndex?.get?.(uid) || null; } catch { entry = null; }
+  let snap = null;
+  try { snap = snapStore?.peek?.(uid) || null; } catch { snap = null; }
+  if (!base && !snap) return null;
+  let parentTitle = "";
+  let kids = [];
+  if (entry) {
+    try { parentTitle = entry.parent ? (atlasIndex.get(entry.parent)?.title || "") : ""; } catch { parentTitle = ""; }
+    try { kids = childBoards(atlasIndex.entries?.() || [], uid); } catch { kids = []; }
+  }
+  const fromSnap = snap ? snapPreview(snap) : null;
+  return {
+    title: base?.title || "",
+    cards: base?.cards ?? (fromSnap ? fromSnap.count : null),
+    boards: base?.boards ?? kids.length,
+    place: shortcutPlace({ pageTitle: entry?.pageTitle || "", parentTitle }),
+    kids,
+    mini: fromSnap && !fromSnap.empty ? fromSnap : (base?.mini || null),
+    fromSnap: Boolean(fromSnap && !fromSnap.empty),
+  };
 }
 
 function sameTrail(a, b) {
@@ -1118,6 +1145,13 @@ export async function installPlexusDiagram({
     let atlasIndex = null;
     try { atlasIndex = atlasShell?.index?.() || null; } catch { atlasIndex = null; }
     return warmBoardPreviewFrom(uid, { atlasIndex, cardCache });
+  }
+  // R6 shortcut card face: the warm preview plus where the board lives, its child boards and its open snapshot.
+  // Memory only: the atlas index, the card cache and the snapshot store. Nothing here reads Roam.
+  function shortcutFace(uid) {
+    let atlasIndex = null;
+    try { atlasIndex = atlasShell?.index?.() || null; } catch { atlasIndex = null; }
+    return shortcutFaceFrom(uid, { atlasIndex, cardCache, snapStore });
   }
   // The block tree wins when this board sits inside other boards. A top-level board keeps the
   // navigation trail (enter, back, forward) so a click history is not thrown away.
@@ -2128,11 +2162,20 @@ export async function installPlexusDiagram({
       hostPage: hostPageFor(currentUid(rec0)),
       onHostPage: (page) => openHostPage(owner.rec, page),
       previewBoard: (uid) => warmBoardPreview(uid),
+      shortcutFace: (uid) => shortcutFace(uid),
       routeUid: rec0.uid,
       autofocus,
       initialViewport: viewport,
       onOpenBoard: (child, opts) => {
-        const trail = trailFor(child, [...owner.rec.crumbs, { uid: child, title: boardTitle(host.blockString?.(child), (id) => host.blockString?.(id)) }]);
+        const here = { uid: child, title: boardTitle(host.blockString?.(child), (id) => host.blockString?.(id)) };
+        let trail = trailFor(child, [...owner.rec.crumbs, here]);
+        // R6: through a shortcut the crumbs show the target's own tree, with a quiet mark on the last one. Back
+        // still returns to the board the shortcut sits on (visit pushes the board being left).
+        if (opts?.via === "shortcut") {
+          const tree = pathFor(child);
+          const base = tree.length && tree[tree.length - 1]?.uid === child ? tree : [here];
+          trail = base.map((c, i) => (i === base.length - 1 ? { ...c, via: "shortcut" } : c));
+        }
         // Levels section 10: a primary inline board opens the child on its own zoomed route, full screen.
         if (inlinePrimary(owner.rec)) {
           if (!readEnhanced(host.api, child) && autoKind(child) !== "virtual") openDiagram(child);

@@ -1,4 +1,5 @@
 import { inflate } from "./geometry.js";
+import { embedRefUid } from "./shortcut.js";
 import { readLaneBind } from "./attr-lanes.js";
 import { readPropChips } from "./prop-chips.js";
 import {
@@ -222,8 +223,20 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
       if (!cplexus && heading > 0 && kids.length) type = "section";
       // A caption card: rows, cells and the card face come from its only child, the {{[[table]]}} block.
       const tableKid = type === "card" ? captionTableKid(cstring, kids) : null;
-      const cls = classifyString(cstring);
+      let cls = classifyString(cstring);
       if (cls.kind === "regions" || cls.kind === "region") continue;
+      // R6: {{[[embed]]: ((uid))}} of a board block is a whiteboard shortcut, the same card as a plain ((uid)) one.
+      let embedShortcut = false;
+      if (cls.kind === "note" && type === "card") {
+        const eu = embedRefUid(cstring);
+        if (eu) {
+          const embedded = embeddedRef(child, eu);
+          let text = typeof embedded?.[":block/string"] === "string" ? embedded[":block/string"] : null;
+          if (text === null && typeof resolve === "function") { try { text = resolve(eu); } catch { text = null; } }
+          if (typeof text === "string" && classifyString(text).kind === "board") { cls = { kind: "block", refUid: eu }; embedShortcut = true; }
+          else if (text == null && cplexus?.shortcut === true) { cls = { kind: "block", refUid: eu }; embedShortcut = true; }
+        }
+      }
       if (isDrawingString(cstring)) continue;
       let kind = type === "section" ? "section" : type === "text" ? "text" : cls.kind;
       const size = sizes[type];
@@ -335,6 +348,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         keepOrder: type === "section" && layout.keepOrder === true,
         title,
         target,
+        ...(embedShortcut ? { embed: true, shortcut: true } : {}),
         ...(tableKid ? { tableUid: tableKid[":block/uid"] } : {}),
         ...(regionDrawing ? { regionDrawing } : {}),
         ...(highlight ? { highlight } : {}),

@@ -247,6 +247,7 @@ export function buildCrumbModel({ hostPage = null, crumbs = [], board = null, ma
       placeholder: Boolean(isCurrent && named.placeholder),
       color: crumbColorVar(color) ? color : null,
       boardIndex: i,
+      ...(c.via === "shortcut" ? { via: "shortcut" } : {}),
     });
   }
 

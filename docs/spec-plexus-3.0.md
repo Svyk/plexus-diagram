@@ -59,6 +59,7 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | `fill` | card, text | Palette name or `#rrggbb` | None |
 | `border` | card, text, section | Palette name or `#rrggbb` | None |
 | `pinned` | item | `true` | Absent means free |
+| `shortcut` | card | `true`: the card embeds a board (`{{[[embed]]: ((uid))}}`) and shows a whiteboard shortcut face; written when the card is made. It keeps the card a shortcut, with Remove shortcut, after the board is deleted | Absent: an embed card is a shortcut only while its target is a board |
 | `fit` | section | `false` opts out of auto-fit | Absent means fit on |
 | `keepOrder` | section | `true` re-tidies the members in outline order when the source parent's children are reordered from outside | Absent means off |
 | `look` | card, text, section | Card `block` `card`. Text `section-note` `sticky`. Section `lane` `calendar` `timer` | Omitted. A note with no look draws as a block. Page, ref, image, and board cards draw as cards |

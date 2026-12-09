@@ -64,6 +64,7 @@ export function mountM1({ children = [], session: extra = {}, host: hostExtra = 
       await new Promise((r) => setTimeout(r, 0));
       stub.flushFrames();
       stub.flushTimers?.();
+      stub.flushIdle?.();
     }
   };
   const done = () => { try { view.dispose(); } finally { restore(); } };

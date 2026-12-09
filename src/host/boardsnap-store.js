@@ -248,6 +248,11 @@ export function createBoardSnapStore({
       touch(uid, hit);
       return hit.snap;
     },
+    // A read that does not change which snapshot is evicted next (shortcut card faces).
+    peek(uid) {
+      if (!allow() || !uid) return null;
+      return lru.get(uid)?.snap ?? null;
+    },
     has(uid) { return lru.has(uid); },
     thumb(key) { return thumbs.get(key) ?? null; },
     thumbs: { get: (key) => thumbs.get(key) ?? null, has: (key) => thumbs.has(key) },

@@ -1699,7 +1699,7 @@ test("exportSvg and copyOutline: SVG text with an optional download link, Markdo
 
 // ------------------------------------------------------------------ outline + panel wiring
 
-test("panel: the Boards tab lists host boards, adds a board shortcut as a ((uid)) card, and the Outline tab lists sections", async () => {
+test("panel: the Boards tab lists host boards, adds a board shortcut as an embed card, and the Outline tab lists sections", async () => {
   const f = mountFixture({ extra: secondSection(), hostOverrides: { listBoards: () => [{ uid: "boardTarget", title: "Inner", pageTitle: "Page", count: 3 }] } });
   try {
     await f.flush();
@@ -1710,7 +1710,7 @@ test("panel: the Boards tab lists host boards, adds a board shortcut as a ((uid)
     const row = f.root.querySelector(".pxd-panel__board-row");
     assert.equal(row.dataset.uid, "boardTarget");
     f.stub.dispatch(row.querySelector(".pxd-panel__board-add"), "click", { button: 0 });
-    assert.deepEqual(f.session.mutations.find((m) => m[0] === "addRefCards")[1].map((c) => c.string), ["((boardTarget))"]);
+    assert.deepEqual(f.session.mutations.find((m) => m[0] === "addRefCards")[1].map((c) => c.string), ["{{[[embed]]: ((boardTarget))}}"]);
     tab("outline").click();
     const rows = f.root.querySelectorAll(".pxd-panel__outline-row");
     assert.deepEqual(rows.map((r) => r.dataset.uid), ["sectCCCC3", "sectGGGG7"]);

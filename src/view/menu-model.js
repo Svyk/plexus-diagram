@@ -341,6 +341,7 @@ export function buildMenu(kind, ctx = {}) {
         make("new-drawing", "Drawing", { icon: "draw", keywords: "sketch" }),
         sep(),
         make("new-board", "Sub-whiteboard", { hint: "W", icon: "grid-view", keywords: "board diagram new" }),
+        make("new-shortcut", "Whiteboard shortcut…", { icon: "share", keywords: "board embed link" }),
         { ...templateMenu(), label: "From template", icon: "applications", keywords: "board" },
         sep(),
         make("paste", "Paste", { hint: "Cmd V", icon: "clipboard", disabled: !c.canPaste }),
@@ -471,7 +472,7 @@ export function buildMenu(kind, ctx = {}) {
         trailItem(c),
         landmarkItem(c),
         sep(),
-        make("delete", "Delete", { hint: "Del", danger: true }),
+        make("delete", c.isShortcut ? "Remove shortcut" : "Delete", { hint: "Del", danger: true }),
       );
       return out;
     }

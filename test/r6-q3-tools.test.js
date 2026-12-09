@@ -225,6 +225,65 @@ test("Q3: Escape during a mind node drag puts it back; the release writes nothin
   }
 });
 
+// Live: with Connect armed, a press on a mind node (not the root) started a node drag; no arrow came from the node.
+test("Q3: with a tool other than Select armed, a press on a mind node goes to that tool (Connect starts an arrow from the node)", async () => {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const realNow = globalThis.performance.now;
+  resetSharedBgBudget();
+  const board = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [
+      { ":block/uid": "mindQ3e01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [
+        { ":block/uid": "kidQ3e001", ":block/string": "One", ":block/order": 0, ":block/open": true, ":block/children": [] },
+      ] },
+      { ":block/uid": "cardQ3e02", ":block/string": "Other", ":block/order": 1, ":block/props": { ":plexus": { ":type": "card", ":x": 900, ":y": 0, ":w": 200, ":h": 120 } } },
+    ],
+  });
+  const moves = [];
+  const edges = [];
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {},
+    moveMindNode: (...a) => { moves.push(a); return Promise.resolve(true); },
+    addEdge: (spec) => { edges.push(spec); return Promise.resolve("edgeQ3e01"); },
+    createCard: () => Promise.resolve("cardQ3e03"),
+  };
+  for (const name of ["commitMove", "commitRects", "deleteItems", "setString", "undo", "redo"]) session[name] = () => Promise.resolve(null);
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host: editingHost(), session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  try {
+    for (let i = 0; i < 10; i += 1) { stub.flushFrames(); stub.flushIdle(); await new Promise((r) => setTimeout(r, 5)); }
+    const node = view.root.querySelector('[data-mind-node="kidQ3e001"]');
+    assert.ok(node, "the node is drawn");
+    const item = board.items.get("mindQ3e01");
+    node.parentElement._rect = { left: 0, top: 0, x: 0, y: 0, width: 1000, height: 1000, right: 1000, bottom: 1000 };
+    const one = item.mindLayout.nodes.get("kidQ3e001");
+    const at = { clientX: one.x + one.w / 2 - (item.mindDx || 0), clientY: one.y + one.h / 2 - (item.mindDy || 0) };
+    const tool = view.root.querySelector('[data-tool="connect"]');
+    assert.ok(tool, "the Connect tool is in the dock");
+    stub.dispatch(tool, "click", { button: 0 });
+    assert.ok(view.root.getAttribute("data-tool") === "connect", "Connect is armed");
+    const to = { clientX: 1000, clientY: 60 };
+    stub.dispatch(node, "pointerdown", { button: 0, ...at, pointerId: 1, isPrimary: true });
+    for (let i = 1; i <= 6; i += 1) {
+      stub.dispatch(stub.document, "pointermove", { clientX: at.clientX + ((to.clientX - at.clientX) * i) / 6, clientY: at.clientY + ((to.clientY - at.clientY) * i) / 6, pointerId: 1, buttons: 1 });
+      stub.flushFrames();
+    }
+    stub.dispatch(stub.document, "pointerup", { ...to, pointerId: 1 });
+    stub.flushFrames();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(moves.length === 0, "the press did not drag the node");
+    assert.ok(!view.root.querySelector(".pxd-mind__node--dragging"), "no drag look on the node");
+    assert.ok(edges.length === 1, `one arrow was added (got ${edges.length})`);
+    assert.ok(edges[0].from === "mindQ3e01" && edges[0].fromBlock === "kidQ3e001" && edges[0].to !== "mindQ3e01", `the arrow runs from the node to another card (got ${JSON.stringify(edges[0])})`);
+  } finally {
+    view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
+  }
+});
+
+
 // Live: Show as card left a bare "Root" card with a closed "▸ 4" pill, and each card ↔ map round trip moved the
 // map up and left by the part of its tree above and left of the root.
 test("Q3: Show as card opens the outline at a height for its rows; a round trip keeps the frame in place", async () => {

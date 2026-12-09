@@ -13783,6 +13783,8 @@ function buildBoardView(onFail, {
       void itemsR.exitMindEdit?.();
     }
     if (event.button != null && event.button !== 0) return false;
+    // Q3: an armed tool owns the press (Connect starts an arrow from the node, Hand pans, a placing tool places).
+    if (ctl.getTool?.() !== "select") return false;
     const bubble = target?.closest?.("[data-mind-open]");
     const nodeEl = bubble ? null : target?.closest?.("[data-mind-node]");
     if (!bubble && !nodeEl) return false;

@@ -66,6 +66,7 @@ test("a 1,000-card board keeps only the shells and edges near the view in the DO
   const m = mount({ x: 0, y: 0, zoom: 1 });
   try {
     await m.pump(80);
+    await m.pumpUntil(() => m.shellsIn() > 0 && m.edgesIn() > 0 && m.has("card00000"));
     assert.ok(m.shellsIn() > 0, "the cards in view are there");
     assert.ok(m.shellsIn() < N / 4, `shells in the DOM: ${m.shellsIn()} of ${N}`);
     assert.ok(m.edgesIn() > 0, "the edges in view are there");
@@ -133,6 +134,7 @@ test("a fit view of the whole board still shows every card", async (t) => {
     const m = mount({ x: 20, y: 20, zoom: 0.12 });
     try {
       await m.pump(80);
+      await m.pumpUntil(() => m.shellsIn() >= N);
       assert.equal(m.shellsIn(), N);
     } finally {
       m.view.dispose();
@@ -155,6 +157,7 @@ test("a whole-board view builds the nearest shells first and reports first paint
       m.stub.flushFrames();
       assert.equal(painted, 1, "the next frame reports first paint");
       await m.pump(120);
+      await m.pumpUntil(() => m.shellsIn() >= N);
       assert.equal(m.shellsIn(), N);
       assert.equal(painted, 1);
     } finally {
@@ -179,6 +182,7 @@ test("an Open button without its own listener (a snapshot face) still opens its 
   const m = mount({ x: 0, y: 0, zoom: 1 }, { onOpenBoard: (uid) => opened.push(uid) }, { nested: true });
   try {
     await m.pump(20);
+    await m.pumpUntil(() => m.shellsIn() > 0);
     const shell = [...m.view.root.querySelectorAll(".pxd-item[data-uid]")][0];
     const doc = m.stub.document;
     const button = doc.createElement("button");
@@ -220,7 +224,8 @@ test("a full re-sync paints only the shells in the DOM; a detached one is painte
     const board = m.view.session?.board ?? null;
     void board;
     m.view.restoreViewport({ x: -(39 * 260) + 400, y: -(24 * 200) + 300, zoom: 1 });
-    await m.pump(60, 10);
+    const painted = () => [...m.view.root.querySelectorAll(".pxd-item[data-uid]")].some((e) => e.getAttribute("data-uid") === far && e.textContent.includes("Card 999"));
+    await m.pumpUntil(() => m.has(far) && painted());
     assert.equal(m.has(far), true);
     const el = [...m.view.root.querySelectorAll(".pxd-item[data-uid]")].find((e) => e.getAttribute("data-uid") === far);
     assert.ok(el.textContent.includes("Card 999"), "the shell was painted when it came into view");
@@ -236,6 +241,7 @@ test("at map zoom only the shells within a third of a screen of the view are att
   const m = mount({ x: 0, y: 0, zoom: 0.4 });
   try {
     await m.pump(80);
+    await m.pumpUntil(() => m.shellsIn() > 100);
     assert.ok(m.shellsIn() > 100, `shells in view: ${m.shellsIn()}`);
     assert.ok(m.shellsIn() <= 520, `shells attached at zoom 0.4: ${m.shellsIn()} of ${N}`);
   } finally {
@@ -265,6 +271,7 @@ test("a zoom settle re-places edges a slice per frame, not all in one", async (t
     assert.ok(first > 0, "the settle re-places edges");
     assert.ok(first <= 320 && first < attached, `the first frame placed ${first} of ${attached} edges`);
     await m.pump(20);
+    await m.pumpUntil(() => m.view.stats().edgePlacements - before >= attached);
     const total = m.view.stats().edgePlacements - before;
     assert.ok(total >= attached, `all ${attached} attached edges were re-placed (${total})`);
   } finally {

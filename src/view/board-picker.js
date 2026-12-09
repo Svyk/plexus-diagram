@@ -137,6 +137,7 @@ export function openPagePicker({
   hint = "Type to search pages",
   none = "No matching pages",
   initial = false,
+  at = null,
 } = {}) {
   current?.close();
   const offs = [];
@@ -155,6 +156,18 @@ export function openPagePicker({
   const back = el("div", "pxd-addboard-back", doc.body);
   const box = el("div", "pxd-addboard pxd-addpage", doc.body);
   markFloat(box, { modal: true });
+  // R6: `at` ({ x, y } in client pixels) opens the picker by the point that asked for it, kept inside the window.
+  if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) {
+    const win = doc.defaultView || globalThis;
+    const vw = Number(win.innerWidth) || 1024;
+    const vh = Number(win.innerHeight) || 768;
+    // The box's CSS width and max-height (board-picker.css), so a full list still fits above the window's bottom.
+    const W = 280;
+    const H = 420;
+    box.classList.add("pxd-addboard--at");
+    box.style.left = `${Math.round(Math.max(8, Math.min(at.x, vw - W - 8)))}px`;
+    box.style.top = `${Math.round(Math.max(8, Math.min(at.y, vh - H - 8)))}px`;
+  }
   el("div", "pxd-addboard__title", box, heading);
   const filter = el("input", "pxd-addboard__filter", box);
   filter.type = "text";

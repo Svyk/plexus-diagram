@@ -9,6 +9,9 @@ import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
 import { hostTone, markFloat } from "./float-surface.js";
 import { atlasTitle } from "../model/atlas-index.js";
 import { boardMark, buildFinderTree, countText, FINDER_SORTS, finderRows, highlightRanges, recentChips } from "../model/finder-tree.js";
+import { CARD_MIME } from "../model/drop.js";
+import { DEFAULT_BOARD_CARD } from "../model/schema.js";
+import { shortcutString } from "../model/shortcut.js";
 
 export const FINDER_CLOSE_MS = 300;
 export const FINDER_FOLDS_MAX = 500;
@@ -233,6 +236,17 @@ export function createBoardFinder({
       event.preventDefault?.();
     }, undefined, rootOffs);
     listen(root, "click", onClick, undefined, rootOffs);
+    // R6: a board row dragged onto a canvas lands as a whiteboard shortcut card (one listener for every row).
+    listen(root, "dragstart", (event) => {
+      const uid = event.target?.closest?.(".pxd-finder__row[data-board-uid]")?.getAttribute?.("data-board-uid");
+      if (!uid) return;
+      const string = shortcutString(uid);
+      try {
+        event.dataTransfer?.setData?.(CARD_MIME, JSON.stringify({ string, w: DEFAULT_BOARD_CARD.w, h: DEFAULT_BOARD_CARD.h }));
+        event.dataTransfer?.setData?.("text/plain", string);
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+      } catch { /* stub */ }
+    }, undefined, rootOffs);
     listen(root, "pointerover", onOver, undefined, rootOffs);
     listen(input, "input", (event) => {
       event?.stopPropagation?.();
@@ -342,6 +356,12 @@ export function createBoardFinder({
       const { node } = row;
       const r = el("div", `pxd-finder__row pxd-finder__row--${node.kind}`, listEl);
       r.id = `pxd-finder-${rowEls.size}`;
+      // R6: a board row dragged onto a canvas lands as a whiteboard shortcut card.
+      if (node.kind === "board" && node.uid) {
+        r.setAttribute("draggable", "true");
+        r.draggable = true;
+        r.setAttribute("data-board-uid", node.uid);
+      }
       r.setAttribute("role", "treeitem");
       r.setAttribute("data-id", node.id);
       r.setAttribute("aria-level", String(row.depth + 1));

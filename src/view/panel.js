@@ -15,6 +15,8 @@ import { PART_LABELS, partSnippet } from "../model/parts-search.js";
 import { PDF_TEXT_OPEN_TIP } from "../model/pdf-text-search.js";
 import { COLOR_ANCHORS, COLOR_NAMES } from "../model/color.js";
 import { CARD_MIME, PARSE_MIME, parseDropPayload } from "../model/drop.js";
+import { shortcutString } from "../model/shortcut.js";
+import { DEFAULT_BOARD_CARD } from "../model/schema.js";
 import { dailyTitle, startOfDay, stepDay } from "../model/journal.js";
 import { timeAgo } from "../model/changes.js";
 import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normalizeSort, SORTS, sortLabel } from "../model/search-sort.js";
@@ -2541,6 +2543,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const r = el("div", "pxd-panel__board-row", boardsList);
       r.dataset.uid = b.uid;
       r.setAttribute("data-uid", b.uid);
+      // R6: dragging a board onto the canvas makes the same shortcut card as the button.
+      r.setAttribute("draggable", "true");
+      r.draggable = true;
       const text = el("div", "pxd-panel__board-text", r);
       el("span", "pxd-panel__board-title", text, b.title || "Untitled board");
       const page = b.page || b.pageTitle;
@@ -2563,6 +2568,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (event.target.closest(".pxd-panel__board-add")) on.addBoardCard?.(uid);
     else on.openBoardByUid?.(uid);
   });
+  listen(boardsList, "dragstart", (event) => {
+    const row = event.target?.closest?.(".pxd-panel__board-row");
+    const uid = row?.dataset?.uid ?? row?.getAttribute?.("data-uid");
+    if (!uid) return;
+    const string = shortcutString(uid);
+    try {
+      event.dataTransfer?.setData?.(CARD_MIME, JSON.stringify({ string, w: DEFAULT_BOARD_CARD.w, h: DEFAULT_BOARD_CARD.h }));
+      event.dataTransfer?.setData?.("text/plain", string);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+      startCardDrag(event, row, { string, title: row.querySelector?.(".pxd-panel__board-title")?.textContent || "", kind: "block", size: { w: DEFAULT_BOARD_CARD.w, h: DEFAULT_BOARD_CARD.h } });
+    } catch { /* stub */ }
+  });
+  listen(boardsList, "dragend", endCardDrag);
   const loadBoards = async () => {
     const id = queryId += 1;
     renderViews();

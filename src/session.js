@@ -90,10 +90,12 @@ import { boardRefSource, readFollow, sourceKey, withFollow } from "./model/follo
 import { autoEligibility, storedLayoutIn } from "./discovery.js";
 import { HOME_PULL, resolveArrowHomes, resolveOutsideArrows } from "./model/arrow-home.js";
 import { MAX_GROUP_WRITES, createEchoLedger, createWriteQueue } from "./host/roam.js";
+import { CAL_MAX_DAYS, daysLayout } from "./model/calendar-plan.js";
 import { sharedBgBudget } from "./bg-budget.js";
 import { notedSpeedFlags } from "./settings.js";
 import { executeImport, planImport, readNative, readV06Entry } from "./host/migrate.js";
 import { CHILD_GROW_H, kidsHeightPlan, rememberUnfoldedSize } from "./model/card-children.js";
+import { embedRefUid } from "./model/shortcut.js";
 
 const UID = ":block/uid";
 const STR = ":block/string";
@@ -2413,6 +2415,37 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     })).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
   }
 
+  // R6 M1-d/e: one undo entry for an insert that may pass Roam's native chunk (an upload pick, a calendar). Small
+  // inserts stay native. wrap(t) records the plexus of each block a fit rewrites before its first write; undo deletes
+  // the new blocks, puts those props back, then deletes the pages the insert created once they are empty.
+  function insertUndo() {
+    const made = [];
+    const pages = [];
+    const before = new Map();
+    const custom = {
+      when: "over-native-limit",
+      forward: [],
+      async undo() {
+        const ops = [...made].reverse().map((id) => ({ op: "delete", uid: id }));
+        for (const [id, plexus] of before) if (!made.includes(id)) ops.push({ op: "props", uid: id, plexus });
+        await execute(ops);
+        for (const pageUid of pages) {
+          try { await host.deletePage?.(pageUid); } catch { /* a page someone wrote on stays */ }
+        }
+      },
+      async redo() { await execute(custom.forward); },
+    };
+    const wrap = (t) => {
+      const create = t.create.bind(t);
+      const props = t.props.bind(t);
+      const page = typeof t.page === "function" ? t.page.bind(t) : null;
+      t.create = (spec) => { const id = create(spec); made.push(id); return id; };
+      t.props = (id, plexus) => { if (!before.has(id) && rawNode(id)) before.set(id, clone(rawPlexus(id))); props(id, plexus); };
+      if (page) t.page = (spec) => { const id = page(spec); if (id) pages.push(id); return id; };
+    };
+    return { custom, wrap };
+  }
+
   // Custom undo for a drag or resize that may pass the native chunk size (see commit()). wrap(t) records the pre-write
   // state of every block the transaction moves or rewrites; track.undo takes the hooks' inverse ops.
   function dragUndo() {
@@ -2869,7 +2902,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   const withCardLook = (layout, string) => {
     const look = lookForNewString(string, setting("default-card-look", "block"));
-    return look ? { ...layout, look } : layout;
+    const out = look ? { ...layout, look } : layout;
+    // R6: an embed of a board is a whiteboard shortcut; the mark keeps it one after that board is deleted.
+    const embedded = embedRefUid(string);
+    if (embedded) {
+      let text = null;
+      try { text = host.blockString?.(embedded); } catch { text = null; }
+      if (typeof text === "string" && classifyString(text).kind === "board") return { ...out, shortcut: true };
+    }
+    return out;
   };
 
   // `into` names the section the card must join (an AI tool's target); otherwise the container under its centre.
@@ -4166,6 +4207,26 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
+    // R6 ruling 7: Turn into sub-board. A board card takes the section's place and name, the section's cards move
+    // into it (the "Move into new board" path), and the emptied section goes, with any line drawn to the frame itself.
+    sectionToBoard(sectionUid, { title = "" } = {}) {
+      return txn((t) => {
+        const sec = board.items.get(sectionUid);
+        const r = rects.get(sectionUid);
+        if (!sec || sec.type !== "section" || !r) return null;
+        const inside = new Set([sectionUid, ...descendantsOf(board, sectionUid)]);
+        const card = { x: r.x, y: r.y, w: Math.min(480, Math.max(240, r.w)), h: Math.min(360, Math.max(180, r.h)) };
+        const boardUid = makeBoard(t, card, String(title || ""), inside, r);
+        const members = [...(sec.members || [])].filter((id) => board.items.has(id));
+        const b = boundsOf(members.map((id) => rects.get(id)).filter(Boolean));
+        if (b) moveItemsInto(t, members, boardUid, { x: b.x, y: b.y }, { x: 0, y: 0 });
+        for (const e of board.edges.values()) if (e.from === sectionUid || e.to === sectionUid) t.del(e.uid);
+        t.del(sectionUid);
+        applyFit(t, [boardUid]);
+        return boardUid;
+      });
+    },
+
     moveIntoBoard(uids, boardUid) {
       if (!board || destroyed) return Promise.resolve(null);
       const target = board.items.get(boardUid);
@@ -4306,6 +4367,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       rects = worldRects(board);
       publish();
       return true;
+    },
+
+    // R6 M1-d: one pick of uploaded files, in one undo step. A row is either a PDF page card ({ pdf: true, title, x, y,
+    // pageUid?, newPage?, url? }, as addPdfPageCards) or a plain card ({ string, x, y, w?, h? }).
+    addUploadCards(list) {
+      const rows = capBulk(list ?? [], emit).filter((row) => row && (row.pdf ? typeof row.title === "string" && row.title : typeof row.string === "string" && row.string));
+      if (!rows.length) return Promise.resolve([]);
+      const undo = insertUndo();
+      return txn((t) => {
+        undo.wrap(t);
+        const ids = [];
+        for (const row of rows) {
+          if (!row.pdf) {
+            ids.push(cardAt(t, row.string, row.x, row.y, row.w || row.h ? { w: row.w, h: row.h } : null));
+            continue;
+          }
+          let pageUid = row.pageUid || null;
+          if (row.newPage) pageUid = t.page({ uid: pageUid || undefined, title: row.title });
+          if (row.url && pageUid) {
+            const string = `{{[[pdf]]: ${row.url}}}`;
+            const pdfUid = t.create({ parent: pageUid, order: 0, string });
+            pendingPdfPages.set(row.title, { pageUid, title: row.title, pdfUid, string });
+          }
+          ids.push(cardAt(t, pageCardString(row.title), row.x, row.y, DEFAULT_SIZES.pdf));
+        }
+        applyFit(t, ids);
+        return ids;
+      }, undo.custom);
     },
 
     // PDF cards that link the PDF's page. Each row: { title, x, y, pageUid?, newPage?: true, url? }.
@@ -5302,6 +5391,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         applyFit(t, made);
         return made;
       });
+    },
+
+    // R6 M1-e: Calendar… `days` (Dates) laid out by daysLayout from `at` (top-left, board coordinates) at the
+    // default card size. A day whose page is on the board is left where it is and returned in `existing`. One undo
+    // step at any size; a card that lands in a section joins it.
+    addDailyCardsAt({ days = [], layout = "grid", columns, at = { x: 0, y: 0 } } = {}) {
+      const size = defaultSizeFor({ type: "card", kind: "page" });
+      const rows = daysLayout((days || []).filter((d) => d instanceof Date).slice(0, CAL_MAX_DAYS), { layout, columns, at, size });
+      if (!rows.length) return Promise.resolve({ made: [], existing: [] });
+      const have = new Map();
+      for (const item of board.items.values()) if (item.kind === "page" && item.target?.title) have.set(item.target.title, item.uid);
+      const existing = [];
+      const fresh = [];
+      for (const row of rows) {
+        const title = dailyPageTitle(row.date);
+        if (have.has(title)) { if (have.get(title)) existing.push(have.get(title)); continue; }
+        have.set(title, null);
+        fresh.push({ title, x: row.x, y: row.y });
+      }
+      if (!fresh.length) return Promise.resolve({ made: [], existing });
+      // Up to 92 cards plus the section fits pass Roam's native undo chunk: one custom entry past it.
+      const undo = insertUndo();
+      return Promise.resolve(txn((t) => {
+        undo.wrap(t);
+        const made = fresh.map((row) => cardAt(t, `[[${row.title}]]`, row.x, row.y));
+        applyFit(t, made);
+        return made;
+      }, undo.custom)).then((res) => ({ made: Array.isArray(res) ? res : [], existing }));
     },
 
     addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock, dash, color, weight } = {}) {

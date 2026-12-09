@@ -52,6 +52,7 @@ const NOT_FLOATING = {
   "view/why-pop.js": "the arrow label: routed by .pxd-why before any key gate",
   "relchips.js": "a hover preview on a Roam page: never takes focus",
   "view/pdf-pages-dialog.js": "a .pxd-view-dialog appended inside the board root (its own branch)",
+  "view/calendar-dialog.js": "a .pxd-view-dialog appended inside the board root (its own branch)",
   "view/contexts-drawer.js": "inside a block card in the board root",
   // Fix R4: menus, listboxes and body-mounted nodes that are not floating surfaces.
   "view/menu.js": "the board's context menu, inside the board root (the board's own key branch)",

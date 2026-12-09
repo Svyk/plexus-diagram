@@ -64,10 +64,10 @@ test("dropped drawing uids are named and the toast stays a reference", () => {
   assert.equal(DRAWING_DROP_TOAST, "Drawings stay where they are; this is a reference");
 });
 
-test("the canvas menu lists New drawing here after New board", () => {
+test("the canvas menu lists Drawing in the Add group, after Table", () => {
   const ids = buildMenu("canvas", {}).filter((item) => item.id).map((item) => item.id);
-  const boardAt = ids.indexOf("new-board");
-  assert.equal(ids[boardAt + 1], "new-drawing");
+  const tableAt = ids.indexOf("new-table");
+  assert.equal(ids[tableAt + 1], "new-drawing");
 });
 
 test("createDrawing with Roam Plexus writes the macro once and props only on the ref", async () => {

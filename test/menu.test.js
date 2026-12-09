@@ -22,7 +22,8 @@ test("buildMenu knows all seven kinds and returns [] for an unknown one", () => 
 });
 
 test("canvas menu ids, in order, with paste gated by canPaste", () => {
-  const want = ["new-card", "new-task", "new-text", "new-sticky", "new-section", "new-lane-h", "new-lane-v", "new-board", "new-drawing", "new-table", "template", "save-template", "import-canvas", "save-snapshot", "restore-snapshot", "paste", "paste-clone", "add-page", "add-today", "add-week", "select-all", "fit-all", "fold-all", "unfold-all", "background", "bg-image", "ref-arrows", "views", "print", "highlights", "export-svg", "export-png", "export-canvas", "copy-outline"];
+  // R6 M1-a: the Add groups first, then paste, view and the Board and Export submenus.
+  const want = ["new-card", "new-task", "upload-files", "add-journal", "add-calendar", "add-page", "new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing", "new-board", "new-shortcut", "template", "paste", "paste-clone", "select-all", "fit-all", "fold-menu", "board-sub", "export"];
   assert.deepEqual(ids(buildMenu("canvas", {})), want);
   assert.equal(byId(buildMenu("canvas", { canPaste: false }), "paste").disabled, true);
   assert.equal(byId(buildMenu("canvas", { canPaste: false }), "paste-clone").disabled, true);
@@ -197,7 +198,7 @@ test("multi menu: align/distribute/tidy/same-size submenus, fold and pin follow 
 });
 
 test("board-menu ids", () => {
-  assert.deepEqual(ids(buildMenu("board-menu", {})), ["template", "save-template", "save-snapshot", "restore-snapshot", "keep-picture", "save-view", "memory-lane", "export-svg", "export-png", "export-canvas", "copy-outline", "sort-outline", "open-outline", "fold-all", "unfold-all", "add-page", "add-today", "add-week", "background", "ref-arrows", "views", "dock", "tidy:grid"]);
+  assert.deepEqual(ids(buildMenu("board-menu", {})), ["template", "save-template", "save-snapshot", "restore-snapshot", "keep-picture", "save-view", "memory-lane", "export-svg", "export-png", "export-canvas", "copy-outline", "sort-outline", "open-outline", "fold-all", "unfold-all", "add-page", "add-today", "add-week", "add-calendar", "upload-files", "background", "ref-arrows", "views", "dock", "tidy:grid"]);
   assert.equal(byId(buildMenu("board-menu", {}), "open-outline").label, "Open outline in sidebar");
   assert.equal(byId(buildMenu("board-menu", {}), "export-png").label, "Export as PNG");
   for (const kind of ["card", "section", "text", "edge", "multi"]) {
@@ -428,7 +429,8 @@ test("Esc closes, keys are swallowed while open and ignored after close", (t) =>
   f.menu.open({ x: 10, y: 10, items: SAMPLE() });
   const down = key(f, "ArrowDown");
   assert.equal(down.defaultPrevented, true);
-  assert.equal(key(f, "x").defaultPrevented, false, "unrelated keys pass through");
+  assert.equal(f.stub.dispatch(f.stub.document.body, "keydown", { key: "x", metaKey: true }).defaultPrevented, false, "a shortcut with Cmd passes through");
+  assert.equal(key(f, "F5").defaultPrevented, false, "unrelated keys pass through");
   const esc = key(f, "Escape");
   assert.equal(esc.defaultPrevented, true);
   assert.equal(f.menu.isOpen(), false);

@@ -1644,8 +1644,10 @@ test("F5: breadcrumbs render the current board even at top level, hide when empt
     const bar = f.view.root.querySelector(".pxd-crumbs");
     assert.equal(bar.style.display, "");
     const toolbarKids = f.view.root.querySelector(".pxd-toolbar").children;
-    assert.ok(toolbarKids[0].classList.contains("pxd-toolbar__diagrams"), "All diagrams comes first in the toolbar (Atlas section 5 step 11)");
-    assert.equal(toolbarKids[1], bar, "the crumbs come right after it");
+    // R6 N1-a: Back is the header's first control, then All diagrams, then the crumbs.
+    assert.ok(toolbarKids[0].classList.contains("pxd-toolbar__back"), "Back comes first in the toolbar");
+    assert.ok(toolbarKids[1].classList.contains("pxd-toolbar__diagrams"), "All diagrams right after it (Atlas section 5 step 11)");
+    assert.equal(toolbarKids[2], bar, "the crumbs come right after it");
     const buttons = bar.querySelectorAll("button.pxd-crumb");
     assert.deepEqual(buttons.map((b) => b.textContent), ["Root", "Middle"]);
     assert.equal(bar.querySelector(".pxd-crumb--current").textContent, "Test");

@@ -1094,6 +1094,9 @@ function buildBoardView(onFail, {
   onRenamedBoard = null,
   onHistoryBack = null,
   onHistoryForward = null,
+  // R6 N1-a: the header's Back button. `backInfo()` → { label } | null (hidden); `onBack()` goes there.
+  onBack = null,
+  backInfo = null,
   initialViewport = null,
   routeUid = session.uid,
   autofocus = false,
@@ -8296,7 +8299,9 @@ function buildBoardView(onFail, {
       openOwnPage: () => openOwnPage(singleItem()),
       renameBoard: () => { const it = singleItem(); if (it) itemsR.renameBoard(it.uid); },
       crumb: (index) => { void goCrumb(index); },
-      hostPage: (page) => { onHostPage?.(page); },
+      hostPage: (page, how) => { onHostPage?.(page, how); },
+      back: () => { onBack?.(); },
+      backInfo: typeof backInfo === "function" ? () => backInfo() : null,
       previewBoard: typeof previewBoard === "function" ? (uid) => previewBoard(uid) : undefined,
       renameCurrent: (title) => renameCurrentBoard(title),
       ...(typeof onSwitchBoard === "function" ? {

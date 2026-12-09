@@ -257,10 +257,23 @@ export function createAtlasShell({
     },
   });
 
+  // R6 N1-a: where the last board opened through here came from, for the board header's Back: the map level shown, or
+  // the board on screen before a switcher or finder jump. Valid while the route is still that board's.
+  let origin = null; // { uid, from: { kind: "atlas", level } | { kind: "board", uid } }
+  function noteOrigin(uid, here) {
+    let from = null;
+    if (view?.isOpen?.()) {
+      let level = null;
+      try { level = asLevel(view.level?.()); } catch { level = null; }
+      from = { kind: "atlas", level };
+    } else if (here && here !== uid) from = { kind: "board", uid: here };
+    origin = uid && from ? { uid, from } : null;
+  }
   function openTileUid(uid) {
     dropPendingFocus();
     const entry = index?.get?.(uid) || null;
     const here = onScreenUid();
+    noteOrigin(uid, here);
     // The root (or a board between) of a nested board on screen: its route is already the page, so the mount steps
     // back to it in place, and an open Atlas closes onto it.
     if (uid && uid !== here) {
@@ -566,11 +579,15 @@ export function createAtlasShell({
 
   // Levels section 5: a board's All diagrams button opens where that board's tile shows (its focusUid); the sidebar
   // entry, the top bar button and the command open the root, the board on screen focused when its tile is there.
-  function open({ focusUid = null } = {}) {
+  // R6 N1-a: `level` given (a board's page crumb) opens that page's level, `null` the root, with the tile focused.
+  function open({ focusUid = null, level: want = undefined } = {}) {
     if (disposed || !isActive()) return;
     dropPendingFocus();
     let level = null;
-    if (focusUid && build()) {
+    if (want !== undefined) {
+      if (!build()) return;
+      level = asLevel(want);
+    } else if (focusUid && build()) {
       try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
     }
     route.open({ focusUid: focusUid || onScreenUid() || null, level });
@@ -635,6 +652,14 @@ export function createAtlasShell({
     hideFinder,
     // What a finder row or tile does with a board, and the board it treats as on screen.
     openTile: (uid) => openTileUid(uid),
+    // R6 N1-a: the place `uid` was opened from, while the route is still on it; else null.
+    backOrigin(uid) {
+      if (!origin || !uid || origin.uid !== uid) return null;
+      let on = null;
+      try { on = hashUid(); } catch { on = null; }
+      if (on !== uid) { try { on = onScreenUid(); } catch { on = null; } }
+      return on === uid ? { ...origin.from } : null;
+    },
     onScreen: () => onScreenUid(),
     recent: () => readRecent(storage, graph()),
     visited: () => readVisited(storage, graph()),

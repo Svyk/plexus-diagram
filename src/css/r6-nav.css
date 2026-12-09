@@ -1,0 +1,59 @@
+/* R6 N1-a: the header's Back and the page crumb's open-in-Roam icon. Colours come from the board tokens only. */
+
+.pxd-root .pxd-btn.pxd-toolbar__back:active {
+  background: var(--pxd-accent-soft, var(--pxd-card));
+  border-color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-crumb-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.pxd-root .pxd-crumb-host > .pxd-crumb--host {
+  padding-right: 22px;
+}
+
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font-size: 10px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.pxd-root .pxd-crumb-host:hover > button.pxd-crumb__open,
+.pxd-root .pxd-crumb-host:focus-within > button.pxd-crumb__open {
+  opacity: 1;
+}
+
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open:hover,
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open:focus-visible {
+  color: var(--pxd-text);
+  background: var(--pxd-border);
+}
+
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open:active {
+  color: var(--pxd-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-crumb-host > button.pxd-crumb__open {
+    transition: none;
+  }
+}

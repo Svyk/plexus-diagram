@@ -1104,14 +1104,74 @@ export async function installPlexusDiagram({
     if (!hostPageCache.has(uid)) pathFor(uid);
     return hostPageCache.get(uid) || null;
   }
-  function openHostPage(rec, page) {
+  // R6 N1-a: the page crumb goes up: a plain click shows the page's level in the map (a daily note: the root, with this
+  // board's tile in view), the board's parent place. Cmd/Ctrl-click and the crumb's open icon open the page in Roam
+  // (`how` "main"), Shift-click in the right sidebar. With the map off, or when it cannot open, the page opens as before.
+  function openHostPage(rec, page, { how = "main" } = {}) {
     const uid = page?.uid;
     if (!uid) return;
+    if (how === "sidebar") {
+      try { void Promise.resolve(host.openInSidebar?.(uid, "outline")).catch(() => {}); } catch { /* sidebar */ }
+      return;
+    }
+    if (how === "up" && showPageLevel(rec, page)) return;
     if (rec?.fullscreen && uid === pageUidFromHash(win.location?.hash || "")) {
       setFullscreen(rec, false);
       return;
     }
     try { void Promise.resolve(host.openPage?.(uid)).catch(() => {}); } catch { /* navigation */ }
+  }
+  function showPageLevel(rec, page) {
+    if (!atlasShell || !active() || !rec) return false;
+    const level = page?.daily === true || page?.kind === "daily" ? null : (typeof page?.title === "string" && page.title ? page.title : undefined);
+    if (level === undefined) return false;
+    let focusUid = null;
+    try { focusUid = currentUid(rec); } catch { focusUid = null; }
+    try {
+      atlasShell.hideFinder?.();
+      atlasShell.open({ focusUid, level });
+    } catch { return false; }
+    return atlasShell.isOpen?.() === true;
+  }
+  // R6 N1-a: the header's Back, in order: the board's own Back stack (a dive, a crumb, a tab); the place the board was
+  // opened from (a map level, or the board before a switcher or finder jump) while the route is still this board's;
+  // out of full screen to the page. A board inline on its page with no Back stack has nowhere to go: null (hidden).
+  const levelName = (t) => {
+    const parts = String(t).split("/");
+    const nests = parts.length > 1 && !/[\r\n\u2028\u2029]|\[\[|\]\]/.test(t) && parts.every((x) => x && x.trim() === x);
+    return nests ? parts[parts.length - 1] : String(t);
+  };
+  function backPlace(rec) {
+    if (!rec || stopped || mounts.get(rec.native) !== rec) return null;
+    const top = rec.back?.[rec.back.length - 1];
+    const last = top?.crumbs?.[top.crumbs.length - 1];
+    if (last) return { kind: "stack", label: `Back to ${last.placeholderTitle || last.title || UNTITLED_BOARD}` };
+    if (!rec.fullscreen || isSecondaryMount(rec)) return null;
+    let from = null;
+    try { from = atlasShell?.backOrigin?.(currentUid(rec)) || null; } catch { from = null; }
+    if (from?.kind === "atlas") return { kind: "atlas", label: from.level ? `Back to ${levelName(from.level)}'s diagrams` : "Back to All diagrams" };
+    if (from?.kind === "board" && from.uid) {
+      let title = "";
+      try { title = boardTitle(host.blockString?.(from.uid), (id) => host.blockString?.(id)) || ""; } catch { title = ""; }
+      return { kind: "board", uid: from.uid, label: `Back to ${title || UNTITLED_BOARD}` };
+    }
+    return { kind: "page", label: "Back to the page" };
+  }
+  function goBack(rec) {
+    const place = backPlace(rec);
+    if (!place) return false;
+    if (place.kind === "stack") return historyMove(rec, "back");
+    if (place.kind === "atlas" || place.kind === "board") {
+      // The board before a jump opens full screen again, as the jump did; the map level is the history entry beneath.
+      if (place.kind === "board") { try { atlasShell?.forceFullscreen?.(place.uid); } catch { /* shell */ } }
+      try { win.history?.back?.(); } catch { /* history */ }
+      return true;
+    }
+    let page = null;
+    try { page = hostPageFor(currentUid(rec)); } catch { page = null; }
+    if (page?.uid) openHostPage(rec, page, { how: "main" });
+    else setFullscreen(rec, false);
+    return true;
   }
   // Warm-memory-only preview for ancestor crumb hover (zero new Roam reads).
   function warmBoardPreview(uid) {
@@ -2126,7 +2186,9 @@ export async function installPlexusDiagram({
       onCloseSwitchBoard: (anchor) => { atlasShell?.hideFinder?.(anchor || null); },
       crumbs: rec0.crumbs.slice(),
       hostPage: hostPageFor(currentUid(rec0)),
-      onHostPage: (page) => openHostPage(owner.rec, page),
+      onHostPage: (page, how) => openHostPage(owner.rec, page, how || {}),
+      onBack: () => { goBack(owner.rec); },
+      backInfo: () => backPlace(owner.rec),
       previewBoard: (uid) => warmBoardPreview(uid),
       routeUid: rec0.uid,
       autofocus,
@@ -2153,7 +2215,8 @@ export async function installPlexusDiagram({
       },
       onCrumb: (index) => visit(owner.rec, owner.rec.crumbs.slice(0, index + 1)),
       onRenamedBoard: (uid, title) => renamedBoard(uid, title),
-      onHistoryBack: () => historyMove(owner.rec, "back"),
+      // R6 N1-a: Cmd+[ goes where the header's Back goes.
+      onHistoryBack: () => goBack(owner.rec),
       onHistoryForward: () => historyMove(owner.rec, "forward"),
       onSetDefaults: (patch) => setDefaults(patch),
       perfLog,

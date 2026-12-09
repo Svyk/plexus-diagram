@@ -19,8 +19,10 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 export const TIP_TEXT = {
   // ---- board bar
   crumb: e(null, "Go back up to this board."),
-  "crumb.page": e(null, "Open the host Roam page for this board."),
-  "crumb.daily": e(null, "Open the daily note page for this board."),
+  "crumb.page": e(null, "Go up: show this page's diagrams and sub-pages in the map.", null, "Cmd-click opens the page in Roam, Shift-click in the sidebar."),
+  "crumb.daily": e(null, "Go up: show all diagrams, with this day's board in view.", null, "Cmd-click opens the daily note in Roam, Shift-click in the sidebar."),
+  "crumb.openPage": e("Open the page in Roam", "Leave the board for Roam's page view."),
+  "toolbar.back": e(null, "Go back to the place before this one."),
   "crumb.current": e(null, "The board you are looking at.", null, "Click to rename it."),
   "crumb.rename": e("Rename board", "Rename the board you are looking at. Enter keeps the name, Esc puts the old one back."),
   "crumb.more": e("Hidden boards", "Show the boards between the first and the last crumb."),

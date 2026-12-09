@@ -171,6 +171,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   // ---------------------------------------------------------------- toolbar
   const toolbar = el("div", "pxd-toolbar pxd-chrome", root);
   stopAll(toolbar, (event) => {
+    if (event.target?.closest?.(".pxd-toolbar__back")) {
+      event.preventDefault?.();
+      on.back?.();
+      return;
+    }
     if (!event.target?.closest?.(".pxd-toolbar__diagrams")) return;
     event.preventDefault?.();
     on.allDiagrams?.();
@@ -181,6 +186,25 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       beginCrumbRename();
     }
   });
+  // R6 N1-a: Back, the first control of the header. It goes to the place before this one (the board's own Back stack,
+  // the map level or board it was opened from, else out of full screen to the page). `on.backInfo()` names the
+  // destination ({ label } or null: hidden). Its click runs through the bar's delegated listener: no listener added.
+  const backBtn = el("button", "pxd-btn pxd-iconbtn pxd-toolbar__back", toolbar);
+  backBtn.type = "button";
+  tip(backBtn, "toolbar.back");
+  backBtn.setAttribute("aria-label", "Back");
+  backBtn.style.display = "none";
+  el("span", "bp3-icon bp3-icon-arrow-left", backBtn).setAttribute("aria-hidden", "true");
+  let backLabel = null;
+  const refreshBack = () => {
+    let info = null;
+    try { info = typeof on.backInfo === "function" ? on.backInfo() : null; } catch { info = null; }
+    const label = info && typeof info.label === "string" && info.label ? info.label : null;
+    if (label === backLabel) return;
+    backLabel = label;
+    backBtn.style.display = label ? "" : "none";
+    backBtn.setAttribute("aria-label", label || "Back");
+  };
   // Atlas section 5 step 11: opens every diagram's map over this board. First in the bar; not a crumb. Its click is
   // taken by one delegated listener on the bar, so the button adds no listener to the board's budget.
   const diagramsBtn = el("button", "pxd-btn pxd-iconbtn pxd-toolbar__diagrams", toolbar);
@@ -335,12 +359,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       else openCrumbMenu();
       return;
     }
-    const hostHit = event.target?.closest?.(".pxd-crumb--host");
+    // R6 N1-a: the page crumb goes up to the page's level in the map; Cmd/Ctrl-click and the small open icon open the
+    // page in Roam's main window, Shift-click in the right sidebar, as Roam's page links do.
+    const openHit = event.target?.closest?.(".pxd-crumb__open");
+    const hostHit = openHit || event.target?.closest?.(".pxd-crumb--host");
     if (hostHit) {
       event.preventDefault?.();
       event.stopPropagation();
       closeCrumbMenu();
-      if (crumbHostPage) on.hostPage?.(crumbHostPage);
+      const how = openHit || event.metaKey || event.ctrlKey ? "main" : event.shiftKey ? "sidebar" : "up";
+      if (crumbHostPage) on.hostPage?.(crumbHostPage, { how });
       return;
     }
     const hit = event.target?.closest?.(".pxd-crumb");
@@ -539,6 +567,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const renderCrumbs = (list, opts = undefined) => {
+    refreshBack();
     if (renaming) { pendingCrumbs = { list, opts }; return; }
     if (opts && "hostPage" in opts) crumbHostPage = opts.hostPage || null;
     if (opts && "board" in opts) crumbBoard = opts.board || null;
@@ -596,7 +625,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       }
       if (c.host) {
         const cls = c.kind === "daily" ? "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--daily" : "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--page";
-        const b = el("button", cls, crumbsEl);
+        // The chip and its open-in-Roam icon share one wrapper so the icon shows on hover and on keyboard focus.
+        const wrap = el("span", "pxd-crumb-host", crumbsEl);
+        const b = el("button", cls, wrap);
         b.type = "button";
         tip(b, c.kind === "daily" ? "crumb.daily" : "crumb.page");
         b.setAttribute("aria-label", c.title);
@@ -605,6 +636,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         if (c.uid) b.setAttribute("data-page-uid", c.uid);
         addCrumbGlyph(b, c);
         el("span", "pxd-crumb__label", b, c.title);
+        const open = el("button", "pxd-crumb__open", wrap);
+        open.type = "button";
+        tip(open, "crumb.openPage");
+        open.setAttribute("aria-label", "Open the page in Roam");
+        el("span", "bp3-icon bp3-icon-share", open).setAttribute("aria-hidden", "true");
         el("span", "pxd-crumb__sep", crumbsEl, "›");
         return;
       }
@@ -1354,6 +1390,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const toolbarApi = {
     el: toolbar,
     setCrumbs: renderCrumbs,
+    refreshBack,
+    backButton: backBtn,
     renameCrumb: () => beginCrumbRename(),
     isRenamingCrumb: () => Boolean(renaming),
     setSwitcherOpen,
@@ -1431,6 +1469,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       sync.setAttribute("aria-label", titles[state]);
     },
     setFullscreen(on) {
+      refreshBack();
       editBtn.style.display = on ? "none" : "";
       railEdit.style.display = on ? "none" : "";
       setIcon(fullBtn, on ? "minimize" : "fullscreen", on ? "Exit fullscreen" : "Fullscreen", on ? "on" : "off");

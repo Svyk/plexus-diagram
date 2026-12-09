@@ -273,11 +273,14 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
       edges: sw >= LOD_FULL_PX,
       titleOf: (rect2) => rect2.title || (rect2.kind === "image" ? "Image" : ""),
     });
-  } else if (mini?.empty && sw >= LOD_FEW_PX) {
+  } else if ((mini?.empty || entry?.gone) && sw >= LOD_FEW_PX) {
+    // R6 N1-e: an honest body. A board with no items says so; a board whose block is gone says that.
     ctx.font = `500 11px ${colors.font}`;
     ctx.fillStyle = colors.muted;
     ctx.textBaseline = "middle";
-    ctx.fillText("Empty", box.x + box.w / 2 - 16, box.y + box.h / 2);
+    const fit = fitLabel(ctx, entry?.gone ? EMPTY_GONE_TEXT : EMPTY_BOARD_TEXT, box.w - 12);
+    if (fit.text) ctx.fillText(fit.text, box.x + (box.w - fit.width) / 2, box.y + box.h / 2);
+    out.bodyNotes = (out.bodyNotes || 0) + 1;
   }
   if (entry && sw >= LOD_FEW_PX) drawBadge(ctx, entry, box, colors);
   if (cap.show) drawCaption(ctx, n, s, r, cap, zoom, entry, out);
@@ -584,6 +587,40 @@ function ring(ctx, r, color, width) {
 // Where a tile's caption goes. `reserve`: the band under the thumbnail is thinner than the caption, so the caption takes
 // the foot of the tile and the thumbnail shrinks to make room. No caption on a tile narrower than 72 px.
 const MIN_CAPTION_TILE_PX = 72;
+export const EMPTY_BOARD_TEXT = "Empty board";
+export const EMPTY_GONE_TEXT = "Its block is gone";
+const FAR_NAME_FONT = 11;
+const FAR_NAME_MAX_W = 160;
+
+// R6 N1-e: far out in a page level a tile is too small for its caption. Its name is drawn in a small plate centred
+// on the tile at a fixed, readable size; a plate that would cover another name is left out (the tip still names it).
+function drawFarNames(ctx, s, out) {
+  ctx.save();
+  ctx.font = `600 ${FAR_NAME_FONT}px ${s.colors.font}`;
+  ctx.textBaseline = "middle";
+  for (const n of out.visible) {
+    if (n.type !== "tile") continue;
+    const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
+    if (r.w >= MIN_CAPTION_TILE_PX || r.w < 6) continue;
+    const text = s.nameOf(n.uid)?.text || "";
+    if (!text) continue;
+    const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
+    if (!fit.text) continue;
+    const plate = { x: r.x + r.w / 2 - fit.width / 2 - 4, y: r.y + r.h / 2 - FAR_NAME_FONT / 2 - 3, w: fit.width + 8, h: FAR_NAME_FONT + 6 };
+    let taken = false;
+    for (const t of out.labels) if (overlaps(plate, t)) { taken = true; break; }
+    if (taken) continue;
+    out.labels.push(plate);
+    if (fit.clipped) out.clipped.set(n.id, text);
+    ctx.fillStyle = s.colors.chrome;
+    rr(ctx, plate.x, plate.y, plate.w, plate.h, 4);
+    ctx.fill();
+    ctx.fillStyle = s.focusId === n.id || s.hoverId === n.id ? s.colors.accent : s.colors.text;
+    ctx.fillText(fit.text, plate.x + 4, plate.y + plate.h / 2);
+    out.farNames = (out.farNames || 0) + 1;
+  }
+  ctx.restore();
+}
 const MIN_THUMB_SHARE = 0.45;
 function captionBand(r, zoom) {
   const font = clamp(13 * zoom, 9, 13);
@@ -856,6 +893,29 @@ function drawChip(ctx, n, s, rect, out) {
 // theme (board preview theme), colors, focusId, markId, hoverId, hoverPart, matches (Set|null), hits (Map of
 // matching stack and chip ids to the number of diagrams below that match, 0 for a match by name),
 // drag ({ nodeId, ghost: {x,y,w,h}, target, ok, label, px, py } | null).
+function drawGuides(ctx, s, guides) {
+  if (!guides.length) return;
+  const { cam } = s;
+  ctx.save();
+  ctx.strokeStyle = s.colors.accent;
+  ctx.lineWidth = 1;
+  ctx.setLineDash?.([4, 4]);
+  for (const g of guides) {
+    ctx.beginPath();
+    if (g.axis === "x") {
+      const x = Math.round(g.at * cam.zoom + cam.tx) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, s.size.h);
+    } else {
+      const y = Math.round(g.at * cam.zoom + cam.ty) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(s.size.w, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPressed(ctx, s, r) {
   if (r.w < 2 || r.h < 2) return;
   ctx.save();
@@ -884,8 +944,12 @@ export function drawAtlas(ctx, s) {
   const nodes = s.layout ? visibleNodes(s.layout, { x: view.x - margin, y: view.y - margin, w: view.w + 2 * margin, h: view.h + 2 * margin }) : [];
   // Tile, stack and chip rects first: a container name is drawn only where it covers none of them.
   for (const n of nodes) if (n.type !== "container") out.tileRects.push(screenRect(s.rectOf ? s.rectOf(n) : n.rect, cam));
+  // R6 N1-d: a tile being arranged is drawn last, lifted with a soft shadow, over the snap guides.
+  const liftId = s.lift?.id ?? null;
+  let lifted = null;
   for (const n of nodes) {
     const rect = s.rectOf ? s.rectOf(n) : n.rect;
+    if (liftId && n.id === liftId) { lifted = { n, rect }; continue; }
     if (n.type === "container") drawContainer(ctx, n, s, rect, out);
     else {
       out.visible.push(n);
@@ -894,6 +958,30 @@ export function drawAtlas(ctx, s) {
       else drawTile(ctx, n, s, rect, out);
       // R6 N1-b: the pressed tile, stack or chip shows it in the next frame (a chip inside a tile draws its own).
       if (s.press?.id === n.id && !s.press.chip) drawPressed(ctx, s, screenRect(rect, cam));
+    }
+  }
+  if (s.farNames) drawFarNames(ctx, s, out);
+  if (s.lift) {
+    if (!lifted && liftId) {
+      const n = s.layout?.byId?.get(liftId);
+      if (n) lifted = { n, rect: s.rectOf ? s.rectOf(n) : n.rect };
+    }
+    drawGuides(ctx, s, s.lift.guides || []);
+    if (lifted) {
+      const { n, rect } = lifted;
+      const r = screenRect(rect, cam);
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.22)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = s.colors.card;
+      rr(ctx, r.x, r.y, r.w, r.h, clamp(8 * cam.zoom, 2, 8));
+      ctx.fill();
+      ctx.restore();
+      out.visible.push(n);
+      if (n.type === "stack") drawStack(ctx, n, s, rect, out);
+      else if (n.type === "chip") drawChip(ctx, n, s, rect, out);
+      else drawTile(ctx, n, s, rect, out);
     }
   }
   const d = s.drag;

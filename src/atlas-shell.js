@@ -82,6 +82,9 @@ export function atlasMountOf(doc) {
   return doc?.querySelector?.(".roam-body-main") || doc?.getElementById?.("app") || doc?.body || null;
 }
 
+// R6 N1-d: one write per drop, after the hand has settled.
+export const ARRANGE_WRITE_MS = 400;
+
 export function createAtlasShell({
   active = () => true, // the extension is on (Enabled): nothing opens, prewarms or reads while it is off
   doc = globalThis.document,
@@ -101,6 +104,9 @@ export function createAtlasShell({
   openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
   renameBoard = async () => false, // R6 N1-c: renames a board from its tile (one write, one undo step); true when it wrote
+  // R6 N1-d: the store for hand-arranged page levels ({ read() -> object | null, write(object) }), one value for all
+  // graphs keyed by graph name. Read once; written once per drop after ARRANGE_WRITE_MS. Null: levels cannot be arranged.
+  arrangedStore = null,
   convertOne = async () => {}, // Plexus: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
   factories = {},
@@ -197,6 +203,40 @@ export function createAtlasShell({
   // The board is on screen: the grow fades out over it.
   const settlePress = (uid) => { try { press?.settle?.(uid); } catch { /* grow */ } };
 
+  // R6 N1-d: hand-arranged levels. Opening, panning and hovering write nothing; a drop or a Tidy up writes once,
+  // debounced, and places that no longer exist are left out of the next save (the view saves only live tiles).
+  let arranged = null;
+  let arrangedCancel = null;
+  const arrangedAll = () => {
+    if (arranged) return arranged;
+    let v = null;
+    try { v = arrangedStore?.read?.() ?? null; } catch { v = null; }
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch { v = null; } }
+    arranged = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return arranged;
+  };
+  const flushArranged = () => {
+    if (arrangedCancel) { arrangedCancel(); arrangedCancel = null; }
+    try { void Promise.resolve(arrangedStore?.write?.(arranged)).catch(() => {}); } catch { /* storage */ }
+  };
+  const arrangement = arrangedStore ? {
+    get: (key) => {
+      const v = arrangedAll()?.[graph()]?.[key];
+      return v && typeof v === "object" ? v : null;
+    },
+    set: (key, positions) => {
+      if (!key) return;
+      const all = { ...arrangedAll() };
+      const mine = { ...(all[graph()] || {}) };
+      if (positions && typeof positions === "object") mine[key] = positions;
+      else delete mine[key];
+      all[graph()] = mine;
+      arranged = all;
+      if (arrangedCancel) arrangedCancel();
+      arrangedCancel = later(() => { arrangedCancel = null; flushArranged(); }, ARRANGE_WRITE_MS);
+    },
+  } : null;
+
   const knownUids = () => {
     const out = new Set(seen);
     try { for (const uid of known() || []) if (uid) out.add(uid); } catch { /* best effort */ }
@@ -260,6 +300,7 @@ export function createAtlasShell({
       onOpenPage: openPage,
       onNew: newDiagram,
       onRename: (uid, title) => renameBoard(uid, title),
+      arrangement,
       onLevel,
       onOpenPageTitle: openPageTitle,
       onNewPage: newPage,
@@ -791,6 +832,7 @@ export function createAtlasShell({
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (arrangedCancel) flushArranged();
       dropPendingFocus();
       if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
       for (const cancel of revealTimers) cancel();

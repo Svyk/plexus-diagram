@@ -3270,6 +3270,67 @@ test("R6 F1b S2 (D1.4): a Roam route change closes the surface; Back to its entr
   });
 });
 
+test("Q1 (live): Back across a Roam route onto a board that lives on the page flips the page's mount, no second copy", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    t.env.ancestors = { boardAAA1: { ":block/uid": "boardAAA1", ":block/string": "{{[[diagram]]:Root}}", ":block/page": { ":block/uid": "pageHOME1", ":node/title": "Home" }, ":block/parents": [{ ":block/uid": "pageHOME1", ":node/title": "Home" }] } };
+    const article = await surfInstall(t, { inline: true });
+    shell().openTile("boardAAA1");
+    await settle(); await settle();
+    assert.equal(t.views.length, 1, "the page's board flipped");
+    const href = globalThis.location.href;
+    // A page link in a card: Roam routes away and the page (with its inline board) leaves the DOM.
+    h.entries.splice(h.index + 1);
+    h.entries.push({ state: null });
+    h.index += 1;
+    for (const n of [...article.children]) n.remove();
+    t.setHash("#/app/Svy/page/pageOTHER1");
+    await settle();
+    t.tick();
+    await settle();
+    assert.equal(surfaceBox(t), null, "closed by the route change");
+    // Back: the hash is the page's again before popstate fires; Roam draws the page (and its board) a moment later.
+    globalThis.location = { hash: SURF.hash, href };
+    h.back();
+    await settle(); await settle();
+    addNative(t.doc, "boardAAA1", { parent: article });
+    t.tick();
+    await settle(); await settle();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    t.tick();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null, "no holder of its own: the page's mount is the one shown");
+    const live = t.views.filter((v) => !v.disposed);
+    const mounted = [...t.doc.querySelectorAll(".pxd-mount")].filter((m) => m.isConnected !== false);
+    assert.equal(mounted.length, 1, "one mount of the board");
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), "boardAAA1", "the board is on the surface again");
+    assert.equal(lastFull(live[live.length - 1]), true, "full screen");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("Q1-R 1: with the surface up, the map opening a board inline on the page beneath flips that mount, no second copy", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    assert.equal(t.views.length, 1, "boardAAA1 inline on the page");
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "B on a holder of its own");
+    assert.equal(t.views.length, 2);
+    const entries = h.entries.length;
+    shell().openTile("boardAAA1");
+    await settle(); await settle();
+    assert.equal(globalThis.window.__plexusDiagram.surfaceUid(), "boardAAA1");
+    assert.equal(lastFull(t.views[0]), true, "the page's own mount of A is the one on the surface");
+    assert.equal(surfaceBox(t), null, "B's holder went (B kept in the pool)");
+    assert.equal(t.views.length, 2, "no new mount");
+    assert.equal(h.entries.length, entries + 1, "one entry on top");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
 test("R6 F1b S2: leaving full screen on the surface closes it", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);

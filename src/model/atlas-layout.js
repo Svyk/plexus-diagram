@@ -754,6 +754,101 @@ function finish(nodes, bounds, arrangement = "single") {
   return { nodes, bounds, byId, tileOf, chipOf, nestOf, arrangement };
 }
 
+// ---------------------------------------------------------------- arranged levels (R6 N1-d)
+// A page level the person has arranged by hand: tiles, stacks and empty sub-page chips sit where they were dropped.
+// The groups' headers go (a hand-placed tile no longer belongs to the box drawn around its group). Keys are stable
+// across sessions: a board by its uid, a page by its uid (title when it has none).
+export const ARRANGE_GAP = 8;
+export function arrangeKey(n) {
+  if (!n || n.type === "container") return null;
+  if (n.type === "tile") return n.uid && !n.recent ? `b:${n.uid}` : null;
+  if (n.type === "stack" || n.type === "chip") {
+    if (n.role === "more") return "m:more";
+    return n.pageUid ? `p:${n.pageUid}` : n.fullTitle ? `t:${n.fullTitle}` : null;
+  }
+  return null;
+}
+const overlaps = (a, b, gap = 0) => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+// The free spot nearest `want` (top-left) for a w×h rect among `taken`, on the 8 px grid, searched ring by ring.
+export function nearestFree(want, w, h, taken, { gap = ARRANGE_GAP, step = ARRANGE_GAP, maxRings = 400 } = {}) {
+  const at = (x, y) => ({ x, y, w, h });
+  const free = (r) => !taken.some((t) => overlaps(r, t, gap - 0.01));
+  const x0 = Math.round(want.x / step) * step;
+  const y0 = Math.round(want.y / step) * step;
+  if (free(at(want.x, want.y))) return { x: want.x, y: want.y };
+  for (let ring = 1; ring <= maxRings; ring += 1) {
+    let best = null;
+    let bestD = Infinity;
+    for (let i = -ring; i <= ring; i += 1) {
+      for (const [dx, dy] of [[i, -ring], [i, ring], [-ring, i], [ring, i]]) {
+        const x = x0 + dx * step;
+        const y = y0 + dy * step;
+        const d = (x - want.x) ** 2 + (y - want.y) ** 2;
+        if (d < bestD && free(at(x, y))) { best = { x, y }; bestD = d; }
+      }
+    }
+    if (best) return best;
+  }
+  return { x: want.x, y: want.y };
+}
+// The level layout with `positions` ({ key: { x, y } }) applied. A node with no stored place keeps its automatic
+// place when that is free, else the nearest free spot to it. Nested boards' chips move with their tile.
+export function arrangeLayout(layout, positions) {
+  if (!layout || !positions) return layout;
+  const movable = [];
+  for (const n of layout.nodes) if (arrangeKey(n)) movable.push(n);
+  const placed = [];
+  const out = [];
+  const later = [];
+  const move = (n, x, y) => {
+    const dx = x - n.rect.x;
+    const dy = y - n.rect.y;
+    const m = { ...n, rect: { ...n.rect, x, y } };
+    delete m.parentId;
+    delete m.end;
+    if (n.chips) m.chips = n.chips.map((c) => ({ ...c, rect: { ...c.rect, x: c.rect.x + dx, y: c.rect.y + dy } }));
+    return m;
+  };
+  for (const n of movable) {
+    const p = positions[arrangeKey(n)];
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      const m = move(n, p.x, p.y);
+      out.push(m);
+      placed.push(m.rect);
+    } else later.push(n);
+  }
+  for (const n of later) {
+    const spot = nearestFree(n.rect, n.rect.w, n.rect.h, placed);
+    const m = move(n, spot.x, spot.y);
+    out.push(m);
+    placed.push(m.rect);
+  }
+  let bounds = { x: 0, y: 0, w: 0, h: 0 };
+  if (out.length) {
+    let x1 = Infinity;
+    let y1 = Infinity;
+    let x2 = -Infinity;
+    let y2 = -Infinity;
+    for (const n of out) {
+      x1 = Math.min(x1, n.rect.x);
+      y1 = Math.min(y1, n.rect.y);
+      x2 = Math.max(x2, n.rect.x + n.rect.w);
+      y2 = Math.max(y2, n.rect.y + n.rect.h);
+    }
+    bounds = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+  }
+  return { ...finish(out, bounds, layout.arrangement), level: layout.level, arranged: true };
+}
+// Every movable node's place, for the first drag that arranges a level (each keeps its exact position).
+export function arrangedPositions(layout) {
+  const out = {};
+  for (const n of layout?.nodes || []) {
+    const k = arrangeKey(n);
+    if (k) out[k] = { x: n.rect.x, y: n.rect.y };
+  }
+  return out;
+}
+
 const contains = (outer, inner) => inner.x >= outer.x - 0.01 && inner.y >= outer.y - 0.01
   && inner.x + inner.w <= outer.x + outer.w + 0.01 && inner.y + inner.h <= outer.y + outer.h + 0.01;
 

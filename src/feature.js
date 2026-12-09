@@ -128,6 +128,8 @@ export const RECONCILE_INTERVAL_MS = 400;
 // A uid already classified as not enhanced is not pulled again for about 30s.
 // An enhance command, or hashchange/popstate, clears that classification.
 const NEGATIVE_TTL_MS = 30000;
+// R6 N1-d: the extension setting that holds hand-arranged Atlas page levels (JSON, keyed by graph, then level).
+const ARRANGED_SETTING = "atlas-arranged";
 const MOUNT_BACKOFF_MS = [5000, 30000];
 // FAST-5. Navigation keeps this many canvases, off the document, per window.
 const KEEP_ALIVE_CAP = 2;
@@ -5490,6 +5492,21 @@ export async function installPlexusDiagram({
     },
     createBoard: createAtlasBoard,
     renameBoard: renameAtlasBoard,
+    // R6 N1-d: hand-arranged page levels follow the person across devices in the extension's settings; without them,
+    // in this browser's storage.
+    arrangedStore: {
+      read: () => {
+        const api = extensionAPI?.settings;
+        if (typeof api?.get === "function" && typeof api?.set === "function") return api.get(ARRANGED_SETTING) ?? null;
+        return storage?.getItem?.(`plexus-diagram:arranged:${host.graph || ""}`) ?? null;
+      },
+      write: (value) => {
+        const text = JSON.stringify(value || {});
+        const api = extensionAPI?.settings;
+        if (typeof api?.get === "function" && typeof api?.set === "function") return api.set(ARRANGED_SETTING, text);
+        return storage?.setItem?.(`plexus-diagram:arranged:${host.graph || ""}`, text);
+      },
+    },
     convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),
     onMoved: refreshCrumbsAfterMove,
   });

@@ -856,6 +856,29 @@ function drawChip(ctx, n, s, rect, out) {
 // theme (board preview theme), colors, focusId, markId, hoverId, hoverPart, matches (Set|null), hits (Map of
 // matching stack and chip ids to the number of diagrams below that match, 0 for a match by name),
 // drag ({ nodeId, ghost: {x,y,w,h}, target, ok, label, px, py } | null).
+function drawGuides(ctx, s, guides) {
+  if (!guides.length) return;
+  const { cam } = s;
+  ctx.save();
+  ctx.strokeStyle = s.colors.accent;
+  ctx.lineWidth = 1;
+  ctx.setLineDash?.([4, 4]);
+  for (const g of guides) {
+    ctx.beginPath();
+    if (g.axis === "x") {
+      const x = Math.round(g.at * cam.zoom + cam.tx) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, s.size.h);
+    } else {
+      const y = Math.round(g.at * cam.zoom + cam.ty) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(s.size.w, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPressed(ctx, s, r) {
   if (r.w < 2 || r.h < 2) return;
   ctx.save();
@@ -884,8 +907,12 @@ export function drawAtlas(ctx, s) {
   const nodes = s.layout ? visibleNodes(s.layout, { x: view.x - margin, y: view.y - margin, w: view.w + 2 * margin, h: view.h + 2 * margin }) : [];
   // Tile, stack and chip rects first: a container name is drawn only where it covers none of them.
   for (const n of nodes) if (n.type !== "container") out.tileRects.push(screenRect(s.rectOf ? s.rectOf(n) : n.rect, cam));
+  // R6 N1-d: a tile being arranged is drawn last, lifted with a soft shadow, over the snap guides.
+  const liftId = s.lift?.id ?? null;
+  let lifted = null;
   for (const n of nodes) {
     const rect = s.rectOf ? s.rectOf(n) : n.rect;
+    if (liftId && n.id === liftId) { lifted = { n, rect }; continue; }
     if (n.type === "container") drawContainer(ctx, n, s, rect, out);
     else {
       out.visible.push(n);
@@ -894,6 +921,29 @@ export function drawAtlas(ctx, s) {
       else drawTile(ctx, n, s, rect, out);
       // R6 N1-b: the pressed tile, stack or chip shows it in the next frame (a chip inside a tile draws its own).
       if (s.press?.id === n.id && !s.press.chip) drawPressed(ctx, s, screenRect(rect, cam));
+    }
+  }
+  if (s.lift) {
+    if (!lifted && liftId) {
+      const n = s.layout?.byId?.get(liftId);
+      if (n) lifted = { n, rect: s.rectOf ? s.rectOf(n) : n.rect };
+    }
+    drawGuides(ctx, s, s.lift.guides || []);
+    if (lifted) {
+      const { n, rect } = lifted;
+      const r = screenRect(rect, cam);
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.22)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = s.colors.card;
+      rr(ctx, r.x, r.y, r.w, r.h, clamp(8 * cam.zoom, 2, 8));
+      ctx.fill();
+      ctx.restore();
+      out.visible.push(n);
+      if (n.type === "stack") drawStack(ctx, n, s, rect, out);
+      else if (n.type === "chip") drawChip(ctx, n, s, rect, out);
+      else drawTile(ctx, n, s, rect, out);
     }
   }
   const d = s.drag;

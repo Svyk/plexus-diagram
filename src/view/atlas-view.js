@@ -14,7 +14,7 @@ import { boardMark } from "../model/finder-tree.js";
 import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
-  countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
+  arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
   searchKey, splitTitle, unionRect, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -121,6 +121,8 @@ export function createAtlasView({
   onOpenPageTitle = null,
   onNewPage = null,
   onRename = null,
+  // R6 N1-d: where a page level's hand-placed tiles are kept ({ get(key), set(key, positions | null) }); null: none.
+  arrangement = null,
 } = {}) {
   const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
   const setting = (key, def) => {
@@ -201,6 +203,9 @@ export function createAtlasView({
   openPageBtn.style.display = "none";
   const subBtn = btn("pxd-atlas__sub", "New sub-page", "New sub-page");
   subBtn.style.display = "none";
+  // R6 N1-d: an arranged level goes back to the automatic layout (with an Undo).
+  const tidyBtn = btn("pxd-atlas__tidy", "Tidy up", "Tidy up: lay this level out again");
+  tidyBtn.style.display = "none";
   const fitBtn = btn("pxd-atlas__fit", "Fit", "Fit the whole map (0)");
   const newBtn = btn("pxd-atlas__new", "New diagram", "New diagram on today's daily page");
   const closeBtn = btn("pxd-atlas__close", "", "Close (Esc)");
@@ -294,6 +299,9 @@ export function createAtlasView({
   let pop = null;
   let nest = null;
   let ren = null;
+  // R6 N1-d: hand-placed positions per level, read once per level from `arrangement` and kept here.
+  const arrangedCache = new Map();
+  let arrangeVer = 0;
   let emptyEl = null;
   let hits = null;
   let layoutGen = 0;
@@ -375,6 +383,31 @@ export function createAtlasView({
     for (const e of entries()) if (e?.pageTitle === title && e.pageUid) return e.pageUid;
     return null;
   };
+  // A page level is kept under its page's uid, or its title when it has no page (a namespace).
+  const storeKeys = new Map();
+  const storeKeyOf = (l) => {
+    if (!l) return null;
+    if (!storeKeys.has(l)) storeKeys.set(l, pageUidOf(l) || l);
+    return storeKeys.get(l);
+  };
+  const positionsFor = (l) => {
+    if (!l || !arrangement || typeof arrangement.get !== "function") return null;
+    const k = storeKeyOf(l);
+    if (!arrangedCache.has(k)) {
+      let v = null;
+      try { v = arrangement.get(k) || null; } catch { v = null; }
+      arrangedCache.set(k, v && typeof v === "object" ? v : null);
+    }
+    return arrangedCache.get(k);
+  };
+  const savePositions = (l, positions) => {
+    const k = storeKeyOf(l);
+    if (!k) return;
+    arrangedCache.set(k, positions || null);
+    arrangeVer += 1;
+    try { arrangement?.set?.(k, positions || null); } catch { /* storage */ }
+  };
+  const isArranged = () => level != null && Boolean(positionsFor(level));
 
   // ---------------------------------------------------------------- geometry
   const world = (p) => ({ x: (p.x - cam.tx) / cam.zoom, y: (p.y - cam.ty) / cam.zoom });
@@ -483,12 +516,16 @@ export function createAtlasView({
     const aspect = level ? size.w / Math.max(1, size.h - TOOLBAR_SPACE) : layoutAspect;
     const all = moreOpen.has(levelKey(level));
     const words = chipWords();
-    const key = `${layoutGen}|${all ? 1 : 0}|${words ? words.join(" ") : ""}|${aspect.toFixed(level ? 2 : 4)}`;
+    const key = `${layoutGen}|${arrangeVer}|${all ? 1 : 0}|${words ? words.join(" ") : ""}|${aspect.toFixed(level ? 2 : 4)}`;
     const hit = layoutCache.get(levelKey(level));
     if (hit && hit.key === key) return hit.layout;
-    const next = layoutAtlas(entries(), {
+    let next = layoutAtlas(entries(), {
       recent: currentRecent, aspect, level, names: namesNow(), created: createdNow(), allChips: all, chipFilter: words,
     });
+    // R6 N1-d: an arranged level: every tile where it was dropped, the group headers gone. Not while a search filters
+    // the chips (the filter shows matches only; the arrangement is kept for after).
+    const placed = level && !words ? positionsFor(level) : null;
+    if (placed) next = arrangeLayout(next, placed);
     stats.layouts += 1;
     layoutCache.delete(levelKey(level));
     layoutCache.set(levelKey(level), { key, layout: next });
@@ -517,6 +554,8 @@ export function createAtlasView({
   let currentRecent = [];
 
   const rectOf = (n) => {
+    const g = gesture;
+    if (g?.kind === "drag" && g.arrange && !g.target && n.id === g.nodeId && g.pos) return { ...n.rect, x: g.pos.x, y: g.pos.y };
     if (!slide) return n.rect;
     const from = slide.from.get(n.id);
     if (!from) return n.rect;
@@ -635,10 +674,13 @@ export function createAtlasView({
   function draw() {
     if (!ctx || !open) return;
     const t0 = now();
-    const d = gesture?.kind === "drag" ? gesture : null;
+    const g0 = gesture?.kind === "drag" ? gesture : null;
+    const lifting = Boolean(g0?.arrange && !g0.target);
+    const d = g0 && !lifting ? g0 : null;
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors,
       focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
+      lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
         nodeId: d.nodeId,
         chipUid: d.chipUid || null,
@@ -962,7 +1004,8 @@ export function createAtlasView({
     const exists = atRoot ? null : hasName(level);
     const canOpen = !atRoot && canOpenPageOf(level, null);
     const canSub = !atRoot && typeof onNewPage === "function" && canNestUnder(level);
-    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}`;
+    const tidy = isArranged();
+    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${tidy}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}`;
     if (key === toolbarKey) return;
     toolbarKey = key;
     chipRecent.style.display = atRoot && layout?.byId?.has("region:recent") ? "" : "none";
@@ -978,6 +1021,7 @@ export function createAtlasView({
       openPageBtn.setAttribute("aria-label", tipText);
     }
     subBtn.style.display = canSub ? "" : "none";
+    tidyBtn.style.display = tidy ? "" : "none";
     if (canSub) {
       subBtn.setAttribute("title", `New sub-page under ${level}`);
       subBtn.setAttribute("aria-label", `New sub-page under ${level}`);
@@ -1092,13 +1136,29 @@ export function createAtlasView({
     try { res = await onNew(at ? { pageTitle, at } : { pageTitle }); } catch { res = null; }
     const uid = typeof res === "string" ? res : res?.uid || null;
     if (!uid || destroyed || !open) return;
-    bornTile(uid);
+    bornTile(uid, at);
   }
   // The new board's tile eases in, selected, with its name in edit. A board that lands under another page's stack
   // selects that stack.
-  function bornTile(uid) {
+  function bornTile(uid, at = null) {
     layoutGen += 1;
     relayout(false);
+    // R6 N1-d: in an arranged level the new tile lands at the menu's point, else at the free spot nearest the middle
+    // of the view; its place is saved with the level's (one write).
+    const fresh = layout?.tileOf?.get(uid) || null;
+    if (fresh && isArranged()) {
+      const rw = fresh.rect.w;
+      const rh = fresh.rect.h;
+      const mid = world({ x: size.w / 2, y: (size.h + TOOLBAR_SPACE) / 2 });
+      const want = at ? { x: at.x - rw / 2, y: at.y - rh / 2 } : { x: mid.x - rw / 2, y: mid.y - rh / 2 };
+      const others = [];
+      for (const n of layout.nodes) if (n.id !== fresh.id && arrangeKey(n)) others.push(n.rect);
+      const spot = nearestFree(want, rw, rh, others);
+      const positions = arrangedPositions(layout);
+      positions[arrangeKey(fresh)] = { x: spot.x, y: spot.y };
+      savePositions(level, positions);
+      relayout(false);
+    }
     const n = layout?.tileOf?.get(uid) || null;
     if (!n) {
       const e = entryOf(uid);
@@ -1758,10 +1818,96 @@ export function createAtlasView({
     hintEl = null;
   }
   const keyOf = (t) => (t ? `${t.type}:${t.uid || ""}:${t.title || ""}` : "");
+  // R6 N1-d: the dragged tile follows the pointer; its edges and centre snap to a neighbour's edges and centres within
+  // 6 screen px, else to the 8 px grid; Alt turns snapping off. One pass over the level's nodes, no layout.
+  function arrangeMove(g) {
+    const w = world(g.p);
+    const rw = g.node.rect.w;
+    const rh = g.node.rect.h;
+    let x = w.x - g.grabW.x;
+    let y = w.y - g.grabW.y;
+    const guides = [];
+    if (!g.alt) {
+      const tol = 6 / Math.max(0.05, cam.zoom);
+      let bx = null;
+      let by = null;
+      let gx = null;
+      let gy = null;
+      const xs = [x, x + rw / 2, x + rw];
+      const ys = [y, y + rh / 2, y + rh];
+      for (const n of layout?.nodes || []) {
+        if (n.id === g.nodeId || !arrangeKey(n)) continue;
+        const r = n.rect;
+        const cx = [r.x, r.x + r.w / 2, r.x + r.w];
+        const cy = [r.y, r.y + r.h / 2, r.y + r.h];
+        for (let i = 0; i < 3; i += 1) {
+          for (let j = 0; j < 3; j += 1) {
+            const dx = cx[j] - xs[i];
+            if (Math.abs(dx) <= tol && (bx === null || Math.abs(dx) < Math.abs(bx))) { bx = dx; gx = cx[j]; }
+            const dy = cy[j] - ys[i];
+            if (Math.abs(dy) <= tol && (by === null || Math.abs(dy) < Math.abs(by))) { by = dy; gy = cy[j]; }
+          }
+        }
+      }
+      if (bx !== null) { x += bx; guides.push({ axis: "x", at: gx }); } else x = Math.round(x / 8) * 8;
+      if (by !== null) { y += by; guides.push({ axis: "y", at: gy }); } else y = Math.round(y / 8) * 8;
+    }
+    g.pos = { x, y };
+    g.guides = guides;
+  }
+  // The drop: the level becomes arranged (every tile keeps its exact place on the first drag), the dropped tile goes
+  // to the nearest free spot (a short glide when it had to move), and the level's places are saved: one write.
+  function arrangeDrop(g) {
+    if (!layout || level == null) return;
+    const positions = arrangedPositions(layout);
+    const k = arrangeKey(g.node);
+    if (!k) return;
+    const rw = g.node.rect.w;
+    const rh = g.node.rect.h;
+    const others = [];
+    for (const n of layout.nodes) if (n.id !== g.nodeId && arrangeKey(n)) others.push(n.rect);
+    const spot = nearestFree(g.pos, rw, rh, others);
+    positions[k] = { x: spot.x, y: spot.y };
+    const dropped = { x: g.pos.x, y: g.pos.y, w: rw, h: rh };
+    const first = !isArranged();
+    savePositions(level, positions);
+    relayout(false);
+    const n = layout?.byId?.get(g.nodeId);
+    if (n && motionOn() && (dropped.x !== n.rect.x || dropped.y !== n.rect.y)) slide = { from: new Map([[n.id, dropped]]), start: now() };
+    focusId = n ? n.id : focusId;
+    updateToolbar();
+    invalidate();
+    if (first) toastArranged();
+  }
+  function toastArranged() {
+    api.toast({ message: "Arranged by hand. Tidy up lays it out again", ms: 4000 });
+  }
+  // Tidy up: back to the automatic layout, with an Undo that puts every tile back.
+  function tidyUp() {
+    if (!isArranged()) return;
+    const lvl = level;
+    const prev = { ...positionsFor(lvl) };
+    savePositions(lvl, null);
+    relayout(true);
+    updateToolbar();
+    invalidate();
+    api.toast({
+      message: "Tidied up",
+      ms: 10000,
+      action: { label: "Undo", run: () => {
+        if (destroyed || level !== lvl) return;
+        savePositions(lvl, prev);
+        relayout(true);
+        updateToolbar();
+        invalidate();
+      } },
+    });
+  }
+
   function updateDrag() {
     const g = gesture;
     if (!g || g.kind !== "drag") return;
-    const r = crumbTarget(g.p) || resolveTarget(g.p);
+    const r = g.arrange && g.node.type !== "tile" ? null : crumbTarget(g.p) || resolveTarget(g.p);
     const key = keyOf(r?.target);
     if (key !== g.targetKey) {
       g.targetKey = key;
@@ -1783,6 +1929,7 @@ export function createAtlasView({
         hintEl.classList.add(g.ok ? "pxd-atlas__crumb--drop" : "pxd-atlas__crumb--refuse");
       }
     }
+    if (g.arrange) arrangeMove(g);
     const k = Math.max(0.5, Math.min(1, cam.zoom));
     const baseRect = g.chipUid ? { w: TILE_W, h: THUMB_H + 30 } : g.node.rect;
     const gw = baseRect.w * k;
@@ -1815,6 +1962,12 @@ export function createAtlasView({
     g.grab = { x: (w.x - r.x) / Math.max(1, r.w), y: (w.y - r.y) / Math.max(1, r.h) };
     g.targetKey = null;
     g.crumbs = level != null ? readCrumbs() : [];
+    // R6 N1-d: in a page level a tile, a stack or an empty sub-page chip moves where it is dropped (over a drop
+    // target it still moves the board, as before). A nested board's chip is always a move.
+    g.arrange = level != null && !isChip && Boolean(arrangeKey(n)) && typeof arrangement?.set === "function";
+    g.grabW = { x: w.x - r.x, y: w.y - r.y };
+    g.pos = { x: r.x, y: r.y };
+    g.guides = [];
     hideTipNow();
     hidePeek();
     setCursor("grabbing");
@@ -1860,6 +2013,10 @@ export function createAtlasView({
     autopan = null;
     setCursor("grab");
     invalidate();
+    if (g?.arrange && !g.target) {
+      arrangeDrop(g);
+      return;
+    }
     if (!g?.target) return;
     if (!g.ok) {
       if (g.label) api.toast({ message: g.label });
@@ -1978,7 +2135,8 @@ export function createAtlasView({
       const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y);
       if (moved <= DRAG_PX) return;
       invalidate();
-      if (g.hit?.node?.type === "tile") startDrag(g);
+      const arrangeable = level != null && g.hit?.node && g.hit.node.type !== "container" && arrangeKey(g.hit.node) && typeof arrangement?.set === "function";
+      if (g.hit?.node?.type === "tile" || arrangeable) startDrag(g);
       else {
         g.kind = "pan";
         setCursor("grabbing");
@@ -1994,6 +2152,7 @@ export function createAtlasView({
     }
     if (g.kind === "drag") {
       g.p = p;
+      g.alt = Boolean(ev.altKey);
       updateDrag();
       updateAutopan(p);
       invalidate();
@@ -2408,6 +2567,7 @@ export function createAtlasView({
     listen(search, "keydown", onSearchKey);
     for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
     listen(fitBtn, "click", onFit);
+    listen(tidyBtn, "click", () => { if (live()) tidyUp(); });
     listen(newBtn, "click", () => { if (live()) void newHere(shownLevel()); });
     listen(closeBtn, "click", () => { if (live()) onClose(); });
     listen(win, "pointermove", onPointerMove, true);

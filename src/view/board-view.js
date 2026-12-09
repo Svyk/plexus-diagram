@@ -7277,12 +7277,13 @@ function buildBoardView(onFail, {
     if (uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
   };
   // R6 M1-a: Add ▸ Shape. Unit S1's session.createShapeAt when it is there; otherwise a shaped text at the point.
+  // S1 sizes the shape by its kind, the same as the dock's Shape tool.
   const createShapeFromMenu = async (shape, world) => {
-    const d = SHAPE_MENU_SIZE;
     let uid = null;
     if (typeof session.createShapeAt === "function") {
-      uid = await Promise.resolve(session.createShapeAt({ shape, point: { x: world.x, y: world.y }, size: { w: d.w, h: d.h } })).catch(() => null);
+      uid = await Promise.resolve(session.createShapeAt({ shape, point: { x: world.x, y: world.y } })).catch(() => null);
     } else {
+      const d = SHAPE_MENU_SIZE;
       uid = await Promise.resolve(session.createText?.({ x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h, shape })).catch(() => null);
       if (uid) freshItems.add(uid);
     }

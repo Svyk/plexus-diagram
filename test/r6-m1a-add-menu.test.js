@@ -276,6 +276,7 @@ test("M1-a board: Add ▸ Shape uses the session's createShapeAt when unit S1 wi
     assert.equal(seen.length, 1);
     assert.equal(seen[0].shape, "ellipse");
     assert.ok(Number.isFinite(seen[0].point.x) && Number.isFinite(seen[0].point.y));
+    assert.equal(seen[0].size, undefined, "no fixed size: S1 sizes the shape by its kind, like the dock tool");
     assert.equal(f.calls.some((c) => c[0] === "createText"), false);
   } finally { f.done(); }
 });

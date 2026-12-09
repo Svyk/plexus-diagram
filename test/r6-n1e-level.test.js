@@ -87,6 +87,22 @@ test("far out in a level the tiles keep readable names", () => {
   } finally { t.restore(); }
 });
 
+test("Q1 (live): far out in a level a wide board with boards inside keeps its name even when it is wider than a caption needs", () => {
+  const list = [
+    entry("gBig", { title: "Board big", orderPath: [0], boards: 4 }),
+    ...[0, 1, 2, 3].map((i) => entry(`k${i}`, { parent: "gBig", orderPath: [0, i] })),
+    ...Array.from({ length: 30 }, (_, i) => entry(`g${i + 1}`, { orderPath: [i + 1] })),
+  ];
+  const t = setup(list);
+  try {
+    t.view.show({ level: "Garden" });
+    t.zoomTo(0.25);
+    const r = t.view.nodeScreenRect("tile:gBig");
+    assert.ok(r && r.w >= 72, `the wide board is past the caption width (${r && Math.round(r.w)})`);
+    assert.ok(t.texts().includes("Board big"), "its name is drawn");
+  } finally { t.restore(); }
+});
+
 test("an empty board says Empty board; a board whose block is gone says so", () => {
   const t = setup([entry("g0", { mini: EMPTY, cards: 0 }), entry("g1", { mini: null, cards: 0, gone: true, orderPath: [1] }), entry("g2", { orderPath: [2] })]);
   try {

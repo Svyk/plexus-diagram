@@ -11698,6 +11698,8 @@ function buildBoardView(onFail, {
       // A sticky persists even when it is left empty; only plain text is swept when it ends blank.
       return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky") freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
     },
+    // The Mind map tool's click: the root lands centred on the point, like the Add menu's Mind map.
+    createMindMapAt: (p) => { typeAhead.arm(); return Promise.resolve(session.createMindMapAt?.({ point: p.point })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },
     createSection: (p) => session.createSection?.({ rect: p.rect, ...(pendingFor("section")?.color ? { color: pendingFor("section").color } : {}) }),
     createBoard: (p) => Promise.resolve(session.createBoard?.({ rect: p.rect })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); return uid; }),
     moveIntoBoard: async (uids, boardUid, dx = 0, dy = 0) => {

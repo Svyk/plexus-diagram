@@ -1,0 +1,59 @@
+// Round 6 Q2: defects found in the live check of the board tools (shapes, mind map, dock, ghost, dot grid).
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { resetSharedBgBudget } from "../src/bg-budget.js";
+import { buildBoard, worldRects } from "../src/model/board.js";
+import { mountBoardView } from "../src/view/board-view.js";
+import { createDomStub } from "./fixtures/dom-stub.js";
+
+// A mounted board view on a fake session, with a pointer that can click the board.
+async function boardView(children = [], { session: extra = {}, props = {} } = {}) {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const realNow = globalThis.performance.now;
+  globalThis.performance.now = () => 1_000_000;
+  resetSharedBgBudget();
+  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2, ...props } }, ":block/children": children });
+  const calls = [];
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {}, ...extra,
+  };
+  for (const name of ["commitMove", "commitRects", "deleteItems", "setString", "undo", "redo"]) session[name] ||= (...a) => { calls.push([name, ...a]); return Promise.resolve(null); };
+  const host = {
+    graph: "g", renderString(el, s) { el.textContent = s; }, renderBlock() {}, renderPage() {}, unmount() {},
+    pagePreview: () => ({ uid: "pg", exists: true, blocks: [] }), pullTree: () => [], blockString: () => null, pageUid: () => null, invalidateUndo() {},
+  };
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const settle = async () => { stub.flushFrames(); await tick(); stub.flushIdle(); stub.flushFrames(); };
+  await settle();
+  const click = async (x, y) => {
+    const at = { button: 0, buttons: 1, pointerId: 1, isPrimary: true, clientX: x, clientY: y };
+    stub.dispatch(view.root, "pointerenter", {});
+    stub.dispatch(view.root, "pointerdown", at);
+    stub.dispatch(view.root, "pointerup", { ...at, buttons: 0 });
+    await tick();
+    await settle();
+  };
+  const close = () => { view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom(); };
+  return { stub, view, session, board, calls, click, settle, close };
+}
+
+test("Q2: a click with the Mind map tool places a map through the session, centred on the click", async () => {
+  const made = [];
+  const f = await boardView([], { session: {
+    createMindMapAt: (spec) => { made.push(spec); return Promise.resolve(null); },
+    mindMapPlaceSize: () => ({ w: 156, h: 40 }),
+  } });
+  try {
+    f.view.controller.setTool("mindmap");
+    await f.click(300, 200);
+    assert.equal(made.length, 1, "one map placed");
+    assert.ok(Number.isFinite(made[0].point?.x) && Number.isFinite(made[0].point?.y), "placed at a board point");
+    assert.equal(f.view.controller.getTool(), "select", "the tool returns to Select");
+  } finally { f.close(); }
+});

@@ -1400,7 +1400,7 @@ export function createItemRenderer({
       keep: step,
       busy: () => step() && queryBusy(),
       idle: (fn) => {
-        if (typeof timers?.bgIdle === "function") timers.bgIdle(() => fn(), "query");
+        if (typeof timers?.bgIdle === "function") timers.bgIdle(() => fn(), "query", { direct: true });
         else if (typeof timers?.idle === "function") timers.idle(() => fn());
         else setTimeout(fn, 0);
       },
@@ -1739,7 +1739,7 @@ export function createItemRenderer({
       applyRefs(readLinked(item, { fresh: true }));
     }
     readPending = true;
-    cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs") : timers.idle(run);
+    cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs", { direct: true }) : timers.idle(run);
     if (typeof cancelRead !== "function") cancelRead = null;
   };
 
@@ -6903,7 +6903,7 @@ export function createItemRenderer({
       if (heavyQueue.size) return false;
       heavyJob = null;
       return true;
-    }, { label: "body:slow", partMs: 1000 });
+    }, { label: "body:slow", partMs: 1000, direct: true });
   };
   const timedMount = (uid) => {
     inViewRows.delete(uid);

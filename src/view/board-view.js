@@ -330,6 +330,8 @@ const CULL_MARGIN = 1;
 // body mount keeps CULL_MARGIN. A whole screen on each side attached 755 shells at zoom 0.2 on the PhD main board.
 const ATTACH_MARGIN = 0.35;
 const BADGE_TTL_MS = 120000;
+// R6 S7: the badge reads are for the cards in view, so the idle gate runs them before other held work.
+const BADGE_JOB = { view: true };
 const BADGE_CHUNK = 12;
 const NATIVE_MENU_TARGETS = ".rm-page-ref, .rm-block-ref, [data-link-uid], a[href], img";
 
@@ -517,11 +519,12 @@ export function createTimers({ phase = () => "" } = {}) {
   // the budget and resumeBg() puts it back, where it left off.
   let bgPaused = false;
   const bgArmed = new Map();
-  const bgIdle = (fn, label = "view") => {
+  // opts: { direct, view } for the idle gate (bg-budget.js, R6 S7).
+  const bgIdle = (fn, label = "view", opts = null) => {
     if (typeof globalThis.requestIdleCallback !== "function" || notedSpeedFlags().bgBudget === false) return idle(fn);
     let entry;
     let cancel = null;
-    const arm = () => { cancel = sharedBgBudget().idle((d) => { active.delete(entry); bgArmed.delete(entry); fn(d); }, { label }); };
+    const arm = () => { cancel = sharedBgBudget().idle((d) => { active.delete(entry); bgArmed.delete(entry); fn(d); }, { label, direct: opts?.direct, view: opts?.view }); };
     entry = () => { cancel?.(); cancel = null; active.delete(entry); bgArmed.delete(entry); };
     bgArmed.set(entry, { arm, off: () => { cancel?.(); cancel = null; } });
     if (!bgPaused) arm();
@@ -2664,7 +2667,7 @@ function buildBoardView(onFail, {
       if (pdfTitleAgain) { pdfTitleAgain = false; uids = null; return false; }
       tail = 1;
       return false;
-    }, { label: "pdfTitles", partMs: 4 });
+    }, { label: "pdfTitles", partMs: 4, view: true });
   };
 
   // PDF covers. Nothing here runs at mount: the renderer asks coverImageFor on first paint,
@@ -3435,7 +3438,7 @@ function buildBoardView(onFail, {
           const done = step() === true;
           if (done) coverJob = null;
           return done;
-        }, { label: "covers", partMs: 20 });
+        }, { label: "covers", partMs: 20, direct: true });
       }
       coverRepaint.add(url);
       return;
@@ -4655,7 +4658,7 @@ function buildBoardView(onFail, {
           for (const m of misses) badgePending.delete(m.key);
           return;
         }
-        if (!done) { timers.bgIdle(pump, "badges"); return; }
+        if (!done) { timers.bgIdle(pump, "badges", BADGE_JOB); return; }
         const res = job.result();
         const at = Date.now();
         for (const m of misses) {
@@ -4663,9 +4666,9 @@ function buildBoardView(onFail, {
           const stats = res instanceof Map ? res.get(m.key) : res?.[m.key];
           badgeCache.set(m.key, { at, stats: stats || { refs: 0, boards: 0, open: 0, done: 0 } });
         }
-        timers.bgIdle(() => { if (!disposed) applyBadges(); }, "badges-paint");
+        timers.bgIdle(() => { if (!disposed) applyBadges(); }, "badges-paint", BADGE_JOB);
       };
-      timers.bgIdle(pump, "badges");
+      timers.bgIdle(pump, "badges", BADGE_JOB);
       return;
     }
     const runChunk = (list) => {
@@ -4685,10 +4688,10 @@ function buildBoardView(onFail, {
       timers.bgIdle(() => {
         if (disposed) return;
         applyBadges();
-        if (rest.length) timers.bgIdle(() => runChunk(rest), "badges");
-      }, "badges-paint");
+        if (rest.length) timers.bgIdle(() => runChunk(rest), "badges", BADGE_JOB);
+      }, "badges-paint", BADGE_JOB);
     };
-    timers.bgIdle(() => runChunk(misses), "badges");
+    timers.bgIdle(() => runChunk(misses), "badges", BADGE_JOB);
   };
   // INSTANT-3. Badge counts from the snapshot paint in the first frame. They are
   // stamped stale, so the idle refresh still reads the graph once.
@@ -5389,6 +5392,7 @@ function buildBoardView(onFail, {
     const stop = timers.bgRun((deadline) => pump(deadline), {
       partMs: () => (settleYield ? 1e9 : 0),
       urgent: true,
+      direct: true,
       label: "settle-part",
     });
     settleJob = typeof stop === "function" ? stop : null;
@@ -10521,7 +10525,7 @@ function buildBoardView(onFail, {
       catch (err) { done = true; console.error("[plexus-diagram] search hay", err); }
       if (done) hayStop = null;
       return done;
-    }, { partMs: 1e6, label: "search-hay" });
+    }, { partMs: 1e6, label: "search-hay", direct: () => !disposed && Boolean(chrome?.search?.isOpen?.()) });
   };
   const cancelSearchScan = () => {
     if (!searchScan) return;

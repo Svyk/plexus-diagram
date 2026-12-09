@@ -100,6 +100,7 @@ const ALL_ON = {
   atlasPrewarm: true,
   atlasMotion: true,
   inPlaceHistory: false,
+  idleGate: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

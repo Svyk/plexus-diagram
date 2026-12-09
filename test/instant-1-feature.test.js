@@ -13,6 +13,8 @@ import { createFakeIDB } from "./fixtures/fake-idb.js";
 
 const UID = "boardAAA1";
 const tick = (ms = 5) => new Promise((resolve) => { setTimeout(resolve, ms); });
+// Waits for the event, not a fixed time, so a slow runner cannot change the order.
+const until = async (ok, ms = 3000) => { for (let waited = 0; waited < ms && !ok(); waited += 5) await tick(5); };
 
 class El {
   constructor(doc, tag = "div") {
@@ -314,6 +316,7 @@ test("a stored snapshot paints before any board read; the live mount adopts its 
     const api = env.win.__plexusDiagram;
     assert.equal(api.perf.lastOpen, null, "the open is recorded once the live board is in");
 
+    await until(() => env.seen.length >= 1);
     await tick(20);
     assert.equal(env.acquired.length, 1, "the board is read on the next turn");
     assert.equal(env.seen.length, 1);
@@ -356,7 +359,7 @@ test("a wheel pans the snapshot; the first click is kept for the live board, lat
     env.win.fire("pointerup", { clientX: 50, clientY: 60 });
     fire("pointerdown", { clientX: 70, clientY: 80 });
     env.win.fire("pointerup", { clientX: 70, clientY: 80 });
-    await tick(20);
+    await until(() => env.seen.length >= 1);
     const shot = env.seen[0];
     assert.deepEqual(shot.args.initialViewport, { x: 10, y: -10, zoom: 1 }, "the live board opens where the snapshot was panned to");
     assert.deepEqual(shot.replayed, [], "nothing replays before the live first paint");
@@ -413,16 +416,19 @@ test("a nested board with a snapshot paints it before its session is read", asyn
   globalThis.location.hash = `#/app/Svy/page/${UID}`;
   try {
     await env.install();
+    await until(() => env.seen.length >= 1);
     await tick(20);
     env.seen[0].args.onFirstPaint();
     assert.equal(env.acquired.length, 1);
     env.seen[0].args.onOpenBoard("childBBB2");
     await tick(0);
+    await until(() => env.doc.querySelector(".pxd-mount")?.querySelector(".pxd-snap-root"));
     const mount = env.doc.querySelector(".pxd-mount");
     const root = mount.querySelector(".pxd-snap-root");
     assert.ok(root, "the nested board's snapshot is up");
     assert.equal(root.querySelector(".pxd-item--snap").getAttribute("data-uid"), "cardCCCC3");
     assert.equal(env.acquired.length, 1, "the nested session is not read yet");
+    await until(() => env.acquired.length >= 2);
     await tick(20);
     assert.equal(env.acquired.length, 2);
     assert.equal(env.acquired[1].uid, "childBBB2");
@@ -454,15 +460,16 @@ test("a nested board with no stored camera paints its snapshot fitted to the mou
   proto.getBoundingClientRect = function () { return { left: 0, top: 0, width: 1400, height: 900 }; };
   try {
     await env.install();
-    await tick(20);
+    await until(() => env.seen.length >= 1);
     env.seen[0].args.onFirstPaint();
     env.seen[0].args.onOpenBoard("childBBB2");
     await tick(0);
+    await until(() => env.doc.querySelector(".pxd-mount")?.querySelector(".pxd-snap-root"));
     const mount = env.doc.querySelector(".pxd-mount");
     const world = mount.querySelector(".pxd-snap-root").querySelector(".pxd-world");
     // fitViewport(0,0,400,300 in 1400x900, padding 64, maxZoom 1): zoom 1, centred.
     assert.equal(world.style.transform, "translate(500px, 300px) scale(1)", "the snapshot is fitted to the mount, not 800x560");
-    await tick(20);
+    await until(() => env.seen.length >= 2);
     assert.equal(env.acquired[1]?.uid, "childBBB2");
     assert.deepEqual(env.seen[1].args.initialViewport, { x: 500, y: 300, zoom: 1 }, "the live board starts at the snapshot's camera");
   } finally {
@@ -485,7 +492,7 @@ test("the hand-off to the live board cross-fades the snapshot out instead of cut
   env.win.performance = { now: () => clock.t };
   try {
     await env.install();
-    await tick(20);
+    await until(() => env.seen.length >= 1);
     const mount = env.doc.querySelector(".pxd-mount");
     const snapRoot = mount.querySelector(".pxd-snap-root");
     assert.ok(snapRoot);
@@ -519,14 +526,14 @@ test("mainFade off keeps the 140 ms CSS opacity transition", async () => {
   env.win.requestAnimationFrame = (fn) => setTimeout(fn, 0);
   try {
     await env.install();
-    await tick(20);
+    await until(() => env.seen.length >= 1);
     const mount = env.doc.querySelector(".pxd-mount");
     const snapRoot = mount.querySelector(".pxd-snap-root");
     env.seen[0].args.onFirstPaint();
     assert.match(snapRoot.style.transition, /opacity/);
-    await tick(10);
+    await until(() => snapRoot.style.opacity === "0");
     assert.equal(snapRoot.style.opacity, "0");
-    await tick(260);
+    await until(() => snapRoot.parentElement === null);
     assert.equal(snapRoot.parentElement, null);
   } finally {
     await env.lifecycle.dispose().catch(() => {});
@@ -540,6 +547,7 @@ test("window.__plexusDiagram.views() hands out each mount's live view (debug pro
   const env = installEnv({ idb });
   try {
     await env.install();
+    await until(() => env.seen.length >= 1);
     await tick(20);
     env.seen[0].args.onFirstPaint();
     const views = env.win.__plexusDiagram.views();
@@ -564,6 +572,7 @@ test("a sidebar copy paints its snapshot while dormant; the viewport watcher bri
     const io = env.watchers[0];
     assert.ok(io);
     io.cb([{ target: mount, isIntersecting: true }]);
+    await until(() => env.acquired.length >= 1 && env.seen.length >= 1);
     await tick(20);
     assert.equal(env.acquired.length, 1);
     assert.deepEqual(env.seen[0].shells, ["cardAAAA1"]);
@@ -592,7 +601,7 @@ test("the snapshot mount's onFirstPaint does not keep the first mount record and
     const env = installEnv({ idb });
     try {
       await env.install();
-      await tick(20);
+      await until(() => env.seen.length >= 1);
       const onFirstPaint = env.seen[0].args.onFirstPaint;
       onFirstPaint();
       const native = env.doc.querySelector(".rm-diagram");
@@ -642,7 +651,8 @@ test("slicedMount: the snapshot open reads the board in steps on separate tasks,
   try {
     await env.install();
     assert.ok(env.doc.querySelector(".pxd-snap-root"));
-    for (let i = 0; i < 100 && env.seen.length === 0; i += 1) await tick(10);
+    await until(() => env.seen.length >= 1);
+    await tick(20);
     assert.deepEqual(log.calls, [UID]);
     assert.equal(log.turns.length, 4);
     assert.ok(log.turns.every((t) => t.acquired === 0), "every read step runs before the acquire");
@@ -662,6 +672,8 @@ test("slicedMount off: no sliced read; dispose during the read cancels it and ne
   const logA = slicedReader(off, 3);
   try {
     await off.install();
+    // Bounded by the event (the acquire), not a fixed time, so a slow runner cannot change the order.
+    await until(() => off.acquired.length >= 1);
     await tick(30);
     assert.deepEqual(logA.calls, []);
     assert.equal(off.acquired.length, 1);
@@ -672,10 +684,11 @@ test("slicedMount off: no sliced read; dispose during the read cancels it and ne
   }
   const idbB = await seededIdb();
   const env = installEnv({ idb: idbB });
-  const log = slicedReader(env, 1000);
+  const log = slicedReader(env, Infinity);
   try {
     await env.install();
-    await tick(15);
+    // The read never finishes by itself and the wait ends when it starts, so a slow runner cannot change the order.
+    await until(() => log.turns.length >= 1);
     assert.ok(log.turns.length >= 1, "the read started");
     await env.lifecycle.dispose();
     const n = log.turns.length;
@@ -704,10 +717,11 @@ test("the first settle after a snapshot open skips the capture when the board an
     const env = installEnv({ idb });
     try {
       await env.install();
-      for (let i = 0; i < 100 && env.seen.length === 0; i += 1) await tick(10);
+      await until(() => env.seen.length >= 1);
       const shot = env.seen[0];
       shot.snapSource = () => ({ board: liveBoard, rects, vp: moved ? { x: 50, y: 0, zoom: 1 } : { x: 0, y: 0, zoom: 1 }, shellOf: () => null, root: shot.args.mountEl, height: 480, width: 800 });
       shot.args.onSettled();
+      if (!moved) await until(() => (env.host.stats.snapSkips || 0) >= 1);
       await tick(1300);
       assert.equal(env.host.stats.snapSkips || 0, moved ? 0 : 1, moved ? "a moved camera captures" : "an unchanged board skips");
     } finally {
@@ -731,11 +745,12 @@ test("P8 U2: a capture in parts is stored once though snapshotSource() makes a n
   const env = installEnv({ idb });
   try {
     await env.install();
-    for (let i = 0; i < 100 && env.seen.length === 0; i += 1) await tick(10);
+    await until(() => env.seen.length >= 1);
     const shot = env.seen[0];
     let calls = 0;
     shot.snapSource = () => { calls += 1; return { board: liveBoard, rects: new Map([["cardAAAA1", { x: 10, y: 20, w: 200, h: 100 }]]), vp: { x: 50, y: 0, zoom: 1 }, shellOf: () => null, root: shot.args.mountEl, height: 480, width: 800 }; };
     shot.args.onSettled();
+    await until(() => calls >= 2);
     await tick(4500);
     assert.ok(calls >= 2 && calls <= 3, `one capture, then quiet (${calls} snapshotSource calls)`);
   } finally {
@@ -759,7 +774,8 @@ test("R6 S5: without a sliced read the acquire and the live mount are two tasks;
     };
     try {
       await env.install();
-      for (let i = 0; i < 100 && env.seen.length === 0; i += 1) await tick(10);
+      await until(() => env.seen.length >= 1);
+      await tick(20);
       assert.equal(env.acquired.length, 1, flags);
       assert.equal(env.seen.length, 1, flags);
       assert.deepEqual(afterAcquire, [split ? 0 : 1], `${flags}: the view mounts ${split ? "in a later task" : "in the acquire's task"}`);

@@ -53,6 +53,7 @@ import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
 import { isPlainRowString } from "../model/plain-row.js";
 import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LEAVE_MS, peekAllowed } from "../model/card-children.js";
+import { shortcutPlace } from "../model/shortcut.js";
 
 const SIDES = ["top", "right", "bottom", "left"];
 const CHUNK_MS = 8;
@@ -4098,6 +4099,8 @@ export function createItemRenderer({
       if (rec.peekOpen || rec.peekTimer) return;
       const item = lastBoard?.items.get(rec.uid);
       if (!item || editing || peekBlocked) { forgetPeek(rec); return; }
+      // A whiteboard shortcut shows the board's picture; peeking would list the board's blocks as an outline.
+      if (node.classList?.contains?.("pxd-item--shortcut")) { forgetPeek(rec); return; }
       // Gate before any pull. Overview, map, and a gesture must not fetch the linked block.
       if (!peekAllowed({ tier: lod, gesturing: peekBlocked, kind: item.kind, childCount: 1, showing: showingKids(item), editing: Boolean(editing) })) { forgetPeek(rec); return; }
       rec.peekTimer = later(() => openLinkPeek(rec), PEEK_HOVER_MS);
@@ -4179,6 +4182,7 @@ export function createItemRenderer({
   // and mark the card with the stacked-sheet depth cue shared with the Atlas. Otherwise keep the thumbnail preview.
   // R6 whiteboard shortcut face. Memory only: shortcutInfo reads the map index, the card cache and the open
   // snapshots, never the target's blocks, and no live board mounts inside the card.
+  const SHORTCUT_NAME_H = 20;
   const SHORTCUT_PLACE_H = 20;
   const SHORTCUT_CHIPS_H = 26;
   const SHORTCUT_CHIPS_MAX = 4;
@@ -4199,13 +4203,18 @@ export function createItemRenderer({
     }
     let face = null;
     try { face = typeof shortcutInfo === "function" ? shortcutInfo(ref) : null; } catch { face = null; }
+    // A block-look card hides its header row (block-card.css), so the face carries the board's name itself.
+    el("div", "pxd-shortcut__name", wrap).textContent = face?.title || rec.refTitle || "Board shortcut";
     const where = el("div", "pxd-shortcut__where", wrap);
     const mark = el("span", "pxd-shortcut__mark bp3-icon bp3-icon-share", where);
     mark.setAttribute("aria-hidden", "true");
-    el("span", "pxd-shortcut__place", where).textContent = face?.place || "Board shortcut";
+    // Before the map index exists (the Atlas has not opened yet) the place comes from one page-title read.
+    let place = face?.place || "";
+    if (!place) { try { place = shortcutPlace({ pageTitle: host?.pageTitleOf?.(ref) || "" }); } catch { place = ""; } }
+    el("span", "pxd-shortcut__place", where).textContent = place || "Board shortcut";
     const kids = Array.isArray(face?.kids) && !face?.self ? face.kids : [];
     const innerW = Math.max(1, (Number(item.w) || 0) - 24);
-    const innerH = Math.max(24, (Number(item.h) || 0) - HEADER_H - META_H - SHORTCUT_PLACE_H - (kids.length ? SHORTCUT_CHIPS_H : 0));
+    const innerH = Math.max(24, (Number(item.h) || 0) - HEADER_H - META_H - SHORTCUT_NAME_H - SHORTCUT_PLACE_H - (kids.length ? SHORTCUT_CHIPS_H : 0));
     const holder = el("div", "pxd-shortcut__preview", wrap);
     holder.style.height = `${innerH}px`;
     const mini = face?.mini && !face.mini.empty && Array.isArray(face.mini.rects) && face.mini.rects.length ? face.mini : null;

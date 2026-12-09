@@ -161,8 +161,9 @@ export function openPagePicker({
     const win = doc.defaultView || globalThis;
     const vw = Number(win.innerWidth) || 1024;
     const vh = Number(win.innerHeight) || 768;
+    // The box's CSS width and max-height (board-picker.css), so a full list still fits above the window's bottom.
     const W = 280;
-    const H = 320;
+    const H = 420;
     box.classList.add("pxd-addboard--at");
     box.style.left = `${Math.round(Math.max(8, Math.min(at.x, vw - W - 8)))}px`;
     box.style.top = `${Math.round(Math.max(8, Math.min(at.y, vh - H - 8)))}px`;

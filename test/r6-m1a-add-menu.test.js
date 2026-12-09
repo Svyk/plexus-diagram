@@ -322,3 +322,25 @@ test("M1-a board: the shape gallery option mounts in the Shape submenu and its p
     assert.equal(f.calls.find((c) => c[0] === "createText")?.[1].shape, "cylinder");
   } finally { f.done(); }
 });
+
+test("M1-a CSS: in an icon list the icon stays in the row's flow (parse-motion's absolute Ask AI mark does not cover the label)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (f) => readFileSync(new URL(`../src/css/${f}`, import.meta.url), "utf8");
+  const classes = (sel) => (sel.match(/\.[\w-]+/g) || []).length;
+  const rules = (css) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim(), body: m[2] }));
+  const pin = rules(read("parse-motion.css")).find((r) => r.sel === ".pxd-root .pxd-menu__item > .pxd-menu__icon");
+  assert.ok(pin && /position:\s*absolute/.test(pin.body), "the Ask AI mark rule this guards against");
+  const flow = rules(read("chrome.css")).find((r) => r.sel.includes(".pxd-menu__list--icons") && r.sel.endsWith(".pxd-menu__icon"));
+  assert.ok(flow, "an icon-list rule for the icon");
+  assert.match(flow.body, /position:\s*static/);
+  assert.ok(classes(flow.sel) > classes(pin.sel), "it outranks the absolute rule");
+});
+
+test("M1-a CSS: the pressed scale never lands on a parent row (it would move the open submenu mid-press)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/css/chrome.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: m[1].split(",").map((x) => x.trim()), body: m[2] }));
+  const scaling = rules.filter((r) => /transform:\s*scale/.test(r.body) && r.sels.some((x) => /pxd-menu__item(--pressed|.*:active)/.test(x)));
+  assert.ok(scaling.length, "the pressed rows still scale");
+  for (const r of scaling) for (const sel of r.sels) assert.match(sel, /:not\(\.pxd-menu__item--parent\)/, sel);
+});

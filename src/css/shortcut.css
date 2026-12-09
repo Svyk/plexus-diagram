@@ -9,6 +9,16 @@
   padding: 2px 0 0;
 }
 
+.pxd-root .pxd-shortcut__name {
+  flex: none;
+  overflow: hidden;
+  color: var(--pxd-text);
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .pxd-root .pxd-shortcut__where {
   display: flex;
   align-items: center;

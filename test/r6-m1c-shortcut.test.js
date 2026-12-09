@@ -181,6 +181,7 @@ test("M1-c view: the shortcut card shows its mark, place, nested chips, picture 
     assert.ok(card?.classList.contains("pxd-item--shortcut"));
     assert.ok(card.querySelector(".pxd-shortcut__mark.bp3-icon-share"));
     assert.equal(card.querySelector(".pxd-shortcut__place").textContent, "on Garden plan › Spring beds");
+    assert.equal(card.querySelector(".pxd-shortcut__name")?.textContent, "Reading map", "the name is in the face: block-look cards hide their header row");
     assert.deepEqual(card.querySelectorAll(".pxd-shortcut__chips .pxd-board-nest__chip").map((c) => c.getAttribute("data-board")), ["kid00001", "kid00002"]);
     const frame = card.querySelector(".pxd-shortcut__frame");
     assert.ok(frame, "the cached picture is drawn");
@@ -324,4 +325,64 @@ test("M1-c drag: a board row in the finder (also the switcher) drags the shortcu
     assert.deepEqual(JSON.parse(data.get(CARD_MIME)), { string: shortcutString(TARGET), w: 320, h: 220 });
     finder.destroy?.();
   } finally { restore(); }
+});
+
+test("M1-c picker: opened low in the window it stays inside it at its full CSS height; the name sits over its page line", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { openPagePicker } = await import("../src/view/board-picker.js");
+  const { createDomStub } = await import("./fixtures/dom-stub.js");
+  const dom = createDomStub({ width: 1752, height: 881 });
+  const doc = dom.document;
+  doc.defaultView.innerWidth = 1752;
+  doc.defaultView.innerHeight = 881;
+  const css = readFileSync(new URL("../src/css/board-picker.css", import.meta.url), "utf8");
+  const rule = (sel) => new RegExp(`${sel.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] || "";
+  const maxH = Number(/max-height:\s*(\d+)px/.exec(rule(".pxd-addboard.pxd-addboard"))?.[1]);
+  assert.ok(maxH > 0);
+  const picker = openPagePicker({ doc, search: () => [], onPick() {}, at: { x: 280, y: 640 } });
+  try {
+    const box = doc.body.querySelectorAll(".pxd-addboard")[0];
+    assert.ok(parseFloat(box.style.top) + maxH <= 881 - 8, `top ${box.style.top} + ${maxH} fits in 881`);
+  } finally { picker.close(); }
+  assert.match(rule(".pxd-addboard__title.pxd-addboard__title"), /flex:\s*none/, "the title does not shrink under the filter");
+  assert.match(rule(".pxd-addboard__filter.pxd-addboard__filter"), /flex:\s*none/, "the filter keeps its height");
+  assert.match(rule(".pxd-addboard__text.pxd-addboard__text"), /flex-direction:\s*column/, "name over page, not run together");
+});
+
+test("M1-c view: hovering a shortcut card does not peek the board's blocks as an outline", async () => {
+  const peeks = [];
+  const m = mountM1({
+    children: [shortcutNode("sc000001", shortcutString(TARGET), [{ ":block/uid": TARGET, ":block/string": TARGET_STRING }])],
+    host: {
+      blockString: (uid) => ({ [TARGET]: TARGET_STRING })[uid] ?? null,
+      pullBoard: () => null,
+      // The hover peek reads the target's tree; returning nothing keeps an old-code peek from rendering.
+      pullTree: (uid) => { if (/openLinkPeek/.test(new Error().stack || "")) peeks.push(uid); return null; },
+    },
+    options: { shortcutFace: () => FACE },
+  });
+  try {
+    await m.settle(4);
+    const card = m.root.querySelector("[data-uid=sc000001]");
+    assert.ok(card?.classList.contains("pxd-item--shortcut"));
+    m.stub.dispatch(card, "mouseenter", { buttons: 0 });
+    const { PEEK_HOVER_MS } = await import("../src/model/card-children.js");
+    await new Promise((r) => setTimeout(r, PEEK_HOVER_MS + 40));
+    await m.settle(2);
+    assert.deepEqual(peeks, [], "no peek read of the target board");
+    assert.equal(card.querySelector(".pxd-link-peek"), null);
+  } finally { m.done(); }
+});
+
+test("M1-c view: before the map index exists the place line comes from the target's page title", async () => {
+  const m = mountM1({
+    children: [shortcutNode("sc000001", shortcutString(TARGET), [{ ":block/uid": TARGET, ":block/string": TARGET_STRING }])],
+    host: { blockString: (uid) => ({ [TARGET]: TARGET_STRING })[uid] ?? null, pullBoard: () => null, pageTitleOf: (uid) => (uid === TARGET ? "Garden plan" : "") },
+    options: { shortcutFace: () => ({ ...FACE, place: "" }) },
+  });
+  try {
+    await m.settle(4);
+    const card = m.root.querySelector("[data-uid=sc000001]");
+    assert.equal(card.querySelector(".pxd-shortcut__place").textContent, "on Garden plan");
+  } finally { m.done(); }
 });

@@ -286,6 +286,12 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   color: var(--pxd-muted);
 }
 
+/* parse-motion.css pins a lone Ask AI mark absolutely at left 6px; in an icon list the icon stays in the row's flex flow. */
+.pxd-root .pxd-menu__list--icons > .pxd-menu__item > .pxd-menu__icon {
+  position: static;
+  transform: none;
+}
+
 .pxd-root .pxd-menu__icon .bp3-icon {
   color: inherit;
   font-size: 14px;
@@ -315,8 +321,10 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   opacity: 0.7;
 }
 
-.pxd-root .pxd-menu__item--pressed,
-.pxd-root .pxd-menu__item:not(.pxd-menu__item--disabled):active {
+/* Not on a parent row: :active also matches the row that holds an open submenu, and a transform there re-anchors the
+   submenu's fixed box mid-press, so the release misses the row that was pressed. */
+.pxd-root .pxd-menu__item--pressed:not(.pxd-menu__item--parent),
+.pxd-root .pxd-menu__item:not(.pxd-menu__item--disabled):not(.pxd-menu__item--parent):active {
   background: var(--pxd-accent-soft);
   transform: scale(0.985);
 }
@@ -380,8 +388,8 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
     animation: none;
   }
 
-  .pxd-root .pxd-menu__item--pressed,
-  .pxd-root .pxd-menu__item:not(.pxd-menu__item--disabled):active {
+  .pxd-root .pxd-menu__item--pressed:not(.pxd-menu__item--parent),
+  .pxd-root .pxd-menu__item:not(.pxd-menu__item--disabled):not(.pxd-menu__item--parent):active {
     transform: none;
   }
 }

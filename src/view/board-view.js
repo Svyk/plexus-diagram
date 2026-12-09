@@ -16,7 +16,7 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, fileKind, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { unnamedBoardPlaceholder } from "../model/crumbs.js";
@@ -180,6 +180,7 @@ import { sha256Hex } from "../model/parse-hash.js";
 import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfMigration, uniquePageTitle } from "../model/pdf-page.js";
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
+import { openCalendarDialog } from "./calendar-dialog.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
 import { queryFoldLines, queryNudgeKey, shouldNudgeQueries } from "../model/query-fold.js";
 import { dataUrlToBlob } from "./parse-crop.js";
@@ -6787,6 +6788,57 @@ function buildBoardView(onFail, {
     doc.body.append(input);
     try { input.click(); } catch { done(); }
   };
+  // R6 M1-e: Calendar… (a range of daily-page cards in a grid or a Monday-first month calendar) and Journal ▸ Pick a
+  // day… (one daily page). The dialog writes nothing; Insert is one undo step at the point that asked for it, or the
+  // view centre from a toolbar. "Only days with notes" is one query, run on Insert.
+  let calendarDialog = null;
+  const closeCalendarDialog = () => {
+    calendarDialog?.close();
+    calendarDialog = null;
+  };
+  const insertCalendar = async (choice, spot) => {
+    // Keep up to date: the journals source replaces one-time cards; its tray places days as they come.
+    if (choice.follow) { void startFollow("journals", choice.follow); return; }
+    let days = choice.days || [];
+    if (choice.onlyNotes && typeof host?.daysWithNotes === "function") {
+      let have = [];
+      try { have = (await host.daysWithNotes(days.map((d) => dailyPageTitle(d)))) || []; } catch { have = []; }
+      if (disposed) return;
+      const set = new Set(have);
+      days = days.filter((d) => set.has(dailyPageTitle(d)));
+      if (!days.length) { toast("No days with notes in that range"); return; }
+    }
+    let slow = timers.later(() => { slow = null; if (!disposed) toast(`Adding ${days.length} journal ${days.length === 1 ? "page" : "pages"}…`); }, 400);
+    let res = null;
+    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot }); } catch { res = null; }
+    if (slow) slow();
+    if (disposed) return;
+    const made = res?.made || [];
+    const existing = res?.existing || [];
+    if (!made.length && !existing.length) { toast("Couldn't add the journal pages"); return; }
+    const shown = made.length ? made : existing;
+    ctl.select(shown);
+    fitSelection(shown);
+    if (!made.length) toast("Already on this board");
+  };
+  const openCalendar = ({ at = null, day = false } = {}) => {
+    if (disposed) return;
+    closeCalendarDialog();
+    measure();
+    const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
+    calendarDialog = openCalendarDialog(doc, {
+      mode: day ? "day" : "range",
+      canFollow: !day && typeof session.followSource === "function",
+      onCancel: closeCalendarDialog,
+      onInsert: (choice) => {
+        closeCalendarDialog();
+        if (day) addDaily(choice.days.slice(0, 1), spot);
+        else void insertCalendar(choice, spot);
+      },
+    });
+    root.append(calendarDialog.el);
+    calendarDialog.focus?.();
+  };
   // R6 M1-c: a whiteboard shortcut is a card holding {{[[embed]]: ((board))}}. The picker opens at the point that
   // asked for it; the board being placed on is listed but refused (a shortcut to itself shows nothing new).
   const addShortcut = (at = null) => {
@@ -7677,6 +7729,8 @@ function buildBoardView(onFail, {
       case "new-shortcut": addShortcut(world); break;
       case "upload-files": pickUploadFiles(mc.kind === "canvas" && menuCtx ? { at: world } : { toolbar: true }); break;
       case "add-week": addDaily(weekDates(), world); break;
+      case "pick-day": openCalendar({ at: mc.kind === "canvas" && menuCtx ? world : null, day: true }); break;
+      case "add-calendar": openCalendar({ at: mc.kind === "canvas" && menuCtx ? world : null }); break;
       case "background": chrome.popover.open(); break;
       case "bar-table": setTable(!tableMode); break;
       case "bar-kanban": setKanban(!kanbanMode); break;
@@ -15447,6 +15501,7 @@ function buildBoardView(onFail, {
       underlay.dispose();
       guardSelection(false);
       closePdfPagesDialog();
+      closeCalendarDialog();
       if (getFigureImages() === figureImages) setFigureImages(null);
       const step = (fn) => {
         try { fn(); } catch (error) { console.warn("[plexus-diagram] dispose step failed", error); }

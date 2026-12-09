@@ -89,6 +89,7 @@ import { boardRefSource, readFollow, sourceKey, withFollow } from "./model/follo
 import { autoEligibility, storedLayoutIn } from "./discovery.js";
 import { HOME_PULL, resolveArrowHomes, resolveOutsideArrows } from "./model/arrow-home.js";
 import { MAX_GROUP_WRITES, createEchoLedger, createWriteQueue } from "./host/roam.js";
+import { CAL_MAX_DAYS, daysLayout } from "./model/calendar-plan.js";
 import { sharedBgBudget } from "./bg-budget.js";
 import { notedSpeedFlags } from "./settings.js";
 import { executeImport, planImport, readNative, readV06Entry } from "./host/migrate.js";
@@ -2413,7 +2414,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     })).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
   }
 
-  // R6 M1-d: one undo entry for an insert that may pass Roam's native chunk (an upload pick). Small
+  // R6 M1-d/e: one undo entry for an insert that may pass Roam's native chunk (an upload pick, a calendar). Small
   // inserts stay native. wrap(t) records the plexus of each block a fit rewrites before its first write; undo deletes
   // the new blocks, puts those props back, then deletes the pages the insert created once they are empty.
   function insertUndo() {
@@ -5205,6 +5206,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         applyFit(t, made);
         return made;
       });
+    },
+
+    // R6 M1-e: Calendar… `days` (Dates) laid out by daysLayout from `at` (top-left, board coordinates) at the
+    // default card size. A day whose page is on the board is left where it is and returned in `existing`. One undo
+    // step at any size; a card that lands in a section joins it.
+    addDailyCardsAt({ days = [], layout = "grid", columns, at = { x: 0, y: 0 } } = {}) {
+      const size = defaultSizeFor({ type: "card", kind: "page" });
+      const rows = daysLayout((days || []).filter((d) => d instanceof Date).slice(0, CAL_MAX_DAYS), { layout, columns, at, size });
+      if (!rows.length) return Promise.resolve({ made: [], existing: [] });
+      const have = new Map();
+      for (const item of board.items.values()) if (item.kind === "page" && item.target?.title) have.set(item.target.title, item.uid);
+      const existing = [];
+      const fresh = [];
+      for (const row of rows) {
+        const title = dailyPageTitle(row.date);
+        if (have.has(title)) { if (have.get(title)) existing.push(have.get(title)); continue; }
+        have.set(title, null);
+        fresh.push({ title, x: row.x, y: row.y });
+      }
+      if (!fresh.length) return Promise.resolve({ made: [], existing });
+      // Up to 92 cards plus the section fits pass Roam's native undo chunk: one custom entry past it.
+      const undo = insertUndo();
+      return Promise.resolve(txn((t) => {
+        undo.wrap(t);
+        const made = fresh.map((row) => cardAt(t, `[[${row.title}]]`, row.x, row.y));
+        applyFit(t, made);
+        return made;
+      }, undo.custom)).then((res) => ({ made: Array.isArray(res) ? res : [], existing }));
     },
 
     addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock, dash, color, weight } = {}) {

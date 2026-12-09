@@ -4014,6 +4014,15 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return res?.[":block/uid"] ?? null;
     },
 
+    // R6 M1-e: which of these daily page titles have at least one block. One query, run only when Calendar… inserts.
+    daysWithNotes(titles) {
+      const list = [...new Set((titles || []).filter((t) => typeof t === "string" && t))];
+      if (!list.length) return [];
+      let rows = [];
+      try { rows = host.q("[:find ?t :in $ [?t ...] :where [?p :node/title ?t] [?p :block/children _]]", list) || []; } catch { rows = []; }
+      return rows.map((r) => (Array.isArray(r) ? r[0] : r)).filter((t) => typeof t === "string");
+    },
+
     // Top-level blocks of one daily page. A missing page is an empty day. This never creates the page.
     dailyBlocks(when) {
       const title = dailyTitle(when);

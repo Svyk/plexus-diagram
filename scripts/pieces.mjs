@@ -88,6 +88,7 @@ export const PIECES = {
     "src/view/contexts-drawer.js",
     "src/view/region-delete-dialog.js",
     "src/view/pdf-pages-dialog.js",
+    "src/view/calendar-dialog.js",
     "src/view/quicklook.js"
   ],
   "atlas": [

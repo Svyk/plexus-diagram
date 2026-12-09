@@ -22,7 +22,7 @@ test("buildMenu knows all seven kinds and returns [] for an unknown one", () => 
 
 test("canvas menu ids, in order, with paste gated by canPaste", () => {
   // R6 M1-a: the Add groups first, then paste, view and the Board and Export submenus.
-  const want = ["new-card", "new-task", "upload-files", "add-journal", "add-page", "new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing", "new-board", "new-shortcut", "template", "paste", "paste-clone", "select-all", "fit-all", "fold-menu", "board-sub", "export"];
+  const want = ["new-card", "new-task", "upload-files", "add-journal", "add-calendar", "add-page", "new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing", "new-board", "new-shortcut", "template", "paste", "paste-clone", "select-all", "fit-all", "fold-menu", "board-sub", "export"];
   assert.deepEqual(ids(buildMenu("canvas", {})), want);
   assert.equal(byId(buildMenu("canvas", { canPaste: false }), "paste").disabled, true);
   assert.equal(byId(buildMenu("canvas", { canPaste: false }), "paste-clone").disabled, true);
@@ -188,7 +188,7 @@ test("multi menu: align/distribute/tidy/same-size submenus, fold and pin follow 
 });
 
 test("board-menu ids", () => {
-  assert.deepEqual(ids(buildMenu("board-menu", {})), ["template", "save-template", "save-snapshot", "restore-snapshot", "keep-picture", "save-view", "memory-lane", "export-svg", "export-png", "export-canvas", "copy-outline", "sort-outline", "open-outline", "fold-all", "unfold-all", "add-page", "add-today", "add-week", "upload-files", "background", "ref-arrows", "views", "dock", "tidy:grid"]);
+  assert.deepEqual(ids(buildMenu("board-menu", {})), ["template", "save-template", "save-snapshot", "restore-snapshot", "keep-picture", "save-view", "memory-lane", "export-svg", "export-png", "export-canvas", "copy-outline", "sort-outline", "open-outline", "fold-all", "unfold-all", "add-page", "add-today", "add-week", "add-calendar", "upload-files", "background", "ref-arrows", "views", "dock", "tidy:grid"]);
   assert.equal(byId(buildMenu("board-menu", {}), "open-outline").label, "Open outline in sidebar");
   assert.equal(byId(buildMenu("board-menu", {}), "export-png").label, "Export as PNG");
   for (const kind of ["card", "section", "text", "edge", "multi"]) {

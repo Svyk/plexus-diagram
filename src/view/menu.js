@@ -132,13 +132,18 @@ export function createMenu({ doc = globalThis.document, root, on = {}, timers = 
     const rootRect = root.getBoundingClientRect();
     sub.classList.remove("pxd-menu__sub--left");
     sub.style.top = "0px";
+    sub.style.right = "";
     const r = row.getBoundingClientRect();
     const w = sub.offsetWidth || MENU_WIDTH;
     const h = sub.offsetHeight || 0;
     if (menuEl?.classList?.contains("pxd-menu--scroll")) {
       // .pxd-root has contain:layout, so this position:fixed submenu is positioned against the board, not the window.
       // Cap it to the on-screen part of the board and scroll; otherwise the lower rows sit below the window.
-      const fitsRight = !rootRect.width || r.right + w <= rootRect.right - MARGIN;
+      const innerWide = Number(doc.defaultView?.innerWidth) || 0;
+      const rightEdge = rootRect.width ? (innerWide ? Math.min(rootRect.right, innerWide) : rootRect.right) : innerWide;
+      const fitsRight = !rightEdge || r.right + w <= rightEdge - MARGIN;
+      // The class marks the side; the fixed position below sets it, so its right: 100% must not stretch the width.
+      if (!fitsRight) { sub.classList.add("pxd-menu__sub--left"); sub.style.right = "auto"; }
       const viewH = doc.defaultView?.innerHeight || 0;
       const viewTop = Math.max(rootRect.top || 0, 0);
       const viewBottom = viewH ? Math.min(rootRect.bottom || viewH, viewH) : (rootRect.bottom || 0);

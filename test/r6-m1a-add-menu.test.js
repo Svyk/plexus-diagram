@@ -29,7 +29,7 @@ test("M1-a: the Add part is grouped in Heptabase's order with Roam's words, each
   groups.push(group);
   assert.deepEqual(groups.slice(0, 4), [
     ["new-card", "new-task", "upload-files"],
-    ["add-journal", "add-page"],
+    ["add-journal", "add-calendar", "add-page"],
     ["new-text", "new-sticky", "add-shape", "add-section", "new-table", "new-drawing"],
     ["new-board", "new-shortcut", "template"],
   ]);
@@ -38,7 +38,7 @@ test("M1-a: the Add part is grouped in Heptabase's order with Roam's words, each
   assert.equal(byId(menu, "new-board").label, "Sub-whiteboard");
   assert.equal(byId(menu, "new-board").hint, "W");
   assert.equal(byId(menu, "template").label, "From template");
-  assert.deepEqual(byId(menu, "add-journal").children.map((i) => i.id), ["add-today", "add-yesterday", "add-week"]);
+  assert.deepEqual(byId(menu, "add-journal").children.map((i) => i.id), ["add-today", "add-yesterday", "add-week", "pick-day"]);
   assert.deepEqual(byId(menu, "add-section").children.map((i) => i.id), ["new-section", "new-lane-h", "new-lane-v"]);
   assert.deepEqual(byId(menu, "fold-menu").children.map((i) => i.id), ["fold-all", "unfold-all"]);
   assert.deepEqual(top(byId(menu, "board-sub").children), ["background", "bg-image", "ref-arrows", "views", "highlights", "snapshots", "save-template"]);

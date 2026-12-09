@@ -19,6 +19,7 @@ import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, fileKind, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
+import { boardChatDoc, chatCards } from "../model/board-chat.js";
 import { unnamedBoardPlaceholder } from "../model/crumbs.js";
 import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
@@ -1092,6 +1093,7 @@ function buildBoardView(onFail, {
   onHostPage = null,
   previewBoard = null,
   shortcutFace = null,
+  askAI = null,
   onOpenBoard = null,
   // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
   // full screen; without it the host opens the block.
@@ -2773,6 +2775,45 @@ function buildBoardView(onFail, {
     return { key, url, name: `figure-p${block.page ?? 0}`, getBlob: async () => { const src = await crop(); return src ? dataUrlToBlob(src) : null; }, getThumb: crop };
   };
   // An image card on the board: the image's own URL goes straight to the model; its words and page title are the context.
+  // R6 M1-f: Chat. Ask AI over the selected cards, or the whole board (reading order, capped) when nothing is
+  // selected: one document of the cards' text, shown as one removable context chip. An answer card lands right of
+  // those cards. Needs the Live AI Assistant's public API; without it the menu item is off with the reason.
+  const chatMenuState = () => {
+    const api = win?.LiveAI_API;
+    let ok = Boolean(api && typeof api.generate === "function");
+    if (ok && typeof api.isAvailable === "function") { try { ok = Boolean(api.isAvailable()); } catch { ok = false; } }
+    return { available: ok, reason: api ? "Pick a model in Live AI Assistant" : "Needs the Live AI Assistant extension" };
+  };
+  const chatTextOf = (item) => {
+    if (!item || item.type === "section") return "";
+    if (item.kind === "page") return item.target?.title ? `Page: ${item.target.title}` : "";
+    let text = String(item.string ?? "");
+    if (item.kind === "block" && item.target?.uid) {
+      try { text = host?.blockString?.(item.target.uid) ?? text; } catch { /* keep the card's own text */ }
+    }
+    return plainText(text, 2000);
+  };
+  const openBoardChat = () => {
+    const b = board();
+    if (!b || disposed) return null;
+    const picked = selection.items.filter((u) => b.items.has(u));
+    const r = rects();
+    const uids = picked.length ? picked : [...b.items.keys()];
+    const { cards, total } = chatCards(uids.map((uid) => {
+      const rect = r.get(uid);
+      return { uid, text: chatTextOf(b.items.get(uid)), x: rect?.x, y: rect?.y };
+    }));
+    if (!cards.length) { toast(picked.length ? "The selected cards have no text to ask about" : "This board has no text to ask about"); return null; }
+    const chatDoc = boardChatDoc({ title: b.title || "", cards, total, selected: picked.length > 0 });
+    const place = rightOfContent(cards.map((c) => r.get(c.uid)).filter(Boolean)) || viewCenterWorld();
+    return (askAI || openAskAI)({
+      doc: chatDoc,
+      wholeDoc: true,
+      document: doc,
+      toast: (message) => toast(message),
+      addCard: ({ markdown }) => parseActions().insertAnswerCard({ markdown, x: place.x, y: place.y }),
+    });
+  };
   const askAboutImageCard = (item) => {
     const text = String(item?.string ?? "");
     const m = /!\[([^\]]*)\]\(([^)\s]+)\)/.exec(text);
@@ -7132,7 +7173,7 @@ function buildBoardView(onFail, {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
-      case "canvas": return { canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
+      case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
       case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
@@ -7727,6 +7768,7 @@ function buildBoardView(onFail, {
       case "add-yesterday": { const d = new Date(); addDaily([new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)], world); break; }
       case "add-page": addPage(world); break;
       case "new-shortcut": addShortcut(world); break;
+      case "new-chat": openBoardChat(); break;
       case "upload-files": pickUploadFiles(mc.kind === "canvas" && menuCtx ? { at: world } : { toolbar: true }); break;
       case "add-week": addDaily(weekDates(), world); break;
       case "pick-day": openCalendar({ at: mc.kind === "canvas" && menuCtx ? world : null, day: true }); break;

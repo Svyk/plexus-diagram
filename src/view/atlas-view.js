@@ -12,6 +12,7 @@ import { drawBoardPreview, previewTheme, previewThemeKey } from "./board-preview
 import { floatOwnsKeys } from "./float-surface.js";
 import { boardMark } from "../model/finder-tree.js";
 import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
+import { isComposingKey } from "./editor-keys.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
   arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
@@ -2337,6 +2338,12 @@ export function createAtlasView({
     // A Plexus floating surface over the Atlas (the finder, the board chooser, Ask AI), or a modal one anywhere (Convert
     // all), has every key while focus is in it.
     if (floatOwnsKeys(root, t, doc.activeElement)) return;
+    // Q1-R 12: a key that confirms an IME composition (Enter, arrows, Esc) in the tile name field, the `+ N more` filter
+    // or the New sub-page field belongs to the IME, as on the board.
+    if (isComposingKey(ev) && ((ren && t === ren.input) || nest?.el?.contains?.(t) || pop?.el?.contains?.(t))) {
+      ev.stopPropagation?.();
+      return;
+    }
     // R6 N1-c: the tile name field has its keys: Enter keeps a non-empty name, Esc keeps the old one.
     if (ren && t === ren.input) {
       ev.stopPropagation?.();

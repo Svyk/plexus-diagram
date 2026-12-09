@@ -48,7 +48,7 @@ function setup(list) {
   const fire = (target, type, init = {}) => stub.dispatch(target, type, { button: 0, ...init });
   const at = (r, fx = 0.5, fy = 0.5) => ({ clientX: r.left + r.x + r.w * fx, clientY: r.top + r.y + r.h * fy });
   const click = (r, fx, fy) => { fire(canvas, "pointerdown", at(r, fx, fy)); fire(canvas, "pointerup", at(r, fx, fy)); };
-  const key = (k, target = doc.body) => stub.dispatch(target, "keydown", { key: k });
+  const key = (k, target = doc.body, init = {}) => stub.dispatch(target, "keydown", { key: k, ...init });
   const zoomTo = (z) => {
     const cur = view.stats().camera.zoom;
     fire(canvas, "wheel", { ctrlKey: true, deltaY: -100 * Math.log(z / cur), clientX: 700, clientY: 450 });
@@ -164,5 +164,23 @@ test("the zone under the pointer lights (chip, more chip, whole tile) with a poi
     assert.deepEqual(t.view.stats().pressed, { id: "tile:root", chip: null }, "the whole tile");
     t.fire(t.canvas, "pointermove", { clientX: 900, clientY: 700 });
     assert.equal(t.view.stats().pressed, null, "a drag or pan drops the press");
+  } finally { t.restore(); }
+});
+
+test("Q1-R 12: in the `+ N more` filter an Enter or arrow that confirms an IME composition stays with the IME", () => {
+  const t = setup(family(14));
+  try {
+    t.view.show({ level: "Garden" });
+    t.zoomTo(1);
+    t.click(t.view.nestChipScreenRect("root", "more"));
+    const filter = t.root.querySelector(".pxd-atlas__nest-filter");
+    filter.value = "kid13";
+    t.stub.dispatch(filter, "input", {});
+    for (const k of ["ArrowDown", "Enter", "Escape"]) t.key(k, filter, { isComposing: true });
+    t.key("Enter", filter, { keyCode: 229 });
+    assert.deepEqual(t.opened(), [], "a composing key opens nothing");
+    assert.ok(t.root.querySelector(".pxd-atlas__nest"), "and does not close the list");
+    t.key("Enter", filter);
+    assert.deepEqual(t.opened(), ["kid13"], "the next plain Enter opens");
   } finally { t.restore(); }
 });

@@ -172,3 +172,34 @@ test("New sub-page stays in the level with the new place selected; the context m
     assert.deepEqual(t.logOf("open"), []);
   } finally { t.restore(); }
 });
+
+test("Q1-R 12: an Enter that confirms an IME composition does not commit the tile name or the New sub-page field", async () => {
+  const t = setup();
+  try {
+    t.view.show({ level: "Garden" });
+    t.fire(t.root.querySelector(".pxd-atlas__new"), "click");
+    await t.settle();
+    const input = t.field();
+    input.value = "種まき";
+    t.key("Enter", input, { isComposing: true });
+    t.key("Escape", input, { keyCode: 229 });
+    await t.settle();
+    assert.ok(t.field(), "the name stays in edit while composing");
+    assert.deepEqual(t.logOf("rename"), [], "nothing committed");
+    t.key("Enter", input);
+    await t.settle();
+    assert.deepEqual(t.logOf("rename"), [["rename", "new1", "種まき"]], "the plain Enter commits");
+
+    t.fire(t.root.querySelector(".pxd-atlas__sub"), "click");
+    const pop = t.root.querySelector(".pxd-atlas__pop-input");
+    pop.value = "チューリップ";
+    t.fire(pop, "input");
+    t.key("Enter", pop, { isComposing: true });
+    await t.settle();
+    assert.ok(t.root.querySelector(".pxd-atlas__pop-input"), "the popover stays open while composing");
+    assert.equal(t.view.stats().focusId?.endsWith?.("/チューリップ") ?? false, false, "no sub-page made");
+    t.key("Enter", pop);
+    await t.settle();
+    assert.match(String(t.view.stats().focusId), /\/チューリップ$/, "the plain Enter makes it");
+  } finally { t.restore(); }
+});

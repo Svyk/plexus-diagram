@@ -626,6 +626,7 @@ export function buildMenu(kind, ctx = {}) {
         make("export-png", "Export as PNG"),
         make("export-canvas", "Export as JSON Canvas"),
         make("copy-outline", "Copy as outline"),
+        make("copy-board-link", "Copy board link"),
         make("sort-outline", "Sort outline by position"),
         ...followMenu(c.follow),
         ...(c.inlinePdfs > 0 ? [make("pdf-pages", "Move PDFs to their own pages")] : []),

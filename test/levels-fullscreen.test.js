@@ -39,7 +39,7 @@ function boardNative(dom, parent, uid) {
   return { input, native };
 }
 
-async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted = false, enhanced = [BOARD], ancestors = {} } = {}) {
+async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted = false, enhanced = [BOARD], ancestors = {}, flags = null } = {}) {
   const dom = createDomStub();
   const restoreDom = dom.install();
   dom.document.head = dom.document.createElement("head");
@@ -62,7 +62,7 @@ async function setup({ hash = "#/app/Svy/page/pageOTHER1", strings = {}, mounted
   const lifecycle = createLifecycle();
   await installPlexusDiagram({
     extensionAPI: {
-      settings: { get: (id) => (id === "fullscreen-on-zoom" ? false : null) },
+      settings: { get: (id) => (id === "fullscreen-on-zoom" ? false : id === "speed-flags" ? flags : null) },
       ui: {
         commandPalette: { addCommand: async () => {}, removeCommand: async () => {} },
         blockContextMenu: { addCommand: async () => {}, removeCommand: async () => {} },
@@ -220,7 +220,7 @@ test("PDF pin, Boards, a board: opens that board on its zoomed route with the on
   } finally { await t.dispose(); }
 });
 
-test("R6: a card on an inline board that opens a board nested in another root board lands on that root's zoomed route", async () => {
+test("R6: a card on an inline board that opens a board nested in another root board lands on that root's zoomed route (openOnSurface off)", async () => {
   const ROOT = "rootRRR01";
   const NEST = "nestCCC01";
   const ancestors = {
@@ -234,7 +234,7 @@ test("R6: a card on an inline board that opens a board nested in another root bo
     },
   };
   const strings = { [ROOT]: "{{[[diagram]]:Root}}", [NEST]: "{{[[diagram]]:Nest}}" };
-  const t = await setup({ mounted: true, hash: "#/app/Svy/page/pageLAB99", strings, enhanced: [BOARD, ROOT, NEST], ancestors });
+  const t = await setup({ mounted: true, hash: "#/app/Svy/page/pageLAB99", strings, enhanced: [BOARD, ROOT, NEST], ancestors, flags: { openOnSurface: false } });
   try {
     const inline = t.views[0];
     assert.equal(inline.args.fullscreen, false, "the board is inline on its page");

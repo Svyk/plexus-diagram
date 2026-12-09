@@ -64,7 +64,11 @@ export function blockString(w, uid) {
 // The title of the page open in Roam's main view (the page of a zoomed block), or "".
 export async function currentPageTitle(w) {
   let uid = "";
-  try { uid = String((await api(w)?.ui?.mainWindow?.getOpenPageOrBlockUid?.()) || ""); } catch { uid = ""; }
+  // R6 F1b S2: a board on the Plexus surface is what the main view shows, as its zoomed block would be.
+  try { uid = String(w?.__plexusDiagram?.surfaceUid?.() || ""); } catch { uid = ""; }
+  if (!uid) {
+    try { uid = String((await api(w)?.ui?.mainWindow?.getOpenPageOrBlockUid?.()) || ""); } catch { uid = ""; }
+  }
   if (!uid) return "";
   const own = q(w, "[:find ?t :in $ ?u :where [?p :block/uid ?u] [?p :node/title ?t]]", uid)[0];
   if (own?.[0]) return own[0];

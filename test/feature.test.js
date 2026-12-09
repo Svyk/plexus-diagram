@@ -3025,3 +3025,242 @@ test("Fix BC should-fix 2 and 4: Show on board opens one board straight away; th
     t.restore();
   }
 });
+
+// ---- R6 F1b S2: the surface --------------------------------------------------------------------------------------
+// A board opened from Plexus shows full screen over the page; the route stays. Pure history rules:
+// r6-f1b-surface.test.js.
+const SURF = { hash: "#/app/Svy/page/pageHOME1", settings: { "fullscreen-on-zoom": false }, enhanced: ["boardAAA1", "boardBBB1", "childBBB1"] };
+const surfInstall = async (t, { inline = false } = {}) => {
+  const article = t.doc.createElement("div");
+  article.cls.add("roam-article");
+  t.doc.app.append(article);
+  t.strings.set("boardAAA1", "{{[[diagram]]:Root}}");
+  t.strings.set("boardBBB1", "{{[[diagram]]:Other}}");
+  t.strings.set("childBBB1", "{{[[diagram]]:Child}}");
+  if (inline) addNative(t.doc, "boardAAA1", { parent: article });
+  await t.install();
+  t.tick();
+  return article;
+};
+const shell = () => globalThis.window.__plexusDiagram.atlas();
+const surfaceBox = (t) => t.doc.querySelector(".pxd-surface");
+const lastFull = (view) => view.fullscreen[view.fullscreen.length - 1];
+// The keep-alive pool takes a view that can suspend and has a root.
+const poolAll = (t) => { for (const v of t.views) if (!v.suspend) poolView(v, t.doc); };
+
+test("R6 F1b S2: a map tile opens on the surface: no route, one same-URL entry, full screen, nothing written", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    const article = await surfInstall(t);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.deepEqual(t.writes.openBlock, [], "Roam is not asked to route");
+    assert.equal(globalThis.location.hash, SURF.hash, "the hash is unchanged");
+    assert.equal(t.views.length, 1);
+    assert.equal(t.views[0].args.session.uid, "boardBBB1");
+    assert.equal(t.views[0].args.fullscreen, true);
+    assert.equal(t.views[0].args.holdFullscreen(), true, "its full screen does not follow the route");
+    assert.equal(surfaceBox(t)?.parentElement, article, "the surface sits in the article, as a zoomed board does");
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(h.state.pxdSurface.uids, ["boardBBB1"]);
+    assert.deepEqual(t.writes.setOpen, [], "no collapse write on open");
+    assert.deepEqual(t.writes.createBlock, []);
+  });
+});
+
+test("R6 F1b S2: Back closes the surface; Forward reopens the same view (keep-alive kind surface)", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    h.back();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null, "closed");
+    assert.equal(t.views[0].disposed, 0, "kept, not disposed");
+    assert.equal(h.index, 0);
+    h.forward();
+    await settle(); await settle();
+    assert.ok(surfaceBox(t), "open again");
+    assert.equal(t.views.length, 1, "the kept view comes back; no second mount");
+    assert.equal(lastFull(t.views[0]), true);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R6 F1b S2: the board inline on the page flips to full screen in place and goes back intact (one live mount)", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    assert.equal(t.views.length, 1);
+    assert.equal(t.views[0].args.fullscreen, false, "inline on its page");
+    assert.equal(t.views[0].args.holdFullscreen(), false);
+    shell().openTile("boardAAA1");
+    await settle(); await settle();
+    assert.equal(t.views.length, 1, "no second mount");
+    assert.equal(surfaceBox(t), null, "the flip needs no holder");
+    assert.equal(lastFull(t.views[0]), true);
+    assert.equal(t.views[0].args.holdFullscreen(), true);
+    assert.equal(h.entries.length, 2);
+    h.back();
+    await settle(); await settle();
+    assert.equal(lastFull(t.views[0]), false, "back inline");
+    assert.equal(t.views[0].disposed, 0);
+    assert.equal(t.views[0].args.holdFullscreen(), false);
+    assert.equal(t.doc.querySelectorAll(".pxd-mount").length, 1);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R6 F1b S2 (N4): a map jump from a board hosted on a page: Back returns to the page with that board intact, Forward reopens", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.equal(t.views.length, 2);
+    assert.equal(t.views[1].args.session.uid, "boardBBB1");
+    h.back();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null);
+    assert.equal(t.views[0].disposed, 0, "the page's board was never touched");
+    assert.equal(t.views[0].fullscreen.length, 0);
+    h.forward();
+    await settle(); await settle();
+    assert.ok(surfaceBox(t));
+    assert.equal(t.views.length, 2, "the jump's board comes back kept");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R6 F1b S2: dives on the surface are entries; the toolbar Back, Cmd+[ and the browser's Back walk one stack", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    shell().openTile("boardAAA1");
+    await settle(); await settle();
+    t.views[0].args.onOpenBoard("childBBB1");
+    await settle(); await settle();
+    assert.equal(h.entries.length, 3);
+    assert.deepEqual(h.state.pxdSurface.uids, ["boardAAA1", "childBBB1"]);
+    const child = t.views[t.views.length - 1];
+    assert.equal(child.args.session.uid, "childBBB1");
+    assert.equal(child.args.backInfo().label, "Back to Root");
+    // The header's Back (and Cmd+[, which is onHistoryBack) moves the browser; the popstate steps the board.
+    child.args.onHistoryBack();
+    await settle(); await settle();
+    assert.equal(h.index, 1);
+    assert.equal(h.entries.length, 3, "nothing added");
+    const back = t.views[t.views.length - 1];
+    assert.equal(back.args.session.uid, "boardAAA1");
+    back.args.onHistoryForward();
+    await settle(); await settle();
+    assert.equal(h.index, 2);
+    assert.equal(t.views[t.views.length - 1].args.session.uid, "childBBB1");
+    t.views[t.views.length - 1].args.onBack();
+    await settle(); await settle();
+    h.back();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null, "the browser's Back from the first entry closes it");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R6 F1b S2 (D1.4): a Roam route change closes the surface; Back to its entry opens it again", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    const href = globalThis.location.href;
+    // Roam routes (a page link in a card, the left sidebar, search): a new entry and a hashchange.
+    h.entries.splice(h.index + 1);
+    h.entries.push({ state: null });
+    h.index += 1;
+    t.setHash("#/app/Svy/page/pageOTHER1");
+    await settle();
+    assert.equal(surfaceBox(t), null, "closed by the route change");
+    // Back: the browser is on the surface entry again before popstate fires.
+    globalThis.location = { hash: SURF.hash, href };
+    h.back();
+    await settle(); await settle();
+    assert.ok(surfaceBox(t), "Back opens the board again");
+    assert.equal(t.views.length, 1, "from the kept view");
+  });
+});
+
+test("R6 F1b S2: leaving full screen on the surface closes it", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    t.views[0].args.onRequestFullscreen(false);
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null);
+    assert.equal(h.index, 0, "back past its entry");
+  });
+});
+
+test("R6 F1b S2 off: openOnSurface off opens a map tile through Roam's route as before", async () => {
+  await withEnv({ ...SURF, settings: { ...SURF.settings, "speed-flags": '{"openOnSurface":false}' } }, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    shell().openTile("boardBBB1");
+    await settle(); await settle();
+    poolAll(t);
+    assert.deepEqual(t.writes.openBlock, ["boardBBB1"]);
+    assert.equal(surfaceBox(t), null);
+    assert.equal(h.entries.length, 1);
+    assert.equal(t.views.length, 0);
+  });
+});
+
+test("R6 F1b D2: a reload with the surface open opens it again; a gone board and another page do not", async () => {
+  const session = () => {
+    const m = new Map();
+    return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  };
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    const s = session();
+    s.setItem("plexus-diagram:surface", JSON.stringify({ uid: "boardBBB1", uids: ["boardBBB1"], hash: SURF.hash, t: 1 }));
+    t.env.win.sessionStorage = s;
+    await surfInstall(t);
+    t.tick();
+    await settle(); await settle();
+    assert.ok(surfaceBox(t), "reopened");
+    assert.equal(t.views[0].args.session.uid, "boardBBB1");
+    assert.equal(h.entries.length, 2, "a Back closes it");
+    h.back();
+    await settle(); await settle();
+    assert.equal(surfaceBox(t), null);
+    assert.equal(s.getItem("plexus-diagram:surface"), null, "closed: a reload keeps it closed");
+  });
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    const s = session();
+    s.setItem("plexus-diagram:surface", JSON.stringify({ uid: "goneZZZ01", uids: ["goneZZZ01"], hash: SURF.hash, t: 1 }));
+    t.env.win.sessionStorage = s;
+    await surfInstall(t);
+    t.tick();
+    await settle();
+    assert.equal(surfaceBox(t), null, "a block that is gone is never reopened");
+    assert.equal(t.views.length, 0);
+  });
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    const s = session();
+    s.setItem("plexus-diagram:surface", JSON.stringify({ uid: "boardBBB1", uids: ["boardBBB1"], hash: "#/app/Svy/page/pageOTHER1", t: 1 }));
+    t.env.win.sessionStorage = s;
+    await surfInstall(t);
+    t.tick();
+    await settle();
+    assert.equal(surfaceBox(t), null, "another page: nothing");
+  });
+});

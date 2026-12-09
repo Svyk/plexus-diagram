@@ -102,6 +102,8 @@ export function createAtlasShell({
   hashUid = () => null, // the uid in the current route (page or zoomed block)
   onScreenUid = () => null, // the board shown in the main window, if any
   openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
+  openBoard = () => false, // R6 F1b S2: shows the board on the surface (no route); false: Roam's route opens it
+  beforeLeave = () => {}, // R6 F1b S2: a leave for a Roam page or block; the surface steps aside first
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
   renameBoard = async () => false, // R6 N1-c: renames a board from its tile (one write, one undo step); true when it wrote
   // R6 N1-d: the store for hand-arranged page levels ({ read() -> object | null, write(object) }), one value for all
@@ -346,8 +348,14 @@ export function createAtlasShell({
     // S1: the grow is the feedback; the canvas zoom under it would only cost frames.
     zoom: (uid) => (view && index?.get?.(uid) && !growing() ? view.zoomIntoTile(uid) : Promise.resolve()),
     navigate: (uid) => {
-      forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
-      const go = () => { try { void Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* navigation */ } };
+      const go = () => {
+        // R6 F1b S2: on the surface the route stays; the board's paint ends the cover as before.
+        let shown = false;
+        try { shown = openBoard(uid) === true; } catch { shown = false; }
+        if (shown) return;
+        forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
+        try { void Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* navigation */ }
+      };
       // S1: one painted frame first, so the compositor has the grow before Roam's route render blocks the main thread.
       if (growing()) afterFrame(go);
       else go();
@@ -414,6 +422,7 @@ export function createAtlasShell({
 
   function goToBlock(uid) {
     dropPendingFocus();
+    try { beforeLeave(); } catch { /* surface */ }
     const entry = index?.get?.(uid) || null;
     const pageUid = entry?.pageUid || null;
     const samePage = Boolean(pageUid) && pageUid === hashUid();
@@ -432,6 +441,7 @@ export function createAtlasShell({
 
   function openPage(pageUid) {
     dropPendingFocus();
+    try { beforeLeave(); } catch { /* surface */ }
     const samePage = Boolean(pageUid) && pageUid === hashUid();
     route.leave({ samePage, go: samePage ? null : () => { void Promise.resolve(host.openPage?.(pageUid)).catch(() => {}); } });
   }

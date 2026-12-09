@@ -22,6 +22,7 @@
   "surfaceOpenWrites": 0,
   "surfaceFlipMounts": 1,
   "bodyClassWritesPerFullscreenOpen": 0,
+  "bodyClassWritesPerCardEdit": 0,
   "chipsUnderFullscreenBoard": 0,
   "minimapGpuContexts": 0
 }

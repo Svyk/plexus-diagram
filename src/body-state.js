@@ -1,5 +1,5 @@
-// R6 S2 (speed flag bodyAttrs): Plexus's page-wide state on <body> (a board on the page, a board full screen, the cover)
-// as `data-` attributes, not classes. Another extension's stylesheet has `[class*="zr"] …` descendant rules; with them,
+// R6 S2 (speed flag bodyAttrs): Plexus's page-wide state on <body> (a board on the page, a board full screen, the cover,
+// a card editor open) as `data-` attributes, not classes. Another extension's stylesheet has `[class*="zr"] …` descendant rules; with them,
 // any change to <body>'s class attribute marks every element in the document for a style recalc. Opening a board over a
 // large page restyled 10,000-12,000 elements in one task (110-140 ms at a light load). An attribute only Plexus's own
 // rules name invalidates just the elements those rules select. Flag off: the classes, as 3.55.0. Readers accept both.
@@ -9,7 +9,8 @@ import { notedSpeedFlags } from "./settings.js";
 export const BODY_BOARD = "pxd-has-board";
 export const BODY_FULLSCREEN = "pxd-has-fullscreen";
 export const BODY_COVER = "pxd-fs-cover";
-const NAMES = [BODY_BOARD, BODY_FULLSCREEN, BODY_COVER];
+export const BODY_EDITING = "pxd-editing-active";
+const NAMES = [BODY_BOARD, BODY_FULLSCREEN, BODY_COVER, BODY_EDITING];
 
 export const bodyAttrName = (name) => `data-${name}`;
 

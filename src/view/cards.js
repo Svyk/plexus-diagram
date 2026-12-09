@@ -40,6 +40,7 @@ import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfM
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
 import { notedSpeedFlags, parseSpeedFlags, SETTING_IDS } from "../settings.js";
+import { BODY_EDITING, setBodyState } from "../body-state.js";
 import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceChipKey } from "../model/source-chip.js";
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
@@ -8428,7 +8429,8 @@ export function createItemRenderer({
     const want = Boolean(on) && speedOf().refPathContain !== false;
     if (want === bodyMarked) return;
     bodyMarked = want;
-    try { doc.body?.classList?.toggle?.("pxd-editing-active", want); } catch { /* no body */ }
+    // An attribute under the bodyAttrs flag: a class change on <body> restyles the whole document.
+    try { setBodyState(doc.body, BODY_EDITING, want); } catch { /* no body */ }
   };
   const EDITOR_STOPPED = ["pointerdown", "pointerup", "click", "dblclick", "wheel", "mousedown"];
 

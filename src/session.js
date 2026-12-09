@@ -2457,7 +2457,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           }
         }
       },
-      async redo() { await execute(custom.forward); },
+      async redo() {
+        const ops = custom.forward.filter((op) => op.op !== "page" || host.pageExists?.(op.title) !== true);
+        await execute(ops);
+      },
     };
     const wrap = (t) => {
       const create = t.create.bind(t);

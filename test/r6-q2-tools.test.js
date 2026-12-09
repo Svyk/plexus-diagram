@@ -499,3 +499,35 @@ test("Q2-R: a mind map's change key is built in the layout walk: it stops at the
   const b = make();
   assert.equal(b.items.get("mkroot001").mindKey, item.mindKey, "the same tree gives the same key");
 });
+
+test("Q2-R: a mind map's connectors are one Path2D per branch colour, built once per layout, not per paint", async () => {
+  const { createGestureUnderlay } = await import("../src/view/gesture-underlay.js");
+  const item = (uid, string, plexus, order, kids = []) => ({ ":block/uid": uid, ":block/string": string, ":block/order": order, ":block/props": plexus ? { ":plexus": plexus } : {}, ":block/open": true, ":block/children": kids });
+  const kids = (b) => [0, 1, 2].map((i) => item(`mp${b}k${i}`, `Leaf ${b}.${i}`, null, i));
+  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [item("mproot001", "Topic", { ":x": 0, ":y": 0, ":mind": {} }, 0, [item("mpb0", "One", null, 0, kids(0)), item("mpb1", "Two", null, 1, kids(1))])] });
+  const card = board.items.get("mproot001");
+  assert.equal(card.mindLayout.links.length, 8, "eight connectors");
+  let built = 0;
+  let pathStrokes = 0;
+  const realPath = globalThis.Path2D;
+  globalThis.Path2D = class { constructor(d) { built += 1; this.d = d; } };
+  const ctx = {
+    globalAlpha: 1, strokeStyle: "", fillStyle: "", lineWidth: 1, font: "", textBaseline: "",
+    setTransform() {}, clearRect() {}, beginPath() {}, fill() {}, rect() {}, roundRect() {}, fillRect() {}, moveTo() {}, lineTo() {},
+    save() {}, restore() {}, translate() {}, stroke(p) { if (p) pathStrokes += 1; },
+    measureText: (t) => ({ width: String(t).length * 7 }), fillText() {}, drawImage() {},
+  };
+  const canvas = { width: 0, height: 0, style: { cssText: "", display: "" }, className: "", setAttribute() {}, getContext: () => ctx, remove() {} };
+  const doc = { createElement: () => canvas, defaultView: { getComputedStyle: () => ({ getPropertyValue: () => "", fontFamily: "Inter" }) } };
+  try {
+    const u = createGestureUnderlay({ doc, world: { firstChild: null, insertBefore() {} }, root: { style: { getPropertyValue: () => "" } } });
+    const rect = worldRects(board).get("mproot001");
+    const items = [{ uid: "mproot001", rect, color: "", title: "Topic", mind: { layout: card.mindLayout, dx: card.mindDx, dy: card.mindDy } }];
+    const view = { x: rect.x - 100, y: rect.y - 100, w: rect.w + 200, h: rect.h + 200 };
+    u.drawOverview({ items, zoom: 0.5, dpr: 1, view, look: "map" });
+    assert.equal(pathStrokes, 2, `one stroke per branch colour (${pathStrokes} strokes for 8 connectors)`);
+    u.drawOverview({ items, zoom: 0.5, dpr: 1, view: { ...view, x: view.x + 40 }, look: "map" });
+    assert.equal(built, 2, `the paths are built once for the layout (${built} built over two paints)`);
+  } finally { globalThis.Path2D = realPath; }
+});

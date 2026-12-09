@@ -423,8 +423,8 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.canComment ? [make("comment", "Comment…")] : []),
         make("version-peek", "Version history"),
         foldItem(folded),
-        make("fit-height", "Fit height", { disabled: folded }),
-        make("reset-size", "Reset size", { disabled: folded }),
+        // Q3: a mind map's size comes from its tree, so these two would only write sizes it never shows.
+        ...(c.isMind ? [] : [make("fit-height", "Fit height", { disabled: folded }), make("reset-size", "Reset size", { disabled: folded })]),
         pinItem(Boolean(c.pinned)),
         ...(canLike ? [make("more-like-this", "More like this")] : []),
         make("select-same-color", "Select same color"),

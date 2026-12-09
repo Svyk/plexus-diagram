@@ -2449,7 +2449,10 @@ export function createItemRenderer({
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
-    if (item.type !== "section" && item.fixedH === true && !isSticky(item)) cls.push("pxd-item--fixedh");
+    // Q3: a mind map's class is set where its body mounts; a class re-sync without a body render must keep it (the
+    // board's node picks, drags and keys find the map by it). A map sizes to its tree, so it never shows fixed height.
+    if (item.type !== "section" && item.mind) cls.push("pxd-item--mind");
+    if (item.type !== "section" && item.fixedH === true && !isSticky(item) && !item.mind) cls.push("pxd-item--fixedh");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -2509,7 +2512,7 @@ export function createItemRenderer({
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
     else node.removeAttribute("data-pxd-hover");
     if (item.type !== "section") paintMoved(node, item.uid);
-    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item);
+    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item) && !item.mind;
     if (fixedTip || rec.fixedTip) {
       // E3: the bottom grip says the height is fixed and how to hand it back to the text (never on a sticky).
       const grip = node.querySelector?.(".pxd-grip--bottom");
@@ -8811,10 +8814,38 @@ export function createItemRenderer({
     mindEdit = null;
     try { flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" }, { now: writeNow }); } catch { /* host gone */ }
     cur.holder.removeEventListener?.("input", cur.onInput, true);
+    cur.guardOff?.();
     try { host?.endPlexusFocus?.({ within: cur.holder }); } catch { /* host */ }
     if (cur.root) unmountRootNodes([cur.root]);
     try { host?.unmount?.(cur.holder); } catch { /* not mounted */ }
     mindOf(cur.card)?.setEditing(cur.node, false);
+  };
+  // Q3: the card editor's focus-loss rule for a mind node. When focus leaves the node for a real target, or after a
+  // press outside it (a crumb, the map, a panel), the edit ends as if Esc was pressed, so the node does not keep its
+  // edit look with Roam's focus gone. Focus dropped to <body> with no outside press is Roam re-rendering the block
+  // (the hydrate swap) and leaves the edit alone.
+  const guardMindEdit = (cur) => {
+    let lastDown = 0;
+    let leave = null;
+    const onDown = (event) => { if (!cur.holder.contains?.(event.target)) lastDown = now(); };
+    const onOut = (event) => {
+      if (event.relatedTarget && cur.holder.contains?.(event.relatedTarget)) return;
+      leave?.();
+      leave = later(() => {
+        leave = null;
+        if (mindEdit !== cur || disposed) return;
+        if (cur.holder.contains?.(doc.activeElement)) return;
+        if (!focusLost(doc.activeElement) || lastDown > now() - 300) void exitMindEdit();
+      }, 160);
+    };
+    doc.addEventListener?.("pointerdown", onDown, true);
+    cur.holder.addEventListener?.("focusout", onOut);
+    cur.guardOff = () => {
+      leave?.();
+      leave = null;
+      doc.removeEventListener?.("pointerdown", onDown, true);
+      cur.holder.removeEventListener?.("focusout", onOut);
+    };
   };
   const exitMindEdit = async () => {
     const cur = mindEdit;
@@ -8884,6 +8915,7 @@ export function createItemRenderer({
     if (disposed || mindEdit !== cur) return false;
     // No editor came up: end the edit, so the node does not stay in edit with nothing to type in.
     if (!input) { dropMindEdit(); return false; }
+    guardMindEdit(cur);
     const end = String(input.value || "").length;
     if (text) {
       let done = false;
@@ -9973,6 +10005,7 @@ export function createItemRenderer({
     const finish = (commit) => {
       if (!rec.renaming) return;
       rec.renaming = false;
+      if (boardRename?.header === h) boardRename = null;
       h.contentEditable = "false";
       h.removeAttribute("contenteditable");
       h.classList.remove("pxd-item__header--editing");
@@ -9997,8 +10030,20 @@ export function createItemRenderer({
     h.addEventListener("blur", onBlur);
     h.addEventListener("pointerdown", stopEvent);
     h.addEventListener("dblclick", stopEvent);
+    boardRename = { header: h, untouched: () => String(h.textContent || "").trim() === seed, cancel: () => finish(false) };
     try { h.focus({ preventScroll: true }); } catch { h.focus?.(); }
     try { const d = h.ownerDocument; const r = d.createRange(); r.selectNodeContents(h); const sel = d.getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch { /* no selection API */ }
+    return true;
+  };
+  // Q3: the name field has nothing of its own to undo while its text is the name it started with, so Cmd+Z there ends
+  // the rename and the board's undo runs (a new board's first Cmd+Z removes the board, as in a Roam block).
+  let boardRename = null;
+  const dropUntouchedRename = (target) => {
+    const r = boardRename;
+    if (!r || !r.header.isConnected || !(target === r.header || r.header.contains?.(target))) return false;
+    if (!r.untouched()) return false;
+    boardRename = null;
+    r.cancel();
     return true;
   };
 
@@ -10301,6 +10346,7 @@ export function createItemRenderer({
     autocompleteOpen,
     renameSection,
     renameBoard,
+    dropUntouchedRename,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
     // The rect a shell is painted at now (a preview may differ from the model).

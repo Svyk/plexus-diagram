@@ -12143,6 +12143,9 @@ function buildBoardView(onFail, {
     const border = t.closest(".pxd-section__edge");
     if (border) return { kind: "section-border", uid: border.closest(".pxd-section")?.dataset?.uid || border.closest(".pxd-section")?.getAttribute?.("data-uid") };
     const item = t.closest(".pxd-item");
+    // Q3: a mind map's frame is not drawn, so the space between its branches is canvas (a drag there pans, as on a
+    // 500-node map that fills the view). Its nodes and count bubbles carry the map.
+    if (item?.classList?.contains("pxd-item--mind") && !t.closest("[data-mind-node], [data-mind-open], .pxd-item__header")) return { kind: "empty" };
     if (item) {
       const hit = { kind: "item", uid: item.dataset?.uid || item.getAttribute?.("data-uid"), part: t.closest(".pxd-item__header") ? "header" : "body" };
       const regionMark = t.closest("[data-pxd-region]");
@@ -13783,6 +13786,8 @@ function buildBoardView(onFail, {
       void itemsR.exitMindEdit?.();
     }
     if (event.button != null && event.button !== 0) return false;
+    // Q3: an armed tool owns the press (Connect starts an arrow from the node, Hand pans, a placing tool places).
+    if (ctl.getTool?.() !== "select") return false;
     const bubble = target?.closest?.("[data-mind-open]");
     const nodeEl = bubble ? null : target?.closest?.("[data-mind-node]");
     if (!bubble && !nodeEl) return false;
@@ -13824,6 +13829,13 @@ function buildBoardView(onFail, {
     // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
     // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
     if (isComposingKey(event)) return;
+    // Q3: Escape during a mind node drag puts the node back: no move is written.
+    if (event.key === "Escape" && mindDrag) {
+      event.preventDefault();
+      event.stopPropagation();
+      endMindDrag(false);
+      return;
+    }
     // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
     // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
     // runs, so the board behind it does not change.
@@ -14051,6 +14063,10 @@ function buildBoardView(onFail, {
       return;
     }
     const isUndoKey = (event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z";
+    // Q3: Cmd+Z in a board name field still holding its first name goes to the board's undo, not the empty field.
+    if (isUndoKey && !event.shiftKey && itemsR.dropUntouchedRename?.(event.target)) {
+      try { root.focus?.({ preventScroll: true }); } catch { /* stub */ }
+    }
     const visibleInputFocused = isVisibleTextEntry(event.target) || isVisibleTextEntry(doc.activeElement);
     const inputFocused = isUndoKey
       ? visibleInputFocused

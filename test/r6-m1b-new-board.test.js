@@ -70,3 +70,29 @@ test("M1-b: the W tool also leaves the new board selected with its name in edit"
     assert.deepEqual(opened, []);
   } finally { m.done(); }
 });
+
+test("Q3: Cmd+Z in a new board's untouched name ends the rename and undoes the board; an edited name keeps Cmd+Z", async () => {
+  for (const typed of [null, "Reading list"]) {
+    const { m } = withNewBoard({ undo: (...a) => { m.calls.push(["undo", ...a]); return Promise.resolve(); } }, { autofocus: true });
+    try {
+      m.stub.dispatch(m.stub.window, "keydown", { key: "w" });
+      const viewport = m.root.querySelector(".pxd-viewport");
+      m.stub.dispatch(viewport, "pointerdown", { button: 0, clientX: 700, clientY: 500, pointerId: 1 });
+      m.stub.dispatch(m.stub.document, "pointerup", { clientX: 700, clientY: 500, pointerId: 1 });
+      await m.settle(8);
+      const h = m.root.querySelectorAll(".pxd-item__header--editing")[0];
+      assert.ok(h, "the new board's name is in edit");
+      if (typed) h.textContent = typed;
+      m.stub.dispatch(h, "keydown", { key: "z", metaKey: true });
+      await m.settle(2);
+      const undos = m.calls.filter((c) => c[0] === "undo").length;
+      if (typed) {
+        assert.equal(undos, 0, "an edited name keeps Cmd+Z for its own text");
+        assert.equal(m.root.querySelectorAll(".pxd-item__header--editing").length, 1);
+      } else {
+        assert.equal(undos, 1, "one Cmd+Z undoes the new board");
+        assert.equal(m.root.querySelectorAll(".pxd-item__header--editing").length, 0, "the rename ended");
+      }
+    } finally { m.done(); }
+  }
+});

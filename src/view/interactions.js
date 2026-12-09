@@ -139,6 +139,15 @@ function normRect(a, b) {
   return { x, y, w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
 }
 
+// Q3: a section or board drag below the kind's minimum grows to it from the corner the drag started at, so the outline
+// shown while drawing is the box that lands (before, the release dropped the default size centred on the press).
+export function drawRect(start, end, min) {
+  const r = normRect(start, end);
+  const w = Math.max(min.w, r.w);
+  const h = Math.max(min.h, r.h);
+  return { x: end.x < start.x ? start.x - w : start.x, y: end.y < start.y ? start.y - h : start.y, w, h };
+}
+
 const WHEEL_ZOOM_IDLE_MS = 160;
 
 export function createInteractions({ actions, settings } = {}) {
@@ -760,7 +769,7 @@ export function createInteractions({ actions, settings } = {}) {
       return;
     }
     if (g.kind === "section-draw" || g.kind === "board-draw") {
-      g.rect = normRect(g.start, ev.world);
+      g.rect = drawRect(g.start, ev.world, g.kind === "board-draw" ? MIN_SIZES.card : MIN_SIZES.section);
       call("showMarquee", g.rect, g.kind === "board-draw" ? "board" : "section");
       return;
     }
@@ -843,7 +852,7 @@ export function createInteractions({ actions, settings } = {}) {
         break;
       case "section-draw": {
         const d = DEFAULT_SIZES.section;
-        const rect = g.moved && g.rect && g.rect.w >= MIN_SIZES.section.w && g.rect.h >= MIN_SIZES.section.h
+        const rect = g.moved && g.rect
           ? g.rect
           : { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h };
         end();
@@ -853,7 +862,7 @@ export function createInteractions({ actions, settings } = {}) {
       }
       case "board-draw": {
         const d = DEFAULT_BOARD_CARD;
-        const rect = g.moved && g.rect && g.rect.w >= MIN_SIZES.card.w && g.rect.h >= MIN_SIZES.card.h
+        const rect = g.moved && g.rect
           ? g.rect
           : { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h };
         end();
@@ -1324,7 +1333,8 @@ export function createInteractions({ actions, settings } = {}) {
     if (isEditing()) { call("exitEdit"); return true; }
     if (call("exitFocus")) return true;
     // A one-shot create tool goes first: its ghost is the thing on screen. A locked tool waits behind the selection.
-    if (!state.locked && CREATE_TOOLS.has(state.tool)) { setTool("select", false); return true; }
+    // Q3: Connect and Hand count too; before, Escape with one armed fell through to leaving the board or fullscreen.
+    if (!state.locked && state.tool !== "select") { setTool("select", false); return true; }
     if (clearSelection()) return true;
     if (state.locked) { setTool("select", false); return true; }
     if (call("popBoard")) return true;

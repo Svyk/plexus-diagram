@@ -23,16 +23,46 @@ export const mindFont = (depth) => (depth === 0 ? 17 : depth === 1 ? 14 : 13);
 const MAX_W = (depth) => (depth === 0 ? 280 : 240);
 const PAD_X = (depth) => (depth === 0 ? 16 : 11);
 const PAD_Y = (depth) => (depth === 0 ? 9 : 5);
-const CHAR = 0.56; // average advance in em for the UI font
+// Average advance in em for the UI font at each depth's weight (root 700, first branches 600, the rest 400; Inter
+// measured in Roam). Q3: one figure for all three made bold titles a few px too wide for their box, so "Alpha" broke
+// into "Alph / a".
+const CHAR_AT = (depth) => (depth === 0 ? 0.58 : depth === 1 ? 0.57 : 0.56);
+// The node's border, inside its box (box-sizing: border-box in mind.css): root 2px, first branches 1.5px a side.
+const BORDER = (depth) => (depth === 0 ? 4 : depth === 1 ? 3 : 0);
 const LINE = 1.35;
 const MAX_LINES = 6;
 
 // Estimated box for a node's text: one line up to the max width, then wrapping (up to six lines).
+// Q3: the lines a node's text breaks into, by the same estimate nodeSize uses, for pictures drawn without a DOM (the SVG
+// export drew every node as one line, so a long title ran out of its box). Past six lines the last one ends in "…".
+export function nodeLines(text, depth) {
+  const font = mindFont(depth);
+  const pad = PAD_X(depth) + BORDER(depth) / 2;
+  const inner = MAX_W(depth) - pad * 2;
+  const step = font * CHAR_AT(depth);
+  const fit = Math.max(1, Math.floor(inner / step));
+  const out = [];
+  let cur = "";
+  for (const word of String(text || "").split(/\s+/).filter(Boolean)) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (next.length * step <= inner || !cur) cur = next;
+    else { out.push(cur); cur = word; }
+    while (cur.length > fit) { out.push(cur.slice(0, fit)); cur = cur.slice(fit); }
+  }
+  if (cur || !out.length) out.push(cur);
+  if (out.length > MAX_LINES) {
+    out.length = MAX_LINES;
+    out[MAX_LINES - 1] = `${out[MAX_LINES - 1].slice(0, Math.max(0, fit - 1))}…`;
+  }
+  return out;
+}
+
 export function nodeSize(text, depth) {
   const font = mindFont(depth);
   const s = String(text || "");
-  const pad = PAD_X(depth);
+  const pad = PAD_X(depth) + BORDER(depth) / 2;
   const inner = MAX_W(depth) - pad * 2;
+  const CHAR = CHAR_AT(depth);
   const words = s.split(/\s+/).filter(Boolean);
   const adv = (t) => t.length * font * CHAR;
   let lines = 1;
@@ -53,7 +83,7 @@ export function nodeSize(text, depth) {
   widest = Math.max(widest, cur);
   lines = Math.min(MAX_LINES, lines);
   const minW = depth === 0 ? 96 : 44;
-  const w = Math.round(Math.max(minW, Math.min(MAX_W(depth), widest + pad * 2)));
+  const w = Math.ceil(Math.max(minW, Math.min(MAX_W(depth), widest + pad * 2 + 1)));
   const h = Math.round(lines * font * LINE + PAD_Y(depth) * 2);
   return { w, h, font, lines };
 }
@@ -235,6 +265,8 @@ export function mindNeighbor(layout, uid, key) {
 
 // Where a dragged node lands when dropped at local point p: onto a node (as its last child) or between two siblings.
 // Returns { parent, order, target, mode: "child" | "before" | "after" } or null. A node never lands in its own subtree.
+// How far from a node (board units, along the sibling axis) a drop in the gap between siblings still counts.
+const MIND_GAP_DROP = 40;
 export function mindDropAt(layout, dragUid, p) {
   const blocked = new Set();
   const mark = (u) => { blocked.add(u); for (const k of layout.nodes.get(u)?.kids || []) mark(k); };
@@ -251,6 +283,26 @@ export function mindDropAt(layout, dragUid, p) {
     else if (n.depth > 0 && t > 0.75) best = { mode: "after", target: uid };
     else best = { mode: "child", target: uid };
     break;
+  }
+  // Q3: in the gap between two siblings (wider than the pads above), the nearest node in that column takes the drop
+  // before or after it, so "between two" works anywhere between them, not only within a few units of a node.
+  if (!best) {
+    const vertical = layout.mind?.dir === "down";
+    let near = Infinity;
+    for (const uid of layout.order) {
+      if (blocked.has(uid)) continue;
+      const n = layout.nodes.get(uid);
+      if (!(n.depth > 0)) continue;
+      const across = vertical ? p.y >= n.y - 6 && p.y <= n.y + n.h + 6 : p.x >= n.x - 6 && p.x <= n.x + n.w + 6;
+      if (!across) continue;
+      const lo = vertical ? n.x : n.y;
+      const hi = vertical ? n.x + n.w : n.y + n.h;
+      const at = vertical ? p.x : p.y;
+      const d = at < lo ? lo - at : at > hi ? at - hi : 0;
+      if (d > MIND_GAP_DROP || d >= near) continue;
+      near = d;
+      best = { mode: at < lo ? "before" : "after", target: uid };
+    }
   }
   if (!best) return null;
   const n = layout.nodes.get(best.target);

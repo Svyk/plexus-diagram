@@ -274,7 +274,9 @@ export function serializeItemLayout(layout) {
   if (type === "text") {
     if (TEXT_LOOKS.includes(l.look)) out.look = l.look;
     if (isShape(l.shape)) {
-      out.shape = l.shape;
+      // 3.55.0 knows the rounded rectangle as "rounded" and erases ids it does not know on its next layout write, so
+      // this one new kind is stored under its old name (the reader maps "rounded" back to roundedRectangle).
+      out.shape = l.shape === "roundedRectangle" ? "rounded" : l.shape;
       if (l.borderWidth === "regular" || l.borderWidth === "thick") out.borderWidth = l.borderWidth;
       if (l.borderStyle === "dashed") out.borderStyle = "dashed";
     }

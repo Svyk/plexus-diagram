@@ -279,3 +279,14 @@ test("Q2-R: a blank shape from Add ▸ Shape stays after its edit ends, with and
     } finally { clearInterval(pump); f.done(); }
   }
 });
+
+// Review item 6: 3.55.0 erases shape ids it does not know; the rounded rectangle has an old id it does know.
+test("Q2-R: a rounded rectangle is stored as \"rounded\", which 3.55.0 keeps, and still draws as the rounded rectangle", async () => {
+  const { serializeItemLayout } = await import("../src/model/schema.js");
+  const { canonicalShape, LEGACY_SHAPES } = await import("../src/model/shapes.js");
+  const out = serializeItemLayout({ type: "text", x: 0, y: 0, w: 200, h: 120, shape: "roundedRectangle" });
+  assert.equal(out.shape, "rounded");
+  assert.ok(LEGACY_SHAPES.includes(out.shape), "an id 3.55.0 reads");
+  assert.equal(canonicalShape(out.shape), "roundedRectangle", "it draws as the kind that was picked");
+  assert.equal(serializeItemLayout({ type: "text", x: 0, y: 0, w: 200, h: 120, shape: "triangle" }).shape, "triangle", "other kinds keep their ids");
+});

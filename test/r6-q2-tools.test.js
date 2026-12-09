@@ -592,3 +592,38 @@ test("Q2: a mind node in edit hides Roam's trailing row spacer, so its title doe
     assert.match(rule.split("{")[1], /display:\s*none/);
   }
 });
+
+// Live check: a rounded rectangle placed at 200×200 became 200×44 after "Box" was typed. Every new text item is
+// marked auto-height (E3) and a shape is a text item, so the edit exit shrank it to its text. A shape keeps its size
+// and only grows for text that does not fit; a plain text item still follows its text both ways.
+test("Q2: a shape keeps its placed size when its edit ends; plain text still shrinks to its text", async () => {
+  const { createFakeRoam } = await import("./fixtures/fake-roam.js");
+  const { createHost } = await import("../src/host/roam.js");
+  const { acquireSession, resetSessions } = await import("../src/session.js");
+  resetSessions();
+  const stub = createDomStub();
+  const restore = stub.install();
+  const fake = createFakeRoam({ echoDelay: 0 });
+  fake.seedBoard({
+    uid: "brdQ2s", string: "{{[[diagram]]:B}}", props: { plexus: { v: 2 } },
+    children: [
+      { uid: "txtQ2s01", string: "Words", props: { plexus: { type: "text", x: 0, y: 0, w: 200, h: 120, fixedH: false } }, children: [] },
+      { uid: "shpQ2s01", string: "Box", props: { plexus: { type: "text", x: 400, y: 0, w: 240, h: 240, shape: "diamond", fixedH: false } }, children: [] },
+    ],
+  });
+  const host = createHost({ api: fake.api, storage: stub.localStorage, graph: "g" });
+  const session = acquireSession("brdQ2s", { host, raf: (fn) => fn(), linkDelay: 0, settings: { "graph-links": "off" } });
+  const h = (id) => session.board.items.get(id).h;
+  try {
+    const made = await session.createShapeAt({ shape: "roundedRectangle", point: { x: -600, y: 0 } });
+    await fake.flush();
+    const placed = h(made);
+    for (const id of ["txtQ2s01", "shpQ2s01", made]) { await session.growToFit(id, 30, { shrink: true }); await fake.flush(); }
+    assert.ok(h("txtQ2s01") < 120, "plain text shrinks to its text");
+    assert.equal(h("shpQ2s01"), 240, "an older shape marked auto keeps its size");
+    assert.equal(h(made), placed, "a new shape keeps its placed size");
+    await session.growToFit(made, placed + 80, { shrink: true });
+    await fake.flush();
+    assert.equal(h(made), Math.ceil(placed + 80), "a shape still grows for text that does not fit");
+  } finally { resetSessions(); restore(); }
+});

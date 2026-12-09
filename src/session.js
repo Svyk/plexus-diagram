@@ -2505,7 +2505,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (!plexus || typeof plexus !== "object" || Object.prototype.hasOwnProperty.call(plexus, "fixedH")) return plexus;
     if (plexus.mind) return plexus;
     const type = plexus.type ?? "card";
-    const auto = type === "text" ? plexus.look !== "sticky"
+    const auto = type === "text" ? plexus.look !== "sticky" && !isShape(plexus.shape)
       : type === "card" && ["note", "block"].includes(classifyString(string).kind);
     return auto ? { ...plexus, fixedH: false } : plexus;
   }
@@ -2615,9 +2615,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   // E3: the cards whose height follows their text (grow and shrink on edit exit) unless a hand-set height fixes it.
   // Stickies keep their own size rules and never carry the mark.
+  // A shape keeps the size it was placed or drawn at (Q2): it grows for text that does not fit but never shrinks.
   const autoHeightItem = (item) => Boolean(
     item && !item.tableUid && !isLoneImageItem(item)
-    && ((item.type === "text" && item.look !== "sticky") || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
+    && ((item.type === "text" && item.look !== "sticky" && !isShape(item.shape)) || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
   );
 
   const clampSize = (type, w, h, item = null) => ({

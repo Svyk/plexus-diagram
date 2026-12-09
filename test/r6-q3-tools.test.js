@@ -6,6 +6,7 @@ import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mindDropAt, mindLayout, nodeLines, nodeSize } from "../src/model/mind-tree.js";
 import { boardToSvg } from "../src/model/export.js";
+import { buildMenu, flattenMenu } from "../src/view/menu-model.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
@@ -368,4 +369,14 @@ test("Q3: in the SVG export a long mind node title wraps into the lines its box 
   const text = svg.match(/<text[^>]*>(?:(?!<\/text>).)*Zero(?:(?!<\/text>).)*<\/text>/)?.[0] || "";
   const spans = (text.match(/<tspan /g) || []).length;
   assert.ok(spans === nodeSize(long, 1).lines && spans >= 2, `the title is drawn as ${spans} lines`);
+});
+
+// Live: a mind map's menu offered Fit height and Reset size, which write a width and height the map never draws.
+test("Q3: a mind map's menu leaves out Fit height and Reset size; a card's keeps them", () => {
+  const ids = (menu) => flattenMenu(menu).map((row) => row.id);
+  const map = ids(buildMenu("card", { isMind: true, canMind: true, hasOutline: true }));
+  const card = ids(buildMenu("card", { canMind: true, hasOutline: true }));
+  assert.ok(!map.includes("fit-height") && !map.includes("reset-size"), "not on a mind map");
+  assert.ok(map.includes("mind-show") && map.includes("mind-rotate"), "the map's own items stay");
+  assert.ok(card.includes("fit-height") && card.includes("reset-size"), "still on a card");
 });

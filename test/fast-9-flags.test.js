@@ -105,6 +105,7 @@ const ALL_ON = {
   openOnSurface: true,
   bodyAttrs: true,
   coveredChips: true,
+  quietSnapCanvas: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

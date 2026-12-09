@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { checkBigCeilings } from "../tools/live/big-board-budgets.mjs";
 
 import { BODY_BOARD, BODY_COVER, BODY_FULLSCREEN, hasBodyState } from "../src/body-state.js";
 import { noteSpeedFlags } from "../src/settings.js";
@@ -64,6 +65,7 @@ test("bodyAttrs on: a board going full screen and back never changes <body>'s cl
     assert.equal(hasBodyState(body, BODY_COVER), false);
     assert.equal(hasBodyState(body, BODY_BOARD), false);
     assert.equal(watch.writes(), 0, "no class write on <body>");
+    checkBigCeilings({ bodyClassWritesPerFullscreenOpen: watch.writes() });
   } finally {
     globalThis.ResizeObserver = prevRO;
   }

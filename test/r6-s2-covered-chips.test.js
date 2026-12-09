@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checkBigCeilings } from "../tools/live/big-board-budgets.mjs";
 
 import { BODY_FULLSCREEN, onBodyState, setBodyState } from "../src/body-state.js";
 import { createCardChips } from "../src/cardchips.js";
@@ -45,6 +46,7 @@ test("coveredChips: blocks of a covered page get no chips until resume(), other 
     assert.equal(under.querySelectorAll(".pxd-cardchip").length, 0);
     assert.equal(beside.querySelectorAll(".pxd-cardchip").length, 1);
     assert.equal(chips.held(), true);
+    checkBigCeilings({ chipsUnderFullscreenBoard: under.querySelectorAll(".pxd-cardchip").length });
     full = false;
     chips.resume();
     assert.equal(under.querySelectorAll(".pxd-cardchip").length, 1);
@@ -95,3 +97,50 @@ test("onBodyState hears the full-screen state change once per change, not on a w
   }
 });
 
+// quietSnapCanvas: the minimap is a software canvas, so the snapshot's toDataURL does not wait for the GPU.
+async function minimapContextOptions(flags) {
+  const { bindSpeedFlagSource } = await import("../src/settings.js");
+  const { createChrome } = await import("../src/view/chrome.js");
+  const stub = createDomStub();
+  const restore = stub.install();
+  bindSpeedFlagSource(() => flags);
+  try {
+    const seen = [];
+    const make = stub.document.createElement.bind(stub.document);
+    stub.document.createElement = (tag) => {
+      const node = make(tag);
+      if (String(tag).toLowerCase() === "canvas") {
+        node.getContext = (kind, opts) => {
+          seen.push({ cls: () => String(node.className || ""), opts });
+          return { clearRect() {}, fillRect() {}, strokeRect() {}, canvas: node };
+        };
+      }
+      return node;
+    };
+    const root = stub.document.createElement("div");
+    root.className = "pxd-root";
+    stub.document.body.append(root);
+    const chrome = createChrome({ doc: stub.document, root, version: "1.2.0", settings: {}, timers: { later: () => () => {}, frame: () => () => {} }, on: {} });
+    const board = { order: ["a"], items: new Map([["a", { type: "card" }]]) };
+    chrome.minimap.update({ board, rects: new Map([["a", { x: 0, y: 0, w: 100, h: 60 }]]), vp: { x: 0, y: 0, zoom: 1 }, size: { width: 800, height: 600 } });
+    const mm = seen.filter((row) => row.cls().includes("pxd-minimap__canvas"));
+    chrome.dispose?.();
+    return mm.map((row) => row.opts);
+  } finally {
+    bindSpeedFlagSource(null);
+    restore();
+  }
+}
+
+test("quietSnapCanvas on: the minimap asks for a software 2D context (willReadFrequently)", async () => {
+  const opts = await minimapContextOptions("");
+  assert.ok(opts.length >= 1, "the minimap drew");
+  assert.equal(opts[0]?.willReadFrequently, true);
+  checkBigCeilings({ minimapGpuContexts: opts.filter((o) => o?.willReadFrequently !== true).length });
+});
+
+test("quietSnapCanvas off: the minimap's 2D context is the default GPU one, as 3.55.0", async () => {
+  const opts = await minimapContextOptions(JSON.stringify({ quietSnapCanvas: false }));
+  assert.ok(opts.length >= 1, "the minimap drew");
+  assert.equal(opts[0]?.willReadFrequently, undefined);
+});

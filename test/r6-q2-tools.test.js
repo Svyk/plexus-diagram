@@ -328,3 +328,60 @@ test("Q2-R: the Shape tool reads the stored pick once, not on every pointer move
     assert.ok(reads - before <= 1, `stored pick read ${reads - before} times over 20 moves`);
   } finally { g.close(); }
 });
+
+test("Q2-R: a mind node drag reads the map's rect once, updates once a frame, touches one drop node, and ends on dispose", async () => {
+  const item = (uid, string, plexus, order, kids = []) => ({ ":block/uid": uid, ":block/string": string, ":block/order": order, ":block/props": plexus ? { ":plexus": plexus } : {}, ":block/open": true, ":block/children": kids });
+  const moves = [];
+  const f = await boardView([item("mindQ2r01", "Topic", { ":x": 0, ":y": 0, ":mind": {} }, 0, [item("mindQ2k01", "First", null, 0), item("mindQ2k02", "Second", null, 1), item("mindQ2k03", "Third", null, 2)])], {
+    session: { moveMindNode: (...a) => { moves.push(a); return Promise.resolve(true); } },
+  });
+  const { stub, view } = f;
+  const live = f.board.items.get("mindQ2r01");
+  const holder = view.root.querySelector(".pxd-mind");
+  assert.ok(holder && live?.mindLayout, "the map is drawn");
+  let rectReads = 0;
+  const rect = { left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400, x: 0, y: 0 };
+  holder.getBoundingClientRect = () => { rectReads += 1; return rect; };
+  let nodeLookups = 0;
+  let dropSweeps = 0;
+  for (let el = holder; el && el !== view.root; el = el.parentElement) {
+    const qs = el.querySelector.bind(el);
+    el.querySelector = (sel) => { if (String(sel).includes("data-mind-node")) nodeLookups += 1; return qs(sel); };
+  }
+  const qsa = view.root.querySelectorAll.bind(view.root);
+  view.root.querySelectorAll = (sel) => { if (String(sel).includes("--drop-")) dropSweeps += 1; return qsa(sel); };
+  const client = (uid, dx = 0) => {
+    const n = live.mindLayout.nodes.get(uid);
+    return { clientX: n.x + n.w / 2 - (live.mindDx || 0) + dx, clientY: n.y + n.h / 2 - (live.mindDy || 0) };
+  };
+  const pointer = (target, type, at) => stub.dispatch(target, type, { button: 0, buttons: type === "pointerup" ? 0 : 1, pointerId: 1, isPrimary: true, ...at });
+  const pointerMoves = () => (stub.document.listeners?.get?.("pointermove")?.size || 0);
+  const baseMoves = pointerMoves();
+  const drops = () => [...view.root.querySelectorAll(".pxd-mind__node")].filter((n) => /--drop-/.test(n.className));
+  try {
+    const kid = view.root.querySelector('[data-mind-node="mindQ2k01"]');
+    pointer(kid, "pointerdown", client("mindQ2k01"));
+    rectReads = 0; nodeLookups = 0; dropSweeps = 0;
+    for (let i = 0; i < 10; i += 1) pointer(stub.document, "pointermove", client("mindQ2k03", i * 0.2));
+    stub.flushFrames();
+    for (let i = 0; i < 10; i += 1) pointer(stub.document, "pointermove", client("mindQ2k03", 2 + i * 0.2));
+    stub.flushFrames();
+    assert.ok(rectReads <= 2, `the map's rect is read once for the drag, not per move (read ${rectReads} times over 20 moves)`);
+    assert.ok(nodeLookups <= 1, `the drop node is looked up when the target changes only (${nodeLookups} lookups over 20 moves)`);
+    assert.equal(dropSweeps, 0, "no sweep of the board for drop classes while the target stays");
+    assert.equal(view.root.classList.contains("pxd-root--mind-drag"), false, "no root class during a node drag");
+    const marked = drops();
+    assert.equal(marked.length, 1, "one node shows the drop");
+    pointer(stub.document, "pointerup", client("mindQ2k03", 4));
+    assert.equal(moves.length, 1, "the drop is one move");
+    assert.equal(moves[0][0], "mindQ2k01");
+    assert.equal(drops().length, 0, "the drop mark is gone after the drop");
+    pointer(view.root.querySelector('[data-mind-node="mindQ2k02"]'), "pointerdown", client("mindQ2k02"));
+    pointer(stub.document, "pointermove", client("mindQ2k03"));
+    stub.flushFrames();
+    assert.ok(pointerMoves() > baseMoves, "a second drag is listening");
+    view.dispose();
+    assert.equal(pointerMoves(), baseMoves, "dispose ends the drag and removes its document listeners");
+    assert.equal(moves.length, 1, "dispose does not drop the node");
+  } finally { f.close(); }
+});

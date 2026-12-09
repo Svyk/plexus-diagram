@@ -13685,27 +13685,51 @@ function buildBoardView(onFail, {
   // A press inside a map. The count bubble opens its node; a node is picked (and can be dragged onto another node to
   // become its child, or between two to reorder); the root is picked and the press goes on to move the map.
   let mindDrag = null;
-  const mindLocal = (item, client) => {
-    const holder = itemsR.shellOf?.(item.uid)?.querySelector?.(".pxd-mind");
+  // The holder's rect and scale are read once, when the drag starts; a move maps through them with no layout read.
+  const mindFrameOf = (uid) => {
+    const holder = itemsR.shellOf?.(uid)?.querySelector?.(".pxd-mind");
     const box = holder?.getBoundingClientRect?.();
     const width = Number(holder?.offsetWidth) || 0;
     if (!box || !(box.width > 0) || !(width > 0)) return null;
-    const scale = box.width / width;
-    return { x: (client.x - box.left) / scale + (item.mindDx || 0), y: (client.y - box.top) / scale + (item.mindDy || 0) };
+    return { holder, left: box.left, top: box.top, scale: box.width / width };
   };
-  const clearMindDrop = () => {
-    for (const node of root.querySelectorAll?.(".pxd-mind__node--drop-child, .pxd-mind__node--drop-before, .pxd-mind__node--drop-after") || []) {
-      node.classList.remove("pxd-mind__node--drop-child", "pxd-mind__node--drop-before", "pxd-mind__node--drop-after");
-    }
+  const mindLocal = (item, frame, client) => ({
+    x: (client.x - frame.left) / frame.scale + (item.mindDx || 0),
+    y: (client.y - frame.top) / frame.scale + (item.mindDy || 0),
+  });
+  // Only the one node that carries the drop class is touched, and only when the target or the mode changes.
+  const setMindDrop = (d, drop) => {
+    const key = drop ? `${drop.mode}:${drop.target}` : "";
+    if (key === d.dropKey) return;
+    if (d.dropEl) d.dropEl.classList.remove(`pxd-mind__node--drop-${d.dropMode}`);
+    d.dropKey = key;
+    d.dropEl = null;
+    d.dropMode = "";
+    if (!drop) return;
+    const sel = `[data-mind-node="${drop.target}"]`;
+    const el = d.frame?.holder?.querySelector?.(sel) || itemsR.shellOf?.(d.card)?.querySelector?.(sel);
+    if (!el) return;
+    el.classList.add(`pxd-mind__node--drop-${drop.mode}`);
+    d.dropEl = el;
+    d.dropMode = drop.mode;
+  };
+  const stepMindDrag = (d) => {
+    d.stopFrame = null;
+    const live = board()?.items.get(d.card);
+    if (!d.frame) d.frame = live?.mindLayout ? mindFrameOf(d.card) : null;
+    const p = live?.mindLayout && d.frame ? mindLocal(live, d.frame, d.at) : null;
+    d.drop = p ? mindDropAt(live.mindLayout, d.node, p) : null;
+    setMindDrop(d, d.drop);
   };
   const endMindDrag = (commit) => {
     const d = mindDrag;
     mindDrag = null;
     if (!d) return;
     for (const [type, fn] of d.offs) doc.removeEventListener(type, fn, true);
+    // A drop answers the last pointer position, even when its frame has not run yet.
+    if (d.stopFrame) { d.stopFrame(); if (commit) stepMindDrag(d); }
     d.el?.classList.remove("pxd-mind__node--dragging");
-    clearMindDrop();
-    root.classList.remove("pxd-root--mind-drag");
+    setMindDrop(d, null);
     if (commit && d.moved && d.drop) void session.moveMindNode?.(d.node, d.drop.parent, d.drop.order);
   };
   const mindPress = (event) => {
@@ -13736,17 +13760,13 @@ function buildBoardView(onFail, {
     event.preventDefault();
     try { root.focus({ preventScroll: true }); } catch { /* stub */ }
     const start = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 };
-    const d = { card: item.uid, node, el: nodeEl, start, moved: false, drop: null, offs: [] };
+    const d = { card: item.uid, node, el: nodeEl, start, at: start, moved: false, drop: null, offs: [], frame: null, stopFrame: null, dropEl: null, dropKey: "", dropMode: "" };
     const onMove = (ev) => {
       const at = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
       if (!d.moved && Math.hypot(at.x - start.x, at.y - start.y) < 4) return;
-      if (!d.moved) { d.moved = true; nodeEl.classList.add("pxd-mind__node--dragging"); root.classList.add("pxd-root--mind-drag"); }
-      const live = board()?.items.get(d.card);
-      const p = live?.mindLayout ? mindLocal(live, at) : null;
-      const drop = p ? mindDropAt(live.mindLayout, d.node, p) : null;
-      d.drop = drop;
-      clearMindDrop();
-      if (drop) itemsR.shellOf?.(d.card)?.querySelector?.(`[data-mind-node="${drop.target}"]`)?.classList.add(`pxd-mind__node--drop-${drop.mode}`);
+      if (!d.moved) { d.moved = true; nodeEl.classList.add("pxd-mind__node--dragging"); }
+      d.at = at;
+      if (!d.stopFrame) d.stopFrame = timers.frame(() => { if (mindDrag === d) stepMindDrag(d); });
     };
     const onUp = () => endMindDrag(true);
     const onCancel = () => endMindDrag(false);
@@ -15827,6 +15847,7 @@ function buildBoardView(onFail, {
       step(() => { followCtl?.dispose(); followCtl = null; });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());
+      step(() => endMindDrag(false));
       step(() => { regionMark?.destroy?.(); regionMark = null; });
       step(() => visitStore.set(boardUid, Date.now()));
       step(() => closeViewDialog());

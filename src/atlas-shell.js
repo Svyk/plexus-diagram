@@ -10,6 +10,7 @@ import { createAtlasIndex } from "./model/atlas-index.js";
 import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
 import { createBoardFinder } from "./view/board-finder.js";
+import { createPressGrow } from "./view/press-grow.js";
 
 export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
@@ -109,6 +110,7 @@ export function createAtlasShell({
     actions: factories.actions || createAtlasActions,
     view: factories.view || createAtlasView,
     finder: factories.finder || createBoardFinder,
+    press: factories.press || createPressGrow,
   };
   const setting = (id, def) => {
     const v = settings()?.[id];
@@ -149,6 +151,51 @@ export function createAtlasShell({
     const id = set(fn, ms);
     return () => clear(id);
   };
+
+  // R6 F1b S1: the open's grow (press feedback). Made on the first open; a grow that is running owns the frame, so the
+  // route waits one painted frame before it asks Roam to route (the compositor then keeps the grow moving through the
+  // route's long task), and the canvas zoom under it is skipped.
+  let press = null;
+  const pressGrow = () => {
+    if (!press && !disposed) {
+      const reduced = () => {
+        const m = setting("motion", "full");
+        if (m === "reduced" || m === "none") return true;
+        try { return Boolean(win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); } catch { return false; }
+      };
+      try { press = make.press({ doc, win, later, reduced }); } catch { press = null; }
+    }
+    return press;
+  };
+  const growing = () => {
+    try { const g = press?.current?.(); return Boolean(g && g.animation && !g.ended()); } catch { return false; }
+  };
+  // Where a board opened from here shows: the article pane under the top bar (today's full screen).
+  const boardRect = () => {
+    let ins = null;
+    try { ins = fullscreenInsets(doc); } catch { ins = null; }
+    const vw = Number(win?.innerWidth) || 0;
+    const vh = Number(win?.innerHeight) || 0;
+    if (!ins || !(vw > 0) || !(vh > 0)) return null;
+    return { x: ins.left, y: ins.top, w: vw - ins.left - ins.right, h: vh - ins.top - ins.bottom };
+  };
+  const afterFrame = (fn) => {
+    const raf = win?.requestAnimationFrame;
+    if (typeof raf === "function") {
+      try { raf.call(win, () => later(fn, 0)); return; } catch { /* no frames */ }
+    }
+    later(fn, 16);
+  };
+  function startPress(uid) {
+    const g = pressGrow();
+    if (!g || !uid) return null;
+    let pressed = null;
+    try { pressed = view?.isOpen?.() ? view.pressPicture?.(uid) || null : null; } catch { pressed = null; }
+    const to = boardRect();
+    try { return g.grow({ from: pressed?.rect || null, to, picture: pressed?.picture || null, uid }); } catch { return null; }
+  }
+  // The board is on screen: the grow fades out over it.
+  const settlePress = (uid) => { try { press?.settle?.(uid); } catch { /* grow */ } };
 
   const knownUids = () => {
     const out = new Set(seen);
@@ -243,8 +290,11 @@ export function createAtlasShell({
     // `level` is always a string or null: the view reads a missing level as "keep what is on screen".
     show: ({ focusUid = null, tileUid = null, level = null, fromId = null, back = false } = {}) => {
       if (!build()) return;
+      const wasOpen = Boolean(view.isOpen?.());
       view.show({ focusUid: focusUid || tileUid || null, level: asLevel(level), fromId: fromId || null, back: Boolean(back) });
       markOpen(true);
+      // S1: a Back from a board onto the map shrinks the board's rectangle into its tile.
+      if (back && tileUid && !wasOpen) shrinkInto(tileUid);
     },
     hide: ({ fade = false } = {}) => {
       dropPendingFocus();
@@ -252,10 +302,14 @@ export function createAtlasShell({
       markOpen(false);
     },
     isShowing: () => Boolean(view?.isOpen?.()),
-    zoom: (uid) => (view && index?.get?.(uid) ? view.zoomIntoTile(uid) : Promise.resolve()),
+    // S1: the grow is the feedback; the canvas zoom under it would only cost frames.
+    zoom: (uid) => (view && index?.get?.(uid) && !growing() ? view.zoomIntoTile(uid) : Promise.resolve()),
     navigate: (uid) => {
       forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
-      try { void Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* navigation */ }
+      const go = () => { try { void Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* navigation */ } };
+      // S1: one painted frame first, so the compositor has the grow before Roam's route render blocks the main thread.
+      if (growing()) afterFrame(go);
+      else go();
     },
   });
 
@@ -283,10 +337,20 @@ export function createAtlasShell({
       try { stepped = openInPlace(uid) === true; } catch { stepped = false; }
       if (stepped) { route.openTile(uid, { onScreen: uid }); return; }
     }
-    route.openTile(uid, {
-      onScreen: here,
-      willPaint: willPaintEntry(entry, { autoEnhance: setting("auto-enhance", true) }),
-    });
+    const willPaint = willPaintEntry(entry, { autoEnhance: setting("auto-enhance", true) });
+    // S1: feedback in the frame of the press, for an open that will paint a board.
+    if (uid && uid !== here && willPaint) startPress(uid);
+    route.openTile(uid, { onScreen: here, willPaint });
+  }
+
+  // S1: closing a board back to the map: the board's rectangle shrinks into its tile (laid out by the show just made).
+  function shrinkInto(uid) {
+    const g = pressGrow();
+    const from = boardRect();
+    if (!g || !from) return;
+    let to = null;
+    try { to = view?.pressPicture?.(uid)?.rect || null; } catch { to = null; }
+    try { g.shrink({ from, to }); } catch { /* grow */ }
   }
 
   function revealBlock(uid) {
@@ -703,7 +767,7 @@ export function createAtlasShell({
         schedulePrewarm();
       }
     },
-    boardPainted: (uid) => route.painted(uid),
+    boardPainted: (uid) => { route.painted(uid); settlePress(uid); },
     noteOpened: (uid) => pushRecent(storage, graph(), uid, now()),
     // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
     forceFullscreen(uid) {
@@ -734,6 +798,7 @@ export function createAtlasShell({
       for (const cancel of checkTimers) cancel();
       checkTimers.clear();
       const ours = route.mine();
+      try { press?.cancel?.(); } catch { /* grow */ }
       route.dispose();
       tab.dispose();
       topbar.dispose();

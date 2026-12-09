@@ -2646,6 +2646,32 @@ export function createAtlasView({
       };
       return handle;
     },
+    // R6 F1b S1: the pressed tile in client px, clipped to the canvas, and a copy of its pixels for the open's grow.
+    // One drawImage of the tile's region; null while closed or when the tile is not laid out.
+    pressPicture(uid) {
+      const r = open ? targetForUid(uid)?.rect : null;
+      if (!r) return null;
+      const x0 = Math.max(0, r.x * cam.zoom + cam.tx);
+      const y0 = Math.max(0, r.y * cam.zoom + cam.ty);
+      const x1 = Math.min(size.w, (r.x + r.w) * cam.zoom + cam.tx);
+      const y1 = Math.min(size.h, (r.y + r.h) * cam.zoom + cam.ty);
+      if (x1 - x0 < 2 || y1 - y0 < 2) return null;
+      const rect = { x: box.left + x0, y: box.top + y0, w: x1 - x0, h: y1 - y0 };
+      let picture = null;
+      try {
+        const sw = Math.max(1, Math.round((x1 - x0) * dpr));
+        const sh = Math.max(1, Math.round((y1 - y0) * dpr));
+        const c = doc.createElement("canvas");
+        c.width = sw;
+        c.height = sh;
+        const ctx = c.getContext?.("2d");
+        if (ctx) {
+          ctx.drawImage(canvas, Math.round(x0 * dpr), Math.round(y0 * dpr), sw, sh, 0, 0, sw, sh);
+          picture = c;
+        }
+      } catch { picture = null; }
+      return { rect, picture };
+    },
     // Where a board's tile (or nested chip) is on screen (CSS px relative to the canvas), for tests and the live harness.
     tileScreenRect(uid, { recent = false } = {}) {
       const r = recent ? layout?.byId?.get(`recent:${uid}`)?.rect : targetForUid(uid)?.rect;

@@ -50,6 +50,7 @@ const PALETTE_LIST = [
   ["task", "Task", "K", "tick-circle"],
   ["sticky", "Sticky", "S", "annotation"],
   ["shape", "Shape", "R", "square"],
+  ["mindmap", "Mind map", "O", "diagram-tree"],
   ["section", "Section", "G", "widget"],
   ["board", "Board", "W", "grid-view"],
   ["table", "Table", "B", "th-list"],
@@ -59,7 +60,7 @@ const PALETTE_LIST = [
 const PALETTE_META = new Map(PALETTE_LIST.map(([id, label, key, icon]) => [id, { label, key, icon }]));
 const LAYOUTS = ["split", "classic", "dock-only"];
 const DOCK_STYLES = ["pill", "strip"];
-const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "section", "board", "table"], ["connect"]];
+const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect"]];
 const SWATCH_TOOLS = new Set(["card", "sticky", "section"]);
 const REVEAL_PX = 48;
 const cap = (word) => word.charAt(0).toUpperCase() + word.slice(1);
@@ -844,7 +845,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense" || name === "pxd-root--read" || name === "pxd-root--read-stack") sig += `${name},`;
     }
     for (const [id, b] of paletteButtons) if (b.style.display === "none") sig += `-${id}`;
-    return sig;
+    return `${sig}|${root.getAttribute?.("data-pxd-lod") || ""}`;
   };
   const paintIndicator = (box) => {
     const visible = Boolean(box) && box.w > 0;
@@ -897,7 +898,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
     if (!reuse) dockNatural.clear();
     fitDock();
-    const b = paletteButtons.get(activeTool);
+    // A folded tool is marked on the More button, so the indicator sits there.
+    const own = paletteButtons.get(activeTool);
+    const b = own && dockMore && own.classList.contains("pxd-dock__btn--overflow") ? dockMore : own;
     // Read the box before any indicator write. Interleaving offset reads with setProperty forced a layout
     // per property (the go-live frame that was entirely style and layout).
     const box = b ? { x: px(b.offsetLeft), y: px(b.offsetTop), w: px(b.offsetWidth), h: px(b.offsetHeight) } : null;
@@ -908,10 +911,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     paintIndicator(box);
     positionOptionsFlyout();
   };
-  // One row inside the board. When the tools do not fit: labels, separators and tool options go first, then the
-  // trailing tools move behind a "…" button that opens them as a menu (the active tool stays in the row).
+  // One row (or column) inside the board. When the tools do not fit: labels, separators and tool options go first,
+  // then the trailing tools fold into one "More tools" button. The order never changes: a folded tool that is armed
+  // shows on that button. Pad and gap follow the bar's CSS (chrome.css: the column's are tighter than the row's).
   const DOCK_PAD = 14;
   const DOCK_GAP = 4;
+  const DOCK_VERT_PAD = 12;
+  const DOCK_VERT_GAP = 3;
   const DOCK_VERT_RESERVE = 104;
   const DOCK_STACK_RESERVE = 64;
   let dockMore = null;
@@ -1173,10 +1179,21 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const flyout = dockOptions.classList.contains("pxd-dock__options--flyout");
     const read = root.classList.contains("pxd-root--read");
     const readStack = vertical && root.classList.contains("pxd-root--read-stack");
+    // A column on a very short board still folds (down to one tool and More) instead of running off the board.
+    const rootH = vertical ? px(root.clientHeight) : 0;
     const avail = vertical
-      ? Math.max(0, readStack ? Math.floor(px(root.clientHeight) * 0.54) - DOCK_STACK_RESERVE : px(root.clientHeight) - DOCK_VERT_RESERVE)
+      ? (rootH > 0 ? Math.max(1, readStack ? Math.floor(rootH * 0.54) - DOCK_STACK_RESERVE : rootH - DOCK_VERT_RESERVE) : 0)
       : px(palette.clientWidth) || px(palette.offsetWidth);
     if (!(avail > 0) || palette.style.display === "none") return;
+    // Overview shows Select, Hand and Board only (chrome.css), so nothing folds there.
+    if (root.getAttribute?.("data-pxd-lod") === "overview") {
+      dockFitKey = "";
+      closeDockMenu();
+      clearDockMore();
+      palette.classList.remove("pxd-palette--tight");
+      for (const [, b] of paletteButtons) b.classList.remove("pxd-dock__btn--overflow");
+      return;
+    }
     const tools = [...paletteButtons].filter(([, b]) => b.style.display !== "none");
     const labels = root.classList.contains("pxd-root--dock-labels");
     const dense = root.classList.contains("pxd-root--dense");
@@ -1191,6 +1208,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     let btnW = tools.map(([id]) => dockNatural.get(id));
     let optW = flyout ? 0 : dockNatural.get(optKey);
     const size = (node) => px(vertical ? node.offsetHeight : node.offsetWidth);
+    let guessed = false;
     if (!(btnW.every((n) => n > 0) && optW !== undefined)) {
       // Unknown sizes: back to the natural row, then measure (one layout, after these writes).
       palette.classList.remove("pxd-palette--tight");
@@ -1199,21 +1217,27 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       btnW = tools.map(([id, b]) => {
         const n = size(b);
         if (n > 0) dockNatural.set(id, n);
+        else guessed = true;
         return n || 36;
       });
       optW = flyout ? 0 : size(dockOptions);
       if (btnW.length && tools.every(([id]) => dockNatural.has(id))) dockNatural.set(optKey, optW);
     }
-    const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
+    const gap = vertical ? DOCK_VERT_GAP : DOCK_GAP;
+    const pad = vertical ? DOCK_VERT_PAD : DOCK_PAD;
+    // A separator's own thickness (a column's also has a 1px margin on each side) plus one gap.
+    const sepSize = (vertical ? 3 : 1) + gap;
+    const natural = btnW.reduce((sum, n) => sum + n, 0) + gap * Math.max(0, tools.length - 1) + pad;
     const sepCount = [...paletteBar.querySelectorAll(".pxd-dock__sep")]
       .filter((s) => !(dockOptions.contains(s) && (flyout || dockOptions.style.display === "none")))
       .length;
-    const full = natural + (optW ? optW + DOCK_GAP : 0) + sepCount * (1 + DOCK_GAP);
+    const full = natural + (optW ? optW + gap : 0) + sepCount * sepSize;
     const tight = tools.length > 0 && full > avail;
-    const keepAt = tools.findIndex(([id]) => id === activeTool);
-    const hidden = tight ? dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt }) : [];
+    const hidden = tight ? dockOverflow(btnW, avail, { gap, pad, more: btnW[0] || 36 }) : [];
     const gone = hidden.map((i) => tools[i]);
     const goneIds = new Set(gone.map(([id]) => id));
+    // A fold decided on a guessed size (a button not laid out yet) is not remembered: the next pass measures again.
+    if (guessed) dockFitKey = "";
     // Writes only from here.
     palette.classList.toggle("pxd-palette--tight", tight);
     for (const [id, b] of paletteButtons) b.classList.toggle("pxd-dock__btn--overflow", goneIds.has(id));
@@ -1231,6 +1255,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         item.setAttribute("aria-label", label);
         item.setAttribute("role", "menuitem");
         item.setAttribute("data-tool", id);
+        if (id === activeTool) {
+          item.classList.add("pxd-dock__more-item--on");
+          item.setAttribute("aria-current", "true");
+        }
         item.__pxdLock = () => { closeDockMenu(); on.setTool?.(id, true); };
         if (meta?.icon) {
           const ic = el("span", `bp3-icon bp3-icon-${meta.icon}`, item);
@@ -1266,6 +1294,20 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockMore.setAttribute("aria-haspopup", "menu");
     dockMore.setAttribute("aria-expanded", "false");
     dockMore.setAttribute("data-tip", "dock.more");
+    paintMore();
+  };
+  // The More button wears the armed tool's icon, mark and lock while that tool is folded into it.
+  const paintMore = () => {
+    if (!dockMore) return;
+    const folded = paletteButtons.get(activeTool)?.classList.contains("pxd-dock__btn--overflow") === true;
+    const meta = folded ? PALETTE_META.get(activeTool) : null;
+    for (const name of ["pxd-dock__btn--on", "pxd-palette__btn--on", "pxd-dock__more--holds"]) dockMore.classList.toggle(name, folded);
+    for (const name of ["pxd-tool--locked", "pxd-dock__btn--locked"]) dockMore.classList.toggle(name, folded && activeLocked);
+    const icon = dockMore.querySelector(".bp3-icon");
+    if (icon) icon.className = `bp3-icon bp3-icon-${meta?.icon || "more"}`;
+    dockMore.setAttribute("aria-label", meta ? `More tools (${meta.label} is on)` : "More tools");
+    if (folded) dockMore.setAttribute("data-active-tool", activeTool);
+    else dockMore.removeAttribute("data-active-tool");
   };
   let dockFrame = null;
   const scheduleDock = () => {
@@ -1436,6 +1478,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         else b.removeAttribute("data-tip-state");
       }
       applyDockOptions();
+      paintMore();
       scheduleDock();
     },
     setPending(map) {

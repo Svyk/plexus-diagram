@@ -1,0 +1,57 @@
+/* Round 6: the armed tool inside the dock's More tools button and list. */
+
+.pxd-root.pxd-root--docked .pxd-dock__btn.pxd-dock__more--holds::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__more-item.pxd-dock__more-item--on {
+  background: color-mix(in srgb, var(--pxd-accent) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--pxd-accent);
+}
+
+/* The placement ghost of each create tool (placement-ghost.js). overlays.css gives the dashed accent outline; these
+   give each object its own look. */
+
+.pxd-root path.pxd-ghost[data-kind="card"],
+.pxd-root path.pxd-ghost[data-kind="task"],
+.pxd-root path.pxd-ghost[data-kind="board"],
+.pxd-root path.pxd-ghost[data-kind="table"] {
+  fill: color-mix(in srgb, var(--pxd-accent) 8%, transparent);
+  stroke-width: 1.5px;
+  stroke-dasharray: none;
+  opacity: 0.75;
+}
+
+.pxd-root path.pxd-ghost[data-kind="text"] {
+  stroke-width: 1px;
+  stroke-dasharray: 4 3;
+}
+
+.pxd-root path.pxd-ghost[data-kind="sticky"] {
+  fill: color-mix(in srgb, var(--pxd-yellow-line) 24%, transparent);
+  stroke: var(--pxd-yellow-line);
+  stroke-width: 1.5px;
+  stroke-dasharray: none;
+}
+
+.pxd-root path.pxd-ghost[data-kind="section"] {
+  fill: color-mix(in srgb, var(--pxd-accent) 5%, transparent);
+}
+
+.pxd-root path.pxd-ghost[data-color="gray"] { stroke: var(--pxd-gray-line); fill: color-mix(in srgb, var(--pxd-gray-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="red"] { stroke: var(--pxd-red-line); fill: color-mix(in srgb, var(--pxd-red-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="orange"] { stroke: var(--pxd-orange-line); fill: color-mix(in srgb, var(--pxd-orange-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="yellow"] { stroke: var(--pxd-yellow-line); fill: color-mix(in srgb, var(--pxd-yellow-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="green"] { stroke: var(--pxd-green-line); fill: color-mix(in srgb, var(--pxd-green-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="teal"] { stroke: var(--pxd-teal-line); fill: color-mix(in srgb, var(--pxd-teal-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="blue"] { stroke: var(--pxd-blue-line); fill: color-mix(in srgb, var(--pxd-blue-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="indigo"] { stroke: var(--pxd-indigo-line); fill: color-mix(in srgb, var(--pxd-indigo-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="purple"] { stroke: var(--pxd-purple-line); fill: color-mix(in srgb, var(--pxd-purple-line) 14%, transparent); }
+.pxd-root path.pxd-ghost[data-color="pink"] { stroke: var(--pxd-pink-line); fill: color-mix(in srgb, var(--pxd-pink-line) 14%, transparent); }

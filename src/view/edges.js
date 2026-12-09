@@ -1354,7 +1354,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   let shapeMarquee = null;
   // S1-a: the create tools' placement ghost (null clears it).
   const placement = createPlacementGhost({ doc, parent: overlaySvg });
-  const setPlacementGhost = (kind, size, at) => { if (!kind) placement.hide(); else placement.show(kind, size, at); };
+  const setPlacementGhost = (kind, size, at, color) => { if (!kind) placement.hide(); else placement.show(kind, size, at, color); };
   const setMarquee = (rect, kind = "select", shape = "") => {
     if (!rect || kind !== "shape") { shapeMarquee?.remove(); shapeMarquee = null; }
     if (!rect) {
@@ -1621,6 +1621,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     selectionReady = false;
     edgeHost?.prune?.();
     labelHost?.prune?.();
+    placement.hide();
     setTempWire(null);
     setGuides([]);
     setMarquee(null);

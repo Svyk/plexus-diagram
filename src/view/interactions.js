@@ -67,6 +67,8 @@ function dayTargetOf(b, hit) {
 
 export const TOOL_KEYS = Object.fromEntries(SHORTCUTS.filter((row) => row.letter).map((row) => [row.letter, row.tool]));
 export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect"];
+// The tools that put an object on the board. Each shows a placement ghost while armed, and Escape disarms it.
+export const CREATE_TOOLS = new Set(["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"]);
 const SHAPE_PLACE = { w: 160, h: 100 };
 // A drag smaller than this drops the default size, as a click does.
 // S1-a: a drag draws at least this box; a click drops the kind's default size (actions.placeSize).
@@ -521,10 +523,12 @@ export function createInteractions({ actions, settings } = {}) {
     }
     // empty space (or an item under a creation tool)
     if (state.tool === "section") {
+      call("showPlacementGhost", null);
       begin({ kind: "section-draw", start: ev.world });
       return;
     }
     if (state.tool === "board") {
+      call("showPlacementGhost", null);
       begin({ kind: "board-draw", start: ev.world });
       return;
     }
@@ -1308,12 +1312,19 @@ export function createInteractions({ actions, settings } = {}) {
   };
 
   const escape = () => {
-    if (state.gesture) { onPointerCancel(); return true; }
+    if (state.gesture) {
+      const making = ["place", "section-draw", "board-draw"].includes(state.gesture.kind);
+      onPointerCancel();
+      if (making) setTool("select");
+      return true;
+    }
     if (call("closeQuickLook")) return true;
     if (call("closeOverlay")) return true;
     if (call("exitPresent")) return true;
     if (isEditing()) { call("exitEdit"); return true; }
     if (call("exitFocus")) return true;
+    // A one-shot create tool goes first: its ghost is the thing on screen. A locked tool waits behind the selection.
+    if (!state.locked && CREATE_TOOLS.has(state.tool)) { setTool("select", false); return true; }
     if (clearSelection()) return true;
     if (state.locked) { setTool("select", false); return true; }
     if (call("popBoard")) return true;

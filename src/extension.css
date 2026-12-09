@@ -337,8 +337,14 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   z-index: 0;
 }
 
+/* Two levels of dots (model/geometry.js dotGrid): the first layer is the coarse dot, the other three are the fine
+   dots between, at the strength --pxd-grid-fine that the view sets on this element. */
 .pxd-grid--dots {
-  background-image: radial-gradient(circle, var(--pxd-grid-dot) 1.2px, transparent 1.4px);
+  background-image:
+    radial-gradient(circle, var(--pxd-grid-dot) 1.2px, transparent 1.4px),
+    radial-gradient(circle, color-mix(in srgb, var(--pxd-grid-dot) var(--pxd-grid-fine, 0%), transparent) 1.2px, transparent 1.4px),
+    radial-gradient(circle, color-mix(in srgb, var(--pxd-grid-dot) var(--pxd-grid-fine, 0%), transparent) 1.2px, transparent 1.4px),
+    radial-gradient(circle, color-mix(in srgb, var(--pxd-grid-dot) var(--pxd-grid-fine, 0%), transparent) 1.2px, transparent 1.4px);
 }
 
 .pxd-grid--lines {

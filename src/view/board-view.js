@@ -16,7 +16,7 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, fileKind, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";
@@ -79,6 +79,7 @@ import {
   fitDensest,
   fitViewport,
   gridBackground,
+  paintDotGrid,
   invZoom,
   screenPx,
   lodFonts,
@@ -98,7 +99,7 @@ import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
 import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../model/export.js";
-import { createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
+import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
 import { createTearOff } from "./tear-off.js";
@@ -5348,6 +5349,7 @@ function buildBoardView(onFail, {
   const paintGrid = () => {
     // A background image is sized and placed once (cover, centred); the pattern pitch would tile it.
     if (bgImage) return;
+    if (bgPattern === "dots") { paintDotGrid(grid, vp); return; }
     const g = gridBackground(vp, bgPattern);
     if (!g) return;
     grid.style.backgroundSize = `${g.size}px ${g.size}px`;
@@ -6395,6 +6397,7 @@ function buildBoardView(onFail, {
     if (pattern !== bgPattern) {
       grid.className = `pxd-grid pxd-grid--${pattern}`;
       if (bgPattern === "grid") for (const v of ["--pxd-grid-major", "--pxd-grid-major-x", "--pxd-grid-major-y"]) grid.style.removeProperty?.(v);
+      if (bgPattern === "dots") grid.style.removeProperty?.("--pxd-grid-fine");
       bgPattern = pattern;
       dirty.viewport = true;
       schedule();
@@ -8342,13 +8345,22 @@ function buildBoardView(onFail, {
   const pendingFor = (tool) => (ctl.getTool?.() === tool ? pendingStyle[tool] || null : null);
   // S1-a: what the armed create tool will place, and its size in board units (the ghost and the click use both).
   const placeKind = (tool) => (tool === "shape" ? (pendingFor("shape")?.shape || lastShape() || "rectangle") : tool);
-  const placeSize = (tool) => (tool === "shape" ? shapeDefaultSize(placeKind(tool)) : tool === "mindmap" ? session.mindMapPlaceSize?.() || null : null);
+  const PLACE_SIZES = { card: DEFAULT_SIZES.card, task: DEFAULT_SIZES.card, text: DEFAULT_SIZES.text, sticky: STICKY_SIZE, section: DEFAULT_SIZES.section, board: DEFAULT_BOARD_CARD, table: TABLE_SIZE };
+  const placeSize = (tool) => (tool === "shape" ? shapeDefaultSize(placeKind(tool)) : tool === "mindmap" ? session.mindMapPlaceSize?.() || null : PLACE_SIZES[tool] || null);
+  const placeColor = (tool) => pendingFor(tool)?.color || (tool === "sticky" ? STICKY_COLOR : "");
   let ghostOn = false;
   const showPlacementGhost = (tool, world) => {
     const size = tool && world ? placeSize(tool) : null;
     if (!size) { if (ghostOn) { edgesR?.setPlacementGhost?.(null); ghostOn = false; } return; }
-    edgesR?.setPlacementGhost?.(placeKind(tool), size, world);
+    edgesR?.setPlacementGhost?.(placeKind(tool), size, world, placeColor(tool));
     ghostOn = true;
+  };
+  // The ghost under the last pointer position: on a pointer move, when a key arms a tool, and when the camera moves
+  // under a resting pointer.
+  const ghostAtPointer = () => {
+    const tool = ctl.getTool?.();
+    if (!CREATE_TOOLS.has(tool) || !pointerInside || !lastPointer || lastPointerTarget?.closest?.(".pxd-chrome")) { showPlacementGhost(null); return; }
+    showPlacementGhost(tool, screenToWorld(vp, { x: lastPointer.x - (rootRect.left || 0), y: lastPointer.y - (rootRect.top || 0) }));
   };
   const setPending = (key, value) => {
     const tool = ctl.getTool?.();
@@ -11431,6 +11443,7 @@ function buildBoardView(onFail, {
       root.setAttribute("data-tool", tool);
       if (tooltip.isVisible()) tooltip.hide();
       chrome.toolbar.setTool(tool, locked);
+      ghostAtPointer();
     },
     onHover: (uid) => {
       itemsR.setHover(uid);
@@ -13005,12 +13018,9 @@ function buildBoardView(onFail, {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
-    // S1-a: an armed Shape or Mind map tool shows what a click would place, at its real size, under the pointer.
-    const armed = ctl.getTool?.();
-    if ((armed === "shape" || armed === "mindmap") && !gesturing && !event.buttons && !event.target?.closest?.(".pxd-chrome")) {
-      const local = { x: (event.clientX || 0) - (rootRect.left || 0), y: (event.clientY || 0) - (rootRect.top || 0) };
-      showPlacementGhost(armed, screenToWorld(vp, local));
-    } else if (ghostOn) showPlacementGhost(null);
+    // S1-a: an armed create tool shows what a click would place, at its real size, under the pointer.
+    if (CREATE_TOOLS.has(ctl.getTool?.()) && !gesturing && !event.buttons) ghostAtPointer();
+    else if (ghostOn) showPlacementGhost(null);
     // v3.50: the child-row connect dot follows the hovered row (no write when the row is the same).
     if (!gesturing) itemsR.rowPortOver?.(event);
     if (tearOff?.dragging()) return;
@@ -14701,6 +14711,7 @@ function buildBoardView(onFail, {
       const willFlipToOverview = nextTier !== tier && !deferReveal() && nextTier === "overview";
       world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
       paintedVp = { x: vp.x, y: vp.y, zoom: vp.zoom };
+      if (ghostOn) ghostAtPointer();
       // Big boards keep far shells and edges out of the DOM: put back what this camera brings near.
       if (!zoomStep && size.width && !deferReveal()) {
         // This frame already sliced the edge render. reveal() would build another batch of the same edges.

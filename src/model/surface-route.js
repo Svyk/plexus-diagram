@@ -10,7 +10,7 @@
 //
 // D2: the open surface is also kept in sessionStorage and in one localStorage record { uid, uids, hash, t }. A reload
 // reopens it from sessionStorage; the localStorage record is used only when sessionStorage has none and the record's
-// hash is the hash on screen (a new window on the same page). Closing clears both. A Back or Forward onto a surface
+// hash is the hash on screen (a new window on the same page) and it is under a day old. Closing clears both. A Back or Forward onto a surface
 // entry is remembered by the caller once the surface opens.
 
 export const SURFACE_STATE_KEY = "pxdSurface";
@@ -18,6 +18,8 @@ export const SURFACE_SESSION_KEY = "plexus-diagram:surface";
 export const surfaceLocalKey = (graph) => `plexus-diagram:surface:${graph || "unknown"}`;
 // close() goes back by the depth; a go(-n) past the start fires no popstate, so this long without one ends the wait.
 export const SURFACE_BACK_GUARD_MS = 400;
+// Q1-R 9: a localStorage record (another window, a later day) older than this is not reopened.
+export const SURFACE_LOCAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const plain = (state) => (state && typeof state === "object" && !Array.isArray(state) ? state : null);
 const cleanUids = (uids) => (Array.isArray(uids) ? uids.filter((u) => typeof u === "string" && u) : []);
@@ -85,7 +87,7 @@ export function createSurfaceRoute({
     try {
       const v = JSON.parse(raw);
       const uids = cleanUids(v?.uids?.length ? v.uids : [v?.uid]);
-      return uids.length && typeof v.hash === "string" ? { uids, hash: v.hash } : null;
+      return uids.length && typeof v.hash === "string" ? { uids, hash: v.hash, t: Number(v.t) } : null;
     } catch { return null; }
   };
 
@@ -97,7 +99,9 @@ export function createSurfaceRoute({
     if (fromSession) return fromSession.hash === hash() ? fromSession.uids : null;
     try { raw = local?.getItem?.(surfaceLocalKey(graph())) ?? null; } catch { raw = null; }
     const fromLocal = parse(raw);
-    return fromLocal && fromLocal.hash === hash() ? fromLocal.uids : null;
+    if (!fromLocal || fromLocal.hash !== hash()) return null;
+    const age = now() - fromLocal.t;
+    return Number.isFinite(age) && age <= SURFACE_LOCAL_MAX_AGE_MS ? fromLocal.uids : null;
   }
 
   // A surface opens: one entry on top of the one on screen (an Atlas level, a page, a board's own route). A restore

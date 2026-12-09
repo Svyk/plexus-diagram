@@ -50,6 +50,7 @@ const PALETTE_LIST = [
   ["task", "Task", "K", "tick-circle"],
   ["sticky", "Sticky", "S", "annotation"],
   ["shape", "Shape", "R", "square"],
+  ["mindmap", "Mind map", "O", "diagram-tree"],
   ["section", "Section", "G", "widget"],
   ["board", "Board", "W", "grid-view"],
   ["table", "Table", "B", "th-list"],
@@ -59,7 +60,7 @@ const PALETTE_LIST = [
 const PALETTE_META = new Map(PALETTE_LIST.map(([id, label, key, icon]) => [id, { label, key, icon }]));
 const LAYOUTS = ["split", "classic", "dock-only"];
 const DOCK_STYLES = ["pill", "strip"];
-const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "section", "board", "table"], ["connect"]];
+const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect"]];
 const SWATCH_TOOLS = new Set(["card", "sticky", "section"]);
 const REVEAL_PX = 48;
 const cap = (word) => word.charAt(0).toUpperCase() + word.slice(1);

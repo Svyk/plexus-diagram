@@ -90,12 +90,12 @@ test("T1 default layout: left vertical floating bar inside .pxd-root, bottom is 
 });
 
 test("T1 overflow: short left bar overflows into More with icons and keycaps, flyout never inflates vertical budget", (t) => {
-  // Standard 560px inline board fits all 10 tools even with Card options open as a flyout.
-  const tall = setup({}, {}, { height: 560 });
+  // A 600px board fits all tools even with Card options open as a flyout.
+  const tall = setup({}, {}, { height: 600 });
   t.after(() => { tall.chrome.dispose(); tall.restore(); });
   tall.chrome.toolbar.setTool("card", false);
   tall.chrome.toolbar.layoutDock();
-  assert.equal(tall.root.querySelector(".pxd-dock__more"), null, "560px board fits all tools even with card options flyout open");
+  assert.equal(Boolean(tall.root.querySelector(".pxd-dock__more")), false, "a 600px board fits all tools even with card options flyout open");
   assert.equal(tall.root.querySelectorAll(".pxd-dock__btn--overflow").length, 0);
 
   // Short 280px board overflows trailing tools into More; nothing is clipped and active tool stays visible.
@@ -110,7 +110,7 @@ test("T1 overflow: short left bar overflows into More with icons and keycaps, fl
   assert.ok(hidden.length > 0, "trailing tools move behind More");
   const visible = short.palette.querySelectorAll(".pxd-dock__btn").filter((b) => !has(b, "pxd-dock__btn--overflow") && !has(b, "pxd-dock__more"));
   assert.ok(visible.some((b) => b.dataset.tool === "select"), "active tool stays visible");
-  assert.equal(hidden.length, dockOverflow(Array(11).fill(34), 280 - 104, { gap: 4, pad: 14, more: 34 }).length);
+  assert.equal(hidden.length, dockOverflow(Array(12).fill(34), 280 - 104, { gap: 4, pad: 14, more: 34 }).length);
 
   more.click();
   const menu = short.root.querySelector(".pxd-dock__more-menu");
@@ -123,13 +123,13 @@ test("T1 overflow: short left bar overflows into More with icons and keycaps, fl
   const firstId = items[0].getAttribute("data-tool");
   short.stub.dispatch(items[0], "dblclick", {});
   assert.deepEqual(picked, [[firstId, true]]);
-  assert.equal(short.root.querySelector(".pxd-dock__more-menu"), null, "menu closes after lock pick");
+  assert.equal(Boolean(short.root.querySelector(".pxd-dock__more-menu")), false, "menu closes after lock pick");
 
   // Reopen and verify outside pointerdown closes it.
   more.click();
   assert.ok(short.root.querySelector(".pxd-dock__more-menu"));
   short.stub.dispatch(short.root, "pointerdown", {});
-  assert.equal(short.root.querySelector(".pxd-dock__more-menu"), null, "outside click closes More menu");
+  assert.equal(Boolean(short.root.querySelector(".pxd-dock__more-menu")), false, "outside click closes More menu");
 });
 
 test("T1 tool switch and lock: single click selects, double-click locks and sets locked tooltip state", (t) => {
@@ -817,13 +817,13 @@ test("T-fix 5: stacked reader reserves top toolbar height at H=560 and dockSig r
   assert.ok(center + barH / 2 <= H * 0.54, `bar bottom (${center + barH / 2}) must stay above the stacked reader`);
 
   // 2. dockSig() includes pxd-root--read and pxd-root--read-stack so reuse passes refit when reader toggles.
-  const g = setup({}, {}, { height: 560 });
+  const g = setup({}, {}, { height: 600 });
   t.after(() => { g.chrome.dispose(); g.restore(); });
   g.chrome.toolbar.setTool("select", false);
   // Trigger ResizeObserver once so dockRoLive becomes true, then clear dirty via layoutDock.
   for (const obs of g.stub.observers) obs.cb?.();
   g.chrome.toolbar.layoutDock({ reuse: true });
-  assert.equal(g.root.querySelector(".pxd-dock__more"), null, "560px board without reader fits all tools");
+  assert.equal(Boolean(g.root.querySelector(".pxd-dock__more")), false, "600px board without reader fits all tools");
 
   // Toggle stacked reader WITHOUT resizing root: reuse pass must detect dockSig change and overflow!
   g.root.classList.add("pxd-root--read", "pxd-root--read-stack");
@@ -832,14 +832,14 @@ test("T-fix 5: stacked reader reserves top toolbar height at H=560 and dockSig r
 });
 
 test("T-fix 9: fitDock separator count ignores the hidden separator inside options flyout", (t) => {
-  // 11 tools * 34px + 10 * 4px gap + 14px pad = 428px; 2 visible group seps = +10px -> 438px.
-  // Counting the hidden 3rd sep inside dockOptions made full=443px, overflowing at avail=440 (height=544).
-  const f = setup({}, {}, { height: 544 });
+  // 12 tools * 34px + 11 * 4px gap + 14px pad = 466px; 2 visible group seps = +10px -> 476px.
+  // Counting the hidden 3rd sep inside dockOptions made full=481px, overflowing at avail=478 (height=582).
+  const f = setup({}, {}, { height: 582 });
   t.after(() => { f.chrome.dispose(); f.restore(); });
   f.chrome.toolbar.setTool("card", false);
   f.chrome.toolbar.layoutDock();
-  assert.ok(!has(f.palette, "pxd-palette--tight"), "438px bar fits 440px avail without counting hidden flyout separator");
-  assert.equal(f.root.querySelector(".pxd-dock__more"), null);
+  assert.ok(!has(f.palette, "pxd-palette--tight"), "476px bar fits 478px avail without counting hidden flyout separator");
+  assert.equal(Boolean(f.root.querySelector(".pxd-dock__more")), false);
 });
 
 test("T-fix 10: placeOptionsFlyout returns relLeft and chrome writes --pxd-opt-x so flyout clamps on narrow boards", async (t) => {

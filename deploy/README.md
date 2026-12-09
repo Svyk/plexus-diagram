@@ -438,6 +438,7 @@ Plexus Diagram, Roam Compass, and Roam Plexus notice each other. Settings → In
 | Tools | T | Text |
 | Tools | S | Sticky |
 | Tools | R | Shape |
+| Tools | O | Mind map |
 | Tools | G | Section |
 | Tools | W | Board |
 | Tools | B | Table |

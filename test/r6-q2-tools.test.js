@@ -157,3 +157,37 @@ test("Q2: editing a mind map node survives Roam's hydrate: the node ends with a 
     view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
   }
 });
+
+// Review item 1: a [style] attribute test left of a combinator makes every inline style write (the world's transform
+// on each pan frame) re-match the elements to its right. The built CSS must have none.
+test("Q2-R: no [style] attribute test sits left of a combinator in the built CSS", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["../extension.css", "../deploy/extension.css"]) {
+    const css = (await readFile(new URL(file, import.meta.url), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+    const bad = [];
+    for (const block of css.split("}")) {
+      const head = block.split("{")[0];
+      if (head.includes("@")) continue;
+      for (const sel of head.split(",")) {
+        const s = sel.trim();
+        // An attribute test on `style`, then anything that is a combinator (space, >, +, ~) further on.
+        if (/\[style[^\]]*\][^\s>+~]*[\s>+~]+\S/.test(s)) bad.push(s);
+      }
+    }
+    assert.deepEqual(bad, [], `${file}: [style] left of a combinator`);
+  }
+});
+
+test("Q2-R: a shape card carries a class for its text padding, and plain text does not", async () => {
+  const shape = { ":block/uid": "shapeQ2a1", ":block/string": "Step", ":block/order": 0, ":block/props": { ":plexus": { ":type": "text", ":x": 0, ":y": 0, ":w": 200, ":h": 120, ":shape": "triangle" } }, ":block/children": [] };
+  const plain = { ":block/uid": "textQ2a02", ":block/string": "Note", ":block/order": 1, ":block/props": { ":plexus": { ":type": "text", ":x": 300, ":y": 0, ":w": 200, ":h": 60 } }, ":block/children": [] };
+  const f = await boardView([shape, plain]);
+  try {
+    const el = f.view.root.querySelector('[data-uid="shapeQ2a1"]');
+    assert.ok(el, "the shape is drawn");
+    assert.ok(el.style.getPropertyValue?.("--pxd-shape-pad") || el.style["--pxd-shape-pad"], "the padding variable is set");
+    assert.ok(el.classList.contains("pxd-item--shape-pad"), "the padding rule's class is on the card");
+    const other = f.view.root.querySelector('[data-uid="textQ2a02"]');
+    assert.equal(other.classList.contains("pxd-item--shape-pad"), false, "plain text has no shape padding");
+  } finally { f.close(); }
+});

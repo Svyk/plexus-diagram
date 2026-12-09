@@ -2278,6 +2278,7 @@ export function createItemRenderer({
       rec.shapeName = "";
       rec.shapeKey = "";
       setVar(rec.el, "--pxd-shape-pad", "");
+      rec.el.classList.remove("pxd-item--shape-pad");
       return;
     }
     if (!rec.shapeEl) {
@@ -2300,7 +2301,11 @@ export function createItemRenderer({
     rec.shapeEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
     rec.shapePath.setAttribute("d", shapePath({ x: 0, y: 0, w, h }, name));
     // The text sits in the shape's inner box (a triangle's text stays off its slopes). The legacy six keep their box.
-    setVar(rec.el, "--pxd-shape-pad", shapePadding(w, h, name));
+    // The padding rule keys on a class, never on the style attribute: a [style] test left of a combinator would
+    // re-match every card body under any element whose inline style changes (the world on every pan frame).
+    const pad = shapePadding(w, h, name);
+    setVar(rec.el, "--pxd-shape-pad", pad);
+    rec.el.classList.toggle("pxd-item--shape-pad", Boolean(pad));
     rec.shapeKey = key;
   };
 

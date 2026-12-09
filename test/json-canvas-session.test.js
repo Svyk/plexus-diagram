@@ -86,6 +86,7 @@ test("PXD-10: an empty canvas is refused with a toast", async () => {
 test("PXD-10: board and canvas menus offer JSON Canvas import and export", () => {
   const ids = (menu) => flattenMenu(menu).map((item) => item.id);
   assert.ok(ids(buildMenu("board-menu", {})).includes("export-canvas"));
-  assert.ok(ids(buildMenu("canvas", {})).includes("import-canvas"));
-  assert.ok(ids(buildMenu("canvas", {})).includes("export-canvas"));
+  const exportMenu = buildMenu("canvas", {}).find((item) => item.id === "export");
+  assert.ok(ids(exportMenu.children).includes("import-canvas"));
+  assert.ok(ids(exportMenu.children).includes("export-canvas"));
 });

@@ -162,6 +162,23 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   user-select: none;
 }
 
+.pxd-root .pxd-menu-ghost {
+  position: absolute;
+  z-index: 20;
+  box-sizing: border-box;
+  min-width: 190px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  color: var(--pxd-text);
+  box-shadow: var(--pxd-shadow);
+  font-size: 13px;
+  line-height: 1.3;
+  user-select: none;
+}
+
 .pxd-root .pxd-menu.pxd-menu--scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -246,6 +263,127 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   right: 100%;
   margin-left: 0;
   margin-right: 2px;
+}
+
+/* R6 M1-a: icons, a second line, pressed state, type-to-filter, gallery submenus, open and close eases. */
+.pxd-root .pxd-menu__list--icons > .pxd-menu__item {
+  gap: 10px;
+  padding-left: 8px;
+}
+
+.pxd-root .pxd-menu__list--icons > .pxd-menu__item--checked::before {
+  left: auto;
+  right: 8px;
+}
+
+.pxd-root .pxd-menu__icon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-menu__icon .bp3-icon {
+  color: inherit;
+  font-size: 14px;
+}
+
+.pxd-root .pxd-menu__item--active .pxd-menu__icon {
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-menu__label--stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pxd-root .pxd-menu__path,
+.pxd-root .pxd-menu__note {
+  overflow: hidden;
+  max-width: 220px;
+  font-size: 11px;
+  color: var(--pxd-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-menu__item--disabled.pxd-menu__item--noted {
+  opacity: 0.7;
+}
+
+.pxd-root .pxd-menu__item--pressed,
+.pxd-root .pxd-menu__item:not(.pxd-menu__item--disabled):active {
+  background: var(--pxd-accent-soft);
+  transform: scale(0.985);
+}
+
+.pxd-root .pxd-menu.pxd-menu--filtering > :not(.pxd-menu__results) {
+  display: none;
+}
+
+.pxd-root .pxd-menu__results {
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pxd-root .pxd-menu__query {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 4px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--pxd-border);
+}
+
+.pxd-root .pxd-menu__query-text {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-menu__query-hint {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-menu__sub--gallery {
+  min-width: 0;
+  padding: 6px;
+}
+
+/* Opacity only on the menu itself: a transform would become the containing block of the fixed scroll-mode submenus. */
+.pxd-root .pxd-menu {
+  animation: pxd-menu-fade 140ms ease-out;
+}
+
+.pxd-root .pxd-menu__sub--open {
+  animation: pxd-menu-in 140ms ease-out;
+}
+
+.pxd-root .pxd-menu-ghost {
+  pointer-events: none;
+  animation: pxd-menu-out 110ms ease-in forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-menu,
+  .pxd-root .pxd-menu__sub--open,
+  .pxd-root .pxd-menu-ghost {
+    animation: none;
+  }
+
+  .pxd-root .pxd-menu__item--pressed,
+  .pxd-root .pxd-menu__item:not(.pxd-menu__item--disabled):active {
+    transform: none;
+  }
 }
 
 /* ------------------------------------------------------------------ panel tabs, boards, outline */

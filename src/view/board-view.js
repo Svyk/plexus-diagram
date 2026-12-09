@@ -221,6 +221,8 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+// Add ▸ Shape drops a shape this size (the Shape tool's click size).
+const SHAPE_MENU_SIZE = { w: 160, h: 100 };
 
 // The board under the pointer. Focus inside a board wins over this; fullscreen does not.
 let pointerBoard = null;
@@ -1110,6 +1112,9 @@ function buildBoardView(onFail, {
   onSettled = null,
   sidebarDrag = null,
   createImageBitmap: createBitmap = null,
+  // R6 M1-a: the Add menu's Shape gallery (unit S1's createShapeGallery({ onPick, current })). Without it Shape
+  // lists the built-in shapes as rows.
+  shapeGallery = null,
 } = {}) {
   const doc = globalThis.document;
   const win = globalThis.window;
@@ -6903,7 +6908,7 @@ function buildBoardView(onFail, {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
-      case "canvas": return { canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs };
+      case "canvas": return { canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
       case "board-menu": return { picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
@@ -7005,6 +7010,18 @@ function buildBoardView(onFail, {
     const at = { x: world.x - d.w / 2, y: world.y - d.h / 2 };
     const uid = await (type === "text" ? actions.createText(at) : type === "task" ? actions.createTask(at) : actions.createCard(at));
     if (uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
+  };
+  // R6 M1-a: Add ▸ Shape. Unit S1's session.createShapeAt when it is there; otherwise a shaped text at the point.
+  const createShapeFromMenu = async (shape, world) => {
+    const d = SHAPE_MENU_SIZE;
+    let uid = null;
+    if (typeof session.createShapeAt === "function") {
+      uid = await Promise.resolve(session.createShapeAt({ shape, point: { x: world.x, y: world.y }, size: { w: d.w, h: d.h } })).catch(() => null);
+    } else {
+      uid = await Promise.resolve(session.createText?.({ x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h, shape })).catch(() => null);
+      if (uid) freshItems.add(uid);
+    }
+    if (typeof uid === "string" && uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
   };
   let openHalo = () => {};
   let closeHalo = () => {};
@@ -7342,6 +7359,10 @@ function buildBoardView(onFail, {
       case "make-task": if (item && item.type === "card" && item.kind === "note" && !isTaskString(item.string)) void makeTask(item.uid, item.string); break;
       case "new-text": void createAt("text", world); break;
       case "new-sticky": void createAt("sticky", world); break;
+      case "new-shape": if (arg) void createShapeFromMenu(arg, world); break;
+      case "new-mind-map":
+        Promise.resolve(session.createMindMapAt?.({ point: { x: world.x, y: world.y } })).catch(() => {});
+        break;
       case "new-section": {
         const d = DEFAULT_SIZES.section;
         Promise.resolve(session.createSection?.({ rect: { x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h } })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
@@ -7465,6 +7486,7 @@ function buildBoardView(onFail, {
       case "fold-all": void session.collapseAll?.(true); break;
       case "unfold-all": void session.collapseAll?.(false); break;
       case "add-today": addDaily([new Date()], world); break;
+      case "add-yesterday": { const d = new Date(); addDaily([new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)], world); break; }
       case "add-page": addPage(world); break;
       case "add-week": addDaily(weekDates(), world); break;
       case "background": chrome.popover.open(); break;
@@ -10259,6 +10281,10 @@ function buildBoardView(onFail, {
   const menu = createMenu({
     doc,
     root,
+    timers: { setTimeout: (fn, ms) => timers.later(fn, ms, "menu-hover"), clearTimeout: (cancel) => { if (typeof cancel === "function") cancel(); } },
+    galleries: typeof shapeGallery === "function" ? {
+      shape: ({ pick }) => shapeGallery({ onPick: (shape) => pick(`new-shape:${shape}`), current: pendingStyle.shape?.shape || null }),
+    } : null,
     on: {
       pick: (id) => onMenuPick(id),
       closed: () => {

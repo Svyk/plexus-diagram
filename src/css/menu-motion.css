@@ -1,0 +1,16 @@
+/* Keyframes for the context menu (chrome.css rules must all be root-scoped). */
+
+@keyframes pxd-menu-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pxd-menu-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pxd-menu-out {
+  from { opacity: 1; }
+  to { opacity: 0; transform: translateY(-2px) scale(0.99); }
+}

@@ -303,46 +303,81 @@ export function buildMenu(kind, ctx = {}) {
   });
 
   switch (kind) {
-    case "canvas":
+    case "canvas": {
+      // R6 M1-a. The Add part first, grouped like Heptabase's menu in Roam's words, then the board's own actions.
+      // Ids are the contract with the view: every id the flat 3.55 menu had is still here, some now in a submenu.
+      const chat = c.chat || null;
+      const chatOff = chat ? chat.available === false : false;
+      const shapes = SHAPES.map((s) => make(`new-shape:${s}`, SHAPE_LABELS[s] || cap(s), { keywords: "shape" }));
       return [
-        make("new-card", "New card", { hint: "N" }),
-        ...(c.taskTool === false ? [] : [make("new-task", "New task", { hint: "K" })]),
-        make("new-text", "New text", { hint: "T" }),
-        make("new-sticky", "New sticky"),
-        make("new-section", "New section", { hint: "G" }),
-        make("new-lane-h", "Horizontal lane"),
-        make("new-lane-v", "Vertical lane"),
-        make("new-board", "New board", { hint: "W" }),
-        make("new-drawing", "New drawing here"),
-        make("new-table", "Table", { hint: "B" }),
-        templateMenu(),
-        make("save-template", "Save board as template"),
-        make("import-canvas", "Import JSON Canvas…"),
-        ...snapshotMenus(),
+        make("new-card", "Card", { hint: "N", icon: "document", keywords: "note new" }),
+        ...(c.taskTool === false ? [] : [make("new-task", "Task", { hint: "K", icon: "tick-circle", keywords: "todo new" })]),
+        ...(chat ? [make("new-chat", "Chat", { icon: "ask-ai", disabled: chatOff, note: chatOff ? (chat.reason || "Needs the Live AI Assistant extension") : undefined, keywords: "ask ai question" })] : []),
         sep(),
-        make("paste", "Paste", { hint: "Cmd V", disabled: !c.canPaste }),
-        make("paste-clone", "Paste as copies", { disabled: !c.canPaste }),
+        make("add-journal", "Journal", {
+          icon: "calendar",
+          keywords: "daily note date",
+          children: [
+            make("add-today", "Today", { keywords: "journal daily" }),
+            make("add-yesterday", "Yesterday", { keywords: "journal daily" }),
+            make("add-week", "This week", { keywords: "journal daily" }),
+          ],
+        }),
+        make("add-page", "Page…", { icon: "document-open", keywords: "add" }),
         sep(),
-        make("add-page", "Add page…"),
-        make("add-today", "Add today's journal"),
-        make("add-week", "Add this week's journals"),
+        make("new-text", "Text", { hint: "T", icon: "new-text-box" }),
+        make("new-sticky", "Sticky", { icon: "annotation", keywords: "note" }),
+        make("add-shape", "Shape", { icon: "square", gallery: c.shapeGallery ? "shape" : undefined, children: shapes }),
+        ...(c.mindMap ? [make("new-mind-map", "Mind map", { icon: "diagram-tree", keywords: "outline tree" })] : []),
+        make("add-section", "Section", {
+          icon: "widget",
+          children: [
+            make("new-section", "Section", { hint: "G" }),
+            make("new-lane-h", "Horizontal lane", { keywords: "section" }),
+            make("new-lane-v", "Vertical lane", { keywords: "section" }),
+          ],
+        }),
+        make("new-table", "Table", { hint: "B", icon: "th-list" }),
+        make("new-drawing", "Drawing", { icon: "draw", keywords: "sketch" }),
         sep(),
-        make("select-all", "Select all", { hint: "Cmd A" }),
-        make("fit-all", "Fit all", { hint: "Shift 1" }),
-        make("fold-all", "Fold all cards"),
-        make("unfold-all", "Unfold all cards"),
+        make("new-board", "Sub-whiteboard", { hint: "W", icon: "grid-view", keywords: "board diagram new" }),
+        { ...templateMenu(), label: "From template", icon: "applications", keywords: "board" },
         sep(),
-        make("background", "Background…"),
-        make("bg-image", "Lock copied image as background"),
-        refArrowsItem(c.refs),
-        viewsMenu(),
-        make("print", "Print…"),
-        make("highlights", "Highlight marks"),
-        make("export-svg", "Export as SVG"),
-        make("export-png", "Export as PNG"),
-        make("export-canvas", "Export as JSON Canvas"),
-        make("copy-outline", "Copy as outline"),
+        make("paste", "Paste", { hint: "Cmd V", icon: "clipboard", disabled: !c.canPaste }),
+        make("paste-clone", "Paste as copies", { icon: "duplicate", disabled: !c.canPaste }),
+        sep(),
+        make("select-all", "Select all", { hint: "Cmd A", icon: "select" }),
+        make("fit-all", "Fit all", { hint: "Shift 1", icon: "zoom-to-fit" }),
+        make("fold-menu", "Fold", {
+          icon: "collapse-all",
+          children: [make("fold-all", "Fold all cards"), make("unfold-all", "Unfold all cards")],
+        }),
+        sep(),
+        make("board-sub", "Board", {
+          icon: "cog",
+          children: [
+            make("background", "Background…"),
+            make("bg-image", "Lock copied image as background"),
+            refArrowsItem(c.refs),
+            viewsMenu(),
+            make("highlights", "Highlight marks"),
+            make("snapshots", "Snapshots", { children: snapshotMenus() }),
+            make("save-template", "Save board as template"),
+          ],
+        }),
+        make("export", "Export", {
+          icon: "export",
+          children: [
+            make("print", "Print…"),
+            make("export-svg", "Export as SVG"),
+            make("export-png", "Export as PNG"),
+            make("export-canvas", "Export as JSON Canvas"),
+            make("copy-outline", "Copy as outline"),
+            make("import-canvas", "Import JSON Canvas…"),
+          ],
+        }),
       ];
+    }
 
     case "card": {
       const folded = Boolean(c.collapsed);

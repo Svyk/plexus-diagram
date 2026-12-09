@@ -1,3 +1,4 @@
+import { hasBodyState } from "../src/body-state.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -2929,8 +2930,8 @@ test("teardown sweep never removes html or body, only strips their pxd marks", a
     assert.ok(doc.root.children.includes(doc.body), "body is still attached");
     assert.equal(doc.root.cls.has("pxd-pdf-reader-dark"), false);
     assert.equal(doc.root.cls.has("bp3-dark"), true);
-    assert.equal(doc.body.cls.has("pxd-has-board"), false);
-    assert.equal(doc.body.cls.has("pxd-has-fullscreen"), false);
+    assert.equal((doc.body.cls.has("pxd-has-board") || Boolean(doc.body.hasAttribute?.("data-" + "pxd-has-board"))), false);
+    assert.equal((doc.body.cls.has("pxd-has-fullscreen") || Boolean(doc.body.hasAttribute?.("data-" + "pxd-has-fullscreen"))), false);
     assert.equal(doc.app.children.includes(mount), false);
   } finally {
     ctx.restore();
@@ -2948,11 +2949,11 @@ test("PXD-3: turning Plexus off while a zoomed board is fullscreen does not leav
     applyFullscreenChrome(null, true, t.doc);
     const dispose = t.views[0].dispose;
     t.views[0].dispose = function () { applyFullscreenChrome(null, false, t.doc); return dispose.call(this); };
-    assert.ok(t.doc.body.classList.contains("pxd-fs-cover"));
+    assert.ok(hasBodyState(t.doc.body, "pxd-fs-cover"));
     createSettingsPanel().settings.find((row) => row.id === "enabled").action.onChange(false);
     t.tick();
     assert.deepEqual(t.env.win.__plexusDiagram.mounts(), []);
-    assert.ok(!t.doc.body.classList.contains("pxd-fs-cover"), "the article cover is gone");
+    assert.ok(!hasBodyState(t.doc.body, "pxd-fs-cover"), "the article cover is gone");
   });
 });
 

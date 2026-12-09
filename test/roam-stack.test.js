@@ -1,4 +1,5 @@
 // Roam overlays trapped in a board, or painted under the fullscreen layer, must sit above it.
+import { hasBodyState } from "../src/body-state.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -278,7 +279,7 @@ test("the board class is on the body only while a board is mounted", () => {
   const stub = createDomStub();
   const doc = stub.document;
   syncBoardClass(doc, true);
-  assert.equal(doc.body.classList.contains("pxd-has-board"), true);
+  assert.equal(hasBodyState(doc.body, "pxd-has-board"), true);
   syncBoardClass(doc, false);
-  assert.equal(doc.body.classList.contains("pxd-has-board"), false);
+  assert.equal(hasBodyState(doc.body, "pxd-has-board"), false);
 });

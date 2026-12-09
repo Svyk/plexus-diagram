@@ -10,6 +10,7 @@ import { placeNearAnchor } from "./avoid.js";
 import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, placeOptionsFlyout, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
+import { notedSpeedFlags } from "../settings.js";
 import { renderEndpointPicker } from "./edge-endpoints.js";
 import { buildCrumbModel, crumbColorVar } from "../model/crumbs.js";
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
@@ -2230,6 +2231,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const canvas = el("canvas", "pxd-minimap__canvas", minimap);
   canvas.width = MINIMAP_W;
   canvas.height = MINIMAP_H;
+  // R6 S2 (quietSnapCanvas): the board snapshot reads the minimap's pixels (toDataURL). On a GPU canvas that read waited
+  // for the GPU: 350 ms in one idle task right after a large board went live. A software canvas reads them at once.
+  // The first getContext call fixes the canvas's kind.
+  let mmCtxOpts;
+  try { mmCtxOpts = notedSpeedFlags().quietSnapCanvas !== false ? { willReadFrequently: true } : undefined; } catch { mmCtxOpts = undefined; }
   let mmDirty = true;
   let mmFrame = null;
   let mmState = null; // { board, rects, vp, size }
@@ -2251,7 +2257,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (!mmDirty || !mmState || minimap.style.display === "none") return;
     mmDirty = false;
     const { board, rects, vp, size } = mmState;
-    const g = canvas.getContext?.("2d");
+    const g = canvas.getContext?.("2d", mmCtxOpts);
     if (!g) return;
     const sc = computeScale(rects, size, vp);
     mmScale = sc;

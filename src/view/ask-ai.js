@@ -4,6 +4,7 @@
 // is open adds its part to the conversation. Non-modal: the board stays usable behind it.
 
 import { answerCardMarkdown, buildFocusContext, buildMultiContext, chipText, contextWithImage, MULTI_DEFAULT_PROMPT, MULTI_QUICK_PROMPTS, parseAnswer, previewText, promptWithImage, promptWithImages, QUICK_PROMPTS, selectionDoc, splitCitations, withImageInstructions } from "../model/ai-context.js";
+import { BODY_FULLSCREEN, hasBodyState } from "../body-state.js";
 import { graphOfWindow, modelPickKey, pickAskModel } from "../model/ask-models.js";
 import * as liveai from "../host/liveai.js";
 import { getAskModelSetting, setAskSettings } from "../model/ask-setting.js";
@@ -498,7 +499,7 @@ function wireResize(s) {
 // Above a fullscreen board: the class says so (the z-index is above it either way).
 function markFullscreen(s) {
   const body = s.dom.body;
-  s.root.classList.toggle("pxd-ask--over-fullscreen", Boolean(body?.classList?.contains?.("pxd-has-fullscreen")));
+  s.root.classList.toggle("pxd-ask--over-fullscreen", hasBodyState(body, BODY_FULLSCREEN));
 }
 
 // Dark tokens when Roam or the board under it is dark (bp3-dark, bt-theme-dark, a dark background, a dark board).

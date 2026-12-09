@@ -227,6 +227,7 @@ body.roam-body.dark .pxd-tokens,
 
 /* Roam's Sidecar copies this stylesheet and mirrors body/html classes into its popup, where Plexus never runs:
    page-chrome rules below must not match there. */
+html:not(.rm-sidecar) > body[data-pxd-has-fullscreen],
 html:not(.rm-sidecar) > body.pxd-has-fullscreen {
   overflow: hidden;
 }
@@ -241,6 +242,7 @@ html:not(.rm-sidecar) > body.pxd-has-fullscreen {
    above that floor. An overlay inside a card is not moved: the card rises
    above its siblings. .pxd-root overflow:clip still cuts that popover at the
    board edge. */
+html:not(.rm-sidecar) > body[data-pxd-has-board] .rm-topbar,
 html:not(.rm-sidecar) > body.pxd-has-board .rm-topbar {
   z-index: 80;
 }
@@ -249,15 +251,24 @@ html:not(.rm-sidecar) > body.pxd-has-board .rm-topbar {
   z-index: 6;
 }
 
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal,
 html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal {
   z-index: 2500;
 }
 
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.bp3-dialog),
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.bp3-alert),
 html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal:has(.bp3-dialog),
 html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal:has(.bp3-alert) {
   z-index: 400000 !important;
 }
 
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.bp3-menu),
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.bp3-datepicker),
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.bp3-select-popover),
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.rm-date-picker),
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.bp3-context-menu),
+html:not(.rm-sidecar) > body[data-pxd-has-board] > .bp3-portal:has(.rm-autocomplete__results),
 html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal:has(.bp3-menu),
 html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal:has(.bp3-datepicker),
 html:not(.rm-sidecar) > body.pxd-has-board > .bp3-portal:has(.bp3-select-popover),
@@ -312,10 +323,13 @@ html:not(.rm-sidecar) > body.bp3-dark > .pxd-fs-backdrop.pxd-fs-backdrop--on {
 
 /* The old cover, only where a fixed element cannot be drawn. */
 @supports not (position: fixed) {
+html:not(.rm-sidecar) > body[data-pxd-fs-cover] .roam-article,
 html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article {
   visibility: hidden;
 }
 
+html:not(.rm-sidecar) > body[data-pxd-fs-cover] .roam-article .pxd-mount,
+html:not(.rm-sidecar) > body[data-pxd-fs-cover] .roam-article .pxd-mount--fullscreen,
 html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount,
 html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   visibility: visible;

@@ -20,5 +20,8 @@
   "shellsInFirstDetailFrame": 16,
   "surfaceOpenRoutes": 0,
   "surfaceOpenWrites": 0,
-  "surfaceFlipMounts": 1
+  "surfaceFlipMounts": 1,
+  "bodyClassWritesPerFullscreenOpen": 0,
+  "chipsUnderFullscreenBoard": 0,
+  "minimapGpuContexts": 0
 }

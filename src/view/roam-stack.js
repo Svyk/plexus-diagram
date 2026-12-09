@@ -10,6 +10,7 @@
 // body.pxd-has-board is set.
 
 import { notedSpeedFlags } from "../settings.js";
+import { BODY_BOARD, bodyAttrName, bodyAttrsOn, hasBodyState, setBodyState } from "../body-state.js";
 
 const HOSTS = [
   ".bp3-portal",
@@ -136,7 +137,7 @@ export function installRoamStack(doc) {
   const view = doc.defaultView || globalThis;
   const Observer = view.MutationObserver || globalThis.MutationObserver;
   const onMut = (records) => {
-    if (!doc.body?.classList?.contains?.("pxd-has-board")) return;
+    if (!hasBodyState(doc.body, BODY_BOARD)) return;
     for (const rec of records || []) {
       for (const node of rec.removedNodes || []) considerRemoved(node);
       for (const node of rec.addedNodes || []) considerAdded(node, doc);
@@ -158,6 +159,12 @@ export function syncBoardClass(doc, on) {
   const list = doc?.body?.classList;
   if (!list) return;
   const present = Boolean(on);
+  // R6 S2 (speed flag bodyAttrs): a data attribute, not a class (body-state.js).
+  if (bodyAttrsOn()) {
+    setBodyState(doc.body, BODY_BOARD, present);
+    return;
+  }
+  if (doc.body.hasAttribute?.(bodyAttrName(BODY_BOARD))) doc.body.removeAttribute?.(bodyAttrName(BODY_BOARD));
   if (typeof list.toggle === "function") {
     list.toggle("pxd-has-board", present);
     return;

@@ -1,4 +1,5 @@
 // FAST-5: navigate detaches the last two canvases. Parking still disposes them.
+import { hasBodyState } from "../src/body-state.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -999,21 +1000,21 @@ test("C2: a fullscreen board unmounted on its own route holds the article cover 
     // The real view's dispose or park leaves fullscreen: applyFullscreenChrome(false) drops pxd-has-fullscreen.
     t.views[0].setFullscreen = (on) => { if (!on) body.classList.remove("pxd-has-fullscreen"); applyFullscreenChrome(null, on, t.doc); };
     leaveNative(t, diagramNative(t.doc.app));
-    assert.ok(body.classList.contains("pxd-fs-cover"), "held while the board is away");
+    assert.ok(hasBodyState(body, "pxd-fs-cover"), "held while the board is away");
     runIntervals(t);
-    assert.ok(body.classList.contains("pxd-fs-cover"), "a reconcile tick inside the hold keeps it");
+    assert.ok(hasBodyState(body, "pxd-fs-cover"), "a reconcile tick inside the hold keeps it");
     Date.now = () => realNow() + 2000;
     runIntervals(t);
-    assert.ok(!body.classList.contains("pxd-fs-cover"), "the hold expires when no fullscreen board came back");
+    assert.ok(!hasBodyState(body, "pxd-fs-cover"), "the hold expires when no fullscreen board came back");
     Date.now = realNow;
     arrive(t, "boardAAA1");
     body.classList.add("pxd-has-fullscreen", "pxd-fs-cover");
     t.views[0].args.onRequestFullscreen(true);
     leaveNative(t, diagramNative(t.doc.app));
-    assert.ok(body.classList.contains("pxd-fs-cover"));
+    assert.ok(hasBodyState(body, "pxd-fs-cover"));
     globalThis.location.hash = "#/app/Svy/page/otherPage";
     for (const fn of [...(t.winListeners.get("hashchange") || [])]) fn({ newURL: "https://roamresearch.com/#/app/Svy/page/otherPage" });
-    assert.ok(!body.classList.contains("pxd-fs-cover"), "a route change drops the hold at once");
+    assert.ok(!hasBodyState(body, "pxd-fs-cover"), "a route change drops the hold at once");
   } finally {
     Date.now = realNow;
     await t.lifecycle.dispose().catch(() => {});

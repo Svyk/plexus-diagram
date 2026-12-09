@@ -9,6 +9,7 @@ const SKIP = ".pxd-root, .rm-pdf-container, .rm-search-results, .rm-search";
 const OPT_OUT = "plexus-no-chips";
 const OWN = ".pxd-cardchip-row, .pxd-cardchip, .pxd-cardchip-more, .pxd-cardpop";
 const HOVER_GRACE_MS = 250;
+const coveredKey = Symbol("covered");
 
 export function chipText(title) {
   const name = String(title || "").trim() || "Untitled board";
@@ -50,6 +51,9 @@ export function createCardChips({
   onOpen,
   onPreview,
   onMore = null, // N2: ({ blockUid, boards, anchor }) for the +N chip: the boards the chips do not show
+  // R6 S2 (coveredChips): (article) => true while a full-screen board hides that article. Its blocks get no chips then
+  // (opening a large board by Roam's route spent ~330 ms inserting chips into the outline under it); resume() adds them.
+  covered = null,
 } = {}) {
   const chips = new Set();
   const rows = new Set();
@@ -60,6 +64,7 @@ export function createCardChips({
   let off = false;
   const sigs = new WeakMap(); // page row -> signature of the boards it shows
   let sweepGen = 0;
+  let held = false;
   let placeFrame = 0;
   let placeQueue = null;
   const view = () => doc?.defaultView || globalThis;
@@ -311,6 +316,18 @@ export function createCardChips({
     }
   };
 
+  const isCovered = (container, memo) => {
+    const page = articleOf(container);
+    if (!page) return false;
+    if (!memo) return Boolean(covered(page));
+    const seen = memo.get(coveredKey)?.get(page);
+    if (seen !== undefined) return seen;
+    const answer = Boolean(covered(page));
+    if (!memo.has(coveredKey)) memo.set(coveredKey, new Map());
+    memo.get(coveredKey).set(page, answer);
+    return answer;
+  };
+
   const attach = (container, memo) => {
     if (!container || container.nodeType !== 1 || container.closest?.(SKIP)) return;
     let uid = container.getAttribute?.("data-block-uid") || "";
@@ -319,6 +336,10 @@ export function createCardChips({
       uid = uidFromElementId(input?.id, cache?.targets?.() || new Set()) || "";
     }
     if (!uid || !cache?.hasTarget?.(uid)) return;
+    if (covered && isCovered(container, memo)) {
+      held = true;
+      return;
+    }
     if (blocked(container, memo)) return;
     if (container.querySelector?.(".rm-block-highlight-view, .pxd-boardchip")) return;
     const area = container.querySelector?.("textarea");
@@ -475,6 +496,7 @@ export function createCardChips({
     if (enabled() === false) {
       if (off) return;
       off = true;
+      held = false;
       cancelPlace();
       stopSweep();
       disposeChips();
@@ -519,6 +541,13 @@ export function createCardChips({
     }, 0);
   };
 
+  // The full-screen board that covered the page is gone: chip the blocks that were held back.
+  const resume = () => {
+    if (!held) return;
+    held = false;
+    scan(doc?.body);
+  };
+
   const disposeChips = () => {
     closePop();
     for (const chip of chips) chip.remove();
@@ -543,5 +572,5 @@ export function createCardChips({
     disposeChips();
   };
 
-  return { scan, dispose, count: () => chips.size };
+  return { scan, resume, dispose, count: () => chips.size, held: () => held };
 }

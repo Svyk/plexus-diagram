@@ -102,7 +102,7 @@ import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
-import { createBoardWarm } from "./board-warm.js";
+import { createBoardWarm, warmPrefetch } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
 import { childBoards, shortcutPlace, snapPreview } from "./model/shortcut.js";
@@ -5647,7 +5647,11 @@ export async function installPlexusDiagram({
   const boardWarm = createBoardWarm({
     snaps: snapStore,
     keys: (uid) => [uid, snapKey(uid, "fullscreen")],
-    prefetch: (uid) => host.prefetchBoard?.(uid),
+    prefetch: warmPrefetch({
+      enabled: () => speedFlags().prefetch !== false,
+      idle: (fn, opts) => sharedBgBudget().idle(fn, opts),
+      read: (uid) => { if (!stopped && active()) host.prefetchBoard?.(uid); },
+    }),
     Image: win.Image ?? globalThis.Image,
     active: () => !stopped && active(),
   });

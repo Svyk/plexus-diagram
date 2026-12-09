@@ -2,7 +2,11 @@
 import { arrowHeadPath, arrowSize, edgePath } from "./geometry.js";
 import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD } from "./schema.js";
-import { SHAPES, shapePath } from "./shapes.js";
+import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
+import { mindBranchColor, mindLinkPath, nodeLines } from "./mind-tree.js";
+
+// The card body's padding (.pxd-item__body), which holds a shape's text in from its border on screen.
+const SHAPE_TEXT_PAD = 8;
 
 const HEX = {
   light: {
@@ -106,7 +110,10 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
     const a = rects.get(edge.from);
     const b = rects.get(edge.to);
     if (!a || !b) continue;
-    drawnEdges.push({ edge, path: edgePath({ a, b, fromSide: edge.fromSide, toSide: edge.toSide, route: edge.route }) });
+    // Q3: an end on a mind map node meets that node, not the map's frame.
+    const na = mindNodeRect(board.items.get(edge.from), a, edge.fromBlock);
+    const nb = mindNodeRect(board.items.get(edge.to), b, edge.toBlock);
+    drawnEdges.push({ edge, path: edgePath({ a: na || a, b: nb || b, fromSide: na ? "auto" : edge.fromSide, toSide: nb ? "auto" : edge.toSide, route: edge.route }) });
   }
   const rawBounds = boundsOf(included.map((i) => rects.get(i.uid))) ?? { x: 0, y: 0, w: 0, h: 0 };
   const bounds = { x: rawBounds.x, y: rawBounds.y, w: rawBounds.w, h: rawBounds.h };
@@ -151,12 +158,19 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       }
     } else if (item.type === "text") {
       const size = item.fontSize || 16;
-      if (SHAPES.includes(item.shape)) {
+      if (isShape(item.shape)) {
         const paint = item.fill ? hex(item.fill)[1] : theme.card;
         const stroke = item.border ? hex(item.border)[0] : (item.color ? line : theme.border);
         const ink = item.textColor ? hex(item.textColor)[2] : theme.text;
-        body.push(`<path d="${shapePath(r, item.shape)}" fill="${paint}" stroke="${stroke}" stroke-width="2"/>`);
-        body.push(`<text x="${n1(r.x + r.w / 2)}" y="${n1(r.y + r.h / 2)}" font-size="${size}" text-anchor="middle" dominant-baseline="central" fill="${ink}">${esc(titleOf(item))}</text>`);
+        const dash = shapeDash(item.borderStyle, item.borderWidth);
+        body.push(`<path d="${shapePath(r, item.shape)}" fill="${paint}" stroke="${stroke}" stroke-width="${shapeStrokeWidth(item.borderWidth)}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
+        const inner = shapeInner(r, item.shape);
+        // S1-a: text align left or right sits on that edge of the inner box, inside the card body's padding
+        // (Q3: on the edge itself it ran under a thick border).
+        const anchor = item.align === "left" ? "start" : item.align === "right" ? "end" : "middle";
+        const pad = Math.min(SHAPE_TEXT_PAD, inner.w / 2);
+        const tx = anchor === "start" ? inner.x + pad : anchor === "end" ? inner.x + inner.w - pad : inner.x + inner.w / 2;
+        body.push(`<text x="${n1(tx)}" y="${n1(inner.y + inner.h / 2)}" font-size="${size}" text-anchor="${anchor}" dominant-baseline="central" fill="${ink}">${esc(titleOf(item))}</text>`);
       } else if (item.look === "sticky") {
         const paper = item.fill ? hex(item.fill)[1] : (item.color ? fill : hex("yellow")[1]);
         const ink = item.textColor ? hex(item.textColor)[2] : (item.color ? text : hex("yellow")[2]);
@@ -168,6 +182,8 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       } else {
         body.push(`<text x="${n1(r.x)}" y="${n1(r.y + size)}" font-size="${size}" fill="${theme.text}">${esc(titleOf(item))}</text>`);
       }
+    } else if (item.mind && item.mindLayout) {
+      body.push(mindSvg(item, r, { hex, theme, dark }));
     } else {
       const clip = `pxd-clip-${index}`;
       defs.push(`<clipPath id="${clip}"><rect x="${n1(r.x + 10)}" y="${n1(r.y)}" width="${n1(Math.max(1, r.w - 20))}" height="${n1(r.h)}"/></clipPath>`);
@@ -204,6 +220,57 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
   }
   out.push("</svg>");
   return out.join("\n");
+}
+
+// S1-b: a mind map as drawn on the board: curved connectors in the branch colours, the root as a neutral pill, first
+// branches as tinted boxes, deeper nodes as text over a coloured underline. Node text is the plain string.
+function mindSvg(item, r, { hex, theme, dark }) {
+  const L = item.mindLayout;
+  const parts = [`<g transform="translate(${n1(r.x - (item.mindDx || 0))} ${n1(r.y - (item.mindDy || 0))})">`];
+  const colorOf = (uid) => {
+    const c = mindBranchColor(L, uid);
+    return c ? hex(c)[0] : theme.border;
+  };
+  for (const [p, c] of L.links) {
+    const depth = L.nodes.get(c)?.depth || 1;
+    parts.push(`<path d="${mindLinkPath(L, p, c)}" fill="none" stroke="${colorOf(c)}" stroke-width="${depth === 1 ? 2.5 : 1.5}" stroke-linecap="round"/>`);
+  }
+  for (const uid of L.order) {
+    const n = L.nodes.get(uid);
+    const color = colorOf(uid);
+    if (n.depth === 0) {
+      parts.push(`<rect x="${n1(n.x)}" y="${n1(n.y)}" width="${n1(n.w)}" height="${n1(n.h)}" rx="${n1(n.h / 2)}" fill="${theme.card}" stroke="${theme.border}" stroke-width="2"/>`);
+    } else if (n.depth === 1) {
+      parts.push(`<rect x="${n1(n.x)}" y="${n1(n.y)}" width="${n1(n.w)}" height="${n1(n.h)}" rx="8" fill="${theme.card}" stroke="${color}" stroke-width="1.5"/>`);
+      parts.push(`<rect x="${n1(n.x)}" y="${n1(n.y)}" width="${n1(n.w)}" height="${n1(n.h)}" rx="8" fill="${color}" fill-opacity="${dark ? 0.18 : 0.1}"/>`);
+    } else {
+      parts.push(`<line x1="${n1(n.x)}" y1="${n1(n.y + n.h - 1)}" x2="${n1(n.x + n.w)}" y2="${n1(n.y + n.h - 1)}" stroke="${color}" stroke-width="2"/>`);
+    }
+    const anchor = n.depth === 0 ? "middle" : "start";
+    const tx = n.depth === 0 ? n.x + n.w / 2 : n.x + 11;
+    // Q3: wrapped the way the node is sized, centred on the box.
+    const lines = nodeLines(oneLine(n.text), n.depth);
+    const lh = n.font * 1.35;
+    const y0 = n.y + n.h / 2 - ((lines.length - 1) * lh) / 2;
+    const spans = lines.length === 1 ? esc(lines[0]) : lines.map((t, i) => `<tspan x="${n1(tx)}" y="${n1(y0 + i * lh)}">${esc(t)}</tspan>`).join("");
+    parts.push(`<text x="${n1(tx)}" y="${n1(y0)}" font-size="${n.font}"${n.depth < 2 ? ` font-weight="${n.depth === 0 ? 700 : 600}"` : ""} text-anchor="${anchor}" dominant-baseline="central" fill="${theme.text}">${spans}</text>`);
+    if (n.hidden) {
+      const vertical = L.mind?.dir === "down";
+      const bx = vertical ? n.x + n.w / 2 - 11 : n.x + n.w + 4;
+      const by = vertical ? n.y + n.h + 4 : n.y + n.h / 2 - 10;
+      parts.push(`<rect x="${n1(bx)}" y="${n1(by)}" width="22" height="20" rx="10" fill="${theme.card}" stroke="${color}" stroke-width="1.5"/>`);
+      parts.push(`<text x="${n1(bx + 11)}" y="${n1(by + 10)}" font-size="11" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="${theme.text}">${n.hidden}</text>`);
+    }
+  }
+  parts.push("</g>");
+  return parts.join("");
+}
+
+// A mind node's box in board units, for an arrow that ends on it; null when the end is the whole item.
+function mindNodeRect(item, r, block) {
+  const n = block && item?.mind ? item.mindLayout?.nodes?.get(block) : null;
+  if (!n) return null;
+  return { x: r.x - (item.mindDx || 0) + n.x, y: r.y - (item.mindDy || 0) + n.y, w: n.w, h: n.h };
 }
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();

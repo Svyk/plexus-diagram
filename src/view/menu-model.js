@@ -7,7 +7,7 @@ import { LIKE_MULTI_MAX, LIKE_MULTI_MIN, cardLikeTarget, selectionLikeTargets } 
 import { FOLLOW_SECTION_CAP, followCapText } from "../model/follow.js";
 import { MIND_DEPTH_MAX, MIND_DEPTH_MIN, MIND_DIRECTIONS, MIND_SPACINGS, normalizeMindPreset } from "../model/mindmap.js";
 import { PALETTE, FONT_SIZES, DOCK_POSITIONS } from "../model/schema.js";
-import { SHAPES } from "../model/shapes.js";
+import { SHAPES, SHAPE_COMMON, SHAPE_LABELS, SHAPE_MORE, canonicalShape } from "../model/shapes.js";
 import { partitionSnapshots } from "../model/snapshots.js";
 import { regionMenu } from "../model/region-menu.js";
 import { STARTERS } from "../model/templates.js";
@@ -16,10 +16,6 @@ export const MENU_KINDS = ["canvas", "card", "section", "text", "edge", "multi",
 export const STATUS_WRITE_CAP = 45;
 
 const SIZE_LABELS = { 16: "Small", 24: "Medium", 32: "Large", 48: "Extra large" };
-const SHAPE_LABELS = {
-  rectangle: "Rectangle", rounded: "Rounded", ellipse: "Ellipse",
-  diamond: "Diamond", parallelogram: "Parallelogram", cylinder: "Cylinder",
-};
 const cap = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 
 function statusRows(source) {
@@ -303,46 +299,85 @@ export function buildMenu(kind, ctx = {}) {
   });
 
   switch (kind) {
-    case "canvas":
+    case "canvas": {
+      // R6 M1-a. The Add part first, grouped like Heptabase's menu in Roam's words, then the board's own actions.
+      // Ids are the contract with the view: every id the flat 3.55 menu had is still here, some now in a submenu.
+      const chat = c.chat || null;
+      const chatOff = chat ? chat.available === false : false;
+      const shapes = SHAPES.map((s) => make(`new-shape:${s}`, SHAPE_LABELS[s] || cap(s), { keywords: "shape" }));
       return [
-        make("new-card", "New card", { hint: "N" }),
-        ...(c.taskTool === false ? [] : [make("new-task", "New task", { hint: "K" })]),
-        make("new-text", "New text", { hint: "T" }),
-        make("new-sticky", "New sticky"),
-        make("new-section", "New section", { hint: "G" }),
-        make("new-lane-h", "Horizontal lane"),
-        make("new-lane-v", "Vertical lane"),
-        make("new-board", "New board", { hint: "W" }),
-        make("new-drawing", "New drawing here"),
-        make("new-table", "Table", { hint: "B" }),
-        templateMenu(),
-        make("save-template", "Save board as template"),
-        make("import-canvas", "Import JSON Canvas…"),
-        ...snapshotMenus(),
+        make("new-card", "Card", { hint: "N", icon: "document", keywords: "note new" }),
+        ...(c.taskTool === false ? [] : [make("new-task", "Task", { hint: "K", icon: "tick-circle", keywords: "todo new" })]),
+        ...(chat ? [make("new-chat", "Chat", { icon: "ask-ai", disabled: chatOff, note: chatOff ? (chat.reason || "Needs the Live AI Assistant extension") : undefined, keywords: "ask ai question" })] : []),
+        make("upload-files", "Upload files…", { icon: "upload", keywords: "image pdf picture file video audio", disabled: c.canUpload === false, note: c.canUpload === false ? "Upload is not available here" : undefined }),
         sep(),
-        make("paste", "Paste", { hint: "Cmd V", disabled: !c.canPaste }),
-        make("paste-clone", "Paste as copies", { disabled: !c.canPaste }),
+        make("add-journal", "Journal", {
+          icon: "calendar",
+          keywords: "daily note date",
+          children: [
+            make("add-today", "Today", { keywords: "journal daily" }),
+            make("add-yesterday", "Yesterday", { keywords: "journal daily" }),
+            make("add-week", "This week", { keywords: "journal daily" }),
+            make("pick-day", "Pick a day…", { keywords: "journal daily date" }),
+          ],
+        }),
+        make("add-calendar", "Calendar…", { icon: "timeline-events", keywords: "journal daily date month week range" }),
+        make("add-page", "Page…", { icon: "document-open", keywords: "add" }),
         sep(),
-        make("add-page", "Add page…"),
-        make("add-today", "Add today's journal"),
-        make("add-week", "Add this week's journals"),
+        make("new-text", "Text", { hint: "T", icon: "new-text-box" }),
+        make("new-sticky", "Sticky", { icon: "annotation", keywords: "note" }),
+        make("add-shape", "Shape", { icon: "square", gallery: c.shapeGallery ? "shape" : undefined, children: shapes }),
+        ...(c.mindMap ? [make("new-mind-map", "Mind map", { icon: "diagram-tree", keywords: "outline tree" })] : []),
+        make("add-section", "Section", {
+          icon: "widget",
+          children: [
+            make("new-section", "Section", { hint: "G" }),
+            make("new-lane-h", "Horizontal lane", { keywords: "section" }),
+            make("new-lane-v", "Vertical lane", { keywords: "section" }),
+          ],
+        }),
+        make("new-table", "Table", { hint: "B", icon: "th-list" }),
+        make("new-drawing", "Drawing", { icon: "draw", keywords: "sketch" }),
         sep(),
-        make("select-all", "Select all", { hint: "Cmd A" }),
-        make("fit-all", "Fit all", { hint: "Shift 1" }),
-        make("fold-all", "Fold all cards"),
-        make("unfold-all", "Unfold all cards"),
+        make("new-board", "Sub-whiteboard", { hint: "W", icon: "grid-view", keywords: "board diagram new" }),
+        make("new-shortcut", "Whiteboard shortcut…", { icon: "share", keywords: "board embed link" }),
+        { ...templateMenu(), label: "From template", icon: "applications", keywords: "board" },
         sep(),
-        make("background", "Background…"),
-        make("bg-image", "Lock copied image as background"),
-        refArrowsItem(c.refs),
-        viewsMenu(),
-        make("print", "Print…"),
-        make("highlights", "Highlight marks"),
-        make("export-svg", "Export as SVG"),
-        make("export-png", "Export as PNG"),
-        make("export-canvas", "Export as JSON Canvas"),
-        make("copy-outline", "Copy as outline"),
+        make("paste", "Paste", { hint: "Cmd V", icon: "clipboard", disabled: !c.canPaste }),
+        make("paste-clone", "Paste as copies", { icon: "duplicate", disabled: !c.canPaste }),
+        sep(),
+        make("select-all", "Select all", { hint: "Cmd A", icon: "select" }),
+        make("fit-all", "Fit all", { hint: "Shift 1", icon: "zoom-to-fit" }),
+        make("fold-menu", "Fold", {
+          icon: "collapse-all",
+          children: [make("fold-all", "Fold all cards"), make("unfold-all", "Unfold all cards")],
+        }),
+        sep(),
+        make("board-sub", "Board", {
+          icon: "cog",
+          children: [
+            make("background", "Background…"),
+            make("bg-image", "Lock copied image as background"),
+            refArrowsItem(c.refs),
+            viewsMenu(),
+            make("highlights", "Highlight marks"),
+            make("snapshots", "Snapshots", { children: snapshotMenus() }),
+            make("save-template", "Save board as template"),
+          ],
+        }),
+        make("export", "Export", {
+          icon: "export",
+          children: [
+            make("print", "Print…"),
+            make("export-svg", "Export as SVG"),
+            make("export-png", "Export as PNG"),
+            make("export-canvas", "Export as JSON Canvas"),
+            make("copy-outline", "Copy as outline"),
+            make("import-canvas", "Import JSON Canvas…"),
+          ],
+        }),
       ];
+    }
 
     case "card": {
       const folded = Boolean(c.collapsed);
@@ -382,14 +417,14 @@ export function buildMenu(kind, ctx = {}) {
         make("duplicate-ref", "Duplicate as ref"),
         sep(),
         colorMenu(),
-        item?.look === "card" ? make("show-as-block", "Show as block") : make("show-as-card", "Show as card"),
+        ...(c.isMind ? [] : [item?.look === "card" ? make("show-as-block", "Show as block") : make("show-as-card", "Show as card")]),
         ...(c.canMakeTask ? [make("make-task", "Make task")] : []),
         make("apply-template", "Add attribute template"),
         ...(c.canComment ? [make("comment", "Comment…")] : []),
         make("version-peek", "Version history"),
         foldItem(folded),
-        make("fit-height", "Fit height", { disabled: folded }),
-        make("reset-size", "Reset size", { disabled: folded }),
+        // Q3: a mind map's size comes from its tree, so these two would only write sizes it never shows.
+        ...(c.isMind ? [] : [make("fit-height", "Fit height", { disabled: folded }), make("reset-size", "Reset size", { disabled: folded })]),
         pinItem(Boolean(c.pinned)),
         ...(canLike ? [make("more-like-this", "More like this")] : []),
         make("select-same-color", "Select same color"),
@@ -405,7 +440,13 @@ export function buildMenu(kind, ctx = {}) {
         const at = out.findIndex((row) => row.id === "color");
         out.splice(at < 0 ? out.length : at + 1, 0, statusItem);
       }
-      if (c.hasOutline) {
+      // S1-b: the card itself drawn as a mind map of its outline (one props write), and back.
+      if (c.canMind) out.push(make("mind-show", c.isMind ? "Show as card" : "Show as mind map"));
+      if (c.isMind) {
+        out.push(make("mind-rotate", c.mindDir === "down" ? "Rotate mind map (horizontal)" : "Rotate mind map (vertical)"));
+        out.push(make("mind-copy-branch", "Copy branch as outline"));
+      }
+      if (c.hasOutline && !c.isMind) {
         out.push(make("mind-map", "Expand as mind map"));
         out.push(mindPresetMenu());
       }
@@ -436,7 +477,7 @@ export function buildMenu(kind, ctx = {}) {
         trailItem(c),
         landmarkItem(c),
         sep(),
-        make("delete", "Delete", { hint: "Del", danger: true }),
+        make("delete", c.isShortcut ? "Remove shortcut" : "Delete", { hint: "Del", danger: true }),
       );
       return out;
     }
@@ -455,6 +496,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.bucket ? [make("bucket-write", "Write section to graph", { disabled: empty }), make("bucket-unbind", "Unbind")] : []),
         c.locked ? make("unlock-contents", "Unlock") : make("lock-contents", "Lock"),
         make("present-section", "Present this section"),
+        make("section-to-board", "Turn into sub-board", { disabled: empty }),
         make("layout-dates", "Lay out by date"),
         make("date-source", "Date source", {
           children: [
@@ -495,7 +537,14 @@ export function buildMenu(kind, ctx = {}) {
           children: FONT_SIZES.map((px) => make(`size:${px}`, `${SIZE_LABELS[px] || px} (${px}px)`, { checked: item?.fontSize === px })),
         }),
         make("shape", "Shape", {
-          children: SHAPES.map((name) => make(`shape:${name}`, SHAPE_LABELS[name] || name, { checked: item?.shape === name })),
+          // The fifteen common shapes, then the other twenty in one submenu (the gallery's "Show more", in menu form).
+          children: [
+            ...SHAPE_COMMON.map((name) => make(`shape:${name}`, SHAPE_LABELS[name] || name, { checked: canonicalShape(item?.shape) === name })),
+            sep(),
+            make("shape-more", "More shapes", {
+              children: SHAPE_MORE.map((name) => make(`shape:${name}`, SHAPE_LABELS[name] || name, { checked: canonicalShape(item?.shape) === name })),
+            }),
+          ],
         }),
         make("duplicate", "Duplicate", { hint: "Cmd D" }),
         pinItem(Boolean(c.pinned)),
@@ -626,6 +675,7 @@ export function buildMenu(kind, ctx = {}) {
         make("export-png", "Export as PNG"),
         make("export-canvas", "Export as JSON Canvas"),
         make("copy-outline", "Copy as outline"),
+        make("copy-board-link", "Copy board link"),
         make("sort-outline", "Sort outline by position"),
         ...followMenu(c.follow),
         ...(c.inlinePdfs > 0 ? [make("pdf-pages", "Move PDFs to their own pages")] : []),
@@ -638,6 +688,8 @@ export function buildMenu(kind, ctx = {}) {
         make("add-page", "Add page…"),
         make("add-today", "Add today's journal"),
         make("add-week", "Add this week's journals"),
+        make("add-calendar", "Add a calendar of journals…"),
+        make("upload-files", "Upload files…", { disabled: c.canUpload === false }),
         sep(),
         make("background", "Background…"),
         ...propChipItems(c.chips),

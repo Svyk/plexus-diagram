@@ -3,7 +3,7 @@ import test from "node:test";
 import { buildBoard, displayRects, worldRects } from "../src/model/board.js";
 import { sidePoint } from "../src/model/geometry.js";
 import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../src/model/export.js";
-import { SHAPES, shapePath } from "../src/model/shapes.js";
+import { LEGACY_SHAPES as SHAPES, shapePath } from "../src/model/shapes.js";
 import { starterById } from "../src/model/templates.js";
 
 const blk = (uid, order, string, plexus, extra = {}) => ({

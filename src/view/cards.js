@@ -19,7 +19,7 @@ import { cancelPrefetch, schedulePrefetch } from "../prefetch.js";
 import { outsideBadgeText, outsideTip } from "../model/arrow-home.js";
 import { CARD_MIME } from "./panel.js";
 import { lodForZoom, rectsIntersect } from "../model/geometry.js";
-import { SHAPES, shapePath } from "../model/shapes.js";
+import { isShape, shapeDash, shapePadding, shapePath, shapeStrokeWidth } from "../model/shapes.js";
 import { fillFromTags, highlighterTags } from "../model/highlighter.js";
 import { highlightNote } from "../model/highlight.js";
 import { paletteEntries, paletteVars, statusApi, statusLook, statusPalette } from "../model/status-tags.js";
@@ -40,6 +40,7 @@ import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfM
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
 import { notedSpeedFlags, parseSpeedFlags, SETTING_IDS } from "../settings.js";
+import { BODY_EDITING, setBodyState } from "../body-state.js";
 import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceChipKey } from "../model/source-chip.js";
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
@@ -52,7 +53,10 @@ import { quietTextarea } from "./quiet-textarea.js";
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
 import { isPlainRowString } from "../model/plain-row.js";
+import { createMindBody } from "./mind-view.js";
+import { mindRowMeasure } from "../model/mind-tree.js";
 import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LEAVE_MS, peekAllowed } from "../model/card-children.js";
+import { shortcutPlace } from "../model/shortcut.js";
 
 const SIDES = ["top", "right", "bottom", "left"];
 const CHUNK_MS = 8;
@@ -158,8 +162,9 @@ export function isTextEntryTarget(target) {
   // Not ".rm-block__input": the board is mounted inside the diagram block's own view-mode div of that class,
   // so an ancestor match would make every key on the board look like typing. Roam's editor is a textarea
   // (caught above). An ancestor that contains the board is a host wrapper, not an input.
-  // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask");
+  // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
+  // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards.
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
@@ -652,6 +657,7 @@ function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", cover
   const parts = [
     item.kind, item.enhanced ? "e" : "", item.string, item.collapsed ? "c" : "", item.open === false ? "x" : "", item.kids ? "k" : "",
     item.fontSize || "", item.textColor || "", item.align || "", item.fill || "", item.border || "",
+    item.borderWidth || "", item.borderStyle || "",
     item.titleSize || "", item.titleColor || "", item.titleFill || "", item.areaFill || "",
     taskBlockOn(item) ? `tb${taskNamesSig()}${statusSig}` : "",
     item.kind === "pdf" ? (pdfOpen ? "o" : "") : (pdfOpen ? "h" : ""),
@@ -895,6 +901,8 @@ export function createItemRenderer({
   onOpenBoard,
   onRenameBoard,
   onRenamePage,
+  shortcutInfo = null,
+  onRemoveShortcut = null,
   onBadgeClick,
   onPageLayout,
   onTaskChip,
@@ -1078,6 +1086,8 @@ export function createItemRenderer({
     }
   };
   const contentKeyFor = (item, live = false) => {
+    // S1-b: a mind map keeps its mount; the tree repaints in place on every sync (only what moved changes).
+    if (item?.mind) return `mind\u0001${item.collapsed ? 1 : 0}`;
     let key = cardContentKey(
       item,
       live,
@@ -1400,7 +1410,7 @@ export function createItemRenderer({
       keep: step,
       busy: () => step() && queryBusy(),
       idle: (fn) => {
-        if (typeof timers?.bgIdle === "function") timers.bgIdle(() => fn(), "query");
+        if (typeof timers?.bgIdle === "function") timers.bgIdle(() => fn(), "query", { direct: true });
         else if (typeof timers?.idle === "function") timers.idle(() => fn());
         else setTimeout(fn, 0);
       },
@@ -1739,7 +1749,7 @@ export function createItemRenderer({
       applyRefs(readLinked(item, { fresh: true }));
     }
     readPending = true;
-    cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs") : timers.idle(run);
+    cancelRead = typeof timers.bgIdle === "function" ? timers.bgIdle(run, "linked-refs", { direct: true }) : timers.idle(run);
     if (typeof cancelRead !== "function") cancelRead = null;
   };
 
@@ -1849,6 +1859,12 @@ export function createItemRenderer({
   };
   const unmountRoots = (rec) => {
     dropFreezeWait(rec);
+    if (rec.mind) {
+      if (mindEdit?.card === rec.uid) dropMindEdit();
+      stopMindRich(rec);
+      try { rec.mind.dispose(); } catch { /* already gone */ }
+      rec.mind = null;
+    }
     try { rec.regionNode?.pxdUnmount?.(); } catch { /* already revoked */ }
     rec.regionNode = null;
     try { rec.drawingNode?.pxdUnmount?.(); } catch { /* already revoked */ }
@@ -2244,6 +2260,12 @@ export function createItemRenderer({
     setVar(node, "--pxd-fill", propsFill || tagFill?.color || accent || "");
     setVar(node, "--pxd-line", cssColor(item.border, "line") || accent || "");
     node.style.textAlign = item.align || "";
+    // S1-a: a shape's border width, dash and text align (thin, solid, centred when unset).
+    const shaped = item.type === "text" && isShape(item.shape);
+    setVar(node, "--pxd-shape-sw", shaped && item.borderWidth ? String(shapeStrokeWidth(item.borderWidth)) : "");
+    setVar(node, "--pxd-shape-dash", shaped ? shapeDash(item.borderStyle, item.borderWidth) : "");
+    setVar(node, "--pxd-shape-align", shaped && item.align ? item.align : "");
+    setVar(node, "--pxd-shape-justify", shaped && item.align ? ({ left: "flex-start", right: "flex-end" }[item.align] || "center") : "");
     const stickyHex = item.type === "text" && item.look === "sticky" && !item.shape
       ? (hexColor(item.fill) || accent || "")
       : "";
@@ -2252,11 +2274,13 @@ export function createItemRenderer({
   };
 
   const syncShape = (rec, item, size) => {
-    const name = item?.type === "text" && SHAPES.includes(item.shape) ? item.shape : "";
+    const name = item?.type === "text" && isShape(item.shape) ? item.shape : "";
     if (!name) {
       if (rec.shapeEl) { rec.shapeEl.remove(); rec.shapeEl = null; rec.shapePath = null; }
       rec.shapeName = "";
       rec.shapeKey = "";
+      setVar(rec.el, "--pxd-shape-pad", "");
+      rec.el.classList.remove("pxd-item--shape-pad");
       return;
     }
     if (!rec.shapeEl) {
@@ -2278,6 +2302,12 @@ export function createItemRenderer({
     if (rec.shapeKey === key) return;
     rec.shapeEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
     rec.shapePath.setAttribute("d", shapePath({ x: 0, y: 0, w, h }, name));
+    // The text sits in the shape's inner box (a triangle's text stays off its slopes). The legacy six keep their box.
+    // The padding rule keys on a class, never on the style attribute: a [style] test left of a combinator would
+    // re-match every card body under any element whose inline style changes (the world on every pan frame).
+    const pad = shapePadding(w, h, name);
+    setVar(rec.el, "--pxd-shape-pad", pad);
+    rec.el.classList.toggle("pxd-item--shape-pad", Boolean(pad));
     rec.shapeKey = key;
   };
 
@@ -2419,7 +2449,10 @@ export function createItemRenderer({
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
-    if (item.type !== "section" && item.fixedH === true && !isSticky(item)) cls.push("pxd-item--fixedh");
+    // Q3: a mind map's class is set where its body mounts; a class re-sync without a body render must keep it (the
+    // board's node picks, drags and keys find the map by it). A map sizes to its tree, so it never shows fixed height.
+    if (item.type !== "section" && item.mind) cls.push("pxd-item--mind");
+    if (item.type !== "section" && item.fixedH === true && !isSticky(item) && !item.mind) cls.push("pxd-item--fixedh");
     if (editing?.uid === item.uid) {
       cls.push(editing.sticky ? "pxd-item--typing" : "pxd-item--editing");
       if (editing.focusUid) cls.push("pxd-item--focusedit");
@@ -2479,7 +2512,7 @@ export function createItemRenderer({
     if (speedOf().gestureJobs !== false && rec.hover) node.setAttribute("data-pxd-hover", "");
     else node.removeAttribute("data-pxd-hover");
     if (item.type !== "section") paintMoved(node, item.uid);
-    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item);
+    const fixedTip = item.type !== "section" && item.fixedH === true && !isSticky(item) && !item.mind;
     if (fixedTip || rec.fixedTip) {
       // E3: the bottom grip says the height is fixed and how to hand it back to the text (never on a sticky).
       const grip = node.querySelector?.(".pxd-grip--bottom");
@@ -2738,6 +2771,11 @@ export function createItemRenderer({
   // Map zoom used to build all 150 priority shells in the go-live frame (~245 ms). One chunk is
   // this many shells. A frozen clock never expires PUMP_MS, so the cap is what ends the chunk.
   const OPEN_CHUNK = 30;
+  // R6 F1b S5 (viewFirst): a big detail open builds this many shells, nearest the centre, in its first live frame.
+  const VIEW_FIRST_NOW = 16;
+  const viewFirstOn = () => { try { return speedOf().viewFirst !== false; } catch { return false; } };
+  // Set by a viewFirst open: once the in-view shells exist, the rest of the queue takes background slices.
+  let restInBg = false;
   const PUMP_MS = 12;
   // WS8: a background chunk (bgRun "shells") stops after 4 ms of builds, a frame chunk after 8 ms. Live sidebar-open had
   // one 161 ms bg:shells chunk: heavy shells (board previews, PDF covers) all inside the 12 ms check.
@@ -2779,7 +2817,7 @@ export function createItemRenderer({
   // kept 65 shells attached after a 1 s pan at 18% and redrew the whole canvas 8 times a second.
   const liveBody = (uid, rec) => mounted.has(uid) && !rec.refBoard && lastBoard?.items.get(uid)?.kind !== "board" && !canvasCards();
   const keepAttached = (uid, rec, active) => (rec.type === "section" && sectionPinned()) || uid === selectedPrimary || rec.hover
-    || editing?.uid === uid || liveBody(uid, rec) || uid === active;
+    || editing?.uid === uid || mindEdit?.card === uid || liveBody(uid, rec) || uid === active;
   // Detach box. W4: a pan back and forth at map zoom re-attached the shells it had just passed with a 1.25x box; the
   // cull keeps 1.8x while few shells are attached (FAR_WIDE_MAX). detachFar, the trim before a tier flip, stays tight.
   const FAR_WIDE_MAX = 450;
@@ -3091,6 +3129,8 @@ export function createItemRenderer({
     }
     let fast = false;
     try { fast = lod !== "detail" && speedOf().overviewFast !== false && typeof timers?.bgRun === "function"; } catch { fast = false; }
+    // R6 F1b S5: after a viewFirst open's in-view shells, the off-screen rest waits for the background budget too.
+    if (!fast && restInBg && !pendingView && typeof timers?.bgRun === "function") fast = true;
     if (fast) {
       shellBg = timers.bgRun(() => pumpChunk(), { label: "shells", partMs: 4 });
       return;
@@ -3268,6 +3308,8 @@ export function createItemRenderer({
         if (view && rect && rectsIntersect(rect, view)) now.push(uid);
         else later.push(uid);
       }
+      // R6 F1b S5: the first handful below is not in view; viewFirst splits only cards the camera sees.
+      const sawView = now.length > 0;
       // A camera over empty space used to build every shell in this frame.
       if (!now.length && view) {
         const cx = view.x + view.w / 2;
@@ -3284,7 +3326,9 @@ export function createItemRenderer({
       // OPEN_CHUNK now, including in-view sections, and does not wait: the next chunks are frames, then the budget.
       let fast = false;
       try { fast = lod !== "detail" && speedOf().overviewFast !== false; } catch { fast = false; }
-      if (view && ((fast && now.length > OPEN_CHUNK) || now.length > OPEN_NOW_MAX)) {
+      const viewOpen = !fast && view && sawView && now.length > VIEW_FIRST_NOW && viewFirstOn();
+      restInBg = Boolean(viewOpen);
+      if (view && ((fast && now.length > OPEN_CHUNK) || now.length > OPEN_NOW_MAX || viewOpen)) {
         const cx = view.x + view.w / 2;
         const cy = view.y + view.h / 2;
         const dist = (uid) => {
@@ -3305,6 +3349,18 @@ export function createItemRenderer({
           for (const uid of board.order) if (first.has(uid)) now.push(uid);
           const tail = [...restPriority, ...ranked.filter((uid) => !first.has(uid) && !restSet.has(uid))];
           later.unshift(...tail);
+        } else if (viewOpen) {
+          // R6 F1b S5: the VIEW_FIRST_NOW cards nearest the centre now, every other in-view card in priority frames
+          // of PUMP_FRAME_MS, nearest first; live (and the snapshot) still waits for all of them. Up to 150 shells in
+          // one frame, and every other extension's observer of the cards added, was the 276 ms go-live frame of the
+          // crumb back to a cold PhD main board.
+          const keep = new Set(ranked.slice(0, VIEW_FIRST_NOW));
+          const rest = ranked.slice(VIEW_FIRST_NOW);
+          now.length = 0;
+          for (const uid of board.order) if (keep.has(uid)) now.push(uid);
+          pendingView = new Set(rest);
+          priorityLeft = rest.length;
+          later.unshift(...rest);
         } else {
           // 3.30.0: the nearest OPEN_NOW_MAX, sections included only when they are that near. Live waits.
           const keep = new Set(ranked.slice(0, OPEN_NOW_MAX));
@@ -3367,6 +3423,7 @@ export function createItemRenderer({
           paintShell(rec, item);
           if (rect) position(rec, rect);
           const key = contentKeyFor(item, rec.stickyLive);
+          if (rec.mind && item.mind && rec.contentKey === key) paintMind(rec, item);
           if (rec.contentKey !== null && rec.contentKey !== key && editing?.uid !== uid) {
             if (quieted) {
               // R5 E1: while another card is being edited (quieted), scheduleContent is held; keep the visible
@@ -4096,6 +4153,8 @@ export function createItemRenderer({
       if (rec.peekOpen || rec.peekTimer) return;
       const item = lastBoard?.items.get(rec.uid);
       if (!item || editing || peekBlocked) { forgetPeek(rec); return; }
+      // A whiteboard shortcut shows the board's picture; peeking would list the board's blocks as an outline.
+      if (node.classList?.contains?.("pxd-item--shortcut")) { forgetPeek(rec); return; }
       // Gate before any pull. Overview, map, and a gesture must not fetch the linked block.
       if (!peekAllowed({ tier: lod, gesturing: peekBlocked, kind: item.kind, childCount: 1, showing: showingKids(item), editing: Boolean(editing) })) { forgetPeek(rec); return; }
       rec.peekTimer = later(() => openLinkPeek(rec), PEEK_HOVER_MS);
@@ -4175,6 +4234,125 @@ export function createItemRenderer({
 
   // Board card body: when the board holds sub-boards, show them as clickable chips (with grandchild counts "▸ N")
   // and mark the card with the stacked-sheet depth cue shared with the Atlas. Otherwise keep the thumbnail preview.
+  // R6 whiteboard shortcut face. Memory only: shortcutInfo reads the map index, the card cache and the open
+  // snapshots, never the target's blocks, and no live board mounts inside the card.
+  const SHORTCUT_NAME_H = 20;
+  const SHORTCUT_PLACE_H = 20;
+  const SHORTCUT_CHIPS_H = 26;
+  const SHORTCUT_CHIPS_MAX = 4;
+  const mountShortcutBody = (rec, item, ref, { gone = false } = {}) => {
+    const body = rec.body;
+    rec.el.classList.add("pxd-item--shortcut");
+    rec.el.classList.toggle("pxd-item--shortcut-gone", gone);
+    const wrap = el("div", "pxd-shortcut", body);
+    const guard = (node) => { for (const type of ["pointerdown", "mousedown", "dblclick"]) node.addEventListener(type, stopEvent); };
+    if (gone) {
+      el("div", "pxd-shortcut__gone", wrap).textContent = "The original board was deleted";
+      const rm = el("button", "pxd-shortcut__remove", wrap);
+      rm.type = "button";
+      rm.textContent = "Remove shortcut";
+      guard(rm);
+      rm.addEventListener("click", (event) => { event.stopPropagation(); onRemoveShortcut?.(item.uid); });
+      return;
+    }
+    let face = null;
+    try { face = typeof shortcutInfo === "function" ? shortcutInfo(ref) : null; } catch { face = null; }
+    // A block-look card hides its header row (block-card.css), so the face carries the board's name itself.
+    el("div", "pxd-shortcut__name", wrap).textContent = face?.title || rec.refTitle || "Board shortcut";
+    const where = el("div", "pxd-shortcut__where", wrap);
+    const mark = el("span", "pxd-shortcut__mark bp3-icon bp3-icon-share", where);
+    mark.setAttribute("aria-hidden", "true");
+    // Before the map index exists (the Atlas has not opened yet) the place comes from one page-title read.
+    let place = face?.place || "";
+    if (!place) { try { place = shortcutPlace({ pageTitle: host?.pageTitleOf?.(ref) || "" }); } catch { place = ""; } }
+    el("span", "pxd-shortcut__place", where).textContent = place || "Board shortcut";
+    const kids = Array.isArray(face?.kids) && !face?.self ? face.kids : [];
+    const innerW = Math.max(1, (Number(item.w) || 0) - 24);
+    const innerH = Math.max(24, (Number(item.h) || 0) - HEADER_H - META_H - SHORTCUT_NAME_H - SHORTCUT_PLACE_H - (kids.length ? SHORTCUT_CHIPS_H : 0));
+    const holder = el("div", "pxd-shortcut__preview", wrap);
+    holder.style.height = `${innerH}px`;
+    const mini = face?.mini && !face.mini.empty && Array.isArray(face.mini.rects) && face.mini.rects.length ? face.mini : null;
+    if (face?.self) {
+      el("div", "pxd-shortcut__note", holder).textContent = "Shortcut to a board you are inside";
+    } else if (!mini) {
+      el("div", "pxd-shortcut__note", holder).textContent = face ? "Open it once to see a preview" : "Preview not loaded yet";
+    } else {
+      // Letterbox the board's own aspect inside the card.
+      const aspect = Number(mini.aspect) > 0 ? Number(mini.aspect) : innerW / innerH;
+      let w = innerW;
+      let h = w / aspect;
+      if (h > innerH) { h = innerH; w = h * aspect; }
+      w = Math.max(1, Math.round(w));
+      h = Math.max(1, Math.round(h));
+      const box = el("div", "pxd-shortcut__frame", holder);
+      box.style.width = `${w}px`;
+      box.style.height = `${h}px`;
+      let painted = null;
+      if (!flagOff("boardPreviewCanvas")) {
+        const ratio = Number(doc.defaultView?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1;
+        try {
+          painted = renderBoardPreviewCanvas({ doc, holder: box, preview: mini, item: { ...item, w: w + 24 }, host, root: boardRoot(), dpr: Math.min(ratio, 2), size: { w, h } });
+        } catch { painted = null; }
+      }
+      if (!painted) {
+        const canvas = el("div", "pxd-board-preview__canvas", box);
+        const pct = (n) => `${Math.round(n * 10000) / 100}%`;
+        for (const r of mini.rects) {
+          const cls = ["pxd-mini"];
+          if (r.type === "section") cls.push("pxd-mini--section");
+          else if (r.type === "text") cls.push("pxd-mini--text");
+          if (r.color) cls.push(`pxd-c-${r.color}`);
+          const m = el("div", cls.join(" "), canvas);
+          m.style.left = pct(r.x);
+          m.style.top = pct(r.y);
+          m.style.width = pct(r.w);
+          m.style.height = pct(r.h);
+        }
+      }
+    }
+    if (kids.length) {
+      const chips = el("div", "pxd-board-nest__chips pxd-shortcut__chips", wrap);
+      const over = kids.length > SHORTCUT_CHIPS_MAX;
+      const shown = over ? kids.slice(0, SHORTCUT_CHIPS_MAX - 1) : kids;
+      for (const sub of shown) {
+        const chip = el("button", "pxd-board-nest__chip", chips);
+        chip.type = "button";
+        chip.setAttribute("data-board", sub.uid);
+        chip.setAttribute("title", sub.title);
+        const glyph = el("span", "pxd-board-nest__icon", chip);
+        glyph.setAttribute("aria-hidden", "true");
+        glyph.textContent = "▦";
+        el("span", "pxd-board-nest__label", chip).textContent = sub.title;
+        guard(chip);
+        chip.addEventListener("click", (event) => { event.stopPropagation(); openBoard(sub.uid, { direct: true }); });
+      }
+      if (over) {
+        const more = el("button", "pxd-board-nest__chip pxd-board-nest__chip--more", chips);
+        more.type = "button";
+        more.textContent = `+ ${kids.length - shown.length} more`;
+        guard(more);
+        more.addEventListener("click", (event) => { event.stopPropagation(); openBoard(ref, { via: "shortcut" }); });
+      }
+    }
+    const foot = el("div", "pxd-shortcut__foot", wrap);
+    const parts = [];
+    const cards = Number(face?.cards);
+    const boards = Number(face?.boards);
+    if (cards > 0) parts.push(`${cards} ${cards === 1 ? "card" : "cards"}`);
+    if (boards > 0) parts.push(`${boards} ${boards === 1 ? "board" : "boards"}`);
+    el("span", "pxd-shortcut__count", foot).textContent = parts.join(" · ");
+    const open = el("button", "pxd-item__open pxd-shortcut__open", foot);
+    open.type = "button";
+    open.textContent = "Open";
+    open.setAttribute("aria-label", "Open the board");
+    open.dataset.action = "open";
+    open.setAttribute("data-open-board", ref);
+    guard(open);
+    open.addEventListener("click", (event) => { event.stopPropagation(); openBoard(ref, { via: "shortcut" }); });
+    open.addEventListener("pointerenter", () => schedulePrefetch([ref], open));
+    open.addEventListener("pointerleave", () => cancelPrefetch(open));
+  };
+
   const mountBoardBody = (body, item, { openUid = item.uid, cardEl = null, headerEl = null } = {}) => {
     const resolveRef = typeof host?.blockString === "function" ? (id) => host.blockString(id) : null;
     const nest = boardNestSummary(item, resolveRef);
@@ -5280,6 +5458,8 @@ export function createItemRenderer({
     else btn.style.removeProperty("--pxd-kids-dot");
   };
   const measureRow = (uid, rowUid) => {
+    const mindItem = lastBoard?.items.get(uid);
+    if (mindItem?.mind) return mindRowMeasure(mindItem, rowUid);
     const rec = shells.get(uid);
     const marked = rec ? markOf(rec, rowUid) : null;
     if (marked) return measureMarked(rec, marked);
@@ -6419,7 +6599,10 @@ export function createItemRenderer({
       rec.roots = [];
       return;
     }
-    if (isSticky(item)) {
+    rec.el.classList.toggle("pxd-item--mind", Boolean(item.mind));
+    if (item.mind) {
+      mountMind(rec, item);
+    } else if (isSticky(item)) {
       mountSticky(rec, item, budget);
     } else if (item.type === "text") {
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
@@ -6493,13 +6676,26 @@ export function createItemRenderer({
       const ref = item.target.uid;
       const refString = host?.blockString?.(ref);
       const isBoardRef = typeof refString === "string" && classifyString(refString).kind === "board";
+      // R6: an embed shortcut whose board is gone still reads as a shortcut, with a way to remove it.
+      const shortcutGone = item.shortcut === true && typeof refString !== "string";
       if (isBoardRef) rec.refTitle = boardLabel(refString, (id) => host?.blockString?.(id));
+      else if (shortcutGone) rec.refTitle = "Board shortcut";
       else if (typeof refString === "string" && isQueryString(refString)) rec.refTitle = "Query";
       else rec.refTitle = typeof refString === "string" ? firstLine(refString).slice(0, REF_TITLE_MAX) : "";
       const blockPoster = posterTitleOf(item);
       if (blockPoster) rec.refTitle = blockPoster;
       if (editing?.uid !== item.uid) setHeaderTitle(rec.header, String(rec.refTitle || item.title || "").slice(0, HEADER_TEXT_MAX));
-      if (isBoardRef) {
+      if (shortcutGone) {
+        mountShortcutBody(rec, item, ref, { gone: true });
+      } else if (isBoardRef && typeof shortcutInfo === "function") {
+        if (item.open === false && !revealing(item)) {
+          rec.revealPending = false;
+          rec.roots = budget.roots;
+          rec.contentKey = contentKeyFor(item);
+          return;
+        }
+        mountShortcutBody(rec, item, ref);
+      } else if (isBoardRef) {
         if (item.open === false && !revealing(item)) {
           rec.revealPending = false;
           rec.roots = budget.roots;
@@ -6856,7 +7052,7 @@ export function createItemRenderer({
 
   const unmountContent = (uid) => {
     const rec = shells.get(uid);
-    if (!rec || editing?.uid === uid) return;
+    if (!rec || editing?.uid === uid || mindEdit?.card === uid) return;
     dropRowOffs(rec);
     unmountRoots(rec);
     if (rec.type === "section") {
@@ -6903,7 +7099,7 @@ export function createItemRenderer({
       if (heavyQueue.size) return false;
       heavyJob = null;
       return true;
-    }, { label: "body:slow", partMs: 1000 });
+    }, { label: "body:slow", partMs: 1000, direct: true });
   };
   const timedMount = (uid) => {
     inViewRows.delete(uid);
@@ -6940,6 +7136,8 @@ export function createItemRenderer({
   // CHUNK_MS slice at a time, instead of waiting on requestIdleCallback, which a busy Roam starves for hundreds of ms
   // (live move/trackpad: 868 ms from in view to readable). Margin bodies keep the idle callback.
   const inViewRows = new Set();
+  // The last content pass named an attach rect, so a body outside inViewRows is in the margin, not in view.
+  let marginOnly = false;
   const contentSoon = (fn) => {
     // Space slices by one 60 Hz frame (16 ms) with a real timeRemaining countdown so wheel-zoom frames always paint
     // between mounts instead of stacking back-to-back 0 ms timers before composite.
@@ -6958,6 +7156,9 @@ export function createItemRenderer({
         try { soon = speedOf().contentSoon !== false; } catch { soon = true; }
         if (soon) return contentSoon(fn);
       }
+      // R6 F1b S5: on a big board, bodies left after the in-view ones (the margin of the content rect) mount in
+      // background slices: they wait out the idle gate after live and after input, then go 8 ms at a time.
+      if (marginOnly && !inViewRows.size && virtual() && viewFirstOn() && typeof timers?.bgIdle === "function") return timers.bgIdle(fn, "content-margin");
       return timers?.idle ? timers.idle(fn, "content") : idle(fn);
     },
     now,
@@ -7301,6 +7502,7 @@ export function createItemRenderer({
     // WS8: bodies inside attachRect (the view plus a little) go first, light then heavy, nearest first; the margin of
     // visibleRect follows in one bucket by distance. Before, every light margin body mounted ahead of a heavy one in view.
     const inView = attachRect && attachRect !== visibleRect ? attachRect : null;
+    marginOnly = Boolean(inView);
     inViewRows.clear();
     for (const uid of next) {
       const rec = shells.get(uid);
@@ -8230,7 +8432,8 @@ export function createItemRenderer({
     const want = Boolean(on) && speedOf().refPathContain !== false;
     if (want === bodyMarked) return;
     bodyMarked = want;
-    try { doc.body?.classList?.toggle?.("pxd-editing-active", want); } catch { /* no body */ }
+    // An attribute under the bodyAttrs flag: a class change on <body> restyles the whole document.
+    try { setBodyState(doc.body, BODY_EDITING, want); } catch { /* no body */ }
   };
   const EDITOR_STOPPED = ["pointerdown", "pointerup", "click", "dblclick", "wheel", "mousedown"];
 
@@ -8533,6 +8736,198 @@ export function createItemRenderer({
   };
 
   // onReady(input) runs once, as soon as the editor's input has focus and the caret: before Roam's hydrate-quiet wait.
+  // ---------------------------------------------------------------- S1-b mind maps
+  // The tree is one body (mind-view.js). A node is edited with Roam's own block editor mounted in the node's text box,
+  // the same renderBlock-and-focus path a card uses; it ends with the L6 rule (endPlexusFocus inside that box).
+  let mindEdit = null; // { card, node, holder, root, dirty }
+  // A map's node text goes through the card rows' budgeted queue: plain at paint, Roam's rendering in idle slices, the
+  // nodes the observer reports on screen (or near it) first. Without an observer every queued node is wanted.
+  const startMindRich = (rec) => {
+    stopMindRich(rec);
+    const q = { sched: null, io: null };
+    q.sched = createRowScheduler({
+      idle: (fn) => idle(fn, true),
+      now,
+      budgetMs: CHUNK_MS,
+      render: (uid) => { if (!disposed && rec.mindRich === q) rec.mind?.upgrade(uid); },
+    });
+    const IO = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
+    if (typeof IO === "function") {
+      try {
+        q.io = new IO((entries) => {
+          for (const en of entries) {
+            const id = en.target?.getAttribute?.("data-mind-node");
+            if (id) q.sched?.want(id, en.isIntersecting);
+          }
+        }, { rootMargin: "50%" });
+      } catch { q.io = null; }
+    }
+    rec.mindRich = q;
+    return q;
+  };
+  const stopMindRich = (rec) => {
+    const q = rec.mindRich;
+    if (!q) return;
+    rec.mindRich = null;
+    q.sched?.dispose?.();
+    try { q.io?.disconnect?.(); } catch { /* already off */ }
+  };
+  const queueMindRich = (rec, uid, node) => {
+    const q = rec.mindRich || startMindRich(rec);
+    q.sched.reopen(uid, { wanted: !q.io });
+    // A fresh observe reports the node's state at once, so a node already on screen is wanted on the next callback.
+    if (q.io) { try { q.io.unobserve(node); q.io.observe(node); } catch { q.sched.want(uid, true); } }
+  };
+  const dropMindRich = (rec, uid, node) => {
+    const q = rec.mindRich;
+    if (!q) return;
+    q.sched.want(uid, false);
+    try { q.io?.unobserve?.(node); } catch { /* gone */ }
+  };
+  const mountMind = (rec, item) => {
+    if (!rec.mind) {
+      rec.mind = createMindBody({
+        doc,
+        body: rec.body,
+        renderText: (parent, string, nodeUid) => renderRowRoot(parent, string, "pxd-rs", nodeUid),
+        unmount: (node) => unmountRootNodes([node]),
+        queueRich: (uid, node) => queueMindRich(rec, uid, node),
+        dropRich: (uid, node) => dropMindRich(rec, uid, node),
+      });
+    }
+    paintMind(rec, item);
+  };
+  const paintMind = (rec, item) => {
+    if (!rec.mind || !item?.mindLayout) return;
+    rec.mind.paint(item.mindLayout, { dx: item.mindDx || 0, dy: item.mindDy || 0 });
+  };
+  const mindOf = (cardUid) => shells.get(cardUid)?.mind || null;
+  const selectMindNode = (cardUid, nodeUid) => {
+    for (const rec of shells.values()) if (rec.mind && rec.uid !== cardUid) rec.mind.select("");
+    mindOf(cardUid)?.select(nodeUid || "");
+  };
+  // Ends the editor without waiting (the card is unmounting, the board is going away). What was typed and Roam has not
+  // stored yet is flushed first, on every path, so a teardown never drops the last keys; `now` writes it at once.
+  const dropMindEdit = ({ now: writeNow = false } = {}) => {
+    const cur = mindEdit;
+    if (!cur) return;
+    mindEdit = null;
+    try { flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" }, { now: writeNow }); } catch { /* host gone */ }
+    cur.holder.removeEventListener?.("input", cur.onInput, true);
+    cur.guardOff?.();
+    try { host?.endPlexusFocus?.({ within: cur.holder }); } catch { /* host */ }
+    if (cur.root) unmountRootNodes([cur.root]);
+    try { host?.unmount?.(cur.holder); } catch { /* not mounted */ }
+    mindOf(cur.card)?.setEditing(cur.node, false);
+  };
+  // Q3: the card editor's focus-loss rule for a mind node. When focus leaves the node for a real target, or after a
+  // press outside it (a crumb, the map, a panel), the edit ends as if Esc was pressed, so the node does not keep its
+  // edit look with Roam's focus gone. Focus dropped to <body> with no outside press is Roam re-rendering the block
+  // (the hydrate swap) and leaves the edit alone.
+  const guardMindEdit = (cur) => {
+    let lastDown = 0;
+    let leave = null;
+    const onDown = (event) => { if (!cur.holder.contains?.(event.target)) lastDown = now(); };
+    const onOut = (event) => {
+      if (event.relatedTarget && cur.holder.contains?.(event.relatedTarget)) return;
+      leave?.();
+      leave = later(() => {
+        leave = null;
+        if (mindEdit !== cur || disposed) return;
+        if (cur.holder.contains?.(doc.activeElement)) return;
+        if (!focusLost(doc.activeElement) || lastDown > now() - 300) void exitMindEdit();
+      }, 160);
+    };
+    doc.addEventListener?.("pointerdown", onDown, true);
+    cur.holder.addEventListener?.("focusout", onOut);
+    cur.guardOff = () => {
+      leave?.();
+      leave = null;
+      doc.removeEventListener?.("pointerdown", onDown, true);
+      cur.holder.removeEventListener?.("focusout", onOut);
+    };
+  };
+  const exitMindEdit = async () => {
+    const cur = mindEdit;
+    if (!cur) return false;
+    noteEditorFocusWindows(cur.holder);
+    // Text Roam has not saved yet is written once its own save had a chance (the card editor's rule): dropMindEdit flushes.
+    dropMindEdit();
+    const rec = shells.get(cur.card);
+    const item = lastBoard?.items.get(cur.card);
+    if (rec && item?.mind) paintMind(rec, item);
+    return true;
+  };
+  const waitMindNode = async (cardUid, nodeUid) => {
+    const start = now();
+    let node = mindOf(cardUid)?.nodeEl(nodeUid) || null;
+    while (!node && now() - start < NOTE_INPUT_MS) {
+      await new Promise((resolve) => { frameLater(resolve); });
+      if (disposed) return null;
+      node = mindOf(cardUid)?.nodeEl(nodeUid) || null;
+    }
+    return node;
+  };
+  // text: keys typed on a selected node before the editor existed, put in at the end of its text.
+  const editMindNode = async (cardUid, nodeUid, { text = "" } = {}) => {
+    if (mindEdit?.card === cardUid && mindEdit.node === nodeUid) return true;
+    if (mindEdit) await exitMindEdit();
+    if (editing) await exitEdit();
+    if (!host?.renderBlock || !(await waitMindNode(cardUid, nodeUid))) return false;
+    const view = mindOf(cardUid);
+    const holder = view?.setEditing(nodeUid, true);
+    if (!holder) return false;
+    const dirty = new Map();
+    const cur = { card: cardUid, node: nodeUid, holder, root: null, dirty, onInput: null };
+    cur.onInput = (event) => {
+      const ta = event?.target;
+      if (ta && String(ta.tagName || "").toLowerCase() === "textarea" && typeof ta.value === "string") dirty.set(ta, ta.value);
+    };
+    holder.addEventListener?.("input", cur.onInput, true);
+    mindEdit = cur;
+    try { cur.root = host.renderBlock(holder, nodeUid, { open: false }) || null; } catch { cur.root = null; }
+    // Roam swaps its view div for a textarea only on a click, so the click goes in as soon as the view exists.
+    const takeInput = async () => {
+      const start = now();
+      let input = holder.querySelector?.("textarea") || null;
+      let clicked = false;
+      while (!input && now() - start < NOTE_INPUT_MS) {
+        const viewNode = clicked ? null : holder.querySelector?.(".rm-block__input");
+        if (viewNode) { clicked = true; focusRoamInput(viewNode); }
+        await new Promise((resolve) => { frameLater(resolve); });
+        if (disposed || mindEdit !== cur) return null;
+        input = holder.querySelector?.("textarea") || null;
+      }
+      if (!input) return null;
+      try { input.focus?.({ preventScroll: true }); } catch { /* focus */ }
+      const end = String(input.value || "").length;
+      try { input.setSelectionRange?.(end, end); } catch { /* range */ }
+      return input;
+    };
+    let input = await takeInput();
+    // Roam hydrates a block it has just rendered a few frames later and drops the textarea it made on the click (the
+    // card editor's FIX-CARD-1 case). Wait for that, then take the editor again if focus left the node.
+    if (input) {
+      await waitHydrateQuiet(holder, HYDRATE_CAP_MS);
+      if (disposed || mindEdit !== cur) return false;
+      if (!holder.contains?.(doc.activeElement)) input = await takeInput();
+    }
+    if (disposed || mindEdit !== cur) return false;
+    // No editor came up: end the edit, so the node does not stay in edit with nothing to type in.
+    if (!input) { dropMindEdit(); return false; }
+    guardMindEdit(cur);
+    const end = String(input.value || "").length;
+    if (text) {
+      let done = false;
+      try { done = doc.execCommand?.("insertText", false, text) === true; } catch { done = false; }
+      if (!done && typeof input.setRangeText === "function") {
+        try { input.setRangeText(text, end, end, "end"); } catch { /* range */ }
+        dirty.set(input, input.value);
+      }
+    }
+    return true;
+  };
+
   const enterEdit = async (uid, { row = "", offset, client = null, onReady = null } = {}) => {
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
@@ -9355,7 +9750,8 @@ export function createItemRenderer({
     trackPopover = Boolean(pop);
     if (trackPopover) nudgeEditorMenus(doc);
     const e = editing;
-    if (!e) return;
+    // A mind map node is an edit too: whatever ends an edit ends it.
+    if (!e) { if (mindEdit) await exitMindEdit(); return; }
     if (e.sticky) {
       // The live block stays mounted. Blur it so Roam saves, and drop the typing state.
       const active = doc.activeElement;
@@ -9609,6 +10005,7 @@ export function createItemRenderer({
     const finish = (commit) => {
       if (!rec.renaming) return;
       rec.renaming = false;
+      if (boardRename?.header === h) boardRename = null;
       h.contentEditable = "false";
       h.removeAttribute("contenteditable");
       h.classList.remove("pxd-item__header--editing");
@@ -9633,8 +10030,20 @@ export function createItemRenderer({
     h.addEventListener("blur", onBlur);
     h.addEventListener("pointerdown", stopEvent);
     h.addEventListener("dblclick", stopEvent);
+    boardRename = { header: h, untouched: () => String(h.textContent || "").trim() === seed, cancel: () => finish(false) };
     try { h.focus({ preventScroll: true }); } catch { h.focus?.(); }
     try { const d = h.ownerDocument; const r = d.createRange(); r.selectNodeContents(h); const sel = d.getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch { /* no selection API */ }
+    return true;
+  };
+  // Q3: the name field has nothing of its own to undo while its text is the name it started with, so Cmd+Z there ends
+  // the rename and the board's undo runs (a new board's first Cmd+Z removes the board, as in a Roam block).
+  let boardRename = null;
+  const dropUntouchedRename = (target) => {
+    const r = boardRename;
+    if (!r || !r.header.isConnected || !(target === r.header || r.header.contains?.(target))) return false;
+    if (!r.untouched()) return false;
+    boardRename = null;
+    r.cancel();
     return true;
   };
 
@@ -9801,6 +10210,8 @@ export function createItemRenderer({
       doc.removeEventListener?.("pointerdown", onOutsidePeek, true);
       outsidePeekOn = false;
     }
+    // A mind map node being edited writes its typed text now, like the card editor below.
+    dropMindEdit({ now: true });
     // Fix R4: exits still waiting for Roam's save write now; nothing would be left to write them later.
     try { flushPending(); } catch { /* host gone */ }
     undoKeyWatch(false);
@@ -9923,13 +10334,19 @@ export function createItemRenderer({
     flushPending: () => flushPending(),
     refreshShown,
     focusChildInPlace,
+    editMindNode,
+    exitMindEdit,
+    selectMindNode,
+    mindEditing: () => (mindEdit ? { card: mindEdit.card, node: mindEdit.node } : null),
+    mindLayoutOf: (cardUid) => mindOf(cardUid)?.layout() || null,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
-    isEditing: () => Boolean(editing),
+    isEditing: () => Boolean(editing || mindEdit),
     recoverFocus,
     autocompleteOpen,
     renameSection,
     renameBoard,
+    dropUntouchedRename,
     renamePage,
     shellOf: (uid) => shells.get(uid)?.el ?? null,
     // The rect a shell is painted at now (a preview may differ from the model).

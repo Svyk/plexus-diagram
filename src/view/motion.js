@@ -33,3 +33,12 @@ export function applyMotionClasses(root, level) {
   root.style?.setProperty?.("--pxd-pulse-ms", `${profile.pulseMs}ms`);
   return profile;
 }
+
+// R3-6: whether a small ease may run (a menu, a dialog, a map move). Plexus's own Motion setting decides first:
+// "reduced" and "none" stop it, as `.pxd-root--motion-off` does in CSS. Then the OS reduced-motion query. `unknown` is
+// the answer when the window has no matchMedia.
+export function motionAllowed(level, win = globalThis.window, { unknown = true } = {}) {
+  if (resolveMotion(level) !== "full") return false;
+  if (typeof win?.matchMedia !== "function") return unknown;
+  try { return !win.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return unknown; }
+}

@@ -16,7 +16,10 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_SIZE, UNTITLED_BOARD, classifyString, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { selfShortcut, shortcutString } from "../model/shortcut.js";
+import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
+import { boardChatDoc, chatCards } from "../model/board-chat.js";
 import { unnamedBoardPlaceholder } from "../model/crumbs.js";
 import { imageCardSize, isLoneImageString, normalizeStackEntry, pictureSizeOf, readBitmapSize, stackCards } from "../model/image-aspect.js";
 import { TABLE_SIZE, keyGate, ownershipOf, tablePointerTarget } from "../model/roam-table.js";
@@ -29,9 +32,11 @@ import { boardContents } from "../model/contents.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
-import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
+import { boardLink, copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
 import { createHayIndex, extractItemImageKeys, findOnBoard } from "../model/find.js";
 import { readMindPreset, writeMindPreset } from "../model/mindmap.js";
+import { mindDropAt, mindNeighbor } from "../model/mind-tree.js";
+import { mindKeyAction } from "./mind-view.js";
 import { attrLegend, parseAttrStyles, styleAttrLinks } from "../model/attr-styles.js";
 import { HIGHLIGHT_COLORS, highlightModel, noteActionPlan } from "../model/highlight.js";
 import { cleanPdfTitle, coverModel, embedSplit, parsedDocTitle, pdfCardForUrl, pdfMacroUrl, readerRule } from "../model/pdf.js";
@@ -74,6 +79,7 @@ import {
   fitDensest,
   fitViewport,
   gridBackground,
+  paintDotGrid,
   invZoom,
   screenPx,
   lodFonts,
@@ -93,7 +99,7 @@ import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
 import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../model/export.js";
-import { createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
+import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
 import { createTearOff } from "./tear-off.js";
@@ -178,6 +184,7 @@ import { sha256Hex } from "../model/parse-hash.js";
 import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfMigration, uniquePageTitle } from "../model/pdf-page.js";
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
+import { openCalendarDialog } from "./calendar-dialog.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
 import { queryFoldLines, queryNudgeKey, shouldNudgeQueries } from "../model/query-fold.js";
 import { dataUrlToBlob } from "./parse-crop.js";
@@ -219,8 +226,13 @@ import { commentTargetUid } from "../model/comments.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
 import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js";
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
+import { isShape, shapeDefaultSize } from "../model/shapes.js";
+import { createShapeGallery } from "./shape-gallery.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
+// Add ▸ Shape drops a shape this size (the Shape tool's click size).
+const SHAPE_MENU_SIZE = { w: 160, h: 100 };
 
 // The board under the pointer. Focus inside a board wins over this; fullscreen does not.
 let pointerBoard = null;
@@ -330,6 +342,8 @@ const CULL_MARGIN = 1;
 // body mount keeps CULL_MARGIN. A whole screen on each side attached 755 shells at zoom 0.2 on the PhD main board.
 const ATTACH_MARGIN = 0.35;
 const BADGE_TTL_MS = 120000;
+// R6 S7: the badge reads are for the cards in view, so the idle gate runs them before other held work.
+const BADGE_JOB = { view: true };
 const BADGE_CHUNK = 12;
 const NATIVE_MENU_TARGETS = ".rm-page-ref, .rm-block-ref, [data-link-uid], a[href], img";
 
@@ -517,11 +531,12 @@ export function createTimers({ phase = () => "" } = {}) {
   // the budget and resumeBg() puts it back, where it left off.
   let bgPaused = false;
   const bgArmed = new Map();
-  const bgIdle = (fn, label = "view") => {
+  // opts: { direct, view } for the idle gate (bg-budget.js, R6 S7).
+  const bgIdle = (fn, label = "view", opts = null) => {
     if (typeof globalThis.requestIdleCallback !== "function" || notedSpeedFlags().bgBudget === false) return idle(fn);
     let entry;
     let cancel = null;
-    const arm = () => { cancel = sharedBgBudget().idle((d) => { active.delete(entry); bgArmed.delete(entry); fn(d); }, { label }); };
+    const arm = () => { cancel = sharedBgBudget().idle((d) => { active.delete(entry); bgArmed.delete(entry); fn(d); }, { label, direct: opts?.direct, view: opts?.view }); };
     entry = () => { cancel?.(); cancel = null; active.delete(entry); bgArmed.delete(entry); };
     bgArmed.set(entry, { arm, off: () => { cancel?.(); cancel = null; } });
     if (!bgPaused) arm();
@@ -1086,6 +1101,8 @@ function buildBoardView(onFail, {
   hostPage = null,
   onHostPage = null,
   previewBoard = null,
+  shortcutFace = null,
+  askAI = null,
   onOpenBoard = null,
   // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
   // full screen; without it the host opens the block.
@@ -1094,6 +1111,12 @@ function buildBoardView(onFail, {
   onRenamedBoard = null,
   onHistoryBack = null,
   onHistoryForward = null,
+  // R6 N1-a: the header's Back button. `backInfo()` → { label } | null (hidden); `onBack()` goes there.
+  onBack = null,
+  backInfo = null,
+  // R6 F1b S2: true while the board is on the surface; its full screen does not follow the route.
+  holdFullscreen = null,
+  keysElsewhere = null, // R6 F1b S2: true while this board is parked under the surface (another board has the keys)
   initialViewport = null,
   routeUid = session.uid,
   autofocus = false,
@@ -1110,6 +1133,8 @@ function buildBoardView(onFail, {
   onSettled = null,
   sidebarDrag = null,
   createImageBitmap: createBitmap = null,
+  // R6 M1-a: the Add menu's Shape gallery. Pass null to list the shapes as rows.
+  shapeGallery = (o) => createShapeGallery({ doc: globalThis.document, ...o }),
 } = {}) {
   const doc = globalThis.document;
   const win = globalThis.window;
@@ -2156,6 +2181,15 @@ function buildBoardView(onFail, {
     },
     onOpenBoard: (uid, opts) => { void openBoard(uid, opts); },
     onRenameBoard: (uid, title) => session.renameBoard?.(uid, title),
+    shortcutInfo: (uid) => {
+      let trail = [session.uid];
+      try { trail = [...crumbList.map((c) => c?.uid), session.uid]; } catch { /* crumbs not set up yet */ }
+      const self = selfShortcut(uid, trail);
+      let face = null;
+      try { face = typeof shortcutFace === "function" ? shortcutFace(uid) : null; } catch { face = null; }
+      return face ? { ...face, self } : (self ? { self } : null);
+    },
+    onRemoveShortcut: (uid) => { if (uid && !disposed) { ctl.select([uid]); ctl.deleteSelection(false); } },
     onRenamePage: (from, to) => {
       const n = Number(host?.pageRefCount?.(from)) || 0;
       const go = () => host?.renamePage?.(from, to);
@@ -2664,7 +2698,7 @@ function buildBoardView(onFail, {
       if (pdfTitleAgain) { pdfTitleAgain = false; uids = null; return false; }
       tail = 1;
       return false;
-    }, { label: "pdfTitles", partMs: 4 });
+    }, { label: "pdfTitles", partMs: 4, view: true });
   };
 
   // PDF covers. Nothing here runs at mount: the renderer asks coverImageFor on first paint,
@@ -2755,6 +2789,45 @@ function buildBoardView(onFail, {
     return { key, url, name: `figure-p${block.page ?? 0}`, getBlob: async () => { const src = await crop(); return src ? dataUrlToBlob(src) : null; }, getThumb: crop };
   };
   // An image card on the board: the image's own URL goes straight to the model; its words and page title are the context.
+  // R6 M1-f: Chat. Ask AI over the selected cards, or the whole board (reading order, capped) when nothing is
+  // selected: one document of the cards' text, shown as one removable context chip. An answer card lands right of
+  // those cards. Needs the Live AI Assistant's public API; without it the menu item is off with the reason.
+  const chatMenuState = () => {
+    const api = win?.LiveAI_API;
+    let ok = Boolean(api && typeof api.generate === "function");
+    if (ok && typeof api.isAvailable === "function") { try { ok = Boolean(api.isAvailable()); } catch { ok = false; } }
+    return { available: ok, reason: api ? "Pick a model in Live AI Assistant" : "Needs the Live AI Assistant extension" };
+  };
+  const chatTextOf = (item) => {
+    if (!item || item.type === "section") return "";
+    if (item.kind === "page") return item.target?.title ? `Page: ${item.target.title}` : "";
+    let text = String(item.string ?? "");
+    if (item.kind === "block" && item.target?.uid) {
+      try { text = host?.blockString?.(item.target.uid) ?? text; } catch { /* keep the card's own text */ }
+    }
+    return plainText(text, 2000);
+  };
+  const openBoardChat = () => {
+    const b = board();
+    if (!b || disposed) return null;
+    const picked = selection.items.filter((u) => b.items.has(u));
+    const r = rects();
+    const uids = picked.length ? picked : [...b.items.keys()];
+    const { cards, total } = chatCards(uids.map((uid) => {
+      const rect = r.get(uid);
+      return { uid, text: () => chatTextOf(b.items.get(uid)), x: rect?.x, y: rect?.y };
+    }));
+    if (!cards.length) { toast(picked.length ? "The selected cards have no text to ask about" : "This board has no text to ask about"); return null; }
+    const chatDoc = boardChatDoc({ title: b.title || "", cards, total, selected: picked.length > 0 });
+    const place = rightOfContent(cards.map((c) => r.get(c.uid)).filter(Boolean)) || viewCenterWorld();
+    return (askAI || openAskAI)({
+      doc: chatDoc,
+      wholeDoc: true,
+      document: doc,
+      toast: (message) => toast(message),
+      addCard: ({ markdown }) => parseActions().insertAnswerCard({ markdown, x: place.x, y: place.y }),
+    });
+  };
   const askAboutImageCard = (item) => {
     const text = String(item?.string ?? "");
     const m = /!\[([^\]]*)\]\(([^)\s]+)\)/.exec(text);
@@ -3435,7 +3508,7 @@ function buildBoardView(onFail, {
           const done = step() === true;
           if (done) coverJob = null;
           return done;
-        }, { label: "covers", partMs: 20 });
+        }, { label: "covers", partMs: 20, direct: true });
       }
       coverRepaint.add(url);
       return;
@@ -4655,7 +4728,7 @@ function buildBoardView(onFail, {
           for (const m of misses) badgePending.delete(m.key);
           return;
         }
-        if (!done) { timers.bgIdle(pump, "badges"); return; }
+        if (!done) { timers.bgIdle(pump, "badges", BADGE_JOB); return; }
         const res = job.result();
         const at = Date.now();
         for (const m of misses) {
@@ -4663,9 +4736,9 @@ function buildBoardView(onFail, {
           const stats = res instanceof Map ? res.get(m.key) : res?.[m.key];
           badgeCache.set(m.key, { at, stats: stats || { refs: 0, boards: 0, open: 0, done: 0 } });
         }
-        timers.bgIdle(() => { if (!disposed) applyBadges(); }, "badges-paint");
+        timers.bgIdle(() => { if (!disposed) applyBadges(); }, "badges-paint", BADGE_JOB);
       };
-      timers.bgIdle(pump, "badges");
+      timers.bgIdle(pump, "badges", BADGE_JOB);
       return;
     }
     const runChunk = (list) => {
@@ -4685,10 +4758,10 @@ function buildBoardView(onFail, {
       timers.bgIdle(() => {
         if (disposed) return;
         applyBadges();
-        if (rest.length) timers.bgIdle(() => runChunk(rest), "badges");
-      }, "badges-paint");
+        if (rest.length) timers.bgIdle(() => runChunk(rest), "badges", BADGE_JOB);
+      }, "badges-paint", BADGE_JOB);
     };
-    timers.bgIdle(() => runChunk(misses), "badges");
+    timers.bgIdle(() => runChunk(misses), "badges", BADGE_JOB);
   };
   // INSTANT-3. Badge counts from the snapshot paint in the first frame. They are
   // stamped stale, so the idle refresh still reads the graph once.
@@ -4877,7 +4950,7 @@ function buildBoardView(onFail, {
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item) });
+      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
@@ -5069,7 +5142,7 @@ function buildBoardView(onFail, {
       if (!rect || itemsR.attachedUid(uid)) continue;
       const hit = Boolean(canvasSearch?.has(uid));
       const dim = Boolean((canvasSearch && !hit) || (canvasFocus && !canvasFocus.has(uid)));
-      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item) });
+      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     for (const e of b.edges.values()) {
@@ -5279,6 +5352,7 @@ function buildBoardView(onFail, {
   const paintGrid = () => {
     // A background image is sized and placed once (cover, centred); the pattern pitch would tile it.
     if (bgImage) return;
+    if (bgPattern === "dots") { paintDotGrid(grid, vp); return; }
     const g = gridBackground(vp, bgPattern);
     if (!g) return;
     grid.style.backgroundSize = `${g.size}px ${g.size}px`;
@@ -5389,6 +5463,7 @@ function buildBoardView(onFail, {
     const stop = timers.bgRun((deadline) => pump(deadline), {
       partMs: () => (settleYield ? 1e9 : 0),
       urgent: true,
+      direct: true,
       label: "settle-part",
     });
     settleJob = typeof stop === "function" ? stop : null;
@@ -5924,7 +5999,9 @@ function buildBoardView(onFail, {
     if (!target) return;
     if (itemsR.isEditing()) await exitEdit();
     if (disposed) return;
-    if (onOpenBoard) onOpenBoard(target, opts);
+    // R6: a card that points at another board is a shortcut; the crumbs show where that board really lives.
+    const via = target !== uid && board()?.items.get(uid)?.kind === "block" ? { ...(opts || {}), via: "shortcut" } : opts;
+    if (onOpenBoard) onOpenBoard(target, via);
     else host?.openBlock?.(target);
   };
   const openOwnPage = (item) => {
@@ -6323,6 +6400,7 @@ function buildBoardView(onFail, {
     if (pattern !== bgPattern) {
       grid.className = `pxd-grid pxd-grid--${pattern}`;
       if (bgPattern === "grid") for (const v of ["--pxd-grid-major", "--pxd-grid-major-x", "--pxd-grid-major-y"]) grid.style.removeProperty?.(v);
+      if (bgPattern === "dots") grid.style.removeProperty?.("--pxd-grid-fine");
       bgPattern = pattern;
       dirty.viewport = true;
       schedule();
@@ -6654,6 +6732,244 @@ function buildBoardView(onFail, {
     });
     pagePicker = picker;
   };
+  // R6 M1-d: Upload files… One pick, many files, each through the drop's mapping (images, PDFs to their own page)
+  // plus video, audio, text and other files. A placeholder per file shows its state while it uploads; nothing is
+  // written until every file is done, then all cards land in one undo step, in a row, selected. A file that fails
+  // leaves no card and the pick gives one toast.
+  const uploadFiles = async (picked, { at = null, toolbar = false } = {}) => {
+    const all = Array.from(picked || []).filter(Boolean);
+    const files = all.slice(0, UPLOAD_MAX_FILES);
+    const leftOut = all.length - files.length;
+    if (!files.length || disposed) return;
+    if (typeof host?.uploadFile !== "function") { toast("Upload is not available here"); return; }
+    measure();
+    const cw = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
+    const ch = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    const pdfSize = { w: DEFAULT_SIZES.pdf?.w || cw, h: DEFAULT_SIZES.pdf?.h || 420 };
+    const sizeOf = (kind) => (kind === "pdf" ? pdfSize : { w: cw, h: ch });
+    const kinds = files.map(fileKind);
+    const center = screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
+    const start = (toolbar || !at ? rightOfContent([...rects().values()]) : null) || at || center;
+    const ghosts = rowLayout(kinds.map(sizeOf), start).map((slot, i) => {
+      const g = el("div", "pxd-upload-ghost", world);
+      g.style.left = `${slot.x}px`;
+      g.style.top = `${slot.y}px`;
+      g.style.width = `${slot.w}px`;
+      g.style.height = `${slot.h}px`;
+      el("div", "pxd-upload-ghost__name", g).textContent = String(files[i]?.name || "File");
+      const state = el("div", "pxd-upload-ghost__state", g);
+      state.textContent = "Waiting…";
+      return { g, state };
+    });
+    const mark = (i, text, cls) => {
+      const gh = ghosts[i];
+      if (!gh) return;
+      gh.state.textContent = text;
+      if (cls) gh.g.classList.add(cls);
+    };
+    const clear = () => { for (const gh of ghosts) gh.g.remove(); };
+    const results = new Array(files.length).fill(null);
+    const failed = [];
+    const cut = [];
+    const titles = new Set();
+    const bitmapFn = resolveCreateBitmap();
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const kind = kinds[i];
+      const name = String(file?.name || "file");
+      mark(i, kind === "text" ? "Reading…" : "Uploading…", "pxd-upload-ghost--busy");
+      try {
+        if (kind === "text") {
+          const read = await readUploadText(file);
+          if (read.cut) cut.push(name);
+          results[i] = { string: uploadString("text", { text: read.text, name }), ...sizeOf(kind) };
+        } else if (kind === "pdf") {
+          let sha = "";
+          try { sha = await sha256Hex(new Uint8Array(await file.arrayBuffer())); } catch { sha = ""; }
+          const found = sha ? host?.findPdfPage?.({ sha }) : null;
+          let known = "";
+          try { known = found?.uid && !found.pdfUid ? host?.pdfPageUrl?.(found.uid) || "" : ""; } catch { known = ""; }
+          if (found?.title && found.pdfUid) results[i] = { pdf: true, title: found.title, ...pdfSize };
+          else if (found?.title && known) results[i] = { pdf: true, title: found.title, pageUid: found.uid, url: known, ...pdfSize };
+          else {
+            const url = String(await host.uploadFile(file) || "");
+            if (!url) throw new Error("upload-failed");
+            if (found?.title) results[i] = { pdf: true, title: found.title, pageUid: found.uid, url, ...pdfSize };
+            else {
+              const title = uniquePageTitle(pdfPageBaseTitle({ fileName: name }), (t) => titles.has(t) || host?.pageExists?.(t) === true);
+              titles.add(title);
+              results[i] = { pdf: true, title, newPage: true, pageUid: host?.generateUid?.() || undefined, url, ...pdfSize };
+            }
+          }
+        } else {
+          const dimPromise = kind === "image" ? readBitmapSize(file, bitmapFn) : null;
+          const url = String(await host.uploadFile(file) || "");
+          if (!url) throw new Error("upload-failed");
+          const dim = dimPromise ? await dimPromise.catch(() => null) : null;
+          const fit = dim ? imageCardSize(dim.w, dim.h, cw) : null;
+          results[i] = { string: uploadString(kind, { url, name }), ...(fit || sizeOf(kind)) };
+        }
+        mark(i, "Done", "pxd-upload-ghost--done");
+      } catch (err) {
+        if (err?.message === "upload-unavailable") { clear(); if (!disposed) toast("Upload is not available here"); return; }
+        failed.push(name);
+        mark(i, "Failed", "pxd-upload-ghost--failed");
+      }
+      if (disposed) { clear(); return; }
+    }
+    const ok = results.filter(Boolean);
+    const spots = rowLayout(ok.map((r) => ({ w: r.w, h: r.h })), start);
+    const rows = ok.map((r, i) => ({ ...r, x: spots[i].x, y: spots[i].y }));
+    clear();
+    // One toast for the pick (a toast replaces the one before): failures, then text cut short, then files left out.
+    const notes = [];
+    if (failed.length) {
+      notes.push(ok.length ? `Couldn't upload ${failed.length === 1 ? failed[0] : `${failed.length} files`}` : (files.length === 1 ? `Couldn't upload ${failed[0]}` : "Couldn't upload the files"));
+    }
+    const limit = UPLOAD_TEXT_MAX.toLocaleString("en-US");
+    if (cut.length) notes.push(`Only the first ${limit} characters of ${cut.length === 1 ? cut[0] : `${cut.length} text files`} were added`);
+    if (leftOut > 0) notes.push(`${leftOut} ${leftOut === 1 ? "file was" : "files were"} left out (${UPLOAD_MAX_FILES} at a time)`);
+    if (notes.length) toast(notes.join(". "));
+    if (!rows.length) return;
+    const made = await Promise.resolve(session.addUploadCards?.(rows)).catch(() => null);
+    if (disposed || !Array.isArray(made) || !made.length) return;
+    ctl.select(made);
+    if (toolbar) fitTo(boundsOf(rows), { maxZoom: Math.max(vp.zoom, 0.25) });
+  };
+  let dropUploadInput = null;
+  const UPLOAD_FOCUS_GRACE_MS = 1000;
+  const pickUploadFiles = (opts) => {
+    if (disposed) return;
+    const input = doc.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.setAttribute("multiple", "");
+    input.accept = UPLOAD_ACCEPT;
+    input.setAttribute("accept", UPLOAD_ACCEPT);
+    input.className = "pxd-upload-input";
+    input.style.display = "none";
+    // R3-11: the input goes on change or cancel, when the view is disposed, when a new pick starts, and, for a browser
+    // with no `cancel` event (Safari before 16.4), a moment after the window gets focus back from the closed dialog
+    // (a change that comes in that moment still runs).
+    let cancelLate = null;
+    const onFocus = () => {
+      cancelLate?.();
+      cancelLate = timers.later(() => { cancelLate = null; done(); }, UPLOAD_FOCUS_GRACE_MS, "upload-input");
+    };
+    const done = () => {
+      cancelLate?.();
+      cancelLate = null;
+      win?.removeEventListener?.("focus", onFocus);
+      input.remove();
+      if (dropUploadInput === done) dropUploadInput = null;
+    };
+    dropUploadInput?.();
+    dropUploadInput = done;
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files || []);
+      done();
+      if (files.length) void uploadFiles(files, opts);
+    }, { once: true });
+    input.addEventListener("cancel", done, { once: true });
+    win?.addEventListener?.("focus", onFocus);
+    doc.body.append(input);
+    try { input.click(); } catch { done(); }
+  };
+  // R6 M1-e: Calendar… (a range of daily-page cards in a grid or a Monday-first month calendar) and Journal ▸ Pick a
+  // day… (one daily page). The dialog writes nothing; Insert is one undo step at the point that asked for it, or the
+  // view centre from a toolbar. "Only days with notes" is one query, run on Insert.
+  let calendarDialog = null;
+  const closeCalendarDialog = () => {
+    calendarDialog?.close();
+    calendarDialog = null;
+  };
+  const insertCalendar = async (choice, spot) => {
+    // Keep up to date: the journals source replaces one-time cards; its tray places days as they come.
+    if (choice.follow) { void startFollow("journals", choice.follow); return; }
+    let days = choice.days || [];
+    if (choice.onlyNotes && typeof host?.daysWithNotes === "function") {
+      let have = [];
+      try { have = (await host.daysWithNotes(days.map((d) => dailyPageTitle(d)))) || []; } catch { have = []; }
+      if (disposed) return;
+      const set = new Set(have);
+      days = days.filter((d) => set.has(dailyPageTitle(d)));
+      if (!days.length) { toast("No days with notes in that range"); return; }
+    }
+    let slow = timers.later(() => { slow = null; if (!disposed) toast(`Adding ${days.length} journal ${days.length === 1 ? "page" : "pages"}…`); }, 400);
+    let res = null;
+    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot }); } catch { res = null; }
+    if (slow) slow();
+    if (disposed) return;
+    const made = res?.made || [];
+    const existing = res?.existing || [];
+    if (!made.length && !existing.length) { toast("Couldn't add the journal pages"); return; }
+    const shown = made.length ? made : existing;
+    ctl.select(shown);
+    fitSelection(shown);
+    if (!made.length) toast("Already on this board");
+  };
+  const openCalendar = ({ at = null, day = false } = {}) => {
+    if (disposed) return;
+    closeCalendarDialog();
+    measure();
+    const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
+    calendarDialog = openCalendarDialog(doc, {
+      mode: day ? "day" : "range",
+      canFollow: !day && typeof session.followSource === "function",
+      onCancel: closeCalendarDialog,
+      onInsert: (choice) => {
+        closeCalendarDialog();
+        if (day) addDaily(choice.days.slice(0, 1), spot);
+        else void insertCalendar(choice, spot);
+      },
+    });
+    root.append(calendarDialog.el);
+    calendarDialog.focus?.();
+  };
+  // R6 M1-c: a whiteboard shortcut is a card holding {{[[embed]]: ((board))}}. The picker opens at the point that
+  // asked for it; the board being placed on is listed but refused (a shortcut to itself shows nothing new).
+  const addShortcut = (at = null) => {
+    if (disposed) return;
+    measure();
+    const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
+    const client = worldToScreen(vp, spot);
+    let boards = null;
+    pagePicker?.close();
+    pagePicker = openPagePicker({
+      doc,
+      heading: "Whiteboard shortcut",
+      placeholder: "Search boards…",
+      hint: "Pick a board to show here",
+      none: "No matching boards",
+      initial: true,
+      at: { x: client.x + rootRect.left, y: client.y + rootRect.top },
+      search: (text) => {
+        if (!boards) {
+          try { boards = host?.listBoards?.() || []; } catch { boards = []; }
+        }
+        const words = String(text || "").trim().toLowerCase();
+        const rows = [];
+        for (const b of boards) {
+          if (rows.length >= 40) break;
+          const title = b.title || "Untitled board";
+          if (words && !`${title}\n${b.pageTitle || ""}`.toLowerCase().includes(words)) continue;
+          rows.push({ title, value: b.uid, meta: b.uid === session.uid ? "This board" : (b.pageTitle || "Board") });
+        }
+        return rows;
+      },
+      onPick: async (target) => {
+        if (!target || disposed) return false;
+        if (target === session.uid) {
+          chrome.toast.show({ message: "A board cannot hold a shortcut to itself" });
+          return false;
+        }
+        const d = DEFAULT_BOARD_CARD;
+        const uid = await session.createCard?.({ x: spot.x - d.w / 2, y: spot.y - d.h / 2, string: shortcutString(target), w: d.w, h: d.h });
+        if (uid && !disposed) ctl.select([uid]);
+        return Boolean(uid);
+      },
+    });
+  };
   // ------------------------------------------------------------ clipboard actions
   const pastePoint = () => {
     measure(); // the Roam page may have scrolled since the last measure
@@ -6903,8 +7219,8 @@ function buildBoardView(onFail, {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
-      case "canvas": return { canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs };
-      case "board-menu": return { picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
+      case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -6940,7 +7256,7 @@ function buildBoardView(onFail, {
         const rowUid = extra?.rowUid && extra.rowUid !== item?.uid ? extra.rowUid : null;
         const highlightCount = item?.type === "card" ? collectCardHighlights(item, { rowUid }).length : 0;
         const tearRow = rowUid && item?.type === "card" ? { rowUid, rowDefaultMode: item.kind === "note" ? "move" : "ref" } : {};
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -7005,6 +7321,32 @@ function buildBoardView(onFail, {
     const at = { x: world.x - d.w / 2, y: world.y - d.h / 2 };
     const uid = await (type === "text" ? actions.createText(at) : type === "task" ? actions.createTask(at) : actions.createCard(at));
     if (uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
+  };
+  // R6 M1-a: Add ▸ Shape. Unit S1's session.createShapeAt when it is there; otherwise a shaped text at the point.
+  // S1 sizes the shape by its kind, the same as the dock's Shape tool.
+  const createShapeFromMenu = async (shape, world) => {
+    let uid = null;
+    if (typeof session.createShapeAt === "function") {
+      uid = await Promise.resolve(session.createShapeAt({ shape, point: { x: world.x, y: world.y } })).catch(() => null);
+    } else {
+      const d = SHAPE_MENU_SIZE;
+      uid = await Promise.resolve(session.createText?.({ x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h, shape })).catch(() => null);
+    }
+    if (typeof uid === "string" && uid && !disposed) { ctl.select([uid]); void enterEdit(uid); }
+  };
+  // A new sub-whiteboard stays on this board, selected, with its name in edit (Heptabase does the same).
+  // The shell mounts a frame or two after the create resolves; at map zoom it stays selected only.
+  const renameNewBoard = (uid) => {
+    if (!uid || disposed) return;
+    ctl.select([uid]);
+    if (tier !== "detail") return;
+    const run = (left) => {
+      if (disposed || selection.items.length !== 1 || selection.items[0] !== uid) return;
+      itemsR.ensureShell?.(uid);
+      if (itemsR.renameBoard?.(uid)) return;
+      if (left > 0) timers.frame(() => run(left - 1));
+    };
+    run(30);
   };
   let openHalo = () => {};
   let closeHalo = () => {};
@@ -7342,6 +7684,12 @@ function buildBoardView(onFail, {
       case "make-task": if (item && item.type === "card" && item.kind === "note" && !isTaskString(item.string)) void makeTask(item.uid, item.string); break;
       case "new-text": void createAt("text", world); break;
       case "new-sticky": void createAt("sticky", world); break;
+      case "new-shape": if (arg) void createShapeFromMenu(arg, world); break;
+      case "new-mind-map":
+        Promise.resolve(session.createMindMapAt?.({ point: { x: world.x, y: world.y } }))
+          .then((uid) => { if (typeof uid === "string" && uid && !disposed) { freshItems.add(uid); ctl.select([uid]); void enterEdit(uid); } })
+          .catch(() => {});
+        break;
       case "new-section": {
         const d = DEFAULT_SIZES.section;
         Promise.resolve(session.createSection?.({ rect: { x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h } })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
@@ -7392,7 +7740,7 @@ function buildBoardView(onFail, {
       }
       case "new-board": {
         const d = DEFAULT_BOARD_CARD;
-        Promise.resolve(session.createBoard?.({ rect: { x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h } })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
+        Promise.resolve(session.createBoard?.({ rect: { x: world.x - d.w / 2, y: world.y - d.h / 2, w: d.w, h: d.h } })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); }).catch(() => {});
         break;
       }
       case "new-drawing": {
@@ -7412,6 +7760,12 @@ function buildBoardView(onFail, {
         break;
       }
       case "export-canvas": void view.exportCanvas({ download: true }); break;
+      // R6 F1b D3: the board's own route (its zoomed block). A board on the surface has no URL of its own on screen.
+      case "copy-board-link": {
+        const link = boardLink({ graph, boardUid, origin: win?.location?.href || "" });
+        if (link) copyText(link, "Link copied");
+        break;
+      }
       case "import-canvas": {
         const input = doc.createElement("input");
         input.type = "file";
@@ -7465,8 +7819,14 @@ function buildBoardView(onFail, {
       case "fold-all": void session.collapseAll?.(true); break;
       case "unfold-all": void session.collapseAll?.(false); break;
       case "add-today": addDaily([new Date()], world); break;
+      case "add-yesterday": { const d = new Date(); addDaily([new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)], world); break; }
       case "add-page": addPage(world); break;
+      case "new-shortcut": addShortcut(world); break;
+      case "new-chat": openBoardChat(); break;
+      case "upload-files": pickUploadFiles(mc.kind === "canvas" && menuCtx ? { at: world } : { toolbar: true }); break;
       case "add-week": addDaily(weekDates(), world); break;
+      case "pick-day": openCalendar({ at: mc.kind === "canvas" && menuCtx ? world : null, day: true }); break;
+      case "add-calendar": openCalendar({ at: mc.kind === "canvas" && menuCtx ? world : null }); break;
       case "background": chrome.popover.open(); break;
       case "bar-table": setTable(!tableMode); break;
       case "bar-kanban": setKanban(!kanbanMode); break;
@@ -7779,6 +8139,13 @@ function buildBoardView(onFail, {
       case "pin": void session.setPinned?.(uids, true); break;
       case "unpin": void session.setPinned?.(uids, false); break;
       case "mind-map": if (item) expandOutline(item.uid); break;
+      case "mind-show": if (item) void session.toggleMindMap?.(item.uid); break;
+      case "mind-rotate": if (item?.mind) void session.setMind?.(item.uid, { dir: item.mind.dir === "down" ? "right" : "down" }); break;
+      case "mind-copy-branch": {
+        const text = item?.mind ? session.mindBranchText?.(mc.rowUid || mindSel?.node || item.uid) : "";
+        if (text) copyText(text, "Branch copied as outline");
+        break;
+      }
       case "spread-children": if (item) spreadChildren(item.uid); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
       case "connect-from-row":
@@ -7995,6 +8362,12 @@ function buildBoardView(onFail, {
       case "same-size": if (uids.length) void session.sameSize?.(uids, uids[uids.length - 1], arg); break;
       case "wrap-section": if (uids.length) void session.wrapInSection?.(uids); break;
       case "wrap-board": wrapBoardSel(uids); break;
+      case "section-to-board": {
+        // R6: a sub-board named after the section takes its place and its cards move in (session.sectionToBoard).
+        if (!item || item.type !== "section") break;
+        Promise.resolve(session.sectionToBoard?.(item.uid, { title: item.title || plainText(item.string || "", 120) })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
+        break;
+      }
       default: break;
     }
   };
@@ -8004,7 +8377,32 @@ function buildBoardView(onFail, {
   let openInfo = () => {};
   // Transient "next item" style from the dock options: per creation tool, in memory only, gone with the view.
   const pendingStyle = {};
+  // S1-a: the Shape tool's last pick is kept per device, so the next shape drawn is the kind picked last time.
+  // Read once: placeKind runs on every pointer move while the tool is armed, and storage is a synchronous read.
+  let shapePick = (() => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } })();
+  const lastShape = () => shapePick;
+  const rememberShape = (shape) => { if (!isShape(shape)) return; shapePick = shape; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
+  if (lastShape()) pendingStyle.shape = { shape: lastShape() };
   const pendingFor = (tool) => (ctl.getTool?.() === tool ? pendingStyle[tool] || null : null);
+  // S1-a: what the armed create tool will place, and its size in board units (the ghost and the click use both).
+  const placeKind = (tool) => (tool === "shape" ? (pendingFor("shape")?.shape || lastShape() || "rectangle") : tool);
+  const PLACE_SIZES = { card: DEFAULT_SIZES.card, task: DEFAULT_SIZES.card, text: DEFAULT_SIZES.text, sticky: STICKY_SIZE, section: DEFAULT_SIZES.section, board: DEFAULT_BOARD_CARD, table: TABLE_SIZE };
+  const placeSize = (tool) => (tool === "shape" ? shapeDefaultSize(placeKind(tool)) : tool === "mindmap" ? session.mindMapPlaceSize?.() || null : PLACE_SIZES[tool] || null);
+  const placeColor = (tool) => pendingFor(tool)?.color || (tool === "sticky" ? STICKY_COLOR : "");
+  let ghostOn = false;
+  const showPlacementGhost = (tool, world) => {
+    const size = tool && world ? placeSize(tool) : null;
+    if (!size) { if (ghostOn) { edgesR?.setPlacementGhost?.(null); ghostOn = false; } return; }
+    edgesR?.setPlacementGhost?.(placeKind(tool), size, world, placeColor(tool));
+    ghostOn = true;
+  };
+  // The ghost under the last pointer position: on a pointer move, when a key arms a tool, and when the camera moves
+  // under a resting pointer.
+  const ghostAtPointer = () => {
+    const tool = ctl.getTool?.();
+    if (!CREATE_TOOLS.has(tool) || !pointerInside || !lastPointer || lastPointerTarget?.closest?.(".pxd-chrome")) { showPlacementGhost(null); return; }
+    showPlacementGhost(tool, screenToWorld(vp, { x: lastPointer.x - (rootRect.left || 0), y: lastPointer.y - (rootRect.top || 0) }));
+  };
   const setPending = (key, value) => {
     const tool = ctl.getTool?.();
     if (!["card", "sticky", "section", "shape"].includes(tool)) return;
@@ -8012,6 +8410,7 @@ function buildBoardView(onFail, {
     if (value === null || value === undefined) delete next[key];
     else next[key] = value;
     pendingStyle[tool] = next;
+    if (tool === "shape" && key === "shape") rememberShape(value);
     chrome.toolbar.setPending?.(pendingStyle);
   };
   let tooltipCheck = () => {};
@@ -8296,7 +8695,9 @@ function buildBoardView(onFail, {
       openOwnPage: () => openOwnPage(singleItem()),
       renameBoard: () => { const it = singleItem(); if (it) itemsR.renameBoard(it.uid); },
       crumb: (index) => { void goCrumb(index); },
-      hostPage: (page) => { onHostPage?.(page); },
+      hostPage: (page, how) => { onHostPage?.(page, how); },
+      back: () => { onBack?.(); },
+      backInfo: typeof backInfo === "function" ? () => backInfo() : null,
       previewBoard: typeof previewBoard === "function" ? (uid) => previewBoard(uid) : undefined,
       renameCurrent: (title) => renameCurrentBoard(title),
       ...(typeof onSwitchBoard === "function" ? {
@@ -8341,8 +8742,11 @@ function buildBoardView(onFail, {
         else setPending("look", look);
       },
       setShape: (shape) => {
-        if (selection.items.length) void session.setItemStyle?.(selection.items.slice(), { shape });
-        else setPending("shape", shape);
+        if (selection.items.length) {
+          void session.setItemStyle?.(selection.items.slice(), { shape });
+          rememberShape(shape);
+          pendingStyle.shape = { ...(pendingStyle.shape || {}), shape };
+        } else setPending("shape", shape);
       },
       edit: () => { const it = singleItem(); if (it) void enterEdit(it.uid); },
       openSidebar: () => openItemInSidebar(singleItem()),
@@ -8532,6 +8936,7 @@ function buildBoardView(onFail, {
       },
     },
   });
+  if (pendingStyle.shape) chrome.toolbar.setPending?.(pendingStyle);
   // PL-3: one hover tooltip for every chrome control, read live from the `tooltips` / `tooltip-delay` settings.
   const tooltip = createTooltip({ doc, root, timers, setting: readSetting });
   tooltipCheck = () => tooltip.check();
@@ -9976,7 +10381,7 @@ function buildBoardView(onFail, {
         if (onOpenDiagram) onOpenDiagram(uid);
         else host?.openBlock?.(uid);
       },
-      addBoardCard: (uid) => addStringsBeside([`((${uid}))`]),
+      addBoardCard: (uid) => addStringsBeside([shortcutString(uid)]),
       getOutline: () => boardContents(board()),
       outlineClick: (uid) => { fitSelection([uid]); ctl.select([uid]); },
       contentsClick: ({ kind, uid }) => {
@@ -10259,6 +10664,11 @@ function buildBoardView(onFail, {
   const menu = createMenu({
     doc,
     root,
+    motion: () => setting("motion", "full"),
+    timers: { setTimeout: (fn, ms) => timers.later(fn, ms, "menu-hover"), clearTimeout: (cancel) => { if (typeof cancel === "function") cancel(); } },
+    galleries: typeof shapeGallery === "function" ? {
+      shape: ({ pick }) => shapeGallery({ onPick: (shape) => pick(`new-shape:${shape}`), current: pendingStyle.shape?.shape || null }),
+    } : null,
     on: {
       pick: (id) => onMenuPick(id),
       closed: () => {
@@ -10521,7 +10931,7 @@ function buildBoardView(onFail, {
       catch (err) { done = true; console.error("[plexus-diagram] search hay", err); }
       if (done) hayStop = null;
       return done;
-    }, { partMs: 1e6, label: "search-hay" });
+    }, { partMs: 1e6, label: "search-hay", direct: () => !disposed && Boolean(chrome?.search?.isOpen?.()) });
   };
   const cancelSearchScan = () => {
     if (!searchScan) return;
@@ -10621,6 +11031,13 @@ function buildBoardView(onFail, {
   let enteringEdit = 0;
   let makingChildFor = null;
   const enterEdit = async (uid, opts) => {
+    // S1-b: a mind map has no card editor; editing it edits its root node.
+    if (board()?.items.get(uid)?.mind) {
+      ctl.select([uid]);
+      setMindSel(uid, uid);
+      await runMindAction({ action: "edit" }, uid, uid);
+      return true;
+    }
     // The bar goes on the press, not after Roam's hydrate wait.
     cancelHoverGrace();
     hoverUid = null;
@@ -11068,6 +11485,7 @@ function buildBoardView(onFail, {
       root.setAttribute("data-tool", tool);
       if (tooltip.isVisible()) tooltip.hide();
       chrome.toolbar.setTool(tool, locked);
+      ghostAtPointer();
     },
     onHover: (uid) => {
       itemsR.setHover(uid);
@@ -11160,7 +11578,9 @@ function buildBoardView(onFail, {
         }, RESUME_MS, "gesture-end");
       }
     },
-    showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind),
+    showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind, kind === "shape" ? placeKind("shape") : ""),
+    showPlacementGhost: (tool, world) => showPlacementGhost(tool, world),
+    placeSize: (tool) => placeSize(tool),
     showLasso: (points) => edgesR.setLasso(points),
     showRegionPen: (points) => edgesR.setRegionPen?.(points),
     showGuides: (guides) => edgesR.setGuides(guides),
@@ -11317,11 +11737,14 @@ function buildBoardView(onFail, {
       if (p.look === "sticky" && sticky?.color) spec.color = sticky.color;
       const shaped = pendingFor("shape");
       if (p.shape && shaped?.shape) spec.shape = shaped.shape;
-      // A sticky persists even when it is left empty; only plain text is swept when it ends blank.
-      return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky") freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
+      // A sticky or a shape persists even when it is left empty (a blank shape is a diagram element, as from Add ▸
+      // Shape); only plain text is swept when it ends blank.
+      return Promise.resolve(session.createText?.(spec)).then((uid) => { if (uid && p.look !== "sticky" && !p.shape) freshItems.add(uid); if (!uid) typeAhead.cancel(); return uid; });
     },
+    // The Mind map tool's click: the root lands centred on the point, like the Add menu's Mind map.
+    createMindMapAt: (p) => { typeAhead.arm(); return Promise.resolve(session.createMindMapAt?.({ point: p.point })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },
     createSection: (p) => session.createSection?.({ rect: p.rect, ...(pendingFor("section")?.color ? { color: pendingFor("section").color } : {}) }),
-    createBoard: (p) => session.createBoard?.({ rect: p.rect }),
+    createBoard: (p) => Promise.resolve(session.createBoard?.({ rect: p.rect })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); return uid; }),
     moveIntoBoard: async (uids, boardUid, dx = 0, dy = 0) => {
       const fly = startFlyInto(uids, boardUid);
       const res = await session.moveIntoBoard?.(uids, boardUid);
@@ -11720,6 +12143,9 @@ function buildBoardView(onFail, {
     const border = t.closest(".pxd-section__edge");
     if (border) return { kind: "section-border", uid: border.closest(".pxd-section")?.dataset?.uid || border.closest(".pxd-section")?.getAttribute?.("data-uid") };
     const item = t.closest(".pxd-item");
+    // Q3: a mind map's frame is not drawn, so the space between its branches is canvas (a drag there pans, as on a
+    // 500-node map that fills the view). Its nodes and count bubbles carry the map.
+    if (item?.classList?.contains("pxd-item--mind") && !t.closest("[data-mind-node], [data-mind-open], .pxd-item__header")) return { kind: "empty" };
     if (item) {
       const hit = { kind: "item", uid: item.dataset?.uid || item.getAttribute?.("data-uid"), part: t.closest(".pxd-item__header") ? "header" : "body" };
       const regionMark = t.closest("[data-pxd-region]");
@@ -12104,6 +12530,7 @@ function buildBoardView(onFail, {
     }
     // A rendered checkbox is not a Roam block control. Flip that TODO and leave the card alone.
     if (nativeClickKind(event.target) === "checkbox") { toggleClickedTodo(event.target); return; }
+    if (mindPress(event)) return;
     measure();
     const ev = normalize(event, "pointerdown");
     const editingUid = itemsR.editingUid();
@@ -12357,7 +12784,7 @@ function buildBoardView(onFail, {
     const open = event.target?.closest?.(".pxd-item__open");
     if (open) {
       const uid = open.getAttribute?.("data-open-board") || open.closest?.(".pxd-item[data-uid]")?.getAttribute?.("data-uid");
-      if (uid) void openBoard(uid);
+      if (uid) void openBoard(uid, open.classList?.contains?.("pxd-shortcut__open") ? { via: "shortcut" } : undefined);
     }
     if (!leavesBoardPointer(event.target) && !inReaderText(event.target)) event.stopPropagation();
   });
@@ -12389,6 +12816,16 @@ function buildBoardView(onFail, {
     if (nativeClickKind(event.target)) return;
     event.stopPropagation();
     event.preventDefault();
+    // S1-b: a double-click on a node edits that node; anywhere else in a map does nothing (the map has no card editor).
+    const mindItem = mindCardOf(event.target);
+    if (mindItem) {
+      const nodeUid = event.target?.closest?.("[data-mind-node]")?.getAttribute?.("data-mind-node");
+      if (nodeUid && !event.target?.closest?.(".pxd-mind__node--editing")) {
+        setMindSel(mindItem.uid, nodeUid);
+        void runMindAction({ action: "edit" }, mindItem.uid, nodeUid);
+      }
+      return;
+    }
     measure();
     ctl.handle(normalize(event, "dblclick"));
   });
@@ -12629,6 +13066,9 @@ function buildBoardView(onFail, {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
+    // S1-a: an armed create tool shows what a click would place, at its real size, under the pointer.
+    if (CREATE_TOOLS.has(ctl.getTool?.()) && !gesturing && !event.buttons) ghostAtPointer();
+    else if (ghostOn) showPlacementGhost(null);
     // v3.50: the child-row connect dot follows the hovered row (no write when the row is the same).
     if (!gesturing) itemsR.rowPortOver?.(event);
     if (tearOff?.dragging()) return;
@@ -12673,7 +13113,7 @@ function buildBoardView(onFail, {
   listen(root, "scroll", pinScroll(root));
   if (mountEl) listen(mountEl, "scroll", () => { if (isFullscreen) pinScroll(mountEl)(); });
   listen(root, "pointerenter", () => { pointerInside = true; pointerBoard = root; });
-  listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
+  listen(root, "pointerleave", () => { if (ghostOn) showPlacementGhost(null); tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
     const anchor = highlightDialogAnchor;
@@ -13175,6 +13615,7 @@ function buildBoardView(onFail, {
   };
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
+    if (keysElsewhere?.() === true) return false;
     const active = doc.activeElement;
     // A Plexus floating surface (finder, board chooser, Parse PDF) has the keys while focus is inside it.
     if (inFloat(active)) return false;
@@ -13189,11 +13630,212 @@ function buildBoardView(onFail, {
   let outsideQuiet = null;
   let swallowEnterUp = false;
   let swallowTabUp = false;
+  // ---------------------------------------------------------------- S1-b mind maps
+  // mindSel: the node picked inside a selected map ({ card, node }). The card stays the board selection, so the board's
+  // own commands (move, copy, delete the map) keep working; the map's keys act on the node.
+  let mindSel = null;
+  const setMindSel = (card, node) => {
+    mindSel = card && node ? { card, node } : null;
+    itemsR.selectMindNode?.(card || "", node || "");
+  };
+  const mindCardOf = (target) => {
+    const cardEl = target?.closest?.(".pxd-item--mind");
+    const uid = cardEl?.getAttribute?.("data-uid") || "";
+    const item = uid ? board()?.items.get(uid) : null;
+    return item?.mind ? item : null;
+  };
+  // After a node is added: select it and open its editor; keys typed meanwhile are kept for its textarea.
+  const editNewMindNode = (card, pending) => {
+    typeAhead.arm();
+    Promise.resolve(pending).then(async (id) => {
+      if (!id || disposed) { typeAhead.cancel(); return; }
+      setMindSel(card, id);
+      const ok = await itemsR.editMindNode?.(card, id);
+      if (ok) typeAhead.flush(doc.activeElement);
+      else typeAhead.cancel();
+    }).catch(() => typeAhead.cancel());
+  };
+  const runMindAction = async (act, card, node) => {
+    const item = board()?.items.get(card);
+    const layout = item?.mindLayout;
+    if (!layout) return;
+    if (act.commit) await itemsR.exitMindEdit?.();
+    switch (act.action) {
+      case "child": editNewMindNode(card, session.addMindChild?.(node)); break;
+      case "sibling": editNewMindNode(card, session.addMindSibling?.(node, { above: Boolean(act.above) })); break;
+      case "parent": { const p = layout.nodes.get(node)?.parentUid; if (p) setMindSel(card, p); break; }
+      case "edit": {
+        typeAhead.arm();
+        if (act.text) typeAhead.take(act.event);
+        const ok = await itemsR.editMindNode?.(card, node);
+        if (ok) typeAhead.flush(doc.activeElement);
+        else typeAhead.cancel();
+        break;
+      }
+      case "end": await itemsR.exitMindEdit?.(); setMindSel(card, node); try { root.focus({ preventScroll: true }); } catch { /* stub */ } break;
+      case "deselect": setMindSel(card, ""); break;
+      case "move": { const next = mindNeighbor(layout, node, act.key); if (next) setMindSel(card, next); break; }
+      case "reorder": void session.reorderMindNode?.(node, act.step); break;
+      case "delete": {
+        const n = layout.nodes.get(node);
+        if (!n) break;
+        const below = n.kids.length + n.hidden;
+        if (below > 0) {
+          let ok = false;
+          try { ok = typeof win?.confirm === "function" && win.confirm(`Delete this node and the ${below} ${below === 1 ? "node" : "nodes"} under it?`) === true; } catch { ok = false; }
+          if (!ok) break;
+        }
+        const parent = layout.nodes.get(n.parentUid);
+        const at = parent ? parent.kids.indexOf(node) : -1;
+        const next = parent ? (parent.kids[at - 1] || parent.kids[at + 1] || parent.uid) : card;
+        await session.deleteMindNode?.(node);
+        setMindSel(card, next);
+        break;
+      }
+      default: break;
+    }
+  };
+  // Window capture, after the board's ownership gates. While a node is edited only Enter, Tab and Escape are taken;
+  // a selected map with no node picked takes Tab (a first child) and Enter or F2 (edit the root).
+  const mindKeys = (event) => {
+    const ed = itemsR.mindEditing?.();
+    let card = "";
+    let node = "";
+    let implicit = false;
+    if (ed) {
+      const holder = itemsR.shellOf?.(ed.card)?.querySelector?.(`[data-mind-node="${ed.node}"]`);
+      if (!holder || !holder.contains?.(event.target)) return false;
+      card = ed.card;
+      node = ed.node;
+    } else {
+      if (selection.items.length !== 1 || isTextEntryTarget(event.target)) return false;
+      const item = board()?.items.get(selection.items[0]);
+      if (!item?.mind) { if (mindSel) mindSel = null; return false; }
+      card = item.uid;
+      if (mindSel?.card === card && item.mindLayout?.nodes.has(mindSel.node)) node = mindSel.node;
+      else { node = card; implicit = true; }
+    }
+    const act = mindKeyAction(event, { editing: Boolean(ed), root: node === card, autocomplete: Boolean(ed) && Boolean(itemsR.autocompleteOpen?.()) });
+    if (!act) return false;
+    if (implicit && !(act.action === "child" || (act.action === "edit" && !act.text))) return false;
+    if (act.action === "edit" && act.text) act.event = event;
+    else {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (event.key === "Tab") swallowTabUp = true;
+    void runMindAction(act, card, node);
+    return true;
+  };
+  // A press inside a map. The count bubble opens its node; a node is picked (and can be dragged onto another node to
+  // become its child, or between two to reorder); the root is picked and the press goes on to move the map.
+  let mindDrag = null;
+  // The holder's rect and scale are read once, when the drag starts; a move maps through them with no layout read.
+  const mindFrameOf = (uid) => {
+    const holder = itemsR.shellOf?.(uid)?.querySelector?.(".pxd-mind");
+    const box = holder?.getBoundingClientRect?.();
+    const width = Number(holder?.offsetWidth) || 0;
+    if (!box || !(box.width > 0) || !(width > 0)) return null;
+    return { holder, left: box.left, top: box.top, scale: box.width / width };
+  };
+  const mindLocal = (item, frame, client) => ({
+    x: (client.x - frame.left) / frame.scale + (item.mindDx || 0),
+    y: (client.y - frame.top) / frame.scale + (item.mindDy || 0),
+  });
+  // Only the one node that carries the drop class is touched, and only when the target or the mode changes.
+  const setMindDrop = (d, drop) => {
+    const key = drop ? `${drop.mode}:${drop.target}` : "";
+    if (key === d.dropKey) return;
+    if (d.dropEl) d.dropEl.classList.remove(`pxd-mind__node--drop-${d.dropMode}`);
+    d.dropKey = key;
+    d.dropEl = null;
+    d.dropMode = "";
+    if (!drop) return;
+    const sel = `[data-mind-node="${drop.target}"]`;
+    const el = d.frame?.holder?.querySelector?.(sel) || itemsR.shellOf?.(d.card)?.querySelector?.(sel);
+    if (!el) return;
+    el.classList.add(`pxd-mind__node--drop-${drop.mode}`);
+    d.dropEl = el;
+    d.dropMode = drop.mode;
+  };
+  const stepMindDrag = (d) => {
+    d.stopFrame = null;
+    const live = board()?.items.get(d.card);
+    if (!d.frame) d.frame = live?.mindLayout ? mindFrameOf(d.card) : null;
+    const p = live?.mindLayout && d.frame ? mindLocal(live, d.frame, d.at) : null;
+    d.drop = p ? mindDropAt(live.mindLayout, d.node, p) : null;
+    setMindDrop(d, d.drop);
+  };
+  const endMindDrag = (commit) => {
+    const d = mindDrag;
+    mindDrag = null;
+    if (!d) return;
+    for (const [type, fn] of d.offs) doc.removeEventListener(type, fn, true);
+    // A drop answers the last pointer position, even when its frame has not run yet.
+    if (d.stopFrame) { d.stopFrame(); if (commit) stepMindDrag(d); }
+    d.el?.classList.remove("pxd-mind__node--dragging");
+    setMindDrop(d, null);
+    if (commit && d.moved && d.drop) void session.moveMindNode?.(d.node, d.drop.parent, d.drop.order);
+  };
+  const mindPress = (event) => {
+    const target = event.target;
+    const ed = itemsR.mindEditing?.();
+    if (ed) {
+      const holder = target?.closest?.(".pxd-mind__node--editing");
+      if (holder && holder.getAttribute("data-mind-node") === ed.node) return true;
+      void itemsR.exitMindEdit?.();
+    }
+    if (event.button != null && event.button !== 0) return false;
+    // Q3: an armed tool owns the press (Connect starts an arrow from the node, Hand pans, a placing tool places).
+    if (ctl.getTool?.() !== "select") return false;
+    const bubble = target?.closest?.("[data-mind-open]");
+    const nodeEl = bubble ? null : target?.closest?.("[data-mind-node]");
+    if (!bubble && !nodeEl) return false;
+    const item = mindCardOf(bubble || nodeEl);
+    if (!item) return false;
+    if (bubble) {
+      event.stopPropagation();
+      event.preventDefault();
+      void session.setNodeOpen?.(bubble.getAttribute("data-mind-open"), true, item.uid);
+      return true;
+    }
+    const node = nodeEl.getAttribute("data-mind-node");
+    if (!selection.items.includes(item.uid) || selection.items.length !== 1) ctl.select([item.uid]);
+    setMindSel(item.uid, node);
+    if (node === item.uid) return false;
+    event.stopPropagation();
+    event.preventDefault();
+    try { root.focus({ preventScroll: true }); } catch { /* stub */ }
+    const start = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 };
+    const d = { card: item.uid, node, el: nodeEl, start, at: start, moved: false, drop: null, offs: [], frame: null, stopFrame: null, dropEl: null, dropKey: "", dropMode: "" };
+    const onMove = (ev) => {
+      const at = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
+      if (!d.moved && Math.hypot(at.x - start.x, at.y - start.y) < 4) return;
+      if (!d.moved) { d.moved = true; nodeEl.classList.add("pxd-mind__node--dragging"); }
+      d.at = at;
+      if (!d.stopFrame) d.stopFrame = timers.frame(() => { if (mindDrag === d) stepMindDrag(d); });
+    };
+    const onUp = () => endMindDrag(true);
+    const onCancel = () => endMindDrag(false);
+    d.offs = [["pointermove", onMove], ["pointerup", onUp], ["pointercancel", onCancel]];
+    endMindDrag(false);
+    mindDrag = d;
+    for (const [type, fn] of d.offs) doc.addEventListener(type, fn, true);
+    return true;
+  };
+
   const onKeyDown = (event) => {
     if (isAtlasOpen?.() === true) return;
     // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
     // Backspace edits it. No board shortcut, no editor action (new line, child, delete card), no edit exit.
     if (isComposingKey(event)) return;
+    // Q3: Escape during a mind node drag puts the node back: no move is written.
+    if (event.key === "Escape" && mindDrag) {
+      event.preventDefault();
+      event.stopPropagation();
+      endMindDrag(false);
+      return;
+    }
     // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
     // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
     // runs, so the board behind it does not change.
@@ -13368,6 +14010,7 @@ function buildBoardView(onFail, {
       }
       return;
     }
+    if (mindKeys(event)) return;
     const cardHost = doc.activeElement?.closest?.(".pxd-item, .pxd-section");
     const chord = { key: event.key, code: event.code, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, ctrl: event.ctrlKey };
     if (cardHost && root.contains(cardHost) && findShortcut(chord, "view")?.action === "cardMenu") {
@@ -13420,6 +14063,10 @@ function buildBoardView(onFail, {
       return;
     }
     const isUndoKey = (event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "z";
+    // Q3: Cmd+Z in a board name field still holding its first name goes to the board's undo, not the empty field.
+    if (isUndoKey && !event.shiftKey && itemsR.dropUntouchedRename?.(event.target)) {
+      try { root.focus?.({ preventScroll: true }); } catch { /* stub */ }
+    }
     const visibleInputFocused = isVisibleTextEntry(event.target) || isVisibleTextEntry(doc.activeElement);
     const inputFocused = isUndoKey
       ? visibleInputFocused
@@ -13976,7 +14623,9 @@ function buildBoardView(onFail, {
     if (motionMq?.addEventListener) listen(motionMq, "change", () => { if (!disposed) applyMotion(); });
   } catch { /* no matchMedia */ }
   try { themeFollow?.start?.(); } catch { /* theme */ }
-  routeOff = watchRouteExit({ boardUid: routeUid, onExit: () => { if (isFullscreen) requestFullscreen(false); }, win });
+  // R6 F1b S2: a board on the surface (or flipped onto it) is full screen over a route that is not its own: the
+  // feature closes it when Roam routes; the route check would take it out of full screen on its own history entries.
+  routeOff = watchRouteExit({ boardUid: routeUid, onExit: () => { if (isFullscreen && holdFullscreen?.() !== true) requestFullscreen(false); }, win });
 
   // ------------------------------------------------------------ render frame
   let firstPainted = false;
@@ -14146,6 +14795,7 @@ function buildBoardView(onFail, {
       const willFlipToOverview = nextTier !== tier && !deferReveal() && nextTier === "overview";
       world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
       paintedVp = { x: vp.x, y: vp.y, zoom: vp.zoom };
+      if (ghostOn) ghostAtPointer();
       // Big boards keep far shells and edges out of the DOM: put back what this camera brings near.
       if (!zoomStep && size.width && !deferReveal()) {
         // This frame already sliced the edge render. reveal() would build another batch of the same edges.
@@ -15233,6 +15883,8 @@ function buildBoardView(onFail, {
       underlay.dispose();
       guardSelection(false);
       closePdfPagesDialog();
+      closeCalendarDialog();
+      dropUploadInput?.();
       if (getFigureImages() === figureImages) setFigureImages(null);
       const step = (fn) => {
         try { fn(); } catch (error) { console.warn("[plexus-diagram] dispose step failed", error); }
@@ -15256,6 +15908,7 @@ function buildBoardView(onFail, {
       step(() => { followCtl?.dispose(); followCtl = null; });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());
+      step(() => endMindDrag(false));
       step(() => { regionMark?.destroy?.(); regionMark = null; });
       step(() => visitStore.set(boardUid, Date.now()));
       step(() => closeViewDialog());

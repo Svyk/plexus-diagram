@@ -46,7 +46,7 @@ test("setItemStyle writes and clears a text shape and does not store one on a ca
   assert.equal(plexus(fake, "t").shape, "diamond");
   assert.equal(plexus(fake, "a").shape, undefined);
   assert.equal(plexus(fake, "a").color, "teal");
-  await session.setItemStyle(["t"], { shape: "hexagon" });
+  await session.setItemStyle(["t"], { shape: "spiral" });
   assert.equal(plexus(fake, "t").shape, undefined);
   await session.setItemStyle(["t"], { shape: "cylinder" });
   assert.equal(plexus(fake, "t").shape, "cylinder");

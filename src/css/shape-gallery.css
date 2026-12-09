@@ -1,0 +1,192 @@
+/* S1-a shape gallery (src/view/shape-gallery.js): outline icons drawn from the board's own shape paths, five to a row.
+   Quiet by default; the hover and the pick use the host's text and accent tokens, so light and dark follow Roam. */
+.pxd-root .pxd-shapes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__grid {
+  display: grid;
+  grid-template-columns: repeat(5, 30px);
+  gap: 2px;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__cell,
+.pxd-root.pxd-root--docked .pxd-dock__options .pxd-shapes .pxd-shapes__cell.pxd-dock__opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--pxd-text) 78%, transparent);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__cell:hover {
+  background: color-mix(in srgb, var(--pxd-text) 8%, transparent);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__cell:active {
+  background: color-mix(in srgb, var(--pxd-text) 14%, transparent);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__cell.pxd-shapes__cell--on,
+.pxd-root.pxd-root--docked .pxd-dock__options .pxd-shapes .pxd-shapes__cell.pxd-dock__opt.pxd-dock__chosen {
+  border-color: transparent;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  box-shadow: none;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__cell:focus-visible,
+.pxd-root .pxd-shapes .pxd-shapes__more:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 0;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__icon {
+  display: block;
+  width: 24px;
+  height: 18px;
+  overflow: visible;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__icon path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__cell--on .pxd-shapes__icon path {
+  fill: color-mix(in srgb, var(--pxd-accent) 16%, transparent);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  border: 1px solid color-mix(in srgb, var(--pxd-text) 12%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pxd-muted);
+  cursor: pointer;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__more:hover {
+  background: color-mix(in srgb, var(--pxd-text) 7%, transparent);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__chevron {
+  width: 12px;
+  height: 12px;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__chevron path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__more--open .pxd-shapes__chevron {
+  transform: rotate(180deg);
+}
+
+.pxd-root .pxd-shapes .pxd-shapes__extra {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* The tool bar's flyout holds the gallery as it is (round 5 laid shape names out two to a row). */
+.pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-dock__options.pxd-dock__options--flyout .pxd-dock__shapes {
+  display: block;
+}
+
+/* A bottom or top dock has one row of options: the gallery runs along it. */
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes {
+  flex-direction: row;
+  align-items: center;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes .pxd-shapes__grid {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes .pxd-shapes__extra {
+  flex-direction: row;
+  align-items: center;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes .pxd-shapes__more-text {
+  display: none;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes .pxd-shapes__more {
+  width: 18px;
+  height: 26px;
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes .pxd-shapes__chevron {
+  transform: rotate(-90deg);
+}
+
+.pxd-root.pxd-root--docked .pxd-dock__options:not(.pxd-dock__options--flyout) .pxd-shapes .pxd-shapes__more--open .pxd-shapes__chevron {
+  transform: rotate(90deg);
+}
+
+.pxd-root .pxd-props .pxd-shapes {
+  margin: 2px 0 6px;
+}
+
+.pxd-marquee.pxd-marquee--shape {
+  fill: var(--pxd-accent-soft);
+  stroke: var(--pxd-accent);
+  stroke-width: 1.5px;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+
+/* S1-a: the placement ghost under the pointer while a create tool is armed. Its own class: .pxd-ghost belongs to
+   the Alt-drag previews (edges.js) and the drag ghosts, which keep their 3.55.0 look. */
+.pxd-root path.pxd-place-ghost {
+  fill: color-mix(in srgb, var(--pxd-accent) 8%, transparent);
+  stroke: var(--pxd-accent);
+  stroke-width: 1.5px;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-shapes .pxd-shapes__chevron {
+    transition: none;
+  }
+}
+
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-shapes .pxd-shapes__chevron {
+  transition: none;
+}

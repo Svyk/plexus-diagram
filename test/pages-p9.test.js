@@ -422,7 +422,7 @@ test("PG-3: a click on a page card row enters edit with that row; modifiers and 
 test("PG-4: the canvas and board menus list Add page…", () => {
   for (const kind of ["canvas", "board-menu"]) {
     const item = buildMenu(kind, {}).find((i) => i.id === "add-page");
-    assert.equal(item?.label, "Add page…", kind);
+    assert.equal(item?.label, kind === "canvas" ? "Page…" : "Add page…", kind);
   }
 });
 

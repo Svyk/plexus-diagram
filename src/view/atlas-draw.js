@@ -23,6 +23,8 @@ export const COLOR_FALLBACK = Object.freeze({
 });
 
 const GROUP_FILL = "rgba(127, 140, 152, 0.07)";
+// R6 N1-b: the key a tile's `+ N more` chip goes by in hover and press state (it has no board uid).
+export const MORE_CHIP = "\u0000more";
 const THUMB_FILL = "rgba(127, 140, 152, 0.08)";
 
 // ---------------------------------------------------------------- text
@@ -152,15 +154,26 @@ function drawHeader(ctx, n, s, r, role, out) {
   const fit = fitLabel(ctx, text, r.w - 2 * pad);
   if (!fit.text) return omit();
   const cramped = head < font + 2;
-  const cy = cramped ? r.y + font / 2 + 2 : r.y + head / 2 + 1;
-  const plate = { x: r.x + pad - 3, y: cy - font / 2 - 2, w: fit.width + 6, h: font + 4 };
-  if (plate.y + plate.h > r.y + r.h) return omit();
+  let cy = cramped ? r.y + font / 2 + 2 : r.y + head / 2 + 1;
+  let plate = { x: r.x + pad - 3, y: cy - font / 2 - 2, w: fit.width + 6, h: font + 4 };
+  const free = (p) => !out.labels.some((t) => overlaps(p, t)) && !out.tileRects.some((t) => overlaps(p, t));
+  // The header band holds the name: tiles start below it. A name taller than its band can reach into the tiles; then
+  // (R6 L1) a region's name sits just above the region, in the gap regions keep between them, when that strip is free,
+  // so far out the top-level names (Recent, Daily notes, Pages) stay readable instead of dropping one by one.
+  let above = false;
+  if (cramped && !free(plate)) {
+    if (role !== "region" && role !== "recent") return omit();
+    const up = { ...plate, y: r.y - plate.h - 1 };
+    if (!free(up)) return omit();
+    plate = up;
+    cy = up.y + up.h / 2;
+    above = true;
+  }
+  if (plate.y + plate.h > r.y + r.h && !above) return omit();
   for (const taken of out.labels) if (overlaps(plate, taken)) return omit();
-  // The header band holds the name: tiles start below it. A name taller than its band can reach into the tiles.
-  if (cramped) for (const t of out.tileRects) if (overlaps(plate, t)) return omit();
   out.labels.push(plate);
   if (fit.clipped || full !== text) out.clipped.set(n.id, full);
-  if (cramped && role !== "region" && role !== "recent") {
+  if (cramped && !above && role !== "region" && role !== "recent") {
     // Far out the band is thinner than the name: a plate keeps it readable over the container's own fill.
     ctx.fillStyle = s.colors.chrome;
     ctx.fillRect(plate.x, plate.y, plate.w, plate.h);
@@ -215,7 +228,8 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   const sw = r.w;
   if (sw < 2) return;
   const zoom = sw / TILE_W;
-  const focused = !ghost && (s.focusId === n.id || s.markId === n.id);
+  const focused = !ghost && s.focusId === n.id;
+  const marked = !ghost && !focused && s.markId === n.id;
   const highlighted = !ghost && Boolean(s.highlightUid && s.highlightUid === n.uid);
   const dimmed = !ghost && s.matches && !s.matches.has(n.uid);
   const dragged = !ghost && s.drag?.nodeId === n.id;
@@ -229,6 +243,7 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
     if (highlighted) ring(ctx, r, colors.accent, 2.5);
     else if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
   const plain = sw < LOD_PLAIN_PX;
@@ -271,17 +286,21 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
       edges: sw >= LOD_FULL_PX,
       titleOf: (rect2) => rect2.title || (rect2.kind === "image" ? "Image" : ""),
     });
-  } else if (mini?.empty && sw >= LOD_FEW_PX) {
+  } else if ((mini?.empty || entry?.gone) && sw >= LOD_FEW_PX) {
+    // R6 N1-e: an honest body. A board with no items says so; a board whose block is gone says that.
     ctx.font = `500 11px ${colors.font}`;
     ctx.fillStyle = colors.muted;
     ctx.textBaseline = "middle";
-    ctx.fillText("Empty", box.x + box.w / 2 - 16, box.y + box.h / 2);
+    const fit = fitLabel(ctx, entry?.gone ? EMPTY_GONE_TEXT : EMPTY_BOARD_TEXT, box.w - 12);
+    if (fit.text) ctx.fillText(fit.text, box.x + (box.w - fit.width) / 2, box.y + box.h / 2);
+    out.bodyNotes = (out.bodyNotes || 0) + 1;
   }
   if (entry && sw >= LOD_FEW_PX) drawBadge(ctx, entry, box, colors);
   if (cap.show) drawCaption(ctx, n, s, r, cap, zoom, entry, out);
   ctx.restore();
   if (highlighted) ring(ctx, r, colors.accent, 2.5);
   else if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
 }
 
 // A crisp 4-pane whiteboard icon, stroked inside (x, y, size, size).
@@ -299,6 +318,16 @@ function boardGlyph(ctx, x, y, size, color) {
   ctx.restore();
 }
 
+// R6 N1-b: whether a nested board's chips are drawn at this zoom (the same test drawNestedBoard makes). Where they are
+// not (the silhouette), a press over a chip's zone is a press on the tile: no zone that cannot be seen.
+export function nestChipsDrawn(n, zoom) {
+  const sw = (n?.rect?.w || 0) * zoom;
+  if (sw < LOD_TINT_PX || sw < 72) return false;
+  const headH = NEST_HEAD_H * zoom;
+  const fullHeadH = Math.max(headH, clamp(13 * zoom, 9, 13) + 6);
+  return fullHeadH + 1 < (NEST_HEAD_H + NEST_CHIP_PAD) * zoom;
+}
+
 // A board that holds child boards: solid card with a bottom-right stacked-sheet depth cue (1 outline for children,
 // 2 for grandchildren+), a left accent rail, title row (board icon, bold name, child count) and direct child chips.
 function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
@@ -308,7 +337,8 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   const sw = r.w;
   if (sw < 2) return;
   const zoom = sw / Math.max(1, n.rect.w);
-  const focused = !ghost && (s.focusId === n.id || s.markId === n.id);
+  const focused = !ghost && s.focusId === n.id;
+  const marked = !ghost && !focused && s.markId === n.id;
   const highlighted = !ghost && Boolean(s.highlightUid && s.highlightUid === n.uid);
   const selfMatch = Boolean(s.matches && s.matches.has(n.uid));
   const subMatch = Boolean(s.matches && (s.hits?.get(n.id) || 0) > 0);
@@ -338,11 +368,12 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
     if (highlighted) ring(ctx, r, colors.accent, 2.5);
     else if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
 
   const plain = sw < LOD_PLAIN_PX;
-  const hoverCard = !ghost && ((s.hoverId === n.id && s.hoverPart !== "chip") || highlighted);
+  const hoverCard = !ghost && ((s.hoverId === n.id && s.hoverPart !== "chip") || highlighted || (s.press?.id === n.id && !s.press.chip));
   const radius = clamp(8 * zoom, 2, 8);
   const drawSheet = (x, y, edge, isFront) => {
     if (plain) {
@@ -406,6 +437,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
     if (highlighted) ring(ctx, r, colors.accent, 2.5);
     else if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
 
@@ -447,6 +479,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   if (fit.text) ctx.fillText(fit.text, tx, cy);
   if (!ghost) {
     out.captions.push({ x: f.x, y: cy - font / 2 - 2, w: f.w, h: font + 4 });
+    if (fit.text) out.named.add(n.id);
     if (fit.clipped) out.clipped.set(n.id, name.text);
   }
 
@@ -466,30 +499,38 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   const dy = rect.y - n.rect.y;
   const chipFont = clamp(11.5 * zoom, 8.5, 11.5);
   const chipR = clamp(5 * zoom, 2, 5);
+  // R6 N1-b: when chips overflow, the row that holds `+ N more` fades softly so the cut reads as intended.
+  const moreChip = (n.chips || []).find((c) => c.more);
+  const fadeRow = moreChip ? moreChip.rect.y : null;
   for (const c of n.chips || []) {
     const cr = ghost
       ? { x: r.x + (c.rect.x - n.rect.x) * zoom, y: r.y + (c.rect.y - n.rect.y) * zoom, w: c.rect.w * zoom, h: c.rect.h * zoom }
       : screenRect({ x: c.rect.x + dx, y: c.rect.y + dy, w: c.rect.w, h: c.rect.h }, cam);
     if (cr.w < 4 || cr.h < 4) continue;
     const isMore = Boolean(c.more);
-    const chipHover = !ghost && !isMore && s.hoverId === n.id && s.hoverPart === "chip" && s.hoverChipUid === c.uid;
+    const chipKey = isMore ? MORE_CHIP : c.uid;
+    const chipPressed = !ghost && s.press?.id === n.id && s.press.chip === chipKey;
+    const chipHover = !ghost && s.hoverId === n.id && s.hoverPart === "chip" && (isMore ? s.hoverChipUid === MORE_CHIP : s.hoverChipUid === c.uid);
     const chipMatched = !ghost && !isMore && (Boolean(s.matches?.has(c.uid)) || Boolean(s.chipHits?.has(c.uid)));
     const chipDragged = !ghost && !isMore && s.drag?.chipUid === c.uid;
 
     ctx.save();
     if (chipDragged) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.35;
+    else if (!isMore && fadeRow != null && c.rect.y === fadeRow && !chipHover && !chipPressed && !chipMatched) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.55;
+    const lit = chipHover || chipMatched || chipPressed;
     if (plain) {
-      ctx.fillStyle = chipHover || chipMatched ? colors.accentSoft : THUMB_FILL;
+      ctx.fillStyle = lit ? colors.accentSoft : THUMB_FILL;
       ctx.fillRect(cr.x, cr.y, cr.w, cr.h);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = chipHover || chipMatched ? colors.accent : colors.border;
+      ctx.lineWidth = chipPressed ? 2 : 1;
+      ctx.strokeStyle = lit ? colors.accent : colors.border;
       ctx.strokeRect(cr.x + 0.5, cr.y + 0.5, cr.w - 1, cr.h - 1);
     } else {
       rr(ctx, cr.x + 0.5, cr.y + 0.5, cr.w - 1, cr.h - 1, chipR);
-      ctx.fillStyle = chipHover || chipMatched ? colors.accentSoft : THUMB_FILL;
+      ctx.fillStyle = lit ? colors.accentSoft : THUMB_FILL;
       ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = chipHover || chipMatched ? colors.accent : colors.border;
+      if (chipPressed) ctx.fill();
+      ctx.lineWidth = chipPressed ? 2 : 1;
+      ctx.strokeStyle = lit ? colors.accent : colors.border;
       ctx.stroke();
     }
 
@@ -499,7 +540,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
 
     if (isMore) {
       ctx.font = `600 ${chipFont.toFixed(1)}px ${colors.font}`;
-      ctx.fillStyle = colors.muted;
+      ctx.fillStyle = chipHover || chipPressed ? colors.accent : colors.muted;
       const mf = fitLabel(ctx, `+ ${c.moreCount} more`, cr.w - 2 * cPad);
       if (mf.text) ctx.fillText(mf.text, cr.x + cPad, cCy);
       ctx.restore();
@@ -550,6 +591,21 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   ctx.restore();
   if (highlighted) ring(ctx, r, colors.accent, 2.5);
   else if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
+}
+
+// R6 L1: the board you came from (markId). Not a ring, which is the selection: a short accent bar centred just inside
+// the top edge, like a tab marker. It answers "where was I" without looking selected, and paints nothing outside.
+export const CAME_FROM = Object.freeze({ maxW: 44, minW: 8, share: 0.24, h: 3 });
+function cameFrom(ctx, r, colors) {
+  if (r.w < 6 || r.h < 4) return;
+  const w = clamp(r.w * CAME_FROM.share, CAME_FROM.minW, Math.min(CAME_FROM.maxW, r.w - 2));
+  const h = Math.min(CAME_FROM.h, Math.max(2, r.h / 4));
+  ctx.save();
+  ctx.fillStyle = colors.accent;
+  rr(ctx, r.x + (r.w - w) / 2, r.y + 1, w, h, h / 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function ring(ctx, r, color, width) {
@@ -564,6 +620,43 @@ function ring(ctx, r, color, width) {
 // Where a tile's caption goes. `reserve`: the band under the thumbnail is thinner than the caption, so the caption takes
 // the foot of the tile and the thumbnail shrinks to make room. No caption on a tile narrower than 72 px.
 const MIN_CAPTION_TILE_PX = 72;
+export const EMPTY_BOARD_TEXT = "Empty board";
+export const EMPTY_GONE_TEXT = "Its block is gone";
+const FAR_NAME_FONT = 11;
+const FAR_NAME_MAX_W = 160;
+
+// R6 N1-e: far out a tile is too small for its caption (R6 L1: at the top level too, not only in a page level). Its name is drawn in a small plate centred
+// on the tile at a fixed, readable size; a plate that would cover another name is left out (the tip still names it).
+// Any tile whose name this frame did not draw gets one: a wide board with boards inside drops its title row as a
+// silhouette while it is still wider than a caption needs.
+function drawFarNames(ctx, s, out) {
+  ctx.save();
+  ctx.font = `600 ${FAR_NAME_FONT}px ${s.colors.font}`;
+  ctx.textBaseline = "middle";
+  for (const n of out.visible) {
+    if (n.type !== "tile" && n.type !== "stack") continue;
+    const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
+    if (out.named.has(n.id) || r.w < 6) continue;
+    // R6 L1: a sub-page's stack is named the same way as a tile.
+    const text = n.type === "stack" ? n.title || "" : s.nameOf(n.uid)?.text || "";
+    if (!text) continue;
+    const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
+    if (!fit.text) continue;
+    const plate = { x: r.x + r.w / 2 - fit.width / 2 - 4, y: r.y + r.h / 2 - FAR_NAME_FONT / 2 - 3, w: fit.width + 8, h: FAR_NAME_FONT + 6 };
+    let taken = false;
+    for (const t of out.labels) if (overlaps(plate, t)) { taken = true; break; }
+    if (taken) continue;
+    out.labels.push(plate);
+    if (fit.clipped) out.clipped.set(n.id, text);
+    ctx.fillStyle = s.colors.chrome;
+    rr(ctx, plate.x, plate.y, plate.w, plate.h, 4);
+    ctx.fill();
+    ctx.fillStyle = s.focusId === n.id || s.hoverId === n.id ? s.colors.accent : s.colors.text;
+    ctx.fillText(fit.text, plate.x + 4, plate.y + plate.h / 2);
+    out.farNames = (out.farNames || 0) + 1;
+  }
+  ctx.restore();
+}
 const MIN_THUMB_SHARE = 0.45;
 function captionBand(r, zoom) {
   const font = clamp(13 * zoom, 9, 13);
@@ -588,6 +681,7 @@ function drawCaption(ctx, n, s, r, cap, zoom, entry, out) {
   const capTop = r.y + THUMB_H * zoom;
   const pad = clamp(8 * zoom, 4, 8);
   out.captions.push({ x: r.x, y: cy - font / 2 - 2, w: r.w, h: font + 4 });
+  out.named.add(n.id);
   let maxW = r.w - 2 * pad;
   ctx.textBaseline = "middle";
   // Counts sit at the right when there is room for them and a useful part of the name.
@@ -685,7 +779,8 @@ function drawStack(ctx, n, s, rect, out) {
   const sw = r.w;
   if (sw < 2) return;
   const zoom = sw / STACK_W;
-  const focused = s.focusId === n.id || s.markId === n.id;
+  const focused = s.focusId === n.id;
+  const marked = !focused && s.markId === n.id;
   const dimmed = Boolean(s.matches) && !s.hits?.has(n.id);
   const hover = s.hoverId === n.id;
   const space = n.role === "namespace";
@@ -696,6 +791,7 @@ function drawStack(ctx, n, s, rect, out) {
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.restore();
     if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
   const plain = sw < LOD_PLAIN_PX;
@@ -759,7 +855,10 @@ function drawStack(ctx, n, s, rect, out) {
     ctx.textBaseline = "middle";
     const fit = fitLabel(ctx, n.title || "", f.x + f.w - pad - tx - (s.hits?.get(n.id) ? 28 : 0));
     ctx.fillStyle = colors.text;
-    if (fit.text) ctx.fillText(fit.text, tx, cy);
+    if (fit.text) {
+      ctx.fillText(fit.text, tx, cy);
+      out.named.add(n.id);
+    }
     const full = n.fullTitle || n.title || "";
     if (fit.clipped || full !== n.title || space) out.clipped.set(n.id, space ? `${full}\nNamespace · no page yet` : full);
     out.captions.push({ x: f.x, y: cy - font / 2 - 2, w: f.w, h: font + 4 });
@@ -774,6 +873,7 @@ function drawStack(ctx, n, s, rect, out) {
   }
   ctx.restore();
   if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
 }
 
 // A small pill with a number, right-aligned at (x, cy): how many diagrams below a stack match the search.
@@ -793,7 +893,8 @@ function drawChip(ctx, n, s, rect, out) {
   const { colors, cam } = s;
   const r = screenRect(rect, cam);
   if (r.w < 2) return;
-  const focused = s.focusId === n.id || s.markId === n.id;
+  const focused = s.focusId === n.id;
+  const marked = !focused && s.markId === n.id;
   const more = n.role === "more";
   const dimmed = Boolean(s.matches) && !more && !s.hits?.has(n.id);
   const space = n.role === "namespace";
@@ -804,6 +905,7 @@ function drawChip(ctx, n, s, rect, out) {
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.restore();
     if (focused) ring(ctx, r, colors.accent, 2);
+    else if (marked) cameFrom(ctx, r, colors);
     return;
   }
   rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, r.h / 2);
@@ -828,6 +930,7 @@ function drawChip(ctx, n, s, rect, out) {
   } else if (!more) out.clipped.set(n.id, n.fullTitle || n.title || "");
   ctx.restore();
   if (focused) ring(ctx, r, colors.accent, 2);
+  else if (marked) cameFrom(ctx, r, colors);
 }
 
 // ---------------------------------------------------------------- frame
@@ -836,9 +939,44 @@ function drawChip(ctx, n, s, rect, out) {
 // theme (board preview theme), colors, focusId, markId, hoverId, hoverPart, matches (Set|null), hits (Map of
 // matching stack and chip ids to the number of diagrams below that match, 0 for a match by name),
 // drag ({ nodeId, ghost: {x,y,w,h}, target, ok, label, px, py } | null).
+function drawGuides(ctx, s, guides) {
+  if (!guides.length) return;
+  const { cam } = s;
+  ctx.save();
+  ctx.strokeStyle = s.colors.accent;
+  ctx.lineWidth = 1;
+  ctx.setLineDash?.([4, 4]);
+  for (const g of guides) {
+    ctx.beginPath();
+    if (g.axis === "x") {
+      const x = Math.round(g.at * cam.zoom + cam.tx) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, s.size.h);
+    } else {
+      const y = Math.round(g.at * cam.zoom + cam.ty) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(s.size.w, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPressed(ctx, s, r) {
+  if (r.w < 2 || r.h < 2) return;
+  ctx.save();
+  ctx.fillStyle = s.colors.accentSoft;
+  rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, clamp(8 * s.cam.zoom, 2, 8));
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = s.colors.accent;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawAtlas(ctx, s) {
   const t0 = s.now?.() ?? 0;
-  const out = { clipped: new Map(), omitted: new Set(), visible: [], thumbs: 0, labels: [], tileRects: [], captions: [], thumbRects: [] };
+  const out = { clipped: new Map(), omitted: new Set(), visible: [], thumbs: 0, labels: [], tileRects: [], captions: [], thumbRects: [], named: new Set() };
   s.stats = out;
   const dpr = s.dpr || 1;
   ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
@@ -852,10 +990,40 @@ export function drawAtlas(ctx, s) {
   const nodes = s.layout ? visibleNodes(s.layout, { x: view.x - margin, y: view.y - margin, w: view.w + 2 * margin, h: view.h + 2 * margin }) : [];
   // Tile, stack and chip rects first: a container name is drawn only where it covers none of them.
   for (const n of nodes) if (n.type !== "container") out.tileRects.push(screenRect(s.rectOf ? s.rectOf(n) : n.rect, cam));
+  // R6 N1-d: a tile being arranged is drawn last, lifted with a soft shadow, over the snap guides.
+  const liftId = s.lift?.id ?? null;
+  let lifted = null;
   for (const n of nodes) {
     const rect = s.rectOf ? s.rectOf(n) : n.rect;
+    if (liftId && n.id === liftId) { lifted = { n, rect }; continue; }
     if (n.type === "container") drawContainer(ctx, n, s, rect, out);
     else {
+      out.visible.push(n);
+      if (n.type === "stack") drawStack(ctx, n, s, rect, out);
+      else if (n.type === "chip") drawChip(ctx, n, s, rect, out);
+      else drawTile(ctx, n, s, rect, out);
+      // R6 N1-b: the pressed tile, stack or chip shows it in the next frame (a chip inside a tile draws its own).
+      if (s.press?.id === n.id && !s.press.chip) drawPressed(ctx, s, screenRect(rect, cam));
+    }
+  }
+  if (s.farNames) drawFarNames(ctx, s, out);
+  if (s.lift) {
+    if (!lifted && liftId) {
+      const n = s.layout?.byId?.get(liftId);
+      if (n) lifted = { n, rect: s.rectOf ? s.rectOf(n) : n.rect };
+    }
+    drawGuides(ctx, s, s.lift.guides || []);
+    if (lifted) {
+      const { n, rect } = lifted;
+      const r = screenRect(rect, cam);
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.22)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = s.colors.card;
+      rr(ctx, r.x, r.y, r.w, r.h, clamp(8 * cam.zoom, 2, 8));
+      ctx.fill();
+      ctx.restore();
       out.visible.push(n);
       if (n.type === "stack") drawStack(ctx, n, s, rect, out);
       else if (n.type === "chip") drawChip(ctx, n, s, rect, out);

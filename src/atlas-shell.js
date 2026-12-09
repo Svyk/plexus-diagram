@@ -10,11 +10,15 @@ import { createAtlasIndex } from "./model/atlas-index.js";
 import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
 import { createBoardFinder } from "./view/board-finder.js";
+import { createPressGrow, pressSurface } from "./view/press-grow.js";
+import { motionAllowed } from "./view/motion.js";
 
 export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
 // openBlock and mount on a big graph, short enough that a later ordinary zoom to the same board is not forced.
 export const FORCED_FULLSCREEN_MS = 5000;
+// R6 F1b S4: the rest on a tile or a finder row that warms the board's open.
+export const HOVER_WARM_MS = 150;
 const PREWARM_IDLE_TIMEOUT_MS = 2000;
 const REVEAL_TRIES = 8;
 const REVEAL_STEP_MS = 250;
@@ -81,6 +85,9 @@ export function atlasMountOf(doc) {
   return doc?.querySelector?.(".roam-body-main") || doc?.getElementById?.("app") || doc?.body || null;
 }
 
+// R6 N1-d: one write per drop, after the hand has settled.
+export const ARRANGE_WRITE_MS = 400;
+
 export function createAtlasShell({
   active = () => true, // the extension is on (Enabled): nothing opens, prewarms or reads while it is off
   doc = globalThis.document,
@@ -98,7 +105,14 @@ export function createAtlasShell({
   hashUid = () => null, // the uid in the current route (page or zoomed block)
   onScreenUid = () => null, // the board shown in the main window, if any
   openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
+  openBoard = () => false, // R6 F1b S2: shows the board on the surface (no route); false: Roam's route opens it
+  beforeLeave = () => {}, // R6 F1b S2: a leave for a Roam page or block; the surface steps aside first
+  warmBoard = () => {}, // R6 F1b S4: warms one board's open (its snapshot read, its pictures decoded); uid null cancels
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
+  renameBoard = async () => false, // R6 N1-c: renames a board from its tile (one write, one undo step); true when it wrote
+  // R6 N1-d: the store for hand-arranged page levels ({ read() -> object | null, write(object) }), one value for all
+  // graphs keyed by graph name. Read once; written once per drop after ARRANGE_WRITE_MS. Null: levels cannot be arranged.
+  arrangedStore = null,
   convertOne = async () => {}, // Plexus: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
   factories = {},
@@ -108,6 +122,7 @@ export function createAtlasShell({
     actions: factories.actions || createAtlasActions,
     view: factories.view || createAtlasView,
     finder: factories.finder || createBoardFinder,
+    press: factories.press || createPressGrow,
   };
   const setting = (id, def) => {
     const v = settings()?.[id];
@@ -148,6 +163,105 @@ export function createAtlasShell({
     const id = set(fn, ms);
     return () => clear(id);
   };
+
+  // R6 F1b S1: the open's grow (press feedback). Made on the first open; a grow that is running owns the frame, so the
+  // route waits one painted frame before it asks Roam to route (the compositor then keeps the grow moving through the
+  // route's long task), and the canvas zoom under it is skipped.
+  let press = null;
+  const pressGrow = () => {
+    if (!press && !disposed) {
+      const reduced = () => !motionAllowed(setting("motion", "full"), win);
+      try { press = make.press({ doc, win, later, reduced }); } catch { press = null; }
+    }
+    return press;
+  };
+  const growing = () => {
+    try { const g = press?.current?.(); return Boolean(g && g.animation && !g.ended()); } catch { return false; }
+  };
+  // Where a board opened from here shows: the article pane under the top bar (today's full screen).
+  const boardRect = () => {
+    let ins = null;
+    try { ins = fullscreenInsets(doc); } catch { ins = null; }
+    const vw = Number(win?.innerWidth) || 0;
+    const vh = Number(win?.innerHeight) || 0;
+    if (!ins || !(vw > 0) || !(vh > 0)) return null;
+    return { x: ins.left, y: ins.top, w: vw - ins.left - ins.right, h: vh - ins.top - ins.bottom };
+  };
+  const afterFrame = (fn) => {
+    const raf = win?.requestAnimationFrame;
+    if (typeof raf === "function") {
+      try { raf.call(win, () => later(fn, 0)); return; } catch { /* no frames */ }
+    }
+    later(fn, 16);
+  };
+  // R6 L1: the colour the board will have, from the index entry and the look settings (no Roam read).
+  const surfaceOf = (uid) => {
+    let bg = null;
+    try { bg = index?.get?.(uid)?.bg ?? null; } catch { bg = null; }
+    return pressSurface({ bg, defTone: setting("board-tone", "none"), flat: setting("look-canvas", "dots") === "flat-grey" });
+  };
+  function startPress(uid) {
+    const g = pressGrow();
+    if (!g || !uid) return null;
+    let pressed = null;
+    try { pressed = view?.isOpen?.() ? view.pressPicture?.(uid) || null : null; } catch { pressed = null; }
+    const to = boardRect();
+    try { return g.grow({ from: pressed?.rect || null, to, picture: pressed?.picture || null, uid, surface: surfaceOf(uid) }); } catch { return null; }
+  }
+  // The board is on screen: the grow fades out over it.
+  const settlePress = (uid) => { try { press?.settle?.(uid); } catch { /* grow */ } };
+
+  // R6 F1b S4: a rest of HOVER_WARM_MS on a tile or a finder row warms that board's open. One board at a time; moving
+  // to another board or off the boards cancels it. The warm itself is the feature's (no watch, no write).
+  let hoverUid = null;
+  let hoverCancel = null;
+  function hoverBoard(uid) {
+    const next = typeof uid === "string" && uid ? uid : null;
+    if (next === hoverUid) return;
+    hoverUid = next;
+    if (hoverCancel) { hoverCancel(); hoverCancel = null; }
+    try { warmBoard(null); } catch { /* warm */ }
+    if (!next || disposed || !isActive()) return;
+    hoverCancel = later(() => {
+      hoverCancel = null;
+      if (hoverUid !== next || disposed) return;
+      try { warmBoard(next); } catch { /* warm */ }
+    }, HOVER_WARM_MS);
+  }
+
+  // R6 N1-d: hand-arranged levels. Opening, panning and hovering write nothing; a drop or a Tidy up writes once,
+  // debounced, and places that no longer exist are left out of the next save (the view saves only live tiles).
+  let arranged = null;
+  let arrangedCancel = null;
+  const arrangedAll = () => {
+    if (arranged) return arranged;
+    let v = null;
+    try { v = arrangedStore?.read?.() ?? null; } catch { v = null; }
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch { v = null; } }
+    arranged = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return arranged;
+  };
+  const flushArranged = () => {
+    if (arrangedCancel) { arrangedCancel(); arrangedCancel = null; }
+    try { void Promise.resolve(arrangedStore?.write?.(arranged)).catch(() => {}); } catch { /* storage */ }
+  };
+  const arrangement = arrangedStore ? {
+    get: (key) => {
+      const v = arrangedAll()?.[graph()]?.[key];
+      return v && typeof v === "object" ? v : null;
+    },
+    set: (key, positions) => {
+      if (!key) return;
+      const all = { ...arrangedAll() };
+      const mine = { ...(all[graph()] || {}) };
+      if (positions && typeof positions === "object") mine[key] = positions;
+      else delete mine[key];
+      all[graph()] = mine;
+      arranged = all;
+      if (arrangedCancel) arrangedCancel();
+      arrangedCancel = later(() => { arrangedCancel = null; flushArranged(); }, ARRANGE_WRITE_MS);
+    },
+  } : null;
 
   const knownUids = () => {
     const out = new Set(seen);
@@ -207,10 +321,13 @@ export function createAtlasShell({
       flags: (name) => flagsNow()[name],
       perf,
       onOpen: openTileUid,
+      onHoverBoard: (uid) => hoverBoard(uid),
       onOpenSidebar: (uid) => { try { host.openInSidebar?.(uid, "block"); } catch { /* sidebar */ } },
       onGoTo: goToBlock,
       onOpenPage: openPage,
       onNew: newDiagram,
+      onRename: (uid, title) => renameBoard(uid, title),
+      arrangement,
       onLevel,
       onOpenPageTitle: openPageTitle,
       onNewPage: newPage,
@@ -241,8 +358,11 @@ export function createAtlasShell({
     // `level` is always a string or null: the view reads a missing level as "keep what is on screen".
     show: ({ focusUid = null, tileUid = null, level = null, fromId = null, back = false } = {}) => {
       if (!build()) return;
+      const wasOpen = Boolean(view.isOpen?.());
       view.show({ focusUid: focusUid || tileUid || null, level: asLevel(level), fromId: fromId || null, back: Boolean(back) });
       markOpen(true);
+      // S1: a Back from a board onto the map shrinks the board's rectangle into its tile.
+      if (back && tileUid && !wasOpen) shrinkInto(tileUid);
     },
     hide: ({ fade = false } = {}) => {
       dropPendingFocus();
@@ -250,17 +370,40 @@ export function createAtlasShell({
       markOpen(false);
     },
     isShowing: () => Boolean(view?.isOpen?.()),
-    zoom: (uid) => (view && index?.get?.(uid) ? view.zoomIntoTile(uid) : Promise.resolve()),
+    // S1: the grow is the feedback; the canvas zoom under it would only cost frames.
+    zoom: (uid) => (view && index?.get?.(uid) && !growing() ? view.zoomIntoTile(uid) : Promise.resolve()),
     navigate: (uid) => {
-      forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
-      try { void Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* navigation */ }
+      const go = () => {
+        // R6 F1b S2: on the surface the route stays; the board's paint ends the cover as before.
+        let shown = false;
+        try { shown = openBoard(uid) === true; } catch { shown = false; }
+        if (shown) return;
+        forced = { uid, expiresAt: now() + FORCED_FULLSCREEN_MS };
+        try { void Promise.resolve(host.openBlock?.(uid)).catch(() => {}); } catch { /* navigation */ }
+      };
+      // S1: one painted frame first, so the compositor has the grow before Roam's route render blocks the main thread.
+      if (growing()) afterFrame(go);
+      else go();
     },
   });
 
+  // R6 N1-a: where the last board opened through here came from, for the board header's Back: the map level shown, or
+  // the board on screen before a switcher or finder jump. Valid while the route is still that board's.
+  let origin = null; // { uid, from: { kind: "atlas", level } | { kind: "board", uid } }
+  function noteOrigin(uid, here) {
+    let from = null;
+    if (view?.isOpen?.()) {
+      let level = null;
+      try { level = asLevel(view.level?.()); } catch { level = null; }
+      from = { kind: "atlas", level };
+    } else if (here && here !== uid) from = { kind: "board", uid: here };
+    origin = uid && from ? { uid, from } : null;
+  }
   function openTileUid(uid) {
     dropPendingFocus();
     const entry = index?.get?.(uid) || null;
     const here = onScreenUid();
+    noteOrigin(uid, here);
     // The root (or a board between) of a nested board on screen: its route is already the page, so the mount steps
     // back to it in place, and an open Atlas closes onto it.
     if (uid && uid !== here) {
@@ -268,10 +411,20 @@ export function createAtlasShell({
       try { stepped = openInPlace(uid) === true; } catch { stepped = false; }
       if (stepped) { route.openTile(uid, { onScreen: uid }); return; }
     }
-    route.openTile(uid, {
-      onScreen: here,
-      willPaint: willPaintEntry(entry, { autoEnhance: setting("auto-enhance", true) }),
-    });
+    const willPaint = willPaintEntry(entry, { autoEnhance: setting("auto-enhance", true) });
+    // S1: feedback in the frame of the press, for an open that will paint a board.
+    if (uid && uid !== here && willPaint) startPress(uid);
+    route.openTile(uid, { onScreen: here, willPaint });
+  }
+
+  // S1: closing a board back to the map: the board's rectangle shrinks into its tile (laid out by the show just made).
+  function shrinkInto(uid) {
+    const g = pressGrow();
+    const from = boardRect();
+    if (!g || !from) return;
+    let to = null;
+    try { to = view?.pressPicture?.(uid)?.rect || null; } catch { to = null; }
+    try { g.shrink({ from, to, surface: surfaceOf(uid) }); } catch { /* grow */ }
   }
 
   function revealBlock(uid) {
@@ -294,6 +447,7 @@ export function createAtlasShell({
 
   function goToBlock(uid) {
     dropPendingFocus();
+    try { beforeLeave(); } catch { /* surface */ }
     const entry = index?.get?.(uid) || null;
     const pageUid = entry?.pageUid || null;
     const samePage = Boolean(pageUid) && pageUid === hashUid();
@@ -312,6 +466,7 @@ export function createAtlasShell({
 
   function openPage(pageUid) {
     dropPendingFocus();
+    try { beforeLeave(); } catch { /* surface */ }
     const samePage = Boolean(pageUid) && pageUid === hashUid();
     route.leave({ samePage, go: samePage ? null : () => { void Promise.resolve(host.openPage?.(pageUid)).catch(() => {}); } });
   }
@@ -328,8 +483,10 @@ export function createAtlasShell({
   // a namespace with no page (the feature's createBoard calls ensurePage; the shell tells the index it made it).
   // A call while an earlier one is still awaiting createBoard is ignored (a double-click makes one board).
   let creating = false;
+  // R6 N1-c: New diagram makes the board and stays in the map: the view selects the new tile and puts its name in
+  // edit. Opening it stays a second act (a click, a double-click or Enter on the selected tile).
   async function newDiagram({ pageTitle = null } = {}) {
-    if (creating) return;
+    if (creating) return null;
     const title = asLevel(pageTitle);
     const made = title ? !pageKnown(title) : false;
     let uid = null;
@@ -337,15 +494,15 @@ export function createAtlasShell({
     try { uid = await createBoard({ pageTitle: title }); } catch (error) {
       if (view?.isOpen?.()) view.toast({ message: "Could not create the board", ms: 3000 });
       console.warn("[plexus-diagram] New diagram failed", error);
-      return;
+      return null;
     } finally {
       creating = false;
     }
-    if (!uid) return;
+    if (!uid) return null;
     if (made) { try { index?.noteCreated?.(title); } catch { /* index */ } }
     index?.touchAll?.();
     dropPendingFocus();
-    route.openTile(uid, { onScreen: null, willPaint: true });
+    return { uid };
   }
 
   // The view asks for a level (enter, crumb, Esc up, Go to). The route pushes the visit and shows it in this call; a
@@ -511,6 +668,7 @@ export function createAtlasShell({
           },
           onOpen: (uid) => { if (uid && !disposed) openTileUid(uid); },
           onOpenMap: (focusUid) => open(focusUid ? { focusUid } : undefined),
+          onHoverBoard: (uid) => hoverBoard(uid),
         });
       } catch (error) {
         console.warn("[plexus-diagram] The board finder could not start", error);
@@ -566,11 +724,15 @@ export function createAtlasShell({
 
   // Levels section 5: a board's All diagrams button opens where that board's tile shows (its focusUid); the sidebar
   // entry, the top bar button and the command open the root, the board on screen focused when its tile is there.
-  function open({ focusUid = null } = {}) {
+  // R6 N1-a: `level` given (a board's page crumb) opens that page's level, `null` the root, with the tile focused.
+  function open({ focusUid = null, level: want = undefined } = {}) {
     if (disposed || !isActive()) return;
     dropPendingFocus();
     let level = null;
-    if (focusUid && build()) {
+    if (want !== undefined) {
+      if (!build()) return;
+      level = asLevel(want);
+    } else if (focusUid && build()) {
       try { level = asLevel(view.levelOf?.(focusUid)); } catch { level = null; }
     }
     route.open({ focusUid: focusUid || onScreenUid() || null, level });
@@ -635,6 +797,14 @@ export function createAtlasShell({
     hideFinder,
     // What a finder row or tile does with a board, and the board it treats as on screen.
     openTile: (uid) => openTileUid(uid),
+    // R6 N1-a: the place `uid` was opened from, while the route is still on it; else null.
+    backOrigin(uid) {
+      if (!origin || !uid || origin.uid !== uid) return null;
+      let on = null;
+      try { on = hashUid(); } catch { on = null; }
+      if (on !== uid) { try { on = onScreenUid(); } catch { on = null; } }
+      return on === uid ? { ...origin.from } : null;
+    },
     onScreen: () => onScreenUid(),
     recent: () => readRecent(storage, graph()),
     visited: () => readVisited(storage, graph()),
@@ -674,7 +844,7 @@ export function createAtlasShell({
         schedulePrewarm();
       }
     },
-    boardPainted: (uid) => route.painted(uid),
+    boardPainted: (uid) => { route.painted(uid); settlePress(uid); },
     noteOpened: (uid) => pushRecent(storage, graph(), uid, now()),
     // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
     forceFullscreen(uid) {
@@ -698,6 +868,7 @@ export function createAtlasShell({
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (arrangedCancel) flushArranged();
       dropPendingFocus();
       if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
       for (const cancel of revealTimers) cancel();
@@ -705,6 +876,8 @@ export function createAtlasShell({
       for (const cancel of checkTimers) cancel();
       checkTimers.clear();
       const ours = route.mine();
+      try { press?.cancel?.(); } catch { /* grow */ }
+      if (hoverCancel) { hoverCancel(); hoverCancel = null; }
       route.dispose();
       tab.dispose();
       topbar.dispose();

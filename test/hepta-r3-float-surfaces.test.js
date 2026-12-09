@@ -52,6 +52,7 @@ const NOT_FLOATING = {
   "view/why-pop.js": "the arrow label: routed by .pxd-why before any key gate",
   "relchips.js": "a hover preview on a Roam page: never takes focus",
   "view/pdf-pages-dialog.js": "a .pxd-view-dialog appended inside the board root (its own branch)",
+  "view/calendar-dialog.js": "a .pxd-view-dialog appended inside the board root (its own branch)",
   "view/contexts-drawer.js": "inside a block card in the board root",
   // Fix R4: menus, listboxes and body-mounted nodes that are not floating surfaces.
   "view/menu.js": "the board's context menu, inside the board root (the board's own key branch)",
@@ -64,6 +65,7 @@ const NOT_FLOATING = {
   "view/hit-shield.js": "a transparent pointer shield: never takes focus or keys",
   "view/clipboard-io.js": "a hidden textarea for one copy, removed at once",
   "view/region-open.js": "a hover popover of a region link with no focusable content",
+  "view/press-grow.js": "R6 F1b S1: the open's grow panel on the body: pointer-events none, no focus, no keys, gone in a moment",
   "host/roam.js": "Fix F-L3-1: a hidden off-screen block mount, unmounted and removed in the same call (resyncStaleFocus)",
 };
 // Fix R4: menus taken from the body by a board (the links menus) are marked where they are made.

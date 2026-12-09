@@ -1,0 +1,122 @@
+/* R6 M1-e. Calendar… dialog. */
+.pxd-root .pxd-cal .pxd-view-dialog__card {
+  width: 320px;
+  max-width: calc(100% - 32px);
+  gap: 10px;
+  color: var(--pxd-text);
+  animation: pxd-menu-in 150ms ease-out;
+}
+
+.pxd-root .pxd-cal__title {
+  font-weight: 600;
+}
+
+.pxd-root .pxd-cal__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pxd-root .pxd-cal__preset {
+  padding: 2px 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out;
+}
+
+.pxd-root .pxd-cal__preset:hover,
+.pxd-root .pxd-cal__preset.pxd-cal__preset--on {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-cal__dates,
+.pxd-root .pxd-cal__layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pxd-root .pxd-cal__field {
+  display: flex;
+  flex: 1 1 120px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pxd-root .pxd-cal__label,
+.pxd-root .pxd-cal__summary {
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-cal__date,
+.pxd-root .pxd-cal__columns {
+  padding: 3px 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  color-scheme: light;
+}
+
+/* R3-3: the native date picker and spinners follow Roam's theme, never the OS one (same dark markers as ask-ai.css). */
+.bp3-dark .pxd-root .pxd-cal__date,
+.bp3-dark .pxd-root .pxd-cal__columns,
+body.bt-theme-dark .pxd-root .pxd-cal__date,
+body.bt-theme-dark .pxd-root .pxd-cal__columns,
+.rm-dark-theme .pxd-root .pxd-cal__date,
+.rm-dark-theme .pxd-root .pxd-cal__columns,
+body.roam-body.dark .pxd-root .pxd-cal__date,
+body.roam-body.dark .pxd-root .pxd-cal__columns,
+.pxd-root.pxd-root--dark .pxd-cal__date,
+.pxd-root.pxd-root--dark .pxd-cal__columns {
+  color-scheme: dark;
+}
+
+.pxd-root .pxd-cal__columns {
+  width: 48px;
+}
+
+.pxd-root .pxd-cal__choice,
+.pxd-root .pxd-cal__columns-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.pxd-root .pxd-cal__insert {
+  border-color: var(--pxd-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-cal .pxd-view-dialog__card {
+    animation: none;
+  }
+
+  .pxd-root .pxd-cal__preset {
+    transition: none;
+  }
+}
+
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-cal .pxd-view-dialog__card {
+  animation: none;
+}
+
+.pxd-root.pxd-root--motion-off .pxd-cal__preset {
+  transition: none;
+}
+
+.pxd-root .pxd-cal [hidden] {
+  display: none;
+}

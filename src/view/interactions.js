@@ -66,8 +66,13 @@ function dayTargetOf(b, hit) {
 }
 
 export const TOOL_KEYS = Object.fromEntries(SHORTCUTS.filter((row) => row.letter).map((row) => [row.letter, row.tool]));
-export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "section", "board", "table", "connect"];
+export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect"];
+// The tools that put an object on the board. Each shows a placement ghost while armed, and Escape disarms it.
+export const CREATE_TOOLS = new Set(["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"]);
 const SHAPE_PLACE = { w: 160, h: 100 };
+// A drag smaller than this drops the default size, as a click does.
+// S1-a: a drag draws at least this box; a click drops the kind's default size (actions.placeSize).
+const SHAPE_MIN = { w: 40, h: 30 };
 export const DRAG_THRESHOLD_PX = 4;
 // A held arrow key repeats ~30 times a second. Repeats are previewed and written as one move on key-up or after this much quiet.
 export const NUDGE_IDLE_MS = 250;
@@ -132,6 +137,15 @@ function normRect(a, b) {
   const x = Math.min(a.x, b.x);
   const y = Math.min(a.y, b.y);
   return { x, y, w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+}
+
+// Q3: a section or board drag below the kind's minimum grows to it from the corner the drag started at, so the outline
+// shown while drawing is the box that lands (before, the release dropped the default size centred on the press).
+export function drawRect(start, end, min) {
+  const r = normRect(start, end);
+  const w = Math.max(min.w, r.w);
+  const h = Math.max(min.h, r.h);
+  return { x: end.x < start.x ? start.x - w : start.x, y: end.y < start.y ? start.y - h : start.y, w, h };
 }
 
 const WHEEL_ZOOM_IDLE_MS = 160;
@@ -224,6 +238,7 @@ export function createInteractions({ actions, settings } = {}) {
 
   const setTool = (tool, lock = false) => {
     if (!TOOLS.includes(tool)) return;
+    if (tool !== state.tool) call("showPlacementGhost", null);
     state.tool = tool;
     state.locked = Boolean(lock) && !STICKY_TOOLS.has(tool);
     call("onTool", state.tool, state.locked);
@@ -517,14 +532,17 @@ export function createInteractions({ actions, settings } = {}) {
     }
     // empty space (or an item under a creation tool)
     if (state.tool === "section") {
+      call("showPlacementGhost", null);
       begin({ kind: "section-draw", start: ev.world });
       return;
     }
     if (state.tool === "board") {
+      call("showPlacementGhost", null);
       begin({ kind: "board-draw", start: ev.world });
       return;
     }
-    if (state.tool === "card" || state.tool === "task" || state.tool === "text" || state.tool === "sticky" || state.tool === "shape" || state.tool === "table") {
+    if (state.tool === "card" || state.tool === "task" || state.tool === "text" || state.tool === "sticky" || state.tool === "shape" || state.tool === "mindmap" || state.tool === "table") {
+      call("showPlacementGhost", null);
       begin({ kind: "place", tool: state.tool, start: ev.world });
       return;
     }
@@ -751,8 +769,14 @@ export function createInteractions({ actions, settings } = {}) {
       return;
     }
     if (g.kind === "section-draw" || g.kind === "board-draw") {
-      g.rect = normRect(g.start, ev.world);
+      g.rect = drawRect(g.start, ev.world, g.kind === "board-draw" ? MIN_SIZES.card : MIN_SIZES.section);
       call("showMarquee", g.rect, g.kind === "board-draw" ? "board" : "section");
+      return;
+    }
+    // S1-a: the Shape tool drags out the shape's size; the outline follows the pointer.
+    if (g.kind === "place" && g.tool === "shape") {
+      g.rect = normRect(g.start, ev.world);
+      call("showMarquee", g.rect, "shape");
       return;
     }
     if (g.kind === "resize") {
@@ -828,7 +852,7 @@ export function createInteractions({ actions, settings } = {}) {
         break;
       case "section-draw": {
         const d = DEFAULT_SIZES.section;
-        const rect = g.moved && g.rect && g.rect.w >= MIN_SIZES.section.w && g.rect.h >= MIN_SIZES.section.h
+        const rect = g.moved && g.rect
           ? g.rect
           : { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h };
         end();
@@ -838,7 +862,7 @@ export function createInteractions({ actions, settings } = {}) {
       }
       case "board-draw": {
         const d = DEFAULT_BOARD_CARD;
-        const rect = g.moved && g.rect && g.rect.w >= MIN_SIZES.card.w && g.rect.h >= MIN_SIZES.card.h
+        const rect = g.moved && g.rect
           ? g.rect
           : { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h };
         end();
@@ -847,12 +871,25 @@ export function createInteractions({ actions, settings } = {}) {
         return;
       }
       case "place": {
-        if (!g.moved) {
+        if (g.moved && g.tool === "shape" && g.rect) {
+          const r = { ...g.rect, w: Math.max(SHAPE_MIN.w, g.rect.w), h: Math.max(SHAPE_MIN.h, g.rect.h) };
+          end();
+          Promise.resolve(call("createText", { x: r.x, y: r.y, w: r.w, h: r.h, shape: "rectangle" }))
+            .then((uid) => { if (uid) { selectItems([uid]); call("enterEdit", uid); } }).catch(() => {});
+          afterToolUse();
+          return;
+        }
+        if (!g.moved || g.tool === "shape" || g.tool === "mindmap") {
           let p;
           if (g.tool === "sticky") {
             p = call("createText", { x: g.start.x - STICKY_SIZE.w / 2, y: g.start.y - STICKY_SIZE.h / 2, w: STICKY_SIZE.w, h: STICKY_SIZE.h, look: "sticky" });
           } else if (g.tool === "shape") {
-            p = call("createText", { x: g.start.x - SHAPE_PLACE.w / 2, y: g.start.y - SHAPE_PLACE.h / 2, w: SHAPE_PLACE.w, h: SHAPE_PLACE.h, shape: "rectangle" });
+            const d = call("placeSize", "shape") || SHAPE_PLACE;
+            p = call("createText", { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h, shape: "rectangle" });
+          } else if (g.tool === "mindmap") {
+            // S1-b: the map's root lands centred on the click (a drag places it at the drag's centre).
+            const at = g.rect ? { x: g.rect.x + g.rect.w / 2, y: g.rect.y + g.rect.h / 2 } : g.start;
+            p = call("createMindMapAt", { point: at });
           } else if (g.tool === "table") {
             const d = TABLE_SIZE;
             p = call("createTable", { x: g.start.x - d.w / 2, y: g.start.y - d.h / 2, w: d.w, h: d.h });
@@ -1284,12 +1321,20 @@ export function createInteractions({ actions, settings } = {}) {
   };
 
   const escape = () => {
-    if (state.gesture) { onPointerCancel(); return true; }
+    if (state.gesture) {
+      const making = ["place", "section-draw", "board-draw"].includes(state.gesture.kind);
+      onPointerCancel();
+      if (making) setTool("select");
+      return true;
+    }
     if (call("closeQuickLook")) return true;
     if (call("closeOverlay")) return true;
     if (call("exitPresent")) return true;
     if (isEditing()) { call("exitEdit"); return true; }
     if (call("exitFocus")) return true;
+    // A one-shot create tool goes first: its ghost is the thing on screen. A locked tool waits behind the selection.
+    // Q3: Connect and Hand count too; before, Escape with one armed fell through to leaving the board or fullscreen.
+    if (!state.locked && state.tool !== "select") { setTool("select", false); return true; }
     if (clearSelection()) return true;
     if (state.locked) { setTool("select", false); return true; }
     if (call("popBoard")) return true;

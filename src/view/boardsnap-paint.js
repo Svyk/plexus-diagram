@@ -4,7 +4,7 @@
 // live ones. Shells carry .pxd-item--snap and no listeners; the live renderer adopts
 // them by uid, so a persisting card keeps its DOM node through the handoff.
 
-import { lodFonts, lodTier, invZoom, screenPx, gridBackground, fitViewport } from "../model/geometry.js";
+import { lodFonts, lodTier, invZoom, screenPx, gridBackground, paintDotGrid, fitViewport } from "../model/geometry.js";
 import { boundsOf } from "../model/board.js";
 import { notedSpeedFlags } from "../settings.js";
 import {
@@ -248,7 +248,8 @@ function applyCamera(state) {
   setVar(root, "--pxd-inv-zoom", String(invZoom(vp.zoom)));
   setVar(root, "--pxd-screen-px", String(screenPx(vp.zoom)));
   if (grid) {
-    const g = gridBackground(vp, pattern);
+    if (pattern === "dots") paintDotGrid(grid, vp);
+    const g = pattern === "dots" ? null : gridBackground(vp, pattern);
     if (g) {
       grid.style.backgroundSize = `${g.size}px ${g.size}px`;
       grid.style.backgroundPosition = `${g.x}px ${g.y}px`;

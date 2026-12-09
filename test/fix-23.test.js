@@ -219,7 +219,7 @@ test("BUG-4 / PL-8: no renderString call ever gets a diagram macro or a non-stri
 
 test("UX-2 / UX-3 / PL-17 / PL-18: Views submenu in the canvas menu and More, template entry renamed", () => {
   for (const kind of ["canvas", "board-menu"]) {
-    const items = buildMenu(kind, {});
+    const items = flattenMenu(buildMenu(kind, {}));
     const views = items.find((i) => i.id === "views");
     assert.ok(views, `${kind} has Views`);
     assert.deepEqual(views.children.map((c) => c.id), ["gallery", "timeline", "graph"]);

@@ -10,7 +10,14 @@ import { createSettingsPanel, noteSpeedFlags, refreshIntegrations } from "../src
 
 afterEach(() => { noteSpeedFlags(null); resetSharedBgBudget(); });
 
+// The background jobs run on the shared budget, whose duty-cycle gap follows the real clock: after a slice that looks
+// slow (every slice does on a loaded machine) it waits on a real timer before asking for the next idle callback, and a
+// test that steps the idle queue by hand finds it empty. A frozen clock never opens that gap, so the steps below are
+// the same on any machine.
 function makeEnv({ matchAt = 5 } = {}) {
+  const realNow = globalThis.performance.now;
+  globalThis.performance.now = () => 1_000_000;
+  resetSharedBgBudget();
   const saved = {};
   const globals = ["document", "window", "location", "MutationObserver", "IntersectionObserver", "requestIdleCallback", "cancelIdleCallback"];
   for (const key of globals) saved[key] = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -170,6 +177,7 @@ function makeEnv({ matchAt = 5 } = {}) {
       cardSweep: { firstQuietMs: 60000 },
     }),
     async dispose() {
+      globalThis.performance.now = realNow;
       await lifecycle.dispose().catch(() => {});
       for (const key of globals) {
         if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
@@ -187,7 +195,7 @@ test("E3-B: integration announce during and after background detect causes zero 
     env.runOneIdleSlice();
     env.runOneIdleSlice();
     const beforeDuring = env.reads();
-    assert.ok(beforeDuring < 5, `background detect is still mid-scan (${beforeDuring} sheets read)`);
+    assert.ok(beforeDuring > 0 && beforeDuring < 5, `background detect is still mid-scan (${beforeDuring} sheets read)`);
 
     // Task Status Tags announces while detectJob is still running -> ZERO extra sheet reads!
     env.win.RoamTaskStatusTags = { apiVersion: 1 };

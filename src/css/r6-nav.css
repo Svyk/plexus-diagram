@@ -1,0 +1,206 @@
+/* R6 N1-a: the header's Back and the page crumb's open-in-Roam icon. Colours come from the board tokens only. */
+
+.pxd-root .pxd-btn.pxd-toolbar__back:active {
+  background: var(--pxd-accent-soft, var(--pxd-card));
+  border-color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-crumb-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.pxd-root .pxd-crumb-host > .pxd-crumb--host {
+  padding-right: 22px;
+}
+
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font-size: 10px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.pxd-root .pxd-crumb-host:hover > button.pxd-crumb__open,
+.pxd-root .pxd-crumb-host:focus-within > button.pxd-crumb__open {
+  opacity: 1;
+}
+
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open:hover,
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open:focus-visible {
+  color: var(--pxd-text);
+  background: var(--pxd-border);
+}
+
+.pxd-root .pxd-crumb-host > button.pxd-crumb__open:active {
+  color: var(--pxd-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-crumb-host > button.pxd-crumb__open {
+    transition: none;
+  }
+}
+
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-crumb-host > button.pxd-crumb__open {
+  transition: none;
+}
+
+/* R6 N1-b: a board tile's `+ N more` list, anchored to the tile. */
+.pxd-atlas.pxd-tokens .pxd-atlas__nest {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 290px;
+  max-height: 360px;
+  padding: 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__nest-head {
+  padding: 2px 8px 6px;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__nest-filter {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  margin: 0 0 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__nest-filter:focus {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__nest-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__nest-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0 8px 0 calc(8px + var(--pxd-nest-depth, 0) * 14px);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__nest-row:hover,
+.pxd-atlas.pxd-tokens button.pxd-atlas__nest-row.pxd-atlas__nest-row--active {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__nest-row:active {
+  background: var(--pxd-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__nest-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--pxd-accent);
+  border-radius: 2px;
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__nest-dot.pxd-atlas__nest-dot--color {
+  border-color: var(--pxd-nest-dot);
+  background: var(--pxd-nest-dot);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__nest-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__nest-count {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* R6 N1-c: a tile's name in edit, over its caption. */
+.pxd-atlas.pxd-tokens input.pxd-atlas__rename {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  height: 28px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft), var(--pxd-shadow);
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__rename::placeholder {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__rename.pxd-atlas__rename--refused {
+  border-style: dashed;
+  box-shadow: 0 0 0 3px var(--pxd-accent-soft), var(--pxd-shadow);
+}

@@ -1,4 +1,5 @@
 // UX4 lane C: C2 (the Roam outline under a fullscreen board) and C3 (zoom cost on the big board).
+import { hasBodyState } from "../src/body-state.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -16,7 +17,7 @@ async function zoomFrames(m, dir, ticks) {
       lod: m.view.root.getAttribute("data-pxd-lod"),
       connected: m.view.root.parentElement === m.mountEl,
       full: m.mountEl.classList.contains("pxd-mount--fullscreen"),
-      cover: body.classList.contains(FS_COVER_CLASS),
+      cover: hasBodyState(body, FS_COVER_CLASS),
     });
   };
   look();
@@ -56,21 +57,21 @@ test("C2: a held cover outlives the fullscreen chrome until the hold is dropped;
   const body = doc.body;
   try {
     await settledIn(m);
-    assert.ok(body.classList.contains(FS_COVER_CLASS));
+    assert.ok(hasBodyState(body, FS_COVER_CLASS));
     holdFsCover(doc, true);
     applyFullscreenChrome(m.mountEl, false, doc);
-    assert.ok(!body.classList.contains("pxd-has-fullscreen"));
-    assert.ok(body.classList.contains(FS_COVER_CLASS), "held through the remount gap");
+    assert.ok(!hasBodyState(body, "pxd-has-fullscreen"));
+    assert.ok(hasBodyState(body, FS_COVER_CLASS), "held through the remount gap");
     applyFullscreenChrome(m.mountEl, true, doc);
     holdFsCover(doc, false);
-    assert.ok(body.classList.contains(FS_COVER_CLASS), "a fullscreen board is back: the cover stays");
+    assert.ok(hasBodyState(body, FS_COVER_CLASS), "a fullscreen board is back: the cover stays");
     applyFullscreenChrome(m.mountEl, false, doc);
-    assert.ok(!body.classList.contains(FS_COVER_CLASS), "its hold was taken over, so leaving fullscreen drops it");
+    assert.ok(!hasBodyState(body, FS_COVER_CLASS), "its hold was taken over, so leaving fullscreen drops it");
     applyFullscreenChrome(m.mountEl, true, doc);
     holdFsCover(doc, true);
     applyFullscreenChrome(m.mountEl, false, doc);
     holdFsCover(doc, false);
-    assert.ok(!body.classList.contains(FS_COVER_CLASS), "a dropped hold with no fullscreen board uncovers");
+    assert.ok(!hasBodyState(body, FS_COVER_CLASS), "a dropped hold with no fullscreen board uncovers");
   } finally { m.done(); }
 });
 
@@ -78,8 +79,8 @@ test("C2: fsCover off adds no cover (3.36.0)", async () => {
   const m = mountBig({ x: 0, y: 0, zoom: 0.3 }, { fullscreen: true, flags: { fsCover: false }, virtualClock: true });
   try {
     await settledIn(m);
-    assert.ok(m.stub.document.body.classList.contains("pxd-has-fullscreen"));
-    assert.ok(!m.stub.document.body.classList.contains(FS_COVER_CLASS));
+    assert.ok(hasBodyState(m.stub.document.body, "pxd-has-fullscreen"));
+    assert.ok(!hasBodyState(m.stub.document.body, FS_COVER_CLASS));
   } finally { m.done(); }
 });
 

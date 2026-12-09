@@ -28,6 +28,7 @@ export const SHORTCUTS = [
   { group: "Tools", keys: "T", label: "Text", action: "tool", tool: "text", letter: "t", events: [{ key: "t" }], match: (ev) => letter(ev, "t") },
   { group: "Tools", keys: "S", label: "Sticky", action: "tool", tool: "sticky", letter: "s", events: [{ key: "s" }], match: (ev) => letter(ev, "s") },
   { group: "Tools", keys: "R", label: "Shape", action: "tool", tool: "shape", letter: "r", events: [{ key: "r" }], match: (ev) => letter(ev, "r") },
+  { group: "Tools", keys: "O", label: "Mind map", action: "tool", tool: "mindmap", letter: "o", events: [{ key: "o" }], match: (ev) => letter(ev, "o") },
   { group: "Tools", keys: "G", label: "Section", action: "tool", tool: "section", letter: "g", events: [{ key: "g" }], match: (ev) => letter(ev, "g") },
   { group: "Tools", keys: "W", label: "Board", action: "tool", tool: "board", letter: "w", events: [{ key: "w" }], match: (ev) => letter(ev, "w") },
   { group: "Tools", keys: "B", label: "Table", action: "tool", tool: "table", letter: "b", events: [{ key: "b" }], match: (ev) => letter(ev, "b") },

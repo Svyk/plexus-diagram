@@ -1,0 +1,199 @@
+/* S1-b: a mind map card. The card's frame steps back; the tree is the content. */
+.pxd-root .pxd-item--mind {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.pxd-root .pxd-item--mind > .pxd-item__header {
+  display: none;
+}
+
+.pxd-root .pxd-item--mind > .pxd-item__body {
+  position: relative;
+  overflow: visible;
+  padding: 0;
+}
+
+.pxd-root .pxd-item--mind.pxd-item--selected {
+  box-shadow: 0 0 0 1px var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-mind {
+  position: absolute;
+  inset: 0;
+}
+
+.pxd-root .pxd-mind__links {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pxd-root .pxd-mind__link {
+  fill: none;
+  stroke: var(--pxd-mind-c, color-mix(in srgb, var(--pxd-text) 35%, transparent));
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  transition: d 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pxd-root .pxd-mind__link--d1 {
+  stroke-width: 2.5px;
+}
+
+.pxd-root .pxd-mind__node {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: var(--pxd-mind-fs, 13px);
+  line-height: 1.35;
+  color: var(--pxd-text);
+  cursor: default;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* The root: a neutral pill, the heaviest type on the map. */
+.pxd-root .pxd-mind__node--d0 {
+  justify-content: center;
+  padding: 0 16px;
+  border: 2px solid color-mix(in srgb, var(--pxd-text) 22%, transparent);
+  border-radius: 999px;
+  background: var(--pxd-card, #fff);
+  font-weight: 700;
+  text-align: center;
+}
+
+/* First branches: a light box in the branch colour. */
+.pxd-root .pxd-mind__node--d1 {
+  border: 1.5px solid var(--pxd-mind-c, var(--pxd-border));
+  background: color-mix(in srgb, var(--pxd-mind-c, var(--pxd-border)) 10%, var(--pxd-card, #fff));
+  font-weight: 600;
+}
+
+/* Deeper nodes: no box, the branch colour underlines the text where the connector ends. */
+.pxd-root .pxd-mind__node--d2 {
+  border-radius: 4px;
+  box-shadow: inset 0 -2px 0 var(--pxd-mind-c, var(--pxd-border));
+}
+
+.pxd-root .pxd-mind--mono .pxd-mind__node,
+.pxd-root .pxd-mind--mono .pxd-mind__link,
+.pxd-root .pxd-mind--mono .pxd-mind__count {
+  --pxd-mind-c: color-mix(in srgb, var(--pxd-text) 35%, transparent);
+}
+
+.pxd-root .pxd-mind__text {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+
+.pxd-root .pxd-mind__node--editing .rm-bullet,
+.pxd-root .pxd-mind__node--editing .controls,
+.pxd-root .pxd-mind__node--editing .block-expand,
+/* Roam ends each block row with a bare 24 px spacer div; in a node it squeezes the textarea and the text wraps. */
+.pxd-root .pxd-mind__node--editing .rm-block-separator,
+.pxd-root .pxd-mind__node--editing .rm-block-main > div:not([class]):last-child {
+  display: none;
+}
+
+.pxd-root .pxd-mind__node--editing .pxd-mind__text {
+  overflow: visible;
+  display: block;
+  width: 100%;
+}
+
+.pxd-root .pxd-mind__node--editing {
+  height: auto !important;
+  min-height: 28px;
+  z-index: 2;
+  background: var(--pxd-card, #fff);
+}
+
+.pxd-root .pxd-mind__node--selected {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 2px;
+}
+
+.pxd-root .pxd-mind__node--drop-child {
+  outline: 2px dashed var(--pxd-accent);
+  outline-offset: 3px;
+}
+
+/* Between two siblings: a bar on the side the node will land (above or below; left or right in a vertical map). */
+.pxd-root .pxd-mind__node--drop-before {
+  box-shadow: 0 -3px 0 var(--pxd-accent);
+}
+
+.pxd-root .pxd-mind__node--drop-after {
+  box-shadow: 0 3px 0 var(--pxd-accent);
+}
+
+.pxd-root .pxd-mind[data-dir="down"] .pxd-mind__node--drop-before {
+  box-shadow: -3px 0 0 var(--pxd-accent);
+}
+
+.pxd-root .pxd-mind[data-dir="down"] .pxd-mind__node--drop-after {
+  box-shadow: 3px 0 0 var(--pxd-accent);
+}
+
+.pxd-root .pxd-mind__node--dragging {
+  opacity: 0.45;
+}
+
+.pxd-root .pxd-mind__count {
+  position: absolute;
+  left: 0;
+  top: 0;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1.5px solid var(--pxd-mind-c, var(--pxd-border));
+  border-radius: 999px;
+  background: var(--pxd-card, #fff);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pxd-root .pxd-mind__count:hover {
+  background: color-mix(in srgb, var(--pxd-mind-c, var(--pxd-border)) 14%, var(--pxd-card, #fff));
+}
+
+/* No glide while a node is being typed into: the layout follows the text at once. */
+.pxd-root .pxd-mind--typing .pxd-mind__node,
+.pxd-root .pxd-mind--typing .pxd-mind__link,
+.pxd-root .pxd-mind--typing .pxd-mind__count {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-mind__node,
+  .pxd-root .pxd-mind__link,
+  .pxd-root .pxd-mind__count {
+    transition: none;
+  }
+}
+
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-mind__node,
+.pxd-root.pxd-root--motion-off .pxd-mind__link,
+.pxd-root.pxd-root--motion-off .pxd-mind__count {
+  transition: none;
+}

@@ -10,6 +10,7 @@
 // body.pxd-has-board is set.
 
 import { notedSpeedFlags } from "../settings.js";
+import { BODY_BOARD, bodyAttrName, bodyAttrsOn, hasBodyState, setBodyState } from "../body-state.js";
 
 const HOSTS = [
   ".bp3-portal",
@@ -36,20 +37,23 @@ const wrapperIsHost = () => {
   try { return notedSpeedFlags().editClip === false; } catch { return false; }
 };
 
-const isHost = (node) => {
+// R6 F1b S5: one selector list, so an added node costs one matches and one querySelectorAll, not ten of each (the
+// body observer saw every shell of a board's go-live frame).
+const HOSTS_ALL = HOSTS.join(", ");
+const HOSTS_NO_WRAPPER = HOSTS.filter((sel) => sel !== ".rm-autocomplete__wrapper").join(", ");
+const hostSelector = () => (wrapperIsHost() ? HOSTS_ALL : HOSTS_NO_WRAPPER);
+
+const isHost = (node, sel = hostSelector()) => {
   if (!node || node.nodeType !== 1 || typeof node.matches !== "function") return false;
-  for (const sel of HOSTS) {
-    if (sel === ".rm-autocomplete__wrapper" && !wrapperIsHost()) continue;
-    try { if (node.matches(sel)) return true; } catch { /* selector */ }
-  }
-  return false;
+  try { return node.matches(sel); } catch { return false; }
 };
 
 export function overlayHost(node) {
   let host = null;
+  const sel = hostSelector();
   let cur = node?.nodeType === 1 ? node : node?.parentElement;
   while (cur && cur.nodeType === 1) {
-    if (isHost(cur)) host = cur;
+    if (isHost(cur, sel)) host = cur;
     cur = cur.parentElement;
   }
   return host;
@@ -104,14 +108,7 @@ export function liftRoamOverlay(node, doc) {
 
 const hostsInside = (node) => {
   if (!node || typeof node.querySelectorAll !== "function") return [];
-  const out = [];
-  for (const sel of HOSTS) {
-    if (sel === ".rm-autocomplete__wrapper" && !wrapperIsHost()) continue;
-    let list = [];
-    try { list = node.querySelectorAll(sel) || []; } catch { list = []; }
-    for (const hit of list) out.push(hit);
-  }
-  return out;
+  try { return [...(node.querySelectorAll(hostSelector()) || [])]; } catch { return []; }
 };
 
 // The added node only. A portal Blueprint appends to the body is not inside a card.
@@ -140,7 +137,7 @@ export function installRoamStack(doc) {
   const view = doc.defaultView || globalThis;
   const Observer = view.MutationObserver || globalThis.MutationObserver;
   const onMut = (records) => {
-    if (!doc.body?.classList?.contains?.("pxd-has-board")) return;
+    if (!hasBodyState(doc.body, BODY_BOARD)) return;
     for (const rec of records || []) {
       for (const node of rec.removedNodes || []) considerRemoved(node);
       for (const node of rec.addedNodes || []) considerAdded(node, doc);
@@ -162,6 +159,12 @@ export function syncBoardClass(doc, on) {
   const list = doc?.body?.classList;
   if (!list) return;
   const present = Boolean(on);
+  // R6 S2 (speed flag bodyAttrs): a data attribute, not a class (body-state.js).
+  if (bodyAttrsOn()) {
+    setBodyState(doc.body, BODY_BOARD, present);
+    return;
+  }
+  if (doc.body.hasAttribute?.(bodyAttrName(BODY_BOARD))) doc.body.removeAttribute?.(bodyAttrName(BODY_BOARD));
   if (typeof list.toggle === "function") {
     list.toggle("pxd-has-board", present);
     return;

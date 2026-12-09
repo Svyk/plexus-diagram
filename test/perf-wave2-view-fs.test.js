@@ -1,6 +1,7 @@
 // WS6 (wave 2, stress board): O(1) paintRects and edgeAnchor, local edges with a links change, PDF counts that skip
 // unchanged PDFs, a zoom-in that names only the edges that move, a fullscreen cover that restyles nothing under
 // <body>, and gesture rules keyed on the few shells whose handles can show.
+import { hasBodyState } from "../src/body-state.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -366,6 +367,8 @@ function fakeDoc() {
       get className() { return [...classes].join(" "); },
       set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
       setAttribute(k, v) { el.attrs[k] = v; },
+      hasAttribute(k) { return Object.hasOwn(el.attrs, k); },
+      removeAttribute(k) { delete el.attrs[k]; },
       children: [],
       append(child) { child.parentNode = el; el.children.push(child); },
       remove() { const p = el.parentNode; if (p) { p.children.splice(p.children.indexOf(el), 1); el.parentNode = null; } },
@@ -395,8 +398,8 @@ test("WS6 fullscreen: the cover is one backdrop element under the board; crumbs 
   try {
     const mount = { classList: { toggle() {} }, style: {} };
     const stop = applyFullscreenChrome(mount, true, doc);
-    assert.ok(body.classList.contains("pxd-has-fullscreen"));
-    assert.ok(body.classList.contains(FS_COVER_CLASS));
+    assert.ok(hasBodyState(body, "pxd-has-fullscreen"));
+    assert.ok(hasBodyState(body, FS_COVER_CLASS));
     const back = fsBackdrop(doc);
     assert.ok(back, "a backdrop element");
     assert.equal(back.parentNode, body);
@@ -412,7 +415,7 @@ test("WS6 fullscreen: the cover is one backdrop element under the board; crumbs 
     assert.ok(back.classList.contains(FS_BACKDROP_ON), "held");
     assert.ok(crumbs.every((c) => !c.classList.contains(FS_CRUMB_HIDE)), "crumbs back on exit");
     holdFsCover(doc, false);
-    assert.ok(!body.classList.contains(FS_COVER_CLASS));
+    assert.ok(!hasBodyState(body, FS_COVER_CLASS));
     assert.equal(back.parentNode, null, "a dropped hold takes the backdrop out of the page");
     assert.equal(fsBackdrop(doc), null);
     // A second entry puts one backdrop back; leaving takes it out again.

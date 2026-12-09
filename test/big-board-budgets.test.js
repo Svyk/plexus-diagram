@@ -216,6 +216,22 @@ test("no-flash counts, round 2: zoom into unbuilt cards, canvas hand-back, slice
   }
 });
 
+// R6 F1b S5 (viewFirst): the first frame of a big detail open attaches the cards nearest the centre, not the whole view
+// (3.55.0 attached up to 150 there: 60-118 on this board, one 586-613 ms frame on the crumb back to a cold root).
+test("R6 S5: the first frame of a big detail open attaches at most a centre handful of shells", () => {
+  for (const vp of [{ x: -2000, y: -2000, zoom: 1 }, { x: -1500, y: -1200, zoom: 0.8 }]) {
+    const m = mountBig(vp, { flags: { viewFirst: true } });
+    try {
+      m.stub.flushFrames();
+      const shells = m.view.root.querySelectorAll(".pxd-item[data-uid]").length;
+      assert.ok(shells > 0, "the open paints cards in its first frame");
+      counts.shellsInFirstDetailFrame = Math.max(counts.shellsInFirstDetailFrame || 0, shells);
+    } finally {
+      m.done();
+    }
+  }
+});
+
 test("every count is at or under its checked-in ceiling", () => {
   const budgets = readBigBudgets();
   for (const key of Object.keys(counts)) assert.equal(typeof budgets[key], "number", `ceiling for ${key}`);

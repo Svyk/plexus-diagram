@@ -53,7 +53,13 @@ function mount(vp, extra = {}, fixture = {}) {
   const shellsIn = () => view.root.querySelectorAll(".pxd-item[data-uid]").length;
   const edgesIn = () => view.root.querySelectorAll(".pxd-edge").length;
   const has = (uid) => [...view.root.querySelectorAll(".pxd-item[data-uid]")].some((el) => el.getAttribute("data-uid") === uid);
-  return { stub, restore, view, pump, shellsIn, edgesIn, has };
+  // Pump until the condition holds, for at most `limitMs` of real time: the shell pump's duty-cycle gap follows the
+  // real clock, so a slow machine needs more turns for the same work. A condition that never holds just returns.
+  const pumpUntil = async (cond, limitMs = 3000) => {
+    const end = Date.now() + limitMs;
+    while (!cond() && Date.now() < end) await pump(1, 10);
+  };
+  return { stub, restore, view, pump, pumpUntil, shellsIn, edgesIn, has };
 }
 
 test("a 1,000-card board keeps only the shells and edges near the view in the DOM", async () => {
@@ -78,9 +84,10 @@ test("moving the camera brings far shells in and the settle drops the ones left 
     await m.pump(80);
     // Card 999 sits at (39 * 260, 24 * 200).
     m.view.restoreViewport({ x: -(39 * 260) + 400, y: -(24 * 200) + 300, zoom: 1 });
-    await m.pump(60, 10);
+    await m.pumpUntil(() => m.has("card00999"));
     assert.equal(m.has("card00999"), true);
     // Bodies that left the view stay mounted for a grace period; everything else near the old camera has left.
+    await m.pumpUntil(() => !m.has("card00010"));
     assert.equal(m.has("card00010"), false);
     assert.ok(m.shellsIn() < N / 4, `shells in the DOM: ${m.shellsIn()} of ${N}`);
   } finally {

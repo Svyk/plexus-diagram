@@ -2,7 +2,7 @@
 // minimap, version badge, sync dot. Everything lives inside .pxd-root; no portals.
 
 import { PALETTE, FONT_SIZES, BOARD_PATTERNS, DOCK_POSITIONS } from "../model/schema.js";
-import { SHAPES } from "../model/shapes.js";
+import { createShapeGallery } from "./shape-gallery.js";
 import { changelogEntry } from "../model/changelog.js";
 import { changelogText } from "../changelog-text.js";
 import { buildColorPicker } from "./color-picker.js";
@@ -10,6 +10,7 @@ import { placeNearAnchor } from "./avoid.js";
 import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, placeOptionsFlyout, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
+import { notedSpeedFlags } from "../settings.js";
 import { renderEndpointPicker } from "./edge-endpoints.js";
 import { buildCrumbModel, crumbColorVar } from "../model/crumbs.js";
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
@@ -50,6 +51,7 @@ const PALETTE_LIST = [
   ["task", "Task", "K", "tick-circle"],
   ["sticky", "Sticky", "S", "annotation"],
   ["shape", "Shape", "R", "square"],
+  ["mindmap", "Mind map", "O", "diagram-tree"],
   ["section", "Section", "G", "widget"],
   ["board", "Board", "W", "grid-view"],
   ["table", "Table", "B", "th-list"],
@@ -59,11 +61,10 @@ const PALETTE_LIST = [
 const PALETTE_META = new Map(PALETTE_LIST.map(([id, label, key, icon]) => [id, { label, key, icon }]));
 const LAYOUTS = ["split", "classic", "dock-only"];
 const DOCK_STYLES = ["pill", "strip"];
-const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "section", "board", "table"], ["connect"]];
+const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect"]];
 const SWATCH_TOOLS = new Set(["card", "sticky", "section"]);
 const REVEAL_PX = 48;
 const cap = (word) => word.charAt(0).toUpperCase() + word.slice(1);
-const SHAPE_LABELS = { rectangle: "Rectangle", rounded: "Rounded", ellipse: "Ellipse", diamond: "Diamond", parallelogram: "Parallelogram", cylinder: "Cylinder" };
 
 const MAX_CRUMBS = 4;
 const POPOVER_GAP = 6;
@@ -171,6 +172,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   // ---------------------------------------------------------------- toolbar
   const toolbar = el("div", "pxd-toolbar pxd-chrome", root);
   stopAll(toolbar, (event) => {
+    if (event.target?.closest?.(".pxd-toolbar__back")) {
+      event.preventDefault?.();
+      on.back?.();
+      return;
+    }
     if (!event.target?.closest?.(".pxd-toolbar__diagrams")) return;
     event.preventDefault?.();
     on.allDiagrams?.();
@@ -181,6 +187,25 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       beginCrumbRename();
     }
   });
+  // R6 N1-a: Back, the first control of the header. It goes to the place before this one (the board's own Back stack,
+  // the map level or board it was opened from, else out of full screen to the page). `on.backInfo()` names the
+  // destination ({ label } or null: hidden). Its click runs through the bar's delegated listener: no listener added.
+  const backBtn = el("button", "pxd-btn pxd-iconbtn pxd-toolbar__back", toolbar);
+  backBtn.type = "button";
+  tip(backBtn, "toolbar.back");
+  backBtn.setAttribute("aria-label", "Back");
+  backBtn.style.display = "none";
+  el("span", "bp3-icon bp3-icon-arrow-left", backBtn).setAttribute("aria-hidden", "true");
+  let backLabel = null;
+  const refreshBack = () => {
+    let info = null;
+    try { info = typeof on.backInfo === "function" ? on.backInfo() : null; } catch { info = null; }
+    const label = info && typeof info.label === "string" && info.label ? info.label : null;
+    if (label === backLabel) return;
+    backLabel = label;
+    backBtn.style.display = label ? "" : "none";
+    backBtn.setAttribute("aria-label", label || "Back");
+  };
   // Atlas section 5 step 11: opens every diagram's map over this board. First in the bar; not a crumb. Its click is
   // taken by one delegated listener on the bar, so the button adds no listener to the board's budget.
   const diagramsBtn = el("button", "pxd-btn pxd-iconbtn pxd-toolbar__diagrams", toolbar);
@@ -335,12 +360,16 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       else openCrumbMenu();
       return;
     }
-    const hostHit = event.target?.closest?.(".pxd-crumb--host");
+    // R6 N1-a: the page crumb goes up to the page's level in the map; Cmd/Ctrl-click and the small open icon open the
+    // page in Roam's main window, Shift-click in the right sidebar, as Roam's page links do.
+    const openHit = event.target?.closest?.(".pxd-crumb__open");
+    const hostHit = openHit || event.target?.closest?.(".pxd-crumb--host");
     if (hostHit) {
       event.preventDefault?.();
       event.stopPropagation();
       closeCrumbMenu();
-      if (crumbHostPage) on.hostPage?.(crumbHostPage);
+      const how = openHit || event.metaKey || event.ctrlKey ? "main" : event.shiftKey ? "sidebar" : "up";
+      if (crumbHostPage) on.hostPage?.(crumbHostPage, { how });
       return;
     }
     const hit = event.target?.closest?.(".pxd-crumb");
@@ -539,6 +568,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
 
   const renderCrumbs = (list, opts = undefined) => {
+    refreshBack();
     if (renaming) { pendingCrumbs = { list, opts }; return; }
     if (opts && "hostPage" in opts) crumbHostPage = opts.hostPage || null;
     if (opts && "board" in opts) crumbBoard = opts.board || null;
@@ -584,6 +614,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         cur.setAttribute("aria-label", c.title);
         addCrumbGlyph(cur, c);
         el("span", "pxd-crumb__label", cur, c.title);
+        if (c.via === "shortcut") {
+          const via = el("span", "pxd-crumb__via", cur);
+          via.setAttribute("title", "Opened through a shortcut");
+          el("span", "bp3-icon bp3-icon-share", via).setAttribute("aria-hidden", "true");
+          el("span", "pxd-crumb__via-text", via, "via shortcut");
+        }
         if (typeof on.renameCurrent === "function") {
           // Faint pencil on hover (always gently visible on unnamed placeholders so naming is obvious).
           const pen = el("button", c.placeholder ? "pxd-crumb__edit pxd-crumb__edit--visible" : "pxd-crumb__edit", crumbsEl);
@@ -596,7 +632,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       }
       if (c.host) {
         const cls = c.kind === "daily" ? "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--daily" : "pxd-btn pxd-crumb pxd-crumb--host pxd-crumb--page";
-        const b = el("button", cls, crumbsEl);
+        // The chip and its open-in-Roam icon share one wrapper so the icon shows on hover and on keyboard focus.
+        const wrap = el("span", "pxd-crumb-host", crumbsEl);
+        const b = el("button", cls, wrap);
         b.type = "button";
         tip(b, c.kind === "daily" ? "crumb.daily" : "crumb.page");
         b.setAttribute("aria-label", c.title);
@@ -605,6 +643,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         if (c.uid) b.setAttribute("data-page-uid", c.uid);
         addCrumbGlyph(b, c);
         el("span", "pxd-crumb__label", b, c.title);
+        const open = el("button", "pxd-crumb__open", wrap);
+        open.type = "button";
+        tip(open, "crumb.openPage");
+        open.setAttribute("aria-label", "Open the page in Roam");
+        el("span", "bp3-icon bp3-icon-share", open).setAttribute("aria-hidden", "true");
         el("span", "pxd-crumb__sep", crumbsEl, "›");
         return;
       }
@@ -762,12 +805,24 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     tip(b, `dock.look.${look}`);
   }
   const shapeOpts = optionSet("pxd-dock__shapes");
-  for (const shape of SHAPES) {
-    const b = button(shapeOpts, "pxd-dock__opt", SHAPE_LABELS[shape] || shape, `Shape: ${SHAPE_LABELS[shape] || shape}`, () => on.setShape?.(shape));
-    b.dataset.shape = shape;
-    b.setAttribute("data-shape", shape);
-    tip(b, `dock.shape.${shape}`);
-  }
+  // S1-a: the shape gallery, built the first time the Shape tool's options show (a board that never draws a shape
+  // never builds its 27 icons). Its cells keep the .pxd-dock__opt class the pending marks use.
+  let shapeGallery = null;
+  const ensureShapeGallery = () => {
+    if (shapeGallery) return shapeGallery;
+    shapeGallery = createShapeGallery({
+      doc,
+      cellClass: "pxd-dock__opt",
+      listen: false,
+      current: pendingMap.shape?.shape || "",
+      onPick: (shape) => on.setShape?.(shape),
+      onClose: () => { try { doc.activeElement?.blur?.(); } catch { /* gone */ } root.focus?.({ preventScroll: true }); },
+    });
+    shapeOpts.append(shapeGallery.el);
+    listeners.push(() => shapeGallery?.dispose());
+    return shapeGallery;
+  };
+  for (const type of ["pointerdown", "mousedown", "click", "keydown"]) listen(shapeOpts, type, (ev) => shapeGallery?.handleEvent(ev));
   optionSets.set("card", [colorOpts, lookOpts]);
   optionSets.set("sticky", [colorOpts]);
   optionSets.set("section", [colorOpts]);
@@ -791,7 +846,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (name.startsWith("pxd-root--dock") || name === "pxd-root--dense" || name === "pxd-root--read" || name === "pxd-root--read-stack") sig += `${name},`;
     }
     for (const [id, b] of paletteButtons) if (b.style.display === "none") sig += `-${id}`;
-    return sig;
+    return `${sig}|${root.getAttribute?.("data-pxd-lod") || ""}`;
   };
   const paintIndicator = (box) => {
     const visible = Boolean(box) && box.w > 0;
@@ -844,7 +899,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
     if (!reuse) dockNatural.clear();
     fitDock();
-    const b = paletteButtons.get(activeTool);
+    // A folded tool is marked on the More button, so the indicator sits there.
+    const own = paletteButtons.get(activeTool);
+    const b = own && dockMore && own.classList.contains("pxd-dock__btn--overflow") ? dockMore : own;
     // Read the box before any indicator write. Interleaving offset reads with setProperty forced a layout
     // per property (the go-live frame that was entirely style and layout).
     const box = b ? { x: px(b.offsetLeft), y: px(b.offsetTop), w: px(b.offsetWidth), h: px(b.offsetHeight) } : null;
@@ -855,10 +912,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     paintIndicator(box);
     positionOptionsFlyout();
   };
-  // One row inside the board. When the tools do not fit: labels, separators and tool options go first, then the
-  // trailing tools move behind a "…" button that opens them as a menu (the active tool stays in the row).
+  // One row (or column) inside the board. When the tools do not fit: labels, separators and tool options go first,
+  // then the trailing tools fold into one "More tools" button. The order never changes: a folded tool that is armed
+  // shows on that button. Pad and gap follow the bar's CSS (chrome.css: the column's are tighter than the row's).
   const DOCK_PAD = 14;
   const DOCK_GAP = 4;
+  const DOCK_VERT_PAD = 12;
+  const DOCK_VERT_GAP = 3;
   const DOCK_VERT_RESERVE = 104;
   const DOCK_STACK_RESERVE = 64;
   let dockMore = null;
@@ -1120,10 +1180,21 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const flyout = dockOptions.classList.contains("pxd-dock__options--flyout");
     const read = root.classList.contains("pxd-root--read");
     const readStack = vertical && root.classList.contains("pxd-root--read-stack");
+    // A column on a very short board still folds (down to one tool and More) instead of running off the board.
+    const rootH = vertical ? px(root.clientHeight) : 0;
     const avail = vertical
-      ? Math.max(0, readStack ? Math.floor(px(root.clientHeight) * 0.54) - DOCK_STACK_RESERVE : px(root.clientHeight) - DOCK_VERT_RESERVE)
+      ? (rootH > 0 ? Math.max(1, readStack ? Math.floor(rootH * 0.54) - DOCK_STACK_RESERVE : rootH - DOCK_VERT_RESERVE) : 0)
       : px(palette.clientWidth) || px(palette.offsetWidth);
     if (!(avail > 0) || palette.style.display === "none") return;
+    // Overview shows Select, Hand and Board only (chrome.css), so nothing folds there.
+    if (root.getAttribute?.("data-pxd-lod") === "overview") {
+      dockFitKey = "";
+      closeDockMenu();
+      clearDockMore();
+      palette.classList.remove("pxd-palette--tight");
+      for (const [, b] of paletteButtons) b.classList.remove("pxd-dock__btn--overflow");
+      return;
+    }
     const tools = [...paletteButtons].filter(([, b]) => b.style.display !== "none");
     const labels = root.classList.contains("pxd-root--dock-labels");
     const dense = root.classList.contains("pxd-root--dense");
@@ -1138,6 +1209,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     let btnW = tools.map(([id]) => dockNatural.get(id));
     let optW = flyout ? 0 : dockNatural.get(optKey);
     const size = (node) => px(vertical ? node.offsetHeight : node.offsetWidth);
+    let guessed = false;
     if (!(btnW.every((n) => n > 0) && optW !== undefined)) {
       // Unknown sizes: back to the natural row, then measure (one layout, after these writes).
       palette.classList.remove("pxd-palette--tight");
@@ -1146,21 +1218,27 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       btnW = tools.map(([id, b]) => {
         const n = size(b);
         if (n > 0) dockNatural.set(id, n);
+        else guessed = true;
         return n || 36;
       });
       optW = flyout ? 0 : size(dockOptions);
       if (btnW.length && tools.every(([id]) => dockNatural.has(id))) dockNatural.set(optKey, optW);
     }
-    const natural = btnW.reduce((sum, n) => sum + n, 0) + DOCK_GAP * Math.max(0, tools.length - 1) + DOCK_PAD;
+    const gap = vertical ? DOCK_VERT_GAP : DOCK_GAP;
+    const pad = vertical ? DOCK_VERT_PAD : DOCK_PAD;
+    // A separator's own thickness (a column's also has a 1px margin on each side) plus one gap.
+    const sepSize = (vertical ? 3 : 1) + gap;
+    const natural = btnW.reduce((sum, n) => sum + n, 0) + gap * Math.max(0, tools.length - 1) + pad;
     const sepCount = [...paletteBar.querySelectorAll(".pxd-dock__sep")]
       .filter((s) => !(dockOptions.contains(s) && (flyout || dockOptions.style.display === "none")))
       .length;
-    const full = natural + (optW ? optW + DOCK_GAP : 0) + sepCount * (1 + DOCK_GAP);
+    const full = natural + (optW ? optW + gap : 0) + sepCount * sepSize;
     const tight = tools.length > 0 && full > avail;
-    const keepAt = tools.findIndex(([id]) => id === activeTool);
-    const hidden = tight ? dockOverflow(btnW, avail, { gap: DOCK_GAP, pad: DOCK_PAD, more: btnW[0] || 36, keep: keepAt }) : [];
+    const hidden = tight ? dockOverflow(btnW, avail, { gap, pad, more: btnW[0] || 36 }) : [];
     const gone = hidden.map((i) => tools[i]);
     const goneIds = new Set(gone.map(([id]) => id));
+    // A fold decided on a guessed size (a button not laid out yet) is not remembered: the next pass measures again.
+    if (guessed) dockFitKey = "";
     // Writes only from here.
     palette.classList.toggle("pxd-palette--tight", tight);
     for (const [id, b] of paletteButtons) b.classList.toggle("pxd-dock__btn--overflow", goneIds.has(id));
@@ -1178,6 +1256,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         item.setAttribute("aria-label", label);
         item.setAttribute("role", "menuitem");
         item.setAttribute("data-tool", id);
+        if (id === activeTool) {
+          item.classList.add("pxd-dock__more-item--on");
+          item.setAttribute("aria-current", "true");
+        }
         item.__pxdLock = () => { closeDockMenu(); on.setTool?.(id, true); };
         if (meta?.icon) {
           const ic = el("span", `bp3-icon bp3-icon-${meta.icon}`, item);
@@ -1213,6 +1295,20 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockMore.setAttribute("aria-haspopup", "menu");
     dockMore.setAttribute("aria-expanded", "false");
     dockMore.setAttribute("data-tip", "dock.more");
+    paintMore();
+  };
+  // The More button wears the armed tool's icon, mark and lock while that tool is folded into it.
+  const paintMore = () => {
+    if (!dockMore) return;
+    const folded = paletteButtons.get(activeTool)?.classList.contains("pxd-dock__btn--overflow") === true;
+    const meta = folded ? PALETTE_META.get(activeTool) : null;
+    for (const name of ["pxd-dock__btn--on", "pxd-palette__btn--on", "pxd-dock__more--holds"]) dockMore.classList.toggle(name, folded);
+    for (const name of ["pxd-tool--locked", "pxd-dock__btn--locked"]) dockMore.classList.toggle(name, folded && activeLocked);
+    const icon = dockMore.querySelector(".bp3-icon");
+    if (icon) icon.className = `bp3-icon bp3-icon-${meta?.icon || "more"}`;
+    dockMore.setAttribute("aria-label", meta ? `More tools (${meta.label} is on)` : "More tools");
+    if (folded) dockMore.setAttribute("data-active-tool", activeTool);
+    else dockMore.removeAttribute("data-active-tool");
   };
   let dockFrame = null;
   const scheduleDock = () => {
@@ -1245,7 +1341,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     };
     for (const s of colorOpts.querySelectorAll(".pxd-swatch")) mark(s, Boolean(mine.color) && s.getAttribute("data-color") === mine.color);
     for (const b of lookOpts.querySelectorAll(".pxd-dock__opt")) mark(b, Boolean(mine.look) && b.getAttribute("data-look") === mine.look);
-    for (const b of shapeOpts.querySelectorAll(".pxd-dock__opt")) mark(b, Boolean(mine.shape) && b.getAttribute("data-shape") === mine.shape);
+    if (shapeGallery) {
+      shapeGallery.setCurrent(mine.shape || "");
+      for (const b of shapeOpts.querySelectorAll(".pxd-dock__opt")) mark(b, Boolean(mine.shape) && b.getAttribute("data-shape") === mine.shape);
+    }
   };
   const applyDockOptions = () => {
     paintPending();
@@ -1253,6 +1352,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockOptions.classList.toggle("pxd-dock__options--flyout", flyout);
     const sets = optionSets.get(activeTool) || [];
     const show = sets.length > 0 && setting("dock-options") !== false;
+    if (show && sets.includes(shapeOpts) && !shapeGallery) { ensureShapeGallery(); paintPending(); }
     dockOptions.style.display = show ? "" : "none";
     for (const node of new Set([colorOpts, lookOpts, shapeOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
     if (!show || !flyout) {
@@ -1354,6 +1454,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const toolbarApi = {
     el: toolbar,
     setCrumbs: renderCrumbs,
+    refreshBack,
+    backButton: backBtn,
     renameCrumb: () => beginCrumbRename(),
     isRenamingCrumb: () => Boolean(renaming),
     setSwitcherOpen,
@@ -1377,6 +1479,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         else b.removeAttribute("data-tip-state");
       }
       applyDockOptions();
+      paintMore();
       scheduleDock();
     },
     setPending(map) {
@@ -1431,6 +1534,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       sync.setAttribute("aria-label", titles[state]);
     },
     setFullscreen(on) {
+      refreshBack();
       editBtn.style.display = on ? "none" : "";
       railEdit.style.display = on ? "none" : "";
       setIcon(fullBtn, on ? "minimize" : "fullscreen", on ? "Exit fullscreen" : "Fullscreen", on ? "on" : "off");
@@ -2127,6 +2231,11 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   const canvas = el("canvas", "pxd-minimap__canvas", minimap);
   canvas.width = MINIMAP_W;
   canvas.height = MINIMAP_H;
+  // R6 S2 (quietSnapCanvas): the board snapshot reads the minimap's pixels (toDataURL). On a GPU canvas that read waited
+  // for the GPU: 350 ms in one idle task right after a large board went live. A software canvas reads them at once.
+  // The first getContext call fixes the canvas's kind.
+  let mmCtxOpts;
+  try { mmCtxOpts = notedSpeedFlags().quietSnapCanvas !== false ? { willReadFrequently: true } : undefined; } catch { mmCtxOpts = undefined; }
   let mmDirty = true;
   let mmFrame = null;
   let mmState = null; // { board, rects, vp, size }
@@ -2148,7 +2257,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (!mmDirty || !mmState || minimap.style.display === "none") return;
     mmDirty = false;
     const { board, rects, vp, size } = mmState;
-    const g = canvas.getContext?.("2d");
+    const g = canvas.getContext?.("2d", mmCtxOpts);
     if (!g) return;
     const sc = computeScale(rects, size, vp);
     mmScale = sc;

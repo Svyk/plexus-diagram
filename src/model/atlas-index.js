@@ -7,7 +7,7 @@ import { createNameTree, splitTitle } from "./atlas-names.js";
 import { crumbBoardName } from "./crumbs.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
-import { classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION, UNTITLED_BOARD } from "./schema.js";
+import { boardColor, classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION, UNTITLED_BOARD } from "./schema.js";
 
 export const ATLAS_ASPECT = 5 / 3;
 export const MINI_MAX_RECTS = 120;
@@ -108,6 +108,8 @@ export function entryFromRow(row) {
     kind: plexus?.v === SCHEMA_VERSION ? "plexus" : "roam",
     restored: plexus?.native === true,
     follow: Boolean(readFollow(plexus)) || Boolean(parseBoardRef(string)),
+    // R6 L1: the board's own background colour (a tone or a hex), for the open's panel.
+    bg: boardColor(plexus?.bgColor) || null,
     pageUid: pageLink.uid,
     pageTitle: pageLink.title,
     day: dayOf(pageLink.uid, pageLink.logId),
@@ -525,7 +527,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   const finishMini = (uid, mini, miniState, extra = {}) => {
     const e = byUid.get(uid);
     if (!e) return;
-    replaceEntry(uid, { mini, miniState, stamp: miniStamp(mini), ...extra });
+    replaceEntry(uid, { mini, miniState, stamp: miniStamp(mini), gone: false, ...extra });
     pendingMinis.add(uid);
   };
   const readTop = (uid) => {
@@ -536,7 +538,8 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     if (!top) {
       s.done = true;
       s.top = { ":block/uid": uid };
-      finishMini(uid, null, "full", { cards: 0, refs: [] });
+      // R6 N1-e: the block is not there any more (deleted since the list was read): its tile says so.
+      finishMini(uid, null, "full", { cards: 0, refs: [], gone: true });
       return;
     }
     s.top = top;

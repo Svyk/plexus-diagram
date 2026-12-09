@@ -1,0 +1,49 @@
+/* R6 M1-d: placeholders shown while picked files upload. Nothing is written until the pick is done. */
+
+.pxd-root .pxd-upload-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px;
+  border: 1px dashed var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  font-size: 12px;
+  pointer-events: none;
+  opacity: 0.9;
+  transition: border-color 140ms ease-out, opacity 140ms ease-out;
+}
+
+.pxd-root .pxd-upload-ghost__name {
+  overflow: hidden;
+  color: var(--pxd-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pxd-root .pxd-upload-ghost--busy {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-upload-ghost--done .pxd-upload-ghost__state {
+  color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-upload-ghost--failed {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-upload-ghost {
+    transition: none;
+  }
+}
+
+/* R3-6: Plexus's own Motion setting (reduced or none) stops the same motion. */
+.pxd-root.pxd-root--motion-off .pxd-upload-ghost {
+  transition: none;
+}

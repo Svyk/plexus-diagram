@@ -1,3 +1,4 @@
+import { hasBodyState } from "../src/body-state.js";
 import assert from "node:assert/strict";
 import { noteSpeedFlags } from "../src/settings.js";
 import test from "node:test";
@@ -747,7 +748,7 @@ test("dispose removes every pxd node, listener, observer and timer, and leaves s
     view.root.querySelector(".pxd-search__input");
     assert.ok(stub.listenerCount() > 0);
     view.setFullscreen(true);
-    assert.ok(stub.document.body.classList.contains("pxd-has-fullscreen"));
+    assert.ok(hasBodyState(stub.document.body, "pxd-has-fullscreen"));
     assert.ok(mountEl.classList.contains("pxd-mount--fullscreen"));
     view.dispose();
     view.dispose();
@@ -760,7 +761,7 @@ test("dispose removes every pxd node, listener, observer and timer, and leaves s
     assert.equal(view.stats().timers, 0, "no pending timers");
     assert.equal(session.handlerCount(), 0, "session subscriptions removed");
     assert.equal(session.releaseCount, 0, "the view never releases the session; feature.js owns release");
-    assert.equal(stub.document.body.classList.contains("pxd-has-fullscreen"), false);
+    assert.equal(hasBodyState(stub.document.body, "pxd-has-fullscreen"), false);
     assert.equal(mountEl.classList.contains("pxd-mount--fullscreen"), false);
   } finally {
     f.restore();
@@ -1644,8 +1645,10 @@ test("F5: breadcrumbs render the current board even at top level, hide when empt
     const bar = f.view.root.querySelector(".pxd-crumbs");
     assert.equal(bar.style.display, "");
     const toolbarKids = f.view.root.querySelector(".pxd-toolbar").children;
-    assert.ok(toolbarKids[0].classList.contains("pxd-toolbar__diagrams"), "All diagrams comes first in the toolbar (Atlas section 5 step 11)");
-    assert.equal(toolbarKids[1], bar, "the crumbs come right after it");
+    // R6 N1-a: Back is the header's first control, then All diagrams, then the crumbs.
+    assert.ok(toolbarKids[0].classList.contains("pxd-toolbar__back"), "Back comes first in the toolbar");
+    assert.ok(toolbarKids[1].classList.contains("pxd-toolbar__diagrams"), "All diagrams right after it (Atlas section 5 step 11)");
+    assert.equal(toolbarKids[2], bar, "the crumbs come right after it");
     const buttons = bar.querySelectorAll("button.pxd-crumb");
     assert.deepEqual(buttons.map((b) => b.textContent), ["Root", "Middle"]);
     assert.equal(bar.querySelector(".pxd-crumb--current").textContent, "Test");

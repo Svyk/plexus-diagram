@@ -1,0 +1,58 @@
+/* R6 F1b S1: the open's grow and the close's shrink (src/view/press-grow.js). One fixed element on <body>, above the
+   map and the full-screen board, never hit-tested. It animates transform and opacity only.
+   Colours: the element carries .pxd-tokens (plus --dark or --light from hostTone), like the other body-level Plexus
+   surfaces. R6 L1: its plain surface is the board's: the canvas token, or the board's tone (below), or an inline hex. */
+.pxd-press-grow.pxd-press-grow {
+  position: fixed;
+  z-index: 19;
+  box-sizing: border-box;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: 0 0;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-surface);
+  box-shadow: var(--pxd-shadow);
+  contain: strict;
+  will-change: transform, opacity;
+}
+
+/* The pressed tile's picture, in a layer of its own that fades early in the grow. */
+.pxd-press-grow.pxd-press-grow .pxd-press-grow__layer {
+  position: absolute;
+  inset: 0;
+  will-change: opacity;
+}
+
+.pxd-press-grow.pxd-press-grow .pxd-press-grow__pic {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* A board tone (background.css mixes the palette line into the surface: 9% light, 7% dark). */
+.pxd-press-grow.pxd-press-grow.pxd-press-grow--tone {
+  background: color-mix(in srgb, var(--pxd-press-line) 9%, var(--pxd-surface));
+}
+
+.pxd-press-grow.pxd-press-grow.pxd-press-grow--tone.pxd-tokens--dark {
+  background: color-mix(in srgb, var(--pxd-press-line) 7%, var(--pxd-surface));
+}
+
+/* Paper and the Flat grey canvas: the same values as background.css and looks.css. */
+.pxd-press-grow.pxd-press-grow.pxd-press-grow--paper {
+  background: #eeeded;
+}
+
+.pxd-press-grow.pxd-press-grow.pxd-press-grow--paper.pxd-tokens--dark {
+  background: #191919;
+}
+
+.pxd-press-grow.pxd-press-grow.pxd-press-grow--flat {
+  background: #f2f2f0;
+}
+
+.pxd-press-grow.pxd-press-grow.pxd-press-grow--flat.pxd-tokens--dark {
+  background: var(--pxd-surface);
+}

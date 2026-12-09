@@ -444,3 +444,32 @@ test("small boards keep the idle callback for content, and no attachRect keeps d
     h.done();
   }
 });
+
+test("R6 S5: after the in-view bodies, a big board's margin bodies take background slices; viewFirst off keeps idle", () => {
+  const IN = blk("inView001", "In view", { ":x": 0, ":y": 0, ":w": 200, ":h": 100 }, 0);
+  const margin = Array.from({ length: 6 }, (_, i) => blk(`margin${String(i).padStart(3, "0")}`, `Margin ${i}`, { ":x": 1200 + i * 220, ":y": 0, ":w": 200, ":h": 100 }, 1 + i));
+  for (const [settings, bg] of [[undefined, true], [{ viewFirst: false }, false]]) {
+    withClock((clock) => {
+      clock.step = 1;
+      const h = harness({ children: [IN, ...margin, ...fillers(410)], ...(settings ? { settings } : {}) });
+      try {
+        h.show({ x: -1000, y: -1000, w: 4000, h: 3000 }, { attachRect: { x: -100, y: -100, w: 500, h: 400 } });
+        let guard = 0;
+        while (h.laterQueue.some((row) => row.label === "content-soon") && guard++ < 20) h.runLater((row) => row.label === "content-soon");
+        assert.equal(h.r.mountedUids()[0], "inView001");
+        assert.ok(h.r.mountedUids().length < 7, `margin left: ${h.r.mountedUids().length}`);
+        if (bg) {
+          assert.equal(h.idleQueue.length, 0, "no plain idle callback for the margin");
+          assert.ok(h.bgQueue.some((row) => row.label === "content-margin"), "the margin waits for the background budget");
+          h.flushBg();
+        } else {
+          assert.ok(h.idleQueue.length >= 1);
+          h.flush();
+        }
+        assert.equal(h.r.mountedUids().length, 7, "every wanted body mounts");
+      } finally {
+        h.done();
+      }
+    });
+  }
+});

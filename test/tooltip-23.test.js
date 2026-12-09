@@ -88,10 +88,12 @@ test("PL-3: every .pxd-iconbtn, dock tool and rail button in the chrome has a to
   for (const b of icons) assert.ok(tipEntry(b.getAttribute("data-tip"), b.getAttribute("data-tip-state")), b.className);
 });
 
-test("Atlas: the toolbar's first child is All diagrams, with its own tooltip entry and no native title", (t) => {
+test("Atlas: the toolbar's first child after Back is All diagrams, with its own tooltip entry and no native title", (t) => {
   const f = chromeFixture();
   t.after(f.restore);
-  const first = f.root.querySelector(".pxd-toolbar").children[0];
+  // R6 N1-a: Back is the header's first control.
+  assert.ok(f.root.querySelector(".pxd-toolbar").children[0].classList.contains("pxd-toolbar__back"));
+  const first = f.root.querySelector(".pxd-toolbar").children[1];
   assert.ok(first.classList.contains("pxd-toolbar__diagrams"));
   assert.equal(first.getAttribute("data-tip"), "toolbar.diagrams");
   assert.equal(tipEntry("toolbar.diagrams").name, "All diagrams");

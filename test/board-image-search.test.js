@@ -1166,6 +1166,10 @@ test("WO-10a L6: failed image hides More like this and shows 'This picture can't
   // Wait for indexing to mark dead.png as failed (HTTP 404)
   await tick(TYPING_PAUSE_MS + 80);
   await f2.pumpIdle(8, 15);
+  const failedBy = Date.now() + 3000;
+  while (!imgDb2.stores.get(STORE_IMAGE_INDEX).get("https://l6.test/dead.png")?.failed && Date.now() < failedBy) {
+    await f2.pumpIdle(2, 15);
+  }
   // Now click the already-rendered button -> panel shows "This picture can't be read"
   f2.click(likeBtn);
   await tick(60);

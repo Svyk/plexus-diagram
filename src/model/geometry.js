@@ -1,4 +1,4 @@
-import { SHAPES, shapePoint } from "./shapes.js";
+import { isShape, shapePoint } from "./shapes.js";
 
 const num = (n) => {
   const r = Math.round(n * 1000) / 1000;
@@ -284,7 +284,7 @@ export function pointInRect(p, r) {
 }
 
 export function sidePoint(rect, side) {
-  if (rect && SHAPES.includes(rect.shape)) return shapePoint(rect, rect.shape, side);
+  if (rect && isShape(rect.shape)) return shapePoint(rect, rect.shape, side);
   switch (side) {
     case "top": return { x: rect.x + rect.w / 2, y: rect.y };
     case "bottom": return { x: rect.x + rect.w / 2, y: rect.y + rect.h };
@@ -848,6 +848,41 @@ export function distributeRects(list, axis) {
 }
 
 const MIN_GRID_PITCH = 8;
+
+// The dotted background draws two levels of dots in one tile, so a zoom never meets a grey wash or an empty board.
+// The fine pitch on screen stays in [10, 20) px by halving or doubling the world grid; the coarse dots are every second
+// one and stay solid, and the three dots between them fade out by a smooth step as the fine pitch falls from 15 to 10 px.
+// Dots are anchored at half a grid pitch in world units, so every level lies on the next finer one and the hand-over
+// between levels is invisible.
+export function dotGrid(vp, base = GRID_PITCH) {
+  let fine = base * vp.zoom;
+  if (!(fine > 0) || !Number.isFinite(fine)) return null;
+  while (fine >= 20) fine /= 2;
+  while (fine < 10) fine *= 2;
+  const size = fine * 2;
+  const t = Math.max(0, Math.min(1, (fine - 10) / 5));
+  const mod = (v) => ((v % size) + size) % size;
+  // A radial dot sits at its tile's centre, so the tile starts half a tile before the dot.
+  const x = mod(vp.x + (base * vp.zoom) / 2 - fine);
+  const y = mod(vp.y + (base * vp.zoom) / 2 - fine);
+  return {
+    size,
+    x,
+    y,
+    alpha: t * t * (3 - 2 * t),
+    // One position per CSS layer: the coarse dot, then the three fine dots between.
+    position: `${x}px ${y}px, ${x + fine}px ${y}px, ${x}px ${y + fine}px, ${x + fine}px ${y + fine}px`,
+  };
+}
+
+// Writes the dotted background on the grid element, and on nothing else.
+export function paintDotGrid(node, vp) {
+  const g = dotGrid(vp);
+  if (!g) return;
+  node.style.backgroundSize = `${g.size}px ${g.size}px`;
+  node.style.backgroundPosition = g.position;
+  node.style.setProperty?.("--pxd-grid-fine", `${Math.round(g.alpha * 1000) / 10}%`);
+}
 
 export function gridBackground(vp, style, base = GRID_PITCH) {
   if (style === "plain") return null;

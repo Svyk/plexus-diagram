@@ -277,10 +277,23 @@ export function normalizeSetting(id, value) {
 // N4: inPlaceHistory off leaves the browser history alone: Back and Forward only through the toolbar and Cmd+[ / Cmd+] (3.54.0).
 // Fix R4 (live L2, F-N4-1): off by default. After an Atlas jump from a board hosted on a page, Back and Forward did
 // not restore the board (the kept-view pool is keyed by board, not host page, and a full-screen mount is not kept).
-const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion", "inPlaceHistory"];
+// R6 F1b S7: idleGate off runs background work as 3.55.0 (no wait after a board goes live, 30 ms slices, no
+// direct or in-view order). slowLog off observes no long animation frames (no slow-moment log, the speed report is empty).
+// R6 F1b S5: viewFirst off builds up to 150 in-view shells in the first live frame of a big detail open, mounts margin
+// bodies on plain idle callbacks and reads and mounts a snapshot board in one task, as 3.55.0. paintFirst off sets up
+// the map shell, the commands, the scans and the style detection before the boards on the page paint (3.55.0 order).
+// R6 F1b S2: openOnSurface off opens a board from the map, the finder, the switcher, a crumb or a card's Open through
+// Roam's route to the board block (3.55.0); on, it opens on a full-screen surface over the page and the route stays.
+// R6 S2: bodyAttrs off keeps Plexus's page state on <body> as classes (pxd-has-board, pxd-has-fullscreen, pxd-fs-cover),
+// as 3.55.0; on, as data attributes (body-state.js: a class change on <body> restyled the whole document).
+// R6 S2: coveredChips off chips every block at once, as 3.55.0; on, blocks of the main page under a full-screen board get
+// their "on board" chips when the board leaves full screen.
+// R6 S2: quietSnapCanvas off keeps the minimap a GPU canvas, as 3.55.0; on, a software canvas (willReadFrequently), so the
+// snapshot's read of its pixels does not wait for the GPU.
+const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion", "inPlaceHistory", "idleGate", "slowLog", "viewFirst", "paintFirst", "openOnSurface", "bodyAttrs", "coveredChips", "quietSnapCanvas"];
 
 export function defaultSpeedFlags() {
-  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true, inPlaceHistory: false };
+  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true, inPlaceHistory: false, idleGate: true, slowLog: true, viewFirst: true, paintFirst: true, openOnSurface: true, bodyAttrs: true, coveredChips: true, quietSnapCanvas: true };
 }
 
 export function parseSpeedFlags(raw) {
@@ -537,9 +550,15 @@ function reactOf() {
   return React && typeof React.createElement === "function" ? React : null;
 }
 
+// R6 F1b S6: with paintFirst the panel is built without detection; the first render (or the install's detection) fills it.
+function integrationTextOf(statusId) {
+  if (!integrationText.has(statusId)) syncIntegrationText(undefined, { styles: false });
+  return integrationText.get(statusId) || "";
+}
+
 function integrationStatusComponent(statusId) {
   return function IntegrationStatus() {
-    const current = integrationText.get(statusId) || "";
+    const current = integrationTextOf(statusId);
     const React = reactOf();
     if (!React) return current;
     let text = current;
@@ -830,7 +849,12 @@ function performanceGroupRow(id, name, description) {
 
 export function createSettingsPanel({ stats } = {}) {
   // PXD-20. No stylesheet read here: the install refreshes the rows with the full detection right after.
-  syncIntegrationText(undefined, { styles: false });
+  // R6 F1b S6: with paintFirst not even the body-variable read (a forced style pass over the whole page, 65 ms on a
+  // cold start before any board painted); the first render or the install's detection fills the rows.
+  let paintFirst = true;
+  try { paintFirst = parseSpeedFlags(settingsStore?.settings?.get?.(SETTING_IDS.speedFlags)).paintFirst !== false; } catch { paintFirst = true; }
+  if (paintFirst) integrationText.clear();
+  else syncIntegrationText(undefined, { styles: false });
   const settings = [];
   for (const [id, name, description, members] of SETTING_GROUPS) {
     settings.push(id === "group-performance" ? performanceGroupRow(id, name, description) : groupRow(id, name, description));

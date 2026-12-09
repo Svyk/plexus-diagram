@@ -3,6 +3,7 @@
 
 import { ALIGNS, BOARD_PATTERNS, CARD_FONT_DEFAULT, CARD_FONT_MAX, CARD_FONT_MIN, DIRS, ROUTES, SECTION_TITLE_DEFAULT, SECTION_TITLE_MAX, SECTION_TITLE_MIN, cssColor } from "../model/schema.js";
 import { buildColorPicker } from "./color-picker.js";
+import { createShapeGallery } from "./shape-gallery.js";
 
 const STORAGE_KEY = "pxd-props-collapsed";
 const PATTERN_LABELS = { dots: "Dots", lines: "Lines", cross: "Cross", grid: "Grid", plain: "Plain" };
@@ -191,6 +192,22 @@ export function createPropsPanel({ doc = globalThis.document, root, container = 
     choice(g, [["", "Default"], ...ALIGNS.map((a) => [a, a[0].toUpperCase() + a.slice(1)])], align, (v) => on.setItemStyle?.({ align: v || null }), "align");
     colorField(g, "Fill", same ? sample.fill : undefined, (c) => on.setItemStyle?.({ fill: c }));
     colorField(g, "Border", same ? sample.border : undefined, (c) => on.setItemStyle?.({ border: c }));
+    // S1-a: text items take a shape from the same gallery the Shape tool uses.
+    if (text.length && !cards.length) {
+      el("span", "pxd-props__label", g, "Shape");
+      const shape = text.every((it) => (it.shape || "") === (text[0].shape || "")) ? (text[0].shape || "") : "";
+      const gallery = createShapeGallery({ doc, current: shape, onPick: (name) => on.setItemStyle?.({ shape: name }) });
+      g.append(gallery.el);
+      sink.push(() => gallery.dispose());
+      // Heptabase's border steps (thin 2, regular 3, thick 6 px) and dashed, for shapes only.
+      if (text.every((it) => it.shape)) {
+        const all = (k, fallback) => (text.every((it) => (it[k] || fallback) === (text[0][k] || fallback)) ? (text[0][k] || fallback) : "");
+        el("span", "pxd-props__label", g, "Border width");
+        choice(g, [["thin", "Thin"], ["regular", "Regular"], ["thick", "Thick"]], all("borderWidth", "thin"), (v) => on.setItemStyle?.({ borderWidth: v === "thin" ? null : v }), "border-width");
+        el("span", "pxd-props__label", g, "Border style");
+        choice(g, [["solid", "Solid"], ["dashed", "Dashed"]], all("borderStyle", "solid"), (v) => on.setItemStyle?.({ borderStyle: v === "solid" ? null : v }), "border-style");
+      }
+    }
     button(g, "pxd-props__reset", "Reset selected", "Remove text size, color, align, fill, and border", () => on.resetItems?.(), "props.reset");
   };
 

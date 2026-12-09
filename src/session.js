@@ -80,7 +80,8 @@ import {
 import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
-import { SHAPES } from "./model/shapes.js";
+import { isShape, shapeDefaultSize } from "./model/shapes.js";
+import { MIND_PAD, mindLayout, mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
 import { CARD_REFS_MAX, cardRefLinks, cardRefsOn, mergeLinks, treeLinks } from "./model/card-refs.js";
@@ -89,10 +90,12 @@ import { boardRefSource, readFollow, sourceKey, withFollow } from "./model/follo
 import { autoEligibility, storedLayoutIn } from "./discovery.js";
 import { HOME_PULL, resolveArrowHomes, resolveOutsideArrows } from "./model/arrow-home.js";
 import { MAX_GROUP_WRITES, createEchoLedger, createWriteQueue } from "./host/roam.js";
+import { CAL_MAX_DAYS, daysLayout } from "./model/calendar-plan.js";
 import { sharedBgBudget } from "./bg-budget.js";
 import { notedSpeedFlags } from "./settings.js";
 import { executeImport, planImport, readNative, readV06Entry } from "./host/migrate.js";
 import { CHILD_GROW_H, kidsHeightPlan, rememberUnfoldedSize } from "./model/card-children.js";
+import { embedRefUid } from "./model/shortcut.js";
 
 const UID = ":block/uid";
 const STR = ":block/string";
@@ -102,11 +105,14 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "landmark", "glyph", "size"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind", "shortcut"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
 export const RESUME_RETRY_MS = 1000;
+// Q3: "Show as card" on a mind map: the card's height for its rows, between the default card and this cap.
+const DEFAULT_CARD_H = 160;
+const MIND_CARD_MAX_H = 640;
 // A parked big board's highlight watches go when the host's hold on its own watches does (SPLIT_HOLD_MS).
 export const HIGHLIGHT_HOLD_MS = 60000;
 // Link-query targets per idle slice on a big board.
@@ -811,10 +817,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const item = board.items.get(child[UID]);
         if (item) {
           const layout = normalizeItemLayout(readPlexus(child[PROPS]));
-          const x = layout.x ?? item.x;
-          const y = layout.y ?? item.y;
-          const w = layout.w ?? item.w;
-          const h = layout.h ?? item.h;
+          // A mind map stores its root's point and no size: the frame is that point plus the tree's offset, sized by
+          // the tree, and the tree did not change here.
+          const mind = Boolean(item.mind && item.mindLayout);
+          const x = layout.x != null ? layout.x + (mind ? item.mindDx || 0 : 0) : item.x;
+          const y = layout.y != null ? layout.y + (mind ? item.mindDy || 0 : 0) : item.y;
+          const w = mind ? item.w : layout.w ?? item.w;
+          const h = mind ? item.h : layout.h ?? item.h;
           if (x !== item.x || y !== item.y || w !== item.w || h !== item.h) changed.set(item.uid, { ...item, x, y, w, h });
         }
         walk(child);
@@ -922,10 +931,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (hasLayout !== prev.hasLayout) return null;
     const size = DEFAULT_SIZES[prev.type];
     if (!size) return null;
-    const x = hasLayout ? layout.x : prev.x;
-    const y = hasLayout ? layout.y : prev.y;
-    const w = layout.w ?? size.w;
-    const h = layout.h ?? size.h;
+    // A mind map's frame is its stored root point plus the tree's offset, sized by the tree (unchanged here).
+    const mind = Boolean(prev.mind && prev.mindLayout);
+    const x = hasLayout ? layout.x + (mind ? prev.mindDx || 0 : 0) : prev.x;
+    const y = hasLayout ? layout.y + (mind ? prev.mindDy || 0 : 0) : prev.y;
+    const w = mind ? prev.w : layout.w ?? size.w;
+    const h = mind ? prev.h : layout.h ?? size.h;
     const order = child[ORD] ?? index;
     const rev = outlineRev.get(prev.uid);
     let same = x === prev.x && y === prev.y && w === prev.w && h === prev.h && order === prev.order && (!rev || rev === prev.outlineRev);
@@ -2412,6 +2423,138 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     })).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
   }
 
+  // R6 M1-d/e: one undo entry for an insert that may pass Roam's native chunk (an upload pick, a calendar). Small
+  // inserts stay native. wrap(t) records the plexus of each block a fit rewrites before its first write; undo deletes
+  // the new blocks, puts those props back, then deletes the pages the insert created once they are empty.
+  function insertUndo() {
+    const made = [];
+    const pages = [];
+    const before = new Map();
+    const custom = {
+      // Q3: an insert that made pages always takes this entry. Roam's own undo of a page create deletes the page with
+      // whatever was added to it since (a highlight on a new PDF's page), and a small upload stays under the native chunk.
+      get when() { return pages.length ? "always" : "over-native-limit"; },
+      forward: [],
+      async undo() {
+        const ops = [...made].reverse().map((id) => ({ op: "delete", uid: id }));
+        for (const [id, plexus] of before) if (!made.includes(id)) ops.push({ op: "props", uid: id, plexus });
+        await execute(ops);
+        // R3-2: a page goes only once it is empty. Roam can apply the block deletes after execute resolves, so a page
+        // that still holds only this insert's blocks is looked at again; any other block (a highlight made on the
+        // PDF since) keeps the page, now and for good.
+        const ours = new Set(made);
+        for (const { uid: pageUid, title } of pages) {
+          for (let tries = 0; tries < 15; tries += 1) {
+            const page = title ? host.pullPage?.(title) : null;
+            if (!page || page[UID] !== pageUid) break;
+            const kids = page[KIDS] || [];
+            if (!kids.length) {
+              try { await host.deletePage?.(pageUid); } catch { /* left for the user */ }
+              break;
+            }
+            if (kids.some((k) => !ours.has(k?.[UID]))) break;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+        }
+      },
+      async redo() {
+        const ops = custom.forward.filter((op) => op.op !== "page" || host.pageExists?.(op.title) !== true);
+        await execute(ops);
+      },
+    };
+    const wrap = (t) => {
+      const create = t.create.bind(t);
+      const props = t.props.bind(t);
+      const page = typeof t.page === "function" ? t.page.bind(t) : null;
+      t.create = (spec) => { const id = create(spec); made.push(id); return id; };
+      t.props = (id, plexus) => { if (!before.has(id) && rawNode(id)) before.set(id, clone(rawPlexus(id))); props(id, plexus); };
+      if (page) t.page = (spec) => { const id = page(spec); if (id) pages.push({ uid: id, title: spec?.title }); return id; };
+    };
+    return { custom, wrap };
+  }
+
+  // R3-1: one undo entry for a change that creates, moves and deletes blocks and may pass Roam's native chunk (Turn into
+  // sub-board, Move into new board). wrap(t) records, before each write, what that write is about to change. Undo plays
+  // the inverses in reverse order, so each recorded sibling index is right again when it is used (a deleted block comes
+  // back as its whole subtree, same uids), then puts back the first props and string of every block still there.
+  // Only moves between parents are recorded exactly; these transactions do not reorder blocks inside one parent.
+  function structUndo() {
+    const steps = [];
+    const made = new Set();
+    const dropped = new Set();
+    const propsBefore = new Map();
+    const stringBefore = new Map();
+    const placeOf = (id) => {
+      const hit = ix().get(id);
+      if (!hit?.parent) return null;
+      return { parent: hit.parent[UID] || uid, order: kidsOf(hit.parent).indexOf(hit.node) };
+    };
+    const treeOps = (node, parent, order, out) => {
+      const id = node[UID];
+      if (made.has(id)) return out;
+      out.push({ op: "create", uid: id, parent, order, string: node[STR] ?? "", props: node[PROPS] ? plainKeys(clone(node[PROPS])) : undefined, open: node[OPEN] });
+      kidsOf(node).forEach((k, i) => treeOps(k, id, i, out));
+      return out;
+    };
+    const madeUnder = (node) => {
+      if (made.has(node[UID])) dropped.add(node[UID]);
+      for (const k of kidsOf(node)) madeUnder(k);
+    };
+    const custom = {
+      when: "over-native-limit",
+      forward: [],
+      async undo() {
+        const ops = [];
+        for (const s of [...steps].reverse()) {
+          if (s.op === "tree") ops.push(...s.ops);
+          else if (s.op !== "delete" || !dropped.has(s.uid)) ops.push(s);
+        }
+        for (const [id, plexus] of propsBefore) ops.push({ op: "props", uid: id, plexus });
+        for (const [id, string] of stringBefore) ops.push({ op: "string", uid: id, string });
+        await execute(ops);
+      },
+      async redo() { await execute(custom.forward); },
+    };
+    const wrap = (t) => {
+      const create = t.create.bind(t);
+      const move = t.move.bind(t);
+      const del = t.del.bind(t);
+      const props = t.props.bind(t);
+      const string = t.string.bind(t);
+      t.create = (spec) => {
+        const id = create(spec);
+        made.add(id);
+        steps.push({ op: "delete", uid: id });
+        return id;
+      };
+      t.move = (id, parent, order) => {
+        if (!made.has(id)) {
+          const at = placeOf(id);
+          if (at) steps.push({ op: "move", uid: id, parent: at.parent, order: at.order });
+        }
+        move(id, parent, order);
+      };
+      t.del = (id) => {
+        const hit = ix().get(id);
+        if (hit?.node) {
+          madeUnder(hit.node);
+          const at = placeOf(id);
+          if (at && !made.has(id)) steps.push({ op: "tree", ops: treeOps(hit.node, at.parent, at.order, []) });
+        }
+        del(id);
+      };
+      t.props = (id, plexus) => {
+        if (!made.has(id) && !propsBefore.has(id) && rawNode(id)) propsBefore.set(id, clone(readPlexus(rawNode(id)[PROPS])));
+        props(id, plexus);
+      };
+      t.string = (id, s) => {
+        if (!made.has(id) && !stringBefore.has(id) && rawNode(id)) stringBefore.set(id, rawNode(id)[STR] ?? "");
+        string(id, s);
+      };
+    };
+    return { custom, wrap };
+  }
+
   // Custom undo for a drag or resize that may pass the native chunk size (see commit()). wrap(t) records the pre-write
   // state of every block the transaction moves or rewrites; track.undo takes the hooks' inverse ops.
   function dragUndo() {
@@ -2464,8 +2607,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // follows its text both ways. A card created with a mark (a copy of a fixed card) keeps it. Containers stay bare.
   function markAutoHeight(plexus, string) {
     if (!plexus || typeof plexus !== "object" || Object.prototype.hasOwnProperty.call(plexus, "fixedH")) return plexus;
+    if (plexus.mind) return plexus;
     const type = plexus.type ?? "card";
-    const auto = type === "text" ? plexus.look !== "sticky"
+    const auto = type === "text" ? plexus.look !== "sticky" && !isShape(plexus.shape)
       : type === "card" && ["note", "block"].includes(classifyString(string).kind);
     return auto ? { ...plexus, fixedH: false } : plexus;
   }
@@ -2547,6 +2691,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   function itemPlexus(id, patch) {
     const item = board.items.get(id);
     const base = rawPlexus(id);
+    // S1-b: a mind map's rect is the frame around its tree, but what is stored is the root's top-left and no size.
+    // Every write of a rect (drag, align, tidy, fit) goes through here, so the frame offset is taken back out once.
+    if (item?.mind && patch && !(Object.prototype.hasOwnProperty.call(patch, "mind") && !patch.mind)) {
+      patch = { ...patch };
+      if (Number.isFinite(patch.x)) patch.x = round1(patch.x - (item.mindDx || 0));
+      if (Number.isFinite(patch.y)) patch.y = round1(patch.y - (item.mindDy || 0));
+      delete patch.w;
+      delete patch.h;
+      delete patch.fixedH;
+    }
     const merged = { ...base, type: item?.type ?? base.type, ...patch };
     const known = serializeItemLayout(merged);
     return { ...unknownKeys(base, ITEM_KEYS), ...known };
@@ -2565,9 +2719,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   // E3: the cards whose height follows their text (grow and shrink on edit exit) unless a hand-set height fixes it.
   // Stickies keep their own size rules and never carry the mark.
+  // A shape keeps the size it was placed or drawn at (Q2): it grows for text that does not fit but never shrinks.
   const autoHeightItem = (item) => Boolean(
     item && !item.tableUid && !isLoneImageItem(item)
-    && ((item.type === "text" && item.look !== "sticky") || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
+    && ((item.type === "text" && item.look !== "sticky" && !isShape(item.shape)) || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
   );
 
   const clampSize = (type, w, h, item = null) => ({
@@ -2857,7 +3012,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   const withCardLook = (layout, string) => {
     const look = lookForNewString(string, setting("default-card-look", "block"));
-    return look ? { ...layout, look } : layout;
+    const out = look ? { ...layout, look } : layout;
+    // R6: an embed of a board is a whiteboard shortcut; the mark keeps it one after that board is deleted.
+    const embedded = embedRefUid(string);
+    if (embedded) {
+      let text = null;
+      try { text = host.blockString?.(embedded); } catch { text = null; }
+      if (typeof text === "string" && classifyString(text).kind === "board") return { ...out, shortcut: true };
+    }
+    return out;
   };
 
   // `into` names the section the card must join (an AI tool's target); otherwise the container under its centre.
@@ -3879,11 +4042,168 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           layout.look = "sticky";
           layout.color = styleColor(color) || STICKY_COLOR;
         }
-        if (SHAPES.includes(shape)) layout.shape = shape;
+        if (isShape(shape)) layout.shape = shape;
         const id = t.create({ parent, string, plexus: serializeItemLayout(layout) });
         applyFit(t, [id]);
         return id;
       });
+    },
+
+    // S1-a: a shape centred on `point` (world), at its kind's default size unless `size` is given. One undo step.
+    // For the Add menu and the Shape tool.
+    createShapeAt({ shape = "rectangle", point, size } = {}) {
+      const kind = isShape(shape) ? shape : "rectangle";
+      const def = shapeDefaultSize(kind);
+      const w = Number.isFinite(size?.w) && size.w > 0 ? size.w : def.w;
+      const h = Number.isFinite(size?.h) && size.h > 0 ? size.h : def.h;
+      const p = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : { x: 0, y: 0 };
+      return session.createText({ x: p.x - w / 2, y: p.y - h / 2, w, h, shape: kind });
+    },
+
+    // ---- S1-b: mind maps. A map is a card whose outline is the tree; every node is an ordinary Roam block. ----
+
+    // The root's size for the placement ghost: an empty root pill.
+    mindMapPlaceSize() {
+      const size = nodeSize("Central topic", 0);
+      return { w: size.w, h: size.h };
+    },
+
+    // A new map centred on `point` (world): one root block, one write, one undo step.
+    createMindMapAt({ point, string = "" } = {}) {
+      const p = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : { x: 0, y: 0 };
+      const size = session.mindMapPlaceSize();
+      return txn((t) => {
+        const parent = containerAt(board, p, { rects });
+        const rel = toRelative(board, parent, { x: p.x - size.w / 2, y: p.y - size.h / 2 }, rects);
+        const id = t.create({ parent, string, plexus: serializeItemLayout({ type: "card", x: rel.x, y: rel.y, mind: {} }) });
+        applyFit(t, [id]);
+        return id;
+      });
+    },
+
+    // "Show as mind map" / "Show as card": one props write. The outline is not touched. Turning a map back into a
+    // card puts the card where the frame was, at the default card size.
+    toggleMindMap(id) {
+      const item = board?.items.get(id);
+      if (!item || item.type !== "card" || (item.kind !== "note" && item.kind !== "block") || item.tableUid) return Promise.resolve(false);
+      return txn((t) => {
+        // Q3: the card shows the outline the map drew (its children open in the card), not a bare title with "▸ N",
+        // and starts tall enough for the rows the map showed (about one row a node, capped), so they are not cut off.
+        if (item.mind) {
+          const rows = Math.max(1, item.mindLayout?.order?.length || 1);
+          const h = Math.min(MIND_CARD_MAX_H, Math.max(DEFAULT_CARD_H, 44 + rows * 28));
+          t.props(id, itemPlexus(id, { mind: null, x: item.x, y: item.y, w: undefined, h, fixedH: false, kids: true }));
+        }
+        else {
+          // Q3: the map's frame lands where the card was. The stored point is the root's, and the frame reaches above
+          // and left of it, so without this offset each card ↔ map round trip crept up and left on the board.
+          const lay = mindLayout({ uid: id, string: item.string, children: item.content || [], open: true }, {});
+          const x = round1(item.x - (lay.bounds.x - MIND_PAD));
+          const y = round1(item.y - (lay.bounds.y - MIND_PAD));
+          t.props(id, itemPlexus(id, { mind: {}, x, y, w: undefined, h: undefined, fixedH: undefined }));
+        }
+        return true;
+      });
+    },
+
+    // Direction, spacing or colours of a map (Rotate mind map flips dir). One props write.
+    setMind(id, patch = {}) {
+      const item = board?.items.get(id);
+      if (!item?.mind) return Promise.resolve(false);
+      const next = writeMind({ ...readMind(item.mind), ...patch });
+      return txn((t) => {
+        t.props(id, itemPlexus(id, { mind: next }));
+        return true;
+      });
+    },
+
+    // The map a node belongs to (the card uid), or "" when the block is not inside a map on this board.
+    mindOwner(nodeUid) {
+      let id = nodeUid;
+      for (let i = 0; id && i < 200; i += 1) {
+        const item = board?.items.get(id);
+        if (item) return item.mind ? id : "";
+        id = ix().get(id)?.parent?.[UID] || "";
+        if (id === uid) return "";
+      }
+      return "";
+    },
+
+    // Tab: a new last child. A closed parent opens so the new node shows. One undo step.
+    addMindChild(nodeUid, { string = "" } = {}) {
+      if (!session.mindOwner(nodeUid) || !rawNode(nodeUid)) return Promise.resolve(null);
+      const closed = rawNode(nodeUid)[OPEN] === false;
+      return txn((t) => {
+        const child = t.create({ parent: nodeUid, string, order: "last" });
+        if (closed) t.open(nodeUid, true);
+        return child;
+      });
+    },
+
+    // Enter: a sibling right below (or, with above, right above). The root has no siblings.
+    addMindSibling(nodeUid, { above = false, string = "" } = {}) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid) return Promise.resolve(null);
+      const parent = ix().get(nodeUid)?.parent?.[UID];
+      if (!parent) return Promise.resolve(null);
+      const at = kidsOf(rawNode(parent)).findIndex((k) => k[UID] === nodeUid);
+      if (at < 0) return Promise.resolve(null);
+      return txn((t) => t.create({ parent, string, order: above ? at : at + 1 }));
+    },
+
+    // Delete a node with its whole subtree: one undo step. The root goes with the card's own delete, not here.
+    deleteMindNode(nodeUid) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid) return Promise.resolve(false);
+      return txn((t) => { t.del(nodeUid); return true; });
+    },
+
+    // Drag and drop: re-parent or reorder. `order` counts the parent's children as they are now (the dragged node
+    // still in place) or is "last". Never into its own subtree, never the root, never out of its map.
+    moveMindNode(nodeUid, parentUid, order = "last") {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid || !rawNode(parentUid)) return Promise.resolve(false);
+      if (parentUid !== owner && session.mindOwner(parentUid) !== owner) return Promise.resolve(false);
+      for (let id = parentUid; id; id = ix().get(id)?.parent?.[UID]) {
+        if (id === nodeUid) return Promise.resolve(false);
+        if (id === owner) break;
+      }
+      const from = ix().get(nodeUid)?.parent?.[UID];
+      const kids = kidsOf(rawNode(parentUid)).map((k) => k[UID]);
+      const at = kids.indexOf(nodeUid);
+      const closed = rawNode(parentUid)[OPEN] === false;
+      return txn((t) => {
+        if (from === parentUid && at >= 0 && order !== "last" && Number(order) > at) {
+          // Roam reads a numeric order before the block leaves its place, this model after it. Up moves and "last"
+          // agree in both, so a move further down the same parent goes to the end and then back up.
+          t.move(nodeUid, parentUid, "last");
+          if (Number(order) < kids.length) t.move(nodeUid, parentUid, Number(order) - 1);
+        } else {
+          t.move(nodeUid, parentUid, order);
+        }
+        if (closed) t.open(parentUid, true);
+        return true;
+      });
+    },
+
+    // Cmd/Ctrl+Up and Down: one place among the siblings. Down moves the next sibling up instead (an up move).
+    reorderMindNode(nodeUid, step) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid) return Promise.resolve(false);
+      const parent = ix().get(nodeUid)?.parent?.[UID];
+      const kids = kidsOf(rawNode(parent)).map((k) => k[UID]);
+      const at = kids.indexOf(nodeUid);
+      if (at < 0) return Promise.resolve(false);
+      if (step < 0 && at > 0) return txn((t) => { t.move(nodeUid, parent, at - 1); return true; });
+      if (step > 0 && at < kids.length - 1) return txn((t) => { t.move(kids[at + 1], parent, at); return true; });
+      return Promise.resolve(false);
+    },
+
+    // "Copy branch as outline": the node's subtree as indented Roam text. No write.
+    mindBranchText(nodeUid) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner) return "";
+      return mindOutline(rawNode(owner), nodeUid);
     },
 
     createSection({ rect, title = "Section", color, look, axis } = {}) {
@@ -3998,7 +4318,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     wrapInBoard(uids) {
+      const undo = structUndo();
       return txn((t) => {
+        undo.wrap(t);
         const top = topLevelOf(board, uids);
         const b = boundsOf(top.map((id) => rects.get(id)));
         if (!b) return null;
@@ -4007,7 +4329,29 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         moveItemsInto(t, top, boardUid, { x: b.x, y: b.y }, { x: 0, y: 0 });
         applyFit(t, [boardUid]);
         return boardUid;
-      });
+      }, undo.custom);
+    },
+
+    // R6 ruling 7: Turn into sub-board. A board card takes the section's place and name, the section's cards move
+    // into it (the "Move into new board" path), and the emptied section goes, with any line drawn to the frame itself.
+    sectionToBoard(sectionUid, { title = "" } = {}) {
+      const undo = structUndo();
+      return txn((t) => {
+        undo.wrap(t);
+        const sec = board.items.get(sectionUid);
+        const r = rects.get(sectionUid);
+        if (!sec || sec.type !== "section" || !r) return null;
+        const inside = new Set([sectionUid, ...descendantsOf(board, sectionUid)]);
+        const card = { x: r.x, y: r.y, w: Math.min(480, Math.max(240, r.w)), h: Math.min(360, Math.max(180, r.h)) };
+        const boardUid = makeBoard(t, card, String(title || ""), inside, r);
+        const members = [...(sec.members || [])].filter((id) => board.items.has(id));
+        const b = boundsOf(members.map((id) => rects.get(id)).filter(Boolean));
+        if (b) moveItemsInto(t, members, boardUid, { x: b.x, y: b.y }, { x: 0, y: 0 });
+        for (const e of board.edges.values()) if (e.from === sectionUid || e.to === sectionUid) t.del(e.uid);
+        t.del(sectionUid);
+        applyFit(t, [boardUid]);
+        return boardUid;
+      }, undo.custom);
     },
 
     moveIntoBoard(uids, boardUid) {
@@ -4150,6 +4494,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       rects = worldRects(board);
       publish();
       return true;
+    },
+
+    // R6 M1-d: one pick of uploaded files, in one undo step. A row is either a PDF page card ({ pdf: true, title, x, y,
+    // pageUid?, newPage?, url? }, as addPdfPageCards) or a plain card ({ string, x, y, w?, h? }).
+    addUploadCards(list) {
+      const rows = capBulk(list ?? [], emit).filter((row) => row && (row.pdf ? typeof row.title === "string" && row.title : typeof row.string === "string" && row.string));
+      if (!rows.length) return Promise.resolve([]);
+      const undo = insertUndo();
+      return txn((t) => {
+        undo.wrap(t);
+        const ids = [];
+        for (const row of rows) {
+          if (!row.pdf) {
+            ids.push(cardAt(t, row.string, row.x, row.y, row.w || row.h ? { w: row.w, h: row.h } : null));
+            continue;
+          }
+          let pageUid = row.pageUid || null;
+          if (row.newPage) pageUid = t.page({ uid: pageUid || undefined, title: row.title });
+          if (row.url && pageUid) {
+            const string = `{{[[pdf]]: ${row.url}}}`;
+            const pdfUid = t.create({ parent: pageUid, order: 0, string });
+            pendingPdfPages.set(row.title, { pageUid, title: row.title, pdfUid, string });
+          }
+          ids.push(cardAt(t, pageCardString(row.title), row.x, row.y, DEFAULT_SIZES.pdf));
+        }
+        applyFit(t, ids);
+        return ids;
+      }, undo.custom);
     },
 
     // PDF cards that link the PDF's page. Each row: { title, x, y, pageUid?, newPage?: true, url? }.
@@ -4634,6 +5006,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           for (const k of ITEM_STYLE_KEYS) {
             if (!Object.prototype.hasOwnProperty.call(patch, k)) continue;
             nextPatch[k] = patch[k] == null ? undefined : patch[k];
+          }
+          // S1-a: a new kind keeps the larger of the shape's size and the kind's default size.
+          const item = board.items.get(id);
+          if (item.type === "text" && isShape(nextPatch.shape)) {
+            const r = rects.get(id);
+            const def = shapeDefaultSize(nextPatch.shape);
+            const w = item.w ?? r?.w ?? 0;
+            const h = item.h ?? r?.h ?? 0;
+            if (w < def.w || h < def.h) { nextPatch.w = Math.max(w, def.w); nextPatch.h = Math.max(h, def.h); }
           }
           const next = itemPlexus(id, nextPatch);
           if (stable(next) !== stable(rawPlexus(id))) { t.props(id, next); n++; }
@@ -5137,6 +5518,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         applyFit(t, made);
         return made;
       });
+    },
+
+    // R6 M1-e: Calendar… `days` (Dates) laid out by daysLayout from `at` (top-left, board coordinates) at the
+    // default card size. A day whose page is on the board is left where it is and returned in `existing`. One undo
+    // step at any size; a card that lands in a section joins it.
+    addDailyCardsAt({ days = [], layout = "grid", columns, at = { x: 0, y: 0 } } = {}) {
+      const size = defaultSizeFor({ type: "card", kind: "page" });
+      const rows = daysLayout((days || []).filter((d) => d instanceof Date).slice(0, CAL_MAX_DAYS), { layout, columns, at, size });
+      if (!rows.length) return Promise.resolve({ made: [], existing: [] });
+      const have = new Map();
+      for (const item of board.items.values()) if (item.kind === "page" && item.target?.title) have.set(item.target.title, item.uid);
+      const existing = [];
+      const fresh = [];
+      for (const row of rows) {
+        const title = dailyPageTitle(row.date);
+        if (have.has(title)) { if (have.get(title)) existing.push(have.get(title)); continue; }
+        have.set(title, null);
+        fresh.push({ title, x: row.x, y: row.y });
+      }
+      if (!fresh.length) return Promise.resolve({ made: [], existing });
+      // Up to 92 cards plus the section fits pass Roam's native undo chunk: one custom entry past it.
+      const undo = insertUndo();
+      return Promise.resolve(txn((t) => {
+        undo.wrap(t);
+        const made = fresh.map((row) => cardAt(t, `[[${row.title}]]`, row.x, row.y));
+        applyFit(t, made);
+        return made;
+      }, undo.custom)).then((res) => ({ made: Array.isArray(res) ? res : [], existing }));
     },
 
     addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock, dash, color, weight } = {}) {

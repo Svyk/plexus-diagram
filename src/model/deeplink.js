@@ -119,3 +119,14 @@ export function assignDeepLink(loc, { graph, pageUid, cardUid } = {}, onSame) {
   loc.hash = link;
   return link;
 }
+
+// R6 F1b D3: the URL of a board's own route (its block zoomed), on the origin the app runs at. A desktop or file origin
+// gets the web app's, so the link opens anywhere.
+export function boardLink({ graph, boardUid, origin = "" } = {}) {
+  const g = String(graph ?? "").trim();
+  const uid = String(boardUid ?? "").trim();
+  if (!g || !UID_RE.test(uid)) return "";
+  const m = /^(https?:\/\/[^/?#]+)(\/[^?#]*)?/.exec(String(origin ?? ""));
+  const base = m ? `${m[1]}${(m[2] || "/").replace(/[^/]*$/, "")}` : "https://roamresearch.com/";
+  return `${base}#/app/${encodeURIComponent(g)}/page/${encodeURIComponent(uid)}`;
+}

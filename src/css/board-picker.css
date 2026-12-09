@@ -48,11 +48,13 @@ body.roam-body.dark .pxd-addboard.pxd-addboard {
 }
 
 .pxd-addboard__title.pxd-addboard__title {
+  flex: none;
   font-weight: 600;
   margin-bottom: 8px;
 }
 
 .pxd-addboard__filter.pxd-addboard__filter {
+  flex: none;
   box-sizing: border-box;
   width: 100%;
   margin-bottom: 8px;
@@ -83,6 +85,14 @@ body.roam-body.dark .pxd-addboard.pxd-addboard {
   background: var(--pxd-accent-soft);
 }
 
+/* A row's name over its muted second line (a board's page, a block's page). */
+.pxd-addboard__text.pxd-addboard__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .pxd-addboard__name.pxd-addboard__name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -92,4 +102,8 @@ body.roam-body.dark .pxd-addboard.pxd-addboard {
 .pxd-addboard__page.pxd-addboard__page,
 .pxd-addboard__empty.pxd-addboard__empty {
   color: var(--pxd-muted);
+}
+
+.pxd-addboard.pxd-addboard.pxd-addboard--at {
+  transform: none;
 }

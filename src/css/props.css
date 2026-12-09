@@ -369,7 +369,9 @@ body.roam-body.dark .pxd-root,
 .pxd-root .pxd-item--shape > .pxd-shape path {
   fill: var(--pxd-fill, var(--pxd-card, #fff));
   stroke: var(--pxd-line, var(--pxd-border, #8a96a3));
-  stroke-width: 1.5;
+  /* S1-a: thin 2, regular 3, thick 6 (Heptabase's steps); cards.js sets the width and dash for a styled shape. */
+  stroke-width: var(--pxd-shape-sw, 2);
+  stroke-dasharray: var(--pxd-shape-dash, none);
 }
 
 .pxd-root .pxd-item--text.pxd-item--shape > .pxd-item__body {
@@ -377,9 +379,15 @@ body.roam-body.dark .pxd-root,
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
-  text-align: center;
+  justify-content: var(--pxd-shape-justify, center);
+  text-align: var(--pxd-shape-align, center);
   background: transparent;
+}
+
+/* Round 6 shapes: the text fits the shape's inner box (cards.js sets the padding from shapeInner). */
+.pxd-root .pxd-item--text.pxd-item--shape.pxd-item--shape-pad > .pxd-item__body {
+  box-sizing: border-box;
+  padding: var(--pxd-shape-pad);
 }
 
 .pxd-root .pxd-item--card {

@@ -1,7 +1,7 @@
 // Pure exporters: a standalone SVG picture of a board and a Markdown outline. No DOM, no external refs.
 import { arrowHeadPath, arrowSize, edgePath } from "./geometry.js";
 import { boundsOf } from "./board.js";
-import { PALETTE, UNTITLED_BOARD } from "./schema.js";
+import { PALETTE, UNTITLED_BOARD, plainText } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 import { mindBranchColor, mindLinkPath, nodeLines } from "./mind-tree.js";
 
@@ -94,7 +94,21 @@ const imageHrefOf = (item, imageHrefs) => {
   return typeof href === "string" && href.startsWith("data:") ? href : "";
 };
 
-export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null } = {}) {
+// R7 X1-b. A block ref shows its block's text on screen (Roam renders it); plainText drops it. Each ((uid)) outside an
+// alias becomes the referenced string, two levels deep, before the plain-text pass.
+const REF_RE = /(?<!\]\()\(\(([\w-]+)\)\)/g;
+export function resolveBlockRefs(string, blockText, depth = 2) {
+  const s = String(string ?? "");
+  if (typeof blockText !== "function" || depth <= 0 || !s.includes("((")) return s;
+  return s.replace(REF_RE, (all, uid) => {
+    let text = null;
+    try { text = blockText(uid); } catch { text = null; }
+    return typeof text === "string" ? resolveBlockRefs(text, blockText, depth - 1) : all;
+  });
+}
+
+// blockText(uid) gives a referenced block's string, for text that shows a block ref.
+export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, blockText = null } = {}) {
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
@@ -140,11 +154,18 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n1(vx)} ${n1(vy)} ${n1(vw)} ${n1(vh)}" width="${n1(vw)}" height="${n1(vh)}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">`);
   out.push(`<title>${esc(board.title || "Board")}</title>`);
-  out.push(`<rect x="${n1(vx)}" y="${n1(vy)}" width="${n1(vw)}" height="${n1(vh)}" fill="${theme.bg}"/>`);
+  const labelBg = `fill="${theme.bg}"`;
+  const canvas = [`<rect x="${n1(vx)}" y="${n1(vy)}" width="${n1(vw)}" height="${n1(vh)}" fill="${theme.bg}"/>`];
 
   const defs = [];
+  // X1-b: the screen's layers, bottom to top: sections, arrows, arrow labels, cards (board-view: pxd-sections,
+  // pxd-edges, pxd-labels, pxd-items). Each layer keeps the board order.
+  const under = [];
   const body = [];
   included.forEach((item, index) => {
+    drawItem(item, index, item.type === "section" ? under : body);
+  });
+  function drawItem(item, index, body) {
     const r = rects.get(item.uid);
     const [line, fill, text] = hex(item.color);
     if (item.type === "section") {
@@ -183,7 +204,7 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         body.push(`<text x="${n1(r.x)}" y="${n1(r.y + size)}" font-size="${size}" fill="${theme.text}">${esc(titleOf(item))}</text>`);
       }
     } else if (item.mind && item.mindLayout) {
-      body.push(mindSvg(item, r, { hex, theme, dark }));
+      body.push(mindSvg(item, r, { hex, theme, dark, blockText }));
     } else {
       const clip = `pxd-clip-${index}`;
       defs.push(`<clipPath id="${clip}"><rect x="${n1(r.x + 10)}" y="${n1(r.y)}" width="${n1(Math.max(1, r.w - 20))}" height="${n1(r.h)}"/></clipPath>`);
@@ -197,10 +218,12 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + 26)}" font-size="14" font-weight="600" fill="${theme.text}" clip-path="url(#${clip})">${esc(titleOf(item))}</text>`);
       }
     }
-  });
+  }
   if (defs.length) out.push(`<defs>${defs.join("")}</defs>`);
-  out.push(...body);
+  out.push(...canvas);
+  out.push(...under);
 
+  const labels = [];
   for (const { edge, path } of drawnEdges) {
     const stroke = edge.color ? hex(edge.color)[0] : theme.edge;
     const dash = edge.dash === "dashed" || edge.dash === "animated" ? ' stroke-dasharray="6 4"' : "";
@@ -214,17 +237,19 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
     }
     if (edge.label) {
       const width = edge.label.length * 6.6 + 12;
-      out.push(`<rect x="${n1(path.mid.x - width / 2)}" y="${n1(path.mid.y - 10)}" width="${n1(width)}" height="20" rx="4" fill="${theme.bg}" stroke="${stroke}" stroke-width="1"/>`);
-      out.push(`<text x="${n1(path.mid.x)}" y="${n1(path.mid.y + 4)}" font-size="12" text-anchor="middle" fill="${theme.muted}">${esc(edge.label)}</text>`);
+      labels.push(`<rect x="${n1(path.mid.x - width / 2)}" y="${n1(path.mid.y - 10)}" width="${n1(width)}" height="20" rx="4" ${labelBg} stroke="${stroke}" stroke-width="1"/>`);
+      labels.push(`<text x="${n1(path.mid.x)}" y="${n1(path.mid.y + 4)}" font-size="12" text-anchor="middle" fill="${theme.muted}">${esc(edge.label)}</text>`);
     }
   }
+  out.push(...labels);
+  out.push(...body);
   out.push("</svg>");
   return out.join("\n");
 }
 
 // S1-b: a mind map as drawn on the board: curved connectors in the branch colours, the root as a neutral pill, first
 // branches as tinted boxes, deeper nodes as text over a coloured underline. Node text is the plain string.
-function mindSvg(item, r, { hex, theme, dark }) {
+function mindSvg(item, r, { hex, theme, dark, blockText = null }) {
   const L = item.mindLayout;
   const parts = [`<g transform="translate(${n1(r.x - (item.mindDx || 0))} ${n1(r.y - (item.mindDy || 0))})">`];
   const colorOf = (uid) => {
@@ -249,7 +274,9 @@ function mindSvg(item, r, { hex, theme, dark }) {
     const anchor = n.depth === 0 ? "middle" : "start";
     const tx = n.depth === 0 ? n.x + n.w / 2 : n.x + 11;
     // Q3: wrapped the way the node is sized, centred on the box.
-    const lines = nodeLines(oneLine(n.text), n.depth);
+    // X1-b: a node that holds a block ref shows the referenced text, as Roam renders it on screen.
+    const shown = blockText && String(n.string ?? "").includes("((") ? plainText(resolveBlockRefs(n.string, blockText), 400) : n.text;
+    const lines = nodeLines(oneLine(shown), n.depth);
     const lh = n.font * 1.35;
     const y0 = n.y + n.h / 2 - ((lines.length - 1) * lh) / 2;
     const spans = lines.length === 1 ? esc(lines[0]) : lines.map((t, i) => `<tspan x="${n1(tx)}" y="${n1(y0 + i * lh)}">${esc(t)}</tspan>`).join("");

@@ -15271,7 +15271,7 @@ function buildBoardView(onFail, {
       const data = await dataUrlFor(imageSrc(item.string));
       if (data) hrefs.set(item.uid, data);
     }
-    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs });
+    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs, blockText: readBlock });
     return dropExternalImages(text);
   };
   const pngName = (b) => {
@@ -15711,7 +15711,7 @@ function buildBoardView(onFail, {
     async exportSvg({ download = true } = {}) {
       const b = board();
       if (!b) return "";
-      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark") });
+      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark"), blockText: readBlock });
       if (download) {
         try {
           const blob = new Blob([text], { type: "image/svg+xml" });

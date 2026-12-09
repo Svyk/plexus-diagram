@@ -246,7 +246,7 @@ function prepare(entries) {
       descendants: stats.descendants,
     };
   };
-  return { byUid, top, parentOf, boardItem };
+  return { byUid, top, parentOf, childrenOf, boardItem };
 }
 
 // The page tree (section 4): nodes keyed by title parts. `own` holds the top-level diagrams on the page with
@@ -667,6 +667,25 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = nu
 
 // The level whose layout shows a diagram's tile: null when its tile is at the root (a daily diagram, or a page
 // container by root rule 2), else its page's title. Reads nothing; costs the entries.
+// R6 N1-b: every board nested under `uid`, in tree order, for a tile's `+ N more` list: [{ uid, depth }], depth 1 for
+// a direct child. In-memory over the index entries: no Roam read.
+export function nestedTree(entries, uid) {
+  const { byUid, childrenOf } = prepare(entries);
+  const out = [];
+  if (!uid || !byUid.has(uid)) return out;
+  const seen = new Set([uid]);
+  const walk = (at, depth) => {
+    for (const e of childrenOf(at)) {
+      if (seen.has(e.uid)) continue;
+      seen.add(e.uid);
+      out.push({ uid: e.uid, depth });
+      walk(e.uid, depth + 1);
+    }
+  };
+  walk(uid, 1);
+  return out;
+}
+
 export function levelOfDiagram(entries, uid, { created = null } = {}) {
   const { byUid, parentOf } = prepare(entries);
   let e = byUid.get(uid);

@@ -23,6 +23,8 @@ export const COLOR_FALLBACK = Object.freeze({
 });
 
 const GROUP_FILL = "rgba(127, 140, 152, 0.07)";
+// R6 N1-b: the key a tile's `+ N more` chip goes by in hover and press state (it has no board uid).
+export const MORE_CHIP = "\u0000more";
 const THUMB_FILL = "rgba(127, 140, 152, 0.08)";
 
 // ---------------------------------------------------------------- text
@@ -299,6 +301,16 @@ function boardGlyph(ctx, x, y, size, color) {
   ctx.restore();
 }
 
+// R6 N1-b: whether a nested board's chips are drawn at this zoom (the same test drawNestedBoard makes). Where they are
+// not (the silhouette), a press over a chip's zone is a press on the tile: no zone that cannot be seen.
+export function nestChipsDrawn(n, zoom) {
+  const sw = (n?.rect?.w || 0) * zoom;
+  if (sw < LOD_TINT_PX || sw < 72) return false;
+  const headH = NEST_HEAD_H * zoom;
+  const fullHeadH = Math.max(headH, clamp(13 * zoom, 9, 13) + 6);
+  return fullHeadH + 1 < (NEST_HEAD_H + NEST_CHIP_PAD) * zoom;
+}
+
 // A board that holds child boards: solid card with a bottom-right stacked-sheet depth cue (1 outline for children,
 // 2 for grandchildren+), a left accent rail, title row (board icon, bold name, child count) and direct child chips.
 function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
@@ -342,7 +354,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   }
 
   const plain = sw < LOD_PLAIN_PX;
-  const hoverCard = !ghost && ((s.hoverId === n.id && s.hoverPart !== "chip") || highlighted);
+  const hoverCard = !ghost && ((s.hoverId === n.id && s.hoverPart !== "chip") || highlighted || (s.press?.id === n.id && !s.press.chip));
   const radius = clamp(8 * zoom, 2, 8);
   const drawSheet = (x, y, edge, isFront) => {
     if (plain) {
@@ -466,30 +478,38 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   const dy = rect.y - n.rect.y;
   const chipFont = clamp(11.5 * zoom, 8.5, 11.5);
   const chipR = clamp(5 * zoom, 2, 5);
+  // R6 N1-b: when chips overflow, the row that holds `+ N more` fades softly so the cut reads as intended.
+  const moreChip = (n.chips || []).find((c) => c.more);
+  const fadeRow = moreChip ? moreChip.rect.y : null;
   for (const c of n.chips || []) {
     const cr = ghost
       ? { x: r.x + (c.rect.x - n.rect.x) * zoom, y: r.y + (c.rect.y - n.rect.y) * zoom, w: c.rect.w * zoom, h: c.rect.h * zoom }
       : screenRect({ x: c.rect.x + dx, y: c.rect.y + dy, w: c.rect.w, h: c.rect.h }, cam);
     if (cr.w < 4 || cr.h < 4) continue;
     const isMore = Boolean(c.more);
-    const chipHover = !ghost && !isMore && s.hoverId === n.id && s.hoverPart === "chip" && s.hoverChipUid === c.uid;
+    const chipKey = isMore ? MORE_CHIP : c.uid;
+    const chipPressed = !ghost && s.press?.id === n.id && s.press.chip === chipKey;
+    const chipHover = !ghost && s.hoverId === n.id && s.hoverPart === "chip" && (isMore ? s.hoverChipUid === MORE_CHIP : s.hoverChipUid === c.uid);
     const chipMatched = !ghost && !isMore && (Boolean(s.matches?.has(c.uid)) || Boolean(s.chipHits?.has(c.uid)));
     const chipDragged = !ghost && !isMore && s.drag?.chipUid === c.uid;
 
     ctx.save();
     if (chipDragged) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.35;
+    else if (!isMore && fadeRow != null && c.rect.y === fadeRow && !chipHover && !chipPressed && !chipMatched) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.55;
+    const lit = chipHover || chipMatched || chipPressed;
     if (plain) {
-      ctx.fillStyle = chipHover || chipMatched ? colors.accentSoft : THUMB_FILL;
+      ctx.fillStyle = lit ? colors.accentSoft : THUMB_FILL;
       ctx.fillRect(cr.x, cr.y, cr.w, cr.h);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = chipHover || chipMatched ? colors.accent : colors.border;
+      ctx.lineWidth = chipPressed ? 2 : 1;
+      ctx.strokeStyle = lit ? colors.accent : colors.border;
       ctx.strokeRect(cr.x + 0.5, cr.y + 0.5, cr.w - 1, cr.h - 1);
     } else {
       rr(ctx, cr.x + 0.5, cr.y + 0.5, cr.w - 1, cr.h - 1, chipR);
-      ctx.fillStyle = chipHover || chipMatched ? colors.accentSoft : THUMB_FILL;
+      ctx.fillStyle = lit ? colors.accentSoft : THUMB_FILL;
       ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = chipHover || chipMatched ? colors.accent : colors.border;
+      if (chipPressed) ctx.fill();
+      ctx.lineWidth = chipPressed ? 2 : 1;
+      ctx.strokeStyle = lit ? colors.accent : colors.border;
       ctx.stroke();
     }
 
@@ -499,7 +519,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
 
     if (isMore) {
       ctx.font = `600 ${chipFont.toFixed(1)}px ${colors.font}`;
-      ctx.fillStyle = colors.muted;
+      ctx.fillStyle = chipHover || chipPressed ? colors.accent : colors.muted;
       const mf = fitLabel(ctx, `+ ${c.moreCount} more`, cr.w - 2 * cPad);
       if (mf.text) ctx.fillText(mf.text, cr.x + cPad, cCy);
       ctx.restore();
@@ -836,6 +856,18 @@ function drawChip(ctx, n, s, rect, out) {
 // theme (board preview theme), colors, focusId, markId, hoverId, hoverPart, matches (Set|null), hits (Map of
 // matching stack and chip ids to the number of diagrams below that match, 0 for a match by name),
 // drag ({ nodeId, ghost: {x,y,w,h}, target, ok, label, px, py } | null).
+function drawPressed(ctx, s, r) {
+  if (r.w < 2 || r.h < 2) return;
+  ctx.save();
+  ctx.fillStyle = s.colors.accentSoft;
+  rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, clamp(8 * s.cam.zoom, 2, 8));
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = s.colors.accent;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawAtlas(ctx, s) {
   const t0 = s.now?.() ?? 0;
   const out = { clipped: new Map(), omitted: new Set(), visible: [], thumbs: 0, labels: [], tileRects: [], captions: [], thumbRects: [] };
@@ -860,6 +892,8 @@ export function drawAtlas(ctx, s) {
       if (n.type === "stack") drawStack(ctx, n, s, rect, out);
       else if (n.type === "chip") drawChip(ctx, n, s, rect, out);
       else drawTile(ctx, n, s, rect, out);
+      // R6 N1-b: the pressed tile, stack or chip shows it in the next frame (a chip inside a tile draws its own).
+      if (s.press?.id === n.id && !s.press.chip) drawPressed(ctx, s, screenRect(rect, cam));
     }
   }
   const d = s.drag;

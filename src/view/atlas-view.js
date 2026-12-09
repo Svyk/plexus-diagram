@@ -10,10 +10,11 @@
 // roamAlphaAPI or the host: opening, closing and navigation are the caller's `on…` callbacks.
 import { drawBoardPreview, previewTheme, previewThemeKey } from "./board-preview-canvas.js";
 import { floatOwnsKeys } from "./float-surface.js";
-import { COLOR_FALLBACK, drawAtlas } from "./atlas-draw.js";
+import { boardMark } from "../model/finder-tree.js";
+import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
-  countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, parentTitle, parseDay, prepareQuery,
+  countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
   searchKey, splitTitle, unionRect, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -28,6 +29,8 @@ const EDGE_SPEED = 16;
 const MIN_FIT_TILE_PX = 120;
 const TOAST_MS = 4000;
 const CLICK_GUARD_MS = 450;
+// R6 N1-b: a tile's `+ N more` list gets a filter field above this many boards.
+const NEST_FILTER_MIN = 12;
 const ENTER_MS = 160;
 const CRUMBS_MAX = 4;
 const LAYOUT_CACHE_MAX = 8;
@@ -287,6 +290,7 @@ export function createAtlasView({
   let enterGuard = null;
   let pendingPopover = null;
   let pop = null;
+  let nest = null;
   let emptyEl = null;
   let hits = null;
   let layoutGen = 0;
@@ -631,7 +635,7 @@ export function createAtlasView({
     const d = gesture?.kind === "drag" ? gesture : null;
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors,
-      focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide),
+      focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
       drag: d ? {
         nodeId: d.nodeId,
         chipUid: d.chipUid || null,
@@ -1050,10 +1054,116 @@ export function createAtlasView({
 
   // ---------------------------------------------------------------- New sub-page popover (section 7)
   function closePopover() {
-    if (!pop) return false;
+    const hadNest = closeNest();
+    if (!pop) return hadNest;
     try { pop.el.remove(); } catch { /* gone */ }
     pop = null;
     return true;
+  }
+  // ---------------------------------------------------------------- `+ N more` list (R6 N1-b)
+  // Every board inside a tile's board, in tree order with indent, colour dot, name and card count, anchored to the
+  // tile. Built from the index in memory (no Roam read); a filter field above NEST_FILTER_MIN boards. Arrow keys move,
+  // Enter opens, Esc or a press outside closes. A row opens through the same open call as a tile.
+  function closeNest() {
+    if (!nest) return false;
+    const was = nest;
+    nest = null;
+    try { doc.removeEventListener("pointerdown", was.outside, true); } catch { /* gone */ }
+    try { was.el.remove(); } catch { /* gone */ }
+    return true;
+  }
+  function nestRows() {
+    return nest ? nest.rows.filter((r) => r.style.display !== "none") : [];
+  }
+  function nestActive(i) {
+    if (!nest) return;
+    const shown = nestRows();
+    for (const r of nest.rows) {
+      r.classList.remove("pxd-atlas__nest-row--active");
+      r.setAttribute("aria-selected", "false");
+    }
+    if (!shown.length) { nest.active = -1; return; }
+    nest.active = Math.max(0, Math.min(shown.length - 1, i));
+    const row = shown[nest.active];
+    row.classList.add("pxd-atlas__nest-row--active");
+    row.setAttribute("aria-selected", "true");
+    try { row.scrollIntoView?.({ block: "nearest" }); } catch { /* layout */ }
+  }
+  function pickNest(uid = null) {
+    if (!nest) return;
+    const target = uid || nestRows()[nest.active]?.dataset?.uid || null;
+    if (!target) return;
+    closeNest();
+    openTile(target);
+  }
+  function filterNest() {
+    if (!nest?.input) return;
+    const words = String(nest.input.value || "").toLowerCase().split(/\s+/).filter(Boolean);
+    for (const r of nest.rows) {
+      const name = r.dataset.name || "";
+      r.style.display = words.every((w) => name.includes(w)) ? "" : "none";
+    }
+    nestActive(0);
+  }
+  function openNest(n) {
+    closeMenu();
+    closePopover();
+    const list = nestedTree(entries(), n.uid);
+    if (!list.length) return;
+    const owner = nameOf(n.uid).text;
+    const box2 = el("div", "pxd-atlas__nest", root);
+    box2.setAttribute("role", "dialog");
+    box2.setAttribute("aria-label", `Boards inside ${owner}`);
+    el("div", "pxd-atlas__nest-head", box2, `${list.length} boards inside ${owner}`);
+    let input = null;
+    if (list.length > NEST_FILTER_MIN) {
+      input = el("input", "pxd-atlas__nest-filter", box2);
+      input.type = "text";
+      input.setAttribute("placeholder", "Filter boards");
+      input.setAttribute("aria-label", "Filter boards");
+      input.setAttribute("spellcheck", "false");
+      input.addEventListener("input", filterNest);
+    }
+    const listEl = el("div", "pxd-atlas__nest-list", box2);
+    listEl.setAttribute("role", "listbox");
+    const rows = [];
+    for (const item of list) {
+      const e = entryOf(item.uid);
+      const name = nameOf(item.uid).text;
+      const row = el("button", "pxd-atlas__nest-row", listEl);
+      row.type = "button";
+      row.setAttribute("role", "option");
+      row.dataset.uid = item.uid;
+      row.dataset.depth = String(item.depth);
+      row.dataset.name = String(name).toLowerCase();
+      row.style.setProperty?.("--pxd-nest-depth", String(item.depth - 1));
+      const mark = boardMark(e);
+      const dot = el("span", `pxd-atlas__nest-dot${mark.color ? " pxd-atlas__nest-dot--color" : ""}`, row);
+      if (mark.color) dot.style.setProperty?.("--pxd-nest-dot", `var(--pxd-${mark.color}-line)`);
+      dot.setAttribute("aria-hidden", "true");
+      el("span", "pxd-atlas__nest-name", row, name);
+      const cards = Number(e?.cards);
+      el("span", "pxd-atlas__nest-count", row, Number.isFinite(cards) && cards >= 0 ? String(cards) : "");
+      rows.push(row);
+    }
+    const outside = (ev) => { if (nest?.el === box2 && !box2.contains(ev.target)) closeNest(); };
+    nest = { el: box2, input, rows, active: 0, outside, owner: n.id };
+    doc.addEventListener("pointerdown", outside, true);
+    // Under the tile, or above it when there is no room below; inside the canvas box. One read of the box's size.
+    const r = rectOf(n);
+    const sx = r.x * cam.zoom + cam.tx;
+    const sy = r.y * cam.zoom + cam.ty;
+    const sh = r.h * cam.zoom;
+    let h = 320;
+    try { h = Math.min(360, box2.getBoundingClientRect?.().height || 320); } catch { /* layout */ }
+    const left = Math.max(8, Math.min(sx, size.w - 300));
+    const below = sy + sh + 6;
+    const top = below + h <= size.h - 8 ? below : Math.max(TOOLBAR_SPACE, sy - h - 6);
+    box2.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    nestActive(0);
+    const target = input || listEl;
+    if (!input) listEl.setAttribute("tabindex", "-1");
+    try { target.focus({ preventScroll: true }); } catch { target.focus?.(); }
   }
   function openPopover() {
     if (level == null || typeof onNewPage !== "function" || !open || !canNestUnder(level)) return;
@@ -1385,14 +1495,33 @@ export function createAtlasView({
     const x = Math.min(p.x + 12, size.w - 240);
     tip.style.transform = `translate(${Math.max(4, Math.round(x))}px, ${Math.round(p.y + 18)}px)`;
   };
+  // R6 N1-b: a chip's zone counts only where the chip is drawn: in the silhouette (far out) and under 4 px a press
+  // there is a press on the tile. `hitAt` is the one hit test the pointer paths use.
+  const honest = (hit) => {
+    if (!hit || hit.part !== "chip" || hit.node?.type !== "tile") return hit;
+    const r = hit.chip?.rect;
+    const z = cam.zoom;
+    if (r && r.w * z >= 4 && r.h * z >= 4 && nestChipsDrawn(hit.node, z)) return hit;
+    return { ...hit, part: "body", chip: null };
+  };
+  const hitAt = (w, opts) => (layout ? honest(hitTest(layout, w.x, w.y, opts)) : null);
+  // The part a press is on, drawn pressed until the press turns into a drag or a pan, or ends.
+  function pressOf() {
+    const g = gesture;
+    if (!g || g.kind !== "press") return null;
+    const n = g.hit?.node;
+    if (!n || n.type === "container") return null;
+    const c = n.type === "tile" && g.hit.part === "chip" && g.hit.chip ? (g.hit.chip.more ? MORE_CHIP : g.hit.chip.uid || null) : null;
+    return { id: n.id, chip: c };
+  }
   const hover = (p) => {
     const w = world(p);
-    const hit = layout ? hitTest(layout, w.x, w.y) : null;
+    const hit = hitAt(w);
     const id = hit?.node?.id ?? null;
     const part = hit?.part ?? null;
-    const chip = part === "chip" && hit.chip && !hit.chip.more ? hit.chip : null;
-    const nextChipUid = chip?.uid ?? null;
-    const nextHighlight = nextChipUid && isDrawnOnMap(nextChipUid) ? nextChipUid : null;
+    const chip = part === "chip" && hit.chip ? hit.chip : null;
+    const nextChipUid = chip ? (chip.more ? MORE_CHIP : chip.uid ?? null) : null;
+    const nextHighlight = nextChipUid && nextChipUid !== MORE_CHIP && isDrawnOnMap(nextChipUid) ? nextChipUid : null;
     if (id !== hoverId || part !== hoverPart || nextChipUid !== hoverChipUid || nextHighlight !== highlightUid) {
       hoverId = id;
       hoverPart = part;
@@ -1404,6 +1533,11 @@ export function createAtlasView({
     const leaf = n && (n.type === "stack" || n.type === "chip");
     const clickable = n && (n.type === "tile" || leaf || part === "header");
     setCursor(clickable ? "pointer" : "grab");
+    if (nextChipUid === MORE_CHIP) {
+      hidePeek();
+      hideTipNow();
+      return;
+    }
     if (nextChipUid) {
       if (nextHighlight) {
         hidePeek();
@@ -1444,7 +1578,7 @@ export function createAtlasView({
     // Still over the tile or chip the drag started on: a wobble during a click, never a move (out, or to its own page).
     const own = g.dragRect || g.node?.rect;
     if (own && w.x >= own.x && w.x <= own.x + own.w && w.y >= own.y && w.y <= own.y + own.h) return null;
-    const hit = hitTest(layout, w.x, w.y, { skip: g.skipId || g.nodeId });
+    const hit = hitAt(w, { skip: g.skipId || g.nodeId });
     const n = hit?.node;
     if (!n) return null;
     if (n.type === "tile") {
@@ -1572,6 +1706,7 @@ export function createAtlasView({
   const cancelGesture = () => {
     if (cancelDrag() || !gesture) return;
     gesture = null;
+    invalidate();
     autopan = null;
     setCursor("grab");
   };
@@ -1685,7 +1820,8 @@ export function createAtlasView({
     const w = world(p);
     camAnim?.resolve?.();
     camAnim = null;
-    gesture = { kind: "press", start: p, p, hit: layout ? hitTest(layout, w.x, w.y) : null, last: p };
+    gesture = { kind: "press", start: p, p, hit: hitAt(w), last: p };
+    if (pressOf()) invalidate();
     if (doc.activeElement === search && !search.value) search.blur?.();
   };
   // Not on pointerdown: a cancelled pointerdown drops the mousedown that Blueprint closes its popovers on.
@@ -1710,6 +1846,7 @@ export function createAtlasView({
     if (g.kind === "press") {
       const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y);
       if (moved <= DRAG_PX) return;
+      invalidate();
       if (g.hit?.node?.type === "tile") startDrag(g);
       else {
         g.kind = "pan";
@@ -1742,6 +1879,7 @@ export function createAtlasView({
       return;
     }
     gesture = null;
+    invalidate();
     if (g.kind === "pan") {
       setCursor("grab");
       settleSoon();
@@ -1765,6 +1903,11 @@ export function createAtlasView({
       pendingFocus = null;
       focusId = n.id;
       invalidate();
+      // R6 N1-b: `+ N more` has no board of its own: it opens the list of every board inside this one.
+      if (hit.part === "chip" && hit.chip?.more) {
+        openNest(n);
+        return;
+      }
       const targetUid = hit.part === "chip" && hit.chip?.uid ? hit.chip.uid : n.uid;
       if (ev.altKey) onGoTo(targetUid);
       else if (ev.metaKey || ev.ctrlKey || ev.shiftKey) onOpenSidebar(targetUid);
@@ -1785,7 +1928,7 @@ export function createAtlasView({
     const p = local(ev);
     if (guarded(p)) return;
     const w = world(p);
-    const hit = layout ? hitTest(layout, w.x, w.y) : null;
+    const hit = hitAt(w);
     if (hit && (hit.node.type !== "container" || hit.part === "header")) return;
     // A page container's body at the root enters its level.
     if (hit && hit.node.role === "page" && hit.node.fullTitle && level == null) {
@@ -1803,7 +1946,7 @@ export function createAtlasView({
     finishEntry();
     const p = local(ev);
     const w = world(p);
-    const hit = layout ? hitTest(layout, w.x, w.y) : null;
+    const hit = hitAt(w);
     const n = hit?.node;
     if (n?.type === "tile") {
       pendingFocus = null;
@@ -1877,6 +2020,19 @@ export function createAtlasView({
     // A Plexus floating surface over the Atlas (the finder, the board chooser, Ask AI), or a modal one anywhere (Convert
     // all), has every key while focus is in it.
     if (floatOwnsKeys(root, t, doc.activeElement)) return;
+    // The `+ N more` list has the keys while it is open: arrows move, Enter opens, Esc closes; typing stays in its field.
+    if (nest) {
+      const key = ev.key;
+      if (key === "ArrowDown" || key === "ArrowUp" || key === "Enter" || key === "Escape") {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        if (key === "Escape") closeNest();
+        else if (key === "Enter") pickNest();
+        else nestActive(nest.active + (key === "ArrowDown" ? 1 : -1));
+        return;
+      }
+      if (nest.el.contains(t)) { ev.stopPropagation?.(); return; }
+    }
     // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
     // else clears the search): with a query typed the focus stays in the box.
     if (t === search && (gesture?.kind === "drag" || menu)) {
@@ -2024,6 +2180,11 @@ export function createAtlasView({
       const run = toastAction;
       toastClose?.();
       try { run?.(); } catch { /* action */ }
+      return;
+    }
+    if (nest && nest.el.contains(ev.target)) {
+      const row = ev.target?.closest?.(".pxd-atlas__nest-row");
+      if (row) pickNest(row.dataset.uid);
       return;
     }
     if (pop && pop.el.contains(ev.target)) {
@@ -2330,6 +2491,14 @@ export function createAtlasView({
       if (!r) return null;
       return { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom, left: box.left, top: box.top };
     },
+    // A nested tile's chip on screen: `which` is a child's uid or "more" (R6 N1-b).
+    nestChipScreenRect(uid, which) {
+      const n = layout?.tileOf?.get(uid);
+      const c = (n?.chips || []).find((x) => (which === "more" ? x.more : x.uid === which));
+      if (!c) return null;
+      const r = c.rect;
+      return { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom, left: box.left, top: box.top };
+    },
     nodeScreenRect(id) {
       const n = layout?.byId?.get(id);
       if (!n) return null;
@@ -2340,7 +2509,7 @@ export function createAtlasView({
       if (!n) return null;
       return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
     },
-    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
+    stats: () => ({ ...stats, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;
       api.hide();

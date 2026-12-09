@@ -101,8 +101,8 @@ import {
 import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
-import { createSurfaceRoute } from "./model/surface-route.js";
-import { createBoardWarm } from "./board-warm.js";
+import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
+import { createBoardWarm, warmPrefetch } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
 import { childBoards, shortcutPlace, snapPreview } from "./model/shortcut.js";
@@ -438,14 +438,23 @@ export async function installPlexusDiagram({
   // A restore waits for Roam's article (a reload); null once tried.
   let surfaceRestore = null;
   let surfaceRestoreUntil = 0;
+  // A Back across a Roam route onto a surface entry (Q1): the restore is that entry's step (no new entry), and the board
+  // lives on the page Roam is drawing, so its own mount is awaited even before it exists. null: not known yet.
+  let surfaceRestoreStep = false;
+  let surfaceRestoreHosted = null;
   // A leave for a Roam page closed the surface: a landing on its entry in this window does not reopen it.
   let surfaceQuietUntil = 0;
+  // The hash the main window was last drawn for. A popstate onto another hash lands across a route: the DOM still shows
+  // the page being left, so its mounts are not candidates for the surface (they go when Roam draws the landing page).
+  let drawnHash = null;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
   // R6 D6.2: the slow-moment log (memory only; "Plexus: Copy speed report" in the commands sheet).
   const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
-  if (speedFlags().slowLog !== false) slowLog.start();
+  // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
+  const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
+  syncSlowLog();
   lifecycle.add(() => slowLog.stop());
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
   const liveSettings = { get: (id) => settings[id] };
@@ -941,6 +950,16 @@ export async function installPlexusDiagram({
 
   // Runs last on dispose (disposers unwind in reverse): tear every mount down, restore native Roam.
   lifecycle.add(() => {
+    // Q1-R 10: the surface's holder and anchor leave the article and parked boards wake; not closeSurface(), which would
+    // forget the stored trail that an extension reload reopens.
+    const s = surface;
+    surface = null;
+    if (s) {
+      if (s.rec) s.rec.surface = null;
+      for (const r of s.under || []) wakeUnder(r);
+      try { s.anchor?.remove(); } catch { /* gone */ }
+      try { s.box?.remove(); } catch { /* gone */ }
+    }
     for (const native of [...convertButtons.keys()]) dropConvert(native);
     for (const rec of [...mounts.values()]) unmount(rec);
     dropCoverHold(true);
@@ -2326,7 +2345,7 @@ export async function installPlexusDiagram({
         }
         // Levels section 10: a primary inline board opens the child on its own zoomed route, full screen.
         // R6 F1b S2: on the surface instead when it is on: this mount flips onto it and dives (one live mount).
-        if (inlinePrimary(owner.rec) && openSurface(child, { uids: uidsOf(trail) })) return;
+        if (inlinePrimary(owner.rec) && openSurface(child, { uids: uidsOf(trail), focus: opts?.focus || null })) return;
         if (inlinePrimary(owner.rec)) {
           if (!readEnhanced(host.api, child) && autoKind(child) !== "virtual") openDiagram(child);
           else enterOnZoomed(trail[0]?.uid || owner.rec.uid, trail, opts?.focus || null);
@@ -2626,6 +2645,9 @@ export async function installPlexusDiagram({
   let nestOpen = 0;
   function enterNested(rec, trail, edgeUid) {
     visit(rec, trail);
+    focusWhenLive(rec, edgeUid);
+  }
+  function focusWhenLive(rec, edgeUid) {
     // The board's data may still be loading right after a mount (snapshot stand-in, deferred prime): retry.
     const focus = (left) => {
       if (stopped || mounts.get(rec.native) !== rec) return;
@@ -4451,6 +4473,8 @@ export async function installPlexusDiagram({
 
   function reconcile() {
     if (stopped) return;
+    drawnHash = hashNow();
+    syncSlowLog();
     if (active()) atlasShell?.reconcile();
     else atlasShell?.removeEntries();
     if (!active() && surface) closeSurface({ history: false });
@@ -5198,7 +5222,7 @@ export async function installPlexusDiagram({
       syncPdfReaderDark();
       syncSidebarPdfGated();
     }
-    if (id === SETTING_IDS.speedFlags) noteSpeedFlags(next);
+    if (id === SETTING_IDS.speedFlags) { noteSpeedFlags(next); syncSlowLog(); }
     if (id === SETTING_IDS.speedLog) syncSpeedLog();
     if (id === SETTING_IDS.resurface) {
       if (next === false) {
@@ -5461,28 +5485,44 @@ export async function installPlexusDiagram({
     try { return readEnhanced(host.api, uid) || autoKind(uid) === "virtual"; } catch { return false; }
   }
   function crumbsFromUids(uids) {
-    const list = (uids || []).filter((u) => typeof u === "string" && u);
-    const last = list[list.length - 1];
+    const all = (uids || []).filter((u) => typeof u === "string" && u);
+    const last = all[all.length - 1];
     if (!last) return [];
+    // Q1-R 11: a stored trail (sessionStorage, localStorage, history.state) can name blocks since deleted or turned back
+    // into native diagrams. Its first uid is what mounts, so a first uid that does not open leaves the last board alone.
+    const list = surfaceOpenable(all[0]) ? all.filter((u) => u === last || surfaceOpenable(u)) : [last];
     const titled = list.map((uid) => ({ uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) }));
     return trailFor(last, titled);
   }
   // `step`: a Back or Forward landed on a surface entry, which already holds the trail (no new entry). Returns true
   // when the surface shows `uid`.
-  function openSurface(uid, { uids = null, step = false } = {}) {
+  // `focus`: a card (or arrow) to centre and select once the board is live, as enterNested does off the surface.
+  // `outgoing`: a landing across a route; every mount on screen is the page being left, so none is flipped.
+  function openSurface(uid, { uids = null, step = false, focus = null, outgoing = false } = {}) {
     if (stopped || !surfaceOn() || !surfaceOpenable(uid)) return false;
     const trail = uids?.length ? crumbsFromUids(uids) : trailFor(uid, seedCrumbs(uid));
     if (!trail.length || trail[trail.length - 1].uid !== uid) return false;
     if (surface && !surfaceLive()) dropSurface();
+    // A step (Back or Forward onto a surface entry) pushes no entry; the reload record follows only an actual open.
+    const opened = () => { if (step) surfaceRoute.remember(uidsOf(trail)); return true; };
+    let switched = false;
     if (surface) {
-      const rec = surface.rec;
-      if (!sameTrail(rec.crumbs, trail)) visit(rec, trail, { fromHistory: step });
-      return true;
+      // The board is inline on the page beneath (its own mount, not the surface's): that mount takes the surface, so
+      // the board is never live twice. The surface's entries stay; the new one goes on top of the one on screen.
+      const own = inlineMountOf([trail[0].uid, uid]);
+      if (!own || own === surface.rec) {
+        const rec = surface.rec;
+        if (!sameTrail(rec.crumbs, trail)) visit(rec, trail, { fromHistory: step });
+        if (focus) focusWhenLive(rec, focus);
+        return opened();
+      }
+      closeSurface({ history: false });
+      switched = true;
     }
     const hash = hashNow();
     // The board (or the root of its trail) inline on the page underneath: that mount goes full screen in place.
     let flip = null;
-    for (const r of mounts.values()) {
+    for (const r of outgoing ? [] : mounts.values()) {
       if (r.surface || r.fullscreen || isSecondaryMount(r) || !r.view || r.view.sketchStandIn === true || pageLeft(r)) continue;
       if (r.uid === uid || currentUid(r) === uid || r.uid === trail[0].uid) { flip = r; break; }
     }
@@ -5497,10 +5537,12 @@ export async function installPlexusDiagram({
       flip.forward = [];
       parkUnder(under);
       setFullscreen(flip, true);
-      if (!step) surfaceRoute.open(uidsOf(trail));
+      // A switch from the board that was up is a jump on the surface: one more entry, as a visit there makes.
+      if (!step) { if (switched) surfaceRoute.push(uidsOf(trail)); else surfaceRoute.open(uidsOf(trail)); }
       if (!sameTrail(flip.crumbs, trail)) visit(flip, trail, { fromHistory: true });
+      if (focus) focusWhenLive(flip, focus);
       try { atlasShell?.boardPainted(uid); } catch { /* shell */ }
-      return true;
+      return opened();
     }
     const article = doc.querySelector?.(".roam-article") || doc.body;
     const box = doc.createElement("div");
@@ -5527,7 +5569,8 @@ export async function installPlexusDiagram({
       surfaceRoute.open(uidsOf(trail));
     }
     if (currentUid(rec) !== uid) visit(rec, trail, { fromHistory: true });
-    return true;
+    if (focus) focusWhenLive(rec, focus);
+    return opened();
   }
   // Closes the surface. `history`: back past its entries (Back to the page, the exit button, Esc). false: Roam routed
   // or is about to, and its entries stay so a Back comes to the board again.
@@ -5576,12 +5619,25 @@ export async function installPlexusDiagram({
   }
   // Every popstate, before the Atlas's and the board history's. True when it was the surface's alone.
   function surfacePopstate(event) {
+    const across = drawnHash != null && hashNow() !== drawnHash;
+    drawnHash = hashNow();
     const hit = surfaceRoute.popstate(event);
     if (hit.kind === "closed") return true;
     if (hit.kind === "surface") {
       if (Date.now() < surfaceQuietUntil) return true;
       const uid = hit.uids[hit.uids.length - 1];
-      if (openSurface(uid, { uids: hit.uids, step: true })) return true;
+      // Back across a route: Roam has not drawn the page yet. A board that lives on that page mounts there in a moment;
+      // the restore waits for that mount and flips it, as after a reload, instead of mounting a second copy over it.
+      // A copy inline on the page being left does not count: it leaves with that page.
+      if (!surface && surfaceOn() && surfaceOpenable(uid) && boardOnPageUnder(hit.uids) && (across || !inlineMountOf(hit.uids))) {
+        surfaceRestore = hit.uids.slice();
+        surfaceRestoreStep = true;
+        surfaceRestoreHosted = true;
+        surfaceRestoreUntil = Date.now() + 5000;
+        lifecycle.timeout(() => surfaceRestoreTick(), 120);
+        return true;
+      }
+      if (openSurface(uid, { uids: hit.uids, step: true, outgoing: across })) return true;
       // The board is gone (or the surface is off): never reopened; the page underneath shows.
       if (surface) closeSurface({ history: false });
       return true;
@@ -5617,7 +5673,11 @@ export async function installPlexusDiagram({
   const boardWarm = createBoardWarm({
     snaps: snapStore,
     keys: (uid) => [uid, snapKey(uid, "fullscreen")],
-    prefetch: (uid) => host.prefetchBoard?.(uid),
+    prefetch: warmPrefetch({
+      enabled: () => speedFlags().prefetch !== false,
+      idle: (fn, opts) => sharedBgBudget().idle(fn, opts),
+      read: (uid) => { if (!stopped && active()) host.prefetchBoard?.(uid); },
+    }),
     Image: win.Image ?? globalThis.Image,
     active: () => !stopped && active(),
   });
@@ -5633,13 +5693,39 @@ export async function installPlexusDiagram({
     const uids = surfaceRestore;
     // The board inline on the page is still mounting: wait for its view so the restore flips it (one live mount).
     const ends = new Set([uids[0], uids[uids.length - 1]]);
-    const waiting = [...mounts.values()].some((r) => !r.surface && !isSecondaryMount(r) && ends.has(r.uid) && (!r.view || r.view.sketchStandIn === true));
+    const mine = [...mounts.values()].filter((r) => !r.surface && !isSecondaryMount(r) && ends.has(r.uid));
+    if (surfaceRestoreHosted === null) surfaceRestoreHosted = boardOnPageUnder(uids);
+    const waiting = mine.some((r) => !r.view || r.view.sketchStandIn === true) || (surfaceRestoreHosted && mine.length === 0);
     if (waiting && Date.now() < surfaceRestoreUntil) {
       lifecycle.timeout(() => surfaceRestoreTick(), 120);
       return;
     }
+    const step = surfaceRestoreStep;
     surfaceRestore = null;
-    if (!surface && surfaceOn()) openSurface(uids[uids.length - 1], { uids });
+    surfaceRestoreStep = false;
+    surfaceRestoreHosted = null;
+    // A stepped restore opens only while the browser is still on that entry (a second Back in the wait moved on).
+    if (step && surfaceEntryOf(win.history?.state)?.uids?.join(" ") !== uids.join(" ")) return;
+    if (!surface && surfaceOn()) openSurface(uids[uids.length - 1], { uids, step });
+  }
+  // The trail's root or its board lives on the page in the hash (Roam draws it inline there).
+  function boardOnPageUnder(uids) {
+    const page = pageUidFromHash(hashNow());
+    if (!page || !uids?.length) return false;
+    for (const u of new Set([uids[0], uids[uids.length - 1]])) {
+      try { if (hostPageFor(u)?.uid === page) return true; } catch { /* read */ }
+    }
+    return false;
+  }
+  // A live inline mount of the trail's root or its board in the main window (what openSurface flips).
+  function inlineMountOf(uids) {
+    const last = uids[uids.length - 1];
+    const ends = new Set([uids[0], last]);
+    for (const r of mounts.values()) {
+      if (r.surface || r.fullscreen || isSecondaryMount(r) || !r.view || r.view.sketchStandIn === true || pageLeft(r)) continue;
+      if (ends.has(r.uid) || currentUid(r) === last) return r;
+    }
+    return null;
   }
 
   function showCard(rec, cardUid) {

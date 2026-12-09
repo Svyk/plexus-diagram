@@ -162,13 +162,41 @@ test("D2: a reload reopens from sessionStorage; localStorage only when the sessi
   assert.deepEqual(surfaceEntryOf(e.h.state).uids, ["boardAAA1"]);
 });
 
-test("D2: every open and step is remembered; an ordinary landing forgets", () => {
-  const { h, route, session, local } = make();
+test("Q1-R 9: a localStorage record older than 24 hours is ignored; the sessionStorage record has no age limit", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const rec = (uids, t) => JSON.stringify({ uid: uids.at(-1), uids, hash: HASH, t });
+  const at = (nowMs) => {
+    const x = make();
+    x.route = createSurfaceRoute({ history: x.h, href: () => HREF, hash: () => HASH, session: x.session, local: x.local, graph: () => "G", now: () => nowMs, later: x.timers.later });
+    return x;
+  };
+  const now = 10 * DAY;
+  const fresh = at(now);
+  fresh.local.setItem(surfaceLocalKey("G"), rec(["boardZZZ1"], now - DAY + 60000));
+  assert.deepEqual(fresh.route.restore(), ["boardZZZ1"], "under a day: a new window reopens it");
+  const old = at(now);
+  old.local.setItem(surfaceLocalKey("G"), rec(["boardZZZ1"], now - DAY - 60000));
+  assert.equal(old.route.restore(), null, "over a day: ignored");
+  const noTime = at(now);
+  noTime.local.setItem(surfaceLocalKey("G"), JSON.stringify({ uid: "boardZZZ1", uids: ["boardZZZ1"], hash: HASH }));
+  assert.equal(noTime.route.restore(), null, "no time: its age is unknown, ignored");
+  const sess = at(now);
+  sess.session.setItem(SURFACE_SESSION_KEY, rec(["boardAAA1"], 1));
+  assert.deepEqual(sess.route.restore(), ["boardAAA1"], "the session record (a reload of this window) never expires");
+});
+
+test("D2: every open and push is remembered; a landing on a surface entry is not (Q1-R 8); an ordinary landing forgets", () => {
+  const { h, route, pops, session, local } = make();
   route.open(["boardAAA1"]);
   assert.deepEqual(JSON.parse(session.getItem(SURFACE_SESSION_KEY)).uids, ["boardAAA1"]);
   assert.deepEqual(JSON.parse(local.getItem(surfaceLocalKey("G"))).uids, ["boardAAA1"]);
   route.push(["boardBBB1"]);
   h.back();
+  assert.deepEqual(pops.at(-1), { kind: "surface", uids: ["boardAAA1"] });
+  // The caller remembers only when the surface really opens (a landing in the quiet window, or onto a gone board, is
+  // refused and must not re-arm the reload restore).
+  assert.deepEqual(JSON.parse(session.getItem(SURFACE_SESSION_KEY)).uids, ["boardBBB1"], "the landing alone writes nothing");
+  route.remember(["boardAAA1"]);
   assert.deepEqual(JSON.parse(session.getItem(SURFACE_SESSION_KEY)).uids, ["boardAAA1"]);
   h.back();
   assert.equal(session.getItem(SURFACE_SESSION_KEY), null);

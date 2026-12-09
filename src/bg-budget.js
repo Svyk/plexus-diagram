@@ -42,7 +42,9 @@ const defaultInputPending = (win) => () => {
 export function createBgBudget({
   win = globalThis,
   now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now()),
-  ric = (fn, opts) => (typeof win.requestIdleCallback === "function" ? win.requestIdleCallback(fn, opts) : setTimeout(() => fn({ timeRemaining: () => 12, didTimeout: true }), 0)),
+  // No requestIdleCallback (Safari, the iOS web view): a zero-delay timer, marked `fallback` so the starved branch knows
+  // no real idle period will ever come.
+  ric = (fn, opts) => (typeof win.requestIdleCallback === "function" ? win.requestIdleCallback(fn, opts) : setTimeout(() => fn({ timeRemaining: () => 12, didTimeout: true, fallback: true }), 0)),
   cic = (id) => { try { if (typeof win.cancelIdleCallback === "function") win.cancelIdleCallback(id); else clearTimeout(id); } catch { /* gone */ } },
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
@@ -155,12 +157,17 @@ export function createBgBudget({
           return;
         }
         // Held STARVE_MS: a short slice in a real idle period, whatever the input.
-        if (d?.didTimeout || (typeof d?.timeRemaining === "function" && d.timeRemaining() <= 0)) { arm(); return; }
+        if (d?.fallback === true) {
+          // Q1-R 7: no idle periods here. Re-arming would spin on zero-delay timers and never run the job: wait
+          // VIEW_WAIT_MS on a real timer, then run one starved slice.
+          job.fellBack = !job.fellBack;
+          if (job.fellBack) { later(VIEW_WAIT_MS); return; }
+        } else if (d?.didTimeout || (typeof d?.timeRemaining === "function" && d.timeRemaining() <= 0)) { arm(); return; }
         starved = true;
       } else job.since = -Infinity;
       done();
       const t0 = now();
-      const real = typeof d?.timeRemaining === "function" ? d : null;
+      const real = typeof d?.timeRemaining === "function" && !(starved && d.fallback === true) ? d : null;
       const sliceCap = starved ? Math.min(cap, starveSliceMs) : gated ? Math.min(cap, gateSliceMs) : cap;
       const deadline = {
         didTimeout: false,

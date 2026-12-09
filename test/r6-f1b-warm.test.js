@@ -246,6 +246,31 @@ test("S4 finder: the board row under the pointer is reported; leaving the flyout
 
 test("S4 wiring: the feature warms through board-warm with both snapshot records and no watch", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
-  assert.match(src, /const boardWarm = createBoardWarm\(\{\n\s*snaps: snapStore,\n\s*keys: \(uid\) => \[uid, snapKey\(uid, "fullscreen"\)\],\n\s*prefetch: \(uid\) => host\.prefetchBoard\?\.\(uid\),/);
+  assert.match(src, /const boardWarm = createBoardWarm\(\{\n\s*snaps: snapStore,\n\s*keys: \(uid\) => \[uid, snapKey\(uid, "fullscreen"\)\],\n\s*prefetch: warmPrefetch\(\{\n\s*enabled: \(\) => speedFlags\(\)\.prefetch !== false,\n\s*idle: \(fn, opts\) => sharedBgBudget\(\)\.idle\(fn, opts\),\n\s*read: \(uid\) => \{ if \(!stopped && active\(\)\) host\.prefetchBoard\?\.\(uid\); \},/);
   assert.match(src, /warmBoard: \(uid\) => warmOpen\(uid\),/);
+});
+
+test("Q1-R 3: the warm's board read waits for idle time, is dropped on leave, and is off with the prefetch flag", async () => {
+  const { warmPrefetch } = await import("../src/board-warm.js");
+  const queued = [];
+  const reads = [];
+  const idle = (fn, opts) => { const job = { fn, opts, cancelled: false }; queued.push(job); return () => { job.cancelled = true; }; };
+  let on = true;
+  const prefetch = warmPrefetch({ enabled: () => on, idle, read: (uid) => reads.push(uid) });
+  const { snaps } = readOnlySnaps({}, {});
+  const w = createBoardWarm({ snaps, prefetch, Image: class {} });
+  void w.warm("boardAAA1");
+  assert.deepEqual(reads, [], "no read in the hover's own task");
+  assert.equal(queued.length, 1, "queued for idle time");
+  assert.equal(queued[0].opts.direct, true, "asked for by the user: the gate does not hold it");
+  w.cancel();
+  assert.equal(queued[0].cancelled, true, "leaving the tile drops the queued read");
+  void w.warm("boardBBB1");
+  queued[1].fn();
+  assert.deepEqual(reads, ["boardBBB1"], "an idle slot reads it");
+  w.cancel();
+  on = false;
+  void w.warm("boardCCC1");
+  assert.equal(queued.length, 2, "prefetch off: nothing queued");
+  w.cancel();
 });

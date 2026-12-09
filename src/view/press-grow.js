@@ -6,6 +6,8 @@
 // paints, `settle` fades the element out over it (the cross-fade); closing a board back to the map plays `shrink`.
 // Start code: small, no Roam reads, no writes.
 
+import { hostTone } from "./float-surface.js";
+
 export const PRESS_GROW_CLASS = "pxd-press-grow";
 export const GROW_MS = 180;
 export const SETTLE_MS = 140;
@@ -73,7 +75,14 @@ export function createPressGrow({
     const node = doc.createElement("div");
     // No Web Animations: a still panel would only hide the board, so there is no feedback element at all.
     if (typeof node.animate !== "function") return null;
-    node.className = `${PRESS_GROW_CLASS}${extra ? ` ${extra}` : ""}${picture ? "" : ` ${PRESS_GROW_CLASS}--plain`}`;
+    node.className = `${PRESS_GROW_CLASS} pxd-tokens${extra ? ` ${extra}` : ""}${picture ? "" : ` ${PRESS_GROW_CLASS}--plain`}`;
+    // The tone comes from the host (class markers, then the painted background), never the OS setting.
+    // A light host also says so: extension.css falls back to the OS dark setting for a scope with no light marker.
+    try {
+      const tone = hostTone(doc, win);
+      if (tone === "dark") node.classList.add("pxd-tokens--dark");
+      else if (tone === "light") node.classList.add("pxd-tokens--light");
+    } catch { /* default tokens */ }
     node.setAttribute?.("aria-hidden", "true");
     place(node, r);
     if (picture) {

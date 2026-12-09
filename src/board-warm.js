@@ -17,6 +17,9 @@ export function createBoardWarm({
     if (warming) {
       warming.cancelled = true;
       warming.pics = [];
+      const drop = warming.dropRead;
+      warming.dropRead = null;
+      if (typeof drop === "function") { try { drop(); } catch { /* already ran */ } }
     }
     warming = null;
   }
@@ -44,9 +47,10 @@ export function createBoardWarm({
     cancel();
     if (typeof uid !== "string" || !uid) return Promise.resolve();
     try { if (active() === false) return Promise.resolve(); } catch { return Promise.resolve(); }
-    const w = { uid, cancelled: false, pics: [], done: null };
+    const w = { uid, cancelled: false, pics: [], done: null, dropRead: null };
     warming = w;
-    try { prefetch(uid); } catch { /* the open reads it then */ }
+    // `prefetch` may return a cancel (a read queued for idle time): leaving the tile drops it.
+    try { w.dropRead = prefetch(uid) ?? null; } catch { /* the open reads it then */ }
     // The first record's read starts now, so the IndexedDB round trip overlaps the rest of the hover.
     const read = (key) => {
       try { return Promise.resolve(w.cancelled ? null : snaps?.load?.(key)); } catch (e) { return Promise.reject(e); }
@@ -63,5 +67,16 @@ export function createBoardWarm({
     cancel,
     current: () => (warming && !warming.cancelled ? warming.uid : null),
     pictures: () => (warming ? warming.pics.length : 0),
+  };
+}
+
+// The board read for a warm: queued for idle time through the background budget (a job the user asked for, so the gate
+// does not hold it), never in the hover's own timer, and not at all with the `prefetch` speed flag off. Returns the
+// queued job's cancel, or null.
+export function warmPrefetch({ enabled = () => true, idle, read } = {}) {
+  return (uid) => {
+    try { if (enabled() === false) return null; } catch { return null; }
+    if (typeof idle !== "function" || typeof read !== "function") return null;
+    return idle(() => { try { read(uid); } catch { /* the open reads it then */ } }, { label: "warm", direct: true });
   };
 }

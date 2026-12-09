@@ -462,6 +462,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
   if (fit.text) ctx.fillText(fit.text, tx, cy);
   if (!ghost) {
     out.captions.push({ x: f.x, y: cy - font / 2 - 2, w: f.w, h: font + 4 });
+    if (fit.text) out.named.add(n.id);
     if (fit.clipped) out.clipped.set(n.id, name.text);
   }
 
@@ -594,6 +595,8 @@ const FAR_NAME_MAX_W = 160;
 
 // R6 N1-e: far out in a page level a tile is too small for its caption. Its name is drawn in a small plate centred
 // on the tile at a fixed, readable size; a plate that would cover another name is left out (the tip still names it).
+// Any tile whose name this frame did not draw gets one: a wide board with boards inside drops its title row as a
+// silhouette while it is still wider than a caption needs.
 function drawFarNames(ctx, s, out) {
   ctx.save();
   ctx.font = `600 ${FAR_NAME_FONT}px ${s.colors.font}`;
@@ -601,7 +604,7 @@ function drawFarNames(ctx, s, out) {
   for (const n of out.visible) {
     if (n.type !== "tile") continue;
     const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
-    if (r.w >= MIN_CAPTION_TILE_PX || r.w < 6) continue;
+    if (out.named.has(n.id) || r.w < 6) continue;
     const text = s.nameOf(n.uid)?.text || "";
     if (!text) continue;
     const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
@@ -645,6 +648,7 @@ function drawCaption(ctx, n, s, r, cap, zoom, entry, out) {
   const capTop = r.y + THUMB_H * zoom;
   const pad = clamp(8 * zoom, 4, 8);
   out.captions.push({ x: r.x, y: cy - font / 2 - 2, w: r.w, h: font + 4 });
+  out.named.add(n.id);
   let maxW = r.w - 2 * pad;
   ctx.textBaseline = "middle";
   // Counts sit at the right when there is room for them and a useful part of the name.
@@ -930,7 +934,7 @@ function drawPressed(ctx, s, r) {
 
 export function drawAtlas(ctx, s) {
   const t0 = s.now?.() ?? 0;
-  const out = { clipped: new Map(), omitted: new Set(), visible: [], thumbs: 0, labels: [], tileRects: [], captions: [], thumbRects: [] };
+  const out = { clipped: new Map(), omitted: new Set(), visible: [], thumbs: 0, labels: [], tileRects: [], captions: [], thumbRects: [], named: new Set() };
   s.stats = out;
   const dpr = s.dpr || 1;
   ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);

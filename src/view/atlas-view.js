@@ -13,6 +13,7 @@ import { floatOwnsKeys } from "./float-surface.js";
 import { motionAllowed } from "./motion.js";
 import { boardMark } from "../model/finder-tree.js";
 import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
+import { isComposingKey } from "./editor-keys.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
   arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
@@ -1485,6 +1486,11 @@ export function createAtlasView({
   // the level just left.
   function arrive(next, prev, { up = false } = {}) {
     cancelGesture();
+    // The tip named something in the level being left; the pointer has not moved, so no hover would clear it.
+    if (hoverText) {
+      hoverText = "";
+      tip.style.display = "none";
+    }
     entering = null;
     pendingFocus = null;
     level = next;
@@ -2094,6 +2100,8 @@ export function createAtlasView({
     closeMenu();
     closePopover();
     hidePeek();
+    // The hover tip sits under the menu (lower layer) and would show through it.
+    hideTipNow();
     menu = el("div", "pxd-atlas__menu", root);
     menu.setAttribute("role", "menu");
     menuRuns = items.map(([, run]) => run);
@@ -2336,6 +2344,12 @@ export function createAtlasView({
     // A Plexus floating surface over the Atlas (the finder, the board chooser, Ask AI), or a modal one anywhere (Convert
     // all), has every key while focus is in it.
     if (floatOwnsKeys(root, t, doc.activeElement)) return;
+    // Q1-R 12: a key that confirms an IME composition (Enter, arrows, Esc) in the tile name field, the `+ N more` filter
+    // or the New sub-page field belongs to the IME, as on the board.
+    if (isComposingKey(ev) && ((ren && t === ren.input) || nest?.el?.contains?.(t) || pop?.el?.contains?.(t))) {
+      ev.stopPropagation?.();
+      return;
+    }
     // R6 N1-c: the tile name field has its keys: Enter keeps a non-empty name, Esc keeps the old one.
     if (ren && t === ren.input) {
       ev.stopPropagation?.();
@@ -2537,6 +2551,9 @@ export function createAtlasView({
       else openPopover();
       return;
     }
+    // A press on the canvas is the pointer handlers' (pointerdown already closed what it should). Its trailing click
+    // must not close the `+ N more` list that the same press opened on pointerup.
+    if (ev.target === canvas) return;
     closePopover();
     const crumb = ev.target?.closest?.("button.pxd-atlas__crumb");
     if (crumb && crumbsEl.contains(crumb)) {

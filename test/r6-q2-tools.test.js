@@ -580,3 +580,15 @@ test("Q2: Add ▸ Mind map selects the new map and opens its root for typing, li
     assert.ok(f.root.querySelector('[data-mind-node="mind0001"]')?.classList.contains("pxd-mind__node--editing"), "its root is open for typing");
   } finally { clearInterval(pump); f.done(); }
 });
+
+// Live check: Roam ends every block row with `<div style="min-width: 24px">`. In a mind node being edited it took 24 px
+// from the textarea, so a title that fits on one line wrapped to two and the node grew.
+test("Q2: a mind node in edit hides Roam's trailing row spacer, so its title does not wrap", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["../extension.css", "../deploy/extension.css"]) {
+    const css = (await readFile(new URL(file, import.meta.url), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = css.split("}").find((b) => /\.pxd-mind__node--editing \.rm-block-main ?> ?div:not\(\[class\]\):last-child/.test(b.split("{")[0]));
+    assert.ok(rule, `${file}: the spacer rule is there`);
+    assert.match(rule.split("{")[1], /display:\s*none/);
+  }
+});

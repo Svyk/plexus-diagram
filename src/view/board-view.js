@@ -32,6 +32,8 @@ import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
 import { copyLinkText, hashFromUrl, pageUidFromHash, pxdTarget } from "../model/deeplink.js";
 import { createHayIndex, extractItemImageKeys, findOnBoard } from "../model/find.js";
 import { readMindPreset, writeMindPreset } from "../model/mindmap.js";
+import { mindDropAt, mindNeighbor } from "../model/mind-tree.js";
+import { mindKeyAction } from "./mind-view.js";
 import { attrLegend, parseAttrStyles, styleAttrLinks } from "../model/attr-styles.js";
 import { HIGHLIGHT_COLORS, highlightModel, noteActionPlan } from "../model/highlight.js";
 import { cleanPdfTitle, coverModel, embedSplit, parsedDocTitle, pdfCardForUrl, pdfMacroUrl, readerRule } from "../model/pdf.js";
@@ -219,8 +221,10 @@ import { commentTargetUid } from "../model/comments.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
 import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js";
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
+import { isShape, shapeDefaultSize } from "../model/shapes.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
 
 // The board under the pointer. Focus inside a board wins over this; fullscreen does not.
 let pointerBoard = null;
@@ -4880,7 +4884,7 @@ function buildBoardView(onFail, {
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item) });
+      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
@@ -5072,7 +5076,7 @@ function buildBoardView(onFail, {
       if (!rect || itemsR.attachedUid(uid)) continue;
       const hit = Boolean(canvasSearch?.has(uid));
       const dim = Boolean((canvasSearch && !hit) || (canvasFocus && !canvasFocus.has(uid)));
-      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item) });
+      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     for (const e of b.edges.values()) {
@@ -6943,7 +6947,7 @@ function buildBoardView(onFail, {
         const rowUid = extra?.rowUid && extra.rowUid !== item?.uid ? extra.rowUid : null;
         const highlightCount = item?.type === "card" ? collectCardHighlights(item, { rowUid }).length : 0;
         const tearRow = rowUid && item?.type === "card" ? { rowUid, rowDefaultMode: item.kind === "note" ? "move" : "ref" } : {};
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -7782,6 +7786,13 @@ function buildBoardView(onFail, {
       case "pin": void session.setPinned?.(uids, true); break;
       case "unpin": void session.setPinned?.(uids, false); break;
       case "mind-map": if (item) expandOutline(item.uid); break;
+      case "mind-show": if (item) void session.toggleMindMap?.(item.uid); break;
+      case "mind-rotate": if (item?.mind) void session.setMind?.(item.uid, { dir: item.mind.dir === "down" ? "right" : "down" }); break;
+      case "mind-copy-branch": {
+        const text = item?.mind ? session.mindBranchText?.(mc.rowUid || mindSel?.node || item.uid) : "";
+        if (text) copyText(text, "Branch copied as outline");
+        break;
+      }
       case "spread-children": if (item) spreadChildren(item.uid); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
       case "connect-from-row":
@@ -8007,7 +8018,21 @@ function buildBoardView(onFail, {
   let openInfo = () => {};
   // Transient "next item" style from the dock options: per creation tool, in memory only, gone with the view.
   const pendingStyle = {};
+  // S1-a: the Shape tool's last pick is kept per device, so the next shape drawn is the kind picked last time.
+  const lastShape = () => { try { const v = storage?.getItem?.(SHAPE_TOOL_KEY); return isShape(v) ? v : ""; } catch { return ""; } };
+  const rememberShape = (shape) => { if (!isShape(shape)) return; try { storage?.setItem?.(SHAPE_TOOL_KEY, shape); } catch { /* private mode */ } };
+  if (lastShape()) pendingStyle.shape = { shape: lastShape() };
   const pendingFor = (tool) => (ctl.getTool?.() === tool ? pendingStyle[tool] || null : null);
+  // S1-a: what the armed create tool will place, and its size in board units (the ghost and the click use both).
+  const placeKind = (tool) => (tool === "shape" ? (pendingFor("shape")?.shape || lastShape() || "rectangle") : tool);
+  const placeSize = (tool) => (tool === "shape" ? shapeDefaultSize(placeKind(tool)) : tool === "mindmap" ? session.mindMapPlaceSize?.() || null : null);
+  let ghostOn = false;
+  const showPlacementGhost = (tool, world) => {
+    const size = tool && world ? placeSize(tool) : null;
+    if (!size) { if (ghostOn) { edgesR?.setPlacementGhost?.(null); ghostOn = false; } return; }
+    edgesR?.setPlacementGhost?.(placeKind(tool), size, world);
+    ghostOn = true;
+  };
   const setPending = (key, value) => {
     const tool = ctl.getTool?.();
     if (!["card", "sticky", "section", "shape"].includes(tool)) return;
@@ -8015,6 +8040,7 @@ function buildBoardView(onFail, {
     if (value === null || value === undefined) delete next[key];
     else next[key] = value;
     pendingStyle[tool] = next;
+    if (tool === "shape" && key === "shape") rememberShape(value);
     chrome.toolbar.setPending?.(pendingStyle);
   };
   let tooltipCheck = () => {};
@@ -8346,8 +8372,11 @@ function buildBoardView(onFail, {
         else setPending("look", look);
       },
       setShape: (shape) => {
-        if (selection.items.length) void session.setItemStyle?.(selection.items.slice(), { shape });
-        else setPending("shape", shape);
+        if (selection.items.length) {
+          void session.setItemStyle?.(selection.items.slice(), { shape });
+          rememberShape(shape);
+          pendingStyle.shape = { ...(pendingStyle.shape || {}), shape };
+        } else setPending("shape", shape);
       },
       edit: () => { const it = singleItem(); if (it) void enterEdit(it.uid); },
       openSidebar: () => openItemInSidebar(singleItem()),
@@ -8537,6 +8566,7 @@ function buildBoardView(onFail, {
       },
     },
   });
+  if (pendingStyle.shape) chrome.toolbar.setPending?.(pendingStyle);
   // PL-3: one hover tooltip for every chrome control, read live from the `tooltips` / `tooltip-delay` settings.
   const tooltip = createTooltip({ doc, root, timers, setting: readSetting });
   tooltipCheck = () => tooltip.check();
@@ -10626,6 +10656,13 @@ function buildBoardView(onFail, {
   let enteringEdit = 0;
   let makingChildFor = null;
   const enterEdit = async (uid, opts) => {
+    // S1-b: a mind map has no card editor; editing it edits its root node.
+    if (board()?.items.get(uid)?.mind) {
+      ctl.select([uid]);
+      setMindSel(uid, uid);
+      await runMindAction({ action: "edit" }, uid, uid);
+      return true;
+    }
     // The bar goes on the press, not after Roam's hydrate wait.
     cancelHoverGrace();
     hoverUid = null;
@@ -11165,7 +11202,9 @@ function buildBoardView(onFail, {
         }, RESUME_MS, "gesture-end");
       }
     },
-    showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind),
+    showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind, kind === "shape" ? placeKind("shape") : ""),
+    showPlacementGhost: (tool, world) => showPlacementGhost(tool, world),
+    placeSize: (tool) => placeSize(tool),
     showLasso: (points) => edgesR.setLasso(points),
     showRegionPen: (points) => edgesR.setRegionPen?.(points),
     showGuides: (guides) => edgesR.setGuides(guides),
@@ -12109,6 +12148,7 @@ function buildBoardView(onFail, {
     }
     // A rendered checkbox is not a Roam block control. Flip that TODO and leave the card alone.
     if (nativeClickKind(event.target) === "checkbox") { toggleClickedTodo(event.target); return; }
+    if (mindPress(event)) return;
     measure();
     const ev = normalize(event, "pointerdown");
     const editingUid = itemsR.editingUid();
@@ -12394,6 +12434,16 @@ function buildBoardView(onFail, {
     if (nativeClickKind(event.target)) return;
     event.stopPropagation();
     event.preventDefault();
+    // S1-b: a double-click on a node edits that node; anywhere else in a map does nothing (the map has no card editor).
+    const mindItem = mindCardOf(event.target);
+    if (mindItem) {
+      const nodeUid = event.target?.closest?.("[data-mind-node]")?.getAttribute?.("data-mind-node");
+      if (nodeUid && !event.target?.closest?.(".pxd-mind__node--editing")) {
+        setMindSel(mindItem.uid, nodeUid);
+        void runMindAction({ action: "edit" }, mindItem.uid, nodeUid);
+      }
+      return;
+    }
     measure();
     ctl.handle(normalize(event, "dblclick"));
   });
@@ -12634,6 +12684,12 @@ function buildBoardView(onFail, {
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
+    // S1-a: an armed Shape or Mind map tool shows what a click would place, at its real size, under the pointer.
+    const armed = ctl.getTool?.();
+    if ((armed === "shape" || armed === "mindmap") && !gesturing && !event.buttons && !event.target?.closest?.(".pxd-chrome")) {
+      const local = { x: (event.clientX || 0) - (rootRect.left || 0), y: (event.clientY || 0) - (rootRect.top || 0) };
+      showPlacementGhost(armed, screenToWorld(vp, local));
+    } else if (ghostOn) showPlacementGhost(null);
     // v3.50: the child-row connect dot follows the hovered row (no write when the row is the same).
     if (!gesturing) itemsR.rowPortOver?.(event);
     if (tearOff?.dragging()) return;
@@ -12678,7 +12734,7 @@ function buildBoardView(onFail, {
   listen(root, "scroll", pinScroll(root));
   if (mountEl) listen(mountEl, "scroll", () => { if (isFullscreen) pinScroll(mountEl)(); });
   listen(root, "pointerenter", () => { pointerInside = true; pointerBoard = root; });
-  listen(root, "pointerleave", () => { tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
+  listen(root, "pointerleave", () => { if (ghostOn) showPlacementGhost(null); tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
     const anchor = highlightDialogAnchor;
@@ -13194,6 +13250,178 @@ function buildBoardView(onFail, {
   let outsideQuiet = null;
   let swallowEnterUp = false;
   let swallowTabUp = false;
+  // ---------------------------------------------------------------- S1-b mind maps
+  // mindSel: the node picked inside a selected map ({ card, node }). The card stays the board selection, so the board's
+  // own commands (move, copy, delete the map) keep working; the map's keys act on the node.
+  let mindSel = null;
+  const setMindSel = (card, node) => {
+    mindSel = card && node ? { card, node } : null;
+    itemsR.selectMindNode?.(card || "", node || "");
+  };
+  const mindCardOf = (target) => {
+    const cardEl = target?.closest?.(".pxd-item--mind");
+    const uid = cardEl?.getAttribute?.("data-uid") || "";
+    const item = uid ? board()?.items.get(uid) : null;
+    return item?.mind ? item : null;
+  };
+  // After a node is added: select it and open its editor; keys typed meanwhile are kept for its textarea.
+  const editNewMindNode = (card, pending) => {
+    typeAhead.arm();
+    Promise.resolve(pending).then(async (id) => {
+      if (!id || disposed) { typeAhead.cancel(); return; }
+      setMindSel(card, id);
+      const ok = await itemsR.editMindNode?.(card, id);
+      if (ok) typeAhead.flush(doc.activeElement);
+      else typeAhead.cancel();
+    }).catch(() => typeAhead.cancel());
+  };
+  const runMindAction = async (act, card, node) => {
+    const item = board()?.items.get(card);
+    const layout = item?.mindLayout;
+    if (!layout) return;
+    if (act.commit) await itemsR.exitMindEdit?.();
+    switch (act.action) {
+      case "child": editNewMindNode(card, session.addMindChild?.(node)); break;
+      case "sibling": editNewMindNode(card, session.addMindSibling?.(node, { above: Boolean(act.above) })); break;
+      case "parent": { const p = layout.nodes.get(node)?.parentUid; if (p) setMindSel(card, p); break; }
+      case "edit": {
+        typeAhead.arm();
+        if (act.text) typeAhead.take(act.event);
+        const ok = await itemsR.editMindNode?.(card, node);
+        if (ok) typeAhead.flush(doc.activeElement);
+        else typeAhead.cancel();
+        break;
+      }
+      case "end": await itemsR.exitMindEdit?.(); setMindSel(card, node); try { root.focus({ preventScroll: true }); } catch { /* stub */ } break;
+      case "deselect": setMindSel(card, ""); break;
+      case "move": { const next = mindNeighbor(layout, node, act.key); if (next) setMindSel(card, next); break; }
+      case "reorder": void session.reorderMindNode?.(node, act.step); break;
+      case "delete": {
+        const n = layout.nodes.get(node);
+        if (!n) break;
+        const below = n.kids.length + n.hidden;
+        if (below > 0) {
+          let ok = false;
+          try { ok = typeof win?.confirm === "function" && win.confirm(`Delete this node and the ${below} ${below === 1 ? "node" : "nodes"} under it?`) === true; } catch { ok = false; }
+          if (!ok) break;
+        }
+        const parent = layout.nodes.get(n.parentUid);
+        const at = parent ? parent.kids.indexOf(node) : -1;
+        const next = parent ? (parent.kids[at - 1] || parent.kids[at + 1] || parent.uid) : card;
+        await session.deleteMindNode?.(node);
+        setMindSel(card, next);
+        break;
+      }
+      default: break;
+    }
+  };
+  // Window capture, after the board's ownership gates. While a node is edited only Enter, Tab and Escape are taken;
+  // a selected map with no node picked takes Tab (a first child) and Enter or F2 (edit the root).
+  const mindKeys = (event) => {
+    const ed = itemsR.mindEditing?.();
+    let card = "";
+    let node = "";
+    let implicit = false;
+    if (ed) {
+      const holder = itemsR.shellOf?.(ed.card)?.querySelector?.(`[data-mind-node="${ed.node}"]`);
+      if (!holder || !holder.contains?.(event.target)) return false;
+      card = ed.card;
+      node = ed.node;
+    } else {
+      if (selection.items.length !== 1 || isTextEntryTarget(event.target)) return false;
+      const item = board()?.items.get(selection.items[0]);
+      if (!item?.mind) { if (mindSel) mindSel = null; return false; }
+      card = item.uid;
+      if (mindSel?.card === card && item.mindLayout?.nodes.has(mindSel.node)) node = mindSel.node;
+      else { node = card; implicit = true; }
+    }
+    const act = mindKeyAction(event, { editing: Boolean(ed), root: node === card, autocomplete: Boolean(ed) && Boolean(itemsR.autocompleteOpen?.()) });
+    if (!act) return false;
+    if (implicit && !(act.action === "child" || (act.action === "edit" && !act.text))) return false;
+    if (act.action === "edit" && act.text) act.event = event;
+    else {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (event.key === "Tab") swallowTabUp = true;
+    void runMindAction(act, card, node);
+    return true;
+  };
+  // A press inside a map. The count bubble opens its node; a node is picked (and can be dragged onto another node to
+  // become its child, or between two to reorder); the root is picked and the press goes on to move the map.
+  let mindDrag = null;
+  const mindLocal = (item, client) => {
+    const holder = itemsR.shellOf?.(item.uid)?.querySelector?.(".pxd-mind");
+    const box = holder?.getBoundingClientRect?.();
+    const width = Number(holder?.offsetWidth) || 0;
+    if (!box || !(box.width > 0) || !(width > 0)) return null;
+    const scale = box.width / width;
+    return { x: (client.x - box.left) / scale + (item.mindDx || 0), y: (client.y - box.top) / scale + (item.mindDy || 0) };
+  };
+  const clearMindDrop = () => {
+    for (const node of root.querySelectorAll?.(".pxd-mind__node--drop-child, .pxd-mind__node--drop-before, .pxd-mind__node--drop-after") || []) {
+      node.classList.remove("pxd-mind__node--drop-child", "pxd-mind__node--drop-before", "pxd-mind__node--drop-after");
+    }
+  };
+  const endMindDrag = (commit) => {
+    const d = mindDrag;
+    mindDrag = null;
+    if (!d) return;
+    for (const [type, fn] of d.offs) doc.removeEventListener(type, fn, true);
+    d.el?.classList.remove("pxd-mind__node--dragging");
+    clearMindDrop();
+    root.classList.remove("pxd-root--mind-drag");
+    if (commit && d.moved && d.drop) void session.moveMindNode?.(d.node, d.drop.parent, d.drop.order);
+  };
+  const mindPress = (event) => {
+    const target = event.target;
+    const ed = itemsR.mindEditing?.();
+    if (ed) {
+      const holder = target?.closest?.(".pxd-mind__node--editing");
+      if (holder && holder.getAttribute("data-mind-node") === ed.node) return true;
+      void itemsR.exitMindEdit?.();
+    }
+    if (event.button != null && event.button !== 0) return false;
+    const bubble = target?.closest?.("[data-mind-open]");
+    const nodeEl = bubble ? null : target?.closest?.("[data-mind-node]");
+    if (!bubble && !nodeEl) return false;
+    const item = mindCardOf(bubble || nodeEl);
+    if (!item) return false;
+    if (bubble) {
+      event.stopPropagation();
+      event.preventDefault();
+      void session.setNodeOpen?.(bubble.getAttribute("data-mind-open"), true, item.uid);
+      return true;
+    }
+    const node = nodeEl.getAttribute("data-mind-node");
+    if (!selection.items.includes(item.uid) || selection.items.length !== 1) ctl.select([item.uid]);
+    setMindSel(item.uid, node);
+    if (node === item.uid) return false;
+    event.stopPropagation();
+    event.preventDefault();
+    try { root.focus({ preventScroll: true }); } catch { /* stub */ }
+    const start = { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 };
+    const d = { card: item.uid, node, el: nodeEl, start, moved: false, drop: null, offs: [] };
+    const onMove = (ev) => {
+      const at = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
+      if (!d.moved && Math.hypot(at.x - start.x, at.y - start.y) < 4) return;
+      if (!d.moved) { d.moved = true; nodeEl.classList.add("pxd-mind__node--dragging"); root.classList.add("pxd-root--mind-drag"); }
+      const live = board()?.items.get(d.card);
+      const p = live?.mindLayout ? mindLocal(live, at) : null;
+      const drop = p ? mindDropAt(live.mindLayout, d.node, p) : null;
+      d.drop = drop;
+      clearMindDrop();
+      if (drop) itemsR.shellOf?.(d.card)?.querySelector?.(`[data-mind-node="${drop.target}"]`)?.classList.add(`pxd-mind__node--drop-${drop.mode}`);
+    };
+    const onUp = () => endMindDrag(true);
+    const onCancel = () => endMindDrag(false);
+    d.offs = [["pointermove", onMove], ["pointerup", onUp], ["pointercancel", onCancel]];
+    endMindDrag(false);
+    mindDrag = d;
+    for (const [type, fn] of d.offs) doc.addEventListener(type, fn, true);
+    return true;
+  };
+
   const onKeyDown = (event) => {
     if (isAtlasOpen?.() === true) return;
     // E5. A key inside an IME composition belongs to the input method: Enter confirms a candidate, Escape cancels it,
@@ -13373,6 +13601,7 @@ function buildBoardView(onFail, {
       }
       return;
     }
+    if (mindKeys(event)) return;
     const cardHost = doc.activeElement?.closest?.(".pxd-item, .pxd-section");
     const chord = { key: event.key, code: event.code, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, ctrl: event.ctrlKey };
     if (cardHost && root.contains(cardHost) && findShortcut(chord, "view")?.action === "cardMenu") {

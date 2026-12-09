@@ -2,7 +2,7 @@
 // minimap, version badge, sync dot. Everything lives inside .pxd-root; no portals.
 
 import { PALETTE, FONT_SIZES, BOARD_PATTERNS, DOCK_POSITIONS } from "../model/schema.js";
-import { SHAPES } from "../model/shapes.js";
+import { createShapeGallery } from "./shape-gallery.js";
 import { changelogEntry } from "../model/changelog.js";
 import { changelogText } from "../changelog-text.js";
 import { buildColorPicker } from "./color-picker.js";
@@ -63,7 +63,6 @@ const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "sha
 const SWATCH_TOOLS = new Set(["card", "sticky", "section"]);
 const REVEAL_PX = 48;
 const cap = (word) => word.charAt(0).toUpperCase() + word.slice(1);
-const SHAPE_LABELS = { rectangle: "Rectangle", rounded: "Rounded", ellipse: "Ellipse", diamond: "Diamond", parallelogram: "Parallelogram", cylinder: "Cylinder" };
 
 const MAX_CRUMBS = 4;
 const POPOVER_GAP = 6;
@@ -798,12 +797,24 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     tip(b, `dock.look.${look}`);
   }
   const shapeOpts = optionSet("pxd-dock__shapes");
-  for (const shape of SHAPES) {
-    const b = button(shapeOpts, "pxd-dock__opt", SHAPE_LABELS[shape] || shape, `Shape: ${SHAPE_LABELS[shape] || shape}`, () => on.setShape?.(shape));
-    b.dataset.shape = shape;
-    b.setAttribute("data-shape", shape);
-    tip(b, `dock.shape.${shape}`);
-  }
+  // S1-a: the shape gallery, built the first time the Shape tool's options show (a board that never draws a shape
+  // never builds its 27 icons). Its cells keep the .pxd-dock__opt class the pending marks use.
+  let shapeGallery = null;
+  const ensureShapeGallery = () => {
+    if (shapeGallery) return shapeGallery;
+    shapeGallery = createShapeGallery({
+      doc,
+      cellClass: "pxd-dock__opt",
+      listen: false,
+      current: pendingMap.shape?.shape || "",
+      onPick: (shape) => on.setShape?.(shape),
+      onClose: () => { try { doc.activeElement?.blur?.(); } catch { /* gone */ } root.focus?.({ preventScroll: true }); },
+    });
+    shapeOpts.append(shapeGallery.el);
+    listeners.push(() => shapeGallery?.dispose());
+    return shapeGallery;
+  };
+  for (const type of ["pointerdown", "mousedown", "click", "keydown"]) listen(shapeOpts, type, (ev) => shapeGallery?.handleEvent(ev));
   optionSets.set("card", [colorOpts, lookOpts]);
   optionSets.set("sticky", [colorOpts]);
   optionSets.set("section", [colorOpts]);
@@ -1281,7 +1292,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     };
     for (const s of colorOpts.querySelectorAll(".pxd-swatch")) mark(s, Boolean(mine.color) && s.getAttribute("data-color") === mine.color);
     for (const b of lookOpts.querySelectorAll(".pxd-dock__opt")) mark(b, Boolean(mine.look) && b.getAttribute("data-look") === mine.look);
-    for (const b of shapeOpts.querySelectorAll(".pxd-dock__opt")) mark(b, Boolean(mine.shape) && b.getAttribute("data-shape") === mine.shape);
+    if (shapeGallery) {
+      shapeGallery.setCurrent(mine.shape || "");
+      for (const b of shapeOpts.querySelectorAll(".pxd-dock__opt")) mark(b, Boolean(mine.shape) && b.getAttribute("data-shape") === mine.shape);
+    }
   };
   const applyDockOptions = () => {
     paintPending();
@@ -1289,6 +1303,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     dockOptions.classList.toggle("pxd-dock__options--flyout", flyout);
     const sets = optionSets.get(activeTool) || [];
     const show = sets.length > 0 && setting("dock-options") !== false;
+    if (show && sets.includes(shapeOpts) && !shapeGallery) { ensureShapeGallery(); paintPending(); }
     dockOptions.style.display = show ? "" : "none";
     for (const node of new Set([colorOpts, lookOpts, shapeOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
     if (!show || !flyout) {

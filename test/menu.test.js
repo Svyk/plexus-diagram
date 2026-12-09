@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { PALETTE } from "../src/model/schema.js";
+import { SHAPE_COMMON } from "../src/model/shapes.js";
 import { buildMenu, flattenMenu, MENU_KINDS } from "../src/view/menu-model.js";
 import { createMenu } from "../src/view/menu.js";
 import { TIP_TEXT } from "../src/view/tooltip-text.js";
@@ -154,8 +155,17 @@ test("text menu: sizes 16/24/32/48 with the current one checked", () => {
   assert.deepEqual(byId(menu, "size").children.map((c) => c.id), ["size:16", "size:24", "size:32", "size:48"]);
   assert.deepEqual(byId(menu, "size").children.filter((c) => c.checked).map((c) => c.id), ["size:32"]);
   const shaped = buildMenu("text", { item: { shape: "diamond" } });
-  assert.deepEqual(byId(shaped, "shape").children.map((c) => c.id), ["shape:rectangle", "shape:rounded", "shape:ellipse", "shape:diamond", "shape:parallelogram", "shape:cylinder"]);
-  assert.deepEqual(byId(shaped, "shape").children.filter((c) => c.checked).map((c) => c.id), ["shape:diamond"]);
+  // S1-a: the fifteen common shapes, then "More shapes" with the other twenty.
+  const kids = byId(shaped, "shape").children.filter((c) => !c.separator);
+  assert.deepEqual(kids.slice(0, 15).map((c) => c.id), SHAPE_COMMON.map((s) => `shape:${s}`));
+  assert.deepEqual(kids.slice(15).map((c) => c.id), ["shape-more"]);
+  assert.deepEqual(flattenMenu(byId(shaped, "shape").children).filter((c) => c.checked).map((c) => c.id), ["shape:diamond"]);
+  const more = buildMenu("text", { item: { shape: "folder" } });
+  assert.deepEqual(flattenMenu(byId(more, "shape").children).filter((c) => c.checked).map((c) => c.id), ["shape:folder"]);
+  assert.equal(byId(more, "shape-more").children.length, 20);
+  // A stored id from before round 6 checks its kind.
+  const old = buildMenu("text", { item: { shape: "rounded" } });
+  assert.deepEqual(flattenMenu(byId(old, "shape").children).filter((c) => c.checked).map((c) => c.id), ["shape:roundedRectangle"]);
   assert.equal(byId(menu, "shape").children.filter((c) => c.checked).length, 0);
   for (const id of ["edit", "color", "duplicate", "unpin", "copy", "delete"]) assert.ok(ids(menu).includes(id), id);
   assert.deepEqual(byId(menu, "color").children.filter((c) => c.checked).map((c) => c.id), ["color:red"]);

@@ -5,7 +5,7 @@
 
 import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { PALETTE } from "../model/schema.js";
-import { SHAPES } from "../model/shapes.js";
+import { SHAPES, shapeLabel } from "../model/shapes.js";
 
 const LOCK = "Double-click to keep this tool.";
 const e = (name, desc, key, hint) => {
@@ -68,7 +68,9 @@ export const TIP_TEXT = {
   "tool.task": e("Task", "Click the board to make a task card: a Roam TODO block. Better Tasks sets its due date and project from the chips.", "K", LOCK),
   "tool.text": e("Text", "Click the board to place a free text label.", "T", LOCK),
   "tool.sticky": e("Sticky", "Click the board to place a colored sticky note.", "S", LOCK),
-  "tool.shape": e("Shape", "Click or drag to draw a shape. Pick its kind in the options beside the dock.", "R", LOCK),
+  "tool.shape": e("Shape", "Click to drop a shape or drag out its size. Pick its kind in the gallery beside the tool bar.", "R", LOCK),
+  "tool.mindmap": e("Mind map", "Click the board to start a mind map. Every node is a Roam block: Tab adds a child, Enter a sibling, drag a node onto another to move it.", null, LOCK),
+  "mind.count": e("Hidden nodes", "This node is folded. Click to open it."),
   "tool.section": e("Section", "Drag a colored frame. Cards dropped inside become its members.", "G", LOCK),
   "tool.board": e("Board", "Click to make a nested board you can open in place.", "W", LOCK),
   "tool.table": e("Table", "Click the board to make a Roam table. Cells edit in Roam.", "B", LOCK),
@@ -205,6 +207,8 @@ export const TIP_TEXT = {
   "props.choice.route": e(null, "Set how the selected arrow is drawn between its ends."),
   "props.choice.weight": e(null, "Set the line thickness of the selected arrow in pixels."),
   "props.choice.texture": e(null, "Set the pattern behind this board's cards. Default uses the board setting."),
+  "props.choice.border-width": e(null, "Set the outline width of the selected shapes: thin 2 px, regular 3 px or thick 6 px."),
+  "props.choice.border-style": e(null, "Draw the outline of the selected shapes solid or dashed."),
   "picker.swatch": e(null, "Use this color for the style you are editing."),
   // ---- sticky header (EK-5)
   "sticky.drag": e("Sticky", "Drag the header to move the note. Click in the note to type."),
@@ -309,7 +313,8 @@ for (const [id, entry] of Object.entries(TIP_TEXT)) {
   if (id.startsWith("tool.") && !id.includes(":")) TIP_TEXT[`${id}:locked`] = { ...entry, hint: LOCKED_HINT };
 }
 for (const c of PALETTE) TIP_TEXT[`swatch.${c}`] = e(cap(c), `Color the selection ${c}, or tone the board ${c}.`);
-for (const s of SHAPES) TIP_TEXT[`dock.shape.${s}`] = e(cap(s), `Draw ${s === "rounded" ? "rounded rectangles" : `${s}s`} with the Shape tool, or change the selected shape.`);
+TIP_TEXT["dock.shape.more"] = e("More shapes", "Show or hide the rest of the shapes: basic, flow and arrows.");
+for (const s of SHAPES) TIP_TEXT[`dock.shape.${s}`] = e(shapeLabel(s), "Draw this shape with the Shape tool, or change the selected shape.");
 for (const n of [16, 24, 32, 48]) {
   const word = { 16: "Small", 24: "Medium", 32: "Large", 48: "Extra large" }[n];
   TIP_TEXT[`ctx.size.${n}`] = e(`${word} text`, `Set the label to ${n} px.`);

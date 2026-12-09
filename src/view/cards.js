@@ -19,7 +19,7 @@ import { cancelPrefetch, schedulePrefetch } from "../prefetch.js";
 import { outsideBadgeText, outsideTip } from "../model/arrow-home.js";
 import { CARD_MIME } from "./panel.js";
 import { lodForZoom, rectsIntersect } from "../model/geometry.js";
-import { SHAPES, shapePath } from "../model/shapes.js";
+import { isShape, shapeDash, shapePadding, shapePath, shapeStrokeWidth } from "../model/shapes.js";
 import { fillFromTags, highlighterTags } from "../model/highlighter.js";
 import { highlightNote } from "../model/highlight.js";
 import { paletteEntries, paletteVars, statusApi, statusLook, statusPalette } from "../model/status-tags.js";
@@ -52,6 +52,8 @@ import { quietTextarea } from "./quiet-textarea.js";
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { previewThemeKey, renderBoardPreviewCanvas } from "./board-preview-canvas.js";
 import { isPlainRowString } from "../model/plain-row.js";
+import { createMindBody } from "./mind-view.js";
+import { mindRowMeasure } from "../model/mind-tree.js";
 import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LEAVE_MS, peekAllowed } from "../model/card-children.js";
 
 const SIDES = ["top", "right", "bottom", "left"];
@@ -158,8 +160,9 @@ export function isTextEntryTarget(target) {
   // Not ".rm-block__input": the board is mounted inside the diagram block's own view-mode div of that class,
   // so an ancestor match would make every key on the board look like typing. Roam's editor is a textarea
   // (caught above). An ancestor that contains the board is a host wrapper, not an input.
-  // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask");
+  // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
+  // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards.
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
@@ -652,6 +655,7 @@ function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", cover
   const parts = [
     item.kind, item.enhanced ? "e" : "", item.string, item.collapsed ? "c" : "", item.open === false ? "x" : "", item.kids ? "k" : "",
     item.fontSize || "", item.textColor || "", item.align || "", item.fill || "", item.border || "",
+    item.borderWidth || "", item.borderStyle || "",
     item.titleSize || "", item.titleColor || "", item.titleFill || "", item.areaFill || "",
     taskBlockOn(item) ? `tb${taskNamesSig()}${statusSig}` : "",
     item.kind === "pdf" ? (pdfOpen ? "o" : "") : (pdfOpen ? "h" : ""),
@@ -1078,6 +1082,8 @@ export function createItemRenderer({
     }
   };
   const contentKeyFor = (item, live = false) => {
+    // S1-b: a mind map keeps its mount; the tree repaints in place on every sync (only what moved changes).
+    if (item?.mind) return `mind\u0001${item.collapsed ? 1 : 0}`;
     let key = cardContentKey(
       item,
       live,
@@ -1849,6 +1855,11 @@ export function createItemRenderer({
   };
   const unmountRoots = (rec) => {
     dropFreezeWait(rec);
+    if (rec.mind) {
+      if (mindEdit?.card === rec.uid) dropMindEdit();
+      try { rec.mind.dispose(); } catch { /* already gone */ }
+      rec.mind = null;
+    }
     try { rec.regionNode?.pxdUnmount?.(); } catch { /* already revoked */ }
     rec.regionNode = null;
     try { rec.drawingNode?.pxdUnmount?.(); } catch { /* already revoked */ }
@@ -2244,6 +2255,12 @@ export function createItemRenderer({
     setVar(node, "--pxd-fill", propsFill || tagFill?.color || accent || "");
     setVar(node, "--pxd-line", cssColor(item.border, "line") || accent || "");
     node.style.textAlign = item.align || "";
+    // S1-a: a shape's border width, dash and text align (thin, solid, centred when unset).
+    const shaped = item.type === "text" && isShape(item.shape);
+    setVar(node, "--pxd-shape-sw", shaped && item.borderWidth ? String(shapeStrokeWidth(item.borderWidth)) : "");
+    setVar(node, "--pxd-shape-dash", shaped ? shapeDash(item.borderStyle, item.borderWidth) : "");
+    setVar(node, "--pxd-shape-align", shaped && item.align ? item.align : "");
+    setVar(node, "--pxd-shape-justify", shaped && item.align ? ({ left: "flex-start", right: "flex-end" }[item.align] || "center") : "");
     const stickyHex = item.type === "text" && item.look === "sticky" && !item.shape
       ? (hexColor(item.fill) || accent || "")
       : "";
@@ -2252,11 +2269,12 @@ export function createItemRenderer({
   };
 
   const syncShape = (rec, item, size) => {
-    const name = item?.type === "text" && SHAPES.includes(item.shape) ? item.shape : "";
+    const name = item?.type === "text" && isShape(item.shape) ? item.shape : "";
     if (!name) {
       if (rec.shapeEl) { rec.shapeEl.remove(); rec.shapeEl = null; rec.shapePath = null; }
       rec.shapeName = "";
       rec.shapeKey = "";
+      setVar(rec.el, "--pxd-shape-pad", "");
       return;
     }
     if (!rec.shapeEl) {
@@ -2278,6 +2296,8 @@ export function createItemRenderer({
     if (rec.shapeKey === key) return;
     rec.shapeEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
     rec.shapePath.setAttribute("d", shapePath({ x: 0, y: 0, w, h }, name));
+    // The text sits in the shape's inner box (a triangle's text stays off its slopes). The legacy six keep their box.
+    setVar(rec.el, "--pxd-shape-pad", shapePadding(w, h, name));
     rec.shapeKey = key;
   };
 
@@ -3367,6 +3387,7 @@ export function createItemRenderer({
           paintShell(rec, item);
           if (rect) position(rec, rect);
           const key = contentKeyFor(item, rec.stickyLive);
+          if (rec.mind && item.mind && rec.contentKey === key) paintMind(rec, item);
           if (rec.contentKey !== null && rec.contentKey !== key && editing?.uid !== uid) {
             if (quieted) {
               // R5 E1: while another card is being edited (quieted), scheduleContent is held; keep the visible
@@ -5280,6 +5301,8 @@ export function createItemRenderer({
     else btn.style.removeProperty("--pxd-kids-dot");
   };
   const measureRow = (uid, rowUid) => {
+    const mindItem = lastBoard?.items.get(uid);
+    if (mindItem?.mind) return mindRowMeasure(mindItem, rowUid);
     const rec = shells.get(uid);
     const marked = rec ? markOf(rec, rowUid) : null;
     if (marked) return measureMarked(rec, marked);
@@ -6419,7 +6442,10 @@ export function createItemRenderer({
       rec.roots = [];
       return;
     }
-    if (isSticky(item)) {
+    rec.el.classList.toggle("pxd-item--mind", Boolean(item.mind));
+    if (item.mind) {
+      mountMind(rec, item);
+    } else if (isSticky(item)) {
       mountSticky(rec, item, budget);
     } else if (item.type === "text") {
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
@@ -8533,6 +8559,107 @@ export function createItemRenderer({
   };
 
   // onReady(input) runs once, as soon as the editor's input has focus and the caret: before Roam's hydrate-quiet wait.
+  // ---------------------------------------------------------------- S1-b mind maps
+  // The tree is one body (mind-view.js). A node is edited with Roam's own block editor mounted in the node's text box,
+  // the same renderBlock-and-focus path a card uses; it ends with the L6 rule (endPlexusFocus inside that box).
+  let mindEdit = null; // { card, node, holder, root, dirty }
+  const mountMind = (rec, item) => {
+    if (!rec.mind) {
+      rec.mind = createMindBody({
+        doc,
+        body: rec.body,
+        renderText: (parent, string, nodeUid) => renderRowRoot(parent, string, "pxd-rs", nodeUid),
+        unmount: (node) => unmountRootNodes([node]),
+      });
+    }
+    paintMind(rec, item);
+  };
+  const paintMind = (rec, item) => {
+    if (!rec.mind || !item?.mindLayout) return;
+    rec.mind.paint(item.mindLayout, { dx: item.mindDx || 0, dy: item.mindDy || 0 });
+  };
+  const mindOf = (cardUid) => shells.get(cardUid)?.mind || null;
+  const selectMindNode = (cardUid, nodeUid) => {
+    for (const rec of shells.values()) if (rec.mind && rec.uid !== cardUid) rec.mind.select("");
+    mindOf(cardUid)?.select(nodeUid || "");
+  };
+  // Drops the editor without waiting (the card is unmounting).
+  const dropMindEdit = () => {
+    const cur = mindEdit;
+    if (!cur) return;
+    mindEdit = null;
+    cur.holder.removeEventListener?.("input", cur.onInput, true);
+    try { host?.endPlexusFocus?.({ within: cur.holder }); } catch { /* host */ }
+    if (cur.root) unmountRootNodes([cur.root]);
+    try { host?.unmount?.(cur.holder); } catch { /* not mounted */ }
+    mindOf(cur.card)?.setEditing(cur.node, false);
+  };
+  const exitMindEdit = async () => {
+    const cur = mindEdit;
+    if (!cur) return false;
+    noteEditorFocusWindows(cur.holder);
+    // Text Roam has not saved yet is written once its own save had a chance (the card editor's rule).
+    flushTyped({ editor: cur.holder, dirty: cur.dirty, uid: cur.card, targetUid: cur.node, focusUid: "" });
+    dropMindEdit();
+    const rec = shells.get(cur.card);
+    const item = lastBoard?.items.get(cur.card);
+    if (rec && item?.mind) paintMind(rec, item);
+    return true;
+  };
+  const waitMindNode = async (cardUid, nodeUid) => {
+    const start = now();
+    let node = mindOf(cardUid)?.nodeEl(nodeUid) || null;
+    while (!node && now() - start < NOTE_INPUT_MS) {
+      await new Promise((resolve) => { frameLater(resolve); });
+      if (disposed) return null;
+      node = mindOf(cardUid)?.nodeEl(nodeUid) || null;
+    }
+    return node;
+  };
+  // text: keys typed on a selected node before the editor existed, put in at the end of its text.
+  const editMindNode = async (cardUid, nodeUid, { text = "" } = {}) => {
+    if (mindEdit?.card === cardUid && mindEdit.node === nodeUid) return true;
+    if (mindEdit) await exitMindEdit();
+    if (editing) await exitEdit();
+    if (!host?.renderBlock || !(await waitMindNode(cardUid, nodeUid))) return false;
+    const view = mindOf(cardUid);
+    const holder = view?.setEditing(nodeUid, true);
+    if (!holder) return false;
+    const dirty = new Map();
+    const cur = { card: cardUid, node: nodeUid, holder, root: null, dirty, onInput: null };
+    cur.onInput = (event) => {
+      const ta = event?.target;
+      if (ta && String(ta.tagName || "").toLowerCase() === "textarea" && typeof ta.value === "string") dirty.set(ta, ta.value);
+    };
+    holder.addEventListener?.("input", cur.onInput, true);
+    mindEdit = cur;
+    try { cur.root = host.renderBlock(holder, nodeUid, { open: false }) || null; } catch { cur.root = null; }
+    const start = now();
+    let input = holder.querySelector?.("textarea") || null;
+    let clicked = false;
+    while (!input && now() - start < NOTE_INPUT_MS) {
+      // Roam swaps its view div for a textarea only on a click, so the click goes in as soon as the view exists.
+      const viewNode = clicked ? null : holder.querySelector?.(".rm-block__input");
+      if (viewNode) { clicked = true; focusRoamInput(viewNode); }
+      await new Promise((resolve) => { frameLater(resolve); });
+      if (disposed || mindEdit !== cur) return false;
+      input = holder.querySelector?.("textarea") || null;
+    }
+    if (!input) return false;
+    try { input.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    const end = String(input.value || "").length;
+    try { input.setSelectionRange?.(end, end); } catch { /* range */ }
+    if (text) {
+      let done = false;
+      try { done = doc.execCommand?.("insertText", false, text) === true; } catch { done = false; }
+      if (!done && typeof input.setRangeText === "function") {
+        try { input.setRangeText(text, end, end, "end"); } catch { /* range */ }
+        dirty.set(input, input.value);
+      }
+    }
+    return true;
+  };
+
   const enterEdit = async (uid, { row = "", offset, client = null, onReady = null } = {}) => {
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
@@ -9923,6 +10050,11 @@ export function createItemRenderer({
     flushPending: () => flushPending(),
     refreshShown,
     focusChildInPlace,
+    editMindNode,
+    exitMindEdit,
+    selectMindNode,
+    mindEditing: () => (mindEdit ? { card: mindEdit.card, node: mindEdit.node } : null),
+    mindLayoutOf: (cardUid) => mindOf(cardUid)?.layout() || null,
     editingUid: () => editing?.uid ?? null,
     editingRootUid: () => (!editing || editing.focusUid || editing.tableCaption || editing.item?.kind === "page" ? null : (editing.targetUid || editing.uid)),
     isEditing: () => Boolean(editing),

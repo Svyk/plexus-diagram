@@ -34,6 +34,7 @@ import { withTitle } from "./linked-cards.js";
 import { readWhy } from "./why.js";
 import { edgeMayTarget, endpointHitsKey } from "./endpoints.js";
 import { pageCardRef, pdfOfPageNode, pdfPageName } from "./pdf-page.js";
+import { MIND_PAD, mindLayout, mindSig } from "./mind-tree.js";
 
 const AUTO_GAP = 40;
 const AUTO_OFFSET = 48;
@@ -330,6 +331,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(type === "section" && layout.look === "lane" ? { axis: layout.axis || "horizontal" } : {}),
         ...(type === "section" && layout.look === "lane" && readLaneBind(cplexus) ? (() => { const b = readLaneBind(cplexus); return { laneAttr: b.name, laneBands: b.bands }; })() : {}),
         ...(type === "text" && layout.shape ? { shape: layout.shape } : {}),
+        ...(type === "text" && layout.shape && layout.borderWidth ? { borderWidth: layout.borderWidth } : {}),
+        ...(type === "text" && layout.shape && layout.borderStyle ? { borderStyle: layout.borderStyle } : {}),
         open: type === "card" ? child[":block/open"] !== false : undefined,
         autofit: !(type === "section" && layout.fit === false),
         keepOrder: type === "section" && layout.keepOrder === true,
@@ -353,6 +356,21 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(typeof cplexus?.head === "string" && cplexus.head ? { head: cplexus.head } : {}),
         ...(typeof cplexus?.day === "string" && cplexus.day && typeof cplexus?.src === "string" && cplexus.src ? { day: cplexus.day } : {}),
       };
+      // S1-b: a mind map card is its outline drawn as a tree. The stored x/y is the root node's top-left; the item's
+      // rect is the frame around the whole tree, so it moves as the tree grows around a root that stays put.
+      if (type === "card" && layout.mind && (kind === "note" || kind === "block") && !tableKid) {
+        const mindLayoutOf = mindLayout({ uid: cuid, string: cstring, children: cardKids, open: true }, layout.mind);
+        item.mind = layout.mind;
+        item.mindLayout = mindLayoutOf;
+        item.mindDx = mindLayoutOf.bounds.x - MIND_PAD;
+        item.mindDy = mindLayoutOf.bounds.y - MIND_PAD;
+        item.x += item.mindDx;
+        item.y += item.mindDy;
+        item.w = mindLayoutOf.bounds.w + MIND_PAD * 2;
+        item.h = mindLayoutOf.bounds.h + MIND_PAD * 2;
+        item.fixedH = true;
+        item.mindKey = mindSig({ uid: cuid, string: cstring, children: cardKids }, layout.mind);
+      }
       items.set(cuid, item);
       preorder.push(cuid);
       siblings.push(item);
@@ -913,6 +931,7 @@ export function boardPreview(item, { max = 60, maxEdges = Infinity, aspect = nul
     rects.push({
       x: (r.x - fx) / w, y: (r.y - fy) / h, w: r.w / w, h: r.h / h,
       type: it.type, kind: it.kind, color: it.color, title,
+      ...(it.type === "text" && it.shape ? { shape: it.shape } : {}),
       ...(!title && it.kind === "block" && it.target?.uid ? { ref: it.target.uid } : {}),
     });
   }
@@ -1453,8 +1472,9 @@ export function diffBoards(prev, next) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   // Child trees ride on item.content. A keystroke there is not a layout change, so the diff
   // looks at string, kind, plexus fields, parent, and order — not the pulled children.
+  // A mind map's tree is in mindKey (a string of what the layout reads); the layout object itself is not compared.
   const body = (item) => {
-    const { content, ...rest } = item;
+    const { content, mindLayout, ...rest } = item;
     return rest;
   };
   let structural = prev.containerUid !== next.containerUid

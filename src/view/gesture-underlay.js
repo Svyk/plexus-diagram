@@ -1,5 +1,7 @@
 import { lodFonts } from "../model/geometry.js";
 import { notedSpeedFlags } from "../settings.js";
+import { isShape, traceShape } from "../model/shapes.js";
+import { mindBranchColor, mindLinkPath } from "../model/mind-tree.js";
 
 // While the camera moves on a big board, no shell or edge joins the DOM: each attach dirtied the board for a style
 // recalc of 1,000-3,500 elements and a page hit test (PhD main board at map zoom: pan p95 184-215 ms; with no
@@ -225,9 +227,66 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
 
   // Map and detail tiers: a card is --pxd-card under its palette fill, with a 1px border in its line colour
   // (--pxd-border-strong for an uncoloured card) and an 8px radius (extension.css .pxd-item).
-  const paintCards = (ctx, { items, c, scale, tier = "detail", zoom = 1, view = null, win = null }) => {
+  // S1-b: a mind map on the canvas tiers is its tree (connectors in branch colours, node boxes), not a card box.
+  const paintMinds = (ctx, minds, c) => {
     const round = typeof ctx.roundRect === "function";
-    const shape = (r) => { if (round) ctx.roundRect(r.x, r.y, r.w, r.h, 8); else ctx.rect(r.x, r.y, r.w, r.h); };
+    const Path = globalThis.Path2D;
+    for (const { rect, mind } of minds) {
+      const L = mind.layout;
+      const ox = rect.x - (mind.dx || 0);
+      const oy = rect.y - (mind.dy || 0);
+      ctx.lineWidth = 1.5;
+      for (const [p, k] of L.links) {
+        const name = mindBranchColor(L, k);
+        ctx.strokeStyle = name && c.palette?.[name] ? c.palette[name] : c.borderStrong;
+        if (typeof Path === "function" && typeof ctx.translate === "function") {
+          ctx.save?.();
+          ctx.translate(ox, oy);
+          ctx.stroke(new Path(mindLinkPath(L, p, k)));
+          ctx.restore?.();
+        } else {
+          const a = L.nodes.get(p);
+          const b = L.nodes.get(k);
+          ctx.beginPath();
+          ctx.moveTo(ox + a.x + a.w / 2, oy + a.y + a.h / 2);
+          ctx.lineTo(ox + b.x + b.w / 2, oy + b.y + b.h / 2);
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = c.card;
+      ctx.strokeStyle = c.borderStrong;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const uid of L.order) {
+        const n = L.nodes.get(uid);
+        if (n.depth > 1) continue;
+        const r = n.depth === 0 ? n.h / 2 : 8;
+        if (round) ctx.roundRect(ox + n.x, oy + n.y, n.w, n.h, r); else ctx.rect(ox + n.x, oy + n.y, n.w, n.h);
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = c.borderStrong;
+      for (const uid of L.order) {
+        const n = L.nodes.get(uid);
+        if (n.depth > 1) ctx.fillRect?.(ox + n.x, oy + n.y + n.h - 2, n.w, 2);
+      }
+    }
+  };
+  const paintCards = (ctx, { items: all, c, scale, tier = "detail", zoom = 1, view = null, win = null }) => {
+    let items = all;
+    if (all.some((item) => item.mind)) {
+      paintMinds(ctx, all.filter((item) => item.mind), c);
+      items = all.filter((item) => !item.mind);
+    }
+    const round = typeof ctx.roundRect === "function";
+    // A shaped text item draws its outline (shapes.js), so the far tiers show a diamond as a diamond.
+    const shapeOf = new Map();
+    for (const item of items) if (isShape(item.shape)) shapeOf.set(item.rect, item.shape);
+    const shape = (r) => {
+      const named = shapeOf.size ? shapeOf.get(r) : undefined;
+      if (named) { if (typeof ctx.moveTo === "function") { ctx.moveTo(r.x, r.y); traceShape(ctx, r, named); } else ctx.rect(r.x, r.y, r.w, r.h); return; }
+      if (round) ctx.roundRect(r.x, r.y, r.w, r.h, 8); else ctx.rect(r.x, r.y, r.w, r.h);
+    };
     ctx.globalAlpha = 1;
     ctx.fillStyle = c.card;
     ctx.beginPath();
@@ -427,17 +486,26 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       if (!item.color || !c.palette?.[item.color]) outline.push(item.rect);
       if (item.hit || item.selected) marked.push(item.rect);
     }
+    const shapeOf = new Map();
+    for (const item of items) if (isShape(item.shape)) shapeOf.set(item.rect, item.shape);
+    const canTrace = typeof ctx.moveTo === "function" && typeof ctx.fill === "function";
+    const box = (r) => {
+      const named = shapeOf.size && canTrace ? shapeOf.get(r) : undefined;
+      if (named) { ctx.moveTo(r.x, r.y); traceShape(ctx, r, named); } else ctx.rect(r.x, r.y, r.w, r.h);
+    };
     for (const { fill, dim, rects } of groups.values()) {
       ctx.globalAlpha = dim ? 0.25 : 1;
       ctx.fillStyle = fill;
-      for (const r of rects) ctx.fillRect(r.x, r.y, r.w, r.h);
+      const shaped = [];
+      for (const r of rects) { if (shapeOf.size && canTrace && shapeOf.has(r)) shaped.push(r); else ctx.fillRect(r.x, r.y, r.w, r.h); }
+      if (shaped.length) { ctx.beginPath(); for (const r of shaped) box(r); ctx.fill(); }
     }
     if (outline.length) {
       ctx.globalAlpha = 0.8;
       ctx.strokeStyle = c.border;
       ctx.lineWidth = 1 / scale;
       ctx.beginPath();
-      for (const r of outline) ctx.rect(r.x, r.y, r.w, r.h);
+      for (const r of outline) box(r);
       ctx.stroke();
     }
     if (marked.length) {

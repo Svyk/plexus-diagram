@@ -1,5 +1,5 @@
 // Pure exporters: a standalone SVG picture of a board and a Markdown outline. No DOM, no external refs.
-import { arrowHeadPath, arrowSize, edgePath } from "./geometry.js";
+import { arrowHeadPath, arrowSize, dotGrid, edgePath, gridBackground } from "./geometry.js";
 import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD, plainText } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
@@ -94,6 +94,90 @@ const imageHrefOf = (item, imageHrefs) => {
   return typeof href === "string" && href.startsWith("data:") ? href : "";
 };
 
+// R7 X1-a. A CSS colour as the browser computes it (hex, rgb()/rgba(), color(srgb ...), transparent) to a hex and an
+// alpha, so the SVG carries fill + fill-opacity (rgba() is not SVG 1.1). Null for anything else.
+export function parseCssColor(value) {
+  const s = String(value ?? "").trim().toLowerCase();
+  if (!s) return null;
+  if (s === "transparent") return { hex: "#000000", a: 0 };
+  const hex2 = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+  const out = (r, g, b, a) => ([r, g, b, a].every(Number.isFinite) ? { hex: `#${hex2(r)}${hex2(g)}${hex2(b)}`, a: Math.max(0, Math.min(1, a)) } : null);
+  const alpha = (t) => (t == null ? 1 : t.endsWith("%") ? Number(t.slice(0, -1)) / 100 : Number(t));
+  let m = /^#([0-9a-f]{3,8})$/.exec(s);
+  if (m) {
+    const h = m[1];
+    if (h.length === 3 || h.length === 4) return out(...[...h].map((c) => parseInt(c + c, 16)).slice(0, 3), h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1);
+    if (h.length === 6 || h.length === 8) return out(parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1);
+    return null;
+  }
+  m = /^rgba?\(\s*([\d.]+%?)[,\s]+([\d.]+%?)[,\s]+([\d.]+%?)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
+  if (m) {
+    const ch = (t) => (t.endsWith("%") ? Number(t.slice(0, -1)) * 2.55 : Number(t));
+    return out(ch(m[1]), ch(m[2]), ch(m[3]), alpha(m[4]));
+  }
+  m = /^color\(\s*srgb\s+([-\d.e]+%?)\s+([-\d.e]+%?)\s+([-\d.e]+%?)(?:\s*\/\s*([\d.]+%?))?\s*\)$/.exec(s);
+  if (m) {
+    const ch = (t) => (t.endsWith("%") ? Number(t.slice(0, -1)) * 2.55 : Number(t) * 255);
+    return out(ch(m[1]), ch(m[2]), ch(m[3]), alpha(m[4]));
+  }
+  return null;
+}
+
+// The cross pattern's mark (src/css/props.css .pxd-grid--cross, a 24-unit tile); a test keeps the two equal.
+export const CROSS_MARK = { d: "M11.15 8.2h1.7v7.6h-1.7zM8.2 11.15h7.6v1.7H8.2z", fill: "#5f6b7c", opacity: 0.55 };
+// The two-level grid's major lines sit at this opacity on screen (src/css/background.css ::before).
+const MAJOR_OPACITY = 0.55;
+// The dot's solid radius and fade edge on screen (radial-gradient 1.2px to 1.4px): one circle at the middle.
+const DOT_R = 1.3;
+
+const fillOf = (c, k = 1) => `fill="${c.hex}"${c.a * k < 1 ? ` fill-opacity="${Math.round(c.a * k * 1000) / 1000}"` : ""}`;
+
+// R7 X1-a. The board's canvas as it shows at 100 % zoom: the tone it paints, then the pattern on it, both in board
+// units so a card sits on the same dots as on screen. bg: { surface, pattern, dot, major } where the colours are what
+// the view computed. Returns { defs, body } (one <pattern> per grid level, one rect per layer), or null when there is
+// no surface colour to draw.
+export function backdropSvg(bg, box) {
+  const surface = parseCssColor(bg?.surface);
+  if (!surface || surface.a === 0) return null;
+  const defs = [];
+  const body = [`<rect x="${n1(box.x)}" y="${n1(box.y)}" width="${n1(box.w)}" height="${n1(box.h)}" ${fillOf(surface)}/>`];
+  const pattern = bg.pattern;
+  const dot = parseCssColor(bg.dot);
+  const layer = (id) => body.push(`<rect x="${n1(box.x)}" y="${n1(box.y)}" width="${n1(box.w)}" height="${n1(box.h)}" fill="url(#${id})"/>`);
+  const at100 = { x: 0, y: 0, zoom: 1 };
+  if (pattern === "dots" && dot && dot.a > 0) {
+    // dotGrid: the coarse dot sits at its tile's centre, the three fine dots one fine pitch right, down and both, at
+    // the fine strength. The tile starts half a fine pitch before the coarse dot so no dot meets the tile edge.
+    const g = dotGrid(at100);
+    const fine = g.size / 2;
+    const cx = g.x + g.size / 2;
+    const cy = g.y + g.size / 2;
+    const half = fine / 2;
+    const dots = [`<circle cx="${n1(half)}" cy="${n1(half)}" r="${DOT_R}" ${fillOf(dot)}/>`];
+    if (g.alpha > 0.005) {
+      for (const [dx, dy] of [[fine, 0], [0, fine], [fine, fine]]) dots.push(`<circle cx="${n1(half + dx)}" cy="${n1(half + dy)}" r="${DOT_R}" ${fillOf(dot, g.alpha)}/>`);
+    }
+    defs.push(`<pattern id="pxd-bg-dots" patternUnits="userSpaceOnUse" x="${n1(cx - half)}" y="${n1(cy - half)}" width="${n1(g.size)}" height="${n1(g.size)}">${dots.join("")}</pattern>`);
+    layer("pxd-bg-dots");
+  } else if ((pattern === "lines" || pattern === "grid") && dot && dot.a > 0) {
+    // gridBackground: a 1 px line along the top and the left of each tile.
+    const g = gridBackground(at100, pattern);
+    defs.push(`<pattern id="pxd-bg-lines" patternUnits="userSpaceOnUse" x="${n1(g.x)}" y="${n1(g.y)}" width="${n1(g.size)}" height="${n1(g.size)}"><rect width="${n1(g.size)}" height="1" ${fillOf(dot)}/><rect width="1" height="${n1(g.size)}" ${fillOf(dot)}/></pattern>`);
+    layer("pxd-bg-lines");
+    const major = parseCssColor(bg.major);
+    if (pattern === "grid" && major && major.a > 0) {
+      defs.push(`<pattern id="pxd-bg-major" patternUnits="userSpaceOnUse" x="${n1(g.x)}" y="${n1(g.y)}" width="${n1(g.major)}" height="${n1(g.major)}"><rect width="${n1(g.major)}" height="1" ${fillOf(major, MAJOR_OPACITY)}/><rect width="1" height="${n1(g.major)}" ${fillOf(major, MAJOR_OPACITY)}/></pattern>`);
+      layer("pxd-bg-major");
+    }
+  } else if (pattern === "cross") {
+    const g = gridBackground(at100, pattern);
+    const k = g.size / 24;
+    defs.push(`<pattern id="pxd-bg-cross" patternUnits="userSpaceOnUse" x="${n1(g.x)}" y="${n1(g.y)}" width="${n1(g.size)}" height="${n1(g.size)}"><path d="${CROSS_MARK.d}"${k === 1 ? "" : ` transform="scale(${n1(k)})"`} fill="${CROSS_MARK.fill}" fill-opacity="${CROSS_MARK.opacity}"/></pattern>`);
+    layer("pxd-bg-cross");
+  }
+  return { defs, body, surface };
+}
+
 // R7 X1-b. A block ref shows its block's text on screen (Roam renders it); plainText drops it. Each ((uid)) outside an
 // alias becomes the referenced string, two levels deep, before the plain-text pass.
 const REF_RE = /(?<!\]\()\(\(([\w-]+)\)\)/g;
@@ -107,8 +191,10 @@ export function resolveBlockRefs(string, blockText, depth = 2) {
   });
 }
 
-// blockText(uid) gives a referenced block's string, for text that shows a block ref.
-export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, blockText = null } = {}) {
+// background: null draws the plain theme colour (the static picture); "transparent" draws no canvas at all; an object
+// ({ surface, pattern, dot, major }, from the view) draws the board's tone and grid (backdropSvg). blockText(uid) gives
+// a referenced block's string, for text that shows a block ref.
+export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null } = {}) {
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
@@ -154,10 +240,14 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n1(vx)} ${n1(vy)} ${n1(vw)} ${n1(vh)}" width="${n1(vw)}" height="${n1(vh)}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">`);
   out.push(`<title>${esc(board.title || "Board")}</title>`);
-  const labelBg = `fill="${theme.bg}"`;
-  const canvas = [`<rect x="${n1(vx)}" y="${n1(vy)}" width="${n1(vw)}" height="${n1(vh)}" fill="${theme.bg}"/>`];
+  // X1-a: under everything, the board's canvas (tone, then grid) over the whole picture, padding included.
+  const backdrop = background && typeof background === "object" ? backdropSvg(background, { x: vx, y: vy, w: vw, h: vh }) : null;
+  const labelBg = backdrop ? fillOf(backdrop.surface) : `fill="${theme.bg}"`;
+  const canvas = [];
+  if (backdrop) canvas.push(...backdrop.body);
+  else if (background !== "transparent") canvas.push(`<rect x="${n1(vx)}" y="${n1(vy)}" width="${n1(vw)}" height="${n1(vh)}" fill="${theme.bg}"/>`);
 
-  const defs = [];
+  const defs = backdrop ? [...backdrop.defs] : [];
   // X1-b: the screen's layers, bottom to top: sections, arrows, arrow labels, cards (board-view: pxd-sections,
   // pxd-edges, pxd-labels, pxd-items). Each layer keeps the board order.
   const under = [];

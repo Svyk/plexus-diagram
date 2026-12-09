@@ -224,3 +224,38 @@ test("Q3: Escape during a mind node drag puts it back; the release writes nothin
     view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
   }
 });
+
+// Live: Show as card left a bare "Root" card with a closed "▸ 4" pill, and each card ↔ map round trip moved the
+// map up and left by the part of its tree above and left of the root.
+test("Q3: Show as card opens the outline at a height for its rows; a round trip keeps the frame in place", async () => {
+  const { createFakeRoam } = await import("./fixtures/fake-roam.js");
+  const { createHost } = await import("../src/host/roam.js");
+  const { acquireSession, resetSessions } = await import("../src/session.js");
+  resetSessions();
+  const stub = createDomStub();
+  const restore = stub.install();
+  const fake = createFakeRoam({ echoDelay: 0 });
+  const kids = ["Zero", "Alpha", "Beta", "Gamma", "Delta"].map((s, i) => ({ uid: `kidQ3t00${i}`, string: s, children: [] }));
+  fake.seedBoard({
+    uid: "brdQ3t", string: "{{[[diagram]]:B}}", props: { plexus: { v: 2 } },
+    children: [{ uid: "mapQ3t01", string: "Topic", props: { plexus: { x: 100, y: 200, mind: {} } }, children: kids }],
+  });
+  const host = createHost({ api: fake.api, storage: stub.localStorage, graph: "g" });
+  const session = acquireSession("brdQ3t", { host, raf: (fn) => fn(), linkDelay: 0, settings: { "graph-links": "off" } });
+  const frame = () => { const it = session.board.items.get("mapQ3t01"); return { x: it.x, y: it.y, mind: Boolean(it.mind) }; };
+  try {
+    const map0 = frame();
+    await session.toggleMindMap("mapQ3t01");
+    await fake.flush();
+    const p = fake.block("mapQ3t01").props.plexus;
+    assert.equal(p.kids, true, "the card shows its children");
+    assert.ok(p.h >= 44 + 6 * 28 - 1, `tall enough for six rows: ${p.h}`);
+    const card = frame();
+    assert.deepEqual({ x: card.x, y: card.y }, { x: map0.x, y: map0.y }, "the card sits where the frame was");
+    await session.toggleMindMap("mapQ3t01");
+    await fake.flush();
+    const map1 = frame();
+    assert.ok(map1.mind, "a map again");
+    assert.ok(Math.abs(map1.x - map0.x) < 0.2 && Math.abs(map1.y - map0.y) < 0.2, `the frame is back where it was: ${JSON.stringify([map0, map1])}`);
+  } finally { resetSessions(); restore(); }
+});

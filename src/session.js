@@ -81,7 +81,7 @@ import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
 import { isShape, shapeDefaultSize } from "./model/shapes.js";
-import { mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
+import { MIND_PAD, mindLayout, mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
 import { CARD_REFS_MAX, cardRefLinks, cardRefsOn, mergeLinks, treeLinks } from "./model/card-refs.js";
@@ -110,6 +110,9 @@ const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
 export const RESUME_RETRY_MS = 1000;
+// Q3: "Show as card" on a mind map: the card's height for its rows, between the default card and this cap.
+const DEFAULT_CARD_H = 160;
+const MIND_CARD_MAX_H = 640;
 // A parked big board's highlight watches go when the host's hold on its own watches does (SPLIT_HOLD_MS).
 export const HIGHLIGHT_HOLD_MS = 60000;
 // Link-query targets per idle slice on a big board.
@@ -4079,8 +4082,21 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const item = board?.items.get(id);
       if (!item || item.type !== "card" || (item.kind !== "note" && item.kind !== "block") || item.tableUid) return Promise.resolve(false);
       return txn((t) => {
-        if (item.mind) t.props(id, itemPlexus(id, { mind: null, x: item.x, y: item.y, w: undefined, h: undefined, fixedH: false }));
-        else t.props(id, itemPlexus(id, { mind: {}, w: undefined, h: undefined, fixedH: undefined }));
+        // Q3: the card shows the outline the map drew (its children open in the card), not a bare title with "▸ N",
+        // and starts tall enough for the rows the map showed (about one row a node, capped), so they are not cut off.
+        if (item.mind) {
+          const rows = Math.max(1, item.mindLayout?.order?.length || 1);
+          const h = Math.min(MIND_CARD_MAX_H, Math.max(DEFAULT_CARD_H, 44 + rows * 28));
+          t.props(id, itemPlexus(id, { mind: null, x: item.x, y: item.y, w: undefined, h, fixedH: false, kids: true }));
+        }
+        else {
+          // Q3: the map's frame lands where the card was. The stored point is the root's, and the frame reaches above
+          // and left of it, so without this offset each card ↔ map round trip crept up and left on the board.
+          const lay = mindLayout({ uid: id, string: item.string, children: item.content || [], open: true }, {});
+          const x = round1(item.x - (lay.bounds.x - MIND_PAD));
+          const y = round1(item.y - (lay.bounds.y - MIND_PAD));
+          t.props(id, itemPlexus(id, { mind: {}, x, y, w: undefined, h: undefined, fixedH: undefined }));
+        }
         return true;
       });
     },

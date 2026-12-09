@@ -81,6 +81,7 @@ import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
 import { isShape, shapeDefaultSize } from "./model/shapes.js";
+import { mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
 import { CARD_REFS_MAX, cardRefLinks, cardRefsOn, mergeLinks, treeLinks } from "./model/card-refs.js";
@@ -102,7 +103,7 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
@@ -2464,6 +2465,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // follows its text both ways. A card created with a mark (a copy of a fixed card) keeps it. Containers stay bare.
   function markAutoHeight(plexus, string) {
     if (!plexus || typeof plexus !== "object" || Object.prototype.hasOwnProperty.call(plexus, "fixedH")) return plexus;
+    if (plexus.mind) return plexus;
     const type = plexus.type ?? "card";
     const auto = type === "text" ? plexus.look !== "sticky"
       : type === "card" && ["note", "block"].includes(classifyString(string).kind);
@@ -2547,6 +2549,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   function itemPlexus(id, patch) {
     const item = board.items.get(id);
     const base = rawPlexus(id);
+    // S1-b: a mind map's rect is the frame around its tree, but what is stored is the root's top-left and no size.
+    // Every write of a rect (drag, align, tidy, fit) goes through here, so the frame offset is taken back out once.
+    if (item?.mind && patch && !(Object.prototype.hasOwnProperty.call(patch, "mind") && !patch.mind)) {
+      patch = { ...patch };
+      if (Number.isFinite(patch.x)) patch.x = round1(patch.x - (item.mindDx || 0));
+      if (Number.isFinite(patch.y)) patch.y = round1(patch.y - (item.mindDy || 0));
+      delete patch.w;
+      delete patch.h;
+      delete patch.fixedH;
+    }
     const merged = { ...base, type: item?.type ?? base.type, ...patch };
     const known = serializeItemLayout(merged);
     return { ...unknownKeys(base, ITEM_KEYS), ...known };
@@ -3895,6 +3907,139 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const h = Number.isFinite(size?.h) && size.h > 0 ? size.h : def.h;
       const p = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : { x: 0, y: 0 };
       return session.createText({ x: p.x - w / 2, y: p.y - h / 2, w, h, shape: kind });
+    },
+
+    // ---- S1-b: mind maps. A map is a card whose outline is the tree; every node is an ordinary Roam block. ----
+
+    // The root's size for the placement ghost: an empty root pill.
+    mindMapPlaceSize() {
+      const size = nodeSize("Central topic", 0);
+      return { w: size.w, h: size.h };
+    },
+
+    // A new map centred on `point` (world): one root block, one write, one undo step.
+    createMindMapAt({ point, string = "" } = {}) {
+      const p = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : { x: 0, y: 0 };
+      const size = session.mindMapPlaceSize();
+      return txn((t) => {
+        const parent = containerAt(board, p, { rects });
+        const rel = toRelative(board, parent, { x: p.x - size.w / 2, y: p.y - size.h / 2 }, rects);
+        const id = t.create({ parent, string, plexus: serializeItemLayout({ type: "card", x: rel.x, y: rel.y, mind: {} }) });
+        applyFit(t, [id]);
+        return id;
+      });
+    },
+
+    // "Show as mind map" / "Show as card": one props write. The outline is not touched. Turning a map back into a
+    // card puts the card where the frame was, at the default card size.
+    toggleMindMap(id) {
+      const item = board?.items.get(id);
+      if (!item || item.type !== "card" || (item.kind !== "note" && item.kind !== "block") || item.tableUid) return Promise.resolve(false);
+      return txn((t) => {
+        if (item.mind) t.props(id, itemPlexus(id, { mind: null, x: item.x, y: item.y, w: undefined, h: undefined, fixedH: false }));
+        else t.props(id, itemPlexus(id, { mind: {}, w: undefined, h: undefined, fixedH: undefined }));
+        return true;
+      });
+    },
+
+    // Direction, spacing or colours of a map (Rotate mind map flips dir). One props write.
+    setMind(id, patch = {}) {
+      const item = board?.items.get(id);
+      if (!item?.mind) return Promise.resolve(false);
+      const next = writeMind({ ...readMind(item.mind), ...patch });
+      return txn((t) => {
+        t.props(id, itemPlexus(id, { mind: next }));
+        return true;
+      });
+    },
+
+    // The map a node belongs to (the card uid), or "" when the block is not inside a map on this board.
+    mindOwner(nodeUid) {
+      let id = nodeUid;
+      for (let i = 0; id && i < 200; i += 1) {
+        const item = board?.items.get(id);
+        if (item) return item.mind ? id : "";
+        id = ix().get(id)?.parent?.[UID] || "";
+        if (id === uid) return "";
+      }
+      return "";
+    },
+
+    // Tab: a new last child. A closed parent opens so the new node shows. One undo step.
+    addMindChild(nodeUid, { string = "" } = {}) {
+      if (!session.mindOwner(nodeUid) || !rawNode(nodeUid)) return Promise.resolve(null);
+      const closed = rawNode(nodeUid)[OPEN] === false;
+      return txn((t) => {
+        const child = t.create({ parent: nodeUid, string, order: "last" });
+        if (closed) t.open(nodeUid, true);
+        return child;
+      });
+    },
+
+    // Enter: a sibling right below (or, with above, right above). The root has no siblings.
+    addMindSibling(nodeUid, { above = false, string = "" } = {}) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid) return Promise.resolve(null);
+      const parent = ix().get(nodeUid)?.parent?.[UID];
+      if (!parent) return Promise.resolve(null);
+      const at = kidsOf(rawNode(parent)).findIndex((k) => k[UID] === nodeUid);
+      if (at < 0) return Promise.resolve(null);
+      return txn((t) => t.create({ parent, string, order: above ? at : at + 1 }));
+    },
+
+    // Delete a node with its whole subtree: one undo step. The root goes with the card's own delete, not here.
+    deleteMindNode(nodeUid) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid) return Promise.resolve(false);
+      return txn((t) => { t.del(nodeUid); return true; });
+    },
+
+    // Drag and drop: re-parent or reorder. `order` counts the parent's children as they are now (the dragged node
+    // still in place) or is "last". Never into its own subtree, never the root, never out of its map.
+    moveMindNode(nodeUid, parentUid, order = "last") {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid || !rawNode(parentUid)) return Promise.resolve(false);
+      if (parentUid !== owner && session.mindOwner(parentUid) !== owner) return Promise.resolve(false);
+      for (let id = parentUid; id; id = ix().get(id)?.parent?.[UID]) {
+        if (id === nodeUid) return Promise.resolve(false);
+        if (id === owner) break;
+      }
+      const from = ix().get(nodeUid)?.parent?.[UID];
+      const kids = kidsOf(rawNode(parentUid)).map((k) => k[UID]);
+      const at = kids.indexOf(nodeUid);
+      const closed = rawNode(parentUid)[OPEN] === false;
+      return txn((t) => {
+        if (from === parentUid && at >= 0 && order !== "last" && Number(order) > at) {
+          // Roam reads a numeric order before the block leaves its place, this model after it. Up moves and "last"
+          // agree in both, so a move further down the same parent goes to the end and then back up.
+          t.move(nodeUid, parentUid, "last");
+          if (Number(order) < kids.length) t.move(nodeUid, parentUid, Number(order) - 1);
+        } else {
+          t.move(nodeUid, parentUid, order);
+        }
+        if (closed) t.open(parentUid, true);
+        return true;
+      });
+    },
+
+    // Cmd/Ctrl+Up and Down: one place among the siblings. Down moves the next sibling up instead (an up move).
+    reorderMindNode(nodeUid, step) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner || owner === nodeUid) return Promise.resolve(false);
+      const parent = ix().get(nodeUid)?.parent?.[UID];
+      const kids = kidsOf(rawNode(parent)).map((k) => k[UID]);
+      const at = kids.indexOf(nodeUid);
+      if (at < 0) return Promise.resolve(false);
+      if (step < 0 && at > 0) return txn((t) => { t.move(nodeUid, parent, at - 1); return true; });
+      if (step > 0 && at < kids.length - 1) return txn((t) => { t.move(kids[at + 1], parent, at); return true; });
+      return Promise.resolve(false);
+    },
+
+    // "Copy branch as outline": the node's subtree as indented Roam text. No write.
+    mindBranchText(nodeUid) {
+      const owner = session.mindOwner(nodeUid);
+      if (!owner) return "";
+      return mindOutline(rawNode(owner), nodeUid);
     },
 
     createSection({ rect, title = "Section", color, look, axis } = {}) {

@@ -67,6 +67,8 @@ export const TIP_TEXT = {
   "tool.text": e("Text", "Click the board to place a free text label.", "T", LOCK),
   "tool.sticky": e("Sticky", "Click the board to place a colored sticky note.", "S", LOCK),
   "tool.shape": e("Shape", "Click to drop a shape or drag out its size. Pick its kind in the gallery beside the tool bar.", "R", LOCK),
+  "tool.mindmap": e("Mind map", "Click the board to start a mind map. Every node is a Roam block: Tab adds a child, Enter a sibling, drag a node onto another to move it.", null, LOCK),
+  "mind.count": e("Hidden nodes", "This node is folded. Click to open it."),
   "tool.section": e("Section", "Drag a colored frame. Cards dropped inside become its members.", "G", LOCK),
   "tool.board": e("Board", "Click to make a nested board you can open in place.", "W", LOCK),
   "tool.table": e("Table", "Click the board to make a Roam table. Cells edit in Roam.", "B", LOCK),

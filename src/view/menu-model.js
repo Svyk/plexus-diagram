@@ -378,7 +378,7 @@ export function buildMenu(kind, ctx = {}) {
         make("duplicate-ref", "Duplicate as ref"),
         sep(),
         colorMenu(),
-        item?.look === "card" ? make("show-as-block", "Show as block") : make("show-as-card", "Show as card"),
+        ...(c.isMind ? [] : [item?.look === "card" ? make("show-as-block", "Show as block") : make("show-as-card", "Show as card")]),
         ...(c.canMakeTask ? [make("make-task", "Make task")] : []),
         make("apply-template", "Add attribute template"),
         ...(c.canComment ? [make("comment", "Comment…")] : []),
@@ -401,7 +401,13 @@ export function buildMenu(kind, ctx = {}) {
         const at = out.findIndex((row) => row.id === "color");
         out.splice(at < 0 ? out.length : at + 1, 0, statusItem);
       }
-      if (c.hasOutline) {
+      // S1-b: the card itself drawn as a mind map of its outline (one props write), and back.
+      if (c.canMind) out.push(make("mind-show", c.isMind ? "Show as card" : "Show as mind map"));
+      if (c.isMind) {
+        out.push(make("mind-rotate", c.mindDir === "down" ? "Rotate mind map (horizontal)" : "Rotate mind map (vertical)"));
+        out.push(make("mind-copy-branch", "Copy branch as outline"));
+      }
+      if (c.hasOutline && !c.isMind) {
         out.push(make("mind-map", "Expand as mind map"));
         out.push(mindPresetMenu());
       }

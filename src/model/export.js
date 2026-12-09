@@ -3,6 +3,7 @@ import { arrowHeadPath, arrowSize, edgePath } from "./geometry.js";
 import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
+import { mindBranchColor, mindLinkPath } from "./mind-tree.js";
 
 const HEX = {
   light: {
@@ -173,6 +174,8 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       } else {
         body.push(`<text x="${n1(r.x)}" y="${n1(r.y + size)}" font-size="${size}" fill="${theme.text}">${esc(titleOf(item))}</text>`);
       }
+    } else if (item.mind && item.mindLayout) {
+      body.push(mindSvg(item, r, { hex, theme, dark }));
     } else {
       const clip = `pxd-clip-${index}`;
       defs.push(`<clipPath id="${clip}"><rect x="${n1(r.x + 10)}" y="${n1(r.y)}" width="${n1(Math.max(1, r.w - 20))}" height="${n1(r.h)}"/></clipPath>`);
@@ -209,6 +212,45 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
   }
   out.push("</svg>");
   return out.join("\n");
+}
+
+// S1-b: a mind map as drawn on the board: curved connectors in the branch colours, the root as a neutral pill, first
+// branches as tinted boxes, deeper nodes as text over a coloured underline. Node text is the plain string.
+function mindSvg(item, r, { hex, theme, dark }) {
+  const L = item.mindLayout;
+  const parts = [`<g transform="translate(${n1(r.x - (item.mindDx || 0))} ${n1(r.y - (item.mindDy || 0))})">`];
+  const colorOf = (uid) => {
+    const c = mindBranchColor(L, uid);
+    return c ? hex(c)[0] : theme.border;
+  };
+  for (const [p, c] of L.links) {
+    const depth = L.nodes.get(c)?.depth || 1;
+    parts.push(`<path d="${mindLinkPath(L, p, c)}" fill="none" stroke="${colorOf(c)}" stroke-width="${depth === 1 ? 2.5 : 1.5}" stroke-linecap="round"/>`);
+  }
+  for (const uid of L.order) {
+    const n = L.nodes.get(uid);
+    const color = colorOf(uid);
+    if (n.depth === 0) {
+      parts.push(`<rect x="${n1(n.x)}" y="${n1(n.y)}" width="${n1(n.w)}" height="${n1(n.h)}" rx="${n1(n.h / 2)}" fill="${theme.card}" stroke="${theme.border}" stroke-width="2"/>`);
+    } else if (n.depth === 1) {
+      parts.push(`<rect x="${n1(n.x)}" y="${n1(n.y)}" width="${n1(n.w)}" height="${n1(n.h)}" rx="8" fill="${theme.card}" stroke="${color}" stroke-width="1.5"/>`);
+      parts.push(`<rect x="${n1(n.x)}" y="${n1(n.y)}" width="${n1(n.w)}" height="${n1(n.h)}" rx="8" fill="${color}" fill-opacity="${dark ? 0.18 : 0.1}"/>`);
+    } else {
+      parts.push(`<line x1="${n1(n.x)}" y1="${n1(n.y + n.h - 1)}" x2="${n1(n.x + n.w)}" y2="${n1(n.y + n.h - 1)}" stroke="${color}" stroke-width="2"/>`);
+    }
+    const anchor = n.depth === 0 ? "middle" : "start";
+    const tx = n.depth === 0 ? n.x + n.w / 2 : n.x + 11;
+    parts.push(`<text x="${n1(tx)}" y="${n1(n.y + n.h / 2)}" font-size="${n.font}"${n.depth < 2 ? ` font-weight="${n.depth === 0 ? 700 : 600}"` : ""} text-anchor="${anchor}" dominant-baseline="central" fill="${theme.text}">${esc(oneLine(n.text))}</text>`);
+    if (n.hidden) {
+      const vertical = L.mind?.dir === "down";
+      const bx = vertical ? n.x + n.w / 2 - 11 : n.x + n.w + 4;
+      const by = vertical ? n.y + n.h + 4 : n.y + n.h / 2 - 10;
+      parts.push(`<rect x="${n1(bx)}" y="${n1(by)}" width="22" height="20" rx="10" fill="${theme.card}" stroke="${color}" stroke-width="1.5"/>`);
+      parts.push(`<text x="${n1(bx + 11)}" y="${n1(by + 10)}" font-size="11" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="${theme.text}">${n.hidden}</text>`);
+    }
+  }
+  parts.push("</g>");
+  return parts.join("");
 }
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();

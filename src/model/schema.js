@@ -42,6 +42,33 @@ export const NATIVE_SWATCHES = [
   "#000000", "#a7b6c2", "#ffffff", "#f55656", "#ff66a1", "#c274c2",
   "#ad99ff", "#48aff0", "#2ee6d6", "#3dcc91", "#ffb366", "#f2b824", "#c99765",
 ];
+// S1-b: a card whose plexus.mind is set is drawn as a mind map of its outline. { dir, spacing, colors }; only the
+// keys that differ from the default are stored, so a plain map is `mind: {}`.
+export const MIND_MAP_DIRS = Object.freeze(["right", "down"]);
+export const MIND_MAP_SPACINGS = Object.freeze(["compact", "normal", "airy"]);
+export const MIND_MAP_COLORS = Object.freeze(["branch", "mono"]);
+export const DEFAULT_MIND = Object.freeze({ dir: "right", spacing: "normal", colors: "branch" });
+
+// The stored mind as read: true or {} is the default map, null when the card is not a map.
+export function readMind(raw) {
+  if (raw === true) return { ...DEFAULT_MIND };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  return {
+    dir: MIND_MAP_DIRS.includes(raw.dir) ? raw.dir : DEFAULT_MIND.dir,
+    spacing: MIND_MAP_SPACINGS.includes(raw.spacing) ? raw.spacing : DEFAULT_MIND.spacing,
+    colors: MIND_MAP_COLORS.includes(raw.colors) ? raw.colors : DEFAULT_MIND.colors,
+  };
+}
+
+export function writeMind(mind) {
+  const m = readMind(mind && typeof mind === "object" ? mind : true);
+  const out = {};
+  if (m.dir !== DEFAULT_MIND.dir) out.dir = m.dir;
+  if (m.spacing !== DEFAULT_MIND.spacing) out.spacing = m.spacing;
+  if (m.colors !== DEFAULT_MIND.colors) out.colors = m.colors;
+  return out;
+}
+
 export const ITEM_STYLE_KEYS = ["fontSize", "textColor", "align", "fill", "border", "shape", "borderWidth", "borderStyle"];
 export const SECTION_STYLE_KEYS = ["titleSize", "titleColor", "titleFill", "areaFill", "border"];
 
@@ -168,6 +195,7 @@ export function normalizeItemLayout(plexus) {
     glyph: p.landmark === true ? (clampGlyph(p.glyph) || undefined) : undefined,
     // M is the detail default and is omitted. S and L are the only stored sizes. landmark:false is never stored.
     size: p.landmark === true && (p.size === "S" || p.size === "L") ? p.size : undefined,
+    mind: type === "card" ? (readMind(p.mind) || undefined) : undefined,
   };
 }
 
@@ -262,6 +290,7 @@ export function serializeItemLayout(layout) {
   if (BOARD_PATTERNS.includes(l.bg)) out.bg = l.bg;
   const tone = boardColor(l.bgColor);
   if (tone) out.bgColor = tone;
+  if (type === "card" && readMind(l.mind)) out.mind = writeMind(l.mind);
   if (l.landmark === true) {
     out.landmark = true;
     const glyph = clampGlyph(l.glyph);

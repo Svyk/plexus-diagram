@@ -106,18 +106,20 @@ export function itemSig(item) {
   const memo = typeof item === "object" ? sigMemo.get(item) : null;
   if (memo && memo.type === item.type && memo.kind === item.kind && memo.string === item.string && memo.title === item.title
     && memo.collapsed === item.collapsed && memo.color === item.color && memo.fill === item.fill && memo.target === target
-    && memo.tuid === target?.uid && memo.ttitle === target?.title && memo.shape === item.shape && sameContent(memo, item.content)) return memo.sig;
+    && memo.tuid === target?.uid && memo.ttitle === target?.title && memo.shape === item.shape && memo.mindKey === item.mindKey && sameContent(memo, item.content)) return memo.sig;
   // A shape joins the sig only when set, so faces of items without one keep the sig they had before shapes counted.
   const sig = fnv(JSON.stringify([
     item.type, item.kind, item.string ?? "", item.title ?? "", Boolean(item.collapsed), item.color ?? "",
     item.fill ?? "", target?.uid ?? "", target?.title ?? "", contentText(item.content),
     ...(item.shape ? [`shape:${item.shape}`] : []),
+    // S1-b: a mind map's face is its tree (text, open state, direction).
+    ...(item.mindKey ? [`mind:${item.mindKey}`] : []),
   ]));
   if (typeof item === "object") {
     const kids = Array.isArray(item.content) ? item.content.slice() : [];
     sigMemo.set(item, {
       type: item.type, kind: item.kind, string: item.string, title: item.title, collapsed: item.collapsed, color: item.color,
-      fill: item.fill, target, tuid: target?.uid, ttitle: target?.title, shape: item.shape, content: item.content, kids, strs: kids.map(strOf), sig,
+      fill: item.fill, target, tuid: target?.uid, ttitle: target?.title, shape: item.shape, mindKey: item.mindKey, content: item.content, kids, strs: kids.map(strOf), sig,
     });
   }
   return sig;

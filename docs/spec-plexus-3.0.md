@@ -73,6 +73,7 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | `shape` | text | One of the 35 ids in `SHAPES` (src/model/shapes.js), e.g. `rectangle` `roundedRectangle` `ellipse` `diamond` `terminator` `file`. The old id `rounded` still reads as `roundedRectangle` and is never rewritten | None |
 | `borderWidth` | shaped text | `regular` (3 px) `thick` (6 px) | Thin (2 px) is omitted |
 | `borderStyle` | shaped text | `dashed` | Solid is omitted |
+| `mind` | note or block card | `{}` draws the card as a mind map of its outline. Optional `dir` `down` (vertical; right is omitted), `spacing` `compact` `airy` (normal is omitted), `colors` `mono` (branch is omitted). On a map, `x` `y` are the root node's top-left and `w` `h` are not stored | Absent: an ordinary card |
 | `landmark` | card, text, section | `true` | Absent. `false` is not stored |
 | `glyph` | landmark | One or two Unicode characters | Empty means no glyph. Dropped when `landmark` is not true |
 | `size` | landmark | `S` `L` | `M` is omitted. Dropped when `landmark` is not true |

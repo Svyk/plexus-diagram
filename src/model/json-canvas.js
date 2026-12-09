@@ -353,10 +353,26 @@ export function exportCanvas(board, rects, { resolve = null } = {}) {
   const groups = [];
   const rest = [];
   const kept = new Set();
+  const treeEdges = [];
   for (const uid of board?.order ?? []) {
     const item = board.items.get(uid);
     const r = rects?.get(uid);
     if (!item || !r) continue;
+    // S1-b: a mind map goes out as one text node per node (the root keeps the card's id, so arrows to the map still
+    // land) and an unheaded edge from each parent to each child.
+    if (item.mind && item.mindLayout) {
+      const L = item.mindLayout;
+      const ox = r.x - (item.mindDx || 0);
+      const oy = r.y - (item.mindDy || 0);
+      const down = L.mind?.dir === "down";
+      for (const nUid of L.order) {
+        const n = L.nodes.get(nUid);
+        rest.push({ node: { id: nUid, type: "text", text: roamToMd(String(n.string || "").trim(), resolve), x: Math.round(ox + n.x), y: Math.round(oy + n.y), width: Math.max(1, Math.round(n.w)), height: Math.max(1, Math.round(n.h)) }, depth: item.depth ?? 0 });
+      }
+      for (const [a, b] of L.links) treeEdges.push({ id: `${a}-${b}`, fromNode: a, toNode: b, fromSide: down ? "bottom" : "right", toSide: down ? "top" : "left", toEnd: "none" });
+      kept.add(uid);
+      continue;
+    }
     const node = nodeOf(item, r, resolve);
     if (!node) continue;
     kept.add(uid);
@@ -364,7 +380,7 @@ export function exportCanvas(board, rects, { resolve = null } = {}) {
   }
   groups.sort((a, b) => a.depth - b.depth);
   const nodes = [...groups, ...rest].map((e) => e.node);
-  const edges = [];
+  const edges = [...treeEdges];
   let leftOut = 0;
   for (const [uid, e] of board?.edges ?? []) {
     if (!e?.valid) continue;

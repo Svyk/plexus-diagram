@@ -4,6 +4,7 @@
 
 import { routeLeftZoomedDiagram } from "../discovery.js";
 import { notedSpeedFlags } from "../settings.js";
+import { BODY_COVER, BODY_FULLSCREEN, bodyAttrsOn, hasBodyState, setBodyState } from "../body-state.js";
 
 const SIDEBAR_SELECTORS = [".roam-sidebar-container", ".rm-left-sidebar", "#roam-sidebar-container"];
 const RIGHT_SIDEBAR_SELECTORS = ["#right-sidebar", ".rm-right-sidebar", "[class*=\"right-sidebar\"]"];
@@ -69,7 +70,7 @@ export function fullscreenInsets(root = globalThis.document) {
 // about a second while the big board zoomed (zoom-slow-outline.jpg frames 18-19). The feature holds the cover while a
 // fullscreen board it unmounted on its own route mounts again (Roam re-rendered the block): the gap is then the
 // article background, not the outline. feature.js drops the hold (reconcile, route change, unload).
-export const FS_COVER_CLASS = "pxd-fs-cover";
+export const FS_COVER_CLASS = BODY_COVER;
 export const COVER_HOLD_MS = 1500;
 // WS6: the cover is one fixed element under the fullscreen mount (z-index 18 under 19), placed at the board's insets.
 // `visibility: hidden` on .roam-article was inherited by every outline block under it: each fullscreen-in and -out
@@ -82,8 +83,18 @@ export const FS_CRUMB_HIDE = "pxd-fs-hide-crumb";
 const CRUMB_SELECTOR = "#roam-breadcrumbs-panel, .breadcrumbs-content";
 let coverHeld = false;
 const coverOn = () => { try { return notedSpeedFlags().fsCover !== false; } catch { return true; } };
-const hasClass = (body, name) => Boolean(body?.classList?.contains?.(name));
-const setClass = (body, name, on) => body?.classList?.toggle?.(name, Boolean(on));
+// R6 S2: <body> state goes through body-state.js (data attributes with the bodyAttrs flag, classes without).
+const hasClass = (body, name) => hasBodyState(body, name);
+const setClass = (body, name, on) => setBodyState(body, name, on);
+// R6 S2: another board still full screen (a board on its own route under the surface) keeps the page state; with the
+// flag off a board leaving full screen clears it, as 3.55.0, and the next open sets it again.
+function otherFullscreen(root, mount) {
+  if (!bodyAttrsOn()) return false;
+  try {
+    for (const el of root?.querySelectorAll?.(".pxd-mount--fullscreen") || []) if (el !== mount) return true;
+  } catch { /* no query */ }
+  return false;
+}
 const backdrops = new WeakMap();
 // Roam wraps the entire workspace (including .roam-article and .pxd-mount--fullscreen) inside `#app` which sets
 // `isolation: isolate; z-index: 0`. Appending the backdrop to `document.body` placed its z-index 18 in the root
@@ -176,16 +187,17 @@ export function holdFsCover(root, on) {
   const body = root?.body;
   if (!body?.classList) return;
   coverHeld = Boolean(on) && coverOn() && hasClass(body, FS_COVER_CLASS);
-  if (!coverHeld && !hasClass(body, "pxd-has-fullscreen")) setClass(body, FS_COVER_CLASS, false);
+  if (!coverHeld && !hasClass(body, BODY_FULLSCREEN)) setClass(body, FS_COVER_CLASS, false);
   syncBackdrop(root);
 }
 
 // Toggle fullscreen chrome on the mount element. Returns a disposer that stops following.
 export function applyFullscreenChrome(mount, on, root = globalThis.document) {
   mount?.classList?.toggle?.("pxd-mount--fullscreen", Boolean(on));
-  root?.body?.classList?.toggle?.("pxd-has-fullscreen", Boolean(on));
-  setCover(root, Boolean(on));
-  setCrumbsHidden(root, Boolean(on));
+  const page = Boolean(on) || otherFullscreen(root, mount);
+  setClass(root?.body, BODY_FULLSCREEN, page);
+  setCover(root, page);
+  setCrumbsHidden(root, page);
   if (!on) {
     if (mount?.style) {
       for (const k of ["top", "left", "right", "bottom", "width", "height", "minHeight"]) mount.style[k] = "";

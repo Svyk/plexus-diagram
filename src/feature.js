@@ -1,5 +1,6 @@
 import pkg from "../package.json" with { type: "json" };
 import { createHost } from "./host/roam.js";
+import { clearBodyState } from "./body-state.js";
 import { acquireSession as acquireSessionDefault, hasSession } from "./session.js";
 import { resetSharedTaskProbe, sharedTaskProbe } from "./long-tasks.js";
 import { bindBgBudgetFlag, bindBgGateFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
@@ -6267,7 +6268,7 @@ export async function installPlexusDiagram({
     bindExternalNav();
     lifecycle.add(installRoamStack(doc));
     lifecycle.add(() => syncBoardClass(doc, false));
-    lifecycle.add(() => { try { doc.body?.classList?.remove?.("pxd-has-fullscreen"); } catch { /* gone */ } });
+    lifecycle.add(() => { try { doc.body?.classList?.remove?.("pxd-has-fullscreen"); } catch { /* gone */ } clearBodyState(doc.body); });
     lifecycle.event(win, "hashchange", onHash);
     lifecycle.event(win, "popstate", onPopstate);
   }

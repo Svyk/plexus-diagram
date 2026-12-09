@@ -227,3 +227,30 @@ test("shell: a level's places are read once and written once per burst of drops,
     shell.dispose();
   } finally { restore(); }
 });
+
+test("Q1-R 4: a drop among 900 tiles finds the nearest free spot in a few thousand rectangle tests", () => {
+  const W = 220, H = 170, G = 16;
+  const grid = (n) => {
+    const out = [];
+    for (let r = 0; r < n; r += 1) for (let c = 0; c < n; c += 1) out.push({ x: c * (W + G), y: r * (H + G), w: W, h: H });
+    return out;
+  };
+  // Every read of a tile's x counts: a rectangle test reads it once or twice, building the search a few times a tile.
+  let reads = 0;
+  const counted = grid(30).map((t) => ({ get x() { reads += 1; return t.x; }, y: t.y, w: t.w, h: t.h }));
+  const want = { x: 15 * (W + G) + 30, y: 15 * (H + G) + 20 };
+  const spot = nearestFree(want, W, H, counted);
+  assert.equal(grid(30).some((t) => overlap({ ...spot, w: W, h: H }, t)), false, "free");
+  assert.ok(reads < 40000, `tile reads ${reads}`);
+  // The same answer as an exhaustive scan of the 8 px grid around a small cluster, or nearer.
+  const small = grid(5);
+  const wantS = { x: 2 * (W + G) + 10, y: 2 * (H + G) + 10 };
+  const got = nearestFree(wantS, W, H, small);
+  let best = Infinity;
+  for (let x = -800; x <= 2000; x += 8) for (let y = -800; y <= 1600; y += 8) {
+    const r = { x, y, w: W, h: H };
+    if (small.some((t) => r.x < t.x + t.w + 7.99 && t.x < r.x + r.w + 7.99 && r.y < t.y + t.h + 7.99 && t.y < r.y + r.h + 7.99)) continue;
+    best = Math.min(best, (x - wantS.x) ** 2 + (y - wantS.y) ** 2);
+  }
+  assert.ok((got.x - wantS.x) ** 2 + (got.y - wantS.y) ** 2 <= best, "no farther than the best grid spot");
+});

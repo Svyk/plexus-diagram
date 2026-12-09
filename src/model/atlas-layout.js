@@ -769,25 +769,88 @@ export function arrangeKey(n) {
   return null;
 }
 const overlaps = (a, b, gap = 0) => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
-// The free spot nearest `want` (top-left) for a w×h rect among `taken`, on the 8 px grid, searched ring by ring.
-export function nearestFree(want, w, h, taken, { gap = ARRANGE_GAP, step = ARRANGE_GAP, maxRings = 400 } = {}) {
-  const at = (x, y) => ({ x, y, w, h });
-  const free = (r) => !taken.some((t) => overlaps(r, t, gap - 0.01));
-  const x0 = Math.round(want.x / step) * step;
-  const y0 = Math.round(want.y / step) * step;
-  if (free(at(want.x, want.y))) return { x: want.x, y: want.y };
-  for (let ring = 1; ring <= maxRings; ring += 1) {
-    let best = null;
-    let bestD = Infinity;
-    for (let i = -ring; i <= ring; i += 1) {
-      for (const [dx, dy] of [[i, -ring], [i, ring], [-ring, i], [ring, i]]) {
-        const x = x0 + dx * step;
-        const y = y0 + dy * step;
-        const d = (x - want.x) ** 2 + (y - want.y) ** 2;
-        if (d < bestD && free(at(x, y))) { best = { x, y }; bestD = d; }
+// The free spot nearest `want` (top-left) for a w×h rect among `taken`. The nearest free point is `want` itself or lies
+// on the edge of some tile grown by the rect and the gap, so its x is want.x or a tile's left or right edge, and its y
+// likewise. Those pairs are visited nearest first (a heap over the two sorted lists) and each is tested only against the
+// tiles in its bucket cells, so a drop among 900 tiles costs a few thousand rectangle tests, not rings² × tiles.
+export function nearestFree(want, w, h, taken, { gap = ARRANGE_GAP } = {}) {
+  const pad = gap - 0.01;
+  const CELL = 256;
+  const cells = new Map();
+  const cellKey = (cx, cy) => `${cx},${cy}`;
+  for (const t of taken) {
+    const x1 = Math.floor((t.x - gap) / CELL), x2 = Math.floor((t.x + t.w + gap) / CELL);
+    const y1 = Math.floor((t.y - gap) / CELL), y2 = Math.floor((t.y + t.h + gap) / CELL);
+    for (let cx = x1; cx <= x2; cx += 1) {
+      for (let cy = y1; cy <= y2; cy += 1) {
+        const k = cellKey(cx, cy);
+        const list = cells.get(k);
+        if (list) list.push(t); else cells.set(k, [t]);
       }
     }
-    if (best) return best;
+  }
+  const free = (x, y) => {
+    const r = { x, y, w, h };
+    const seen = new Set();
+    for (let cx = Math.floor(x / CELL); cx <= Math.floor((x + w) / CELL); cx += 1) {
+      for (let cy = Math.floor(y / CELL); cy <= Math.floor((y + h) / CELL); cy += 1) {
+        for (const t of cells.get(cellKey(cx, cy)) || []) {
+          if (seen.has(t)) continue;
+          seen.add(t);
+          if (overlaps(r, t, pad)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  if (free(want.x, want.y)) return { x: want.x, y: want.y };
+  const axis = (v0, lows, highs) => {
+    const set = new Set([v0]);
+    for (const v of lows) set.add(v);
+    for (const v of highs) set.add(v);
+    return [...set].sort((a, b) => Math.abs(a - v0) - Math.abs(b - v0));
+  };
+  const xs = axis(want.x, taken.map((t) => t.x - w - gap), taken.map((t) => t.x + t.w + gap));
+  const ys = axis(want.y, taken.map((t) => t.y - h - gap), taken.map((t) => t.y + t.h + gap));
+  const dx = xs.map((x) => (x - want.x) ** 2);
+  const dy = ys.map((y) => (y - want.y) ** 2);
+  // Min-heap of [distance, i, j]; (i, j) pushes (i + 1, j), and (i, j + 1) only from i = 0, so each pair comes once.
+  const heap = [];
+  const push = (i, j) => {
+    if (i >= xs.length || j >= ys.length) return;
+    heap.push([dx[i] + dy[j], i, j]);
+    let k = heap.length - 1;
+    while (k > 0) {
+      const p = (k - 1) >> 1;
+      if (heap[p][0] <= heap[k][0]) break;
+      [heap[p], heap[k]] = [heap[k], heap[p]];
+      k = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let k = 0;
+      for (;;) {
+        const l = 2 * k + 1, r = l + 1;
+        let m = k;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === k) break;
+        [heap[m], heap[k]] = [heap[k], heap[m]];
+        k = m;
+      }
+    }
+    return top;
+  };
+  push(0, 0);
+  while (heap.length) {
+    const [, i, j] = pop();
+    if (free(xs[i], ys[j])) return { x: xs[i], y: ys[j] };
+    push(i + 1, j);
+    if (i === 0) push(0, j + 1);
   }
   return { x: want.x, y: want.y };
 }

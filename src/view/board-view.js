@@ -76,6 +76,7 @@ import {
   fitDensest,
   fitViewport,
   gridBackground,
+  paintDotGrid,
   invZoom,
   screenPx,
   lodFonts,
@@ -5286,6 +5287,7 @@ function buildBoardView(onFail, {
   const paintGrid = () => {
     // A background image is sized and placed once (cover, centred); the pattern pitch would tile it.
     if (bgImage) return;
+    if (bgPattern === "dots") { paintDotGrid(grid, vp); return; }
     const g = gridBackground(vp, bgPattern);
     if (!g) return;
     grid.style.backgroundSize = `${g.size}px ${g.size}px`;
@@ -6330,6 +6332,7 @@ function buildBoardView(onFail, {
     if (pattern !== bgPattern) {
       grid.className = `pxd-grid pxd-grid--${pattern}`;
       if (bgPattern === "grid") for (const v of ["--pxd-grid-major", "--pxd-grid-major-x", "--pxd-grid-major-y"]) grid.style.removeProperty?.(v);
+      if (bgPattern === "dots") grid.style.removeProperty?.("--pxd-grid-fine");
       bgPattern = pattern;
       dirty.viewport = true;
       schedule();

@@ -7,6 +7,7 @@ import test from "node:test";
 import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { dockOverflow } from "../src/model/card-face.js";
+import { dotGrid } from "../src/model/geometry.js";
 import { TABLE_SIZE } from "../src/model/roam-table.js";
 import { DEFAULT_BOARD_CARD, DEFAULT_SIZES, STICKY_SIZE } from "../src/model/schema.js";
 import { mountBoardView } from "../src/view/board-view.js";
@@ -31,13 +32,13 @@ function chromeAt(on = {}) {
 }
 
 // A mounted board view on a fake session: enough for the window-capture key path.
-async function boardView(children = [], { session: extra = {} } = {}) {
+async function boardView(children = [], { session: extra = {}, props = {} } = {}) {
   const stub = createDomStub();
   const restoreDom = stub.install();
   const realNow = globalThis.performance.now;
   globalThis.performance.now = () => 1_000_000;
   resetSharedBgBudget();
-  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": children });
+  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2, ...props } }, ":block/children": children });
   const calls = [];
   const session = {
     uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
@@ -374,4 +375,93 @@ test("P1-c: each create tool places once, centred on the click, then returns to 
     assert.deepEqual(creates(), [], `${tool}: Escape in a drag writes nothing`);
     assert.equal(ctl.getTool(), "select");
   }
+});
+
+// ------------------------------------------------------------------ P1-d two levels of dots
+
+// Where the dots are on screen along x, with each one's strength.
+function dotsOn(vp, width = 400) {
+  const g = dotGrid(vp);
+  const out = new Map();
+  for (const [offset, alpha] of [[0, 1], [g.size / 2, g.alpha]]) {
+    for (let x = g.x + g.size / 2 + offset - g.size * 3; x <= width; x += g.size) if (x >= 0 && alpha > 0.02) out.set(Math.round(x * 10) / 10, alpha);
+  }
+  return out;
+}
+
+test("P1-d: the dot pitch stays readable at every zoom and the coarse dots keep today's places", () => {
+  for (let zoom = 0.05; zoom <= 4; zoom *= 1.07) {
+    const g = dotGrid({ x: 0, y: 0, zoom });
+    assert.ok(g.size >= 20 && g.size < 40, `coarse pitch ${g.size} at ${zoom}`);
+    assert.ok(g.alpha >= 0 && g.alpha <= 1);
+  }
+  const one = dotGrid({ x: 0, y: 0, zoom: 1 });
+  assert.equal(one.size, 24);
+  assert.equal(Math.round((one.x + one.size / 2) % 24), 12, "the 100% dots are where they were");
+  assert.equal(dotGrid({ x: 0, y: 0, zoom: 20 / 24 }).alpha, 0, "10px apart: the fine dots are gone");
+  assert.equal(dotGrid({ x: 0, y: 0, zoom: 15 / 24 }).alpha, 1, "15px apart: fully there");
+  assert.equal(dotGrid({ x: 0, y: 0, zoom: 0 }), null);
+});
+
+test("P1-d: handing over from one level to the next changes nothing on screen", () => {
+  for (const step of [10 / 24, 20 / 24, 40 / 24, 80 / 24]) {
+    const below = dotsOn({ x: 7, y: 3, zoom: step * (1 - 1e-6) });
+    const above = dotsOn({ x: 7, y: 3, zoom: step * (1 + 1e-6) });
+    assert.deepEqual([...below.keys()].sort((a, b) => a - b), [...above.keys()].sort((a, b) => a - b), `at ${step}`);
+    for (const [x, alpha] of below) assert.ok(Math.abs(alpha - above.get(x)) < 0.01, `strength at ${x}`);
+  }
+});
+
+test("P1-d: a zoom step writes the dot grid on the grid element only", async () => {
+  // The same zoom on a dotted and on a plain board: whatever differs outside the grid element was written by the grid.
+  const run = async (bg) => {
+    const f = await boardView([], { props: { ":bg": bg } });
+    try {
+      const grid = f.view.root.querySelector(".pxd-grid");
+      const before = { fine: grid.style["--pxd-grid-fine"], size: grid.style.backgroundSize };
+      f.stub.dispatch(f.view.root, "pointerenter", { clientX: 100, clientY: 100 });
+      await f.press("=", { metaKey: true });
+      // The grid is repainted by the zoom frame or, on a held frame, by the settle after it.
+      await new Promise((r) => setTimeout(r, 200));
+      await f.settle();
+      const chain = [];
+      for (let node = f.view.root.querySelector(".pxd-world"); node && node !== f.stub.document.body; node = node.parentElement) {
+        const style = Object.entries(node.style).filter(([, v]) => typeof v === "string").sort();
+        chain.push([node.className, style, node.attributes ? [...(node.attributes.entries?.() || Object.entries(node.attributes))].map(String).sort() : []]);
+      }
+      const holders = f.view.root.querySelectorAll("*").filter((n) => n.style?.["--pxd-grid-fine"] !== undefined);
+      return { chain, holders: holders.length, holderIsGrid: holders[0] === grid, before, after: { fine: grid.style["--pxd-grid-fine"], size: grid.style.backgroundSize } };
+    } finally { f.close(); }
+  };
+  const dots = await run("dots");
+  const plain = await run("plain");
+  assert.equal(dots.holders, 1);
+  assert.equal(dots.holderIsGrid, true);
+  assert.notEqual(dots.after.size, dots.before.size, "the zoom repainted the grid");
+  assert.deepEqual(dots.chain, plain.chain, "the root and the cards' ancestors carry nothing of the grid's");
+  assert.equal(plain.holders, 0);
+});
+
+test("P1-d: only the dotted background has two levels", async () => {
+  const css = await readFile(new URL("../src/extension.css", import.meta.url), "utf8");
+  const rule = /\.pxd-grid--dots \{[^}]*\}/.exec(css)[0];
+  assert.equal(rule.match(/radial-gradient/g).length, 4);
+  assert.match(rule, /var\(--pxd-grid-fine, 0%\)/);
+  assert.doesNotMatch(/\.pxd-grid--lines \{[^}]*\}/.exec(css)[0], /grid-fine/);
+});
+
+test("P1-d: leaving the dotted background takes its fine strength off the grid element", async () => {
+  const changes = [];
+  const f = await boardView([], { session: { on: (name, fn) => { if (name === "change") changes.push(fn); return () => {}; } } });
+  try {
+    const grid = f.view.root.querySelector(".pxd-grid");
+    await f.settle();
+    assert.notEqual(grid.style["--pxd-grid-fine"], undefined, "painted while dotted");
+    f.session.board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2, ":bg": "lines" } }, ":block/children": [] });
+    for (const fn of changes) fn({ dirty: new Set(["board0001"]), structural: false });
+    await f.settle();
+    assert.ok(grid.classList.contains("pxd-grid--lines"));
+    assert.equal(grid.style["--pxd-grid-fine"], undefined);
+    assert.match(grid.style.backgroundPosition, /^[-\d.]+px [-\d.]+px$/, "one position for the other patterns");
+  } finally { f.close(); }
 });

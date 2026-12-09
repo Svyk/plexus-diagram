@@ -16,5 +16,8 @@
   "shellTransformsPerDragFrame": 0,
   "zoomInChurnTasks": 0,
   "zoomInChurnTasksSecondRun": 4,
-  "zoomInUnderlayDraws": 14
+  "zoomInUnderlayDraws": 14,
+  "surfaceOpenRoutes": 0,
+  "surfaceOpenWrites": 0,
+  "surfaceFlipMounts": 1
 }

@@ -8,6 +8,7 @@ import { mergePropsForWrite } from "../src/model/schema.js";
 import { PREPAINT_STYLE_ID } from "../src/discovery.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createSettingsPanel } from "../src/settings.js";
+import { checkBigCeilings } from "../tools/live/big-board-budgets.mjs";
 
 // ---- minimal DOM ------------------------------------------------------------------------------
 
@@ -3067,6 +3068,10 @@ test("R6 F1b S2: a map tile opens on the surface: no route, one same-URL entry, 
     assert.deepEqual(h.state.pxdSurface.uids, ["boardBBB1"]);
     assert.deepEqual(t.writes.setOpen, [], "no collapse write on open");
     assert.deepEqual(t.writes.createBlock, []);
+    checkBigCeilings({
+      surfaceOpenRoutes: t.writes.openBlock.length + t.writes.openPage.length,
+      surfaceOpenWrites: t.writes.createBlock.length + t.writes.setOpen.length + t.writes.other,
+    });
   });
 });
 
@@ -3156,6 +3161,7 @@ test("R6 F1b S2: the board inline on the page flips to full screen in place and 
     shell().openTile("boardAAA1");
     await settle(); await settle();
     assert.equal(t.views.length, 1, "no second mount");
+    checkBigCeilings({ surfaceFlipMounts: t.views.length });
     assert.equal(surfaceBox(t), null, "the flip needs no holder");
     assert.equal(lastFull(t.views[0]), true);
     assert.equal(t.views[0].args.holdFullscreen(), true);

@@ -86,3 +86,74 @@ test("Q2: the empty-board hint hides while any create tool is armed, so it does 
   } finally { f.close(); }
 });
 
+// A host whose renderBlock acts like Roam on a block it has just rendered: a click on the view div swaps in a focused
+// textarea, and the first time, Roam's hydrate a little later replaces that textarea with a fresh view div.
+function hydratingHost(log) {
+  let hydrated = false;
+  const view = (holder, doc) => {
+    const div = doc.createElement("div");
+    div.className = "rm-block__input";
+    div.addEventListener("mousedown", () => {
+      const ta = doc.createElement("textarea");
+      ta.className = "rm-block-input";
+      ta.value = "Topic";
+      ta.setSelectionRange = () => {};
+      div.remove();
+      holder.append(ta);
+      ta.focus();
+      log.push("textarea");
+      if (hydrated) return;
+      hydrated = true;
+      setTimeout(() => {
+        ta.blur();
+        ta.remove();
+        view(holder, doc);
+        log.push("hydrate");
+      }, 30);
+    });
+    holder.append(div);
+  };
+  return {
+    graph: "g", renderString(el, s) { el.textContent = s; }, renderPage() {}, unmount() {},
+    renderBlock(holder) { view(holder, holder.ownerDocument || globalThis.document); return null; },
+    pagePreview: () => ({ uid: "pg", exists: true, blocks: [] }), pullTree: () => [], blockString: () => null, pageUid: () => null, invalidateUndo() {},
+  };
+}
+
+test("Q2: editing a mind map node survives Roam's hydrate: the node ends with a focused textarea, not a dead edit", async () => {
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const realNow = globalThis.performance.now;
+  resetSharedBgBudget();
+  const board = buildBoard({
+    ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Test}}", ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": [{ ":block/uid": "mapRoot01", ":block/string": "Topic", ":block/order": 0, ":block/open": true, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":mind": {} } }, ":block/children": [] }],
+  });
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false,
+    on() { return () => {}; }, release() {}, setLinkMode() {},
+  };
+  for (const name of ["commitMove", "commitRects", "deleteItems", "setString", "undo", "redo"]) session[name] = () => Promise.resolve(null);
+  const log = [];
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host: hydratingHost(log), session, mountEl, settings: { get: () => undefined }, version: "1.0.0", autofocus: false, fullscreen: true });
+  const pump = setInterval(() => { stub.flushFrames(); stub.flushIdle(); }, 2);
+  const until = async (ok, ms = 3000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5)); };
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    view.controller.select(["mapRoot01"]);
+    stub.dispatch(stub.window, "keydown", { key: "Enter" });
+    stub.dispatch(stub.window, "keyup", { key: "Enter" });
+    await until(() => log.includes("hydrate"));
+    assert.ok(log.includes("hydrate"), "the fake Roam hydrated the block");
+    const holder = () => view.root.querySelector('[data-mind-node="mapRoot01"]');
+    const focused = () => { const ae = stub.document.activeElement; return Boolean(ae && ae.tagName?.toLowerCase() === "textarea" && holder()?.contains(ae)); };
+    await until(focused);
+    assert.ok(focused(), "after the hydrate the node's textarea has focus again");
+    assert.equal(log.filter((x) => x === "textarea").length, 2, "the editor was taken a second time");
+  } finally {
+    clearInterval(pump);
+    view.dispose(); globalThis.performance.now = realNow; resetSharedBgBudget(); restoreDom();
+  }
+});

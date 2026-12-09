@@ -8800,21 +8800,36 @@ export function createItemRenderer({
     holder.addEventListener?.("input", cur.onInput, true);
     mindEdit = cur;
     try { cur.root = host.renderBlock(holder, nodeUid, { open: false }) || null; } catch { cur.root = null; }
-    const start = now();
-    let input = holder.querySelector?.("textarea") || null;
-    let clicked = false;
-    while (!input && now() - start < NOTE_INPUT_MS) {
-      // Roam swaps its view div for a textarea only on a click, so the click goes in as soon as the view exists.
-      const viewNode = clicked ? null : holder.querySelector?.(".rm-block__input");
-      if (viewNode) { clicked = true; focusRoamInput(viewNode); }
-      await new Promise((resolve) => { frameLater(resolve); });
+    // Roam swaps its view div for a textarea only on a click, so the click goes in as soon as the view exists.
+    const takeInput = async () => {
+      const start = now();
+      let input = holder.querySelector?.("textarea") || null;
+      let clicked = false;
+      while (!input && now() - start < NOTE_INPUT_MS) {
+        const viewNode = clicked ? null : holder.querySelector?.(".rm-block__input");
+        if (viewNode) { clicked = true; focusRoamInput(viewNode); }
+        await new Promise((resolve) => { frameLater(resolve); });
+        if (disposed || mindEdit !== cur) return null;
+        input = holder.querySelector?.("textarea") || null;
+      }
+      if (!input) return null;
+      try { input.focus?.({ preventScroll: true }); } catch { /* focus */ }
+      const end = String(input.value || "").length;
+      try { input.setSelectionRange?.(end, end); } catch { /* range */ }
+      return input;
+    };
+    let input = await takeInput();
+    // Roam hydrates a block it has just rendered a few frames later and drops the textarea it made on the click (the
+    // card editor's FIX-CARD-1 case). Wait for that, then take the editor again if focus left the node.
+    if (input) {
+      await waitHydrateQuiet(holder, HYDRATE_CAP_MS);
       if (disposed || mindEdit !== cur) return false;
-      input = holder.querySelector?.("textarea") || null;
+      if (!holder.contains?.(doc.activeElement)) input = await takeInput();
     }
-    if (!input) return false;
-    try { input.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    if (disposed || mindEdit !== cur) return false;
+    // No editor came up: end the edit, so the node does not stay in edit with nothing to type in.
+    if (!input) { dropMindEdit(); return false; }
     const end = String(input.value || "").length;
-    try { input.setSelectionRange?.(end, end); } catch { /* range */ }
     if (text) {
       let done = false;
       try { done = doc.execCommand?.("insertText", false, text) === true; } catch { done = false; }

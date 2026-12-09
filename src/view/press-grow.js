@@ -54,9 +54,19 @@ export function shrinkFrames({ from, to, reduced = false } = {}) {
   return [{ transform: "none", opacity: 0.95 }, { transform: mapTransform(to, from), opacity: 0.35 }];
 }
 
-// The tile's picture inside the growing panel: as drawn at first, gone by PICTURE_FADE_AT of the growth.
-export function pictureFrames() {
-  return [{ opacity: 1, offset: 0 }, { opacity: 0, offset: PICTURE_FADE_AT }, { opacity: 0, offset: 1 }];
+// The tile's picture inside the growing panel: as drawn at first, gone by PICTURE_FADE_AT of the growth. A picture whose
+// shape is far from the board's (a nested row chip is 8:1, the window 2:1) stretches out of shape as the panel grows,
+// so it leaves sooner, in proportion to the mismatch.
+export function pictureFadeAt(from, to) {
+  if (!validRect(from) || !validRect(to)) return PICTURE_FADE_AT;
+  const a = from.w / from.h;
+  const b = to.w / to.h;
+  const mismatch = Math.max(a / b, b / a);
+  if (mismatch <= 1.6) return PICTURE_FADE_AT;
+  return Math.max(0.12, Number(((PICTURE_FADE_AT * 1.6) / mismatch).toFixed(3)));
+}
+export function pictureFrames(fadeAt = PICTURE_FADE_AT) {
+  return [{ opacity: 1, offset: 0 }, { opacity: 0, offset: fadeAt }, { opacity: 0, offset: 1 }];
 }
 
 // The colour the board will have, for the panel's plain surface (board-view's applyBackground, without the pattern): the
@@ -151,7 +161,7 @@ export function createPressGrow({
     const node = makeNode(to, bare || isReduced ? null : picture, null, surface);
     if (!node) return null;
     const anim = animate(node, growFrames({ from, to, reduced: isReduced }), bare || isReduced ? BARE_MS : GROW_MS);
-    if (node.pictureLayer) animate(node.pictureLayer, pictureFrames(), GROW_MS);
+    if (node.pictureLayer) animate(node.pictureLayer, pictureFrames(pictureFadeAt(from, to)), GROW_MS);
     let ended = false;
     let settling = false;
     let stopHold = null;

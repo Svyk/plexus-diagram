@@ -8,7 +8,7 @@ import { createAtlasShell } from "../src/atlas-shell.js";
 import { displayName, layoutAtlas } from "../src/model/atlas-layout.js";
 import { CAME_FROM, COLOR_FALLBACK, drawAtlas } from "../src/view/atlas-draw.js";
 import { createAtlasView } from "../src/view/atlas-view.js";
-import { createPressGrow, growFrames, PICTURE_FADE_AT, pictureFrames, PRESS_GROW_CLASS, pressSurface } from "../src/view/press-grow.js";
+import { createPressGrow, growFrames, PICTURE_FADE_AT, pictureFadeAt, pictureFrames, PRESS_GROW_CLASS, pressSurface } from "../src/view/press-grow.js";
 
 function clock() {
   let t = 0;
@@ -70,6 +70,24 @@ test("L1-1 the panel: the tile's picture in its own fading layer, over a plain s
     assert.equal(layerAnim.opts.easing, anims.find((a) => a.node === h.node).opts.easing, "and its ease: offsets are growth");
     assert.equal(layerAnim.frames.at(-1).opacity, 0, "at the end the selection fill and ring of the copy are invisible");
     for (const c of String(h.node.className).split(/\s+/)) assert.doesNotMatch(c, /accent|select|ring|pressed/i, `no accent class: ${c}`);
+    g.cancel();
+  } finally { restore(); }
+});
+
+test("L1-1 a nested row chip's picture (far from the board's shape) leaves sooner than a tile's", () => {
+  const CHIP = { x: 627, y: 195, w: 184, h: 22 };
+  const WINDOW = { x: 0, y: 45, w: 1752, h: 836 };
+  assert.equal(pictureFadeAt({ x: 0, y: 0, w: 240, h: 150 }, WINDOW), PICTURE_FADE_AT, "a tile keeps 40 %");
+  const at = pictureFadeAt(CHIP, WINDOW);
+  assert.ok(at >= 0.12 && at <= 0.2, `the chip's picture is gone by ${at} of the growth`);
+  const stub = createDomStub({});
+  const restore = stub.install();
+  try {
+    const { doc, anims } = animDoc(stub);
+    const g = createPressGrow({ doc, win: stub.window, later: clock().later, reduced: () => false });
+    const h = g.grow({ from: CHIP, to: WINDOW, picture: stub.document.createElement("canvas"), uid: "b1" });
+    const layer = h.node.querySelector(`.${PRESS_GROW_CLASS}__layer`);
+    assert.deepEqual(anims.find((a) => a.node === layer).frames, pictureFrames(at));
     g.cancel();
   } finally { restore(); }
 });

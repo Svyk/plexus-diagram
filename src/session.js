@@ -5523,9 +5523,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // R6 M1-e: Calendar… `days` (Dates) laid out by daysLayout from `at` (top-left, board coordinates) at the
     // default card size. A day whose page is on the board is left where it is and returned in `existing`. One undo
     // step at any size; a card that lands in a section joins it.
-    addDailyCardsAt({ days = [], layout = "grid", columns, at = { x: 0, y: 0 } } = {}) {
+    addDailyCardsAt({ days = [], layout = "grid", columns, at = { x: 0, y: 0 }, weekStart = 1 } = {}) {
       const size = defaultSizeFor({ type: "card", kind: "page" });
-      const rows = daysLayout((days || []).filter((d) => d instanceof Date).slice(0, CAL_MAX_DAYS), { layout, columns, at, size });
+      const rows = daysLayout((days || []).filter((d) => d instanceof Date).slice(0, CAL_MAX_DAYS), { layout, columns, at, size, weekStart });
       if (!rows.length) return Promise.resolve({ made: [], existing: [] });
       const have = new Map();
       for (const item of board.items.values()) if (item.kind === "page" && item.target?.title) have.set(item.target.title, item.uid);

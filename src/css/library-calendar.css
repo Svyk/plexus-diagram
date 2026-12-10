@@ -271,7 +271,7 @@
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--today {
-  color: var(--pxd-accent);
+  color: var(--pxd-accent-text);
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--today .pxd-lcal__num {
@@ -279,16 +279,16 @@
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--sel {
-  background: var(--pxd-accent);
-  color: var(--pxd-card);
+  background: var(--pxd-accent-solid);
+  color: var(--pxd-on-accent);
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--sel .pxd-lcal__dot {
-  background: var(--pxd-card);
+  background: var(--pxd-on-accent);
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--sel .pxd-lcal__made {
-  color: var(--pxd-card);
+  color: var(--pxd-on-accent);
 }
 
 .pxd-root .pxd-lcal__grid:focus-visible .pxd-lcal__day--focus {
@@ -318,18 +318,18 @@
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--band-start,
 .pxd-root .pxd-lcal__day.pxd-lcal__day--band-end {
-  background: var(--pxd-accent);
-  color: var(--pxd-card);
+  background: var(--pxd-accent-solid);
+  color: var(--pxd-on-accent);
 }
 
 .pxd-root .pxd-lcal__day--band-start .pxd-lcal__dot,
 .pxd-root .pxd-lcal__day--band-end .pxd-lcal__dot {
-  background: var(--pxd-card);
+  background: var(--pxd-on-accent);
 }
 
 .pxd-root .pxd-lcal__day--band-start .pxd-lcal__made,
 .pxd-root .pxd-lcal__day--band-end .pxd-lcal__made {
-  color: var(--pxd-card);
+  color: var(--pxd-on-accent);
 }
 
 /* The run's middle: the soft fill plus accent edges above and below, so the band reads as one mark (3:1). */
@@ -481,14 +481,14 @@
 .pxd-root .pxd-lcal__place {
   margin-left: auto;
   padding: 3px 10px;
-  border-color: var(--pxd-accent);
-  background: var(--pxd-accent);
-  color: var(--pxd-card);
+  border-color: var(--pxd-accent-solid);
+  background: var(--pxd-accent-solid);
+  color: var(--pxd-on-accent);
   font-weight: 600;
 }
 
 .pxd-root .pxd-lcal__place:hover {
-  background: var(--pxd-accent);
+  background: var(--pxd-accent-solid);
   filter: brightness(1.08);
 }
 
@@ -531,7 +531,7 @@
 }
 
 .pxd-root .pxd-lcal__day-weekday {
-  color: var(--pxd-accent);
+  color: var(--pxd-accent-text);
   font-size: 11px;
   font-weight: 500;
 }

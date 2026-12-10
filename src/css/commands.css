@@ -18,6 +18,9 @@
   --pxd-muted: #5f6b7c;
   --pxd-accent: hsl(175 80% 30%);
   --pxd-accent-soft: hsl(175 70% 42% / 0.18);
+  --pxd-accent-text: #156867;
+  --pxd-on-accent: #ffffff;
+  --pxd-accent-solid: #10837a;
   --pxd-shadow: 0 1px 2px rgba(17, 20, 24, 0.10), 0 8px 24px rgba(17, 20, 24, 0.16);
   position: fixed;
   z-index: 33;
@@ -48,6 +51,9 @@ body.roam-body.dark .pxd-commands__box.pxd-commands__box {
   --pxd-muted: #a7b6c2;
   --pxd-accent: hsl(175 60% 55%);
   --pxd-accent-soft: hsl(175 60% 55% / 0.22);
+  --pxd-accent-text: #61d6cd;
+  --pxd-on-accent: #26333f;
+  --pxd-accent-solid: #47d1c6;
   --pxd-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 

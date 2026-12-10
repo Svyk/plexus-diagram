@@ -64,7 +64,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--pxd-accent);
+  color: var(--pxd-accent-text);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
@@ -436,7 +436,7 @@
 
 .pxd-atlas.pxd-tokens .pxd-atlas__unfold-sub {
   flex: none;
-  color: var(--pxd-accent);
+  color: var(--pxd-accent-text);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -484,7 +484,7 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--pxd-accent);
+  color: var(--pxd-accent-text);
   font: inherit;
   font-size: 12px;
   cursor: pointer;

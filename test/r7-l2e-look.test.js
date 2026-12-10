@@ -17,7 +17,8 @@ test("L2-e look: a neighbour month's day is muted, not faded (its number read 1.
 });
 
 test("L2-e look: the created count on a run's two ends takes the on-accent colour like a selected day", () => {
-  assert.equal(/\.pxd-lcal__day--band-end \.pxd-lcal__made\s*\{\s*color:\s*var\(--pxd-card\)/.test(css), true);
+  // R7 L1-i: on-accent is its own token now (was --pxd-card).
+  assert.equal(/\.pxd-lcal__day--band-end \.pxd-lcal__made\s*\{\s*color:\s*var\(--pxd-on-accent\)/.test(css), true);
 });
 
 test("L2-e look: the run's middle carries accent edges so the band is a 3:1 mark", () => {

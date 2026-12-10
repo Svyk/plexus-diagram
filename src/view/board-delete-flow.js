@@ -28,6 +28,7 @@ export function createBoardDeleter({
   let dialog = null;
   let working = false;
   let last = null;
+  let deleted = null; // R7 A2: the plan whose delete went through (the dialog then hands the keyboard to the map)
   let stopWatch = null;
 
   const stopRestoreWatch = () => {
@@ -93,6 +94,9 @@ export function createBoardDeleter({
       onConfirm: () => confirm(plan),
       onClose: () => {
         dialog = null;
+        // R7 A2: after a delete the map takes the keyboard back (the tile that took the deleted one's place has the
+        // focus); a cancel gives it back to where it was.
+        if (deleted === plan) { try { view()?.claimFocus?.(); } catch { /* focus */ } return; }
         if (before?.isConnected && !working) { try { before.focus?.({ preventScroll: true }); } catch { /* focus */ } }
       },
     });
@@ -117,6 +121,7 @@ export function createBoardDeleter({
       toast({ message: "Could not delete the board", ms: 3500 });
       return false;
     }
+    deleted = plan;
     void settle(plan);
     return true;
   }
@@ -179,6 +184,8 @@ export function createBoardDeleter({
       try { void ix?.refresh?.(); } catch { /* index */ }
       handle?.close?.();
       toast({ message: res.ok ? `Restored "${plan.title}"` : "Could not restore the board", ms: 3000 });
+      // R7 A2: the restored board's tile takes the focus once it shows again.
+      if (res.ok) { try { view()?.focusOnArrival?.(plan.uid); } catch { /* focus */ } }
       return res.ok;
     } catch (error) {
       console.warn("[plexus-diagram] Undo delete failed", plan.uid, error);

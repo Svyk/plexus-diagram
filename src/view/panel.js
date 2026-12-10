@@ -57,6 +57,12 @@ function knownSize(item) {
   return w > 0 && h > 0 ? { w, h } : null;
 }
 
+// R7 Q1: Cmd+P / Ctrl+P is Roam's command palette (and the way to the Plexus Diagram command sheet). The panel keeps
+// every other key, so this one combination passes through from its fields and buttons.
+export function isRoamPaletteKey(event) {
+  return Boolean(event && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "p" || event.key === "P"));
+}
+
 export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width, encThumbs = null } = {}) {
   const listeners = [];
   const listen = (el, type, fn, opts) => {
@@ -143,6 +149,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     listen(panel, type, (event) => {
       // The fullscreen editor is a real Roam block. Its keys have to reach Roam (undo, indent).
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
+      if ((type === "keydown" || type === "keyup") && isRoamPaletteKey(event)) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
       if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
@@ -2816,6 +2823,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }, UNDER_PAUSE_MS);
   };
   listen(input, "keydown", (event) => {
+    if (isRoamPaletteKey(event)) return;
     event.stopPropagation();
     if (event.isComposing === true || event.keyCode === 229) return;
     if (event.key === "Escape") {

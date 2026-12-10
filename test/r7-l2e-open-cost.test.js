@@ -149,3 +149,36 @@ test("L2-e open: cached documents loaded from the database are remembered a few 
   assert.equal(index.counts().docs, 10);
   assert.equal(index.search({ text: "word9" }).length, 1);
 });
+
+test("L2-e open: opening the panel again within a minute does not read the graph's PDF list again", async () => {
+  const { createDomStub } = await import("./fixtures/dom-stub.js");
+  const { createFakeRoam } = await import("./fixtures/fake-roam.js");
+  const { createHost } = await import("../src/host/roam.js");
+  const { buildBoard, worldRects } = await import("../src/model/board.js");
+  const { mountBoardView } = await import("../src/view/board-view.js");
+  const stub = createDomStub();
+  const restore = stub.install();
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  let lists = 0;
+  const list = host.listPdfBlocks.bind(host);
+  host.listPdfBlocks = (...args) => { lists += 1; return list(...args); };
+  const board = buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Empty}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": [] });
+  const session = { uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), on() { return () => {}; }, release() {} };
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined } });
+  const settle = async () => { for (let i = 0; i < 6; i += 1) { stub.flushFrames(); await new Promise((r) => setTimeout(r, 5)); } };
+  try {
+    stub.flushFrames();
+    const add = () => view.root.querySelector(".pxd-toolbar__add");
+    add().click();
+    await settle();
+    assert.equal(lists, 1, "the first open reads the list after paint");
+    view.root.querySelector(".pxd-panel__close").click();
+    await settle();
+    add().click();
+    await settle();
+    assert.equal(lists, 1, `read ${lists} times`);
+  } finally { view.dispose(); restore(); }
+});

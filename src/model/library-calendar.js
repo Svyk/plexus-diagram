@@ -241,11 +241,11 @@ export function normalizeCalChoices(raw) {
   };
 }
 
-export function readCalChoices(storage = globalThis.localStorage) {
+export function readCalChoices(storage = null) {
   try { return normalizeCalChoices(JSON.parse(storage?.getItem?.(CAL_CHOICES_KEY) || "null")); } catch { return { ...DEFAULT_CAL_CHOICES }; }
 }
 
-export function writeCalChoices(storage = globalThis.localStorage, patch = {}) {
+export function writeCalChoices(storage = null, patch = {}) {
   const next = normalizeCalChoices({ ...readCalChoices(storage), ...(patch || {}) });
   try { storage?.setItem?.(CAL_CHOICES_KEY, JSON.stringify(next)); } catch { /* private mode: kept for this view only */ }
   return next;

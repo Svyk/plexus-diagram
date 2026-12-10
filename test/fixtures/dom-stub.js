@@ -77,8 +77,7 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
 
   const makeListeners = (target) => {
     const registry = new Map();
-    // Not enumerable: each entry points back at its target (see NODE_LINKS).
-    Object.defineProperty(target, "listeners", { value: registry, writable: true, configurable: true, enumerable: false });
+    target.listeners = registry;
     target.addEventListener = (type, fn, opts) => {
       if (!fn) return;
       const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
@@ -115,7 +114,9 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
   // follow them either. Any NEW property that leads to another node (or a list of nodes) must be added here, or be
   // defined non-enumerable; test/dom-stub-links.test.js fails otherwise. A util.inspect.custom hook would not help:
   // AssertionError turns custom inspect off.
-  const NODE_LINKS = ["_kids", "children", "childNodes", "firstChild", "lastChild", "nextElementSibling", "previousElementSibling", "parentElement", "ownerDocument", "offsetParent"];
+  // `listeners` too: each entry points back at its target. Only on elements: tests spread the window (`{ ...stub.window }`)
+  // and dispatch on the copy, which needs the registry.
+  const NODE_LINKS = ["_kids", "children", "childNodes", "firstChild", "lastChild", "nextElementSibling", "previousElementSibling", "parentElement", "ownerDocument", "offsetParent", "listeners"];
 
   const makeEl = (tag, ns) => {
     let html = "";

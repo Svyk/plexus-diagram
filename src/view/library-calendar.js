@@ -41,6 +41,7 @@ import { CARD_MIME } from "../model/drop.js";
 import { dailyPageTitle } from "../model/schema.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { panelDrag } from "./panel-drag.js";
+import { isRoamPaletteKey } from "./panel.js";
 
 export const LCAL_HOVER_MS = 150;
 // The day list folds the month to the selected week once it has scrolled this far.
@@ -734,6 +735,8 @@ export function mountLibraryCalendar({
   // Taken in the window's capture phase while focus is in the calendar, so neither Roam nor the board sees them.
   const onKey = (event) => {
     if (disposed || !root.contains(doc.activeElement)) return;
+    // R7 L2-g: Cmd+P / Ctrl+P reaches Roam's palette, as from the library; the command sheet gives focus back here.
+    if (isRoamPaletteKey(event)) return;
     const t = event.target;
     if (event.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
     if (t === cols) {
@@ -778,10 +781,11 @@ export function mountLibraryCalendar({
         break;
       default: handled = false;
     }
-    // Every key in the grid is the calendar's: Roam never sees it.
+    // Every key in the grid is the calendar's: Roam never sees it, and an unmodified one does not scroll the page
+    // (End, Space). Tab and Shift+Tab keep their default so focus can leave the grid.
     event.stopPropagation();
     event.stopImmediatePropagation?.();
-    if (handled) event.preventDefault();
+    if (handled || (!mod && event.key !== "Tab")) event.preventDefault();
   };
   let keyOn = false;
   const keys = (on) => {

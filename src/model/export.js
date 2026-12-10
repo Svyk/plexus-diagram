@@ -420,8 +420,12 @@ export function boardToMarkdown(board, rects) {
       content(c[":block/children"], depth + 1);
     }
   };
+  // Cards at a level come before that level's sections: Markdown cannot close a heading, so a card read after a
+  // section would land under it.
   const walk = (uids) => {
-    for (const uid of readingOrder(uids)) {
+    const ordered = readingOrder(uids);
+    const isSection = (uid) => board.items.get(uid)?.type === "section";
+    for (const uid of [...ordered.filter((u) => !isSection(u)), ...ordered.filter(isSection)]) {
       const item = board.items.get(uid);
       if (!item) continue;
       if (item.type === "section") {

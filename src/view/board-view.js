@@ -18,7 +18,7 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";
@@ -13743,9 +13743,11 @@ function buildBoardView(onFail, {
     if (!Array.isArray(sized) || !sized.length) return;
     const grid = gridLayout(sized, { defaultW: w, defaultH: h });
     const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
-    // R7 L1-h: the section the drag showed takes the whole stack and grows to fit it, so no card spills past its edge.
+    // R7 L1-h/L1-i: one drop has one target, the one the drag showed. A section takes the whole stack and grows to fit
+    // it; on the bare board every card stays on the board, even where the grid runs under a section.
     const at = panelSectionAt(p, drag);
-    const into = at && board()?.items?.get?.(at)?.type === "section" ? at : null;
+    const b = board();
+    const into = at && (at === b?.uid || b?.items?.get?.(at)?.type === "section") ? at : null;
     const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;

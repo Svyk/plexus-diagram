@@ -37,7 +37,8 @@ function fakePreview(values) {
 }
 
 test("L1-c: plainLine strips Roam markup for a preview line", () => {
-  assert.equal(plainLine("See [[Soil tests]] and ((abc)) {{[[TODO]]}} **now**"), "See Soil tests and abc now");
+  // R7 L1-i: TODO shows a box and a block ref with no reader shows the neutral mark (was: dropped, and the uid).
+  assert.equal(plainLine("See [[Soil tests]] and ((abc)) {{[[TODO]]}} **now**"), "See Soil tests and \u2197 \u2610 now");
   assert.equal(plainLine("Status:: open"), "open");
 });
 

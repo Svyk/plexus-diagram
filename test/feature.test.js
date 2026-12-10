@@ -3649,7 +3649,7 @@ test("R7 F1: a Roam URL to a board in this graph opens it the same way; another 
     knowBoards(BOARDS);
     const other = fireWin(t, "click", linkClick(fakeLink({ href: "https://roamresearch.com/#/app/Other/page/boardBBB1" })));
     assert.equal(other.prevented, 0);
-    assert.equal(surfaceBox(t), null);
+    assert.ok(!surfaceBox(t), "no surface");
     const ev = fireWin(t, "click", linkClick(fakeLink({ href: LINK_URL("boardBBB1") })));
     await settle(); await settle();
     assert.ok(linkTaken(ev));
@@ -3682,7 +3682,7 @@ test("R7 F1: Shift, Cmd, Ctrl, Alt, the middle button, a drag, an edit and a lin
     const plain = fireWin(t, "click", linkClick({ closest: () => null }));
     assert.equal(plain.prevented, 0, "not a link");
     await settle();
-    assert.equal(surfaceBox(t), null);
+    assert.ok(!surfaceBox(t), "no surface");
     assert.equal(h.entries.length, 1);
     assert.deepEqual(t.writes.openBlock, []);
   });
@@ -3705,7 +3705,7 @@ test("R7 F1: only a board the index knows opens: unknown uid, a Roam diagram, a 
     t.strings.delete("boardBBB1");
     assert.equal(click().prevented, 0, "deleted since the index read it");
     await settle();
-    assert.equal(surfaceBox(t), null);
+    assert.ok(!surfaceBox(t), "no surface");
     assert.equal(h.entries.length, 1);
   });
 });
@@ -3726,7 +3726,7 @@ test("R7 F1: link, board, Back, Forward: Back names the page and closes the surf
     assert.equal(t.views[0].args.backInfo().label, "Back to Home page");
     t.views[0].args.onHistoryBack();
     await settle(); await settle();
-    assert.equal(surfaceBox(t), null, "closed");
+    assert.ok(!surfaceBox(t), "closed");
     assert.equal(h.index, 0);
     assert.equal(globalThis.location.hash, SURF.hash);
     assert.equal(t.views[0].disposed, 0, "kept");
@@ -3781,7 +3781,7 @@ test("R7 F1: a link to the board already on the surface, or full screen on its r
     const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardAAA1" })));
     await settle(); await settle();
     assert.ok(linkTaken(ev));
-    assert.equal(surfaceBox(t), null);
+    assert.ok(!surfaceBox(t), "no surface");
     assert.equal(h.entries.length, 1);
     assert.equal(t.views.length, 1);
   });
@@ -3816,7 +3816,7 @@ test("R7 F1 off: the linkOnSurface flag, the setting and openOnSurface each leav
       const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
       await settle();
       assert.equal(ev.prevented + ev.stopped, 0, JSON.stringify(settings));
-      assert.equal(surfaceBox(t), null);
+      assert.ok(!surfaceBox(t), "no surface");
       assert.equal(h.entries.length, 1);
     });
   }

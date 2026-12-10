@@ -418,7 +418,7 @@ const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil
 // Atlas Read 1 (spec-plexus-atlas section 3): each diagram block with its exact chain of parents up to the page.
 // :block/_children comes back as a one-element array at every level; :block/parents is not used (Roam returns it in
 // entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
-export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id {:block/_children ...}]}]";
+export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id :page/edit-time :page/edit-nonce {:block/_children ...}]}]";
 export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
 // L3-A: slim reverse-ref pull on [[diagram]] for the card sweep (uids + strings + props only, no parent chain).
 export const ENHANCED_BOARDS_PULL = "[{(limit :block/_refs nil) [:block/uid :block/string :block/props]}]";

@@ -1,3 +1,11 @@
 /* R6 F1b S2: the surface's holder in the article. The board's mount is full screen (fixed); the holder takes no room. */
 .pxd-surface.pxd-surface { display: contents; }
 .pxd-surface-anchor.pxd-surface-anchor { display: none; }
+/* R7 F1: a Roam link to the board already shown: its name in the header pulses once (reduced motion: a still ring). */
+.pxd-crumb.pxd-link-pulse { animation: pxd-link-pulse 480ms cubic-bezier(0.2, 0, 0, 1); }
+.pxd-crumb.pxd-link-pulse--still { box-shadow: 0 0 0 2px var(--pxd-accent-soft); }
+@keyframes pxd-link-pulse {
+  0% { box-shadow: 0 0 0 0 var(--pxd-accent-soft); background: var(--pxd-accent-soft); }
+  35% { box-shadow: 0 0 0 4px var(--pxd-accent-soft); background: var(--pxd-accent-soft); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}

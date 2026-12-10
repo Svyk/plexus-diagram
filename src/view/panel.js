@@ -6,7 +6,7 @@ import { askAiIcon } from "./ask-icon.js";
 import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from "../model/info.js";
 import { PANEL_GROUPS, PANEL_PRIMARY_TABS, isKnownPanelTab, isSecondaryTab, mruSlotTab, panelTabMeta, recordPanelTab } from "../model/panel-nav.js";
 import { mountTimeline } from "./timeline.js";
-import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, normalizeLibraryFilter, queryTerms } from "../model/library.js";
+import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, librarySelective, normalizeLibraryFilter, queryTerms } from "../model/library.js";
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
@@ -2355,6 +2355,27 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       list.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
       paintFoot(false);
       void loadBoardSuggestions(id);
+      return;
+    }
+    // R7 L1-b: Pages or Blocks chips with an empty box. The host will not scan the whole graph for them (not
+    // selective), which used to read "No matches". Pages list what was edited last; Blocks alone ask for a word.
+    const typeOnly = normalizeLibraryFilter(filter);
+    if (!typeOnly.text && !typeOnly.tag && !typeOnly.days && !typeOnly.orphan && !hasPages && typeOnly.types.length
+      && !metaFilterActive(filter) && !librarySelective(filter) && !wantsFilterBrowse(filter)) {
+      if (typeOnly.types.includes("page") && browseSort && typeof host?.browse === "function") {
+        let found = null;
+        try { found = await Promise.resolve(host.browse(browseSort, LIMIT)); } catch { found = null; }
+        if (id !== queryId) return;
+        clearResults();
+        const list = (Array.isArray(found?.rows) ? found.rows : []).filter((r) => (r?.kind || "page") === "page");
+        if (!list.length) el("div", "pxd-panel__empty", results, "No pages");
+        else el("div", "pxd-panel__section-head", results, browseSort === "edited" ? "Recent" : sortLabel(browseSort));
+        list.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+      } else {
+        clearResults();
+        el("div", "pxd-panel__empty pxd-panel__hint", results, "Type a word to find blocks");
+      }
+      paintFoot(false);
       return;
     }
     // Empty box + filters: the filters browse the graph themselves (filter-browse.js).

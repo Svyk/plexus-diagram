@@ -202,3 +202,28 @@ test("L1-b: with a long list only the list shrinks; the head, Cards | Calendar, 
   const rule = /([^{}]*)\{\s*flex-shrink: 0;\s*\}/.exec(css.split("R7 L1-b: fixed rows")[1] || "")?.[1] || "";
   for (const part of [".pxd-panel__head", ".pxd-panel__seg", ".pxd-panel__input", ".pxd-panel__libbar", ".pxd-panel__libfoot"]) assert.ok(rule.includes(part), part);
 });
+
+test("L1-b: Pages alone with an empty search lists Recent pages; Blocks alone asks for a word (no 'No matches')", async (t) => {
+  const browsed = [];
+  const rows = [
+    { string: "[[Garden plan]]", text: "Garden plan", kind: "page", label: "page" },
+    { string: "[[December 9th, 2026]]", text: "December 9th, 2026", kind: "daily", label: "day" },
+    { string: "[[Reading notes]]", text: "Reading notes", kind: "page", label: "page" },
+  ];
+  const host = { browse(sort) { browsed.push(sort); return { rows, queries: [] }; }, librarySearch: () => ({ rows: [], queries: [] }) };
+  const f = setup({ loadTypes: () => ["page"] }, host);
+  t.after(f.restore);
+  f.panel.open("search");
+  await tick();
+  await tick();
+  assert.deepEqual(browsed, ["edited"]);
+  assert.deepEqual(f.root.querySelectorAll(".pxd-panel__row").map((r) => r.dataset.string), ["[[Garden plan]]", "[[Reading notes]]"]);
+  assert.deepEqual(f.root.querySelectorAll(".pxd-panel__section-head").map((n) => n.textContent), ["Recent"]);
+  const g = setup({ loadTypes: () => ["block"] }, host);
+  t.after(g.restore);
+  g.panel.open("search");
+  await tick();
+  await tick();
+  const empties = g.root.querySelectorAll(".pxd-panel__empty").map((n) => n.textContent).filter(Boolean);
+  assert.deepEqual(empties, ["Type a word to find blocks"]);
+});

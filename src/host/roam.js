@@ -424,9 +424,10 @@ export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
 export const ENHANCED_BOARDS_PULL = "[{(limit :block/_refs nil) [:block/uid :block/string :block/props]}]";
 // Atlas Read 2: one board's top-level items, then section members and the Connections container six at a time.
 export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]";
-// R7 A2: the tile's card count reads each top-level section whole (no limit): two levels with what decides a card, a
-// third with uids only (a heading there with children is a section, without is a card).
-export const ATLAS_SECTIONS_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/props :block/heading {:block/children [:block/uid :block/string :block/props :block/heading {:block/children [:block/uid]}]}]}]";
+// R7 A2: the tile's card count reads each top-level section whole: two levels with what decides a card, a third with
+// uids only (a heading there with children is a section, without is a card). R7 A5: the limit form at every level; a
+// bare :block/children pull stops at 1,000 values in Roam.
+export const ATLAS_SECTIONS_PULL = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading {(limit :block/children nil) [:block/uid]}]}]}]";
 export const ATLAS_MEMBERS_LIMIT = 60;
 export const ATLAS_MEMBERS_MAX = 6;
 export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(limit :block/children ${Number.isInteger(limit) && limit > 0 ? limit : ATLAS_MEMBERS_LIMIT}) [:block/uid :block/string :block/order :block/props]}]`;

@@ -105,9 +105,13 @@ One `pull` on `[":node/title", "diagram"]`:
 ```clojure
 [{(limit :block/_refs nil)
   [:block/uid :block/string :block/props :edit/time :create/time :block/order
-   {:block/_children [:block/uid :block/string :block/order :node/title :log/id
-                      :page/edit-time :page/edit-nonce {:block/_children ...}]}]}]
+   {:block/_children [:block/uid :block/string :block/order :node/title :log/id :page/edit-time :page/edit-nonce
+                      {:block/_children ...}]}]}]
 ```
+
+The page link's `:page/edit-time` and `:page/edit-nonce` move on every write to the page, a child made, moved or
+deleted under a board included; the board block's own `:edit/time` does not move for those. A board whose page
+stamp moved since the last Read 1 is marked stale, and Read 2 reads it again when it is visible (R7 A4).
 
 15.2 ms median (21 worst) on Readwisenotes, 2.2 ms on Svy. Each row carries its exact chain of parents
 up to the page (`:block/_children` comes back as a one-element array at every level; the last element
@@ -151,6 +155,16 @@ Two small reads per board, each inside the time-budget loop (below):
   board is `full`: arrows between section members could not draw anyway. Roam applies `limit` in entity-id order, so a section with more than 60 members
   shows 60 of them. Sets `miniState: "full"`. A board with no section and no Connections container is
   `full` after Top.
+- **Sections** (`host.pullBoardSections(uids)`), at most six top-level section uids a call, for the tile's card
+  count only (R7 A2). Each section is read whole, two levels with what decides a card and a third with uids only;
+  every level uses the limit form, since a bare `:block/children` pull stops at 1,000 values:
+
+  ```clojure
+  [:block/uid
+   {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading
+     {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading
+       {(limit :block/children nil) [:block/uid]}]}]}]
+  ```
 
 The mini is `boardPreview({ uid, string, content }, { max: 120, maxEdges: 120, aspect: 5 / 3 })`, where
 `content` is the Top children with the Members results attached as their `:block/children`

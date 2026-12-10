@@ -438,3 +438,30 @@ test("L1-h 11: a page whose title holds a line break still asks for its preview 
     assert.equal(keys.includes("page:First line\nsecond line"), true);
   } finally { f.panel.dispose?.(); f.restore(); }
 });
+
+test("L1-h 12: a cached preview is read again once it is older than PREVIEW_MAX_AGE, so an edit shows", async () => {
+  const { createLibraryPreview, PREVIEW_MAX_AGE } = await import("../src/host/library-preview.js");
+  let text = "before";
+  let reads = 0;
+  const host = {
+    pullTitle: () => { reads += 1; return { ":block/uid": "pg1", ":node/title": "P", ":edit/time": 1, ":block/children": [{ ":block/uid": "k1", ":block/string": text, ":block/order": 0 }] }; },
+  };
+  let clock = 1000;
+  const queued = [];
+  const reader = createLibraryPreview({ host, later: (fn) => { queued.push(fn); return 0; }, now: () => clock });
+  const ask = () => {
+    let got = null;
+    reader.request("page:P", (v) => { got = v.lines.map((l) => l.text).join("|"); });
+    while (queued.length) queued.shift()();
+    return got;
+  };
+  assert.equal(ask(), "before");
+  text = "after";
+  clock += 100;
+  assert.equal(ask(), "before");
+  assert.equal(reads, 1);
+  clock += PREVIEW_MAX_AGE;
+  assert.equal(ask(), "after");
+  assert.equal(reads, 2);
+  assert.equal(reader.peek("page:P").lines[0].text, "after");
+});

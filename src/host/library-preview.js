@@ -14,6 +14,9 @@ export const LINES_CAP = 200;
 export const PREVIEW_LINE_MAX = 280;
 const RAW_LINE_MAX = PREVIEW_LINE_MAX * 8;
 const CACHE_MAX = 600;
+// R7 L1-h: a cached preview stands this long, then the next ask reads it again (in the background batch). Roam stamps
+// :edit/time only on the edited block, never on its page or parent, so an edit-time check would miss a changed line.
+export const PREVIEW_MAX_AGE = 10000;
 
 const PAGE_PATTERN = "[:block/uid :node/title :edit/time {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
 const BLOCK_PATTERN = "[:block/uid :block/string :block/props :edit/time {:block/page [:node/title :block/uid]} {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
@@ -100,13 +103,21 @@ export function readPreview(host, key) {
 
 // The library's preview reader. `budget` is the shared background budget (sharedBgBudget()); without it reads run on
 // a zero-delay timer. request(key, cb, { front }) queues a key; cancel() drops the queue (a new search).
-export function createLibraryPreview({ host, budget = null, later = (fn) => setTimeout(fn, 0), batch = PREVIEW_BATCH } = {}) {
+export function createLibraryPreview({ host, budget = null, later = (fn) => setTimeout(fn, 0), batch = PREVIEW_BATCH, now = () => Date.now(), maxAge = PREVIEW_MAX_AGE } = {}) {
   const cache = new Map();
   let queue = [];
   let armed = null;
   let gen = 0;
+  const fresh = (key) => {
+    const hit = cache.get(key);
+    if (!hit) return null;
+    if (now() - hit.at < maxAge) return hit.value;
+    cache.delete(key);
+    return null;
+  };
   const remember = (key, value) => {
-    cache.set(key, value);
+    cache.delete(key);
+    cache.set(key, { value, at: now() });
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   };
   const run = () => {
@@ -115,7 +126,7 @@ export function createLibraryPreview({ host, budget = null, later = (fn) => setT
     const take = queue.splice(0, Math.max(1, batch));
     for (const job of take) {
       if (mine !== gen) return;
-      let value = cache.get(job.key);
+      let value = fresh(job.key);
       if (!value) { value = readPreview(host, job.key); remember(job.key, value); }
       for (const cb of job.cbs) { try { cb(value); } catch { /* a cell went away */ } }
     }
@@ -133,11 +144,11 @@ export function createLibraryPreview({ host, budget = null, later = (fn) => setT
     }
   };
   return {
-    peek: (key) => cache.get(String(key || "")) || null,
+    peek: (key) => fresh(String(key || "")),
     request(key, cb, { front = false } = {}) {
       const k = String(key || "");
       if (!k) return;
-      const hit = cache.get(k);
+      const hit = fresh(k);
       if (hit) { try { cb(hit); } catch { /* gone */ } return; }
       const had = queue.find((j) => j.key === k);
       if (had) {

@@ -603,3 +603,13 @@
   height: auto;
   overflow: visible;
 }
+
+/* R7 L1-b: fixed rows. With a long result list the panel's column has no room to spare; only the list may shrink
+   (it scrolls). Without this the head shrank to 18 px and its 28 px tabs spilled above the panel. */
+.pxd-root .pxd-panel > .pxd-panel__head,
+.pxd-root .pxd-panel > .pxd-panel__seg,
+.pxd-root .pxd-panel .pxd-panel__pane--search > .pxd-panel__input,
+.pxd-root .pxd-panel .pxd-panel__pane--search > .pxd-panel__libbar,
+.pxd-root .pxd-panel .pxd-panel__pane--search > .pxd-panel__libfoot {
+  flex-shrink: 0;
+}

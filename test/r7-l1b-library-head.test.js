@@ -195,3 +195,10 @@ test("L1-b: a stored empty type list (the old Hide all) opens as All, so the lib
   assert.equal(empties.includes("No card types selected"), false, empties.join(" | "));
   assert.equal(browsed.length, 1);
 });
+
+test("L1-b: with a long list only the list shrinks; the head, Cards | Calendar, search, chips row and foot keep their height", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/css/r7-library.css", import.meta.url), "utf8");
+  const rule = /([^{}]*)\{\s*flex-shrink: 0;\s*\}/.exec(css.split("R7 L1-b: fixed rows")[1] || "")?.[1] || "";
+  for (const part of [".pxd-panel__head", ".pxd-panel__seg", ".pxd-panel__input", ".pxd-panel__libbar", ".pxd-panel__libfoot"]) assert.ok(rule.includes(part), part);
+});

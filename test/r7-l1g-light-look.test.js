@@ -51,3 +51,11 @@ test("L1-g: a picked row keeps the text colour on its tint; the board minimap dr
   for (const part of ["> .pxd-panel__row-text", ".pxd-panel__cell-age", ".pxd-panel__cell-line", "color: var(--pxd-text);"]) assert.ok(picked.includes(part), part);
   assert.ok(css.includes(".pxd-root .pxd-panel__pane--cards .pxd-panel__cell-map { display: block; margin: 2px 0 0; color: var(--pxd-muted); }"));
 });
+
+test("L1-g: text inside a picture cell's name chip takes the chip's inverted colour (muted parts were 1.4:1)", () => {
+  assert.ok(css.includes(".pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell.pxd-panel__row--image > .pxd-panel__row-col * { color: inherit; }"));
+  // In the dark look the mark's own tint is opaque and dark (51,72,92): on the light chip it read 1.4:1.
+  const at = css.indexOf(".pxd-panel__row--image > .pxd-panel__row-col .pxd-panel__mark {");
+  const mark = at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  for (const part of ["background: none;", "color: inherit;", "text-decoration: underline;"]) assert.ok(mark.includes(part), part);
+});

@@ -472,6 +472,13 @@
   font-weight: 500;
   -webkit-line-clamp: 1;
 }
+/* The chip inverts the look; what sits in it (place, snippet, marks) takes the chip's colour: muted text was 1.4:1 there. */
+.pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell.pxd-panel__row--image > .pxd-panel__row-col * { color: inherit; }
+.pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell.pxd-panel__row--image > .pxd-panel__row-col .pxd-panel__mark {
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+}
 .pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell.pxd-panel__row--image > .pxd-panel__cell-body,
 .pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell.pxd-panel__row--image > .pxd-panel__cell-age { display: none; }
 /* List view keeps one-line rows: the cell parts stay out of it. */

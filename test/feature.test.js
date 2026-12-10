@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { createLifecycle } from "../src/lifecycle.js";
 import { installPlexusDiagram, PACKAGE_VERSION } from "../src/feature.js";
+import { isTextEntryTarget } from "../src/view/cards.js";
 import { mergePropsForWrite } from "../src/model/schema.js";
 import { PREPAINT_STYLE_ID } from "../src/discovery.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -328,7 +329,7 @@ async function withEnv(options, fn) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 async function runPaletteAction(t, name) {
-  await t.commands.palette.get("Plexus: Commands…").callback({});
+  await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
   const row = t.doc.querySelectorAll(".pxd-commands__row").find((node) => node.textContent === name);
   assert.ok(row, name);
   row.onclick();
@@ -518,24 +519,24 @@ test("commands register in palette and slash, the context menu gets Enhance, and
   const t = setup();
   try {
     await t.install();
-    const labels = ["Plexus: Enhance this diagram", "Plexus: New whiteboard here", "Plexus: Restore native diagram", "Plexus: Fullscreen this diagram", "Plexus: Export board as SVG", "Plexus: Export board as JSON Canvas", "Plexus: Refresh static picture", "Plexus: Copy board as text", "Plexus: Parse PDF"];
-    assert.deepEqual([...t.commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
+    const labels = ["Plexus Diagram: Enhance this diagram", "Plexus Diagram: New whiteboard here", "Plexus Diagram: Restore native diagram", "Plexus Diagram: Fullscreen this diagram", "Plexus Diagram: Export board as SVG", "Plexus Diagram: Export board as JSON Canvas", "Plexus Diagram: Refresh static picture", "Plexus Diagram: Copy board as text", "Plexus Diagram: Parse PDF"];
+    assert.deepEqual([...t.commands.palette.keys()], ["Plexus Diagram: Commands…", "Plexus Diagram: New whiteboard here", "Plexus Diagram: All diagrams"]);
     assert.deepEqual([...t.commands.slash.keys()], labels);
-    assert.deepEqual([...t.commands.context.keys()], ["Plexus: Enhance", "Show on board", "Add to board…", "Plexus: Mark image region", "Plexus: Parse PDF"]);
-    const context = t.commands.context.get("Plexus: Enhance");
+    assert.deepEqual([...t.commands.context.keys()], ["Plexus Diagram: Enhance", "Plexus Diagram: Show on board", "Plexus Diagram: Add to board…", "Plexus Diagram: Mark image region", "Plexus Diagram: Parse PDF"]);
+    const context = t.commands.context.get("Plexus Diagram: Enhance");
     assert.equal(context["display-conditional"]({ "block-string": "{{[[diagram]]}}" }), true);
     assert.equal(context["display-conditional"]({ "block-string": "plain" }), false);
-    assert.equal(t.commands.context.get("Show on board")["display-conditional"]({ "block-uid": "plain" }), false);
-    const add = t.commands.context.get("Add to board…");
+    assert.equal(t.commands.context.get("Plexus Diagram: Show on board")["display-conditional"]({ "block-uid": "plain" }), false);
+    const add = t.commands.context.get("Plexus Diagram: Add to board…");
     assert.equal(add["display-conditional"]({ "block-uid": "srcBLOCK1" }), true);
     assert.equal(add["display-conditional"]({}), false);
-    assert.equal(t.commands.palette.has("Add to board…"), false);
-    assert.equal(t.commands.slash.has("Add to board…"), false);
-    const parse = t.commands.context.get("Plexus: Parse PDF");
+    assert.equal(t.commands.palette.has("Plexus Diagram: Add to board…"), false);
+    assert.equal(t.commands.slash.has("Plexus Diagram: Add to board…"), false);
+    const parse = t.commands.context.get("Plexus Diagram: Parse PDF");
     assert.equal(parse["display-conditional"]({ "block-string": "{{[[pdf]]: https://x.org/a.pdf}}" }), true);
     assert.equal(parse["display-conditional"]({ "block-string": "plain" }), false);
-    // Roam removes the typed "/Plexus: Parse" only when the slash callback returns a string.
-    assert.equal(t.commands.slash.get("Plexus: Parse PDF").callback({ "block-uid": "plain" }), "");
+    // Roam removes the typed "/Plexus Diagram: Parse" only when the slash callback returns a string.
+    assert.equal(t.commands.slash.get("Plexus Diagram: Parse PDF").callback({ "block-uid": "plain" }), "");
     await t.lifecycle.dispose();
     assert.equal(t.commands.palette.size + t.commands.slash.size + t.commands.context.size, 0);
     assert.equal(t.commands.removed.length, 17);
@@ -555,8 +556,8 @@ test("a Roam Depot extensionAPI without blockContextMenu registers the block men
       removeCommand: async ({ label }) => { menu.delete(label); removed.push(label); },
     } } };
     await t.install();
-    assert.deepEqual([...menu.keys()], ["Plexus: Enhance", "Show on board", "Add to board…", "Plexus: Mark image region", "Plexus: Parse PDF"]);
-    assert.equal(menu.get("Plexus: Parse PDF")["display-conditional"]({ "block-string": "{{[[pdf]]: https://x.org/a.pdf}}" }), true);
+    assert.deepEqual([...menu.keys()], ["Plexus Diagram: Enhance", "Plexus Diagram: Show on board", "Plexus Diagram: Add to board…", "Plexus Diagram: Mark image region", "Plexus Diagram: Parse PDF"]);
+    assert.equal(menu.get("Plexus Diagram: Parse PDF")["display-conditional"]({ "block-string": "{{[[pdf]]: https://x.org/a.pdf}}" }), true);
     await t.lifecycle.dispose();
     assert.equal(menu.size, 0);
     assert.equal(removed.length, 5);
@@ -599,7 +600,7 @@ test("RG-7: Add to board acquires the picked board with the live host and places
   };
   try {
     await installPlexusDiagram({ extensionAPI, lifecycle, host, acquireSession, mountView: () => ({ dispose() {} }) });
-    const add = commands.context.get("Add to board…");
+    const add = commands.context.get("Plexus Diagram: Add to board…");
     add.callback({ "block-uid": "srcBLOCK1" });
     await new Promise((resolve) => setImmediate(resolve));
     dom.document.querySelector('[data-uid="boardAAA1"]').click();
@@ -630,7 +631,7 @@ test("Show on board is hidden for an ordinary block and opens the card's board f
   };
   try {
     await t.install();
-    const cmd = t.commands.context.get("Show on board");
+    const cmd = t.commands.context.get("Plexus Diagram: Show on board");
     t.host.showOnBoard = () => { throw new Error("query failed"); };
     assert.equal(cmd["display-conditional"]({ "block-uid": "cardAAAA1" }), false);
     t.host.showOnBoard = (uid) => hits[uid] || null;
@@ -701,7 +702,7 @@ test("Enhance finds the diagram ancestor of a focused child block", async () => 
     await t.install();
     t.env.focused = { "block-uid": "childCCC1" };
     t.env.parents = [["otherPar1", "just text"], ["plainBBB1", "{{[[diagram]]}}"]];
-    await t.commands.slash.get("Plexus: Enhance this diagram").callback({});
+    await t.commands.slash.get("Plexus Diagram: Enhance this diagram").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.sessions.enhance, 1);
     assert.equal(t.views[0].args.session.uid, "plainBBB1");
@@ -712,7 +713,7 @@ test("New whiteboard creates one block with props in the create call, then opens
   await withEnv({}, async (t) => {
     await t.install();
     t.env.focused = { "block-uid": "parentPP1" };
-    await t.commands.palette.get("Plexus: New whiteboard here").callback({});
+    await t.commands.palette.get("Plexus Diagram: New whiteboard here").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.writes.createBlock.length, 1);
     assert.deepEqual(t.writes.createBlock[0], {
@@ -733,7 +734,7 @@ test("New whiteboard with collapse-outline off creates the block without open", 
   await withEnv({ settings: { "collapse-outline": false } }, async (t) => {
     await t.install();
     t.env.focused = { "block-uid": "parentPP1" };
-    await t.commands.palette.get("Plexus: New whiteboard here").callback({});
+    await t.commands.palette.get("Plexus Diagram: New whiteboard here").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.writes.createBlock[0].open, undefined);
   });
@@ -742,7 +743,7 @@ test("New whiteboard with collapse-outline off creates the block without open", 
 test("New whiteboard without a focused block writes nothing", async () => {
   await withEnv({}, async (t) => {
     await t.install();
-    await t.commands.palette.get("Plexus: New whiteboard here").callback({});
+    await t.commands.palette.get("Plexus Diagram: New whiteboard here").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.writes.createBlock.length, 0);
   });
@@ -968,14 +969,14 @@ test("Export as SVG and Copy as text commands call the current view and skip whe
     t.views[0].copyOutline = () => { calls.push(["text"]); };
     t.strings.set("boardAAA1", "{{[[diagram]]}}");
     t.env.focused = { "block-uid": "boardAAA1" };
-    await t.commands.slash.get("Plexus: Export board as SVG").callback({});
-    await t.commands.slash.get("Plexus: Copy board as text").callback({});
+    await t.commands.slash.get("Plexus Diagram: Export board as SVG").callback({});
+    await t.commands.slash.get("Plexus Diagram: Copy board as text").callback({});
     await runPaletteAction(t, "Export board as SVG");
     await runPaletteAction(t, "Copy board as text");
     assert.deepEqual(calls, [["svg", { download: true }], ["text"], ["svg", { download: true }], ["text"]]);
     const { createSettingsPanel } = await import("../src/settings.js");
     createSettingsPanel().settings.find((row) => row.id === "enabled").action.onChange(false);
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
     assert.equal(calls.length, 4);
   });
@@ -998,29 +999,29 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
     await t.install();
     t.strings.set("plainBBB1", "{{[[diagram]]:Plain}}");
     t.env.focused = { "block-uid": "plainBBB1" };
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__row").map((node) => node.textContent), [
       "Enhance this diagram",
-      "New whiteboard here",
       "Restore native diagram",
+      "New whiteboard here",
+      "New drawing here",
+      "Add page…",
+      "Resurface here",
       "Fullscreen this diagram",
-      "Export board as SVG",
-      "Export board as JSON Canvas",
-      "Refresh static picture",
-      "Copy board as text",
       "All diagrams",
       "Open the library",
-      "Add page…",
-      "New drawing here",
-      "Resurface here",
-      "Move PDFs to their own pages",
+      "Find related to the selected card",
+      "Toggle ref arrows",
+      "Export board as SVG",
+      "Export board as JSON Canvas",
+      "Copy board as text",
+      "Refresh static picture",
+      "Convert all Roam diagrams to Plexus boards",
       "Fold tables under captions",
       "Fold queries on this page",
       "Fold sections in the outline",
       "Unfold sections",
-      "Find related to the selected card",
-      "Toggle ref arrows",
-      "Convert all Roam diagrams to Plexus boards",
+      "Move PDFs to their own pages",
       "Copy speed report",
     ]);
     t.env.focused = null;
@@ -1038,7 +1039,7 @@ test("Fix R4: the command sheet is a modal floating surface and hears Escape in 
   try {
     await t.install();
     t.doc.defaultView = t.env.win;
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     const sheet = t.doc.querySelector(".pxd-commands");
     assert.equal(sheet.attrs.get("aria-modal"), "true", "boards and the Atlas behind it leave its keys");
     assert.equal(sheet.hasAttribute("data-pxd-float"), true, "a Plexus floating surface");
@@ -1059,20 +1060,114 @@ test("PF-1: Escape and the backdrop close the sheet, and unload drops it", async
   const t = setup();
   try {
     await t.install();
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     const keys = t.doc.listeners.get("keydown");
     assert.equal(keys.size, 1);
     [...keys][0]({ key: "Escape", preventDefault() {} });
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
     assert.equal(keys.size, 0);
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     assert.equal(t.doc.querySelectorAll(".pxd-commands").length, 1);
     t.doc.querySelector(".pxd-commands-back").onclick();
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     await t.lifecycle.dispose();
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
     assert.equal(t.doc.listeners.get("keydown")?.size || 0, 0);
+  } finally {
+    t.restore();
+  }
+});
+
+// ---- R7 C1: the Plexus Diagram command sheet ------------------------------------------------
+
+function openSheet(t, stored = null) {
+  t.doc.defaultView = t.env.win;
+  const store = new Map(stored ? [["plexus-diagram:recent-commands", JSON.stringify(stored)]] : []);
+  t.env.win.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); } };
+  return { store, open: () => t.commands.palette.get("Plexus Diagram: Commands…").callback({}) };
+}
+const keyOn = (t, key, target) => {
+  const seen = { stopped: false, prevented: false };
+  [...t.listeners.get("keydown")][0]({ key, target, preventDefault() { seen.prevented = true; }, stopPropagation() { seen.stopped = true; } });
+  return seen;
+};
+const rowTexts = (t) => t.doc.querySelectorAll(".pxd-commands__row").map((n) => n.textContent);
+
+test("R7 C1: the sheet is titled Plexus Diagram, has its own search field and groups its commands", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    await openSheet(t).open();
+    assert.equal(t.doc.querySelector(".pxd-commands__title").textContent, "Plexus Diagram");
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    assert.equal(field.attrs.get("placeholder"), "Search Plexus Diagram commands…");
+    assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__group").map((n) => n.textContent), ["Board", "View", "Export", "Convert and repair", "PDF", "Settings and help"]);
+    assert.equal(isTextEntryTarget(field), true, "the board and Roam leave its keys alone");
+  } finally {
+    t.restore();
+  }
+});
+
+test("R7 C1: typing filters across the groups, the first match is active and Enter runs it", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    const s = openSheet(t);
+    await s.open();
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    field.value = "json";
+    field.fire("input");
+    assert.deepEqual(rowTexts(t), ["Export board as JSON Canvas"]);
+    assert.equal(t.doc.querySelector(".pxd-commands__row").cls.has("is-active"), true);
+    field.value = "zzz";
+    field.fire("input");
+    assert.equal(t.doc.querySelector(".pxd-commands__empty").textContent, "No matching commands");
+    field.value = "toggle ref";
+    field.fire("input");
+    assert.deepEqual(rowTexts(t), ["Toggle ref arrows"]);
+    const seen = keyOn(t, "Enter", field);
+    assert.equal(seen.stopped, true, "Roam does not hear the key");
+    assert.equal(t.doc.querySelector(".pxd-commands"), null, "Enter ran it and closed the sheet");
+    assert.deepEqual(JSON.parse(s.store.get("plexus-diagram:recent-commands")), ["Toggle ref arrows"]);
+  } finally {
+    t.restore();
+  }
+});
+
+test("R7 C1: arrows move the active row and wrap; every key typed in the field is the sheet's", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    await openSheet(t).open();
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    const active = () => rowTexts(t).filter((_, i) => t.doc.querySelectorAll(".pxd-commands__row")[i].cls.has("is-active"));
+    assert.deepEqual(active(), [], "nothing is active until an arrow key");
+    keyOn(t, "ArrowDown", field);
+    assert.deepEqual(active(), ["Enhance this diagram"]);
+    keyOn(t, "ArrowDown", field);
+    assert.deepEqual(active(), ["Restore native diagram"]);
+    keyOn(t, "ArrowUp", field);
+    keyOn(t, "ArrowUp", field);
+    assert.deepEqual(active(), ["Copy speed report"], "up from the first row wraps to the last");
+    assert.equal(keyOn(t, "a", field).stopped, true);
+    assert.equal(keyOn(t, "a", t.doc.body).stopped, false, "a key outside the sheet is not stopped");
+  } finally {
+    t.restore();
+  }
+});
+
+test("R7 C1: commands run last come first, and stored names from before 3.57 still read", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    await openSheet(t, ["Plexus: Copy speed report", "Export board as SVG", "Gone command"]).open();
+    assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__row--recent").map((n) => n.textContent), ["Copy speed report", "Export board as SVG"]);
+    assert.equal(t.doc.querySelectorAll(".pxd-commands__group")[0].textContent, "Recent");
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    field.value = "speed";
+    field.fire("input");
+    assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__group").map((n) => n.textContent), ["Settings and help"], "a search leaves the Recent group out");
   } finally {
     t.restore();
   }
@@ -2647,7 +2742,7 @@ test("AE-1 auto on: a native diagram with shapes stays native with one convert b
     assert.equal(buttons(t).length, 1, "one button per native, however often it is scanned");
     const [button] = buttons(t);
     assert.equal(button.textContent, "Open as Plexus board");
-    assert.ok(button.title.includes("Plexus: Restore native diagram"));
+    assert.ok(button.title.includes("Plexus Diagram: Restore native diagram"));
     assert.ok(button.classList.contains("pxd-convert--chip"));
     button.fire("click");
     await settle();
@@ -3010,7 +3105,7 @@ test("Fix BC should-fix 2 and 4: Show on board opens one board straight away; th
   const chooser = () => t.doc.querySelector(".pxd-boardpick");
   try {
     await t.install();
-    const cmd = t.commands.context.get("Show on board");
+    const cmd = t.commands.context.get("Plexus Diagram: Show on board");
     cmd.callback({ "block-uid": "twiceONE" });
     assert.equal(chooser(), null, "two cards on one board are one choice: no chooser");
     assert.deepEqual(t.writes.openBlock, ["board0001"], "opened straight away");
@@ -3040,8 +3135,8 @@ test("R6 D6.2: Copy speed report (commands sheet) copies the slow-moment report 
     await settle();
     assert.equal(copied.length, 1);
     assert.match(copied[0], /^Plexus speed report /);
-    assert.equal(t.commands.palette.has("Plexus: Copy speed report"), false);
-    assert.equal(t.commands.slash.has("Plexus: Copy speed report"), false);
+    assert.equal(t.commands.palette.has("Plexus Diagram: Copy speed report"), false);
+    assert.equal(t.commands.slash.has("Plexus Diagram: Copy speed report"), false);
   });
 });
 
@@ -3584,5 +3679,337 @@ test("R6 F1b D2: a reload with the surface open opens it again; a gone board and
     t.tick();
     await settle();
     assert.equal(surfaceBox(t), null, "another page: nothing");
+  });
+});
+
+// ---- R7 F1: Roam links to a board open on the surface -------------------------------------------------------------
+// A plain click on a block alias or a Roam URL to an enhanced board (window capture) opens it on the surface; the
+// board-ness comes from the Atlas index in memory only. Pure parts: r7-f1-links.test.js.
+const LINK_URL = (uid) => `https://roamresearch.com/#/app/Svy/page/${uid}`;
+// A Roam link node: an alias `a.rm-alias--block[data-link-uid]`, or with `href` an `a[href]`.
+function fakeLink({ uid = null, href = null, inside = null } = {}) {
+  const el = {
+    tagName: "A",
+    closest(sel) {
+      if (sel.startsWith(".pxd-root")) return inside;
+      if (sel === "a.rm-alias--block[data-link-uid]") return href ? null : el;
+      if (sel === "a[href]") return href ? el : null;
+      return null;
+    },
+    getAttribute: (n) => (n === "data-link-uid" ? (href ? null : uid) : n === "href" ? href : null),
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 40, height: 16 }),
+  };
+  return el;
+}
+const linkClick = (target, extra = {}) => ({
+  type: "click", target, button: 0, clientX: 5, clientY: 5, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false,
+  prevented: 0, stopped: 0, ...extra,
+  preventDefault() { this.prevented += 1; },
+  stopImmediatePropagation() { this.stopped += 1; },
+});
+const fireWin = (t, type, ev) => { for (const fn of [...(t.listeners.get(type) || [])]) fn(ev); return ev; };
+// The Atlas index as memory holds it: uid -> entry ({ kind, restored }).
+const knowBoards = (map) => { shell().index = () => (map ? { get: (uid) => map[uid] ?? null } : null); };
+const BOARDS = { boardAAA1: { kind: "plexus" }, boardBBB1: { kind: "plexus" }, childBBB1: { kind: "plexus" } };
+const pageTitled = (t, uid, title) => {
+  const pull = t.host.api.data.pull;
+  t.host.api.data.pull = (p, ref) => (p === "[:node/title :block/string]" && ref?.[1] === uid ? { ":node/title": title } : pull(p, ref));
+};
+const linkTaken = (ev) => ev.prevented === 1 && ev.stopped === 1;
+
+test("R7 F1: a plain click on a block alias to a board opens it on the surface: no route, one same-URL entry, the click stopped", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(linkTaken(ev), "Roam's click never runs");
+    assert.ok(surfaceBox(t), "on the surface");
+    assert.equal(t.views.length, 1);
+    assert.equal(t.views[0].args.session.uid, "boardBBB1");
+    assert.equal(globalThis.location.hash, SURF.hash, "the hash is unchanged");
+    assert.deepEqual(t.writes.openBlock, [], "Roam is not asked to route");
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(h.state.pxdSurface.uids, ["boardBBB1"]);
+    assert.deepEqual(t.writes.createBlock, []);
+    assert.deepEqual(t.writes.setOpen, []);
+  });
+});
+
+test("R7 F1: a Roam URL to a board in this graph opens it the same way; another graph's URL is left alone", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const other = fireWin(t, "click", linkClick(fakeLink({ href: "https://roamresearch.com/#/app/Other/page/boardBBB1" })));
+    assert.equal(other.prevented, 0);
+    assert.ok(!surfaceBox(t), "no surface");
+    const ev = fireWin(t, "click", linkClick(fakeLink({ href: LINK_URL("boardBBB1") })));
+    await settle(); await settle();
+    assert.ok(linkTaken(ev));
+    assert.ok(surfaceBox(t));
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1: Shift, Cmd, Ctrl, Alt, the middle button, a drag, an edit and a link inside a board keep Roam's handling", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const link = fakeLink({ uid: "boardBBB1" });
+    for (const extra of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { button: 1 }]) {
+      const ev = fireWin(t, "click", linkClick(link, extra));
+      assert.equal(ev.prevented + ev.stopped, 0, JSON.stringify(extra));
+    }
+    // A press that moved before the click: a drag or a text selection.
+    fireWin(t, "pointerdown", { button: 0, clientX: 0, clientY: 0 });
+    const drag = fireWin(t, "click", linkClick(link, { clientX: 20, clientY: 0 }));
+    assert.equal(drag.prevented, 0, "a drag");
+    t.doc.activeElement = { tagName: "TEXTAREA" };
+    const editing = fireWin(t, "click", linkClick(link));
+    assert.equal(editing.prevented, 0, "a block being edited");
+    t.doc.activeElement = null;
+    const inBoard = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1", inside: {} })));
+    assert.equal(inBoard.prevented, 0, "the board view's own handler");
+    const plain = fireWin(t, "click", linkClick({ closest: () => null }));
+    assert.equal(plain.prevented, 0, "not a link");
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1: a Roam diagram, a restored board and a deleted board in the index go to Roam", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    const click = () => fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    knowBoards({ boardBBB1: { kind: "roam" } });
+    assert.equal(click().prevented, 0, "a Roam diagram");
+    knowBoards({ boardBBB1: { kind: "plexus", restored: true } });
+    assert.equal(click().prevented, 0, "restored to a Roam diagram");
+    knowBoards(BOARDS);
+    t.strings.delete("boardBBB1");
+    assert.equal(click().prevented, 0, "deleted since the index read it");
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+  });
+});
+
+// R7 F2: the index is cold, or does not list the uid: one pull of the clicked block decides. Counts the decision pulls
+// (BOARD_PULL) and every query.
+const boardPulls = (t) => {
+  const seen = { pulls: 0, q: 0 };
+  const pull = t.host.api.data.pull;
+  t.host.api.data.pull = (p, ref) => {
+    if (p !== "[:block/string :block/props]") return pull(p, ref);
+    seen.pulls += 1;
+    const uid = ref?.[1];
+    const string = t.strings.get(uid);
+    return string == null ? null : { ":block/string": string, ":block/props": t.props.get(uid) ?? null };
+  };
+  const q = t.host.q;
+  t.host.q = (...args) => { seen.q += 1; return q(...args); };
+  return seen;
+};
+
+test("R7 F2: a cold index: a link to an enhanced board opens on the surface with one pull and no query", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(null);
+    const seen = boardPulls(t);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    assert.ok(linkTaken(ev), "the first click opens in place");
+    assert.equal(seen.pulls, 1, "exactly one pull decides");
+    assert.equal(seen.q, 0, "no query on the click");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "on the surface");
+    assert.equal(t.views[0].args.session.uid, "boardBBB1");
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+    // An index that is built but does not list the uid yet (a board made since): the same one pull.
+    knowBoards({});
+    const again = fireWin(t, "click", linkClick(fakeLink({ uid: "childBBB1" })));
+    assert.ok(linkTaken(again));
+    assert.equal(seen.pulls, 2);
+    assert.equal(seen.q, 0);
+  });
+});
+
+test("R7 F2: a cold index: a Roam diagram, a plain block, a restored board and a missing uid go to Roam after one pull each", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(null);
+    const seen = boardPulls(t);
+    t.strings.set("nativeDG1", "{{[[diagram]]:Native}}");
+    t.strings.set("plainBLK1", "a plain block");
+    t.strings.set("restoredB1", "{{[[diagram]]:Restored}}");
+    t.props.set("restoredB1", { ":plexus": { ":native": true } });
+    let n = 0;
+    for (const uid of ["nativeDG1", "plainBLK1", "restoredB1", "missingU01"]) {
+      const ev = fireWin(t, "click", linkClick(fakeLink({ uid })));
+      n += 1;
+      assert.equal(ev.prevented + ev.stopped, 0, uid);
+      assert.equal(seen.pulls, n, `${uid}: one pull`);
+    }
+    assert.equal(seen.q, 0);
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+  });
+});
+
+test("R7 F2: a warm index decides from memory: no decision pull", async () => {
+  await withEnv(SURF, async (t) => {
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const seen = boardPulls(t);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    assert.ok(linkTaken(ev));
+    knowBoards({ boardBBB1: { kind: "roam" } });
+    fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    assert.equal(seen.pulls, 0, "the index answered both");
+    assert.equal(seen.q, 0);
+  });
+});
+
+test("R7 F1: link, board, Back, Forward: Back names the page and closes the surface without a route; Forward reopens", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    pageTitled(t, "pageHOME1", "Home page");
+    // The board view reads its Back label when it builds its header: inside the open, not after it.
+    const atMount = [];
+    t.views.push = function push(view) { atMount.push(view.args.backInfo?.()?.label ?? null); return Array.prototype.push.call(this, view); };
+    fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle(); await settle();
+    poolAll(t);
+    assert.deepEqual(atMount, ["Back to Home page"], "named when the header is built");
+    assert.equal(t.views[0].args.backInfo().label, "Back to Home page");
+    t.views[0].args.onHistoryBack();
+    await settle(); await settle();
+    assert.ok(!surfaceBox(t), "closed");
+    assert.equal(h.index, 0);
+    assert.equal(globalThis.location.hash, SURF.hash);
+    assert.equal(t.views[0].disposed, 0, "kept");
+    h.forward();
+    await settle(); await settle();
+    assert.ok(surfaceBox(t), "Forward reopens");
+    assert.equal(t.views.length, 1, "the kept view");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1: a link to the board inline on this page flips it in place (one mount); Back puts it back inline", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    knowBoards(BOARDS);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardAAA1" })));
+    await settle(); await settle();
+    assert.ok(linkTaken(ev));
+    assert.equal(t.views.length, 1, "no second mount");
+    assert.equal(lastFull(t.views[0]), true);
+    assert.equal(h.entries.length, 2);
+    h.back();
+    await settle(); await settle();
+    assert.equal(lastFull(t.views[0]), false);
+    assert.equal(t.views[0].disposed, 0);
+  });
+});
+
+test("R7 F1: a link to the board already on the surface, or full screen on its route, pulses its name: no entry, no mount", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle(); await settle();
+    const crumb = t.doc.createElement("span");
+    crumb.cls.add("pxd-crumb--current");
+    t.views[0].args.mountEl.append(crumb);
+    const again = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle();
+    assert.ok(linkTaken(again));
+    assert.ok(crumb.cls.has("pxd-link-pulse") || crumb.cls.has("pxd-link-pulse--still"), "the name pulses");
+    assert.equal(h.entries.length, 2, "no second entry");
+    assert.equal(t.views.length, 1);
+  });
+  await withEnv({ ...SURF, hash: "#/app/Svy/page/boardAAA1", settings: { "fullscreen-on-zoom": true } }, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    knowBoards(BOARDS);
+    assert.equal(t.views[0].args.fullscreen, true);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardAAA1" })));
+    await settle(); await settle();
+    assert.ok(linkTaken(ev));
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+    assert.equal(t.views.length, 1);
+  });
+});
+
+test("R7 F1: a link in a card to a board opens it on the surface through onBoardLink; anything else is Roam's", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    knowBoards(BOARDS);
+    const onBoardLink = t.views[0].args.onBoardLink;
+    assert.equal(typeof onBoardLink, "function");
+    assert.equal(onBoardLink("pageNOPE1", null), false);
+    assert.equal(onBoardLink("boardBBB1", fakeLink({ uid: "boardBBB1" })), true);
+    await settle(); await settle();
+    assert.ok(surfaceBox(t));
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1 off: the linkOnSurface flag, the setting and openOnSurface each leave every link to Roam", async () => {
+  for (const settings of [
+    { "speed-flags": '{"linkOnSurface":false}' },
+    { "board-links-in-place": false },
+    { "speed-flags": '{"openOnSurface":false}' },
+  ]) {
+    await withEnv({ ...SURF, settings: { ...SURF.settings, ...settings } }, async (t) => {
+      const h = n4History(t);
+      await surfInstall(t);
+      knowBoards(BOARDS);
+      const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+      await settle();
+      assert.equal(ev.prevented + ev.stopped, 0, JSON.stringify(settings));
+      assert.ok(!surfaceBox(t), "no surface");
+      assert.equal(h.entries.length, 1);
+    });
+  }
+});
+
+test("R7 F1: resting on a board link warms it after 150 ms; leaving the link cancels the timer", async () => {
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const timers = new Map();
+    let next = 1;
+    t.env.win.setTimeout = (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id; };
+    t.env.win.clearTimeout = (id) => timers.delete(id);
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "boardBBB1" }) });
+    assert.deepEqual([...timers.values()].map((x) => x.ms), [150]);
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "boardBBB1" }) });
+    assert.equal(timers.size, 1, "the same link keeps its timer");
+    fireWin(t, "mouseover", { target: { closest: () => null } });
+    assert.equal(timers.size, 0, "left: cancelled");
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "pageNOPE1" }) });
+    assert.equal(timers.size, 0, "not a board: nothing to warm");
   });
 });

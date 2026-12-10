@@ -49,7 +49,18 @@ test("HEP-1: journal rows are the top-level blocks, first line only, in block or
   assert.equal(dailyTitle(stepDay(DAY, -1)), "October 5th, 2026");
 });
 
-test("HEP-1: the Journal tab lists that day's blocks and a click writes nothing", async () => {
+// R7 L2: the Journal tab is the calendar. It opens on today, selected, and lists today's blocks as Search rows: a click
+// adds the block beside the selection (it used to add nothing), a drag carries the block ref.
+const until = async (cond, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 2));
+  }
+};
+const cellFor = (root, key) => root.querySelectorAll(".pxd-lcal__day").find((c) => c.dataset.key === key);
+
+test("HEP-1 / R7 L2: the Journal tab opens on today and lists that day's blocks; a click adds the block", async () => {
   const seen = [];
   const f = panelFor({
     loadJournal: (date) => {
@@ -64,21 +75,20 @@ test("HEP-1: the Journal tab lists that day's blocks and a click writes nothing"
     },
   });
   f.panel.open("journal");
-  await Promise.resolve();
+  await until(() => f.root.querySelectorAll(".pxd-journal__row").length === 2);
   const rows = f.root.querySelectorAll(".pxd-journal__row");
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0].textContent, "Morning note");
   assert.equal(rows[0].getAttribute("data-string"), "((blk1))");
-  assert.equal(f.root.querySelector(".pxd-journal__date").textContent, "October 6th, 2026");
+  assert.match(rows[0].textContent, /Morning note/);
+  assert.equal(f.root.querySelector(".pxd-lcal__day-title").textContent, "October 6th, 2026");
+  assert.equal(f.root.querySelector(".pxd-lcal__title-text").textContent, "October 2026");
   assert.equal(seen.length, 1);
   rows[0].click();
-  rows[1].click();
-  assert.deepEqual(f.added, []);
+  assert.deepEqual(f.added, ["((blk1))"]);
   f.panel.dispose();
   f.restore();
 });
 
-test("HEP-1: stepping the date follows the day and does not write", async () => {
+test("HEP-1 / R7 L2: picking another day follows the day and does not write", async () => {
   const seen = [];
   const f = panelFor({
     loadJournal: (date) => {
@@ -87,23 +97,18 @@ test("HEP-1: stepping the date follows the day and does not write", async () => 
     },
   });
   f.panel.open("journal");
-  await Promise.resolve();
-  f.root.querySelector(".pxd-journal__next").click();
-  await Promise.resolve();
-  f.root.querySelector(".pxd-journal__next").click();
-  await Promise.resolve();
-  f.root.querySelector(".pxd-journal__prev").click();
-  await Promise.resolve();
+  await until(() => seen.length === 1);
+  cellFor(f.root, "2026-10-07").click();
+  cellFor(f.root, "2026-10-08").click();
+  cellFor(f.root, "2026-10-07").click();
   assert.deepEqual(seen, [
     "October 6th, 2026",
     "October 7th, 2026",
     "October 8th, 2026",
     "October 7th, 2026",
   ]);
-  f.root.querySelector(".pxd-journal__today").click();
-  await Promise.resolve();
+  f.root.querySelector(".pxd-lcal__today").click();
   assert.equal(seen[seen.length - 1], "October 6th, 2026");
-  f.root.querySelector(".pxd-journal__row").click();
   assert.deepEqual(f.added, []);
   f.panel.dispose();
   f.restore();
@@ -114,7 +119,7 @@ test("HEP-1: a journal row drag is the block ref", async () => {
     loadJournal: () => ({ rows: [{ uid: "blk9", string: "((blk9))", text: "Drag me" }] }),
   });
   f.panel.open("journal");
-  await Promise.resolve();
+  await until(() => f.root.querySelector(".pxd-journal__row"));
   const data = {};
   const row = f.root.querySelector(".pxd-journal__row");
   row.dispatchEvent({
@@ -126,20 +131,23 @@ test("HEP-1: a journal row drag is the block ref", async () => {
   });
   assert.equal(data[CARD_MIME], "((blk9))");
   assert.equal(data["text/plain"], "((blk9))");
-  row.click();
   assert.deepEqual(f.added, []);
   f.panel.dispose();
   f.restore();
 });
 
-test("HEP-1: an empty day shows the empty line and writes nothing", async () => {
-  const f = panelFor({ loadJournal: () => ({ title: dailyTitle(DAY), rows: [] }) });
+test("HEP-1 / R7 L2: an empty day says so, offers to add the day, and writes nothing until asked", async () => {
+  const days = [];
+  const f = panelFor({ loadJournal: () => ({ title: dailyTitle(DAY), rows: [] }), addDays: (d) => days.push(...d) });
   f.panel.open("journal");
-  await Promise.resolve();
-  const empty = f.root.querySelector(".pxd-journal__empty");
-  assert.equal(empty.textContent, "Nothing on this day.");
+  await until(() => f.root.querySelector(".pxd-lcal__nothing"));
+  assert.match(f.root.querySelector(".pxd-lcal__nothing").textContent, /Nothing on this day/);
   assert.equal(f.root.querySelectorAll(".pxd-journal__row").length, 0);
   assert.deepEqual(f.added, []);
+  assert.deepEqual(days, []);
+  f.root.querySelector(".pxd-lcal__add-day").click();
+  assert.equal(days.length, 1);
+  assert.equal(dailyTitle(days[0]), "October 6th, 2026");
   f.panel.dispose();
   f.restore();
 });
@@ -214,16 +222,18 @@ test("HEP-1: opening Journal on a board pulls that day and a click writes nothin
   stub.flushFrames();
   const writes = host.stats.writes;
   view.root.querySelector('[data-tab="journal"]').click();
-  await Promise.resolve();
-  await Promise.resolve();
+  // The month read runs in idle slices: the stub keeps them until flushed.
+  const pumped = (cond) => () => { stub.flushIdle(); stub.flushFrames(); return cond(); };
+  await until(pumped(() => view.root.querySelectorAll(".pxd-journal__row").length === 1));
   const rows = view.root.querySelectorAll(".pxd-journal__row");
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].textContent, "On the daily page");
-  rows[0].click();
-  view.root.querySelector(".pxd-journal__next").click();
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(view.root.querySelector(".pxd-journal__empty").textContent, "Nothing on this day.");
+  assert.match(rows[0].textContent, /On the daily page/);
+  // R7 L2: a click on a row adds a card now; looking at another day, and the month read behind it, write nothing.
+  const t = new Date();
+  const tomorrow = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1);
+  const key = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+  if (tomorrow.getMonth() !== t.getMonth()) view.root.querySelectorAll(".pxd-lcal__step")[1].click();
+  cellFor(view.root, key).click();
+  await until(pumped(() => view.root.querySelector(".pxd-lcal__nothing")?.textContent?.includes("Nothing on this day")));
   assert.equal(host.stats.writes, writes);
   assert.deepEqual(fake.writesLog(), []);
   assert.equal(fake.block("today1").string, "On the daily page");

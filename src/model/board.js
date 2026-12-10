@@ -175,7 +175,7 @@ function pagePdf(node, title, pdfOfPage) {
   } catch { return null; }
 }
 
-export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, knownHighlight, autoBoard, pdfOfPage } = {}) {
+export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, knownHighlight, autoBoard, pdfOfPage, peekText } = {}) {
   if (!pulled || typeof pulled !== "object") return null;
   const uid = pulled[":block/uid"];
   const string = pulled[":block/string"] ?? "";
@@ -373,7 +373,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
       // S1-b: a mind map card is its outline drawn as a tree. The stored x/y is the root node's top-left; the item's
       // rect is the frame around the whole tree, so it moves as the tree grows around a root that stays put.
       if (type === "card" && layout.mind && (kind === "note" || kind === "block") && !tableKid) {
-        const mindLayoutOf = mindLayout({ uid: cuid, string: cstring, children: cardKids, open: true }, layout.mind);
+        // X2-1: ref text from the pull or what the host already holds (peekText never reads Roam); misses stay on the item.
+        const mindLayoutOf = mindLayout({ uid: cuid, string: cstring, children: cardKids, open: true, refs: child[":block/refs"] }, layout.mind, { refText: peekText });
         item.mind = layout.mind;
         item.mindLayout = mindLayoutOf;
         item.mindDx = mindLayoutOf.bounds.x - MIND_PAD;
@@ -384,6 +385,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         item.h = mindLayoutOf.bounds.h + MIND_PAD * 2;
         item.fixedH = true;
         item.mindKey = mindLayoutOf.sig;
+        if (mindLayoutOf.missing) item.mindMissing = mindLayoutOf.missing;
       }
       items.set(cuid, item);
       preorder.push(cuid);

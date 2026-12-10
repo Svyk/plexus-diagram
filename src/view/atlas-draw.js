@@ -998,12 +998,20 @@ export function drawAtlas(ctx, s) {
     if (liftId && n.id === liftId) { lifted = { n, rect }; continue; }
     if (n.type === "container") drawContainer(ctx, n, s, rect, out);
     else {
+      // R7 A1-a: a deleted board's tile fades out before the level relays out.
+      const alpha = s.fade ? s.fade(n) : null;
+      if (alpha != null) {
+        if (alpha <= 0) continue;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+      }
       out.visible.push(n);
       if (n.type === "stack") drawStack(ctx, n, s, rect, out);
       else if (n.type === "chip") drawChip(ctx, n, s, rect, out);
       else drawTile(ctx, n, s, rect, out);
       // R6 N1-b: the pressed tile, stack or chip shows it in the next frame (a chip inside a tile draws its own).
       if (s.press?.id === n.id && !s.press.chip) drawPressed(ctx, s, screenRect(rect, cam));
+      if (alpha != null) ctx.restore();
     }
   }
   if (s.farNames) drawFarNames(ctx, s, out);

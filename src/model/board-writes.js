@@ -51,7 +51,7 @@ export function autoPlace(n, area, { w = 280, h = 160, gap = 40, cols = 4 } = {}
   return out;
 }
 
-const NOT_BOARD = "Not a Plexus board. Open it in Roam and run Plexus: Enhance this diagram first.";
+const NOT_BOARD = "Not a Plexus board. Open it in Roam and run Plexus Diagram: Enhance this diagram first.";
 
 export function loadPlexusBoard(raw, pullBoard) {
   const uid = boardUidOf(raw);

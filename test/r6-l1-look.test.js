@@ -328,10 +328,10 @@ test("L1-4 far out in a level a sub-page's stack is named like a tile", () => {
   } finally { t.restore(); }
 });
 
-// Item 6: the `+ N more` list. The filter field uses the other small Plexus fields' padding, and the heading's text starts
-// where the rows' content starts.
-test("L1-6 the `+ N more` heading lines up with its rows, and the filter's padding matches the other Plexus fields", () => {
-  const nav = readFileSync(new URL("../src/css/r6-nav.css", import.meta.url), "utf8");
+// Item 6, R7 A1-b: `+ N more` unfolds the tile. The filter field uses the other small Plexus fields' padding, and the
+// header's text starts where the chips' content starts (body inset plus chip padding, past the tile's rail).
+test("L1-6 the unfolded tile's header lines up with its chips, and the filter's padding matches the other Plexus fields", () => {
+  const tiles = readFileSync(new URL("../src/css/r7-tiles.css", import.meta.url), "utf8");
   const atlas = readFileSync(new URL("../src/css/atlas.css", import.meta.url), "utf8");
   const rule = (css, sel) => {
     const at = css.indexOf(`${sel} {`);
@@ -340,12 +340,14 @@ test("L1-6 the `+ N more` heading lines up with its rows, and the filter's paddi
   };
   const padText = (body) => body.match(/\n\s*padding:\s*([^;]+);/)[1].trim();
   const pad = (body) => padText(body).split(/\s+/);
-  const left = (p) => (p.length === 4 ? p[3] : p.length >= 2 ? p[1] : p[0]);
-  const head = pad(rule(nav, ".pxd-atlas.pxd-tokens .pxd-atlas__nest-head"));
-  const row = padText(rule(nav, ".pxd-atlas.pxd-tokens button.pxd-atlas__nest-row"));
-  assert.match(row, /^0 8px 0 calc\(8px \+/, "rows start at 8px plus depth");
-  assert.equal(left(head), "8px", "the heading's text starts with the rows");
-  const filter = pad(rule(nav, ".pxd-atlas.pxd-tokens input.pxd-atlas__nest-filter"));
+  const left = (p) => parseFloat(p.length === 4 ? p[3] : p.length >= 2 ? p[1] : p[0]);
+  const head = left(pad(rule(tiles, ".pxd-atlas.pxd-tokens .pxd-atlas__unfold-head")));
+  const body = left(pad(rule(tiles, ".pxd-atlas.pxd-tokens .pxd-atlas__unfold-body")));
+  const chip = left(pad(rule(tiles, ".pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip")));
+  assert.ok(Math.abs(head - (body + chip + 1)) <= 1, `header text ${head}px, chip text ${body + chip + 1}px`);
+  const filter = pad(rule(tiles, ".pxd-atlas.pxd-tokens input.pxd-atlas__unfold-filter"));
   const popInput = pad(rule(atlas, ".pxd-atlas.pxd-tokens input.pxd-atlas__pop-input"));
   assert.deepEqual(filter, popInput, "the filter pads like the map's other small fields");
+  const nav = readFileSync(new URL("../src/css/r6-nav.css", import.meta.url), "utf8");
+  assert.equal(nav.includes("pxd-atlas__nest"), false, "the old list's rules are gone");
 });

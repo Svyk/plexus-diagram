@@ -1,3 +1,4 @@
+import { countCards, itemKind } from "./model/board-counts.js";
 import pkg from "../package.json" with { type: "json" };
 import { createHost } from "./host/roam.js";
 import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./body-state.js";
@@ -33,6 +34,8 @@ import { hashFromUrl, pageUidFromHash, pxdTarget } from "./model/deeplink.js";
 import { openAddToBoard } from "./view/board-picker.js";
 import { openBlockParse, closeBlockParse } from "./view/block-parse.js";
 import { BLOCK_PARSE_LABEL, pdfSourceOf } from "./model/block-parse.js";
+import { commandLabel } from "./model/command-names.js";
+import { createCommandSheet } from "./view/command-sheet.js";
 import { createRelChips } from "./relchips.js";
 import { createBoardChips } from "./boardchips.js";
 import { createCardChips } from "./cardchips.js";
@@ -73,7 +76,7 @@ import { createPdfTables } from "./host/pdf-tables.js";
 import { PDF_TABLES_CAPABILITIES } from "./model/pdf-capabilities.js";
 import { createAiTools, installAiMeta, installAiTools } from "./model/ai-tools.js";
 import { boardBounds, createPublicApi, emitPublicEvent, fitThumbSize, installPublicApi, thumbStroke, uninstallPublicApi } from "./model/public-api.js";
-import { motionProfile, resolveMotion } from "./view/motion.js";
+import { motionAllowed, motionProfile, resolveMotion } from "./view/motion.js";
 import { createShowStash, pickCameraMount, resolveRegionTarget } from "./view/region-open.js";
 import { tooltipDelay } from "./view/tooltip.js";
 import { mountOutlineRegion, OUTLINE_TOAST, outlineToast } from "./view/region-outline.js";
@@ -101,8 +104,10 @@ import {
 } from "./discovery.js";
 import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
+import { staleBoardKeys } from "./model/board-delete.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
+import { BOARD_PULL, boardFromMemory, boardFromPull, LINK_DRAG_PX, LINK_HOVER_MS, LINK_PULSE_CLASS, LINK_PULSE_MS, linkOf, linkPlan, plainPrimary } from "./model/board-link.js";
 import { createBoardWarm, warmPrefetch } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
@@ -123,7 +128,6 @@ import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createSlowLog } from "./slow-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
-import { markFloat } from "./view/float-surface.js";
 
 // Roam reports `extension.version` as "DEV" for URL / local developer installs,
 // so the toolbar badge is stamped from package.json first.
@@ -148,7 +152,7 @@ const TITLE_PANEL_CLASS = "rm-diagram-title-panel";
 const NEW_BOARD_STRING = "{{[[diagram]]:Untitled board}}";
 const AUTO_PATTERN = "[:block/props {(limit :block/children nil) [:block/props]}]";
 const CONVERT_LABEL = "Open as Plexus board";
-const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus: Restore native diagram gives it back.";
+const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus Diagram: Restore native diagram gives it back.";
 const ANCESTORS_PATTERN = "[:block/uid :block/string :block/props {:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id {:block/parents [:db/id]} {(limit :block/children 20) [:block/uid :block/string :block/order :block/props]}]}]";
 const boardTitle = (s, resolve) => boardLabel(s, resolve);
 const currentUid = (rec) => rec.crumbs[rec.crumbs.length - 1].uid;
@@ -198,8 +202,10 @@ export function warmBoardPreviewFrom(uid, { atlasIndex = null, cardCache = null 
     const block = cardCache?.blockOf?.(uid) || null;
     if (block?.[":block/uid"]) {
       const title = warmTitle(block[":block/string"]);
-      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
-      return { title, cards: kids, boards: 0, mini: null };
+      // R7 A2: the Delete dialog's rule (model/board-counts.js).
+      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"] : null;
+      const boards = kids ? kids.filter((k) => itemKind(k) === "board").length : 0;
+      return { title, cards: kids ? countCards(kids) : null, boards, mini: null };
     }
   } catch { /* cache miss */ }
   return null;
@@ -448,10 +454,12 @@ export async function installPlexusDiagram({
   // The hash the main window was last drawn for. A popstate onto another hash lands across a route: the DOM still shows
   // the page being left, so its mounts are not candidates for the surface (they go when Roam draws the landing page).
   let drawnHash = null;
+  // R7 F1: the board a Roam link opened on the surface ({ uid }), so its Back names the page; null after any other open.
+  let linkOpened = null;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
-  // R6 D6.2: the slow-moment log (memory only; "Plexus: Copy speed report" in the commands sheet).
+  // R6 D6.2: the slow-moment log (memory only; "Plexus Diagram: Copy speed report" in the commands sheet).
   const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
   // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
   const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
@@ -1247,6 +1255,10 @@ export async function installPlexusDiagram({
   // R6 F1b S2: on the surface the entry beneath is the place: the map level the board came from, the board before a
   // dive or a jump, or the page.
   function surfaceBackPlace(rec) {
+    // R7 F1: opened from a Roam link: the entry beneath is the page the link was on.
+    if (linkOpened && linkOpened.uid === currentUid(rec) && !rec.back?.[rec.back.length - 1]?.crumbs?.length) {
+      return { kind: "page", label: `Back to ${routeName(surface?.hash ?? hashNow())}` };
+    }
     let from = null;
     try { from = atlasShell?.backOrigin?.(currentUid(rec)) || null; } catch { from = null; }
     if (from?.kind === "atlas") return { kind: "atlas", label: from.level ? `Back to ${levelName(from.level)}'s diagrams` : "Back to All diagrams" };
@@ -2360,6 +2372,8 @@ export async function installPlexusDiagram({
         else visit(owner.rec, trail);
       },
       onOpenDiagram: (uid) => { openDiagram(uid); },
+      // R7 F1: a link to a board in a card (an alias, a ref) opens it on the surface.
+      onBoardLink: (uid, el) => openBoardLink(uid, el),
       onSelectTab: (uid) => {
         if (!uid) return;
         visit(owner.rec, trailFor(uid, [{ uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) }]));
@@ -2374,6 +2388,7 @@ export async function installPlexusDiagram({
       onHistoryBack: () => goBack(owner.rec),
       onHistoryForward: () => historyMove(owner.rec, "forward"),
       onSetDefaults: (patch) => setDefaults(patch),
+      onOpenCommands: () => { if (active()) openCommandSheet(null); },
       perfLog,
       lifecycle,
     });
@@ -2540,7 +2555,9 @@ export async function installPlexusDiagram({
     let mini = null;
     let cards = null;
     if (board?.items instanceof Map) {
-      cards = board.items.size;
+      // R7 A2: the Delete dialog's rule (model/board-counts.js): sections and nested boards are not cards.
+      cards = 0;
+      for (const it of board.items.values()) if (it && it.type !== "section" && it.kind !== "board") cards += 1;
       const rects = [];
       for (const id of board.order || []) {
         const it = board.items.get(id);
@@ -2548,7 +2565,7 @@ export async function installPlexusDiagram({
         rects.push({ type: it.type === "section" ? "section" : "card", title: it.title || it.string || "", color: it.color || null });
         if (rects.length >= 24) break;
       }
-      if (rects.length) mini = { count: cards, aspect: 1.6, rects, edges: [], empty: false };
+      if (rects.length) mini = { count: board.items.size, aspect: 1.6, rects, edges: [], empty: false };
     }
     const rawTitle = board?.title ?? crumbs[idx]?.title ?? "";
     return {
@@ -4895,31 +4912,31 @@ export async function installPlexusDiagram({
   }
 
   const sheetActions = [
-    ["Plexus: Enhance this diagram", enhanceCommand],
-    ["Plexus: New whiteboard here", newWhiteboardCommand],
-    ["Plexus: Restore native diagram", restoreCommand],
-    ["Plexus: Fullscreen this diagram", fullscreenCommand],
-    ["Plexus: Export board as SVG", exportSvgCommand],
-    ["Plexus: Export board as JSON Canvas", exportCanvasCommand],
-    ["Plexus: Refresh static picture", refreshPictureCommand],
-    ["Plexus: Copy board as text", copyOutlineCommand],
+    [commandLabel("Enhance this diagram"), enhanceCommand],
+    [commandLabel("New whiteboard here"), newWhiteboardCommand],
+    [commandLabel("Restore native diagram"), restoreCommand],
+    [commandLabel("Fullscreen this diagram"), fullscreenCommand],
+    [commandLabel("Export board as SVG"), exportSvgCommand],
+    [commandLabel("Export board as JSON Canvas"), exportCanvasCommand],
+    [commandLabel("Refresh static picture"), refreshPictureCommand],
+    [commandLabel("Copy board as text"), copyOutlineCommand],
   ];
   // Sheet only: no slash command and no palette entry (PF-1).
   const sheetOnlyActions = [
-    ["Plexus: All diagrams", allDiagramsCommand],
-    ["Plexus Diagram: Open the library", openLibraryCommand],
-    ["Plexus: Add page…", addPageCommand],
-    ["Plexus: New drawing here", newDrawingCommand],
-    ["Plexus: Resurface here", resurfaceCommand],
-    ["Plexus: Move PDFs to their own pages", movePdfPagesCommand],
-    ["Plexus: Fold tables under captions", foldTablesCommand],
-    ["Plexus: Fold queries on this page", foldQueriesCommand],
-    ["Plexus: Fold sections in the outline", foldSectionsCommand],
-    ["Plexus: Unfold sections", unfoldSectionsCommand],
-    ["Plexus: Find related to the selected card", findRelatedCommand],
-    ["Plexus: Toggle ref arrows", toggleRefArrowsCommand],
-    ["Plexus: Convert all Roam diagrams to Plexus boards", convertAllCommand],
-    ["Plexus: Copy speed report", copySpeedReportCommand],
+    [commandLabel("All diagrams"), allDiagramsCommand],
+    [commandLabel("Open the library"), openLibraryCommand],
+    [commandLabel("Add page…"), addPageCommand],
+    [commandLabel("New drawing here"), newDrawingCommand],
+    [commandLabel("Resurface here"), resurfaceCommand],
+    [commandLabel("Move PDFs to their own pages"), movePdfPagesCommand],
+    [commandLabel("Fold tables under captions"), foldTablesCommand],
+    [commandLabel("Fold queries on this page"), foldQueriesCommand],
+    [commandLabel("Fold sections in the outline"), foldSectionsCommand],
+    [commandLabel("Unfold sections"), unfoldSectionsCommand],
+    [commandLabel("Find related to the selected card"), findRelatedCommand],
+    [commandLabel("Toggle ref arrows"), toggleRefArrowsCommand],
+    [commandLabel("Convert all Roam diagrams to Plexus boards"), convertAllCommand],
+    [commandLabel("Copy speed report"), copySpeedReportCommand],
   ];
 
   function changedSpeedFlags() {
@@ -4952,59 +4969,20 @@ export async function installPlexusDiagram({
   // Roam's palette blurs the block as soon as a command runs, so the uid is captured first.
   function openCommandSheet(capturedUid) {
     closeCommandSheet();
-    const sheet = doc.createElement("div");
-    sheet.className = "pxd-commands";
+    const storage = (() => { try { return win?.localStorage ?? null; } catch { return null; } })();
     // Fix R4: modal (its backdrop covers the page): a board or the Atlas behind it leaves every key alone.
-    markFloat(sheet, { modal: true });
-    const back = doc.createElement("button");
-    back.type = "button";
-    back.className = "pxd-commands-back";
-    back.setAttribute("aria-label", "Close commands");
-    const box = doc.createElement("div");
-    box.className = "pxd-commands__box";
-    box.setAttribute("role", "menu");
-    const title = doc.createElement("div");
-    title.className = "pxd-commands__title";
-    title.textContent = "Plexus";
-    box.append(title);
-    for (const [label, fn] of [...sheetActions, ...sheetOnlyActions]) {
-      const row = doc.createElement("button");
-      row.type = "button";
-      row.className = "pxd-commands__row";
-      row.textContent = label.replace(/^Plexus(?: Diagram)?: /, "");
-      row.setAttribute("aria-label", row.textContent);
-      row.onclick = () => {
-        closeCommandSheet();
+    const sheet = createCommandSheet({
+      doc,
+      entries: [...sheetActions, ...sheetOnlyActions],
+      storage,
+      onRun: (label, fn) => {
         if (!active()) return;
         const context = capturedUid ? { "block-uid": capturedUid } : {};
         Promise.resolve(fn(context)).catch((error) => console.warn(`[plexus-diagram] ${label} failed`, error));
-      };
-      box.append(row);
-    }
-    sheet.append(back);
-    sheet.append(box);
-    lifecycle.node(sheet, doc.body);
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      closeCommandSheet();
-    };
-    const keyTarget = doc.defaultView || doc;
-    if (typeof keyTarget.addEventListener === "function") keyTarget.addEventListener("keydown", onKey, true);
-    back.onclick = (event) => {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      closeCommandSheet();
-    };
-    let closed = false;
-    closeCommandSheet = () => {
-      if (closed) return;
-      closed = true;
-      if (typeof keyTarget.removeEventListener === "function") keyTarget.removeEventListener("keydown", onKey, true);
-      sheet.remove();
-      closeCommandSheet = () => {};
-    };
+      },
+      onClose: () => { closeCommandSheet = () => {}; },
+    });
+    closeCommandSheet = () => sheet.close();
   }
 
   function startBlockParse(blockUid, string) {
@@ -5032,7 +5010,7 @@ export async function installPlexusDiagram({
 
   async function registerCommands() {
     await lifecycle.command(extensionAPI.ui.commandPalette, {
-      label: "Plexus: Commands…",
+      label: commandLabel("Commands…"),
       callback: (context) => {
         if (!active()) {
           console.info("[plexus-diagram] Command skipped: extension disabled");
@@ -5042,12 +5020,12 @@ export async function installPlexusDiagram({
       },
     });
     await lifecycle.command(extensionAPI.ui.commandPalette, {
-      label: "Plexus: New whiteboard here",
-      callback: runCommand("Plexus: New whiteboard here", newWhiteboardCommand),
+      label: commandLabel("New whiteboard here"),
+      callback: runCommand(commandLabel("New whiteboard here"), newWhiteboardCommand),
     });
     await lifecycle.command(extensionAPI.ui.commandPalette, {
-      label: "Plexus: All diagrams",
-      callback: runCommand("Plexus: All diagrams", allDiagramsCommand),
+      label: commandLabel("All diagrams"),
+      callback: runCommand(commandLabel("All diagrams"), allDiagramsCommand),
     });
     if (extensionAPI.ui?.slashCommand?.addCommand) {
       for (const [label, fn] of sheetActions) {
@@ -5058,7 +5036,7 @@ export async function installPlexusDiagram({
     const blockMenu = extensionAPI.ui?.blockContextMenu?.addCommand ? extensionAPI.ui.blockContextMenu : win?.roamAlphaAPI?.ui?.blockContextMenu;
     if (blockMenu?.addCommand) {
       await lifecycle.command(blockMenu, {
-        label: "Plexus: Enhance",
+        label: commandLabel("Enhance"),
         "display-conditional": (event) => isDiagramString(event?.["block-string"]),
         callback: (event) => {
           if (!active()) return;
@@ -5066,7 +5044,7 @@ export async function installPlexusDiagram({
         },
       });
       await lifecycle.command(blockMenu, {
-        label: "Show on board",
+        label: commandLabel("Show on board"),
         "display-conditional": (event) => {
           if (!active()) return false;
           const uid = event?.["block-uid"];
@@ -5103,7 +5081,7 @@ export async function installPlexusDiagram({
         },
       });
       await lifecycle.command(blockMenu, {
-        label: "Add to board…",
+        label: commandLabel("Add to board…"),
         "display-conditional": (event) => active() && Boolean(event?.["block-uid"]),
         callback: (event) => {
           if (!active()) return;
@@ -5133,7 +5111,7 @@ export async function installPlexusDiagram({
         },
       });
       await lifecycle.command(blockMenu, {
-        label: "Plexus: Mark image region",
+        label: commandLabel("Mark image region"),
         "display-conditional": (event) => active() && classifyString(event?.["block-string"]).kind === "image",
         callback: (event) => {
           if (!active()) return;
@@ -5198,7 +5176,7 @@ export async function installPlexusDiagram({
         callback: (context) => {
           if (!active()) return undefined;
           const uid = focusedUid(context);
-          // Roam keeps the typed "/Plexus: Parse" unless the callback returns a string. The block is read
+          // Roam keeps the typed "/Plexus Diagram: Parse" unless the callback returns a string. The block is read
           // now (Roam rewrites it right after) and the dialog opens a tick later, once Roam has done that.
           const string = uid ? host.blockString?.(uid) : "";
           setTimeout(() => {
@@ -5508,8 +5486,9 @@ export async function installPlexusDiagram({
   // when the surface shows `uid`.
   // `focus`: a card (or arrow) to centre and select once the board is live, as enterNested does off the surface.
   // `outgoing`: a landing across a route; every mount on screen is the page being left, so none is flipped.
-  function openSurface(uid, { uids = null, step = false, focus = null, outgoing = false } = {}) {
+  function openSurface(uid, { uids = null, step = false, focus = null, outgoing = false, via = null } = {}) {
     if (stopped || !surfaceOn() || !surfaceOpenable(uid)) return false;
+    if (!step && via !== "link") linkOpened = null;
     const trail = uids?.length ? crumbsFromUids(uids) : trailFor(uid, seedCrumbs(uid));
     if (!trail.length || trail[trail.length - 1].uid !== uid) return false;
     if (surface && !surfaceLive()) dropSurface();
@@ -5670,6 +5649,117 @@ export async function installPlexusDiagram({
     surfaceQuietUntil = Date.now() + 1500;
     closeSurface({ history: false });
   }
+  // ---- R7 F1: Roam links to a board open on the surface ---------------------------------------------------------
+  // A plain click on a block alias or a Roam URL to an enhanced board (main window or right sidebar), or on a link in a
+  // card (the board view calls openBoardLink), opens the board on the surface: no hash change, no Roam route. Whether
+  // the uid is a board comes from the Atlas index (memory); a uid the index does not know (cold) is read with one pull
+  // of that block (F2). Anything that is not an enhanced board is left to Roam. Modifier clicks,
+  // other buttons, a drag, and a click while a block is being edited keep Roam's handling.
+  const linkOn = () => surfaceOn() && speedFlags().linkOnSurface !== false && settings[SETTING_IDS.boardLinksInPlace] !== false;
+  const linkGraph = () => host.graph || graphFromHash(hashNow());
+  const atlasIndexNow = () => { try { return atlasShell?.index?.() || null; } catch { return null; } };
+  function routeName(hash) {
+    const text = String(hash ?? "");
+    const uid = pageUidFromHash(text);
+    if (!uid) return /^#\/app\/[^/?#]+\/?$/.test(text) ? "Daily Notes" : "the page";
+    let row = null;
+    try { row = host.api?.data?.pull?.("[:node/title :block/string]", [":block/uid", uid]) || null; } catch { row = null; }
+    const name = String(row?.[":node/title"] || row?.[":block/string"] || "").replace(/\s+/g, " ").trim();
+    if (!name) return "the page";
+    return name.length > 48 ? `${name.slice(0, 47)}\u2026` : name;
+  }
+  // The board's name in its header gives a short pulse: the link points at the board already shown.
+  function pulseBoardName(uid) {
+    let rec = surface?.rec || null;
+    if (!rec || currentUid(rec) !== uid) rec = [...mounts.values()].find((r) => r.fullscreen && !isSecondaryMount(r) && currentUid(r) === uid) || null;
+    const root = rec?.mountEl;
+    const name = root?.querySelector?.(".pxd-crumb--current") || root?.querySelector?.(".pxd-crumbs") || null;
+    if (!name?.classList) return;
+    const cls = motionAllowed(settings[SETTING_IDS.motion] ?? "full", win) ? LINK_PULSE_CLASS : `${LINK_PULSE_CLASS}--still`;
+    name.classList.remove(LINK_PULSE_CLASS, `${LINK_PULSE_CLASS}--still`);
+    void name.offsetWidth;
+    name.classList.add(cls);
+    lifecycle.timeout(() => { try { name.classList.remove(cls); } catch { /* gone */ } }, LINK_PULSE_MS);
+  }
+  function boardFromPullNow(uid) {
+    let row = null;
+    try { row = host.api?.data?.pull?.(BOARD_PULL, [":block/uid", uid]) || null; } catch { row = null; }
+    return boardFromPull(row);
+  }
+  // True when the link was taken: the board opened on the surface (or pulsed, already shown). False: Roam's route.
+  function openBoardLink(uid, el = null) {
+    if (stopped || !linkOn() || !uid) return false;
+    const fullscreenUids = [];
+    for (const r of mounts.values()) {
+      if (r.fullscreen && !r.surface && !r.underSurface && !isSecondaryMount(r)) fullscreenUids.push(currentUid(r));
+    }
+    let known = boardFromMemory(uid, { index: atlasIndexNow() });
+    // R7 F2: a cold index (a fresh session, the map not opened) or a uid it does not list: one pull of the clicked block
+    // decides, no query. Mounting the board then arms the index's idle prewarm (boardMounted), off the click.
+    if (known === "unknown") known = boardFromPullNow(uid);
+    const plan = linkPlan({ uid, known, surfaceUid: surfaceUid(), fullscreenUids });
+    if (!plan) return false;
+    if (plan === "pulse") { pulseBoardName(uid); return true; }
+    // A board deleted or turned back into a Roam diagram since the index read it: Roam's route, as before.
+    if (!surfaceOpenable(uid)) return false;
+    let rect = null;
+    try {
+      const r = el?.getBoundingClientRect?.();
+      if (r && r.width > 0 && r.height > 0) rect = { x: r.left, y: r.top, w: r.width, h: r.height };
+    } catch { rect = null; }
+    try { atlasShell?.pressFrom?.(uid, rect); } catch { /* grow */ }
+    // Set before the open: the board's header reads its Back label while it is built.
+    const had = linkOpened;
+    linkOpened = { uid };
+    if (!openSurface(uid, { via: "link" })) {
+      linkOpened = had;
+      try { atlasShell?.cancelPress?.(); } catch { /* grow */ }
+      return false;
+    }
+    return true;
+  }
+  let linkDown = null;
+  function onLinkPointerDown(event) {
+    linkDown = plainPrimary(event) ? { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 } : null;
+  }
+  const editingText = () => {
+    const ae = doc?.activeElement;
+    return Boolean(ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable === true));
+  };
+  function onLinkClick(event) {
+    if (stopped || !plainPrimary(event) || !linkOn() || editingText()) return;
+    const hit = linkOf(event.target, { graph: linkGraph() });
+    if (!hit) return;
+    const down = linkDown;
+    linkDown = null;
+    if (down && Math.hypot((Number(event.clientX) || 0) - down.x, (Number(event.clientY) || 0) - down.y) > LINK_DRAG_PX) return;
+    if (!openBoardLink(hit.uid, hit.el)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  // Warm on hover, as a map tile: after LINK_HOVER_MS of rest on a board link, its snapshot and pictures (no Roam query
+  // beyond the map's own hover warm, no watch, no write). Leaving the link cancels it.
+  let linkHoverUid = null;
+  let linkHoverTimer = null;
+  function onLinkHover(event) {
+    if (stopped) return;
+    let uid = null;
+    if (linkOn()) {
+      const hit = linkOf(event.target, { graph: linkGraph() });
+      if (hit && boardFromMemory(hit.uid, { index: atlasIndexNow() }) === "board") uid = hit.uid;
+    }
+    if (uid === linkHoverUid) return;
+    const had = linkHoverUid;
+    linkHoverUid = uid;
+    if (linkHoverTimer != null) { try { win.clearTimeout(linkHoverTimer); } catch { /* timer */ } linkHoverTimer = null; }
+    if (had) warmOpen(null);
+    if (!uid) return;
+    linkHoverTimer = win.setTimeout(() => {
+      linkHoverTimer = null;
+      if (!stopped && linkHoverUid === uid) warmOpen(uid);
+    }, LINK_HOVER_MS);
+  }
+  lifecycle.add(() => { if (linkHoverTimer != null) { try { win.clearTimeout(linkHoverTimer); } catch { /* timer */ } } });
   function surfaceReconcile() {
     if (surface && !surfaceLive() && surface.rec) dropSurface();
     if (surface && hashNow() !== surface.hash) closeSurface({ history: false });
@@ -5694,6 +5784,51 @@ export async function installPlexusDiagram({
   function warmOpen(uid) {
     if (!uid) boardWarm.cancel();
     else void boardWarm.warm(uid);
+  }
+
+  // R7 A1-a: why a board cannot be deleted right now (null when it can): a block of it is being edited, or a board of it
+  // on screen still has writes in flight.
+  function deleteBusyReason(uids) {
+    const set = new Set((uids || []).filter(Boolean));
+    if (!set.size) return null;
+    let focused = null;
+    try { focused = host.api?.ui?.getFocusedBlock?.()?.["block-uid"] ?? null; } catch { focused = null; }
+    if (focused && set.has(focused)) return "A block in this board is being edited. Finish the edit first.";
+    for (const rec of mounts.values()) {
+      let on = rec.uid;
+      try { on = currentUid(rec) || rec.uid; } catch { on = rec.uid; }
+      if (!set.has(rec.uid) && !set.has(on)) continue;
+      if (rec.session?.busy) return "This board is still saving. Try again in a moment.";
+    }
+    for (const entry of kept) if (set.has(entry.uid) && entry.session?.busy) return "This board is still saving. Try again in a moment.";
+    return null;
+  }
+
+  // R7 A1-a: everything this window keeps by a deleted board's uid (and its nested boards' uids) goes. Returns the
+  // storage keys it removed.
+  function forgetDeletedBoards(uids) {
+    const set = new Set((uids || []).filter(Boolean));
+    if (!set.size) return [];
+    if (surfaceLive()) {
+      let shown = null;
+      try { shown = surfaceUid(); } catch { shown = null; }
+      if (shown && set.has(shown)) closeSurface();
+    }
+    for (const entry of kept.filter((item) => set.has(item.uid))) dropKept(entry);
+    warmOpen(null);
+    for (const uid of set) {
+      try { host.tabs?.close?.(uid); } catch { /* tabs */ }
+      try { void snapStore.remove(uid); } catch { /* snapshots */ }
+      try { void modelStore.forget(uid); } catch { /* models */ }
+      try { cardCache.forgetBlock(uid); } catch { /* cards */ }
+    }
+    try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
+    clearPathCache();
+    const keys = [];
+    try { for (let i = 0; i < (storage?.length ?? 0); i += 1) keys.push(storage.key(i)); } catch { /* storage */ }
+    const stale = staleBoardKeys(keys, [...set]);
+    for (const key of stale) { try { storage.removeItem(key); } catch { /* storage */ } }
+    return stale;
   }
   lifecycle.add(() => boardWarm.cancel());
 
@@ -6017,6 +6152,8 @@ export async function installPlexusDiagram({
     },
     convertOne: async (uid) => enhanceOrThrow(await enhanceCommand({}, uid)),
     onMoved: refreshCrumbsAfterMove,
+    deleteBusy: deleteBusyReason,
+    forgetBoards: forgetDeletedBoards,
   });
   atlasShell.load();
   // R6 F1b D2: a reload with the surface open opens it again once the page is drawn.
@@ -6280,6 +6417,10 @@ export async function installPlexusDiagram({
     lifecycle.add(() => { try { doc.body?.classList?.remove?.("pxd-has-fullscreen"); } catch { /* gone */ } clearBodyState(doc.body); });
     lifecycle.event(win, "hashchange", onHash);
     lifecycle.event(win, "popstate", onPopstate);
+    // R7 F1: Roam links to a board. Capture on the window: before Roam's own click handlers.
+    lifecycle.event(win, "pointerdown", onLinkPointerDown, true);
+    lifecycle.event(win, "click", onLinkClick, true);
+    lifecycle.event(win, "mouseover", onLinkHover, { capture: true, passive: true });
   }
   bindErrorStats(host.stats);
   lifecycle.add(() => clearErrorStats());

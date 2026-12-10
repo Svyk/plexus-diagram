@@ -1,0 +1,660 @@
+/* R7 L2. The calendar face of the library (Add panel, journal tab). Theme tokens only, so light and dark follow the
+   board. Marks are classes on the day itself: no attribute test sits left of a combinator. Eases are 120 to 180 ms
+   and run only on a press, a fold or a hover, never per pointer move. */
+
+.pxd-root .pxd-lcal {
+  --pxd-lcal-rowh: 38px;
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: 6px;
+  container-type: inline-size;
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-lcal__top {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pxd-root .pxd-lcal__btn {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out;
+}
+
+.pxd-root .pxd-lcal__btn:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-lcal__btn:active {
+  transform: scale(0.96);
+}
+
+.pxd-root .pxd-lcal__btn:focus-visible,
+.pxd-root .pxd-lcal__grid:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+/* Head: ‹ Month Year › and the split button Today | ⌄ */
+.pxd-root .pxd-lcal__head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pxd-root .pxd-lcal__step {
+  width: 26px;
+  height: 26px;
+  font-size: 16px;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__title {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  height: 26px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pxd-root .pxd-lcal__title-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pxd-root .pxd-lcal__split {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  height: 26px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 7px;
+}
+
+.pxd-root .pxd-lcal__today,
+.pxd-root .pxd-lcal__fold {
+  height: 24px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.pxd-root .pxd-lcal__today {
+  padding: 0 8px;
+  border-right: 1px solid var(--pxd-border);
+  border-radius: 6px 0 0 6px;
+  font-weight: 500;
+}
+
+.pxd-root .pxd-lcal__fold {
+  width: 24px;
+  padding: 0;
+  border-radius: 0 6px 6px 0;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  line-height: 1;
+  transition: transform 160ms ease-out;
+}
+
+.pxd-root .pxd-lcal__today:hover,
+.pxd-root .pxd-lcal__fold:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-lcal.pxd-lcal--year .pxd-lcal__fold {
+  transform: rotate(180deg);
+}
+
+/* Preset chips */
+.pxd-root .pxd-lcal__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pxd-root .pxd-lcal__preset {
+  padding: 2px 9px;
+  border-color: var(--pxd-border);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__preset.pxd-lcal__preset--on {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-lcal.pxd-lcal--folded .pxd-lcal__presets {
+  display: none;
+}
+
+/* The month grid: seven columns always; marks shrink before anything wraps. */
+.pxd-root .pxd-lcal__grid {
+  border-radius: 8px;
+  outline: none;
+  user-select: none;
+}
+
+.pxd-root .pxd-lcal__wk,
+.pxd-root .pxd-lcal__row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.pxd-root .pxd-lcal__wk {
+  cursor: pointer;
+}
+
+/* Weekday names muted, day numbers bold: the strip and the month read as one control. */
+.pxd-root .pxd-lcal__wd {
+  padding: 2px 0 4px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.pxd-root .pxd-lcal__weeks {
+  height: calc(6 * var(--pxd-lcal-rowh));
+  overflow: hidden;
+  transition: height 160ms ease-out;
+}
+
+.pxd-root .pxd-lcal__rows {
+  transition: transform 160ms ease-out;
+}
+
+/* Folded: the selected week as a strip. One ease on the height and one on the transform, set once per fold. */
+.pxd-root .pxd-lcal.pxd-lcal--folded .pxd-lcal__weeks {
+  height: var(--pxd-lcal-rowh);
+}
+
+.pxd-root .pxd-lcal.pxd-lcal--folded .pxd-lcal__rows {
+  transform: translateY(calc(var(--pxd-lcal-fold-row, 0) * -1 * var(--pxd-lcal-rowh)));
+}
+
+.pxd-root .pxd-lcal__row {
+  height: var(--pxd-lcal-rowh);
+}
+
+.pxd-root .pxd-lcal__day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  margin: 1px 0;
+  border-radius: 7px;
+  color: var(--pxd-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.pxd-root .pxd-lcal__day:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--out {
+  opacity: 0.38;
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--empty {
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__num {
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* Dots: one to three by how much the daily page holds. */
+.pxd-root .pxd-lcal__dots {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+}
+
+.pxd-root .pxd-lcal__dot {
+  display: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--pxd-accent);
+}
+
+.pxd-root .pxd-lcal__day--l1 .pxd-lcal__dot:nth-child(1),
+.pxd-root .pxd-lcal__day--l2 .pxd-lcal__dot:nth-child(-n+2),
+.pxd-root .pxd-lcal__day--l3 .pxd-lcal__dot {
+  display: block;
+}
+
+/* Pages created that day: a small count in the corner. */
+.pxd-root .pxd-lcal__made {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  color: var(--pxd-muted);
+  font-size: 9px;
+  line-height: 1;
+}
+
+/* Already on this board: a thin ring. Today: accent text. Selected: a filled accent pill. */
+.pxd-root .pxd-lcal__day.pxd-lcal__day--on {
+  box-shadow: inset 0 0 0 1px var(--pxd-border-strong);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--today {
+  color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--today .pxd-lcal__num {
+  font-weight: 700;
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--sel {
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--sel .pxd-lcal__dot {
+  background: var(--pxd-card);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--sel .pxd-lcal__made {
+  color: var(--pxd-card);
+}
+
+.pxd-root .pxd-lcal__grid:focus-visible .pxd-lcal__day--focus {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: -2px;
+}
+
+/* A run of days: one continuous band, rounded at its two ends (and at the week's edges). */
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-start,
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid,
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-end {
+  background: var(--pxd-accent-soft);
+  border-radius: 0;
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-start,
+.pxd-root .pxd-lcal__day--band-mid:first-child {
+  border-top-left-radius: 7px;
+  border-bottom-left-radius: 7px;
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-end,
+.pxd-root .pxd-lcal__day--band-mid:last-child {
+  border-top-right-radius: 7px;
+  border-bottom-right-radius: 7px;
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-start,
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-end {
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+}
+
+.pxd-root .pxd-lcal__day--band-start .pxd-lcal__dot,
+.pxd-root .pxd-lcal__day--band-end .pxd-lcal__dot {
+  background: var(--pxd-card);
+}
+
+/* Year view: twelve months, each with a faint bar for how much it holds. */
+.pxd-root .pxd-lcal__year {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  animation: pxd-lcal-in 150ms ease-out;
+}
+
+.pxd-root .pxd-lcal__year[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-lcal.pxd-lcal--year .pxd-lcal__grid,
+.pxd-root .pxd-lcal.pxd-lcal--year .pxd-lcal__presets {
+  display: none;
+}
+
+.pxd-root .pxd-lcal__ym {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 8px 8px 7px;
+  border-color: var(--pxd-border);
+  text-align: left;
+}
+
+.pxd-root .pxd-lcal__ym.pxd-lcal__ym--now {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-lcal__ym.pxd-lcal__ym--shown {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-lcal__ym.pxd-lcal__ym--empty {
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__ym-bar {
+  display: block;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--pxd-border);
+}
+
+.pxd-root .pxd-lcal__ym-fill {
+  display: block;
+  height: 100%;
+  background: var(--pxd-accent);
+  transform: scaleX(var(--pxd-lcal-bar, 0));
+  transform-origin: left center;
+  transition: transform 180ms ease-out;
+}
+
+/* The range foot bar. */
+.pxd-root .pxd-lcal__foot {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-card);
+  animation: pxd-lcal-in 150ms ease-out;
+}
+
+.pxd-root .pxd-lcal__foot[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-lcal__count {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-root .pxd-lcal.pxd-lcal--capped .pxd-lcal__count {
+  color: var(--pxd-orange-line);
+}
+
+.pxd-root .pxd-lcal__seg {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+}
+
+.pxd-root .pxd-lcal__seg-btn {
+  padding: 2px 8px;
+  border-radius: 0;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-lcal__seg-btn.pxd-lcal__seg-btn--on {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-lcal__cols {
+  width: 44px;
+  padding: 1px 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.pxd-root .pxd-lcal__cols-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-lcal__cols-wrap[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-lcal__notes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-lcal__place {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+  font-weight: 600;
+}
+
+.pxd-root .pxd-lcal__place:hover {
+  background: var(--pxd-accent);
+  filter: brightness(1.08);
+}
+
+.pxd-root .pxd-lcal__more {
+  padding: 3px 6px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-lcal__clear {
+  width: 22px;
+  height: 22px;
+  color: var(--pxd-muted);
+}
+
+/* The day's cards. */
+.pxd-root .pxd-lcal__list {
+  overscroll-behavior: contain;
+}
+
+/* The day's heading: weekday small and coloured, the date large and bold. */
+.pxd-root .pxd-lcal__day-head {
+  padding: 4px 4px 2px;
+}
+
+.pxd-root .pxd-lcal__day-weekday {
+  color: var(--pxd-accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pxd-root .pxd-lcal__day-title {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.pxd-root .pxd-lcal__sec {
+  padding: 8px 4px 2px;
+  color: var(--pxd-muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.pxd-root .pxd-lcal__lines {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-lcal__line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pxd-root .pxd-lcal__item.pxd-panel__row {
+  flex-wrap: wrap;
+}
+
+.pxd-root .pxd-lcal__nothing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px;
+}
+
+.pxd-root .pxd-lcal__add-day {
+  padding: 4px 10px;
+  border-color: var(--pxd-accent);
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-lcal__hint,
+.pxd-root .pxd-lcal__reading {
+  color: var(--pxd-muted);
+  font-size: 12px;
+}
+
+/* Hover preview. Placed once when it shows (a transform), never per pointer move. */
+.pxd-root .pxd-lcal__tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  width: 210px;
+  padding: 7px 9px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-card);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 11px;
+  pointer-events: none;
+  animation: pxd-lcal-in 140ms ease-out;
+}
+
+.pxd-root .pxd-lcal__tip[hidden] {
+  display: none;
+}
+
+.pxd-root .pxd-lcal__tip-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pxd-root .pxd-lcal__tip-counts {
+  margin: 2px 0 4px;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__tip-line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@keyframes pxd-lcal-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* A narrow panel: marks shrink, nothing wraps. */
+@container (max-width: 320px) {
+  .pxd-root .pxd-lcal {
+    --pxd-lcal-rowh: 32px;
+  }
+
+  .pxd-root .pxd-lcal__day {
+    font-size: 11px;
+  }
+
+  .pxd-root .pxd-lcal__dot {
+    width: 3px;
+    height: 3px;
+  }
+
+  .pxd-root .pxd-lcal__made {
+    font-size: 8px;
+  }
+}
+
+@container (min-width: 480px) {
+  .pxd-root .pxd-lcal {
+    --pxd-lcal-rowh: 44px;
+  }
+
+  .pxd-root .pxd-lcal__year {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.pxd-root.pxd-root--motion-off .pxd-lcal__weeks,
+.pxd-root.pxd-root--motion-off .pxd-lcal__rows,
+.pxd-root.pxd-root--motion-off .pxd-lcal__fold,
+.pxd-root.pxd-root--motion-off .pxd-lcal__ym-fill,
+.pxd-root.pxd-root--motion-off .pxd-lcal__btn,
+.pxd-root.pxd-root--motion-off .pxd-lcal__day {
+  transition: none;
+}
+
+.pxd-root.pxd-root--motion-off .pxd-lcal__year,
+.pxd-root.pxd-root--motion-off .pxd-lcal__foot,
+.pxd-root.pxd-root--motion-off .pxd-lcal__tip {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-lcal__weeks,
+  .pxd-root .pxd-lcal__rows,
+  .pxd-root .pxd-lcal__fold,
+  .pxd-root .pxd-lcal__ym-fill,
+  .pxd-root .pxd-lcal__btn,
+  .pxd-root .pxd-lcal__day {
+    transition: none;
+  }
+
+  .pxd-root .pxd-lcal__year,
+  .pxd-root .pxd-lcal__foot,
+  .pxd-root .pxd-lcal__tip {
+    animation: none;
+  }
+}

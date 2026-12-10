@@ -100,7 +100,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -187,6 +187,7 @@ import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfM
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
+import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
 import { queryFoldLines, queryNudgeKey, shouldNudgeQueries } from "../model/query-fold.js";
 import { dataUrlToBlob } from "./parse-crop.js";
@@ -230,6 +231,7 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 import { isShape, shapeDefaultSize } from "../model/shapes.js";
 import { createShapeGallery } from "./shape-gallery.js";
+import { createOnBoard } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
@@ -1109,6 +1111,7 @@ function buildBoardView(onFail, {
   shortcutFace = null,
   askAI = null,
   onOpenBoard = null,
+  onBoardLink = null, // R7 F1: (uid, linkEl) -> true when a link in a card to a board opened it on the surface
   // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
   // full screen; without it the host opens the block.
   onOpenDiagram = null,
@@ -1126,6 +1129,8 @@ function buildBoardView(onFail, {
   routeUid = session.uid,
   autofocus = false,
   onSetDefaults = null,
+  // R7 C1: opens the Plexus Diagram command sheet (the board menu's Commands… row).
+  onOpenCommands = null,
   perfLog = null,
   lifecycle = null,
   onSelectTab = null,
@@ -5983,15 +5988,7 @@ function buildBoardView(onFail, {
     }
     return boardRefsSet;
   };
-  const isOnBoard = (string) => {
-    const b = board();
-    if (!b) return false;
-    const s = String(string || "").trim();
-    for (const item of b.items.values()) {
-      if (item.string.trim() === s || semanticRef(item) === s) return true;
-    }
-    return false;
-  };
+  const isOnBoard = createOnBoard(board);
   // Daily-note inbox: blocks on daily pages that cite this board's title. The first read waits for idle.
   inboxCtl = createInbox({
     doc,
@@ -6985,7 +6982,7 @@ function buildBoardView(onFail, {
     }
     let slow = timers.later(() => { slow = null; if (!disposed) toast(`Adding ${days.length} journal ${days.length === 1 ? "page" : "pages"}…`); }, 400);
     let res = null;
-    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot }); } catch { res = null; }
+    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot, weekStart: choice.weekStart }); } catch { res = null; }
     if (slow) slow();
     if (disposed) return;
     const made = res?.made || [];
@@ -6996,13 +6993,16 @@ function buildBoardView(onFail, {
     fitSelection(shown);
     if (!made.length) toast("Already on this board");
   };
-  const openCalendar = ({ at = null, day = false } = {}) => {
+  const openCalendar = ({ at = null, day = false, range = null } = {}) => {
     if (disposed) return;
     closeCalendarDialog();
     measure();
     const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
     calendarDialog = openCalendarDialog(doc, {
       mode: day ? "day" : "range",
+      // R7 L2: the layout choices are remembered per device and shared with the calendar in the Add panel.
+      storage,
+      range,
       canFollow: !day && typeof session.followSource === "function",
       onCancel: closeCalendarDialog,
       onInsert: (choice) => {
@@ -7309,7 +7309,7 @@ function buildBoardView(onFail, {
     switch (kind) {
       case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -8059,6 +8059,7 @@ function buildBoardView(onFail, {
         break;
       }
       case "copy-outline": void view.copyOutline(); break;
+      case "plexus-commands": onOpenCommands?.(); break;
       case "open-outline": openBoardOutline(); break;
       case "edit": if (item) { if (item.kind === "board") itemsR.renameBoard(item.uid); else void enterEdit(item.uid); } break;
       case "open":
@@ -10614,6 +10615,17 @@ function buildBoardView(onFail, {
         } catch { /* a missing day is an empty list */ }
         return { rows: [] };
       },
+      // R7 L2: the calendar's remembered choices, the daily pages on this board, a day added at the view centre, a run
+      // placed by the Calendar tool's insert, and its dialog for the rest. The month reads are made in the panel.
+      storage,
+      pagesOnBoard: () => {
+        const titles = new Set();
+        for (const item of board()?.items.values() || []) if (item.kind === "page" && item.target?.title) titles.add(item.target.title);
+        return titles;
+      },
+      addDays: (dates) => { measure(); addDaily(dates, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
+      placeDays: (choice) => { measure(); void insertCalendar(choice, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
+      moreDayOptions: (span) => openCalendar({ range: span }),
       listChanged: () => changedModel(),
       loadChanged: () => refreshChanged(),
       selectChanged: (uid) => { fitSelection([uid]); ctl.select([uid]); },
@@ -12908,6 +12920,9 @@ function buildBoardView(onFail, {
     if (key === lastRefKey && now - lastRefAt < 500) return true;
     lastRefKey = key;
     lastRefAt = now;
+    // R7 F1: a plain click on a link to a board (an alias or a ref) opens it on the surface; false: Roam's route below.
+    if (!pinJump && !page && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && (event.button ?? 0) === 0
+      && typeof onBoardLink === "function" && onBoardLink(uid, block) === true) return true;
     if (pinJump) {
       dismissRoamHoverPopups();
       // The pin block lives under plexus-pins. Open the PDF at the region, not that list.
@@ -13751,6 +13766,9 @@ function buildBoardView(onFail, {
     if (pdfFiles.length) { void addPdfFiles(pdfFiles, p); return; }
     const files = filesFromDataTransfer(event.dataTransfer);
     if (files.length) { void pasteImages(files, p); return; }
+    // R7 L2: a run of days dragged out of the calendar is placed from the drop spot by the Calendar tool's insert.
+    const run = daysFromTransfer(event.dataTransfer);
+    if (run) { endDaysDrag(); void insertCalendar({ ...run, days: run.days.slice() }, p); return; }
     // PXD-9: a row dragged out of this board's follow tray becomes a ref card that remembers its source. A row from
     // another board's tray (or from a source this board no longer follows) falls through to the plain ref card below.
     let followed = null;
@@ -15514,7 +15532,35 @@ function buildBoardView(onFail, {
       return data.startsWith("data:") ? data : "";
     } catch { return ""; }
   };
-  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark") } = {}) => {
+  // R7 X1-a. What the export draws under the board: the canvas as it shows now (computed, so a board's own tone or
+  // colour, the default tone, Flat grey and Follow Roam all come out as painted), or "transparent" by setting.
+  const computedOf = (node, prop) => {
+    try { return String(win?.getComputedStyle?.(node)?.getPropertyValue?.(prop) || "").trim(); } catch { return ""; }
+  };
+  // A grid token as a colour: the custom property when it is a plain colour, else a probe that lets the browser resolve
+  // it (a color-mix or a var chain). Export only; nothing on a hot path.
+  const tokenColor = (expr, name) => {
+    const own = name ? computedOf(grid, name) : "";
+    if (parseCssColor(own)) return own;
+    let probe = null;
+    try {
+      probe = doc.createElement("span");
+      probe.style.color = expr;
+      grid.append(probe);
+      return computedOf(probe, "color");
+    } catch { return ""; } finally { probe?.remove?.(); }
+  };
+  const exportBackground = () => {
+    if (setting("export-background", "board background") === "transparent") return "transparent";
+    return {
+      surface: computedOf(root, "background-color"),
+      // A background image hides the pattern on screen; the picture keeps the tone under it.
+      pattern: bgImage ? "plain" : (bgPattern || "dots"),
+      dot: tokenColor("var(--pxd-grid-dot)", "--pxd-grid-dot"),
+      major: bgPattern === "grid" ? tokenColor("var(--pxd-grid-major-line, var(--pxd-border-strong))", "") : "",
+    };
+  };
+  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground() } = {}) => {
     const pictured = uids ? sliceBoard(b, uids) : b;
     const hrefs = new Map();
     for (const item of pictured.items.values()) {
@@ -15522,7 +15568,7 @@ function buildBoardView(onFail, {
       const data = await dataUrlFor(imageSrc(item.string));
       if (data) hrefs.set(item.uid, data);
     }
-    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs });
+    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs, background, blockText: readBlock });
     return dropExternalImages(text);
   };
   const pngName = (b) => {
@@ -15577,7 +15623,9 @@ function buildBoardView(onFail, {
     let done;
     pictureBusy = new Promise((resolve) => { done = resolve; });
     try {
-      const blob = await rasterizeSvg(doc, await svgOf(b, null, { dark: false }), PICTURE_MAX_SIDE);
+      // The static picture stays light on the plain theme colour: it stands in for the board on clients without
+      // Plexus, light or dark, and a grid would only add bytes to every copy of the file.
+      const blob = await rasterizeSvg(doc, await svgOf(b, null, { dark: false, background: null }), PICTURE_MAX_SIDE);
       if (!blob || disposed) { if (!disposed) toast("Picture failed"); return false; }
       const file = new File([blob], pngName(b), { type: "image/png" });
       const url = String(await host.uploadFile(file) || "");
@@ -15968,7 +16016,7 @@ function buildBoardView(onFail, {
     async exportSvg({ download = true } = {}) {
       const b = board();
       if (!b) return "";
-      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark") });
+      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark"), background: exportBackground(), blockText: readBlock });
       if (download) {
         try {
           const blob = new Blob([text], { type: "image/svg+xml" });

@@ -69,6 +69,33 @@ export function placeOn(board) {
   return b ? { x: b.x + b.w + PLACE_GAP, y: b.y } : { x: 0, y: 0 };
 }
 
+// R7 A1-c: the spot for a board moved up a level, beside its former parent's card on the board it lands on: to the
+// right, same top, PLACE_GAP between, then further right until it overlaps no direct child of that board. null when the
+// former parent is not a direct card of that board (inside a section) or no spot is found in a few steps; the caller
+// then uses placeOn.
+const BESIDE_TRIES = 24;
+export function placeBeside(board, besideUid, size = DEFAULT_BOARD_CARD) {
+  const rects = [];
+  let anchor = null;
+  for (const k of kidsOf(board)) {
+    const p = readPlexus(k[":block/props"]);
+    if (!p || !isNum(p.x) || !isNum(p.y)) continue;
+    const r = { x: p.x, y: p.y, w: isNum(p.w) ? p.w : DEFAULT_BOARD_CARD.w, h: isNum(p.h) ? p.h : DEFAULT_BOARD_CARD.h };
+    if (str(k[":block/uid"]) === besideUid) anchor = r;
+    rects.push(r);
+  }
+  if (!anchor) return null;
+  const w = isNum(size?.w) ? size.w : DEFAULT_BOARD_CARD.w;
+  const h = isNum(size?.h) ? size.h : DEFAULT_BOARD_CARD.h;
+  const at = { x: anchor.x + anchor.w + PLACE_GAP, y: anchor.y };
+  for (let i = 0; i < BESIDE_TRIES; i += 1) {
+    const hit = rects.find((r) => at.x < r.x + r.w + PLACE_GAP && at.x + w + PLACE_GAP > r.x && at.y < r.y + r.h + PLACE_GAP && at.y + h + PLACE_GAP > r.y);
+    if (!hit) return at;
+    at.x = hit.x + hit.w + PLACE_GAP;
+  }
+  return null;
+}
+
 // Props of a block that goes from one board (or a page) onto another board: the follow-origin keys go, x and y are the
 // new spot, w and h stay when set and are the board-card default otherwise. Every other key stays.
 export function plexusForBoard(plexus, place) {
@@ -131,6 +158,17 @@ export function createAtlasActions({ host, index, settings } = {}) {
       return { ok: true, label: `Move out to ${e.pageTitle || "the page"}` };
     }
     return no();
+  }
+
+  // R7 A1-c: where `Move up a level` takes a nested board: into the board that holds its parent board, beside the
+  // parent's card; out to the page (beside the root board) when the parent is a top-level board. null when not nested.
+  function upTarget(uid) {
+    const e = index?.get?.(uid);
+    if (!e?.parent) return null;
+    const parent = index.get(e.parent);
+    const grand = parent?.parent || null;
+    if (grand) return { type: "board", uid: grand, beside: e.parent };
+    return { type: "out" };
   }
 
   // The fields Undo hands back to index.applyMove.
@@ -220,7 +258,8 @@ export function createAtlasActions({ host, index, settings } = {}) {
         }
       }
       const order = insertOrderOf(kids);
-      const next = plexusForBoard(prev.plexus, placeOn(t));
+      const beside = str(target.beside) ? placeBeside(t, target.beside, prev.plexus) : null;
+      const next = plexusForBoard(prev.plexus, beside || placeOn(t));
       step(() => host.moveBlock(uid, tUid, order), moveBack);
       step(() => host.updateProps(uid, next), propsBack);
       wroteProps = true;
@@ -293,5 +332,5 @@ export function createAtlasActions({ host, index, settings } = {}) {
     return { ok: true, label, undo, created };
   }
 
-  return { canDrop, move };
+  return { canDrop, move, upTarget };
 }

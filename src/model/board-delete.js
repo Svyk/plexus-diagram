@@ -1,0 +1,311 @@
+// R7 A1-a: delete a board from its Atlas tile. Pure helpers plus two reads and one rebuild loop that go through an
+// injected host: the subtree read (one pull, when the dialog is asked for), the counts the dialog shows, the snapshot
+// that Undo rebuilds with the same uids, and the paced rebuild. Nothing here runs on a hot path, and nothing writes
+// except `rebuildSnapshot`.
+import { itemKind } from "./board-counts.js";
+import { readFollow } from "./follow.js";
+import { classifyString, firstLine, parseBoardTitle, plainKeys, readPlexus, UNTITLED_BOARD } from "./schema.js";
+
+// One pull of the whole subtree: what the dialog counts and what Undo puts back. `:diagram.node/data` is read only to
+// know that the subtree holds Roam's own diagram shapes, which no block create can rebuild.
+export const DELETE_PULL = "[:block/uid :block/string :block/order :block/open :block/heading :block/text-align :children/view-type :block/props :diagram.node/data {:block/_children [:block/uid]} {(limit :block/children nil) ...}]";
+// Blocks outside the board that point at a block inside it (refs and embeds), read with one pull_many.
+export const REFS_PULL = "[:block/uid :block/string {(limit :block/_refs nil) [:block/uid :block/string {:block/page [:node/title]}]}]";
+// Boards that may follow one inside (their follow pointer is in their props, not in :block/refs).
+export const FOLLOW_PULL = "[:block/uid :block/string :block/props]";
+// Below this many blocks, and with no board inside, one click deletes. Anything larger is held for HOLD_MS.
+export const HOLD_MIN_BLOCKS = 25;
+export const HOLD_MS = 1000;
+// The toast's Undo stays this long.
+export const UNDO_MS = 12000;
+// Above this many blocks Plexus does not offer to rebuild (about two minutes of writes at the pace below).
+export const UNDO_MAX_BLOCKS = 2000;
+// The rebuild's pace: BATCH writes, then the rest of BATCH_MS. 15 a second is 900 a minute, under Roam's 1,200.
+export const REBUILD_BATCH = 15;
+export const REBUILD_BATCH_MS = 1000;
+// The "Show" list of references from outside.
+export const SHOW_MAX = 10;
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const str = (v) => (typeof v === "string" ? v : "");
+const listOf = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
+const kidsOf = (node) => listOf(node?.[":block/children"])
+  .filter(isObject)
+  .map((c, i) => ({ c, i }))
+  .sort((a, b) => (a.c[":block/order"] ?? a.i) - (b.c[":block/order"] ?? b.i) || a.i - b.i)
+  .map(({ c }) => c);
+const keyword = (v) => {
+  const s = str(v) || (v && typeof v === "object" ? str(v.fqn || v.name) : "");
+  return s.startsWith(":") ? s.slice(1) : s;
+};
+const boardTitle = (s) => parseBoardTitle(s) || UNTITLED_BOARD;
+
+// Every uid in a pulled subtree, the root included.
+export function subtreeUids(tree) {
+  const out = new Set();
+  const walk = (node) => {
+    const uid = str(node?.[":block/uid"]);
+    if (uid) out.add(uid);
+    for (const k of kidsOf(node)) walk(k);
+  };
+  if (isObject(tree)) walk(tree);
+  return out;
+}
+
+// What the board holds, in the words a user knows. Cards, sections and arrows are counted per board: `own` is the board
+// itself, `boards` every board inside it (any depth) with its own counts, and `all` the sums. A card that points at a
+// page or at a block outside the board is a pointer card: only its card goes. `blocks` is every block, the board's own
+// block included. `shapes` is true when a block carries Roam's own diagram data (no create can rebuild it).
+export function summarizeBoard(tree) {
+  const uids = subtreeUids(tree);
+  const fresh = (uid, title, depth, parentUid) => ({ uid, title, depth, parentUid, cards: 0, sections: 0, arrows: 0, pointerCards: 0 });
+  const own = fresh(str(tree?.[":block/uid"]), boardTitle(str(tree?.[":block/string"])), 0, null);
+  const boards = [];
+  let shapes = false;
+  const scanShapes = (node) => {
+    if (node?.[":diagram.node/data"] != null) shapes = true;
+    for (const k of kidsOf(node)) scanShapes(k);
+  };
+  scanShapes(tree);
+  const items = (children, rec) => {
+    for (const child of children) {
+      const s = str(child[":block/string"]);
+      const kids = kidsOf(child);
+      const kind = itemKind(child, kids);
+      if (kind === "arrows") { rec.arrows += kids.length; continue; }
+      if (kind === "skip") continue;
+      if (kind === "board") {
+        const nested = fresh(str(child[":block/uid"]), boardTitle(s), rec.depth + 1, rec.uid);
+        boards.push(nested);
+        items(kids, nested);
+        continue;
+      }
+      if (kind === "section") {
+        rec.sections += 1;
+        items(kids, rec);
+        continue;
+      }
+      const cls = classifyString(s);
+      rec.cards += 1;
+      if (cls.kind === "page" || (cls.kind === "block" && cls.refUid && !uids.has(cls.refUid))) rec.pointerCards += 1;
+    }
+  };
+  items(kidsOf(tree), own);
+  const all = { cards: own.cards, sections: own.sections, arrows: own.arrows, pointerCards: own.pointerCards };
+  for (const b of boards) {
+    all.cards += b.cards;
+    all.sections += b.sections;
+    all.arrows += b.arrows;
+    all.pointerCards += b.pointerCards;
+  }
+  // A nested board's card total is its own cards and those of the boards inside it.
+  const byUid = new Map(boards.map((b) => [b.uid, b]));
+  for (const b of boards) b.totalCards = b.cards;
+  for (const b of [...boards].reverse()) {
+    const up = byUid.get(b.parentUid);
+    if (up) up.totalCards += b.totalCards;
+  }
+  return { uid: own.uid, title: own.title, blocks: uids.size, own, boards, all, shapes, uids };
+}
+
+// References from outside the board to a block inside it, from one pull_many over the subtree (REFS_PULL rows).
+// `sources` are refs to a board (its own block or a nested board's: shortcut cards, embeds, `{{diagram ((uid))}}`),
+// `breaks` refs to any other block, which stop resolving. Each list holds { target, targetText, from, fromText, page }.
+export function outsideRefs(rows, summary) {
+  const inside = summary?.uids instanceof Set ? summary.uids : new Set();
+  const boardUids = new Set([summary?.uid, ...(summary?.boards || []).map((b) => b.uid)].filter(Boolean));
+  const sources = [];
+  const breaks = [];
+  const brokenTargets = new Set();
+  for (const row of listOf(rows)) {
+    const target = str(row?.[":block/uid"]);
+    if (!target || !inside.has(target)) continue;
+    for (const ref of listOf(row?.[":block/_refs"])) {
+      const from = str(ref?.[":block/uid"]);
+      if (!from || inside.has(from)) continue;
+      const item = { target, targetText: firstLine(str(row[":block/string"])), from, fromText: firstLine(str(ref[":block/string"])), page: str(ref?.[":block/page"]?.[":node/title"]) };
+      if (boardUids.has(target)) sources.push(item);
+      else {
+        breaks.push(item);
+        brokenTargets.add(target);
+      }
+    }
+  }
+  return { sources, breaks, brokenBlocks: brokenTargets.size };
+}
+
+// Boards outside that follow a board or block inside (a live board, a board mirror). `rows` are FOLLOW_PULL rows of the
+// index entries marked `follow`; refs boards (`{{diagram ((uid))}}`) are counted by outsideRefs already.
+export function followersOf(rows, summary) {
+  const inside = summary?.uids instanceof Set ? summary.uids : new Set();
+  const out = [];
+  for (const row of listOf(rows)) {
+    const uid = str(row?.[":block/uid"]);
+    if (!uid || inside.has(uid)) continue;
+    const pointer = readFollow(readPlexus(row[":block/props"]));
+    if (pointer?.uid && inside.has(pointer.uid)) out.push({ uid, title: boardTitle(str(row[":block/string"])), kind: pointer.kind });
+  }
+  return out;
+}
+
+// The rebuild list for Undo: every block in pre-order (a parent before its children, siblings in order), with what a
+// create can set again. The root keeps its parent and its place; children go in order under their new parent.
+export function snapshotOf(tree) {
+  const root = isObject(tree) ? tree : null;
+  if (!root) return null;
+  const parentUid = str(listOf(root[":block/_children"])[0]?.[":block/uid"]);
+  if (!parentUid) return null;
+  const ops = [];
+  const add = (node, parent, order) => {
+    const uid = str(node[":block/uid"]);
+    if (!uid) return;
+    const op = { uid, parentUid: parent, order, string: str(node[":block/string"]) };
+    if (typeof node[":block/open"] === "boolean") op.open = node[":block/open"];
+    const heading = Number(node[":block/heading"]) || 0;
+    if (heading > 0) op.heading = heading;
+    const align = keyword(node[":block/text-align"]);
+    if (align) op.textAlign = align;
+    const view = keyword(node[":children/view-type"]);
+    if (view) op.viewType = view;
+    if (isObject(node[":block/props"]) && Object.keys(node[":block/props"]).length) op.props = plainKeys(node[":block/props"]);
+    ops.push(op);
+    kidsOf(node).forEach((k, i) => add(k, uid, i));
+  };
+  const order = Number.isInteger(root[":block/order"]) ? root[":block/order"] : "last";
+  add(root, parentUid, order);
+  return { rootUid: str(root[":block/uid"]), parentUid, ops };
+}
+
+// Everything the dialog needs, from one subtree pull, one pull_many of the subtree's refs and one pull_many of the
+// boards marked `follow` in the index. `pull(pattern, entity)` and `pullMany(pattern, uids)` read Roam fresh.
+// null when the board block is gone.
+export function readDeletePlan({ pull, pullMany }, uid, { followUids = [] } = {}) {
+  if (!uid || typeof pull !== "function") return null;
+  let tree = null;
+  try { tree = pull(DELETE_PULL, [":block/uid", uid]); } catch { tree = null; }
+  if (!isObject(tree) || str(tree[":block/uid"]) !== uid) return null;
+  const summary = summarizeBoard(tree);
+  let refRows = [];
+  try { refRows = typeof pullMany === "function" ? listOf(pullMany(REFS_PULL, [...summary.uids])) : []; } catch { refRows = []; }
+  const refs = outsideRefs(refRows, summary);
+  const candidates = listOf(followUids).filter((u) => typeof u === "string" && u && !summary.uids.has(u));
+  let followRows = [];
+  try { followRows = candidates.length && typeof pullMany === "function" ? listOf(pullMany(FOLLOW_PULL, candidates)) : []; } catch { followRows = []; }
+  const followers = followersOf(followRows, summary);
+  const snapshot = snapshotOf(tree);
+  const undoable = Boolean(snapshot) && !summary.shapes && summary.blocks <= UNDO_MAX_BLOCKS;
+  return {
+    uid,
+    title: summary.title,
+    summary,
+    refs,
+    followers,
+    snapshot,
+    undoable,
+    hold: summary.blocks >= HOLD_MIN_BLOCKS || summary.boards.length > 0,
+    boardUids: [uid, ...summary.boards.map((b) => b.uid)],
+  };
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const listWords = (parts) => (parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+
+// The dialog's lines, in order: { key, text }. Plain counts in the words a user knows, then the block total.
+export function deleteLines(plan) {
+  const s = plan?.summary;
+  if (!s) return [];
+  const lines = [];
+  const own = [];
+  if (s.own.cards) own.push(plural(s.own.cards, "card"));
+  if (s.own.sections) own.push(plural(s.own.sections, "section"));
+  if (s.own.arrows) own.push(plural(s.own.arrows, "arrow"));
+  lines.push({ key: "own", text: own.length ? `This deletes its ${listWords(own)}.` : "This board has no cards." });
+  if (s.boards.length) {
+    const direct = s.boards.filter((b) => b.depth === 1);
+    const names = direct.slice(0, 3).map((b) => `${b.title} (${plural(b.totalCards, "card")})`);
+    const more = direct.length > 3 ? `, and ${direct.length - 3} more` : "";
+    const inner = s.boards.reduce((n, b) => n + b.cards, 0);
+    // R7 A2: the first number is the boards straight inside it, as the tile's footer counts them; boards deeper down are
+    // named as a total after it, since they go too.
+    const deeper = s.boards.length > direct.length ? ` (${s.boards.length} counting the boards inside those)` : "";
+    lines.push({ key: "boards", text: `And ${plural(direct.length, "board")} inside it${deeper} with ${plural(inner, "card")}: ${names.join(", ")}${more}.` });
+  }
+  lines.push({ key: "blocks", text: `${plural(s.blocks, "block")} in all.` });
+  if (s.all.pointerCards) {
+    lines.push({ key: "stays", text: `${plural(s.all.pointerCards, "card")} ${s.all.pointerCards === 1 ? "points" : "point"} at a page or a block elsewhere: only the card goes, the page or block stays.` });
+  }
+  if (plan.refs?.breaks?.length) {
+    const n = plan.refs.brokenBlocks;
+    lines.push({ key: "breaks", text: `${plural(n, "block")} in this board ${n === 1 ? "is" : "are"} referenced from outside it (${plural(plan.refs.breaks.length, "reference")}). Those references will stop resolving.` });
+  }
+  const sources = plan.refs?.sources?.length || 0;
+  const followers = plan.followers?.length || 0;
+  if (sources || followers) {
+    const parts = [];
+    if (sources) parts.push(`${plural(sources, "shortcut, embed or reference", "shortcuts, embeds or references")} elsewhere`);
+    if (followers) parts.push(`${plural(followers, "board")} that ${followers === 1 ? "follows" : "follow"} it`);
+    lines.push({ key: "sources", text: `It is the source of ${listWords(parts)}; ${sources + followers === 1 ? "that one" : "those"} will show it missing.` });
+  }
+  if (!plan.undoable) {
+    const why = s.shapes ? "it holds Roam's own diagram shapes" : `it is larger than ${UNDO_MAX_BLOCKS.toLocaleString("en-US")} blocks`;
+    lines.push({ key: "undo", text: `Plexus cannot undo this delete: ${why}. Roam's own undo (Cmd+Z, right after) is the only way back.` });
+  } else lines.push({ key: "undo", text: `You can undo it for ${Math.round(UNDO_MS / 1000)} seconds.` });
+  return lines;
+}
+
+// Rebuild a snapshot with the same uids, paced at REBUILD_BATCH writes per REBUILD_BATCH_MS. `create(op)` writes one
+// block, `exists(uid)` reads Roam fresh, `sleep(ms)` and `now()` are injected so tests own the clock. A block that is
+// already there (Roam's own undo brought it back) is left alone. Returns { ok, made, skipped }.
+export async function rebuildSnapshot(snapshot, { create, exists = () => false, sleep, now = () => Date.now(), onProgress = () => {}, batch = REBUILD_BATCH, batchMs = REBUILD_BATCH_MS } = {}) {
+  const ops = listOf(snapshot?.ops);
+  if (!ops.length || typeof create !== "function") return { ok: false, made: 0, skipped: 0 };
+  const wait = typeof sleep === "function" ? sleep : (ms) => new Promise((r) => setTimeout(r, ms));
+  let made = 0;
+  let skipped = 0;
+  let batchStart = now();
+  let inBatch = 0;
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i];
+    let there = false;
+    try { there = Boolean(exists(op.uid)); } catch { there = false; }
+    if (there) { skipped += 1; continue; }
+    if (inBatch >= batch) {
+      const rest = batchMs - (now() - batchStart);
+      if (rest > 0) await wait(rest);
+      batchStart = now();
+      inBatch = 0;
+    }
+    await create(op);
+    inBatch += 1;
+    made += 1;
+    try { onProgress({ done: i + 1, total: ops.length }); } catch { /* progress is a convenience */ }
+  }
+  return { ok: true, made, skipped };
+}
+
+// Per-board keys in this browser's storage, `plexus-diagram:<kind>:<graph>:<uid>` (a key may add `@<kind>` or a
+// further part after the uid). After a delete they would only hold stale state for a uid that Undo may bring back, so
+// they go with the board.
+export const BOARD_KEY_KINDS = ["vp", "visit", "follow-left", "collapsed", "migrated", "sketch", "h", "sidebar-mode"];
+const UID_CHAR = /[A-Za-z0-9_-]/;
+
+export function staleBoardKeys(keys, uids) {
+  const gone = new Set(listOf(uids).filter((u) => typeof u === "string" && u));
+  if (!gone.size) return [];
+  const out = [];
+  for (const key of listOf(keys)) {
+    if (typeof key !== "string" || !key.startsWith("plexus-diagram:")) continue;
+    const rest = key.slice("plexus-diagram:".length);
+    const kind = BOARD_KEY_KINDS.find((k) => rest.startsWith(`${k}:`));
+    if (!kind) continue;
+    // `<graph>:<uid…>`: the uid starts after the graph's colon.
+    const tail = rest.slice(kind.length + 1);
+    const at = tail.indexOf(":");
+    if (at < 0) continue;
+    const after = tail.slice(at + 1);
+    let end = 0;
+    while (end < after.length && UID_CHAR.test(after[end])) end += 1;
+    if (gone.has(after.slice(0, end))) out.push(key);
+  }
+  return out;
+}

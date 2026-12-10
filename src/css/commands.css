@@ -1,4 +1,4 @@
-/* "Plexus: Commands…" list. On document.body, outside .pxd-root, because
+/* "Plexus Diagram: Commands…" list. On document.body, outside .pxd-root, because
    .pxd-root uses contain:layout and would trap a fixed layer inside the board. */
 
 .pxd-commands-back.pxd-commands-back {
@@ -25,8 +25,8 @@
   left: 50%;
   transform: translateX(-50%);
   box-sizing: border-box;
-  width: 280px;
-  max-height: 420px;
+  width: 320px;
+  max-height: min(520px, calc(100vh - 120px));
   display: flex;
   flex-direction: column;
   padding: 10px;
@@ -56,6 +56,47 @@ body.roam-body.dark .pxd-commands__box.pxd-commands__box {
   margin-bottom: 8px;
 }
 
+.pxd-commands__filter.pxd-commands__filter {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.pxd-commands__filter.pxd-commands__filter:focus {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-commands__list.pxd-commands__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.pxd-commands__group.pxd-commands__group {
+  margin: 8px 8px 2px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pxd-commands__group.pxd-commands__group:first-child {
+  margin-top: 2px;
+}
+
+.pxd-commands__empty.pxd-commands__empty {
+  padding: 8px;
+  color: var(--pxd-muted);
+}
+
 .pxd-commands__row.pxd-commands__row {
   display: block;
   width: 100%;
@@ -70,7 +111,8 @@ body.roam-body.dark .pxd-commands__box.pxd-commands__box {
   cursor: pointer;
 }
 
-.pxd-commands__row.pxd-commands__row:hover {
+.pxd-commands__row.pxd-commands__row:hover,
+.pxd-commands__row.pxd-commands__row.is-active {
   border-color: var(--pxd-accent);
   background: var(--pxd-accent-soft);
 }

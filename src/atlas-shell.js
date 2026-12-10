@@ -11,6 +11,7 @@ import { createAtlasActions } from "./model/atlas-actions.js";
 import { createAtlasView } from "./view/atlas-view.js";
 import { createBoardFinder } from "./view/board-finder.js";
 import { createPressGrow, pressSurface } from "./view/press-grow.js";
+import { createBoardDeleter } from "./view/board-delete-flow.js";
 import { motionAllowed } from "./view/motion.js";
 
 export const RECENT_MAX = 12;
@@ -113,8 +114,12 @@ export function createAtlasShell({
   // R6 N1-d: the store for hand-arranged page levels ({ read() -> object | null, write(object) }), one value for all
   // graphs keyed by graph name. Read once; written once per drop after ARRANGE_WRITE_MS. Null: levels cannot be arranged.
   arrangedStore = null,
-  convertOne = async () => {}, // Plexus: Enhance for one uid
+  convertOne = async () => {}, // Plexus Diagram: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
+  // R7 A1-a: why a delete must wait (uids -> reason or null), and the feature's per-board stores to clear after one
+  // (uids -> storage keys removed). Without forgetBoards the tile menu has no Delete.
+  deleteBusy = () => null,
+  forgetBoards = null,
   factories = {},
 } = {}) {
   const make = {
@@ -271,6 +276,7 @@ export function createAtlasShell({
 
   const wrapActions = (a) => ({
     canDrop: (uid, target) => a.canDrop(uid, target),
+    upTarget: (uid) => a.upTarget?.(uid) ?? null,
     async move(uid, target) {
       const result = await a.move(uid, target);
       if (!result?.ok) return result;
@@ -327,6 +333,7 @@ export function createAtlasShell({
       onOpenPage: openPage,
       onNew: newDiagram,
       onRename: (uid, title) => renameBoard(uid, title),
+      onDelete: typeof forgetBoards === "function" ? (uid) => { askDelete(uid); } : null,
       arrangement,
       onLevel,
       onOpenPageTitle: openPageTitle,
@@ -616,6 +623,69 @@ export function createAtlasShell({
     }
   }
 
+  // R7 A1-a: Delete board. The deleter (Atlas piece) is made on the first ask.
+  let deleter = null;
+  function boardDeleter() {
+    if (!deleter && !disposed) {
+      deleter = createBoardDeleter({
+        doc,
+        win,
+        host,
+        index: () => index,
+        view: () => view,
+        later,
+        motion: () => motionAllowed(setting("motion", "full"), win),
+        busy: (uids) => deleteBusy(uids),
+        forget: (uids) => [...(forgetBoards?.(uids) || []), ...forgetInShell(uids)],
+      });
+    }
+    return deleter;
+  }
+  function askDelete(uid) {
+    try { return boardDeleter()?.ask(uid) ?? null; } catch (error) {
+      console.warn("[plexus-diagram] Delete board could not start", uid, error);
+      return null;
+    }
+  }
+  // The shell's own lists keyed by board uid: recents, visits, hand-arranged spots. Returns the keys it rewrote.
+  function forgetInShell(uids) {
+    const gone = new Set((uids || []).filter(Boolean));
+    const touched = [];
+    if (!gone.size) return touched;
+    const g = graph();
+    for (const uid of gone) { seen.delete(uid); mountedMeta.delete(uid); }
+    const recent = readRecent(storage, g);
+    const keepRecent = recent.filter((u) => !gone.has(u));
+    if (keepRecent.length !== recent.length) {
+      try { storage?.setItem?.(recentKey(g), JSON.stringify(keepRecent)); touched.push(recentKey(g)); } catch { /* storage */ }
+    }
+    const visited = readVisited(storage, g);
+    if ([...gone].some((u) => u in visited)) {
+      for (const u of gone) delete visited[u];
+      try { storage?.setItem?.(visitedKey(g), JSON.stringify(visited)); touched.push(visitedKey(g)); } catch { /* storage */ }
+    }
+    if (arrangedStore) {
+      const all = arrangedAll();
+      const mine = all?.[g];
+      if (mine && typeof mine === "object") {
+        let changed = false;
+        const next = {};
+        for (const [lvl, spots] of Object.entries(mine)) {
+          if (!spots || typeof spots !== "object") { next[lvl] = spots; continue; }
+          const kept = { ...spots };
+          for (const u of gone) if (`b:${u}` in kept) { delete kept[`b:${u}`]; changed = true; }
+          next[lvl] = kept;
+        }
+        if (changed) {
+          arranged = { ...all, [g]: next };
+          flushArranged();
+          touched.push(`arranged:${g}`);
+        }
+      }
+    }
+    return touched;
+  }
+
   async function copyRef(uid) {
     let ok = false;
     try {
@@ -813,6 +883,9 @@ export function createAtlasShell({
     close,
     toggle,
     removeEntries,
+    // R7 A1-a: the Delete board dialog for a uid (the tile menu's item); for the live harness too.
+    askDelete,
+    deleter: () => deleter,
     deactivate,
     isOpen: () => Boolean(view?.isOpen?.()),
     load: () => route.load(),
@@ -845,6 +918,15 @@ export function createAtlasShell({
       }
     },
     boardPainted: (uid) => { route.painted(uid); settlePress(uid); },
+    // R7 F1: a Roam link to a board opens it on the surface: the grow starts from the link's rectangle, on the plain
+    // surface (a link has no picture). Null when there is no grow (no Web Animations, no board rectangle).
+    pressFrom(uid, rect) {
+      const g = pressGrow();
+      const to = boardRect();
+      if (!g || !uid || !to) return null;
+      try { return g.grow({ from: rect || null, to, picture: null, uid, surface: surfaceOf(uid) }); } catch { return null; }
+    },
+    cancelPress: () => { try { press?.cancel?.(); } catch { /* grow */ } },
     noteOpened: (uid) => pushRecent(storage, graph(), uid, now()),
     // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
     forceFullscreen(uid) {
@@ -869,6 +951,7 @@ export function createAtlasShell({
       if (disposed) return;
       disposed = true;
       if (arrangedCancel) flushArranged();
+      try { deleter?.close?.(); } catch { /* dialog */ }
       dropPendingFocus();
       if (prewarmCancel) { prewarmCancel(); prewarmCancel = null; }
       for (const cancel of revealTimers) cancel();

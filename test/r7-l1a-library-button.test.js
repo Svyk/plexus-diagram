@@ -149,9 +149,7 @@ test("L1-a: 'Open the library' is in the Plexus command sheet only (the palette 
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
   const start = src.indexOf("const sheetOnlyActions = [");
   const sheetOnly = src.slice(start, src.indexOf("];", start));
-  assert.match(sheetOnly, /\["Plexus Diagram: Open the library", openLibraryCommand\]/);
-  // The sheet row drops either prefix, so it reads "Open the library" before and after C1 renames the rest.
-  assert.match(src, /label\.replace\(\/\^Plexus\(\?: Diagram\)\?: \/, ""\)/);
+  assert.match(sheetOnly, /\[commandLabel\("Open the library"\), openLibraryCommand\]/);
   const s2 = src.indexOf("const sheetActions = [");
   assert.equal(src.slice(s2, src.indexOf("];", s2)).includes("Open the library"), false);
 });

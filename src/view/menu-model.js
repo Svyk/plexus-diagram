@@ -651,6 +651,7 @@ export function buildMenu(kind, ctx = {}) {
 
     case "board-menu":
       return [
+        ...(c.commands ? [make("plexus-commands", "Commands…", { note: "Roam palette: Plexus Diagram: Commands…" }), sep()] : []),
         templateMenu(),
         make("save-template", "Save board as template"),
         ...snapshotMenus(),

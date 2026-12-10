@@ -14,6 +14,7 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
+import { noteSpeedFlags } from "../src/settings.js";
 
 afterEach(() => resetSessions());
 
@@ -21,7 +22,7 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const dt = (data) => ({ getData: (t) => data[t] ?? "", types: Object.keys(data), effectAllowed: "copy", dropEffect: "none" });
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
-function mount({ children = [], zoom = 0.5, addRefCards = null } = {}) {
+function mount({ children = [], zoom = 0.5, addRefCards = null, host: hostExtra = {} } = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   stub.localStorage.setItem("plexus-diagram:vp:Svy:board0001", JSON.stringify({ x: 0, y: 0, zoom }));
@@ -45,6 +46,7 @@ function mount({ children = [], zoom = 0.5, addRefCards = null } = {}) {
     pagePreview: () => null, pullTree: () => [], blockString: () => null, pageUid: () => null,
     openBlock() {}, openInSidebar() {}, searchPages: () => [], searchBlocks: () => [], related: () => [],
     cardStringForUid: (u) => `((${u}))`,
+    ...hostExtra,
   };
   const mountEl = stub.document.createElement("div");
   stub.document.body.append(mountEl);
@@ -353,4 +355,44 @@ test("L1-h 8: a preview keeps each line no longer than a cell can show", async (
   const block = readPreview(host, "block:b1");
   assert.equal(block.text.length <= PREVIEW_LINE_MAX + 1, true, `own text length ${block.text.length}`);
   assert.equal(PREVIEW_LINE_MAX >= 200 && PREVIEW_LINE_MAX <= 400, true);
+});
+
+test("L1-h 9: For this board is read once per board, not on every empty search", async () => {
+  noteSpeedFlags({ bgBudget: false });
+  let related = 0;
+  const card = (i) => ({ ":block/uid": `seed0000${i}`, ":block/string": `[[Seed ${i}]]`, ":block/order": i, ":block/props": { ":plexus": { ":type": "card", ":x": i * 400, ":y": 0, ":w": 300, ":h": 120 } }, ":block/children": [] });
+  const f = mount({
+    children: [card(1), card(2), card(3)],
+    host: {
+      related: (key) => { related += 1; return [{ target: { kind: "page", title: `Near ${key.title}` }, relation: "linked" }]; },
+      browse: () => ({ rows: [] }),
+      librarySearch: () => ({ rows: [], queries: [] }),
+    },
+  });
+  const settle = async () => {
+    for (let i = 0; i < 12; i += 1) {
+      f.stub.flushFrames();
+      f.stub.flushIdle?.();
+      f.stub.flushTimers?.();
+      await tick(10);
+    }
+  };
+  try {
+    f.view.openLibrary();
+    await settle();
+    const first = related;
+    assert.equal(first, 3, "one read per seed card");
+    const input = f.view.root.querySelector(".pxd-panel__input");
+    for (let i = 0; i < 2; i += 1) {
+      input.value = "";
+      f.stub.dispatch(input, "keydown", { key: "Enter" });
+      await settle();
+    }
+    assert.ok(f.view.root.querySelector(".pxd-panel__section-head--board"), "For this board shows");
+    assert.equal(related, first, "the next empty searches reuse the answer");
+  } finally {
+    f.view.dispose();
+    f.restore();
+    noteSpeedFlags(null);
+  }
 });

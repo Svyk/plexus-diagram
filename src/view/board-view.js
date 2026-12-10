@@ -10357,7 +10357,7 @@ function buildBoardView(onFail, {
   let libraryPreviewInst = null;
   const libraryPreviewR = () => (libraryPreviewInst ||= createLibraryPreview({ host, budget: notedSpeedFlags().bgBudget === false || typeof globalThis.requestIdleCallback !== "function" ? null : sharedBgBudget(), later: (fn) => timers.later(fn, 0) }));
   const BOARD_SUGGEST_SEEDS = 6;
-  const boardSuggestions = (cap = 12) => new Promise((resolve) => {
+  const readBoardSuggestions = (cap) => new Promise((resolve) => {
     const b = board();
     if (!b || typeof host?.related !== "function") { resolve([]); return; }
     const seeds = [];
@@ -10387,10 +10387,22 @@ function buildBoardView(onFail, {
         out.push({ string, label: rel.relation || "related", text: rel.text || t.title || t.uid || "", kind: t.kind || "page" });
         if (out.length >= cap) break;
       }
-      bgIdle(step, "library-board", { direct: true });
+      timers.bgIdle(step, "library-board", { direct: true });
     };
-    bgIdle(step, "library-board", { direct: true });
+    timers.bgIdle(step, "library-board", { direct: true });
   });
+  // R7 L1-h: one read per board. The answer is kept until the board, its item count or the session's edit epoch
+  // changes, so every empty search after the first shows it without asking Roam again.
+  let suggestMemo = null;
+  const boardSuggestions = (cap = 12) => {
+    const b = board();
+    const epoch = session.editEpoch ?? 0;
+    if (suggestMemo && suggestMemo.board === b && suggestMemo.size === b?.items?.size && suggestMemo.epoch === epoch && suggestMemo.cap === cap) return suggestMemo.result;
+    const result = readBoardSuggestions(cap);
+    suggestMemo = { board: b, size: b?.items?.size, epoch, cap, result };
+    result.then((rows) => { if (suggestMemo?.result === result && disposed) suggestMemo = null; }, () => { if (suggestMemo?.result === result) suggestMemo = null; });
+    return result;
+  };
   let panelWidth = PANEL_WIDTH_DEFAULT;
   try {
     const stored = Number(storage?.getItem?.(PANEL_WIDTH_KEY));

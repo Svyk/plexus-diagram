@@ -912,6 +912,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   footAdd.type = "button";
   footAdd.setAttribute("aria-label", "Add all to the board");
   let footMore = false;
+  // R7 L1-d: rows that land after the first paint (meaning hits, Related, PDF parts) recount once per turn.
+  let footQueued = false;
+  const queueFoot = () => {
+    if (footQueued) return;
+    footQueued = true;
+    queueMicrotask(() => { footQueued = false; paintFoot(); });
+  };
   const paintFoot = (more = footMore) => {
     footMore = more === true;
     const n = cellsNow().length;
@@ -1526,6 +1533,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     watchCell(r);
   };
   const row = (parent, card) => {
+    queueFoot();
     const { string, label, text, kind, url, thumb, palette, likeKey, likeName } = card;
     const r = el("div", "pxd-panel__row", parent);
     r.setAttribute("draggable", "true");

@@ -15164,7 +15164,8 @@ function buildBoardView(onFail, {
         markLinkedRows(b, new Map());
       }
     }
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching")) panel.refreshMarks();
+    // R7 Q1: an open library or calendar marks what is on the board, so a drop or a delete repaints its marks too.
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || (itemsChanged && !gesturing && panel.isOpen?.() === true)) panel.refreshMarks();
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {

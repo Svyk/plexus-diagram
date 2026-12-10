@@ -3793,10 +3793,20 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     infoTabs: () => cardTabs.map((t) => t.uid),
     infoCurrent: () => cardCurrent,
+    // R7 Q1: the badge and the add button follow the class, so a card dropped or deleted on the board shows here.
     refreshMarks() {
       for (const r of panel.querySelectorAll(".pxd-panel__row")) {
         const s = r.dataset?.string || r.getAttribute("data-string");
-        r.classList.toggle("pxd-panel__row--on", Boolean(on.isOnBoard?.(s)));
+        const onNow = Boolean(on.isOnBoard?.(s));
+        r.classList.toggle("pxd-panel__row--on", onNow);
+        const badge = [...(r.children || [])].find((c) => c.classList?.contains("pxd-panel__row-on")) || null;
+        if (onNow && !badge && s) el("span", "pxd-panel__row-on", r, "On board");
+        else if (!onNow && badge) badge.remove();
+        const add = r.querySelector(".pxd-panel__cell-add");
+        if (add) {
+          add.setAttribute("aria-label", onNow ? "Add again" : "Add to board");
+          add.setAttribute("title", onNow ? "Add again" : "Add to board");
+        }
       }
       calendar?.refreshMarks();
     },

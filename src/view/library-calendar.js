@@ -60,6 +60,8 @@ export function mountLibraryCalendar({
   loadDay = null,
   pagesOnBoard = null,
   dayCell,
+  beforeDay = null,
+  dayTools = null,
   startDrag = null,
   endDrag = null,
   onAddDay = null,
@@ -361,12 +363,14 @@ export function mountLibraryCalendar({
   };
 
   const renderPack = (pack, partial = false) => {
+    try { beforeDay?.(); } catch { /* host */ }
     list.replaceChildren();
     // Two lines: the weekday small and coloured, then the date large.
     const dayHead = el("div", "pxd-lcal__day-head", list);
     dayHead.setAttribute("role", "heading");
     el("div", "pxd-lcal__day-weekday", dayHead, weekdayName(pack.date));
     el("div", "pxd-lcal__day-title", dayHead, pack.title);
+    try { dayTools?.(dayHead); } catch { /* host */ }
     if (pack.empty) {
       const box = el("div", "pxd-lcal__nothing", list);
       el("div", "pxd-panel__empty", box, partial ? "Reading this day…" : "Nothing on this day");
@@ -383,7 +387,8 @@ export function mountLibraryCalendar({
         if (!r) continue;
         r.classList?.add?.("pxd-lcal__item");
         if (section.id === "blocks") r.classList?.add?.("pxd-journal__row");
-        if (section.id === "page" && card.lines?.length) {
+        // A Library cell fills its own lines after paint; a plain row shows the first lines read with the month.
+        if (section.id === "page" && card.lines?.length && !r.classList?.contains?.("pxd-panel__row--cell")) {
           const lines = el("span", "pxd-lcal__lines", r);
           for (const line of card.lines) el("span", "pxd-lcal__line", lines, line);
         }

@@ -490,7 +490,23 @@
 
 /* The day's heading: weekday small and coloured, the date large and bold. */
 .pxd-root .pxd-lcal__day-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
   padding: 4px 4px 2px;
+}
+
+.pxd-root .pxd-lcal__day-head > .pxd-lcal__day-weekday,
+.pxd-root .pxd-lcal__day-head > .pxd-lcal__day-title {
+  grid-column: 1;
+}
+
+/* The day's Cards | List switch is the Library's, beside the date. */
+.pxd-root .pxd-lcal__day-head > .pxd-panel__viewswitch {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  margin-right: 0;
 }
 
 .pxd-root .pxd-lcal__day-weekday {

@@ -144,6 +144,8 @@ export function createPdfTextIndex({
   let rowFoldDone = true;
   let rowStamp = "";
   let foldDocs = new Map();
+  // R7 L2-e: documents read back from the cache, remembered a few per slice.
+  const rememberQueue = [];
 
   const openDbOnce = () => {
     if (!factory) return Promise.resolve(null);
@@ -280,6 +282,11 @@ export function createPdfTextIndex({
   function runOneChunk({ notify }) {
     const started = now();
     let done = 0;
+    while (rememberQueue.length && done < DOC_CHUNK) {
+      if (done > 0 && now() - started >= PDF_TEXT_SLICE_MS) break;
+      rememberDoc(rememberQueue.shift());
+      done += 1;
+    }
     if (!rowFoldDone && rowSource) {
       while (done < ROW_CHUNK && rowCursor < rowSource.length) {
         if (done > 0 && now() - started >= PDF_TEXT_SLICE_MS) break;
@@ -360,7 +367,7 @@ export function createPdfTextIndex({
   }
 
   function postingWork() {
-    return postingQueue.length > 0 || !rowFoldDone || pendingRows != null;
+    return rememberQueue.length > 0 || postingQueue.length > 0 || !rowFoldDone || pendingRows != null;
   }
 
   function armPostings() {
@@ -454,11 +461,11 @@ export function createPdfTextIndex({
         }
       }
       if (token !== loadToken) return false;
-      for (const doc of pendingDocs) rememberDoc(doc);
+      rememberQueue.push(...pendingDocs);
       if (token !== loadToken) return false;
-      if (!postingQueue.length || typeof budget?.idle !== "function") {
+      if (!(rememberQueue.length || postingQueue.length) || typeof budget?.idle !== "function") {
         let guard = 0;
-        while (postingQueue.length && guard < 100000) {
+        while ((rememberQueue.length || postingQueue.length) && guard < 100000) {
           runOneChunk({ notify: false });
           guard += 1;
         }
@@ -711,6 +718,7 @@ export function createPdfTextIndex({
     postingLater = null;
     for (const job of postingQueue) forgetDoc(job.hash);
     postingQueue.splice(0);
+    rememberQueue.length = 0;
     postingLive.clear();
     pendingRows = null;
     rowSource = null;

@@ -57,11 +57,13 @@ test("L2-f 1: a refreshed page index refills every other cached month; a page ed
   const g = graph();
   const e = g.page("r1", "Reading list", at(D(2026, 10, 1), 7), at(D(2026, 11, 20), 9));
   g.page("b1", "Bread recipe", at(D(2026, 11, 3), 8), at(D(2026, 11, 3), 8));
-  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => null, indexAge: 0 });
+  let wall = at(D(2026, 12, 9), 12);
+  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => null, indexAge: 60_000, wall: () => wall });
   const nov = await reader.readMonth(2026, 10);
   await reader.readMonth(2026, 11);
   assert.equal(titles(nov.days[20].edited), "Reading list");
   g.records[e - 100][":edit/time"] = at(D(2026, 12, 9), 14);
+  wall = at(D(2026, 12, 9), 15);
   await reader.readMonth(2026, 11, { fresh: true });
   const dec = reader.peekMonth(2026, 11);
   assert.equal(titles(dec.days[9].edited), "Reading list", "listed on the day it was edited");
@@ -75,8 +77,8 @@ test("L2-f 1: a refreshed page index refills every other cached month; a page ed
 
 test("L2-f 2: coming back after a minute refreshes only the pages edited since, at normal priority; deletions leave", async () => {
   const g = graph();
-  for (let i = 0; i < 6; i += 1) g.page(`p${i}`, `Page ${i}`, at(D(2026, 11, 2 + i), 8), at(D(2026, 11, 2 + i), 8));
-  const gone = g.page("g1", "Gone soon", at(D(2026, 11, 10), 8), at(D(2026, 11, 10), 8));
+  for (let i = 0; i < 6; i += 1) g.page(`p${i}`, `Page ${i}`, at(D(2026, 12, 2 + i), 8), at(D(2026, 12, 2 + i), 8));
+  const gone = g.page("g1", "Gone soon", at(D(2026, 12, 10), 8), at(D(2026, 12, 10), 8));
   const queued = [];
   const budget = { run: (part, opts) => { queued.push({ part, opts }); } };
   const drain = () => {
@@ -86,7 +88,8 @@ test("L2-f 2: coming back after a minute refreshes only the pages edited since, 
       if (r !== "yield") queued.shift();
     }
   };
-  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => budget, indexAge: 0, pageChunk: 2 });
+  let wall = at(D(2026, 12, 9), 12);
+  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => budget, indexAge: 60_000, pageChunk: 2, wall: () => wall });
   reader.readMonth(2026, 11);
   drain();
   assert.equal(reader.pageIndex().ready, true);
@@ -94,8 +97,9 @@ test("L2-f 2: coming back after a minute refreshes only the pages edited since, 
   assert.equal(built.ids, 1);
   assert.equal(built.pageReads, 7, "the first build reads every page once");
 
-  g.records[100 - 100][":edit/time"] = at(D(2026, 12, 9), 15);
+  g.records[100 - 100][":edit/time"] = at(D(2026, 12, 9), 14);
   g.records[gone - 100].gone = true;
+  wall = at(D(2026, 12, 9), 15);
   const done = reader.readMonth(2026, 11, { fresh: true });
   const jobs = [];
   for (let n = 0; n < 200 && queued.length; n += 1) {
@@ -117,6 +121,7 @@ test("L2-f 2: coming back after a minute refreshes only the pages edited since, 
   assert.equal(titles(dec.days[2].created), "Page 0", "its made day stays");
 
   g.calls.failChanged = 1;
+  wall = at(D(2026, 12, 9), 17);
   const before = g.calls.pageReads;
   const again = reader.readMonth(2026, 11, { fresh: true });
   drain();
@@ -238,7 +243,7 @@ test("L2-f 4: a huge daily page keeps 200 rows, says how many more and opens the
 test("L2-f 4: the month and year caches keep the last 12 months and the last 3 years", async () => {
   const g = graph();
   const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => null, pagesOff: () => true });
-  for (let i = 0; i < 14; i += 1) await reader.readMonth(2025, i);
+  for (let i = 0; i < 14; i += 1) await reader.readMonth(2025 + Math.floor(i / 12), i % 12);
   assert.equal(reader.peekMonth(2025, 0), null, "the oldest month is dropped");
   assert.equal(reader.peekMonth(2025, 1), null);
   assert.equal(Boolean(reader.peekMonth(2025, 2)), true);

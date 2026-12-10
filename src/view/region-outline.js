@@ -11,27 +11,56 @@ export const OUTLINE_TOAST = {
 };
 
 export function outlineToast(doc, message) {
-  if (!doc?.body || !message) return () => {};
+  return pageToast(doc, { message }).close;
+}
+
+// R7 A3: the page's own toast, for when the Atlas is closed: `ms` 0 stays, an `action` adds a button that closes the
+// toast and runs it. Returns { update, close }.
+const livePageToasts = new Set();
+export function pageToast(doc, { message = "", ms = 2400, action = null } = {}) {
+  if (!doc?.body || !message) return { update() {}, close() {} };
   const node = doc.createElement("div");
   node.className = "pxd-outline-toast";
   node.setAttribute("role", "status");
-  node.textContent = message;
+  const text = doc.createElement("span");
+  text.textContent = message;
+  node.append(text);
   const dark = doc.documentElement?.classList?.contains?.("bp3-dark");
   node.style.position = "fixed";
   node.style.left = "16px";
-  node.style.bottom = "16px";
+  // Toasts that are up at the same time stack upward instead of covering each other.
+  node.style.bottom = `${16 + 40 * livePageToasts.size}px`;
   node.style.zIndex = "90";
   node.style.padding = "6px 8px";
   node.style.border = `1px solid ${dark ? "#fff" : "#1f2937"}`;
   node.style.background = "transparent";
   node.style.boxShadow = "none";
   node.style.color = "inherit";
-  doc.body.append(node);
-  const timer = globalThis.setTimeout(() => node.remove(), 2400);
-  return () => {
+  // An action toast sits over the page for seconds: it needs a ground of its own to stay readable.
+  if (action?.label) node.style.background = dark ? "#202b33" : "#ffffff";
+  let timer = null;
+  const close = () => {
     globalThis.clearTimeout(timer);
+    livePageToasts.delete(node);
     node.remove();
   };
+  if (action?.label) {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.textContent = action.label;
+    b.style.cssText = "margin:0 0 0 10px;padding:0 2px;border:0;background:transparent;color:inherit;font:inherit;font-weight:600;text-decoration:underline;cursor:pointer";
+    b.addEventListener("mousedown", (ev) => ev.stopPropagation());
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      close();
+      try { action.run?.(); } catch { /* action */ }
+    });
+    node.append(b);
+  }
+  doc.body.append(node);
+  livePageToasts.add(node);
+  if (Number(ms) > 0) timer = globalThis.setTimeout(close, Number(ms));
+  return { update(next) { text.textContent = String(next); }, close };
 }
 
 function placeRoot(root, img) {

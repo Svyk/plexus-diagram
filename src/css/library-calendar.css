@@ -216,8 +216,13 @@
   background: var(--pxd-accent-soft);
 }
 
+/* A neighbour month's day: muted and light, not faded, so its number still reads (4.5:1 in both looks). */
 .pxd-root .pxd-lcal__day.pxd-lcal__day--out {
-  opacity: 0.38;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--out .pxd-lcal__num {
+  font-weight: 400;
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--empty {
@@ -262,7 +267,7 @@
 
 /* Already on this board: a thin ring. Today: accent text. Selected: a filled accent pill. */
 .pxd-root .pxd-lcal__day.pxd-lcal__day--on {
-  box-shadow: inset 0 0 0 1px var(--pxd-border-strong);
+  box-shadow: inset 0 0 0 1px var(--pxd-muted);
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--today {
@@ -320,6 +325,22 @@
 .pxd-root .pxd-lcal__day--band-start .pxd-lcal__dot,
 .pxd-root .pxd-lcal__day--band-end .pxd-lcal__dot {
   background: var(--pxd-card);
+}
+
+.pxd-root .pxd-lcal__day--band-start .pxd-lcal__made,
+.pxd-root .pxd-lcal__day--band-end .pxd-lcal__made {
+  color: var(--pxd-card);
+}
+
+/* The run's middle: the soft fill plus accent edges above and below, so the band reads as one mark (3:1). */
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid {
+  box-shadow: inset 0 1px 0 var(--pxd-accent), inset 0 -1px 0 var(--pxd-accent);
+  color: var(--pxd-text);
+}
+
+/* A day already on the board keeps its ring inside the run's middle. */
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid.pxd-lcal__day--on {
+  box-shadow: inset 0 1px 0 var(--pxd-accent), inset 0 -1px 0 var(--pxd-accent), inset 0 0 0 2px var(--pxd-muted);
 }
 
 /* Year view: twelve months, each with a faint bar for how much it holds. */
@@ -403,7 +424,7 @@
 }
 
 .pxd-root .pxd-lcal.pxd-lcal--capped .pxd-lcal__count {
-  color: var(--pxd-orange-line);
+  color: var(--pxd-orange-text);
 }
 
 .pxd-root .pxd-lcal__seg {
@@ -490,7 +511,23 @@
 
 /* The day's heading: weekday small and coloured, the date large and bold. */
 .pxd-root .pxd-lcal__day-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
   padding: 4px 4px 2px;
+}
+
+.pxd-root .pxd-lcal__day-head > .pxd-lcal__day-weekday,
+.pxd-root .pxd-lcal__day-head > .pxd-lcal__day-title {
+  grid-column: 1;
+}
+
+/* The day's Cards | List switch is the Library's, beside the date. */
+.pxd-root .pxd-lcal__day-head > .pxd-panel__viewswitch {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  margin-right: 0;
 }
 
 .pxd-root .pxd-lcal__day-weekday {
@@ -552,6 +589,15 @@
 .pxd-root .pxd-lcal__reading {
   color: var(--pxd-muted);
   font-size: 12px;
+}
+
+/* The last line of a day with more top-level rows than the list keeps: opens the daily page. */
+.pxd-root .pxd-lcal__rest {
+  justify-self: start;
+  padding: 4px 6px;
+  color: var(--pxd-text);
+  font-size: 12px;
+  text-decoration: underline;
 }
 
 /* Hover preview. Placed once when it shows (a transform), never per pointer move. */

@@ -17,12 +17,17 @@ export const LINK_PULSE_MS = 480;
 const UID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
-// The board uid a Roam URL names, when it is a block or page route of `graph`; else null. A query (`?pxd=`) or a second
-// hash is allowed; another graph or app is not.
-export function boardUidFromUrl(href, graph) {
-  const text = String(href ?? "");
-  const m = /#\/app\/([^/?#]+)\/page\/([^/?#]+)/.exec(text);
-  if (!m || !graph || decode(m[1]) !== graph) return null;
+// The board uid a Roam URL names, when it is a block or page route of `graph` on this page's `origin`; else null. A
+// query (`?pxd=`) or a second hash is allowed. Another site, another graph, or an unknown origin is not: a copied graph
+// shares uids, so a look-alike link elsewhere must keep the browser's and Roam's handling. A bare `#/app/…` href is
+// this page's origin.
+export function boardUidFromUrl(href, graph, origin) {
+  if (!graph || !origin) return null;
+  let url = null;
+  try { url = new URL(String(href ?? ""), `${origin}/`); } catch { return null; }
+  if (url.origin !== origin) return null;
+  const m = /^#\/app\/([^/?#]+)\/page\/([^/?#]+)/.exec(url.hash);
+  if (!m || decode(m[1]) !== graph) return null;
   const uid = decode(m[2]);
   return UID_RE.test(uid) ? uid : null;
 }
@@ -36,7 +41,7 @@ export function plainPrimary(event) {
 
 // The link the event landed on: { form: "alias" | "url", uid, el }, or null. Nothing inside a Plexus board (its own
 // handler), inside a text field, or inside the map and the other Plexus overlays (.pxd-tokens).
-export function linkOf(target, { graph = "" } = {}) {
+export function linkOf(target, { graph = "", origin = "" } = {}) {
   const t = target?.closest ? target : target?.parentElement;
   if (!t?.closest) return null;
   if (t.closest(".pxd-root, .pxd-tokens, textarea, input, [contenteditable=\"true\"]")) return null;
@@ -47,7 +52,7 @@ export function linkOf(target, { graph = "" } = {}) {
   }
   const a = t.closest("a[href]");
   if (a) {
-    const uid = boardUidFromUrl(a.getAttribute("href"), graph);
+    const uid = boardUidFromUrl(a.getAttribute("href"), graph, origin);
     return uid ? { form: "url", uid, el: a } : null;
   }
   return null;

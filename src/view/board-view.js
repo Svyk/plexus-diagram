@@ -10123,10 +10123,15 @@ function buildBoardView(onFail, {
   let pdfNames = null;
   let pdfListWanted = false;
   let pdfBlockList = null;
+  // R7 L2-e: the list is a regex over every block (about 230 ms live). A reopen within a minute keeps it; a card
+  // added or removed on this board still drops it at once.
+  let pdfBlockAt = 0;
+  const PDF_LIST_KEEP_MS = 60_000;
   let parsedUrlSet = null;
   const pdfBlocks = () => {
     if (pdfBlockList) return pdfBlockList;
     try { pdfBlockList = host?.listPdfBlocks?.(1000) || []; } catch { pdfBlockList = []; }
+    pdfBlockAt = Date.now();
     return pdfBlockList;
   };
   let pdfText = null;
@@ -10463,9 +10468,9 @@ function buildBoardView(onFail, {
           resetImageCaches();
           pdfNameInfo.clear();
           pdfListWanted = false;
-          pdfBlockList = null;
+          if (Date.now() - pdfBlockAt > PDF_LIST_KEEP_MS) pdfBlockList = null;
           parsedUrlSet = null;
-          // The PDF list the keyword search matches names against: read once per opening, after first paint.
+          // The PDF list the keyword search matches names against: read after first paint, at most once a minute.
           timers.later(() => { if (!disposed && panel.isOpen()) pdfBlocks(); }, 0);
           feedPdfText();
           void pdfNamesR().load().then((n) => { if (n && !disposed && panel.isOpen()) panel.refreshPdfNames([]); });
@@ -15164,8 +15169,9 @@ function buildBoardView(onFail, {
         markLinkedRows(b, new Map());
       }
     }
-    // R7 Q1: an open library or calendar marks what is on the board, so a drop or a delete repaints its marks too.
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || (itemsChanged && !gesturing && panel.isOpen?.() === true)) panel.refreshMarks();
+    // R7 L2-f + Q1: a card added, removed or dropped re-marks an open panel (the calendar's ring, the cells' On board).
+    // A structural change marks even mid-gesture, so the marks are right when the gesture ends.
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks();
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {

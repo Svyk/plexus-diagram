@@ -124,12 +124,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const img = blankDragImage(doc);
     try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
   };
-  const endCardDrag = () => {
+  const endCardDrag = (why = "dragend") => {
     for (const r of lifted) r.classList?.remove?.("pxd-panel__row--lifted");
     lifted = [];
     dragRow = null;
     myDrag = null;
-    endPanelDrag("dragend");
+    endPanelDrag(why === "cancel" ? "cancel" : "dragend");
   };
 
   const panel = el("aside", "pxd-panel pxd-chrome", root);
@@ -696,23 +696,32 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     changeTypes();
   };
   const tools = el("div", "pxd-panel__libtools", libBar);
-  const viewSwitch = el("div", "pxd-panel__viewswitch", tools);
-  viewSwitch.setAttribute("role", "group");
-  viewSwitch.setAttribute("aria-label", "Show results as");
-  const viewBtns = new Map();
-  for (const [id, label] of [["cards", "Cards"], ["list", "List"]]) {
-    const b = el("button", "pxd-btn pxd-panel__view-btn", viewSwitch, label);
-    b.type = "button";
-    b.setAttribute("aria-label", label);
-    b.dataset.libview = id;
-    b.setAttribute("data-libview", id);
-    viewBtns.set(id, b);
-  }
+  // R7 L2-e: the calendar's day carries a second Cards | List switch; both paint from the one choice.
+  const viewBtns = [];
+  const makeViewSwitch = (parent) => {
+    const group = el("div", "pxd-panel__viewswitch", parent);
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Show results as");
+    for (const [id, label] of [["cards", "Cards"], ["list", "List"]]) {
+      const b = el("button", "pxd-btn pxd-panel__view-btn", group, label);
+      b.type = "button";
+      b.setAttribute("aria-label", label);
+      b.dataset.libview = id;
+      b.setAttribute("data-libview", id);
+      viewBtns.push([id, b]);
+    }
+    return group;
+  };
+  const viewSwitch = makeViewSwitch(tools);
+  let dayViewSwitch = null;
+  let calendar = null;
   let libView = "cards";
   try { libView = on.loadLibraryView?.() === "list" ? "list" : "cards"; } catch { libView = "cards"; }
   const paintView = () => {
     searchPane.classList.toggle("pxd-panel__pane--cards", libView === "cards");
     searchPane.classList.toggle("pxd-panel__pane--list", libView !== "cards");
+    calendar?.el?.classList.toggle("pxd-panel__pane--cards", libView === "cards");
+    calendar?.el?.classList.toggle("pxd-panel__pane--list", libView !== "cards");
     for (const [id, b] of viewBtns) {
       b.classList.toggle("pxd-panel__view-btn--on", id === libView);
       b.setAttribute("aria-pressed", id === libView ? "true" : "false");
@@ -723,7 +732,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (v === libView) return;
     libView = v;
     paintView();
-    if (v === "cards") for (const r of results.querySelectorAll(".pxd-panel__row--cell")) watchCell(r);
+    if (v === "cards") for (const r of [...results.querySelectorAll(".pxd-panel__row--cell"), ...(calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || [])]) watchCell(r);
     try { on.saveLibraryView?.(v); } catch { /* storage */ }
     try { on.libraryViewChanged?.(v); } catch { /* host */ }
   };
@@ -797,7 +806,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const chip = t?.closest?.(".pxd-panel__chip");
     if (chip && chipRow.contains?.(chip)) { pickChip(chip.dataset.chip || chip.getAttribute("data-chip")); return true; }
     const vb = t?.closest?.(".pxd-panel__view-btn");
-    if (vb && viewSwitch.contains?.(vb)) { setLibView(vb.dataset.libview || vb.getAttribute("data-libview")); return true; }
+    if (vb && (viewSwitch.contains?.(vb) || dayViewSwitch?.contains?.(vb))) { setLibView(vb.dataset.libview || vb.getAttribute("data-libview")); return true; }
     if (t === filtersBtn || filtersBtn.contains?.(t)) { setFiltersOpen(!filtersOpen()); return true; }
     if (t === filtersClear || filtersClear.contains?.(t)) { clearFilters(); return true; }
     const sb = t?.closest?.(".pxd-panel__seg-btn");
@@ -1357,6 +1366,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // ---- R7 L1-c: card cells. Title and kind paint at once; the lines under them come from on.preview (a batched read on
   // the background budget, visible cells first) and land in a body whose height is reserved.
   let cellIO = null;
+  const cellIOs = new Map();
   const previewKeyOf = (string, kind) => {
     const s = String(string || "");
     const page = /^\[\[(.+)\]\]$/.exec(s);
@@ -1480,6 +1490,23 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (libView !== "cards" || !r.pxdCellKey || r.dataset.cellFilled === "1") return;
     const Ctor = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
     if (typeof Ctor !== "function") { requestCell(r, false); return; }
+    const ioRoot = r.pxdCellRoot || results;
+    if (ioRoot !== results) {
+      // R7 L2-e: the calendar's day list scrolls on its own, so its cells get their own observer.
+      let io = cellIOs.get(ioRoot);
+      if (!io) {
+        io = new Ctor((entries) => {
+          for (const e of entries) {
+            if (!e.isIntersecting) continue;
+            io.unobserve?.(e.target);
+            requestCell(e.target, true);
+          }
+        }, { root: ioRoot, rootMargin: "160px 0px" });
+        cellIOs.set(ioRoot, io);
+      }
+      io.observe(r);
+      return;
+    }
     if (!cellIO) {
       cellIO = new Ctor((entries) => {
         for (const e of entries) {
@@ -1491,12 +1518,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     cellIO.observe(r);
   };
+  const forgetDayCells = () => {
+    for (const io of cellIOs.values()) { try { io.disconnect?.(); } catch { /* gone */ } }
+    cellIOs.clear();
+  };
   function dropCellQueue() {
     try { on.preview?.cancel?.(); } catch { /* host */ }
     try { cellIO?.disconnect?.(); } catch { /* gone */ }
     cellIO = null;
   }
-  const makeCell = (r, card, shown) => {
+  const makeCell = (r, card, shown, ioRoot = null) => {
     const kind = card.kind || "page";
     r.classList.add("pxd-panel__row--cell");
     r.dataset.kind = kind;
@@ -1527,9 +1558,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     side.setAttribute("title", "Open in sidebar");
     el("span", "bp3-icon bp3-icon-add-column-right", side).setAttribute("aria-hidden", "true");
     r.pxdCellKey = previewKeyOf(card.string, kind);
+    if (ioRoot) r.pxdCellRoot = ioRoot;
     watchCell(r);
   };
-  const row = (parent, card) => {
+  const row = (parent, card, opts = null) => {
     queueFoot();
     const { string, label, text, kind, url, thumb, palette, likeKey, likeName } = card;
     const r = el("div", "pxd-panel__row", parent);
@@ -1679,7 +1711,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       } catch { /* stub */ }
     });
     listenRow(r, "dragend", endCardDrag);
-    if (parent === results && CELL_ICONS[kind || "page"]) makeCell(r, card, shown);
+    if ((parent === results || opts?.cell) && CELL_ICONS[kind || "page"]) makeCell(r, card, shown, opts?.cellRoot || null);
     if (parent === results) {
       if (thumbImg) {
         const enc = host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb);
@@ -3163,10 +3195,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   });
   listen(closeBtn, "click", () => api.close());
 
-  // R7 L2: the calendar. Every item it lists is the panel's row (dayCell), so it click-adds, drags and shows "on board"
-  // as Search rows do; the host points dayCell at the library's card cell when the units are merged.
-  const dayCell = (parent, card) => row(parent, card);
-  let calendar = null;
+  // R7 L2: the calendar. Every item it lists is the Library's cell (Cards view) or row (List view), so it click-adds,
+  // drags, shows On board and fills its preview after paint as Library cells do.
+  const dayCell = (parent, card) => row(parent, card, { cell: true, cellRoot: parent });
   const ensureCalendar = () => {
     if (calendar || panelDisposed) return calendar;
     calendar = mountLibraryCalendar({
@@ -3179,12 +3210,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       loadDay: typeof on.loadJournal === "function" ? (date) => on.loadJournal(date.getTime()) : null,
       pagesOnBoard: () => on.pagesOnBoard?.() || null,
       dayCell,
+      beforeDay: forgetDayCells,
+      dayTools: (head) => {
+        if (!dayViewSwitch) { dayViewSwitch = makeViewSwitch(null); paintView(); }
+        head.append(dayViewSwitch);
+      },
       startDrag: (event, cell, info) => startCardDrag(event, cell, info),
-      endDrag: () => endCardDrag(),
+      endDrag: (why) => endCardDrag(why),
       onAddDay: (date) => on.addDays?.([date]),
       onPlace: (choice) => on.placeDays?.(choice),
       onMoreOptions: (span) => on.moreDayOptions?.(span),
+      onOpenDay: (pageUid) => on.openDay?.(pageUid),
     });
+    paintView();
     return calendar;
   };
   listen(addAll, "click", () => {
@@ -3240,8 +3278,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       el("span", "pxd-panel__board-title", text, b.title || "Untitled board");
       const page = b.page || b.pageTitle;
       if (page) el("span", "pxd-panel__board-page", text, page);
-      const n = b.count ?? b.itemCount ?? b.items;
-      if (Number.isFinite(n)) el("span", "pxd-panel__board-count", r, `${n} ${n === 1 ? "item" : "items"}`);
+      // R7 A2: cards and boards by the Delete dialog's rule when the list has them; else the old item count.
+      if (Number.isFinite(b.cards)) {
+        const parts = [`${b.cards} ${b.cards === 1 ? "card" : "cards"}`];
+        if (Number(b.boards) > 0) parts.push(`${b.boards} ${b.boards === 1 ? "board" : "boards"}`);
+        el("span", "pxd-panel__board-count", r, parts.join(" · "));
+      } else {
+        const n = b.count ?? b.itemCount ?? b.items;
+        if (Number.isFinite(n)) el("span", "pxd-panel__board-count", r, `${n} ${n === 1 ? "item" : "items"}`);
+      }
       const add = el("button", "pxd-btn pxd-panel__board-add", r, "Add shortcut");
       add.type = "button";
       add.title = "Add a card for this board to the current board";

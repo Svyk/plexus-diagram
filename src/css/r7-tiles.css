@@ -10,9 +10,10 @@
   color: var(--pxd-red-line);
 }
 
+/* R7 A3: red text on the wash (6.9:1); the red line on it was under 4.5:1. */
 .pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--danger:hover {
   background: color-mix(in srgb, var(--pxd-red-line) 12%, transparent);
-  color: var(--pxd-red-line);
+  color: var(--pxd-red-text);
 }
 
 .pxd-atlas-del {
@@ -105,6 +106,12 @@
 
 .pxd-atlas-del__ref--more {
   color: var(--pxd-muted);
+}
+
+.pxd-atlas-del__note {
+  margin: 0 0 8px;
+  color: var(--pxd-red-text);
+  font-weight: 600;
 }
 
 .pxd-atlas-del__hint {
@@ -241,6 +248,11 @@
 }
 
 /* The nested-board rail of the tile, kept so the grown tile still reads as that tile. */
+/* R7 A2: the unfolded tile's focus ring, on the box's edge (the canvas ring is hidden while the tile is unfolded). */
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--focus {
+  box-shadow: inset 0 0 0 2px var(--pxd-accent), var(--pxd-shadow);
+}
+
 .pxd-atlas.pxd-tokens .pxd-atlas__unfold::before {
   content: "";
   position: absolute;

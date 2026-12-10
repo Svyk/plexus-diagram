@@ -1,3 +1,4 @@
+import { countCards, itemKind } from "./model/board-counts.js";
 import pkg from "../package.json" with { type: "json" };
 import { createHost } from "./host/roam.js";
 import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./body-state.js";
@@ -78,7 +79,7 @@ import { boardBounds, createPublicApi, emitPublicEvent, fitThumbSize, installPub
 import { motionAllowed, motionProfile, resolveMotion } from "./view/motion.js";
 import { createShowStash, pickCameraMount, resolveRegionTarget } from "./view/region-open.js";
 import { tooltipDelay } from "./view/tooltip.js";
-import { mountOutlineRegion, OUTLINE_TOAST, outlineToast } from "./view/region-outline.js";
+import { mountOutlineRegion, OUTLINE_TOAST, outlineToast, pageToast } from "./view/region-outline.js";
 import {
   autoEligibility,
   BLOCK_CONTAINER_SELECTOR,
@@ -201,8 +202,10 @@ export function warmBoardPreviewFrom(uid, { atlasIndex = null, cardCache = null 
     const block = cardCache?.blockOf?.(uid) || null;
     if (block?.[":block/uid"]) {
       const title = warmTitle(block[":block/string"]);
-      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
-      return { title, cards: kids, boards: 0, mini: null };
+      // R7 A2: the Delete dialog's rule (model/board-counts.js).
+      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"] : null;
+      const boards = kids ? kids.filter((k) => itemKind(k) === "board").length : 0;
+      return { title, cards: kids ? countCards(kids) : null, boards, mini: null };
     }
   } catch { /* cache miss */ }
   return null;
@@ -2552,7 +2555,9 @@ export async function installPlexusDiagram({
     let mini = null;
     let cards = null;
     if (board?.items instanceof Map) {
-      cards = board.items.size;
+      // R7 A2: the Delete dialog's rule (model/board-counts.js): sections and nested boards are not cards.
+      cards = 0;
+      for (const it of board.items.values()) if (it && it.type !== "section" && it.kind !== "board") cards += 1;
       const rects = [];
       for (const id of board.order || []) {
         const it = board.items.get(id);
@@ -2560,7 +2565,7 @@ export async function installPlexusDiagram({
         rects.push({ type: it.type === "section" ? "section" : "card", title: it.title || it.string || "", color: it.color || null });
         if (rects.length >= 24) break;
       }
-      if (rects.length) mini = { count: cards, aspect: 1.6, rects, edges: [], empty: false };
+      if (rects.length) mini = { count: board.items.size, aspect: 1.6, rects, edges: [], empty: false };
     }
     const rawTitle = board?.title ?? crumbs[idx]?.title ?? "";
     return {
@@ -5658,6 +5663,7 @@ export async function installPlexusDiagram({
   // other buttons, a drag, and a click while a block is being edited keep Roam's handling.
   const linkOn = () => surfaceOn() && speedFlags().linkOnSurface !== false && settings[SETTING_IDS.boardLinksInPlace] !== false;
   const linkGraph = () => host.graph || graphFromHash(hashNow());
+  const linkOrigin = () => { try { return win.location?.origin || globalThis.location?.origin || ""; } catch { return ""; } };
   const atlasIndexNow = () => { try { return atlasShell?.index?.() || null; } catch { return null; } };
   function routeName(hash) {
     const text = String(hash ?? "");
@@ -5729,7 +5735,7 @@ export async function installPlexusDiagram({
   };
   function onLinkClick(event) {
     if (stopped || !plainPrimary(event) || !linkOn() || editingText()) return;
-    const hit = linkOf(event.target, { graph: linkGraph() });
+    const hit = linkOf(event.target, { graph: linkGraph(), origin: linkOrigin() });
     if (!hit) return;
     const down = linkDown;
     linkDown = null;
@@ -5744,9 +5750,14 @@ export async function installPlexusDiagram({
   let linkHoverTimer = null;
   function onLinkHover(event) {
     if (stopped) return;
+    // Every mouseover in the document lands here: one closest walk first, and nothing else unless the pointer is on a
+    // link (an alias is an `a` too) or a warm-up is waiting to be cancelled.
+    const t = event?.target;
+    const onLink = Boolean((t?.closest ? t : t?.parentElement)?.closest?.("a"));
+    if (!onLink && linkHoverUid == null) return;
     let uid = null;
-    if (linkOn()) {
-      const hit = linkOf(event.target, { graph: linkGraph() });
+    if (onLink && linkOn()) {
+      const hit = linkOf(event.target, { graph: linkGraph(), origin: linkOrigin() });
       if (hit && boardFromMemory(hit.uid, { index: atlasIndexNow() }) === "board") uid = hit.uid;
     }
     if (uid === linkHoverUid) return;
@@ -5805,8 +5816,9 @@ export async function installPlexusDiagram({
     return null;
   }
 
-  // R7 A1-a: everything this window keeps by a deleted board's uid (and its nested boards' uids) goes. Returns the
-  // storage keys it removed.
+  // R7 A1-a: everything this window keeps by a deleted board's uid (and its nested boards' uids) goes. R7 A3: open
+  // surfaces, tabs and caches go at once (here); the per-board stored values wait for the undo window to end
+  // (forgetDeletedBoardKeys), so an Undo finds them as they were.
   function forgetDeletedBoards(uids) {
     const set = new Set((uids || []).filter(Boolean));
     if (!set.size) return [];
@@ -5825,9 +5837,17 @@ export async function installPlexusDiagram({
     }
     try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
     clearPathCache();
+    return [];
+  }
+  // Returns the storage keys it removed.
+  function forgetDeletedBoardKeys(uids) {
+    const set = new Set((uids || []).filter(Boolean));
+    if (!set.size) return [];
     const keys = [];
     try { for (let i = 0; i < (storage?.length ?? 0); i += 1) keys.push(storage.key(i)); } catch { /* storage */ }
-    const stale = staleBoardKeys(keys, [...set]);
+    let graph = null;
+    try { graph = graphKey() || null; } catch { graph = null; }
+    const stale = staleBoardKeys(keys, [...set], graph);
     for (const key of stale) { try { storage.removeItem(key); } catch { /* storage */ } }
     return stale;
   }
@@ -6155,6 +6175,9 @@ export async function installPlexusDiagram({
     onMoved: refreshCrumbsAfterMove,
     deleteBusy: deleteBusyReason,
     forgetBoards: forgetDeletedBoards,
+    forgetBoardKeys: forgetDeletedBoardKeys,
+    // R7 A3: a delete's Undo outlives the map closing on the page's own toast.
+    pageToast: (opts) => pageToast(doc, opts),
   });
   atlasShell.load();
   // R6 F1b D2: a reload with the surface open opens it again once the page is drawn.

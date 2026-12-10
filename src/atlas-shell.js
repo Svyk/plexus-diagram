@@ -120,6 +120,8 @@ export function createAtlasShell({
   // (uids -> storage keys removed). Without forgetBoards the tile menu has no Delete.
   deleteBusy = () => null,
   forgetBoards = null,
+  forgetBoardKeys = null, // R7 A3: uids -> per-board storage keys removed (when the undo window ends)
+  pageToast = null,
   factories = {},
 } = {}) {
   const make = {
@@ -334,6 +336,7 @@ export function createAtlasShell({
       onNew: newDiagram,
       onRename: (uid, title) => renameBoard(uid, title),
       onDelete: typeof forgetBoards === "function" ? (uid) => { askDelete(uid); } : null,
+      onHide: () => { try { deleter?.mapClosed?.(); } catch { /* dialog */ } },
       arrangement,
       onLevel,
       onOpenPageTitle: openPageTitle,
@@ -636,7 +639,9 @@ export function createAtlasShell({
         later,
         motion: () => motionAllowed(setting("motion", "full"), win),
         busy: (uids) => deleteBusy(uids),
-        forget: (uids) => [...(forgetBoards?.(uids) || []), ...forgetInShell(uids)],
+        forget: (uids) => forgetBoards?.(uids) || [],
+        forgetStored: (uids) => [...(forgetBoardKeys?.(uids) || []), ...forgetInShell(uids)],
+        docToast: typeof pageToast === "function" ? pageToast : null,
       });
     }
     return deleter;

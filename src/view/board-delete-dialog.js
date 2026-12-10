@@ -3,16 +3,14 @@
 // the board. Cancel has the focus. A small board deletes on one click; anything larger is held: the button fills while
 // pressed and a release before HOLD_MS cancels. Enter never deletes; holding Space or Enter on the focused button does.
 // Lives in the Atlas piece: its classes are spelled only here, so its rules load with the piece.
-import { HOLD_MS, SHOW_MAX, deleteLines } from "../model/board-delete.js";
+import { HOLD_MS, SHOW_MAX, deleteLines, plural } from "../model/board-delete.js";
 import { hostTone, markFloat } from "./float-surface.js";
-
-const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 export function createDeleteDialog({
   doc = globalThis.document,
   win = doc?.defaultView || globalThis.window,
   mount = null,
-  plan,
+  plan: plan0,
   motion = true,
   later = (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
   onConfirm = async () => {},
@@ -31,9 +29,9 @@ export function createDeleteDialog({
     offs.push(() => node.removeEventListener(type, fn, capture));
   };
 
-  const name = plan?.title || "Untitled board";
-  const blocks = Number(plan?.summary?.blocks) || 0;
-  const hold = Boolean(plan?.hold);
+  let plan = plan0;
+  let name = plan?.title || "Untitled board";
+  let hold = Boolean(plan?.hold);
   const root = el("div", "pxd-atlas-del pxd-tokens");
   const tone = hostTone(doc, win);
   if (tone) root.classList.add(`pxd-tokens--${tone}`);
@@ -46,29 +44,49 @@ export function createDeleteDialog({
   const title = el("div", "pxd-atlas-del__title", box, `Delete "${name}"?`);
   title.id = `pxd-atlas-del-title-${Math.random().toString(36).slice(2, 8)}`;
   root.setAttribute("aria-labelledby", title.id);
+  // R7 A3: the line that says the board changed while the dialog was open. Its own line under the title, so a press
+  // (which clears the hint) never moves the button out from under the pointer.
+  const noteEl = el("p", "pxd-atlas-del__note", box, "");
+  noteEl.setAttribute("aria-live", "polite");
+  noteEl.style.display = "none";
   const body = el("div", "pxd-atlas-del__lines", box);
   let showBtn = null;
   let showList = null;
-  for (const line of deleteLines(plan)) {
-    const p = el("p", `pxd-atlas-del__line pxd-atlas-del__line--${line.key}`, body, line.text);
-    p.dataset.key = line.key;
-    if (line.key === "breaks") {
-      showBtn = el("button", "pxd-atlas-del__show", p, "Show");
-      showBtn.type = "button";
-      showBtn.setAttribute("aria-expanded", "false");
-    }
-  }
   const hint = el("p", "pxd-atlas-del__hint", box, "");
   hint.setAttribute("aria-live", "polite");
   const actions = el("div", "pxd-atlas-del__actions", box);
   const cancelBtn = el("button", "pxd-atlas-del__btn", actions, "Cancel");
   cancelBtn.type = "button";
-  const goBtn = el("button", `pxd-atlas-del__btn pxd-atlas-del__btn--danger${hold ? " pxd-atlas-del__btn--hold" : ""}`, actions);
+  const goBtn = el("button", "pxd-atlas-del__btn pxd-atlas-del__btn--danger", actions);
   goBtn.type = "button";
   const fill = el("span", "pxd-atlas-del__fill", goBtn);
   fill.setAttribute("aria-hidden", "true");
-  el("span", "pxd-atlas-del__label", goBtn, hold ? `Hold to delete ${plural(blocks, "block")}` : "Delete");
-  if (hold) goBtn.setAttribute("aria-description", `Press and hold for ${HOLD_MS / 1000} second`);
+  const label = el("span", "pxd-atlas-del__label", goBtn, "");
+  // The lines and the button for the plan shown (again after a fresh read found the board changed: R7 A3).
+  const draw = () => {
+    name = plan?.title || "Untitled board";
+    hold = Boolean(plan?.hold);
+    title.textContent = `Delete "${name}"?`;
+    root.setAttribute("aria-label", `Delete ${name}`);
+    body.replaceChildren();
+    showList?.remove();
+    showList = null;
+    showBtn = null;
+    for (const line of deleteLines(plan)) {
+      const p = el("p", `pxd-atlas-del__line pxd-atlas-del__line--${line.key}`, body, line.text);
+      p.dataset.key = line.key;
+      if (line.key === "breaks") {
+        showBtn = el("button", "pxd-atlas-del__show", p, "Show");
+        showBtn.type = "button";
+        showBtn.setAttribute("aria-expanded", "false");
+      }
+    }
+    goBtn.classList.toggle("pxd-atlas-del__btn--hold", hold);
+    label.textContent = hold ? `Hold to delete ${plural(Number(plan?.summary?.blocks) || 0, "block")}` : "Delete";
+    if (hold) goBtn.setAttribute("aria-description", `Press and hold for ${HOLD_MS / 1000} second`);
+    else goBtn.removeAttribute?.("aria-description");
+  };
+  draw();
 
   let closed = false;
   let phase = "ready"; // ready, holding, deleting
@@ -93,11 +111,28 @@ export function createDeleteDialog({
     root.classList.add("pxd-atlas-del--busy");
     goBtn.disabled = true;
     cancelBtn.disabled = true;
-    goBtn.lastChild.textContent = "Deleting…";
+    label.textContent = "Deleting…";
     Promise.resolve()
       .then(() => onConfirm())
       .catch(() => {})
-      .then(() => close());
+      .then((res) => { if (res !== "changed") close(); });
+  };
+  // R7 A3: the board changed while the dialog was open: the new numbers in place, one line saying so, and the confirm
+  // (the hold, when the new plan needs one) starts over.
+  const update = (next, text = "") => {
+    if (closed || !next) return;
+    if (holdOff) { holdOff(); holdOff = null; }
+    holdKey = null;
+    plan = next;
+    phase = "ready";
+    root.classList.remove("pxd-atlas-del--busy");
+    goBtn.classList.remove("pxd-atlas-del__btn--holding");
+    goBtn.disabled = false;
+    cancelBtn.disabled = false;
+    draw();
+    hint.textContent = "";
+    noteEl.textContent = text;
+    noteEl.style.display = text ? "" : "none";
   };
 
   const startHold = () => {
@@ -154,7 +189,16 @@ export function createDeleteDialog({
     startHold();
   });
   for (const type of ["pointerup", "pointerleave", "pointercancel"]) on(goBtn, type, releaseHold);
-  if (showBtn) on(showBtn, "click", (ev) => { ev.preventDefault?.(); showRefs(); });
+  // R7 A3: a hold never outlives the user's attention: the button losing focus, the window losing focus, or the tab
+  // being hidden lets it go (a keyup there would never reach the dialog).
+  on(goBtn, "blur", releaseHold);
+  if (win) on(win, "blur", releaseHold);
+  on(doc, "visibilitychange", () => { if (doc.visibilityState === "hidden" || doc.hidden === true) releaseHold(); });
+  on(body, "click", (ev) => {
+    if (!showBtn || !ev.target?.closest?.(".pxd-atlas-del__show")) return;
+    ev.preventDefault?.();
+    showRefs();
+  });
   on(root, "keydown", (event) => {
     event.stopPropagation?.();
     const key = event.key;
@@ -201,6 +245,7 @@ export function createDeleteDialog({
     // For tests and the live harness: the buttons.
     cancelButton: cancelBtn,
     deleteButton: goBtn,
+    update,
     close,
   };
 }

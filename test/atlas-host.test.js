@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import {
-  ATLAS_EXISTS_PULL, ATLAS_LIST_PULL, ATLAS_NAMESPACE_QUERY, ATLAS_ROW_PULL, ATLAS_TOP_PULL, atlasMembersPull, createHost,
+  ATLAS_EXISTS_PULL, ATLAS_LIST_PULL, ATLAS_NAMESPACE_QUERY, ATLAS_ROW_PULL, ATLAS_SECTIONS_PULL, ATLAS_TOP_PULL, atlasMembersPull, createHost,
 } from "../src/host/roam.js";
 
 const flat = (s) => String(s).replace(/\s+/g, " ").trim();
@@ -31,6 +31,10 @@ test("the Atlas pull patterns are exactly the spec's", () => {
                       {:block/_children ...}]}]}]`));
   assert.equal(flat(ATLAS_TOP_PULL), flat(`[:block/uid :block/string :block/props
    {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]`));
+  assert.equal(flat(ATLAS_SECTIONS_PULL), flat(`[:block/uid
+   {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading
+     {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading
+       {(limit :block/children nil) [:block/uid]}]}]}]`));
   assert.equal(flat(atlasMembersPull()), flat("[:block/uid {(limit :block/children 60) [:block/uid :block/string :block/order :block/props]}]"));
   assert.equal(flat(atlasMembersPull(120)), flat("[:block/uid {(limit :block/children 120) [:block/uid :block/string :block/order :block/props]}]"));
   assert.ok(ATLAS_LIST_PULL.includes(ATLAS_ROW_PULL));

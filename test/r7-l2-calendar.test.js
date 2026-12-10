@@ -541,9 +541,11 @@ test("L2 view: scrolling a day's cards folds the month once; the year view opens
     f.q(".pxd-lcal__title").click();
     f.q(".pxd-lcal__title").click();
     assert.equal(f.cal.state().mode, "year");
+    assert.equal(f.q(".pxd-lcal__year").hidden, false, "the twelve months are shown");
     assert.equal(f.parent.querySelectorAll(".pxd-lcal__ym").length, 12);
     f.parent.querySelectorAll(".pxd-lcal__ym")[2].click();
     assert.equal(f.q(".pxd-lcal__title-text").textContent, "March 2026");
+    assert.equal(f.q(".pxd-lcal__year").hidden, true, "and hidden again in the month");
   } finally { f.cal.dispose(); f.restore(); }
 });
 

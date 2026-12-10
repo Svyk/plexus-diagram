@@ -239,6 +239,7 @@ export function mountLibraryCalendar({
     chevron.setAttribute("aria-expanded", mode === "month" && !folded ? "true" : "false");
     root.classList.toggle("pxd-lcal--folded", folded && mode === "month");
     root.classList.toggle("pxd-lcal--year", mode === "year");
+    year.hidden = mode !== "year";
   };
 
   const paintWeekdays = () => {

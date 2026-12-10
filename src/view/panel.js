@@ -835,15 +835,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const me = rs[i];
     if (!me || !(me.width > 0)) return undefined;
     const cx = me.left + me.width / 2;
+    // Same row within half a cell: the active cell is lifted by its hover style (about 1.5 px, subpixel).
+    const tol = Math.max(2, me.height / 2);
     let rowTop = null;
     let best = null;
     let bestDx = Infinity;
     cells.forEach((c, k) => {
       const r = rs[k];
       if (!r || !(r.width > 0)) return;
-      if (down ? r.top <= me.top + 1 : r.top >= me.top - 1) return;
-      const nearer = rowTop == null || (down ? r.top < rowTop - 1 : r.top > rowTop + 1);
-      if (!nearer && Math.abs(r.top - rowTop) > 1) return;
+      if (down ? r.top <= me.top + tol : r.top >= me.top - tol) return;
+      const nearer = rowTop == null || (down ? r.top < rowTop - tol : r.top > rowTop + tol);
+      if (!nearer && Math.abs(r.top - rowTop) > tol) return;
       if (nearer) { rowTop = r.top; best = null; bestDx = Infinity; }
       const dx = Math.abs(r.left + r.width / 2 - cx);
       if (dx < bestDx) { bestDx = dx; best = c; }

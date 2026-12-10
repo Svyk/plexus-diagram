@@ -300,6 +300,28 @@ test("L1-d: a drag from a picked cell carries the stack (grabbed first) and dims
   }
 });
 
+test("L1-d keys: a lifted active cell (hover raises it about 1.5 px) does not make its row neighbour 'below'", async () => {
+  const f = panelSetup({ rows: pageRows(4) });
+  try {
+    await search(f, "page");
+    const cells = [...f.results.querySelectorAll(".pxd-panel__row--cell")];
+    // Two columns as measured live: cell 0 is lifted, cell 1 sits 1.4 px lower in the same row.
+    const tops = [281.1, 282.5, 434.2, 434.2];
+    cells.forEach((c, i) => { c._rect = { left: (i % 2) * 159 + 270, top: tops[i], width: 150, height: 144, right: (i % 2) * 159 + 420, bottom: tops[i] + 144 }; });
+    const key = (k) => f.stub.dispatch(f.input, "keydown", { key: k });
+    const active = () => cells.findIndex((c) => c.classList.contains("pxd-panel__row--active"));
+    key("ArrowDown");
+    assert.equal(active(), 0);
+    key("ArrowDown");
+    assert.equal(active(), 2, "the cell under it, not its neighbour");
+    key("ArrowUp");
+    assert.equal(active(), 0);
+  } finally {
+    f.panel.dispose?.();
+    f.restore();
+  }
+});
+
 test("L1-d keys: Up and Down step a visual row in Cards view, Left and Right step a cell at the caret's end; Enter adds and hands focus to the board, Cmd+Enter keeps it", async () => {
   const f = panelSetup({ rows: pageRows(6) });
   try {

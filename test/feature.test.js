@@ -1009,6 +1009,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Refresh static picture",
       "Copy board as text",
       "All diagrams",
+      "Open the library",
       "Add page…",
       "New drawing here",
       "Resurface here",

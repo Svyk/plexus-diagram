@@ -1,0 +1,96 @@
+/* R7 L1: the card library. The Library button in the board header, the plain + beside it, the library's head
+   (chips, view switch, Filters), card cells, the drag preview's outcome line and the landing outline. Colours come
+   from the .pxd-root tokens, which flip for dark (bp3-dark). */
+
+/* ---- L1-a: the way in */
+
+.pxd-root .pxd-toolbar .pxd-toolbar__lib {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--pxd-accent) 38%, transparent);
+  border-radius: 7px;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 120ms ease-out;
+}
+
+.pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library:hover {
+  border-color: var(--pxd-accent);
+  background: color-mix(in srgb, var(--pxd-accent) 24%, transparent);
+}
+
+.pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library:active {
+  transform: scale(0.97);
+}
+
+.pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library.pxd-btn--active {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+}
+
+.pxd-root .pxd-toolbar .pxd-toolbar__library .bp3-icon {
+  color: inherit;
+  font-size: 14px;
+}
+
+.pxd-root .pxd-toolbar .pxd-toolbar__library-label {
+  line-height: 1;
+}
+
+.pxd-root .pxd-toolbar .pxd-toolbar__library-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--pxd-bar-bg);
+  border-radius: 50%;
+  background: var(--pxd-accent);
+}
+
+/* A narrow header keeps the tinted icon only. */
+.pxd-root.pxd-root--narrow .pxd-toolbar .pxd-toolbar__library-label,
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__library-label {
+  display: none;
+}
+
+.pxd-root.pxd-root--narrow .pxd-toolbar .pxd-btn.pxd-toolbar__library,
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-btn.pxd-toolbar__library {
+  padding: 0 7px;
+}
+
+.pxd-root.pxd-root--motion-off .pxd-toolbar .pxd-btn.pxd-toolbar__library {
+  transition: none;
+}
+
+.pxd-root.pxd-root--motion-off .pxd-toolbar .pxd-btn.pxd-toolbar__library:active {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library {
+    transition: none;
+  }
+
+  .pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library:active {
+    transform: none;
+  }
+}
+
+/* In the side-by-side read layout the bar reorders its groups; keep Library right after the crumbs. */
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar > .pxd-toolbar__lib { order: -2; }
+

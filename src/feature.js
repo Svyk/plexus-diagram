@@ -4872,6 +4872,10 @@ export async function installPlexusDiagram({
     return targetView(context)?.findRelated?.();
   }
 
+  function openLibraryCommand(context) {
+    return targetView(context)?.openLibrary?.();
+  }
+
   function toggleRefArrowsCommand(context) {
     return targetView(context)?.toggleRefArrows?.();
   }
@@ -4903,6 +4907,7 @@ export async function installPlexusDiagram({
   // Sheet only: no slash command and no palette entry (PF-1).
   const sheetOnlyActions = [
     ["Plexus: All diagrams", allDiagramsCommand],
+    ["Plexus Diagram: Open the library", openLibraryCommand],
     ["Plexus: Add page…", addPageCommand],
     ["Plexus: New drawing here", newDrawingCommand],
     ["Plexus: Resurface here", resurfaceCommand],
@@ -4966,7 +4971,7 @@ export async function installPlexusDiagram({
       const row = doc.createElement("button");
       row.type = "button";
       row.className = "pxd-commands__row";
-      row.textContent = label.replace(/^Plexus: /, "");
+      row.textContent = label.replace(/^Plexus(?: Diagram)?: /, "");
       row.setAttribute("aria-label", row.textContent);
       row.onclick = () => {
         closeCommandSheet();

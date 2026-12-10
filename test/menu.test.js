@@ -14,8 +14,8 @@ const leafIds = (items) => flattenMenu(items).filter((i) => !i.children).map((i)
 
 // ------------------------------------------------------------------ model
 
-test("buildMenu knows all seven kinds and returns [] for an unknown one", () => {
-  assert.deepEqual(MENU_KINDS, ["canvas", "card", "section", "text", "edge", "multi", "board-menu"]);
+test("buildMenu knows all eight kinds and returns [] for an unknown one", () => {
+  assert.deepEqual(MENU_KINDS, ["canvas", "card", "section", "text", "edge", "multi", "board-menu", "add"]);
   for (const kind of MENU_KINDS) assert.ok(buildMenu(kind, {}).length > 3, kind);
   assert.deepEqual(buildMenu("nope", {}), []);
   assert.doesNotThrow(() => buildMenu("card"));

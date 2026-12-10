@@ -669,6 +669,9 @@ export function dateDropExpansion(dropString, block) {
 }
 
 // E6: the ghost's kind icon for an Add panel row (Blueprint icon names).
+// R7 L1-a: set once the panel has been opened on this device; until then the Library button carries a dot.
+export const LIBRARY_SEEN_KEY = "plexus-diagram:library-seen";
+
 const PANEL_GHOST_ICONS = { block: "paragraph", page: "document", image: "media", pdf: "manual", board: "graph", journal: "calendar" };
 
 export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString, grab = null } = {}) {
@@ -7219,6 +7222,7 @@ function buildBoardView(onFail, {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
+      case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
       case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
@@ -8709,6 +8713,15 @@ function buildBoardView(onFail, {
       saveViewSelection: () => saveSelectionView(selection.items.slice()),
       setTool: (tool, lock) => ctl.setTool(tool, lock),
       togglePanel: () => panel.toggle(),
+      toggleLibrary: () => toggleLibrary(),
+      libraryNew: () => { try { return storage?.getItem?.(LIBRARY_SEEN_KEY) == null; } catch { return false; } },
+      openAddMenu: ({ x, y } = {}) => {
+        const ok = openMenuAt("add", null, { x: x ?? 0, y: y ?? 0 }, viewCenterWorld());
+        if (ok) {
+          chrome.toolbar.newButton?.setAttribute?.("aria-expanded", "true");
+          tooltip.hide();
+        }
+      },
       openInfo: () => openInfo(),
       cycleLinks: () => cycleLinks(),
       openLinksMenu: (anchor) => openLinksMenu(anchor),
@@ -10262,6 +10275,11 @@ function buildBoardView(onFail, {
     }
     return opened;
   };
+  // R7 L1-a: the Library button. Open on another tab: show the library; open on the library: close.
+  const toggleLibrary = () => {
+    if (panel.isOpen() && panel.currentTab() === "search") panel.close();
+    else panel.open("search");
+  };
   let panelWidth = PANEL_WIDTH_DEFAULT;
   try {
     const stored = Number(storage?.getItem?.(PANEL_WIDTH_KEY));
@@ -10278,6 +10296,9 @@ function buildBoardView(onFail, {
       addMany: (entries) => addStringsBeside(entries),
       isOnBoard,
       opened: (open) => {
+        if (open) {
+          try { storage?.setItem?.(LIBRARY_SEEN_KEY, "1"); } catch { /* private mode */ }
+        }
         if (open) reconcileRightPanes("panel");
         else if (readPane?.isOpen?.()) readPane.setCoexistWidth?.(null, { notify: false });
         chrome.toolbar.setPanel(open);
@@ -10674,6 +10695,7 @@ function buildBoardView(onFail, {
       closed: () => {
         menuCtx = null;
         chrome.toolbar.moreButton?.setAttribute?.("aria-expanded", "false");
+        chrome.toolbar.newButton?.setAttribute?.("aria-expanded", "false");
       },
     },
   });
@@ -15702,6 +15724,12 @@ function buildBoardView(onFail, {
       };
     },
     // "Find related" for the selected card: Roam semantic search on its text, results in the Add panel.
+    // R7 L1-a: "Open the library" in the Plexus command sheet.
+    openLibrary() {
+      if (disposed) return false;
+      panel.open("search");
+      return true;
+    },
     findRelated() {
       const item = board()?.items.get(selection.items[0] || "");
       if (item && item.type !== "section") { findRelatedFor(item); return true; }

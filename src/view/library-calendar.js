@@ -680,7 +680,10 @@ export function mountLibraryCalendar({
   // A card dragged out of the day's list: the panel owns that drag, but the row leaves with this view.
   let listDrag = false;
   listen(list, "dragstart", () => { listDrag = true; });
-  listen(list, "dragend", () => { listDrag = false; });
+  // A card added from the day's list, by a click or a drag, rings its day once the board has it.
+  const marksSoon = () => later(() => { if (!disposed && shown) { refreshOnBoard(); if (mode === "month") paintCells(); } }, 400);
+  listen(list, "dragend", () => { listDrag = false; marksSoon(); });
+  listen(list, "click", (event) => { if (event.target?.closest?.(".pxd-lcal__item")) marksSoon(); });
 
   // The day list folds the month to the selected week once it scrolls (one ease, set once; never per scroll event).
   listen(list, "scroll", () => {

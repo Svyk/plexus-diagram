@@ -341,3 +341,11 @@ test("L2-f 8: adding a card from the day's list rings its day without leaving th
     assert.equal(f.cell("2026-12-09").classList.contains("pxd-lcal__day--on"), true);
   } finally { f.cal.dispose(); f.restore(); }
 });
+
+test("L2-f 8: a day on the board keeps its ring inside a run's middle", () => {
+  const css = readFileSync(new URL("../src/css/library-calendar.css", import.meta.url), "utf8");
+  const sel = ".pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid.pxd-lcal__day--on {";
+  const i = css.indexOf(sel);
+  assert.equal(i > css.indexOf(".pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid {"), true, "after the run's middle");
+  assert.equal(/var\(--pxd-muted\)/.test(css.slice(i, css.indexOf("}", i))), true);
+});

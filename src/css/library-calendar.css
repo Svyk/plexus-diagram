@@ -267,7 +267,7 @@
 
 /* Already on this board: a thin ring. Today: accent text. Selected: a filled accent pill. */
 .pxd-root .pxd-lcal__day.pxd-lcal__day--on {
-  box-shadow: inset 0 0 0 1px var(--pxd-border-strong);
+  box-shadow: inset 0 0 0 1px var(--pxd-muted);
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--today {
@@ -336,6 +336,11 @@
 .pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid {
   box-shadow: inset 0 1px 0 var(--pxd-accent), inset 0 -1px 0 var(--pxd-accent);
   color: var(--pxd-text);
+}
+
+/* A day already on the board keeps its ring inside the run's middle. */
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid.pxd-lcal__day--on {
+  box-shadow: inset 0 1px 0 var(--pxd-accent), inset 0 -1px 0 var(--pxd-accent), inset 0 0 0 2px var(--pxd-muted);
 }
 
 /* Year view: twelve months, each with a faint bar for how much it holds. */
@@ -419,7 +424,7 @@
 }
 
 .pxd-root .pxd-lcal.pxd-lcal--capped .pxd-lcal__count {
-  color: var(--pxd-orange-line);
+  color: var(--pxd-orange-text);
 }
 
 .pxd-root .pxd-lcal__seg {

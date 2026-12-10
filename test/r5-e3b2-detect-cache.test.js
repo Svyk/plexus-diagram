@@ -7,10 +7,15 @@ import { resetSharedBgBudget } from "../src/bg-budget.js";
 import { installPlexusDiagram } from "../src/feature.js";
 import { createLifecycle } from "../src/lifecycle.js";
 import { createSettingsPanel, noteSpeedFlags, refreshIntegrations } from "../src/settings.js";
+import { installOwnClock, tick } from "./fixtures/own-clock.js";
 
 afterEach(() => { noteSpeedFlags(null); resetSharedBgBudget(); });
 
+// The test owns performance.now (frozen unless moved), so a slice never looks long on a busy machine and the shared
+// background budget never owes a duty-cycle gap that would move the next detect slice onto a timer.
 function makeEnv({ matchAt = -1, count = 8, globalHl = null } = {}) {
+  const own = installOwnClock();
+  resetSharedBgBudget();
   const saved = {};
   const globals = ["document", "window", "location", "MutationObserver", "IntersectionObserver", "requestIdleCallback", "cancelIdleCallback"];
   for (const key of globals) saved[key] = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -185,7 +190,19 @@ function makeEnv({ matchAt = -1, count = 8, globalHl = null } = {}) {
       storage,
       cardSweep: { firstQuietMs: 60000 },
     }),
+    // Runs idle slices until the detect job has gone quiet: the queue is empty and stays empty for a few turns, so
+    // a slice that was moved onto a timer is waited for by turns, never by a fixed number of flushes.
+    async settle(turns = 2000) {
+      let quiet = 0;
+      for (let i = 0; quiet < 3; i += 1) {
+        if (i >= turns) throw new Error("detect did not settle");
+        if (this.idleCount() > 0) { this.drainIdle(); quiet = 0; } else quiet += 1;
+        own.advance(500);
+        await tick(1);
+      }
+    },
     async dispose() {
+      own.restore();
       await lifecycle.dispose().catch(() => {});
       for (const key of globals) {
         if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
@@ -199,7 +216,7 @@ test("E3B2-2: quick-path highlighter detection at startup is NOT pinned after hi
   const env = makeEnv({ matchAt: -1, globalHl: { version: "1.2" } });
   try {
     await env.install();
-    env.drainIdle();
+    await env.settle();
     assert.equal(env.reads(), 0, "quick path scanned 0 sheets");
     assert.equal(env.rowText("status-highlighter"), "Colour highlighter: detected 1.2");
 
@@ -221,7 +238,7 @@ test("E3B2-2: stylesheet-only highlighter removal drops cache and re-runs sliced
   const env = makeEnv({ matchAt: 5, count: 8 });
   try {
     await env.install();
-    env.drainIdle();
+    await env.settle();
     assert.equal(env.reads(), 6);
     assert.equal(env.rowText("status-highlighter"), "Colour highlighter: detected");
 
@@ -252,7 +269,7 @@ test("E3B2-2: late-added stylesheet-only highlighter invalidates cached false an
   const env = makeEnv({ matchAt: -1, count: 8 });
   try {
     await env.install();
-    env.drainIdle();
+    await env.settle();
     assert.equal(env.reads(), 8);
     assert.equal(env.rowText("status-highlighter"), "Colour highlighter: not installed");
 
@@ -282,7 +299,7 @@ test("E3B2-2: unload clears the styleMarker cache entry for the window", async (
   const env = makeEnv({ matchAt: 5, count: 8 });
   try {
     await env.install();
-    env.drainIdle();
+    await env.settle();
     assert.equal(env.rowText("status-highlighter"), "Colour highlighter: detected");
 
     // Unload Plexus: must clear knownStyleMarker for env.win

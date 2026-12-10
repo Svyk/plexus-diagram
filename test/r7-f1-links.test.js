@@ -13,16 +13,28 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
-test("boardUidFromUrl: a block or page route of this graph names the uid; another graph, a bad uid or no route is null", () => {
-  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/boardBBB1", "Svy"), "boardBBB1");
-  assert.equal(boardUidFromUrl("#/app/Svy/page/boardBBB1?x=1", "Svy"), "boardBBB1");
-  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy%20Notes/page/boardBBB1", "Svy Notes"), "boardBBB1");
-  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Other/page/boardBBB1", "Svy"), null);
-  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy", "Svy"), null);
-  assert.equal(boardUidFromUrl("https://example.com/page/boardBBB1", "Svy"), null);
-  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/bad%20uid", "Svy"), null);
-  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/boardBBB1", ""), null);
-  assert.equal(boardUidFromUrl(null, "Svy"), null);
+const ORIGIN = "https://roamresearch.com";
+test("boardUidFromUrl: a block or page route of this graph on this origin names the uid; another graph, a bad uid or no route is null", () => {
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/boardBBB1", "Svy", ORIGIN), "boardBBB1");
+  assert.equal(boardUidFromUrl("https://roamresearch.com/?server-port=3333#/app/Svy/page/boardBBB1", "Svy", ORIGIN), "boardBBB1");
+  assert.equal(boardUidFromUrl("#/app/Svy/page/boardBBB1?x=1", "Svy", ORIGIN), "boardBBB1", "a bare hash is this origin");
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy%20Notes/page/boardBBB1", "Svy Notes", ORIGIN), "boardBBB1");
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Other/page/boardBBB1", "Svy", ORIGIN), null);
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy", "Svy", ORIGIN), null);
+  assert.equal(boardUidFromUrl("https://example.com/page/boardBBB1", "Svy", ORIGIN), null);
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/bad%20uid", "Svy", ORIGIN), null);
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/boardBBB1", "", ORIGIN), null);
+  assert.equal(boardUidFromUrl(null, "Svy", ORIGIN), null);
+});
+
+test("boardUidFromUrl (F3): the same route on another site, or with no known origin, is not a board link", () => {
+  assert.equal(boardUidFromUrl("https://evil.example/#/app/Svy/page/boardBBB1", "Svy", ORIGIN), null, "another site, same hash");
+  assert.equal(boardUidFromUrl("https://evil.example/x#/app/Svy/page/boardBBB1", "Svy", ORIGIN), null);
+  assert.equal(boardUidFromUrl("http://roamresearch.com/#/app/Svy/page/boardBBB1", "Svy", ORIGIN), null, "another scheme");
+  assert.equal(boardUidFromUrl("https://roamresearch.com.evil.example/#/app/Svy/page/boardBBB1", "Svy", ORIGIN), null);
+  assert.equal(boardUidFromUrl("https://example.com/?u=#/app/Svy/page/boardBBB1", "Svy", ORIGIN), null, "the hash shape after a query");
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Copy/page/boardBBB1", "Svy", ORIGIN), null, "a copied graph, same uid");
+  assert.equal(boardUidFromUrl("https://roamresearch.com/#/app/Svy/page/boardBBB1", "Svy", ""), null, "origin unknown");
 });
 
 test("plainPrimary: only the primary button with no modifier", () => {
@@ -51,7 +63,9 @@ test("linkOf picks the form per event target: an alias, a Roam URL; nothing in a
   // A text node: its parent element.
   assert.equal(linkOf({ parentElement: alias }, { graph: "Svy" }).uid, "boardBBB1");
   const url = node({ "a[href]": "self" }, { href: "https://roamresearch.com/#/app/Svy/page/boardBBB1" });
-  assert.deepEqual(linkOf(url, { graph: "Svy" }), { form: "url", uid: "boardBBB1", el: url });
+  assert.deepEqual(linkOf(url, { graph: "Svy", origin: ORIGIN }), { form: "url", uid: "boardBBB1", el: url });
+  const elsewhere = node({ "a[href]": "self" }, { href: "https://evil.example/#/app/Svy/page/boardBBB1" });
+  assert.equal(linkOf(elsewhere, { graph: "Svy", origin: ORIGIN }), null, "F3: the same route on another site");
   assert.equal(linkOf(node({ "a[href]": "self" }, { href: "https://example.com" }), { graph: "Svy" }), null, "an outside link");
   assert.equal(linkOf(node({ [EXCL]: {}, [ALIAS]: "self" }, { "data-link-uid": "boardBBB1" }), { graph: "Svy" }), null, "inside a board or a field");
   assert.equal(linkOf(node({ [ALIAS]: "self" }, { "data-link-uid": "x y" }), { graph: "Svy" }), null, "a bad uid");

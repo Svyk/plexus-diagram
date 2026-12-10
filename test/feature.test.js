@@ -3642,11 +3642,15 @@ test("R7 F1: a plain click on a block alias to a board opens it on the surface: 
   });
 });
 
+// Roam Desktop and the web app serve the graph from this origin; a URL link counts only on it (F3).
+const ROAM_ORIGIN = "https://roamresearch.com";
+const onRoamOrigin = () => { globalThis.location.origin = ROAM_ORIGIN; };
 test("R7 F1: a Roam URL to a board in this graph opens it the same way; another graph's URL is left alone", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);
     await surfInstall(t);
     knowBoards(BOARDS);
+    onRoamOrigin();
     const other = fireWin(t, "click", linkClick(fakeLink({ href: "https://roamresearch.com/#/app/Other/page/boardBBB1" })));
     assert.equal(other.prevented, 0);
     assert.ok(!surfaceBox(t), "no surface");
@@ -3896,6 +3900,30 @@ test("R7 F1 off: the linkOnSurface flag, the setting and openOnSurface each leav
       assert.equal(h.entries.length, 1);
     });
   }
+});
+
+test("R7 F3: the same route on another site, or on a copied graph with the same uid, keeps the browser's handling; this graph's URL opens", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    onRoamOrigin();
+    for (const href of [
+      "https://evil.example/#/app/Svy/page/boardBBB1",
+      "https://roamresearch.com.evil.example/#/app/Svy/page/boardBBB1",
+      "https://roamresearch.com/#/app/Copy/page/boardBBB1",
+    ]) {
+      const ev = fireWin(t, "click", linkClick(fakeLink({ href })));
+      assert.equal(ev.prevented + ev.stopped, 0, href);
+    }
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ href: LINK_URL("boardBBB1") })));
+    assert.ok(linkTaken(ev), "this graph's URL on this origin still opens");
+    await settle(); await settle();
+    assert.ok(surfaceBox(t));
+  });
 });
 
 test("R7 F1: resting on a board link warms it after 150 ms; leaving the link cancels the timer", async () => {

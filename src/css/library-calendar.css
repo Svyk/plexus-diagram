@@ -216,8 +216,13 @@
   background: var(--pxd-accent-soft);
 }
 
+/* A neighbour month's day: muted and light, not faded, so its number still reads (4.5:1 in both looks). */
 .pxd-root .pxd-lcal__day.pxd-lcal__day--out {
-  opacity: 0.38;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-lcal__day.pxd-lcal__day--out .pxd-lcal__num {
+  font-weight: 400;
 }
 
 .pxd-root .pxd-lcal__day.pxd-lcal__day--empty {
@@ -320,6 +325,17 @@
 .pxd-root .pxd-lcal__day--band-start .pxd-lcal__dot,
 .pxd-root .pxd-lcal__day--band-end .pxd-lcal__dot {
   background: var(--pxd-card);
+}
+
+.pxd-root .pxd-lcal__day--band-start .pxd-lcal__made,
+.pxd-root .pxd-lcal__day--band-end .pxd-lcal__made {
+  color: var(--pxd-card);
+}
+
+/* The run's middle: the soft fill plus accent edges above and below, so the band reads as one mark (3:1). */
+.pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid {
+  box-shadow: inset 0 1px 0 var(--pxd-accent), inset 0 -1px 0 var(--pxd-accent);
+  color: var(--pxd-text);
 }
 
 /* Year view: twelve months, each with a faint bar for how much it holds. */

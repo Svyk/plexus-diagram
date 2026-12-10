@@ -591,6 +591,15 @@
   font-size: 12px;
 }
 
+/* The last line of a day with more top-level rows than the list keeps: opens the daily page. */
+.pxd-root .pxd-lcal__rest {
+  justify-self: start;
+  padding: 4px 6px;
+  color: var(--pxd-text);
+  font-size: 12px;
+  text-decoration: underline;
+}
+
 /* Hover preview. Placed once when it shows (a transform), never per pointer move. */
 .pxd-root .pxd-lcal__tip {
   position: absolute;

@@ -232,7 +232,7 @@ test("L2-f 4: a huge daily page keeps 200 rows, says how many more and opens the
     assert.equal(queued.length >= 1, true, "the rest is queued on the background budget");
     for (let n = 0; n < 50 && queued.length; n += 1) { if (queued[0].part() !== "yield") queued.shift(); }
     assert.equal(shown(), 201, "the daily page and its 200 rows");
-    const more = f.q(".pxd-lcal__more");
+    const more = f.q(".pxd-lcal__rest");
     assert.equal(Boolean(more), true);
     assert.equal(more.textContent, "300 more on the page");
     more.dispatchEvent({ type: "click", button: 0, target: more });

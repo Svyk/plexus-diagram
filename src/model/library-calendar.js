@@ -202,6 +202,8 @@ export function dayPack(date, info) {
       id: "blocks",
       label: `On this day · ${n}`,
       items: rows.map((r) => ({ uid: r.uid, string: r.string || `((${r.uid}))`, text: r.text ?? "", kind: "block", label: "block" })),
+      // Rows past the read's cap: the list ends with a line that opens the daily page.
+      more: n - rows.length,
     });
   }
   const seen = new Set([title]);
@@ -225,7 +227,7 @@ export function dayPack(date, info) {
     const n = Math.max(edited.length, Number(info?.editedCount) || 0);
     sections.push({ id: "edited", label: `Last edited that day · ${n}`, items: edited });
   }
-  return { date: d, title, sections, empty: !sections.length };
+  return { date: d, title, uid: info?.uid ? String(info.uid) : "", sections, empty: !sections.length };
 }
 
 // ---- Year view ----------------------------------------------------------------------------------------------------

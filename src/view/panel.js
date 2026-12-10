@@ -3212,6 +3212,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       onAddDay: (date) => on.addDays?.([date]),
       onPlace: (choice) => on.placeDays?.(choice),
       onMoreOptions: (span) => on.moreDayOptions?.(span),
+      onOpenDay: (pageUid) => on.openDay?.(pageUid),
     });
     paintView();
     return calendar;

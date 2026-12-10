@@ -10,7 +10,7 @@ import { scorePage } from "../tools/parse-bench/scan-score.mjs";
 import {
   MIN_FIGURE_AREA, MIN_TEXT_CHARS, applicable, avgRanks, bootstrapCI, cohenDz, components, evaluate, foldPrint, indexDocsDir, informative, mulberry32, pageScore, parseArgs, resolveDoc, scoreWith, sureTextChars, textScore, wilcoxon, withoutFigureText,
 } from "../tools/parse-bench/paired-stats.mjs";
-import { cpuNow } from "./fixtures/cpu-clock.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const near = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) < tol, `${a} vs ${b}`);
 
@@ -70,9 +70,9 @@ test("n = 1, all zeros, and an all-negative sample", () => {
 test("exact p at n = 300 runs in well under a second", () => {
   const rnd = mulberry32(7);
   const d = Array.from({ length: 300 }, () => rnd() - 0.4);
-  const t = cpuNow();
+  const spent = stopwatch();
   const w = wilcoxon(d);
-  assert.ok(cpuNow() - t < 1000);
+  assert.ok(spent() < 1000);
   assert.ok(w.pExact >= 0 && w.pExact <= 1);
   assert.ok(Math.abs(w.pExact - w.pNormal) < 0.01 || w.pExact < 1e-6);
 });

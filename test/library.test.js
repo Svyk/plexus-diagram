@@ -24,7 +24,7 @@ import {
 import { createHost, IMAGE_ONBOARD_PULL, IMAGE_ONBOARD_PARENTS_PULL } from "../src/host/roam.js";
 import { dailyPageTitle } from "../src/model/schema.js";
 import { IMAGE_META_PULL, userName } from "../src/model/search-sort.js";
-import { cpuNow } from "./fixtures/cpu-clock.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const NOW = Date.parse("2026-10-01T19:00:00Z");
 const DAY = 86400000;
@@ -637,11 +637,11 @@ test("WO-15 S1: picture regexes avoid ReDoS and prose swallowing, support apostr
 
   // 1. 8,000-character unclosed link must return in under 1 second (no cubic backtracking).
   const unclosed = "![a](https://x.com/a.png" + " ".repeat(3000) + "title".repeat(1000);
-  const t0 = cpuNow();
+  const spent = stopwatch();
   const extractedUnclosed = extractBlockImages(unclosed);
   const kindUnclosed = blockKind(unclosed);
   const dispUnclosed = blockDisplay(unclosed, "image");
-  const elapsed = cpuNow() - t0;
+  const elapsed = spent();
   assert.ok(elapsed < 1000, `unclosed link took ${elapsed.toFixed(1)} ms`);
   assert.deepEqual(extractedUnclosed, [{ url: "https://x.com/a.png", name: "a.png" }]);
   assert.equal(kindUnclosed, "block");

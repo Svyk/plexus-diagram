@@ -7,7 +7,7 @@ import {
   prepareQuery, searchKey, splitTitle, unionRect, visibleNodes,
 } from "../src/model/atlas-layout.js";
 import { createNameTree } from "../src/model/atlas-names.js";
-import { cpuNow } from "./fixtures/cpu-clock.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const board = (uid, extra = {}) => ({ uid, title: uid, pageUid: "pg", pageTitle: "Page", orderPath: [0], ...extra });
 const daily = (uid, day, extra = {}) => ({ uid, title: uid, day, pageUid: day, pageTitle: day, orderPath: [0], ...extra });
@@ -277,10 +277,10 @@ test("search over 1,000 diagrams stays under 4 ms a keystroke once keys are prep
   const words = prepareQuery("topic 3");
   let best = Infinity;
   for (let run = 0; run < 5; run += 1) {
-    const t0 = cpuNow();
+    const spent = stopwatch();
     let n = 0;
     for (const e of list) if (matchesQuery(searchKey(e), words)) n += 1;
-    best = Math.min(best, cpuNow() - t0);
+    best = Math.min(best, spent());
     assert.ok(n > 0);
   }
   assert.ok(best < 4, `search took ${best.toFixed(2)} ms`);
@@ -302,9 +302,9 @@ test("laying out 1,000 diagrams stays cheap", () => {
   layoutAtlas(list, { aspect: 1.6 });
   let best = Infinity;
   for (let run = 0; run < 3; run += 1) {
-    const t0 = cpuNow();
+    const spent = stopwatch();
     layoutAtlas(list, { aspect: 1.6 });
-    best = Math.min(best, cpuNow() - t0);
+    best = Math.min(best, spent());
   }
   assert.ok(best < 25, `layout took ${best.toFixed(1)} ms`);
 });
@@ -436,9 +436,9 @@ test("a 2,401-child namespace lays out 24 chips in under 4 ms; its count is the 
   let best = Infinity;
   let layout;
   for (let run = 0; run < 7; run += 1) {
-    const t0 = cpuNow();
+    const spent = stopwatch();
     layout = layoutAtlas(list, { level: "Huge", names });
-    best = Math.min(best, cpuNow() - t0);
+    best = Math.min(best, spent());
   }
   assert.equal(layout.nodes.filter((n) => n.type === "chip" && n.role !== "more").length, CHIP_MAX);
   assert.equal(layout.byId.get("chip:more").moreCount, 2401 - 1 - CHIP_MAX);

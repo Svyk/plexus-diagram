@@ -11,7 +11,7 @@ import {
 } from "../src/model/schema.js";
 import { noteLikeText, pictureOf } from "../src/model/board-pictures.js";
 import { extractBlockImages } from "../src/model/library.js";
-import { cpuNow } from "./fixtures/cpu-clock.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 test("plainKeys strips one leading colon at every depth and keeps values", () => {
   const out = plainKeys({ ":plexus": { ":x": -1.5, ":list": [{ ":a": 1 }, 2], ":flag": true, "::odd": 1 }, ":n": null });
@@ -380,10 +380,10 @@ test("WO-16b S4 (MF9): lone-picture detection in schema.js and board-pictures.js
     `[${"[a]".repeat(3000)}`,
   ];
   for (const bad of hostile) {
-    const t0 = cpuNow();
+    const spent = stopwatch();
     assert.equal(classifyString(bad).kind, "note");
     assert.equal(pictureOf({ uid: "c1", type: "card", kind: "note", string: bad }), null);
-    assert.ok(cpuNow() - t0 < 1000, "adversarial 8,000-char input returned in under 1s");
+    assert.ok(spent() < 1000, "adversarial 8,000-char input returned in under 1s");
   }
 });
 

@@ -233,9 +233,13 @@ test("A1-a flow: one write, tiles dropped, stores cleared, Undo toast; Undo rebu
     const index = { entries: () => [], removeBoards: (u) => removed.push(u), touchAll() {}, refresh: async () => {} };
     const forgot = [];
     let busyWhy = null;
+    // R7 A3: timers run when the test says (with timers that ran at once, the whole undo window would end inside the delete).
+    const timers = [];
+    const later = (fn) => { const t = { fn, live: true }; timers.push(t); return () => { t.live = false; }; };
+    const runTimers = () => { for (const t of timers.splice(0)) if (t.live) t.fn(); };
     const deleter = createBoardDeleter({
       doc: stub.document, win: stub.window, host, index: () => index, view: () => view,
-      later: (fn) => { fn(); return () => {}; }, sleep: async () => {},
+      later, sleep: async () => {},
       busy: () => busyWhy, forget: (u) => { forgot.push(u); return ["plexus-diagram:vp:g:brdRoot01"]; },
     });
     busyWhy = "This board is still saving. Try again in a moment.";
@@ -246,6 +250,7 @@ test("A1-a flow: one write, tiles dropped, stores cleared, Undo toast; Undo rebu
     assert.ok(dlg?.isOpen());
     dlg.deleteButton.focus();
     stub.dispatch(dlg.deleteButton, "pointerdown", { button: 0 });
+    runTimers(); // the hold
     await tick(); await tick(); await tick();
     assert.deepEqual(writes, [["delete", "brdRoot01"]], "one write");
     assert.deepEqual(dropped, [["brdRoot01", "brdKid001", "brdKid002"]]);
@@ -308,6 +313,9 @@ test("A1-a shell cleanup: recents, visits and hand-arranged spots of the deleted
     for (let i = 0; i < 6; i += 1) await tick();
     assert.deepEqual(writes, ["brdSmall1"]);
     assert.deepEqual(forgot, [["brdSmall1"]]);
+    // R7 A3: the lists keep the board through the undo window (an Undo finds them as they were); then they let go.
+    assert.deepEqual(JSON.parse(storage.getItem(recentKey("G"))), ["brdSmall1", "keepMe001"]);
+    for (let i = 0; i < 20 && stub.flushTimers(); i += 1) { /* the window's looks, one a second */ }
     assert.deepEqual(JSON.parse(storage.getItem(recentKey("G"))), ["keepMe001"]);
     assert.deepEqual(JSON.parse(storage.getItem(visitedKey("G"))), { keepMe001: 6 });
     stub.flushTimers?.();

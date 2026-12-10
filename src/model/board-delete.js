@@ -67,17 +67,28 @@ export function summarizeBoard(tree) {
     for (const k of kidsOf(node)) scanShapes(k);
   };
   scanShapes(tree);
+  const nestBoard = (child, rec) => {
+    const nested = fresh(str(child[":block/uid"]), boardTitle(str(child[":block/string"])), rec.depth + 1, rec.uid);
+    boards.push(nested);
+    items(kidsOf(child), nested);
+  };
+  // R7 A3: rows under a card (or under a container that is not an item) can hold a board too: it goes with the board,
+  // so it is found over the whole subtree. Those rows are not cards themselves.
+  const boardsIn = (children, rec) => {
+    for (const child of children) {
+      if (classifyString(str(child[":block/string"])).kind === "board") nestBoard(child, rec);
+      else boardsIn(kidsOf(child), rec);
+    }
+  };
   const items = (children, rec) => {
     for (const child of children) {
       const s = str(child[":block/string"]);
       const kids = kidsOf(child);
       const kind = itemKind(child, kids);
       if (kind === "arrows") { rec.arrows += kids.length; continue; }
-      if (kind === "skip") continue;
+      if (kind === "skip") { boardsIn(kids, rec); continue; }
       if (kind === "board") {
-        const nested = fresh(str(child[":block/uid"]), boardTitle(s), rec.depth + 1, rec.uid);
-        boards.push(nested);
-        items(kids, nested);
+        nestBoard(child, rec);
         continue;
       }
       if (kind === "section") {
@@ -88,6 +99,7 @@ export function summarizeBoard(tree) {
       const cls = classifyString(s);
       rec.cards += 1;
       if (cls.kind === "page" || (cls.kind === "block" && cls.refUid && !uids.has(cls.refUid))) rec.pointerCards += 1;
+      boardsIn(kids, rec);
     }
   };
   items(kidsOf(tree), own);
@@ -207,7 +219,19 @@ export function readDeletePlan({ pull, pullMany }, uid, { followUids = [] } = {}
   };
 }
 
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+// R7 A3: the one count wording for the delete (the model's lines, the dialog's button, the toasts), with thousands
+// separators.
+export const plural = (n, one, many = `${one}s`) => `${Number(n).toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+// R7 A3: a fresh read differs from what the dialog showed: the block count, the card count or the boards inside.
+export function planChanged(shown, fresh) {
+  const a = shown?.summary;
+  const b = fresh?.summary;
+  if (!a || !b) return true;
+  if (a.blocks !== b.blocks || a.all.cards !== b.all.cards) return true;
+  const ids = (s) => s.boards.map((x) => x.uid).sort().join(" ");
+  return ids(a) !== ids(b);
+}
 const listWords = (parts) => (parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
 
 // The dialog's lines, in order: { key, text }. Plain counts in the words a user knows, then the block total.
@@ -255,10 +279,11 @@ export function deleteLines(plan) {
 
 // Rebuild a snapshot with the same uids, paced at REBUILD_BATCH writes per REBUILD_BATCH_MS. `create(op)` writes one
 // block, `exists(uid)` reads Roam fresh, `sleep(ms)` and `now()` are injected so tests own the clock. A block that is
-// already there (Roam's own undo brought it back) is left alone. Returns { ok, made, skipped }.
+// already there (Roam's own undo brought it back) is left alone. Returns { ok, made, skipped, back, total }. R7 A3: a
+// create that fails stops the rebuild ({ ok: false }) with `back` of `total` blocks there; running it again continues.
 export async function rebuildSnapshot(snapshot, { create, exists = () => false, sleep, now = () => Date.now(), onProgress = () => {}, batch = REBUILD_BATCH, batchMs = REBUILD_BATCH_MS } = {}) {
   const ops = listOf(snapshot?.ops);
-  if (!ops.length || typeof create !== "function") return { ok: false, made: 0, skipped: 0 };
+  if (!ops.length || typeof create !== "function") return { ok: false, made: 0, skipped: 0, back: 0, total: ops.length };
   const wait = typeof sleep === "function" ? sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   let made = 0;
   let skipped = 0;
@@ -275,12 +300,16 @@ export async function rebuildSnapshot(snapshot, { create, exists = () => false, 
       batchStart = now();
       inBatch = 0;
     }
-    await create(op);
+    try {
+      await create(op);
+    } catch (error) {
+      return { ok: false, made, skipped, back: made + skipped, total: ops.length, error };
+    }
     inBatch += 1;
     made += 1;
     try { onProgress({ done: i + 1, total: ops.length }); } catch { /* progress is a convenience */ }
   }
-  return { ok: true, made, skipped };
+  return { ok: true, made, skipped, back: ops.length, total: ops.length };
 }
 
 // Per-board keys in this browser's storage, `plexus-diagram:<kind>:<graph>:<uid>` (a key may add `@<kind>` or a
@@ -289,7 +318,8 @@ export async function rebuildSnapshot(snapshot, { create, exists = () => false, 
 export const BOARD_KEY_KINDS = ["vp", "visit", "follow-left", "collapsed", "migrated", "sketch", "h", "sidebar-mode"];
 const UID_CHAR = /[A-Za-z0-9_-]/;
 
-export function staleBoardKeys(keys, uids) {
+// R7 A3: `graph` given, only that graph's keys (the same uid can be a different board in another graph).
+export function staleBoardKeys(keys, uids, graph = null) {
   const gone = new Set(listOf(uids).filter((u) => typeof u === "string" && u));
   if (!gone.size) return [];
   const out = [];
@@ -300,9 +330,15 @@ export function staleBoardKeys(keys, uids) {
     if (!kind) continue;
     // `<graph>:<uid…>`: the uid starts after the graph's colon.
     const tail = rest.slice(kind.length + 1);
-    const at = tail.indexOf(":");
-    if (at < 0) continue;
-    const after = tail.slice(at + 1);
+    let after = null;
+    if (typeof graph === "string" && graph) {
+      if (!tail.startsWith(`${graph}:`)) continue;
+      after = tail.slice(graph.length + 1);
+    } else {
+      const at = tail.indexOf(":");
+      if (at < 0) continue;
+      after = tail.slice(at + 1);
+    }
     let end = 0;
     while (end < after.length && UID_CHAR.test(after[end])) end += 1;
     if (gone.has(after.slice(0, end))) out.push(key);

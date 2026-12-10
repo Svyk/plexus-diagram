@@ -151,7 +151,7 @@ export function createUnfold({
   box.dataset.owner = owner.uid;
   const head = el("div", "pxd-atlas__unfold-head", box);
   el("span", "pxd-atlas__unfold-glyph", head).setAttribute("aria-hidden", "true");
-  el("span", `pxd-atlas__unfold-name${owner.dim ? " pxd-atlas__unfold-name--dim" : ""}`, head, owner.name);
+  const nameEl = el("span", `pxd-atlas__unfold-name${owner.dim ? " pxd-atlas__unfold-name--dim" : ""}`, head, owner.name);
   let input = null;
   if (all.length > filterMin) {
     input = el("input", "pxd-atlas__unfold-filter", head);
@@ -161,11 +161,12 @@ export function createUnfold({
     input.setAttribute("spellcheck", "false");
     input.addEventListener("input", () => { query = input.value; build(); });
   }
-  el("span", "pxd-atlas__unfold-count", head, String(owner.count));
+  const countEl = el("span", "pxd-atlas__unfold-count", head, String(owner.count));
   const body = el("div", "pxd-atlas__unfold-body", box);
   body.setAttribute("role", "listbox");
   body.setAttribute("aria-label", "Boards");
-  el("div", "pxd-atlas__unfold-foot", box, owner.foot || "");
+  const footEl = el("div", "pxd-atlas__unfold-foot", box, owner.foot || "");
+  let pendingItems = null;
 
   let chips = [];
   let place = null;
@@ -311,7 +312,37 @@ export function createUnfold({
       }).catch(() => {});
     }
     setActive(r.uid);
+    if (pendingItems) {
+      const p = pendingItems;
+      pendingItems = null;
+      setItems(p.items, p.owner);
+    }
     return true;
+  }
+
+  // R7 A3: new items from the index (a rename, a background refresh) while it stays open: the filter, the active chip,
+  // the keyboard and the scroll stay. A rename in progress keeps its field; the items apply when it ends.
+  function setItems(next, nextOwner = null) {
+    if (folded) return;
+    if (renaming) { pendingItems = { items: next, owner: nextOwner }; return; }
+    all.length = 0;
+    all.push(...(next || []));
+    byUid.clear();
+    for (const it of all) byUid.set(it.uid, it);
+    if (nextOwner) {
+      nameEl.textContent = nextOwner.name;
+      nameEl.classList.toggle("pxd-atlas__unfold-name--dim", Boolean(nextOwner.dim));
+      countEl.textContent = String(nextOwner.count);
+      footEl.textContent = nextOwner.foot || "";
+    }
+    const chipFocused = chips.includes(doc.activeElement);
+    const top = box.scrollTop;
+    build();
+    box.scrollTop = top;
+    if (chipFocused) {
+      const c = chips.find((x) => x.dataset.uid === active);
+      try { c?.focus?.({ preventScroll: true }); } catch { c?.focus?.(); }
+    }
   }
 
   // Keys while unfolded. true: the key was the unfold's.
@@ -461,6 +492,7 @@ export function createUnfold({
     // showed past the box's corner). Inside the edge, so the grow clip never cuts it.
     setFocus(on) { box.classList.toggle("pxd-atlas__unfold--focus", Boolean(on)); },
     rename,
+    setItems,
     filter(text) {
       query = String(text ?? "");
       if (input) input.value = query;

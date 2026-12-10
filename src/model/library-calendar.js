@@ -154,12 +154,23 @@ export function rangeSpan(state, cap = CAL_MAX_DAYS) {
   return { start: a, end: b, days: r.days, total: r.total, capped: r.capped, single: r.total === 1, multi: r.total > 1 };
 }
 
-// Where a day sits in the run, for drawing one continuous band: "" outside, else "only", "start", "mid" or "end".
+// The run's first and last day, for one paint: no list of its days.
+export function bandEnds(state) {
+  const a = state?.anchor ? asDate(state.anchor) : null;
+  const b = state?.end ? asDate(state.end) : null;
+  if (!a || !b) return { start: null, end: null, multi: false };
+  const start = a <= b ? a : b;
+  const end = a <= b ? b : a;
+  return { start, end, multi: !sameDay(start, end) };
+}
+
+// Where a day sits in the run, for drawing one continuous band: "" outside, else "start", "mid" or "end". Takes the
+// run, or its ends from `bandEnds` worked out once per paint.
 export function bandPart(state, date) {
-  const span = rangeSpan(state, Infinity);
+  const span = state && "multi" in state ? state : bandEnds(state);
   if (!span.multi) return "";
   const d = asDate(date);
-  if (d < span.start || d > span.end) return "";
+  if (!d || d < span.start || d > span.end) return "";
   if (sameDay(d, span.start)) return "start";
   if (sameDay(d, span.end)) return "end";
   return "mid";

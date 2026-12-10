@@ -8,6 +8,7 @@ import { CAL_MAX_DAYS } from "../model/calendar-plan.js";
 import {
   DAYS_MIME,
   LCAL_PRESETS,
+  bandEnds,
   bandPart,
   beginDaysDrag,
   dayKey,
@@ -259,6 +260,7 @@ export function mountLibraryCalendar({
   const paintCells = () => {
     matrix = monthMatrix(view.year, view.month, choices.weekStart);
     const t = today();
+    const ends = bandEnds(range);
     let i = 0;
     for (const week of matrix.weeks) {
       for (const cell of week) {
@@ -279,7 +281,7 @@ export function mountLibraryCalendar({
         c.classList.toggle("pxd-lcal__day--focus", sameDay(cell.date, focus));
         const made = c.lastChild;
         made.textContent = marks.created ? (marks.created > 99 ? "99+" : String(marks.created)) : "";
-        const part = bandPart(range, cell.date);
+        const part = bandPart(ends, cell.date);
         c.dataset.band = part;
         c.setAttribute("data-band", part);
         for (const name of ["start", "mid", "end"]) c.classList.toggle(`pxd-lcal__day--band-${name}`, part === name);

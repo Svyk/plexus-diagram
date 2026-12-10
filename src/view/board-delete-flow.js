@@ -1,12 +1,13 @@
 // R7 A1-a: Delete board from an Atlas tile, end to end. One fresh read when the dialog is asked for (never on open, pan,
 // zoom or hover), one Roam write for the delete, then the tile fades, the level closes the gap and every store keyed
 // by the deleted uids lets go. Undo rebuilds the subtree with the same uids, paced under the write cap.
-import { readDeletePlan, rebuildSnapshot, UNDO_MS } from "../model/board-delete.js";
+import { planChanged, readDeletePlan, rebuildSnapshot, UNDO_MS } from "../model/board-delete.js";
 import { createDeleteDialog } from "./board-delete-dialog.js";
 
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 // Toast progress shows once a rebuild has run this long.
 const PROGRESS_AFTER_MS = 1000;
+const CHANGED_NOTE = "The board changed while this was open. These are the numbers now: confirm again.";
 // Roam's own undo (Cmd+Z) can bring a deleted board back while the Atlas is open. The index does not watch Roam, so for
 // the undo window the deleter looks for the board once a second (one pull by uid) and refreshes the index when it is back.
 const RESTORE_POLL_MS = 1000;
@@ -71,32 +72,46 @@ export function createBoardDeleter({
     try { return busy(uids) || null; } catch { return null; }
   };
 
+  const readPlan = (uid) => {
+    const followUids = [];
+    try { for (const e of index()?.entries?.() || []) if (e?.follow && e.uid) followUids.push(e.uid); } catch { /* index */ }
+    try { return readDeletePlan(fresh, uid, { followUids }); } catch { return null; }
+  };
+
   function ask(uid) {
     if (!uid || working || dialog?.isOpen?.()) return null;
     const why = busyWhy([uid]);
     if (why) { toast({ message: why, ms: 3500 }); return null; }
-    const followUids = [];
-    for (const e of index()?.entries?.() || []) if (e?.follow && e.uid) followUids.push(e.uid);
-    let plan = null;
-    try { plan = readDeletePlan(fresh, uid, { followUids }); } catch { plan = null; }
+    const plan = readPlan(uid);
     if (!plan) { toast({ message: "This board no longer exists", ms: 3000 }); return null; }
     const inner = busyWhy([...plan.summary.uids]);
     if (inner) { toast({ message: inner, ms: 3500 }); return null; }
     const before = doc?.activeElement ?? null;
     let motionOn = true;
     try { motionOn = motion() !== false; } catch { motionOn = true; }
+    // R7 A3: the plan the dialog shows now (a fresh read at confirm may replace it).
+    let shown = plan;
     dialog = createDeleteDialog({
       doc,
       win,
       plan,
       motion: motionOn,
       later,
-      onConfirm: () => confirm(plan),
+      onConfirm: async () => {
+        const res = await confirm(shown);
+        if (res?.changed) {
+          shown = res.changed;
+          dialog?.update?.(shown, CHANGED_NOTE);
+          return "changed";
+        }
+        if (res?.ok) shown = res.plan;
+        return Boolean(res?.ok);
+      },
       onClose: () => {
         dialog = null;
         // R7 A2: after a delete the map takes the keyboard back (the tile that took the deleted one's place has the
         // focus); a cancel gives it back to where it was.
-        if (deleted === plan) { try { view()?.claimFocus?.(); } catch { /* focus */ } return; }
+        if (deleted === shown) { try { view()?.claimFocus?.(); } catch { /* focus */ } return; }
         if (working) return;
         // The menu item that opened the dialog is gone by now: the map takes the keyboard back.
         if (before?.isConnected && before !== doc?.body) { try { before.focus?.({ preventScroll: true }); } catch { /* focus */ } }
@@ -106,15 +121,19 @@ export function createBoardDeleter({
     return dialog;
   }
 
-  // The write, then (not awaited by the dialog) the fade, the index and the stores.
-  async function confirm(plan) {
-    if (working) return false;
-    if (!exists(plan.uid)) {
+  // The write, then (not awaited by the dialog) the fade, the index and the stores. R7 A3: the plan is read again right
+  // before the write; when what the dialog showed has changed, nothing is deleted and the dialog shows the new plan
+  // ({ changed }). Otherwise the fresh plan is the one deleted, snapshotted and settled ({ ok }).
+  async function confirm(shown) {
+    if (working) return { ok: false };
+    const plan = exists(shown.uid) ? readPlan(shown.uid) : null;
+    if (!plan) {
       toast({ message: "This board no longer exists", ms: 3000 });
-      return false;
+      return { ok: false };
     }
+    if (planChanged(shown, plan)) return { changed: plan };
     const why = busyWhy([...plan.summary.uids]);
-    if (why) { toast({ message: why, ms: 3500 }); return false; }
+    if (why) { toast({ message: why, ms: 3500 }); return { ok: false }; }
     working = true;
     try {
       await host.deleteBlock(plan.uid);
@@ -122,11 +141,11 @@ export function createBoardDeleter({
       working = false;
       console.warn("[plexus-diagram] Delete board failed", plan.uid, error);
       toast({ message: "Could not delete the board", ms: 3500 });
-      return false;
+      return { ok: false };
     }
     deleted = plan;
     void settle(plan);
-    return true;
+    return { ok: true, plan };
   }
 
   async function settle(plan) {

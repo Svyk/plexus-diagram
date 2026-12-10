@@ -208,6 +208,16 @@ export function readDeletePlan({ pull, pullMany }, uid, { followUids = [] } = {}
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// R7 A3: a fresh read differs from what the dialog showed: the block count, the card count or the boards inside.
+export function planChanged(shown, fresh) {
+  const a = shown?.summary;
+  const b = fresh?.summary;
+  if (!a || !b) return true;
+  if (a.blocks !== b.blocks || a.all.cards !== b.all.cards) return true;
+  const ids = (s) => s.boards.map((x) => x.uid).sort().join(" ");
+  return ids(a) !== ids(b);
+}
 const listWords = (parts) => (parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
 
 // The dialog's lines, in order: { key, text }. Plain counts in the words a user knows, then the block total.

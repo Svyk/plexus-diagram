@@ -460,3 +460,32 @@ test("A3-8: a rename or a background refresh keeps the unfolded tile open with i
     assert.equal(box(), null);
   } finally { t.restore(); }
 });
+
+test("A3-9: with a chip's menu open, Enter and Space are the menu's: the chip under it is not pressed", () => {
+  const list = [entry("root", { boards: 14 }), ...Array.from({ length: 14 }, (_, i) => entry(`kid${i}`, { title: `Bed ${i}`, parent: "root", orderPath: [0, i] }))];
+  const t = setupView(list, { flags: { atlasMotion: false }, onOpen: (uid) => { opened.push(uid); } });
+  const opened = [];
+  try {
+    const cur = t.view.stats().camera.zoom;
+    t.stub.dispatch(t.canvas, "wheel", { ctrlKey: true, deltaY: -100 * Math.log(1 / cur), clientX: 700, clientY: 450 });
+    t.stub.flushFrames();
+    const r = t.view.nestChipScreenRect("root", "more");
+    const at = { clientX: r.left + r.x + r.w / 2, clientY: r.top + r.y + r.h / 2, button: 0 };
+    t.stub.dispatch(t.canvas, "pointerdown", at);
+    t.stub.dispatch(t.canvas, "pointerup", at);
+    const chip = [...t.root.querySelectorAll(".pxd-atlas__unfold-chip")].find((c) => c.dataset.uid === "kid3");
+    chip.focus();
+    t.stub.dispatch(chip, "contextmenu", { button: 2, clientX: 400, clientY: 300 });
+    assert.ok(t.root.querySelector(".pxd-atlas__menu"), "the menu is up");
+    for (const key of ["Enter", " "]) {
+      const ev = t.stub.dispatch(chip, "keydown", { key });
+      assert.equal(ev.defaultPrevented, true, `${JSON.stringify(key)} does not press the chip`);
+    }
+    assert.ok(t.root.querySelector(".pxd-atlas__unfold"), "still unfolded");
+    assert.deepEqual(opened, []);
+    // A key on a menu item itself is that item's.
+    const item = t.root.querySelector(".pxd-atlas__menu-item");
+    const ev = t.stub.dispatch(item, "keydown", { key: "Enter" });
+    assert.equal(ev.defaultPrevented, false);
+  } finally { t.restore(); }
+});

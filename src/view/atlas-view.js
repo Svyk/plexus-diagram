@@ -2515,6 +2515,13 @@ export function createAtlasView({
     // Enter and Space on the Atlas's own toggle are the toggle's (it closes the Atlas), unless a tile has the keyboard
     // focus: then Enter opens that tile, as it does after a click on the toggle and a move with the arrows.
     if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL) && !(key === "Enter" && layout?.byId?.has(focusId))) return;
+    // R7 A3: with a menu up, Enter and Space are the menu's: on one of its items they press that item; anywhere else
+    // (a chip under an unfolded tile keeps the focus) they do nothing, so the button under the menu is not pressed.
+    if (menu && (key === "Enter" || key === " ") && !menu.contains(t)) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      return;
+    }
     if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
     const handled = () => {
       ev.preventDefault?.();

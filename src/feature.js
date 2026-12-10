@@ -35,7 +35,7 @@ import { openAddToBoard } from "./view/board-picker.js";
 import { openBlockParse, closeBlockParse } from "./view/block-parse.js";
 import { BLOCK_PARSE_LABEL, pdfSourceOf } from "./model/block-parse.js";
 import { commandLabel } from "./model/command-names.js";
-import { createCommandSheet } from "./view/command-sheet.js";
+import { createCommandSheet, createFocusMemory } from "./view/command-sheet.js";
 import { createRelChips } from "./relchips.js";
 import { createBoardChips } from "./boardchips.js";
 import { createCardChips } from "./cardchips.js";
@@ -4966,6 +4966,9 @@ export async function installPlexusDiagram({
     };
   }
 
+  // R7 Q1: where focus was before Roam's palette took it (a library field, a board control), for the sheet to give back.
+  const focusMemory = doc ? createFocusMemory(doc) : null;
+  lifecycle.add(() => focusMemory?.dispose());
   // Roam's palette blurs the block as soon as a command runs, so the uid is captured first.
   function openCommandSheet(capturedUid) {
     closeCommandSheet();
@@ -4981,6 +4984,9 @@ export async function installPlexusDiagram({
         Promise.resolve(fn(context)).catch((error) => console.warn(`[plexus-diagram] ${label} failed`, error));
       },
       onClose: () => { closeCommandSheet = () => {}; },
+      // Roam's palette input is gone by now: give focus back to the block that was in edit, else to the last element
+      // focused before the palette opened (the library search, a board control).
+      fallbackFocus: () => (capturedUid ? doc.querySelector?.(`textarea.rm-block-input[id$="-${capturedUid}"]`) ?? null : null) ?? focusMemory?.last() ?? null,
     });
     closeCommandSheet = () => sheet.close();
   }

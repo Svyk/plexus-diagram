@@ -105,9 +105,13 @@ One `pull` on `[":node/title", "diagram"]`:
 ```clojure
 [{(limit :block/_refs nil)
   [:block/uid :block/string :block/props :edit/time :create/time :block/order
-   {:block/_children [:block/uid :block/string :block/order :node/title :log/id
+   {:block/_children [:block/uid :block/string :block/order :node/title :log/id :page/edit-time :page/edit-nonce
                       {:block/_children ...}]}]}]
 ```
+
+The page link's `:page/edit-time` and `:page/edit-nonce` move on every write to the page, a child made, moved or
+deleted under a board included; the board block's own `:edit/time` does not move for those. A board whose page
+stamp moved since the last Read 1 is marked stale, and Read 2 reads it again when it is visible (R7 A4).
 
 15.2 ms median (21 worst) on Readwisenotes, 2.2 ms on Svy. Each row carries its exact chain of parents
 up to the page (`:block/_children` comes back as a one-element array at every level; the last element
@@ -151,6 +155,16 @@ Two small reads per board, each inside the time-budget loop (below):
   board is `full`: arrows between section members could not draw anyway. Roam applies `limit` in entity-id order, so a section with more than 60 members
   shows 60 of them. Sets `miniState: "full"`. A board with no section and no Connections container is
   `full` after Top.
+- **Sections** (`host.pullBoardSections(uids)`), at most six top-level section uids a call, for the tile's card
+  count only (R7 A2). Each section is read whole, two levels with what decides a card and a third with uids only;
+  every level uses the limit form, since a bare `:block/children` pull stops at 1,000 values:
+
+  ```clojure
+  [:block/uid
+   {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading
+     {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading
+       {(limit :block/children nil) [:block/uid]}]}]}]
+  ```
 
 The mini is `boardPreview({ uid, string, content }, { max: 120, maxEdges: 120, aspect: 5 / 3 })`, where
 `content` is the Top children with the Members results attached as their `:block/children`
@@ -177,7 +191,11 @@ then Members for visible), then the rest.
 - **While panning and zooming**: when the visible set settles, the view asks for the thumbnails it
   lacks (`ensureMinis`). Read 2 only.
 - **After Plexus writes**: a session that settles a change calls `atlas.touch(boardUid)`, which marks that
-  mini stale. Creating, enhancing, renaming, deleting or moving a board marks membership stale.
+  mini stale.
+- **After writes from the page outline** (3.57): Roam stamps the page, not the board block, when a child
+  is made, moved or deleted under a board. Each entry keeps its page's `:page/edit-time` and
+  `:page/edit-nonce` from Read 1; when they moved, the page's boards are marked stale and Read 2 reads
+  their counts again. Creating, enhancing, renaming, deleting or moving a board marks membership stale.
 - **While open**: when the pointer comes back onto the Atlas after 2 s or more away, and on window focus,
   the open refresh runs again. No pull watch (Roam re-pulls every watch on every transaction) and no
   polling.
@@ -414,6 +432,36 @@ Rules:
 - Drag feedback: a ghost of the tile follows the pointer; the target shows an outline and a line of text
   (`Move into Reading list`, `Move to page Brownies`, `Move out to Brownies`, or the refusal); the canvas
   pans when the pointer nears an edge; Esc cancels.
+
+### Deleting a board (3.57)
+
+`src/model/board-delete.js`, `src/view/board-delete-flow.js`, `src/view/board-delete-dialog.js`.
+**Delete board…** is the last item of a tile's menu and a chip's menu.
+
+- The dialog reads the board's subtree once and counts what goes. Cards are counted by the one rule in
+  `src/model/board-counts.js` (`countCards`: section members count; sections, nested boards and arrows do
+  not), the same rule as a tile's count and a library board cell. Boards under a card's child rows count
+  as boards inside.
+- Right before the write the board is read again. When the numbers differ from the ones shown, nothing
+  is deleted: the dialog shows the new numbers with the line "The board changed while this was open.
+  These are the numbers now: confirm again." and the confirm (or the hold) starts over.
+- A board of 25 blocks or more, or with a board inside, needs a 1 s hold. The hold lets go on window
+  blur, a hidden tab, or the button losing focus. The dialog closes when the map hides, by any route.
+- Undo stays 12 s, for boards of up to 2,000 blocks without Roam's own diagram shapes. It rebuilds every
+  block with its uid, string, props, order, open state, view type, heading and alignment, so references
+  resolve again. It does not bring back the blocks' created and edited times or their authors: Roam
+  stamps new ones on the rebuilt blocks.
+- An Undo that stops part way shows `Restored 75 of 301 blocks of "<title>"` with Retry, and stays until
+  dismissed.
+- Several deletes each keep their own Undo, with one deadline; any other toast shows as a second line
+  under it. When the map closes inside the window, the Undo moves to a toast on the page.
+- A board's stored values on this device (place, view, other saved state) stay through the Undo window
+  and go only when it ends without an Undo. Keys of another graph with the same uid stay.
+- Focus after a delete (`focusAfterDelete`, `src/model/atlas-layout.js`): the next tile in the same group,
+  else the previous one, else the tile or chip that held the board, else the nearest board above it.
+  After Undo the restored board's tile takes the focus once it shows.
+- A tile's count follows blocks made, moved or deleted under a board from the page outline (see "When it
+  refreshes"); the Undo rebuild moves the page stamp the same way.
 
 ## 7. Sidebar entry
 

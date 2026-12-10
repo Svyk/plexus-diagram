@@ -57,6 +57,12 @@ function knownSize(item) {
   return w > 0 && h > 0 ? { w, h } : null;
 }
 
+// R7 Q1: Cmd+P / Ctrl+P is Roam's command palette (and the way to the Plexus Diagram command sheet). The panel keeps
+// every other key, so this one combination passes through from its fields and buttons.
+export function isRoamPaletteKey(event) {
+  return Boolean(event && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "p" || event.key === "P"));
+}
+
 export function createPanel({ doc = globalThis.document, root, host, timers, on = {}, width, encThumbs = null } = {}) {
   const listeners = [];
   const listen = (el, type, fn, opts) => {
@@ -170,6 +176,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     listen(panel, type, (event) => {
       // The fullscreen editor is a real Roam block. Its keys have to reach Roam (undo, indent).
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
+      if ((type === "keydown" || type === "keyup") && isRoamPaletteKey(event)) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
       if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
@@ -2928,6 +2935,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }, UNDER_PAUSE_MS);
   };
   listen(input, "keydown", (event) => {
+    if (isRoamPaletteKey(event)) return;
     event.stopPropagation();
     if (event.isComposing === true || event.keyCode === 229) return;
     if (picked.length) livePicks();
@@ -3920,10 +3928,20 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     infoTabs: () => cardTabs.map((t) => t.uid),
     infoCurrent: () => cardCurrent,
+    // R7 Q1: the badge and the add button follow the class, so a card dropped or deleted on the board shows here.
     refreshMarks() {
       for (const r of panel.querySelectorAll(".pxd-panel__row")) {
         const s = r.dataset?.string || r.getAttribute("data-string");
-        r.classList.toggle("pxd-panel__row--on", Boolean(on.isOnBoard?.(s)));
+        const onNow = Boolean(on.isOnBoard?.(s));
+        r.classList.toggle("pxd-panel__row--on", onNow);
+        const badge = [...(r.children || [])].find((c) => c.classList?.contains("pxd-panel__row-on")) || null;
+        if (onNow && !badge && s) el("span", "pxd-panel__row-on", r, "On board");
+        else if (!onNow && badge) badge.remove();
+        const add = r.querySelector(".pxd-panel__cell-add");
+        if (add) {
+          add.setAttribute("aria-label", onNow ? "Add again" : "Add to board");
+          add.setAttribute("title", onNow ? "Add again" : "Add to board");
+        }
       }
       calendar?.refreshMarks();
     },

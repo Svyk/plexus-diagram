@@ -327,10 +327,13 @@ export function mountLibraryCalendar({
   };
 
   let packKey = "";
+  // The day the list shows: a read landing on the same day paints it again where the reader left it.
+  let listDay = "";
   const paintList = (force = false) => {
     if (!range.anchor) {
       if (packKey !== "none" || force) {
         packKey = "none";
+        listDay = "";
         list.replaceChildren();
         el("div", "pxd-panel__empty pxd-lcal__hint", list, "Pick a day to see what it holds. Shift-click or sweep for a run of days.");
       }
@@ -342,6 +345,9 @@ export function mountLibraryCalendar({
     const key = `${dayKey(d)}|${data?.readAt || 0}|${data?.complete ? 1 : 0}|${info?.count ?? -1}`;
     if (key === packKey && !force) return;
     packKey = key;
+    const again = listDay === dayKey(d);
+    const keep = again ? list.scrollTop : 0;
+    listDay = dayKey(d);
     list.replaceChildren();
     list.scrollTop = 0;
     if (!info) {
@@ -362,6 +368,7 @@ export function mountLibraryCalendar({
       return;
     }
     renderPack(dayPack(d, info), !data?.complete);
+    if (keep) list.scrollTop = keep;
   };
 
   const renderPack = (pack, partial = false) => {

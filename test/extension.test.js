@@ -56,7 +56,7 @@ test("settings panel follows spec section 6 ids, defaults and row types", () => 
   assert.deepEqual(settingIds.sort(), [
     "attr-styles", "collapse-outline", "default-card-height", "default-card-look", "default-card-width", "disable-on-mobile", "enable-shortcuts", "enabled",
     "controls-position", "fullscreen-on-zoom", "atlas-tab", "atlas-topbar", "graph-links", "grid", "show-minimap", "show-board-trail", "show-version-badge", "snap-grid", "snap-guides", "wheel",
-    "auto-fit-sections", "board-tone", "map-zoom", "motion", "show-card-badges", "show-palette", "space-out",
+    "auto-fit-sections", "board-links-in-place", "board-tone", "map-zoom", "motion", "show-card-badges", "show-palette", "space-out",
     "enter-in-card",
     "toolbar-layout", "dock-position", "dock-style", "dock-labels", "chrome-density", "dock-options",
     "tooltips", "tooltip-delay", "task-tool", "task-chips", "task-default-project", "better-tasks", "card-chips", "empty-drag", "pdf-cover", "pdf-cover-warm", "highlight-open", "pdf-dark", "pdf-reader-dark",

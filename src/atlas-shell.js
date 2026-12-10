@@ -845,6 +845,15 @@ export function createAtlasShell({
       }
     },
     boardPainted: (uid) => { route.painted(uid); settlePress(uid); },
+    // R7 F1: a Roam link to a board opens it on the surface: the grow starts from the link's rectangle, on the plain
+    // surface (a link has no picture). Null when there is no grow (no Web Animations, no board rectangle).
+    pressFrom(uid, rect) {
+      const g = pressGrow();
+      const to = boardRect();
+      if (!g || !uid || !to) return null;
+      try { return g.grow({ from: rect || null, to, picture: null, uid, surface: surfaceOf(uid) }); } catch { return null; }
+    },
+    cancelPress: () => { try { press?.cancel?.(); } catch { /* grow */ } },
     noteOpened: (uid) => pushRecent(storage, graph(), uid, now()),
     // Levels section 10: openDiagram arms the same one-shot a tile open does, for a board it opens by openBlock.
     forceFullscreen(uid) {

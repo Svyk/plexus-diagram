@@ -75,7 +75,7 @@ import { createPdfTables } from "./host/pdf-tables.js";
 import { PDF_TABLES_CAPABILITIES } from "./model/pdf-capabilities.js";
 import { createAiTools, installAiMeta, installAiTools } from "./model/ai-tools.js";
 import { boardBounds, createPublicApi, emitPublicEvent, fitThumbSize, installPublicApi, thumbStroke, uninstallPublicApi } from "./model/public-api.js";
-import { motionProfile, resolveMotion } from "./view/motion.js";
+import { motionAllowed, motionProfile, resolveMotion } from "./view/motion.js";
 import { createShowStash, pickCameraMount, resolveRegionTarget } from "./view/region-open.js";
 import { tooltipDelay } from "./view/tooltip.js";
 import { mountOutlineRegion, OUTLINE_TOAST, outlineToast } from "./view/region-outline.js";
@@ -105,6 +105,7 @@ import { guardCallback } from "./guard.js";
 import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
+import { boardFromMemory, LINK_DRAG_PX, LINK_HOVER_MS, LINK_PULSE_CLASS, LINK_PULSE_MS, linkOf, linkPlan, plainPrimary } from "./model/board-link.js";
 import { createBoardWarm, warmPrefetch } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
@@ -449,6 +450,8 @@ export async function installPlexusDiagram({
   // The hash the main window was last drawn for. A popstate onto another hash lands across a route: the DOM still shows
   // the page being left, so its mounts are not candidates for the surface (they go when Roam draws the landing page).
   let drawnHash = null;
+  // R7 F1: the board a Roam link opened on the surface ({ uid }), so its Back names the page; null after any other open.
+  let linkOpened = null;
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
@@ -1248,6 +1251,10 @@ export async function installPlexusDiagram({
   // R6 F1b S2: on the surface the entry beneath is the place: the map level the board came from, the board before a
   // dive or a jump, or the page.
   function surfaceBackPlace(rec) {
+    // R7 F1: opened from a Roam link: the entry beneath is the page the link was on.
+    if (linkOpened && linkOpened.uid === currentUid(rec) && !rec.back?.[rec.back.length - 1]?.crumbs?.length) {
+      return { kind: "page", label: `Back to ${routeName(surface?.hash ?? hashNow())}` };
+    }
     let from = null;
     try { from = atlasShell?.backOrigin?.(currentUid(rec)) || null; } catch { from = null; }
     if (from?.kind === "atlas") return { kind: "atlas", label: from.level ? `Back to ${levelName(from.level)}'s diagrams` : "Back to All diagrams" };
@@ -2361,6 +2368,8 @@ export async function installPlexusDiagram({
         else visit(owner.rec, trail);
       },
       onOpenDiagram: (uid) => { openDiagram(uid); },
+      // R7 F1: a link to a board in a card (an alias, a ref) opens it on the surface.
+      onBoardLink: (uid, el) => openBoardLink(uid, el),
       onSelectTab: (uid) => {
         if (!uid) return;
         visit(owner.rec, trailFor(uid, [{ uid, title: boardTitle(host.blockString?.(uid), (id) => host.blockString?.(id)) }]));
@@ -5466,8 +5475,9 @@ export async function installPlexusDiagram({
   // when the surface shows `uid`.
   // `focus`: a card (or arrow) to centre and select once the board is live, as enterNested does off the surface.
   // `outgoing`: a landing across a route; every mount on screen is the page being left, so none is flipped.
-  function openSurface(uid, { uids = null, step = false, focus = null, outgoing = false } = {}) {
+  function openSurface(uid, { uids = null, step = false, focus = null, outgoing = false, via = null } = {}) {
     if (stopped || !surfaceOn() || !surfaceOpenable(uid)) return false;
+    if (!step && via !== "link") linkOpened = null;
     const trail = uids?.length ? crumbsFromUids(uids) : trailFor(uid, seedCrumbs(uid));
     if (!trail.length || trail[trail.length - 1].uid !== uid) return false;
     if (surface && !surfaceLive()) dropSurface();
@@ -5628,6 +5638,107 @@ export async function installPlexusDiagram({
     surfaceQuietUntil = Date.now() + 1500;
     closeSurface({ history: false });
   }
+  // ---- R7 F1: Roam links to a board open on the surface ---------------------------------------------------------
+  // A plain click on a block alias or a Roam URL to an enhanced board (main window or right sidebar), or on a link in a
+  // card (the board view calls openBoardLink), opens the board on the surface: no hash change, no Roam route. Whether
+  // the uid is a board comes from the Atlas index (memory); anything not known there is left to Roam. Modifier clicks,
+  // other buttons, a drag, and a click while a block is being edited keep Roam's handling.
+  const linkOn = () => surfaceOn() && speedFlags().linkOnSurface !== false && settings[SETTING_IDS.boardLinksInPlace] !== false;
+  const linkGraph = () => host.graph || graphFromHash(hashNow());
+  const atlasIndexNow = () => { try { return atlasShell?.index?.() || null; } catch { return null; } };
+  function routeName(hash) {
+    const text = String(hash ?? "");
+    const uid = pageUidFromHash(text);
+    if (!uid) return /^#\/app\/[^/?#]+\/?$/.test(text) ? "Daily Notes" : "the page";
+    let row = null;
+    try { row = host.api?.data?.pull?.("[:node/title :block/string]", [":block/uid", uid]) || null; } catch { row = null; }
+    const name = String(row?.[":node/title"] || row?.[":block/string"] || "").replace(/\s+/g, " ").trim();
+    if (!name) return "the page";
+    return name.length > 48 ? `${name.slice(0, 47)}\u2026` : name;
+  }
+  // The board's name in its header gives a short pulse: the link points at the board already shown.
+  function pulseBoardName(uid) {
+    let rec = surface?.rec || null;
+    if (!rec || currentUid(rec) !== uid) rec = [...mounts.values()].find((r) => r.fullscreen && !isSecondaryMount(r) && currentUid(r) === uid) || null;
+    const root = rec?.mountEl;
+    const name = root?.querySelector?.(".pxd-crumb--current") || root?.querySelector?.(".pxd-crumbs") || null;
+    if (!name?.classList) return;
+    const cls = motionAllowed(settings[SETTING_IDS.motion] ?? "full", win) ? LINK_PULSE_CLASS : `${LINK_PULSE_CLASS}--still`;
+    name.classList.remove(LINK_PULSE_CLASS, `${LINK_PULSE_CLASS}--still`);
+    void name.offsetWidth;
+    name.classList.add(cls);
+    lifecycle.timeout(() => { try { name.classList.remove(cls); } catch { /* gone */ } }, LINK_PULSE_MS);
+  }
+  // True when the link was taken: the board opened on the surface (or pulsed, already shown). False: Roam's route.
+  function openBoardLink(uid, el = null) {
+    if (stopped || !linkOn() || !uid) return false;
+    const fullscreenUids = [];
+    for (const r of mounts.values()) {
+      if (r.fullscreen && !r.surface && !r.underSurface && !isSecondaryMount(r)) fullscreenUids.push(currentUid(r));
+    }
+    const plan = linkPlan({ uid, known: boardFromMemory(uid, { index: atlasIndexNow() }), surfaceUid: surfaceUid(), fullscreenUids });
+    if (!plan) return false;
+    if (plan === "pulse") { pulseBoardName(uid); return true; }
+    // A board deleted or turned back into a Roam diagram since the index read it: Roam's route, as before.
+    if (!surfaceOpenable(uid)) return false;
+    let rect = null;
+    try {
+      const r = el?.getBoundingClientRect?.();
+      if (r && r.width > 0 && r.height > 0) rect = { x: r.left, y: r.top, w: r.width, h: r.height };
+    } catch { rect = null; }
+    try { atlasShell?.pressFrom?.(uid, rect); } catch { /* grow */ }
+    // Set before the open: the board's header reads its Back label while it is built.
+    const had = linkOpened;
+    linkOpened = { uid };
+    if (!openSurface(uid, { via: "link" })) {
+      linkOpened = had;
+      try { atlasShell?.cancelPress?.(); } catch { /* grow */ }
+      return false;
+    }
+    return true;
+  }
+  let linkDown = null;
+  function onLinkPointerDown(event) {
+    linkDown = plainPrimary(event) ? { x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 } : null;
+  }
+  const editingText = () => {
+    const ae = doc?.activeElement;
+    return Boolean(ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable === true));
+  };
+  function onLinkClick(event) {
+    if (stopped || !plainPrimary(event) || !linkOn() || editingText()) return;
+    const hit = linkOf(event.target, { graph: linkGraph() });
+    if (!hit) return;
+    const down = linkDown;
+    linkDown = null;
+    if (down && Math.hypot((Number(event.clientX) || 0) - down.x, (Number(event.clientY) || 0) - down.y) > LINK_DRAG_PX) return;
+    if (!openBoardLink(hit.uid, hit.el)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  // Warm on hover, as a map tile: after LINK_HOVER_MS of rest on a board link, its snapshot and pictures (no Roam query
+  // beyond the map's own hover warm, no watch, no write). Leaving the link cancels it.
+  let linkHoverUid = null;
+  let linkHoverTimer = null;
+  function onLinkHover(event) {
+    if (stopped) return;
+    let uid = null;
+    if (linkOn()) {
+      const hit = linkOf(event.target, { graph: linkGraph() });
+      if (hit && boardFromMemory(hit.uid, { index: atlasIndexNow() }) === "board") uid = hit.uid;
+    }
+    if (uid === linkHoverUid) return;
+    const had = linkHoverUid;
+    linkHoverUid = uid;
+    if (linkHoverTimer != null) { try { win.clearTimeout(linkHoverTimer); } catch { /* timer */ } linkHoverTimer = null; }
+    if (had) warmOpen(null);
+    if (!uid) return;
+    linkHoverTimer = win.setTimeout(() => {
+      linkHoverTimer = null;
+      if (!stopped && linkHoverUid === uid) warmOpen(uid);
+    }, LINK_HOVER_MS);
+  }
+  lifecycle.add(() => { if (linkHoverTimer != null) { try { win.clearTimeout(linkHoverTimer); } catch { /* timer */ } } });
   function surfaceReconcile() {
     if (surface && !surfaceLive() && surface.rec) dropSurface();
     if (surface && hashNow() !== surface.hash) closeSurface({ history: false });
@@ -6238,6 +6349,10 @@ export async function installPlexusDiagram({
     lifecycle.add(() => { try { doc.body?.classList?.remove?.("pxd-has-fullscreen"); } catch { /* gone */ } clearBodyState(doc.body); });
     lifecycle.event(win, "hashchange", onHash);
     lifecycle.event(win, "popstate", onPopstate);
+    // R7 F1: Roam links to a board. Capture on the window: before Roam's own click handlers.
+    lifecycle.event(win, "pointerdown", onLinkPointerDown, true);
+    lifecycle.event(win, "click", onLinkClick, true);
+    lifecycle.event(win, "mouseover", onLinkHover, { capture: true, passive: true });
   }
   bindErrorStats(host.stats);
   lifecycle.add(() => clearErrorStats());

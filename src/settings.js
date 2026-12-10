@@ -83,6 +83,8 @@ export const SETTING_IDS = Object.freeze({
   imageVectors: "image-vectors",
   // R7 X1: what a picture export draws under the board.
   exportBackground: "export-background",
+  // R7 F1.
+  boardLinksInPlace: "board-links-in-place",
   // Hidden. Not a panel row. JSON object, parsed by parseSpeedFlags.
   speedFlags: "speed-flags",
 });
@@ -165,6 +167,8 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.imageText]: false,
   [SETTING_IDS.imageVectors]: false,
   [SETTING_IDS.exportBackground]: "board background",
+  // R7 F1.
+  [SETTING_IDS.boardLinksInPlace]: true,
 });
 
 const BOARD_TONES = ["none", "paper", "gray", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink"];
@@ -294,10 +298,12 @@ export function normalizeSetting(id, value) {
 // their "on board" chips when the board leaves full screen.
 // R6 S2: quietSnapCanvas off keeps the minimap a GPU canvas, as 3.55.0; on, a software canvas (willReadFrequently), so the
 // snapshot's read of its pixels does not wait for the GPU.
-const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion", "inPlaceHistory", "idleGate", "slowLog", "viewFirst", "paintFirst", "openOnSurface", "bodyAttrs", "coveredChips", "quietSnapCanvas"];
+// R7 F1: linkOnSurface off leaves a plain click on a Roam link to a board (a block alias, a Roam URL, a link in a card) to
+// Roam's route, as 3.56.0; on, the board opens on the surface. Off whenever openOnSurface is off.
+const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion", "inPlaceHistory", "idleGate", "slowLog", "viewFirst", "paintFirst", "openOnSurface", "bodyAttrs", "coveredChips", "quietSnapCanvas", "linkOnSurface"];
 
 export function defaultSpeedFlags() {
-  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true, inPlaceHistory: false, idleGate: true, slowLog: true, viewFirst: true, paintFirst: true, openOnSurface: true, bodyAttrs: true, coveredChips: true, quietSnapCanvas: true };
+  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true, inPlaceHistory: false, idleGate: true, slowLog: true, viewFirst: true, paintFirst: true, openOnSurface: true, bodyAttrs: true, coveredChips: true, quietSnapCanvas: true, linkOnSurface: true };
 }
 
 export function parseSpeedFlags(raw) {
@@ -753,6 +759,8 @@ const SETTING_ROWS = {
   [SETTING_IDS.parseFootnotes]: () => selectRow(SETTING_IDS.parseFootnotes, "Footnotes", "Inline places each note after the paragraph that cites it. End places every note after the insert.", ["inline", "end"]),
   [SETTING_IDS.parseFootnoteFormat]: () => selectRow(SETTING_IDS.parseFootnoteFormat, "PDF footnotes", "Extension writes each note under the page's #footnotes block and links it with an alias, the format of the Footnotes extension (it works without the extension). Plain keeps (N) in the text with the notes as lines. Off keeps the PDF's own marks.", ["extension", "plain", "off"]),
   [SETTING_IDS.exportBackground]: () => selectRow(SETTING_IDS.exportBackground, "Export background", "What a PNG or SVG export draws under the board. Board background is the board's tone and grid as you see them at 100 % zoom. Transparent draws no canvas, only the cards, sections and arrows.", ["board background", "transparent"]),
+  // R7 F1.
+  [SETTING_IDS.boardLinksInPlace]: () => switchRow(SETTING_IDS.boardLinksInPlace, "Board links open in place", "On (the default): a plain click on a link to a Plexus board (a block alias, a Roam link to the board, a link in a card) opens the board full screen over the page you are on; Back returns to that page where you left it. Off: Roam goes to the board's block as before. Shift-click and Cmd-click always keep Roam's handling."),
 };
 
 const SETTING_GROUPS = [
@@ -785,6 +793,8 @@ const SETTING_GROUPS = [
     SETTING_IDS.lookCanvas, SETTING_IDS.lookSections, SETTING_IDS.lookHighlights, SETTING_IDS.theme,
     SETTING_IDS.mapZoom, SETTING_IDS.enableShortcuts, SETTING_IDS.showVersionBadge, SETTING_IDS.resurfaceIntervals,
     SETTING_IDS.exportBackground,
+    // R7 F1.
+    SETTING_IDS.boardLinksInPlace,
   ]],
   ["group-performance", "Performance", "Motion, and when the overlay stays off.", [
     SETTING_IDS.motion, SETTING_IDS.disableOnMobile, SETTING_IDS.collapseOutline, SETTING_IDS.speedLog,

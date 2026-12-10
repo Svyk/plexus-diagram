@@ -3680,3 +3680,259 @@ test("R6 F1b D2: a reload with the surface open opens it again; a gone board and
     assert.equal(surfaceBox(t), null, "another page: nothing");
   });
 });
+
+// ---- R7 F1: Roam links to a board open on the surface -------------------------------------------------------------
+// A plain click on a block alias or a Roam URL to an enhanced board (window capture) opens it on the surface; the
+// board-ness comes from the Atlas index in memory only. Pure parts: r7-f1-links.test.js.
+const LINK_URL = (uid) => `https://roamresearch.com/#/app/Svy/page/${uid}`;
+// A Roam link node: an alias `a.rm-alias--block[data-link-uid]`, or with `href` an `a[href]`.
+function fakeLink({ uid = null, href = null, inside = null } = {}) {
+  const el = {
+    tagName: "A",
+    closest(sel) {
+      if (sel.startsWith(".pxd-root")) return inside;
+      if (sel === "a.rm-alias--block[data-link-uid]") return href ? null : el;
+      if (sel === "a[href]") return href ? el : null;
+      return null;
+    },
+    getAttribute: (n) => (n === "data-link-uid" ? (href ? null : uid) : n === "href" ? href : null),
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 40, height: 16 }),
+  };
+  return el;
+}
+const linkClick = (target, extra = {}) => ({
+  type: "click", target, button: 0, clientX: 5, clientY: 5, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false,
+  prevented: 0, stopped: 0, ...extra,
+  preventDefault() { this.prevented += 1; },
+  stopImmediatePropagation() { this.stopped += 1; },
+});
+const fireWin = (t, type, ev) => { for (const fn of [...(t.listeners.get(type) || [])]) fn(ev); return ev; };
+// The Atlas index as memory holds it: uid -> entry ({ kind, restored }).
+const knowBoards = (map) => { shell().index = () => (map ? { get: (uid) => map[uid] ?? null } : null); };
+const BOARDS = { boardAAA1: { kind: "plexus" }, boardBBB1: { kind: "plexus" }, childBBB1: { kind: "plexus" } };
+const pageTitled = (t, uid, title) => {
+  const pull = t.host.api.data.pull;
+  t.host.api.data.pull = (p, ref) => (p === "[:node/title :block/string]" && ref?.[1] === uid ? { ":node/title": title } : pull(p, ref));
+};
+const linkTaken = (ev) => ev.prevented === 1 && ev.stopped === 1;
+
+test("R7 F1: a plain click on a block alias to a board opens it on the surface: no route, one same-URL entry, the click stopped", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(linkTaken(ev), "Roam's click never runs");
+    assert.ok(surfaceBox(t), "on the surface");
+    assert.equal(t.views.length, 1);
+    assert.equal(t.views[0].args.session.uid, "boardBBB1");
+    assert.equal(globalThis.location.hash, SURF.hash, "the hash is unchanged");
+    assert.deepEqual(t.writes.openBlock, [], "Roam is not asked to route");
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(h.state.pxdSurface.uids, ["boardBBB1"]);
+    assert.deepEqual(t.writes.createBlock, []);
+    assert.deepEqual(t.writes.setOpen, []);
+  });
+});
+
+test("R7 F1: a Roam URL to a board in this graph opens it the same way; another graph's URL is left alone", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const other = fireWin(t, "click", linkClick(fakeLink({ href: "https://roamresearch.com/#/app/Other/page/boardBBB1" })));
+    assert.equal(other.prevented, 0);
+    assert.ok(!surfaceBox(t), "no surface");
+    const ev = fireWin(t, "click", linkClick(fakeLink({ href: LINK_URL("boardBBB1") })));
+    await settle(); await settle();
+    assert.ok(linkTaken(ev));
+    assert.ok(surfaceBox(t));
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1: Shift, Cmd, Ctrl, Alt, the middle button, a drag, an edit and a link inside a board keep Roam's handling", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const link = fakeLink({ uid: "boardBBB1" });
+    for (const extra of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { button: 1 }]) {
+      const ev = fireWin(t, "click", linkClick(link, extra));
+      assert.equal(ev.prevented + ev.stopped, 0, JSON.stringify(extra));
+    }
+    // A press that moved before the click: a drag or a text selection.
+    fireWin(t, "pointerdown", { button: 0, clientX: 0, clientY: 0 });
+    const drag = fireWin(t, "click", linkClick(link, { clientX: 20, clientY: 0 }));
+    assert.equal(drag.prevented, 0, "a drag");
+    t.doc.activeElement = { tagName: "TEXTAREA" };
+    const editing = fireWin(t, "click", linkClick(link));
+    assert.equal(editing.prevented, 0, "a block being edited");
+    t.doc.activeElement = null;
+    const inBoard = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1", inside: {} })));
+    assert.equal(inBoard.prevented, 0, "the board view's own handler");
+    const plain = fireWin(t, "click", linkClick({ closest: () => null }));
+    assert.equal(plain.prevented, 0, "not a link");
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1: only a board the index knows opens: unknown uid, a Roam diagram, a restored board, a cold index and a deleted board go to Roam", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    const click = () => fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    knowBoards(null);
+    assert.equal(click().prevented, 0, "cold index");
+    knowBoards({});
+    assert.equal(click().prevented, 0, "unknown uid");
+    knowBoards({ boardBBB1: { kind: "roam" } });
+    assert.equal(click().prevented, 0, "a Roam diagram");
+    knowBoards({ boardBBB1: { kind: "plexus", restored: true } });
+    assert.equal(click().prevented, 0, "restored to a Roam diagram");
+    knowBoards(BOARDS);
+    t.strings.delete("boardBBB1");
+    assert.equal(click().prevented, 0, "deleted since the index read it");
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+  });
+});
+
+test("R7 F1: link, board, Back, Forward: Back names the page and closes the surface without a route; Forward reopens", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    pageTitled(t, "pageHOME1", "Home page");
+    // The board view reads its Back label when it builds its header: inside the open, not after it.
+    const atMount = [];
+    t.views.push = function push(view) { atMount.push(view.args.backInfo?.()?.label ?? null); return Array.prototype.push.call(this, view); };
+    fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle(); await settle();
+    poolAll(t);
+    assert.deepEqual(atMount, ["Back to Home page"], "named when the header is built");
+    assert.equal(t.views[0].args.backInfo().label, "Back to Home page");
+    t.views[0].args.onHistoryBack();
+    await settle(); await settle();
+    assert.ok(!surfaceBox(t), "closed");
+    assert.equal(h.index, 0);
+    assert.equal(globalThis.location.hash, SURF.hash);
+    assert.equal(t.views[0].disposed, 0, "kept");
+    h.forward();
+    await settle(); await settle();
+    assert.ok(surfaceBox(t), "Forward reopens");
+    assert.equal(t.views.length, 1, "the kept view");
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1: a link to the board inline on this page flips it in place (one mount); Back puts it back inline", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    knowBoards(BOARDS);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardAAA1" })));
+    await settle(); await settle();
+    assert.ok(linkTaken(ev));
+    assert.equal(t.views.length, 1, "no second mount");
+    assert.equal(lastFull(t.views[0]), true);
+    assert.equal(h.entries.length, 2);
+    h.back();
+    await settle(); await settle();
+    assert.equal(lastFull(t.views[0]), false);
+    assert.equal(t.views[0].disposed, 0);
+  });
+});
+
+test("R7 F1: a link to the board already on the surface, or full screen on its route, pulses its name: no entry, no mount", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle(); await settle();
+    const crumb = t.doc.createElement("span");
+    crumb.cls.add("pxd-crumb--current");
+    t.views[0].args.mountEl.append(crumb);
+    const again = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    await settle();
+    assert.ok(linkTaken(again));
+    assert.ok(crumb.cls.has("pxd-link-pulse") || crumb.cls.has("pxd-link-pulse--still"), "the name pulses");
+    assert.equal(h.entries.length, 2, "no second entry");
+    assert.equal(t.views.length, 1);
+  });
+  await withEnv({ ...SURF, hash: "#/app/Svy/page/boardAAA1", settings: { "fullscreen-on-zoom": true } }, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    knowBoards(BOARDS);
+    assert.equal(t.views[0].args.fullscreen, true);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardAAA1" })));
+    await settle(); await settle();
+    assert.ok(linkTaken(ev));
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+    assert.equal(t.views.length, 1);
+  });
+});
+
+test("R7 F1: a link in a card to a board opens it on the surface through onBoardLink; anything else is Roam's", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t, { inline: true });
+    knowBoards(BOARDS);
+    const onBoardLink = t.views[0].args.onBoardLink;
+    assert.equal(typeof onBoardLink, "function");
+    assert.equal(onBoardLink("pageNOPE1", null), false);
+    assert.equal(onBoardLink("boardBBB1", fakeLink({ uid: "boardBBB1" })), true);
+    await settle(); await settle();
+    assert.ok(surfaceBox(t));
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+  });
+});
+
+test("R7 F1 off: the linkOnSurface flag, the setting and openOnSurface each leave every link to Roam", async () => {
+  for (const settings of [
+    { "speed-flags": '{"linkOnSurface":false}' },
+    { "board-links-in-place": false },
+    { "speed-flags": '{"openOnSurface":false}' },
+  ]) {
+    await withEnv({ ...SURF, settings: { ...SURF.settings, ...settings } }, async (t) => {
+      const h = n4History(t);
+      await surfInstall(t);
+      knowBoards(BOARDS);
+      const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+      await settle();
+      assert.equal(ev.prevented + ev.stopped, 0, JSON.stringify(settings));
+      assert.ok(!surfaceBox(t), "no surface");
+      assert.equal(h.entries.length, 1);
+    });
+  }
+});
+
+test("R7 F1: resting on a board link warms it after 150 ms; leaving the link cancels the timer", async () => {
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const timers = new Map();
+    let next = 1;
+    t.env.win.setTimeout = (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id; };
+    t.env.win.clearTimeout = (id) => timers.delete(id);
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "boardBBB1" }) });
+    assert.deepEqual([...timers.values()].map((x) => x.ms), [150]);
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "boardBBB1" }) });
+    assert.equal(timers.size, 1, "the same link keeps its timer");
+    fireWin(t, "mouseover", { target: { closest: () => null } });
+    assert.equal(timers.size, 0, "left: cancelled");
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "pageNOPE1" }) });
+    assert.equal(timers.size, 0, "not a board: nothing to warm");
+  });
+});

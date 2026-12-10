@@ -1104,6 +1104,7 @@ function buildBoardView(onFail, {
   shortcutFace = null,
   askAI = null,
   onOpenBoard = null,
+  onBoardLink = null, // R7 F1: (uid, linkEl) -> true when a link in a card to a board opened it on the surface
   // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
   // full screen; without it the host opens the block.
   onOpenDiagram = null,
@@ -12750,6 +12751,9 @@ function buildBoardView(onFail, {
     if (key === lastRefKey && now - lastRefAt < 500) return true;
     lastRefKey = key;
     lastRefAt = now;
+    // R7 F1: a plain click on a link to a board (an alias or a ref) opens it on the surface; false: Roam's route below.
+    if (!pinJump && !page && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && (event.button ?? 0) === 0
+      && typeof onBoardLink === "function" && onBoardLink(uid, block) === true) return true;
     if (pinJump) {
       dismissRoamHoverPopups();
       // The pin block lives under plexus-pins. Open the PDF at the region, not that list.

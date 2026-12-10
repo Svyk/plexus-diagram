@@ -620,6 +620,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Board | Show version badge | Show the version on the board. |
 | Board | Resurface intervals | Days, separated by commas. A daily page lists cards from those many days ago. |
 | Board | Export background | What a PNG or SVG export draws under the board. Board background is the board's tone and grid as you see them at 100 % zoom. Transparent draws no canvas, only the cards, sections and arrows. |
+| Board | Board links open in place | On (the default): a plain click on a link to a Plexus board (a block alias, a Roam link to the board, a link in a card) opens the board full screen over the page you are on; Back returns to that page where you left it. Off: Roam goes to the board's block as before. Shift-click and Cmd-click always keep Roam's handling. |
 | Performance | Motion | Full, reduced, or none. A system reduced-motion setting shortens Full. |
 | Performance | Disable on mobile | Do not open diagrams on a phone. |
 | Performance | Collapse the outline | Fold an enhanced board once, so the outline does not list every card. Opening the bullet is remembered. |

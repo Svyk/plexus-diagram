@@ -33,6 +33,7 @@ export function createBoardDeleter({
   let last = null;
   let deleted = null; // R7 A2: the plan whose delete went through (the dialog then hands the keyboard to the map)
   let stopWatch = null;
+  let mapClosing = false;
 
   const stopRestoreWatch = () => {
     if (stopWatch) { try { stopWatch(); } catch { /* timer */ } }
@@ -111,6 +112,7 @@ export function createBoardDeleter({
       },
       onClose: () => {
         dialog = null;
+        if (mapClosing || !view()?.isOpen?.()) return; // the map closed: the keyboard stays where the page put it
         // R7 A2: after a delete the map takes the keyboard back (the tile that took the deleted one's place has the
         // focus); a cancel gives it back to where it was.
         if (deleted === shown) { try { view()?.claimFocus?.(); } catch { /* focus */ } return; }
@@ -244,5 +246,10 @@ export function createBoardDeleter({
     working: () => working,
     last: () => (last ? { ...last, keys: [...last.keys] } : null),
     close() { stopRestoreWatch(); dialog?.close?.(); },
+    // R7 A3: the map is hiding: the dialog goes with it.
+    mapClosed() {
+      mapClosing = true;
+      try { dialog?.close?.(); } finally { mapClosing = false; }
+    },
   };
 }

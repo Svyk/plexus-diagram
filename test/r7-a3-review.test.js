@@ -250,3 +250,55 @@ test("A3-4: a keyboard hold lets go when the window loses focus, the tab is hidd
     dlg.close();
   } finally { restore(); }
 });
+
+test("A3-5: the delete dialog closes when the map hides, by any route", async () => {
+  let hidden = 0;
+  const t = setupView([entry("brdRoot01")], { onHide: () => { hidden += 1; } });
+  try {
+    t.view.hide({ fade: true });
+    t.view.hide();
+    assert.equal(hidden, 1, "the view says once that it hides");
+    t.view.show({ level: "Garden" });
+    t.view.destroy();
+    assert.equal(hidden, 2, "a destroy hides too");
+  } finally { t.restore(); }
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window });
+    const dlg = r.deleter.ask("brdRoot01");
+    r.deleter.mapClosed();
+    assert.ok(!dlg.isOpen(), "the dialog went with the map");
+    assert.equal(stub.document.querySelector(".pxd-atlas-del"), null);
+    await ticks();
+    assert.deepEqual(r.writes, []);
+  } finally { restore(); }
+});
+
+test("A3-5 shell: the view's hide closes the delete dialog", async () => {
+  const { createAtlasShell } = await import("../src/atlas-shell.js");
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const tree = block("brdSmall1", "{{[[diagram]]:Three}}", { ":block/_children": [{ ":block/uid": "pg" }] }, [block("c1xxxxxxx", "a")]);
+    const host = { api: { data: { pull: () => tree } }, pullMany: () => [], blockExists: () => true, deleteBlock: async () => {} };
+    let viewArgs = null;
+    const shell = createAtlasShell({
+      doc: stub.document, win: stub.window, host, history: { state: null, pushState() {}, replaceState() {}, back() {} },
+      storage: stub.window.localStorage, graph: () => "G", idle: () => () => {},
+      arrangedStore: { read: () => ({}), write() {} },
+      forgetBoards: () => [],
+      factories: {
+        index: () => ({ prewarm() {}, get: () => null, entries: () => [], removeBoards() {}, dispose() {} }),
+        actions: () => ({ canDrop: () => ({}), move: async () => ({}) }),
+        view: (args) => { viewArgs = args; return { show() {}, hide() {}, isOpen: () => true, toast: () => ({ update() {}, close() {} }), dropTiles: async () => {}, destroy() {} }; },
+      },
+    });
+    assert.ok(shell.ensure());
+    viewArgs.onDelete("brdSmall1");
+    assert.ok(shell.deleter()?.isOpen());
+    viewArgs.onHide();
+    assert.equal(shell.deleter().isOpen(), false);
+    shell.dispose();
+  } finally { restore(); }
+});

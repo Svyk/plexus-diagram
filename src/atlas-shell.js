@@ -334,6 +334,7 @@ export function createAtlasShell({
       onNew: newDiagram,
       onRename: (uid, title) => renameBoard(uid, title),
       onDelete: typeof forgetBoards === "function" ? (uid) => { askDelete(uid); } : null,
+      onHide: () => { try { deleter?.mapClosed?.(); } catch { /* dialog */ } },
       arrangement,
       onLevel,
       onOpenPageTitle: openPageTitle,

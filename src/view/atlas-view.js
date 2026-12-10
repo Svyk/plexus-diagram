@@ -141,6 +141,9 @@ export function createAtlasView({
   onRename = null,
   // R7 A1-a: asks to delete a Plexus board (the shell reads it and shows the dialog); null: no Delete in the menu.
   onDelete = null,
+  // R7 A3: the map starts to hide (any route: close, Back, a page opened, destroy). Surfaces of the map (the delete
+  // dialog) close with it.
+  onHide = null,
   // R6 N1-d: where a page level's hand-placed tiles are kept ({ get(key), set(key, positions | null) }); null: none.
   arrangement = null,
   // R6 F1b S4: the board tile under the pointer (uid), or null when it leaves the tiles.
@@ -2872,6 +2875,7 @@ export function createAtlasView({
     },
     hide({ fade = false } = {}) {
       if (!open) return;
+      if (fadeTimer == null) { try { onHide?.(); } catch { /* caller */ } }
       finishRename(true);
       const budgetBlown = now() - lastLongFrameAt <= 250;
       if (fade && motionOn() && !budgetBlown) {

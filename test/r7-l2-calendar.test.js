@@ -662,3 +662,31 @@ test("L2 keys: anything inside the calendar counts as text entry for the board's
     assert.equal(isTextEntryTarget(wrap), true);
   } finally { restore(); }
 });
+
+// ---- On board, once per task ----------------------------------------------------------------------------------------
+
+test("L2 on board: sixty asks in one task walk the board once; a new card is seen at once, an edit after the task", async () => {
+  const { createOnBoard } = await import("../src/model/on-board.js");
+  let walks = 0;
+  class CountingMap extends Map { values() { walks += 1; return super.values(); } }
+  const items = new CountingMap();
+  for (let i = 0; i < 1500; i += 1) items.set(`u${i}`, { uid: `u${i}`, string: `[[Page ${i}]]`, target: { kind: "page", title: `Page ${i}` } });
+  items.set("b1", { uid: "b1", string: "((x1))", target: { kind: "block", uid: "x1" } });
+  const board = { items };
+  const queued = [];
+  const isOnBoard = createOnBoard(() => board, { defer: (fn) => queued.push(fn) });
+  let hits = 0;
+  for (let i = 0; i < 60; i += 1) if (isOnBoard(`[[Page ${i * 20}]] `)) hits += 1;
+  assert.equal(hits, 60);
+  assert.equal(walks, 1, "one walk for the whole render");
+  assert.equal(isOnBoard("((x1))"), true, "a block card by its ref");
+  assert.equal(isOnBoard("[[Not here]]"), false);
+  items.set("new", { uid: "new", string: "[[Fresh]]", target: { kind: "page", title: "Fresh" } });
+  assert.equal(isOnBoard("[[Fresh]]"), true, "a card added in the same task is seen");
+  items.get("u0").string = "[[Renamed]]";
+  items.get("u0").target = { kind: "page", title: "Renamed" };
+  queued.splice(0).forEach((fn) => fn());
+  assert.equal(isOnBoard("[[Renamed]]"), true, "after the task the set is gathered again");
+  assert.equal(isOnBoard(""), false);
+  assert.equal(createOnBoard(() => null)("[[Page 1]]"), false);
+});

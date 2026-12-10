@@ -16,7 +16,7 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";
@@ -229,6 +229,7 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 import { isShape, shapeDefaultSize } from "../model/shapes.js";
 import { createShapeGallery } from "./shape-gallery.js";
+import { createOnBoard } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
@@ -5896,15 +5897,7 @@ function buildBoardView(onFail, {
     const next = panToShow(visVp, visBox, targetRect, { pad });
     if (next.moved) moveViewport({ x: next.x + left, y: next.y + top, zoom: vp.zoom });
   };
-  const isOnBoard = (string) => {
-    const b = board();
-    if (!b) return false;
-    const s = String(string || "").trim();
-    for (const item of b.items.values()) {
-      if (item.string.trim() === s || semanticRef(item) === s) return true;
-    }
-    return false;
-  };
+  const isOnBoard = createOnBoard(board);
   // Daily-note inbox: blocks on daily pages that cite this board's title. The first read waits for idle.
   inboxCtl = createInbox({
     doc,

@@ -108,6 +108,12 @@
   color: var(--pxd-muted);
 }
 
+.pxd-atlas-del__note {
+  margin: 0 0 8px;
+  color: var(--pxd-red-text);
+  font-weight: 600;
+}
+
 .pxd-atlas-del__hint {
   min-height: 1.4em;
   margin: 4px 0 0;

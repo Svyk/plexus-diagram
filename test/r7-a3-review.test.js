@@ -84,6 +84,11 @@ test("A3-1: the plan is read again at confirm; a changed board updates the dialo
     await ticks();
     assert.deepEqual(r.writes, [], "a click is not enough now");
     stub.dispatch(dlg.deleteButton, "pointerdown", { button: 0 });
+    // Live 18:59: the note sat in the hint line, which a press clears; the button jumped up from under the pointer
+    // and the hold let go. The note has its own line and stays through the press.
+    const note = dlg.root.querySelector(".pxd-atlas-del__note");
+    assert.match(note?.textContent || "", /changed while this was open/);
+    assert.equal(dlg.phase(), "holding");
     r.runTimers(); // the hold's timer
     await ticks();
     assert.deepEqual(r.writes, [["delete", "brdRoot01"]]);

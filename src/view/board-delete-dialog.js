@@ -44,6 +44,11 @@ export function createDeleteDialog({
   const title = el("div", "pxd-atlas-del__title", box, `Delete "${name}"?`);
   title.id = `pxd-atlas-del-title-${Math.random().toString(36).slice(2, 8)}`;
   root.setAttribute("aria-labelledby", title.id);
+  // R7 A3: the line that says the board changed while the dialog was open. Its own line under the title, so a press
+  // (which clears the hint) never moves the button out from under the pointer.
+  const noteEl = el("p", "pxd-atlas-del__note", box, "");
+  noteEl.setAttribute("aria-live", "polite");
+  noteEl.style.display = "none";
   const body = el("div", "pxd-atlas-del__lines", box);
   let showBtn = null;
   let showList = null;
@@ -114,7 +119,7 @@ export function createDeleteDialog({
   };
   // R7 A3: the board changed while the dialog was open: the new numbers in place, one line saying so, and the confirm
   // (the hold, when the new plan needs one) starts over.
-  const update = (next, note = "") => {
+  const update = (next, text = "") => {
     if (closed || !next) return;
     if (holdOff) { holdOff(); holdOff = null; }
     holdKey = null;
@@ -125,7 +130,9 @@ export function createDeleteDialog({
     goBtn.disabled = false;
     cancelBtn.disabled = false;
     draw();
-    hint.textContent = note;
+    hint.textContent = "";
+    noteEl.textContent = text;
+    noteEl.style.display = text ? "" : "none";
   };
 
   const startHold = () => {

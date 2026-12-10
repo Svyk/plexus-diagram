@@ -10,9 +10,10 @@
   color: var(--pxd-red-line);
 }
 
+/* R7 A3: red text on the wash (6.9:1); the red line on it was under 4.5:1. */
 .pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--danger:hover {
   background: color-mix(in srgb, var(--pxd-red-line) 12%, transparent);
-  color: var(--pxd-red-line);
+  color: var(--pxd-red-text);
 }
 
 .pxd-atlas-del {

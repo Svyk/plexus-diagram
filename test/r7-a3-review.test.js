@@ -544,3 +544,11 @@ test("A3-12: staleBoardKeys only takes keys of this graph", async () => {
   assert.deepEqual(staleBoardKeys(keys, ["brdRoot01"], "Garden"), ["plexus-diagram:vp:Garden:brdRoot01", "plexus-diagram:sketch:Garden:brdRoot01@side"]);
   assert.deepEqual(staleBoardKeys(keys, ["brdRoot01"], "Kitchen"), ["plexus-diagram:vp:Kitchen:brdRoot01"]);
 });
+
+test("A3-13: the Delete board… item on hover uses the red text token on its wash", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/css/r7-tiles.css", import.meta.url), "utf8");
+  const rule = /button\.pxd-atlas__menu-item--danger:hover\s*\{([^}]*)\}/.exec(css)?.[1] || "";
+  assert.match(rule, /background:\s*color-mix\(in srgb, var\(--pxd-red-line\) 12%, transparent\)/, "the wash stays");
+  assert.match(rule, /(^|[^-])color:\s*var\(--pxd-red-text\)/);
+});

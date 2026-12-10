@@ -396,3 +396,30 @@ test("L1-h 9: For this board is read once per board, not on every empty search",
     noteSpeedFlags(null);
   }
 });
+
+test("L1-h 10: a board cell counts cards by the one rule: section members count, sections and nested boards do not", async () => {
+  const { readPreview } = await import("../src/host/library-preview.js");
+  const box = (type, x) => ({ ":plexus": { ":type": type, ":x": x, ":y": 0, ":w": 300, ":h": 120 } });
+  const card = (uid, x) => ({ ":block/uid": uid, ":block/string": `[[${uid}]]`, ":block/props": box("card", x) });
+  let pattern = "";
+  const host = {
+    pullEntity: (pat) => {
+      pattern = pat;
+      return {
+        ":block/uid": "brd1", ":edit/time": 1, ":block/page": { ":node/title": "Boards" },
+        ":block/children": [
+          card("c1", 0),
+          card("c2", 400),
+          { ":block/uid": "s1", ":block/string": "Ideas", ":block/props": box("section", 800), ":block/children": [card("m1", 10), card("m2", 20), card("m3", 30)] },
+          { ":block/uid": "nb1", ":block/string": "{{[[diagram]]}}", ":block/props": { ":plexus": { ":v": 2, ":x": 1200, ":y": 0, ":w": 300, ":h": 200 } } },
+          { ":block/uid": "ed1", ":block/string": "Connections", ":block/props": { ":plexus": { ":type": "edges" } } },
+        ],
+      };
+    },
+  };
+  const res = readPreview(host, "board:brd1");
+  assert.equal(res.count, 5, "2 loose cards and 3 in the section");
+  assert.match(pattern, /:block\/string/);
+  assert.match(pattern, /:block\/heading/);
+  assert.equal(res.items.length >= 3, true, "the minimap still has its boxes");
+});

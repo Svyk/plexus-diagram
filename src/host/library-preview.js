@@ -2,6 +2,7 @@
 // in batches on the background budget (visible cells first), cached for the session by key. A new search drops the
 // queue; nothing here runs on the typing path.
 
+import { countCards } from "../model/board-counts.js";
 import { highlightModel } from "../model/highlight.js";
 
 export const PREVIEW_BATCH = 10;
@@ -16,7 +17,8 @@ const CACHE_MAX = 600;
 
 const PAGE_PATTERN = "[:block/uid :node/title :edit/time {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
 const BLOCK_PATTERN = "[:block/uid :block/string :block/props :edit/time {:block/page [:node/title :block/uid]} {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
-const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {(limit :block/children 1000) [:block/uid :block/props]}]";
+// R7 L1-h: strings, headings and one level more, so the board cell counts cards by the one rule (model/board-counts.js).
+const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {(limit :block/children 1000) [:block/uid :block/props :block/string :block/heading {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading]}]}]";
 
 // Roam markup a reader does not want in a two-line preview: ((refs)) and [[links]] keep their words, macros go.
 export function plainLine(text) {
@@ -82,11 +84,15 @@ export function readPreview(host, key) {
       if (!res?.[":block/uid"]) return { lines: [], missing: true };
       const pageNode = Array.isArray(res[":block/page"]) ? res[":block/page"][0] : res[":block/page"];
       const items = [];
-      for (const kid of Array.isArray(res[":block/children"]) ? res[":block/children"] : []) {
+      const kids = Array.isArray(res[":block/children"]) ? res[":block/children"] : [];
+      for (const kid of kids) {
         const box = boxOf(kid?.[":block/props"]);
         if (box) items.push(box);
       }
-      return { uid: res[":block/uid"], page: pageNode?.[":node/title"] || "", edited: Number(res[":edit/time"]) || 0, lines: [], items, count: items.length };
+      // Top-level children were pulled with their own children (none means none); deeper levels were not.
+      const top = new Set(kids);
+      const count = countCards(kids, (k) => (Array.isArray(k?.[":block/children"]) ? k[":block/children"] : top.has(k) ? [] : null));
+      return { uid: res[":block/uid"], page: pageNode?.[":node/title"] || "", edited: Number(res[":edit/time"]) || 0, lines: [], items, count };
     }
   } catch { /* a failed pull reads as nothing */ }
   return { lines: [], missing: true };

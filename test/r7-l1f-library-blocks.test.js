@@ -169,3 +169,12 @@ test("L1-f: the page read keeps at most LINES_CAP lines in order; the CSS has th
     assert.ok(css.includes(sel), sel);
   }
 });
+
+test("L1-f: Show more blocks and Show fewer wrap onto two lines in a narrow cell instead of overlapping", () => {
+  const css = readFileSync(new URL("../src/css/r7-library.css", import.meta.url), "utf8");
+  const row = /\.pxd-panel__cell-moreline \{([^}]*)\}/.exec(css)?.[1] || "";
+  assert.ok(/flex-wrap: wrap;/.test(row), "row wraps");
+  const btn = /\.pxd-panel__cell-fewer \{([^}]*)\}/.exec(css)?.[1] || "";
+  assert.ok(/flex: none;/.test(btn), "buttons keep their width");
+  assert.ok(/white-space: nowrap;/.test(btn), "button text stays on one line");
+});

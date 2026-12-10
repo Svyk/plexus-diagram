@@ -576,13 +576,18 @@
   color: var(--pxd-accent);
   font-size: 9px;
 }
+/* In a narrow cell Show fewer drops under Show more blocks instead of running into it. */
 .pxd-root .pxd-panel__cell-moreline {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 0 6px;
   margin-top: 2px;
 }
 .pxd-root .pxd-panel__cell-more,
 .pxd-root .pxd-panel__cell-fewer {
+  flex: none;
+  width: auto;
+  white-space: nowrap;
   padding: 0 4px;
   border: 0;
   background: none;

@@ -2362,9 +2362,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     // R7 L1-b: Pages or Blocks chips with an empty box. The host will not scan the whole graph for them (not
     // selective), which used to read "No matches". Pages list what was edited last; Blocks alone ask for a word.
     const typeOnly = normalizeLibraryFilter(filter);
+    // A host that cannot list recent pages keeps the old search for Pages.
+    const pagesBrowse = typeOnly.types.includes("page") && browseSort && typeof host?.browse === "function";
     if (!typeOnly.text && !typeOnly.tag && !typeOnly.days && !typeOnly.orphan && !hasPages && typeOnly.types.length
+      && (pagesBrowse || !typeOnly.types.includes("page"))
       && !metaFilterActive(filter) && !librarySelective(filter) && !wantsFilterBrowse(filter)) {
-      if (typeOnly.types.includes("page") && browseSort && typeof host?.browse === "function") {
+      if (pagesBrowse) {
         let found = null;
         try { found = await Promise.resolve(host.browse(browseSort, LIMIT)); } catch { found = null; }
         if (id !== queryId) return;

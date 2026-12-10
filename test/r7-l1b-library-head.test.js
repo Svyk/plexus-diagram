@@ -227,3 +227,16 @@ test("L1-b: Pages alone with an empty search lists Recent pages; Blocks alone as
   const empties = g.root.querySelectorAll(".pxd-panel__empty").map((n) => n.textContent).filter(Boolean);
   assert.deepEqual(empties, ["Type a word to find blocks"]);
 });
+
+test("L1-b: Pages alone with an empty search on a host that cannot list recent pages keeps the old search (no hint)", async (t) => {
+  const searched = [];
+  const host = { librarySearch: (filter) => { searched.push(filter); return { rows: [], queries: [] }; } };
+  const f = setup({ loadTypes: () => ["page"] }, host);
+  t.after(f.restore);
+  f.panel.open("search");
+  await tick();
+  await tick();
+  assert.equal(searched.length > 0, true, "librarySearch ran");
+  const hints = f.root.querySelectorAll(".pxd-panel__hint").map((n) => n.textContent);
+  assert.equal(hints.includes("Type a word to find blocks"), false);
+});

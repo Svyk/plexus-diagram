@@ -423,3 +423,18 @@ test("L1-h 10: a board cell counts cards by the one rule: section members count,
   assert.match(pattern, /:block\/heading/);
   assert.equal(res.items.length >= 3, true, "the minimap still has its boxes");
 });
+
+test("L1-h 11: a page whose title holds a line break still asks for its preview lines", async () => {
+  const keys = [];
+  const preview = { request(key) { keys.push(key); }, cancel() {} };
+  const rows = [
+    { string: "[[First line\nsecond line]]", text: "First line second line", kind: "page", label: "page" },
+    { string: "[[Plain page]]", text: "Plain page", kind: "page", label: "page" },
+  ];
+  const f = panelSetup({ rows, preview });
+  try {
+    await search(f, "line");
+    assert.equal(keys.includes("page:Plain page"), true);
+    assert.equal(keys.includes("page:First line\nsecond line"), true);
+  } finally { f.panel.dispose?.(); f.restore(); }
+});

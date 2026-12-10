@@ -1431,7 +1431,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let cellIO = null;
   const previewKeyOf = (string, kind) => {
     const s = String(string || "");
-    const page = /^\[\[(.+)\]\]$/.exec(s);
+    // R7 L1-h: a page title may hold a line break, so the title match spans lines.
+    const page = /^\[\[([\s\S]+)\]\]$/.exec(s);
     if (page && (kind === "page" || kind === "daily")) return `page:${page[1]}`;
     const ref = /^\(\(([^()]+)\)\)$/.exec(s);
     if (ref && kind === "board") return `board:${ref[1]}`;

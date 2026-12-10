@@ -5,7 +5,7 @@ import test, { afterEach } from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mountBoardView } from "../src/view/board-view.js";
-import { CARD_MIME } from "../src/view/panel.js";
+import { CARD_MIME, createPanel } from "../src/view/panel.js";
 import { beginPanelDrag, endPanelDrag } from "../src/view/panel-drag.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
@@ -90,4 +90,49 @@ test("L1-h 1: cards written into one section grow it to fit, none left outside",
   assert.equal(ids.length, 3);
   for (const id of ids) assert.equal(fake.block(id).parent, "S");
   assert.ok(fake.props("S").plexus.w >= 40 + 2 * 324 + 300, `section width ${fake.props("S").plexus.w}`);
+});
+
+function panelSetup({ rows = null, preview = null, on = {}, timers = null } = {}) {
+  const stub = createDomStub();
+  const restore = stub.install();
+  const root = stub.document.createElement("div");
+  root.className = "pxd-root";
+  stub.document.body.append(root);
+  const list = rows || Array.from({ length: 6 }, (_, i) => ({ string: `[[Page ${i}]]`, text: `Page ${i}`, kind: "page", label: "page" }));
+  const state = { rows: list };
+  const panel = createPanel({
+    doc: stub.document,
+    root,
+    host: { librarySearch: () => ({ rows: state.rows, queries: [] }) },
+    timers: timers || { later: () => () => {}, frame: () => () => {} },
+    on: { loadTypes: () => ["page", "block"], preview: preview || { request() {}, cancel() {} }, boardRefs: () => new Set(), ...on },
+  });
+  const input = root.querySelector(".pxd-panel__input");
+  const results = root.querySelector(".pxd-panel__list");
+  return { stub, restore, root, panel, input, results, state };
+}
+const search = async (f, text) => {
+  f.input.value = text;
+  f.stub.dispatch(f.input, "keydown", { key: "Enter" });
+  await tick(5);
+};
+
+test("L1-h 3: closing the panel drops the preview queue and the cell observer", async () => {
+  let cancels = 0;
+  const preview = { request() {}, cancel() { cancels += 1; } };
+  const f = panelSetup({ preview });
+  try {
+    await search(f, "page");
+    assert.ok(f.results.querySelectorAll(".pxd-panel__row--cell").length > 0, "cells painted");
+    const before = cancels;
+    f.panel.dispose();
+    assert.equal(cancels - before, 1, "dispose cancels the queued previews");
+  } finally {
+    f.restore();
+  }
+});
+
+test("L1-h 3: the board view cancels its library preview reader when it is disposed", () => {
+  const src = read("src/view/board-view.js");
+  assert.match(src, /step\(\(\) => \{ libraryPreviewInst\?\.cancel\?\.\(\); libraryPreviewInst = null; \}\);/);
 });

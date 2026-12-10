@@ -3820,6 +3820,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       stylePanel?.dispose?.();
       stylePanel = null;
       clearThumbRows();
+      dropCellQueue();
       unmountInfo();
       if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");
       dragRow = null;

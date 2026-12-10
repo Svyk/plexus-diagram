@@ -23,7 +23,10 @@ export function createBoardDeleter({
   later = (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
   motion = () => true,
   busy = () => null, // uids -> reason the delete must wait, or null
-  forget = () => [], // uids -> storage keys removed (the feature's stores)
+  forget = () => [], // uids -> at once: open surfaces, tabs and caches of the deleted boards
+  // R7 A3: uids -> the per-board stored values (camera, arranged spot, recent and visited, collapsed, sketch, sidebar
+  // mode), removed when the undo window ends without an Undo; returns the keys removed.
+  forgetStored = () => [],
   forgetShell = () => {}, // uids -> the shell's own lists (recent, visited, arranged)
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => { later(resolve, ms); }),
@@ -100,10 +103,17 @@ export function createBoardDeleter({
     looksLeft = Math.ceil(UNDO_MS / RESTORE_POLL_MS);
     if (!stopTicker) stopTicker = later(look, RESTORE_POLL_MS);
   }
+  // The boards stay deleted: their stored values go now (an Undo or Roam's own undo inside the window left them).
+  function forgetFor(plan) {
+    let keys = [];
+    try { keys = forgetStored(plan.boardUids) || []; } catch { keys = []; }
+    if (last?.uid === plan.uid) last.keys = [...last.keys, ...keys];
+  }
   function endWindow() {
     if (stopTicker) { try { stopTicker(); } catch { /* timer */ } }
     stopTicker = null;
     looksLeft = 0;
+    for (const e of pending) if (!e.partial) forgetFor(e.plan);
     pending = pending.filter((e) => e.partial);
     offerHandle?.close?.();
     offerHandle = null;
@@ -269,7 +279,10 @@ export function createBoardDeleter({
         if (!e) { e = { plan, partial: true }; pending.push(e); }
         e.partial = true;
         toast({
-          onDismiss: () => { drop(e); },
+          onDismiss: () => {
+            drop(e);
+            if (!exists(plan.uid)) forgetFor(plan);
+          },
           message: `Restored ${res.back.toLocaleString("en-US")} of ${plural(res.total, "block")} of "${plan.title}"`,
           ms: 0,
           dismiss: true,
@@ -302,6 +315,7 @@ export function createBoardDeleter({
     working: () => working,
     last: () => (last ? { ...last, keys: [...last.keys] } : null),
     pending: () => pending.length,
+    // The extension going: no Undo can come any more, so the stored values of boards still in the window go.
     close() { endWindow(); pending = []; dialog?.close?.(); },
     // R7 A3: the map is hiding: the dialog goes with it, and an open Undo moves to the page's own toast for the time
     // left.

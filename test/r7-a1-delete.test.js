@@ -313,6 +313,9 @@ test("A1-a shell cleanup: recents, visits and hand-arranged spots of the deleted
     for (let i = 0; i < 6; i += 1) await tick();
     assert.deepEqual(writes, ["brdSmall1"]);
     assert.deepEqual(forgot, [["brdSmall1"]]);
+    // R7 A3: the lists keep the board through the undo window (an Undo finds them as they were); then they let go.
+    assert.deepEqual(JSON.parse(storage.getItem(recentKey("G"))), ["brdSmall1", "keepMe001"]);
+    for (let i = 0; i < 20 && stub.flushTimers(); i += 1) { /* the window's looks, one a second */ }
     assert.deepEqual(JSON.parse(storage.getItem(recentKey("G"))), ["keepMe001"]);
     assert.deepEqual(JSON.parse(storage.getItem(visitedKey("G"))), { keepMe001: 6 });
     stub.flushTimers?.();

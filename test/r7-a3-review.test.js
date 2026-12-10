@@ -489,3 +489,34 @@ test("A3-9: with a chip's menu open, Enter and Space are the menu's: the chip un
     assert.equal(ev.defaultPrevented, false);
   } finally { t.restore(); }
 });
+
+test("A3-10: per-board stored values stay through the Undo window and go only when it ends without an Undo", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const runOut = (r) => { for (let i = 0; i < 40 && r.timers.length; i += 1) r.runTimers(); };
+    // No Undo: the surfaces and caches go at once, the stored values when the window ends.
+    let r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window });
+    await deleteNow(r, stub, "brdRoot01");
+    assert.deepEqual(r.forgot, [["brdRoot01"]], "surfaces, tabs and caches at once");
+    assert.deepEqual(r.stored, [], "stored values kept for now");
+    runOut(r);
+    assert.deepEqual(r.stored, [["brdRoot01"]], "the window ended: they go");
+    assert.deepEqual(r.deleter.last().keys, ["plexus-diagram:vp:G:brdRoot01"]);
+    // Undo inside the window: they stay as they were.
+    r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window });
+    await deleteNow(r, stub, "brdRoot01");
+    undoOffers(r).at(-1).o.action.run();
+    await ticks(20);
+    runOut(r);
+    assert.deepEqual(r.stored, []);
+    // Roam's own undo seen by the watch: they stay too.
+    r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window });
+    await deleteNow(r, stub, "brdRoot01");
+    r.present().add("brdRoot01");
+    r.present().add("cardTom01");
+    runOut(r);
+    assert.deepEqual(r.stored, []);
+    assert.equal(r.deleter.last().undone, true);
+  } finally { restore(); }
+});

@@ -5715,8 +5715,9 @@ export async function installPlexusDiagram({
     return null;
   }
 
-  // R7 A1-a: everything this window keeps by a deleted board's uid (and its nested boards' uids) goes. Returns the
-  // storage keys it removed.
+  // R7 A1-a: everything this window keeps by a deleted board's uid (and its nested boards' uids) goes. R7 A3: open
+  // surfaces, tabs and caches go at once (here); the per-board stored values wait for the undo window to end
+  // (forgetDeletedBoardKeys), so an Undo finds them as they were.
   function forgetDeletedBoards(uids) {
     const set = new Set((uids || []).filter(Boolean));
     if (!set.size) return [];
@@ -5735,6 +5736,12 @@ export async function installPlexusDiagram({
     }
     try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
     clearPathCache();
+    return [];
+  }
+  // Returns the storage keys it removed.
+  function forgetDeletedBoardKeys(uids) {
+    const set = new Set((uids || []).filter(Boolean));
+    if (!set.size) return [];
     const keys = [];
     try { for (let i = 0; i < (storage?.length ?? 0); i += 1) keys.push(storage.key(i)); } catch { /* storage */ }
     const stale = staleBoardKeys(keys, [...set]);
@@ -6065,6 +6072,7 @@ export async function installPlexusDiagram({
     onMoved: refreshCrumbsAfterMove,
     deleteBusy: deleteBusyReason,
     forgetBoards: forgetDeletedBoards,
+    forgetBoardKeys: forgetDeletedBoardKeys,
     // R7 A3: a delete's Undo outlives the map closing on the page's own toast.
     pageToast: (opts) => pageToast(doc, opts),
   });

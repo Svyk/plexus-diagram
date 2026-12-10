@@ -349,8 +349,9 @@
   line-height: 18px;
 }
 .pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell > .pxd-panel__sem { order: 3; }
+/* In the foot line, beside the kind: in the title row it left a 150 px cell about 40 px for the title. */
 .pxd-root .pxd-panel__pane--cards .pxd-panel__row--cell > .pxd-panel__row-on {
-  order: 4;
+  order: 20;
   flex: 0 0 auto;
   padding: 0 6px;
   border-radius: 8px;

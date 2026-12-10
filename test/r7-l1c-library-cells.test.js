@@ -197,3 +197,9 @@ test("L1-c: two card columns from a 340 px panel (list 308 px), one column below
   assert.equal(cols(420 - 32), 2);
   assert.equal(cols(520 - 32), 3);
 });
+
+test("L1-c: the On board badge sits in the foot line, so the title keeps the cell's width", () => {
+  const css = readFileSync(new URL("../src/css/r7-library.css", import.meta.url), "utf8");
+  const rule = /\.pxd-panel__row--cell > \.pxd-panel__row-on \{([^}]*)\}/.exec(css)?.[1] || "";
+  assert.ok(Number(/order: (\d+)/.exec(rule)?.[1]) >= 20, rule);
+});

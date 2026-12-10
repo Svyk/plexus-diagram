@@ -1,0 +1,93 @@
+// R7 L1-h: review round 1 fixes for the library (drops, picks, counts, clean-up).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test, { afterEach } from "node:test";
+
+import { buildBoard, worldRects } from "../src/model/board.js";
+import { mountBoardView } from "../src/view/board-view.js";
+import { CARD_MIME } from "../src/view/panel.js";
+import { beginPanelDrag, endPanelDrag } from "../src/view/panel-drag.js";
+import { createDomStub } from "./fixtures/dom-stub.js";
+import { createFakeRoam } from "./fixtures/fake-roam.js";
+import { createHost } from "../src/host/roam.js";
+import { acquireSession, resetSessions } from "../src/session.js";
+
+afterEach(() => resetSessions());
+
+const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+const dt = (data) => ({ getData: (t) => data[t] ?? "", types: Object.keys(data), effectAllowed: "copy", dropEffect: "none" });
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+function mount({ children = [], zoom = 0.5, addRefCards = null } = {}) {
+  const stub = createDomStub();
+  const restore = stub.install();
+  stub.localStorage.setItem("plexus-diagram:vp:Svy:board0001", JSON.stringify({ x: 0, y: 0, zoom }));
+  const board = buildBoard({
+    ":block/uid": "board0001",
+    ":block/string": "{{[[diagram]]:Test}}",
+    ":block/props": { ":plexus": { ":v": 2 } },
+    ":block/children": children,
+  });
+  const mutations = [];
+  const session = {
+    uid: board.uid, board, rects: worldRects(board), links: [], coveredEdges: new Set(), busy: false, mutations,
+    on: () => () => {},
+    release() {},
+    setLinkMode() {},
+    addRefCards: addRefCards || ((list) => { mutations.push(["addRefCards", list]); return Promise.resolve(list.map((_, i) => `n${i}`)); }),
+  };
+  const host = {
+    graph: "Svy",
+    renderString() {}, renderBlock() {}, renderPage() {}, unmount() {},
+    pagePreview: () => null, pullTree: () => [], blockString: () => null, pageUid: () => null,
+    openBlock() {}, openInSidebar() {}, searchPages: () => [], searchBlocks: () => [], related: () => [],
+    cardStringForUid: (u) => `((${u}))`,
+  };
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "1.1.0" });
+  stub.flushFrames();
+  return { stub, restore, view, mutations };
+}
+
+const narrowSection = {
+  ":block/uid": "sectA0001",
+  ":block/string": "Ideas",
+  ":block/order": 0,
+  ":block/props": { ":plexus": { ":type": "section", ":x": 0, ":y": 0, ":w": 700, ":h": 900 } },
+  ":block/children": [],
+};
+
+test("L1-h 1: a stack dropped near a section's left side goes into that section, every card", async () => {
+  const f = mount({ children: [narrowSection] });
+  try {
+    const list = Array.from({ length: 9 }, (_, i) => ({ string: `[[Stack ${i}]]` }));
+    beginPanelDrag({ string: list[0].string, title: "Stack 0", kind: "page", count: 9, strings: list.map((e) => e.string), grab: { fx: 0.5, fy: 0.18 } });
+    f.stub.dispatch(f.view.root, "dragover", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: "" }) });
+    assert.equal(f.view.root.querySelector(".pxd-lib-outcome").textContent, "9 new cards into Ideas");
+    f.stub.dispatch(f.view.root, "drop", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: JSON.stringify({ list }) }) });
+    const [, cards] = f.mutations.find((row) => row[0] === "addRefCards");
+    assert.equal(cards.length, 9);
+    assert.ok(Math.max(...cards.map((c) => c.x + c.w)) > 700, "the grid is wider than the section");
+    assert.deepEqual([...new Set(cards.map((c) => c.into))], ["sectA0001"], "the section at the drop point takes them all");
+    await tick(0);
+  } finally {
+    endPanelDrag();
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("L1-h 1: cards written into one section grow it to fit, none left outside", async () => {
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  fake.seedBoard({ uid: "b1", props: { "rf-diagram": { keep: 1 }, plexus: { v: 2 } }, children: [
+    { uid: "S", string: "Ideas", props: { plexus: { type: "section", x: 0, y: 0, w: 700, h: 400 } }, children: [] },
+  ] });
+  const session = acquireSession("b1", { host, linkDelay: 0 });
+  const cards = [0, 1, 2].map((i) => ({ string: `[[P${i}]]`, x: 40 + i * 324, y: 60, w: 300, h: 120, into: "S" }));
+  const ids = await session.addRefCards(cards);
+  assert.equal(ids.length, 3);
+  for (const id of ids) assert.equal(fake.block(id).parent, "S");
+  assert.ok(fake.props("S").plexus.w >= 40 + 2 * 324 + 300, `section width ${fake.props("S").plexus.w}`);
+});

@@ -13619,6 +13619,14 @@ function buildBoardView(onFail, {
   };
   listeners.push(onPanelDragEnd((reason) => clearPanelGhost(reason === "drop" ? "land" : "cancel")));
   listeners.push(() => clearPanelGhost("cancel"));
+  // The section under the first card's centre for a panel drag at world point `p`: the outline, the outcome line and
+  // a stack drop all read this one answer (the board's uid when no section is there).
+  const panelSectionAt = (p, drag) => {
+    const { w, h } = panelGhostSize || panelLandingSize(drag);
+    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
+    const b = board();
+    try { return b ? containerAt(b, centre, { rects: rects() }) : null; } catch { return null; }
+  };
   const trackPanelDrag = (event) => {
     const drag = fromPanel(event);
     if (!drag || disposed) return;
@@ -13660,11 +13668,7 @@ function buildBoardView(onFail, {
     panelPoint = key;
     if (!onBoard) { setPanelSection(null); paintLibDrop(drag, { x, y, onBoard: false, into: null, p: null }); return; }
     const p = screenToWorld(vp, { x: x - rootRect.left, y: y - rootRect.top });
-    const { w, h } = panelGhostSize;
-    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
-    const b = board();
-    let into = null;
-    try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
+    const into = panelSectionAt(p, drag);
     setPanelSection(into || null);
     paintLibDrop(drag, { x, y, onBoard: true, into, p });
   };
@@ -13706,7 +13710,10 @@ function buildBoardView(onFail, {
     if (!Array.isArray(sized) || !sized.length) return;
     const grid = gridLayout(sized, { defaultW: w, defaultH: h });
     const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
-    const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y }));
+    // R7 L1-h: the section the drag showed takes the whole stack and grows to fit it, so no card spills past its edge.
+    const at = panelSectionAt(p, drag);
+    const into = at && board()?.items?.get?.(at)?.type === "section" ? at : null;
+    const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;
       const made = Array.isArray(uids) ? uids : [];

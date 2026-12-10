@@ -4976,6 +4976,8 @@ export async function installPlexusDiagram({
         Promise.resolve(fn(context)).catch((error) => console.warn(`[plexus-diagram] ${label} failed`, error));
       },
       onClose: () => { closeCommandSheet = () => {}; },
+      // Roam's palette input is gone by now: give focus back to the block that was in edit.
+      fallbackFocus: () => (capturedUid ? doc.querySelector?.(`textarea.rm-block-input[id$="-${capturedUid}"]`) ?? null : null),
     });
     closeCommandSheet = () => sheet.close();
   }

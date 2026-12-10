@@ -10,13 +10,14 @@ import { LCAL_DAY_CAP, daysInMonth } from "../model/library-calendar.js";
 import { dailyPageTitle } from "../model/schema.js";
 
 // A daily page by title: its uid and its top-level blocks (uid, text, order).
-export const DAY_PULL = "[:block/uid :node/title {:block/children [:block/uid :block/string :block/order]}]";
+// `(limit … nil)`: a plain pull stops at 1,000 children.
+export const DAY_PULL = "[:block/uid :node/title {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
 // Pages (not blocks) whose creation, or last edit, falls in [?a, ?b). The title clause comes first so the scan is
 // over pages only.
 export const CREATED_Q = "[:find ?u ?t ?ms :in $ ?a ?b :where [?p :node/title ?t] [?p :create/time ?ms] [(<= ?a ?ms)] [(< ?ms ?b)] [?p :block/uid ?u]]";
 export const EDITED_Q = "[:find ?u ?t ?ms :in $ ?a ?b :where [?p :node/title ?t] [?p :edit/time ?ms] [(<= ?a ?ms)] [(< ?ms ?b)] [?p :block/uid ?u]]";
 // The year bars: how many top-level blocks each daily page holds.
-export const YEAR_PULL = "[:node/title {:block/children [:db/id]}]";
+export const YEAR_PULL = "[:node/title {(limit :block/children nil) [:db/id]}]";
 // Text kept per block row: the panel shows one line.
 const ROW_TEXT_MAX = 200;
 const monthKey = (year, month) => `${year}-${String(month + 1).padStart(2, "0")}`;

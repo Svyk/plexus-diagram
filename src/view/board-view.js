@@ -12,6 +12,7 @@ import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
+import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -5855,14 +5856,17 @@ function buildBoardView(onFail, {
   };
   const stackAt = (entries, x, y, h, w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w) =>
     stackCards(entries, { x, y, defaultW: w, defaultH: h, readBlock });
-  const addStringsBeside = (entries) => {
+  // R7 L1-d: grid (a stack from the library lands as a tidy grid, not a column) and select (the new cards end up
+  // selected); then is handed the new uids.
+  const addStringsBeside = (entries, { grid = false, select = false, then = null } = {}) => {
     const b = board();
     if (!b || !entries?.length) return;
     const r = rects();
     const sel = singleItem();
     const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
     const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
-    const planned = stackAt(entries, 0, 0, h, w);
+    const stacked = stackAt(entries, 0, 0, h, w);
+    const planned = grid && stacked.length > 1 ? gridLayout(stacked, { defaultW: w, defaultH: h }) : stacked;
     if (!planned.length) return;
     const firstW = planned[0].w ?? w;
     const firstH = planned[0].h ?? h;
@@ -5881,7 +5885,11 @@ function buildBoardView(onFail, {
     const maxB = Math.max(...planned.map((c) => c.y + (c.h ?? h)));
     x += clearRight({ x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY }, avoid);
     const placedRect = { x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY };
-    void Promise.resolve(session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })))).then(easeIn, () => {});
+    void Promise.resolve(session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })))).then((ids) => {
+      easeIn(ids);
+      if (select && !disposed && Array.isArray(ids) && ids.length) ctl.select(ids);
+      try { then?.(Array.isArray(ids) ? ids : []); } catch { /* caller */ }
+    }, () => {});
     if (!size.width || !size.height) measure();
     const box = viewSize();
     const insets = fitInsets(placedRect);
@@ -5933,6 +5941,18 @@ function buildBoardView(onFail, {
     ctl.select([uid]);
     pulseItem(uid);
     return true;
+  };
+  // R7 L1-d: picked cells (Enter) or Add all: one write that skips what is already here, a tidy grid beside the
+  // selection, the new cards selected, and a toast that counts both.
+  const addLibraryStack = (entries) => {
+    const fresh = [];
+    let skipped = 0;
+    for (const entry of entries || []) {
+      if (itemUidForString(entry?.string)) skipped += 1;
+      else fresh.push(entry);
+    }
+    if (!fresh.length) { if (skipped) toast(addedToast(0, skipped)); return; }
+    addStringsBeside(fresh, { grid: true, select: true, then: (ids) => { if (!disposed) toast(addedToast(ids.length || fresh.length, skipped)); } });
   };
   const openStringInSidebar = (string) => {
     const s = String(string || "");
@@ -10381,6 +10401,13 @@ function buildBoardView(onFail, {
     on: {
       addBeside: (entry, meta) => addStringsBeside([normalizeStackEntry(entry, meta)]),
       addMany: (entries) => addStringsBeside(entries),
+      addStack: (entries) => addLibraryStack(entries),
+      focusBoard: () => focusBoardAfterInsert(),
+      confirm: (message) => {
+        const ask = win?.confirm;
+        if (typeof ask !== "function") return true;
+        try { return ask(message) === true; } catch { return false; }
+      },
       isOnBoard,
       boardSuggestions: (cap) => boardSuggestions(cap),
       goToCard,
@@ -13519,8 +13546,57 @@ function buildBoardView(onFail, {
     panelGhost.element?.()?.classList?.add?.("pxd-ghost--away");
     panelPoint = "";
     setPanelSection(null);
+    if (libOutline) libOutline.style.display = "none";
+  };
+  // R7 L1-d: the landing outline (one element: the card, or the whole grid of a stack, snapped like the drop) and the
+  // outcome line under the ghost (New card, Into <section>, Already on this board…, Not here). Built with the ghost,
+  // moved by transform, gone with it.
+  let libOutline = null;
+  let libLabel = null;
+  let libAlready = 0;
+  let libLabelText = "";
+  const libBox = (cls) => {
+    const n = doc.createElement("div");
+    n.className = cls;
+    n.setAttribute("aria-hidden", "true");
+    root.append(n);
+    return n;
+  };
+  const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
+    if (!libLabel) libLabel = libBox("pxd-lib-outcome");
+    const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
+    const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, what: drag.what });
+    if (text !== libLabelText) { libLabelText = text; libLabel.textContent = text; }
+    libLabel.classList.toggle("pxd-lib-outcome--no", !onBoard);
+    const fresh = Math.max(drag.count > 1 ? drag.count - libAlready : 1, 0);
+    if (!onBoard || !fresh) {
+      if (libOutline) libOutline.style.display = "none";
+      libLabel.style.transform = `translate3d(${(x - rootRect.left + 14).toFixed(1)}px, ${(y - rootRect.top + 18).toFixed(1)}px, 0)`;
+      return;
+    }
+    const first = panelGhostSize;
+    const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
+    const land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    if (!libOutline) libOutline = libBox("pxd-lib-landing");
+    libOutline.style.display = "";
+    const tl = worldToScreen(vp, { x: land.x, y: land.y });
+    libOutline.style.width = `${(land.w * vp.zoom).toFixed(1)}px`;
+    libOutline.style.height = `${(land.h * vp.zoom).toFixed(1)}px`;
+    libOutline.style.transform = `translate3d(${tl.x.toFixed(1)}px, ${tl.y.toFixed(1)}px, 0)`;
+    const ghostAt = panelGhost?.dropPoint?.();
+    const lx = ghostAt ? ghostAt.x - rootRect.left : tl.x;
+    const ly = ghostAt ? ghostAt.y + ghostAt.h - rootRect.top + 6 : tl.y + first.h * vp.zoom + 6;
+    libLabel.style.transform = `translate3d(${lx.toFixed(1)}px, ${ly.toFixed(1)}px, 0)`;
+  };
+  const clearLibDrop = () => {
+    for (const n of [libOutline, libLabel]) { try { n?.remove?.(); } catch { /* gone */ } }
+    libOutline = null;
+    libLabel = null;
+    libLabelText = "";
+    libAlready = 0;
   };
   const clearPanelGhost = (how = "cancel") => {
+    clearLibDrop();
     if (offPanelLeave) { offPanelLeave(); offPanelLeave = null; }
     const g = panelGhost;
     panelGhost = null;
@@ -13539,6 +13615,7 @@ function buildBoardView(onFail, {
     if (!panelGhost) {
       measure();
       panelGhostSize = panelLandingSize(drag);
+      libAlready = drag.count > 1 ? drag.strings.filter((x) => itemUidForString(x)).length : (itemUidForString(drag.string) ? 1 : 0);
       panelGhost = createDragGhost({
         doc,
         root,
@@ -13546,12 +13623,18 @@ function buildBoardView(onFail, {
         from: drag.from,
         pointer: { x, y },
         content: { kind: "text", text: drag.title || "Card", icon: PANEL_GHOST_ICONS[drag.kind] || "document" },
-        zoom: vp.zoom,
+        // R7 L1-d: landing size × zoom, but never wider than about 320 px on screen; the outline shows the true size.
+        zoom: Math.min(vp.zoom, LIB_GHOST_MAX_PX / Math.max(1, panelGhostSize.w)),
         width: panelGhostSize.w,
         height: panelGhostSize.h,
         grab: drag.grab,
       });
       panelGhost.element?.()?.classList?.add?.("pxd-ghost--panel");
+      if (drag.count > 1) {
+        const node = panelGhost.element?.();
+        node?.classList?.add?.("pxd-ghost--stack");
+        node?.setAttribute?.("data-count", String(drag.count));
+      }
       if (!offPanelLeave) offPanelLeave = listen(root, "dragleave", onPanelLeave);
     } else {
       panelGhost.move(x, y);
@@ -13563,7 +13646,7 @@ function buildBoardView(onFail, {
     const key = `${Math.round(x)},${Math.round(y)},${onBoard ? 1 : 0}`;
     if (key === panelPoint) return;
     panelPoint = key;
-    if (!onBoard) { setPanelSection(null); return; }
+    if (!onBoard) { setPanelSection(null); paintLibDrop(drag, { x, y, onBoard: false, into: null, p: null }); return; }
     const p = screenToWorld(vp, { x: x - rootRect.left, y: y - rootRect.top });
     const { w, h } = panelGhostSize;
     const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
@@ -13571,6 +13654,7 @@ function buildBoardView(onFail, {
     let into = null;
     try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
     setPanelSection(into || null);
+    paintLibDrop(drag, { x, y, onBoard: true, into, p });
   };
   // Fix R3: a panel row over the Add panel itself (or anywhere its ghost is hidden) is not over the board: no drop.
   const panelDragAway = (event) => Boolean(fromPanel(event))
@@ -13592,6 +13676,31 @@ function buildBoardView(onFail, {
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = dropEffectFor(event.dataTransfer.effectAllowed);
+  };
+  // R7 L1-d: a picked stack from the library lands as a tidy grid from the grab point, skipping cards already here,
+  // in one write; the new cards end up selected and a toast counts both.
+  const dropLibraryStack = (list, p, drag) => {
+    const fresh = [];
+    let skipped = 0;
+    for (const row of list) {
+      if (itemUidForString(row.string)) skipped += 1;
+      else fresh.push(row);
+    }
+    if (!fresh.length) { toast(addedToast(0, skipped)); return; }
+    const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
+    const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    let sized = null;
+    try { sized = planDroppedCards(fresh, { card: { w, h }, page: PAGE_CARD, at: { x: 0, y: 0 }, blockString: readBlock }); } catch { sized = null; }
+    if (!Array.isArray(sized) || !sized.length) return;
+    const grid = gridLayout(sized, { defaultW: w, defaultH: h });
+    const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
+    const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y }));
+    Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
+      if (disposed) return;
+      const made = Array.isArray(uids) ? uids : [];
+      if (made.length) { ctl.select(made); easeIn(made); }
+      toast(addedToast(made.length || fresh.length, skipped));
+    }).catch(() => {});
   };
   listen(root, "dragenter", onDragAccept);
   listen(root, "dragover", onDragAccept);
@@ -13672,6 +13781,7 @@ function buildBoardView(onFail, {
       }).catch(() => {});
       return;
     }
+    if (paneDrag && list.length > 1) { dropLibraryStack(list, p, paneDrag); return; }
     const dropped = highlightDropPlan(list, [...(board()?.items.values() || [])]);
     if (dropped.kind === "pulse") {
       if (dropped.uid) pulseItem(dropped.uid);
@@ -13694,6 +13804,13 @@ function buildBoardView(onFail, {
       grab: paneDrag?.grab || null,
     });
     if (!planned) return;
+    // R7 L1-d: with snap to grid on, a panel drop lands where its outline showed: the first card's corner on the grid.
+    if (paneDrag && planned.length && setting("snap-grid", false) === true) {
+      const land = landing({ point: p, grab: paneDrag.grab, first: planned[0], snap: true });
+      const dx = land.x - planned[0].x;
+      const dy = land.y - planned[0].y;
+      for (const card of planned) { card.x += dx; card.y += dy; }
+    }
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
     const fromReader = Boolean(doc.activeElement?.closest?.(".pxd-read"));
     const made = session.addRefCards?.(planned);

@@ -26,6 +26,7 @@ import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
+import { ADD_ALL_ASK, inHand } from "../model/library-drop.js";
 import { createPropsPanel } from "./props-panel.js";
 
 export { CARD_MIME, parseDropPayload };
@@ -93,9 +94,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // E6: a row dragged onto the board: keep what it becomes (title, kind, size, grab point) for the board's card
   // ghost, and hide the native drag image the board replaces. Cleared on dragend (a drop, a cancel, Escape).
   blankDragImage(doc);
-  const startCardDrag = (event, row, { string = "", title, kind, size = null }) => {
+  // R7 L1-d: the rows in hand dim while they are away (a picked stack lifts every picked cell).
+  let lifted = [];
+  const startCardDrag = (event, row, { string = "", title, kind, size = null, count = 1, strings = null, what = "", rows = null }) => {
     const rect = row?.getBoundingClientRect?.() || null;
     dragRow = row || null;
+    lifted = (rows || [row]).filter(Boolean);
+    for (const r of lifted) r.classList?.add?.("pxd-panel__row--lifted");
     myDrag = beginPanelDrag({
       string,
       title,
@@ -103,11 +108,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       size,
       grab: panelGrab({ pointerX: event.clientX, rowLeft: rect?.left, rowWidth: rect?.width }),
       from: rect,
+      count,
+      strings,
+      what,
     });
     const img = blankDragImage(doc);
     try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
   };
   const endCardDrag = () => {
+    for (const r of lifted) r.classList?.remove?.("pxd-panel__row--lifted");
+    lifted = [];
     dragRow = null;
     myDrag = null;
     endPanelDrag("dragend");
@@ -771,6 +781,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const libraryClick = (event) => {
     const t = event.target;
+    if (footClick(event)) return true;
     const chip = t?.closest?.(".pxd-panel__chip");
     if (chip && chipRow.contains?.(chip)) { pickChip(chip.dataset.chip || chip.getAttribute("data-chip")); return true; }
     const vb = t?.closest?.(".pxd-panel__view-btn");
@@ -809,9 +820,48 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   relClear.setAttribute("title", "Clear");
   const results = el("div", "pxd-panel__list", searchPane);
   let activeRow = null;
-  const moveActive = (dir) => {
+  // R7 L1-d: in Cards view Up and Down step a visual row (the cell below or above, nearest across), measured from the
+  // cells' rects; Left and Right step one cell. Without measurable rects (or in List view) Up and Down step one row.
+  const cellBelow = (from, down) => {
+    if (!from?.classList?.contains?.("pxd-panel__row--cell") || libView !== "cards") return undefined;
+    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")];
+    const i = cells.indexOf(from);
+    if (i < 0) return undefined;
+    const rs = cells.map((c) => c.getBoundingClientRect?.() || null);
+    const me = rs[i];
+    if (!me || !(me.width > 0)) return undefined;
+    const cx = me.left + me.width / 2;
+    let rowTop = null;
+    let best = null;
+    let bestDx = Infinity;
+    cells.forEach((c, k) => {
+      const r = rs[k];
+      if (!r || !(r.width > 0)) return;
+      if (down ? r.top <= me.top + 1 : r.top >= me.top - 1) return;
+      const nearer = rowTop == null || (down ? r.top < rowTop - 1 : r.top > rowTop + 1);
+      if (!nearer && Math.abs(r.top - rowTop) > 1) return;
+      if (nearer) { rowTop = r.top; best = null; bestDx = Infinity; }
+      const dx = Math.abs(r.left + r.width / 2 - cx);
+      if (dx < bestDx) { bestDx = dx; best = c; }
+    });
+    return best;
+  };
+  const setActive = (next) => {
+    if (!next) return;
+    if (activeRow) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); }
+    activeRow = next;
+    activeRow.classList.add("pxd-panel__row--active");
+    activeRow.setAttribute("aria-selected", "true");
+    try { activeRow.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+  };
+  const moveActive = (dir, { across = false } = {}) => {
     const list = [...results.querySelectorAll(".pxd-panel__row")];
     if (!list.length) return;
+    if (!across && activeRow && results.contains?.(activeRow)) {
+      const visual = cellBelow(activeRow, dir > 0);
+      if (visual) { setActive(visual); return; }
+      if (visual === null) return;
+    }
     const at = list.indexOf(activeRow);
     const next = at < 0 ? list[dir < 0 ? list.length - 1 : 0] : list[Math.max(0, Math.min(list.length - 1, at + dir))];
     if (activeRow) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); }
@@ -823,6 +873,85 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const indexNote = el("div", "pxd-panel__index-note", searchPane);
   indexNote.style.display = "none";
   indexNote.setAttribute("aria-live", "polite");
+  // R7 L1-d: picked cells (Cmd/Ctrl-click toggles one, Shift-click extends from the last pick). A drag from a picked
+  // cell carries the whole stack, Enter on one adds it, and the foot's button adds it. A new search drops the picks.
+  const picked = [];
+  let pickAnchor = null;
+  const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")];
+  const livePicks = () => {
+    for (let i = picked.length - 1; i >= 0; i -= 1) if (!results.contains?.(picked[i])) picked.splice(i, 1);
+    return picked;
+  };
+  // The foot: a quiet count ("24 results", "24+ results" while Show more has more) and Add all (Add 3 with picks).
+  const foot = el("div", "pxd-panel__libfoot", searchPane);
+  foot.style.display = "none";
+  const footCount = el("span", "pxd-panel__libfoot-count", foot);
+  footCount.setAttribute("aria-live", "polite");
+  const footAdd = el("button", "pxd-btn pxd-panel__libfoot-add", foot, "Add all");
+  footAdd.type = "button";
+  footAdd.setAttribute("aria-label", "Add all to the board");
+  let footMore = false;
+  const paintFoot = (more = footMore) => {
+    footMore = more === true;
+    const n = cellsNow().length;
+    foot.style.display = n ? "" : "none";
+    const picks = livePicks().length;
+    if (picks) {
+      footCount.textContent = `${picks} picked`;
+      footAdd.textContent = `Add ${picks}`;
+      footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
+    } else {
+      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}`;
+      footAdd.textContent = "Add all";
+      footAdd.setAttribute("aria-label", "Add all to the board");
+    }
+  };
+  const paintPicks = () => {
+    livePicks();
+    for (const c of cellsNow()) c.classList.toggle("pxd-panel__row--picked", picked.includes(c));
+    paintFoot();
+  };
+  const togglePick = (r) => {
+    const i = picked.indexOf(r);
+    if (i >= 0) picked.splice(i, 1);
+    else picked.push(r);
+    pickAnchor = r;
+    paintPicks();
+  };
+  const rangePick = (r) => {
+    const cells = cellsNow();
+    const a = cells.indexOf(pickAnchor);
+    const b = cells.indexOf(r);
+    if (a < 0 || b < 0) { togglePick(r); return; }
+    for (const c of cells.slice(Math.min(a, b), Math.max(a, b) + 1)) if (!picked.includes(c)) picked.push(c);
+    paintPicks();
+  };
+  const clearPicks = () => {
+    if (!picked.length) return;
+    picked.length = 0;
+    pickAnchor = null;
+    paintPicks();
+  };
+  const entryOf = (r) => (typeof r.pxdEntry === "function" ? r.pxdEntry() : { string: r.dataset?.string || "" });
+  // Add all (or the picks): one write on the board side, which skips cards already here; more than 40 asks first.
+  const addCells = (cells) => {
+    const entries = cells.map(entryOf).filter((e) => e.string);
+    if (!entries.length) return false;
+    if (entries.length > ADD_ALL_ASK && typeof on.confirm === "function" && on.confirm(`Add ${entries.length} cards to this board?`) !== true) return false;
+    if (typeof on.addStack === "function") on.addStack(entries);
+    else on.addMany?.(entries);
+    for (const r of cells) r.classList.add("pxd-panel__row--on");
+    picked.length = 0;
+    pickAnchor = null;
+    paintPicks();
+    return true;
+  };
+  const footClick = (event) => {
+    const t = event.target;
+    if (!(t === footAdd || footAdd.contains?.(t))) return false;
+    addCells(livePicks().length ? [...picked] : cellsNow());
+    return true;
+  };
   const relatedHead = el("div", "pxd-panel__related-head", relatedPane);
   const relatedTitle = el("span", "pxd-panel__related-title", relatedHead, "Select a card");
   const addAll = el("button", "pxd-btn pxd-panel__add-all", relatedHead, "Add all");
@@ -1071,6 +1200,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const clearResults = () => {
     dropCellQueue();
+    picked.length = 0;
+    pickAnchor = null;
     shownLiteralKeys = null;
     shownImgSemKeys = [];
     shownImgSemMore = false;
@@ -1396,9 +1527,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const h = Number(thumbImg.naturalHeight);
       return w > 0 && h > 0 ? { w, h } : null;
     };
+    r.pxdEntry = () => {
+      const size = sizeNow();
+      return size ? { string, w: size.w, h: size.h } : { string };
+    };
     listenRow(r, "click", (event) => {
       event.stopPropagation();
       const t = event.target;
+      // R7 L1-d: on a cell, Cmd/Ctrl-click picks it; Shift-click extends the picks (with no picks it opens the sidebar).
+      if (r.classList.contains("pxd-panel__row--cell") && !t?.closest?.(".pxd-panel__cell-acts")) {
+        if (event.metaKey === true || event.ctrlKey === true) { togglePick(r); return; }
+        if (event.shiftKey === true && livePicks().length) { rangePick(r); return; }
+      }
+      if (picked.length) clearPicks();
       // R7 L1-c: the sidebar button and Shift-click open the item in Roam's sidebar.
       if (t?.closest?.(".pxd-panel__cell-side") || (event.shiftKey === true && typeof on.openInSidebar === "function")) {
         try { on.openInSidebar?.(string); } catch { /* host */ }
@@ -1417,11 +1558,25 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     listenRow(r, "dragstart", (event) => {
       try {
         const size = sizeNow();
+        const title = typeof shown === "string" ? shown : String(text ?? "");
+        // R7 L1-d: a drag from a picked cell carries every picked cell, in pick order, the grabbed one first.
+        const stack = r.classList.contains("pxd-panel__row--picked") && livePicks().length > 1
+          ? [r, ...picked.filter((c) => c !== r)]
+          : null;
+        if (stack) {
+          const list = stack.map(entryOf).filter((e) => e.string);
+          event.dataTransfer?.setData?.(CARD_MIME, JSON.stringify({ list }));
+          event.dataTransfer?.setData?.("text/plain", list.map((e) => e.string).join("\n"));
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+          startCardDrag(event, r, { string, title, kind: thumb ? "image" : (kind || "page"), size, count: list.length, strings: list.map((e) => e.string), rows: stack });
+          return;
+        }
         const cardPayload = size ? JSON.stringify({ string, w: size.w, h: size.h }) : string;
         event.dataTransfer?.setData?.(CARD_MIME, cardPayload);
         event.dataTransfer?.setData?.("text/plain", string);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
-        startCardDrag(event, r, { string, title: typeof shown === "string" ? shown : String(text ?? ""), kind: thumb ? "image" : (kind || "page"), size });
+        const what = r.classList.contains("pxd-panel__row--cell") ? inHand({ kind: kind === "block" ? "line" : kind, title }) : "";
+        startCardDrag(event, r, { string, title, kind: thumb ? "image" : (kind || "page"), size, what });
       } catch { /* stub */ }
     });
     listenRow(r, "dragend", endCardDrag);
@@ -2039,6 +2194,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const showMoreRow = (pack) => {
     const keepPending = pack?.keepPendingScroll === true;
     if (pendingScroll != null && !keepPending) { results.scrollTop = pendingScroll; pendingScroll = null; }
+    paintFoot(pack?.more === true);
     if (pack?.more !== true) return;
     const b = el("button", "pxd-btn pxd-panel__show-more", results, "Show more");
     b.type = "button";
@@ -2063,6 +2219,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) n.remove?.();
     el("div", "pxd-panel__section-head pxd-panel__section-head--board", results, "For this board");
     rows.slice(0, BOARD_SUGGEST_CAP).forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+    paintFoot();
   };
   const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
     if (!more && !refresh) browseLimit = LIMIT;
@@ -2094,6 +2251,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (!list.length) el("div", "pxd-panel__empty", results, "No pages");
       else el("div", "pxd-panel__section-head", results, browseSort === "edited" ? "Recent" : sortLabel(browseSort));
       list.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+      paintFoot(false);
       void loadBoardSuggestions(id);
       return;
     }
@@ -2548,6 +2706,35 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       moveActive(event.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    // R7 L1-d: Left and Right step between cells once the caret cannot move further that way.
+    if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && activeRow && results.contains?.(activeRow)
+      && activeRow.classList.contains("pxd-panel__row--cell") && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const len = String(input.value || "").length;
+      const atEnd = Number(input.selectionStart ?? len) >= len && Number(input.selectionEnd ?? len) >= len;
+      const atStart = Number(input.selectionStart ?? 0) <= 0 && Number(input.selectionEnd ?? 0) <= 0;
+      if ((event.key === "ArrowRight" && atEnd) || (event.key === "ArrowLeft" && atStart)) {
+        event.preventDefault();
+        moveActive(event.key === "ArrowRight" ? 1 : -1, { across: true });
+        return;
+      }
+    }
+    if (event.key === "Enter" && activeRow && results.contains?.(activeRow) && activeRow.classList.contains("pxd-panel__row--cell")) {
+      event.preventDefault();
+      // Enter on a picked cell adds the picks; Cmd/Ctrl+Enter adds this cell (a second card if it is on the board)
+      // and keeps focus in the library; plain Enter adds (or goes to the card already here) and hands focus to the board.
+      if (activeRow.classList.contains("pxd-panel__row--picked") && livePicks().length > 1) {
+        if (addCells([...picked]) && !(event.metaKey || event.ctrlKey)) on.focusBoard?.();
+        return;
+      }
+      if (event.metaKey === true || event.ctrlKey === true) {
+        const add = activeRow.querySelector(".pxd-panel__cell-add");
+        try { if (add) add.click(); else activeRow.click(); } catch { /* stub */ }
+        return;
+      }
+      try { activeRow.click(); } catch { /* stub */ }
+      on.focusBoard?.();
       return;
     }
     if (event.key === "Enter") {

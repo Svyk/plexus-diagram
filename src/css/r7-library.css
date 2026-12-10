@@ -467,3 +467,79 @@
   .pxd-root .pxd-item.pxd-item--arrive { animation: none; }
   .pxd-root .pxd-panel__row--cell { transition: none; }
 }
+/* R7 L1-d: picked cells, cells in hand, the foot (count and Add all), the stack ghost, the landing outline and the
+   outcome line under the ghost. */
+.pxd-root .pxd-panel__row.pxd-panel__row--picked {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: -2px;
+  background: var(--pxd-accent-soft);
+}
+.pxd-root .pxd-panel__row.pxd-panel__row--lifted { opacity: 0.4; }
+.pxd-root .pxd-panel__libfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--pxd-border);
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+.pxd-root .pxd-panel__libfoot-count { font-variant-numeric: tabular-nums; }
+.pxd-root .pxd-panel__libfoot-add {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--stack {
+  box-shadow: 4px 4px 0 -1px var(--pxd-card), 4px 4px 0 0 var(--pxd-border), 8px 8px 0 -1px var(--pxd-card), 8px 8px 0 0 var(--pxd-border);
+  overflow: visible;
+}
+.pxd-root .pxd-item.pxd-ghost.pxd-ghost--stack::after {
+  content: attr(data-count);
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: 11px;
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+  font: 600 12px/22px var(--pxd-font, inherit);
+  text-align: center;
+}
+.pxd-root .pxd-lib-landing {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 58;
+  box-sizing: border-box;
+  border: 2px dashed var(--pxd-accent);
+  border-radius: 8px;
+  pointer-events: none;
+  will-change: transform;
+}
+.pxd-root .pxd-lib-outcome {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  max-width: 320px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--pxd-text);
+  color: var(--pxd-card);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  will-change: transform;
+}
+.pxd-root .pxd-lib-outcome.pxd-lib-outcome--no {
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  border: 1px solid var(--pxd-border);
+}

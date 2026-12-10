@@ -51,6 +51,18 @@ export function parseDropPayload(dataTransfer, { resolveUid, graph = "", office:
     if (own.startsWith("{")) {
       try {
         const parsed = JSON.parse(own);
+        // R7 L1-d: a stack of library cells is one drag: { list: [{ string, w?, h? }, …] }.
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.list)) {
+          const out = [];
+          for (const entry of parsed.list) {
+            if (out.length >= MAX_DROP) break;
+            const string = typeof entry?.string === "string" ? entry.string.trim() : "";
+            if (!string) continue;
+            const sized = Number(entry.w) > 0 && Number(entry.h) > 0 && Number.isFinite(Number(entry.w)) && Number.isFinite(Number(entry.h));
+            out.push(sized ? { string, w: Number(entry.w), h: Number(entry.h) } : { string });
+          }
+          return out;
+        }
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.string === "string" && parsed.string.trim()) {
           if (typeof parsed.w === "number" && Number.isFinite(parsed.w) && parsed.w > 0
             && typeof parsed.h === "number" && Number.isFinite(parsed.h) && parsed.h > 0) {

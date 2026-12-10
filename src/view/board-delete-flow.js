@@ -1,10 +1,9 @@
 // R7 A1-a: Delete board from an Atlas tile, end to end. One fresh read when the dialog is asked for (never on open, pan,
 // zoom or hover), one Roam write for the delete, then the tile fades, the level closes the gap and every store keyed
 // by the deleted uids lets go. Undo rebuilds the subtree with the same uids, paced under the write cap.
-import { planChanged, readDeletePlan, rebuildSnapshot, UNDO_MS } from "../model/board-delete.js";
+import { plural, planChanged, readDeletePlan, rebuildSnapshot, UNDO_MS } from "../model/board-delete.js";
 import { createDeleteDialog } from "./board-delete-dialog.js";
 
-const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 // Toast progress shows once a rebuild has run this long.
 const PROGRESS_AFTER_MS = 1000;
 // The longest a delete waits for its tiles to fade (the view's fade is 160 ms).
@@ -263,7 +262,7 @@ export function createBoardDeleter({
         now,
         onProgress: ({ done, total }) => {
           if (now() - started < PROGRESS_AFTER_MS) return;
-          const text = `Restoring "${plan.title}": ${done} of ${total} blocks`;
+          const text = `Restoring "${plan.title}": ${done.toLocaleString("en-US")} of ${plural(total, "block")}`;
           if (!handle) handle = toast({ message: text, ms: 0 });
           else handle.update(text);
         },

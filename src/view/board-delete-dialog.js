@@ -3,10 +3,8 @@
 // the board. Cancel has the focus. A small board deletes on one click; anything larger is held: the button fills while
 // pressed and a release before HOLD_MS cancels. Enter never deletes; holding Space or Enter on the focused button does.
 // Lives in the Atlas piece: its classes are spelled only here, so its rules load with the piece.
-import { HOLD_MS, SHOW_MAX, deleteLines } from "../model/board-delete.js";
+import { HOLD_MS, SHOW_MAX, deleteLines, plural } from "../model/board-delete.js";
 import { hostTone, markFloat } from "./float-surface.js";
-
-const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 export function createDeleteDialog({
   doc = globalThis.document,

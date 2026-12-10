@@ -219,7 +219,9 @@ export function readDeletePlan({ pull, pullMany }, uid, { followUids = [] } = {}
   };
 }
 
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+// R7 A3: the one count wording for the delete (the model's lines, the dialog's button, the toasts), with thousands
+// separators.
+export const plural = (n, one, many = `${one}s`) => `${Number(n).toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 // R7 A3: a fresh read differs from what the dialog showed: the block count, the card count or the boards inside.
 export function planChanged(shown, fresh) {

@@ -520,3 +520,15 @@ test("A3-10: per-board stored values stay through the Undo window and go only wh
     assert.equal(r.deleter.last().undone, true);
   } finally { restore(); }
 });
+
+test("A3-11: one plural with thousands separators, in the dialog's lines and the toast", async () => {
+  const { deleteLines, plural } = await import("../src/model/board-delete.js");
+  assert.equal(plural(1, "block"), "1 block");
+  assert.equal(plural(1500, "block"), "1,500 blocks");
+  const kids = Array.from({ length: 1499 }, (_, i) => block(`c${String(i).padStart(8, "0")}`, `Row ${i}`));
+  const tree = board(kids);
+  const plan = readDeletePlan({ pull: () => tree, pullMany: () => [] }, "brdRoot01");
+  const byKey = Object.fromEntries(deleteLines(plan).map((l) => [l.key, l.text]));
+  assert.match(byKey.own, /^This deletes its 1,499 cards\.$/);
+  assert.match(byKey.blocks, /^1,500 blocks in all\.$/);
+});

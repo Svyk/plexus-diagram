@@ -45,7 +45,7 @@ export function createAiTools(deps) {
     },
     handler(args) {
       const rows = boardsMatching(listBoards() ?? [], args?.page);
-      const boards = rows.slice(0, LIST_CAP).map((r) => ({ uid: r.uid, title: r.title, page: r.pageTitle, pageUid: r.pageUid, cards: r.count }));
+      const boards = rows.slice(0, LIST_CAP).map((r) => ({ uid: r.uid, title: r.title, page: r.pageTitle, pageUid: r.pageUid, cards: Number.isFinite(r.cards) ? r.cards : r.count, ...(Number.isFinite(r.boards) ? { boards: r.boards } : {}) }));
       return { boards, count: rows.length, truncated: rows.length > LIST_CAP };
     },
   };

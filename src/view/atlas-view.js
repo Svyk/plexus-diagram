@@ -17,7 +17,7 @@ import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-dr
 import { isComposingKey } from "./editor-keys.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
-  arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
+  arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, focusAfterDelete, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
   searchKey, splitTitle, unionRect, visibleNodes,
 } from "../model/atlas-layout.js";
 
@@ -181,6 +181,9 @@ export function createAtlasView({
   const root = el("div", "pxd-atlas pxd-tokens");
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", "Plexus Diagrams");
+  // R7 A2: the map can hold the keyboard (programmatic focus only, not in the tab order); the canvas is aria-hidden and
+  // the tile's ring shows where the focus is, so the root has no outline of its own.
+  root.setAttribute("tabindex", "-1");
   root.style.display = "none";
   const bar = el("div", "pxd-atlas__bar", root);
   // The title at the root; the breadcrumb `All diagrams › Projects › Alpha` in a level (section 5).
@@ -278,6 +281,8 @@ export function createAtlasView({
   // board): { uid, level }, applied once on the next layout at that level that has the tile. Dropped on any other
   // focus change, a level change and hide().
   let pendingFocus = null;
+  let arriveUid = null; // R7 A2: a board coming back (Undo of a delete) takes the focus when its tile shows
+  let arriveUntil = 0;
   let hoverId = null;
   let hoverPart = null;
   let hoverChipUid = null;
@@ -327,6 +332,7 @@ export function createAtlasView({
   // R7 A1-b: the tile unfolded by `+ N more` (src/view/atlas-unfold.js) and the camera it was opened at.
   let unfold = null;
   let unfoldCam = null;
+  let unfoldNodeId = null; // R7 A2: the unfolded tile; its focus ring is drawn on the box, not on the canvas
   let unfoldQuiet = false;
   let ren = null;
   // R6 N1-d: hand-placed positions per level, read once per level from `arrangement` and kept here.
@@ -576,6 +582,14 @@ export function createAtlasView({
       const tile = layout.tileOf.get(keepFocusUid) || (e?.parent ? layout.tileOf.get(e.parent) : null);
       if (tile) { focusId = tile.id; keepFocusUid = null; }
     }
+    if (arriveUid) {
+      if (now() > arriveUntil) arriveUid = null;
+      else if (entryOf(arriveUid)) {
+        const t = layout.tileOf.get(arriveUid) || layout.chipOf?.get(arriveUid)?.node || layout.nestOf?.get(arriveUid) || null;
+        if (t) focusId = t.id;
+        arriveUid = null;
+      }
+    }
     if (focusAfterDrop && fading && !fading.uids.has(focusAfterDrop) && layout.tileOf.has(focusAfterDrop)) {
       focusId = layout.tileOf.get(focusAfterDrop).id;
     }
@@ -735,9 +749,11 @@ export function createAtlasView({
     const g0 = gesture?.kind === "drag" ? gesture : null;
     const lifting = Boolean(g0?.arrange && !g0.target);
     const d = g0 && !lifting ? g0 : null;
+    const ringOnBox = Boolean(focusId && unfoldOpen() && focusId === unfoldNodeId);
+    if (unfoldOpen()) unfold.setFocus?.(ringOnBox);
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: true,
-      focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
+      focusId: ringOnBox ? null : focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
       fade: fading ? fadeOf : null,
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
@@ -1287,7 +1303,7 @@ export function createAtlasView({
         if (ok && !destroyed) { layoutGen += 1; invalidate(); }
       }).catch(() => {});
     }
-    try { if (open) canvas.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
     return true;
   }
   function refuseRename() {
@@ -1313,6 +1329,7 @@ export function createAtlasView({
     if (!u) return false;
     unfold = null;
     unfoldCam = null;
+    unfoldNodeId = null;
     try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
     const was = u.isOpen();
     u.fold({ animate: animate && motionOn() });
@@ -1386,17 +1403,19 @@ export function createAtlasView({
         if (unfold === me) {
           unfold = null;
           unfoldCam = null;
+          unfoldNodeId = null;
           try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
         }
         if (!destroyed && open && !unfoldQuiet) {
           if (layout?.byId?.has(n.id)) focusId = n.id;
-          try { if (!root.contains(doc.activeElement) || doc.activeElement === doc.body) canvas.focus?.({ preventScroll: true }); } catch { /* focus */ }
+          try { if (!root.contains(doc.activeElement) || doc.activeElement === doc.body) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
           invalidate();
         }
       },
     });
     unfold = me;
     unfoldCam = { ...cam };
+    unfoldNodeId = n.id;
     doc.addEventListener("pointerdown", unfoldOutside, true);
   }
   function openPopover() {
@@ -2871,6 +2890,25 @@ export function createAtlasView({
       const to = fitCamera(thumb, size, { margin: 0, top: 0, maxZoom: MAX_ZOOM });
       return setCam(to, { animate: true, stallGuard: true });
     },
+    // R7 A2: the keyboard comes back to the map (after the delete dialog closes or Undo), unless it went somewhere
+    // outside the Atlas meanwhile (a Roam block being typed in keeps it).
+    claimFocus() {
+      if (!open || destroyed) return false;
+      const a = doc.activeElement;
+      if (a && a !== doc.body && a.isConnected !== false && !root.contains(a)) return false;
+      try { root.focus?.({ preventScroll: true }); } catch { root.focus?.(); }
+      invalidate();
+      return true;
+    },
+    // R7 A2: after Undo of a delete, the restored board's tile (or the tile it shows in) takes the focus once the index
+    // has it again (10 s at most).
+    focusOnArrival(uid) {
+      if (typeof uid !== "string" || !uid) return;
+      const t = entryOf(uid) && layout ? layout.tileOf.get(uid) || layout.chipOf?.get(uid)?.node || layout.nestOf?.get(uid) || null : null;
+      if (t) { focusId = t.id; arriveUid = null; } else { arriveUid = uid; arriveUntil = now() + 10000; }
+      invalidate();
+      api.claimFocus();
+    },
     focusTile(uid) {
       const found = targetForUid(uid);
       if (!found) return;
@@ -2881,21 +2919,16 @@ export function createAtlasView({
       else invalidate();
     },
     // R7 A1-a: the tiles of deleted boards fade out (TILE_FADE_MS, none under reduced motion); resolves when they are gone,
-    // and the caller then drops them from the index (the level relays out with the usual slide). Focus moves to the
-    // neighbour tile: right, then left, below, above.
+    // and the caller then drops them from the index (the level relays out with the usual slide). R7 A2: focus moves to
+    // the tile that takes its place (focusAfterDelete: next, previous, the tile that held it, else the map itself).
     dropTiles(uids) {
-      const set = new Set((uids || []).filter(Boolean));
+      const list = (uids || []).filter(Boolean);
+      const set = new Set(list);
       if (!set.size) return Promise.resolve();
       closeMenu();
-      let next = null;
-      const n = layout ? [...set].map((u) => layout.tileOf.get(u)).find(Boolean) : null;
-      if (n) {
-        for (const dir of ["right", "left", "down", "up"]) {
-          const cand = neighbourTile(layout, n.id, dir);
-          if (cand && cand.type === "tile" && !set.has(cand.uid)) { next = cand; break; }
-        }
-      }
-      focusAfterDrop = next?.uid ?? null;
+      focusAfterDrop = focusAfterDelete(layout, list, (u) => entryOf(u)?.parent ?? null);
+      const to = focusAfterDrop ? layout?.tileOf?.get(focusAfterDrop) : null;
+      focusId = to ? to.id : null;
       const ms = open && motionOn() ? TILE_FADE_MS : 0;
       fading = { uids: set, start: now(), ms };
       invalidate();

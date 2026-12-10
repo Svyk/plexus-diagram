@@ -3232,8 +3232,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       el("span", "pxd-panel__board-title", text, b.title || "Untitled board");
       const page = b.page || b.pageTitle;
       if (page) el("span", "pxd-panel__board-page", text, page);
-      const n = b.count ?? b.itemCount ?? b.items;
-      if (Number.isFinite(n)) el("span", "pxd-panel__board-count", r, `${n} ${n === 1 ? "item" : "items"}`);
+      // R7 A2: cards and boards by the Delete dialog's rule when the list has them; else the old item count.
+      if (Number.isFinite(b.cards)) {
+        const parts = [`${b.cards} ${b.cards === 1 ? "card" : "cards"}`];
+        if (Number(b.boards) > 0) parts.push(`${b.boards} ${b.boards === 1 ? "board" : "boards"}`);
+        el("span", "pxd-panel__board-count", r, parts.join(" · "));
+      } else {
+        const n = b.count ?? b.itemCount ?? b.items;
+        if (Number.isFinite(n)) el("span", "pxd-panel__board-count", r, `${n} ${n === 1 ? "item" : "items"}`);
+      }
       const add = el("button", "pxd-btn pxd-panel__board-add", r, "Add shortcut");
       add.type = "button";
       add.title = "Add a card for this board to the current board";

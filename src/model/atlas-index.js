@@ -3,6 +3,7 @@
 import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { readNative } from "../host/migrate.js";
 import { boardPreview } from "./board.js";
+import { countCards, itemKind } from "./board-counts.js";
 import { createNameTree, splitTitle } from "./atlas-names.js";
 import { crumbBoardName } from "./crumbs.js";
 import { readFollow } from "./follow.js";
@@ -221,6 +222,26 @@ export function membersPlan(top) {
     if (isSectionKid(kid)) sections.push(uid);
   }
   return { sections, connections, items };
+}
+
+// R7 A2: the tile's card count, by the Delete dialog's rule (board-counts.js): nested boards and sections are not cards,
+// a section's cards count. `trees` holds each top-level section's children as the count read returned them (two levels
+// with strings, a third with uids only); below the top, a child without children has none.
+export function cardsFromTop(top, trees = null) {
+  const got = trees instanceof Map ? trees : new Map(Object.entries(trees || {}));
+  const topKids = new Set(kidsOf(top));
+  return countCards([...topKids], (c) => {
+    if (topKids.has(c)) {
+      const kids = got.get(str(c?.[":block/uid"]));
+      return Array.isArray(kids) ? kids : null;
+    }
+    return listOf(c?.[":block/children"]).filter(isObject);
+  });
+}
+
+// The top-level children whose cards the count read has to fetch: sections, and headings whose children Top did not read.
+export function sectionsToCount(top) {
+  return kidsOf(top).filter((k) => itemKind(k, null) === "section").map((k) => str(k[":block/uid"])).filter(Boolean);
 }
 
 // Number of top-level items: every direct child that is not a container (Connections, snapshots, regions, trails, picture).
@@ -491,20 +512,25 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   // ---- Read 2 ----
   const stateOf = (uid) => {
     let s = reads.get(uid);
-    if (!s) { s = { top: null, plan: null, next: 0, members: new Map(), budget: 0, native: false, needNative: false, connDone: false, done: false }; reads.set(uid, s); }
+    if (!s) { s = { top: null, plan: null, next: 0, members: new Map(), budget: 0, native: false, needNative: false, connDone: false, done: false, counts: null, countNext: 0, trees: new Map() }; reads.set(uid, s); }
     return s;
   };
   const needsRead = (uid) => {
     const e = byUid.get(uid);
     if (!e) return false;
     const s = reads.get(uid);
-    return !(s && s.done) || e.miniState !== "full";
+    return !(s && s.done) || e.miniState !== "full" || countPending(s);
   };
+  // R7 A2: the sections still to count (their own read, not the thumbnail's Members, which stops at 60 and at 120 rects).
+  const countPending = (s) => Boolean(s?.counts && s.countNext < s.counts.length);
+  // The card count once every section is counted; nothing (the tile keeps its last count) while some are not.
+  const cardsPatch = (s) => (s.top && s.counts && !countPending(s) ? { cards: cardsFromTop(s.top, s.trees) } : {});
   // The next single read for one board, or null when it is complete. Each read is one host call.
   const jobFor = (uid, phase) => {
     const e = byUid.get(uid);
     if (!e) return null;
     const s = stateOf(uid);
+    if (phase === "count") return s.top && !s.needNative && countPending(s) ? () => readCounts(uid) : null;
     if (s.done) return null;
     if (!s.top) {
       if (phase !== "top") return null;
@@ -543,6 +569,9 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       return;
     }
     s.top = top;
+    s.counts = sectionsToCount(top);
+    s.countNext = 0;
+    s.trees = new Map();
     const plan = membersPlan(top);
     s.plan = plan;
     s.budget = plan.items;
@@ -560,7 +589,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     }
     const full = topIsFull(plan);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, cards: plan.items, refs: boardRefsFromTop(top, s.members) });
+    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, ...cardsPatch(s), refs: boardRefsFromTop(top, s.members) });
   };
   const readNativeOf = (uid) => {
     const s = stateOf(uid);
@@ -571,18 +600,18 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     if (native && native.nodes.length) {
       s.native = true;
       s.done = true;
-      finishMini(uid, miniFromNative(native), "full", { kind: "native", cards: s.plan.items, refs });
+      finishMini(uid, miniFromNative(native), "full", { kind: "native", ...cardsPatch(s), refs });
       return;
     }
     const plan = s.plan;
     const full = topIsFull(plan);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", cards: plan.items, refs });
+    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", ...cardsPatch(s), refs });
   };
   const rebuild = (uid) => {
     const s = stateOf(uid);
     const complete = jobFor(uid, "members") === null;
-    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top", { refs: boardRefsFromTop(s.top, s.members) });
+    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top", { ...cardsPatch(s), refs: boardRefsFromTop(s.top, s.members) });
   };
   const readMembers = (uid) => {
     const s = stateOf(uid);
@@ -602,6 +631,22 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       s.budget += kids.length;
     }
     rebuild(uid);
+  };
+  // R7 A2: one count read, up to six sections at a time; the last one sets the tile's card count.
+  const readCounts = (uid) => {
+    const s = stateOf(uid);
+    const batch = s.counts.slice(s.countNext, s.countNext + MEMBERS_PER_READ);
+    s.countNext += batch.length;
+    let rows = [];
+    try { rows = listOf(host.pullBoardSections?.(batch)); } catch { rows = []; }
+    for (const row of rows) {
+      const id = str(row?.[":block/uid"]);
+      if (id) s.trees.set(id, listOf(row[":block/children"]).filter(isObject));
+    }
+    for (const id of batch) if (!s.trees.has(id)) s.trees.set(id, []);
+    if (countPending(s) || !byUid.has(uid)) return;
+    replaceEntry(uid, cardsPatch(s));
+    pendingMinis.add(uid);
   };
   const readConnections = (uid) => {
     const s = stateOf(uid);
@@ -704,6 +749,10 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       const batch = batches[0];
       for (const uid of batch) {
         const job = jobFor(uid, "top");
+        if (job) return job;
+      }
+      for (const uid of batch) {
+        const job = jobFor(uid, "count");
         if (job) return job;
       }
       for (const uid of batch) {

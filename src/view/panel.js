@@ -174,8 +174,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // Trails controls share this listener so listenersPerBoard does not rise.
       if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
-      else if (type === "pointerdown") trailPointerDown(event);
-      else if (type === "keydown") { if (pickerKey(event) || filtersKey(event)) return; trailKey(event); contentsKey(event); }
+      else if (type === "pointerdown") { if (pickHold && !(event.target === footAdd || footAdd.contains?.(event.target))) releasePickHold(); trailPointerDown(event); }
+      else if (type === "keydown") { releasePickHold(); if (pickerKey(event) || filtersKey(event)) return; trailKey(event); contentsKey(event); }
     });
   }
   let resizing = null;
@@ -929,9 +929,39 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const picked = [];
   let pickAnchor = null;
   const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")];
+  // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
+  // row left the results is dropped, the foot says how many, and Enter or the foot's button does nothing until the
+  // next key or click (pickHold), so Add all never runs where picks were a moment ago.
+  let pickHold = 0;
+  let picksMoved = false;
   const livePicks = () => {
-    for (let i = picked.length - 1; i >= 0; i -= 1) if (!results.contains?.(picked[i])) picked.splice(i, 1);
+    let byKey = null;
+    for (let i = picked.length - 1; i >= 0; i -= 1) {
+      const n = picked[i];
+      if (results.contains?.(n)) continue;
+      const key = rowKeys.get(n);
+      if (key && !byKey) {
+        byKey = new Map();
+        for (const c of cellsNow()) { const k = rowKeys.get(c); if (k && !byKey.has(k)) byKey.set(k, c); }
+      }
+      const next = key ? byKey.get(key) : null;
+      if (next && !picked.includes(next)) {
+        picked[i] = next;
+        if (pickAnchor === n) pickAnchor = next;
+        picksMoved = true;
+      } else {
+        picked.splice(i, 1);
+        if (pickAnchor === n) pickAnchor = null;
+        pickHold += 1;
+      }
+    }
     return picked;
+  };
+  const releasePickHold = () => {
+    if (!pickHold) return false;
+    pickHold = 0;
+    paintFoot();
+    return true;
   };
   // The foot: a quiet count ("24 results", "24+ results" while Show more has more) and Add all (Add 3 with picks).
   const foot = el("div", "pxd-panel__libfoot", searchPane);
@@ -954,18 +984,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const n = cellsNow().length;
     foot.style.display = n ? "" : "none";
     const picks = livePicks().length;
+    if (picksMoved) {
+      picksMoved = false;
+      for (const c of cellsNow()) c.classList.toggle("pxd-panel__row--picked", picked.includes(c));
+    }
+    const gone = pickHold ? ` · ${pickHold} ${pickHold === 1 ? "pick" : "picks"} gone` : "";
     if (picks) {
-      footCount.textContent = `${picks} picked`;
+      footCount.textContent = `${picks} picked${gone}`;
       footAdd.textContent = `Add ${picks}`;
       footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
     } else {
-      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}`;
+      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${gone}`;
       footAdd.textContent = "Add all";
       footAdd.setAttribute("aria-label", "Add all to the board");
     }
   };
   const paintPicks = () => {
     livePicks();
+    picksMoved = false;
     for (const c of cellsNow()) c.classList.toggle("pxd-panel__row--picked", picked.includes(c));
     paintFoot();
   };
@@ -985,6 +1021,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     paintPicks();
   };
   const clearPicks = () => {
+    if (pickHold) releasePickHold();
     if (!picked.length) return;
     picked.length = 0;
     pickAnchor = null;
@@ -1007,6 +1044,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const footClick = (event) => {
     const t = event.target;
     if (!(t === footAdd || footAdd.contains?.(t))) return false;
+    livePicks();
+    if (releasePickHold()) return true;
     addCells(livePicks().length ? [...picked] : cellsNow());
     return true;
   };
@@ -1233,6 +1272,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     } else {
       activeRow = null;
     }
+    if (picked.length || pickHold) paintFoot();
   };
   const swapRefreshStart = (oldNodes, makeFirst) => {
     const first = makeFirst();
@@ -1247,6 +1287,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     dropCellQueue();
     picked.length = 0;
     pickAnchor = null;
+    pickHold = 0;
     shownLiteralKeys = null;
     shownImgSemKeys = [];
     shownImgSemMore = false;
@@ -2845,6 +2886,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(input, "keydown", (event) => {
     event.stopPropagation();
     if (event.isComposing === true || event.keyCode === 229) return;
+    if (picked.length) livePicks();
+    if (releasePickHold() && event.key === "Enter") { event.preventDefault(); return; }
     if (event.key === "Escape") {
       event.preventDefault();
       if (activeLine) { setActiveLine(null); return; }

@@ -169,3 +169,63 @@ test("L1-h 4: a drag whose cell left the list still ends on the next pointerup, 
     f.restore();
   }
 });
+
+const realTimers = { later: (fn, ms) => { const t = setTimeout(fn, Math.min(Number(ms) || 0, 5)); return () => clearTimeout(t); }, frame: () => () => {} };
+const pageRows = (ids) => ids.map((i) => ({ string: `[[Page ${i}]]`, text: `Page ${i}`, kind: "page", label: "page" }));
+const cellByString = (f, s) => [...f.results.querySelectorAll(".pxd-panel__row--cell")].find((c) => (c.dataset.string || c.getAttribute("data-string")) === s) || null;
+const footText = (f) => `${f.root.querySelector(".pxd-panel__libfoot-count").textContent} | ${f.root.querySelector(".pxd-panel__libfoot-add").textContent}`;
+
+test("L1-h 2: picks survive a repaint by row key; a pick whose row left is dropped, the foot says so and Enter waits", async () => {
+  const stacks = [];
+  const f = panelSetup({ rows: pageRows([0, 1, 2, 3, 4, 5]), timers: realTimers, on: { addStack: (entries) => stacks.push(entries.map((e) => e.string)) } });
+  try {
+    f.panel.open?.();
+    await search(f, "page");
+    for (const s of ["[[Page 1]]", "[[Page 3]]", "[[Page 4]]"]) f.stub.dispatch(cellByString(f, s), "click", { metaKey: true });
+    assert.equal(footText(f), "3 picked | Add 3");
+    // A store change re-runs the search: Page 3 is gone and the rest come back as new cells in a new order.
+    f.state.rows = pageRows([5, 4, 2, 1, 0]);
+    f.panel.refreshSearch();
+    await tick(40);
+    assert.notEqual(cellByString(f, "[[Page 1]]"), null);
+    assert.equal(cellByString(f, "[[Page 3]]"), null, "the repaint ran");
+    const pickedNow = [...f.results.querySelectorAll(".pxd-panel__row--picked")].map((c) => c.dataset.string || c.getAttribute("data-string")).sort();
+    assert.deepEqual(pickedNow, ["[[Page 1]]", "[[Page 4]]"], "picks kept by key on the new cells");
+    assert.equal(footText(f), "2 picked · 1 pick gone | Add 2");
+    // The first Enter after the drop adds nothing; it only clears the note.
+    f.stub.dispatch(f.input, "keydown", { key: "Enter" });
+    assert.equal(stacks.length, 0, "no add right after picks were dropped");
+    assert.equal(footText(f), "2 picked | Add 2");
+    f.stub.dispatch(f.root.querySelector(".pxd-panel__libfoot-add"), "click", {});
+    assert.equal(stacks.length, 1);
+    assert.deepEqual([...stacks[0]].sort(), ["[[Page 1]]", "[[Page 4]]"], "the foot adds the kept picks, not every result");
+  } finally {
+    f.panel.dispose();
+    f.restore();
+  }
+});
+
+test("L1-h 2: when a repaint drops every pick, the foot's first click only clears the note; Add all needs a second", async () => {
+  const stacks = [];
+  const f = panelSetup({ rows: pageRows([0, 1, 2, 3]), timers: realTimers, on: { addStack: (entries) => stacks.push(entries.map((e) => e.string)) } });
+  try {
+    f.panel.open?.();
+    await search(f, "page");
+    for (const s of ["[[Page 1]]", "[[Page 2]]"]) f.stub.dispatch(cellByString(f, s), "click", { metaKey: true });
+    f.state.rows = pageRows([0, 3, 7]);
+    f.panel.refreshSearch();
+    await tick(40);
+    assert.equal(footText(f), "3 results · 2 picks gone | Add all");
+    const add = f.root.querySelector(".pxd-panel__libfoot-add");
+    f.stub.dispatch(add, "pointerdown", {});
+    f.stub.dispatch(add, "click", {});
+    assert.equal(stacks.length, 0, "the click aimed at Add 2 does not add all");
+    assert.equal(footText(f), "3 results | Add all");
+    f.stub.dispatch(add, "pointerdown", {});
+    f.stub.dispatch(add, "click", {});
+    assert.deepEqual(stacks, [["[[Page 0]]", "[[Page 3]]", "[[Page 7]]"]]);
+  } finally {
+    f.panel.dispose();
+    f.restore();
+  }
+});

@@ -250,6 +250,7 @@ function fakeHost({ rows = ROWS, tops = {}, members = {}, natives = {}, extra = 
     async scanDiagramUids() { calls.push(["scan"]); return scan; },
     pullBoardTop(uid) { calls.push(["top", uid]); return tops[uid] ?? { ":block/uid": uid, ":block/string": "{{[[diagram]]}}", ":block/children": [] }; },
     pullBoardMembers(uids, opts) { calls.push(["members", uids, opts?.limit ?? 60]); return uids.map((u) => ({ ":block/uid": u, ":block/children": members[u] ?? [] })); },
+    pullBoardSections(uids) { calls.push(["sections", uids]); return uids.map((u) => ({ ":block/uid": u, ":block/children": members[u] ?? [] })); },
     pullNative(uid) { calls.push(["native", uid]); return natives[uid] ?? null; },
   };
 }
@@ -514,7 +515,7 @@ test("draft 4: a row whose chain does not end on a page is left out; a cyclic ch
   assert.deepEqual(list.map((e) => e.uid), ["okBrd0001"]);
 });
 
-test("draft 4: cards is set by Top and Members never overwrites it, while mini.count grows", async () => {
+test("R7 A2: cards waits for the section count, then counts the section's cards and not the section, while mini.count grows", async () => {
   const top = { ":block/uid": "outerBrd1", ":block/string": "{{[[diagram]]}}", ":block/children": [
     kid("c1", "card", 1, { x: 0, y: 0, w: 200, h: 100 }),
     kid("s1", "Frame", 0, { type: "section", x: 400, y: 0, w: 500, h: 400 }),
@@ -531,12 +532,12 @@ test("draft 4: cards is set by Top and Members never overwrites it, while mini.c
   timers.runOne();
   const afterTop = index.get("outerBrd1");
   assert.equal(afterTop.miniState, "top");
-  assert.equal(afterTop.cards, 2);
+  assert.equal(afterTop.cards, null, "not known until the section is counted");
   timers.runAll();
   const after = index.get("outerBrd1");
   assert.equal(after.miniState, "full");
   assert.equal(after.mini.count, 4, "the two members joined the mini");
-  assert.equal(after.cards, 2, "cards stays Top's count");
+  assert.equal(after.cards, 3, "one loose card and the section's two; the section is not a card");
   index.dispose();
 });
 
@@ -559,7 +560,8 @@ test("draft 4: when Top alone fills 120 rects, Members and Connections are skipp
   assert.equal(host.calls.filter((c) => c[0] === "members").length, 0, "no Members read, sections or Connections");
   const e = index.get("outerBrd1");
   assert.equal(e.miniState, "full");
-  assert.equal(e.cards, 120);
+  assert.equal(e.cards, 118, "R7 A2: the two empty sections and Connections are not cards");
+  assert.equal(host.calls.filter((c) => c[0] === "sections").length, 1, "one count read for both sections");
   assert.equal(e.mini.rects.length, 120);
   index.dispose();
 });
@@ -968,7 +970,7 @@ test("A6: a board edited outside a session reads its thumbnail again; an empty o
   const roam = () => index.get("roamBrd1");
   assert.equal(outer().miniState, "full");
   assert.equal(outer().boards, 1);
-  assert.equal(outer().cards, 2);
+  assert.equal(outer().cards, 1, "R7 A2: the nested board is not a card");
   assert.equal(roam().kind, "empty");
   assert.equal(roam().miniState, "full");
 
@@ -992,7 +994,8 @@ test("A6: a board edited outside a session reads its thumbnail again; an empty o
   void reads;
   await all();
   assert.equal(outer().miniState, "full");
-  assert.equal(outer().cards, 1, "the deleted board is gone from the thumbnail");
+  assert.equal(outer().cards, 1, "still the one card after the nested board is deleted");
+  assert.equal(outer().mini.rects.length, 1, "the deleted board is gone from the thumbnail");
   assert.equal(roam().kind, "native");
   index.dispose();
 });

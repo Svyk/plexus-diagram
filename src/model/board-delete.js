@@ -2,9 +2,8 @@
 // injected host: the subtree read (one pull, when the dialog is asked for), the counts the dialog shows, the snapshot
 // that Undo rebuilds with the same uids, and the paced rebuild. Nothing here runs on a hot path, and nothing writes
 // except `rebuildSnapshot`.
-import { isDrawingString } from "./drawing-card.js";
+import { itemKind } from "./board-counts.js";
 import { readFollow } from "./follow.js";
-import { isContainerString } from "./regions.js";
 import { classifyString, firstLine, parseBoardTitle, plainKeys, readPlexus, UNTITLED_BOARD } from "./schema.js";
 
 // One pull of the whole subtree: what the dialog counts and what Undo puts back. `:diagram.node/data` is read only to
@@ -27,7 +26,6 @@ export const REBUILD_BATCH_MS = 1000;
 // The "Show" list of references from outside.
 export const SHOW_MAX = 10;
 
-const SKIP_TYPES = new Set(["snapshots", "regions", "trails", "picture"]);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" ? v : "");
 const listOf = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
@@ -72,24 +70,22 @@ export function summarizeBoard(tree) {
   const items = (children, rec) => {
     for (const child of children) {
       const s = str(child[":block/string"]);
-      const plexus = readPlexus(child[":block/props"]);
-      const type = plexus?.type;
-      if (type === "edges") { rec.arrows += kidsOf(child).length; continue; }
-      if (SKIP_TYPES.has(type) || isContainerString(s) || isDrawingString(s)) continue;
-      const cls = classifyString(s);
-      if (cls.kind === "regions" || cls.kind === "region") continue;
-      if (cls.kind === "board") {
+      const kids = kidsOf(child);
+      const kind = itemKind(child, kids);
+      if (kind === "arrows") { rec.arrows += kids.length; continue; }
+      if (kind === "skip") continue;
+      if (kind === "board") {
         const nested = fresh(str(child[":block/uid"]), boardTitle(s), rec.depth + 1, rec.uid);
         boards.push(nested);
-        items(kidsOf(child), nested);
+        items(kids, nested);
         continue;
       }
-      const kids = kidsOf(child);
-      if (type === "section" || (!plexus && (Number(child[":block/heading"]) || 0) > 0 && kids.length)) {
+      if (kind === "section") {
         rec.sections += 1;
         items(kids, rec);
         continue;
       }
+      const cls = classifyString(s);
       rec.cards += 1;
       if (cls.kind === "page" || (cls.kind === "block" && cls.refUid && !uids.has(cls.refUid))) rec.pointerCards += 1;
     }

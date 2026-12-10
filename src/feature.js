@@ -1,3 +1,4 @@
+import { countCards, itemKind } from "./model/board-counts.js";
 import pkg from "../package.json" with { type: "json" };
 import { createHost } from "./host/roam.js";
 import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./body-state.js";
@@ -199,8 +200,10 @@ export function warmBoardPreviewFrom(uid, { atlasIndex = null, cardCache = null 
     const block = cardCache?.blockOf?.(uid) || null;
     if (block?.[":block/uid"]) {
       const title = warmTitle(block[":block/string"]);
-      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"].length : null;
-      return { title, cards: kids, boards: 0, mini: null };
+      // R7 A2: the Delete dialog's rule (model/board-counts.js).
+      const kids = Array.isArray(block[":block/children"]) ? block[":block/children"] : null;
+      const boards = kids ? kids.filter((k) => itemKind(k) === "board").length : 0;
+      return { title, cards: kids ? countCards(kids) : null, boards, mini: null };
     }
   } catch { /* cache miss */ }
   return null;
@@ -2541,7 +2544,9 @@ export async function installPlexusDiagram({
     let mini = null;
     let cards = null;
     if (board?.items instanceof Map) {
-      cards = board.items.size;
+      // R7 A2: the Delete dialog's rule (model/board-counts.js): sections and nested boards are not cards.
+      cards = 0;
+      for (const it of board.items.values()) if (it && it.type !== "section" && it.kind !== "board") cards += 1;
       const rects = [];
       for (const id of board.order || []) {
         const it = board.items.get(id);
@@ -2549,7 +2554,7 @@ export async function installPlexusDiagram({
         rects.push({ type: it.type === "section" ? "section" : "card", title: it.title || it.string || "", color: it.color || null });
         if (rects.length >= 24) break;
       }
-      if (rects.length) mini = { count: cards, aspect: 1.6, rects, edges: [], empty: false };
+      if (rects.length) mini = { count: board.items.size, aspect: 1.6, rects, edges: [], empty: false };
     }
     const rawTitle = board?.title ?? crumbs[idx]?.title ?? "";
     return {

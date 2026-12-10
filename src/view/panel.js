@@ -404,6 +404,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   try {
     const saved = on.loadTypes?.();
     if (Array.isArray(saved)) checked = new Set(saved.filter((t) => ALL_TYPES.includes(t)));
+    // R7 L1-b: a stored empty list (the old menu's Hide all) would open a blank library with no chip lit; open on All.
+    if (checked.size === 0) checked = new Set(ALL_TYPES);
   } catch { /* default: every type */ }
   const typeBulk = el("div", "pxd-panel__type-bulk", typePop);
   const showAll = el("button", "pxd-btn pxd-panel__type-all", typeBulk, "Show all");

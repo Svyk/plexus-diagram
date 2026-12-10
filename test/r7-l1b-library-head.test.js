@@ -182,3 +182,16 @@ test("L1-b: the sort menu has a heading, marks the active row, and a second pick
   assert.equal(item("oldest").dataset.arrow, "↑");
   assert.equal(item("created").dataset.arrow, "");
 });
+
+test("L1-b: a stored empty type list (the old Hide all) opens as All, so the library is never blank", async (t) => {
+  const browsed = [];
+  const f = setup({ loadTypes: () => [] }, { browse(sort) { browsed.push(sort); return { rows: ROWS.map((r) => ({ string: `[[${r.title}]]`, text: r.title, kind: "page", label: "page" })), queries: [] }; } });
+  t.after(f.restore);
+  f.panel.open("search");
+  await tick();
+  await tick();
+  assert.deepEqual(lit(f), ["all"]);
+  const empties = f.root.querySelectorAll(".pxd-panel__empty").map((n) => n.textContent);
+  assert.equal(empties.includes("No card types selected"), false, empties.join(" | "));
+  assert.equal(browsed.length, 1);
+});

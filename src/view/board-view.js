@@ -1121,6 +1121,8 @@ function buildBoardView(onFail, {
   routeUid = session.uid,
   autofocus = false,
   onSetDefaults = null,
+  // R7 C1: opens the Plexus Diagram command sheet (the board menu's Commands… row).
+  onOpenCommands = null,
   perfLog = null,
   lifecycle = null,
   onSelectTab = null,
@@ -7220,7 +7222,7 @@ function buildBoardView(onFail, {
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -7970,6 +7972,7 @@ function buildBoardView(onFail, {
         break;
       }
       case "copy-outline": void view.copyOutline(); break;
+      case "plexus-commands": onOpenCommands?.(); break;
       case "open-outline": openBoardOutline(); break;
       case "edit": if (item) { if (item.kind === "board") itemsR.renameBoard(item.uid); else void enterEdit(item.uid); } break;
       case "open":

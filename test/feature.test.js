@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { createLifecycle } from "../src/lifecycle.js";
 import { installPlexusDiagram, PACKAGE_VERSION } from "../src/feature.js";
+import { isTextEntryTarget } from "../src/view/cards.js";
 import { mergePropsForWrite } from "../src/model/schema.js";
 import { PREPAINT_STYLE_ID } from "../src/discovery.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -328,7 +329,7 @@ async function withEnv(options, fn) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 async function runPaletteAction(t, name) {
-  await t.commands.palette.get("Plexus: Commands…").callback({});
+  await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
   const row = t.doc.querySelectorAll(".pxd-commands__row").find((node) => node.textContent === name);
   assert.ok(row, name);
   row.onclick();
@@ -518,24 +519,24 @@ test("commands register in palette and slash, the context menu gets Enhance, and
   const t = setup();
   try {
     await t.install();
-    const labels = ["Plexus: Enhance this diagram", "Plexus: New whiteboard here", "Plexus: Restore native diagram", "Plexus: Fullscreen this diagram", "Plexus: Export board as SVG", "Plexus: Export board as JSON Canvas", "Plexus: Refresh static picture", "Plexus: Copy board as text", "Plexus: Parse PDF"];
-    assert.deepEqual([...t.commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
+    const labels = ["Plexus Diagram: Enhance this diagram", "Plexus Diagram: New whiteboard here", "Plexus Diagram: Restore native diagram", "Plexus Diagram: Fullscreen this diagram", "Plexus Diagram: Export board as SVG", "Plexus Diagram: Export board as JSON Canvas", "Plexus Diagram: Refresh static picture", "Plexus Diagram: Copy board as text", "Plexus Diagram: Parse PDF"];
+    assert.deepEqual([...t.commands.palette.keys()], ["Plexus Diagram: Commands…", "Plexus Diagram: New whiteboard here", "Plexus Diagram: All diagrams"]);
     assert.deepEqual([...t.commands.slash.keys()], labels);
-    assert.deepEqual([...t.commands.context.keys()], ["Plexus: Enhance", "Show on board", "Add to board…", "Plexus: Mark image region", "Plexus: Parse PDF"]);
-    const context = t.commands.context.get("Plexus: Enhance");
+    assert.deepEqual([...t.commands.context.keys()], ["Plexus Diagram: Enhance", "Plexus Diagram: Show on board", "Plexus Diagram: Add to board…", "Plexus Diagram: Mark image region", "Plexus Diagram: Parse PDF"]);
+    const context = t.commands.context.get("Plexus Diagram: Enhance");
     assert.equal(context["display-conditional"]({ "block-string": "{{[[diagram]]}}" }), true);
     assert.equal(context["display-conditional"]({ "block-string": "plain" }), false);
-    assert.equal(t.commands.context.get("Show on board")["display-conditional"]({ "block-uid": "plain" }), false);
-    const add = t.commands.context.get("Add to board…");
+    assert.equal(t.commands.context.get("Plexus Diagram: Show on board")["display-conditional"]({ "block-uid": "plain" }), false);
+    const add = t.commands.context.get("Plexus Diagram: Add to board…");
     assert.equal(add["display-conditional"]({ "block-uid": "srcBLOCK1" }), true);
     assert.equal(add["display-conditional"]({}), false);
-    assert.equal(t.commands.palette.has("Add to board…"), false);
-    assert.equal(t.commands.slash.has("Add to board…"), false);
-    const parse = t.commands.context.get("Plexus: Parse PDF");
+    assert.equal(t.commands.palette.has("Plexus Diagram: Add to board…"), false);
+    assert.equal(t.commands.slash.has("Plexus Diagram: Add to board…"), false);
+    const parse = t.commands.context.get("Plexus Diagram: Parse PDF");
     assert.equal(parse["display-conditional"]({ "block-string": "{{[[pdf]]: https://x.org/a.pdf}}" }), true);
     assert.equal(parse["display-conditional"]({ "block-string": "plain" }), false);
-    // Roam removes the typed "/Plexus: Parse" only when the slash callback returns a string.
-    assert.equal(t.commands.slash.get("Plexus: Parse PDF").callback({ "block-uid": "plain" }), "");
+    // Roam removes the typed "/Plexus Diagram: Parse" only when the slash callback returns a string.
+    assert.equal(t.commands.slash.get("Plexus Diagram: Parse PDF").callback({ "block-uid": "plain" }), "");
     await t.lifecycle.dispose();
     assert.equal(t.commands.palette.size + t.commands.slash.size + t.commands.context.size, 0);
     assert.equal(t.commands.removed.length, 17);
@@ -555,8 +556,8 @@ test("a Roam Depot extensionAPI without blockContextMenu registers the block men
       removeCommand: async ({ label }) => { menu.delete(label); removed.push(label); },
     } } };
     await t.install();
-    assert.deepEqual([...menu.keys()], ["Plexus: Enhance", "Show on board", "Add to board…", "Plexus: Mark image region", "Plexus: Parse PDF"]);
-    assert.equal(menu.get("Plexus: Parse PDF")["display-conditional"]({ "block-string": "{{[[pdf]]: https://x.org/a.pdf}}" }), true);
+    assert.deepEqual([...menu.keys()], ["Plexus Diagram: Enhance", "Plexus Diagram: Show on board", "Plexus Diagram: Add to board…", "Plexus Diagram: Mark image region", "Plexus Diagram: Parse PDF"]);
+    assert.equal(menu.get("Plexus Diagram: Parse PDF")["display-conditional"]({ "block-string": "{{[[pdf]]: https://x.org/a.pdf}}" }), true);
     await t.lifecycle.dispose();
     assert.equal(menu.size, 0);
     assert.equal(removed.length, 5);
@@ -599,7 +600,7 @@ test("RG-7: Add to board acquires the picked board with the live host and places
   };
   try {
     await installPlexusDiagram({ extensionAPI, lifecycle, host, acquireSession, mountView: () => ({ dispose() {} }) });
-    const add = commands.context.get("Add to board…");
+    const add = commands.context.get("Plexus Diagram: Add to board…");
     add.callback({ "block-uid": "srcBLOCK1" });
     await new Promise((resolve) => setImmediate(resolve));
     dom.document.querySelector('[data-uid="boardAAA1"]').click();
@@ -630,7 +631,7 @@ test("Show on board is hidden for an ordinary block and opens the card's board f
   };
   try {
     await t.install();
-    const cmd = t.commands.context.get("Show on board");
+    const cmd = t.commands.context.get("Plexus Diagram: Show on board");
     t.host.showOnBoard = () => { throw new Error("query failed"); };
     assert.equal(cmd["display-conditional"]({ "block-uid": "cardAAAA1" }), false);
     t.host.showOnBoard = (uid) => hits[uid] || null;
@@ -701,7 +702,7 @@ test("Enhance finds the diagram ancestor of a focused child block", async () => 
     await t.install();
     t.env.focused = { "block-uid": "childCCC1" };
     t.env.parents = [["otherPar1", "just text"], ["plainBBB1", "{{[[diagram]]}}"]];
-    await t.commands.slash.get("Plexus: Enhance this diagram").callback({});
+    await t.commands.slash.get("Plexus Diagram: Enhance this diagram").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.sessions.enhance, 1);
     assert.equal(t.views[0].args.session.uid, "plainBBB1");
@@ -712,7 +713,7 @@ test("New whiteboard creates one block with props in the create call, then opens
   await withEnv({}, async (t) => {
     await t.install();
     t.env.focused = { "block-uid": "parentPP1" };
-    await t.commands.palette.get("Plexus: New whiteboard here").callback({});
+    await t.commands.palette.get("Plexus Diagram: New whiteboard here").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.writes.createBlock.length, 1);
     assert.deepEqual(t.writes.createBlock[0], {
@@ -733,7 +734,7 @@ test("New whiteboard with collapse-outline off creates the block without open", 
   await withEnv({ settings: { "collapse-outline": false } }, async (t) => {
     await t.install();
     t.env.focused = { "block-uid": "parentPP1" };
-    await t.commands.palette.get("Plexus: New whiteboard here").callback({});
+    await t.commands.palette.get("Plexus Diagram: New whiteboard here").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.writes.createBlock[0].open, undefined);
   });
@@ -742,7 +743,7 @@ test("New whiteboard with collapse-outline off creates the block without open", 
 test("New whiteboard without a focused block writes nothing", async () => {
   await withEnv({}, async (t) => {
     await t.install();
-    await t.commands.palette.get("Plexus: New whiteboard here").callback({});
+    await t.commands.palette.get("Plexus Diagram: New whiteboard here").callback({});
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(t.writes.createBlock.length, 0);
   });
@@ -968,14 +969,14 @@ test("Export as SVG and Copy as text commands call the current view and skip whe
     t.views[0].copyOutline = () => { calls.push(["text"]); };
     t.strings.set("boardAAA1", "{{[[diagram]]}}");
     t.env.focused = { "block-uid": "boardAAA1" };
-    await t.commands.slash.get("Plexus: Export board as SVG").callback({});
-    await t.commands.slash.get("Plexus: Copy board as text").callback({});
+    await t.commands.slash.get("Plexus Diagram: Export board as SVG").callback({});
+    await t.commands.slash.get("Plexus Diagram: Copy board as text").callback({});
     await runPaletteAction(t, "Export board as SVG");
     await runPaletteAction(t, "Copy board as text");
     assert.deepEqual(calls, [["svg", { download: true }], ["text"], ["svg", { download: true }], ["text"]]);
     const { createSettingsPanel } = await import("../src/settings.js");
     createSettingsPanel().settings.find((row) => row.id === "enabled").action.onChange(false);
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
     assert.equal(calls.length, 4);
   });
@@ -998,28 +999,28 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
     await t.install();
     t.strings.set("plainBBB1", "{{[[diagram]]:Plain}}");
     t.env.focused = { "block-uid": "plainBBB1" };
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__row").map((node) => node.textContent), [
       "Enhance this diagram",
-      "New whiteboard here",
       "Restore native diagram",
+      "New whiteboard here",
+      "New drawing here",
+      "Add page…",
+      "Resurface here",
       "Fullscreen this diagram",
+      "All diagrams",
+      "Find related to the selected card",
+      "Toggle ref arrows",
       "Export board as SVG",
       "Export board as JSON Canvas",
-      "Refresh static picture",
       "Copy board as text",
-      "All diagrams",
-      "Add page…",
-      "New drawing here",
-      "Resurface here",
-      "Move PDFs to their own pages",
+      "Refresh static picture",
+      "Convert all Roam diagrams to Plexus boards",
       "Fold tables under captions",
       "Fold queries on this page",
       "Fold sections in the outline",
       "Unfold sections",
-      "Find related to the selected card",
-      "Toggle ref arrows",
-      "Convert all Roam diagrams to Plexus boards",
+      "Move PDFs to their own pages",
       "Copy speed report",
     ]);
     t.env.focused = null;
@@ -1037,7 +1038,7 @@ test("Fix R4: the command sheet is a modal floating surface and hears Escape in 
   try {
     await t.install();
     t.doc.defaultView = t.env.win;
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     const sheet = t.doc.querySelector(".pxd-commands");
     assert.equal(sheet.attrs.get("aria-modal"), "true", "boards and the Atlas behind it leave its keys");
     assert.equal(sheet.hasAttribute("data-pxd-float"), true, "a Plexus floating surface");
@@ -1058,20 +1059,114 @@ test("PF-1: Escape and the backdrop close the sheet, and unload drops it", async
   const t = setup();
   try {
     await t.install();
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     const keys = t.doc.listeners.get("keydown");
     assert.equal(keys.size, 1);
     [...keys][0]({ key: "Escape", preventDefault() {} });
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
     assert.equal(keys.size, 0);
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     assert.equal(t.doc.querySelectorAll(".pxd-commands").length, 1);
     t.doc.querySelector(".pxd-commands-back").onclick();
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
-    await t.commands.palette.get("Plexus: Commands…").callback({});
+    await t.commands.palette.get("Plexus Diagram: Commands…").callback({});
     await t.lifecycle.dispose();
     assert.equal(t.doc.querySelector(".pxd-commands"), null);
     assert.equal(t.doc.listeners.get("keydown")?.size || 0, 0);
+  } finally {
+    t.restore();
+  }
+});
+
+// ---- R7 C1: the Plexus Diagram command sheet ------------------------------------------------
+
+function openSheet(t, stored = null) {
+  t.doc.defaultView = t.env.win;
+  const store = new Map(stored ? [["plexus-diagram:recent-commands", JSON.stringify(stored)]] : []);
+  t.env.win.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); } };
+  return { store, open: () => t.commands.palette.get("Plexus Diagram: Commands…").callback({}) };
+}
+const keyOn = (t, key, target) => {
+  const seen = { stopped: false, prevented: false };
+  [...t.listeners.get("keydown")][0]({ key, target, preventDefault() { seen.prevented = true; }, stopPropagation() { seen.stopped = true; } });
+  return seen;
+};
+const rowTexts = (t) => t.doc.querySelectorAll(".pxd-commands__row").map((n) => n.textContent);
+
+test("R7 C1: the sheet is titled Plexus Diagram, has its own search field and groups its commands", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    await openSheet(t).open();
+    assert.equal(t.doc.querySelector(".pxd-commands__title").textContent, "Plexus Diagram");
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    assert.equal(field.attrs.get("placeholder"), "Search Plexus Diagram commands…");
+    assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__group").map((n) => n.textContent), ["Board", "View", "Export", "Convert and repair", "PDF", "Settings and help"]);
+    assert.equal(isTextEntryTarget(field), true, "the board and Roam leave its keys alone");
+  } finally {
+    t.restore();
+  }
+});
+
+test("R7 C1: typing filters across the groups, the first match is active and Enter runs it", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    const s = openSheet(t);
+    await s.open();
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    field.value = "json";
+    field.fire("input");
+    assert.deepEqual(rowTexts(t), ["Export board as JSON Canvas"]);
+    assert.equal(t.doc.querySelector(".pxd-commands__row").cls.has("is-active"), true);
+    field.value = "zzz";
+    field.fire("input");
+    assert.equal(t.doc.querySelector(".pxd-commands__empty").textContent, "No matching commands");
+    field.value = "toggle ref";
+    field.fire("input");
+    assert.deepEqual(rowTexts(t), ["Toggle ref arrows"]);
+    const seen = keyOn(t, "Enter", field);
+    assert.equal(seen.stopped, true, "Roam does not hear the key");
+    assert.equal(t.doc.querySelector(".pxd-commands"), null, "Enter ran it and closed the sheet");
+    assert.deepEqual(JSON.parse(s.store.get("plexus-diagram:recent-commands")), ["Toggle ref arrows"]);
+  } finally {
+    t.restore();
+  }
+});
+
+test("R7 C1: arrows move the active row and wrap; every key typed in the field is the sheet's", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    await openSheet(t).open();
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    const active = () => rowTexts(t).filter((_, i) => t.doc.querySelectorAll(".pxd-commands__row")[i].cls.has("is-active"));
+    assert.deepEqual(active(), [], "nothing is active until an arrow key");
+    keyOn(t, "ArrowDown", field);
+    assert.deepEqual(active(), ["Enhance this diagram"]);
+    keyOn(t, "ArrowDown", field);
+    assert.deepEqual(active(), ["Restore native diagram"]);
+    keyOn(t, "ArrowUp", field);
+    keyOn(t, "ArrowUp", field);
+    assert.deepEqual(active(), ["Copy speed report"], "up from the first row wraps to the last");
+    assert.equal(keyOn(t, "a", field).stopped, true);
+    assert.equal(keyOn(t, "a", t.doc.body).stopped, false, "a key outside the sheet is not stopped");
+  } finally {
+    t.restore();
+  }
+});
+
+test("R7 C1: commands run last come first, and stored names from before 3.57 still read", async () => {
+  const t = setup();
+  try {
+    await t.install();
+    await openSheet(t, ["Plexus: Copy speed report", "Export board as SVG", "Gone command"]).open();
+    assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__row--recent").map((n) => n.textContent), ["Copy speed report", "Export board as SVG"]);
+    assert.equal(t.doc.querySelectorAll(".pxd-commands__group")[0].textContent, "Recent");
+    const field = t.doc.querySelector(".pxd-commands__filter");
+    field.value = "speed";
+    field.fire("input");
+    assert.deepEqual(t.doc.querySelectorAll(".pxd-commands__group").map((n) => n.textContent), ["Settings and help"], "a search leaves the Recent group out");
   } finally {
     t.restore();
   }
@@ -2646,7 +2741,7 @@ test("AE-1 auto on: a native diagram with shapes stays native with one convert b
     assert.equal(buttons(t).length, 1, "one button per native, however often it is scanned");
     const [button] = buttons(t);
     assert.equal(button.textContent, "Open as Plexus board");
-    assert.ok(button.title.includes("Plexus: Restore native diagram"));
+    assert.ok(button.title.includes("Plexus Diagram: Restore native diagram"));
     assert.ok(button.classList.contains("pxd-convert--chip"));
     button.fire("click");
     await settle();
@@ -3009,7 +3104,7 @@ test("Fix BC should-fix 2 and 4: Show on board opens one board straight away; th
   const chooser = () => t.doc.querySelector(".pxd-boardpick");
   try {
     await t.install();
-    const cmd = t.commands.context.get("Show on board");
+    const cmd = t.commands.context.get("Plexus Diagram: Show on board");
     cmd.callback({ "block-uid": "twiceONE" });
     assert.equal(chooser(), null, "two cards on one board are one choice: no chooser");
     assert.deepEqual(t.writes.openBlock, ["board0001"], "opened straight away");
@@ -3039,8 +3134,8 @@ test("R6 D6.2: Copy speed report (commands sheet) copies the slow-moment report 
     await settle();
     assert.equal(copied.length, 1);
     assert.match(copied[0], /^Plexus speed report /);
-    assert.equal(t.commands.palette.has("Plexus: Copy speed report"), false);
-    assert.equal(t.commands.slash.has("Plexus: Copy speed report"), false);
+    assert.equal(t.commands.palette.has("Plexus Diagram: Copy speed report"), false);
+    assert.equal(t.commands.slash.has("Plexus Diagram: Copy speed report"), false);
   });
 });
 

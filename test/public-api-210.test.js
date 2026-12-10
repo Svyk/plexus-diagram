@@ -43,7 +43,7 @@ const METHODS = [
 ];
 
 const WRITE_CAPS = ["listBoards", "addCards", "addSection", "connect"];
-const NOT_BOARD = "Not a Plexus board. Open it in Roam and run Plexus: Enhance this diagram first.";
+const NOT_BOARD = "Not a Plexus board. Open it in Roam and run Plexus Diagram: Enhance this diagram first.";
 
 function eventWin() {
   const win = {

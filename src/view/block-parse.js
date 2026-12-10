@@ -1,4 +1,4 @@
-// "Plexus: Parse PDF" on a normal block. Mounted on document.body, outside .pxd-root, like the board picker.
+// "Plexus Diagram: Parse PDF" on a normal block. Mounted on document.body, outside .pxd-root, like the board picker.
 // Nothing is written until the user clicks Parse; opening the dialog only reads.
 
 import { flattenLine, toRoamMarkdown } from "../model/parse-to-roam-md.js";

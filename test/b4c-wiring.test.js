@@ -94,7 +94,7 @@ function fakeSession(board) {
   return session;
 }
 
-function mountView({ rows = [], q } = {}) {
+function mountView({ rows = [], q, viewOptions = {} } = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   const bag = { queries: [], opens: [] };
@@ -135,6 +135,7 @@ function mountView({ rows = [], q } = {}) {
     mountEl,
     settings: { get: () => undefined },
     version: "1.0.0",
+    ...viewOptions,
   });
   const flush = async () => {
     stub.flushFrames();
@@ -599,5 +600,35 @@ test("source chip is only for Articles and Media Captures blocks and follows the
     assert.equal(s.writes.length, 0);
   } finally {
     s.done();
+  }
+});
+
+test("R7 C1: the board's More menu opens the Plexus Diagram command sheet, and names the palette entry", async () => {
+  let opened = 0;
+  const f = mountView({ viewOptions: { onOpenCommands: () => { opened += 1; } } });
+  try {
+    await f.flush();
+    f.view.root.querySelector(".pxd-toolbar__more").click();
+    const row = rowFor(f.view.root, "plexus-commands");
+    assert.ok(row, "Commands… is in the More menu");
+    assert.equal(row.getAttribute("aria-label"), "Commands…. Roam palette: Plexus Diagram: Commands…");
+    row.click();
+    await settle(f.stub);
+    assert.equal(opened, 1);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("R7 C1: with no command sheet to open, the More menu has no Commands… row", async () => {
+  const f = mountView();
+  try {
+    await f.flush();
+    f.view.root.querySelector(".pxd-toolbar__more").click();
+    assert.equal(rowFor(f.view.root, "plexus-commands"), undefined);
+  } finally {
+    f.view.dispose();
+    f.restore();
   }
 });

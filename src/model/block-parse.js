@@ -1,4 +1,4 @@
-// "Plexus: Parse PDF" on a normal block: what counts as a PDF block, the marker left on the result, and
+// "Plexus Diagram: Parse PDF" on a normal block: what counts as a PDF block, the marker left on the result, and
 // the plan of what to write under the block. Pure: no host, no DOM, no writes.
 
 import { pdfMacroUrl } from "./pdf.js";
@@ -7,7 +7,7 @@ import { toRoamMarkdown } from "./parse-to-roam-md.js";
 import { parsedTableCaption } from "./roam-table.js";
 import { plainKeys } from "./schema.js";
 
-export const BLOCK_PARSE_LABEL = "Plexus: Parse PDF";
+export const BLOCK_PARSE_LABEL = "Plexus Diagram: Parse PDF";
 export const PARSED_PROP = "plexus-parsed-pdf";
 export const BLOCK_PARSE_CHUNK = 400;
 export const BLOCK_PARSE_CAP = 4000;

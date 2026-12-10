@@ -54,7 +54,7 @@ const BP_LAYER = ".bp3-popover, .bp3-overlay, .bp3-portal, [aria-modal=\"true\"]
 // The Atlas's own toggles outside it (the sidebar entry, the top bar button): their Enter and Space handlers run.
 // Nothing wider: a focused button of the board under the Atlas must not be pressed from here.
 const OUTSIDE_CONTROL = ".pxd-nav-diagrams, .pxd-topbar-diagrams";
-// The command sheet (Plexus: Commands) mounts on the body over the Atlas and takes no focus.
+// The command sheet (Plexus Diagram: Commands) mounts on the body over the Atlas and takes no focus.
 const COMMAND_SHEET = ".pxd-commands";
 
 // A page made under `t` is its child only when `t` can be a namespace prefix (no white space next to a slash, no

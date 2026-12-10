@@ -467,7 +467,7 @@ Setting **Plexus Diagrams button in the top bar** (`atlas-topbar`, on by default
 the button on the next `reconcile()`, which a setting change runs at once. A stored settings object without the key
 reads the default. The two settings are independent. Unload removes the button and its listeners.
 
-Commands: **Plexus: All diagrams** is a third command palette entry (so it can take a hotkey) and a line
+Commands: **Plexus Diagram: All diagrams** is a third command palette entry (so it can take a hotkey) and a line
 in the Plexus command sheet.
 
 ## 8. Every diagram is a Plexus board, by default
@@ -483,7 +483,7 @@ in the Plexus command sheet.
 
 ## 9. Convert all
 
-Command **Plexus: Convert all Roam diagrams to Plexus boards**: command sheet only, like the other bulk
+Command **Plexus Diagram: Convert all Roam diagrams to Plexus boards**: command sheet only, like the other bulk
 commands (`sheetOnlyActions`, `src/feature.js:4025`).
 
 1. **Plan** (async, in slices under 8 ms): for each diagram in the index that is not v2 and not
@@ -497,7 +497,7 @@ commands (`sheetOnlyActions`, `src/feature.js:4025`).
    (restored ones) and what it does not touch (Roam's own diagram data; Restore native still works per
    board). Convert, Cancel. The same dialog then shows progress.
 3. **Run**: one diagram at a time through `acquireSession(uid)` → `session.enhance()` → `release()`, the
-   code behind Plexus: Enhance (it needs no open view). Before each diagram the runner takes that
+   code behind Plexus Diagram: Enhance (it needs no open view). Before each diagram the runner takes that
    diagram's write count from a pacer of 600 writes a minute (Roam's limit is 1,500 across all
    extensions; a diagram larger than the bucket waits for a full bucket, then runs and leaves a debt) and
    waits on `createSyncHold()` (`src/host/sync-hold.js`) so Roam's sync catches up between diagrams.

@@ -2,7 +2,7 @@
 // (long tasks where the browser has no long-animation-frame entries) keeps the last SLOW_CAP in memory: when, how long,
 // how much of it blocked input, the scripts that ran longest (Roam core, Plexus, or another extension, with the
 // function name) and what Plexus was doing (an open in progress, background jobs). Memory only: no network, no graph
-// write, no storage. "Plexus: Copy speed report" copies it as text. The report never holds page titles, block text or
+// write, no storage. "Plexus Diagram: Copy speed report" copies it as text. The report never holds page titles, block text or
 // the graph name: script URLs become a source kind, element ids and URL hashes are dropped, and Plexus' own context is
 // job labels and counts.
 import { isPlexusExtensionUrl } from "./perf-log.js";

@@ -40,7 +40,7 @@ function rig(file) {
   }));
 }
 
-test("label", () => assert.equal(BLOCK_PARSE_LABEL, "Plexus: Parse PDF"));
+test("label", () => assert.equal(BLOCK_PARSE_LABEL, "Plexus Diagram: Parse PDF"));
 
 test("pdfSourceOf: macros, links, uploads, and what is not a PDF", () => {
   const fb = "https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2FG%2Fabc.pdf?alt=media&token=1";

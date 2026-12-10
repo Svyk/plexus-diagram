@@ -231,7 +231,7 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 import { isShape, shapeDefaultSize } from "../model/shapes.js";
 import { createShapeGallery } from "./shape-gallery.js";
-import { createOnBoard } from "../model/on-board.js";
+import { createBoardLookup } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
@@ -5925,15 +5925,10 @@ function buildBoardView(onFail, {
       }
     }, 0);
   };
-  const itemUidForString = (string) => {
-    const b = board();
-    if (!b) return null;
-    const s = String(string || "").trim();
-    for (const item of b.items.values()) {
-      if (item.string.trim() === s || semanticRef(item) === s) return item.uid;
-    }
-    return null;
-  };
+  // R7 L1-h: every library question about this board (is it here, which card, the refs a card's lines check) reads one
+  // lookup, kept until the board, its item count or the session's edit epoch changes.
+  const onBoardLookup = createBoardLookup(board, { epoch: () => session.editEpoch ?? 0 });
+  const itemUidForString = (string) => onBoardLookup.uidOf(string);
   // A library click on an item already here goes to its card: pan it into view, select it, pulse it.
   const goToCard = (string) => {
     const uid = itemUidForString(string);
@@ -5970,25 +5965,8 @@ function buildBoardView(onFail, {
     const ref = /^\(\(([^()]+)\)\)$/.exec(s);
     if (ref) host?.openInSidebar?.(ref[1], "block");
   };
-  // R7 L1-f: every string and ref on this board as one Set, rebuilt only when the board changes, so a library card can
-  // mark its lines that are here already without a walk per line.
-  let boardRefsOf = null;
-  let boardRefsSet = new Set();
-  const boardRefs = () => {
-    const b = board();
-    if (!b) return new Set();
-    if (b !== boardRefsOf) {
-      boardRefsOf = b;
-      boardRefsSet = new Set();
-      for (const item of b.items.values()) {
-        boardRefsSet.add(String(item.string || "").trim());
-        const ref = semanticRef(item);
-        if (ref) boardRefsSet.add(ref);
-      }
-    }
-    return boardRefsSet;
-  };
-  const isOnBoard = createOnBoard(board);
+  const boardRefs = () => onBoardLookup.refs();
+  const isOnBoard = onBoardLookup.has;
   // Daily-note inbox: blocks on daily pages that cite this board's title. The first read waits for idle.
   inboxCtl = createInbox({
     doc,

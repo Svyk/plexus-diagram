@@ -25,3 +25,35 @@ export function createOnBoard(getBoard, { defer = (fn) => queueMicrotask(fn) } =
     return setFor(b).has(String(string || "").trim());
   };
 }
+
+// R7 L1-h: the board view's one answer for the library: string or semantic ref → the first item that holds it. Built
+// once and kept while the board object, its item count and the session's edit epoch stay the same (typing patches a
+// card's string in place on the same board object and moves the epoch), so a stack of entries costs one walk.
+export function createBoardLookup(getBoard, { epoch = () => 0 } = {}) {
+  let memo = null;
+  let builds = 0;
+  const EMPTY = new Map();
+  const mapFor = () => {
+    const b = getBoard();
+    if (!b) return EMPTY;
+    const e = epoch();
+    if (memo && memo.board === b && memo.size === b.items.size && memo.epoch === e) return memo.map;
+    const map = new Map();
+    for (const item of b.items.values()) {
+      const s = String(item.string ?? "").trim();
+      if (s && !map.has(s)) map.set(s, item.uid);
+      const ref = semanticRef(item);
+      if (ref && !map.has(ref)) map.set(ref, item.uid);
+    }
+    builds += 1;
+    memo = { board: b, size: b.items.size, epoch: e, map };
+    return map;
+  };
+  const key = (string) => String(string ?? "").trim();
+  return {
+    has: (string) => { const s = key(string); return Boolean(s) && mapFor().has(s); },
+    uidOf: (string) => { const s = key(string); return (s && mapFor().get(s)) || null; },
+    refs: () => mapFor(),
+    builds: () => builds,
+  };
+}

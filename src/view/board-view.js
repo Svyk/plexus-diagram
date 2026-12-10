@@ -12,7 +12,7 @@ import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
-import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX } from "../model/library-drop.js";
+import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -231,7 +231,7 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 import { isShape, shapeDefaultSize } from "../model/shapes.js";
 import { createShapeGallery } from "./shape-gallery.js";
-import { createOnBoard } from "../model/on-board.js";
+import { createBoardLookup } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
@@ -5893,7 +5893,7 @@ function buildBoardView(onFail, {
     void Promise.resolve(session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })))).then((ids) => {
       easeIn(ids);
       if (select && !disposed && Array.isArray(ids) && ids.length) ctl.select(ids);
-      try { then?.(Array.isArray(ids) ? ids : []); } catch { /* caller */ }
+      try { then?.(Array.isArray(ids) ? ids : [], planned); } catch { /* caller */ }
     }, () => {});
     if (!size.width || !size.height) measure();
     const box = viewSize();
@@ -5925,15 +5925,10 @@ function buildBoardView(onFail, {
       }
     }, 0);
   };
-  const itemUidForString = (string) => {
-    const b = board();
-    if (!b) return null;
-    const s = String(string || "").trim();
-    for (const item of b.items.values()) {
-      if (item.string.trim() === s || semanticRef(item) === s) return item.uid;
-    }
-    return null;
-  };
+  // R7 L1-h: every library question about this board (is it here, which card, the refs a card's lines check) reads one
+  // lookup, kept until the board, its item count or the session's edit epoch changes.
+  const onBoardLookup = createBoardLookup(board, { epoch: () => session.editEpoch ?? 0 });
+  const itemUidForString = (string) => onBoardLookup.uidOf(string);
   // A library click on an item already here goes to its card: pan it into view, select it, pulse it.
   const goToCard = (string) => {
     const uid = itemUidForString(string);
@@ -5956,8 +5951,15 @@ function buildBoardView(onFail, {
       if (itemUidForString(entry?.string)) skipped += 1;
       else fresh.push(entry);
     }
-    if (!fresh.length) { if (skipped) toast(addedToast(0, skipped)); return; }
-    addStringsBeside(fresh, { grid: true, select: true, then: (ids) => { if (!disposed) toast(addedToast(ids.length || fresh.length, skipped)); } });
+    if (!fresh.length) { if (skipped) toast(addedToast(0, skipped)); return Promise.resolve([]); }
+    // R7 L1-h: the strings whose cards were written (the session writes at most LIB_STACK_MAX), for the panel's marks.
+    return new Promise((resolve) => {
+      if (!board()) { resolve([]); return; }
+      addStringsBeside(fresh, { grid: true, select: true, then: (ids, planned) => {
+        if (!disposed) toast(addedToast(ids.length || fresh.length, skipped));
+        resolve((planned || fresh).slice(0, ids.length).map((e) => e.string));
+      } });
+    });
   };
   const openStringInSidebar = (string) => {
     const s = String(string || "");
@@ -5970,25 +5972,8 @@ function buildBoardView(onFail, {
     const ref = /^\(\(([^()]+)\)\)$/.exec(s);
     if (ref) host?.openInSidebar?.(ref[1], "block");
   };
-  // R7 L1-f: every string and ref on this board as one Set, rebuilt only when the board changes, so a library card can
-  // mark its lines that are here already without a walk per line.
-  let boardRefsOf = null;
-  let boardRefsSet = new Set();
-  const boardRefs = () => {
-    const b = board();
-    if (!b) return new Set();
-    if (b !== boardRefsOf) {
-      boardRefsOf = b;
-      boardRefsSet = new Set();
-      for (const item of b.items.values()) {
-        boardRefsSet.add(String(item.string || "").trim());
-        const ref = semanticRef(item);
-        if (ref) boardRefsSet.add(ref);
-      }
-    }
-    return boardRefsSet;
-  };
-  const isOnBoard = createOnBoard(board);
+  const boardRefs = () => onBoardLookup.refs();
+  const isOnBoard = onBoardLookup.has;
   // Daily-note inbox: blocks on daily pages that cite this board's title. The first read waits for idle.
   inboxCtl = createInbox({
     doc,
@@ -10377,7 +10362,7 @@ function buildBoardView(onFail, {
   let libraryPreviewInst = null;
   const libraryPreviewR = () => (libraryPreviewInst ||= createLibraryPreview({ host, budget: notedSpeedFlags().bgBudget === false || typeof globalThis.requestIdleCallback !== "function" ? null : sharedBgBudget(), later: (fn) => timers.later(fn, 0) }));
   const BOARD_SUGGEST_SEEDS = 6;
-  const boardSuggestions = (cap = 12) => new Promise((resolve) => {
+  const readBoardSuggestions = (cap) => new Promise((resolve) => {
     const b = board();
     if (!b || typeof host?.related !== "function") { resolve([]); return; }
     const seeds = [];
@@ -10407,10 +10392,22 @@ function buildBoardView(onFail, {
         out.push({ string, label: rel.relation || "related", text: rel.text || t.title || t.uid || "", kind: t.kind || "page" });
         if (out.length >= cap) break;
       }
-      bgIdle(step, "library-board", { direct: true });
+      timers.bgIdle(step, "library-board", { direct: true });
     };
-    bgIdle(step, "library-board", { direct: true });
+    timers.bgIdle(step, "library-board", { direct: true });
   });
+  // R7 L1-h: one read per board. The answer is kept until the board, its item count or the session's edit epoch
+  // changes, so every empty search after the first shows it without asking Roam again.
+  let suggestMemo = null;
+  const boardSuggestions = (cap = 12) => {
+    const b = board();
+    const epoch = session.editEpoch ?? 0;
+    if (suggestMemo && suggestMemo.board === b && suggestMemo.size === b?.items?.size && suggestMemo.epoch === epoch && suggestMemo.cap === cap) return suggestMemo.result;
+    const result = readBoardSuggestions(cap);
+    suggestMemo = { board: b, size: b?.items?.size, epoch, cap, result };
+    result.then((rows) => { if (suggestMemo?.result === result && disposed) suggestMemo = null; }, () => { if (suggestMemo?.result === result) suggestMemo = null; });
+    return result;
+  };
   let panelWidth = PANEL_WIDTH_DEFAULT;
   try {
     const stored = Number(storage?.getItem?.(PANEL_WIDTH_KEY));
@@ -13593,6 +13590,7 @@ function buildBoardView(onFail, {
   let libOutline = null;
   let libLabel = null;
   let libAlready = 0;
+  let libLands = 0;
   let libLabelText = "";
   const libBox = (cls) => {
     const n = doc.createElement("div");
@@ -13604,10 +13602,10 @@ function buildBoardView(onFail, {
   const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
     if (!libLabel) libLabel = libBox("pxd-lib-outcome");
     const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
-    const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, what: drag.what });
+    const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, lands: libLands, what: drag.what });
     if (text !== libLabelText) { libLabelText = text; libLabel.textContent = text; }
     libLabel.classList.toggle("pxd-lib-outcome--no", !onBoard);
-    const fresh = Math.max(drag.count > 1 ? drag.count - libAlready : 1, 0);
+    const fresh = drag.count > 1 ? libLands : 1;
     if (!onBoard || !fresh) {
       if (libOutline) libOutline.style.display = "none";
       libLabel.style.transform = `translate3d(${(x - rootRect.left + 14).toFixed(1)}px, ${(y - rootRect.top + 18).toFixed(1)}px, 0)`;
@@ -13633,6 +13631,7 @@ function buildBoardView(onFail, {
     libLabel = null;
     libLabelText = "";
     libAlready = 0;
+    libLands = 0;
   };
   const clearPanelGhost = (how = "cancel") => {
     clearLibDrop();
@@ -13646,6 +13645,14 @@ function buildBoardView(onFail, {
   };
   listeners.push(onPanelDragEnd((reason) => clearPanelGhost(reason === "drop" ? "land" : "cancel")));
   listeners.push(() => clearPanelGhost("cancel"));
+  // The section under the first card's centre for a panel drag at world point `p`: the outline, the outcome line and
+  // a stack drop all read this one answer (the board's uid when no section is there).
+  const panelSectionAt = (p, drag) => {
+    const { w, h } = panelGhostSize || panelLandingSize(drag);
+    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
+    const b = board();
+    try { return b ? containerAt(b, centre, { rects: rects() }) : null; } catch { return null; }
+  };
   const trackPanelDrag = (event) => {
     const drag = fromPanel(event);
     if (!drag || disposed) return;
@@ -13654,7 +13661,14 @@ function buildBoardView(onFail, {
     if (!panelGhost) {
       measure();
       panelGhostSize = panelLandingSize(drag);
-      libAlready = drag.count > 1 ? drag.strings.filter((x) => itemUidForString(x)).length : (itemUidForString(drag.string) ? 1 : 0);
+      if (drag.count > 1) {
+        const counted = stackCount({ strings: drag.strings, isHere: onBoardLookup.has });
+        libAlready = counted.already;
+        libLands = counted.lands;
+      } else {
+        libAlready = onBoardLookup.has(drag.string) ? 1 : 0;
+        libLands = 1;
+      }
       panelGhost = createDragGhost({
         doc,
         root,
@@ -13672,7 +13686,7 @@ function buildBoardView(onFail, {
       if (drag.count > 1) {
         const node = panelGhost.element?.();
         node?.classList?.add?.("pxd-ghost--stack");
-        node?.setAttribute?.("data-count", String(drag.count));
+        node?.setAttribute?.("data-count", String(libLands));
       }
       if (!offPanelLeave) offPanelLeave = listen(root, "dragleave", onPanelLeave);
     } else {
@@ -13687,11 +13701,7 @@ function buildBoardView(onFail, {
     panelPoint = key;
     if (!onBoard) { setPanelSection(null); paintLibDrop(drag, { x, y, onBoard: false, into: null, p: null }); return; }
     const p = screenToWorld(vp, { x: x - rootRect.left, y: y - rootRect.top });
-    const { w, h } = panelGhostSize;
-    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
-    const b = board();
-    let into = null;
-    try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
+    const into = panelSectionAt(p, drag);
     setPanelSection(into || null);
     paintLibDrop(drag, { x, y, onBoard: true, into, p });
   };
@@ -13733,7 +13743,10 @@ function buildBoardView(onFail, {
     if (!Array.isArray(sized) || !sized.length) return;
     const grid = gridLayout(sized, { defaultW: w, defaultH: h });
     const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
-    const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y }));
+    // R7 L1-h: the section the drag showed takes the whole stack and grows to fit it, so no card spills past its edge.
+    const at = panelSectionAt(p, drag);
+    const into = at && board()?.items?.get?.(at)?.type === "section" ? at : null;
+    const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;
       const made = Array.isArray(uids) ? uids : [];
@@ -16216,6 +16229,7 @@ function buildBoardView(onFail, {
       });
       step(() => { offBasketPill(); basketPill?.remove(); basketPill = null; });
       step(() => { inboxCtl?.dispose(); inboxCtl = null; });
+      step(() => { libraryPreviewInst?.cancel?.(); libraryPreviewInst = null; });
       step(() => { followCtl?.dispose(); followCtl = null; });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());

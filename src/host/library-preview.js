@@ -2,17 +2,26 @@
 // in batches on the background budget (visible cells first), cached for the session by key. A new search drops the
 // queue; nothing here runs on the typing path.
 
+import { countCards } from "../model/board-counts.js";
 import { highlightModel } from "../model/highlight.js";
 
 export const PREVIEW_BATCH = 10;
 export const PREVIEW_LINES = 4;
 export const PREVIEW_MORE = 10;
 export const LINES_CAP = 200;
+// R7 L1-h: a line shows on one row of the cell (or four in a highlight quote), so each kept line stops here; a huge
+// block is cut before the markup pass, so a 50,000-character block costs no more than a short one.
+export const PREVIEW_LINE_MAX = 280;
+const RAW_LINE_MAX = PREVIEW_LINE_MAX * 8;
 const CACHE_MAX = 600;
+// R7 L1-h: a cached preview stands this long, then the next ask reads it again (in the background batch). Roam stamps
+// :edit/time only on the edited block, never on its page or parent, so an edit-time check would miss a changed line.
+export const PREVIEW_MAX_AGE = 10000;
 
 const PAGE_PATTERN = "[:block/uid :node/title :edit/time {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
 const BLOCK_PATTERN = "[:block/uid :block/string :block/props :edit/time {:block/page [:node/title :block/uid]} {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
-const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {(limit :block/children 1000) [:block/uid :block/props]}]";
+// R7 L1-h: strings, headings and one level more, so the board cell counts cards by the one rule (model/board-counts.js).
+const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {(limit :block/children 1000) [:block/uid :block/props :block/string :block/heading {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading]}]}]";
 
 // Roam markup a reader does not want in a two-line preview: ((refs)) and [[links]] keep their words, macros go.
 export function plainLine(text) {
@@ -35,10 +44,15 @@ function boxOf(props) {
   return [box.x, box.y, box.w, box.h].every(Number.isFinite) && box.w > 0 && box.h > 0 ? box : null;
 }
 
+export function clipLine(raw) {
+  const text = plainLine(String(raw ?? "").slice(0, RAW_LINE_MAX));
+  return text.length > PREVIEW_LINE_MAX ? `${text.slice(0, PREVIEW_LINE_MAX).trimEnd()}…` : text;
+}
+
 const kidsOf = (node) => (Array.isArray(node?.[":block/children"]) ? node[":block/children"] : [])
   .filter((k) => k && typeof k[":block/uid"] === "string")
   .sort((a, b) => (Number(a[":block/order"]) || 0) - (Number(b[":block/order"]) || 0))
-  .map((k) => ({ uid: k[":block/uid"], text: plainLine(k[":block/string"]) }))
+  .map((k) => ({ uid: k[":block/uid"], text: clipLine(k[":block/string"]) }))
   .filter((k) => k.text)
   // R7 L1-f: Show more blocks unfolds ten at a time from this cached list; a huge page keeps its first LINES_CAP.
   .slice(0, LINES_CAP);
@@ -56,11 +70,11 @@ export function readPreview(host, key) {
       const res = host?.pullEntity?.(BLOCK_PATTERN, s.slice(6));
       if (!res?.[":block/uid"]) return { lines: [], missing: true };
       const pageNode = Array.isArray(res[":block/page"]) ? res[":block/page"][0] : res[":block/page"];
-      const own = plainLine(res[":block/string"]);
+      const own = clipLine(res[":block/string"]);
       let hl = null;
       try { hl = highlightModel({ props: res[":block/props"], string: res[":block/string"], pageTitle: pageNode?.[":node/title"] || "" }); } catch { hl = null; }
       return {
-        ...(hl ? { hl: { color: hl.color, text: plainLine(hl.text), page: hl.page } } : {}),
+        ...(hl ? { hl: { color: hl.color, text: clipLine(hl.text), page: hl.page } } : {}),
         uid: res[":block/uid"],
         page: pageNode?.[":node/title"] || "",
         edited: Number(res[":edit/time"]) || 0,
@@ -73,11 +87,15 @@ export function readPreview(host, key) {
       if (!res?.[":block/uid"]) return { lines: [], missing: true };
       const pageNode = Array.isArray(res[":block/page"]) ? res[":block/page"][0] : res[":block/page"];
       const items = [];
-      for (const kid of Array.isArray(res[":block/children"]) ? res[":block/children"] : []) {
+      const kids = Array.isArray(res[":block/children"]) ? res[":block/children"] : [];
+      for (const kid of kids) {
         const box = boxOf(kid?.[":block/props"]);
         if (box) items.push(box);
       }
-      return { uid: res[":block/uid"], page: pageNode?.[":node/title"] || "", edited: Number(res[":edit/time"]) || 0, lines: [], items, count: items.length };
+      // Top-level children were pulled with their own children (none means none); deeper levels were not.
+      const top = new Set(kids);
+      const count = countCards(kids, (k) => (Array.isArray(k?.[":block/children"]) ? k[":block/children"] : top.has(k) ? [] : null));
+      return { uid: res[":block/uid"], page: pageNode?.[":node/title"] || "", edited: Number(res[":edit/time"]) || 0, lines: [], items, count };
     }
   } catch { /* a failed pull reads as nothing */ }
   return { lines: [], missing: true };
@@ -85,13 +103,21 @@ export function readPreview(host, key) {
 
 // The library's preview reader. `budget` is the shared background budget (sharedBgBudget()); without it reads run on
 // a zero-delay timer. request(key, cb, { front }) queues a key; cancel() drops the queue (a new search).
-export function createLibraryPreview({ host, budget = null, later = (fn) => setTimeout(fn, 0), batch = PREVIEW_BATCH } = {}) {
+export function createLibraryPreview({ host, budget = null, later = (fn) => setTimeout(fn, 0), batch = PREVIEW_BATCH, now = () => Date.now(), maxAge = PREVIEW_MAX_AGE } = {}) {
   const cache = new Map();
   let queue = [];
   let armed = null;
   let gen = 0;
+  const fresh = (key) => {
+    const hit = cache.get(key);
+    if (!hit) return null;
+    if (now() - hit.at < maxAge) return hit.value;
+    cache.delete(key);
+    return null;
+  };
   const remember = (key, value) => {
-    cache.set(key, value);
+    cache.delete(key);
+    cache.set(key, { value, at: now() });
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   };
   const run = () => {
@@ -100,7 +126,7 @@ export function createLibraryPreview({ host, budget = null, later = (fn) => setT
     const take = queue.splice(0, Math.max(1, batch));
     for (const job of take) {
       if (mine !== gen) return;
-      let value = cache.get(job.key);
+      let value = fresh(job.key);
       if (!value) { value = readPreview(host, job.key); remember(job.key, value); }
       for (const cb of job.cbs) { try { cb(value); } catch { /* a cell went away */ } }
     }
@@ -118,11 +144,11 @@ export function createLibraryPreview({ host, budget = null, later = (fn) => setT
     }
   };
   return {
-    peek: (key) => cache.get(String(key || "")) || null,
+    peek: (key) => fresh(String(key || "")),
     request(key, cb, { front = false } = {}) {
       const k = String(key || "");
       if (!k) return;
-      const hit = cache.get(k);
+      const hit = fresh(k);
       if (hit) { try { cb(hit); } catch { /* gone */ } return; }
       const had = queue.find((j) => j.key === k);
       if (had) {

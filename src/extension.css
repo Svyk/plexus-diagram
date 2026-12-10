@@ -1770,7 +1770,7 @@ html:not(.rm-sidecar) > body.pxd-fs-cover .roam-article .pxd-mount--fullscreen {
   z-index: 13;
 }
 
-.pxd-root.pxd-root--types-open .pxd-panel {
+.pxd-root .pxd-panel.pxd-panel--pop-open {
   z-index: 30;
 }
 

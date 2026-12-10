@@ -221,3 +221,32 @@ test("A3-3 view: dropTiles resolves when the map hides or is destroyed during th
     assert.equal(done, 2, "settled on destroy");
   } finally { t.restore(); }
 });
+
+test("A3-4: a keyboard hold lets go when the window loses focus, the tab is hidden, or the button loses focus", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const kids = Array.from({ length: 30 }, (_, i) => block(`card${String(i).padStart(5, "0")}`, `Row ${i}`));
+    const r = rig(board(kids), { doc: stub.document, win: stub.window });
+    const dlg = r.deleter.ask("brdRoot01");
+    const go = dlg.deleteButton;
+    const holdThenLose = (lose) => {
+      go.focus();
+      stub.dispatch(go, "keydown", { key: " " });
+      assert.equal(dlg.phase(), "holding");
+      lose();
+      assert.equal(dlg.phase(), "ready", "the hold is let go");
+      r.runTimers(); // the hold's timer, if it were still armed
+    };
+    holdThenLose(() => stub.dispatch(stub.window, "blur"));
+    holdThenLose(() => {
+      Object.defineProperty(stub.document, "visibilityState", { value: "hidden", configurable: true });
+      stub.dispatch(stub.document, "visibilitychange");
+      Object.defineProperty(stub.document, "visibilityState", { value: "visible", configurable: true });
+    });
+    holdThenLose(() => stub.dispatch(go, "blur"));
+    await ticks();
+    assert.deepEqual(r.writes, [], "nothing deleted");
+    dlg.close();
+  } finally { restore(); }
+});

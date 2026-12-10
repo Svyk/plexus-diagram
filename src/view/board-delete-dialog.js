@@ -184,6 +184,11 @@ export function createDeleteDialog({
     startHold();
   });
   for (const type of ["pointerup", "pointerleave", "pointercancel"]) on(goBtn, type, releaseHold);
+  // R7 A3: a hold never outlives the user's attention: the button losing focus, the window losing focus, or the tab
+  // being hidden lets it go (a keyup there would never reach the dialog).
+  on(goBtn, "blur", releaseHold);
+  if (win) on(win, "blur", releaseHold);
+  on(doc, "visibilitychange", () => { if (doc.visibilityState === "hidden" || doc.hidden === true) releaseHold(); });
   on(body, "click", (ev) => {
     if (!showBtn || !ev.target?.closest?.(".pxd-atlas-del__show")) return;
     ev.preventDefault?.();

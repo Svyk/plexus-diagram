@@ -53,6 +53,12 @@ export function dayOf(pageUid, logId) {
 }
 
 // The parent chain of a Read 1 row, immediate parent first, ending with the page: [{ uid, string, order, title, logId, page }].
+const pageStamp = (page) => {
+  const t = num(page?.[":page/edit-time"]);
+  const n = str(page?.[":page/edit-nonce"]);
+  return t == null && !n ? null : `${t ?? ""}:${n}`;
+};
+
 export function chainOf(row) {
   const out = [];
   const seen = new Set();
@@ -69,6 +75,9 @@ export function chainOf(row) {
       title: page ? up[":node/title"] : "",
       logId: num(up[":log/id"]),
       page,
+      // R7 A4: Roam stamps the page's edit time and a new nonce on every write to the page, a child made, moved or
+      // deleted under a board included (the board block's own :edit/time does not move for those).
+      stamp: page ? pageStamp(up) : null,
     });
     if (page) break;
     up = listOf(up[":block/_children"])[0];
@@ -113,6 +122,7 @@ export function entryFromRow(row) {
     bg: boardColor(plexus?.bgColor) || null,
     pageUid: pageLink.uid,
     pageTitle: pageLink.title,
+    pageStamp: pageLink.stamp ?? null,
     day: dayOf(pageLink.uid, pageLink.logId),
     parentUid: chain[0]?.uid ?? "",
     order,
@@ -837,7 +847,9 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       const was = byUid.get(e.uid);
       if (!was) continue;
       const moved = (was.kind === "plexus") !== (e.kind === "plexus");
-      if (moved || was.edited !== e.edited || was.boards !== e.boards || was.restored !== e.restored) {
+      // R7 A4: or its page took a write since: a child typed, moved or deleted under it stamps only the page.
+      const paged = e.pageStamp != null && was.pageStamp !== e.pageStamp;
+      if (moved || paged || was.edited !== e.edited || was.boards !== e.boards || was.restored !== e.restored) {
         reads.delete(e.uid);
         e.miniState = e.mini ? "top" : "none";
         if (!moved && (e.kind === "empty" || e.kind === "native")) e.kind = "roam";

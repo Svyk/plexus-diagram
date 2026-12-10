@@ -27,7 +27,7 @@ function setup({ pullMany = true } = {}) {
 test("the Atlas pull patterns are exactly the spec's", () => {
   assert.equal(flat(ATLAS_LIST_PULL), flat(`[{(limit :block/_refs nil)
   [:block/uid :block/string :block/props :edit/time :create/time :block/order
-   {:block/_children [:block/uid :block/string :block/order :node/title :log/id
+   {:block/_children [:block/uid :block/string :block/order :node/title :log/id :page/edit-time :page/edit-nonce
                       {:block/_children ...}]}]}]`));
   assert.equal(flat(ATLAS_TOP_PULL), flat(`[:block/uid :block/string :block/props
    {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]`));

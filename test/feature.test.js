@@ -1163,6 +1163,8 @@ const waitMount = async () => {
   await new Promise((resolve) => setTimeout(resolve, 120));
   await settle();
 };
+// Waits on the state itself (bounded), not a fixed time: a loaded runner can take longer than any fixed wait.
+const until = async (ok, ms = 3000) => { for (let waited = 0; waited < ms && !ok(); waited += 5) await new Promise((resolve) => setTimeout(resolve, 5)); };
 const connectedMounts = (t) => t.env.win.__plexusDiagram.mounts().filter((m) => m.connected);
 
 test("F2 Open on board on a root inline on a page opens the root full screen on its zoomed route, then enters the nested board there", async () => {
@@ -1293,7 +1295,7 @@ test("onOpenBoard on a primary inline board with a focus target focuses it on th
     await settle();
     assert.deepEqual(t.views[0].focused, []);
     zoomOnto(t, "boardAAA1", inline);
-    await waitMount();
+    await until(() => connectedMounts(t)[0]?.current === "childBBB1" && t.views.at(-1)?.focused?.length > 0);
     assert.equal(connectedMounts(t)[0].current, "childBBB1");
     assert.deepEqual(t.views.at(-1).focused, ["otherOOO1"]);
   });

@@ -195,7 +195,8 @@ export function openCalendarDialog(doc, { mode = "range", today = new Date(), ca
     },
     submit,
     focus() {
-      try { (day ? start : presetButtons.get(state.preset))?.focus(); } catch { /* the stub has no focus */ }
+      // A given range has no preset button: the start date takes focus, so Escape and Enter reach the dialog.
+      try { (day ? start : presetButtons.get(state.preset) || start)?.focus(); } catch { /* the stub has no focus */ }
     },
   };
 }

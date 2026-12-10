@@ -176,12 +176,14 @@ export function mountLibraryCalendar({
   const segGrid = button("pxd-lcal__seg-btn", seg, "Grid");
   segGrid.dataset.layout = "grid";
   segGrid.title = "Rows of days in date order";
-  const cols = el("input", "pxd-lcal__cols pxd-input", foot);
+  // Not .pxd-input: that is the 220 px board-name field.
+  const colsWrap = el("label", "pxd-lcal__cols-wrap", foot);
+  const cols = el("input", "pxd-lcal__cols", colsWrap);
   cols.type = "number";
   cols.min = "1";
   cols.max = "31";
   cols.setAttribute("aria-label", "Columns");
-  cols.title = "Columns";
+  el("span", "", colsWrap, "columns");
   const notesWrap = el("label", "pxd-lcal__notes", foot);
   const notes = el("input", "pxd-lcal__notes-box", notesWrap);
   notes.type = "checkbox";
@@ -315,7 +317,7 @@ export function mountLibraryCalendar({
     segGrid.classList.toggle("pxd-lcal__seg-btn--on", choices.layout === "grid");
     segCal.setAttribute("aria-pressed", choices.layout === "calendar" ? "true" : "false");
     segGrid.setAttribute("aria-pressed", choices.layout === "grid" ? "true" : "false");
-    cols.hidden = choices.layout !== "grid";
+    colsWrap.hidden = choices.layout !== "grid";
     if (doc.activeElement !== cols) cols.value = String(choices.columns);
     notes.checked = choices.onlyNotes;
   };

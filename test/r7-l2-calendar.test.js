@@ -430,12 +430,16 @@ test("L2 view: Shift-click makes a run; the foot bar places it with the remember
     assert.equal(f.cell("2026-12-05").dataset.band, "mid");
     assert.equal(f.cell("2026-12-07").dataset.band, "end");
     assert.equal(f.q(".pxd-lcal__notes-box").checked, true);
+    assert.equal(f.q(".pxd-lcal__cols").classList.contains("pxd-input"), false, "a small number field, not the 220 px name field");
+    assert.equal(f.q(".pxd-lcal__cols-wrap").hidden, false, "grid shows its columns");
+    assert.match(f.q(".pxd-lcal__cols-wrap").textContent, /columns/);
     f.q(".pxd-lcal__place").click();
     assert.equal(f.placed.length, 1);
     assert.deepEqual(f.placed[0].days.map((d) => d.getDate()), [3, 4, 5, 6, 7]);
     assert.deepEqual([f.placed[0].layout, f.placed[0].columns, f.placed[0].onlyNotes], ["grid", 3, true]);
     f.parent.querySelectorAll(".pxd-lcal__seg-btn").find((b) => b.dataset.layout === "calendar").click();
     assert.equal(readCalChoices(storage).layout, "calendar", "a change is remembered for the Add menu dialog too");
+    assert.equal(f.q(".pxd-lcal__cols-wrap").hidden, true, "calendar has no columns");
     f.q(".pxd-lcal__more").click();
     assert.deepEqual([ymd(f.more[0].start), ymd(f.more[0].end)], [[2026, 12, 3], [2026, 12, 7]]);
   } finally { f.cal.dispose(); f.restore(); }
@@ -488,6 +492,8 @@ test("L2 dialog: the Add menu's Calendar dialog opens with the remembered choice
     const dlg = openCalendarDialog(stub.document, { today: WED, storage, range: { start: D(2026, 12, 2), end: D(2026, 12, 4) }, onInsert: (c) => { got = c; } });
     stub.document.body.append(dlg.el);
     const q = (s) => dlg.el.querySelector(s);
+    dlg.focus();
+    assert.equal(stub.document.activeElement === q(".pxd-cal__start"), true, "a given range focuses the start date, so Escape reaches the dialog");
     assert.equal(q(".pxd-cal__layout-grid").checked, true);
     assert.equal(q(".pxd-cal__columns").value, "5");
     assert.equal(q(".pxd-cal__only-notes").checked, true);

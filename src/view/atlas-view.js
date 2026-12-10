@@ -141,6 +141,9 @@ export function createAtlasView({
   onRename = null,
   // R7 A1-a: asks to delete a Plexus board (the shell reads it and shows the dialog); null: no Delete in the menu.
   onDelete = null,
+  // R7 A3: the map starts to hide (any route: close, Back, a page opened, destroy). Surfaces of the map (the delete
+  // dialog) close with it.
+  onHide = null,
   // R6 N1-d: where a page level's hand-placed tiles are kept ({ get(key), set(key, positions | null) }); null: none.
   arrangement = null,
   // R6 F1b S4: the board tile under the pointer (uid), or null when it leaves the tiles.
@@ -273,6 +276,9 @@ export function createAtlasView({
   let focusId = null;
   // R7 A1-a: tiles of deleted boards fading out ({ uids, start, ms }), and the tile that takes focus after the relayout.
   let fading = null;
+  // R7 A3: the resolves of dropTiles promises still fading; a hide or destroy settles them (the delete must not wait on
+  // a fade whose timer the hide cancelled).
+  const dropWaits = new Set();
   let focusAfterDrop = null;
   // R7 A1-c: a board moved from the menu keeps keyboard focus through the relayout.
   let keepFocusUid = null;
@@ -333,6 +339,7 @@ export function createAtlasView({
   let unfold = null;
   let unfoldCam = null;
   let unfoldNodeId = null; // R7 A2: the unfolded tile; its focus ring is drawn on the box, not on the canvas
+  let unfoldLevel = null; // R7 A3: the level it was unfolded on (a relayout on another level folds it)
   let unfoldQuiet = false;
   let ren = null;
   // R6 N1-d: hand-placed positions per level, read once per level from `arrangement` and kept here.
@@ -567,10 +574,17 @@ export function createAtlasView({
     return next;
   };
   const relayout = (animate) => {
-    if (unfold) foldUnfold({ animate: false });
     const old = layout;
     layout = computeLayout();
     layoutDirty = false;
+    // R7 A3: the unfolded tile stays open through a relayout (a rename, a background refresh) with its items rebuilt;
+    // it folds only when its tile left the layout or holds no boards any more.
+    if (unfold) {
+      const owner = unfoldNodeId && unfoldLevel === level ? layout.byId?.get(unfoldNodeId) : null;
+      const model = owner ? unfoldModel(owner) : null;
+      if (!model) foldUnfold({ animate: false });
+      else unfold.setItems?.(model.items, model.owner);
+    }
     if (animate && old && motionOn()) {
       const from = new Map();
       for (const n of old.nodes) from.set(n.id, n.rect);
@@ -1349,12 +1363,10 @@ export function createAtlasView({
       ev.preventDefault?.();
     }
   }
-  function openUnfold(n) {
-    closeMenu();
-    closePopover();
-    foldUnfold({ animate: false });
+  // The unfold's chips and head for a tile, from the index (no Roam read); null when it holds no boards.
+  function unfoldModel(n) {
     const list = nestedTree(entries(), n.uid);
-    if (!list.length) return;
+    if (!list.length) return null;
     const items = list.map(({ uid, depth }) => {
       const e = entryOf(uid);
       const nm = nameOf(uid);
@@ -1376,6 +1388,15 @@ export function createAtlasView({
     const foot = [];
     if (Number.isFinite(e?.cards) && e.cards > 0) foot.push(`${e.cards} ${e.cards === 1 ? "card" : "cards"}`);
     foot.push(items.length > direct ? `${direct} ${direct === 1 ? "board" : "boards"} (${items.length} total)` : `${direct} ${direct === 1 ? "board" : "boards"}`);
+    return { items, owner: { uid: n.uid, name: owner.text, dim: Boolean(owner.dim), count: direct, foot: foot.join(" \u00b7 ") } };
+  }
+  function openUnfold(n) {
+    closeMenu();
+    closePopover();
+    foldUnfold({ animate: false });
+    const model = unfoldModel(n);
+    if (!model) return;
+    const { items } = model;
     const r = rectOf(n);
     const tile = { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom };
     let me = null;
@@ -1386,7 +1407,7 @@ export function createAtlasView({
       tile,
       view: { w: size.w, h: size.h },
       top: TOOLBAR_SPACE,
-      owner: { uid: n.uid, name: owner.text, dim: Boolean(owner.dim), count: direct, foot: foot.join(" \u00b7 ") },
+      owner: model.owner,
       items,
       filterMin: NEST_FILTER_MIN,
       motion: motionOn(),
@@ -1416,6 +1437,7 @@ export function createAtlasView({
     unfold = me;
     unfoldCam = { ...cam };
     unfoldNodeId = n.id;
+    unfoldLevel = level;
     doc.addEventListener("pointerdown", unfoldOutside, true);
   }
   function openPopover() {
@@ -2493,6 +2515,13 @@ export function createAtlasView({
     // Enter and Space on the Atlas's own toggle are the toggle's (it closes the Atlas), unless a tile has the keyboard
     // focus: then Enter opens that tile, as it does after a click on the toggle and a move with the arrows.
     if ((key === "Enter" || key === " ") && !root.contains(t) && t?.closest?.(OUTSIDE_CONTROL) && !(key === "Enter" && layout?.byId?.has(focusId))) return;
+    // R7 A3: with a menu up, Enter and Space are the menu's: on one of its items they press that item; anywhere else
+    // (a chip under an unfolded tile keeps the focus) they do nothing, so the button under the menu is not pressed.
+    if (menu && (key === "Enter" || key === " ") && !menu.contains(t)) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      return;
+    }
     if ((key === "Enter" || key === " ") && t !== canvas && root.contains(t) && String(t.tagName || "").toLowerCase() === "button") return;
     const handled = () => {
       ev.preventDefault?.();
@@ -2612,10 +2641,17 @@ export function createAtlasView({
       run?.();
       return;
     }
-    const action = ev.target?.closest?.(".pxd-atlas__toast-action");
-    if (action && toastEl.contains(action)) {
-      const run = toastAction;
-      toastClose?.();
+    const line = toastEl.contains(ev.target) ? ev.target?.closest?.(".pxd-atlas__toast-line") : null;
+    const slot = line ? [toastMain, toastNote].find((x) => x?.el === line) : null;
+    if (slot && ev.target?.closest?.(".pxd-atlas__toast-dismiss")) {
+      const gone = slot.onDismiss;
+      toastLineClose(slot);
+      try { gone?.(); } catch { /* caller */ }
+      return;
+    }
+    if (slot && ev.target?.closest?.(".pxd-atlas__toast-action")) {
+      const run = slot.action;
+      toastLineClose(slot);
       try { run?.(); } catch { /* action */ }
       return;
     }
@@ -2726,12 +2762,9 @@ export function createAtlasView({
     pendingFocus = null;
     refreshing = false;
     for (const id of [...timers]) cancel(id);
+    for (const done of [...dropWaits]) done();
     settleTimer = null;
-    toastTimer = null;
-    toastAction = null;
-    toastClose = null;
-    toastEl.style.display = "none";
-    toastEl.replaceChildren();
+    toastClear();
     closeMenu();
     closePopover();
     if (unfold) {
@@ -2770,10 +2803,27 @@ export function createAtlasView({
   }
 
   // ---------------------------------------------------------------- public API
-  let toastSeq = 0;
-  let toastTimer = null;
-  let toastAction = null;
-  let toastClose = null;
+  // R7 A3: the toast has two lines at most. The main line is the newest toast; while it is one that must stay (`keep`:
+  // a delete's Undo), any other toast shows as a second line under it instead of replacing it. Each line has its own
+  // timer, action and Dismiss.
+  let toastMain = null;
+  let toastNote = null;
+  function toastLineClose(slot) {
+    if (!slot || slot.closed) return;
+    slot.closed = true;
+    cancel(slot.timer);
+    try { slot.el.remove(); } catch { /* gone */ }
+    if (toastMain === slot) toastMain = null;
+    if (toastNote === slot) toastNote = null;
+    if (!toastMain && !toastNote) toastEl.style.display = "none";
+  }
+  function toastClear() {
+    for (const slot of [toastMain, toastNote]) if (slot) { slot.closed = true; cancel(slot.timer); }
+    toastMain = null;
+    toastNote = null;
+    toastEl.style.display = "none";
+    toastEl.replaceChildren();
+  }
   const api = {
     // show({ focusUid, level, fromId, back }): closed, it opens at that level with no ease; open at another level,
     // the transition; open at the same level, focus only. `level` left out (a 3.52.0 shell): the level shown when
@@ -2864,6 +2914,7 @@ export function createAtlasView({
     },
     hide({ fade = false } = {}) {
       if (!open) return;
+      if (fadeTimer == null) { try { onHide?.(); } catch { /* caller */ } }
       finishRename(true);
       const budgetBlown = now() - lastLongFrameAt <= 250;
       if (fade && motionOn() && !budgetBlown) {
@@ -2932,39 +2983,47 @@ export function createAtlasView({
       const ms = open && motionOn() ? TILE_FADE_MS : 0;
       fading = { uids: set, start: now(), ms };
       invalidate();
-      return new Promise((resolve) => { if (ms > 0) later(resolve, ms); else resolve(); });
+      return new Promise((resolve) => {
+        if (ms <= 0) { resolve(); return; }
+        const done = () => { dropWaits.delete(done); resolve(); };
+        dropWaits.add(done);
+        later(done, ms);
+      });
     },
-    toast({ message = "", action = null, ms = TOAST_MS } = {}) {
+    // `dismiss`: a Dismiss button too, and `onDismiss` runs when it is pressed (R7 A3: a toast that stays until the user
+    // is done with it). `keep`: other toasts show under this one until it ends (R7 A3: a delete's Undo).
+    toast({ message = "", action = null, ms = TOAST_MS, dismiss = false, keep = false, onDismiss = null } = {}) {
       // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.
       if (destroyed || !api.isOpen()) return { update() {}, close() {} };
-      toastSeq += 1;
-      const seq = toastSeq;
-      cancel(toastTimer);
-      toastEl.replaceChildren();
-      const text = el("span", "pxd-atlas__toast-text", toastEl, String(message));
-      toastAction = null;
+      const asNote = !keep && Boolean(toastMain?.keep);
+      const line = el("div", `pxd-atlas__toast-line${asNote ? " pxd-atlas__toast-line--note" : ""}`);
+      const text = el("span", "pxd-atlas__toast-text", line, String(message));
+      const slot = { el: line, keep: Boolean(keep), action: null, onDismiss, timer: null, closed: false };
       if (action?.label) {
-        const b = el("button", "pxd-atlas__toast-action", toastEl, action.label);
+        const b = el("button", "pxd-atlas__toast-action", line, action.label);
         b.type = "button";
-        toastAction = () => action.run?.();
+        slot.action = () => action.run?.();
+      }
+      if (dismiss) {
+        const d = el("button", "pxd-atlas__toast-action pxd-atlas__toast-dismiss", line, "Dismiss");
+        d.type = "button";
+      }
+      if (asNote) {
+        toastLineClose(toastNote);
+        toastNote = slot;
+        toastEl.append(line);
+      } else {
+        toastLineClose(toastMain);
+        toastMain = slot;
+        toastEl.prepend(line);
       }
       toastEl.style.display = "";
-      const close = () => {
-        if (seq !== toastSeq) return;
-        cancel(toastTimer);
-        toastTimer = null;
-        toastAction = null;
-        toastClose = null;
-        toastEl.style.display = "none";
-        toastEl.replaceChildren();
-      };
-      toastClose = close;
-      if (open && Number(ms) > 0) toastTimer = later(close, Number(ms));
-      const handle = {
-        update(next) { if (seq === toastSeq) text.textContent = String(next); },
+      const close = () => toastLineClose(slot);
+      if (open && Number(ms) > 0) slot.timer = later(close, Number(ms));
+      return {
+        update(next) { if (!slot.closed) text.textContent = String(next); },
         close,
       };
-      return handle;
     },
     // R6 F1b S1: the pressed tile in client px, clipped to the canvas, and a copy of its pixels for the open's grow.
     // One drawImage of the tile's region; null while closed or when the tile is not laid out.
@@ -3023,6 +3082,7 @@ export function createAtlasView({
       if (destroyed) return;
       api.hide();
       destroyed = true;
+      for (const done of [...dropWaits]) done();
       for (const id of [...timers]) cancel(id);
       try { unsubscribe?.(); } catch { /* index */ }
       try { root.remove(); } catch { /* gone */ }

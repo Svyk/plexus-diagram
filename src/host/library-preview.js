@@ -10,9 +10,9 @@ export const PREVIEW_MORE = 10;
 export const LINES_CAP = 200;
 const CACHE_MAX = 600;
 
-const PAGE_PATTERN = "[:block/uid :node/title :edit/time {:block/children [:block/uid :block/string :block/order]}]";
-const BLOCK_PATTERN = "[:block/uid :block/string :block/props :edit/time {:block/page [:node/title :block/uid]} {:block/children [:block/uid :block/string :block/order]}]";
-const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {:block/children [:block/uid :block/props]}]";
+const PAGE_PATTERN = "[:block/uid :node/title :edit/time {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
+const BLOCK_PATTERN = "[:block/uid :block/string :block/props :edit/time {:block/page [:node/title :block/uid]} {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
+const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {(limit :block/children 1000) [:block/uid :block/props]}]";
 
 // Roam markup a reader does not want in a two-line preview: ((refs)) and [[links]] keep their words, macros go.
 export function plainLine(text) {

@@ -18,7 +18,7 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";

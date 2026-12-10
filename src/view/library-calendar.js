@@ -8,6 +8,7 @@ import { CAL_MAX_DAYS } from "../model/calendar-plan.js";
 import {
   DAYS_MIME,
   LCAL_PRESETS,
+  bandEnds,
   bandPart,
   beginDaysDrag,
   dayKey,
@@ -38,11 +39,14 @@ import {
 } from "../model/library-calendar.js";
 import { CARD_MIME } from "../model/drop.js";
 import { dailyPageTitle } from "../model/schema.js";
+import { sharedBgBudget } from "../bg-budget.js";
 import { panelDrag } from "./panel-drag.js";
 
 export const LCAL_HOVER_MS = 150;
 // The day list folds the month to the selected week once it has scrolled this far.
 export const LCAL_FOLD_SCROLL = 24;
+// A long day list paints this many items at once, then the rest in parts through the background budget.
+export const LCAL_LIST_PART = 40;
 
 const startOf = (ms) => {
   const d = new Date(ms);
@@ -60,11 +64,15 @@ export function mountLibraryCalendar({
   loadDay = null,
   pagesOnBoard = null,
   dayCell,
+  beforeDay = null,
+  dayTools = null,
   startDrag = null,
   endDrag = null,
   onAddDay = null,
   onPlace = null,
   onMoreOptions = null,
+  onOpenDay = null,
+  budget = () => sharedBgBudget(),
 } = {}) {
   const win = doc.defaultView || globalThis;
   const offs = [];
@@ -257,6 +265,7 @@ export function mountLibraryCalendar({
   const paintCells = () => {
     matrix = monthMatrix(view.year, view.month, choices.weekStart);
     const t = today();
+    const ends = bandEnds(range);
     let i = 0;
     for (const week of matrix.weeks) {
       for (const cell of week) {
@@ -277,7 +286,7 @@ export function mountLibraryCalendar({
         c.classList.toggle("pxd-lcal__day--focus", sameDay(cell.date, focus));
         const made = c.lastChild;
         made.textContent = marks.created ? (marks.created > 99 ? "99+" : String(marks.created)) : "";
-        const part = bandPart(range, cell.date);
+        const part = bandPart(ends, cell.date);
         c.dataset.band = part;
         c.setAttribute("data-band", part);
         for (const name of ["start", "mid", "end"]) c.classList.toggle(`pxd-lcal__day--band-${name}`, part === name);
@@ -323,10 +332,13 @@ export function mountLibraryCalendar({
   };
 
   let packKey = "";
+  // The day the list shows: a read landing on the same day paints it again where the reader left it.
+  let listDay = "";
   const paintList = (force = false) => {
     if (!range.anchor) {
       if (packKey !== "none" || force) {
         packKey = "none";
+        listDay = "";
         list.replaceChildren();
         el("div", "pxd-panel__empty pxd-lcal__hint", list, "Pick a day to see what it holds. Shift-click or sweep for a run of days.");
       }
@@ -338,6 +350,9 @@ export function mountLibraryCalendar({
     const key = `${dayKey(d)}|${data?.readAt || 0}|${data?.complete ? 1 : 0}|${info?.count ?? -1}`;
     if (key === packKey && !force) return;
     packKey = key;
+    const again = listDay === dayKey(d);
+    const keep = again ? list.scrollTop : 0;
+    listDay = dayKey(d);
     list.replaceChildren();
     list.scrollTop = 0;
     if (!info) {
@@ -357,16 +372,22 @@ export function mountLibraryCalendar({
       }
       return;
     }
-    renderPack(dayPack(d, info), !data?.complete);
+    renderPack(dayPack(d, info), !data?.complete, { whole: keep > 0 });
+    if (keep) list.scrollTop = keep;
   };
 
-  const renderPack = (pack, partial = false) => {
+  // Each paint of the day list cancels the parts the previous one still had queued.
+  let listParts = 0;
+  const renderPack = (pack, partial = false, { whole = false } = {}) => {
+    try { beforeDay?.(); } catch { /* host */ }
+    listParts += 1;
     list.replaceChildren();
     // Two lines: the weekday small and coloured, then the date large.
     const dayHead = el("div", "pxd-lcal__day-head", list);
     dayHead.setAttribute("role", "heading");
     el("div", "pxd-lcal__day-weekday", dayHead, weekdayName(pack.date));
     el("div", "pxd-lcal__day-title", dayHead, pack.title);
+    try { dayTools?.(dayHead); } catch { /* host */ }
     if (pack.empty) {
       const box = el("div", "pxd-lcal__nothing", list);
       el("div", "pxd-panel__empty", box, partial ? "Reading this day…" : "Nothing on this day");
@@ -376,20 +397,45 @@ export function mountLibraryCalendar({
       }
       return;
     }
+    // What the list shows, in order: section heads, cells, the "more on the page" line, the reading line.
+    const ops = [];
     for (const section of pack.sections) {
-      el("div", `pxd-lcal__sec pxd-lcal__sec--${section.id}`, list, section.label);
+      ops.push(() => el("div", `pxd-lcal__sec pxd-lcal__sec--${section.id}`, list, section.label));
       for (const card of section.items) {
-        const r = dayCell?.(list, card);
-        if (!r) continue;
-        r.classList?.add?.("pxd-lcal__item");
-        if (section.id === "blocks") r.classList?.add?.("pxd-journal__row");
-        if (section.id === "page" && card.lines?.length) {
-          const lines = el("span", "pxd-lcal__lines", r);
-          for (const line of card.lines) el("span", "pxd-lcal__line", lines, line);
-        }
+        ops.push(() => {
+          const r = dayCell?.(list, card);
+          if (!r) return;
+          r.classList?.add?.("pxd-lcal__item");
+          if (section.id === "blocks") r.classList?.add?.("pxd-journal__row");
+          // A Library cell fills its own lines after paint; a plain row shows the first lines read with the month.
+          if (section.id === "page" && card.lines?.length && !r.classList?.contains?.("pxd-panel__row--cell")) {
+            const lines = el("span", "pxd-lcal__lines", r);
+            for (const line of card.lines) el("span", "pxd-lcal__line", lines, line);
+          }
+        });
+      }
+      if (section.more > 0) {
+        ops.push(() => {
+          const more = button("pxd-lcal__rest", list, `${section.more} more on the page`, `Open ${pack.title}`);
+          more.dataset.openDay = pack.uid || "";
+        });
       }
     }
-    if (partial) el("div", "pxd-panel__empty pxd-lcal__reading", list, "Reading pages made that day…");
+    if (partial) ops.push(() => el("div", "pxd-panel__empty pxd-lcal__reading", list, "Reading pages made that day…"));
+    const runOps = (from, to) => { for (let i = from; i < to; i += 1) ops[i](); };
+    let b = null;
+    if (!whole && ops.length > LCAL_LIST_PART) { try { b = budget?.() || null; } catch { b = null; } }
+    if (!b || typeof b.run !== "function") { runOps(0, ops.length); return; }
+    runOps(0, LCAL_LIST_PART);
+    const gen = listParts;
+    let at = LCAL_LIST_PART;
+    b.run(() => {
+      if (disposed || gen !== listParts) return true;
+      const to = Math.min(ops.length, at + LCAL_LIST_PART);
+      runOps(at, to);
+      at = to;
+      return at < ops.length ? "yield" : true;
+    }, { direct: true, label: "calendar-day-list", urgent: true, quiet: 0, firstQuiet: 0 });
   };
 
   const paint = () => {
@@ -663,6 +709,22 @@ export function mountLibraryCalendar({
     paint();
   });
 
+  // A card dragged out of the day's list: the panel owns that drag, but the row leaves with this view.
+  let listDrag = false;
+  listen(list, "dragstart", () => { listDrag = true; });
+  // A card added from the day's list, by a click or a drag, rings its day once the board has it.
+  const marksSoon = () => later(() => { if (!disposed && shown) { refreshOnBoard(); if (mode === "month") paintCells(); } }, 400);
+  listen(list, "dragend", () => { listDrag = false; marksSoon(); });
+  listen(list, "click", (event) => {
+    const more = event.target?.closest?.(".pxd-lcal__rest");
+    if (more) {
+      event.preventDefault?.();
+      if (more.dataset.openDay) { try { onOpenDay?.(more.dataset.openDay); } catch { /* host */ } }
+      return;
+    }
+    if (event.target?.closest?.(".pxd-lcal__item")) marksSoon();
+  });
+
   // The day list folds the month to the selected week once it scrolls (one ease, set once; never per scroll event).
   listen(list, "scroll", () => {
     if (!folded && range.anchor && mode === "month" && list.scrollTop > LCAL_FOLD_SCROLL) fold(true);
@@ -768,7 +830,11 @@ export function mountLibraryCalendar({
       if (disposed) return;
       disposed = true;
       hideTip();
+      // A drag still live ends here: once the view is gone its source never sees dragend.
+      const live = Boolean(dragState) || listDrag;
       if (dragState) { dragState = null; endDaysDrag(); }
+      listDrag = false;
+      if (live) { try { endDrag?.("cancel"); } catch { /* host */ } }
       offs.splice(0).forEach((off) => off());
       root.remove();
     },

@@ -1255,10 +1255,8 @@ function zoomOnto(t, uid, old) {
   t.tick();
   return placed;
 }
-const waitMount = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  await settle();
-};
+// Waits on the state itself (bounded), not a fixed time: a loaded runner can take longer than any fixed wait.
+const until = async (ok, ms = 3000) => { for (let waited = 0; waited < ms && !ok(); waited += 5) await new Promise((resolve) => setTimeout(resolve, 5)); };
 const connectedMounts = (t) => t.env.win.__plexusDiagram.mounts().filter((m) => m.connected);
 
 test("F2 Open on board on a root inline on a page opens the root full screen on its zoomed route, then enters the nested board there", async () => {
@@ -1280,7 +1278,8 @@ test("F2 Open on board on a root inline on a page opens the root full screen on 
     t.tick();
     addNative(t.doc, "boardAAA1");
     t.tick();
-    await waitMount();
+    await until(() => connectedMounts(t)[0]?.current === "childBBB1" && t.views.at(-1)?.focused?.length > 0);
+    await settle();
     const [zoomed] = connectedMounts(t);
     assert.equal(zoomed.fullscreen, true, "the zoomed mount takes the one-shot");
     assert.equal(zoomed.current, "childBBB1");
@@ -1301,7 +1300,8 @@ test("F2 Open on board for a top-level board on another page: the board mounts o
     t.setHash("#/app/Readwisenotes/page/boardAAA1");
     addNative(t.doc, "boardAAA1");
     t.tick();
-    await waitMount();
+    await until(() => t.views[0]?.focused?.length > 0);
+    await settle();
     assert.equal(t.views.length, 1);
     assert.equal(t.views[0].args.fullscreen, true);
     assert.equal(t.views[0].focused[0], "edgeEEE01");
@@ -1372,7 +1372,8 @@ test("onOpenBoard on a primary inline board opens its root full screen on the zo
     assert.equal(t.views.length, 1, "no in-place swap on the inline board");
     assert.deepEqual(t.writes.openBlock, ["boardAAA1"]);
     zoomOnto(t, "boardAAA1", inline);
-    await waitMount();
+    await until(() => connectedMounts(t)[0]?.current === "childBBB1" && connectedMounts(t)[0]?.crumbs?.length === 2);
+    await settle();
     const [zoomed] = connectedMounts(t);
     assert.equal(zoomed.fullscreen, true);
     assert.equal(zoomed.current, "childBBB1");
@@ -1389,7 +1390,7 @@ test("onOpenBoard on a primary inline board with a focus target focuses it on th
     await settle();
     assert.deepEqual(t.views[0].focused, []);
     zoomOnto(t, "boardAAA1", inline);
-    await waitMount();
+    await until(() => connectedMounts(t)[0]?.current === "childBBB1" && t.views.at(-1)?.focused?.length > 0);
     assert.equal(connectedMounts(t)[0].current, "childBBB1");
     assert.deepEqual(t.views.at(-1).focused, ["otherOOO1"]);
   });
@@ -3694,6 +3695,7 @@ function fakeLink({ uid = null, href = null, inside = null } = {}) {
       if (sel.startsWith(".pxd-root")) return inside;
       if (sel === "a.rm-alias--block[data-link-uid]") return href ? null : el;
       if (sel === "a[href]") return href ? el : null;
+      if (sel === "a") return el;
       return null;
     },
     getAttribute: (n) => (n === "data-link-uid" ? (href ? null : uid) : n === "href" ? href : null),
@@ -3738,11 +3740,15 @@ test("R7 F1: a plain click on a block alias to a board opens it on the surface: 
   });
 });
 
+// Roam Desktop and the web app serve the graph from this origin; a URL link counts only on it (F3).
+const ROAM_ORIGIN = "https://roamresearch.com";
+const onRoamOrigin = () => { globalThis.location.origin = ROAM_ORIGIN; };
 test("R7 F1: a Roam URL to a board in this graph opens it the same way; another graph's URL is left alone", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);
     await surfInstall(t);
     knowBoards(BOARDS);
+    onRoamOrigin();
     const other = fireWin(t, "click", linkClick(fakeLink({ href: "https://roamresearch.com/#/app/Other/page/boardBBB1" })));
     assert.equal(other.prevented, 0);
     assert.ok(!surfaceBox(t), "no surface");
@@ -3992,6 +3998,52 @@ test("R7 F1 off: the linkOnSurface flag, the setting and openOnSurface each leav
       assert.equal(h.entries.length, 1);
     });
   }
+});
+
+test("R7 F3: the same route on another site, or on a copied graph with the same uid, keeps the browser's handling; this graph's URL opens", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    onRoamOrigin();
+    for (const href of [
+      "https://evil.example/#/app/Svy/page/boardBBB1",
+      "https://roamresearch.com.evil.example/#/app/Svy/page/boardBBB1",
+      "https://roamresearch.com/#/app/Copy/page/boardBBB1",
+    ]) {
+      const ev = fireWin(t, "click", linkClick(fakeLink({ href })));
+      assert.equal(ev.prevented + ev.stopped, 0, href);
+    }
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ href: LINK_URL("boardBBB1") })));
+    assert.ok(linkTaken(ev), "this graph's URL on this origin still opens");
+    await settle(); await settle();
+    assert.ok(surfaceBox(t));
+  });
+});
+
+test("R7 F3: a mouseover off any link costs one closest walk: no flag read, no index lookup", async () => {
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    await surfInstall(t);
+    const timers = new Map();
+    let next = 1;
+    t.env.win.setTimeout = (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id; };
+    t.env.win.clearTimeout = (id) => timers.delete(id);
+    let lookups = 0;
+    shell().index = () => { lookups += 1; return { get: (uid) => BOARDS[uid] ?? null }; };
+    const walks = [];
+    const plain = { closest: (sel) => { walks.push(sel); return null; } };
+    for (let i = 0; i < 5; i++) fireWin(t, "mouseover", { target: plain });
+    assert.deepEqual(walks, ["a", "a", "a", "a", "a"], "one walk per event");
+    assert.equal(lookups, 0, "no board lookup");
+    // A link still warms (the cheap step lets it through).
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "boardBBB1" }) });
+    assert.equal(lookups, 1);
+    assert.equal(timers.size, 1);
+  });
 });
 
 test("R7 F1: resting on a board link warms it after 150 ms; leaving the link cancels the timer", async () => {

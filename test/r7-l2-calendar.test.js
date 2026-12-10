@@ -242,12 +242,12 @@ test("L2 reads: one month read gives counts, first lines, pages made and edited 
   assert.deepEqual([y.months[11].days, y.months[11].blocks], [2, 10]);
 });
 
-test("L2 reads: an old page index is built again on a fresh read of today's month", async () => {
+test("L2 reads: an old page index is refreshed on a fresh read of today's month", async () => {
   const g = madeUpGraph();
   const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => null, indexAge: 0 });
   await reader.readMonth(2026, 11);
   await reader.readMonth(2026, 11, { fresh: true });
-  assert.equal(g.calls.q, 2);
+  assert.equal(g.calls.q, 2, "the page ids at the build and again at the refresh");
   assert.equal(reader.pageIndex().ready, true);
   assert.equal(reader.pageIndex().pages, 6);
 });

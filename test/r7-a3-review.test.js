@@ -532,3 +532,15 @@ test("A3-11: one plural with thousands separators, in the dialog's lines and the
   assert.match(byKey.own, /^This deletes its 1,499 cards\.$/);
   assert.match(byKey.blocks, /^1,500 blocks in all\.$/);
 });
+
+test("A3-12: staleBoardKeys only takes keys of this graph", async () => {
+  const { staleBoardKeys } = await import("../src/model/board-delete.js");
+  const keys = [
+    "plexus-diagram:vp:Garden:brdRoot01",
+    "plexus-diagram:vp:Kitchen:brdRoot01",
+    "plexus-diagram:sketch:Garden:brdRoot01@side",
+    "plexus-diagram:collapsed:Garden:brdKeep01",
+  ];
+  assert.deepEqual(staleBoardKeys(keys, ["brdRoot01"], "Garden"), ["plexus-diagram:vp:Garden:brdRoot01", "plexus-diagram:sketch:Garden:brdRoot01@side"]);
+  assert.deepEqual(staleBoardKeys(keys, ["brdRoot01"], "Kitchen"), ["plexus-diagram:vp:Kitchen:brdRoot01"]);
+});

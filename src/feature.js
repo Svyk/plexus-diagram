@@ -5744,7 +5744,9 @@ export async function installPlexusDiagram({
     if (!set.size) return [];
     const keys = [];
     try { for (let i = 0; i < (storage?.length ?? 0); i += 1) keys.push(storage.key(i)); } catch { /* storage */ }
-    const stale = staleBoardKeys(keys, [...set]);
+    let graph = null;
+    try { graph = graphKey() || null; } catch { graph = null; }
+    const stale = staleBoardKeys(keys, [...set], graph);
     for (const key of stale) { try { storage.removeItem(key); } catch { /* storage */ } }
     return stale;
   }

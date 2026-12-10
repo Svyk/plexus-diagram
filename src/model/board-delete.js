@@ -318,7 +318,8 @@ export async function rebuildSnapshot(snapshot, { create, exists = () => false, 
 export const BOARD_KEY_KINDS = ["vp", "visit", "follow-left", "collapsed", "migrated", "sketch", "h", "sidebar-mode"];
 const UID_CHAR = /[A-Za-z0-9_-]/;
 
-export function staleBoardKeys(keys, uids) {
+// R7 A3: `graph` given, only that graph's keys (the same uid can be a different board in another graph).
+export function staleBoardKeys(keys, uids, graph = null) {
   const gone = new Set(listOf(uids).filter((u) => typeof u === "string" && u));
   if (!gone.size) return [];
   const out = [];
@@ -329,9 +330,15 @@ export function staleBoardKeys(keys, uids) {
     if (!kind) continue;
     // `<graph>:<uid…>`: the uid starts after the graph's colon.
     const tail = rest.slice(kind.length + 1);
-    const at = tail.indexOf(":");
-    if (at < 0) continue;
-    const after = tail.slice(at + 1);
+    let after = null;
+    if (typeof graph === "string" && graph) {
+      if (!tail.startsWith(`${graph}:`)) continue;
+      after = tail.slice(graph.length + 1);
+    } else {
+      const at = tail.indexOf(":");
+      if (at < 0) continue;
+      after = tail.slice(at + 1);
+    }
     let end = 0;
     while (end < after.length && UID_CHAR.test(after[end])) end += 1;
     if (gone.has(after.slice(0, end))) out.push(key);

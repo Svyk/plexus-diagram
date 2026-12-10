@@ -109,7 +109,7 @@ test("L1-f: Show more blocks unfolds ten more from the cached read; Show fewer f
     assert.equal(f.asked.length, before + 1, "one read through the preview reader (a cache hit there)");
     f.stub.dispatch(cell.querySelector(".pxd-panel__cell-more"), "click");
     assert.equal(takeLines(cell).length, 18);
-    assert.equal(cell.querySelector(".pxd-panel__cell-more"), null, "nothing more to show");
+    assert.ok(!cell.querySelector(".pxd-panel__cell-more"), "nothing more to show");
     f.stub.dispatch(cell.querySelector(".pxd-panel__cell-fewer"), "click");
     assert.equal(takeLines(cell).length, 4);
     assert.equal(cell.classList.contains("pxd-panel__row--unfolded"), false);
@@ -145,14 +145,14 @@ test("L1-f keys: Right steps into the lines, Up and Down move, Enter adds the bl
     assert.equal(takeLines(cell).length, 6, "Enter unfolds");
     assert.equal(on()?.dataset.uid, "line00004", "the keyboard lands on the first new line");
     key("ArrowLeft");
-    assert.equal(on(), null);
+    assert.ok(!on());
     assert.ok(cell.classList.contains("pxd-panel__row--active"), "back on the card");
     key("ArrowRight");
     key("Enter");
     assert.deepEqual(f.calls.slice(1), [["addBeside", "((line00000))"], ["focusBoard"]]);
     key("ArrowRight");
     key("Escape");
-    assert.equal(on(), null, "Escape steps out of the lines before it closes the panel");
+    assert.ok(!on(), "Escape steps out of the lines before it closes the panel");
   } finally {
     f.panel.dispose?.();
     f.restore();

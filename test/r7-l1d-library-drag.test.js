@@ -108,8 +108,8 @@ test("L1-d: over the board the outcome line and one landing outline follow the d
     f.stub.dispatch(f.view.root, "dragover", { clientX: 300, clientY: 450, dataTransfer: dt({ [CARD_MIME]: "" }) });
     assert.equal(label.textContent, "Page: Fresh · New card", "outside the section");
     endPanelDrag("dragend");
-    assert.equal(f.view.root.querySelector(".pxd-lib-outcome"), null);
-    assert.equal(f.view.root.querySelector(".pxd-lib-landing"), null);
+    assert.ok(!f.view.root.querySelector(".pxd-lib-outcome"));
+    assert.ok(!f.view.root.querySelector(".pxd-lib-landing"));
 
     beginPanelDrag({ string: "[[Here]]", title: "Here", kind: "page" });
     f.stub.dispatch(f.view.root, "dragover", { clientX: 300, clientY: 450, dataTransfer: dt({ [CARD_MIME]: "" }) });

@@ -74,7 +74,7 @@ test("L1-a: the Library button is the first control after the board name, tinted
     assert.equal(TIP_TEXT["toolbar.library"].key, "⌘⌥\\");
     const plus = q(lib, ".pxd-toolbar__new");
     assert.ok(plus, "a plain + right after it");
-    assert.equal(plus.previousElementSibling ?? [...lib.children][[...lib.children].indexOf(plus) - 1], btn);
+    assert.ok((plus.previousElementSibling ?? [...lib.children][[...lib.children].indexOf(plus) - 1]) === btn, "plus sits right after Library");
     assert.match(TIP_TEXT["toolbar.new"].desc, /card, text, shape, mind map, section, board/);
     // The old + in the second group is gone: one panel button only.
     assert.equal(f.root.querySelectorAll(".pxd-toolbar__add").length, 1);
@@ -110,12 +110,12 @@ test("L1-a: a first-run dot marks the Library until the panel has opened once on
     assert.equal(f.stub.localStorage.getItem(LIBRARY_SEEN_KEY), null);
     assert.ok(q(f.root, ".pxd-toolbar__library-dot"), "dot on first run");
     q(f.root, ".pxd-toolbar__library").click();
-    assert.equal(q(f.root, ".pxd-toolbar__library-dot"), null, "gone once pressed");
+    assert.ok(!q(f.root, ".pxd-toolbar__library-dot"), "gone once pressed");
     assert.equal(f.stub.localStorage.getItem(LIBRARY_SEEN_KEY), "1");
   } finally { f.restore(); }
   const g = mount({ seen: true });
   try {
-    assert.equal(q(g.root, ".pxd-toolbar__library-dot"), null, "no dot once seen");
+    assert.ok(!q(g.root, ".pxd-toolbar__library-dot"), "no dot once seen");
   } finally { g.restore(); }
 });
 

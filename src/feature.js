@@ -5770,8 +5770,13 @@ export async function installPlexusDiagram({
   let linkHoverTimer = null;
   function onLinkHover(event) {
     if (stopped) return;
+    // Every mouseover in the document lands here: one closest walk first, and nothing else unless the pointer is on a
+    // link (an alias is an `a` too) or a warm-up is waiting to be cancelled.
+    const t = event?.target;
+    const onLink = Boolean((t?.closest ? t : t?.parentElement)?.closest?.("a"));
+    if (!onLink && linkHoverUid == null) return;
     let uid = null;
-    if (linkOn()) {
+    if (onLink && linkOn()) {
       const hit = linkOf(event.target, { graph: linkGraph(), origin: linkOrigin() });
       if (hit && boardFromMemory(hit.uid, { index: atlasIndexNow() }) === "board") uid = hit.uid;
     }

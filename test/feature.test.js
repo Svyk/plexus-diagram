@@ -3598,6 +3598,7 @@ function fakeLink({ uid = null, href = null, inside = null } = {}) {
       if (sel.startsWith(".pxd-root")) return inside;
       if (sel === "a.rm-alias--block[data-link-uid]") return href ? null : el;
       if (sel === "a[href]") return href ? el : null;
+      if (sel === "a") return el;
       return null;
     },
     getAttribute: (n) => (n === "data-link-uid" ? (href ? null : uid) : n === "href" ? href : null),
@@ -3923,6 +3924,28 @@ test("R7 F3: the same route on another site, or on a copied graph with the same 
     assert.ok(linkTaken(ev), "this graph's URL on this origin still opens");
     await settle(); await settle();
     assert.ok(surfaceBox(t));
+  });
+});
+
+test("R7 F3: a mouseover off any link costs one closest walk: no flag read, no index lookup", async () => {
+  await withEnv(SURF, async (t) => {
+    n4History(t);
+    await surfInstall(t);
+    const timers = new Map();
+    let next = 1;
+    t.env.win.setTimeout = (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id; };
+    t.env.win.clearTimeout = (id) => timers.delete(id);
+    let lookups = 0;
+    shell().index = () => { lookups += 1; return { get: (uid) => BOARDS[uid] ?? null }; };
+    const walks = [];
+    const plain = { closest: (sel) => { walks.push(sel); return null; } };
+    for (let i = 0; i < 5; i++) fireWin(t, "mouseover", { target: plain });
+    assert.deepEqual(walks, ["a", "a", "a", "a", "a"], "one walk per event");
+    assert.equal(lookups, 0, "no board lookup");
+    // A link still warms (the cheap step lets it through).
+    fireWin(t, "mouseover", { target: fakeLink({ uid: "boardBBB1" }) });
+    assert.equal(lookups, 1);
+    assert.equal(timers.size, 1);
   });
 });
 

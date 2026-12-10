@@ -166,9 +166,10 @@ export function createBoardDeleter({
     }
   }
 
+  // R7 A3: a rebuild that stopped part-way keeps its Retry (it continues: blocks already back are skipped) until it
+  // completes or the toast is dismissed; the board's root being back does not refuse a second run.
   async function undo(plan) {
     if (working || !plan?.snapshot) return false;
-    if (exists(plan.uid)) return false;
     stopRestoreWatch();
     if (!exists(plan.snapshot.parentUid)) {
       toast({ message: "The place this board was in is gone; it cannot come back", ms: 4000 });
@@ -205,7 +206,17 @@ export function createBoardDeleter({
       try { ix?.touchAll?.(); } catch { /* index */ }
       try { void ix?.refresh?.(); } catch { /* index */ }
       handle?.close?.();
-      toast({ message: res.ok ? `Restored "${plan.title}"` : "Could not restore the board", ms: 3000 });
+      if (!res.ok) {
+        if (res.error) console.warn("[plexus-diagram] Undo delete stopped", plan.uid, res.error);
+        toast({
+          message: `Restored ${res.back.toLocaleString("en-US")} of ${plural(res.total, "block")} of "${plan.title}"`,
+          ms: 0,
+          dismiss: true,
+          action: { label: "Retry", run: () => { void undo(plan); } },
+        });
+        return false;
+      }
+      toast({ message: `Restored "${plan.title}"`, ms: 3000 });
       // R7 A2: the restored board's tile takes the focus once it shows again.
       if (res.ok) { try { view()?.focusOnArrival?.(plan.uid); } catch { /* focus */ } }
       return res.ok;

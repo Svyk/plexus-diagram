@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { summarizeBoard } from "../src/model/board-delete.js";
 import { createBoardDeleter } from "../src/view/board-delete-flow.js";
+import { createAtlasView } from "../src/view/atlas-view.js";
 
 const tick = () => new Promise((r) => setImmediate(r));
 const ticks = async (n = 8) => { for (let i = 0; i < n; i += 1) await tick(); };
@@ -104,4 +105,78 @@ test("A3-1: an unchanged board deletes at once with the fresh plan", async () =>
     assert.deepEqual(r.writes, [["delete", "brdRoot01"]]);
     assert.ok(!dlg.isOpen());
   } finally { restore(); }
+});
+
+test("A3-2: a rebuild that stops part-way says how far it got, keeps a Retry until it completes, and a Retry continues", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const kids = Array.from({ length: 9 }, (_, i) => block(`card${String(i).padStart(5, "0")}`, `Row ${i}`));
+    const r = rig(board(kids), { doc: stub.document, win: stub.window, failAt: 4 });
+    const dlg = r.deleter.ask("brdRoot01");
+    stub.dispatch(dlg.deleteButton, "click", { button: 0 });
+    await ticks();
+    const offer = r.toasts.find((t) => t.o.action?.label === "Undo");
+    assert.ok(offer, "the Undo toast");
+    offer.o.action.run();
+    await ticks(20);
+    const partial = r.toasts.at(-1);
+    assert.equal(partial.o.message, 'Restored 4 of 10 blocks of "Garden plan"');
+    assert.equal(partial.o.action?.label, "Retry");
+    assert.equal(partial.o.ms, 0, "it stays");
+    assert.equal(partial.o.dismiss, true, "until the user dismisses it");
+    assert.equal(r.deleter.working(), false);
+    r.runTimers(); // time passes: the Retry does not run out with the undo window
+    partial.o.action.run();
+    await ticks(20);
+    const creates = r.writes.filter((w) => w[0] === "create").map((w) => w[1]);
+    assert.equal(creates.length, 10, "every block once");
+    assert.equal(new Set(creates).size, 10);
+    assert.equal(r.toasts.at(-1).o.message, 'Restored "Garden plan"');
+  } finally { restore(); }
+});
+
+const MINI = { count: 1, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 }, rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.2, type: "card", kind: "block", color: null, title: "A card" }], edges: [] };
+const entry = (uid, extra = {}) => ({ uid, title: `Board ${uid}`, kind: "plexus", pageUid: "pg", pageTitle: "Garden", orderPath: [0], mini: MINI, miniState: "full", cards: 3, boards: 0, parent: null, ...extra });
+
+function setupView(list, extra = {}) {
+  const stub = createDomStub({ width: 1400, height: 900 });
+  const restore = stub.install();
+  const doc = stub.document;
+  const mount = doc.createElement("div");
+  doc.body.append(mount);
+  let entries = list;
+  const subs = new Set();
+  let ver = 1;
+  const index = {
+    entries: () => entries, get: (uid) => entries.find((e) => e.uid === uid) || null, version: () => ver,
+    subscribe: (fn) => { subs.add(fn); return () => subs.delete(fn); }, refresh: () => Promise.resolve(), ensureMinis() {},
+  };
+  const setEntries = (next, change = { membership: true, minis: [] }) => { entries = next; ver += 1; for (const fn of subs) fn(change); stub.flushFrames(); };
+  const view = createAtlasView({
+    doc, win: stub.window, mount, insets: () => ({ top: 40, right: 0, bottom: 0, left: 0 }), watchInsets: () => () => {},
+    index, getRecent: () => [], flags: { atlasMotion: false },
+    onOpen() {}, onOpenSidebar() {}, onGoTo() {}, onOpenPage() {}, onNew() {}, onConvert() {}, onCopyRef() {}, onClose() {}, onDelete() {},
+    ...extra,
+  });
+  const root = mount.querySelector(".pxd-atlas");
+  const canvas = root.querySelector(".pxd-atlas__canvas");
+  view.show({ level: "Garden" });
+  stub.flushFrames();
+  return { stub, restore, doc, root, canvas, view, setEntries };
+}
+
+test("A3-2 view: a toast with dismiss stays and goes on Dismiss", () => {
+  const t = setupView([entry("aaa")]);
+  try {
+    let ran = 0;
+    t.view.toast({ message: "Restored 4 of 10 blocks", ms: 0, dismiss: true, action: { label: "Retry", run: () => { ran += 1; } } });
+    const toastEl = t.root.querySelector(".pxd-atlas__toast");
+    const d = toastEl.querySelector(".pxd-atlas__toast-dismiss");
+    assert.ok(d, "a Dismiss button");
+    assert.equal(d.textContent, "Dismiss");
+    t.stub.dispatch(d, "click");
+    assert.equal(toastEl.style.display, "none");
+    assert.equal(ran, 0, "Dismiss is not Retry");
+  } finally { t.restore(); }
 });

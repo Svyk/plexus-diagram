@@ -267,6 +267,11 @@
   box-shadow: none;
 }
 
+.pxd-atlas.pxd-tokens button.pxd-atlas__toast-action.pxd-atlas__toast-dismiss {
+  color: var(--pxd-muted);
+  font-weight: 400;
+}
+
 /* Levels (spec-plexus-levels.md sections 4, 5, 7): breadcrumb, place buttons, New sub-page popover, empty level. */
 .pxd-atlas.pxd-tokens .pxd-atlas__crumbs {
   display: flex;

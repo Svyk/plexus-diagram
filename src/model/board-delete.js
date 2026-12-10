@@ -265,10 +265,11 @@ export function deleteLines(plan) {
 
 // Rebuild a snapshot with the same uids, paced at REBUILD_BATCH writes per REBUILD_BATCH_MS. `create(op)` writes one
 // block, `exists(uid)` reads Roam fresh, `sleep(ms)` and `now()` are injected so tests own the clock. A block that is
-// already there (Roam's own undo brought it back) is left alone. Returns { ok, made, skipped }.
+// already there (Roam's own undo brought it back) is left alone. Returns { ok, made, skipped, back, total }. R7 A3: a
+// create that fails stops the rebuild ({ ok: false }) with `back` of `total` blocks there; running it again continues.
 export async function rebuildSnapshot(snapshot, { create, exists = () => false, sleep, now = () => Date.now(), onProgress = () => {}, batch = REBUILD_BATCH, batchMs = REBUILD_BATCH_MS } = {}) {
   const ops = listOf(snapshot?.ops);
-  if (!ops.length || typeof create !== "function") return { ok: false, made: 0, skipped: 0 };
+  if (!ops.length || typeof create !== "function") return { ok: false, made: 0, skipped: 0, back: 0, total: ops.length };
   const wait = typeof sleep === "function" ? sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   let made = 0;
   let skipped = 0;
@@ -285,12 +286,16 @@ export async function rebuildSnapshot(snapshot, { create, exists = () => false, 
       batchStart = now();
       inBatch = 0;
     }
-    await create(op);
+    try {
+      await create(op);
+    } catch (error) {
+      return { ok: false, made, skipped, back: made + skipped, total: ops.length, error };
+    }
     inBatch += 1;
     made += 1;
     try { onProgress({ done: i + 1, total: ops.length }); } catch { /* progress is a convenience */ }
   }
-  return { ok: true, made, skipped };
+  return { ok: true, made, skipped, back: ops.length, total: ops.length };
 }
 
 // Per-board keys in this browser's storage, `plexus-diagram:<kind>:<graph>:<uid>` (a key may add `@<kind>` or a

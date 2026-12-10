@@ -2612,6 +2612,10 @@ export function createAtlasView({
       run?.();
       return;
     }
+    if (ev.target?.closest?.(".pxd-atlas__toast-dismiss") && toastEl.contains(ev.target)) {
+      toastClose?.();
+      return;
+    }
     const action = ev.target?.closest?.(".pxd-atlas__toast-action");
     if (action && toastEl.contains(action)) {
       const run = toastAction;
@@ -2934,7 +2938,8 @@ export function createAtlasView({
       invalidate();
       return new Promise((resolve) => { if (ms > 0) later(resolve, ms); else resolve(); });
     },
-    toast({ message = "", action = null, ms = TOAST_MS } = {}) {
+    // `dismiss`: a Dismiss button too (R7 A3: a toast that stays until the user is done with it).
+    toast({ message = "", action = null, ms = TOAST_MS, dismiss = false } = {}) {
       // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.
       if (destroyed || !api.isOpen()) return { update() {}, close() {} };
       toastSeq += 1;
@@ -2947,6 +2952,10 @@ export function createAtlasView({
         const b = el("button", "pxd-atlas__toast-action", toastEl, action.label);
         b.type = "button";
         toastAction = () => action.run?.();
+      }
+      if (dismiss) {
+        const d = el("button", "pxd-atlas__toast-action pxd-atlas__toast-dismiss", toastEl, "Dismiss");
+        d.type = "button";
       }
       toastEl.style.display = "";
       const close = () => {

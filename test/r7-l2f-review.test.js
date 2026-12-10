@@ -24,7 +24,7 @@ function graph() {
     ":block/children": Array.from({ length: n }, (_, i) => ({ ":block/uid": `${dayKey(d)}-${i}`, ":block/string": `Line ${i}`, ":block/order": i })),
   });
   const page = (uid, title, made, edit) => { records.push({ ":block/uid": uid, ":node/title": title, ":create/time": made, ":edit/time": edit }); return records.length + 99; };
-  const calls = { ids: 0, changed: 0, other: 0, pageChunks: 0, pageReads: 0, failChanged: 0 };
+  const calls = { ids: 0, other: 0, pageChunks: 0, pageReads: 0, editChunks: 0, editReads: 0, failIds: 0 };
   const live = () => records.map((r, i) => (r.gone ? null : i + 100)).filter(Boolean);
   const byEid = (e) => (typeof e === "number" ? (records[e - 100]?.gone ? null : records[e - 100] || null) : daily.get(e[1]) || null);
   return {
@@ -32,18 +32,17 @@ function graph() {
     records,
     day,
     page,
-    pullMany: (_p, eids) => {
-      if (typeof eids[0] === "number") { calls.pageChunks += 1; calls.pageReads += eids.length; }
+    pullMany: (pattern, eids) => {
+      if (typeof eids[0] === "number" && pattern === "[:edit/time]") { calls.editChunks += 1; calls.editReads += eids.length; }
+      else if (typeof eids[0] === "number") { calls.pageChunks += 1; calls.pageReads += eids.length; }
       return eids.map(byEid);
     },
     pull: (_p, e) => byEid(e),
-    q: (query, ...inputs) => {
-      if (query === PAGE_IDS_Q) { calls.ids += 1; return live(); }
-      if (query.includes(":edit/time")) {
-        calls.changed += 1;
-        if (calls.failChanged > 0) { calls.failChanged -= 1; throw new Error("query failed"); }
-        const since = Number(inputs[0]);
-        return live().filter((e) => Number(records[e - 100][":edit/time"]) > since);
+    q: (query) => {
+      if (query === PAGE_IDS_Q) {
+        calls.ids += 1;
+        if (calls.failIds > 0) { calls.failIds -= 1; throw new Error("query failed"); }
+        return live();
       }
       calls.other += 1;
       return [];
@@ -75,7 +74,7 @@ test("L2-f 1: a refreshed page index refills every other cached month; a page ed
   assert.equal(titles(back.days[20].edited), "", "the cached month read is the refilled one");
 });
 
-test("L2-f 2: coming back after a minute refreshes only the pages edited since, at normal priority; deletions leave", async () => {
+test("L2-f 2: coming back after a minute reads edit times in chunks and pulls again only the pages edited since, at normal priority; deletions leave", async () => {
   const g = graph();
   for (let i = 0; i < 6; i += 1) g.page(`p${i}`, `Page ${i}`, at(D(2026, 12, 2 + i), 8), at(D(2026, 12, 2 + i), 8));
   const gone = g.page("g1", "Gone soon", at(D(2026, 12, 10), 8), at(D(2026, 12, 10), 8));
@@ -112,7 +111,10 @@ test("L2-f 2: coming back after a minute refreshes only the pages edited since, 
   assert.equal(Boolean(refresh), true, "the index refresh runs as its own background job");
   assert.equal(refresh.opts.urgent === true, false, "not urgent: typing holds it back");
   assert.equal(refresh.opts.quiet === 0 || refresh.opts.firstQuiet === 0, false, "the usual quiet times");
-  assert.equal(g.calls.changed - built.changed, 1, "one read by edit time");
+  assert.equal(g.calls.ids - built.ids, 1, "one read of the page ids");
+  assert.equal(g.calls.other, 0, "no datalog scan by edit time");
+  assert.equal(g.calls.editReads - built.editReads, 6, "every remaining page's edit time, once");
+  assert.equal(g.calls.editChunks - built.editChunks, 3, "in chunks, one per slice");
   assert.equal(g.calls.pageReads - built.pageReads, 1, "only the page edited since is pulled again");
   assert.equal(reader.pageIndex().ready, true);
   const dec = reader.peekMonth(2026, 11);
@@ -120,13 +122,13 @@ test("L2-f 2: coming back after a minute refreshes only the pages edited since, 
   assert.equal(titles(dec.days[10].created), "", "a deleted page leaves its day");
   assert.equal(titles(dec.days[2].created), "Page 0", "its made day stays");
 
-  g.calls.failChanged = 1;
+  g.calls.failIds = 1;
   wall = at(D(2026, 12, 9), 17);
   const before = g.calls.pageReads;
   const again = reader.readMonth(2026, 11, { fresh: true });
   drain();
   await again;
-  assert.equal(g.calls.pageReads - before, 6, "a refresh that cannot be trusted builds the index again in full");
+  assert.equal(g.calls.pageReads - before, 6, "a refresh whose page ids cannot be read builds the index again in full");
   assert.equal(reader.pageIndex().ready, true);
   assert.equal(titles(reader.peekMonth(2026, 11).days[9].edited), "Page 0");
 });

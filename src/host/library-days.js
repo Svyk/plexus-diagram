@@ -19,8 +19,9 @@ export const DAY_PULL = "[:block/uid :node/title {(limit :block/children nil) [:
 // first is a lookup. Measured live in Readwisenotes, 2026-12-09.
 export const PAGE_IDS_Q = "[:find [?p ...] :where [?p :node/title]]";
 export const PAGE_PULL = "[:block/uid :node/title :create/time :edit/time]";
-// The pages edited since the index was built: a return to the tab reads these again, not the whole graph.
-export const PAGE_CHANGED_Q = "[:find [?p ...] :in $ ?t :where [?p :node/title] [?p :edit/time ?e] [(> ?e ?t)]]";
+// A return to the tab reads every page's edit time in chunks (one datalog scan by edit time cost ~60 ms on 8,132
+// pages, one long task; 500 edit times pull in ~4 ms) and reads again only the pages whose edit time moved.
+export const EDIT_PULL = "[:edit/time]";
 export const PAGE_CHUNK = 500;
 // The year bars: how many top-level blocks each daily page holds.
 export const YEAR_PULL = "[:node/title {(limit :block/children nil) [:db/id]}]";
@@ -116,14 +117,17 @@ export function createLibraryDays({
     else m.delete(d.getDate());
   };
   const newIndex = () => ({ ids: null, pos: 0, created: new Map(), edited: new Map(), pages: new Map(), ready: false, ms: 0, at: wall() });
-  // One page into the index (a daily page or a page with no title is known, with nothing listed).
+  // One page into the index. `seen` is the edit time read, which a refresh compares; a daily page or a page with no
+  // title is known with nothing listed.
   const indexPage = (ix, eid, node) => {
-    const title = node?.[":node/title"];
-    if (typeof title !== "string" || !title || isDailyTitle(title)) { if (node) ix.pages.set(eid, null); return; }
+    if (!node) return;
+    const title = node[":node/title"];
+    const edit = Number(node[":edit/time"]);
+    const seen = Number.isFinite(edit) && edit > 0 ? edit : 0;
+    if (typeof title !== "string" || !title || isDailyTitle(title)) { ix.pages.set(eid, { uid: "", made: 0, edit: 0, seen }); return; }
     const uid = String(node[":block/uid"] ?? "");
     const made = Number(node[":create/time"]);
-    const edit = Number(node[":edit/time"]);
-    const rec = { uid, made: Number.isFinite(made) && made > 0 ? made : 0, edit: Number.isFinite(edit) && edit > 0 ? edit : 0 };
+    const rec = { uid, made: Number.isFinite(made) && made > 0 ? made : 0, edit: seen, seen };
     if (rec.made) indexAdd(ix.created, rec.made, { uid, title, ms: rec.made });
     if (rec.edit) indexAdd(ix.edited, rec.edit, { uid, title, ms: rec.edit });
     ix.pages.set(eid, rec);
@@ -136,15 +140,15 @@ export function createLibraryDays({
     }
     ix.pages.delete(eid);
   };
-  const pullPages = (eids) => {
+  const pullPages = (eids, pattern = PAGE_PULL) => {
     if (typeof pullMany === "function") {
       try {
-        const res = pullMany(PAGE_PULL, eids);
+        const res = pullMany(pattern, eids);
         if (Array.isArray(res)) return res;
       } catch { /* one at a time below */ }
     }
     return eids.map((e) => {
-      try { return typeof pull === "function" ? pull(PAGE_PULL, e) : null; } catch { return null; }
+      try { return typeof pull === "function" ? pull(pattern, e) : null; } catch { return null; }
     });
   };
   // One part of building an index: the page ids first, then PAGE_CHUNK pages per part. True when it is ready.
@@ -223,16 +227,17 @@ export function createLibraryDays({
   const peekMonth = (year, month) => refill(months.get(monthKey(year, month)) || null);
 
   // The pages edited since the index was built, read again in background parts at normal priority (typing holds them
-  // back): one read of the page ids (pages deleted since leave), one read by edit time, then those pages in chunks. A
-  // refresh that cannot be trusted (a read fails) builds the index again in full in the same job, and the old index
-  // serves the months until the new one is ready.
+  // back): the page ids (pages deleted since leave, new pages are read), every page's edit time in chunks, then the
+  // pages whose edit time moved. A refresh that cannot be trusted (the page ids cannot be read) builds the index again
+  // in full in the same job, and the old index serves the months until the new one is ready.
   const refreshIndex = () => {
     if (refreshing) return refreshing;
     if (!index?.ready) return Promise.resolve(false);
     const ix = index;
     const started = wall();
     let phase = "ids";
-    let live = null;
+    let scan = [];
+    let scanPos = 0;
     let changed = [];
     let pos = 0;
     let rebuild = null;
@@ -252,20 +257,21 @@ export function createLibraryDays({
           let ids = null;
           try { ids = typeof q === "function" ? q(PAGE_IDS_Q) : null; } catch { ids = null; }
           if (!Array.isArray(ids)) rebuild = newIndex();
-          else { live = ids; phase = "changed"; }
-        } else if (phase === "changed") {
-          let ids = null;
-          try { ids = typeof q === "function" ? q(PAGE_CHANGED_Q, ix.at - 1) : null; } catch { ids = null; }
-          if (!Array.isArray(ids)) rebuild = newIndex();
           else {
-            changed = ids.slice();
-            const seen = new Set(changed);
-            const now2 = new Set(live);
-            for (const eid of [...ix.pages.keys()]) if (!now2.has(eid)) unindexPage(ix, eid);
-            // A page the index never saw (no edit time) is read too.
-            for (const eid of live) if (!ix.pages.has(eid) && !seen.has(eid)) changed.push(eid);
-            phase = changed.length ? "pull" : "done";
+            const live = new Set(ids);
+            for (const eid of [...ix.pages.keys()]) if (!live.has(eid)) unindexPage(ix, eid);
+            for (const eid of ids) (ix.pages.has(eid) ? scan : changed).push(eid);
+            phase = scan.length ? "scan" : changed.length ? "pull" : "done";
           }
+        } else if (phase === "scan") {
+          const chunk = scan.slice(scanPos, scanPos + pageChunk);
+          scanPos += chunk.length;
+          const res = pullPages(chunk, EDIT_PULL);
+          chunk.forEach((eid, i) => {
+            const edit = Number(res[i]?.[":edit/time"]);
+            if (!res[i] || (Number.isFinite(edit) && edit > 0 ? edit : 0) !== ix.pages.get(eid)?.seen) changed.push(eid);
+          });
+          if (scanPos >= scan.length) phase = changed.length ? "pull" : "done";
         } else {
           const chunk = changed.slice(pos, pos + pageChunk);
           pos += chunk.length;

@@ -8,6 +8,22 @@ import { GRID_PITCH, snapToGrid } from "./geometry.js";
 export const LIB_GHOST_MAX_PX = 320;
 export const LIB_GRID_GAP = 24;
 export const ADD_ALL_ASK = 40;
+// R7 L1-h: the most new cards one stack drop or Add all writes: the session's bulk cap (BULK_CARD_CAP, one Roam undo
+// step), under the 50 a drop payload keeps. A test keeps the two equal.
+export const LIB_STACK_MAX = 45;
+const PAYLOAD_MAX = 50;
+
+// What a stack of `strings` does when it lands: how many are here already, how many are new, and how many of the new
+// ones land (the payload keeps the first 50, and at most `max` new cards are written).
+export function stackCount({ strings = [], isHere = () => false, max = LIB_STACK_MAX } = {}) {
+  let already = 0;
+  let freshFirst = 0;
+  strings.forEach((s, i) => {
+    if (isHere(s)) already += 1;
+    else if (i < PAYLOAD_MAX) freshFirst += 1;
+  });
+  return { already, fresh: strings.length - already, lands: Math.min(freshFirst, max) };
+}
 
 const num = (v, fallback) => {
   const n = Number(v);
@@ -82,14 +98,18 @@ export function inHand({ kind = "", title = "" } = {}) {
 }
 
 // The line under the ghost: what letting go here will do.
-export function dropOutcome({ zone = "board", section = "", count = 1, already = 0, what = "" } = {}) {
+export function dropOutcome({ zone = "board", section = "", count = 1, already = 0, lands = null, max = LIB_STACK_MAX, what = "" } = {}) {
   let line;
   if (zone !== "board") line = "Not here";
   else if (count > 1) {
     const fresh = Math.max(0, count - already);
-    const head = fresh ? `${fresh} new ${fresh === 1 ? "card" : "cards"}` : "Nothing new";
+    const land = lands == null ? fresh : Math.max(0, Math.min(fresh, Number(lands) || 0));
+    const head = !fresh ? "Nothing new"
+      : land < fresh ? `${land} of ${fresh} new cards`
+        : `${fresh} new ${fresh === 1 ? "card" : "cards"}`;
     const into = section && fresh ? ` into ${section}` : "";
-    line = `${head}${into}${already ? ` · ${already} already here` : ""}`;
+    const capped = land < fresh ? ` · ${max} at a time` : "";
+    line = `${head}${into}${already ? ` · ${already} already here` : ""}${capped}`;
   } else if (already) line = "Already on this board: adds a second card";
   else if (section) line = `Into ${section}`;
   else line = "New card";

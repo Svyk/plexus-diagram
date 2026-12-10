@@ -3580,6 +3580,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     host,
     settings,
     get board() { return board; },
+    get editEpoch() { return localEpoch; },
     get gone() { return gone; },
     asUser(userUid, fn, { maxWrites } = {}) {
       const prev = actingUser;

@@ -144,7 +144,7 @@ test("L1-d: a stack drop lands as a grid in one write, skips cards already here,
     f.stub.dispatch(f.view.root, "dragover", { clientX: 100, clientY: 80, dataTransfer: dt({ [CARD_MIME]: "" }) });
     assert.equal(f.view.root.querySelector(".pxd-lib-outcome").textContent, "3 new cards · 1 already here");
     assert.ok(f.view.root.querySelector(".pxd-ghost").classList.contains("pxd-ghost--stack"));
-    assert.equal(f.view.root.querySelector(".pxd-ghost").getAttribute("data-count"), "4");
+    assert.equal(f.view.root.querySelector(".pxd-ghost").getAttribute("data-count"), "3", "the badge counts what lands (L1-h)");
     f.stub.dispatch(f.view.root, "drop", { clientX: 100, clientY: 80, dataTransfer: dt({ [CARD_MIME]: JSON.stringify({ list }) }) });
     const writes = f.mutations.filter((row) => row[0] === "addRefCards");
     assert.equal(writes.length, 1, "one write, one undo step");
@@ -262,7 +262,7 @@ test("L1-d: Add all adds every cell in one call; above 40 it asks first and a No
     assert.equal(f.root.querySelector(".pxd-panel__libfoot-count").textContent, "46 results");
     const add = f.root.querySelector(".pxd-panel__libfoot-add");
     f.stub.dispatch(add, "click");
-    assert.deepEqual(asked, ["Add 46 cards to this board?"]);
+    assert.deepEqual(asked, ["Add 46 cards to this board? The first 45 new ones go in; add the rest after."]);
     assert.equal(f.calls.length, 0);
     answer = true;
     f.stub.dispatch(add, "click");

@@ -27,7 +27,7 @@ import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
-import { ADD_ALL_ASK, inHand } from "../model/library-drop.js";
+import { ADD_ALL_ASK, inHand, LIB_STACK_MAX } from "../model/library-drop.js";
 import { createPropsPanel } from "./props-panel.js";
 
 export { CARD_MIME, parseDropPayload };
@@ -123,13 +123,40 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     });
     const img = blankDragImage(doc);
     try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
+    armDragFallback();
+  };
+  // R7 L1-h: dragend goes to the dragged row, and a row removed by a repaint mid-drag never gets it. While a drag
+  // from here is live, the document's next dragend, drop or pointerup ends it the same way (a drop only after the
+  // board's own drop handler has read the drag).
+  let dragFallbackOff = null;
+  let dragFallbackTimer = null;
+  const dropDragFallback = () => {
+    dragFallbackOff?.();
+    dragFallbackOff = null;
+    if (dragFallbackTimer != null) { try { (doc.defaultView || globalThis).clearTimeout(dragFallbackTimer); } catch { /* gone */ } }
+    dragFallbackTimer = null;
+  };
+  const armDragFallback = () => {
+    dropDragFallback();
+    const mine = myDrag;
+    const finish = () => { if (myDrag === mine) endCardDrag(); };
+    const onEnd = (event) => {
+      if (event.type !== "drop") { finish(); return; }
+      if (dragFallbackTimer != null) return;
+      try { dragFallbackTimer = (doc.defaultView || globalThis).setTimeout(() => { dragFallbackTimer = null; finish(); }, 0); } catch { finish(); }
+    };
+    const types = ["dragend", "drop", "pointerup"];
+    for (const type of types) doc.addEventListener(type, onEnd, true);
+    dragFallbackOff = () => { for (const type of types) doc.removeEventListener(type, onEnd, true); };
   };
   const endCardDrag = (why = "dragend") => {
+    dropDragFallback();
     for (const r of lifted) r.classList?.remove?.("pxd-panel__row--lifted");
     lifted = [];
     dragRow = null;
+    const mine = myDrag;
     myDrag = null;
-    endPanelDrag(why === "cancel" ? "cancel" : "dragend");
+    if (!mine || panelDrag() === mine) endPanelDrag(why === "cancel" ? "cancel" : "dragend");
   };
 
   const panel = el("aside", "pxd-panel pxd-chrome", root);
@@ -154,8 +181,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       // Trails controls share this listener so listenersPerBoard does not rise.
       if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
-      else if (type === "pointerdown") trailPointerDown(event);
-      else if (type === "keydown") { if (pickerKey(event) || filtersKey(event)) return; trailKey(event); contentsKey(event); }
+      else if (type === "pointerdown") { if (pickHold && !(event.target === footAdd || footAdd.contains?.(event.target))) releasePickHold(); trailPointerDown(event); }
+      else if (type === "keydown") { releasePickHold(); if (pickerKey(event) || filtersKey(event)) return; trailKey(event); contentsKey(event); }
     });
   }
   let resizing = null;
@@ -252,10 +279,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   }
   let previousOpenedTabs = [];
   const pickerOpen = () => pickerPop.style.display !== "none";
+  // R7 L1-h: an open popover lifts the panel above the palette. The state sits on the panel: a class change on the board
+  // root can restyle every card when another extension's attribute selectors match the root.
   const syncRootPop = () => {
     let other = false;
     try { other = typesOpen() || sortPop.style.display !== "none" || moreOpen() || filtersOpen(); } catch { other = false; }
-    root?.classList?.toggle?.("pxd-root--types-open", pickerOpen() || other);
+    panel.classList.toggle("pxd-panel--pop-open", pickerOpen() || other);
   };
   let pickerOutsideOff = null;
   const stopPickerOutside = () => {
@@ -918,9 +947,39 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const picked = [];
   let pickAnchor = null;
   const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")];
+  // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
+  // row left the results is dropped, the foot says how many, and Enter or the foot's button does nothing until the
+  // next key or click (pickHold), so Add all never runs where picks were a moment ago.
+  let pickHold = 0;
+  let picksMoved = false;
   const livePicks = () => {
-    for (let i = picked.length - 1; i >= 0; i -= 1) if (!results.contains?.(picked[i])) picked.splice(i, 1);
+    let byKey = null;
+    for (let i = picked.length - 1; i >= 0; i -= 1) {
+      const n = picked[i];
+      if (results.contains?.(n)) continue;
+      const key = rowKeys.get(n);
+      if (key && !byKey) {
+        byKey = new Map();
+        for (const c of cellsNow()) { const k = rowKeys.get(c); if (k && !byKey.has(k)) byKey.set(k, c); }
+      }
+      const next = key ? byKey.get(key) : null;
+      if (next && !picked.includes(next)) {
+        picked[i] = next;
+        if (pickAnchor === n) pickAnchor = next;
+        picksMoved = true;
+      } else {
+        picked.splice(i, 1);
+        if (pickAnchor === n) pickAnchor = null;
+        pickHold += 1;
+      }
+    }
     return picked;
+  };
+  const releasePickHold = () => {
+    if (!pickHold) return false;
+    pickHold = 0;
+    paintFoot();
+    return true;
   };
   // The foot: a quiet count ("24 results", "24+ results" while Show more has more) and Add all (Add 3 with picks).
   const foot = el("div", "pxd-panel__libfoot", searchPane);
@@ -943,18 +1002,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const n = cellsNow().length;
     foot.style.display = n ? "" : "none";
     const picks = livePicks().length;
+    if (picksMoved) {
+      picksMoved = false;
+      for (const c of cellsNow()) c.classList.toggle("pxd-panel__row--picked", picked.includes(c));
+    }
+    const gone = pickHold ? ` · ${pickHold} ${pickHold === 1 ? "pick" : "picks"} gone` : "";
     if (picks) {
-      footCount.textContent = `${picks} picked`;
+      footCount.textContent = `${picks} picked${gone}`;
       footAdd.textContent = `Add ${picks}`;
       footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
     } else {
-      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}`;
+      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${gone}`;
       footAdd.textContent = "Add all";
       footAdd.setAttribute("aria-label", "Add all to the board");
     }
   };
   const paintPicks = () => {
     livePicks();
+    picksMoved = false;
     for (const c of cellsNow()) c.classList.toggle("pxd-panel__row--picked", picked.includes(c));
     paintFoot();
   };
@@ -974,6 +1039,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     paintPicks();
   };
   const clearPicks = () => {
+    if (pickHold) releasePickHold();
     if (!picked.length) return;
     picked.length = 0;
     pickAnchor = null;
@@ -984,10 +1050,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const addCells = (cells) => {
     const entries = cells.map(entryOf).filter((e) => e.string);
     if (!entries.length) return false;
-    if (entries.length > ADD_ALL_ASK && typeof on.confirm === "function" && on.confirm(`Add ${entries.length} cards to this board?`) !== true) return false;
-    if (typeof on.addStack === "function") on.addStack(entries);
-    else on.addMany?.(entries);
-    for (const r of cells) r.classList.add("pxd-panel__row--on");
+    const capNote = entries.length > LIB_STACK_MAX ? ` The first ${LIB_STACK_MAX} new ones go in; add the rest after.` : "";
+    if (entries.length > ADD_ALL_ASK && typeof on.confirm === "function" && on.confirm(`Add ${entries.length} cards to this board?${capNote}`) !== true) return false;
+    // R7 L1-h: the board says which strings it wrote; only their cells get On board (the rest stay addable).
+    const written = typeof on.addStack === "function" ? on.addStack(entries) : (on.addMany?.(entries), null);
+    if (written && typeof written.then === "function") {
+      written.then((list) => {
+        if (panelDisposed || !Array.isArray(list) || !list.length) return;
+        const done = new Set(list);
+        for (const r of cellsNow()) if (done.has(entryOf(r).string)) r.classList.add("pxd-panel__row--on");
+      }).catch(() => {});
+    } else {
+      for (const r of cells) r.classList.add("pxd-panel__row--on");
+    }
     picked.length = 0;
     pickAnchor = null;
     paintPicks();
@@ -996,6 +1071,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const footClick = (event) => {
     const t = event.target;
     if (!(t === footAdd || footAdd.contains?.(t))) return false;
+    livePicks();
+    if (releasePickHold()) return true;
     addCells(livePicks().length ? [...picked] : cellsNow());
     return true;
   };
@@ -1222,6 +1299,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     } else {
       activeRow = null;
     }
+    if (picked.length || pickHold) paintFoot();
   };
   const swapRefreshStart = (oldNodes, makeFirst) => {
     const first = makeFirst();
@@ -1236,6 +1314,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     dropCellQueue();
     picked.length = 0;
     pickAnchor = null;
+    pickHold = 0;
     shownLiteralKeys = null;
     shownImgSemKeys = [];
     shownImgSemMore = false;
@@ -1369,7 +1448,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const cellIOs = new Map();
   const previewKeyOf = (string, kind) => {
     const s = String(string || "");
-    const page = /^\[\[(.+)\]\]$/.exec(s);
+    // R7 L1-h: a page title may hold a line break, so the title match spans lines.
+    const page = /^\[\[([\s\S]+)\]\]$/.exec(s);
     if (page && (kind === "page" || kind === "daily")) return `page:${page[1]}`;
     const ref = /^\(\(([^()]+)\)\)$/.exec(s);
     if (ref && kind === "board") return `board:${ref[1]}`;
@@ -2858,6 +2938,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (isRoamPaletteKey(event)) return;
     event.stopPropagation();
     if (event.isComposing === true || event.keyCode === 229) return;
+    if (picked.length) livePicks();
+    if (releasePickHold() && event.key === "Enter") { event.preventDefault(); return; }
     if (event.key === "Escape") {
       event.preventDefault();
       if (activeLine) { setActiveLine(null); return; }
@@ -3876,7 +3958,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       stylePanel?.dispose?.();
       stylePanel = null;
       clearThumbRows();
+      dropCellQueue();
+      forgetDayCells();
       unmountInfo();
+      dropDragFallback();
       if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");
       dragRow = null;
       myDrag = null;

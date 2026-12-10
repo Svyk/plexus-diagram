@@ -66,7 +66,7 @@ test("L1-c: readPreview reads a page's first blocks in order, a block's page and
   assert.equal(blk.page, "Garden");
   assert.equal(blk.hl.color, "green");
   const brd = readPreview(host, "board:brd1");
-  assert.equal(brd.count, 1);
+  assert.equal(brd.count, 2, "both children are cards by the one counting rule (L1-h)");
   assert.deepEqual(brd.items[0], { x: 0, y: 0, w: 100, h: 50 });
   assert.equal(readPreview({}, "page:Nope").missing, true);
 });

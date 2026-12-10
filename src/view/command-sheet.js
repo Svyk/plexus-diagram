@@ -22,6 +22,27 @@ const clear = (node) => {
 // entries: [[label, fn]]. onRun(label, fn) runs the command after the sheet has closed.
 // Closing puts focus back where it was at open; when that element is gone (Roam's palette input), `fallbackFocus()`
 // names the element to return to (the Roam block that was in edit).
+// R7 Q1: Roam's palette takes focus before its command runs and is gone when the sheet opens, so the element to give
+// focus back to is remembered here: the last one focused outside the palette and the sheet. Focus that leaves for
+// nowhere (a click on the page) forgets it, so a later sheet does not jump to a field the user had left.
+const FOCUS_SKIP = ".rm-command-palette, .pxd-commands";
+export function createFocusMemory(doc) {
+  let last = null;
+  const outside = (node) => Boolean(node && node !== doc.body && !node.closest?.(FOCUS_SKIP));
+  const onIn = (event) => { if (outside(event.target)) last = event.target; };
+  const onOut = (event) => { if (event.target === last && !event.relatedTarget) last = null; };
+  doc.addEventListener("focusin", onIn, true);
+  doc.addEventListener("focusout", onOut, true);
+  return {
+    last: () => (last && last.isConnected !== false ? last : null),
+    dispose() {
+      doc.removeEventListener("focusin", onIn, true);
+      doc.removeEventListener("focusout", onOut, true);
+      last = null;
+    },
+  };
+}
+
 export function createCommandSheet({ doc, entries, storage = null, onRun, onClose = () => {}, mountOn = doc.body, fallbackFocus = null }) {
   const prior = doc.activeElement;
   const groups = groupCommands(entries);

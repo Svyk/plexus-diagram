@@ -1051,6 +1051,21 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       replaceEntry(uid, patch);
       emit({ membership: true, minis: [] });
     },
+    // R7 A1-a: boards deleted from their tile (the board and every board inside it) leave at once, without a read; the
+    // boards that held them count one fewer. A later refresh reads membership as usual.
+    removeBoards(uids) {
+      const gone = new Set((Array.isArray(uids) ? uids : [uids]).filter((u) => typeof u === "string" && u));
+      if (!gone.size || !list.some((e) => gone.has(e.uid))) return false;
+      for (const uid of gone) reads.delete(uid);
+      let nextList = list.filter((e) => !gone.has(e.uid));
+      const counts = new Map();
+      for (const e of nextList) if (e.parent) counts.set(e.parent, (counts.get(e.parent) || 0) + 1);
+      nextList = nextList.map((e) => ((counts.get(e.uid) || 0) === e.boards ? e : { ...e, boards: counts.get(e.uid) || 0 }));
+      publish(nextList);
+      diagramPagesKnown(nextList);
+      emit({ membership: true, minis: [] });
+      return true;
+    },
     // ---- names (levels spec section 3) ----
     names: () => names,
     readNames,

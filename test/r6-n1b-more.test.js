@@ -1,4 +1,4 @@
-// R6 N1-b: `+ N more` on a board tile opens a list of every nested board; chips open their own board, the tile body
+// R6 N1-b, R7 A1-b: `+ N more` on a board tile unfolds the tile into every nested board; chips open their own board, the tile body
 // the tile's board; the zone under the pointer is the one that lights and presses; a zone that is not drawn at this
 // zoom is the tile's.
 import test from "node:test";
@@ -65,7 +65,7 @@ test("nestedTree lists every nested board in tree order with its depth", () => {
   assert.deepEqual(nestedTree(family(3), "nope"), []);
 });
 
-test("`+ N more` opens a list of every nested board anchored to the tile, not the tile's board; a row opens its board", () => {
+test("`+ N more` unfolds the tile in place into every nested board, not the tile's board; a chip opens its board", () => {
   const t = setup(family(10));
   try {
     t.view.show({ level: "Garden" });
@@ -74,30 +74,34 @@ test("`+ N more` opens a list of every nested board anchored to the tile, not th
     assert.ok(more, "the tile shows a `+ N more` chip");
     t.click(more);
     assert.deepEqual(t.opened(), [], "the press does not open the parent board");
-    const pop = t.root.querySelector(".pxd-atlas__nest");
-    assert.ok(pop, "a list opens");
-    const rows = [...pop.querySelectorAll(".pxd-atlas__nest-row")];
-    assert.deepEqual(rows.map((r) => r.dataset.uid), ["kid0", "kid1", "grand0", "grand1", ...Array.from({ length: 8 }, (_, i) => `kid${i + 2}`)]);
-    assert.equal(rows[2].dataset.depth, "2", "grandchildren are indented under their board");
-    assert.ok(rows[0].querySelector(".pxd-atlas__nest-dot"), "a colour dot");
-    assert.match(rows[0].textContent, /Board kid0/);
-    assert.match(rows[0].querySelector(".pxd-atlas__nest-count").textContent, /1/, "its card count");
-    assert.equal(pop.querySelector(".pxd-atlas__nest-filter"), null, "12 or fewer: no filter");
-    t.key("ArrowDown");
+    const box = t.root.querySelector(".pxd-atlas__unfold");
+    assert.ok(box, "the tile unfolds");
+    assert.equal(box.dataset.owner, "root");
+    const chips = [...box.querySelectorAll(".pxd-atlas__unfold-chip")];
+    assert.deepEqual(chips.map((c) => c.dataset.uid), [...Array.from({ length: 10 }, (_, i) => `kid${i}`), "grand0", "grand1"], "direct boards first, then a group per board that holds boards");
+    const group = box.querySelector(".pxd-atlas__unfold-group");
+    assert.equal(group.dataset.owner, "kid1", "grandchildren sit under their board's name");
+    assert.match(group.querySelector(".pxd-atlas__unfold-gname").textContent, /Board kid1/);
+    assert.ok(chips[0].querySelector(".pxd-atlas__unfold-dot"), "a colour dot");
+    assert.match(chips[0].textContent, /Board kid0/);
+    assert.equal(chips[0].querySelector(".pxd-atlas__unfold-cards").textContent, "1", "its card count");
+    assert.ok(!box.querySelector(".pxd-atlas__unfold-filter"), "12 or fewer: no filter");
+    t.key("ArrowRight");
     t.key("Enter");
     assert.deepEqual(t.opened(), ["kid1"], "arrow keys move, Enter opens through the open call");
-    assert.equal(t.root.querySelector(".pxd-atlas__nest"), null, "the list closes");
+    assert.ok(!t.root.querySelector(".pxd-atlas__unfold"), "the tile folds");
     t.click(more);
-    t.stub.dispatch([...t.root.querySelectorAll(".pxd-atlas__nest-row")].find((r) => r.dataset.uid === "grand1"), "click", {});
-    assert.deepEqual(t.opened(), ["kid1", "grand1"], "a row click opens that board");
+    t.stub.dispatch([...t.root.querySelectorAll(".pxd-atlas__unfold-chip")].find((r) => r.dataset.uid === "grand1"), "click", {});
+    assert.deepEqual(t.opened(), ["kid1", "grand1"], "a chip click opens that board");
     t.click(more);
     t.key("Escape");
-    assert.equal(t.root.querySelector(".pxd-atlas__nest"), null, "Esc closes");
-    assert.equal(t.view.isOpen(), true, "and only the list");
+    assert.ok(!t.root.querySelector(".pxd-atlas__unfold"), "Esc folds");
+    assert.equal(t.view.isOpen(), true, "and only the tile");
     t.click(more);
     t.fire(t.canvas, "pointerdown", { clientX: 5, clientY: 880 });
     t.fire(t.canvas, "pointerup", { clientX: 5, clientY: 880 });
-    assert.equal(t.root.querySelector(".pxd-atlas__nest"), null, "a click outside closes");
+    assert.ok(!t.root.querySelector(".pxd-atlas__unfold"), "a press outside folds");
+    assert.deepEqual(t.opened(), ["kid1", "grand1"], "and does nothing else");
   } finally { t.restore(); }
 });
 
@@ -107,12 +111,13 @@ test("more than 12 nested boards: a filter field narrows the list and keys still
     t.view.show({ level: "Garden" });
     t.zoomTo(1);
     t.click(t.view.nestChipScreenRect("root", "more"));
-    const pop = t.root.querySelector(".pxd-atlas__nest");
-    const filter = pop.querySelector(".pxd-atlas__nest-filter");
+    const box = t.root.querySelector(".pxd-atlas__unfold");
+    const filter = box.querySelector(".pxd-atlas__unfold-filter");
     assert.ok(filter, "a filter field");
+    assert.equal(filter.parentElement.className, "pxd-atlas__unfold-head", "in the header row");
     filter.value = "kid13";
     t.stub.dispatch(filter, "input", {});
-    const shown = [...pop.querySelectorAll(".pxd-atlas__nest-row")].filter((r) => r.style.display !== "none");
+    const shown = [...box.querySelectorAll(".pxd-atlas__unfold-chip")];
     assert.deepEqual(shown.map((r) => r.dataset.uid), ["kid13"]);
     t.key("Enter", filter);
     assert.deepEqual(t.opened(), ["kid13"]);
@@ -136,7 +141,7 @@ test("a chip opens its own board, the tile body the tile's board, at three zooms
       assert.deepEqual(t.opened(), ["kid0", "root"], `zoom ${zoom}: the tile body`);
       if (chipsDrawn) {
         t.click(t.view.nestChipScreenRect("root", "more"));
-        assert.ok(t.root.querySelector(".pxd-atlas__nest"), `zoom ${zoom}: the more chip opens the list`);
+        assert.ok(t.root.querySelector(".pxd-atlas__unfold"), `zoom ${zoom}: the more chip unfolds the tile`);
         assert.equal(t.opened().length, 2);
       }
     } finally { t.restore(); }
@@ -173,19 +178,19 @@ test("Q1-R 12: in the `+ N more` filter an Enter or arrow that confirms an IME c
     t.view.show({ level: "Garden" });
     t.zoomTo(1);
     t.click(t.view.nestChipScreenRect("root", "more"));
-    const filter = t.root.querySelector(".pxd-atlas__nest-filter");
+    const filter = t.root.querySelector(".pxd-atlas__unfold-filter");
     filter.value = "kid13";
     t.stub.dispatch(filter, "input", {});
     for (const k of ["ArrowDown", "Enter", "Escape"]) t.key(k, filter, { isComposing: true });
     t.key("Enter", filter, { keyCode: 229 });
     assert.deepEqual(t.opened(), [], "a composing key opens nothing");
-    assert.ok(t.root.querySelector(".pxd-atlas__nest"), "and does not close the list");
+    assert.ok(t.root.querySelector(".pxd-atlas__unfold"), "and does not fold the tile");
     t.key("Enter", filter);
     assert.deepEqual(t.opened(), ["kid13"], "the next plain Enter opens");
   } finally { t.restore(); }
 });
 
-test("Q1 (live): a real press on `+ N more` (pointerdown, pointerup, then the browser's click) leaves the list open", () => {
+test("Q1 (live): a real press on `+ N more` (pointerdown, pointerup, then the browser's click) leaves the tile unfolded", () => {
   const t = setup(family(14));
   try {
     t.view.show({ level: "Garden" });
@@ -195,12 +200,12 @@ test("Q1 (live): a real press on `+ N more` (pointerdown, pointerup, then the br
     t.fire(t.canvas, "pointerdown", p);
     t.fire(t.canvas, "pointerup", p);
     t.fire(t.canvas, "click", p);
-    assert.ok(t.root.querySelector(".pxd-atlas__nest"), "the click that ends the press does not close the list it opened");
+    assert.ok(t.root.querySelector(".pxd-atlas__unfold"), "the click that ends the press does not fold the tile it unfolded");
     assert.deepEqual(t.opened(), []);
     const out = { clientX: 5, clientY: 880 };
     t.fire(t.canvas, "pointerdown", out);
     t.fire(t.canvas, "pointerup", out);
     t.fire(t.canvas, "click", out);
-    assert.equal(t.root.querySelector(".pxd-atlas__nest"), null, "a press elsewhere still closes it");
+    assert.ok(!t.root.querySelector(".pxd-atlas__unfold"), "a press elsewhere still folds it");
   } finally { t.restore(); }
 });

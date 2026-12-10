@@ -29,7 +29,7 @@ import {
   writeCalChoices,
 } from "../src/model/library-calendar.js";
 import { CAL_MAX_DAYS, daysLayout, presetRange, CAL_GAP } from "../src/model/calendar-plan.js";
-import { createLibraryDays } from "../src/host/library-days.js";
+import { PAGE_IDS_Q, createLibraryDays } from "../src/host/library-days.js";
 import { mountLibraryCalendar, LCAL_HOVER_MS } from "../src/view/library-calendar.js";
 import { openCalendarDialog } from "../src/view/calendar-dialog.js";
 import { isTextEntryTarget } from "../src/view/cards.js";
@@ -177,26 +177,33 @@ test("L2 model: Calendar choices are remembered per device and read back the sam
 
 function madeUpGraph() {
   const pages = new Map();
+  const records = [];
   const day = (d, kids) => pages.set(dailyPageTitle(d), { ":block/uid": dayKey(d), ":node/title": dailyPageTitle(d), ":block/children": kids });
   day(D(2026, 12, 2), [{ ":block/uid": "a1", ":block/string": "Walk the dog", ":block/order": 1 }, { ":block/uid": "a0", ":block/string": "Coffee first", ":block/order": 0 }]);
   day(D(2026, 12, 9), Array.from({ length: 8 }, (_, i) => ({ ":block/uid": `b${i}`, ":block/string": `Note ${i}`, ":block/order": i })));
   const at = (d, h) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h).getTime();
-  const created = [
-    ["c1", "Garden plan", at(D(2026, 12, 2), 9)],
-    ["c0", "Bread recipe", at(D(2026, 12, 2), 8)],
-    ["c2", dailyPageTitle(D(2026, 12, 9)), at(D(2026, 12, 9), 7)],
-    ["c3", "Old page", at(D(2026, 11, 30), 7)],
-  ];
-  const edited = [["e1", "Reading list", at(D(2026, 12, 9), 10)], ["c1", "Garden plan", at(D(2026, 12, 9), 11)]];
-  const calls = { pull: 0, pullMany: 0, q: 0, writes: 0 };
+  const page = (uid, title, made, edit) => records.push({ ":block/uid": uid, ":node/title": title, ":create/time": made, ":edit/time": edit });
+  page("c1", "Garden plan", at(D(2026, 12, 2), 9), at(D(2026, 12, 9), 11));
+  page("c0", "Bread recipe", at(D(2026, 12, 2), 8), at(D(2026, 12, 2), 8));
+  page("c2", dailyPageTitle(D(2026, 12, 9)), at(D(2026, 12, 9), 7), at(D(2026, 12, 9), 12));
+  page("c3", "Old page", at(D(2026, 11, 30), 7), at(D(2026, 11, 30), 7));
+  page("e1", "Reading list", at(D(2026, 10, 1), 7), at(D(2026, 12, 9), 10));
+  page("n0", "No times", undefined, undefined);
+  const calls = { pull: 0, pullMany: 0, pageChunks: 0, q: 0, writes: 0 };
+  // Page eids are numbers (index + 100); daily pages are read by title.
+  const byEid = (e) => (typeof e === "number" ? records[e - 100] || null : pages.get(e[1]) || null);
   return {
     calls,
-    pullMany: (_pattern, eids) => { calls.pullMany += 1; return eids.map(([, title]) => pages.get(title) || null); },
-    pull: (_pattern, [, title]) => { calls.pull += 1; return pages.get(title) || null; },
-    q: (query, a, b) => {
+    pullMany: (_pattern, eids) => {
+      calls.pullMany += 1;
+      if (typeof eids[0] === "number") calls.pageChunks += 1;
+      return eids.map(byEid);
+    },
+    pull: (_pattern, e) => { calls.pull += 1; return byEid(e); },
+    q: (query) => {
       calls.q += 1;
-      const rows = query.includes(":create/time") ? created : edited;
-      return rows.filter(([, , ms]) => ms >= a && ms < b);
+      assert.equal(query, PAGE_IDS_Q, "the only query is the page ids");
+      return records.map((_, i) => i + 100);
     },
   };
 }
@@ -209,9 +216,10 @@ test("L2 reads: one month read gives counts, first lines, pages made and edited 
   const parts = [];
   const m = await reader.readMonth(2026, 11, { onPart: (x) => parts.push(x.complete) });
   assert.equal(m.complete, true);
-  assert.equal(parts.length, 3, "days, created, edited");
-  assert.equal(g.calls.pullMany, 1, "one pull for the month's daily pages");
-  assert.equal(g.calls.q, 2);
+  assert.equal(parts.length, 2, "the days, then the pages");
+  assert.equal(g.calls.pullMany - g.calls.pageChunks, 1, "one pull for the month's daily pages");
+  assert.equal(g.calls.q, 1, "one query for the page ids");
+  assert.equal(g.calls.pageChunks, 1);
   assert.deepEqual([m.days[2].exists, m.days[2].count, m.days[2].lines], [true, 2, ["Coffee first", "Walk the dog"]]);
   assert.equal(m.days[9].count, 8);
   assert.equal(m.days[3].exists, false);
@@ -221,11 +229,26 @@ test("L2 reads: one month read gives counts, first lines, pages made and edited 
   assert.equal(g.calls.writes, 0);
   const again = await reader.readMonth(2026, 11);
   assert.equal(again, m);
-  assert.equal(g.calls.pullMany, 1, "the session cache answers");
+  assert.equal(g.calls.pullMany, 2, "the session cache answers");
   await reader.readMonth(2026, 11, { fresh: true });
-  assert.equal(g.calls.pullMany, 2, "today's month is read again when asked fresh");
+  assert.equal(g.calls.pullMany, 3, "today's month is read again when asked fresh");
+  assert.equal(g.calls.q, 1, "a young page index is kept");
+  const nov = await reader.readMonth(2026, 10);
+  assert.equal(g.calls.q, 1, "the next month is a lookup in the same index");
+  assert.equal(g.calls.pageChunks, 1);
+  assert.deepEqual(nov.days[30].created.map((p) => p.title), ["Old page"]);
   const y = await reader.readYear(2026);
   assert.deepEqual([y.months[11].days, y.months[11].blocks], [2, 10]);
+});
+
+test("L2 reads: an old page index is built again on a fresh read of today's month", async () => {
+  const g = madeUpGraph();
+  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => null, indexAge: 0 });
+  await reader.readMonth(2026, 11);
+  await reader.readMonth(2026, 11, { fresh: true });
+  assert.equal(g.calls.q, 2);
+  assert.equal(reader.pageIndex().ready, true);
+  assert.equal(reader.pageIndex().pages, 6);
 });
 
 test("L2 reads: with page reads off, only the daily pages are read", async () => {
@@ -241,7 +264,7 @@ test("L2 reads: parts run as background slices through the budget, not all at on
   const g = madeUpGraph();
   const queued = [];
   const budget = { run: (part, opts) => { queued.push({ part, opts }); } };
-  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => budget });
+  const reader = createLibraryDays({ pullMany: g.pullMany, pull: g.pull, q: g.q, budget: () => budget, pageChunk: 2 });
   const done = reader.readMonth(2026, 11);
   assert.equal(queued.length, 1);
   assert.equal(queued[0].opts.direct, true);
@@ -249,9 +272,14 @@ test("L2 reads: parts run as background slices through the budget, not all at on
   assert.equal(queued[0].part(), "yield");
   assert.equal(g.calls.pullMany, 1);
   assert.equal(reader.peekMonth(2026, 11).complete, false, "the marks can paint after the first part");
-  assert.equal(queued[0].part(), "yield");
-  assert.equal(queued[0].part(), true);
+  assert.equal(queued[0].part(), "yield", "the page ids");
+  assert.equal(g.calls.q, 1);
+  assert.equal(g.calls.pageChunks, 0);
+  for (let i = 0; i < 3; i += 1) assert.equal(queued[0].part(), "yield", `page chunk ${i + 1} of 3`);
+  assert.equal(g.calls.pageChunks, 3, "one chunk of pages per slice");
+  assert.equal(queued[0].part(), true, "the month's pages from the index");
   assert.equal((await done).complete, true);
+  assert.deepEqual(reader.timings().map((t) => t.part), ["days", "index", "index", "index", "index", "pages"]);
 });
 
 // ---- The view -------------------------------------------------------------------------------------------------------

@@ -184,3 +184,16 @@ test("L1-c: cell CSS keeps cells 132-156 px tall, leaves the picture grid alone,
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.doesNotMatch(css, /\[[^\]]+\]\s*[>+~ ]\s*[.#a-z]/i, "no attribute test left of a combinator");
 });
+
+test("L1-c: two card columns from a 340 px panel (list 308 px), one column below it", () => {
+  const css = readFileSync(new URL("../src/css/r7-library.css", import.meta.url), "utf8");
+  const rule = /\.pxd-panel__pane--cards > \.pxd-panel__list:not\(\.pxd-panel__list--grid\) \{([^}]*)\}/.exec(css)?.[1] || "";
+  const min = Number(/minmax\((\d+)px/.exec(rule)?.[1]);
+  const gap = Number(/gap: (\d+)px/.exec(rule)?.[1]);
+  const cols = (list) => Math.max(1, Math.floor((list + gap) / (min + gap)));
+  // The list is the panel width less 32 px of panel padding and scrollbar (measured live: 340 -> 308).
+  assert.equal(cols(340 - 32), 2);
+  assert.equal(cols(339 - 32), 1);
+  assert.equal(cols(420 - 32), 2);
+  assert.equal(cols(520 - 32), 3);
+});

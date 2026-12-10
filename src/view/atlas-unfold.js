@@ -457,6 +457,9 @@ export function createUnfold({
     active: () => active,
     chips: () => chips.map((c) => c.dataset.uid),
     setActive: (uid) => setActive(uid),
+    // R7 A2: the tile's focus ring, drawn on the box's own edge while it is unfolded (the canvas ring around the tile
+    // showed past the box's corner). Inside the edge, so the grow clip never cuts it.
+    setFocus(on) { box.classList.toggle("pxd-atlas__unfold--focus", Boolean(on)); },
     rename,
     filter(text) {
       query = String(text ?? "");

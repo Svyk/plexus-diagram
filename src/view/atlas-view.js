@@ -327,6 +327,7 @@ export function createAtlasView({
   // R7 A1-b: the tile unfolded by `+ N more` (src/view/atlas-unfold.js) and the camera it was opened at.
   let unfold = null;
   let unfoldCam = null;
+  let unfoldNodeId = null; // R7 A2: the unfolded tile; its focus ring is drawn on the box, not on the canvas
   let unfoldQuiet = false;
   let ren = null;
   // R6 N1-d: hand-placed positions per level, read once per level from `arrangement` and kept here.
@@ -735,9 +736,11 @@ export function createAtlasView({
     const g0 = gesture?.kind === "drag" ? gesture : null;
     const lifting = Boolean(g0?.arrange && !g0.target);
     const d = g0 && !lifting ? g0 : null;
+    const ringOnBox = Boolean(focusId && unfoldOpen() && focusId === unfoldNodeId);
+    if (unfoldOpen()) unfold.setFocus?.(ringOnBox);
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: true,
-      focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
+      focusId: ringOnBox ? null : focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
       fade: fading ? fadeOf : null,
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
@@ -1313,6 +1316,7 @@ export function createAtlasView({
     if (!u) return false;
     unfold = null;
     unfoldCam = null;
+    unfoldNodeId = null;
     try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
     const was = u.isOpen();
     u.fold({ animate: animate && motionOn() });
@@ -1386,6 +1390,7 @@ export function createAtlasView({
         if (unfold === me) {
           unfold = null;
           unfoldCam = null;
+          unfoldNodeId = null;
           try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
         }
         if (!destroyed && open && !unfoldQuiet) {
@@ -1397,6 +1402,7 @@ export function createAtlasView({
     });
     unfold = me;
     unfoldCam = { ...cam };
+    unfoldNodeId = n.id;
     doc.addEventListener("pointerdown", unfoldOutside, true);
   }
   function openPopover() {

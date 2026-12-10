@@ -296,3 +296,27 @@ test("A1-b sizes of 0 or NaN (a hidden map) give a finite placement and no more 
     u.dispose();
   } finally { restore(); }
 });
+
+test("R7 A2: the focused tile's ring moves onto the unfolded box (none on the canvas past its corner) and comes back on fold", () => {
+  const t = setup(family(10));
+  try {
+    t.view.show({ level: "Garden" });
+    t.zoomTo(1);
+    const ctx = t.canvas.getContext("2d");
+    const accent = () => ctx.ops.filter((o) => o[0] === "stroke" && /^hsl\(/.test(String(o[1]))).length;
+    t.key("ArrowRight", t.canvas);
+    t.stub.flushFrames();
+    assert.equal(t.view.stats().focusId, "tile:root");
+    assert.equal(accent(), 1, "the focus ring on the canvas");
+    t.click(t.view.nestChipScreenRect("root", "more"));
+    t.stub.flushFrames();
+    const box = t.unfolded();
+    assert.equal(t.view.stats().focusId, "tile:root", "the tile keeps the focus");
+    assert.equal(accent(), 0, "no ring around the tile under the box");
+    assert.ok(box.classList.contains("pxd-atlas__unfold--focus"), "the ring is the box's own edge");
+    t.key("Escape", t.doc.activeElement || t.doc.body);
+    t.stub.flushFrames();
+    assert.ok(!t.unfolded());
+    assert.equal(accent(), 1, "folded: the ring is back on the tile");
+  } finally { t.restore(); }
+});

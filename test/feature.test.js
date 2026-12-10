@@ -1159,10 +1159,6 @@ function zoomOnto(t, uid, old) {
   t.tick();
   return placed;
 }
-const waitMount = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  await settle();
-};
 // Waits on the state itself (bounded), not a fixed time: a loaded runner can take longer than any fixed wait.
 const until = async (ok, ms = 3000) => { for (let waited = 0; waited < ms && !ok(); waited += 5) await new Promise((resolve) => setTimeout(resolve, 5)); };
 const connectedMounts = (t) => t.env.win.__plexusDiagram.mounts().filter((m) => m.connected);
@@ -1186,7 +1182,8 @@ test("F2 Open on board on a root inline on a page opens the root full screen on 
     t.tick();
     addNative(t.doc, "boardAAA1");
     t.tick();
-    await waitMount();
+    await until(() => connectedMounts(t)[0]?.current === "childBBB1" && t.views.at(-1)?.focused?.length > 0);
+    await settle();
     const [zoomed] = connectedMounts(t);
     assert.equal(zoomed.fullscreen, true, "the zoomed mount takes the one-shot");
     assert.equal(zoomed.current, "childBBB1");
@@ -1207,7 +1204,8 @@ test("F2 Open on board for a top-level board on another page: the board mounts o
     t.setHash("#/app/Readwisenotes/page/boardAAA1");
     addNative(t.doc, "boardAAA1");
     t.tick();
-    await waitMount();
+    await until(() => t.views[0]?.focused?.length > 0);
+    await settle();
     assert.equal(t.views.length, 1);
     assert.equal(t.views[0].args.fullscreen, true);
     assert.equal(t.views[0].focused[0], "edgeEEE01");
@@ -1278,7 +1276,8 @@ test("onOpenBoard on a primary inline board opens its root full screen on the zo
     assert.equal(t.views.length, 1, "no in-place swap on the inline board");
     assert.deepEqual(t.writes.openBlock, ["boardAAA1"]);
     zoomOnto(t, "boardAAA1", inline);
-    await waitMount();
+    await until(() => connectedMounts(t)[0]?.current === "childBBB1" && connectedMounts(t)[0]?.crumbs?.length === 2);
+    await settle();
     const [zoomed] = connectedMounts(t);
     assert.equal(zoomed.fullscreen, true);
     assert.equal(zoomed.current, "childBBB1");

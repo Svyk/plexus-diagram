@@ -207,3 +207,298 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* R7 A1-b: `+ N more` unfolds the tile in place (src/view/atlas-unfold.js). One element over the tile's rectangle that
+   grows from it; the map behind dims. Chips look like the canvas chips: same fill, border, radius and type size. */
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: rgba(17, 20, 24, 0.12);
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dim.pxd-atlas__unfold-dim--out {
+  opacity: 0;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 8px;
+  background: var(--pxd-card);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+/* The nested-board rail of the tile, kept so the grown tile still reads as that tile. */
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--pxd-accent);
+  pointer-events: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--grow {
+  transition: clip-path 160ms ease-out;
+  will-change: clip-path;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-head {
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px 0 18px;
+  border-bottom: 1px solid var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-glyph {
+  flex: none;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--pxd-accent);
+  border-radius: 2px;
+  box-shadow: 2px 2px 0 -0.5px var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-name.pxd-atlas__unfold-name--dim {
+  color: var(--pxd-muted);
+  font-weight: 400;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__unfold-filter {
+  flex: 0 1 180px;
+  box-sizing: border-box;
+  min-width: 90px;
+  height: 24px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__unfold-filter:focus {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-count {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 8px 8px 11px;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--scroll .pxd-atlas__unfold-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-grid {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 5px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-group {
+  margin-left: calc(var(--pxd-unfold-depth, 0) * 12px);
+  padding-left: 8px;
+  border-left: 1px solid var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-ghead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-gname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 5px;
+  background: rgba(127, 140, 152, 0.08);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip:hover,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--active,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--match {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--pressed {
+  box-shadow: inset 0 0 0 1px var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--pxd-muted);
+  border-radius: 2px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dot.pxd-atlas__unfold-dot--color {
+  border-color: var(--pxd-unfold-dot);
+  background: var(--pxd-unfold-dot);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-chip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-chip-name.pxd-atlas__unfold-chip-name--dim {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-sub {
+  flex: none;
+  color: var(--pxd-accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-cards {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__unfold-rename {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0 4px;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 4px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--renaming > .pxd-atlas__unfold-chip-name,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--renaming > .pxd-atlas__unfold-sub,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--renaming > .pxd-atlas__unfold-cards {
+  display: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-empty,
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-cut {
+  padding: 4px 2px;
+  color: var(--pxd-muted);
+  font-size: 12px;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-less {
+  box-sizing: border-box;
+  height: 24px;
+  margin: 2px 0 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-less:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-foot {
+  flex: none;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 10px 0 18px;
+  overflow: hidden;
+  border-top: 1px solid var(--pxd-border);
+  color: var(--pxd-muted);
+  font-size: 11.5px;
+  line-height: 23px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--grow,
+  .pxd-atlas.pxd-tokens .pxd-atlas__unfold-dim {
+    transition: none;
+  }
+}

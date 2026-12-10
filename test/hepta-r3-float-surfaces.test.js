@@ -40,6 +40,7 @@ const SURFACES = {
 // Dialog roles that are not floating surfaces, and why.
 const NOT_FLOATING = {
   "view/atlas-view.js": "the Atlas is the other root that asks (its popovers live inside it)",
+  "view/atlas-unfold.js": "the unfolded tile lives inside the Atlas root, and the Atlas view hands it the keys",
   "view/board-view.js": "the board root itself and its lens popover, inside the root",
   "view/quicklook.js": "inside the board root; the board's Escape ladder closes it",
   "view/chrome.js": "the changelog and Background popovers, inside the board root (Escape ladder)",

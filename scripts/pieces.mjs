@@ -101,7 +101,8 @@ export const PIECES = {
     "src/view/convert-dialog.js",
     "src/model/board-delete.js",
     "src/view/board-delete-dialog.js",
-    "src/view/board-delete-flow.js"
+    "src/view/board-delete-flow.js",
+    "src/view/atlas-unfold.js"
   ]
 };
 

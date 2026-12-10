@@ -9,9 +9,10 @@
 // while something changes. Listeners attach on show and detach on hide. The view never touches history, location,
 // roamAlphaAPI or the host: opening, closing and navigation are the caller's `on…` callbacks.
 import { drawBoardPreview, previewTheme, previewThemeKey } from "./board-preview-canvas.js";
-import { floatOwnsKeys } from "./float-surface.js";
+import { FLOAT_SELECTOR, floatOwnsKeys } from "./float-surface.js";
 import { motionAllowed } from "./motion.js";
 import { boardMark } from "../model/finder-tree.js";
+import { createUnfold } from "./atlas-unfold.js";
 import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
 import { isComposingKey } from "./editor-keys.js";
 import {
@@ -323,7 +324,10 @@ export function createAtlasView({
   let enterGuard = null;
   let pendingPopover = null;
   let pop = null;
-  let nest = null;
+  // R7 A1-b: the tile unfolded by `+ N more` (src/view/atlas-unfold.js) and the camera it was opened at.
+  let unfold = null;
+  let unfoldCam = null;
+  let unfoldQuiet = false;
   let ren = null;
   // R6 N1-d: hand-placed positions per level, read once per level from `arrangement` and kept here.
   const arrangedCache = new Map();
@@ -557,6 +561,7 @@ export function createAtlasView({
     return next;
   };
   const relayout = (animate) => {
+    if (unfold) foldUnfold({ animate: false });
     const old = layout;
     layout = computeLayout();
     layoutDirty = false;
@@ -715,6 +720,7 @@ export function createAtlasView({
     if (slide && t - slide.start >= MOTION_MS) slide = null;
     else if (slide) more = true;
     if (fading && t - fading.start < fading.ms) more = true;
+    if (unfoldCam && unfoldOpen() && (cam.zoom !== unfoldCam.zoom || cam.tx !== unfoldCam.tx || cam.ty !== unfoldCam.ty)) foldUnfold();
     if (autopan && gesture?.kind === "drag") {
       cam = { ...cam, tx: cam.tx + autopan.dx, ty: cam.ty + autopan.dy };
       updateDrag();
@@ -985,6 +991,7 @@ export function createAtlasView({
     const want = typeof next === "string" && next ? next : null;
     closeMenu();
     closePopover();
+    foldUnfold({ animate: false });
     if (typeof onLevel === "function") {
       try { onLevel(want, { fromId }); } catch { /* shell */ }
       return;
@@ -1237,6 +1244,7 @@ export function createAtlasView({
     if (!n) return false;
     closeMenu();
     closePopover();
+    foldUnfold({ animate: false });
     finishRename(true);
     const name = nameOf(uid);
     const input = el("input", "pxd-atlas__rename", root);
@@ -1290,116 +1298,106 @@ export function createAtlasView({
 
   // ---------------------------------------------------------------- New sub-page popover (section 7)
   function closePopover() {
-    const hadNest = closeNest();
-    if (!pop) return hadNest;
+    if (!pop) return false;
     try { pop.el.remove(); } catch { /* gone */ }
     pop = null;
     return true;
   }
-  // ---------------------------------------------------------------- `+ N more` list (R6 N1-b)
-  // Every board inside a tile's board, in tree order with indent, colour dot, name and card count, anchored to the
-  // tile. Built from the index in memory (no Roam read); a filter field above NEST_FILTER_MIN boards. Arrow keys move,
-  // Enter opens, Esc or a press outside closes. A row opens through the same open call as a tile.
-  function closeNest() {
-    if (!nest) return false;
-    const was = nest;
-    nest = null;
-    try { doc.removeEventListener("pointerdown", was.outside, true); } catch { /* gone */ }
-    try { was.el.remove(); } catch { /* gone */ }
-    return true;
+  // ---------------------------------------------------------------- `+ N more` unfolds the tile (R7 A1-b)
+  // The tile grows in place into every board inside it (src/view/atlas-unfold.js). Built from the index in memory (no
+  // Roam read). Chips open, rename and take the tile menu like tiles; Esc, Show less, a press outside, a pan or a zoom
+  // fold it back.
+  const unfoldOpen = () => Boolean(unfold?.isOpen?.());
+  function foldUnfold({ animate = true } = {}) {
+    const u = unfold;
+    if (!u) return false;
+    unfold = null;
+    unfoldCam = null;
+    try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
+    const was = u.isOpen();
+    u.fold({ animate: animate && motionOn() });
+    invalidate();
+    return was;
   }
-  function nestRows() {
-    return nest ? nest.rows.filter((r) => r.style.display !== "none") : [];
-  }
-  function nestActive(i) {
-    if (!nest) return;
-    const shown = nestRows();
-    for (const r of nest.rows) {
-      r.classList.remove("pxd-atlas__nest-row--active");
-      r.setAttribute("aria-selected", "false");
+  // A press outside the unfolded tile (and outside the menu or a dialog over it) folds it; on the map that press does
+  // nothing else.
+  function unfoldOutside(ev) {
+    if (!unfoldOpen()) return;
+    const t = ev.target;
+    if (unfold.el.contains(t) || (menu && menu.contains(t))) return;
+    if (t?.closest?.(FLOAT_SELECTOR) && !root.contains(t)) return;
+    foldUnfold();
+    if (t === canvas) {
+      ev.stopPropagation?.();
+      ev.preventDefault?.();
     }
-    if (!shown.length) { nest.active = -1; return; }
-    nest.active = Math.max(0, Math.min(shown.length - 1, i));
-    const row = shown[nest.active];
-    row.classList.add("pxd-atlas__nest-row--active");
-    row.setAttribute("aria-selected", "true");
-    try { row.scrollIntoView?.({ block: "nearest" }); } catch { /* layout */ }
   }
-  function pickNest(uid = null) {
-    if (!nest) return;
-    const target = uid || nestRows()[nest.active]?.dataset?.uid || null;
-    if (!target) return;
-    closeNest();
-    openTile(target);
-  }
-  function filterNest() {
-    if (!nest?.input) return;
-    const words = String(nest.input.value || "").toLowerCase().split(/\s+/).filter(Boolean);
-    for (const r of nest.rows) {
-      const name = r.dataset.name || "";
-      r.style.display = words.every((w) => name.includes(w)) ? "" : "none";
-    }
-    nestActive(0);
-  }
-  function openNest(n) {
+  function openUnfold(n) {
     closeMenu();
     closePopover();
+    foldUnfold({ animate: false });
     const list = nestedTree(entries(), n.uid);
     if (!list.length) return;
-    const owner = nameOf(n.uid).text;
-    const box2 = el("div", "pxd-atlas__nest", root);
-    box2.setAttribute("role", "dialog");
-    box2.setAttribute("aria-label", `Boards inside ${owner}`);
-    el("div", "pxd-atlas__nest-head", box2, `${list.length} boards inside ${owner}`);
-    let input = null;
-    if (list.length > NEST_FILTER_MIN) {
-      input = el("input", "pxd-atlas__nest-filter", box2);
-      input.type = "text";
-      input.setAttribute("placeholder", "Filter boards");
-      input.setAttribute("aria-label", "Filter boards");
-      input.setAttribute("spellcheck", "false");
-      input.addEventListener("input", filterNest);
-    }
-    const listEl = el("div", "pxd-atlas__nest-list", box2);
-    listEl.setAttribute("role", "listbox");
-    const rows = [];
-    for (const item of list) {
-      const e = entryOf(item.uid);
-      const name = nameOf(item.uid).text;
-      const row = el("button", "pxd-atlas__nest-row", listEl);
-      row.type = "button";
-      row.setAttribute("role", "option");
-      row.dataset.uid = item.uid;
-      row.dataset.depth = String(item.depth);
-      row.dataset.name = String(name).toLowerCase();
-      row.style.setProperty?.("--pxd-nest-depth", String(item.depth - 1));
-      const mark = boardMark(e);
-      const dot = el("span", `pxd-atlas__nest-dot${mark.color ? " pxd-atlas__nest-dot--color" : ""}`, row);
-      if (mark.color) dot.style.setProperty?.("--pxd-nest-dot", `var(--pxd-${mark.color}-line)`);
-      dot.setAttribute("aria-hidden", "true");
-      el("span", "pxd-atlas__nest-name", row, name);
+    const items = list.map(({ uid, depth }) => {
+      const e = entryOf(uid);
+      const nm = nameOf(uid);
       const cards = Number(e?.cards);
-      el("span", "pxd-atlas__nest-count", row, Number.isFinite(cards) && cards >= 0 ? String(cards) : "");
-      rows.push(row);
-    }
-    const outside = (ev) => { if (nest?.el === box2 && !box2.contains(ev.target)) closeNest(); };
-    nest = { el: box2, input, rows, active: 0, outside, owner: n.id };
-    doc.addEventListener("pointerdown", outside, true);
-    // Under the tile, or above it when there is no room below; inside the canvas box. One read of the box's size.
+      return {
+        uid,
+        depth,
+        parent: e?.parent ?? n.uid,
+        name: nm.text,
+        dim: Boolean(nm.dim),
+        color: boardMark(e).color || null,
+        cards: e?.cards == null || !Number.isFinite(cards) ? null : cards,
+        sub: Number(e?.boards) || 0,
+      };
+    });
+    const direct = items.filter((it) => it.depth === 1).length;
+    const owner = nameOf(n.uid);
+    const e = entryOf(n.uid);
+    const foot = [];
+    if (Number.isFinite(e?.cards) && e.cards > 0) foot.push(`${e.cards} ${e.cards === 1 ? "card" : "cards"}`);
+    foot.push(items.length > direct ? `${direct} ${direct === 1 ? "board" : "boards"} (${items.length} total)` : `${direct} ${direct === 1 ? "board" : "boards"}`);
     const r = rectOf(n);
-    const sx = r.x * cam.zoom + cam.tx;
-    const sy = r.y * cam.zoom + cam.ty;
-    const sh = r.h * cam.zoom;
-    let h = 320;
-    try { h = Math.min(360, box2.getBoundingClientRect?.().height || 320); } catch { /* layout */ }
-    const left = Math.max(8, Math.min(sx, size.w - 300));
-    const below = sy + sh + 6;
-    const top = below + h <= size.h - 8 ? below : Math.max(TOOLBAR_SPACE, sy - h - 6);
-    box2.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
-    nestActive(0);
-    const target = input || listEl;
-    if (!input) listEl.setAttribute("tabindex", "-1");
-    try { target.focus({ preventScroll: true }); } catch { target.focus?.(); }
+    const tile = { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom };
+    let me = null;
+    me = createUnfold({
+      doc,
+      root,
+      before: toastEl,
+      tile,
+      view: { w: size.w, h: size.h },
+      top: TOOLBAR_SPACE,
+      owner: { uid: n.uid, name: owner.text, dim: Boolean(owner.dim), count: direct, foot: foot.join(" \u00b7 ") },
+      items,
+      filterMin: NEST_FILTER_MIN,
+      motion: motionOn(),
+      later: (fn, ms) => { const id = later(fn, ms); return () => cancel(id); },
+      onOpen: (uid) => { foldUnfold({ animate: false }); openTile(uid); },
+      onMenu: (uid, pt) => openMenu({ uid }, local({ clientX: pt.x, clientY: pt.y })),
+      onRename: typeof onRename === "function" ? async (uid, title) => {
+        let ok = false;
+        try { ok = await onRename(uid, title); } catch { ok = false; }
+        if (ok && !destroyed) { layoutGen += 1; invalidate(); }
+        return ok;
+      } : null,
+      onFolded: () => {
+        if (unfold === me) {
+          unfold = null;
+          unfoldCam = null;
+          try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
+        }
+        if (!destroyed && open && !unfoldQuiet) {
+          if (layout?.byId?.has(n.id)) focusId = n.id;
+          try { if (!root.contains(doc.activeElement) || doc.activeElement === doc.body) canvas.focus?.({ preventScroll: true }); } catch { /* focus */ }
+          invalidate();
+        }
+      },
+    });
+    unfold = me;
+    unfoldCam = { ...cam };
+    doc.addEventListener("pointerdown", unfoldOutside, true);
   }
   function openPopover() {
     if (level == null || typeof onNewPage !== "function" || !open || !canNestUnder(level)) return;
@@ -2121,7 +2119,10 @@ export function createAtlasView({
       out: () => doMove(n.uid, { type: "out" }),
       convert: () => onConvert(n.uid),
       copyref: () => onCopyRef(n.uid),
-      rename: () => beginRename(n.uid),
+      rename: () => {
+        if (unfoldOpen() && unfold.chips().includes(n.uid)) unfold.rename(n.uid);
+        else beginRename(n.uid);
+      },
       up: () => moveUp(n.uid),
       delete: () => onDelete(n.uid),
     };
@@ -2294,9 +2295,9 @@ export function createAtlasView({
       pendingFocus = null;
       focusId = n.id;
       invalidate();
-      // R6 N1-b: `+ N more` has no board of its own: it opens the list of every board inside this one.
+      // R6 N1-b, R7 A1-b: `+ N more` has no board of its own: the tile unfolds into every board inside this one.
       if (hit.part === "chip" && hit.chip?.more) {
-        openNest(n);
+        openUnfold(n);
         return;
       }
       const targetUid = hit.part === "chip" && hit.chip?.uid ? hit.chip.uid : n.uid;
@@ -2420,7 +2421,7 @@ export function createAtlasView({
     if (floatOwnsKeys(root, t, doc.activeElement)) return;
     // Q1-R 12: a key that confirms an IME composition (Enter, arrows, Esc) in the tile name field, the `+ N more` filter
     // or the New sub-page field belongs to the IME, as on the board.
-    if (isComposingKey(ev) && ((ren && t === ren.input) || nest?.el?.contains?.(t) || pop?.el?.contains?.(t))) {
+    if (isComposingKey(ev) && ((ren && t === ren.input) || unfold?.el?.contains?.(t) || pop?.el?.contains?.(t))) {
       ev.stopPropagation?.();
       return;
     }
@@ -2440,19 +2441,9 @@ export function createAtlasView({
       }
       return;
     }
-    // The `+ N more` list has the keys while it is open: arrows move, Enter opens, Esc closes; typing stays in its field.
-    if (nest) {
-      const key = ev.key;
-      if (key === "ArrowDown" || key === "ArrowUp" || key === "Enter" || key === "Escape") {
-        ev.preventDefault?.();
-        ev.stopPropagation?.();
-        if (key === "Escape") closeNest();
-        else if (key === "Enter") pickNest();
-        else nestActive(nest.active + (key === "ArrowDown" ? 1 : -1));
-        return;
-      }
-      if (nest.el.contains(t)) { ev.stopPropagation?.(); return; }
-    }
+    // R7 A1-b: the unfolded tile has the keys while it is open (arrows, Enter, F2, Esc; typing stays in its field). A
+    // menu over it keeps its own keys.
+    if (unfoldOpen() && !(menu && menu.contains(t)) && unfold.onKey(ev)) return;
     // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
     // else clears the search): with a query typed the focus stays in the box.
     if (t === search && (gesture?.kind === "drag" || menu)) {
@@ -2609,11 +2600,7 @@ export function createAtlasView({
       try { run?.(); } catch { /* action */ }
       return;
     }
-    if (nest && nest.el.contains(ev.target)) {
-      const row = ev.target?.closest?.(".pxd-atlas__nest-row");
-      if (row) pickNest(row.dataset.uid);
-      return;
-    }
+    if (unfold && unfold.el.contains(ev.target)) return;
     if (pop && pop.el.contains(ev.target)) {
       if (ev.target?.closest?.(".pxd-atlas__pop-ok")) void submitPopover();
       return;
@@ -2728,6 +2715,14 @@ export function createAtlasView({
     toastEl.replaceChildren();
     closeMenu();
     closePopover();
+    if (unfold) {
+      const u = unfold;
+      unfold = null;
+      unfoldCam = null;
+      try { doc.removeEventListener("pointerdown", unfoldOutside, true); } catch { /* gone */ }
+      unfoldQuiet = true;
+      try { u.dispose(); } finally { unfoldQuiet = false; }
+    }
     hideTipNow();
     hidePeek({ destroy: true });
     hoverId = null;
@@ -2988,6 +2983,8 @@ export function createAtlasView({
       if (!n) return null;
       return { x: n.rect.x * cam.zoom + cam.tx, y: n.rect.y * cam.zoom + cam.ty, w: n.rect.w * cam.zoom, h: n.rect.h * cam.zoom, left: box.left, top: box.top };
     },
+    // R7 A1-b: the unfolded tile, for tests and the live harness (null when folded).
+    unfolded: () => (unfoldOpen() ? unfold : null),
     stats: () => ({ ...stats, captions: lastFrame?.captions?.length || 0, farNames: lastFrame?.farNames || 0, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;

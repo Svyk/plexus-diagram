@@ -7,6 +7,9 @@ import { createDeleteDialog } from "./board-delete-dialog.js";
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 // Toast progress shows once a rebuild has run this long.
 const PROGRESS_AFTER_MS = 1000;
+// Roam's own undo (Cmd+Z) can bring a deleted board back while the Atlas is open. The index does not watch Roam, so for
+// the undo window the deleter looks for the board once a second (one pull by uid) and refreshes the index when it is back.
+const RESTORE_POLL_MS = 1000;
 
 export function createBoardDeleter({
   doc = globalThis.document,
@@ -25,6 +28,32 @@ export function createBoardDeleter({
   let dialog = null;
   let working = false;
   let last = null;
+  let stopWatch = null;
+
+  const stopRestoreWatch = () => {
+    if (stopWatch) { try { stopWatch(); } catch { /* timer */ } }
+    stopWatch = null;
+  };
+  // A tick count, not a clock: bounded however `later` runs.
+  function watchRestore(plan, handle) {
+    stopRestoreWatch();
+    let left = Math.ceil(UNDO_MS / RESTORE_POLL_MS);
+    const tick = () => {
+      stopWatch = null;
+      left -= 1;
+      if (!working && exists(plan.uid)) {
+        if (last?.uid === plan.uid) last.undone = true;
+        const ix = index();
+        try { ix?.touchAll?.(); } catch { /* index */ }
+        try { void ix?.refresh?.(); } catch { /* index */ }
+        handle?.close?.();
+        toast({ message: `Restored "${plan.title}"`, ms: 3000 });
+        return;
+      }
+      if (left > 0) stopWatch = later(tick, RESTORE_POLL_MS);
+    };
+    stopWatch = later(tick, RESTORE_POLL_MS);
+  }
 
   const toast = (opts) => {
     const v = view();
@@ -101,8 +130,10 @@ export function createBoardDeleter({
       try { forgetShell(plan.boardUids); } catch { /* lists */ }
       last = { uid: plan.uid, keys, undone: false };
       const message = `Deleted "${plan.title}" (${plural(plan.summary.blocks, "block")})`;
-      if (plan.undoable) toast({ message, ms: UNDO_MS, action: { label: "Undo", run: () => { void undo(plan); } } });
-      else toast({ message, ms: 6000 });
+      const handle = plan.undoable
+        ? toast({ message, ms: UNDO_MS, action: { label: "Undo", run: () => { void undo(plan); } } })
+        : toast({ message, ms: 6000 });
+      watchRestore(plan, handle);
     } finally {
       working = false;
     }
@@ -111,6 +142,7 @@ export function createBoardDeleter({
   async function undo(plan) {
     if (working || !plan?.snapshot) return false;
     if (exists(plan.uid)) return false;
+    stopRestoreWatch();
     if (!exists(plan.snapshot.parentUid)) {
       toast({ message: "The place this board was in is gone; it cannot come back", ms: 4000 });
       return false;
@@ -164,6 +196,6 @@ export function createBoardDeleter({
     isOpen: () => Boolean(dialog?.isOpen?.()),
     working: () => working,
     last: () => (last ? { ...last, keys: [...last.keys] } : null),
-    close() { dialog?.close?.(); },
+    close() { stopRestoreWatch(); dialog?.close?.(); },
   };
 }

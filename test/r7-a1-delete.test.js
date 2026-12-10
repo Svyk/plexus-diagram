@@ -340,3 +340,59 @@ test("A1-a snapshot store: remove drops a board's snapshots (main and per-kind) 
   assert.equal(again.has("brdKeep01"), true);
   await again.dispose();
 });
+
+test("A1-a Roam's own undo during the undo window: the index reads again and the toast says Restored; else the watch stops", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const tree = madeUpBoard();
+    const all = [...summarizeBoard(tree).uids, "pageUid01"];
+    let present = new Set(all);
+    const host = {
+      api: { data: { pull: (p, eid) => (present.has(eid[1]) ? tree : null) } },
+      pullMany: () => [],
+      blockExists: (uid) => present.has(uid),
+      deleteBlock: async () => { present = new Set(["pageUid01"]); },
+      createBlock: async (op) => { present.add(op.uid); return op.uid; },
+    };
+    const timers = [];
+    const later = (fn) => { const t = { fn, live: true }; timers.push(t); return () => { t.live = false; }; };
+    const runTimers = () => { let n = 0; while (timers.length) { const t = timers.shift(); if (t.live) { n += 1; t.fn(); } } return n; };
+    const toasts = [];
+    let closed = 0;
+    const view = { isOpen: () => true, toast: (o) => { toasts.push(o); return { update() {}, close() { closed += 1; } }; }, dropTiles: async () => {} };
+    let refreshes = 0;
+    const index = { entries: () => [], removeBoards() {}, touchAll() {}, refresh: async () => { refreshes += 1; } };
+    const make = () => createBoardDeleter({ doc: stub.document, win: stub.window, host, index: () => index, view: () => view, later, sleep: async () => {} });
+
+    let deleter = make();
+    let dlg = deleter.ask("brdRoot01");
+    dlg.deleteButton.focus();
+    stub.dispatch(dlg.deleteButton, "pointerdown", { button: 0 });
+    for (let i = 0; i < 6; i += 1) await tick();
+    runTimers();
+    for (let i = 0; i < 6; i += 1) await tick();
+    assert.equal(toasts.at(-1).action?.label, "Undo");
+    assert.equal(refreshes, 0, "no read while the board stays deleted");
+    present = new Set(all); // Roam's Cmd+Z put the subtree back
+    assert.equal(runTimers(), 1, "one look finds it");
+    assert.equal(refreshes, 1, "the index reads again");
+    assert.equal(closed, 1, "the Undo toast goes");
+    assert.equal(toasts.at(-1).message, 'Restored "Garden plan"');
+    assert.equal(deleter.last().undone, true);
+    assert.equal(timers.length, 0);
+
+    present = new Set(all);
+    deleter = make();
+    dlg = deleter.ask("brdRoot01");
+    dlg.deleteButton.focus();
+    stub.dispatch(dlg.deleteButton, "pointerdown", { button: 0 });
+    for (let i = 0; i < 6; i += 1) await tick();
+    runTimers();
+    for (let i = 0; i < 6; i += 1) await tick();
+    let looks = 0;
+    for (let i = 0; i < 40 && timers.length; i += 1) looks += runTimers();
+    assert.equal(looks, 12, "one look a second for the 12 s undo window, then it stops");
+    assert.equal(refreshes, 1);
+  } finally { restore(); }
+});

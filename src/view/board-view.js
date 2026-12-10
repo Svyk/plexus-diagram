@@ -187,6 +187,7 @@ import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfM
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
+import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
 import { queryFoldLines, queryNudgeKey, shouldNudgeQueries } from "../model/query-fold.js";
 import { dataUrlToBlob } from "./parse-crop.js";
@@ -230,6 +231,7 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 import { isShape, shapeDefaultSize } from "../model/shapes.js";
 import { createShapeGallery } from "./shape-gallery.js";
+import { createOnBoard } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
@@ -5986,15 +5988,7 @@ function buildBoardView(onFail, {
     }
     return boardRefsSet;
   };
-  const isOnBoard = (string) => {
-    const b = board();
-    if (!b) return false;
-    const s = String(string || "").trim();
-    for (const item of b.items.values()) {
-      if (item.string.trim() === s || semanticRef(item) === s) return true;
-    }
-    return false;
-  };
+  const isOnBoard = createOnBoard(board);
   // Daily-note inbox: blocks on daily pages that cite this board's title. The first read waits for idle.
   inboxCtl = createInbox({
     doc,
@@ -6988,7 +6982,7 @@ function buildBoardView(onFail, {
     }
     let slow = timers.later(() => { slow = null; if (!disposed) toast(`Adding ${days.length} journal ${days.length === 1 ? "page" : "pages"}…`); }, 400);
     let res = null;
-    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot }); } catch { res = null; }
+    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot, weekStart: choice.weekStart }); } catch { res = null; }
     if (slow) slow();
     if (disposed) return;
     const made = res?.made || [];
@@ -6999,13 +6993,16 @@ function buildBoardView(onFail, {
     fitSelection(shown);
     if (!made.length) toast("Already on this board");
   };
-  const openCalendar = ({ at = null, day = false } = {}) => {
+  const openCalendar = ({ at = null, day = false, range = null } = {}) => {
     if (disposed) return;
     closeCalendarDialog();
     measure();
     const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
     calendarDialog = openCalendarDialog(doc, {
       mode: day ? "day" : "range",
+      // R7 L2: the layout choices are remembered per device and shared with the calendar in the Add panel.
+      storage,
+      range,
       canFollow: !day && typeof session.followSource === "function",
       onCancel: closeCalendarDialog,
       onInsert: (choice) => {
@@ -10618,6 +10615,17 @@ function buildBoardView(onFail, {
         } catch { /* a missing day is an empty list */ }
         return { rows: [] };
       },
+      // R7 L2: the calendar's remembered choices, the daily pages on this board, a day added at the view centre, a run
+      // placed by the Calendar tool's insert, and its dialog for the rest. The month reads are made in the panel.
+      storage,
+      pagesOnBoard: () => {
+        const titles = new Set();
+        for (const item of board()?.items.values() || []) if (item.kind === "page" && item.target?.title) titles.add(item.target.title);
+        return titles;
+      },
+      addDays: (dates) => { measure(); addDaily(dates, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
+      placeDays: (choice) => { measure(); void insertCalendar(choice, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
+      moreDayOptions: (span) => openCalendar({ range: span }),
       listChanged: () => changedModel(),
       loadChanged: () => refreshChanged(),
       selectChanged: (uid) => { fitSelection([uid]); ctl.select([uid]); },
@@ -13758,6 +13766,9 @@ function buildBoardView(onFail, {
     if (pdfFiles.length) { void addPdfFiles(pdfFiles, p); return; }
     const files = filesFromDataTransfer(event.dataTransfer);
     if (files.length) { void pasteImages(files, p); return; }
+    // R7 L2: a run of days dragged out of the calendar is placed from the drop spot by the Calendar tool's insert.
+    const run = daysFromTransfer(event.dataTransfer);
+    if (run) { endDaysDrag(); void insertCalendar({ ...run, days: run.days.slice() }, p); return; }
     // PXD-9: a row dragged out of this board's follow tray becomes a ref card that remembers its source. A row from
     // another board's tray (or from a source this board no longer follows) falls through to the plain ref card below.
     let followed = null;

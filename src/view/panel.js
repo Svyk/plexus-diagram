@@ -17,7 +17,8 @@ import { COLOR_ANCHORS, COLOR_NAMES } from "../model/color.js";
 import { CARD_MIME, PARSE_MIME, parseDropPayload } from "../model/drop.js";
 import { shortcutString } from "../model/shortcut.js";
 import { DEFAULT_BOARD_CARD } from "../model/schema.js";
-import { dailyTitle, startOfDay, stepDay } from "../model/journal.js";
+import { mountLibraryCalendar } from "./library-calendar.js";
+import { roamLibraryDays } from "../host/library-days.js";
 import { timeAgo } from "../model/changes.js";
 import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normalizeSort, SORTS, sortLabel } from "../model/search-sort.js";
 import { minimapSvg } from "./minimap-svg.js";
@@ -1042,20 +1043,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const outlinePane = el("div", "pxd-panel__pane pxd-panel__pane--outline", panel);
   outlinePane.style.display = "none";
   const outlineList = el("div", "pxd-panel__list pxd-panel__outline", outlinePane);
+  // R7 L2: the journal tab is the calendar view of the library (src/view/library-calendar.js), built on first show.
   const journalPane = el("div", "pxd-panel__pane pxd-panel__pane--journal", panel);
   journalPane.style.display = "none";
-  const journalBar = el("div", "pxd-journal__bar", journalPane);
-  const journalPrev = el("button", "pxd-btn pxd-journal__prev", journalBar, "‹");
-  journalPrev.type = "button";
-  journalPrev.setAttribute("aria-label", "Previous day");
-  const journalDate = el("div", "pxd-journal__date", journalBar);
-  const journalToday = el("button", "pxd-btn pxd-journal__today", journalBar, "Today");
-  journalToday.type = "button";
-  journalToday.setAttribute("aria-label", "Today");
-  const journalNext = el("button", "pxd-btn pxd-journal__next", journalBar, "›");
-  journalNext.type = "button";
-  journalNext.setAttribute("aria-label", "Next day");
-  const journalList = el("div", "pxd-panel__list pxd-journal__list", journalPane);
   const infoPane = el("div", "pxd-panel__pane pxd-panel__pane--info", panel);
   infoPane.style.display = "none";
   const trailsPane = el("div", "pxd-panel__pane pxd-panel__pane--trails", panel);
@@ -1085,9 +1075,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let selected = null;
   let relatedRows = [];
   let queryId = 0;
-  let journalId = 0;
   const journalNow = () => (typeof on.now === "function" ? on.now() : Date.now());
-  let journalDay = startOfDay(journalNow());
 
   const paletteDots = (parent, palette) => {
     if (!Array.isArray(palette) || !palette.length) return;
@@ -2978,7 +2966,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (tab === "related") void loadRelated();
     if (tab === "boards") void loadBoards();
     if (tab === "outline") renderOutline();
-    if (tab === "journal") void loadJournal();
+    if (tab === "journal") ensureCalendar()?.show();
+    else calendar?.hide();
     if (tab === "info") void loadInfo();
     if (tab === "trails") renderTrails();
     if (tab === "style") ensureStylePanel().refresh(lastStyleState || { items: [], edge: null, board: null });
@@ -3166,66 +3155,30 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   });
   listen(closeBtn, "click", () => api.close());
 
-  // Journal rows drag onto the board. A click does not add a card.
-  const journalRow = (parent, item) => {
-    const uid = String(item?.uid || "");
-    if (!uid) return null;
-    const string = item.string || `((${uid}))`;
-    const r = el("div", "pxd-panel__row pxd-journal__row", parent);
-    r.setAttribute("draggable", "true");
-    r.draggable = true;
-    r.dataset.string = string;
-    r.setAttribute("data-string", string);
-    r.dataset.uid = uid;
-    r.setAttribute("data-uid", uid);
-    el("span", "pxd-panel__row-text pxd-panel__row-text--block", r, item.text ?? "");
-    listenRow(r, "click", (event) => {
-      event.preventDefault?.();
-      event.stopPropagation();
+  // R7 L2: the calendar. Every item it lists is the panel's row (dayCell), so it click-adds, drags and shows "on board"
+  // as Search rows do; the host points dayCell at the library's card cell when the units are merged.
+  const dayCell = (parent, card) => row(parent, card);
+  let calendar = null;
+  const ensureCalendar = () => {
+    if (calendar || panelDisposed) return calendar;
+    calendar = mountLibraryCalendar({
+      doc,
+      parent: journalPane,
+      timers,
+      now: journalNow,
+      storage: on.storage ?? null,
+      reader: on.calendarReader?.() || (host && typeof host.q === "function" ? roamLibraryDays(host) : null),
+      loadDay: typeof on.loadJournal === "function" ? (date) => on.loadJournal(date.getTime()) : null,
+      pagesOnBoard: () => on.pagesOnBoard?.() || null,
+      dayCell,
+      startDrag: (event, cell, info) => startCardDrag(event, cell, info),
+      endDrag: () => endCardDrag(),
+      onAddDay: (date) => on.addDays?.([date]),
+      onPlace: (choice) => on.placeDays?.(choice),
+      onMoreOptions: (span) => on.moreDayOptions?.(span),
     });
-    listenRow(r, "dragstart", (event) => {
-      try {
-        event.dataTransfer?.setData?.(CARD_MIME, string);
-        event.dataTransfer?.setData?.("text/plain", string);
-        if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
-        startCardDrag(event, r, { string, title: item.text ?? "", kind: "block" });
-      } catch { /* stub */ }
-    });
-    listenRow(r, "dragend", endCardDrag);
-    return r;
+    return calendar;
   };
-  const renderJournal = (pack) => {
-    journalList.replaceChildren();
-    journalDate.textContent = pack?.title || dailyTitle(journalDay);
-    const rows = Array.isArray(pack?.rows) ? pack.rows : [];
-    if (!rows.length) {
-      el("div", "pxd-panel__empty pxd-journal__empty", journalList, "Nothing on this day.");
-      return;
-    }
-    for (const item of rows) journalRow(journalList, item);
-  };
-  const loadJournal = async () => {
-    const id = journalId += 1;
-    const day = journalDay;
-    journalDate.textContent = dailyTitle(day);
-    let pack = { title: dailyTitle(day), rows: [] };
-    try {
-      if (typeof on.loadJournal === "function") pack = await Promise.resolve(on.loadJournal(day)) || pack;
-    } catch { pack = { title: dailyTitle(day), rows: [] }; }
-    if (id !== journalId || tab !== "journal") return;
-    renderJournal(pack);
-  };
-  const stepJournal = (delta) => {
-    journalDay = delta === 0 ? startOfDay(journalNow()) : stepDay(journalDay, delta);
-    void loadJournal();
-  };
-  // One listener for the day stepper (FAST-1 listenersPerBoard).
-  listen(journalBar, "click", (event) => {
-    const t = event.target;
-    if (journalPrev.contains?.(t)) stepJournal(-1);
-    else if (journalToday.contains?.(t)) stepJournal(0);
-    else if (journalNext.contains?.(t)) stepJournal(1);
-  });
   listen(addAll, "click", () => {
     const entries = relatedRows
       .filter((r) => !on.isOnBoard?.(r.string))
@@ -3845,6 +3798,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         const s = r.dataset?.string || r.getAttribute("data-string");
         r.classList.toggle("pxd-panel__row--on", Boolean(on.isOnBoard?.(s)));
       }
+      calendar?.refreshMarks();
     },
     dispose() {
       panelDisposed = true;
@@ -3853,7 +3807,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       underTimer?.();
       underTimer = null;
       queryId += 1;
-      journalId += 1;
+      calendar?.dispose();
+      calendar = null;
       grid?.dispose();
       stylePanel?.dispose?.();
       stylePanel = null;

@@ -163,8 +163,9 @@ export function isTextEntryTarget(target) {
   // so an ancestor match would make every key on the board look like typing. Roam's editor is a textarea
   // (caught above). An ancestor that contains the board is a host wrapper, not an input.
   // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
-  // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes");
+  // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards. So is every
+  // key in the Add panel's calendar (.pxd-lcal, R7 L2): arrows move between days.
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 

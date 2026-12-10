@@ -448,8 +448,11 @@ Rules:
 - A board of 25 blocks or more, or with a board inside, needs a 1 s hold. The hold lets go on window
   blur, a hidden tab, or the button losing focus. The dialog closes when the map hides, by any route.
 - Undo stays 12 s, for boards of up to 2,000 blocks without Roam's own diagram shapes. It rebuilds every
-  block with its uid, string, props, order, open state, view type, heading and alignment, so references
-  resolve again. It does not bring back the blocks' created and edited times or their authors: Roam
+  block with its uid, string, props, order, open state, view type, heading and alignment. Roam's delete puts the
+  deleted block's text in place of every link to it from outside the board (shortcut cards, embeds, aliases and
+  plain references); the plan keeps each outside referrer's string (up to 500), reads what Roam left right after
+  the delete, and Undo writes the old string back where the block still equals that. Referrers edited since are
+  left and counted in the toast. It does not bring back the blocks' created and edited times or their authors: Roam
   stamps new ones on the rebuilt blocks.
 - An Undo that stops part way shows `Restored 75 of 301 blocks of "<title>"` with Retry, and stays until
   dismissed.

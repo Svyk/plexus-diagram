@@ -3941,6 +3941,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       stylePanel = null;
       clearThumbRows();
       dropCellQueue();
+      forgetDayCells();
       unmountInfo();
       dropDragFallback();
       if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");

@@ -75,7 +75,7 @@ export function createDeleteDialog({
     for (const line of deleteLines(plan)) {
       const p = el("p", `pxd-atlas-del__line pxd-atlas-del__line--${line.key}`, body, line.text);
       p.dataset.key = line.key;
-      if (line.key === "breaks") {
+      if (line.key === "refs") {
         showBtn = el("button", "pxd-atlas-del__show", p, "Show");
         showBtn.type = "button";
         showBtn.setAttribute("aria-expanded", "false");
@@ -167,12 +167,13 @@ export function createDeleteDialog({
       return;
     }
     showList = el("ul", "pxd-atlas-del__refs");
-    for (const r of (plan?.refs?.breaks || []).slice(0, SHOW_MAX)) {
+    // R7 A6: the blocks elsewhere that link in (they are what the delete changes), with the page each is on.
+    for (const r of (plan?.refs?.referrers || []).slice(0, SHOW_MAX)) {
       const li = el("li", "pxd-atlas-del__ref", showList);
-      el("span", "pxd-atlas-del__ref-text", li, r.targetText || "(empty block)");
+      el("span", "pxd-atlas-del__ref-text", li, String(r.string || "").split("\n")[0].slice(0, 120) || "(empty block)");
       el("span", "pxd-atlas-del__ref-page", li, r.page ? `on ${r.page}` : "in a block");
     }
-    const more = (plan?.refs?.breaks?.length || 0) - SHOW_MAX;
+    const more = (plan?.refs?.referrers?.length || 0) - SHOW_MAX;
     if (more > 0) el("li", "pxd-atlas-del__ref pxd-atlas-del__ref--more", showList, `and ${more} more`);
     showBtn.parentElement.after(showList);
     showBtn.textContent = "Hide";

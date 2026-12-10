@@ -25,6 +25,9 @@ export const REBUILD_BATCH = 15;
 export const REBUILD_BATCH_MS = 1000;
 // The "Show" list of references from outside.
 export const SHOW_MAX = 10;
+// R7 A6: at most this many outside blocks that refer into the board get their text back on Undo (paced with the
+// rebuild); above it the dialog says the rest keep Roam's text.
+export const REFERRERS_MAX = 500;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" ? v : "");
@@ -122,13 +125,17 @@ export function summarizeBoard(tree) {
 
 // References from outside the board to a block inside it, from one pull_many over the subtree (REFS_PULL rows).
 // `sources` are refs to a board (its own block or a nested board's: shortcut cards, embeds, `{{diagram ((uid))}}`),
-// `breaks` refs to any other block, which stop resolving. Each list holds { target, targetText, from, fromText, page }.
+// `breaks` refs to any other block. Each list holds { target, targetText, from, fromText, page }. R7 A6: `referrers` holds
+// each outside block once, with its whole string ({ uid, string, page }): Roam's delete rewrites every `((uid))` in it
+// that points into the board (plain, alias, embed, `{{diagram ((uid))}}`) into the target's text. Refs inside code
+// and in page titles are not refs to Roam and are left as they are.
 export function outsideRefs(rows, summary) {
   const inside = summary?.uids instanceof Set ? summary.uids : new Set();
   const boardUids = new Set([summary?.uid, ...(summary?.boards || []).map((b) => b.uid)].filter(Boolean));
   const sources = [];
   const breaks = [];
   const brokenTargets = new Set();
+  const byFrom = new Map();
   for (const row of listOf(rows)) {
     const target = str(row?.[":block/uid"]);
     if (!target || !inside.has(target)) continue;
@@ -136,6 +143,7 @@ export function outsideRefs(rows, summary) {
       const from = str(ref?.[":block/uid"]);
       if (!from || inside.has(from)) continue;
       const item = { target, targetText: firstLine(str(row[":block/string"])), from, fromText: firstLine(str(ref[":block/string"])), page: str(ref?.[":block/page"]?.[":node/title"]) };
+      if (!byFrom.has(from)) byFrom.set(from, { uid: from, string: str(ref[":block/string"]), page: item.page, targetText: item.targetText });
       if (boardUids.has(target)) sources.push(item);
       else {
         breaks.push(item);
@@ -143,7 +151,7 @@ export function outsideRefs(rows, summary) {
       }
     }
   }
-  return { sources, breaks, brokenBlocks: brokenTargets.size };
+  return { sources, breaks, brokenBlocks: brokenTargets.size, referrers: [...byFrom.values()] };
 }
 
 // Boards outside that follow a board or block inside (a live board, a board mirror). `rows` are FOLLOW_PULL rows of the
@@ -205,6 +213,8 @@ export function readDeletePlan({ pull, pullMany }, uid, { followUids = [] } = {}
   try { followRows = candidates.length && typeof pullMany === "function" ? listOf(pullMany(FOLLOW_PULL, candidates)) : []; } catch { followRows = []; }
   const followers = followersOf(followRows, summary);
   const snapshot = snapshotOf(tree);
+  // R7 A6: what each outside referrer says now; `after` (what Roam's delete leaves in it) is read right after the write.
+  if (snapshot) snapshot.refs = refs.referrers.slice(0, REFERRERS_MAX).map((r) => ({ uid: r.uid, before: r.string, after: null }));
   const undoable = Boolean(snapshot) && !summary.shapes && summary.blocks <= UNDO_MAX_BLOCKS;
   return {
     uid,
@@ -229,6 +239,7 @@ export function planChanged(shown, fresh) {
   const b = fresh?.summary;
   if (!a || !b) return true;
   if (a.blocks !== b.blocks || a.all.cards !== b.all.cards) return true;
+  if ((shown?.refs?.referrers?.length || 0) !== (fresh?.refs?.referrers?.length || 0)) return true;
   const ids = (s) => s.boards.map((x) => x.uid).sort().join(" ");
   return ids(a) !== ids(b);
 }
@@ -258,17 +269,18 @@ export function deleteLines(plan) {
   if (s.all.pointerCards) {
     lines.push({ key: "stays", text: `${plural(s.all.pointerCards, "card")} ${s.all.pointerCards === 1 ? "points" : "point"} at a page or a block elsewhere: only the card goes, the page or block stays.` });
   }
-  if (plan.refs?.breaks?.length) {
-    const n = plan.refs.brokenBlocks;
-    lines.push({ key: "breaks", text: `${plural(n, "block")} in this board ${n === 1 ? "is" : "are"} referenced from outside it (${plural(plan.refs.breaks.length, "reference")}). Those references will stop resolving.` });
+  // R7 A6: Roam's delete puts the text of the deleted block in place of each link to it (shortcut cards, embeds, aliases
+  // and plain references alike); the map's Undo puts the links back.
+  const nRef = plan.refs?.referrers?.length || 0;
+  if (nRef) {
+    const one = nRef === 1;
+    let tail = "";
+    if (plan.undoable) tail = nRef > REFERRERS_MAX ? ` Undo puts back the first ${REFERRERS_MAX.toLocaleString("en-US")}; the rest keep the text.` : ` Undo puts ${one ? "it" : "them"} back.`;
+    lines.push({ key: "refs", text: `${plural(nRef, "block")} elsewhere ${one ? "links" : "link"} to it or to something in it. ${one ? "It" : "Each"} will show the text in place of the link.${tail}` });
   }
-  const sources = plan.refs?.sources?.length || 0;
   const followers = plan.followers?.length || 0;
-  if (sources || followers) {
-    const parts = [];
-    if (sources) parts.push(`${plural(sources, "shortcut, embed or reference", "shortcuts, embeds or references")} elsewhere`);
-    if (followers) parts.push(`${plural(followers, "board")} that ${followers === 1 ? "follows" : "follow"} it`);
-    lines.push({ key: "sources", text: `It is the source of ${listWords(parts)}; ${sources + followers === 1 ? "that one" : "those"} will show it missing.` });
+  if (followers) {
+    lines.push({ key: "follows", text: `${plural(followers, "board")} ${followers === 1 ? "follows" : "follow"} it and will show it missing.` });
   }
   if (!plan.undoable) {
     const why = s.shapes ? "it holds Roam's own diagram shapes" : `it is larger than ${UNDO_MAX_BLOCKS.toLocaleString("en-US")} blocks`;
@@ -279,37 +291,70 @@ export function deleteLines(plan) {
 
 // Rebuild a snapshot with the same uids, paced at REBUILD_BATCH writes per REBUILD_BATCH_MS. `create(op)` writes one
 // block, `exists(uid)` reads Roam fresh, `sleep(ms)` and `now()` are injected so tests own the clock. A block that is
-// already there (Roam's own undo brought it back) is left alone. Returns { ok, made, skipped, back, total }. R7 A3: a
-// create that fails stops the rebuild ({ ok: false }) with `back` of `total` blocks there; running it again continues.
-export async function rebuildSnapshot(snapshot, { create, exists = () => false, sleep, now = () => Date.now(), onProgress = () => {}, batch = REBUILD_BATCH, batchMs = REBUILD_BATCH_MS } = {}) {
+// already there (Roam's own undo brought it back) is left alone. R7 A3: a create that fails stops the rebuild
+// ({ ok: false }) with `back` of `total` there; running it again continues. R7 A6: then each outside referrer in
+// `snapshot.refs` gets its string back, paced in the same batches, once every block is there (so each link resolves):
+// only when `read(uid)` still gives what Roam's delete left (`after`). One that already says `before` (Roam's own undo,
+// or an earlier run) is done; one the user changed meanwhile, or that is gone, is left alone and listed in `changed`.
+// Returns { ok, made, skipped, back, total, blocks: { back, total }, refs: { back, total }, changed }.
+export async function rebuildSnapshot(snapshot, { create, update = null, read = () => null, exists = () => false, sleep, now = () => Date.now(), onProgress = () => {}, batch = REBUILD_BATCH, batchMs = REBUILD_BATCH_MS } = {}) {
   const ops = listOf(snapshot?.ops);
-  if (!ops.length || typeof create !== "function") return { ok: false, made: 0, skipped: 0, back: 0, total: ops.length };
+  const refs = typeof update === "function" ? listOf(snapshot?.refs).filter((r) => isObject(r) && r.uid && typeof r.after === "string") : [];
+  const total = ops.length + refs.length;
+  const result = (ok, made, skipped, refsBack, changed, error) => {
+    const blocksBack = Math.min(ops.length, made + skipped - refsBack);
+    const out = { ok, made, skipped, back: made + skipped, total, blocks: { back: blocksBack, total: ops.length }, refs: { back: refsBack, total: refs.length }, changed };
+    if (error) out.error = error;
+    return out;
+  };
+  if (!ops.length || typeof create !== "function") return result(false, 0, 0, 0, [], null);
   const wait = typeof sleep === "function" ? sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   let made = 0;
   let skipped = 0;
+  let refsBack = 0;
+  const changed = [];
   let batchStart = now();
   let inBatch = 0;
+  const pace = async () => {
+    if (inBatch < batch) return;
+    const rest = batchMs - (now() - batchStart);
+    if (rest > 0) await wait(rest);
+    batchStart = now();
+    inBatch = 0;
+  };
   for (let i = 0; i < ops.length; i += 1) {
     const op = ops[i];
     let there = false;
     try { there = Boolean(exists(op.uid)); } catch { there = false; }
     if (there) { skipped += 1; continue; }
-    if (inBatch >= batch) {
-      const rest = batchMs - (now() - batchStart);
-      if (rest > 0) await wait(rest);
-      batchStart = now();
-      inBatch = 0;
-    }
+    await pace();
     try {
       await create(op);
     } catch (error) {
-      return { ok: false, made, skipped, back: made + skipped, total: ops.length, error };
+      return result(false, made, skipped, refsBack, changed, error);
     }
     inBatch += 1;
     made += 1;
-    try { onProgress({ done: i + 1, total: ops.length }); } catch { /* progress is a convenience */ }
+    try { onProgress({ done: i + 1, total }); } catch { /* progress is a convenience */ }
   }
-  return { ok: true, made, skipped, back: ops.length, total: ops.length };
+  for (let j = 0; j < refs.length; j += 1) {
+    const ref = refs[j];
+    let now0 = null;
+    try { now0 = read(ref.uid); } catch { now0 = null; }
+    if (now0 === ref.before) { skipped += 1; refsBack += 1; continue; }
+    if (typeof now0 !== "string" || now0 !== ref.after) { changed.push(ref.uid); continue; }
+    await pace();
+    try {
+      await update(ref.uid, ref.before);
+    } catch (error) {
+      return result(false, made, skipped, refsBack, changed, error);
+    }
+    inBatch += 1;
+    made += 1;
+    refsBack += 1;
+    try { onProgress({ done: ops.length + j + 1, total }); } catch { /* progress */ }
+  }
+  return result(true, made, skipped, refsBack, changed, null);
 }
 
 // Per-board keys in this browser's storage, `plexus-diagram:<kind>:<graph>:<uid>` (a key may add `@<kind>` or a

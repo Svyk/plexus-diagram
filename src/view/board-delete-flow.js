@@ -13,6 +13,16 @@ const CHANGED_NOTE = "The board changed while this was open. These are the numbe
 // the undo window the deleter looks for the board once a second (one pull by uid) and refreshes the index when it is back.
 const RESTORE_POLL_MS = 1000;
 
+const REFERRER_PULL = "[:block/uid :block/string]";
+// R7 A6: how far a stopped rebuild got, blocks and (when there are any) the links elsewhere.
+function partialText(plan, res) {
+  const b = res.blocks || { back: res.back, total: res.total };
+  const r = res.refs || { back: 0, total: 0 };
+  const blocks = `${b.back.toLocaleString("en-US")} of ${plural(b.total, "block")}`;
+  const links = r.total ? ` and ${r.back.toLocaleString("en-US")} of ${plural(r.total, "link")} elsewhere` : "";
+  return `Restored ${blocks}${links} of "${plan.title}"`;
+}
+
 export function createBoardDeleter({
   doc = globalThis.document,
   win = doc?.defaultView || globalThis.window,
@@ -203,9 +213,28 @@ export function createBoardDeleter({
       return { ok: false };
     }
     deleted = plan;
+    readAfter(plan);
     void settle(plan);
     return { ok: true, plan };
   }
+
+  // R7 A6: what Roam's delete left in each outside referrer (it rewrites every link into the board into the target's
+  // text in the same write). One read; Undo puts a referrer back only while it still says this.
+  function readAfter(plan) {
+    const refs = plan?.snapshot?.refs;
+    if (!Array.isArray(refs) || !refs.length) return;
+    let rows = [];
+    try { rows = fresh.pullMany(REFERRER_PULL, refs.map((r) => r.uid)) || []; } catch { rows = []; }
+    const now0 = new Map();
+    for (const row of rows) if (row?.[":block/uid"]) now0.set(row[":block/uid"], typeof row[":block/string"] === "string" ? row[":block/string"] : null);
+    for (const r of refs) r.after = now0.has(r.uid) ? now0.get(r.uid) : null;
+  }
+  const readString = (uid) => {
+    try {
+      const row = fresh.pull(REFERRER_PULL, [":block/uid", uid]);
+      return typeof row?.[":block/string"] === "string" ? row[":block/string"] : null;
+    } catch { return null; }
+  };
 
   // R7 A3: the fade is only for the eye. It is skipped when the map is closed and never waited on longer than
   // DROP_WAIT_MS; the index, the stores and the Undo offer run whatever happened to it.
@@ -257,12 +286,14 @@ export function createBoardDeleter({
           heading: op.heading,
           textAlign: op.textAlign,
         }),
+        update: (uid, string) => host.updateString(uid, string),
+        read: readString,
         exists,
         sleep,
         now,
         onProgress: ({ done, total }) => {
           if (now() - started < PROGRESS_AFTER_MS) return;
-          const text = `Restoring "${plan.title}": ${done.toLocaleString("en-US")} of ${plural(total, "block")}`;
+          const text = `Restoring "${plan.title}": ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`;
           if (!handle) handle = toast({ message: text, ms: 0 });
           else handle.update(text);
         },
@@ -282,7 +313,7 @@ export function createBoardDeleter({
             drop(e);
             if (!exists(plan.uid)) forgetFor(plan);
           },
-          message: `Restored ${res.back.toLocaleString("en-US")} of ${plural(res.total, "block")} of "${plan.title}"`,
+          message: partialText(plan, res),
           ms: 0,
           dismiss: true,
           action: { label: "Retry", run: () => { void undo(plan); } },
@@ -293,7 +324,10 @@ export function createBoardDeleter({
       if (e) drop(e);
       // The next board in the window is offered first; the Restored line then shows under its Undo.
       if (!offerHandle) offer();
-      toast({ message: `Restored "${plan.title}"`, ms: 3000 });
+      const kept = res.changed?.length || 0;
+      // R7 A6: links the user changed while the board was gone keep what they say now.
+      const keptText = kept ? ` ${plural(kept, "link")} elsewhere ${kept === 1 ? "was" : "were"} edited meanwhile and ${kept === 1 ? "was" : "were"} left as ${kept === 1 ? "it is" : "they are"}.` : "";
+      toast({ message: kept ? `Restored "${plan.title}".${keptText}` : `Restored "${plan.title}"`, ms: kept ? 6000 : 3000 });
       // R7 A2: the restored board's tile takes the focus once it shows again.
       if (res.ok) { try { view()?.focusOnArrival?.(plan.uid); } catch { /* focus */ } }
       return res.ok;

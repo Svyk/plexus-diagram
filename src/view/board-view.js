@@ -11,6 +11,7 @@ import { deskTargetOf } from "../model/desk.js";
 import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
+import { createLibraryPreview } from "../host/library-preview.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -5880,7 +5881,7 @@ function buildBoardView(onFail, {
     const maxB = Math.max(...planned.map((c) => c.y + (c.h ?? h)));
     x += clearRight({ x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY }, avoid);
     const placedRect = { x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY };
-    void session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })));
+    void Promise.resolve(session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })))).then(easeIn, () => {});
     if (!size.width || !size.height) measure();
     const box = viewSize();
     const insets = fitInsets(placedRect);
@@ -5897,6 +5898,52 @@ function buildBoardView(onFail, {
       : { x: placedRect.x, y: placedRect.y, w: Math.min(placedRect.w, availW), h: Math.min(placedRect.h, availH) };
     const next = panToShow(visVp, visBox, targetRect, { pad });
     if (next.moved) moveViewport({ x: next.x + left, y: next.y + top, zoom: vp.zoom });
+  };
+  // R7 L1-c: a card added from the library eases in (160 ms) so the eye finds it. Reduced motion: no ease.
+  const ARRIVE_MS = 160;
+  const easeIn = (ids) => {
+    if (disposed || !Array.isArray(ids) || !ids.length || currentMotion() !== "full") return;
+    timers.later(() => {
+      for (const id of ids) {
+        const shell = itemsR.shellOf(id);
+        if (!shell) continue;
+        shell.classList.add("pxd-item--arrive");
+        timers.later(() => { if (!disposed) shell.classList.remove("pxd-item--arrive"); }, ARRIVE_MS + 40);
+      }
+    }, 0);
+  };
+  const itemUidForString = (string) => {
+    const b = board();
+    if (!b) return null;
+    const s = String(string || "").trim();
+    for (const item of b.items.values()) {
+      if (item.string.trim() === s || semanticRef(item) === s) return item.uid;
+    }
+    return null;
+  };
+  // A library click on an item already here goes to its card: pan it into view, select it, pulse it.
+  const goToCard = (string) => {
+    const uid = itemUidForString(string);
+    if (!uid) return false;
+    const rr = rects().get(uid);
+    if (rr) {
+      const next = panToShow(vp, viewSize(), rr, { pad: 48 });
+      if (next.moved) moveViewport({ x: next.x, y: next.y, zoom: vp.zoom });
+    }
+    ctl.select([uid]);
+    pulseItem(uid);
+    return true;
+  };
+  const openStringInSidebar = (string) => {
+    const s = String(string || "");
+    const page = /^\[\[(.+)\]\]$/.exec(s);
+    if (page) {
+      const uid = host?.pageUid?.(page[1]);
+      if (uid) host?.openInSidebar?.(uid, "outline");
+      return;
+    }
+    const ref = /^\(\(([^()]+)\)\)$/.exec(s);
+    if (ref) host?.openInSidebar?.(ref[1], "block");
   };
   const isOnBoard = (string) => {
     const b = board();
@@ -10283,6 +10330,8 @@ function buildBoardView(onFail, {
   // R7 L1-b: "For this board" under Recent. Pages linked from a few cards here that are not on the board yet, read
   // one card per background slice (the Related source), after the library's first paint.
   const LIBRARY_VIEW_KEY = "plexus-diagram:library-view";
+  let libraryPreviewInst = null;
+  const libraryPreviewR = () => (libraryPreviewInst ||= createLibraryPreview({ host, budget: notedSpeedFlags().bgBudget === false || typeof globalThis.requestIdleCallback !== "function" ? null : sharedBgBudget(), later: (fn) => timers.later(fn, 0) }));
   const BOARD_SUGGEST_SEEDS = 6;
   const boardSuggestions = (cap = 12) => new Promise((resolve) => {
     const b = board();
@@ -10334,6 +10383,9 @@ function buildBoardView(onFail, {
       addMany: (entries) => addStringsBeside(entries),
       isOnBoard,
       boardSuggestions: (cap) => boardSuggestions(cap),
+      goToCard,
+      openInSidebar: openStringInSidebar,
+      preview: libraryPreviewR(),
       loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
       saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
       opened: (open) => {

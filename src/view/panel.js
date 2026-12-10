@@ -38,6 +38,9 @@ const LIBRARY_NARROW_PX = 360;
 // R7 L1-b: picking the active sort again flips it, where a reverse exists.
 const SORT_FLIP = Object.freeze({ created: "oldest", oldest: "created" });
 const SORT_UP = new Set(["oldest", "title"]);
+// R7 L1-c: kinds that show as card cells, and their type icons.
+const CELL_ICONS = Object.freeze({ page: "document", daily: "calendar", block: "paragraph", board: "grid-view", pdf: "manual", image: "media", web: "globe-network" });
+const CELL_LINES = 4;
 // Semantic search waits for a pause in typing; keyword results never wait for it.
 export const SEMANTIC_PAUSE_MS = 300;
 export const THUMB_PAUSE_MS = 600;
@@ -698,6 +701,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (v === libView) return;
     libView = v;
     paintView();
+    if (v === "cards") for (const r of results.querySelectorAll(".pxd-panel__row--cell")) watchCell(r);
     try { on.saveLibraryView?.(v); } catch { /* storage */ }
     try { on.libraryViewChanged?.(v); } catch { /* host */ }
   };
@@ -1066,6 +1070,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     return first;
   };
   const clearResults = () => {
+    dropCellQueue();
     shownLiteralKeys = null;
     shownImgSemKeys = [];
     shownImgSemMore = false;
@@ -1193,6 +1198,124 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     defaultWidth: PANEL_WIDTH_DEFAULT,
   });
 
+  // ---- R7 L1-c: card cells. Title and kind paint at once; the lines under them come from on.preview (a batched read on
+  // the background budget, visible cells first) and land in a body whose height is reserved.
+  let cellIO = null;
+  const previewKeyOf = (string, kind) => {
+    const s = String(string || "");
+    const page = /^\[\[(.+)\]\]$/.exec(s);
+    if (page && (kind === "page" || kind === "daily")) return `page:${page[1]}`;
+    const ref = /^\(\(([^()]+)\)\)$/.exec(s);
+    if (ref && kind === "board") return `board:${ref[1]}`;
+    if (ref && (kind === "block" || kind === "web")) return `block:${ref[1]}`;
+    return "";
+  };
+  const markInto = (node, text, terms) => {
+    node.replaceChildren();
+    for (const part of markTerms(text, terms)) {
+      if (part.hit) el("mark", "pxd-panel__mark", node, part.text);
+      else node.append(part.text);
+    }
+  };
+  const paintCell = (r, v) => {
+    if (!r.isConnected && root.isConnected !== false) return;
+    const body = r.querySelector(".pxd-panel__cell-body");
+    if (!body || r.dataset.cellFilled === "1") return;
+    r.dataset.cellFilled = "1";
+    r.setAttribute("data-cell-filled", "1");
+    const terms = queryTerms(input.value);
+    const kind = r.dataset.kind || "";
+    if (v?.hl) {
+      r.classList.add("pxd-panel__row--hl");
+      const bar = el("span", "pxd-highlight-bar pxd-panel__cell-bar", r);
+      bar.setAttribute("data-color", v.hl.color || "gray");
+      bar.setAttribute("aria-hidden", "true");
+      if (v.hl.text) markInto(el("div", "pxd-panel__cell-quote", body), v.hl.text, terms);
+    } else if (kind === "board" && Array.isArray(v?.items) && v.items.length) {
+      const xs = v.items.map((b) => b.x);
+      const ys = v.items.map((b) => b.y);
+      const x0 = Math.min(...xs);
+      const y0 = Math.min(...ys);
+      const x1 = Math.max(...v.items.map((b) => b.x + b.w));
+      const y1 = Math.max(...v.items.map((b) => b.y + b.h));
+      const map = minimapSvg(doc, { v: [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)], items: v.items, size: 64, pad: 20 });
+      map.setAttribute("class", "pxd-view-map pxd-panel__cell-map");
+      body.append(map);
+    }
+    const lines = Array.isArray(v?.lines) ? v.lines : [];
+    if (kind === "block" && v?.text && !v.hl) markInto(el("div", "pxd-panel__cell-line pxd-panel__cell-line--own", body), v.text, terms);
+    for (const line of lines.slice(0, CELL_LINES)) {
+      const n = el("div", "pxd-panel__cell-line", body);
+      if (line.uid) { n.dataset.uid = line.uid; n.setAttribute("data-uid", line.uid); }
+      markInto(n, line.text, terms);
+    }
+    const age = r.querySelector(".pxd-panel__cell-age");
+    if (age) {
+      const parts = [];
+      if (kind === "board" && Number.isFinite(v?.count)) parts.push(`${v.count} ${v.count === 1 ? "card" : "cards"}`);
+      if (Number(v?.edited) > 0) parts.push(timeAgo(Number(v.edited), Number(journalNow()) || Date.now()));
+      age.textContent = parts.join(" · ");
+    }
+    try { on.cellPainted?.(r); } catch { /* host */ }
+  };
+  const requestCell = (r, front) => {
+    const key = r.pxdCellKey;
+    if (!key || r.dataset.cellFilled === "1" || typeof on.preview?.request !== "function") return;
+    on.preview.request(key, (v) => paintCell(r, v), { front });
+  };
+  const watchCell = (r) => {
+    if (libView !== "cards" || !r.pxdCellKey || r.dataset.cellFilled === "1") return;
+    const Ctor = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
+    if (typeof Ctor !== "function") { requestCell(r, false); return; }
+    if (!cellIO) {
+      cellIO = new Ctor((entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          cellIO?.unobserve?.(e.target);
+          requestCell(e.target, true);
+        }
+      }, { root: results, rootMargin: "160px 0px" });
+    }
+    cellIO.observe(r);
+  };
+  function dropCellQueue() {
+    try { on.preview?.cancel?.(); } catch { /* host */ }
+    try { cellIO?.disconnect?.(); } catch { /* gone */ }
+    cellIO = null;
+  }
+  const makeCell = (r, card, shown) => {
+    const kind = card.kind || "page";
+    r.classList.add("pxd-panel__row--cell");
+    r.dataset.kind = kind;
+    r.setAttribute("data-kind", kind);
+    if (!r.querySelector(".pxd-panel__row-icon") && !card.thumb) {
+      const icon = el("span", `bp3-icon bp3-icon-${CELL_ICONS[kind] || "document"} pxd-panel__row-icon pxd-panel__cell-icon`, null);
+      icon.setAttribute("aria-hidden", "true");
+      r.insertBefore(icon, r.firstChild);
+    }
+    const terms = queryTerms(input.value);
+    const title = r.querySelector(".pxd-panel__row-text");
+    if (title && terms.length && typeof shown === "string" && !r.pxdCard) markInto(title, shown, terms);
+    // A picture is its own content (picture-first): no body or foot line under it.
+    if (!card.thumb) {
+      el("div", "pxd-panel__cell-body", r);
+      el("span", "pxd-panel__cell-age", r);
+    }
+    const acts = el("span", "pxd-panel__cell-acts", r);
+    const onBoard = r.classList.contains("pxd-panel__row--on");
+    const add = el("button", "pxd-btn pxd-iconbtn pxd-panel__cell-add", acts);
+    add.type = "button";
+    add.setAttribute("aria-label", onBoard ? "Add again" : "Add to board");
+    add.setAttribute("title", onBoard ? "Add again" : "Add to board");
+    el("span", "bp3-icon bp3-icon-plus", add).setAttribute("aria-hidden", "true");
+    const side = el("button", "pxd-btn pxd-iconbtn pxd-panel__cell-side", acts);
+    side.type = "button";
+    side.setAttribute("aria-label", "Open in sidebar");
+    side.setAttribute("title", "Open in sidebar");
+    el("span", "bp3-icon bp3-icon-add-column-right", side).setAttribute("aria-hidden", "true");
+    r.pxdCellKey = previewKeyOf(card.string, kind);
+    watchCell(r);
+  };
   const row = (parent, card) => {
     const { string, label, text, kind, url, thumb, palette, likeKey, likeName } = card;
     const r = el("div", "pxd-panel__row", parent);
@@ -1263,7 +1386,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     if (on.isOnBoard?.(string)) {
       r.classList.add("pxd-panel__row--on");
-      el("span", "pxd-panel__row-on", r, "on board");
+      el("span", "pxd-panel__row-on", r, "On board");
     }
     const sizeNow = () => {
       const known = knownSize(card);
@@ -1275,6 +1398,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     };
     listenRow(r, "click", (event) => {
       event.stopPropagation();
+      const t = event.target;
+      // R7 L1-c: the sidebar button and Shift-click open the item in Roam's sidebar.
+      if (t?.closest?.(".pxd-panel__cell-side") || (event.shiftKey === true && typeof on.openInSidebar === "function")) {
+        try { on.openInSidebar?.(string); } catch { /* host */ }
+        return;
+      }
+      // A click on an item already on the board goes to that card; + (Add again) still adds a second one.
+      const forceAdd = Boolean(t?.closest?.(".pxd-panel__cell-add"));
+      if (!forceAdd && typeof on.goToCard === "function" && on.isOnBoard?.(string)) {
+        if (on.goToCard(string) !== false) return;
+      }
       const size = sizeNow();
       if (size) on.addBeside?.(string, size);
       else on.addBeside?.(string);
@@ -1291,6 +1425,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       } catch { /* stub */ }
     });
     listenRow(r, "dragend", endCardDrag);
+    if (parent === results && CELL_ICONS[kind || "page"]) makeCell(r, card, shown);
     if (parent === results) {
       if (thumbImg) {
         const enc = host?.graphEncrypted?.() === true && isEncryptedUploadUrl(thumb);
@@ -1931,6 +2066,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
     if (!more && !refresh) browseLimit = LIMIT;
+    if (!more) try { on.preview?.cancel?.(); } catch { /* host */ }
     pendingScroll = more ? results.scrollTop : null;
     const filter = readFilter();
     paintMore();

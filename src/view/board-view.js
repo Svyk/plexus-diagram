@@ -15182,8 +15182,9 @@ function buildBoardView(onFail, {
         markLinkedRows(b, new Map());
       }
     }
-    // R7 L2-f: a card added or removed also re-marks an open panel (the calendar's ring, the cells' On board).
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural) && panel.isOpen?.() === true)) panel.refreshMarks();
+    // R7 L2-f + Q1: a card added, removed or dropped re-marks an open panel (the calendar's ring, the cells' On board).
+    // A structural change marks even mid-gesture, so the marks are right when the gesture ends.
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks();
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {

@@ -32,7 +32,7 @@ function rig(tree0, opts = {}) {
   };
   const toasts = [];
   const dropped = [];
-  const view = {
+  const view = opts.view || {
     isOpen: () => true,
     toast: (o) => { const h = { o, closed: false, text: o.message, update(t) { h.text = t; }, close() { h.closed = true; } }; toasts.push(h); return h; },
     dropTiles: async (u) => { dropped.push(u); },
@@ -46,7 +46,7 @@ function rig(tree0, opts = {}) {
   const forgot = [];
   const stored = [];
   const deleter = createBoardDeleter({
-    doc: opts.doc, win: opts.win, host, index: () => index, view: () => view, later, sleep: async () => {},
+    doc: opts.doc, win: opts.win, host, index: () => index, view: () => view, later, sleep: opts.sleep || (async () => {}),
     busy: () => null,
     forget: (u) => { forgot.push(u); return []; },
     forgetStored: (u) => { stored.push(u); return u.map((x) => `plexus-diagram:vp:G:${x}`); },
@@ -178,5 +178,46 @@ test("A3-2 view: a toast with dismiss stays and goes on Dismiss", () => {
     t.stub.dispatch(d, "click");
     assert.equal(toastEl.style.display, "none");
     assert.equal(ran, 0, "Dismiss is not Retry");
+  } finally { t.restore(); }
+});
+
+test("A3-3: the map closing during the tile fade still finishes the delete: clean-up, index, and a second delete can start", async () => {
+  const t = setupView([entry("brdRoot01", { orderPath: [0] }), entry("brdOther1", { orderPath: [1] })], { flags: {} });
+  try {
+    // The undo window's timers never run here, and the deleter's own sleep never ends: only the view settles the fade.
+    const r = rig(board([block("cardTom01", "Tomatoes")]), { doc: t.doc, win: t.stub.window, view: t.view, sleep: () => new Promise(() => {}) });
+    const dlg = r.deleter.ask("brdRoot01");
+    t.stub.dispatch(dlg.deleteButton, "click", { button: 0 });
+    await ticks();
+    assert.deepEqual(r.writes, [["delete", "brdRoot01"]]);
+    assert.equal(r.deleter.working(), true, "the fade is running");
+    t.view.hide();
+    await ticks();
+    assert.equal(r.deleter.working(), false, "the delete finished");
+    assert.deepEqual(r.removed, [["brdRoot01"]], "the index let go");
+    assert.deepEqual(r.forgot, [["brdRoot01"]], "the stores let go");
+    r.setTree(block("brdOther1", "{{[[diagram]]:Shed}}", { ":block/_children": [{ ":block/uid": "pageUid01" }] }, [block("cardSaw01", "Saw")]));
+    const again = r.deleter.ask("brdOther1");
+    assert.ok(again?.isOpen(), "a second delete can start");
+    again.close();
+  } finally { t.restore(); }
+});
+
+test("A3-3 view: dropTiles resolves when the map hides or is destroyed during the fade", async () => {
+  const t = setupView([entry("aaa", { orderPath: [0] }), entry("bbb", { orderPath: [1] })], { flags: {} });
+  try {
+    let done = 0;
+    void t.view.dropTiles(["aaa"]).then(() => { done += 1; });
+    await ticks();
+    assert.equal(done, 0, "fading");
+    t.view.hide();
+    await ticks();
+    assert.equal(done, 1, "settled on hide");
+    t.view.show({ level: "Garden" });
+    t.stub.flushFrames();
+    void t.view.dropTiles(["bbb"]).then(() => { done += 1; });
+    t.view.destroy();
+    await ticks();
+    assert.equal(done, 2, "settled on destroy");
   } finally { t.restore(); }
 });

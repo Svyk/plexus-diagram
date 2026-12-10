@@ -273,6 +273,9 @@ export function createAtlasView({
   let focusId = null;
   // R7 A1-a: tiles of deleted boards fading out ({ uids, start, ms }), and the tile that takes focus after the relayout.
   let fading = null;
+  // R7 A3: the resolves of dropTiles promises still fading; a hide or destroy settles them (the delete must not wait on
+  // a fade whose timer the hide cancelled).
+  const dropWaits = new Set();
   let focusAfterDrop = null;
   // R7 A1-c: a board moved from the menu keeps keyboard focus through the relayout.
   let keepFocusUid = null;
@@ -2730,6 +2733,7 @@ export function createAtlasView({
     pendingFocus = null;
     refreshing = false;
     for (const id of [...timers]) cancel(id);
+    for (const done of [...dropWaits]) done();
     settleTimer = null;
     toastTimer = null;
     toastAction = null;
@@ -2936,7 +2940,12 @@ export function createAtlasView({
       const ms = open && motionOn() ? TILE_FADE_MS : 0;
       fading = { uids: set, start: now(), ms };
       invalidate();
-      return new Promise((resolve) => { if (ms > 0) later(resolve, ms); else resolve(); });
+      return new Promise((resolve) => {
+        if (ms <= 0) { resolve(); return; }
+        const done = () => { dropWaits.delete(done); resolve(); };
+        dropWaits.add(done);
+        later(done, ms);
+      });
     },
     // `dismiss`: a Dismiss button too (R7 A3: a toast that stays until the user is done with it).
     toast({ message = "", action = null, ms = TOAST_MS, dismiss = false } = {}) {
@@ -3032,6 +3041,7 @@ export function createAtlasView({
       if (destroyed) return;
       api.hide();
       destroyed = true;
+      for (const done of [...dropWaits]) done();
       for (const id of [...timers]) cancel(id);
       try { unsubscribe?.(); } catch { /* index */ }
       try { root.remove(); } catch { /* gone */ }

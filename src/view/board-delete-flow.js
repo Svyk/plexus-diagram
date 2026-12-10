@@ -7,6 +7,8 @@ import { createDeleteDialog } from "./board-delete-dialog.js";
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 // Toast progress shows once a rebuild has run this long.
 const PROGRESS_AFTER_MS = 1000;
+// The longest a delete waits for its tiles to fade (the view's fade is 160 ms).
+const DROP_WAIT_MS = 1000;
 const CHANGED_NOTE = "The board changed while this was open. These are the numbers now: confirm again.";
 // Roam's own undo (Cmd+Z) can bring a deleted board back while the Atlas is open. The index does not watch Roam, so for
 // the undo window the deleter looks for the board once a second (one pull by uid) and refreshes the index when it is back.
@@ -148,9 +150,14 @@ export function createBoardDeleter({
     return { ok: true, plan };
   }
 
+  // R7 A3: the fade is only for the eye. It is skipped when the map is closed and never waited on longer than
+  // DROP_WAIT_MS; the index, the stores and the Undo offer run whatever happened to it.
   async function settle(plan) {
     try {
-      try { await view()?.dropTiles?.(plan.boardUids); } catch { /* fade */ }
+      const v = view();
+      if (v?.isOpen?.()) await Promise.race([Promise.resolve(v.dropTiles?.(plan.boardUids)), sleep(DROP_WAIT_MS)]);
+    } catch { /* fade */ }
+    try {
       try { index()?.removeBoards?.(plan.boardUids); } catch { /* index */ }
       let keys = [];
       try { keys = forget(plan.boardUids) || []; } catch { keys = []; }

@@ -3,7 +3,9 @@ import { arrowHeadPath, arrowSize, dotGrid, edgePath, gridBackground } from "./g
 import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD, itemLabel, plainText } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
-import { mindBranchColor, mindLinkPath, nodeLines } from "./mind-tree.js";
+import { mindBranchColor, mindLinkPath, nodeLines, resolveBlockRefs } from "./mind-tree.js";
+
+export { resolveBlockRefs };
 
 // The card body's padding (.pxd-item__body), which holds a shape's text in from its border on screen.
 const SHAPE_TEXT_PAD = 8;
@@ -180,17 +182,6 @@ export function backdropSvg(bg, box) {
 
 // R7 X1-b. A block ref shows its block's text on screen (Roam renders it); plainText drops it. Each ((uid)) outside an
 // alias becomes the referenced string, two levels deep, before the plain-text pass.
-const REF_RE = /(?<!\]\()\(\(([\w-]+)\)\)/g;
-export function resolveBlockRefs(string, blockText, depth = 2) {
-  const s = String(string ?? "");
-  if (typeof blockText !== "function" || depth <= 0 || !s.includes("((")) return s;
-  return s.replace(REF_RE, (all, uid) => {
-    let text = null;
-    try { text = blockText(uid); } catch { text = null; }
-    return typeof text === "string" ? resolveBlockRefs(text, blockText, depth - 1) : all;
-  });
-}
-
 // background: null draws the plain theme colour (the static picture); "transparent" draws no canvas at all; an object
 // ({ surface, pattern, dot, major }, from the view) draws the board's tone and grid (backdropSvg). blockText(uid) gives
 // a referenced block's string, for text that shows a block ref.

@@ -4115,6 +4115,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return value;
     },
 
+    // X2-1: a block's string from what is already held (the live cache, the burst memo, a primed props read), or
+    // undefined. It never reads Roam, so a model build on the hot path can ask it.
+    blockStringCached(uid) {
+      const id = String(uid ?? "");
+      const live = liveCached(id);
+      if (live && typeof live[":block/string"] === "string") return live[":block/string"];
+      const hit = readBurst(id);
+      if (hit !== MISS) return hit;
+      const primed = primedProps.get(id);
+      if (primed && Date.now() - primed.at <= PRIMED_PROPS_MS) {
+        const text = primed.res?.[":block/string"];
+        return typeof text === "string" ? text : null;
+      }
+      return undefined;
+    },
+
     // Strings for many uids in one query: element-id parsing tries every "-" split of an id.
     // fresh: skip the session cache and the burst memo, and write what Roam returns back into the cache.
     // A ref target is joined into the board pull, but the board watch does not fire when it changes.

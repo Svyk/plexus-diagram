@@ -1160,7 +1160,46 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   const userResized = new Set();
 
   // The options every buildBoard here takes (the whole board, or one card built alone by structuralPatch).
+  // X2-1: text of blocks a mind map node refers to, read once off the hot path (queueMindRefs). The model build only
+  // peeks: this map, then what the host already holds; it never reads Roam.
+  const mindRefText = new Map();
+  const mindRefTried = new Set();
+  let mindRefJob = null;
+  const peekText = (id) => {
+    let held;
+    try { held = host.blockStringCached?.(id); } catch { held = undefined; }
+    if (typeof held === "string") return held;
+    const got = mindRefText.get(id);
+    return typeof got === "string" ? got : null;
+  };
+  // Refs the last build could not size: read them in one background job, then build again once. A uid is tried once
+  // per session, so a ref to a deleted block does not loop.
+  const queueMindRefs = () => {
+    if (!board || mindRefJob || destroyed) return;
+    const want = [];
+    for (const item of board.items.values()) {
+      for (const id of item.mindMissing || []) if (!mindRefTried.has(id)) { mindRefTried.add(id); want.push(id); }
+    }
+    if (!want.length) return;
+    mindRefJob = sharedBgBudget().run(() => {
+      mindRefJob = null;
+      if (destroyed) return true;
+      let got = null;
+      try { got = host.blockStrings?.(want) || null; } catch { got = null; }
+      let found = false;
+      for (const id of want) {
+        const text = got?.get?.(id);
+        if (typeof text === "string") { found = true; if (mindRefText.size < 2000) mindRefText.set(id, text); }
+      }
+      if (found) {
+        skipLayoutOnce = true;
+        publish();
+      }
+      return true;
+    }, { timeout: 1500, label: "mind-refs" });
+  };
   const boardOptions = () => ({
+    peekText,
     resolve: (id) => {
       try {
         const text = host.blockString?.(id);
@@ -1369,6 +1408,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   rebuild();
   primeArrows();
   emitted = board;
+  queueMindRefs();
 
   let allLinks = [];
   let visibleLinks = [];
@@ -1680,6 +1720,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         refreshLinks({ edit: true });
       }
       queueDependentDrops(prev, board);
+      queueMindRefs();
       return diff;
     } finally {
       inPublish = false;
@@ -4097,7 +4138,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         else {
           // Q3: the map's frame lands where the card was. The stored point is the root's, and the frame reaches above
           // and left of it, so without this offset each card ↔ map round trip crept up and left on the board.
-          const lay = mindLayout({ uid: id, string: item.string, children: item.content || [], open: true }, {});
+          const lay = mindLayout({ uid: id, string: item.string, children: item.content || [], open: true }, {}, { refText: peekText });
           const x = round1(item.x - (lay.bounds.x - MIND_PAD));
           const y = round1(item.y - (lay.bounds.y - MIND_PAD));
           t.props(id, itemPlexus(id, { mind: {}, x, y, w: undefined, h: undefined, fixedH: undefined }));
@@ -6145,6 +6186,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (destroyed) return;
       destroyed = true;
       offDerived?.();
+      mindRefJob?.();
+      mindRefJob = null;
       try { editStringOff(); } catch { /* already dropped */ }
       try { host.noteEditing?.(uid, null); } catch { /* host */ }
       if (boardWatchOn) {

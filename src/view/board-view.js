@@ -10280,6 +10280,44 @@ function buildBoardView(onFail, {
     if (panel.isOpen() && panel.currentTab() === "search") panel.close();
     else panel.open("search");
   };
+  // R7 L1-b: "For this board" under Recent. Pages linked from a few cards here that are not on the board yet, read
+  // one card per background slice (the Related source), after the library's first paint.
+  const LIBRARY_VIEW_KEY = "plexus-diagram:library-view";
+  const BOARD_SUGGEST_SEEDS = 6;
+  const boardSuggestions = (cap = 12) => new Promise((resolve) => {
+    const b = board();
+    if (!b || typeof host?.related !== "function") { resolve([]); return; }
+    const seeds = [];
+    for (const item of b.items.values()) {
+      if (seeds.length >= BOARD_SUGGEST_SEEDS) break;
+      if (!item || item.type === "section" || item.kind === "board" || item.target?.kind === "board") continue;
+      const t = item.target;
+      if (t?.kind === "page" && t.title) seeds.push({ kind: "page", title: t.title });
+      else if (t?.kind === "block" && (t.refUid || t.uid)) seeds.push({ kind: "block", uid: t.refUid || t.uid });
+      else if (item.uid) seeds.push({ kind: "block", uid: item.uid });
+    }
+    const out = [];
+    const seen = new Set();
+    let at = 0;
+    const boardUid = root?.dataset?.board;
+    const step = () => {
+      if (disposed || at >= seeds.length || out.length >= cap) { resolve(out); return; }
+      const key = seeds[at];
+      at += 1;
+      let list = [];
+      try { list = host.related(key, 8, { boardUid }) || []; } catch { list = []; }
+      for (const rel of Array.isArray(list) ? list : []) {
+        const t = rel?.target || {};
+        const string = t.kind === "page" && t.title ? `[[${t.title}]]` : t.uid ? `((${t.uid}))` : "";
+        if (!string || seen.has(string) || isOnBoard(string)) continue;
+        seen.add(string);
+        out.push({ string, label: rel.relation || "related", text: rel.text || t.title || t.uid || "", kind: t.kind || "page" });
+        if (out.length >= cap) break;
+      }
+      bgIdle(step, "library-board", { direct: true });
+    };
+    bgIdle(step, "library-board", { direct: true });
+  });
   let panelWidth = PANEL_WIDTH_DEFAULT;
   try {
     const stored = Number(storage?.getItem?.(PANEL_WIDTH_KEY));
@@ -10295,6 +10333,9 @@ function buildBoardView(onFail, {
       addBeside: (entry, meta) => addStringsBeside([normalizeStackEntry(entry, meta)]),
       addMany: (entries) => addStringsBeside(entries),
       isOnBoard,
+      boardSuggestions: (cap) => boardSuggestions(cap),
+      loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
+      saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
       opened: (open) => {
         if (open) {
           try { storage?.setItem?.(LIBRARY_SEEN_KEY, "1"); } catch { /* private mode */ }

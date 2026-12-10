@@ -30,12 +30,12 @@ const BOARDS = [
   { uid: "b3", title: "Scratch", page: "Daily", count: 0 },
 ];
 
-test("the panel has primary Search and Info tabs plus grouped Sources and Tools tabs", (t) => {
+test("the panel has primary Library and Info tabs plus grouped Sources and Tools tabs", (t) => {
   const f = setup();
   t.after(f.restore);
-  assert.deepEqual(tabs(f).map((b) => b.getAttribute("aria-label")), ["Search", "Info", "Related", "Journal", "Contents", "Trails", "Changed", "Boards", "Style"]);
+  assert.deepEqual(tabs(f).map((b) => b.getAttribute("aria-label")), ["Library", "Info", "Related", "Calendar", "Contents", "Trails", "Changed", "Boards", "Style"]);
   assert.deepEqual([...tabs(f)].map((b) => b.querySelector(".bp3-icon")?.className.split(/\s+/).slice(0, 2).join(" ")), [
-    "bp3-icon bp3-icon-search",
+    "bp3-icon bp3-icon-book",
     "bp3-icon bp3-icon-info-sign",
     "bp3-icon bp3-icon-diagram-tree",
     "bp3-icon bp3-icon-calendar",
@@ -287,7 +287,7 @@ test("Add panel filters narrow through librarySearch", async (t) => {
   t.after(f.restore);
   f.panel.open("search");
   const input = q(f.root, ".pxd-panel__input");
-  assert.equal(input.placeholder, "Search pages and blocks…");
+  assert.equal(input.placeholder, "Search the library…");
   const typeBtn = q(f.root, ".pxd-panel__type-btn");
   const pick = async (...values) => {
     f.stub.dispatch(q(f.root, ".pxd-panel__type-none"), "click");

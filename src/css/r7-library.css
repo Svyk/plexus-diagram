@@ -94,3 +94,201 @@
 /* In the side-by-side read layout the bar reorders its groups; keep Library right after the crumbs. */
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar > .pxd-toolbar__lib { order: -2; }
 
+/* ---- R7 L1-b: library head ---- */
+.pxd-root .pxd-panel .pxd-panel__seg {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin: 8px 8px 0;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pxd-text) 6%, transparent);
+}
+.pxd-root .pxd-panel .pxd-panel__seg-btn {
+  flex: 1 1 0;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.pxd-root .pxd-panel .pxd-panel__seg-btn:hover { color: var(--pxd-text); }
+.pxd-root .pxd-panel .pxd-panel__seg-btn--on {
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--pxd-text) 14%, transparent);
+}
+
+.pxd-root .pxd-panel .pxd-panel__libbar {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pxd-root .pxd-panel .pxd-panel__chips {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.pxd-root .pxd-panel .pxd-panel__chip {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  line-height: 20px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.pxd-root .pxd-panel .pxd-panel__chip:hover { color: var(--pxd-text); border-color: color-mix(in srgb, var(--pxd-accent) 40%, var(--pxd-border)); }
+.pxd-root .pxd-panel .pxd-panel__chip:active { transform: scale(0.96); }
+.pxd-root .pxd-panel .pxd-panel__chip--on {
+  border-color: color-mix(in srgb, var(--pxd-accent) 45%, transparent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+}
+.pxd-root .pxd-panel .pxd-panel__libtools {
+  display: flex;
+  flex: 1 1 100%;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+.pxd-root .pxd-panel .pxd-panel__viewswitch {
+  display: flex;
+  gap: 1px;
+  margin-right: auto;
+  padding: 1px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+}
+.pxd-root .pxd-panel .pxd-panel__view-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font-size: 12px;
+}
+.pxd-root .pxd-panel .pxd-panel__view-btn--on { background: var(--pxd-accent-soft); color: var(--pxd-accent); }
+.pxd-root .pxd-panel .pxd-panel__filters-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.pxd-root .pxd-panel .pxd-panel__filters-btn--on { color: var(--pxd-accent); }
+.pxd-root .pxd-panel .pxd-panel__filters-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+.pxd-root .pxd-panel .pxd-panel__filters-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-card);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--pxd-text) 18%, transparent);
+  animation: pxd-lib-pop 140ms ease-out;
+}
+.pxd-root .pxd-panel .pxd-panel__filters-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid var(--pxd-border);
+}
+.pxd-root .pxd-panel .pxd-panel__section-head {
+  margin: 6px 2px 2px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+@keyframes pxd-lib-pop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.pxd-root.pxd-root--motion-off .pxd-panel .pxd-panel__filters-pop { animation: none; }
+.pxd-root.pxd-root--motion-off .pxd-panel .pxd-panel__chip,
+.pxd-root.pxd-root--motion-off .pxd-panel .pxd-panel__seg-btn { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-panel .pxd-panel__filters-pop { animation: none; }
+  .pxd-root .pxd-panel .pxd-panel__chip,
+  .pxd-root .pxd-panel .pxd-panel__seg-btn { transition: none; }
+  .pxd-root .pxd-panel .pxd-panel__chip:active { transform: none; }
+}
+.pxd-root .pxd-panel .pxd-panel__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pxd-root .pxd-panel .pxd-panel__chip-icon { font-size: 12px; }
+.pxd-root .pxd-panel.pxd-panel--narrow .pxd-panel__chip-label { display: none; }
+.pxd-root .pxd-panel.pxd-panel--narrow .pxd-panel__chip { padding: 0 6px; }
+.pxd-root .pxd-panel .pxd-panel__pane--search .pxd-panel__input {
+  border-radius: 8px;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.pxd-root .pxd-panel .pxd-panel__pane--search .pxd-panel__input:focus {
+  outline: none;
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+}
+.pxd-root .pxd-panel .pxd-panel__sort-head {
+  padding: 4px 8px 2px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+.pxd-root .pxd-panel .pxd-panel__sort-item {
+  display: flex;
+  justify-content: space-between;
+}
+.pxd-root .pxd-panel .pxd-panel__sort-item::after {
+  content: attr(data-arrow);
+  color: var(--pxd-accent);
+}
+.pxd-root .pxd-panel .pxd-panel__sort-item--on { color: var(--pxd-accent); }
+/* Host look note 1: the Library icon sits in a filled accent square, like an app icon. */
+.pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library .bp3-icon-book {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--pxd-accent);
+  color: var(--pxd-card);
+  font-size: 11px;
+}
+.pxd-root .pxd-toolbar .pxd-btn.pxd-toolbar__library.pxd-btn--active .bp3-icon-book {
+  background: var(--pxd-card);
+  color: var(--pxd-accent);
+}

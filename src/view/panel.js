@@ -33,6 +33,11 @@ const DEBOUNCE_MS = 150;
 const UNDER_PAUSE_MS = 200;
 const BROWSE_SORTS = new Set(["edited", "created", "oldest", "title"]);
 const LIMIT = 40;
+const BOARD_SUGGEST_CAP = 12;
+const LIBRARY_NARROW_PX = 360;
+// R7 L1-b: picking the active sort again flips it, where a reverse exists.
+const SORT_FLIP = Object.freeze({ created: "oldest", oldest: "created" });
+const SORT_UP = new Set(["oldest", "title"]);
 // Semantic search waits for a pause in typing; keyword results never wait for it.
 export const SEMANTIC_PAUSE_MS = 300;
 export const THUMB_PAUSE_MS = 600;
@@ -109,7 +114,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   panel.style.display = "none";
   if (Number.isFinite(Number(width))) panel.style.width = `${nextPanelWidth(width, 0)}px`;
   // The minimap steps left of an open panel; the panel itself sits left of the rail (rail.css).
-  const publishWidth = (w) => root?.style?.setProperty?.("--pxd-panel-w", `${w}px`);
+  // R7 L1-b: below LIBRARY_NARROW_PX the type chips show icons only (their names stay as tooltips).
+  const publishWidth = (w) => {
+    root?.style?.setProperty?.("--pxd-panel-w", `${w}px`);
+    panel.classList.toggle("pxd-panel--narrow", Number(w) < LIBRARY_NARROW_PX);
+  };
   publishWidth(parseFloat(panel.style.width) || PANEL_WIDTH_DEFAULT);
   const resize = el("div", "pxd-panel__resize", panel);
   resize.title = "Resize";
@@ -120,10 +129,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if ((type === "keydown" || type === "keyup") && event.target?.closest?.(".pxd-panel__info-mount")) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
-      if (type === "click") { if (grid?.click(event) || pickerClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
+      if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
       else if (type === "pointerdown") trailPointerDown(event);
-      else if (type === "keydown") { if (pickerKey(event)) return; trailKey(event); contentsKey(event); }
+      else if (type === "keydown") { if (pickerKey(event) || filtersKey(event)) return; trailKey(event); contentsKey(event); }
     });
   }
   let resizing = null;
@@ -222,7 +231,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const pickerOpen = () => pickerPop.style.display !== "none";
   const syncRootPop = () => {
     let other = false;
-    try { other = typesOpen() || sortPop.style.display !== "none" || moreOpen(); } catch { other = false; }
+    try { other = typesOpen() || sortPop.style.display !== "none" || moreOpen() || filtersOpen(); } catch { other = false; }
     root?.classList?.toggle?.("pxd-root--types-open", pickerOpen() || other);
   };
   let pickerOutsideOff = null;
@@ -319,6 +328,28 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   closeBtn.title = "Close";
   closeBtn.setAttribute("aria-label", "Close");
   el("span", "bp3-icon bp3-icon-small-cross", closeBtn).setAttribute("aria-hidden", "true");
+  // R7 L1-b: Cards | Calendar at the top of the Library and Calendar tabs.
+  const seg = el("div", "pxd-panel__seg", panel);
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "Library view");
+  const segBtns = new Map();
+  for (const [id, label] of [["search", "Cards"], ["journal", "Calendar"]]) {
+    const b = el("button", "pxd-btn pxd-panel__seg-btn", seg, label);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.dataset.seg = id;
+    b.setAttribute("data-seg", id);
+    b.setAttribute("aria-pressed", "false");
+    segBtns.set(id, b);
+  }
+  const paintSeg = () => {
+    const shown = tab === "search" || tab === "journal";
+    seg.style.display = shown ? "" : "none";
+    for (const [id, b] of segBtns) {
+      b.classList.toggle("pxd-panel__seg-btn--on", id === tab);
+      b.setAttribute("aria-pressed", id === tab ? "true" : "false");
+    }
+  };
   const searchPane = el("div", "pxd-panel__pane pxd-panel__pane--search", panel);
   const relatedPane = el("div", "pxd-panel__pane pxd-panel__pane--related", panel);
   relatedPane.style.display = "none";
@@ -332,9 +363,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const input = el("input", "pxd-input pxd-panel__input", searchPane);
   input.type = "text";
-  input.setAttribute("aria-label", "Search pages and blocks");
-  input.placeholder = "Search pages and blocks…";
-  input.setAttribute("placeholder", "Search pages and blocks…");
+  input.setAttribute("aria-label", "Search the library");
+  input.placeholder = "Search the library…";
+  input.setAttribute("placeholder", "Search the library…");
   const filters = el("div", "pxd-panel__filters", searchPane);
   const typeBtn = el("button", "pxd-btn pxd-panel__type-btn", filters, "All");
   typeBtn.type = "button";
@@ -352,6 +383,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const ALL_TYPES = [...LIBRARY_DOC_TYPES, ...LIBRARY_PART_TYPES];
   const typeBoxes = new Map();
   let swatches = null;
+  let paintChips = null;
+  let paintFilterCount = null;
   let checked = new Set(ALL_TYPES);
   try {
     const saved = on.loadTypes?.();
@@ -383,6 +416,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const n = checked.size;
     typeBtn.textContent = n === ALL_TYPES.length ? "All" : n === 0 ? "None" : `${n} ${n === 1 ? "type" : "types"}`;
     if (swatches) swatches.style.display = typeof on.searchImages === "function" && (checked.has("image") || checked.has("figure")) ? "" : "none";
+    paintChips?.();
   };
   paintTypes();
   const setTypesOpen = (open) => {
@@ -409,6 +443,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   sortPop.setAttribute("role", "menu");
   sortPop.setAttribute("aria-label", "Sort by");
   const sortItems = new Map();
+  el("div", "pxd-panel__sort-head", sortPop, "Sort by");
   for (const item of SORTS) {
     const b = el("button", "pxd-panel__sort-item", sortPop, item.label);
     b.type = "button";
@@ -421,7 +456,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const paintSort = () => {
     sortBtn.textContent = sortLabel(sort);
     sortBtn.classList.toggle("pxd-panel__sort-btn--on", sort !== DEFAULT_SORT);
-    for (const [id, b] of sortItems) b.setAttribute("aria-checked", id === sort ? "true" : "false");
+    for (const [id, b] of sortItems) {
+      b.setAttribute("aria-checked", id === sort ? "true" : "false");
+      b.classList.toggle("pxd-panel__sort-item--on", id === sort);
+      b.dataset.arrow = id === sort && id !== DEFAULT_SORT ? (SORT_UP.has(id) ? "↑" : "↓") : "";
+      b.setAttribute("data-arrow", b.dataset.arrow);
+    }
   };
   paintSort();
   const moreBtn = el("button", "pxd-btn pxd-panel__more-btn", filters, "More");
@@ -523,6 +563,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const label = n ? `More · ${n}` : "More";
     if (moreBtn.textContent !== label) moreBtn.textContent = label;
     moreBtn.classList.toggle("pxd-panel__more-btn--on", n > 0);
+    paintFilterCount?.(n);
   };
   const setPopsOpen = (which) => {
     if (which != null) setPickerOpen(false);
@@ -581,6 +622,172 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     b.style.background = COLOR_ANCHORS[name].hex;
     swatchBtns.set(name, b);
   }
+  // R7 L1-b: the library head. One row of type chips, Cards | List, and one Filters button that holds every filter
+  // there was (types in detail, sort, more, tag, days, pages, meaning, colour). Nothing is removed, only put away.
+  const libBar = el("div", "pxd-panel__libbar", null);
+  searchPane.insertBefore(libBar, filters);
+  const chipRow = el("div", "pxd-panel__chips", libBar);
+  chipRow.setAttribute("role", "group");
+  chipRow.setAttribute("aria-label", "Show");
+  const CHIP_TYPES = {
+    pages: ["page"],
+    blocks: ["block"],
+    days: ["daily"],
+    pdfs: ["pdf", ...LIBRARY_PART_TYPES.filter((t) => t !== "figure")],
+    pictures: ["image", "figure"],
+    boards: ["board"],
+  };
+  const chipBtns = new Map();
+  for (const [id, label, icon] of [["all", "All", "layers"], ["pages", "Pages", "document"], ["blocks", "Blocks", "paragraph"], ["days", "Days", "calendar"], ["pdfs", "PDFs", "manual"], ["pictures", "Pictures", "media"], ["boards", "Boards", "grid-view"]]) {
+    const b = el("button", "pxd-btn pxd-panel__chip", chipRow);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.setAttribute("title", label);
+    el("span", `bp3-icon bp3-icon-${icon} pxd-panel__chip-icon`, b).setAttribute("aria-hidden", "true");
+    el("span", "pxd-panel__chip-label", b, label);
+    b.dataset.chip = id;
+    b.setAttribute("data-chip", id);
+    b.setAttribute("aria-pressed", "false");
+    chipBtns.set(id, b);
+  }
+  const allTypesOn = () => checked.size === ALL_TYPES.length;
+  const chipTypes = (id) => (CHIP_TYPES[id] || []).filter((t) => ALL_TYPES.includes(t));
+  const chipOn = (id) => !allTypesOn() && chipTypes(id).some((t) => checked.has(t));
+  paintChips = () => {
+    for (const [id, b] of chipBtns) {
+      const lit = id === "all" ? allTypesOn() : chipOn(id);
+      b.classList.toggle("pxd-panel__chip--on", lit);
+      b.setAttribute("aria-pressed", lit ? "true" : "false");
+    }
+  };
+  // All shows every type. A chip from All shows only that kind; more chips add kinds; the last one off is All again.
+  const pickChip = (id) => {
+    if (id === "all") checked = new Set(ALL_TYPES);
+    else if (allTypesOn() || checked.size === 0) checked = new Set(chipTypes(id));
+    else if (chipOn(id)) {
+      for (const t of chipTypes(id)) checked.delete(t);
+      if (!checked.size) checked = new Set(ALL_TYPES);
+    } else for (const t of chipTypes(id)) checked.add(t);
+    changeTypes();
+  };
+  const tools = el("div", "pxd-panel__libtools", libBar);
+  const viewSwitch = el("div", "pxd-panel__viewswitch", tools);
+  viewSwitch.setAttribute("role", "group");
+  viewSwitch.setAttribute("aria-label", "Show results as");
+  const viewBtns = new Map();
+  for (const [id, label] of [["cards", "Cards"], ["list", "List"]]) {
+    const b = el("button", "pxd-btn pxd-panel__view-btn", viewSwitch, label);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.dataset.libview = id;
+    b.setAttribute("data-libview", id);
+    viewBtns.set(id, b);
+  }
+  let libView = "cards";
+  try { libView = on.loadLibraryView?.() === "list" ? "list" : "cards"; } catch { libView = "cards"; }
+  const paintView = () => {
+    searchPane.classList.toggle("pxd-panel__pane--cards", libView === "cards");
+    searchPane.classList.toggle("pxd-panel__pane--list", libView !== "cards");
+    for (const [id, b] of viewBtns) {
+      b.classList.toggle("pxd-panel__view-btn--on", id === libView);
+      b.setAttribute("aria-pressed", id === libView ? "true" : "false");
+    }
+  };
+  const setLibView = (next) => {
+    const v = next === "list" ? "list" : "cards";
+    if (v === libView) return;
+    libView = v;
+    paintView();
+    try { on.saveLibraryView?.(v); } catch { /* storage */ }
+    try { on.libraryViewChanged?.(v); } catch { /* host */ }
+  };
+  paintView();
+  tools.append(gridBtn);
+  const filtersBtn = el("button", "pxd-btn pxd-panel__filters-btn", tools);
+  filtersBtn.type = "button";
+  filtersBtn.setAttribute("aria-label", "Filters");
+  filtersBtn.setAttribute("aria-haspopup", "true");
+  filtersBtn.setAttribute("aria-expanded", "false");
+  el("span", "bp3-icon bp3-icon-filter", filtersBtn).setAttribute("aria-hidden", "true");
+  el("span", "pxd-panel__filters-label", filtersBtn, "Filters");
+  const filtersCount = el("span", "pxd-panel__filters-count", filtersBtn);
+  filtersCount.style.display = "none";
+  const filtersPop = el("div", "pxd-panel__filters-pop", libBar);
+  filtersPop.style.display = "none";
+  filtersPop.setAttribute("role", "group");
+  filtersPop.setAttribute("aria-label", "Filters");
+  filtersPop.append(filters);
+  filtersPop.append(swatches);
+  const filtersFoot = el("div", "pxd-panel__filters-foot", filtersPop);
+  const filtersClear = el("button", "pxd-btn pxd-panel__filters-clear", filtersFoot, "Clear");
+  filtersClear.type = "button";
+  filtersClear.setAttribute("aria-label", "Clear filters");
+  // Types show on the chips; the badge counts what sits behind the button.
+  const activeFilterCount = (moreN) => {
+    let n = Number(moreN) || 0;
+    if (sort !== DEFAULT_SORT) n += 1;
+    if (String(tagInput.value || "").trim()) n += 1;
+    if (Number(daysInput.value) > 0 && dayModeSel.value !== "created") n += 1;
+    if (String(pagesInput.value || "").trim()) n += 1;
+    return n;
+  };
+  paintFilterCount = (moreN) => {
+    const n = activeFilterCount(moreN);
+    const text = n ? String(n) : "";
+    if (filtersCount.textContent !== text) filtersCount.textContent = text;
+    filtersCount.style.display = n ? "" : "none";
+    filtersBtn.classList.toggle("pxd-panel__filters-btn--on", n > 0);
+    filtersBtn.setAttribute("aria-label", n ? `Filters, ${n} on` : "Filters");
+  };
+  const filtersOpen = () => filtersPop.style.display !== "none";
+  const setFiltersOpen = (open) => {
+    if (!open) {
+      setTypesOpen(false);
+      setPopsOpen(null);
+    } else setPickerOpen(false);
+    filtersPop.style.display = open ? "" : "none";
+    filtersBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    filtersBtn.classList.toggle("pxd-btn--active", open);
+    syncRootPop();
+  };
+  const clearFilters = () => {
+    sort = DEFAULT_SORT;
+    try { on.saveSort?.(sort); } catch { /* storage */ }
+    paintSort();
+    tagInput.value = "";
+    daysInput.value = "";
+    pagesInput.value = "";
+    underInput.value = "";
+    createdBySel.value = "";
+    editedBySel.value = "";
+    dayModeSel.value = "edited";
+    for (const box of [refsBox, childrenBox, parsedBox, highlightsBox, thisBoardBox, orphanBox]) box.checked = false;
+    paintMore();
+    searchNow();
+  };
+  const libraryClick = (event) => {
+    const t = event.target;
+    const chip = t?.closest?.(".pxd-panel__chip");
+    if (chip && chipRow.contains?.(chip)) { pickChip(chip.dataset.chip || chip.getAttribute("data-chip")); return true; }
+    const vb = t?.closest?.(".pxd-panel__view-btn");
+    if (vb && viewSwitch.contains?.(vb)) { setLibView(vb.dataset.libview || vb.getAttribute("data-libview")); return true; }
+    if (t === filtersBtn || filtersBtn.contains?.(t)) { setFiltersOpen(!filtersOpen()); return true; }
+    if (t === filtersClear || filtersClear.contains?.(t)) { clearFilters(); return true; }
+    const sb = t?.closest?.(".pxd-panel__seg-btn");
+    if (sb && seg.contains?.(sb)) { setTab(sb.dataset.seg || sb.getAttribute("data-seg")); return true; }
+    return false;
+  };
+  const filtersKey = (event) => {
+    if (event.key !== "Escape" || !filtersOpen()) return false;
+    const t = event.target;
+    if (!(t === filtersBtn || filtersBtn.contains?.(t) || filtersPop.contains?.(t))) return false;
+    if (typesOpen() || sortPop.style.display !== "none" || moreOpen()) return false;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    setFiltersOpen(false);
+    try { filtersBtn.focus?.({ preventScroll: true }); } catch { filtersBtn.focus?.(); }
+    return true;
+  };
   paintTypes();
   const likeChip = el("div", "pxd-panel__like", searchPane);
   likeChip.style.display = "none";
@@ -706,6 +913,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const infoScroll = el("div", "pxd-panel__info", infoPane);
 
   let tab = "search";
+  paintSeg();
   let like = null;
   let related = null;
   let semTimer = null;
@@ -1432,8 +1640,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (t === relClear || relClear.contains?.(t)) { related = null; paintRelated(); searchNow(); return; }
     if (t === sortBtn || sortBtn.contains?.(t)) { setPopsOpen(sortPop.style.display === "none" ? "sort" : null); return; }
     if (t === moreBtn || moreBtn.contains?.(t)) { setPopsOpen(moreOpen() ? null : "more"); return; }
-    const pick = t?.closest?.("[data-sort]")?.dataset?.sort || t?.getAttribute?.("data-sort");
+    let pick = t?.closest?.("[data-sort]")?.dataset?.sort || t?.getAttribute?.("data-sort");
     if (pick && sortItems.has(pick)) {
+      if (pick === sort && SORT_FLIP[pick]) pick = SORT_FLIP[pick];
       sort = normalizeSort(pick);
       try { on.saveSort?.(sort); } catch { /* storage */ }
       paintSort();
@@ -1709,6 +1918,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       void runSearch({ quiet: true, more: true });
     });
   };
+  // R7 L1-b: under Recent, pages and blocks linked from this board's cards that are not on it yet. The host reads them
+  // after the first paint on the background budget; a newer search drops them.
+  const loadBoardSuggestions = async (id) => {
+    if (typeof on.boardSuggestions !== "function") return;
+    let rows = [];
+    try { rows = (await on.boardSuggestions(BOARD_SUGGEST_CAP)) || []; } catch { rows = []; }
+    if (id !== queryId || tab !== "search" || String(input.value || "").trim() || !Array.isArray(rows) || !rows.length) return;
+    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) n.remove?.();
+    el("div", "pxd-panel__section-head pxd-panel__section-head--board", results, "For this board");
+    rows.slice(0, BOARD_SUGGEST_CAP).forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+  };
   const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
     if (!more && !refresh) browseLimit = LIMIT;
     pendingScroll = more ? results.scrollTop : null;
@@ -1727,14 +1947,18 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
     const hasPages = Boolean(String(filter.pages || "").trim());
     // Browse lists pages by time or title only; "Most linked" and the like would need every page's numbers.
-    if (!libraryFilterActive(filter) && !metaFilterActive(filter) && !hasPages && BROWSE_SORTS.has(sort) && typeof host?.browse === "function") {
+    // R7 L1-b: an empty library is never blank. Best match has nothing to rank, so it lists what was edited last (Recent).
+    const browseSort = BROWSE_SORTS.has(sort) ? sort : sort === DEFAULT_SORT ? "edited" : "";
+    if (!libraryFilterActive(filter) && !metaFilterActive(filter) && !hasPages && browseSort && typeof host?.browse === "function") {
       let found = null;
-      try { found = await Promise.resolve(host.browse(sort, LIMIT)); } catch { found = null; }
+      try { found = await Promise.resolve(host.browse(browseSort, LIMIT)); } catch { found = null; }
       if (id !== queryId) return;
       clearResults();
       const list = Array.isArray(found?.rows) ? found.rows : [];
       if (!list.length) el("div", "pxd-panel__empty", results, "No pages");
+      else el("div", "pxd-panel__section-head", results, browseSort === "edited" ? "Recent" : sortLabel(browseSort));
       list.forEach((r) => tagRow(row(results, r), cardRowKey(r)));
+      void loadBoardSuggestions(id);
       return;
     }
     // Empty box + filters: the filters browse the graph themselves (filter-browse.js).
@@ -2151,6 +2375,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const inside = (n) => u && (n === u || n.contains?.(u));
     if (pickerOpen() && !inside(pickerPop) && !inside(pickerBtn) && !inside(mruBtn)) setPickerOpen(false);
     if ((sortPop.style.display !== "none" && !inside(sortPop) && !inside(sortBtn)) || (moreOpen() && !inside(morePop) && !inside(moreBtn))) setPopsOpen(null);
+    if (filtersOpen() && !inside(filtersPop) && !inside(filtersBtn)) setFiltersOpen(false);
     if (!typesOpen()) return;
     const t = event.target;
     if (t && (typePop.contains?.(t) || typeBtn.contains?.(t) || t === typeBtn)) return;
@@ -2226,6 +2451,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     setPickerOpen(false);
     setTypesOpen(false);
     setPopsOpen(null);
+    setFiltersOpen(false);
     if (tab === "info" && next !== "info") unmountInfo();
     if (tab === "search" && next !== "search") {
       clearSearchTimers();
@@ -2235,6 +2461,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     tab = next;
     previousOpenedTabs = recordPanelTab(previousOpenedTabs, tab);
     paintNav(tab);
+    paintSeg();
     searchPane.style.display = tab === "search" ? "" : "none";
     relatedPane.style.display = tab === "related" ? "" : "none";
     boardsPane.style.display = tab === "boards" ? "" : "none";
@@ -2913,7 +3140,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (!wasOpen) on.opened?.(true);
       if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
         const filter = readFilter();
-        if (wantsFilterBrowse(filter) || libraryFilterActive(filter)) searchNow();
+        // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.
+        if (wantsFilterBrowse(filter) || libraryFilterActive(filter) || typeof host?.browse === "function") searchNow();
       }
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }

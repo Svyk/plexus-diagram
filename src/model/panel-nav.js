@@ -11,7 +11,7 @@ export const EDGE_SPACE = 8;
 export const DEFAULT_MRU_TAB = "outline";
 
 export const PANEL_PRIMARY_TABS = Object.freeze([
-  Object.freeze({ id: "search", label: "Search", icon: "search" }),
+  Object.freeze({ id: "search", label: "Library", icon: "book" }),
   Object.freeze({ id: "info", label: "Info", icon: "info-sign" }),
 ]);
 
@@ -21,7 +21,7 @@ export const PANEL_GROUPS = Object.freeze([
     label: "Sources",
     tabs: Object.freeze([
       Object.freeze({ id: "related", label: "Related", icon: "diagram-tree", desc: "Links to selected card" }),
-      Object.freeze({ id: "journal", label: "Journal", icon: "calendar", desc: "Daily notes stream" }),
+      Object.freeze({ id: "journal", label: "Calendar", icon: "calendar", desc: "Days and daily notes" }),
     ]),
   }),
   Object.freeze({

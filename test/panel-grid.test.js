@@ -330,7 +330,10 @@ test("toggle sits right of More, hides on mixed list, flips mode and persists; w
 
   const moreBtn = q(f.root, ".pxd-panel__more-btn");
   const gridBtn = q(f.root, ".pxd-panel__grid-btn");
-  assert.equal(moreBtn.nextElementSibling, gridBtn, "toggle is directly right of More");
+  // R7 L1-b: the picture grid toggle sits in the library tools, right of the Cards | List switch.
+  assert.equal(gridBtn.parentElement === q(f.root, ".pxd-panel__libtools"), true, "toggle sits in the library tools");
+  assert.equal(gridBtn.previousElementSibling === q(f.root, ".pxd-panel__viewswitch"), true, "toggle is directly right of Cards | List");
+  assert.ok(moreBtn);
   assert.equal(gridBtn.textContent, "", "toggle has no text");
   assert.equal(gridBtn.style.display, "none", "hidden before picture results arrive");
 

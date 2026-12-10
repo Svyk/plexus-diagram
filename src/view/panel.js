@@ -117,13 +117,40 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     });
     const img = blankDragImage(doc);
     try { if (img) event.dataTransfer?.setDragImage?.(img, 0, 0); } catch { /* stub */ }
+    armDragFallback();
+  };
+  // R7 L1-h: dragend goes to the dragged row, and a row removed by a repaint mid-drag never gets it. While a drag
+  // from here is live, the document's next dragend, drop or pointerup ends it the same way (a drop only after the
+  // board's own drop handler has read the drag).
+  let dragFallbackOff = null;
+  let dragFallbackTimer = null;
+  const dropDragFallback = () => {
+    dragFallbackOff?.();
+    dragFallbackOff = null;
+    if (dragFallbackTimer != null) { try { (doc.defaultView || globalThis).clearTimeout(dragFallbackTimer); } catch { /* gone */ } }
+    dragFallbackTimer = null;
+  };
+  const armDragFallback = () => {
+    dropDragFallback();
+    const mine = myDrag;
+    const finish = () => { if (myDrag === mine) endCardDrag(); };
+    const onEnd = (event) => {
+      if (event.type !== "drop") { finish(); return; }
+      if (dragFallbackTimer != null) return;
+      try { dragFallbackTimer = (doc.defaultView || globalThis).setTimeout(() => { dragFallbackTimer = null; finish(); }, 0); } catch { finish(); }
+    };
+    const types = ["dragend", "drop", "pointerup"];
+    for (const type of types) doc.addEventListener(type, onEnd, true);
+    dragFallbackOff = () => { for (const type of types) doc.removeEventListener(type, onEnd, true); };
   };
   const endCardDrag = () => {
+    dropDragFallback();
     for (const r of lifted) r.classList?.remove?.("pxd-panel__row--lifted");
     lifted = [];
     dragRow = null;
+    const mine = myDrag;
     myDrag = null;
-    endPanelDrag("dragend");
+    if (!mine || panelDrag() === mine) endPanelDrag("dragend");
   };
 
   const panel = el("aside", "pxd-panel pxd-chrome", root);
@@ -3822,6 +3849,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       clearThumbRows();
       dropCellQueue();
       unmountInfo();
+      dropDragFallback();
       if (myDrag && panelDrag() === myDrag) endPanelDrag("cancel");
       dragRow = null;
       myDrag = null;

@@ -6,7 +6,7 @@ import test, { afterEach } from "node:test";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { CARD_MIME, createPanel } from "../src/view/panel.js";
-import { beginPanelDrag, endPanelDrag } from "../src/view/panel-drag.js";
+import { beginPanelDrag, endPanelDrag, onPanelDragEnd, panelDrag } from "../src/view/panel-drag.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { createHost } from "../src/host/roam.js";
@@ -135,4 +135,37 @@ test("L1-h 3: closing the panel drops the preview queue and the cell observer", 
 test("L1-h 3: the board view cancels its library preview reader when it is disposed", () => {
   const src = read("src/view/board-view.js");
   assert.match(src, /step\(\(\) => \{ libraryPreviewInst\?\.cancel\?\.\(\); libraryPreviewInst = null; \}\);/);
+});
+
+test("L1-h 4: a drag whose cell left the list still ends on the next pointerup, dragend or drop in the document", async () => {
+  const f = panelSetup();
+  const ends = [];
+  const off = onPanelDragEnd((reason) => ends.push(reason));
+  try {
+    await search(f, "page");
+    for (const type of ["pointerup", "dragend", "drop"]) {
+      const cell = f.results.querySelectorAll(".pxd-panel__row--cell")[0];
+      f.stub.dispatch(cell, "dragstart", { clientX: 10, dataTransfer: { setData() {}, setDragImage() {} } });
+      assert.ok(panelDrag(), `${type}: a drag is live`);
+      assert.equal(cell.classList.contains("pxd-panel__row--lifted"), true);
+      cell.remove();
+      const before = ends.length;
+      f.stub.dispatch(f.stub.document.body, type, { clientX: 400, clientY: 300 });
+      if (type === "drop") {
+        assert.ok(panelDrag(), "drop: the board's own drop handler still reads the drag");
+        f.stub.flushTimers();
+      }
+      assert.equal(panelDrag(), null, `${type}: the drag state is cleared`);
+      assert.equal(ends.length - before, 1, `${type}: the board hears the end once`);
+      assert.equal(cell.classList.contains("pxd-panel__row--lifted"), false, `${type}: the lifted class is gone`);
+      f.stub.dispatch(f.stub.document.body, "pointerup", {});
+      assert.equal(ends.length - before, 1, `${type}: the fallback is removed with the drag`);
+      await search(f, "page");
+    }
+  } finally {
+    off();
+    endPanelDrag();
+    f.panel.dispose();
+    f.restore();
+  }
 });

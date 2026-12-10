@@ -6,6 +6,7 @@ import { checkSubPageName, createAtlasView, pageMenuItems } from "../src/view/at
 import { drawBoardPreview } from "../src/view/board-preview-canvas.js";
 import { CHIP_MAX, LOD_FEW_PX, LOD_FULL_PX, LOD_TINT_PX, TILE_W, splitTitle } from "../src/model/atlas-layout.js";
 import { createNameTree } from "../src/model/atlas-names.js";
+import { cpuNow } from "./fixtures/cpu-clock.js";
 
 const MINI = {
   count: 3, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 },
@@ -714,9 +715,9 @@ test("a frame at 500 diagrams stays cheap", () => {
     let best = Infinity;
     for (let run = 0; run < 5; run += 1) {
       t.fire(t.canvas, "wheel", { deltaX: 30, deltaY: 10, clientX: 500, clientY: 300 });
-      const t0 = performance.now();
+      const t0 = cpuNow();
       t.stub.flushFrames();
-      best = Math.min(best, performance.now() - t0);
+      best = Math.min(best, cpuNow() - t0);
     }
     assert.ok(best < 16, `frame took ${best.toFixed(2)} ms`);
   } finally { t.restore(); }

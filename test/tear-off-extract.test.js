@@ -15,6 +15,7 @@ import {
 import { createHost } from "../src/host/roam.js";
 import { BULK_CARD_CAP, acquireSession, resetSessions } from "../src/session.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
+import { cpuNow } from "./fixtures/cpu-clock.js";
 
 afterEach(() => resetSessions());
 
@@ -113,9 +114,9 @@ test("extractHighlights maps colours, skips empty pairs, and leaves an unmatched
 test("extractHighlights handles a long block with many markers in linear-ish time", () => {
   const unit = "word ^^hi^^ #c:blue ^^there^^ ";
   const s = unit.repeat(2000) + "^^".repeat(5001);
-  const t0 = Date.now();
+  const t0 = cpuNow();
   const hs = extractHighlights(s);
-  assert.ok(Date.now() - t0 < 1000);
+  assert.ok(cpuNow() - t0 < 1000);
   assert.equal(hs.filter((h) => h.color === "blue").length, 2000);
 });
 

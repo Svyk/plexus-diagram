@@ -5965,6 +5965,24 @@ function buildBoardView(onFail, {
     const ref = /^\(\(([^()]+)\)\)$/.exec(s);
     if (ref) host?.openInSidebar?.(ref[1], "block");
   };
+  // R7 L1-f: every string and ref on this board as one Set, rebuilt only when the board changes, so a library card can
+  // mark its lines that are here already without a walk per line.
+  let boardRefsOf = null;
+  let boardRefsSet = new Set();
+  const boardRefs = () => {
+    const b = board();
+    if (!b) return new Set();
+    if (b !== boardRefsOf) {
+      boardRefsOf = b;
+      boardRefsSet = new Set();
+      for (const item of b.items.values()) {
+        boardRefsSet.add(String(item.string || "").trim());
+        const ref = semanticRef(item);
+        if (ref) boardRefsSet.add(ref);
+      }
+    }
+    return boardRefsSet;
+  };
   const isOnBoard = (string) => {
     const b = board();
     if (!b) return false;
@@ -10403,6 +10421,7 @@ function buildBoardView(onFail, {
       addMany: (entries) => addStringsBeside(entries),
       addStack: (entries) => addLibraryStack(entries),
       focusBoard: () => focusBoardAfterInsert(),
+      boardRefs,
       confirm: (message) => {
         const ask = win?.confirm;
         if (typeof ask !== "function") return true;

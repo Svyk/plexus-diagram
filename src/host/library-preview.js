@@ -7,6 +7,7 @@ import { highlightModel } from "../model/highlight.js";
 export const PREVIEW_BATCH = 10;
 export const PREVIEW_LINES = 4;
 export const PREVIEW_MORE = 10;
+export const LINES_CAP = 200;
 const CACHE_MAX = 600;
 
 const PAGE_PATTERN = "[:block/uid :node/title :edit/time {:block/children [:block/uid :block/string :block/order]}]";
@@ -38,7 +39,9 @@ const kidsOf = (node) => (Array.isArray(node?.[":block/children"]) ? node[":bloc
   .filter((k) => k && typeof k[":block/uid"] === "string")
   .sort((a, b) => (Number(a[":block/order"]) || 0) - (Number(b[":block/order"]) || 0))
   .map((k) => ({ uid: k[":block/uid"], text: plainLine(k[":block/string"]) }))
-  .filter((k) => k.text);
+  .filter((k) => k.text)
+  // R7 L1-f: Show more blocks unfolds ten at a time from this cached list; a huge page keeps its first LINES_CAP.
+  .slice(0, LINES_CAP);
 
 // key: "page:<title>" or "block:<uid>". Result: { lines: [{uid, text}], page, uid, edited, missing }.
 export function readPreview(host, key) {

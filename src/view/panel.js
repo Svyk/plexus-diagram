@@ -42,6 +42,8 @@ const SORT_UP = new Set(["oldest", "title"]);
 // R7 L1-c: kinds that show as card cells, and their type icons.
 const CELL_ICONS = Object.freeze({ page: "document", daily: "calendar", block: "paragraph", board: "grid-view", pdf: "manual", image: "media", web: "globe-network" });
 const CELL_LINES = 4;
+// R7 L1-f: Show more blocks unfolds this many more top-level blocks of a page or day card.
+const CELL_MORE = 10;
 // Semantic search waits for a pause in typing; keyword results never wait for it.
 export const SEMANTIC_PAUSE_MS = 300;
 export const THUMB_PAUSE_MS = 600;
@@ -96,9 +98,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   blankDragImage(doc);
   // R7 L1-d: the rows in hand dim while they are away (a picked stack lifts every picked cell).
   let lifted = [];
-  const startCardDrag = (event, row, { string = "", title, kind, size = null, count = 1, strings = null, what = "", rows = null }) => {
+  const startCardDrag = (event, row, { string = "", title, kind, size = null, count = 1, strings = null, what = "", rows = null, owner = null }) => {
     const rect = row?.getBoundingClientRect?.() || null;
-    dragRow = row || null;
+    dragRow = owner || row || null;
     lifted = (rows || [row]).filter(Boolean);
     for (const r of lifted) r.classList?.add?.("pxd-panel__row--lifted");
     myDrag = beginPanelDrag({
@@ -846,8 +848,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     });
     return best;
   };
+  // R7 L1-f: the line (or Show more blocks) the keyboard stands on inside the active page or day card.
+  let activeLine = null;
+  const setActiveLine = (n) => {
+    if (activeLine) activeLine.classList.remove("pxd-panel__cell-line--active");
+    activeLine = n || null;
+    if (activeLine) {
+      activeLine.classList.add("pxd-panel__cell-line--active");
+      try { activeLine.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+    }
+  };
+  const lineStops = (cell) => {
+    const body = cell?.querySelector?.(".pxd-panel__cell-body");
+    if (!body) return [];
+    return [...body.querySelectorAll(".pxd-panel__cell-line--take"), ...body.querySelectorAll(".pxd-panel__cell-more")];
+  };
   const setActive = (next) => {
     if (!next) return;
+    setActiveLine(null);
     if (activeRow) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); }
     activeRow = next;
     activeRow.classList.add("pxd-panel__row--active");
@@ -857,6 +875,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const moveActive = (dir, { across = false } = {}) => {
     const list = [...results.querySelectorAll(".pxd-panel__row")];
     if (!list.length) return;
+    setActiveLine(null);
     if (!across && activeRow && results.contains?.(activeRow)) {
       const visual = cellBelow(activeRow, dir > 0);
       if (visual) { setActive(visual); return; }
@@ -1348,6 +1367,65 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       else node.append(part.text);
     }
   };
+  // R7 L1-f: on a page or day card each content line is that block: it drags on its own (a drag anywhere else on the
+  // card drags the page), carries On board when it is here already, and Show more blocks unfolds the next ten in place.
+  const takesLines = (r) => r.dataset.kind === "page" || r.dataset.kind === "daily";
+  const paintLines = (r, upto) => {
+    const body = r.querySelector(".pxd-panel__cell-body");
+    if (!body) return;
+    const lines = r.pxdLines || [];
+    const take = takesLines(r);
+    const terms = queryTerms(input.value);
+    let here = null;
+    try { here = take ? on.boardRefs?.() || null : null; } catch { here = null; }
+    for (const n of [...body.querySelectorAll(".pxd-panel__cell-line, .pxd-panel__cell-moreline")]) {
+      if (n.classList.contains("pxd-panel__cell-line--own")) continue;
+      n.remove();
+    }
+    for (const line of lines.slice(0, upto)) {
+      const n = el("div", "pxd-panel__cell-line", body);
+      if (line.uid) { n.dataset.uid = line.uid; n.setAttribute("data-uid", line.uid); }
+      markInto(n, line.text, terms);
+      if (take && line.uid) {
+        n.classList.add("pxd-panel__cell-line--take");
+        n.setAttribute("draggable", "true");
+        n.draggable = true;
+        const grip = el("span", "bp3-icon bp3-icon-drag-handle-vertical pxd-panel__cell-grip", null);
+        grip.setAttribute("aria-hidden", "true");
+        n.insertBefore(grip, n.firstChild);
+        if (here?.has?.(`((${line.uid}))`)) {
+          n.classList.add("pxd-panel__cell-line--on");
+          el("span", "pxd-panel__cell-line-on", n, "On board");
+        }
+      }
+    }
+    r.pxdShown = Math.min(upto, lines.length);
+    if (take && (lines.length > r.pxdShown || r.pxdShown > CELL_LINES)) {
+      const row = el("div", "pxd-panel__cell-moreline", body);
+      if (lines.length > r.pxdShown) {
+        const b = el("button", "pxd-btn pxd-panel__cell-more", row, "Show more blocks");
+        b.type = "button";
+        b.setAttribute("aria-label", "Show more blocks");
+      }
+      if (r.pxdShown > CELL_LINES) {
+        const b = el("button", "pxd-btn pxd-panel__cell-fewer", row, "Show fewer");
+        b.type = "button";
+        b.setAttribute("aria-label", "Show fewer blocks");
+      }
+    }
+    r.classList.toggle("pxd-panel__row--unfolded", r.pxdShown > CELL_LINES);
+  };
+  // Unfold from the cached read (a cache hit returns at once; a dropped cache reads again on the background budget).
+  const unfoldCell = (r, more) => {
+    if (!more) { paintLines(r, CELL_LINES); return; }
+    const next = (r.pxdShown || 0) + CELL_MORE;
+    if (typeof on.preview?.request === "function" && r.pxdCellKey) {
+      on.preview.request(r.pxdCellKey, (v) => {
+        if (Array.isArray(v?.lines)) r.pxdLines = v.lines;
+        paintLines(r, next);
+      }, { front: true });
+    } else paintLines(r, next);
+  };
   const paintCell = (r, v) => {
     if (!r.isConnected && root.isConnected !== false) return;
     const body = r.querySelector(".pxd-panel__cell-body");
@@ -1375,11 +1453,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     const lines = Array.isArray(v?.lines) ? v.lines : [];
     if (kind === "block" && v?.text && !v.hl) markInto(el("div", "pxd-panel__cell-line pxd-panel__cell-line--own", body), v.text, terms);
-    for (const line of lines.slice(0, CELL_LINES)) {
-      const n = el("div", "pxd-panel__cell-line", body);
-      if (line.uid) { n.dataset.uid = line.uid; n.setAttribute("data-uid", line.uid); }
-      markInto(n, line.text, terms);
-    }
+    r.pxdLines = lines;
+    r.pxdShown = 0;
+    paintLines(r, Math.min(CELL_LINES, lines.length));
     const age = r.querySelector(".pxd-panel__cell-age");
     if (age) {
       const parts = [];
@@ -1534,6 +1610,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     listenRow(r, "click", (event) => {
       event.stopPropagation();
       const t = event.target;
+      // R7 L1-f: Show more blocks / Show fewer fold the card's lines in place; they add nothing.
+      if (t?.closest?.(".pxd-panel__cell-more")) { unfoldCell(r, true); return; }
+      if (t?.closest?.(".pxd-panel__cell-fewer")) { unfoldCell(r, false); return; }
       // R7 L1-d: on a cell, Cmd/Ctrl-click picks it; Shift-click extends the picks (with no picks it opens the sidebar).
       if (r.classList.contains("pxd-panel__row--cell") && !t?.closest?.(".pxd-panel__cell-acts")) {
         if (event.metaKey === true || event.ctrlKey === true) { togglePick(r); return; }
@@ -1557,6 +1636,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     });
     listenRow(r, "dragstart", (event) => {
       try {
+        // R7 L1-f: a drag that starts on a content line of a page or day card takes that block.
+        const line = event.target?.closest?.(".pxd-panel__cell-line--take");
+        const lineUid = line && r.contains?.(line) ? (line.dataset?.uid || line.getAttribute?.("data-uid") || "") : "";
+        if (lineUid) {
+          const ref = `((${lineUid}))`;
+          const lineText = (r.pxdLines || []).find((x) => x.uid === lineUid)?.text || line.textContent || "";
+          event.stopPropagation?.();
+          event.dataTransfer?.setData?.(CARD_MIME, ref);
+          event.dataTransfer?.setData?.("text/plain", ref);
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+          startCardDrag(event, line, { string: ref, title: lineText, kind: "block", what: inHand({ kind: "line", title: lineText }), owner: r });
+          return;
+        }
         const size = sizeNow();
         const title = typeof shown === "string" ? shown : String(text ?? "");
         // R7 L1-d: a drag from a picked cell carries every picked cell, in pick order, the grabbed one first.
@@ -2702,7 +2794,58 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(input, "keydown", (event) => {
     event.stopPropagation();
     if (event.isComposing === true || event.keyCode === 229) return;
-    if (event.key === "Escape") { event.preventDefault(); api.close(); return; }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (activeLine) { setActiveLine(null); return; }
+      api.close();
+      return;
+    }
+    // R7 L1-f: the keyboard twin of a line drag. Right on a page or day card steps into its lines; Up and Down move
+    // between them (Show more blocks is the last stop); Enter adds that block (Cmd/Ctrl+Enter keeps focus here) or
+    // unfolds; Left or Escape steps back out to the card.
+    if (activeLine && !(activeRow && activeRow.contains?.(activeLine) && results.contains?.(activeRow))) setActiveLine(null);
+    if (activeLine && !event.shiftKey && !event.altKey) {
+      const k = event.key;
+      const stops = lineStops(activeRow);
+      const at = stops.indexOf(activeLine);
+      if (k === "ArrowUp" || k === "ArrowDown") {
+        event.preventDefault();
+        const next = stops[at + (k === "ArrowDown" ? 1 : -1)];
+        if (next) setActiveLine(next);
+        return;
+      }
+      if (k === "ArrowLeft" || k === "Escape") {
+        event.preventDefault();
+        setActiveLine(null);
+        return;
+      }
+      if (k === "Enter") {
+        event.preventDefault();
+        if (activeLine.classList.contains("pxd-panel__cell-more")) {
+          const cell = activeRow;
+          const from = cell.pxdShown || 0;
+          unfoldCell(cell, true);
+          setActiveLine(lineStops(cell)[from] || lineStops(cell)[0] || null);
+          return;
+        }
+        const uid = activeLine.dataset?.uid || activeLine.getAttribute?.("data-uid") || "";
+        if (uid) {
+          on.addBeside?.(`((${uid}))`);
+          activeLine.classList.add("pxd-panel__cell-line--on");
+          if (!(event.metaKey || event.ctrlKey)) { setActiveLine(null); on.focusBoard?.(); }
+        }
+        return;
+      }
+    }
+    if (event.key === "ArrowRight" && activeRow && results.contains?.(activeRow) && activeRow.classList.contains("pxd-panel__row--cell")
+      && takesLines(activeRow) && lineStops(activeRow).length && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const len = String(input.value || "").length;
+      if (Number(input.selectionStart ?? len) >= len && Number(input.selectionEnd ?? len) >= len) {
+        event.preventDefault();
+        setActiveLine(lineStops(activeRow)[0]);
+        return;
+      }
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       moveActive(event.key === "ArrowDown" ? 1 : -1);

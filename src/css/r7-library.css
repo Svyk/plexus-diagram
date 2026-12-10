@@ -543,3 +543,63 @@
   color: var(--pxd-muted);
   border: 1px solid var(--pxd-border);
 }
+/* R7 L1-f: a page or day card's lines are blocks you can take: a grip and a faint row on hover, a mark when the block
+   is here already, the keyboard's line, and Show more blocks / Show fewer under them. */
+.pxd-root .pxd-panel__cell-line.pxd-panel__cell-line--take {
+  position: relative;
+  padding-left: 12px;
+  margin-left: -12px;
+  border-radius: 4px;
+  cursor: grab;
+}
+.pxd-root .pxd-panel__cell-line--take > .pxd-panel__cell-grip {
+  position: absolute;
+  left: 0;
+  top: 1px;
+  font-size: 10px;
+  color: var(--pxd-muted);
+  opacity: 0;
+}
+.pxd-root .pxd-panel__cell-line--take:hover { background: var(--pxd-accent-soft); }
+.pxd-root .pxd-panel__cell-line--take:hover > .pxd-panel__cell-grip { opacity: 1; }
+.pxd-root .pxd-panel__cell-line.pxd-panel__cell-line--active {
+  background: var(--pxd-accent-soft);
+  box-shadow: inset 2px 0 0 var(--pxd-accent);
+}
+.pxd-root .pxd-panel__cell-line.pxd-panel__cell-line--on { color: var(--pxd-muted); }
+.pxd-root .pxd-panel__cell-line-on {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-size: 9px;
+}
+.pxd-root .pxd-panel__cell-moreline {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+.pxd-root .pxd-panel__cell-more,
+.pxd-root .pxd-panel__cell-fewer {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--pxd-accent);
+  font-size: 11px;
+}
+.pxd-root .pxd-panel__cell-more.pxd-panel__cell-line--active {
+  background: var(--pxd-accent-soft);
+  border-radius: 4px;
+}
+/* An unfolded card grows with its lines; its neighbours keep their size. */
+.pxd-root .pxd-panel__pane--cards > .pxd-panel__list:not(.pxd-panel__list--grid) > .pxd-panel__row--cell.pxd-panel__row--unfolded {
+  height: auto;
+  min-height: 144px;
+  align-self: start;
+}
+.pxd-root .pxd-panel__row--cell.pxd-panel__row--unfolded > .pxd-panel__cell-body {
+  max-height: none;
+  height: auto;
+  overflow: visible;
+}

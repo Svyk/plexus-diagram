@@ -335,3 +335,22 @@ test("L1-h 7: opening Filters (or any panel popover) marks the panel, never the 
   assert.equal(css.includes("pxd-root--types-open"), false);
   assert.match(css, /\.pxd-root \.pxd-panel\.pxd-panel--pop-open \{\s*z-index: 30;/);
 });
+
+test("L1-h 8: a preview keeps each line no longer than a cell can show", async () => {
+  const { readPreview, PREVIEW_LINE_MAX } = await import("../src/host/library-preview.js");
+  const huge = "word ".repeat(20000);
+  const host = {
+    pullTitle: () => ({ ":block/uid": "pg1", ":node/title": "Big", ":edit/time": 1, ":block/children": [
+      { ":block/uid": "k1", ":block/string": huge, ":block/order": 0 },
+      { ":block/uid": "k2", ":block/string": "short line", ":block/order": 1 },
+    ] }),
+    pullEntity: () => ({ ":block/uid": "b1", ":block/string": huge, ":edit/time": 1, ":block/page": { ":node/title": "Big" }, ":block/children": [] }),
+  };
+  const page = readPreview(host, "page:Big");
+  assert.equal(page.lines[0].text.length <= PREVIEW_LINE_MAX + 1, true, `line length ${page.lines[0].text.length}`);
+  assert.equal(page.lines[0].text.endsWith("…"), true);
+  assert.equal(page.lines[1].text, "short line");
+  const block = readPreview(host, "block:b1");
+  assert.equal(block.text.length <= PREVIEW_LINE_MAX + 1, true, `own text length ${block.text.length}`);
+  assert.equal(PREVIEW_LINE_MAX >= 200 && PREVIEW_LINE_MAX <= 400, true);
+});

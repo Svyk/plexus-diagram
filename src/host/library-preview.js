@@ -8,6 +8,10 @@ export const PREVIEW_BATCH = 10;
 export const PREVIEW_LINES = 4;
 export const PREVIEW_MORE = 10;
 export const LINES_CAP = 200;
+// R7 L1-h: a line shows on one row of the cell (or four in a highlight quote), so each kept line stops here; a huge
+// block is cut before the markup pass, so a 50,000-character block costs no more than a short one.
+export const PREVIEW_LINE_MAX = 280;
+const RAW_LINE_MAX = PREVIEW_LINE_MAX * 8;
 const CACHE_MAX = 600;
 
 const PAGE_PATTERN = "[:block/uid :node/title :edit/time {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
@@ -35,10 +39,15 @@ function boxOf(props) {
   return [box.x, box.y, box.w, box.h].every(Number.isFinite) && box.w > 0 && box.h > 0 ? box : null;
 }
 
+export function clipLine(raw) {
+  const text = plainLine(String(raw ?? "").slice(0, RAW_LINE_MAX));
+  return text.length > PREVIEW_LINE_MAX ? `${text.slice(0, PREVIEW_LINE_MAX).trimEnd()}…` : text;
+}
+
 const kidsOf = (node) => (Array.isArray(node?.[":block/children"]) ? node[":block/children"] : [])
   .filter((k) => k && typeof k[":block/uid"] === "string")
   .sort((a, b) => (Number(a[":block/order"]) || 0) - (Number(b[":block/order"]) || 0))
-  .map((k) => ({ uid: k[":block/uid"], text: plainLine(k[":block/string"]) }))
+  .map((k) => ({ uid: k[":block/uid"], text: clipLine(k[":block/string"]) }))
   .filter((k) => k.text)
   // R7 L1-f: Show more blocks unfolds ten at a time from this cached list; a huge page keeps its first LINES_CAP.
   .slice(0, LINES_CAP);
@@ -56,11 +65,11 @@ export function readPreview(host, key) {
       const res = host?.pullEntity?.(BLOCK_PATTERN, s.slice(6));
       if (!res?.[":block/uid"]) return { lines: [], missing: true };
       const pageNode = Array.isArray(res[":block/page"]) ? res[":block/page"][0] : res[":block/page"];
-      const own = plainLine(res[":block/string"]);
+      const own = clipLine(res[":block/string"]);
       let hl = null;
       try { hl = highlightModel({ props: res[":block/props"], string: res[":block/string"], pageTitle: pageNode?.[":node/title"] || "" }); } catch { hl = null; }
       return {
-        ...(hl ? { hl: { color: hl.color, text: plainLine(hl.text), page: hl.page } } : {}),
+        ...(hl ? { hl: { color: hl.color, text: clipLine(hl.text), page: hl.page } } : {}),
         uid: res[":block/uid"],
         page: pageNode?.[":node/title"] || "",
         edited: Number(res[":edit/time"]) || 0,

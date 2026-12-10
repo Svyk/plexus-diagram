@@ -17,6 +17,8 @@ export const PDF_TEXT_SLICE_MS = 16;
 const WORD_CHUNK = 80;
 const ROW_CHUNK = 24;
 const ITEM_CHUNK = 120;
+// R7 L2-e: the fold's finish remembers at most this many documents per slice.
+const DOC_CHUNK = 4;
 
 const wordsOf = (lower) => String(lower || "").match(/[a-z0-9]+/g) || [];
 
@@ -176,8 +178,10 @@ export function createPdfTextIndex({
   // Pages land before their words. A later fold only queues pages this doc did not have yet.
   function rememberDoc(doc) {
     if (!doc?.hash) return false;
-    const pages = pageList(doc);
     let stored = byKey.get(doc.hash);
+    // R7 L2-e: pages the index already has are not normalised again.
+    const had = stored ? new Set(stored.pages.map((page) => page.n)) : null;
+    const pages = pageList(had ? { pages: (Array.isArray(doc.pages) ? doc.pages : []).filter((page) => !had.has(Number(page?.n) || 0)) } : doc);
     if (!pages.length) {
       if (stored) return false;
       stored = { hash: doc.hash, url: doc.url || "", pdfUid: doc.pdfUid || "", title: doc.title || "", pages: [], empty: true };
@@ -284,15 +288,28 @@ export function createPdfTextIndex({
         done += 1;
       }
       if (rowCursor >= rowSource.length) {
-        rowFoldDone = true;
-        for (const doc of foldDocs.values()) {
-          const pages = [...doc.pages.values()].map((page) => {
+        // R7 L2-e: a few documents per slice, and pages the index already has are skipped before they are joined.
+        let docsDone = 0;
+        for (const [hash, doc] of foldDocs) {
+          if (docsDone >= DOC_CHUNK || (docsDone > 0 && now() - started >= PDF_TEXT_SLICE_MS)) break;
+          foldDocs.delete(hash);
+          docsDone += 1;
+          const known = byKey.get(hash);
+          const had = known ? new Set(known.pages.map((page) => page.n)) : null;
+          const pages = [];
+          for (const page of doc.pages.values()) {
+            if (had?.has(page.n)) continue;
             const text = page.bits.join(" ").replace(/\s+/g, " ").trim();
-            return { n: page.n, text, lower: text.toLowerCase() };
-          });
+            pages.push({ n: page.n, text, lower: text.toLowerCase() });
+          }
+          if (known && !pages.length) continue;
           rememberDoc({ hash: doc.hash, url: doc.url, pdfUid: doc.pdfUid, title: doc.title, pages });
         }
-        foldDocs = new Map();
+        done += docsDone;
+        if (!foldDocs.size) {
+          rowFoldDone = true;
+          foldDocs = new Map();
+        }
       }
     }
     if (done > 0 && now() - started >= PDF_TEXT_SLICE_MS) return;
@@ -680,6 +697,8 @@ export function createPdfTextIndex({
   }
 
   function stop() {
+    // R7 L2-e: a finished fold whose postings are all built stays folded, so the next open does not fold the same rows.
+    const keepStamp = rowFoldDone && !foldDocs.size && !postingQueue.length;
     generation += 1;
     try { stopIdle?.(); } catch { /* gone */ }
     stopIdle = null;
@@ -698,7 +717,7 @@ export function createPdfTextIndex({
     rowCursor = 0;
     rowFoldDone = true;
     foldDocs = new Map();
-    rowStamp = "";
+    if (!keepStamp) rowStamp = "";
     const pending = queue.splice(0);
     queued.clear();
     pumping = false;

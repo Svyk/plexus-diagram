@@ -298,7 +298,7 @@ test("Fix BC E6 note: rows re-rendered mid-drag keep the dragged row's dragend, 
     await Promise.resolve(); await Promise.resolve();
     dayCell("2026-10-08").click();
     await Promise.resolve(); await Promise.resolve();
-    assert.notEqual(f.root.querySelector(".pxd-journal__row"), row, "the dragged row is gone");
+    assert.equal(f.root.querySelector(".pxd-journal__row") === row, false, "the dragged row is gone");
     row.dispatchEvent({ type: "dragend" });
     assert.equal(panelDrag(), null, "its dragend still ends the drag");
   } finally {

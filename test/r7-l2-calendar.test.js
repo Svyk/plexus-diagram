@@ -350,7 +350,7 @@ test("L2 view: a click selects and lists a day's sections; nothing is written by
     assert.ok(f.q(".pxd-lcal__sec--page"));
     assert.ok(f.q(".pxd-lcal__sec--blocks"));
     assert.ok(f.q(".pxd-lcal__sec--created"));
-    assert.equal(f.q(".pxd-lcal__sec--edited"), null, "an empty section is left out");
+    assert.equal(Boolean(f.q(".pxd-lcal__sec--edited")), false, "an empty section is left out");
     f.cell("2026-12-03").click();
     assert.match(f.q(".pxd-lcal__nothing").textContent, /Nothing on this day/);
     assert.deepEqual(f.added, []);
@@ -550,7 +550,7 @@ test("L2 view: keys in the grid move, extend, add and clear; Roam never sees the
     assert.deepEqual(f.added.map(ymd), [[2026, 12, 11]], "Enter adds the focused day");
     f.key("x");
     f.key("Escape");
-    assert.notEqual(f.stub.document.activeElement, f.q(".pxd-lcal__grid"), "then Escape leaves the grid");
+    assert.equal(f.stub.document.activeElement === f.q(".pxd-lcal__grid"), false, "then Escape leaves the grid");
     assert.deepEqual(roamSaw, []);
   } finally { f.cal.dispose(); f.restore(); }
 });

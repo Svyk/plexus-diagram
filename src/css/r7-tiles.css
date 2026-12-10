@@ -184,3 +184,26 @@
 .pxd-atlas-del--still .pxd-atlas-del__btn--holding .pxd-atlas-del__fill {
   transition: none;
 }
+
+/* R7 A1-c: Move up a level names where it goes, quietly, on the right of the same row. */
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--hint {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: 320px;
+}
+
+.pxd-atlas__menu-label {
+  flex: none;
+}
+
+.pxd-atlas__menu-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

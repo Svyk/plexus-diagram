@@ -93,11 +93,20 @@ export function pageMenuItems({ exists = null, canOpenPage = true, canSidebar = 
 
 // The tile menu for an entry: [label, action id] in order.
 // R7 A1-a: Delete is last, after a divider, and only for Plexus boards (a native diagram that was never enhanced is
-// not ours to delete).
-export function tileMenuItems(e, { canRename = false, canDelete = false } = {}) {
+// not ours to delete). R7 A1-c: a nested board moves up one level (the hint names where it goes); Move out to page
+// shows only two or more levels deep, where it does something else. `lookup(uid)` is the index entry, `nameOf(entry)`
+// its shown name.
+export function tileMenuItems(e, { canRename = false, canDelete = false, lookup = null, nameOf = null } = {}) {
   const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
   if (canRename && e) items.push(["Rename", "rename"]);
-  if (e?.parent) items.push(["Move out to page", "out"]);
+  if (e?.parent) {
+    const parent = typeof lookup === "function" ? lookup(e.parent) : null;
+    const grand = parent?.parent ? lookup(parent.parent) : null;
+    const name = (x) => (typeof nameOf === "function" ? nameOf(x) : x?.title) || "";
+    const where = parent?.parent ? name(grand) || "the board above" : e.pageTitle || "the page";
+    items.push(["Move up a level", "up", { hint: where, title: parent?.parent ? `Move into ${where}` : `Move out to ${where}` }]);
+    if (parent?.parent) items.push(["Move out to page", "out"]);
+  }
   if (e && e.kind !== "plexus") items.push(["Convert to Plexus board", "convert"]);
   items.push(["Copy block reference", "copyref"]);
   if (canDelete && e?.kind === "plexus") items.push(["Delete board\u2026", "delete", { danger: true, divider: true }]);
@@ -261,6 +270,8 @@ export function createAtlasView({
   // R7 A1-a: tiles of deleted boards fading out ({ uids, start, ms }), and the tile that takes focus after the relayout.
   let fading = null;
   let focusAfterDrop = null;
+  // R7 A1-c: a board moved from the menu keeps keyboard focus through the relayout.
+  let keepFocusUid = null;
   let markId = null;
   // show({ focusUid }) for a tile the layout does not have yet (New diagram, then Back before the index read the
   // board): { uid, level }, applied once on the next layout at that level that has the tile. Dropped on any other
@@ -554,6 +565,12 @@ export function createAtlasView({
       for (const n of old.nodes) from.set(n.id, n.rect);
       slide = { from, start: now() };
     } else slide = null;
+    if (keepFocusUid) {
+      // R7 A1-c: the moved board keeps focus: its own tile, else the tile it now shows in as a chip.
+      const e = entryOf(keepFocusUid);
+      const tile = layout.tileOf.get(keepFocusUid) || (e?.parent ? layout.tileOf.get(e.parent) : null);
+      if (tile) { focusId = tile.id; keepFocusUid = null; }
+    }
     if (focusAfterDrop && fading && !fading.uids.has(focusAfterDrop) && layout.tileOf.has(focusAfterDrop)) {
       focusId = layout.tileOf.get(focusAfterDrop).id;
     }
@@ -2041,6 +2058,19 @@ export function createAtlasView({
     setCursor("grab");
   };
   const onWinBlur = (ev) => { if (!ev?.target || ev.target === win) cancelGesture(); };
+  // R7 A1-c: one level up (the index says where); refusals read as the drag's do.
+  const moveUp = (uid) => {
+    let target = null;
+    try { target = actions?.upTarget?.(uid) ?? null; } catch { target = null; }
+    if (!target) return;
+    const verdict = actions?.canDrop?.(uid, target);
+    if (verdict && !verdict.ok) {
+      if (verdict.label) api.toast({ message: verdict.label });
+      return;
+    }
+    keepFocusUid = uid;
+    void doMove(uid, target);
+  };
   const doMove = async (uid, target) => {
     if (!actions?.move) return;
     let res;
@@ -2092,9 +2122,15 @@ export function createAtlasView({
       convert: () => onConvert(n.uid),
       copyref: () => onCopyRef(n.uid),
       rename: () => beginRename(n.uid),
+      up: () => moveUp(n.uid),
       delete: () => onDelete(n.uid),
     };
-    const items = tileMenuItems(entryOf(n.uid), { canRename: typeof onRename === "function", canDelete: typeof onDelete === "function" });
+    const items = tileMenuItems(entryOf(n.uid), {
+      canRename: typeof onRename === "function",
+      canDelete: typeof onDelete === "function",
+      lookup: entryOf,
+      nameOf: (x) => (x ? displayName(x).text : ""),
+    });
     showMenu(items.map(([label, id, look]) => [label, runs[id], look]), p);
   };
   // Right-click on a stack, a chip or a page container header (section 5).
@@ -2138,7 +2174,13 @@ export function createAtlasView({
         sep.setAttribute("role", "separator");
         seps += 1;
       }
-      const b = el("button", look?.danger ? "pxd-atlas__menu-item pxd-atlas__menu-item--danger" : "pxd-atlas__menu-item", menu, label);
+      const cls = look?.danger ? "pxd-atlas__menu-item pxd-atlas__menu-item--danger" : look?.hint ? "pxd-atlas__menu-item pxd-atlas__menu-item--hint" : "pxd-atlas__menu-item";
+      const b = el("button", cls, menu, look?.hint ? null : label);
+      if (look?.hint) {
+        el("span", "pxd-atlas__menu-label", b, label);
+        el("span", "pxd-atlas__menu-hint", b, look.hint);
+      }
+      if (look?.title) b.title = look.title;
       b.type = "button";
       b.setAttribute("role", "menuitem");
       b.dataset.i = String(i);

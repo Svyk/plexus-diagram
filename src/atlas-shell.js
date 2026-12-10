@@ -276,6 +276,7 @@ export function createAtlasShell({
 
   const wrapActions = (a) => ({
     canDrop: (uid, target) => a.canDrop(uid, target),
+    upTarget: (uid) => a.upTarget?.(uid) ?? null,
     async move(uid, target) {
       const result = await a.move(uid, target);
       if (!result?.ok) return result;

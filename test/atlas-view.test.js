@@ -576,7 +576,9 @@ test("right-click opens the tile menu; items follow the entry; a choice runs its
     assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Copy block reference"]);
     const kid = t.view.tileScreenRect("kid");
     t.fire(t.canvas, "contextmenu", t.at(kid));
-    assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Move out to page", "Convert to Plexus board", "Copy block reference"]);
+    // R7 A1-c: one level deep, Move up a level (to the page, named on the right) replaces Move out to page.
+    assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Move up a levelPage", "Convert to Plexus board", "Copy block reference"]);
+    assert.equal(t.root.querySelector(".pxd-atlas__menu-hint").textContent, "Page");
     const copy = Array.from(t.root.querySelectorAll(".pxd-atlas__menu-item")).find((b) => b.textContent === "Copy block reference");
     t.fire(copy, "click");
     assert.deepEqual(t.log.find((l) => l[0] === "copyref"), ["copyref", "kid"]);

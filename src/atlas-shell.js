@@ -120,6 +120,7 @@ export function createAtlasShell({
   // (uids -> storage keys removed). Without forgetBoards the tile menu has no Delete.
   deleteBusy = () => null,
   forgetBoards = null,
+  pageToast = null,
   factories = {},
 } = {}) {
   const make = {
@@ -638,6 +639,7 @@ export function createAtlasShell({
         motion: () => motionAllowed(setting("motion", "full"), win),
         busy: (uids) => deleteBusy(uids),
         forget: (uids) => [...(forgetBoards?.(uids) || []), ...forgetInShell(uids)],
+        docToast: typeof pageToast === "function" ? pageToast : null,
       });
     }
     return deleter;

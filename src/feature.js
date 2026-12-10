@@ -77,7 +77,7 @@ import { boardBounds, createPublicApi, emitPublicEvent, fitThumbSize, installPub
 import { motionProfile, resolveMotion } from "./view/motion.js";
 import { createShowStash, pickCameraMount, resolveRegionTarget } from "./view/region-open.js";
 import { tooltipDelay } from "./view/tooltip.js";
-import { mountOutlineRegion, OUTLINE_TOAST, outlineToast } from "./view/region-outline.js";
+import { mountOutlineRegion, OUTLINE_TOAST, outlineToast, pageToast } from "./view/region-outline.js";
 import {
   autoEligibility,
   BLOCK_CONTAINER_SELECTOR,
@@ -6065,6 +6065,8 @@ export async function installPlexusDiagram({
     onMoved: refreshCrumbsAfterMove,
     deleteBusy: deleteBusyReason,
     forgetBoards: forgetDeletedBoards,
+    // R7 A3: a delete's Undo outlives the map closing on the page's own toast.
+    pageToast: (opts) => pageToast(doc, opts),
   });
   atlasShell.load();
   // R6 F1b D2: a reload with the surface open opens it again once the page is drawn.

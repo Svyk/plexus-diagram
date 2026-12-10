@@ -27,43 +27,89 @@ export function createBoardDeleter({
   forgetShell = () => {}, // uids -> the shell's own lists (recent, visited, arranged)
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => { later(resolve, ms); }),
+  docToast = null, // R7 A3: the page's own toast ({ message, ms, action } -> { update, close }) for when the map is closed
 } = {}) {
   let dialog = null;
   let working = false;
   let last = null;
   let deleted = null; // R7 A2: the plan whose delete went through (the dialog then hands the keyboard to the map)
-  let stopWatch = null;
   let mapClosing = false;
+  // R7 A3: deleted boards whose Undo is still open, oldest first: { plan, partial }. They share one window that ends
+  // UNDO_MS after the newest delete, counted in RESTORE_POLL_MS looks (a tick count, not a clock: bounded however
+  // `later` runs). Each look also finds a board that Roam's own undo (Cmd+Z) brought back. A rebuild that stopped
+  // part-way (`partial`) keeps its entry until it completes or its toast is dismissed.
+  let pending = [];
+  let looksLeft = 0;
+  let stopTicker = null;
+  let offerHandle = null;
+  let offerPlan = null;
+  const msLeft = () => looksLeft * RESTORE_POLL_MS;
+  const entryOf = (plan) => pending.find((e) => e.plan === plan) || null;
+  const drop = (entry) => { pending = pending.filter((e) => e !== entry); };
 
-  const stopRestoreWatch = () => {
-    if (stopWatch) { try { stopWatch(); } catch { /* timer */ } }
-    stopWatch = null;
+  const toast = (opts, { page = false } = {}) => {
+    const v = view();
+    if (!page && !mapClosing && v?.isOpen?.()) return v.toast(opts);
+    // The map is closed: the page's own toast says it, so nothing is lost without a word.
+    if (typeof docToast === "function" && opts?.message) {
+      try { return docToast({ message: opts.message, ms: opts.ms, action: opts.action }) || { update() {}, close() {} }; } catch { /* page */ }
+    }
+    return { update() {}, close() {} };
   };
-  // A tick count, not a clock: bounded however `later` runs.
-  function watchRestore(plan, handle) {
-    stopRestoreWatch();
-    let left = Math.ceil(UNDO_MS / RESTORE_POLL_MS);
-    const tick = () => {
-      stopWatch = null;
-      left -= 1;
-      if (!working && exists(plan.uid)) {
-        if (last?.uid === plan.uid) last.undone = true;
+
+  // The toast offers Undo for the newest board that can be rebuilt, for the time left in the window.
+  function offer({ page = false } = {}) {
+    offerHandle?.close?.();
+    offerHandle = null;
+    offerPlan = null;
+    if (looksLeft <= 0) return;
+    const e = [...pending].reverse().find((x) => !x.partial && x.plan.undoable);
+    if (!e) return;
+    const plan = e.plan;
+    offerPlan = plan;
+    offerHandle = toast({
+      message: `Deleted "${plan.title}" (${plural(plan.summary.blocks, "block")})`,
+      ms: msLeft(),
+      keep: true,
+      action: { label: "Undo", run: () => { void undo(plan); } },
+    }, { page });
+  }
+
+  function look() {
+    stopTicker = null;
+    looksLeft = Math.max(0, looksLeft - 1);
+    if (!working) {
+      for (const e of [...pending]) {
+        if (e.partial || !exists(e.plan.uid)) continue;
+        // Roam's own undo brought it back.
+        drop(e);
+        if (last?.uid === e.plan.uid) last.undone = true;
         const ix = index();
         try { ix?.touchAll?.(); } catch { /* index */ }
         try { void ix?.refresh?.(); } catch { /* index */ }
-        handle?.close?.();
-        toast({ message: `Restored "${plan.title}"`, ms: 3000 });
-        return;
+        const wasOffered = offerPlan === e.plan;
+        if (wasOffered) offer();
+        toast({ message: `Restored "${e.plan.title}"`, ms: 3000 });
       }
-      if (left > 0) stopWatch = later(tick, RESTORE_POLL_MS);
-    };
-    stopWatch = later(tick, RESTORE_POLL_MS);
+    }
+    if (looksLeft <= 0) { endWindow(); return; }
+    if (pending.some((e) => !e.partial)) stopTicker = later(look, RESTORE_POLL_MS);
+  }
+  function startWindow(plan) {
+    pending.push({ plan, partial: false });
+    looksLeft = Math.ceil(UNDO_MS / RESTORE_POLL_MS);
+    if (!stopTicker) stopTicker = later(look, RESTORE_POLL_MS);
+  }
+  function endWindow() {
+    if (stopTicker) { try { stopTicker(); } catch { /* timer */ } }
+    stopTicker = null;
+    looksLeft = 0;
+    pending = pending.filter((e) => e.partial);
+    offerHandle?.close?.();
+    offerHandle = null;
+    offerPlan = null;
   }
 
-  const toast = (opts) => {
-    const v = view();
-    return v?.isOpen?.() ? v.toast(opts) : { update() {}, close() {} };
-  };
   const fresh = {
     pull: (pattern, eid) => host?.api?.data?.pull?.(pattern, eid) ?? null,
     pullMany: (pattern, uids) => host?.pullMany?.(pattern, uids) ?? [],
@@ -165,11 +211,9 @@ export function createBoardDeleter({
       try { keys = forget(plan.boardUids) || []; } catch { keys = []; }
       try { forgetShell(plan.boardUids); } catch { /* lists */ }
       last = { uid: plan.uid, keys, undone: false };
-      const message = `Deleted "${plan.title}" (${plural(plan.summary.blocks, "block")})`;
-      const handle = plan.undoable
-        ? toast({ message, ms: UNDO_MS, action: { label: "Undo", run: () => { void undo(plan); } } })
-        : toast({ message, ms: 6000 });
-      watchRestore(plan, handle);
+      startWindow(plan);
+      if (plan.undoable) offer();
+      else toast({ message: `Deleted "${plan.title}" (${plural(plan.summary.blocks, "block")})`, ms: 6000 });
     } finally {
       working = false;
     }
@@ -179,7 +223,11 @@ export function createBoardDeleter({
   // completes or the toast is dismissed; the board's root being back does not refuse a second run.
   async function undo(plan) {
     if (working || !plan?.snapshot) return false;
-    stopRestoreWatch();
+    if (offerPlan === plan) {
+      offerHandle?.close?.();
+      offerHandle = null;
+      offerPlan = null;
+    }
     if (!exists(plan.snapshot.parentUid)) {
       toast({ message: "The place this board was in is gone; it cannot come back", ms: 4000 });
       return false;
@@ -217,7 +265,11 @@ export function createBoardDeleter({
       handle?.close?.();
       if (!res.ok) {
         if (res.error) console.warn("[plexus-diagram] Undo delete stopped", plan.uid, res.error);
+        let e = entryOf(plan);
+        if (!e) { e = { plan, partial: true }; pending.push(e); }
+        e.partial = true;
         toast({
+          onDismiss: () => { drop(e); },
           message: `Restored ${res.back.toLocaleString("en-US")} of ${plural(res.total, "block")} of "${plan.title}"`,
           ms: 0,
           dismiss: true,
@@ -225,6 +277,10 @@ export function createBoardDeleter({
         });
         return false;
       }
+      const e = entryOf(plan);
+      if (e) drop(e);
+      // The next board in the window is offered first; the Restored line then shows under its Undo.
+      if (!offerHandle) offer();
       toast({ message: `Restored "${plan.title}"`, ms: 3000 });
       // R7 A2: the restored board's tile takes the focus once it shows again.
       if (res.ok) { try { view()?.focusOnArrival?.(plan.uid); } catch { /* focus */ } }
@@ -245,11 +301,17 @@ export function createBoardDeleter({
     isOpen: () => Boolean(dialog?.isOpen?.()),
     working: () => working,
     last: () => (last ? { ...last, keys: [...last.keys] } : null),
-    close() { stopRestoreWatch(); dialog?.close?.(); },
-    // R7 A3: the map is hiding: the dialog goes with it.
+    pending: () => pending.length,
+    close() { endWindow(); pending = []; dialog?.close?.(); },
+    // R7 A3: the map is hiding: the dialog goes with it, and an open Undo moves to the page's own toast for the time
+    // left.
     mapClosed() {
       mapClosing = true;
       try { dialog?.close?.(); } finally { mapClosing = false; }
+      if (offerPlan && looksLeft > 0) {
+        offerHandle = null; // the map's toast goes with the map
+        offer({ page: true });
+      }
     },
   };
 }

@@ -137,9 +137,10 @@ test("A2 flow: after the delete the dialog hands the keyboard to the map; a canc
       focusOnArrival: (uid) => calls.push(["arrive", uid]),
     };
     const index = { entries: () => [], removeBoards() {}, touchAll() {}, refresh: async () => {} };
+    // R7 A3: timers wait (with timers that ran at once, the whole undo window would end inside the delete).
     const deleter = createBoardDeleter({
       doc: stub.document, win: stub.window, host, index: () => index, view: () => view,
-      later: (fn) => { fn(); return () => {}; }, sleep: async () => {}, busy: () => null, forget: () => [],
+      later: () => () => {}, sleep: async () => {}, busy: () => null, forget: () => [],
     });
     const opener = stub.document.createElement("button");
     stub.document.body.append(opener);

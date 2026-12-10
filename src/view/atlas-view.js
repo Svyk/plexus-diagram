@@ -2618,14 +2618,17 @@ export function createAtlasView({
       run?.();
       return;
     }
-    if (ev.target?.closest?.(".pxd-atlas__toast-dismiss") && toastEl.contains(ev.target)) {
-      toastClose?.();
+    const line = toastEl.contains(ev.target) ? ev.target?.closest?.(".pxd-atlas__toast-line") : null;
+    const slot = line ? [toastMain, toastNote].find((x) => x?.el === line) : null;
+    if (slot && ev.target?.closest?.(".pxd-atlas__toast-dismiss")) {
+      const gone = slot.onDismiss;
+      toastLineClose(slot);
+      try { gone?.(); } catch { /* caller */ }
       return;
     }
-    const action = ev.target?.closest?.(".pxd-atlas__toast-action");
-    if (action && toastEl.contains(action)) {
-      const run = toastAction;
-      toastClose?.();
+    if (slot && ev.target?.closest?.(".pxd-atlas__toast-action")) {
+      const run = slot.action;
+      toastLineClose(slot);
       try { run?.(); } catch { /* action */ }
       return;
     }
@@ -2738,11 +2741,7 @@ export function createAtlasView({
     for (const id of [...timers]) cancel(id);
     for (const done of [...dropWaits]) done();
     settleTimer = null;
-    toastTimer = null;
-    toastAction = null;
-    toastClose = null;
-    toastEl.style.display = "none";
-    toastEl.replaceChildren();
+    toastClear();
     closeMenu();
     closePopover();
     if (unfold) {
@@ -2781,10 +2780,27 @@ export function createAtlasView({
   }
 
   // ---------------------------------------------------------------- public API
-  let toastSeq = 0;
-  let toastTimer = null;
-  let toastAction = null;
-  let toastClose = null;
+  // R7 A3: the toast has two lines at most. The main line is the newest toast; while it is one that must stay (`keep`:
+  // a delete's Undo), any other toast shows as a second line under it instead of replacing it. Each line has its own
+  // timer, action and Dismiss.
+  let toastMain = null;
+  let toastNote = null;
+  function toastLineClose(slot) {
+    if (!slot || slot.closed) return;
+    slot.closed = true;
+    cancel(slot.timer);
+    try { slot.el.remove(); } catch { /* gone */ }
+    if (toastMain === slot) toastMain = null;
+    if (toastNote === slot) toastNote = null;
+    if (!toastMain && !toastNote) toastEl.style.display = "none";
+  }
+  function toastClear() {
+    for (const slot of [toastMain, toastNote]) if (slot) { slot.closed = true; cancel(slot.timer); }
+    toastMain = null;
+    toastNote = null;
+    toastEl.style.display = "none";
+    toastEl.replaceChildren();
+  }
   const api = {
     // show({ focusUid, level, fromId, back }): closed, it opens at that level with no ease; open at another level,
     // the transition; open at the same level, focus only. `level` left out (a 3.52.0 shell): the level shown when
@@ -2951,42 +2967,40 @@ export function createAtlasView({
         later(done, ms);
       });
     },
-    // `dismiss`: a Dismiss button too (R7 A3: a toast that stays until the user is done with it).
-    toast({ message = "", action = null, ms = TOAST_MS, dismiss = false } = {}) {
+    // `dismiss`: a Dismiss button too, and `onDismiss` runs when it is pressed (R7 A3: a toast that stays until the user
+    // is done with it). `keep`: other toasts show under this one until it ends (R7 A3: a delete's Undo).
+    toast({ message = "", action = null, ms = TOAST_MS, dismiss = false, keep = false, onDismiss = null } = {}) {
       // Closed (or fading): nothing to show and no timer to close it, so a late caller gets an inert handle.
       if (destroyed || !api.isOpen()) return { update() {}, close() {} };
-      toastSeq += 1;
-      const seq = toastSeq;
-      cancel(toastTimer);
-      toastEl.replaceChildren();
-      const text = el("span", "pxd-atlas__toast-text", toastEl, String(message));
-      toastAction = null;
+      const asNote = !keep && Boolean(toastMain?.keep);
+      const line = el("div", `pxd-atlas__toast-line${asNote ? " pxd-atlas__toast-line--note" : ""}`);
+      const text = el("span", "pxd-atlas__toast-text", line, String(message));
+      const slot = { el: line, keep: Boolean(keep), action: null, onDismiss, timer: null, closed: false };
       if (action?.label) {
-        const b = el("button", "pxd-atlas__toast-action", toastEl, action.label);
+        const b = el("button", "pxd-atlas__toast-action", line, action.label);
         b.type = "button";
-        toastAction = () => action.run?.();
+        slot.action = () => action.run?.();
       }
       if (dismiss) {
-        const d = el("button", "pxd-atlas__toast-action pxd-atlas__toast-dismiss", toastEl, "Dismiss");
+        const d = el("button", "pxd-atlas__toast-action pxd-atlas__toast-dismiss", line, "Dismiss");
         d.type = "button";
       }
+      if (asNote) {
+        toastLineClose(toastNote);
+        toastNote = slot;
+        toastEl.append(line);
+      } else {
+        toastLineClose(toastMain);
+        toastMain = slot;
+        toastEl.prepend(line);
+      }
       toastEl.style.display = "";
-      const close = () => {
-        if (seq !== toastSeq) return;
-        cancel(toastTimer);
-        toastTimer = null;
-        toastAction = null;
-        toastClose = null;
-        toastEl.style.display = "none";
-        toastEl.replaceChildren();
-      };
-      toastClose = close;
-      if (open && Number(ms) > 0) toastTimer = later(close, Number(ms));
-      const handle = {
-        update(next) { if (seq === toastSeq) text.textContent = String(next); },
+      const close = () => toastLineClose(slot);
+      if (open && Number(ms) > 0) slot.timer = later(close, Number(ms));
+      return {
+        update(next) { if (!slot.closed) text.textContent = String(next); },
         close,
       };
-      return handle;
     },
     // R6 F1b S1: the pressed tile in client px, clipped to the canvas, and a copy of its pixels for the open's grow.
     // One drawImage of the tile's region; null while closed or when the tile is not laid out.

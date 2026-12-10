@@ -242,8 +242,9 @@
   bottom: 18px;
   z-index: 3;
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   max-width: calc(100% - 32px);
   padding: 8px 12px;
   border: 1px solid var(--pxd-border);
@@ -253,6 +254,17 @@
   color: var(--pxd-text);
   font-size: 13px;
   transform: translateX(-50%);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__toast-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__toast-line--note {
+  padding-top: 4px;
+  border-top: 1px solid var(--pxd-border);
 }
 
 .pxd-atlas.pxd-tokens button.pxd-atlas__toast-action {

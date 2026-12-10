@@ -15,14 +15,16 @@ const board = (kids) => block("brdRoot01", "{{[[diagram]]:Garden plan}}", { ":bl
 // A fake Roam over a tree that the test can change, a view that records, an index that records, and a timer queue the
 // test runs by hand (the undo window is a count of these).
 function rig(tree0, opts = {}) {
-  let tree = tree0;
-  let present = new Set([...summarizeBoard(tree).uids, "pageUid01"]);
+  const uidOf = (t) => t[":block/uid"];
+  const trees = new Map([tree0, ...(opts.others || [])].map((t) => [uidOf(t), t]));
+  let present = new Set(["pageUid01"]);
+  for (const t of trees.values()) for (const u of summarizeBoard(t).uids) present.add(u);
   const writes = [];
   const host = {
-    api: { data: { pull: (p, eid) => (present.has(eid[1]) ? tree : null) } },
+    api: { data: { pull: (p, eid) => (present.has(eid[1]) ? trees.get(eid[1]) ?? null : null) } },
     pullMany: () => [],
     blockExists: (uid) => present.has(uid),
-    deleteBlock: async (uid) => { writes.push(["delete", uid]); present = new Set(["pageUid01"]); },
+    deleteBlock: async (uid) => { writes.push(["delete", uid]); for (const u of summarizeBoard(trees.get(uid)).uids) present.delete(u); },
     createBlock: async (op) => {
       if (opts.failAt != null && writes.filter((w) => w[0] === "create").length === opts.failAt) { opts.failAt = null; throw new Error("parent gone"); }
       writes.push(["create", op.uid]);
@@ -54,7 +56,7 @@ function rig(tree0, opts = {}) {
   });
   return {
     host, view, index, deleter, writes, toasts, dropped, removed, forgot, stored, timers, runTimers,
-    setTree(next) { tree = next; for (const u of summarizeBoard(next).uids) present.add(u); },
+    setTree(next) { trees.set(uidOf(next), next); for (const u of summarizeBoard(next).uids) present.add(u); },
     present: () => present,
   };
 }
@@ -300,5 +302,106 @@ test("A3-5 shell: the view's hide closes the delete dialog", async () => {
     viewArgs.onHide();
     assert.equal(shell.deleter().isOpen(), false);
     shell.dispose();
+  } finally { restore(); }
+});
+
+const shed = () => block("brdOther1", "{{[[diagram]]:Shed}}", { ":block/order": 4, ":block/_children": [{ ":block/uid": "pageUid01" }] }, [block("cardSaw01", "Saw")]);
+const undoOffers = (r) => r.toasts.filter((t) => t.o.action?.label === "Undo");
+async function deleteNow(r, stub, uid) {
+  const dlg = r.deleter.ask(uid);
+  stub.dispatch(dlg.deleteButton, "click", { button: 0 });
+  await ticks();
+}
+
+test("A3-6: pending Undos stack with one deadline 12 s after the newest delete; Undo takes the newest, then the next is offered for the time left", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window, others: [shed()] });
+    await deleteNow(r, stub, "brdRoot01");
+    assert.equal(undoOffers(r).at(-1).o.ms, 12000);
+    assert.equal(undoOffers(r).at(-1).o.keep, true, "an Undo toast is kept over other toasts");
+    r.runTimers(); r.runTimers(); r.runTimers(); // 3 s
+    await deleteNow(r, stub, "brdOther1");
+    const second = undoOffers(r).at(-1);
+    assert.match(second.o.message, /Shed/);
+    assert.equal(second.o.ms, 12000, "the deadline moves to 12 s after the newest delete");
+    assert.equal(r.deleter.pending(), 2);
+    r.runTimers(); // 1 s
+    second.o.action.run();
+    await ticks(20);
+    const next = undoOffers(r).at(-1);
+    assert.match(next.o.message, /Garden plan/, "the next one is offered");
+    assert.equal(next.o.ms, 11000, "for the time left");
+    assert.equal(r.toasts.at(-1).o.message, 'Restored "Shed"');
+    assert.equal(r.deleter.pending(), 1);
+    next.o.action.run();
+    await ticks(20);
+    assert.equal(r.toasts.at(-1).o.message, 'Restored "Garden plan"');
+    assert.equal(r.deleter.pending(), 0);
+    assert.equal(r.writes.filter((w) => w[0] === "create").length, 4);
+  } finally { restore(); }
+});
+
+test("A3-6: the shared deadline ends every pending Undo at once", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window, others: [shed()] });
+    await deleteNow(r, stub, "brdRoot01");
+    for (let i = 0; i < 5; i += 1) r.runTimers();
+    await deleteNow(r, stub, "brdOther1");
+    let n = 0;
+    for (let i = 0; i < 40 && r.timers.length; i += 1) n += r.runTimers();
+    assert.equal(n, 12, "12 looks after the newest delete, then the window ends");
+    assert.equal(r.deleter.pending(), 0);
+  } finally { restore(); }
+});
+
+test("A3-6 view: a toast during an Undo toast shows as a second line; the Undo stays", () => {
+  const t = setupView([entry("aaa")]);
+  try {
+    let undone = 0;
+    t.view.toast({ message: 'Deleted "A" (3 blocks)', ms: 12000, keep: true, action: { label: "Undo", run: () => { undone += 1; } } });
+    const note = t.view.toast({ message: "Arranged by hand", ms: 4000 });
+    const lines = t.root.querySelectorAll(".pxd-atlas__toast-line");
+    assert.equal(lines.length, 2, "two lines");
+    assert.match(lines[0].textContent, /Deleted "A"/);
+    assert.match(lines[1].textContent, /Arranged by hand/);
+    note.close();
+    const left = t.root.querySelectorAll(".pxd-atlas__toast-line");
+    assert.equal(left.length, 1);
+    t.stub.dispatch(left[0].querySelector(".pxd-atlas__toast-action"), "click");
+    assert.equal(undone, 1, "the Undo still works");
+    // Without an Undo up, a toast replaces the one before as it did.
+    t.view.toast({ message: "One", ms: 4000 });
+    t.view.toast({ message: "Two", ms: 4000 });
+    const now = t.root.querySelectorAll(".pxd-atlas__toast-line");
+    assert.equal(now.length, 1);
+    assert.equal(now[0].textContent, "Two");
+  } finally { t.restore(); }
+});
+
+test("A3-6: the map closing inside the window keeps the Undo on the page's own toast for the time left", async () => {
+  const stub = createDomStub({ width: 1200, height: 800 });
+  const restore = stub.install();
+  try {
+    const docToasts = [];
+    const docToast = (o) => { const h = { o, closed: false, update() {}, close() { h.closed = true; } }; docToasts.push(h); return h; };
+    let open = true;
+    const r = rig(board([block("cardTom01", "Tomatoes")]), { doc: stub.document, win: stub.window, docToast });
+    const isOpen = r.view.isOpen;
+    r.view.isOpen = () => open && isOpen();
+    await deleteNow(r, stub, "brdRoot01");
+    r.runTimers(); r.runTimers();
+    open = false;
+    r.deleter.mapClosed();
+    assert.equal(docToasts.length, 1, "the Undo moves to the page");
+    assert.equal(docToasts[0].o.action.label, "Undo");
+    assert.equal(docToasts[0].o.ms, 10000, "for the time left");
+    docToasts[0].o.action.run();
+    await ticks(20);
+    assert.equal(r.writes.filter((w) => w[0] === "create").length, 2, "Undo from the page toast rebuilds");
+    assert.equal(docToasts.at(-1).o.message, 'Restored "Garden plan"', "the result shows on the page too");
   } finally { restore(); }
 });

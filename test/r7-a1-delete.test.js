@@ -233,9 +233,13 @@ test("A1-a flow: one write, tiles dropped, stores cleared, Undo toast; Undo rebu
     const index = { entries: () => [], removeBoards: (u) => removed.push(u), touchAll() {}, refresh: async () => {} };
     const forgot = [];
     let busyWhy = null;
+    // R7 A3: timers run when the test says (with timers that ran at once, the whole undo window would end inside the delete).
+    const timers = [];
+    const later = (fn) => { const t = { fn, live: true }; timers.push(t); return () => { t.live = false; }; };
+    const runTimers = () => { for (const t of timers.splice(0)) if (t.live) t.fn(); };
     const deleter = createBoardDeleter({
       doc: stub.document, win: stub.window, host, index: () => index, view: () => view,
-      later: (fn) => { fn(); return () => {}; }, sleep: async () => {},
+      later, sleep: async () => {},
       busy: () => busyWhy, forget: (u) => { forgot.push(u); return ["plexus-diagram:vp:g:brdRoot01"]; },
     });
     busyWhy = "This board is still saving. Try again in a moment.";
@@ -246,6 +250,7 @@ test("A1-a flow: one write, tiles dropped, stores cleared, Undo toast; Undo rebu
     assert.ok(dlg?.isOpen());
     dlg.deleteButton.focus();
     stub.dispatch(dlg.deleteButton, "pointerdown", { button: 0 });
+    runTimers(); // the hold
     await tick(); await tick(); await tick();
     assert.deepEqual(writes, [["delete", "brdRoot01"]], "one write");
     assert.deepEqual(dropped, [["brdRoot01", "brdKid001", "brdKid002"]]);

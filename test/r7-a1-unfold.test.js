@@ -179,6 +179,22 @@ test("A1-b chips act like tiles: right-click gives the tile menu with Rename and
   } finally { t.restore(); }
 });
 
+test("A1-b Esc with a chip's menu open closes the menu and keeps the tile unfolded; the next Esc folds it", () => {
+  const t = setup(family(10));
+  try {
+    t.unfoldNow();
+    const chip = t.chipEls().find((c) => c.dataset.uid === "kid3");
+    t.fire(chip, "contextmenu", { button: 2, clientX: 400, clientY: 300 });
+    assert.ok(t.root.querySelector(".pxd-atlas__menu"), "the menu is open");
+    t.key("Escape", chip);
+    assert.ok(!t.root.querySelector(".pxd-atlas__menu"), "Esc closes the menu");
+    assert.ok(t.unfolded(), "and leaves the tile unfolded");
+    t.key("Escape", chip);
+    assert.ok(!t.unfolded(), "the next Esc folds it");
+    assert.ok(!t.root.querySelector(".pxd-atlas__menu"));
+  } finally { t.restore(); }
+});
+
 test("A1-b arrows move in two dimensions over the chips; Enter opens the active chip", () => {
   const t = setup(family(10));
   try {

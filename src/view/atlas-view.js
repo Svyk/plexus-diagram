@@ -2442,8 +2442,8 @@ export function createAtlasView({
       return;
     }
     // R7 A1-b: the unfolded tile has the keys while it is open (arrows, Enter, F2, Esc; typing stays in its field). A
-    // menu over it keeps its own keys.
-    if (unfoldOpen() && !(menu && menu.contains(t)) && unfold.onKey(ev)) return;
+    // menu over it keeps the keys wherever the focus is (the focus stays on the chip): Esc closes the menu first.
+    if (unfoldOpen() && !menu && unfold.onKey(ev)) return;
     // A drag or a menu comes before the search box's own keys (section 5: Esc cancels a drag, else closes a menu,
     // else clears the search): with a query typed the focus stays in the box.
     if (t === search && (gesture?.kind === "drag" || menu)) {

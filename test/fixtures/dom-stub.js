@@ -77,7 +77,8 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
 
   const makeListeners = (target) => {
     const registry = new Map();
-    target.listeners = registry;
+    // Not enumerable: each entry points back at its target (see NODE_LINKS).
+    Object.defineProperty(target, "listeners", { value: registry, writable: true, configurable: true, enumerable: false });
     target.addEventListener = (type, fn, opts) => {
       if (!fn) return;
       const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
@@ -107,6 +108,14 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
   // Assigned after `document` exists. Descendant copies go through this, not through node.cloneNode,
   // so a test can count one public cloneNode call per root.
   let cloneTree = (node) => node;
+
+  // A failing assert prints its value with getters on, depth 1000 and custom inspect off, and Node marks a cycle only on
+  // the current path. With these links enumerable, one failing `assert.equal(element, null)` printed the whole fake page
+  // many times over (13 GB in seconds, R7 A1-b). Real DOM nodes keep them on the prototype, where printing does not
+  // follow them either. Any NEW property that leads to another node (or a list of nodes) must be added here, or be
+  // defined non-enumerable; test/dom-stub-links.test.js fails otherwise. A util.inspect.custom hook would not help:
+  // AssertionError turns custom inspect off.
+  const NODE_LINKS = ["_kids", "children", "childNodes", "firstChild", "lastChild", "nextElementSibling", "previousElementSibling", "parentElement", "ownerDocument", "offsetParent"];
 
   const makeEl = (tag, ns) => {
     let html = "";
@@ -318,6 +327,7 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
     makeListeners(el);
     if (tag === "button") el.type = "button";
     if (tag === "canvas") { el.width = 0; el.height = 0; }
+    for (const k of NODE_LINKS) if (Object.hasOwn(el, k)) Object.defineProperty(el, k, { enumerable: false });
     return el;
   };
 

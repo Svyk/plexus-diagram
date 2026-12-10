@@ -67,17 +67,28 @@ export function summarizeBoard(tree) {
     for (const k of kidsOf(node)) scanShapes(k);
   };
   scanShapes(tree);
+  const nestBoard = (child, rec) => {
+    const nested = fresh(str(child[":block/uid"]), boardTitle(str(child[":block/string"])), rec.depth + 1, rec.uid);
+    boards.push(nested);
+    items(kidsOf(child), nested);
+  };
+  // R7 A3: rows under a card (or under a container that is not an item) can hold a board too: it goes with the board,
+  // so it is found over the whole subtree. Those rows are not cards themselves.
+  const boardsIn = (children, rec) => {
+    for (const child of children) {
+      if (classifyString(str(child[":block/string"])).kind === "board") nestBoard(child, rec);
+      else boardsIn(kidsOf(child), rec);
+    }
+  };
   const items = (children, rec) => {
     for (const child of children) {
       const s = str(child[":block/string"]);
       const kids = kidsOf(child);
       const kind = itemKind(child, kids);
       if (kind === "arrows") { rec.arrows += kids.length; continue; }
-      if (kind === "skip") continue;
+      if (kind === "skip") { boardsIn(kids, rec); continue; }
       if (kind === "board") {
-        const nested = fresh(str(child[":block/uid"]), boardTitle(s), rec.depth + 1, rec.uid);
-        boards.push(nested);
-        items(kids, nested);
+        nestBoard(child, rec);
         continue;
       }
       if (kind === "section") {
@@ -88,6 +99,7 @@ export function summarizeBoard(tree) {
       const cls = classifyString(s);
       rec.cards += 1;
       if (cls.kind === "page" || (cls.kind === "block" && cls.refUid && !uids.has(cls.refUid))) rec.pointerCards += 1;
+      boardsIn(kids, rec);
     }
   };
   items(kidsOf(tree), own);

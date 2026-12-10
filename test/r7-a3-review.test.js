@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createDomStub } from "./fixtures/dom-stub.js";
-import { summarizeBoard } from "../src/model/board-delete.js";
+import { readDeletePlan, summarizeBoard } from "../src/model/board-delete.js";
 import { createBoardDeleter } from "../src/view/board-delete-flow.js";
 import { createAtlasView } from "../src/view/atlas-view.js";
 
@@ -404,4 +404,21 @@ test("A3-6: the map closing inside the window keeps the Undo on the page's own t
     assert.equal(r.writes.filter((w) => w[0] === "create").length, 2, "Undo from the page toast rebuilds");
     assert.equal(docToasts.at(-1).o.message, 'Restored "Garden plan"', "the result shows on the page too");
   } finally { restore(); }
+});
+
+test("A3-7: a board under a card's child rows is a nested board: counted, held, and in the boards that go", () => {
+  const tree = board([
+    block("cardTom01", "Tomatoes", {}, [
+      block("rowOne001", "Notes on tomatoes", {}, [
+        block("brdDeep01", "{{[[diagram]]:Seed trays}}", {}, [block("cardTray1", "Tray 1"), block("cardTray2", "Tray 2")]),
+      ]),
+    ]),
+    block("cardBas01", "Basil"),
+  ]);
+  const s = summarizeBoard(tree);
+  assert.deepEqual(s.boards.map((b) => [b.uid, b.depth, b.parentUid, b.cards]), [["brdDeep01", 1, "brdRoot01", 2]]);
+  assert.equal(s.own.cards, 2, "A2's rule for the board's own cards: the card with rows is one card");
+  const plan = readDeletePlan({ pull: () => tree, pullMany: () => [] }, "brdRoot01");
+  assert.equal(plan.hold, true);
+  assert.deepEqual(plan.boardUids, ["brdRoot01", "brdDeep01"]);
 });

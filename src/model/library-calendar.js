@@ -210,7 +210,10 @@ export function dayPack(date, info) {
     seen.add(p.title);
     edited.push(pageCard(p.title, "edited"));
   }
-  if (edited.length) sections.push({ id: "edited", label: `Last edited that day · ${edited.length}`, items: edited });
+  if (edited.length) {
+    const n = Math.max(edited.length, Number(info?.editedCount) || 0);
+    sections.push({ id: "edited", label: `Last edited that day · ${n}`, items: edited });
+  }
   return { date: d, title, sections, empty: !sections.length };
 }
 

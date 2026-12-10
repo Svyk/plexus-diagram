@@ -216,7 +216,9 @@ export function mountLibraryCalendar({
       next.setAttribute("aria-label", "Next year");
       title.setAttribute("aria-label", "Back to the month");
     } else if (folded) {
-      const week = matrix?.weeks?.[Math.max(0, weekRowOf(matrix, focus))] || [];
+      // The grid of the month shown now: the head paints before the cells rebuild `matrix`.
+      const m = monthMatrix(view.year, view.month, choices.weekStart);
+      const week = m.weeks?.[Math.max(0, weekRowOf(m, focus))] || [];
       const a = week[0]?.date;
       const b = week[6]?.date;
       titleText.textContent = a && b
@@ -456,6 +458,7 @@ export function mountLibraryCalendar({
   const fold = (on) => {
     if (on === folded) return;
     folded = on;
+    hideTip();
     if (on) showMonthOf(focus);
     paint();
   };

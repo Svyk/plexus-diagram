@@ -129,12 +129,16 @@ export function createLibraryDays({
     index.ms += now() - t0;
     return index.ready;
   };
+  // A page made that day and edited again the same day counts once, as created: the hover counts and the day's
+  // sections then agree.
   const fillPages = (year, month, out) => {
     const key = monthKey(year, month);
     for (const field of ["created", "edited"]) {
-      for (const [dayNum, rows] of index?.[field]?.get(key) || []) {
+      for (const [dayNum, all] of index?.[field]?.get(key) || []) {
         const entry = out.days[dayNum];
         if (!entry) continue;
+        const made = field === "edited" ? new Set((index.created.get(key)?.get(dayNum) || []).map((r) => r.uid)) : null;
+        const rows = made ? all.filter((r) => !made.has(r.uid)) : all;
         // Created: in the order they were made. Edited: the latest edit first.
         const list = rows.slice().sort((x, y) => (field === "created" ? x.ms - y.ms : y.ms - x.ms) || (x.title < y.title ? -1 : 1));
         entry[field] = list.slice(0, dayCap).map(({ uid, title }) => ({ uid, title }));

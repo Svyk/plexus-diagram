@@ -226,6 +226,7 @@ test("L2 reads: one month read gives counts, first lines, pages made and edited 
   assert.deepEqual(m.days[2].created.map((p) => p.title), ["Bread recipe", "Garden plan"], "in the order made");
   assert.equal(m.days[9].createdCount, 0, "a daily page is not a page created that day");
   assert.deepEqual(m.days[9].edited.map((p) => p.title), ["Garden plan", "Reading list"], "the latest edit first");
+  assert.equal(m.days[2].editedCount, 0, "a page made and edited the same day counts once, as created");
   assert.equal(g.calls.writes, 0);
   const again = await reader.readMonth(2026, 11);
   assert.equal(again, m);
@@ -520,6 +521,10 @@ test("L2 view: the split button's chevron folds to the week strip; prev and next
     f.q(".pxd-lcal__today").click();
     assert.equal(f.q(".pxd-lcal__title-text").textContent, "December 2026");
     assert.deepEqual(ymd(f.cal.state().focus), [2026, 12, 9]);
+    f.parent.querySelectorAll(".pxd-lcal__step")[0].click();
+    assert.equal(f.q(".pxd-lcal__title-text").textContent, "November 2026");
+    f.q(".pxd-lcal__fold").click();
+    assert.equal(f.q(".pxd-lcal__title-text").textContent, "Dec 7 – 13, 2026", "folding from another month names the selected day's week");
   } finally { f.cal.dispose(); f.restore(); }
 });
 

@@ -159,11 +159,11 @@ Rules that bind every task below (docs/roadmap.md §3): add, never take away (3.
 
 ### REG-3 — Mark a region on any image block from the block menu
 - Phase: P18 · Version: 2.9.0 · Effort: M · Priority: medium · Depends: REG-2
-- Summary: The anatomy image may live on a page, not on a board. The block context menu on an image block gets "Plexus: Mark image region", which opens a light overlay over that image with the same rectangle and caption flow, and writes the same region block under that image block.
+- Summary: The anatomy image may live on a page, not on a board. The block context menu on an image block gets "Plexus Diagram: Mark image region", which opens a light overlay over that image with the same rectangle and caption flow, and writes the same region block under that image block.
 - Roam model: Identical to REG-2 with the image block as owner. Block context menu registration is free of the palette budget (facts: context-menu registrations measured +0 per key). Palette stays at two entries.
 - Design: Overlay is a `pxd-root` positioned over the image's `img` element in the outline (fixed, follows scroll, closes on Esc or outside click), with the same dashed rectangle, caption input and ✓. Shows existing regions as outlines. No board is needed and no board is created.
 - Build tips: Register in `src/feature.js` beside "Show on board" (line ~934) with `blockContextMenu.addCommand`; the callback receives `block-uid`; only act when the block string is a single image markdown (`classifyString` kind image). Reuse the REG-2 component with an `anchor: HTMLImageElement` option. The outline image can be inside `.rm-inline-img__resize`; take the `img` rect, not the wrapper. Test: menu callback refuses non-image strings with a toast.
-- Acceptance: 1. On a Test Lab page image block (not on any board): right-click → Plugins → "Plexus: Mark image region" opens the overlay aligned to the image within 2 px. 2. Confirm writes the container and region under that block; `((uid))` on the clipboard. 3. Esc leaves no `.pxd-*` node. 4. Palette command count unchanged (2).
+- Acceptance: 1. On a Test Lab page image block (not on any board): right-click → Plugins → "Plexus Diagram: Mark image region" opens the overlay aligned to the image within 2 px. 2. Confirm writes the container and region under that block; `((uid))` on the clipboard. 3. Esc leaves no `.pxd-*` node. 4. Palette command count unchanged (2).
 - Out of scope: Image blocks inside page cards on a board (use REG-2 on a copy or the outline).
 - Revisit when: n/a
 

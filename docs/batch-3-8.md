@@ -4,7 +4,7 @@ Depends done: REG-2 (`67849d3`), ECO-1 (roam-plexus `52869cc`, apiVersion 7). Ro
 
 ## Measured
 
-Outline `img.rm-inline-img` and `.rm-inline-img__resize` were the same box, 500 by 312.5. Natural size 1600 by 1000. Not `.enc`. The block menu submenu is labeled Extensions. It already has Roam Plexus "Plexus: Region on image". Our label is "Plexus: Mark image region". A `k=img` block and a `((ref))` to it each render `button.rm-xparser-default-plexus-region` with text "plexus-region" and no `data-plexus-owner`. Roam Plexus skips reserved kind `img`. The region block's only ref is the page plexus-region. `d=<imageUid>` does not reference the image.
+Outline `img.rm-inline-img` and `.rm-inline-img__resize` were the same box, 500 by 312.5. Natural size 1600 by 1000. Not `.enc`. The block menu submenu is labeled Extensions. It already has Roam Plexus "Plexus: Region on image". Our label is "Plexus Diagram: Mark image region". A `k=img` block and a `((ref))` to it each render `button.rm-xparser-default-plexus-region` with text "plexus-region" and no `data-plexus-owner`. Roam Plexus skips reserved kind `img`. The region block's only ref is the page plexus-region. `d=<imageUid>` does not reference the image.
 
 ## Files
 
@@ -15,7 +15,7 @@ Outline `img.rm-inline-img` and `.rm-inline-img__resize` were the same box, 500 
 
 ## REG-3
 
-`blockContextMenu` label "Plexus: Mark image region". Show it only when `classifyString` is `image`. A non-image string toasts and writes nothing. The overlay is fixed on the `img` rect, within 2 px. Drag fractions use that `img` box. Confirm copies `((uid))` in the click, then `addImageRegion`, same two-step undo as REG-2. Esc and a click outside destroy the overlay and write nothing. No `setPointerCapture`. Do not call Roam Plexus's command.
+`blockContextMenu` label "Plexus Diagram: Mark image region". Show it only when `classifyString` is `image`. A non-image string toasts and writes nothing. The overlay is fixed on the `img` rect, within 2 px. Drag fractions use that `img` box. Confirm copies `((uid))` in the click, then `addImageRegion`, same two-step undo as REG-2. Esc and a click outside destroy the overlay and write nothing. No `setPointerCapture`. Do not call Roam Plexus's command.
 
 ## REG-4
 

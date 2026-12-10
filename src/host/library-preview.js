@@ -23,16 +23,58 @@ const BLOCK_PATTERN = "[:block/uid :block/string :block/props :edit/time {:block
 // R7 L1-h: strings, headings and one level more, so the board cell counts cards by the one rule (model/board-counts.js).
 const BOARD_PATTERN = "[:block/uid :edit/time {:block/page [:node/title]} {(limit :block/children 1000) [:block/uid :block/props :block/string :block/heading {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading]}]}]";
 
-// Roam markup a reader does not want in a two-line preview: ((refs)) and [[links]] keep their words, macros go.
-export function plainLine(text) {
-  return String(text ?? "")
-    .replace(/\{\{[^{}]*\}\}/g, " ")
-    .replace(/\(\(([^()]*)\)\)/g, "$1")
+// Roam markup a reader does not want in a two-line preview. R7 L1-i: the line is the plain text the card would show:
+// an alias shows its label, a page ref its title, a block ref its text when `refText(uid)` can give it (else a neutral
+// mark), TODO and DONE a box, bold, italic, highlight and strike marks dropped, other macros dropped.
+export const REF_MARK = "\u2197";
+export function plainLine(text, refText = null) {
+  let s = String(text ?? "")
+    .replace(/\{\{\s*(?:\[\[)?(TODO|DONE)(?:\]\])?\s*\}\}/g, (m, w) => (w === "DONE" ? "\u2611 " : "\u2610 "));
+  for (let i = 0; i < 3 && s.includes("{{"); i += 1) s = s.replace(/\{\{[^{}]*\}\}/g, " ");
+  s = s
+    .replace(/!\[([^[\]]*)\]\([^()]*\)/g, "$1")
+    .replace(/\[([^[\]]*)\]\((?:\(\([^()]*\)\)|\[\[[^\]]*\]\]|[^()\s]*)\)/g, "$1")
+    .replace(/\(\(([^()]*)\)\)/g, (m, uid) => {
+      let got = null;
+      try { got = typeof refText === "function" ? refText(uid) : null; } catch { got = null; }
+      return typeof got === "string" && got ? got : REF_MARK;
+    });
+  return s
     .replace(/#?\[\[([^\]]*)\]\]/g, "$1")
     .replace(/^\s*[A-Za-z][\w /-]*::\s*/, "")
     .replace(/\*\*|__|\^\^|~~/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// R7 L1-i: after the raw cut, an opener left without its closer goes with what follows it, so no half markup shows.
+function dropOpenTail(raw) {
+  let s = raw;
+  for (const [open, close] of [["{{", "}}"], ["((", "))"], ["[[", "]]"], ["](", ")"], ["[", "]"]]) {
+    const i = s.lastIndexOf(open);
+    if (i >= 0 && s.indexOf(close, i + open.length) < 0) s = s.slice(0, i);
+  }
+  return s;
+}
+
+// R7 L1-i: block refs in one preview read their text, up to REF_READS pulls; the rest show the mark.
+const REF_READS = 20;
+function refReader(host) {
+  const seen = new Map();
+  let left = REF_READS;
+  return (uid) => {
+    if (seen.has(uid)) return seen.get(uid);
+    if (left <= 0 || typeof host?.pullEntity !== "function") return null;
+    left -= 1;
+    let text = null;
+    try {
+      const res = host.pullEntity("[:block/string]", uid);
+      const raw = res?.[":block/string"];
+      text = typeof raw === "string" ? plainLine(raw.slice(0, PREVIEW_LINE_MAX)).slice(0, 120) || null : null;
+    } catch { text = null; }
+    seen.set(uid, text);
+    return text;
+  };
 }
 
 // A card's place on its board from its plexus props, for the board cell's minimap. Keys come colon-prefixed from Roam.
@@ -44,15 +86,16 @@ function boxOf(props) {
   return [box.x, box.y, box.w, box.h].every(Number.isFinite) && box.w > 0 && box.h > 0 ? box : null;
 }
 
-export function clipLine(raw) {
-  const text = plainLine(String(raw ?? "").slice(0, RAW_LINE_MAX));
+export function clipLine(raw, refText = null) {
+  const full = String(raw ?? "");
+  const text = plainLine(full.length > RAW_LINE_MAX ? dropOpenTail(full.slice(0, RAW_LINE_MAX)) : full, refText);
   return text.length > PREVIEW_LINE_MAX ? `${text.slice(0, PREVIEW_LINE_MAX).trimEnd()}…` : text;
 }
 
-const kidsOf = (node) => (Array.isArray(node?.[":block/children"]) ? node[":block/children"] : [])
+const kidsOf = (node, refText = null) => (Array.isArray(node?.[":block/children"]) ? node[":block/children"] : [])
   .filter((k) => k && typeof k[":block/uid"] === "string")
   .sort((a, b) => (Number(a[":block/order"]) || 0) - (Number(b[":block/order"]) || 0))
-  .map((k) => ({ uid: k[":block/uid"], text: clipLine(k[":block/string"]) }))
+  .map((k) => ({ uid: k[":block/uid"], text: clipLine(k[":block/string"], refText) }))
   .filter((k) => k.text)
   // R7 L1-f: Show more blocks unfolds ten at a time from this cached list; a huge page keeps its first LINES_CAP.
   .slice(0, LINES_CAP);
@@ -64,22 +107,23 @@ export function readPreview(host, key) {
     if (s.startsWith("page:")) {
       const res = host?.pullTitle?.(PAGE_PATTERN, s.slice(5));
       if (!res?.[":block/uid"]) return { lines: [], missing: true };
-      return { uid: res[":block/uid"], page: res[":node/title"] || s.slice(5), edited: Number(res[":edit/time"]) || 0, lines: kidsOf(res) };
+      return { uid: res[":block/uid"], page: res[":node/title"] || s.slice(5), edited: Number(res[":edit/time"]) || 0, lines: kidsOf(res, refReader(host)) };
     }
     if (s.startsWith("block:")) {
       const res = host?.pullEntity?.(BLOCK_PATTERN, s.slice(6));
       if (!res?.[":block/uid"]) return { lines: [], missing: true };
       const pageNode = Array.isArray(res[":block/page"]) ? res[":block/page"][0] : res[":block/page"];
-      const own = clipLine(res[":block/string"]);
+      const refs = refReader(host);
+      const own = clipLine(res[":block/string"], refs);
       let hl = null;
       try { hl = highlightModel({ props: res[":block/props"], string: res[":block/string"], pageTitle: pageNode?.[":node/title"] || "" }); } catch { hl = null; }
       return {
-        ...(hl ? { hl: { color: hl.color, text: clipLine(hl.text), page: hl.page } } : {}),
+        ...(hl ? { hl: { color: hl.color, text: clipLine(hl.text, refs), page: hl.page } } : {}),
         uid: res[":block/uid"],
         page: pageNode?.[":node/title"] || "",
         edited: Number(res[":edit/time"]) || 0,
         text: own,
-        lines: kidsOf(res),
+        lines: kidsOf(res, refs),
       };
     }
     if (s.startsWith("board:")) {

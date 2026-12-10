@@ -465,3 +465,46 @@ test("L1-h 12: a cached preview is read again once it is older than PREVIEW_MAX_
   assert.equal(reads, 2);
   assert.equal(reader.peek("page:P").lines[0].text, "after");
 });
+
+// R7 L1-i: one drop has one target. On the bare board the stack stays on the board, even where its grid runs under a
+// section; the outline and the line say so before the release.
+const sideSection = {
+  ":block/uid": "sectB0001",
+  ":block/string": "Later",
+  ":block/order": 0,
+  ":block/props": { ":plexus": { ":type": "section", ":x": 560, ":y": 0, ":w": 700, ":h": 900 } },
+  ":block/children": [],
+};
+
+test("L1-i 2: a stack dropped on the bare board just left of a section names no section and targets the board", async () => {
+  const f = mount({ children: [sideSection] });
+  try {
+    const list = Array.from({ length: 9 }, (_, i) => ({ string: `[[Loose ${i}]]` }));
+    beginPanelDrag({ string: list[0].string, title: "Loose 0", kind: "page", count: 9, strings: list.map((e) => e.string), grab: { fx: 0.5, fy: 0.18 } });
+    f.stub.dispatch(f.view.root, "dragover", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: "" }) });
+    assert.equal(f.view.root.querySelector(".pxd-lib-outcome").textContent, "9 new cards");
+    f.stub.dispatch(f.view.root, "drop", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: JSON.stringify({ list }) }) });
+    const [, cards] = f.mutations.find((row) => row[0] === "addRefCards");
+    assert.equal(cards.length, 9);
+    assert.ok(cards.some((c) => c.x + c.w / 2 > 560), "some cards' centres fall over the section");
+    assert.deepEqual([...new Set(cards.map((c) => c.into))], ["board0001"], "the board is the one target");
+    await tick(0);
+  } finally {
+    endPanelDrag();
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("L1-i 2: cards sent to the board as their target stay on the board, none go into the section under them", async () => {
+  const fake = createFakeRoam();
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  fake.seedBoard({ uid: "b1", props: { "rf-diagram": { keep: 1 }, plexus: { v: 2 } }, children: [
+    { uid: "S", string: "Later", props: { plexus: { type: "section", x: 560, y: 0, w: 700, h: 400 } }, children: [] },
+  ] });
+  const session = acquireSession("b1", { host, linkDelay: 0 });
+  const cards = [0, 1, 2].map((i) => ({ string: `[[L${i}]]`, x: 40 + i * 324, y: 60, w: 300, h: 120, into: "b1" }));
+  const ids = await session.addRefCards(cards);
+  assert.equal(ids.length, 3);
+  assert.deepEqual(ids.map((id) => fake.block(id).parent), ["b1", "b1", "b1"]);
+});

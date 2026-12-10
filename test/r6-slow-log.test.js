@@ -82,7 +82,7 @@ test("slow log: falls back to long tasks when the browser has no long-animation-
 test("slow log: 'Copy speed report' is in the commands sheet only (the palette and slash menus do not grow)", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
   const sheetOnly = src.slice(src.indexOf("const sheetOnlyActions = ["), src.indexOf("];", src.indexOf("const sheetOnlyActions = [")));
-  assert.match(sheetOnly, /\["Plexus: Copy speed report", copySpeedReportCommand\]/);
+  assert.match(sheetOnly, /\[commandLabel\("Copy speed report"\), copySpeedReportCommand\]/);
   const sheet = src.slice(src.indexOf("const sheetActions = ["), src.indexOf("];", src.indexOf("const sheetActions = [")));
   assert.equal(sheet.includes("Copy speed report"), false);
   assert.match(src, /createSlowLog\(/);

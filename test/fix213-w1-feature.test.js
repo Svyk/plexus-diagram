@@ -100,7 +100,7 @@ test("D8: a failed region write toasts the failure and copies nothing", async ()
     ({ lifecycle, commands } = await install(dom, {
       acquireSession: () => ({ addImageRegion: () => Promise.reject(new Error("write failed")), release: () => { released += 1; } }),
     }));
-    commands.context.get("Plexus: Mark image region").callback({ "block-uid": "imgBlock1", "block-string": IMAGE });
+    commands.context.get("Plexus Diagram: Mark image region").callback({ "block-uid": "imgBlock1", "block-string": IMAGE });
     const root = dom.document.querySelector(".pxd-root");
     root._rect = box;
     dom.dispatch(root.querySelector(".pxd-region-layer"), "pointerdown", { clientX: 90, clientY: 105, button: 0 });

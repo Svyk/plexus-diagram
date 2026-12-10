@@ -113,7 +113,7 @@ export function createAtlasShell({
   // R6 N1-d: the store for hand-arranged page levels ({ read() -> object | null, write(object) }), one value for all
   // graphs keyed by graph name. Read once; written once per drop after ARRANGE_WRITE_MS. Null: levels cannot be arranged.
   arrangedStore = null,
-  convertOne = async () => {}, // Plexus: Enhance for one uid
+  convertOne = async () => {}, // Plexus Diagram: Enhance for one uid
   onMoved = () => {}, // after a move and after its Undo: path cache and crumbs
   factories = {},
 } = {}) {

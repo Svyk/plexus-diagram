@@ -147,7 +147,7 @@ sub-pages are direct children (`names.count` once loaded, else those with diagra
 | Click a tile | Open the board full screen (unchanged) |
 | Click a crumb | Go to that level |
 | Esc | Cancel a drag, else close a menu or popover, else clear the search, else go up one level, else (at the root) close |
-| Close button, sidebar entry, top bar button, `Plexus: All diagrams` | Close the whole Atlas |
+| Close button, sidebar entry, top bar button, `Plexus Diagram: All diagrams` | Close the whole Atlas |
 | Browser Back / Forward | Walk the places visited, in the order visited |
 
 A double-click on a stack or chip does nothing more than its first click (it must not fit the map).
@@ -322,7 +322,7 @@ a mount whose route is zoomed, so it never aims at the inline mount that is goin
 | PDF pin, mode `board` | `openPage(page)`, inline | `openDiagram(board.uid)` |
 | Boards panel `openBoardByUid` (after its `sendPending` branch) | `openBlock`, follows the setting | `openDiagram(uid)` through a callback from the feature |
 | Card menu `openOwnPage` (a board card's own block) | `openBlock`, follows the setting | the same callback |
-| `Plexus: New whiteboard here` | `openBlock`, follows the setting | `openDiagram(uid)` |
+| `Plexus Diagram: New whiteboard here` | `openBlock`, follows the setting | `openDiagram(uid)` |
 | `navigate()` to a nested diagram that is not enhanced | `openBlock`, follows the setting | `openDiagram(target)` |
 | `onOpenBoard` (double-click, Enter, menu Open on a nested board card) on a primary main mount that is inline | in place, stays inline | `openDiagram(root of that mount)`, then enter the trail (and focus) on the zoomed mount, as `openNestedConnection` does |
 | The same on a zoomed or full screen mount, or on a secondary or sidebar mount | in place | unchanged |

@@ -15,7 +15,7 @@ A Heptabase-style whiteboard for Roam `{{[[diagram]]}}` blocks. Cards, colored s
 
 1. In Roam, open **Roam Depot** from the left sidebar. **Settings → Roam Depot → Browse** and the command palette's **Roam Depot Marketplace** open the same place.
 2. Search for **Plexus Diagram** and press **Install**. It starts at once, with no reload.
-3. Run **Plexus: New whiteboard here** from the command palette, or type `{{[[diagram]]}}` in a block and run **Plexus: Enhance this diagram**. The [Quick start](#quick-start) takes it from there.
+3. Run **Plexus Diagram: New whiteboard here** from the command palette, or type `{{[[diagram]]}}` in a block and run **Plexus Diagram: Enhance this diagram**. The [Quick start](#quick-start) takes it from there.
 
 - **Yours, in this graph.** An install is per person and per graph, so install it in each graph where you want boards. You need edit access to the graph.
 - **Updates.** Roam Depot installs updates for you: it checks when the graph loads and about every 12 hours, and **Update all** in the Roam Depot tab checks now.
@@ -27,11 +27,11 @@ To try a build before it reaches Roam Depot, see [Developer build](#developer-bu
 
 ## Quick start
 
-1. Run **Plexus: New whiteboard here** in a block. A new board opens under it.
+1. Run **Plexus Diagram: New whiteboard here** in a block. A new board opens under it.
 2. Double-click the empty board, or press N, and type to make a note card. Drag a page from the left sidebar, or any bullet from the outline, to add it as a card.
 3. Press G and drag to make a section, then drop cards into it. In the outline, those cards are now the section's child blocks.
 4. Drag from the dots on a card's edge to another card. The connection is a block that links both ends, so it shows in both pages' linked references.
-5. Press `?` on the board for every shortcut, and run **Plexus: Commands…** for every action.
+5. Press `?` on the board for every shortcut, and run **Plexus Diagram: Commands…** for every action.
 6. Cmd+Z (Ctrl+Z) undoes any of it. It is Roam's own undo.
 
 ## Roam Depot build
@@ -40,21 +40,21 @@ The build Roam Depot installs (`extension.js` at the repo root) leaves out In-br
 
 ## Start a board
 
-- **Every diagram is a Plexus board.** Settings, **Every diagram is a Plexus board** is on by default, so every `{{[[diagram]]}}` block shows the board at once. Nothing is saved to the graph until you change the board; your first edit writes the board marker in the same undo step. A diagram that already has native shapes stays Roam's own, with an **Open as Plexus board** button over it that imports the shapes and arrows. **Plexus: Restore native diagram** sticks. Turn the setting off and a `{{[[diagram]]}}` block opens as a Roam diagram until you run **Plexus: Enhance this diagram** or **Plexus: New whiteboard here**. A choice you saved earlier is kept; only a new install starts with it on.
-- **Plexus: New whiteboard here** (palette or slash) creates `{{[[diagram]]:Untitled board}}` under the focused block and opens it.
-- **Plexus: Commands…** (palette) lists every action and keeps the block that was focused: Enhance, Restore, Fullscreen, Export board as SVG, Export board as JSON Canvas, and Copy board as text. Slash still runs each action by its **Plexus:** name.
-- **Plexus: Enhance this diagram** turns an existing native diagram into a board. Native node positions, groups (become sections), and edges (become connections) are imported. Native diagrams you never enhance or open as a board are never touched; with Every diagram is a Plexus board on (the default), an empty diagram opens as a board and is saved only when you change it.
-- **Keep a static picture** (board menu) is opt-in per board. It writes the PNG export as the first child of the board block, so readers without Plexus (public graphs, Roam Publish) see the board when they expand that block (Roam shows them an empty native diagram above it). It refreshes only by hand: **Refresh static picture** in the menu, the camera button in the toolbar, or **Plexus: Refresh static picture**. The picture is light, at most 4096 px on its longest side, and the old file stays in Roam's storage, as it does when you delete any image block, so undo still shows it. It is not Snapshots, which save layouts.
-- **Plexus: Restore native diagram** gives the block back to Roam's React Flow view. Content is not deleted.
-- Opening a board's block page (zoomed in) shows it full screen. **Plexus: Fullscreen this diagram** does the same from anywhere.
-- Going to a diagram always opens it full screen on its own block page, whatever Fullscreen on zoom says: from Trails, Show on board, a saved view chip, an image or PDF pin that points at a board, the Boards panel, a board card's Open own page, and **Plexus: New whiteboard here**. A board you read inline on a page, a daily note or in linked references stays inline, and so does the right sidebar.
+- **Every diagram is a Plexus board.** Settings, **Every diagram is a Plexus board** is on by default, so every `{{[[diagram]]}}` block shows the board at once. Nothing is saved to the graph until you change the board; your first edit writes the board marker in the same undo step. A diagram that already has native shapes stays Roam's own, with an **Open as Plexus board** button over it that imports the shapes and arrows. **Plexus Diagram: Restore native diagram** sticks. Turn the setting off and a `{{[[diagram]]}}` block opens as a Roam diagram until you run **Plexus Diagram: Enhance this diagram** or **Plexus Diagram: New whiteboard here**. A choice you saved earlier is kept; only a new install starts with it on.
+- **Plexus Diagram: New whiteboard here** (palette or slash) creates `{{[[diagram]]:Untitled board}}` under the focused block and opens it.
+- **Plexus Diagram: Commands…** (palette) lists every action and keeps the block that was focused: Enhance, Restore, Fullscreen, Export board as SVG, Export board as JSON Canvas, and Copy board as text. Slash still runs each action by its **Plexus Diagram:** name.
+- **Plexus Diagram: Enhance this diagram** turns an existing native diagram into a board. Native node positions, groups (become sections), and edges (become connections) are imported. Native diagrams you never enhance or open as a board are never touched; with Every diagram is a Plexus board on (the default), an empty diagram opens as a board and is saved only when you change it.
+- **Keep a static picture** (board menu) is opt-in per board. It writes the PNG export as the first child of the board block, so readers without Plexus (public graphs, Roam Publish) see the board when they expand that block (Roam shows them an empty native diagram above it). It refreshes only by hand: **Refresh static picture** in the menu, the camera button in the toolbar, or **Plexus Diagram: Refresh static picture**. The picture is light, at most 4096 px on its longest side, and the old file stays in Roam's storage, as it does when you delete any image block, so undo still shows it. It is not Snapshots, which save layouts.
+- **Plexus Diagram: Restore native diagram** gives the block back to Roam's React Flow view. Content is not deleted.
+- Opening a board's block page (zoomed in) shows it full screen. **Plexus Diagram: Fullscreen this diagram** does the same from anywhere.
+- Going to a diagram always opens it full screen on its own block page, whatever Fullscreen on zoom says: from Trails, Show on board, a saved view chip, an image or PDF pin that points at a board, the Boards panel, a board card's Open own page, and **Plexus Diagram: New whiteboard here**. A board you read inline on a page, a daily note or in linked references stays inline, and so does the right sidebar.
 - A board opened from the map, the board finder, the board switcher, a crumb or a card's Open shows full screen over the page you are on, and Roam's route stays where it is. A board already inline on that page goes full screen where it is and goes back when you close it. Back and Forward move through these opens, and a Roam reload reopens the board.
 
 Boards enhanced with 0.6 upgrade to the 1.0 format once, the first time they are opened.
 
 ## All diagrams (the Atlas)
 
-**Plexus Diagrams** in Roam's left sidebar, under All Pages, opens a map of every diagram in the graph over the main area. A **Plexus Diagrams** button at the end of the left-hand group of Roam's top bar opens it too, and shows pressed while the map is open, so it is one click away with the left sidebar collapsed. Roam's top bar and both sidebars stay usable. Every board's toolbar has an **All diagrams** button right after Back; it opens the map where that board's tile is, with the tile focused. **Plexus: All diagrams** is in the command palette, so it can take a hotkey. The entry, the button and the command open the top level, **All diagrams**.
+**Plexus Diagrams** in Roam's left sidebar, under All Pages, opens a map of every diagram in the graph over the main area. A **Plexus Diagrams** button at the end of the left-hand group of Roam's top bar opens it too, and shows pressed while the map is open, so it is one click away with the left sidebar collapsed. Roam's top bar and both sidebars stay usable. Every board's toolbar has an **All diagrams** button right after Back; it opens the map where that board's tile is, with the tile focused. **Plexus Diagram: All diagrams** is in the command palette, so it can take a hotkey. The entry, the button and the command open the top level, **All diagrams**.
 
 - Each diagram is a tile with a small drawing of its cards, sections and arrows. Daily pages group by year and month, and boards inside a board sit inside its tile. **Recent** lists the boards you opened last.
 - **`+ N more`** on a board tile opens a list of every board inside it, in tree order. With more than 12 boards a filter field appears above the list. Arrow keys move, Enter opens the board, Esc closes the list. When the map is zoomed far out, a press where the chip would be opens the tile's own board.
@@ -71,61 +71,61 @@ Boards enhanced with 0.6 upgrade to the 1.0 format once, the first time they are
 - Resting the pointer on a tile or a finder row for a moment prepares that board: it reads the saved picture and the board's block. It writes nothing and starts no watch.
 - Opening the map, and moving between its pages, reads the graph and writes nothing; only New sub-page, New diagram, Create & open page, a rename and a move write. Arranging a page writes one extension setting, saved a moment after a burst of drops. The map's index is built in memory once per session, after the first board on the page has loaded; none of the index is stored on the device. Settings, **Plexus Diagrams in the left sidebar**, removes the entry, and **Plexus Diagrams button in the top bar** removes the button; either, both or neither can be on.
 
-**Plexus: Convert all Roam diagrams to Plexus boards** (Commands sheet) converts every diagram that is not a Plexus board yet. It first shows how many diagrams it found (with shapes, empty), how many writes it will make and how long that takes, and what it skips (diagrams you restored to Roam's view on purpose). It then converts one diagram at a time, about 600 writes a minute so Roam's sync keeps up, and **Stop** finishes the one in hand and leaves the rest. Roam's own diagram data is not touched: **Plexus: Restore native diagram** still works on each board.
+**Plexus Diagram: Convert all Roam diagrams to Plexus boards** (Commands sheet) converts every diagram that is not a Plexus board yet. It first shows how many diagrams it found (with shapes, empty), how many writes it will make and how long that takes, and what it skips (diagrams you restored to Roam's view on purpose). It then converts one diagram at a time, about 600 writes a minute so Roam's sync keeps up, and **Stop** finishes the one in hand and leaves the rest. Roam's own diagram data is not touched: **Plexus Diagram: Restore native diagram** still works on each board.
 
 ## Commands
 
-Every command starts with **Plexus:**, and most act on the board you are on, so open the board or focus a block on its page first.
+Every command starts with **Plexus Diagram:**, and most act on the board you are on, so open the board or focus a block on its page first.
 
 **Command palette** (Cmd+P or Ctrl+P) has three entries, so the palette stays short:
 
 | Command | What it does |
 |---|---|
-| Plexus: Commands… | Opens a sheet with every command below and keeps the block you had focused |
-| Plexus: New whiteboard here | Creates `{{[[diagram]]:Untitled board}}` under the focused block and opens it |
-| Plexus: All diagrams | Opens the map of every diagram at the top level, or closes it. See [All diagrams](#all-diagrams-the-atlas) |
+| Plexus Diagram: Commands… | Opens a sheet with every command below and keeps the block you had focused |
+| Plexus Diagram: New whiteboard here | Creates `{{[[diagram]]:Untitled board}}` under the focused block and opens it |
+| Plexus Diagram: All diagrams | Opens the map of every diagram at the top level, or closes it. See [All diagrams](#all-diagrams-the-atlas) |
 
-**Slash menu and the Commands sheet.** Type `/` in a block and then the name, or pick it in Plexus: Commands…:
+**Slash menu and the Commands sheet.** Type `/` in a block and then the name, or pick it in Plexus Diagram: Commands…:
 
 | Command | What it does |
 |---|---|
-| Plexus: Enhance this diagram | Turns a native diagram into a board. Its nodes become cards, groups become sections, and edges become connections |
-| Plexus: New whiteboard here | The same as the palette entry |
-| Plexus: Restore native diagram | Gives the block back to Roam's own diagram view. Nothing is deleted, and the choice sticks |
-| Plexus: Fullscreen this diagram | Opens the board full screen, or leaves full screen. Esc also leaves |
-| Plexus: Export board as SVG | Downloads the board as an SVG picture |
-| Plexus: Export board as JSON Canvas | Downloads the board as an Obsidian `.canvas` file |
-| Plexus: Refresh static picture | Writes a new static picture for a board that has Keep a static picture on |
-| Plexus: Copy board as text | Copies the board to the clipboard as a Markdown outline |
-| Plexus: Parse PDF | Parses the PDF in the block into headings, lists and tables you can insert. See [Parse a PDF](#parse-a-pdf) |
+| Plexus Diagram: Enhance this diagram | Turns a native diagram into a board. Its nodes become cards, groups become sections, and edges become connections |
+| Plexus Diagram: New whiteboard here | The same as the palette entry |
+| Plexus Diagram: Restore native diagram | Gives the block back to Roam's own diagram view. Nothing is deleted, and the choice sticks |
+| Plexus Diagram: Fullscreen this diagram | Opens the board full screen, or leaves full screen. Esc also leaves |
+| Plexus Diagram: Export board as SVG | Downloads the board as an SVG picture |
+| Plexus Diagram: Export board as JSON Canvas | Downloads the board as an Obsidian `.canvas` file |
+| Plexus Diagram: Refresh static picture | Writes a new static picture for a board that has Keep a static picture on |
+| Plexus Diagram: Copy board as text | Copies the board to the clipboard as a Markdown outline |
+| Plexus Diagram: Parse PDF | Parses the PDF in the block into headings, lists and tables you can insert. See [Parse a PDF](#parse-a-pdf) |
 
 **Commands sheet only:**
 
 | Command | What it does |
 |---|---|
-| Plexus: Add page… | Searches for a page and adds it to the board as a page card |
-| Plexus: New drawing here | Creates a Roam drawing and a card on the board that refers to it |
-| Plexus: Resurface here | Inserts the resurface button, `{{[[plexus-resurface]]}}`, under the focused block. On a daily page it lists cards from earlier days. Needs Settings, Resurface |
-| Plexus: Move PDFs to their own pages | Moves each PDF card's block to a page of its own and leaves a link to that page on the board. It shows what it will move first, works on this board only, and is one undo step |
-| Plexus: Fold tables under captions | Puts each table card under a folded caption block |
-| Plexus: Fold queries on this page | Puts each `{{query}}` on the board's page under a folded caption block. Queries inside diagrams are left alone |
-| Plexus: Fold sections in the outline | Folds the section blocks in Roam's outline, so it does not list every card. It shows a count first, works on this board only, and is one undo step |
-| Plexus: Unfold sections | Opens those section blocks again |
-| Plexus: Find related to the selected card | Runs Roam's search on the selected card's text and shows the results in the Add panel |
-| Plexus: Toggle ref arrows | Shows or hides the faint arrows that references between cards draw |
-| Plexus: Copy speed report | Copies a short text list of the slow moments Plexus has seen in this tab (200 ms or more), with what caused each. See [Remembering](#remembering) |
-| Plexus: All diagrams | The same as the palette entry |
-| Plexus: Convert all Roam diagrams to Plexus boards | Converts every diagram that is not a Plexus board yet, one at a time, after showing the counts. Stop leaves the rest as they were |
+| Plexus Diagram: Add page… | Searches for a page and adds it to the board as a page card |
+| Plexus Diagram: New drawing here | Creates a Roam drawing and a card on the board that refers to it |
+| Plexus Diagram: Resurface here | Inserts the resurface button, `{{[[plexus-resurface]]}}`, under the focused block. On a daily page it lists cards from earlier days. Needs Settings, Resurface |
+| Plexus Diagram: Move PDFs to their own pages | Moves each PDF card's block to a page of its own and leaves a link to that page on the board. It shows what it will move first, works on this board only, and is one undo step |
+| Plexus Diagram: Fold tables under captions | Puts each table card under a folded caption block |
+| Plexus Diagram: Fold queries on this page | Puts each `{{query}}` on the board's page under a folded caption block. Queries inside diagrams are left alone |
+| Plexus Diagram: Fold sections in the outline | Folds the section blocks in Roam's outline, so it does not list every card. It shows a count first, works on this board only, and is one undo step |
+| Plexus Diagram: Unfold sections | Opens those section blocks again |
+| Plexus Diagram: Find related to the selected card | Runs Roam's search on the selected card's text and shows the results in the Add panel |
+| Plexus Diagram: Toggle ref arrows | Shows or hides the faint arrows that references between cards draw |
+| Plexus Diagram: Copy speed report | Copies a short text list of the slow moments Plexus has seen in this tab (200 ms or more), with what caused each. See [Remembering](#remembering) |
+| Plexus Diagram: All diagrams | The same as the palette entry |
+| Plexus Diagram: Convert all Roam diagrams to Plexus boards | Converts every diagram that is not a Plexus board yet, one at a time, after showing the counts. Stop leaves the rest as they were |
 
 **Block menu.** Right-click a block's bullet. Each row shows only on the blocks it fits:
 
 | Command | What it does |
 |---|---|
-| Plexus: Enhance | On a diagram block, the same as Enhance this diagram |
-| Show on board | On a block that is a card on a board, opens that board with the card selected |
-| Add to board… | Adds the block to a board you pick, as a `((ref))` card |
-| Plexus: Parse PDF | On a block with a PDF, the same as the slash command |
-| Plexus: Mark image region | On an image block, marks a region of the picture that a card or an arrow can point to. See [Regions and views](#regions-and-views) |
+| Plexus Diagram: Enhance | On a diagram block, the same as Enhance this diagram |
+| Plexus Diagram: Show on board | On a block that is a card on a board, opens that board with the card selected |
+| Plexus Diagram: Add to board… | Adds the block to a board you pick, as a `((ref))` card |
+| Plexus Diagram: Parse PDF | On a block with a PDF, the same as the slash command |
+| Plexus Diagram: Mark image region | On an image block, marks a region of the picture that a card or an arrow can point to. See [Regions and views](#regions-and-views) |
 
 ## Surfaces
 
@@ -272,7 +272,7 @@ Mark a region on the picture, or from the block menu. Plexus copies a block ref.
 | Do | How |
 |---|---|
 | Mark region | On an image card, Mark region, then drag a rectangle on the picture. Confirm stores the region under the image and copies a block ref. The first undo removes the region. The next undo removes the empty container |
-| Mark image region | On an image block, right-click the bullet, then Extensions, then Plexus: Mark image region. Drag a rectangle and Confirm. The region is stored under the image and a block ref is copied. Escape writes nothing. The same region shows as a crop, at most 160px tall, in the outline, a block ref, an embed, the sidebar, and linked references. The crop has a 1px border and no shadow |
+| Mark image region | On an image block, right-click the bullet, then Extensions, then Plexus Diagram: Mark image region. Drag a rectangle and Confirm. The region is stored under the image and a block ref is copied. Escape writes nothing. The same region shows as a crop, at most 160px tall, in the outline, a block ref, an embed, the sidebar, and linked references. The crop has a 1px border and no shadow |
 | Open a region | Hover a crop for a larger preview. Click opens the image on its board, zoomed to the region, or scrolls the outline image into view and pulses the region. Shift-click opens the board in the sidebar |
 | Open a view | An inline view is a small map. Hover enlarges it. Click opens the board at that view and pulses the highlighted cards. Shift-click opens the board in the sidebar. The click does not write |
 
@@ -297,7 +297,7 @@ Parse turns a PDF into text, headings, lists, tables and figures you can insert 
 
 ### Parse a PDF on any block
 
-Right-click a block that holds a PDF and pick Plexus: Parse PDF, or type /Plexus: Parse PDF in the block. The block can hold a `{{[[pdf]]: …}}` PDF, a PDF upload, or a plain link to a `.pdf` file. Choose the whole PDF or a page range, and tick Also bring in highlights if the PDF has any in Roam. Plexus reads the PDF with the built-in parser and writes the result as child blocks under a "Parsed PDF · pages …" block. Nothing is written until you click Parse. Run it again and the new parse replaces the old one, including any edits you made under it. The toast after a parse has an Undo button that removes what that run wrote. A scanned page needs OCR from the Plexus helper, in the Roam Depot build too. Without the helper, scanned pages stay as placeholders and the toast says so.
+Right-click a block that holds a PDF and pick Plexus Diagram: Parse PDF, or type /Plexus Diagram: Parse PDF in the block. The block can hold a `{{[[pdf]]: …}}` PDF, a PDF upload, or a plain link to a `.pdf` file. Choose the whole PDF or a page range, and tick Also bring in highlights if the PDF has any in Roam. Plexus reads the PDF with the built-in parser and writes the result as child blocks under a "Parsed PDF · pages …" block. Nothing is written until you click Parse. Run it again and the new parse replaces the old one, including any edits you made under it. The toast after a parse has an Undo button that removes what that run wrote. A scanned page needs OCR from the Plexus helper, in the Roam Depot build too. Without the helper, scanned pages stay as placeholders and the toast says so.
 
 ### Set up PDF reading
 
@@ -430,7 +430,7 @@ Lenses, trails, landmarks, the timeline, and resurface. Strength, Dust, the time
 | Card context | Hover the info button to see when a card was made, the board, and cards from the same day. A block on a board shows a chip per board. Hover for a map. Click to open the card. These do not write |
 | Open board | The board you have open from the map, the finder, the switcher or a crumb is remembered so a Roam reload reopens it. It is kept in this tab's session storage (`plexus-diagram:surface`) and in this browser's local storage (`plexus-diagram:surface:<graph>`), as the trail of board ids, the page it sits on and a time. The local copy is used only when the tab has none and the page is the same. Both are cleared when you close the board. Nothing is written to the graph |
 | Hand arrangement | Where you put tiles in a page of the map. It is one extension setting, `atlas-arranged`, a JSON value keyed by graph and then by page, with each tile's place. It is not a block in your graph. Without extension settings it falls back to this browser's local storage. The setting is written once, a moment after a burst of drops, and never when a page opens |
-| Slow moments | Plexus keeps the last 100 moments of 200 ms or more in memory, with the scripts that ran longest (Roam, Plexus or another extension, with a short file and function name) and which Plexus job was running. It holds no page titles, block text or graph name. It is gone when you reload. Plexus: Copy speed report copies it as text; nothing is sent |
+| Slow moments | Plexus keeps the last 100 moments of 200 ms or more in memory, with the scripts that ran longest (Roam, Plexus or another extension, with a short file and function name) and which Plexus job was running. It holds no page titles, block text or graph name. It is gone when you reload. Plexus Diagram: Copy speed report copies it as text; nothing is sent |
 | Source chip | A block dragged from an `Articles/` or `Media Captures/` page shows the page title and its `Author::`. Click to open the page in the sidebar |
 
 ## Works with
@@ -589,9 +589,9 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Connections | Attribute styles | One JSON object. Each attribute name gets a palette color and a line: solid, dashed, or dotted. |
 | Connections | Ask why on a new connection | After you draw a connection, open the why field. |
 | Board | Enabled | Turn the diagram overlay on or off. |
-| Board | Every diagram is a Plexus board | On by default. On: every `{{[[diagram]]}}` opens as a Plexus board, and a diagram with native shapes gets an Open as Plexus board button. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus: Enhance) or create with New whiteboard open in Plexus. |
+| Board | Every diagram is a Plexus board | On by default. On: every `{{[[diagram]]}}` opens as a Plexus board, and a diagram with native shapes gets an Open as Plexus board button. Nothing is saved until you change the board. Off: only diagrams you enhance (Plexus Diagram: Enhance) or create with New whiteboard open in Plexus. |
 | Board | Fullscreen on zoom | Open a diagram full screen when you zoom into its block with Roam's own bullet zoom. Going to a diagram from the map, Trails, the Boards panel and the other Plexus paths always opens it full screen. Esc leaves it. |
-| Board | Plexus Diagrams in the left sidebar | On by default. Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; Plexus: All diagrams does too. |
+| Board | Plexus Diagrams in the left sidebar | On by default. Show the Plexus Diagrams entry under All Pages. It opens the map of every diagram; Plexus Diagram: All diagrams does too. |
 | Board | Plexus Diagrams button in the top bar | On by default. Show a Plexus Diagrams button at the end of the left-hand group of Roam's top bar. It opens the map of every diagram, like the left sidebar entry; either, both or neither can be on. |
 | Board | Mouse wheel | Pan or zoom. Pinch still zooms. |
 | Board | Drag on empty canvas | Pan moves the board when you drag empty space. Shift-drag draws a selection box. Select draws the box on every empty drag. |
@@ -676,12 +676,12 @@ Ask AI questions, and Chat, go through the Live AI Assistant extension, not thro
 ## Turn it off or remove it
 
 - **Pause it.** Turn off Plexus Diagram's switch in the Roam Depot tab, or turn off Settings, **Enabled**. Boards show as Roam diagrams until you turn it back on.
-- **One board.** **Plexus: Restore native diagram** hands that block back to Roam's own diagram view for good, with nothing deleted. Enhance it again to bring the board back.
+- **One board.** **Plexus Diagram: Restore native diagram** hands that block back to Roam's own diagram view for good, with nothing deleted. Enhance it again to bring the board back.
 - **Remove it.** Uninstall it in the Roam Depot tab. Nothing in your graph is deleted. Each board stays a `{{[[diagram]]}}` block, and its cards, sections and connections stay child blocks with their links and backlinks. Roam shows its own empty diagram for the board block, and a board's static picture, if you kept one, stays as its first child. The layout stays in the blocks' hidden properties, so reinstalling brings each board back as it was.
 
 ## Troubleshooting
 
-- **A `{{[[diagram]]}}` block shows Roam's diagram, not a board.** It has Roam shapes (click **Open as Plexus board**), you restored it, or Settings, **Every diagram is a Plexus board** is off. Run **Plexus: Enhance this diagram** on it. A board you restored stays Roam's own until you enhance it again.
+- **A `{{[[diagram]]}}` block shows Roam's diagram, not a board.** It has Roam shapes (click **Open as Plexus board**), you restored it, or Settings, **Every diagram is a Plexus board** is off. Run **Plexus Diagram: Enhance this diagram** on it. A board you restored stays Roam's own until you enhance it again.
 - **A command does nothing.** Most commands act on the open board or the focused block. Open the board, or click into a block on its page, and run it again. Check that the extension is on, both the switch in the Roam Depot tab and Settings, **Enabled**.
 - **A block menu row is missing.** Each row shows only on blocks it fits: Enhance on diagram blocks, Show on board on blocks that are cards, Parse PDF on blocks with a PDF, and Mark image region on image blocks.
 - **Nothing opens on a phone.** Settings, **Disable on mobile** is on.
@@ -690,7 +690,7 @@ Ask AI questions, and Chat, go through the Live AI Assistant extension, not thro
 - **A scanned PDF reads no text.** The Roam Depot build reads scans with the local parse helper. See [Set up PDF reading](#set-up-pdf-reading).
 - **Undo did not reach a big change.** Roam's undo holds 50 changes. See [Limits](#limits).
 - **Something looks wrong after an update.** Reload the graph. To see whether another extension or custom CSS is the cause, use Roam's **Temporarily disable all extensions and css** button, then turn Plexus back on by itself.
-- **A board is slow.** In your report, say about how many cards the board has and what you were doing. Settings, **Speed log** records timings in this tab, and sends nothing. Run **Plexus: Commands…**, **Plexus: Copy speed report**, and paste the text into your issue. It lists the slow moments and what caused them, with no titles or block text.
+- **A board is slow.** In your report, say about how many cards the board has and what you were doing. Settings, **Speed log** records timings in this tab, and sends nothing. Run **Plexus Diagram: Commands…**, **Plexus Diagram: Copy speed report**, and paste the text into your issue. It lists the slow moments and what caused them, with no titles or block text.
 
 ## Feedback and issues
 

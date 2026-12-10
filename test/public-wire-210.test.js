@@ -95,8 +95,8 @@ test("buildBoard keeps a block card whose target is a Roam Plexus region", () =>
 
 test("feature.js keeps exactly three commandPalette labels", () => {
   const src = readFileSync(new URL("../src/feature.js", import.meta.url), "utf8");
-  const labels = [...src.matchAll(/commandPalette,\s*\{[\s\S]*?label:\s*"([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(labels, ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
+  const labels = [...src.matchAll(/commandPalette,\s*\{[\s\S]*?label:\s*commandLabel\("([^"]+)"\)/g)].map((match) => `Plexus Diagram: ${match[1]}`);
+  assert.deepEqual(labels, ["Plexus Diagram: Commands…", "Plexus Diagram: New whiteboard here", "Plexus Diagram: All diagrams"]);
   assert.equal((src.match(/commandPalette/g) || []).length, 3);
   assert.equal(src.includes("rasterizeSvg"), false);
   assert.equal(src.includes("setPointerCapture"), false);

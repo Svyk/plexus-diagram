@@ -34,7 +34,7 @@ const SURFACES = {
   "view/region-outline.js": "float",
   // Fix R4: body-mounted menus and popovers.
   "view/page-chips.js": "modal",
-  "feature.js": "modal",
+  "view/command-sheet.js": "modal",
   "cardchips.js": "float",
 };
 // Dialog roles that are not floating surfaces, and why.
@@ -66,6 +66,7 @@ const NOT_FLOATING = {
   "view/clipboard-io.js": "a hidden textarea for one copy, removed at once",
   "view/region-open.js": "a hover popover of a region link with no focusable content",
   "view/press-grow.js": "R6 F1b S1: the open's grow panel on the body: pointer-events none, no focus, no keys, gone in a moment",
+  "feature.js": "R7 C1: the image pulse, a pointer-events none box that takes no focus and no keys (the command sheet moved to view/command-sheet.js)",
   "host/roam.js": "Fix F-L3-1: a hidden off-screen block mount, unmounted and removed in the same call (resyncStaleFocus)",
 };
 // Fix R4: menus taken from the body by a board (the links menus) are marked where they are made.

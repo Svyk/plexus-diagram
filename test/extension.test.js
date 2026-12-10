@@ -237,8 +237,8 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
   await extension.onunload();
   await extension.onunload();
 
-  const slashLabels = ["Plexus: Enhance this diagram", "Plexus: New whiteboard here", "Plexus: Restore native diagram", "Plexus: Fullscreen this diagram", "Plexus: Export board as SVG", "Plexus: Export board as JSON Canvas", "Plexus: Refresh static picture", "Plexus: Copy board as text", "Plexus: Parse PDF"];
-  const paletteLabels = ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"];
+  const slashLabels = ["Plexus Diagram: Enhance this diagram", "Plexus Diagram: New whiteboard here", "Plexus Diagram: Restore native diagram", "Plexus Diagram: Fullscreen this diagram", "Plexus Diagram: Export board as SVG", "Plexus Diagram: Export board as JSON Canvas", "Plexus Diagram: Refresh static picture", "Plexus Diagram: Copy board as text", "Plexus Diagram: Parse PDF"];
+  const paletteLabels = ["Plexus Diagram: Commands…", "Plexus Diagram: New whiteboard here", "Plexus Diagram: All diagrams"];
   for (const label of paletteLabels) {
     assert.ok(api.calls.some(([name, l]) => name === "command:add" && l === label), `command:add ${label}`);
     assert.ok(api.calls.some(([name, l]) => name === "command:remove" && l === label), `command:remove ${label}`);
@@ -246,12 +246,12 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
   for (const label of slashLabels) {
     assert.ok(api.calls.some(([name, l]) => name === "slash:add" && l === label), `slash:add ${label}`);
     assert.ok(api.calls.some(([name, l]) => name === "slash:remove" && l === label), `slash:remove ${label}`);
-    if (label !== "Plexus: New whiteboard here") {
+    if (label !== "Plexus Diagram: New whiteboard here") {
       assert.equal(api.calls.some(([name, l]) => name === "command:add" && l === label), false, `palette keeps ${label} off`);
     }
   }
-  assert.ok(api.calls.some(([name, label]) => name === "context:add" && label === "Plexus: Enhance"));
-  assert.ok(api.calls.some(([name, label]) => name === "context:remove" && label === "Plexus: Enhance"));
+  assert.ok(api.calls.some(([name, label]) => name === "context:add" && label === "Plexus Diagram: Enhance"));
+  assert.ok(api.calls.some(([name, label]) => name === "context:remove" && label === "Plexus Diagram: Enhance"));
   assert.deepEqual(api.calls.filter(([name]) => name === "command:add").map(([, label]) => label), paletteLabels);
   assert.deepEqual(api.calls.filter(([name]) => name === "slash:add").map(([, label]) => label), slashLabels);
   assert.ok(api.calls.some(([name, title]) => name === "panel:create" && title === "Plexus Diagram"));

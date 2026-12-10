@@ -210,7 +210,7 @@ Tools: Select (V), Hand (H), Card (N), Text (T), Section (G), Connect (C). Tools
 `enabled`, `fullscreen-on-zoom` (default on), `graph-links` (`off|attributes|all`, default all), `wheel` (`pan|zoom`, default pan), `show-minimap` (default on), `snap-guides` (default on), `grid` (`dots|lines|plain`, default dots), `default-card-width` (280), `default-card-height` (160), `enable-shortcuts` (on), `show-version-badge` (on), `disable-on-mobile` (on), `collapse-outline` (on).
 
 ## 7. Commands
-Palette + slash, prefixed `Plexus:` — **Enhance this diagram**, **New whiteboard here** (creates `{{[[diagram]]:Untitled board}}` under the focused block, enhances, opens it zoomed), **Restore native diagram**, **Fullscreen this diagram**. Block context menu: **Plexus: Enhance**.
+Palette + slash, prefixed `Plexus Diagram:` — **Enhance this diagram**, **New whiteboard here** (creates `{{[[diagram]]:Untitled board}}` under the focused block, enhances, opens it zoomed), **Restore native diagram**, **Fullscreen this diagram**. Block context menu: **Plexus: Enhance**.
 
 ## 8. Non-goals for 1.0
 Mind maps, presentation mode, freehand drawing, shapes, PDF/highlight cards, AI. Card appears-on-N-boards badge (1.1).

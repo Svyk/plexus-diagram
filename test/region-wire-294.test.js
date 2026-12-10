@@ -113,8 +113,8 @@ test("REG-3: Mark image region confirms on the image block and keeps two palette
     });
     lifecycle = installed.lifecycle;
     const { commands } = installed;
-    assert.deepEqual([...commands.palette.keys()], ["Plexus: Commands…", "Plexus: New whiteboard here", "Plexus: All diagrams"]);
-    const mark = commands.context.get("Plexus: Mark image region");
+    assert.deepEqual([...commands.palette.keys()], ["Plexus Diagram: Commands…", "Plexus Diagram: New whiteboard here", "Plexus Diagram: All diagrams"]);
+    const mark = commands.context.get("Plexus Diagram: Mark image region");
     assert.equal(mark["display-conditional"]({ "block-string": IMAGE }), true);
     assert.equal(mark["display-conditional"]({ "block-string": "a note" }), false);
     mark.callback({ "block-uid": "imgBlock1", "block-string": "a note" });

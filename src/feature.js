@@ -33,6 +33,8 @@ import { hashFromUrl, pageUidFromHash, pxdTarget } from "./model/deeplink.js";
 import { openAddToBoard } from "./view/board-picker.js";
 import { openBlockParse, closeBlockParse } from "./view/block-parse.js";
 import { BLOCK_PARSE_LABEL, pdfSourceOf } from "./model/block-parse.js";
+import { commandLabel } from "./model/command-names.js";
+import { createCommandSheet } from "./view/command-sheet.js";
 import { createRelChips } from "./relchips.js";
 import { createBoardChips } from "./boardchips.js";
 import { createCardChips } from "./cardchips.js";
@@ -123,7 +125,6 @@ import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
 import { createSlowLog } from "./slow-log.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
-import { markFloat } from "./view/float-surface.js";
 
 // Roam reports `extension.version` as "DEV" for URL / local developer installs,
 // so the toolbar badge is stamped from package.json first.
@@ -148,7 +149,7 @@ const TITLE_PANEL_CLASS = "rm-diagram-title-panel";
 const NEW_BOARD_STRING = "{{[[diagram]]:Untitled board}}";
 const AUTO_PATTERN = "[:block/props {(limit :block/children nil) [:block/props]}]";
 const CONVERT_LABEL = "Open as Plexus board";
-const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus: Restore native diagram gives it back.";
+const CONVERT_TITLE = "Imports this diagram's shapes and arrows into a Plexus board. Plexus Diagram: Restore native diagram gives it back.";
 const ANCESTORS_PATTERN = "[:block/uid :block/string :block/props {:block/page [:block/uid :node/title :log/id]} {:block/parents [:block/uid :block/string :block/props :node/title :log/id {:block/parents [:db/id]} {(limit :block/children 20) [:block/uid :block/string :block/order :block/props]}]}]";
 const boardTitle = (s, resolve) => boardLabel(s, resolve);
 const currentUid = (rec) => rec.crumbs[rec.crumbs.length - 1].uid;
@@ -451,7 +452,7 @@ export async function installPlexusDiagram({
   bindBgBudgetFlag(() => speedFlags().bgBudget !== false);
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
-  // R6 D6.2: the slow-moment log (memory only; "Plexus: Copy speed report" in the commands sheet).
+  // R6 D6.2: the slow-moment log (memory only; "Plexus Diagram: Copy speed report" in the commands sheet).
   const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
   // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
   const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
@@ -2374,6 +2375,7 @@ export async function installPlexusDiagram({
       onHistoryBack: () => goBack(owner.rec),
       onHistoryForward: () => historyMove(owner.rec, "forward"),
       onSetDefaults: (patch) => setDefaults(patch),
+      onOpenCommands: () => { if (active()) openCommandSheet(null); },
       perfLog,
       lifecycle,
     });
@@ -4891,30 +4893,30 @@ export async function installPlexusDiagram({
   }
 
   const sheetActions = [
-    ["Plexus: Enhance this diagram", enhanceCommand],
-    ["Plexus: New whiteboard here", newWhiteboardCommand],
-    ["Plexus: Restore native diagram", restoreCommand],
-    ["Plexus: Fullscreen this diagram", fullscreenCommand],
-    ["Plexus: Export board as SVG", exportSvgCommand],
-    ["Plexus: Export board as JSON Canvas", exportCanvasCommand],
-    ["Plexus: Refresh static picture", refreshPictureCommand],
-    ["Plexus: Copy board as text", copyOutlineCommand],
+    [commandLabel("Enhance this diagram"), enhanceCommand],
+    [commandLabel("New whiteboard here"), newWhiteboardCommand],
+    [commandLabel("Restore native diagram"), restoreCommand],
+    [commandLabel("Fullscreen this diagram"), fullscreenCommand],
+    [commandLabel("Export board as SVG"), exportSvgCommand],
+    [commandLabel("Export board as JSON Canvas"), exportCanvasCommand],
+    [commandLabel("Refresh static picture"), refreshPictureCommand],
+    [commandLabel("Copy board as text"), copyOutlineCommand],
   ];
   // Sheet only: no slash command and no palette entry (PF-1).
   const sheetOnlyActions = [
-    ["Plexus: All diagrams", allDiagramsCommand],
-    ["Plexus: Add page…", addPageCommand],
-    ["Plexus: New drawing here", newDrawingCommand],
-    ["Plexus: Resurface here", resurfaceCommand],
-    ["Plexus: Move PDFs to their own pages", movePdfPagesCommand],
-    ["Plexus: Fold tables under captions", foldTablesCommand],
-    ["Plexus: Fold queries on this page", foldQueriesCommand],
-    ["Plexus: Fold sections in the outline", foldSectionsCommand],
-    ["Plexus: Unfold sections", unfoldSectionsCommand],
-    ["Plexus: Find related to the selected card", findRelatedCommand],
-    ["Plexus: Toggle ref arrows", toggleRefArrowsCommand],
-    ["Plexus: Convert all Roam diagrams to Plexus boards", convertAllCommand],
-    ["Plexus: Copy speed report", copySpeedReportCommand],
+    [commandLabel("All diagrams"), allDiagramsCommand],
+    [commandLabel("Add page…"), addPageCommand],
+    [commandLabel("New drawing here"), newDrawingCommand],
+    [commandLabel("Resurface here"), resurfaceCommand],
+    [commandLabel("Move PDFs to their own pages"), movePdfPagesCommand],
+    [commandLabel("Fold tables under captions"), foldTablesCommand],
+    [commandLabel("Fold queries on this page"), foldQueriesCommand],
+    [commandLabel("Fold sections in the outline"), foldSectionsCommand],
+    [commandLabel("Unfold sections"), unfoldSectionsCommand],
+    [commandLabel("Find related to the selected card"), findRelatedCommand],
+    [commandLabel("Toggle ref arrows"), toggleRefArrowsCommand],
+    [commandLabel("Convert all Roam diagrams to Plexus boards"), convertAllCommand],
+    [commandLabel("Copy speed report"), copySpeedReportCommand],
   ];
 
   function changedSpeedFlags() {
@@ -4947,59 +4949,20 @@ export async function installPlexusDiagram({
   // Roam's palette blurs the block as soon as a command runs, so the uid is captured first.
   function openCommandSheet(capturedUid) {
     closeCommandSheet();
-    const sheet = doc.createElement("div");
-    sheet.className = "pxd-commands";
+    const storage = (() => { try { return win?.localStorage ?? null; } catch { return null; } })();
     // Fix R4: modal (its backdrop covers the page): a board or the Atlas behind it leaves every key alone.
-    markFloat(sheet, { modal: true });
-    const back = doc.createElement("button");
-    back.type = "button";
-    back.className = "pxd-commands-back";
-    back.setAttribute("aria-label", "Close commands");
-    const box = doc.createElement("div");
-    box.className = "pxd-commands__box";
-    box.setAttribute("role", "menu");
-    const title = doc.createElement("div");
-    title.className = "pxd-commands__title";
-    title.textContent = "Plexus";
-    box.append(title);
-    for (const [label, fn] of [...sheetActions, ...sheetOnlyActions]) {
-      const row = doc.createElement("button");
-      row.type = "button";
-      row.className = "pxd-commands__row";
-      row.textContent = label.replace(/^Plexus: /, "");
-      row.setAttribute("aria-label", row.textContent);
-      row.onclick = () => {
-        closeCommandSheet();
+    const sheet = createCommandSheet({
+      doc,
+      entries: [...sheetActions, ...sheetOnlyActions],
+      storage,
+      onRun: (label, fn) => {
         if (!active()) return;
         const context = capturedUid ? { "block-uid": capturedUid } : {};
         Promise.resolve(fn(context)).catch((error) => console.warn(`[plexus-diagram] ${label} failed`, error));
-      };
-      box.append(row);
-    }
-    sheet.append(back);
-    sheet.append(box);
-    lifecycle.node(sheet, doc.body);
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      closeCommandSheet();
-    };
-    const keyTarget = doc.defaultView || doc;
-    if (typeof keyTarget.addEventListener === "function") keyTarget.addEventListener("keydown", onKey, true);
-    back.onclick = (event) => {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      closeCommandSheet();
-    };
-    let closed = false;
-    closeCommandSheet = () => {
-      if (closed) return;
-      closed = true;
-      if (typeof keyTarget.removeEventListener === "function") keyTarget.removeEventListener("keydown", onKey, true);
-      sheet.remove();
-      closeCommandSheet = () => {};
-    };
+      },
+      onClose: () => { closeCommandSheet = () => {}; },
+    });
+    closeCommandSheet = () => sheet.close();
   }
 
   function startBlockParse(blockUid, string) {
@@ -5027,7 +4990,7 @@ export async function installPlexusDiagram({
 
   async function registerCommands() {
     await lifecycle.command(extensionAPI.ui.commandPalette, {
-      label: "Plexus: Commands…",
+      label: commandLabel("Commands…"),
       callback: (context) => {
         if (!active()) {
           console.info("[plexus-diagram] Command skipped: extension disabled");
@@ -5037,12 +5000,12 @@ export async function installPlexusDiagram({
       },
     });
     await lifecycle.command(extensionAPI.ui.commandPalette, {
-      label: "Plexus: New whiteboard here",
-      callback: runCommand("Plexus: New whiteboard here", newWhiteboardCommand),
+      label: commandLabel("New whiteboard here"),
+      callback: runCommand(commandLabel("New whiteboard here"), newWhiteboardCommand),
     });
     await lifecycle.command(extensionAPI.ui.commandPalette, {
-      label: "Plexus: All diagrams",
-      callback: runCommand("Plexus: All diagrams", allDiagramsCommand),
+      label: commandLabel("All diagrams"),
+      callback: runCommand(commandLabel("All diagrams"), allDiagramsCommand),
     });
     if (extensionAPI.ui?.slashCommand?.addCommand) {
       for (const [label, fn] of sheetActions) {
@@ -5053,7 +5016,7 @@ export async function installPlexusDiagram({
     const blockMenu = extensionAPI.ui?.blockContextMenu?.addCommand ? extensionAPI.ui.blockContextMenu : win?.roamAlphaAPI?.ui?.blockContextMenu;
     if (blockMenu?.addCommand) {
       await lifecycle.command(blockMenu, {
-        label: "Plexus: Enhance",
+        label: commandLabel("Enhance"),
         "display-conditional": (event) => isDiagramString(event?.["block-string"]),
         callback: (event) => {
           if (!active()) return;
@@ -5061,7 +5024,7 @@ export async function installPlexusDiagram({
         },
       });
       await lifecycle.command(blockMenu, {
-        label: "Show on board",
+        label: commandLabel("Show on board"),
         "display-conditional": (event) => {
           if (!active()) return false;
           const uid = event?.["block-uid"];
@@ -5098,7 +5061,7 @@ export async function installPlexusDiagram({
         },
       });
       await lifecycle.command(blockMenu, {
-        label: "Add to board…",
+        label: commandLabel("Add to board…"),
         "display-conditional": (event) => active() && Boolean(event?.["block-uid"]),
         callback: (event) => {
           if (!active()) return;
@@ -5128,7 +5091,7 @@ export async function installPlexusDiagram({
         },
       });
       await lifecycle.command(blockMenu, {
-        label: "Plexus: Mark image region",
+        label: commandLabel("Mark image region"),
         "display-conditional": (event) => active() && classifyString(event?.["block-string"]).kind === "image",
         callback: (event) => {
           if (!active()) return;
@@ -5193,7 +5156,7 @@ export async function installPlexusDiagram({
         callback: (context) => {
           if (!active()) return undefined;
           const uid = focusedUid(context);
-          // Roam keeps the typed "/Plexus: Parse" unless the callback returns a string. The block is read
+          // Roam keeps the typed "/Plexus Diagram: Parse" unless the callback returns a string. The block is read
           // now (Roam rewrites it right after) and the dialog opens a tick later, once Roam has done that.
           const string = uid ? host.blockString?.(uid) : "";
           setTimeout(() => {

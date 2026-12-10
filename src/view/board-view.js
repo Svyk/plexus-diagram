@@ -15169,7 +15169,8 @@ function buildBoardView(onFail, {
         markLinkedRows(b, new Map());
       }
     }
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching")) panel.refreshMarks();
+    // R7 L2-f: a card added or removed also re-marks an open panel (the calendar's ring, the cells' On board).
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural) && panel.isOpen?.() === true)) panel.refreshMarks();
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {

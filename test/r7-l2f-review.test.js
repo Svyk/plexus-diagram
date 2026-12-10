@@ -354,3 +354,48 @@ test("L2-f 8: a day on the board keeps its ring inside a run's middle", () => {
   assert.equal(i > css.indexOf(".pxd-root .pxd-lcal__day.pxd-lcal__day--band-mid {"), true, "after the run's middle");
   assert.equal(/var\(--pxd-muted\)/.test(css.slice(i, css.indexOf("}", i))), true);
 });
+
+test("L2-f 8: a card landing on the board rings its day in the open calendar, with no search running", async () => {
+  const { buildBoard, worldRects } = await import("../src/model/board.js");
+  const { mountBoardView } = await import("../src/view/board-view.js");
+  const stub = createDomStub();
+  const restore = stub.install();
+  const pull = (children) => ({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Days}}", ":block/props": { ":plexus": { ":v": 2 } }, ":block/children": children });
+  const handlers = new Map();
+  const session = {
+    uid: "board0001",
+    board: buildBoard(pull([])),
+    links: [],
+    coveredEdges: new Set(),
+    on(name, fn) { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name).add(fn); return () => handlers.get(name).delete(fn); },
+    emit(name, payload) { for (const fn of [...(handlers.get(name) || [])]) fn(payload); },
+    release() {},
+  };
+  session.rects = worldRects(session.board);
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({
+    host: { graph: "Svy", renderString(el, string) { el.textContent = string; }, renderBlock() {}, unmount() {} },
+    session,
+    mountEl,
+    settings: { get: () => undefined },
+  });
+  try {
+    stub.flushFrames();
+    view.root.querySelector(".pxd-toolbar__add").click();
+    stub.flushFrames();
+    view.root.querySelector(".pxd-panel [data-seg=journal]").click();
+    stub.flushFrames();
+    const today = new Date();
+    const key = dayKey(today);
+    const cell = () => view.root.querySelectorAll(".pxd-lcal__day").find((c) => c.dataset.key === key);
+    assert.equal(Boolean(cell()), true, "the calendar shows today");
+    assert.equal(cell().classList.contains("pxd-lcal__day--on"), false);
+    const card = { ":block/uid": "cardDAY01", ":block/string": `[[${dailyPageTitle(today)}]]`, ":block/order": 0, ":block/props": { ":plexus": { ":x": 0, ":y": 0, ":w": 200, ":h": 100 } }, ":block/children": [] };
+    session.board = buildBoard(pull([card]));
+    session.rects = worldRects(session.board);
+    session.emit("change", { structural: true });
+    for (let i = 0; i < 4; i += 1) stub.flushFrames();
+    assert.equal(cell().classList.contains("pxd-lcal__day--on"), true, "the day is ringed");
+  } finally { view.dispose(); restore(); }
+});

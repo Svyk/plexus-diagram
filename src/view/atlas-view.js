@@ -181,6 +181,9 @@ export function createAtlasView({
   const root = el("div", "pxd-atlas pxd-tokens");
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", "Plexus Diagrams");
+  // R7 A2: the map can hold the keyboard (programmatic focus only, not in the tab order); the canvas is aria-hidden and
+  // the tile's ring shows where the focus is, so the root has no outline of its own.
+  root.setAttribute("tabindex", "-1");
   root.style.display = "none";
   const bar = el("div", "pxd-atlas__bar", root);
   // The title at the root; the breadcrumb `All diagrams › Projects › Alpha` in a level (section 5).
@@ -1300,7 +1303,7 @@ export function createAtlasView({
         if (ok && !destroyed) { layoutGen += 1; invalidate(); }
       }).catch(() => {});
     }
-    try { if (open) canvas.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
     return true;
   }
   function refuseRename() {
@@ -1405,7 +1408,7 @@ export function createAtlasView({
         }
         if (!destroyed && open && !unfoldQuiet) {
           if (layout?.byId?.has(n.id)) focusId = n.id;
-          try { if (!root.contains(doc.activeElement) || doc.activeElement === doc.body) canvas.focus?.({ preventScroll: true }); } catch { /* focus */ }
+          try { if (!root.contains(doc.activeElement) || doc.activeElement === doc.body) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
           invalidate();
         }
       },
@@ -2893,7 +2896,7 @@ export function createAtlasView({
       if (!open || destroyed) return false;
       const a = doc.activeElement;
       if (a && a !== doc.body && a.isConnected !== false && !root.contains(a)) return false;
-      try { canvas.focus?.({ preventScroll: true }); } catch { canvas.focus?.(); }
+      try { root.focus?.({ preventScroll: true }); } catch { root.focus?.(); }
       invalidate();
       return true;
     },

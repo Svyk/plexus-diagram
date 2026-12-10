@@ -225,7 +225,10 @@ export function deleteLines(plan) {
     const names = direct.slice(0, 3).map((b) => `${b.title} (${plural(b.totalCards, "card")})`);
     const more = direct.length > 3 ? `, and ${direct.length - 3} more` : "";
     const inner = s.boards.reduce((n, b) => n + b.cards, 0);
-    lines.push({ key: "boards", text: `And ${plural(s.boards.length, "board")} inside it with ${plural(inner, "card")}: ${names.join(", ")}${more}.` });
+    // R7 A2: the first number is the boards straight inside it, as the tile's footer counts them; boards deeper down are
+    // named as a total after it, since they go too.
+    const deeper = s.boards.length > direct.length ? ` (${s.boards.length} counting the boards inside those)` : "";
+    lines.push({ key: "boards", text: `And ${plural(direct.length, "board")} inside it${deeper} with ${plural(inner, "card")}: ${names.join(", ")}${more}.` });
   }
   lines.push({ key: "blocks", text: `${plural(s.blocks, "block")} in all.` });
   if (s.all.pointerCards) {

@@ -97,7 +97,10 @@ export function createBoardDeleter({
         // R7 A2: after a delete the map takes the keyboard back (the tile that took the deleted one's place has the
         // focus); a cancel gives it back to where it was.
         if (deleted === plan) { try { view()?.claimFocus?.(); } catch { /* focus */ } return; }
-        if (before?.isConnected && !working) { try { before.focus?.({ preventScroll: true }); } catch { /* focus */ } }
+        if (working) return;
+        // The menu item that opened the dialog is gone by now: the map takes the keyboard back.
+        if (before?.isConnected && before !== doc?.body) { try { before.focus?.({ preventScroll: true }); } catch { /* focus */ } }
+        else { try { view()?.claimFocus?.(); } catch { /* focus */ } }
       },
     });
     return dialog;

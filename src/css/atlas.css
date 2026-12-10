@@ -22,6 +22,11 @@
   user-select: none;
 }
 
+/* R7 A2: the root takes the keyboard back after a delete (tabindex -1); the tile's ring shows the focus. */
+.pxd-atlas.pxd-tokens:focus {
+  outline: none;
+}
+
 .pxd-atlas.pxd-tokens.pxd-atlas--fading {
   opacity: 0;
   will-change: opacity;

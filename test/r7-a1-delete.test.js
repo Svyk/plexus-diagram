@@ -42,7 +42,8 @@ test("A1-a counts: cards, sections, arrows, pointer cards, nested boards with ca
   const lines = deleteLines({ summary: s, refs: { sources: [], breaks: [], brokenBlocks: 0 }, followers: [], undoable: true });
   const byKey = Object.fromEntries(lines.map((l) => [l.key, l.text]));
   assert.match(byKey.own, /4 cards, 1 section and 1 arrow/);
-  assert.match(byKey.boards, /2 boards inside it with 3 cards: Shed \(3 cards\)/);
+  // R7 A2: the boards straight inside first (the tile's footer number), then the total with the deeper ones.
+  assert.match(byKey.boards, /^And 1 board inside it \(2 counting the boards inside those\) with 3 cards: Shed \(3 cards\)\.$/);
   assert.match(byKey.blocks, /^13 blocks in all/);
   assert.match(byKey.stays, /^2 cards point/);
   assert.match(byKey.undo, /12 seconds/);

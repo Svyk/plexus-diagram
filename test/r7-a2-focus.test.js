@@ -81,7 +81,7 @@ test("A2 view: dropTiles focuses the next tile and the map takes the keyboard; U
     t.stub.flushFrames();
     assert.equal(t.view.stats().focusId, "tile:bbb", "the next tile");
     assert.ok(t.view.claimFocus());
-    assert.equal(t.doc.activeElement, t.canvas, "arrows and Enter reach the map");
+    assert.equal(t.doc.activeElement, t.root, "arrows and Enter reach the map");
     t.setEntries(list.filter((e) => e.uid !== "aaa"));
     assert.equal(t.view.stats().focusId, "tile:bbb", "still there after the relayout");
     await t.view.dropTiles(["ccc"]);
@@ -97,7 +97,7 @@ test("A2 view: dropTiles focuses the next tile and the map takes the keyboard; U
     assert.equal(t.view.stats().focusId, null, "not in the index yet");
     t.setEntries([list[0]]);
     assert.equal(t.view.stats().focusId, "tile:aaa", "the restored tile");
-    assert.equal(t.doc.activeElement, t.canvas);
+    assert.equal(t.doc.activeElement, t.root);
   } finally { t.restore(); }
 });
 
@@ -148,6 +148,11 @@ test("A2 flow: after the delete the dialog hands the keyboard to the map; a canc
     dlg.close();
     assert.equal(stub.document.activeElement, opener, "a cancel gives the keyboard back");
     assert.deepEqual(calls, []);
+    dlg = deleter.ask("brdSolo01");
+    opener.remove(); // opened from a tile menu: the item is gone when the dialog closes
+    dlg.close();
+    assert.deepEqual(calls, ["claim"], "the opener is gone: the map takes the keyboard back");
+    calls.length = 0;
     dlg = deleter.ask("brdSolo01");
     dlg.deleteButton.focus();
     stub.dispatch(dlg.deleteButton, "click", { button: 0 });

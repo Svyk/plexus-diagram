@@ -272,10 +272,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   }
   let previousOpenedTabs = [];
   const pickerOpen = () => pickerPop.style.display !== "none";
+  // R7 L1-h: an open popover lifts the panel above the palette. The state sits on the panel: a class change on the board
+  // root can restyle every card when another extension's attribute selectors match the root.
   const syncRootPop = () => {
     let other = false;
     try { other = typesOpen() || sortPop.style.display !== "none" || moreOpen() || filtersOpen(); } catch { other = false; }
-    root?.classList?.toggle?.("pxd-root--types-open", pickerOpen() || other);
+    panel.classList.toggle("pxd-panel--pop-open", pickerOpen() || other);
   };
   let pickerOutsideOff = null;
   const stopPickerOutside = () => {

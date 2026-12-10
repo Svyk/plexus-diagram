@@ -308,3 +308,30 @@ test("L1-h 6: Add all names the cap, and only the cells whose cards were written
     g.restore();
   }
 });
+
+test("L1-h 7: opening Filters (or any panel popover) marks the panel, never the board root", async () => {
+  const f = panelSetup();
+  try {
+    f.panel.open?.("search");
+    const rootClass = f.root.className;
+    const btn = f.root.querySelector(".pxd-panel__filters-btn");
+    const panelEl = f.root.querySelector(".pxd-panel");
+    f.stub.dispatch(btn, "click", {});
+    assert.equal(panelEl.classList.contains("pxd-panel--pop-open"), true, "open: the panel carries the state");
+    assert.equal(f.root.className, rootClass, "open: the root's classes are untouched");
+    f.stub.dispatch(btn, "click", {});
+    assert.equal(panelEl.classList.contains("pxd-panel--pop-open"), false);
+    assert.equal(f.root.className, rootClass);
+    const typeBtn = f.root.querySelector(".pxd-panel__type-btn");
+    if (typeBtn) {
+      f.stub.dispatch(typeBtn, "click", {});
+      assert.equal(f.root.className, rootClass, "the type list leaves the root alone too");
+    }
+  } finally {
+    f.panel.dispose();
+    f.restore();
+  }
+  const css = read("src/extension.css");
+  assert.equal(css.includes("pxd-root--types-open"), false);
+  assert.match(css, /\.pxd-root \.pxd-panel\.pxd-panel--pop-open \{\s*z-index: 30;/);
+});

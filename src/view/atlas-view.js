@@ -339,6 +339,7 @@ export function createAtlasView({
   let unfold = null;
   let unfoldCam = null;
   let unfoldNodeId = null; // R7 A2: the unfolded tile; its focus ring is drawn on the box, not on the canvas
+  let unfoldLevel = null; // R7 A3: the level it was unfolded on (a relayout on another level folds it)
   let unfoldQuiet = false;
   let ren = null;
   // R6 N1-d: hand-placed positions per level, read once per level from `arrangement` and kept here.
@@ -573,10 +574,17 @@ export function createAtlasView({
     return next;
   };
   const relayout = (animate) => {
-    if (unfold) foldUnfold({ animate: false });
     const old = layout;
     layout = computeLayout();
     layoutDirty = false;
+    // R7 A3: the unfolded tile stays open through a relayout (a rename, a background refresh) with its items rebuilt;
+    // it folds only when its tile left the layout or holds no boards any more.
+    if (unfold) {
+      const owner = unfoldNodeId && unfoldLevel === level ? layout.byId?.get(unfoldNodeId) : null;
+      const model = owner ? unfoldModel(owner) : null;
+      if (!model) foldUnfold({ animate: false });
+      else unfold.setItems?.(model.items, model.owner);
+    }
     if (animate && old && motionOn()) {
       const from = new Map();
       for (const n of old.nodes) from.set(n.id, n.rect);
@@ -1355,12 +1363,10 @@ export function createAtlasView({
       ev.preventDefault?.();
     }
   }
-  function openUnfold(n) {
-    closeMenu();
-    closePopover();
-    foldUnfold({ animate: false });
+  // The unfold's chips and head for a tile, from the index (no Roam read); null when it holds no boards.
+  function unfoldModel(n) {
     const list = nestedTree(entries(), n.uid);
-    if (!list.length) return;
+    if (!list.length) return null;
     const items = list.map(({ uid, depth }) => {
       const e = entryOf(uid);
       const nm = nameOf(uid);
@@ -1382,6 +1388,15 @@ export function createAtlasView({
     const foot = [];
     if (Number.isFinite(e?.cards) && e.cards > 0) foot.push(`${e.cards} ${e.cards === 1 ? "card" : "cards"}`);
     foot.push(items.length > direct ? `${direct} ${direct === 1 ? "board" : "boards"} (${items.length} total)` : `${direct} ${direct === 1 ? "board" : "boards"}`);
+    return { items, owner: { uid: n.uid, name: owner.text, dim: Boolean(owner.dim), count: direct, foot: foot.join(" \u00b7 ") } };
+  }
+  function openUnfold(n) {
+    closeMenu();
+    closePopover();
+    foldUnfold({ animate: false });
+    const model = unfoldModel(n);
+    if (!model) return;
+    const { items } = model;
     const r = rectOf(n);
     const tile = { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom };
     let me = null;
@@ -1392,7 +1407,7 @@ export function createAtlasView({
       tile,
       view: { w: size.w, h: size.h },
       top: TOOLBAR_SPACE,
-      owner: { uid: n.uid, name: owner.text, dim: Boolean(owner.dim), count: direct, foot: foot.join(" \u00b7 ") },
+      owner: model.owner,
       items,
       filterMin: NEST_FILTER_MIN,
       motion: motionOn(),
@@ -1422,6 +1437,7 @@ export function createAtlasView({
     unfold = me;
     unfoldCam = { ...cam };
     unfoldNodeId = n.id;
+    unfoldLevel = level;
     doc.addEventListener("pointerdown", unfoldOutside, true);
   }
   function openPopover() {

@@ -422,3 +422,41 @@ test("A3-7: a board under a card's child rows is a nested board: counted, held, 
   assert.equal(plan.hold, true);
   assert.deepEqual(plan.boardUids, ["brdRoot01", "brdDeep01"]);
 });
+
+test("A3-8: a rename or a background refresh keeps the unfolded tile open with its filter and scroll; it folds only when its tile leaves", () => {
+  const kids = (titles) => titles.map((title, i) => entry(`kid${i}`, { title, parent: "root", orderPath: [0, i] }));
+  const names = Array.from({ length: 14 }, (_, i) => `Bed ${i}`);
+  const base = [entry("root", { boards: 14 }), ...kids(names)];
+  const t = setupView(base, { flags: { atlasMotion: false } });
+  try {
+    const canvas = t.canvas;
+    const cur = t.view.stats().camera.zoom;
+    t.stub.dispatch(canvas, "wheel", { ctrlKey: true, deltaY: -100 * Math.log(1 / cur), clientX: 700, clientY: 450 });
+    t.stub.flushFrames();
+    const r = t.view.nestChipScreenRect("root", "more");
+    const at = { clientX: r.left + r.x + r.w / 2, clientY: r.top + r.y + r.h / 2, button: 0 };
+    t.stub.dispatch(canvas, "pointerdown", at);
+    t.stub.dispatch(canvas, "pointerup", at);
+    const box = () => t.root.querySelector(".pxd-atlas__unfold");
+    assert.ok(box(), "unfolded");
+    const filter = box().querySelector(".pxd-atlas__unfold-filter");
+    filter.value = "Bed 1";
+    t.stub.dispatch(filter, "input");
+    box().scrollTop = 40;
+    // A chip renamed (the index reports names), then a background refresh (membership, nothing moved).
+    const renamed = [entry("root", { boards: 14 }), ...kids(names.map((n, i) => (i === 12 ? "Bed 12 north" : n)))];
+    t.setEntries(renamed, { names: true });
+    assert.ok(box(), "a rename keeps it open");
+    t.setEntries(renamed, { membership: true, minis: [] });
+    assert.ok(box(), "a refresh keeps it open");
+    assert.equal(box().querySelector(".pxd-atlas__unfold-filter"), filter, "the same filter field");
+    assert.equal(filter.value, "Bed 1");
+    assert.equal(box().scrollTop, 40, "the scroll stays");
+    const shown = [...box().querySelectorAll(".pxd-atlas__unfold-chip-name")].map((x) => x.textContent);
+    assert.ok(shown.includes("Bed 12 north"), shown.join("|"));
+    assert.ok(!shown.includes("Bed 2"), "still filtered");
+    // The tile it belongs to goes: it folds.
+    t.setEntries([entry("other")]);
+    assert.equal(box(), null);
+  } finally { t.restore(); }
+});

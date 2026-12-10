@@ -6,6 +6,7 @@
 // main window and in the right sidebar. A block ref `((board))` renders the board itself, a search result carries no
 // uid, a bullet and a references breadcrumb are outline navigation: those stay Roam's. Links inside a card are the
 // board view's (openRefFromClick).
+import { isDiagramString, isEnhancedProps } from "../discovery.js";
 
 export const LINK_HOVER_MS = 150;
 // A press that moved this far before the click is a drag or a text selection, not a click on the link.
@@ -60,6 +61,15 @@ export function boardFromMemory(uid, { index = null } = {}) {
   try { entry = index.get(uid); } catch { entry = null; }
   if (!entry) return "unknown";
   return entry.kind === "plexus" && entry.restored !== true ? "board" : "not";
+}
+
+// R7 F2: the index is cold or does not list the uid. One synchronous pull of the clicked block decides, with the rule the
+// rest of the code uses for an enhanced board: a diagram macro in its string and Plexus props at the schema version.
+// A Roam diagram, a restored board, a missing block or a failed pull is "not": Roam's route.
+export const BOARD_PULL = "[:block/string :block/props]";
+export function boardFromPull(row) {
+  if (!row || typeof row !== "object") return "not";
+  return isDiagramString(row[":block/string"]) && isEnhancedProps(row[":block/props"] ?? null) ? "board" : "not";
 }
 
 // What a plain click on a board link does, given what is on screen: "pulse" (that board is already shown full screen:

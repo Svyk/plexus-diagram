@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { boardFromMemory, boardUidFromUrl, LINK_HOVER_MS, linkOf, linkPlan, plainPrimary } from "../src/model/board-link.js";
+import { BOARD_PULL, boardFromMemory, boardFromPull, boardUidFromUrl, LINK_HOVER_MS, linkOf, linkPlan, plainPrimary } from "../src/model/board-link.js";
 import { createSettingsPanel, defaultSpeedFlags, parseSpeedFlags, SETTING_IDS, settingsDefaults } from "../src/settings.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mountBoardView } from "../src/view/board-view.js";
@@ -68,6 +68,18 @@ test("boardFromMemory: the index decides; a cold index or an unknown uid is unkn
   assert.equal(boardFromMemory("a", { index: null }), "unknown");
   assert.equal(boardFromMemory("a", { index: { get() { throw new Error("x"); } } }), "unknown");
   assert.equal(boardFromMemory("", { index }), "unknown");
+});
+
+test("boardFromPull (F2): a diagram macro with Plexus props at v2 is a board; a Roam diagram, a plain block, a restored board, nothing is not", () => {
+  assert.equal(BOARD_PULL, "[:block/string :block/props]");
+  const v2 = { ":plexus": { ":v": 2 }, ":rf-diagram": { ":x": 1 } };
+  assert.equal(boardFromPull({ ":block/string": "{{[[diagram]]:Board}}", ":block/props": v2 }), "board");
+  assert.equal(boardFromPull({ ":block/string": "{{[[diagram]]}}", ":block/props": null }), "not", "a Roam diagram");
+  assert.equal(boardFromPull({ ":block/string": "a plain block", ":block/props": v2 }), "not", "props without the macro");
+  assert.equal(boardFromPull({ ":block/string": "{{[[diagram]]}}", ":block/props": { ":plexus": { ":native": true } } }), "not", "restored");
+  assert.equal(boardFromPull({ ":block/string": "{{[[diagram]]}}", ":block/props": { ":plexus": { ":v": 1 } } }), "not", "an old schema");
+  assert.equal(boardFromPull(null), "not", "missing");
+  assert.equal(boardFromPull("x"), "not");
 });
 
 test("linkPlan: a board already shown pulses; another board opens; anything not known as a board is Roam's", () => {

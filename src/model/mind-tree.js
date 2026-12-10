@@ -96,6 +96,24 @@ const kidsOf = (n) => {
 const uidOf = (n) => n?.[":block/uid"] ?? n?.uid ?? "";
 const strOf = (n) => String(n?.[":block/string"] ?? n?.string ?? "");
 const openOf = (n) => (n?.[":block/open"] ?? n?.open) !== false;
+const refsOf = (n) => {
+  const r = n?.[":block/refs"] ?? n?.refs;
+  return Array.isArray(r) ? r : r ? [r] : [];
+};
+
+// Block refs ((uid)) in a string replaced by the referenced blocks' strings, `depth` levels deep (a ref inside the
+// referenced text resolves once more). An alias [label](((uid))) keeps its label. blockText(uid) gives a string, or
+// null when it is not known: that ref stays as it is.
+const REF_RE = /(?<!\]\()\(\(([\w-]+)\)\)/g;
+export function resolveBlockRefs(string, blockText, depth = 2) {
+  const s = String(string ?? "");
+  if (typeof blockText !== "function" || depth <= 0 || !s.includes("((")) return s;
+  return s.replace(REF_RE, (all, uid) => {
+    let text = null;
+    try { text = blockText(uid); } catch { text = null; }
+    return typeof text === "string" ? resolveBlockRefs(text, blockText, depth - 1) : all;
+  });
+}
 
 // Descendants of a node that are not drawn (closed, or past the cap): a count, so order does not matter and no sort.
 const countAll = (n) => {
@@ -113,17 +131,40 @@ const countAll = (n) => {
 // hidden: descendants not drawn (a closed node, or past the node cap).
 // sig: a signature of what the layout read (uids, text, open state and order of the drawn nodes, and each hidden
 // count), built in the same walk, so it stops at the cap like the layout.
-export function mindLayout(root, mindIn = null) {
+// X2-1: refText(uid) gives a referenced block's string from what is already read (null when it is not): a node whose
+// text holds a block ref is sized for the text the screen renders, with the same two-level rule as the export. The
+// ref bodies the board pull carried on the node come first. A ref that is not known yet keeps today's size and its uid
+// lands in `missing`, so the caller can read it once off the hot path and lay out again.
+export function mindLayout(root, mindIn = null, { refText = null } = {}) {
   const mind = readMind(mindIn) || { ...DEFAULT_MIND };
   const gap = MIND_MAP_GAPS[mind.spacing] || MIND_MAP_GAPS.normal;
   const nodes = new Map();
   const order = [];
   let count = 0;
   const sig = [mind.dir, mind.spacing, mind.colors];
+  const missing = new Set();
   const build = (n, depth, parentUid, branch, side, index) => {
     const uid = uidOf(n);
     const string = strOf(n);
-    const text = plainText(string, 400) || "";
+    let text = plainText(string, 400) || "";
+    let shownSig = "";
+    if (string.includes("((")) {
+      const refs = refsOf(n);
+      const lookup = (id) => {
+        const carried = refs.find((r) => r?.[":block/uid"] === id)?.[":block/string"];
+        if (typeof carried === "string") return carried;
+        let got = null;
+        if (typeof refText === "function") { try { got = refText(id); } catch { got = null; } }
+        if (typeof got === "string") return got;
+        missing.add(id);
+        return null;
+      };
+      const resolved = resolveBlockRefs(string, lookup);
+      if (resolved !== string) {
+        text = plainText(resolved, 400) || "";
+        shownSig = `=${text}`;
+      }
+    }
     const size = nodeSize(text || " ", depth);
     const kids = kidsOf(n);
     const open = openOf(n) || depth === 0;
@@ -134,7 +175,7 @@ export function mindLayout(root, mindIn = null) {
     nodes.set(uid, node);
     order.push(uid);
     count += 1;
-    sig.push(`${depth}|${uid}|${openOf(n) ? 1 : 0}|${string}`);
+    sig.push(`${depth}|${uid}|${openOf(n) ? 1 : 0}|${string}${shownSig}`);
     if (!kids.length) return node;
     if (!open) { node.hidden = countAll(n); sig.push(`-${node.hidden}`); return node; }
     kids.forEach((k, i) => {
@@ -203,6 +244,7 @@ export function mindLayout(root, mindIn = null) {
   return {
     rootUid: rootNode.uid, mind, nodes, order, links, sig: sig.join("\u0001"),
     bounds: { x: Math.floor(x0), y: Math.floor(y0), w: Math.ceil(x1 - Math.floor(x0)), h: Math.ceil(y1 - Math.floor(y0)) },
+    ...(missing.size ? { missing: [...missing] } : {}),
   };
 }
 

@@ -619,6 +619,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Board | Enable shortcuts | Use keyboard shortcuts on the board. |
 | Board | Show version badge | Show the version on the board. |
 | Board | Resurface intervals | Days, separated by commas. A daily page lists cards from those many days ago. |
+| Board | Export background | What a PNG or SVG export draws under the board. Board background is the board's tone and grid as you see them at 100 % zoom. Transparent draws no canvas, only the cards, sections and arrows. |
 | Performance | Motion | Full, reduced, or none. A system reduced-motion setting shortens Full. |
 | Performance | Disable on mobile | Do not open diagrams on a phone. |
 | Performance | Collapse the outline | Fold an enhanced board once, so the outline does not list every card. Opening the bullet is remembered. |

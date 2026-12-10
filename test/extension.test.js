@@ -64,6 +64,7 @@ test("settings panel follows spec section 6 ids, defaults and row types", () => 
     "look-canvas", "look-sections", "look-highlights", "theme",
     "parse-helper-url", "parse-engine-default", "parse-formula", "parse-ocr", "parse-page-reader", "parse-auto-read", "keep-reads", "ask-figure-images", "ask-model", "link-answer-sources", "parse-link-safe", "parse-numbered", "parse-footnotes", "parse-footnote-format",
     "image-index-colors", "image-proxy-read", "image-read-text", "image-vectors",
+    "export-background",
   ].sort());
   assert.equal(settingsDefaults()["auto-enhance"], true);
   assert.equal(settingsDefaults()["enter-in-card"], "newline");

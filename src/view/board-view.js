@@ -98,7 +98,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -15266,7 +15266,35 @@ function buildBoardView(onFail, {
       return data.startsWith("data:") ? data : "";
     } catch { return ""; }
   };
-  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark") } = {}) => {
+  // R7 X1-a. What the export draws under the board: the canvas as it shows now (computed, so a board's own tone or
+  // colour, the default tone, Flat grey and Follow Roam all come out as painted), or "transparent" by setting.
+  const computedOf = (node, prop) => {
+    try { return String(win?.getComputedStyle?.(node)?.getPropertyValue?.(prop) || "").trim(); } catch { return ""; }
+  };
+  // A grid token as a colour: the custom property when it is a plain colour, else a probe that lets the browser resolve
+  // it (a color-mix or a var chain). Export only; nothing on a hot path.
+  const tokenColor = (expr, name) => {
+    const own = name ? computedOf(grid, name) : "";
+    if (parseCssColor(own)) return own;
+    let probe = null;
+    try {
+      probe = doc.createElement("span");
+      probe.style.color = expr;
+      grid.append(probe);
+      return computedOf(probe, "color");
+    } catch { return ""; } finally { probe?.remove?.(); }
+  };
+  const exportBackground = () => {
+    if (setting("export-background", "board background") === "transparent") return "transparent";
+    return {
+      surface: computedOf(root, "background-color"),
+      // A background image hides the pattern on screen; the picture keeps the tone under it.
+      pattern: bgImage ? "plain" : (bgPattern || "dots"),
+      dot: tokenColor("var(--pxd-grid-dot)", "--pxd-grid-dot"),
+      major: bgPattern === "grid" ? tokenColor("var(--pxd-grid-major-line, var(--pxd-border-strong))", "") : "",
+    };
+  };
+  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground() } = {}) => {
     const pictured = uids ? sliceBoard(b, uids) : b;
     const hrefs = new Map();
     for (const item of pictured.items.values()) {
@@ -15274,7 +15302,7 @@ function buildBoardView(onFail, {
       const data = await dataUrlFor(imageSrc(item.string));
       if (data) hrefs.set(item.uid, data);
     }
-    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs });
+    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs, background, blockText: readBlock });
     return dropExternalImages(text);
   };
   const pngName = (b) => {
@@ -15329,7 +15357,9 @@ function buildBoardView(onFail, {
     let done;
     pictureBusy = new Promise((resolve) => { done = resolve; });
     try {
-      const blob = await rasterizeSvg(doc, await svgOf(b, null, { dark: false }), PICTURE_MAX_SIDE);
+      // The static picture stays light on the plain theme colour: it stands in for the board on clients without
+      // Plexus, light or dark, and a grid would only add bytes to every copy of the file.
+      const blob = await rasterizeSvg(doc, await svgOf(b, null, { dark: false, background: null }), PICTURE_MAX_SIDE);
       if (!blob || disposed) { if (!disposed) toast("Picture failed"); return false; }
       const file = new File([blob], pngName(b), { type: "image/png" });
       const url = String(await host.uploadFile(file) || "");
@@ -15714,7 +15744,7 @@ function buildBoardView(onFail, {
     async exportSvg({ download = true } = {}) {
       const b = board();
       if (!b) return "";
-      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark") });
+      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark"), background: exportBackground(), blockText: readBlock });
       if (download) {
         try {
           const blob = new Blob([text], { type: "image/svg+xml" });

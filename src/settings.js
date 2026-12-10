@@ -81,6 +81,8 @@ export const SETTING_IDS = Object.freeze({
   imageProxyRead: "image-proxy-read",
   imageText: "image-read-text",
   imageVectors: "image-vectors",
+  // R7 X1: what a picture export draws under the board.
+  exportBackground: "export-background",
   // Hidden. Not a panel row. JSON object, parsed by parseSpeedFlags.
   speedFlags: "speed-flags",
 });
@@ -162,6 +164,7 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.imageProxyRead]: false,
   [SETTING_IDS.imageText]: false,
   [SETTING_IDS.imageVectors]: false,
+  [SETTING_IDS.exportBackground]: "board background",
 });
 
 const BOARD_TONES = ["none", "paper", "gray", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink"];
@@ -199,6 +202,7 @@ const ENUMS = Object.freeze({
   [SETTING_IDS.parsePageReader]: ["doubtful", "all"],
   [SETTING_IDS.parseFootnotes]: ["inline", "end"],
   [SETTING_IDS.parseFootnoteFormat]: ["extension", "plain", "off"],
+  [SETTING_IDS.exportBackground]: ["board background", "transparent"],
 });
 
 const NUMBERS = new Set([SETTING_IDS.defaultCardWidth, SETTING_IDS.defaultCardHeight]);
@@ -748,6 +752,7 @@ const SETTING_ROWS = {
   [SETTING_IDS.parseNumbered]: () => switchRow(SETTING_IDS.parseNumbered, "Numbered lists when inserting", "On writes ordered lists with Roam's 1. syntax. Off keeps the original number as text on a bullet."),
   [SETTING_IDS.parseFootnotes]: () => selectRow(SETTING_IDS.parseFootnotes, "Footnotes", "Inline places each note after the paragraph that cites it. End places every note after the insert.", ["inline", "end"]),
   [SETTING_IDS.parseFootnoteFormat]: () => selectRow(SETTING_IDS.parseFootnoteFormat, "PDF footnotes", "Extension writes each note under the page's #footnotes block and links it with an alias, the format of the Footnotes extension (it works without the extension). Plain keeps (N) in the text with the notes as lines. Off keeps the PDF's own marks.", ["extension", "plain", "off"]),
+  [SETTING_IDS.exportBackground]: () => selectRow(SETTING_IDS.exportBackground, "Export background", "What a PNG or SVG export draws under the board. Board background is the board's tone and grid as you see them at 100 % zoom. Transparent draws no canvas, only the cards, sections and arrows.", ["board background", "transparent"]),
 };
 
 const SETTING_GROUPS = [
@@ -779,6 +784,7 @@ const SETTING_GROUPS = [
     SETTING_IDS.controlsPosition, SETTING_IDS.snapGuides, SETTING_IDS.snapGrid, SETTING_IDS.grid, SETTING_IDS.boardTone,
     SETTING_IDS.lookCanvas, SETTING_IDS.lookSections, SETTING_IDS.lookHighlights, SETTING_IDS.theme,
     SETTING_IDS.mapZoom, SETTING_IDS.enableShortcuts, SETTING_IDS.showVersionBadge, SETTING_IDS.resurfaceIntervals,
+    SETTING_IDS.exportBackground,
   ]],
   ["group-performance", "Performance", "Motion, and when the overlay stays off.", [
     SETTING_IDS.motion, SETTING_IDS.disableOnMobile, SETTING_IDS.collapseOutline, SETTING_IDS.speedLog,

@@ -6,6 +6,7 @@ import { checkSubPageName, createAtlasView, pageMenuItems } from "../src/view/at
 import { drawBoardPreview } from "../src/view/board-preview-canvas.js";
 import { CHIP_MAX, LOD_FEW_PX, LOD_FULL_PX, LOD_TINT_PX, TILE_W, splitTitle } from "../src/model/atlas-layout.js";
 import { createNameTree } from "../src/model/atlas-names.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const MINI = {
   count: 3, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 },
@@ -576,7 +577,9 @@ test("right-click opens the tile menu; items follow the entry; a choice runs its
     assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Copy block reference"]);
     const kid = t.view.tileScreenRect("kid");
     t.fire(t.canvas, "contextmenu", t.at(kid));
-    assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Move out to page", "Convert to Plexus board", "Copy block reference"]);
+    // R7 A1-c: one level deep, Move up a level (to the page, named on the right) replaces Move out to page.
+    assert.deepEqual(labels(), ["Open", "Open in sidebar", "Go to block", "Move up a levelPage", "Convert to Plexus board", "Copy block reference"]);
+    assert.equal(t.root.querySelector(".pxd-atlas__menu-hint").textContent, "Page");
     const copy = Array.from(t.root.querySelectorAll(".pxd-atlas__menu-item")).find((b) => b.textContent === "Copy block reference");
     t.fire(copy, "click");
     assert.deepEqual(t.log.find((l) => l[0] === "copyref"), ["copyref", "kid"]);
@@ -712,9 +715,9 @@ test("a frame at 500 diagrams stays cheap", () => {
     let best = Infinity;
     for (let run = 0; run < 5; run += 1) {
       t.fire(t.canvas, "wheel", { deltaX: 30, deltaY: 10, clientX: 500, clientY: 300 });
-      const t0 = performance.now();
+      const spent = stopwatch();
       t.stub.flushFrames();
-      best = Math.min(best, performance.now() - t0);
+      best = Math.min(best, spent());
     }
     assert.ok(best < 16, `frame took ${best.toFixed(2)} ms`);
   } finally { t.restore(); }

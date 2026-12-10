@@ -179,7 +179,7 @@ test("S4 view: header renders 2 primary slots + MRU split slot + grouped picker 
   f.panel.open("search");
   const primary = qa(f.root, ".pxd-panel__tab--primary");
   assert.deepEqual(primary.map((b) => b.dataset.tab), ["search", "info"]);
-  assert.deepEqual(primary.map((b) => b.querySelector(".pxd-panel__tab-label")?.textContent), ["Search", "Info"]);
+  assert.deepEqual(primary.map((b) => b.querySelector(".pxd-panel__tab-label")?.textContent), ["Library", "Info"]);
 
   const mruBtn = q(f.root, ".pxd-panel__mru-btn");
   const pickerBtn = q(f.root, ".pxd-panel__picker-btn");
@@ -206,7 +206,7 @@ test("S4 view: header renders 2 primary slots + MRU split slot + grouped picker 
   assert.equal(f.panel.currentTab(), "journal");
   assert.equal(pickerPop.style.display, "none", "picker closes after pick");
   assert.equal(mruBtn.dataset.mruTab, "journal", "MRU slot updates to Journal");
-  assert.equal(mruBtn.querySelector(".pxd-panel__tab-label")?.textContent, "Journal");
+  assert.equal(mruBtn.querySelector(".pxd-panel__tab-label")?.textContent, "Calendar");
   assert.ok(cls(mruBtn).includes("pxd-panel__mru-btn--on"), "MRU slot shows active state");
 
   // Switch to Info, then click MRU slot 3 -> returns straight to Journal

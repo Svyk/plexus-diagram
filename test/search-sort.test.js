@@ -238,10 +238,12 @@ test("panel: Sort lists the choices, a pick re-runs the search with it, persists
   assert.equal(btn.textContent, "Most linked");
   assert.equal(pop.style.display, "none");
   assert.deepEqual(f.root.querySelectorAll(".pxd-panel__row-meta").map((n) => n.textContent), ["3 refs", "12 refs"]);
+  // R7 L1-b: opening an empty library browses Recent once; what matters is the search under Most linked.
+  const mark = calls.length;
   input.value = "";
   f.stub.dispatch(input, "keydown", { key: "Enter" });
   await tick();
-  assert.equal(calls.some((c) => c.browse), false, "Most linked does not browse: it would list recently edited pages under ref counts");
+  assert.equal(calls.slice(mark).some((c) => c.browse), false, "Most linked does not browse: it would list recently edited pages under ref counts");
   f.stub.dispatch(f.root.querySelectorAll(".pxd-panel__sort-item").find((b) => b.dataset.sort === "created"), "click");
   await tick();
   assert.deepEqual(calls.at(-1), { browse: "created" }, "an empty search lists pages by a time or title sort");

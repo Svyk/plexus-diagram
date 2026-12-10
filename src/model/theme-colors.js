@@ -16,6 +16,9 @@ export const THEME_VARS = Object.freeze([
   "--pxd-accent-soft",
   "--pxd-edge",
   "--pxd-chrome-bg",
+  "--pxd-accent-text",
+  "--pxd-on-accent",
+  "--pxd-accent-solid",
 ]);
 
 function byte(n) {
@@ -199,6 +202,29 @@ function ensureContrast(fg, bg, toward, min = BODY_CONTRAST) {
   return best;
 }
 
+// R7 L1-i: the accent's two text uses, worked out from the accent deriveTheme picked (the host link or the teal).
+// text: the accent as text, moved toward the ink until it holds 4.5:1 on every surface it sits on (page, card, the
+// chrome bar over the page, the soft accent tint over card and page). on: text on an accent fill, the card colour.
+// fill: the accent moved toward the ink until `on` holds 4.5:1 on it; it stays the accent's hue and reads as a mark.
+// The raw accent stays for marks (dots, rings, edges), where 3:1 is the target.
+export function accentTokens({ accent, soft, ink, card, surface, chrome }) {
+  const base = opaque(accent);
+  const on = opaque(card);
+  if (!base || !on || !ink || !surface) return null;
+  const surfaces = [on, opaque(surface)];
+  if (chrome) surfaces.push(composite(chrome, opaque(surface)));
+  if (soft) surfaces.push(composite(soft, on), composite(soft, opaque(surface)));
+  // Aim a little above 4.5: the result is written as whole bytes, which can round it back under.
+  const aim = BODY_CONTRAST + 0.08;
+  let text = base;
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (const s of surfaces) text = ensureContrast(text, s, ink, aim);
+    if (surfaces.every((s) => contrast(text, s) >= aim)) break;
+  }
+  const fill = ensureContrast(base, on, ink, aim);
+  return { text: opaque(text), on, fill: opaque(fill) };
+}
+
 // Sample: { background, text, muted, border, link, dark }.
 // Returns { dark, vars } or null when body text cannot hold 4.5:1.
 export function deriveTheme(sample) {
@@ -241,6 +267,7 @@ export function deriveTheme(sample) {
 
   const edge = mix(bg, ink, dark ? 0.55 : 0.45);
   const chrome = { ...cardOpaque, a: 0.96 };
+  const onAccent = accentTokens({ accent, soft: accentSoft, ink, card: cardOpaque, surface: bg, chrome });
   const vars = {
     "--pxd-surface": cssColor(bg),
     "--pxd-card": cssColor(cardOpaque),
@@ -253,6 +280,9 @@ export function deriveTheme(sample) {
     "--pxd-accent-soft": cssColor(accentSoft),
     "--pxd-edge": cssColor(opaque(edge)),
     "--pxd-chrome-bg": cssColor(chrome),
+    "--pxd-accent-text": cssColor(onAccent?.text),
+    "--pxd-on-accent": cssColor(onAccent?.on),
+    "--pxd-accent-solid": cssColor(onAccent?.fill),
   };
   return { dark, vars };
 }

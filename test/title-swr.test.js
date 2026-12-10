@@ -185,6 +185,16 @@ async function cycle(f, times) {
   }
 }
 
+// Cycles until fn() holds, by turns and not by a fixed count: the cover work rides the shared background budget, whose
+// duty-cycle gaps stretch on a busy machine. A header that reads "PDF" at any turn fails at once.
+async function cycleUntil(f, uid, fn, turns = 400) {
+  for (let i = 0; !fn(); i += 1) {
+    if (i >= turns) throw new Error(`timed out waiting (header: ${f.header(uid)})`);
+    await cycle(f, 1);
+    assert.notEqual(f.header(uid), "PDF", "the header is never 'PDF' while the title loads");
+  }
+}
+
 const PDF_A = "https://example.com/a.pdf";
 const PDF_B = "https://example.com/b.pdf";
 const seedOf = (url, title) => ({ url, hash: "", first: `data:image/jpeg;base64,${Buffer.from("seed").toString("base64")}`, last: null, lastPage: null, pageCount: 4, w: 120, h: 160, pageTitle: title, titleLines: [title], ts: 1 });
@@ -193,8 +203,9 @@ test("view: a stale stored title is shown at once, never 'PDF'", async () => {
   const { lib } = pdfLib();
   const f = mountView({ cards: [["pdfcard01", `{{[[pdf]]: ${PDF_A}}}`, 40]], seed: [seedOf(PDF_A, "LLaMA: Open and Efficient Foundation Language Models")], pdfjs: lib, settings: {} });
   try {
-    await cycle(f, 4);
-    assert.equal(f.header("pdfcard01"), "LLaMA: Open and Efficient Foundation Language Models");
+    const title = "LLaMA: Open and Efficient Foundation Language Models";
+    await cycleUntil(f, "pdfcard01", () => f.header("pdfcard01") === title);
+    assert.equal(f.header("pdfcard01"), title);
   } finally { f.restore(); }
 });
 
@@ -208,7 +219,10 @@ test("view: an offscreen card with a stale title is re-read, and keeps its title
   try {
     await cycle(f, 3);
     f.skew(0);
-    await cycle(f, 30);
+    await cycleUntil(f, "pdfcard01", () => {
+      const c = f.view.pdfProbe().covers;
+      return (c.firstPage?.tried ?? 0) >= 2 && c.titles.some((t) => t.url === "le.com/b.pdf" && t.stale === false);
+    });
     const probe = f.view.pdfProbe().covers;
     assert.ok(probe.firstPage.tried >= 2, `both titles were read (tried ${probe.firstPage.tried}, ${probe.why})`);
     const titles = Object.fromEntries(probe.titles.map((t) => [t.url, t]));
@@ -233,7 +247,7 @@ test("view: pdf.js that turns up after the first look still gets the title read"
     await cycle(f, 4);
     assert.equal(f.view.pdfProbe().covers.firstPage, null, "no renderer yet");
     f.stub.window.pdfjsLib = lib;
-    await cycle(f, 30);
+    await cycleUntil(f, "pdfcard01", () => (f.view.pdfProbe().covers.firstPage?.tried ?? 0) >= 1);
     const probe = f.view.pdfProbe().covers;
     assert.ok(probe.firstPage?.tried >= 1, `read after pdf.js appeared (${probe.why})`);
     assert.equal(f.header("pdfcard01"), "Late paper");

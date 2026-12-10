@@ -307,6 +307,36 @@ export function createBoardSnapStore({
       if (timer) clearTimeout(timer);
       timers.delete(uid);
     },
+    // R7 A1-a: a deleted board's snapshots (its main one and every `uid@kind`) leave memory and the database.
+    remove(uid) {
+      if (!uid) return Promise.resolve(true);
+      const match = (k) => k === uid || (typeof k === "string" && k.startsWith(`${uid}@`));
+      for (const k of [...lru.keys()]) if (match(k)) lru.delete(k);
+      for (const k of [...pending.keys()]) if (match(k)) pending.delete(k);
+      for (const [k, t] of [...timers]) if (match(k)) { clearTimeout(t); timers.delete(k); }
+      const job = async () => {
+        const handle = await db();
+        if (!handle) return false;
+        const list = await readRecent(handle);
+        const gone = list.filter((row) => match(row.uid));
+        if (!gone.length) return true;
+        const g = graphOf();
+        recent = list.filter((row) => !match(row.uid));
+        let tx;
+        try { tx = handle.transaction(STORES, "readwrite"); } catch { return false; }
+        try {
+          const boards = tx.objectStore(SNAP_STORE_BOARDS);
+          for (const row of gone) boards.delete(boardKey(g, row.uid));
+          tx.objectStore(SNAP_STORE_META).put(recent, metaKey(g));
+        } catch {
+          try { tx.abort(); } catch { /* already done */ }
+          return false;
+        }
+        return done(tx);
+      };
+      writing = writing.then(job, job).catch(() => false);
+      return writing;
+    },
     size() { return lru.size; },
     // Pending writes still land, then the connection closes.
     dispose() {

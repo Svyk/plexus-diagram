@@ -18,6 +18,14 @@ import { FLUSH_RECHECK_MS } from "../src/view/cards.js";
 const RECHECK_WAIT = FLUSH_RECHECK_MS.reduce((a, b) => a + b, 0) + 60;
 const afterRecheck = async (stub) => { await new Promise((r) => setTimeout(r, RECHECK_WAIT)); await settleEdit(stub); };
 
+// A slow machine can only make the edit-exit path slower: wait, bounded by turns, until the step has happened.
+const untilStep = async (stub, order, name) => {
+  for (let turn = 0; turn < 400 && !order.some((o) => o[0] === name); turn += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+    await settleEdit(stub);
+  }
+};
+
 afterEach(() => resetSessions());
 
 test("E3 schema: fixedH is true (hand-set), false (automatic) or missing (old card); never on a section", () => {
@@ -297,6 +305,7 @@ test("E3 view: the typed text is written before the height change (two undo step
   try {
     await show(f);
     const exit = editAndExit(f, "cardUR001", 400, { type: "Short\nand\nmany\nmore\nlines", rest: 420 });
+    await untilStep(f.stub, order, "updateString");
     await afterRecheck(f.stub);
     assert.deepEqual(order.map((o) => o[0]), ["updateString"], "the layout waits while Roam has not taken the text");
     release();
@@ -557,6 +566,7 @@ test("Fix R3 live L1: when Roam saves the typed text itself on the blur, Plexus 
     ta.value = "Short\nand\nmany\nmore\nlines";
     f.stub.dispatch(ta, "input", {});
     f.stub.dispatch(f.stub.document, "keydown", { key: "Escape" });
+    await untilStep(f.stub, order, "growToFit");
     await afterRecheck(f.stub);
     assert.deepEqual(order.map((o) => o[0]), ["roamSave", "growToFit"], "Roam's save is the one text step, then the layout");
   } finally {

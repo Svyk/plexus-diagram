@@ -103,6 +103,7 @@ const ALL_ON = {
   idleGate: true,
   slowLog: true, viewFirst: true, paintFirst: true,
   openOnSurface: true,
+  linkOnSurface: true,
   bodyAttrs: true,
   coveredChips: true,
   quietSnapCanvas: true,

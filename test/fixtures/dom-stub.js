@@ -108,6 +108,16 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
   // so a test can count one public cloneNode call per root.
   let cloneTree = (node) => node;
 
+  // A failing assert prints its value with getters on, depth 1000 and custom inspect off, and Node marks a cycle only on
+  // the current path. With these links enumerable, one failing `assert.equal(element, null)` printed the whole fake page
+  // many times over (13 GB in seconds, R7 A1-b). Real DOM nodes keep them on the prototype, where printing does not
+  // follow them either. Any NEW property that leads to another node (or a list of nodes) must be added here, or be
+  // defined non-enumerable; test/dom-stub-links.test.js fails otherwise. A util.inspect.custom hook would not help:
+  // AssertionError turns custom inspect off.
+  // `listeners` too: each entry points back at its target. Only on elements: tests spread the window (`{ ...stub.window }`)
+  // and dispatch on the copy, which needs the registry.
+  const NODE_LINKS = ["_kids", "children", "childNodes", "firstChild", "lastChild", "nextElementSibling", "previousElementSibling", "parentElement", "ownerDocument", "offsetParent", "listeners"];
+
   const makeEl = (tag, ns) => {
     let html = "";
     const attrs = new Map();
@@ -318,6 +328,7 @@ export function createDomStub({ width = 800, height = 600 } = {}) {
     makeListeners(el);
     if (tag === "button") el.type = "button";
     if (tag === "canvas") { el.width = 0; el.height = 0; }
+    for (const k of NODE_LINKS) if (Object.hasOwn(el, k)) Object.defineProperty(el, k, { enumerable: false });
     return el;
   };
 

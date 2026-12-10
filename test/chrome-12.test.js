@@ -478,7 +478,7 @@ test("UI-2: toolbar actions are Blueprint icons with tooltips, and the zoom perc
     [tool("connect"), "Connect", "flows"],
   ];
   const byClass = [
-    [".pxd-toolbar__add", "Add", "plus"],
+    [".pxd-toolbar__new", "Add", "plus"],
     [".pxd-toolbar__info", "Info", "info-sign"],
     [".pxd-toolbar__links", "Links: All", "graph"],
     [".pxd-toolbar__table", "Table", "th"],

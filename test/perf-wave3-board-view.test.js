@@ -12,6 +12,7 @@ import { bigBoardTree } from "../src/model/stress-board.js";
 import { noteSpeedFlags } from "../src/settings.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const viewSrc = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
 
@@ -126,7 +127,7 @@ test("WS10 anchorUid: 2,116 edges x 20 frames, folded, stays well under the old 
   for (const s of sections) s.collapsed = false;
   for (const i of [0, 4, 9]) sections[i].collapsed = true;
   const edges = [...board.edges.values()];
-  const run = (fn) => { const t0 = performance.now(); for (let f = 0; f < 20; f += 1) for (const e of edges) { fn(e.from); fn(e.to); } return performance.now() - t0; };
+  const run = (fn) => { const spent = stopwatch(); for (let f = 0; f < 20; f += 1) for (const e of edges) { fn(e.from); fn(e.to); } return spent(); };
   run((u) => anchorUid(board, u));
   const fast = run((u) => anchorUid(board, u));
   assert.ok(fast < 250, `anchorUid ${fast.toFixed(1)} ms for ${edges.length * 40} calls`);

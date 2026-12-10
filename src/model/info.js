@@ -4,7 +4,7 @@ import { attrNameOf } from "./schema.js";
 
 export const PANEL_WIDTH_MIN = 260;
 export const PANEL_WIDTH_MAX = 640;
-export const PANEL_WIDTH_DEFAULT = 340;
+export const PANEL_WIDTH_DEFAULT = 420;
 
 // Dragging the panel's left edge. A negative screen delta widens it. The result stays in range.
 export function nextPanelWidth(current, delta, { min = PANEL_WIDTH_MIN, max = PANEL_WIDTH_MAX } = {}) {

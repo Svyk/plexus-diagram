@@ -84,17 +84,17 @@ test("opening the Type list lifts the panel above the palette; closing drops it"
     panel.open("search");
     const btn = q(root, ".pxd-panel__type-btn");
     stub.dispatch(btn, "click");
-    assert.ok(root.classList.contains("pxd-root--types-open"));
+    assert.ok(q(root, ".pxd-panel").classList.contains("pxd-panel--pop-open"));
     stub.dispatch(btn, "click");
-    assert.ok(!root.classList.contains("pxd-root--types-open"));
+    assert.ok(!q(root, ".pxd-panel").classList.contains("pxd-panel--pop-open"));
     stub.dispatch(btn, "click");
     panel.close();
-    assert.ok(!root.classList.contains("pxd-root--types-open"));
+    assert.ok(!q(root, ".pxd-panel").classList.contains("pxd-panel--pop-open"));
   } finally {
     restore();
   }
   const css = readFileSync(new URL("../src/extension.css", import.meta.url), "utf8");
-  const lift = /\.pxd-root--types-open \.pxd-panel \{\s*z-index: (\d+);/.exec(css);
+  const lift = /\.pxd-panel\.pxd-panel--pop-open \{\s*z-index: (\d+);/.exec(css);
   const palette = /\.pxd-palette \{[^}]*z-index: (\d+);/.exec(readFileSync(new URL("../src/css/chrome.css", import.meta.url), "utf8"));
   assert.ok(lift && palette && Number(lift[1]) > Number(palette[1]));
   assert.match(css, /\.pxd-panel__type-pop \{[^}]*z-index: 1000;/);

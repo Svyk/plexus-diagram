@@ -12,7 +12,7 @@ import { partitionSnapshots } from "../model/snapshots.js";
 import { regionMenu } from "../model/region-menu.js";
 import { STARTERS } from "../model/templates.js";
 
-export const MENU_KINDS = ["canvas", "card", "section", "text", "edge", "multi", "board-menu"];
+export const MENU_KINDS = ["canvas", "card", "section", "text", "edge", "multi", "board-menu", "add"];
 export const STATUS_WRITE_CAP = 45;
 
 const SIZE_LABELS = { 16: "Small", 24: "Medium", 32: "Large", 48: "Extra large" };
@@ -299,6 +299,14 @@ export function buildMenu(kind, ctx = {}) {
   });
 
   switch (kind) {
+    // R7 L1-a: the header's + button. The Add part of the canvas menu (everything before Paste), anchored under it.
+    case "add": {
+      const all = buildMenu("canvas", c);
+      const cut = all.findIndex((entry) => entry.id === "paste");
+      const head = cut < 0 ? all : all.slice(0, cut);
+      while (head.length && head[head.length - 1].separator) head.pop();
+      return head;
+    }
     case "canvas": {
       // R6 M1-a. The Add part first, grouped like Heptabase's menu in Roam's words, then the board's own actions.
       // Ids are the contract with the view: every id the flat 3.55 menu had is still here, some now in a submenu.
@@ -643,6 +651,7 @@ export function buildMenu(kind, ctx = {}) {
 
     case "board-menu":
       return [
+        ...(c.commands ? [make("plexus-commands", "Commands…", { note: "Roam palette: Plexus Diagram: Commands…" }), sep()] : []),
         templateMenu(),
         make("save-template", "Save board as template"),
         ...snapshotMenus(),

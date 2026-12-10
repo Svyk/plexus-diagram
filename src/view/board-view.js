@@ -11,12 +11,14 @@ import { deskTargetOf } from "../model/desk.js";
 import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
+import { createLibraryPreview } from "../host/library-preview.js";
+import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, semanticRef, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";
@@ -98,7 +100,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -185,6 +187,7 @@ import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfM
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
+import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
 import { queryFoldLines, queryNudgeKey, shouldNudgeQueries } from "../model/query-fold.js";
 import { dataUrlToBlob } from "./parse-crop.js";
@@ -228,6 +231,7 @@ import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js"
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
 import { isShape, shapeDefaultSize } from "../model/shapes.js";
 import { createShapeGallery } from "./shape-gallery.js";
+import { createBoardLookup } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
@@ -669,6 +673,9 @@ export function dateDropExpansion(dropString, block) {
 }
 
 // E6: the ghost's kind icon for an Add panel row (Blueprint icon names).
+// R7 L1-a: set once the panel has been opened on this device; until then the Library button carries a dot.
+export const LIBRARY_SEEN_KEY = "plexus-diagram:library-seen";
+
 const PANEL_GHOST_ICONS = { block: "paragraph", page: "document", image: "media", pdf: "manual", board: "graph", journal: "calendar" };
 
 export function planDroppedCards(list, { blockOf, confirm, card, page, at, blockString, grab = null } = {}) {
@@ -1104,6 +1111,7 @@ function buildBoardView(onFail, {
   shortcutFace = null,
   askAI = null,
   onOpenBoard = null,
+  onBoardLink = null, // R7 F1: (uid, linkEl) -> true when a link in a card to a board opened it on the surface
   // Levels section 10: opening a board on its own route (Boards panel, a card's own page). The feature opens it
   // full screen; without it the host opens the block.
   onOpenDiagram = null,
@@ -1121,6 +1129,8 @@ function buildBoardView(onFail, {
   routeUid = session.uid,
   autofocus = false,
   onSetDefaults = null,
+  // R7 C1: opens the Plexus Diagram command sheet (the board menu's Commands… row).
+  onOpenCommands = null,
   perfLog = null,
   lifecycle = null,
   onSelectTab = null,
@@ -5851,14 +5861,17 @@ function buildBoardView(onFail, {
   };
   const stackAt = (entries, x, y, h, w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w) =>
     stackCards(entries, { x, y, defaultW: w, defaultH: h, readBlock });
-  const addStringsBeside = (entries) => {
+  // R7 L1-d: grid (a stack from the library lands as a tidy grid, not a column) and select (the new cards end up
+  // selected); then is handed the new uids.
+  const addStringsBeside = (entries, { grid = false, select = false, then = null } = {}) => {
     const b = board();
     if (!b || !entries?.length) return;
     const r = rects();
     const sel = singleItem();
     const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
     const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
-    const planned = stackAt(entries, 0, 0, h, w);
+    const stacked = stackAt(entries, 0, 0, h, w);
+    const planned = grid && stacked.length > 1 ? gridLayout(stacked, { defaultW: w, defaultH: h }) : stacked;
     if (!planned.length) return;
     const firstW = planned[0].w ?? w;
     const firstH = planned[0].h ?? h;
@@ -5877,7 +5890,11 @@ function buildBoardView(onFail, {
     const maxB = Math.max(...planned.map((c) => c.y + (c.h ?? h)));
     x += clearRight({ x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY }, avoid);
     const placedRect = { x: x + minX, y: y + minY, w: maxR - minX, h: maxB - minY };
-    void session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })));
+    void Promise.resolve(session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })))).then((ids) => {
+      easeIn(ids);
+      if (select && !disposed && Array.isArray(ids) && ids.length) ctl.select(ids);
+      try { then?.(Array.isArray(ids) ? ids : [], planned); } catch { /* caller */ }
+    }, () => {});
     if (!size.width || !size.height) measure();
     const box = viewSize();
     const insets = fitInsets(placedRect);
@@ -5895,15 +5912,68 @@ function buildBoardView(onFail, {
     const next = panToShow(visVp, visBox, targetRect, { pad });
     if (next.moved) moveViewport({ x: next.x + left, y: next.y + top, zoom: vp.zoom });
   };
-  const isOnBoard = (string) => {
-    const b = board();
-    if (!b) return false;
-    const s = String(string || "").trim();
-    for (const item of b.items.values()) {
-      if (item.string.trim() === s || semanticRef(item) === s) return true;
-    }
-    return false;
+  // R7 L1-c: a card added from the library eases in (160 ms) so the eye finds it. Reduced motion: no ease.
+  const ARRIVE_MS = 160;
+  const easeIn = (ids) => {
+    if (disposed || !Array.isArray(ids) || !ids.length || currentMotion() !== "full") return;
+    timers.later(() => {
+      for (const id of ids) {
+        const shell = itemsR.shellOf(id);
+        if (!shell) continue;
+        shell.classList.add("pxd-item--arrive");
+        timers.later(() => { if (!disposed) shell.classList.remove("pxd-item--arrive"); }, ARRIVE_MS + 40);
+      }
+    }, 0);
   };
+  // R7 L1-h: every library question about this board (is it here, which card, the refs a card's lines check) reads one
+  // lookup, kept until the board, its item count or the session's edit epoch changes.
+  const onBoardLookup = createBoardLookup(board, { epoch: () => session.editEpoch ?? 0 });
+  const itemUidForString = (string) => onBoardLookup.uidOf(string);
+  // A library click on an item already here goes to its card: pan it into view, select it, pulse it.
+  const goToCard = (string) => {
+    const uid = itemUidForString(string);
+    if (!uid) return false;
+    const rr = rects().get(uid);
+    if (rr) {
+      const next = panToShow(vp, viewSize(), rr, { pad: 48 });
+      if (next.moved) moveViewport({ x: next.x, y: next.y, zoom: vp.zoom });
+    }
+    ctl.select([uid]);
+    pulseItem(uid);
+    return true;
+  };
+  // R7 L1-d: picked cells (Enter) or Add all: one write that skips what is already here, a tidy grid beside the
+  // selection, the new cards selected, and a toast that counts both.
+  const addLibraryStack = (entries) => {
+    const fresh = [];
+    let skipped = 0;
+    for (const entry of entries || []) {
+      if (itemUidForString(entry?.string)) skipped += 1;
+      else fresh.push(entry);
+    }
+    if (!fresh.length) { if (skipped) toast(addedToast(0, skipped)); return Promise.resolve([]); }
+    // R7 L1-h: the strings whose cards were written (the session writes at most LIB_STACK_MAX), for the panel's marks.
+    return new Promise((resolve) => {
+      if (!board()) { resolve([]); return; }
+      addStringsBeside(fresh, { grid: true, select: true, then: (ids, planned) => {
+        if (!disposed) toast(addedToast(ids.length || fresh.length, skipped));
+        resolve((planned || fresh).slice(0, ids.length).map((e) => e.string));
+      } });
+    });
+  };
+  const openStringInSidebar = (string) => {
+    const s = String(string || "");
+    const page = /^\[\[(.+)\]\]$/.exec(s);
+    if (page) {
+      const uid = host?.pageUid?.(page[1]);
+      if (uid) host?.openInSidebar?.(uid, "outline");
+      return;
+    }
+    const ref = /^\(\(([^()]+)\)\)$/.exec(s);
+    if (ref) host?.openInSidebar?.(ref[1], "block");
+  };
+  const boardRefs = () => onBoardLookup.refs();
+  const isOnBoard = onBoardLookup.has;
   // Daily-note inbox: blocks on daily pages that cite this board's title. The first read waits for idle.
   inboxCtl = createInbox({
     doc,
@@ -6897,7 +6967,7 @@ function buildBoardView(onFail, {
     }
     let slow = timers.later(() => { slow = null; if (!disposed) toast(`Adding ${days.length} journal ${days.length === 1 ? "page" : "pages"}…`); }, 400);
     let res = null;
-    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot }); } catch { res = null; }
+    try { res = await session.addDailyCardsAt?.({ days, layout: choice.layout, columns: choice.columns, at: spot, weekStart: choice.weekStart }); } catch { res = null; }
     if (slow) slow();
     if (disposed) return;
     const made = res?.made || [];
@@ -6908,13 +6978,16 @@ function buildBoardView(onFail, {
     fitSelection(shown);
     if (!made.length) toast("Already on this board");
   };
-  const openCalendar = ({ at = null, day = false } = {}) => {
+  const openCalendar = ({ at = null, day = false, range = null } = {}) => {
     if (disposed) return;
     closeCalendarDialog();
     measure();
     const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
     calendarDialog = openCalendarDialog(doc, {
       mode: day ? "day" : "range",
+      // R7 L2: the layout choices are remembered per device and shared with the calendar in the Add panel.
+      storage,
+      range,
       canFollow: !day && typeof session.followSource === "function",
       onCancel: closeCalendarDialog,
       onInsert: (choice) => {
@@ -7219,8 +7292,9 @@ function buildBoardView(onFail, {
     const b = board();
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
+      case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -7970,6 +8044,7 @@ function buildBoardView(onFail, {
         break;
       }
       case "copy-outline": void view.copyOutline(); break;
+      case "plexus-commands": onOpenCommands?.(); break;
       case "open-outline": openBoardOutline(); break;
       case "edit": if (item) { if (item.kind === "board") itemsR.renameBoard(item.uid); else void enterEdit(item.uid); } break;
       case "open":
@@ -8709,6 +8784,15 @@ function buildBoardView(onFail, {
       saveViewSelection: () => saveSelectionView(selection.items.slice()),
       setTool: (tool, lock) => ctl.setTool(tool, lock),
       togglePanel: () => panel.toggle(),
+      toggleLibrary: () => toggleLibrary(),
+      libraryNew: () => { try { return storage?.getItem?.(LIBRARY_SEEN_KEY) == null; } catch { return false; } },
+      openAddMenu: ({ x, y } = {}) => {
+        const ok = openMenuAt("add", null, { x: x ?? 0, y: y ?? 0 }, viewCenterWorld());
+        if (ok) {
+          chrome.toolbar.newButton?.setAttribute?.("aria-expanded", "true");
+          tooltip.hide();
+        }
+      },
       openInfo: () => openInfo(),
       cycleLinks: () => cycleLinks(),
       openLinksMenu: (anchor) => openLinksMenu(anchor),
@@ -10024,10 +10108,15 @@ function buildBoardView(onFail, {
   let pdfNames = null;
   let pdfListWanted = false;
   let pdfBlockList = null;
+  // R7 L2-e: the list is a regex over every block (about 230 ms live). A reopen within a minute keeps it; a card
+  // added or removed on this board still drops it at once.
+  let pdfBlockAt = 0;
+  const PDF_LIST_KEEP_MS = 60_000;
   let parsedUrlSet = null;
   const pdfBlocks = () => {
     if (pdfBlockList) return pdfBlockList;
     try { pdfBlockList = host?.listPdfBlocks?.(1000) || []; } catch { pdfBlockList = []; }
+    pdfBlockAt = Date.now();
     return pdfBlockList;
   };
   let pdfText = null;
@@ -10262,6 +10351,63 @@ function buildBoardView(onFail, {
     }
     return opened;
   };
+  // R7 L1-a: the Library button. Open on another tab: show the library; open on the library: close.
+  const toggleLibrary = () => {
+    if (panel.isOpen() && panel.currentTab() === "search") panel.close();
+    else panel.open("search");
+  };
+  // R7 L1-b: "For this board" under Recent. Pages linked from a few cards here that are not on the board yet, read
+  // one card per background slice (the Related source), after the library's first paint.
+  const LIBRARY_VIEW_KEY = "plexus-diagram:library-view";
+  let libraryPreviewInst = null;
+  const libraryPreviewR = () => (libraryPreviewInst ||= createLibraryPreview({ host, budget: notedSpeedFlags().bgBudget === false || typeof globalThis.requestIdleCallback !== "function" ? null : sharedBgBudget(), later: (fn) => timers.later(fn, 0) }));
+  const BOARD_SUGGEST_SEEDS = 6;
+  const readBoardSuggestions = (cap) => new Promise((resolve) => {
+    const b = board();
+    if (!b || typeof host?.related !== "function") { resolve([]); return; }
+    const seeds = [];
+    for (const item of b.items.values()) {
+      if (seeds.length >= BOARD_SUGGEST_SEEDS) break;
+      if (!item || item.type === "section" || item.kind === "board" || item.target?.kind === "board") continue;
+      const t = item.target;
+      if (t?.kind === "page" && t.title) seeds.push({ kind: "page", title: t.title });
+      else if (t?.kind === "block" && (t.refUid || t.uid)) seeds.push({ kind: "block", uid: t.refUid || t.uid });
+      else if (item.uid) seeds.push({ kind: "block", uid: item.uid });
+    }
+    const out = [];
+    const seen = new Set();
+    let at = 0;
+    const boardUid = root?.dataset?.board;
+    const step = () => {
+      if (disposed || at >= seeds.length || out.length >= cap) { resolve(out); return; }
+      const key = seeds[at];
+      at += 1;
+      let list = [];
+      try { list = host.related(key, 8, { boardUid }) || []; } catch { list = []; }
+      for (const rel of Array.isArray(list) ? list : []) {
+        const t = rel?.target || {};
+        const string = t.kind === "page" && t.title ? `[[${t.title}]]` : t.uid ? `((${t.uid}))` : "";
+        if (!string || seen.has(string) || isOnBoard(string)) continue;
+        seen.add(string);
+        out.push({ string, label: rel.relation || "related", text: rel.text || t.title || t.uid || "", kind: t.kind || "page" });
+        if (out.length >= cap) break;
+      }
+      timers.bgIdle(step, "library-board", { direct: true });
+    };
+    timers.bgIdle(step, "library-board", { direct: true });
+  });
+  // R7 L1-h: one read per board. The answer is kept until the board, its item count or the session's edit epoch
+  // changes, so every empty search after the first shows it without asking Roam again.
+  let suggestMemo = null;
+  const boardSuggestions = (cap = 12) => {
+    const b = board();
+    const epoch = session.editEpoch ?? 0;
+    if (suggestMemo && suggestMemo.board === b && suggestMemo.size === b?.items?.size && suggestMemo.epoch === epoch && suggestMemo.cap === cap) return suggestMemo.result;
+    const result = readBoardSuggestions(cap);
+    suggestMemo = { board: b, size: b?.items?.size, epoch, cap, result };
+    result.then((rows) => { if (suggestMemo?.result === result && disposed) suggestMemo = null; }, () => { if (suggestMemo?.result === result) suggestMemo = null; });
+    return result;
+  };
   let panelWidth = PANEL_WIDTH_DEFAULT;
   try {
     const stored = Number(storage?.getItem?.(PANEL_WIDTH_KEY));
@@ -10276,8 +10422,25 @@ function buildBoardView(onFail, {
     on: {
       addBeside: (entry, meta) => addStringsBeside([normalizeStackEntry(entry, meta)]),
       addMany: (entries) => addStringsBeside(entries),
+      addStack: (entries) => addLibraryStack(entries),
+      focusBoard: () => focusBoardAfterInsert(),
+      boardRefs,
+      confirm: (message) => {
+        const ask = win?.confirm;
+        if (typeof ask !== "function") return true;
+        try { return ask(message) === true; } catch { return false; }
+      },
       isOnBoard,
+      boardSuggestions: (cap) => boardSuggestions(cap),
+      goToCard,
+      openInSidebar: openStringInSidebar,
+      preview: libraryPreviewR(),
+      loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
+      saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
       opened: (open) => {
+        if (open) {
+          try { storage?.setItem?.(LIBRARY_SEEN_KEY, "1"); } catch { /* private mode */ }
+        }
         if (open) reconcileRightPanes("panel");
         else if (readPane?.isOpen?.()) readPane.setCoexistWidth?.(null, { notify: false });
         chrome.toolbar.setPanel(open);
@@ -10302,9 +10465,9 @@ function buildBoardView(onFail, {
           resetImageCaches();
           pdfNameInfo.clear();
           pdfListWanted = false;
-          pdfBlockList = null;
+          if (Date.now() - pdfBlockAt > PDF_LIST_KEEP_MS) pdfBlockList = null;
           parsedUrlSet = null;
-          // The PDF list the keyword search matches names against: read once per opening, after first paint.
+          // The PDF list the keyword search matches names against: read after first paint, at most once a minute.
           timers.later(() => { if (!disposed && panel.isOpen()) pdfBlocks(); }, 0);
           feedPdfText();
           void pdfNamesR().load().then((n) => { if (n && !disposed && panel.isOpen()) panel.refreshPdfNames([]); });
@@ -10454,6 +10617,17 @@ function buildBoardView(onFail, {
         } catch { /* a missing day is an empty list */ }
         return { rows: [] };
       },
+      // R7 L2: the calendar's remembered choices, the daily pages on this board, a day added at the view centre, a run
+      // placed by the Calendar tool's insert, and its dialog for the rest. The month reads are made in the panel.
+      storage,
+      pagesOnBoard: () => {
+        const titles = new Set();
+        for (const item of board()?.items.values() || []) if (item.kind === "page" && item.target?.title) titles.add(item.target.title);
+        return titles;
+      },
+      addDays: (dates) => { measure(); addDaily(dates, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
+      placeDays: (choice) => { measure(); void insertCalendar(choice, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
+      moreDayOptions: (span) => openCalendar({ range: span }),
       listChanged: () => changedModel(),
       loadChanged: () => refreshChanged(),
       selectChanged: (uid) => { fitSelection([uid]); ctl.select([uid]); },
@@ -10674,6 +10848,7 @@ function buildBoardView(onFail, {
       closed: () => {
         menuCtx = null;
         chrome.toolbar.moreButton?.setAttribute?.("aria-expanded", "false");
+        chrome.toolbar.newButton?.setAttribute?.("aria-expanded", "false");
       },
     },
   });
@@ -12747,6 +12922,9 @@ function buildBoardView(onFail, {
     if (key === lastRefKey && now - lastRefAt < 500) return true;
     lastRefKey = key;
     lastRefAt = now;
+    // R7 F1: a plain click on a link to a board (an alias or a ref) opens it on the surface; false: Roam's route below.
+    if (!pinJump && !page && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && (event.button ?? 0) === 0
+      && typeof onBoardLink === "function" && onBoardLink(uid, block) === true) return true;
     if (pinJump) {
       dismissRoamHoverPopups();
       // The pin block lives under plexus-pins. Open the PDF at the region, not that list.
@@ -13404,8 +13582,59 @@ function buildBoardView(onFail, {
     panelGhost.element?.()?.classList?.add?.("pxd-ghost--away");
     panelPoint = "";
     setPanelSection(null);
+    if (libOutline) libOutline.style.display = "none";
+  };
+  // R7 L1-d: the landing outline (one element: the card, or the whole grid of a stack, snapped like the drop) and the
+  // outcome line under the ghost (New card, Into <section>, Already on this board…, Not here). Built with the ghost,
+  // moved by transform, gone with it.
+  let libOutline = null;
+  let libLabel = null;
+  let libAlready = 0;
+  let libLands = 0;
+  let libLabelText = "";
+  const libBox = (cls) => {
+    const n = doc.createElement("div");
+    n.className = cls;
+    n.setAttribute("aria-hidden", "true");
+    root.append(n);
+    return n;
+  };
+  const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
+    if (!libLabel) libLabel = libBox("pxd-lib-outcome");
+    const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
+    const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, lands: libLands, what: drag.what });
+    if (text !== libLabelText) { libLabelText = text; libLabel.textContent = text; }
+    libLabel.classList.toggle("pxd-lib-outcome--no", !onBoard);
+    const fresh = drag.count > 1 ? libLands : 1;
+    if (!onBoard || !fresh) {
+      if (libOutline) libOutline.style.display = "none";
+      libLabel.style.transform = `translate3d(${(x - rootRect.left + 14).toFixed(1)}px, ${(y - rootRect.top + 18).toFixed(1)}px, 0)`;
+      return;
+    }
+    const first = panelGhostSize;
+    const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
+    const land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    if (!libOutline) libOutline = libBox("pxd-lib-landing");
+    libOutline.style.display = "";
+    const tl = worldToScreen(vp, { x: land.x, y: land.y });
+    libOutline.style.width = `${(land.w * vp.zoom).toFixed(1)}px`;
+    libOutline.style.height = `${(land.h * vp.zoom).toFixed(1)}px`;
+    libOutline.style.transform = `translate3d(${tl.x.toFixed(1)}px, ${tl.y.toFixed(1)}px, 0)`;
+    const ghostAt = panelGhost?.dropPoint?.();
+    const lx = ghostAt ? ghostAt.x - rootRect.left : tl.x;
+    const ly = ghostAt ? ghostAt.y + ghostAt.h - rootRect.top + 6 : tl.y + first.h * vp.zoom + 6;
+    libLabel.style.transform = `translate3d(${lx.toFixed(1)}px, ${ly.toFixed(1)}px, 0)`;
+  };
+  const clearLibDrop = () => {
+    for (const n of [libOutline, libLabel]) { try { n?.remove?.(); } catch { /* gone */ } }
+    libOutline = null;
+    libLabel = null;
+    libLabelText = "";
+    libAlready = 0;
+    libLands = 0;
   };
   const clearPanelGhost = (how = "cancel") => {
+    clearLibDrop();
     if (offPanelLeave) { offPanelLeave(); offPanelLeave = null; }
     const g = panelGhost;
     panelGhost = null;
@@ -13416,6 +13645,14 @@ function buildBoardView(onFail, {
   };
   listeners.push(onPanelDragEnd((reason) => clearPanelGhost(reason === "drop" ? "land" : "cancel")));
   listeners.push(() => clearPanelGhost("cancel"));
+  // The section under the first card's centre for a panel drag at world point `p`: the outline, the outcome line and
+  // a stack drop all read this one answer (the board's uid when no section is there).
+  const panelSectionAt = (p, drag) => {
+    const { w, h } = panelGhostSize || panelLandingSize(drag);
+    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
+    const b = board();
+    try { return b ? containerAt(b, centre, { rects: rects() }) : null; } catch { return null; }
+  };
   const trackPanelDrag = (event) => {
     const drag = fromPanel(event);
     if (!drag || disposed) return;
@@ -13424,6 +13661,14 @@ function buildBoardView(onFail, {
     if (!panelGhost) {
       measure();
       panelGhostSize = panelLandingSize(drag);
+      if (drag.count > 1) {
+        const counted = stackCount({ strings: drag.strings, isHere: onBoardLookup.has });
+        libAlready = counted.already;
+        libLands = counted.lands;
+      } else {
+        libAlready = onBoardLookup.has(drag.string) ? 1 : 0;
+        libLands = 1;
+      }
       panelGhost = createDragGhost({
         doc,
         root,
@@ -13431,12 +13676,18 @@ function buildBoardView(onFail, {
         from: drag.from,
         pointer: { x, y },
         content: { kind: "text", text: drag.title || "Card", icon: PANEL_GHOST_ICONS[drag.kind] || "document" },
-        zoom: vp.zoom,
+        // R7 L1-d: landing size × zoom, but never wider than about 320 px on screen; the outline shows the true size.
+        zoom: Math.min(vp.zoom, LIB_GHOST_MAX_PX / Math.max(1, panelGhostSize.w)),
         width: panelGhostSize.w,
         height: panelGhostSize.h,
         grab: drag.grab,
       });
       panelGhost.element?.()?.classList?.add?.("pxd-ghost--panel");
+      if (drag.count > 1) {
+        const node = panelGhost.element?.();
+        node?.classList?.add?.("pxd-ghost--stack");
+        node?.setAttribute?.("data-count", String(libLands));
+      }
       if (!offPanelLeave) offPanelLeave = listen(root, "dragleave", onPanelLeave);
     } else {
       panelGhost.move(x, y);
@@ -13448,14 +13699,11 @@ function buildBoardView(onFail, {
     const key = `${Math.round(x)},${Math.round(y)},${onBoard ? 1 : 0}`;
     if (key === panelPoint) return;
     panelPoint = key;
-    if (!onBoard) { setPanelSection(null); return; }
+    if (!onBoard) { setPanelSection(null); paintLibDrop(drag, { x, y, onBoard: false, into: null, p: null }); return; }
     const p = screenToWorld(vp, { x: x - rootRect.left, y: y - rootRect.top });
-    const { w, h } = panelGhostSize;
-    const centre = { x: p.x - w * drag.grab.fx + w / 2, y: p.y - h * drag.grab.fy + h / 2 };
-    const b = board();
-    let into = null;
-    try { into = b ? containerAt(b, centre, { rects: rects() }) : null; } catch { into = null; }
+    const into = panelSectionAt(p, drag);
     setPanelSection(into || null);
+    paintLibDrop(drag, { x, y, onBoard: true, into, p });
   };
   // Fix R3: a panel row over the Add panel itself (or anywhere its ghost is hidden) is not over the board: no drop.
   const panelDragAway = (event) => Boolean(fromPanel(event))
@@ -13477,6 +13725,36 @@ function buildBoardView(onFail, {
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = dropEffectFor(event.dataTransfer.effectAllowed);
+  };
+  // R7 L1-d: a picked stack from the library lands as a tidy grid from the grab point, skipping cards already here,
+  // in one write; the new cards end up selected and a toast counts both.
+  const dropLibraryStack = (list, p, drag) => {
+    const fresh = [];
+    let skipped = 0;
+    for (const row of list) {
+      if (itemUidForString(row.string)) skipped += 1;
+      else fresh.push(row);
+    }
+    if (!fresh.length) { toast(addedToast(0, skipped)); return; }
+    const w = Number(setting("default-card-width", DEFAULT_SIZES.card.w)) || DEFAULT_SIZES.card.w;
+    const h = Number(setting("default-card-height", DEFAULT_SIZES.card.h)) || DEFAULT_SIZES.card.h;
+    let sized = null;
+    try { sized = planDroppedCards(fresh, { card: { w, h }, page: PAGE_CARD, at: { x: 0, y: 0 }, blockString: readBlock }); } catch { sized = null; }
+    if (!Array.isArray(sized) || !sized.length) return;
+    const grid = gridLayout(sized, { defaultW: w, defaultH: h });
+    const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
+    // R7 L1-h/L1-i: one drop has one target, the one the drag showed. A section takes the whole stack and grows to fit
+    // it; on the bare board every card stays on the board, even where the grid runs under a section.
+    const at = panelSectionAt(p, drag);
+    const b = board();
+    const into = at && (at === b?.uid || b?.items?.get?.(at)?.type === "section") ? at : null;
+    const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
+    Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
+      if (disposed) return;
+      const made = Array.isArray(uids) ? uids : [];
+      if (made.length) { ctl.select(made); easeIn(made); }
+      toast(addedToast(made.length || fresh.length, skipped));
+    }).catch(() => {});
   };
   listen(root, "dragenter", onDragAccept);
   listen(root, "dragover", onDragAccept);
@@ -13508,6 +13786,9 @@ function buildBoardView(onFail, {
     if (pdfFiles.length) { void addPdfFiles(pdfFiles, p); return; }
     const files = filesFromDataTransfer(event.dataTransfer);
     if (files.length) { void pasteImages(files, p); return; }
+    // R7 L2: a run of days dragged out of the calendar is placed from the drop spot by the Calendar tool's insert.
+    const run = daysFromTransfer(event.dataTransfer);
+    if (run) { endDaysDrag(); void insertCalendar({ ...run, days: run.days.slice() }, p); return; }
     // PXD-9: a row dragged out of this board's follow tray becomes a ref card that remembers its source. A row from
     // another board's tray (or from a source this board no longer follows) falls through to the plain ref card below.
     let followed = null;
@@ -13557,6 +13838,7 @@ function buildBoardView(onFail, {
       }).catch(() => {});
       return;
     }
+    if (paneDrag && list.length > 1) { dropLibraryStack(list, p, paneDrag); return; }
     const dropped = highlightDropPlan(list, [...(board()?.items.values() || [])]);
     if (dropped.kind === "pulse") {
       if (dropped.uid) pulseItem(dropped.uid);
@@ -13579,6 +13861,13 @@ function buildBoardView(onFail, {
       grab: paneDrag?.grab || null,
     });
     if (!planned) return;
+    // R7 L1-d: with snap to grid on, a panel drop lands where its outline showed: the first card's corner on the grid.
+    if (paneDrag && planned.length && setting("snap-grid", false) === true) {
+      const land = landing({ point: p, grab: paneDrag.grab, first: planned[0], snap: true });
+      const dx = land.x - planned[0].x;
+      const dy = land.y - planned[0].y;
+      for (const card of planned) { card.x += dx; card.y += dy; }
+    }
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
     const fromReader = Boolean(doc.activeElement?.closest?.(".pxd-read"));
     const made = session.addRefCards?.(planned);
@@ -14895,7 +15184,9 @@ function buildBoardView(onFail, {
         markLinkedRows(b, new Map());
       }
     }
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching")) panel.refreshMarks();
+    // R7 L2-f + Q1: a card added, removed or dropped re-marks an open panel (the calendar's ring, the cells' On board).
+    // A structural change marks even mid-gesture, so the marks are right when the gesture ends.
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks();
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {
@@ -15263,7 +15554,35 @@ function buildBoardView(onFail, {
       return data.startsWith("data:") ? data : "";
     } catch { return ""; }
   };
-  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark") } = {}) => {
+  // R7 X1-a. What the export draws under the board: the canvas as it shows now (computed, so a board's own tone or
+  // colour, the default tone, Flat grey and Follow Roam all come out as painted), or "transparent" by setting.
+  const computedOf = (node, prop) => {
+    try { return String(win?.getComputedStyle?.(node)?.getPropertyValue?.(prop) || "").trim(); } catch { return ""; }
+  };
+  // A grid token as a colour: the custom property when it is a plain colour, else a probe that lets the browser resolve
+  // it (a color-mix or a var chain). Export only; nothing on a hot path.
+  const tokenColor = (expr, name) => {
+    const own = name ? computedOf(grid, name) : "";
+    if (parseCssColor(own)) return own;
+    let probe = null;
+    try {
+      probe = doc.createElement("span");
+      probe.style.color = expr;
+      grid.append(probe);
+      return computedOf(probe, "color");
+    } catch { return ""; } finally { probe?.remove?.(); }
+  };
+  const exportBackground = () => {
+    if (setting("export-background", "board background") === "transparent") return "transparent";
+    return {
+      surface: computedOf(root, "background-color"),
+      // A background image hides the pattern on screen; the picture keeps the tone under it.
+      pattern: bgImage ? "plain" : (bgPattern || "dots"),
+      dot: tokenColor("var(--pxd-grid-dot)", "--pxd-grid-dot"),
+      major: bgPattern === "grid" ? tokenColor("var(--pxd-grid-major-line, var(--pxd-border-strong))", "") : "",
+    };
+  };
+  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground() } = {}) => {
     const pictured = uids ? sliceBoard(b, uids) : b;
     const hrefs = new Map();
     for (const item of pictured.items.values()) {
@@ -15271,7 +15590,7 @@ function buildBoardView(onFail, {
       const data = await dataUrlFor(imageSrc(item.string));
       if (data) hrefs.set(item.uid, data);
     }
-    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs });
+    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs, background, blockText: readBlock });
     return dropExternalImages(text);
   };
   const pngName = (b) => {
@@ -15326,7 +15645,9 @@ function buildBoardView(onFail, {
     let done;
     pictureBusy = new Promise((resolve) => { done = resolve; });
     try {
-      const blob = await rasterizeSvg(doc, await svgOf(b, null, { dark: false }), PICTURE_MAX_SIDE);
+      // The static picture stays light on the plain theme colour: it stands in for the board on clients without
+      // Plexus, light or dark, and a grid would only add bytes to every copy of the file.
+      const blob = await rasterizeSvg(doc, await svgOf(b, null, { dark: false, background: null }), PICTURE_MAX_SIDE);
       if (!blob || disposed) { if (!disposed) toast("Picture failed"); return false; }
       const file = new File([blob], pngName(b), { type: "image/png" });
       const url = String(await host.uploadFile(file) || "");
@@ -15702,6 +16023,12 @@ function buildBoardView(onFail, {
       };
     },
     // "Find related" for the selected card: Roam semantic search on its text, results in the Add panel.
+    // R7 L1-a: "Open the library" in the Plexus command sheet.
+    openLibrary() {
+      if (disposed) return false;
+      panel.open("search");
+      return true;
+    },
     findRelated() {
       const item = board()?.items.get(selection.items[0] || "");
       if (item && item.type !== "section") { findRelatedFor(item); return true; }
@@ -15711,7 +16038,7 @@ function buildBoardView(onFail, {
     async exportSvg({ download = true } = {}) {
       const b = board();
       if (!b) return "";
-      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark") });
+      const text = boardToSvg(b, rects(), { dark: root.classList.contains("pxd-root--dark"), background: exportBackground(), blockText: readBlock });
       if (download) {
         try {
           const blob = new Blob([text], { type: "image/svg+xml" });
@@ -15905,6 +16232,7 @@ function buildBoardView(onFail, {
       });
       step(() => { offBasketPill(); basketPill?.remove(); basketPill = null; });
       step(() => { inboxCtl?.dispose(); inboxCtl = null; });
+      step(() => { libraryPreviewInst?.cancel?.(); libraryPreviewInst = null; });
       step(() => { followCtl?.dispose(); followCtl = null; });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());

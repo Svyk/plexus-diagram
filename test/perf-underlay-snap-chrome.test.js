@@ -10,6 +10,7 @@ import { CANVAS_GEN, boardStamp, captureFace, cleanClasses, edgePairOffset, fnv,
 import { anchorUid, displayRects, worldRects, COLLAPSED_CARD_H, COLLAPSED_SECTION_H, STICKY_HEADER_H } from "../src/model/board.js";
 import { noteSpeedFlags } from "../src/settings.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 // ---------------------------------------------------------------- paintTitles
 
@@ -354,9 +355,9 @@ test("WS3 edgePairOffset: same offsets as the per-edge scan, O(edges) on 2,500 e
   }
   assert.ok(pairs > 10, "the fixture has reciprocal pairs");
   const fresh = edgeBoard(2500);
-  const t0 = performance.now();
+  const spent = stopwatch();
   for (const e of fresh.edges.values()) edgePairOffset(fresh, e);
-  const ms = performance.now() - t0;
+  const ms = spent();
   assert.ok(ms < 45, `2,500 edges took ${ms.toFixed(1)} ms`);
   const grown = { edges: new Map(fresh.edges) };
   grown.edges.set("zz", { uid: "zz", from: "n1", to: "n0" });
@@ -434,9 +435,9 @@ test("WS3 cleanClasses: cached results match and callers get their own copy", ()
   assert.deepEqual(cleanClasses(raw, drop), ["pxd-item--selected", "pxd-item--card"], "a drop set that grew is read again");
   assert.deepEqual(cleanClasses(""), []);
   assert.deepEqual(cleanClasses(null), []);
-  const t0 = performance.now();
+  const spent = stopwatch();
   for (let i = 0; i < 20000; i += 1) cleanClasses(raw);
-  assert.ok(performance.now() - t0 < 200);
+  assert.ok(spent() < 200);
 });
 
 test("WS3 canvasFace: a canvas with a draw generation is encoded once per draw", () => {

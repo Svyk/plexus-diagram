@@ -160,6 +160,22 @@ test("boardToMarkdown nests section headings by depth and labels connections", (
   assert.match(md, /^# Outer\n\n## Inner\n- A\n- B\n\n## Connections\nA -> .* -> B\n$/);
 });
 
+test("R7 Q1: a card below a section stays out of that section's heading in the outline", () => {
+  const b = buildBoard({
+    ":block/uid": "b",
+    ":block/string": "",
+    ":block/children": [
+      blk("top", 0, "Top card", { x: 0, y: 0, w: 200, h: 100 }),
+      blk("s1", 1, "Shelf", { type: "section", x: 0, y: 200, w: 300, h: 300 }, {
+        ":block/children": [blk("in", 0, "Inside", { x: 20, y: 40, w: 200, h: 100 })],
+      }),
+      blk("low", 2, "Lower card", { x: 600, y: 350, w: 200, h: 100 }),
+    ],
+  });
+  const md = boardToMarkdown(b, worldRects(b));
+  assert.equal(md, "- Top card\n- Lower card\n\n# Shelf\n- Inside\n");
+});
+
 test("TP-6: a six-shape flow exports each outline and the Yes/No labels", () => {
   const b = buildBoard(starterById("process").tree);
   const rects = worldRects(b);

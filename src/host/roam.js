@@ -19,6 +19,7 @@ import {
 import { assembleMeta, createMetaCache, IMAGE_META_PULL, META_REFS, USER_NAME_QUERIES, userName, metaFilterHostActive, narrowByMeta, sortNeedsMeta, sortRows } from "../model/search-sort.js";
 import { splitNeighbors } from "../model/neighbors.js";
 import { linkedRefRows } from "../model/linked-cards.js";
+import { countCards, itemKind } from "../model/board-counts.js";
 import { coverModel, pdfMacroUrl, pdfPagePlan } from "../model/pdf.js";
 import { pageCardRef, pdfOfPageNode } from "../model/pdf-page.js";
 import { SEM_PULL, relatedQueryText, semanticCandidates } from "../model/semantic.js";
@@ -411,16 +412,22 @@ const SHOW_REF_QUERY = `[:find ?board ?page ?card ?s ?pt :in $ ?uid ?pat :where
  [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?diagram :block/page ?p] [?p :block/uid ?page] [?p :node/title ?pt]]`;
 // N2: a board's ancestor uids, read only when one card sits under two boards (a nested board inside its root).
 const SHOW_ANCESTORS_QUERY = `[:find ?a :in $ ?b :where [?x :block/uid ?b] [?x :block/parents ?p] [?p :block/uid ?a]]`;
-const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil) [:block/props]}]";
+// R7 A2: strings and headings too, and one level more, so the list counts cards by the Delete dialog's rule
+// (model/board-counts.js): sections' members count, nested boards and sections do not.
+const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading]}]}]";
 // Atlas Read 1 (spec-plexus-atlas section 3): each diagram block with its exact chain of parents up to the page.
 // :block/_children comes back as a one-element array at every level; :block/parents is not used (Roam returns it in
 // entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
-export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id {:block/_children ...}]}]";
+export const ATLAS_ROW_PULL = "[:block/uid :block/string :block/props :edit/time :create/time :block/order {:block/_children [:block/uid :block/string :block/order :node/title :log/id :page/edit-time :page/edit-nonce {:block/_children ...}]}]";
 export const ATLAS_LIST_PULL = `[{(limit :block/_refs nil) ${ATLAS_ROW_PULL}}]`;
 // L3-A: slim reverse-ref pull on [[diagram]] for the card sweep (uids + strings + props only, no parent chain).
 export const ENHANCED_BOARDS_PULL = "[{(limit :block/_refs nil) [:block/uid :block/string :block/props]}]";
 // Atlas Read 2: one board's top-level items, then section members and the Connections container six at a time.
 export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/props]}]";
+// R7 A2: the tile's card count reads each top-level section whole: two levels with what decides a card, a third with
+// uids only (a heading there with children is a section, without is a card). R7 A5: the limit form at every level; a
+// bare :block/children pull stops at 1,000 values in Roam.
+export const ATLAS_SECTIONS_PULL = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading {(limit :block/children nil) [:block/uid]}]}]}]";
 export const ATLAS_MEMBERS_LIMIT = 60;
 export const ATLAS_MEMBERS_MAX = 6;
 export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(limit :block/children ${Number.isInteger(limit) && limit > 0 ? limit : ATLAS_MEMBERS_LIMIT}) [:block/uid :block/string :block/order :block/props]}]`;
@@ -3720,6 +3727,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
     // P9. The stored models (src/host/model-store.js) this host reads trusted opens from and keeps fresh reads in.
     useModelStore(store) { modelStore = store || null; },
+    // R7 A1-a: deleted boards leave the cover-index list (P9) and the host's per-uid caches.
+    forgetBoards(uids) {
+      const gone = new Set((uids || []).filter(Boolean));
+      if (!gone.size) return;
+      const list = coverBoardList();
+      const kept = list.filter((u) => !gone.has(u));
+      if (kept.length !== list.length) {
+        coverBoards = kept;
+        try { storage?.setItem?.(coverBoardsKey(), JSON.stringify(kept)); } catch { /* quota or private mode */ }
+      }
+      for (const uid of gone) forgetUid(uid);
+    },
     // True while a board that went live from a stored model has not been read again: nothing destructive may act on
     // what it shows. onBoardVerified(uid, fn) calls fn once when that read lands (at once when already verified).
     boardUnverified(uid) { return unverified.has(String(uid ?? "")); },
@@ -4113,6 +4132,22 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const value = typeof res?.[":block/string"] === "string" ? res[":block/string"] : null;
       writeBurst(id, value);
       return value;
+    },
+
+    // X2-1: a block's string from what is already held (the live cache, the burst memo, a primed props read), or
+    // undefined. It never reads Roam, so a model build on the hot path can ask it.
+    blockStringCached(uid) {
+      const id = String(uid ?? "");
+      const live = liveCached(id);
+      if (live && typeof live[":block/string"] === "string") return live[":block/string"];
+      const hit = readBurst(id);
+      if (hit !== MISS) return hit;
+      const primed = primedProps.get(id);
+      if (primed && Date.now() - primed.at <= PRIMED_PROPS_MS) {
+        const text = primed.res?.[":block/string"];
+        return typeof text === "string" ? text : null;
+      }
+      return undefined;
     },
 
     // Strings for many uids in one query: element-id parsing tries every "-" split of an id.
@@ -4882,6 +4917,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           const type = kp && typeof kp === "object" ? plainKeys(kp)?.plexus?.type : "";
           return type !== "edges" && type !== "snapshots" && type !== "regions" && type !== "picture";
         }).length;
+        let boards = 0;
+        for (const k of kids) if (itemKind(k, null) === "board") boards += 1;
+        // Top-level children were pulled (none means none); their children's were not.
+        const top = new Set(kids);
+        const cards = countCards(kids, (k) => (Array.isArray(k?.[":block/children"]) ? k[":block/children"] : top.has(k) ? [] : null));
         const edited = res[":edit/time"];
         out.push({
           uid,
@@ -4889,6 +4929,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           pageTitle,
           pageUid,
           count,
+          cards,
+          boards,
           edited: Number.isFinite(edited) ? edited : null,
         });
       }
@@ -4997,6 +5039,21 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       let res = null;
       try { res = rawPull(ATLAS_TOP_PULL, eidKey(uid)); } catch { res = null; }
       return res && typeof res === "object" && !Array.isArray(res) ? res : null;
+    },
+
+    // R7 A2: the count read for a tile's sections, at most six per call (ATLAS_SECTIONS_PULL).
+    pullBoardSections(uids) {
+      const ids = [...new Set((uids || []).filter((id) => typeof id === "string" && id))].slice(0, ATLAS_MEMBERS_MAX);
+      if (!ids.length) return [];
+      const entities = ids.map((id) => eidKey(id));
+      let res = null;
+      try {
+        res = typeof data.pull_many === "function"
+          ? data.pull_many(ATLAS_SECTIONS_PULL, entities)
+          : entities.map((entity) => rawPull(ATLAS_SECTIONS_PULL, entity));
+      } catch { res = null; }
+      const rows = pullRows(res);
+      return rows ? rows.filter((row) => row && typeof row === "object" && !Array.isArray(row)) : [];
     },
 
     // Atlas Read 2, Members: the children of at most six containers (sections, Connections) in one pull_many. Roam

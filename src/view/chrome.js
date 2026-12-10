@@ -177,6 +177,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       on.back?.();
       return;
     }
+    const plus = event.target?.closest?.(".pxd-toolbar__new");
+    if (plus) {
+      event.preventDefault?.();
+      const r = plus.getBoundingClientRect?.() || { left: 0, bottom: 0, width: 0, height: 0 };
+      on.openAddMenu?.({ x: r.left, y: r.bottom, w: r.width, h: r.height });
+      return;
+    }
     if (!event.target?.closest?.(".pxd-toolbar__diagrams")) return;
     event.preventDefault?.();
     on.allDiagrams?.();
@@ -668,6 +675,26 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (switchBtn) crumbsEl.append(switchBtn);
   };
   renderCrumbs(crumbs);
+  // R7 L1-a: the Library, first after the board name, tinted so a new user finds it; the word folds away on a narrow
+  // header, the icon stays. It keeps the old Add button's pxd-toolbar__add class: it opens the same panel. A dot marks it
+  // until it has been pressed once on this device. Right after it, a plain + opens the grouped Add menu.
+  const libGroup = el("div", "pxd-toolbar__group pxd-toolbar__lib", toolbar);
+  const addBtn = button(libGroup, "pxd-toolbar__add pxd-toolbar__library", "", "Library", () => on.toggleLibrary ? on.toggleLibrary() : on.togglePanel?.());
+  addBtn.setAttribute("aria-label", "Library");
+  addBtn.setAttribute("aria-pressed", "false");
+  el("span", "bp3-icon bp3-icon-book", addBtn).setAttribute("aria-hidden", "true");
+  el("span", "pxd-toolbar__library-label", addBtn, "Library");
+  let libraryDot = null;
+  try { if (on.libraryNew?.() === true) libraryDot = el("span", "pxd-toolbar__library-dot", addBtn); } catch { libraryDot = null; }
+  if (libraryDot) libraryDot.setAttribute("aria-hidden", "true");
+  // Its click runs through the bar's delegated listener: the board's listener count does not grow.
+  const newBtn = el("button", "pxd-btn pxd-iconbtn pxd-toolbar__new", libGroup);
+  newBtn.type = "button";
+  tip(newBtn, "toolbar.new");
+  newBtn.setAttribute("aria-label", "Add");
+  el("span", "bp3-icon bp3-icon-plus", newBtn).setAttribute("aria-hidden", "true");
+  newBtn.setAttribute("aria-haspopup", "menu");
+  newBtn.setAttribute("aria-expanded", "false");
   const toolGroup = el("div", "pxd-toolbar__group pxd-toolbar__tools", toolbar);
   const toolButtons = new Map();
   for (const [id, label, key, icon] of TOOL_LIST) {
@@ -679,7 +706,6 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     toolButtons.set(id, b);
   }
   const group2 = el("div", "pxd-toolbar__group", toolbar);
-  const addBtn = iconButton(group2, "pxd-toolbar__add", "plus", "Add", "Add cards from the graph", () => on.togglePanel?.());
   iconButton(group2, "pxd-toolbar__info", "info-sign", "Info", "Card info (I)", () => on.openInfo?.());
   const linksBtn = iconButton(group2, "pxd-toolbar__links", LINK_ICONS.all, LINK_LABELS.all, "Graph links (L)", () => (on.openLinksMenu ? on.openLinksMenu(linksBtn) : on.cycleLinks?.()));
   linksBtn.setAttribute("aria-haspopup", "menu");
@@ -1548,7 +1574,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     applyControls,
     // Called on every panel open/close: a floating context bar re-clears the panel now, not at the next pan.
-    setPanel(open) { addBtn.classList.toggle("pxd-btn--active", Boolean(open)); positionCtx(); },
+    setPanel(open) {
+      addBtn.classList.toggle("pxd-btn--active", Boolean(open));
+      addBtn.setAttribute("aria-pressed", open ? "true" : "false");
+      if (open && libraryDot) { libraryDot.remove(); libraryDot = null; }
+      positionCtx();
+    },
+    newButton: newBtn,
     setMinimap(open) {
       minimapBtn.classList.toggle("pxd-btn--active", Boolean(open));
       railMinimap.classList.toggle("pxd-btn--active", Boolean(open));

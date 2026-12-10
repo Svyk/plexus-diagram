@@ -1,0 +1,516 @@
+/* R7 A1-a: Delete board (tile menu item, dialog). Classes spelled only by the Atlas piece, so these rules load with it. */
+
+.pxd-atlas.pxd-tokens .pxd-atlas__menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--danger {
+  color: var(--pxd-red-line);
+}
+
+/* R7 A3: red text on the wash (6.9:1); the red line on it was under 4.5:1. */
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--danger:hover {
+  background: color-mix(in srgb, var(--pxd-red-line) 12%, transparent);
+  color: var(--pxd-red-text);
+}
+
+.pxd-atlas-del {
+  position: fixed;
+  inset: 0;
+  z-index: 34;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 96px;
+  background: rgba(17, 20, 24, 0.28);
+  outline: none;
+}
+
+.pxd-atlas-del__box {
+  box-sizing: border-box;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  padding: 16px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-surface);
+  color: var(--pxd-text);
+  box-shadow: var(--pxd-shadow);
+  font-size: 13px;
+}
+
+.pxd-atlas-del__title {
+  margin-bottom: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pxd-atlas-del__line {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.pxd-atlas-del__line--undo {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__show {
+  margin: 0 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-accent-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas-del__refs {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  list-style: none;
+}
+
+.pxd-atlas-del__ref {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 2px 0;
+  line-height: 1.35;
+}
+
+.pxd-atlas-del__ref-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas-del__ref-page {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas-del__ref--more {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-del__note {
+  margin: 0 0 8px;
+  color: var(--pxd-red-text);
+  font-weight: 600;
+}
+
+.pxd-atlas-del__hint {
+  min-height: 1.4em;
+  margin: 4px 0 0;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas-del__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Two classes and the element: Roam's `button` and Blueprint's `.bp3-dark button` colours do not win. */
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn {
+  position: relative;
+  margin: 0;
+  padding: 5px 12px;
+  overflow: hidden;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: none;
+  user-select: none;
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn:hover {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn--danger,
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn--danger:hover {
+  border-color: var(--pxd-red-line);
+  background: var(--pxd-card);
+  color: var(--pxd-red-line);
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 2px;
+}
+
+.pxd-atlas-del.pxd-tokens button.pxd-atlas-del__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pxd-atlas-del__fill {
+  position: absolute;
+  inset: 0;
+  background: var(--pxd-red-line);
+  opacity: 0.22;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 120ms ease-out;
+  pointer-events: none;
+}
+
+.pxd-atlas-del__label {
+  position: relative;
+}
+
+.pxd-atlas-del__btn--holding .pxd-atlas-del__fill {
+  transform: scaleX(1);
+  transition: transform 1000ms linear;
+}
+
+.pxd-atlas-del--still .pxd-atlas-del__fill,
+.pxd-atlas-del--still .pxd-atlas-del__btn--holding .pxd-atlas-del__fill {
+  transition: none;
+}
+
+/* R7 A1-c: Move up a level names where it goes, quietly, on the right of the same row. */
+.pxd-atlas.pxd-tokens button.pxd-atlas__menu-item--hint {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: 320px;
+}
+
+.pxd-atlas__menu-label {
+  flex: none;
+}
+
+.pxd-atlas__menu-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* R7 A1-b: `+ N more` unfolds the tile in place (src/view/atlas-unfold.js). One element over the tile's rectangle that
+   grows from it; the map behind dims. Chips look like the canvas chips: same fill, border, radius and type size. */
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: rgba(17, 20, 24, 0.12);
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dim.pxd-atlas__unfold-dim--out {
+  opacity: 0;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 8px;
+  background: var(--pxd-card);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+/* The nested-board rail of the tile, kept so the grown tile still reads as that tile. */
+/* R7 A2: the unfolded tile's focus ring, on the box's edge (the canvas ring is hidden while the tile is unfolded). */
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--focus {
+  box-shadow: inset 0 0 0 2px var(--pxd-accent), var(--pxd-shadow);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--pxd-accent);
+  pointer-events: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--grow {
+  transition: clip-path 160ms ease-out;
+  will-change: clip-path;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-head {
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px 0 18px;
+  border-bottom: 1px solid var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-glyph {
+  flex: none;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--pxd-accent);
+  border-radius: 2px;
+  box-shadow: 2px 2px 0 -0.5px var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-name.pxd-atlas__unfold-name--dim {
+  color: var(--pxd-muted);
+  font-weight: 400;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__unfold-filter {
+  flex: 0 1 180px;
+  box-sizing: border-box;
+  min-width: 90px;
+  height: 24px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__unfold-filter:focus {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-count {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 8px 8px 11px;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--scroll .pxd-atlas__unfold-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-grid {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 5px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-group {
+  margin-left: calc(var(--pxd-unfold-depth, 0) * 12px);
+  padding-left: 8px;
+  border-left: 1px solid var(--pxd-border);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-ghead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  overflow: hidden;
+  color: var(--pxd-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-gname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 5px;
+  background: rgba(127, 140, 152, 0.08);
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip:hover,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--active,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--match {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--pressed {
+  box-shadow: inset 0 0 0 1px var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--pxd-muted);
+  border-radius: 2px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-dot.pxd-atlas__unfold-dot--color {
+  border-color: var(--pxd-unfold-dot);
+  background: var(--pxd-unfold-dot);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-chip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-chip-name.pxd-atlas__unfold-chip-name--dim {
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-sub {
+  flex: none;
+  color: var(--pxd-accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-cards {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-atlas.pxd-tokens input.pxd-atlas__unfold-rename {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0 4px;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 4px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  font: inherit;
+  outline: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--renaming > .pxd-atlas__unfold-chip-name,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--renaming > .pxd-atlas__unfold-sub,
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-chip.pxd-atlas__unfold-chip--renaming > .pxd-atlas__unfold-cards {
+  display: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-empty,
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-cut {
+  padding: 4px 2px;
+  color: var(--pxd-muted);
+  font-size: 12px;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-less {
+  box-sizing: border-box;
+  height: 24px;
+  margin: 2px 0 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-accent-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__unfold-less:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__unfold-foot {
+  flex: none;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 10px 0 18px;
+  overflow: hidden;
+  border-top: 1px solid var(--pxd-border);
+  color: var(--pxd-muted);
+  font-size: 11.5px;
+  line-height: 23px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-atlas.pxd-tokens .pxd-atlas__unfold.pxd-atlas__unfold--grow,
+  .pxd-atlas.pxd-tokens .pxd-atlas__unfold-dim {
+    transition: none;
+  }
+}

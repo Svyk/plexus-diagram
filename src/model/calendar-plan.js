@@ -17,11 +17,13 @@ export const CAL_PRESETS = Object.freeze([
 const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 const weekdayMon = (d) => (d.getDay() + 6) % 7;
+// R7 L2: weeks start on Monday (1) or Sunday (0); Monday unless the caller says Sunday.
+const weekdayFrom = (d, weekStart = 1) => (Number(weekStart) === 0 ? d.getDay() : weekdayMon(d));
 
-export function presetRange(id, today = new Date()) {
+export function presetRange(id, today = new Date(), weekStart = 1) {
   const t = day(today);
   if (id === "this-week") {
-    const start = addDays(t, -weekdayMon(t));
+    const start = addDays(t, -weekdayFrom(t, weekStart));
     return { start, end: addDays(start, 6) };
   }
   if (id === "last-7") return { start: addDays(t, -6), end: t };
@@ -61,7 +63,7 @@ export function rangeDays(start, end, cap = CAL_MAX_DAYS) {
 
 // Positions for each day, top-left at `at`. Grid: `columns` per row, in date order. Calendar: each month is its own
 // block of weeks, a day sits in its weekday column, and months stack with CAL_MONTH_GAP between them.
-export function daysLayout(days, { layout = "grid", columns = CAL_DEFAULT_COLUMNS, at = { x: 0, y: 0 }, size = { w: 320, h: 220 }, gap = CAL_GAP, monthGap = CAL_MONTH_GAP } = {}) {
+export function daysLayout(days, { layout = "grid", columns = CAL_DEFAULT_COLUMNS, at = { x: 0, y: 0 }, size = { w: 320, h: 220 }, gap = CAL_GAP, monthGap = CAL_MONTH_GAP, weekStart = 1 } = {}) {
   const stepX = size.w + gap;
   const stepY = size.h + gap;
   const x0 = Number(at?.x) || 0;
@@ -79,14 +81,14 @@ export function daysLayout(days, { layout = "grid", columns = CAL_DEFAULT_COLUMN
     const key = date.getFullYear() * 12 + date.getMonth();
     if (month === null) {
       month = key;
-      lead = weekdayMon(new Date(date.getFullYear(), date.getMonth(), 1));
+      lead = weekdayFrom(new Date(date.getFullYear(), date.getMonth(), 1), weekStart);
     } else if (key !== month) {
       y += (row + 1) * stepY - gap + monthGap;
       month = key;
-      lead = weekdayMon(new Date(date.getFullYear(), date.getMonth(), 1));
+      lead = weekdayFrom(new Date(date.getFullYear(), date.getMonth(), 1), weekStart);
     }
     row = Math.floor((lead + date.getDate() - 1) / 7);
-    out.push({ date, x: x0 + weekdayMon(date) * stepX, y: y + row * stepY });
+    out.push({ date, x: x0 + weekdayFrom(date, weekStart) * stepX, y: y + row * stepY });
   }
   return out;
 }

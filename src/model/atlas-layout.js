@@ -970,6 +970,33 @@ export function visibleNodes(layout, view) {
 
 // The nearest tile, stack or chip in an arrow-key direction ("left", "right", "up", "down"), by centre distance
 // with sideways distance weighted double. Null when nothing lies that way.
+// R7 A2: the tile that takes a deleted board's place for the keyboard: the next tile in its group, else the previous one,
+// else the tile of the board that held it (its own tile or the tile it shows in), else null (the map itself). `uids[0]`
+// is the deleted board; the rest (boards inside it) are never chosen. `parentOf(uid)` is the board above a board.
+export function focusAfterDelete(layout, uids, parentOf = () => null) {
+  const gone = new Set((uids || []).filter(Boolean));
+  const first = (uids || []).find(Boolean);
+  if (!layout || !first) return null;
+  const n = layout.tileOf?.get(first);
+  if (n) {
+    const group = (layout.nodes || []).filter((m) => m.type === "tile" && !m.recent && m.parentId === n.parentId);
+    const at = group.indexOf(n);
+    for (let i = at + 1; i < group.length; i += 1) if (!gone.has(group[i].uid)) return group[i].uid;
+    for (let i = at - 1; i >= 0; i -= 1) if (!gone.has(group[i].uid)) return group[i].uid;
+  }
+  const holder = layout.chipOf?.get(first)?.node || layout.nestOf?.get(first) || null;
+  if (holder && !gone.has(holder.uid)) return holder.uid;
+  const seen = new Set();
+  for (let up = parentOf(first); up && !seen.has(up); up = parentOf(up)) {
+    seen.add(up);
+    if (gone.has(up)) continue;
+    if (layout.tileOf?.has(up)) return up;
+    const shown = layout.chipOf?.get(up)?.node || layout.nestOf?.get(up);
+    if (shown && !gone.has(shown.uid)) return shown.uid;
+  }
+  return null;
+}
+
 export function neighbourTile(layout, fromId, dir) {
   const nodes = layout?.nodes || [];
   const from = layout?.byId?.get(fromId);

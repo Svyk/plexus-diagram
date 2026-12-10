@@ -35,7 +35,9 @@ export function panelGrab({ pointerX, rowLeft, rowWidth } = {}) {
 
 // string (what the drop adds, for the landing size), title, kind (block, page, image, pdf), size ({ w, h } or null:
 // the board's default card size), grab ({ fx, fy }), from (the row's client rect, so the ghost morphs out of the row).
-export function beginPanelDrag({ string = "", title = "", kind = "block", size = null, grab = null, from = null } = {}) {
+// R7 L1-d: count (cells in a picked stack), strings (every string in it, for the outcome line's already-here count),
+// what (the outcome line's lead: "Block: …" or "Page: …").
+export function beginPanelDrag({ string = "", title = "", kind = "block", size = null, grab = null, from = null, count = 1, strings = null, what = "" } = {}) {
   const w = Number(size?.w);
   const h = Number(size?.h);
   current = {
@@ -45,6 +47,9 @@ export function beginPanelDrag({ string = "", title = "", kind = "block", size =
     size: w > 0 && h > 0 ? { w, h } : null,
     grab: { fx: fraction(grab?.fx, 0.5), fy: fraction(grab?.fy, 0.18) },
     from: from && Number(from.width) > 0 ? { left: Number(from.left), top: Number(from.top), width: Number(from.width), height: Number(from.height) } : null,
+    count: Math.max(1, Math.round(Number(count)) || 1),
+    strings: Array.isArray(strings) && strings.length ? strings.map(String) : [String(string || "")],
+    what: String(what || ""),
   };
   return current;
 }

@@ -58,5 +58,5 @@ test("panel width grows when the left edge moves left and stays in range", () =>
   assert.equal(nextPanelWidth(340, 40), 380);
   assert.equal(nextPanelWidth(340, -1000), 260);
   assert.equal(nextPanelWidth(340, 1000), 640);
-  assert.equal(nextPanelWidth("nope", 0), 340);
+  assert.equal(nextPanelWidth("nope", 0), 420, "R7 L1-b: the default fits two columns of cards");
 });

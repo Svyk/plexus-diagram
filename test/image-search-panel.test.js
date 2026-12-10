@@ -148,7 +148,8 @@ test("image row layout: thumbnail, then a text column with name over 'in page', 
   const row = q(f.root, ".pxd-panel__row--image");
   assert.ok(row);
   const kids = [...row.children].map((c) => c.className.split(" ")[0]);
-  assert.deepEqual(kids, ["pxd-panel__thumb", "pxd-panel__row-col", "pxd-panel__dots"]);
+  // R7 L1-c: a picture cell adds its hover actions (add, open in sidebar) after the dots.
+  assert.deepEqual(kids, ["pxd-panel__thumb", "pxd-panel__row-col", "pxd-panel__dots", "pxd-panel__cell-acts"]);
   const col = q(row, ".pxd-panel__row-col");
   assert.deepEqual([...col.children].map((c) => c.className.split(" ")[0]), ["pxd-panel__row-text", "pxd-panel__row-label"]);
   assert.match(col.children[1].textContent, /^in A very long/);

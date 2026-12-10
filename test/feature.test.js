@@ -1009,6 +1009,7 @@ test("PF-1: Commands… lists every action and keeps the focused block after the
       "Resurface here",
       "Fullscreen this diagram",
       "All diagrams",
+      "Open the library",
       "Find related to the selected card",
       "Toggle ref arrows",
       "Export board as SVG",

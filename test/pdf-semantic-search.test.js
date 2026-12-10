@@ -634,3 +634,12 @@ test("with a cached PDF list the identity match runs no query; tag or days still
   host.librarySearch({ text: "peracetic", types: ["pdf"], days: 3 }, 40, { pdfMatch, pdfList });
   assert.equal(calls.some((q) => q.includes("?kind") && !q.includes("?pat")), true);
 });
+
+test("R7 L1-d: rows that arrive after the first paint (Related, meaning) update the library foot count", async (t) => {
+  const { f } = semanticPanel({ raw: [{ uid: "self" }, { uid: "c1" }, { uid: "c2" }] });
+  t.after(f.restore);
+  f.panel.findRelated({ query: "Spore killing\nfirst", label: "Spore card", exclude: "((self))" });
+  await tick(5);
+  assert.equal(f.root.querySelectorAll(".pxd-panel__row").length, 2);
+  assert.equal(qs(f.root, ".pxd-panel__libfoot-count").textContent, "2 results");
+});

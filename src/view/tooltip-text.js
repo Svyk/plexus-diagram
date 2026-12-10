@@ -29,6 +29,8 @@ export const TIP_TEXT = {
   "crumb.switch": e("Switch board", "Search and jump to any diagram in this graph."),
   "toolbar.diagrams": e("All diagrams", "Open the map of every diagram in the graph, centred on this board. Click again or press Esc to come back."),
   "toolbar.add": e("Add", "Open the panel to search the graph and drag pages, blocks and today's notes onto the board."),
+  "toolbar.library": e("Library", "Find pages, blocks, PDFs, pictures and days, and drag them onto the board.", "⌘⌥\\"),
+  "toolbar.new": e("Add", "Add something new: card, text, shape, mind map, section, board."),
   "toolbar.info": e("Info", "Show details for the selected card: references, attributes, tasks and the boards it sits on.", "I"),
   "toolbar.links": e("Graph links", "Cycle the lines drawn from page references and attributes.", "L"),
   "toolbar.links:off": e("Links: Off", "No graph lines. Only the arrows you drew are shown.", "L", "Click to show attribute links."),

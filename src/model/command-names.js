@@ -25,7 +25,7 @@ export const RECENT_COMMANDS_MAX = 3;
 // command still shows up.
 export const COMMAND_GROUPS = [
   ["Board", ["Enhance this diagram", "Restore native diagram", "New whiteboard here", "New drawing here", "Add page…", "Resurface here"]],
-  ["View", ["Fullscreen this diagram", "All diagrams", "Find related to the selected card", "Toggle ref arrows"]],
+  ["View", ["Fullscreen this diagram", "All diagrams", "Open the library", "Find related to the selected card", "Toggle ref arrows"]],
   ["Export", ["Export board as SVG", "Export board as JSON Canvas", "Copy board as text", "Refresh static picture"]],
   ["Convert and repair", ["Convert all Roam diagrams to Plexus boards", "Fold tables under captions", "Fold queries on this page", "Fold sections in the outline", "Unfold sections"]],
   ["PDF", ["Move PDFs to their own pages"]],

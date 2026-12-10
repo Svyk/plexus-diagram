@@ -4884,6 +4884,10 @@ export async function installPlexusDiagram({
     return targetView(context)?.findRelated?.();
   }
 
+  function openLibraryCommand(context) {
+    return targetView(context)?.openLibrary?.();
+  }
+
   function toggleRefArrowsCommand(context) {
     return targetView(context)?.toggleRefArrows?.();
   }
@@ -4915,6 +4919,7 @@ export async function installPlexusDiagram({
   // Sheet only: no slash command and no palette entry (PF-1).
   const sheetOnlyActions = [
     [commandLabel("All diagrams"), allDiagramsCommand],
+    [commandLabel("Open the library"), openLibraryCommand],
     [commandLabel("Add page…"), addPageCommand],
     [commandLabel("New drawing here"), newDrawingCommand],
     [commandLabel("Resurface here"), resurfaceCommand],

@@ -27,7 +27,7 @@ import { DEPOT_BUILD } from "../host/build-flavor.js";
 import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
 import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
-import { ADD_ALL_ASK, inHand } from "../model/library-drop.js";
+import { ADD_ALL_ASK, inHand, LIB_STACK_MAX } from "../model/library-drop.js";
 import { createPropsPanel } from "./props-panel.js";
 
 export { CARD_MIME, parseDropPayload };
@@ -1032,10 +1032,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const addCells = (cells) => {
     const entries = cells.map(entryOf).filter((e) => e.string);
     if (!entries.length) return false;
-    if (entries.length > ADD_ALL_ASK && typeof on.confirm === "function" && on.confirm(`Add ${entries.length} cards to this board?`) !== true) return false;
-    if (typeof on.addStack === "function") on.addStack(entries);
-    else on.addMany?.(entries);
-    for (const r of cells) r.classList.add("pxd-panel__row--on");
+    const capNote = entries.length > LIB_STACK_MAX ? ` The first ${LIB_STACK_MAX} new ones go in; add the rest after.` : "";
+    if (entries.length > ADD_ALL_ASK && typeof on.confirm === "function" && on.confirm(`Add ${entries.length} cards to this board?${capNote}`) !== true) return false;
+    // R7 L1-h: the board says which strings it wrote; only their cells get On board (the rest stay addable).
+    const written = typeof on.addStack === "function" ? on.addStack(entries) : (on.addMany?.(entries), null);
+    if (written && typeof written.then === "function") {
+      written.then((list) => {
+        if (panelDisposed || !Array.isArray(list) || !list.length) return;
+        const done = new Set(list);
+        for (const r of cellsNow()) if (done.has(entryOf(r).string)) r.classList.add("pxd-panel__row--on");
+      }).catch(() => {});
+    } else {
+      for (const r of cells) r.classList.add("pxd-panel__row--on");
+    }
     picked.length = 0;
     pickAnchor = null;
     paintPicks();

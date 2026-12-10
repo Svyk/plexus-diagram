@@ -12,7 +12,7 @@ import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
-import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX } from "../model/library-drop.js";
+import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -5893,7 +5893,7 @@ function buildBoardView(onFail, {
     void Promise.resolve(session.addRefCards?.(planned.map((card) => ({ ...card, x: card.x + x, y: card.y + y })))).then((ids) => {
       easeIn(ids);
       if (select && !disposed && Array.isArray(ids) && ids.length) ctl.select(ids);
-      try { then?.(Array.isArray(ids) ? ids : []); } catch { /* caller */ }
+      try { then?.(Array.isArray(ids) ? ids : [], planned); } catch { /* caller */ }
     }, () => {});
     if (!size.width || !size.height) measure();
     const box = viewSize();
@@ -5951,8 +5951,15 @@ function buildBoardView(onFail, {
       if (itemUidForString(entry?.string)) skipped += 1;
       else fresh.push(entry);
     }
-    if (!fresh.length) { if (skipped) toast(addedToast(0, skipped)); return; }
-    addStringsBeside(fresh, { grid: true, select: true, then: (ids) => { if (!disposed) toast(addedToast(ids.length || fresh.length, skipped)); } });
+    if (!fresh.length) { if (skipped) toast(addedToast(0, skipped)); return Promise.resolve([]); }
+    // R7 L1-h: the strings whose cards were written (the session writes at most LIB_STACK_MAX), for the panel's marks.
+    return new Promise((resolve) => {
+      if (!board()) { resolve([]); return; }
+      addStringsBeside(fresh, { grid: true, select: true, then: (ids, planned) => {
+        if (!disposed) toast(addedToast(ids.length || fresh.length, skipped));
+        resolve((planned || fresh).slice(0, ids.length).map((e) => e.string));
+      } });
+    });
   };
   const openStringInSidebar = (string) => {
     const s = String(string || "");
@@ -13566,6 +13573,7 @@ function buildBoardView(onFail, {
   let libOutline = null;
   let libLabel = null;
   let libAlready = 0;
+  let libLands = 0;
   let libLabelText = "";
   const libBox = (cls) => {
     const n = doc.createElement("div");
@@ -13577,10 +13585,10 @@ function buildBoardView(onFail, {
   const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
     if (!libLabel) libLabel = libBox("pxd-lib-outcome");
     const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
-    const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, what: drag.what });
+    const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, lands: libLands, what: drag.what });
     if (text !== libLabelText) { libLabelText = text; libLabel.textContent = text; }
     libLabel.classList.toggle("pxd-lib-outcome--no", !onBoard);
-    const fresh = Math.max(drag.count > 1 ? drag.count - libAlready : 1, 0);
+    const fresh = drag.count > 1 ? libLands : 1;
     if (!onBoard || !fresh) {
       if (libOutline) libOutline.style.display = "none";
       libLabel.style.transform = `translate3d(${(x - rootRect.left + 14).toFixed(1)}px, ${(y - rootRect.top + 18).toFixed(1)}px, 0)`;
@@ -13606,6 +13614,7 @@ function buildBoardView(onFail, {
     libLabel = null;
     libLabelText = "";
     libAlready = 0;
+    libLands = 0;
   };
   const clearPanelGhost = (how = "cancel") => {
     clearLibDrop();
@@ -13635,7 +13644,14 @@ function buildBoardView(onFail, {
     if (!panelGhost) {
       measure();
       panelGhostSize = panelLandingSize(drag);
-      libAlready = drag.count > 1 ? drag.strings.filter((x) => itemUidForString(x)).length : (itemUidForString(drag.string) ? 1 : 0);
+      if (drag.count > 1) {
+        const counted = stackCount({ strings: drag.strings, isHere: onBoardLookup.has });
+        libAlready = counted.already;
+        libLands = counted.lands;
+      } else {
+        libAlready = onBoardLookup.has(drag.string) ? 1 : 0;
+        libLands = 1;
+      }
       panelGhost = createDragGhost({
         doc,
         root,
@@ -13653,7 +13669,7 @@ function buildBoardView(onFail, {
       if (drag.count > 1) {
         const node = panelGhost.element?.();
         node?.classList?.add?.("pxd-ghost--stack");
-        node?.setAttribute?.("data-count", String(drag.count));
+        node?.setAttribute?.("data-count", String(libLands));
       }
       if (!offPanelLeave) offPanelLeave = listen(root, "dragleave", onPanelLeave);
     } else {

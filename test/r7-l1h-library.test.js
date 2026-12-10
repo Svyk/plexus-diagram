@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import test, { afterEach } from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
+import { dropOutcome, LIB_STACK_MAX, stackCount } from "../src/model/library-drop.js";
+import { BULK_CARD_CAP } from "../src/session.js";
+import { parseDropPayload } from "../src/model/drop.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { CARD_MIME, createPanel } from "../src/view/panel.js";
 import { beginPanelDrag, endPanelDrag, onPanelDragEnd, panelDrag } from "../src/view/panel-drag.js";
@@ -227,5 +230,81 @@ test("L1-h 2: when a repaint drops every pick, the foot's first click only clear
   } finally {
     f.panel.dispose();
     f.restore();
+  }
+});
+
+test("L1-h 6 model: the stack count is what lands, and the line says the cap", () => {
+  assert.equal(LIB_STACK_MAX, BULK_CARD_CAP, "one cap with the session's bulk write");
+  const many = Array.from({ length: 60 }, (_, i) => ({ string: `[[P${i}]]` }));
+  assert.ok(LIB_STACK_MAX <= parseDropPayload(dt({ [CARD_MIME]: JSON.stringify({ list: many }) })).length, "the payload keeps at least the cap");
+  const strings = Array.from({ length: 80 }, (_, i) => `[[P${i}]]`);
+  const here = new Set(["[[P1]]", "[[P2]]", "[[P3]]"]);
+  const c = stackCount({ strings, isHere: (x) => here.has(x) });
+  assert.deepEqual(c, { already: 3, fresh: 77, lands: 45 });
+  assert.equal(dropOutcome({ zone: "board", count: 80, already: 3, lands: 45 }), "45 of 77 new cards · 3 already here · 45 at a time");
+  assert.equal(dropOutcome({ zone: "board", count: 80, already: 0, lands: 45, section: "Ideas" }), "45 of 80 new cards into Ideas · 45 at a time");
+  assert.equal(dropOutcome({ zone: "board", count: 5, already: 2, lands: 3 }), "3 new cards · 2 already here");
+  assert.deepEqual(stackCount({ strings: ["[[A]]", "[[B]]"], isHere: () => false }), { already: 0, fresh: 2, lands: 2 });
+});
+
+test("L1-h 6: an 80-card stack drag shows the cap on the badge and the outcome line", () => {
+  const here = (i, x) => ({ ":block/uid": `here0000${i}`, ":block/string": `[[P${i}]]`, ":block/order": i, ":block/props": { ":plexus": { ":type": "card", ":x": x, ":y": 3000, ":w": 300, ":h": 120 } }, ":block/children": [] });
+  const f = mount({ children: [here(1, 2000), here(2, 2400), here(3, 2800)] });
+  try {
+    const strings = Array.from({ length: 80 }, (_, i) => `[[P${i}]]`);
+    beginPanelDrag({ string: strings[0], title: "P0", kind: "page", count: 80, strings, grab: { fx: 0.5, fy: 0.18 } });
+    f.stub.dispatch(f.view.root, "dragover", { clientX: 100, clientY: 80, dataTransfer: dt({ [CARD_MIME]: "" }) });
+    assert.equal(f.view.root.querySelector(".pxd-ghost").getAttribute("data-count"), "45");
+    assert.equal(f.view.root.querySelector(".pxd-lib-outcome").textContent, "45 of 77 new cards · 3 already here · 45 at a time");
+  } finally {
+    endPanelDrag();
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("L1-h 6: Add all names the cap, and only the cells whose cards were written get On board", async () => {
+  const asked = [];
+  let resolveWrite = null;
+  // An empty library: 40 Recent rows and 6 For this board rows, 46 cells.
+  const g = (() => {
+    const stub = createDomStub();
+    const restore = stub.install();
+    const root = stub.document.createElement("div");
+    root.className = "pxd-root";
+    stub.document.body.append(root);
+    const panel = createPanel({
+      doc: stub.document,
+      root,
+      host: { librarySearch: () => ({ rows: [], queries: [] }), browse: (sort, limit) => ({ rows: pageRows(Array.from({ length: limit }, (_, i) => i)) }) },
+      timers: { later: () => () => {}, frame: () => () => {} },
+      on: {
+        loadTypes: () => null,
+        preview: { request() {}, cancel() {} },
+        boardRefs: () => new Set(),
+        confirm: (m) => { asked.push(m); return true; },
+        boardSuggestions: async () => Array.from({ length: 6 }, (_, i) => ({ string: `[[Near ${i}]]`, text: `Near ${i}`, kind: "page", label: "page" })),
+        addStack: (entries) => new Promise((resolve) => { resolveWrite = () => resolve(entries.slice(0, 45).map((e) => e.string)); }),
+      },
+    });
+    return { stub, restore, root, panel, results: root.querySelector(".pxd-panel__list") };
+  })();
+  try {
+    g.panel.open("search");
+    await tick(5);
+    await tick(5);
+    const cells = [...g.results.querySelectorAll(".pxd-panel__row--cell")];
+    assert.equal(cells.length, 46);
+    g.stub.dispatch(g.root.querySelector(".pxd-panel__libfoot-add"), "click", {});
+    assert.deepEqual(asked, ["Add 46 cards to this board? The first 45 new ones go in; add the rest after."]);
+    assert.equal(g.results.querySelectorAll(".pxd-panel__row--on").length, 0, "nothing marked before the write lands");
+    resolveWrite();
+    await tick(0);
+    assert.equal(g.results.querySelectorAll(".pxd-panel__row--on").length, 45);
+    const last = cells[cells.length - 1];
+    assert.equal(last.classList.contains("pxd-panel__row--on"), false, "the 46th was not written");
+  } finally {
+    g.panel.dispose();
+    g.restore();
   }
 });

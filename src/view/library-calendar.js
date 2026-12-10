@@ -670,6 +670,11 @@ export function mountLibraryCalendar({
     paint();
   });
 
+  // A card dragged out of the day's list: the panel owns that drag, but the row leaves with this view.
+  let listDrag = false;
+  listen(list, "dragstart", () => { listDrag = true; });
+  listen(list, "dragend", () => { listDrag = false; });
+
   // The day list folds the month to the selected week once it scrolls (one ease, set once; never per scroll event).
   listen(list, "scroll", () => {
     if (!folded && range.anchor && mode === "month" && list.scrollTop > LCAL_FOLD_SCROLL) fold(true);
@@ -775,7 +780,11 @@ export function mountLibraryCalendar({
       if (disposed) return;
       disposed = true;
       hideTip();
+      // A drag still live ends here: once the view is gone its source never sees dragend.
+      const live = Boolean(dragState) || listDrag;
       if (dragState) { dragState = null; endDaysDrag(); }
+      listDrag = false;
+      if (live) { try { endDrag?.(); } catch { /* host */ } }
       offs.splice(0).forEach((off) => off());
       root.remove();
     },

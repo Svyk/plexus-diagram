@@ -261,6 +261,19 @@ test("L2-f 5: disposing the calendar mid-drag ends the drag", () => {
     f.cal.dispose();
     assert.equal(f.drags.end, 1, "the panel's drag end path ran");
   } finally { endDaysDrag(); f.restore(); }
+  const g = calFor({ data: { "2026-11": monthOf(3) } });
+  try {
+    g.cell("2026-12-09").dispatchEvent({ type: "click", button: 0 });
+    const item = g.q(".pxd-lcal__item");
+    item.dispatchEvent({ type: "dragstart", target: item, bubbles: true });
+    g.cal.dispose();
+    assert.equal(g.drags.end, 1, "a card dragged out of the day's list ends too");
+  } finally { g.restore(); }
+  const h = calFor({ data: { "2026-11": monthOf(3) } });
+  try {
+    h.cal.dispose();
+    assert.equal(h.drags.end, 0, "no drag, nothing to end");
+  } finally { h.restore(); }
 });
 
 test("L2-f 6: a month read landing on the shown day keeps the list's scroll", async () => {

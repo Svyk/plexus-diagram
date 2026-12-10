@@ -106,7 +106,7 @@ import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { staleBoardKeys } from "./model/board-delete.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
-import { boardFromMemory, LINK_DRAG_PX, LINK_HOVER_MS, LINK_PULSE_CLASS, LINK_PULSE_MS, linkOf, linkPlan, plainPrimary } from "./model/board-link.js";
+import { BOARD_PULL, boardFromMemory, boardFromPull, LINK_DRAG_PX, LINK_HOVER_MS, LINK_PULSE_CLASS, LINK_PULSE_MS, linkOf, linkPlan, plainPrimary } from "./model/board-link.js";
 import { createBoardWarm, warmPrefetch } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
 import { runConvertAll } from "./model/convert-run.js";
@@ -5647,7 +5647,8 @@ export async function installPlexusDiagram({
   // ---- R7 F1: Roam links to a board open on the surface ---------------------------------------------------------
   // A plain click on a block alias or a Roam URL to an enhanced board (main window or right sidebar), or on a link in a
   // card (the board view calls openBoardLink), opens the board on the surface: no hash change, no Roam route. Whether
-  // the uid is a board comes from the Atlas index (memory); anything not known there is left to Roam. Modifier clicks,
+  // the uid is a board comes from the Atlas index (memory); a uid the index does not know (cold) is read with one pull
+  // of that block (F2). Anything that is not an enhanced board is left to Roam. Modifier clicks,
   // other buttons, a drag, and a click while a block is being edited keep Roam's handling.
   const linkOn = () => surfaceOn() && speedFlags().linkOnSurface !== false && settings[SETTING_IDS.boardLinksInPlace] !== false;
   const linkGraph = () => host.graph || graphFromHash(hashNow());
@@ -5675,6 +5676,11 @@ export async function installPlexusDiagram({
     name.classList.add(cls);
     lifecycle.timeout(() => { try { name.classList.remove(cls); } catch { /* gone */ } }, LINK_PULSE_MS);
   }
+  function boardFromPullNow(uid) {
+    let row = null;
+    try { row = host.api?.data?.pull?.(BOARD_PULL, [":block/uid", uid]) || null; } catch { row = null; }
+    return boardFromPull(row);
+  }
   // True when the link was taken: the board opened on the surface (or pulsed, already shown). False: Roam's route.
   function openBoardLink(uid, el = null) {
     if (stopped || !linkOn() || !uid) return false;
@@ -5682,7 +5688,11 @@ export async function installPlexusDiagram({
     for (const r of mounts.values()) {
       if (r.fullscreen && !r.surface && !r.underSurface && !isSecondaryMount(r)) fullscreenUids.push(currentUid(r));
     }
-    const plan = linkPlan({ uid, known: boardFromMemory(uid, { index: atlasIndexNow() }), surfaceUid: surfaceUid(), fullscreenUids });
+    let known = boardFromMemory(uid, { index: atlasIndexNow() });
+    // R7 F2: a cold index (a fresh session, the map not opened) or a uid it does not list: one pull of the clicked block
+    // decides, no query. Mounting the board then arms the index's idle prewarm (boardMounted), off the click.
+    if (known === "unknown") known = boardFromPullNow(uid);
+    const plan = linkPlan({ uid, known, surfaceUid: surfaceUid(), fullscreenUids });
     if (!plan) return false;
     if (plan === "pulse") { pulseBoardName(uid); return true; }
     // A board deleted or turned back into a Roam diagram since the index read it: Roam's route, as before.

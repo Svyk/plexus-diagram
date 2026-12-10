@@ -3784,15 +3784,11 @@ test("R7 F1: Shift, Cmd, Ctrl, Alt, the middle button, a drag, an edit and a lin
   });
 });
 
-test("R7 F1: only a board the index knows opens: unknown uid, a Roam diagram, a restored board, a cold index and a deleted board go to Roam", async () => {
+test("R7 F1: a Roam diagram, a restored board and a deleted board in the index go to Roam", async () => {
   await withEnv(SURF, async (t) => {
     const h = n4History(t);
     await surfInstall(t);
     const click = () => fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
-    knowBoards(null);
-    assert.equal(click().prevented, 0, "cold index");
-    knowBoards({});
-    assert.equal(click().prevented, 0, "unknown uid");
     knowBoards({ boardBBB1: { kind: "roam" } });
     assert.equal(click().prevented, 0, "a Roam diagram");
     knowBoards({ boardBBB1: { kind: "plexus", restored: true } });
@@ -3803,6 +3799,86 @@ test("R7 F1: only a board the index knows opens: unknown uid, a Roam diagram, a 
     await settle();
     assert.ok(!surfaceBox(t), "no surface");
     assert.equal(h.entries.length, 1);
+  });
+});
+
+// R7 F2: the index is cold, or does not list the uid: one pull of the clicked block decides. Counts the decision pulls
+// (BOARD_PULL) and every query.
+const boardPulls = (t) => {
+  const seen = { pulls: 0, q: 0 };
+  const pull = t.host.api.data.pull;
+  t.host.api.data.pull = (p, ref) => {
+    if (p !== "[:block/string :block/props]") return pull(p, ref);
+    seen.pulls += 1;
+    const uid = ref?.[1];
+    const string = t.strings.get(uid);
+    return string == null ? null : { ":block/string": string, ":block/props": t.props.get(uid) ?? null };
+  };
+  const q = t.host.q;
+  t.host.q = (...args) => { seen.q += 1; return q(...args); };
+  return seen;
+};
+
+test("R7 F2: a cold index: a link to an enhanced board opens on the surface with one pull and no query", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(null);
+    const seen = boardPulls(t);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    assert.ok(linkTaken(ev), "the first click opens in place");
+    assert.equal(seen.pulls, 1, "exactly one pull decides");
+    assert.equal(seen.q, 0, "no query on the click");
+    await settle(); await settle();
+    poolAll(t);
+    assert.ok(surfaceBox(t), "on the surface");
+    assert.equal(t.views[0].args.session.uid, "boardBBB1");
+    assert.equal(h.entries.length, 2);
+    assert.deepEqual(t.writes.openBlock, []);
+    // An index that is built but does not list the uid yet (a board made since): the same one pull.
+    knowBoards({});
+    const again = fireWin(t, "click", linkClick(fakeLink({ uid: "childBBB1" })));
+    assert.ok(linkTaken(again));
+    assert.equal(seen.pulls, 2);
+    assert.equal(seen.q, 0);
+  });
+});
+
+test("R7 F2: a cold index: a Roam diagram, a plain block, a restored board and a missing uid go to Roam after one pull each", async () => {
+  await withEnv(SURF, async (t) => {
+    const h = n4History(t);
+    await surfInstall(t);
+    knowBoards(null);
+    const seen = boardPulls(t);
+    t.strings.set("nativeDG1", "{{[[diagram]]:Native}}");
+    t.strings.set("plainBLK1", "a plain block");
+    t.strings.set("restoredB1", "{{[[diagram]]:Restored}}");
+    t.props.set("restoredB1", { ":plexus": { ":native": true } });
+    let n = 0;
+    for (const uid of ["nativeDG1", "plainBLK1", "restoredB1", "missingU01"]) {
+      const ev = fireWin(t, "click", linkClick(fakeLink({ uid })));
+      n += 1;
+      assert.equal(ev.prevented + ev.stopped, 0, uid);
+      assert.equal(seen.pulls, n, `${uid}: one pull`);
+    }
+    assert.equal(seen.q, 0);
+    await settle();
+    assert.ok(!surfaceBox(t), "no surface");
+    assert.equal(h.entries.length, 1);
+  });
+});
+
+test("R7 F2: a warm index decides from memory: no decision pull", async () => {
+  await withEnv(SURF, async (t) => {
+    await surfInstall(t);
+    knowBoards(BOARDS);
+    const seen = boardPulls(t);
+    const ev = fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    assert.ok(linkTaken(ev));
+    knowBoards({ boardBBB1: { kind: "roam" } });
+    fireWin(t, "click", linkClick(fakeLink({ uid: "boardBBB1" })));
+    assert.equal(seen.pulls, 0, "the index answered both");
+    assert.equal(seen.q, 0);
   });
 });
 

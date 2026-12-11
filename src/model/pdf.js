@@ -19,6 +19,21 @@ export function pdfMacroUrl(s) {
   return match[0];
 }
 
+// R8 LB-d3: a file in Roam's own storage for this graph (an upload: .pdf, or .pdf.enc in an encrypted graph). The
+// library makes covers only for these; any other URL keeps its icon and name and is never requested.
+const ROAM_FILE_HOST = "firebasestorage.googleapis.com";
+const ROAM_FILE_BUCKET = "firescript-577a2.appspot.com";
+export function isRoamGraphFile(url, graph) {
+  const name = String(graph || "").trim();
+  if (!name) return false;
+  let u;
+  try { u = new URL(String(url || "")); } catch { return false; }
+  if (u.protocol !== "https:" || u.hostname.toLowerCase() !== ROAM_FILE_HOST) return false;
+  let path = "";
+  try { path = decodeURIComponent(u.pathname || ""); } catch { return false; }
+  return path.startsWith(`/v0/b/${ROAM_FILE_BUCKET}/o/imgs/app/${name}/`);
+}
+
 export function pdfPagePlan(url, pages) {
   if (!Array.isArray(pages)) return null;
   for (const row of pages) {

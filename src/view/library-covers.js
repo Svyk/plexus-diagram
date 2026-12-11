@@ -3,7 +3,8 @@
 // cells in view, one PDF at a time, through the shared background budget, after the panel has been still for a moment,
 // never during a board gesture, at most LIB_COVER_CAP per panel opening. A cell that leaves view before its turn loses
 // it; a read already started finishes and warms the cache. A PDF whose cover could not be made is not tried again this
-// session. Nothing here writes to the graph.
+// session. Only URLs the source allows (files in Roam's own storage for this graph) are made. Nothing here writes to
+// the graph.
 
 export const LIB_COVER_CAP = 12;
 export const LIB_COVER_STILL_MS = 600;
@@ -39,6 +40,11 @@ export function createLibraryCovers({
   let stopped = false;
 
   const specOf = (cell) => specs.get(cell) || null;
+  // R8 LB-d3: a URL the source does not allow (not this graph's own upload) is painted from the cache only.
+  const allowed = (url) => {
+    if (typeof source?.allow !== "function") return true;
+    try { return source.allow(url) === true; } catch { return false; }
+  };
   const hasCover = (cell) => Boolean(cell?.querySelector?.(`.${COVER_CLASS}`));
   const live = (cell) => Boolean(cell) && cell.isConnected !== false && visible.has(cell);
 
@@ -144,6 +150,7 @@ export function createLibraryCovers({
     Promise.resolve(peek).then((src) => {
       if (disposed || cell.isConnected === false) return;
       if (typeof src === "string" && src) { paint(cell, src); return; }
+      if (!allowed(spec.url)) return;
       if (!live(cell) || failed.has(spec.url) || queue.includes(cell) || hasCover(cell)) return;
       queue.push(cell);
       pump();

@@ -41,7 +41,7 @@ import { mindDropAt, mindNeighbor } from "../model/mind-tree.js";
 import { mindKeyAction } from "./mind-view.js";
 import { attrLegend, parseAttrStyles, styleAttrLinks } from "../model/attr-styles.js";
 import { HIGHLIGHT_COLORS, highlightModel, noteActionPlan } from "../model/highlight.js";
-import { cleanPdfTitle, coverModel, embedSplit, parsedDocTitle, pdfCardForUrl, pdfMacroUrl, readerRule } from "../model/pdf.js";
+import { cleanPdfTitle, coverModel, embedSplit, isRoamGraphFile, parsedDocTitle, pdfCardForUrl, pdfMacroUrl, readerRule } from "../model/pdf.js";
 import { KEPT_PARSE_WAIT_MS, answerSource, gestureSource, matchParsedBlock, notePendingPin, pasteCardPlan, pinOpenFallback, pinOpenPlan, readWithSource, refOpenPlan, sourceOpenPlan, waitKeptParse } from "../model/pdf-pin.js";
 import { parseRegion } from "../model/regions.js";
 import { isMetaBanner } from "../model/title-cap.js";
@@ -3376,7 +3376,7 @@ function buildBoardView(onFail, {
     const uid = /^\(\(([^()\s]+)\)\)$/.exec(String(string || "").trim())?.[1] || "";
     // A board going away is not the PDF failing: the cell tries again in the next board's library.
     if (disposed || !coverWarmOn()) return { busy: true };
-    if (!key || !uid) return null;
+    if (!key || !uid || !isRoamGraphFile(key, graph)) return null;
     let hash = "";
     try { const c = host?.pdfCover?.(string); hash = typeof c?.hash === "string" ? c.hash.trim() : ""; } catch { hash = ""; }
     const warm = ensureLibWarm();
@@ -3399,6 +3399,8 @@ function buildBoardView(onFail, {
   const libraryCoverSource = {
     peek: (url) => libraryCoverPeek(url),
     make: (url, string) => libraryCoverMake(url, string),
+    // R8 LB-d3: only files in Roam's own storage for this graph get a cover made.
+    allow: (url) => isRoamGraphFile(coverKey(url), graph),
     // R8 LB-d2: "Prepare PDF covers in the background" off means the library makes none either; peek still paints.
     busy: () => !coverWarmOn() || gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
       || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),

@@ -8,7 +8,7 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 
 const flush = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); };
 
-function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;base64,${url}` }), motion = false } = {}) {
+function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;base64,${url}` }), motion = false, allow } = {}) {
   resetLibraryCoverFailures();
   const stub = createDomStub();
   const restore = stub.install();
@@ -33,6 +33,7 @@ function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;bas
     peek: (url) => { peeks.push(url); return Promise.resolve(cached[url] || null); },
     make: (url, string) => { made.push(url); return new Promise((resolve) => pending.push(() => resolve(makeAnswer(url, string)))); },
     busy: () => busy,
+    ...(allow ? { allow } : {}),
   };
   const covers = createLibraryCovers({ doc: stub.document, source, budget, later, now: () => clock, motion: () => motion });
   const list = stub.document.createElement("div");
@@ -186,4 +187,18 @@ test("LB-a: with motion the cover fades in on load; the board reuses its own cov
   assert.match(src, /const libraryCoverSource = \{\n\s+peek: \(url\) => libraryCoverPeek\(url\)/);
   assert.match(src, /libraryCover: libraryCoverSource,/);
   assert.equal((src.match(/createFirstPageRenderer\(/g) || []).length, 1, "no second renderer");
+});
+
+test("LB-d3: a URL the source does not allow is never queued or made; its cached cover still paints", async (t) => {
+  const f = setup({ cached: { "web-cached.pdf": "data:image/jpeg;base64,cached" }, allow: (url) => url.startsWith("roam") });
+  t.after(f.restore);
+  const web = f.cell("web.pdf");
+  const cachedWeb = f.cell("web-cached.pdf");
+  const own = f.cell("roam-own.pdf");
+  await f.show([web, cachedWeb, own]);
+  assert.equal(f.covered(cachedWeb), true, "cached paints");
+  for (let i = 0; i < 4; i += 1) { await f.advance(LIB_COVER_STILL_MS + 10); await f.finish(); }
+  assert.deepEqual(f.made, ["roam-own.pdf"], "only the allowed URL is made");
+  assert.equal(f.covered(web), false, "the web PDF keeps its icon and name");
+  assert.equal(f.covers.stats().queued, 0);
 });

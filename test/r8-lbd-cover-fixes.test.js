@@ -11,7 +11,9 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 const BOARD = "board0001";
 const PDF_URL = "https://example.com/notes.pdf";
 const PDF = `{{[[pdf]]: ${PDF_URL}}}`;
-const LIB_URL = "https://example.com/library.pdf";
+const ROAM_FILES = "https://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2F";
+const LIB_URL = `${ROAM_FILES}Svy%2FlibAbc123.pdf?alt=media&token=t1`;
+const OTHER_URL = "https://example.org/x.pdf";
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function card(uid, string, order) {
@@ -95,7 +97,7 @@ function mount({ settings = { "pdf-cover-warm": true }, renderBlock, seed = "" }
     unmount() {},
     pagePreview: () => ({ uid: "pg", exists: true, blocks: [] }),
     pullTree: () => [],
-    blockString: (uid) => (uid === "pdfcard01" ? PDF : uid === "libpdf001" ? `{{[[pdf]]: ${LIB_URL}}}` : null),
+    blockString: (uid) => (uid === "pdfcard01" ? PDF : uid === "libpdf001" ? `{{[[pdf]]: ${LIB_URL}}}` : uid === "libpdf002" ? `{{[[pdf]]: ${OTHER_URL}}}` : null),
     pageUid: () => "pgBeta001",
     openBlock() {},
     openInSidebar() {},
@@ -183,5 +185,30 @@ test("LB-d2: with background covers off the library makes no cover; a cached cov
   } finally {
     on.view.dispose();
     on.restore();
+  }
+});
+
+test("LB-d3: only a file in Roam's own storage for this graph gets a cover made; any other URL sends nothing", async () => {
+  const f = mount({ seed: OTHER_URL });
+  try {
+    const source = f.view.libraryCoverSource();
+    assert.equal(source.allow(LIB_URL), true, "this graph's Roam upload");
+    assert.equal(source.allow(OTHER_URL), false, "a web PDF");
+    assert.equal(source.allow(`${ROAM_FILES}Other%2Fx.pdf?alt=media`), false, "another graph's upload");
+    assert.equal(source.allow(`${ROAM_FILES}Svy2%2Fx.pdf?alt=media`), false, "a graph whose name only starts the same");
+    assert.equal(source.allow("http://firebasestorage.googleapis.com/v0/b/firescript-577a2.appspot.com/o/imgs%2Fapp%2FSvy%2Fx.pdf"), false, "not https");
+    assert.equal(source.allow("https://firebasestorage.googleapis.com/v0/b/another-bucket/o/imgs%2Fapp%2FSvy%2Fx.pdf"), false, "another bucket");
+    assert.equal(source.allow(`${ROAM_FILES}Svy%2FlibAbc123.pdf.enc?alt=media`), true, "an encrypted graph's upload");
+    const answer = await source.make(OTHER_URL, "((libpdf002))");
+    assert.equal(answer, null, "no cover for a web PDF");
+    f.stub.flushTimers();
+    await tick(0);
+    assert.equal(Boolean(f.view.root.querySelector(".pxd-pdf-warm")), false, "no hidden reader, so no request");
+    assert.equal(f.rendered.includes("libpdf002"), false);
+    const src = await source.peek(OTHER_URL);
+    assert.match(String(src), /^data:image\/jpeg;base64,/, "a cached cover still paints whatever the URL");
+  } finally {
+    f.view.dispose();
+    f.restore();
   }
 });

@@ -38,6 +38,9 @@ const DEBOUNCE_MS = 150;
 const QUIET_MAX_MS = 700;
 const QUIET_FACTOR = 1.35;
 const NARROW_KINDS = new Set(["page", "daily", "block", "board"]);
+// R8 LA-e: while the PDF-text index builds, its notices re-run the search at most once per PDF_REFRESH_GAP_MS, and once
+// after the last notice.
+const PDF_REFRESH_GAP_MS = 5000;
 const UNDER_PAUSE_MS = 200;
 const BROWSE_SORTS = new Set(["edited", "created", "oldest", "title"]);
 const LIMIT = 40;
@@ -1203,6 +1206,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let keyLike = false;
   // When the last text key was pressed (its keydown's time): a key a busy page held back keeps the rhythm it was typed at.
   let keyStamp = 0;
+  // R8 LA-e: the last input on the timers' clock (keyStamp may be on the event clock), and the PDF-text refresh state.
+  let lastInputClock = 0;
+  let pdfRefreshAt = 0;
+  let pdfRefreshTimer = null;
   let paintText = "";
   let selected = null;
   let relatedRows = [];
@@ -2935,7 +2942,33 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     refreshTimer?.();
     refreshTimer = null;
     debounce?.();
-    debounce = timers.later(() => { debounce = null; void runSearch().then(narrowRows, () => {}); }, quietGap());
+    pdfRefreshTimer?.();
+    pdfRefreshTimer = null;
+    debounce = timers.later(() => {
+      debounce = null;
+      pdfRefreshAt = clockNow();
+      void runSearch().then(narrowRows, () => {});
+    }, quietGap());
+  };
+  // R8 LA-e: one PDF-text refresh at a time, at most once per PDF_REFRESH_GAP_MS. A typed search on its way covers it;
+  // inside the quiet gap after a key it waits for the gap to end. It reads the index as it is when it runs, so the one
+  // that follows the last notice sees the finished index.
+  const runPdfRefresh = () => {
+    pdfRefreshTimer = null;
+    if (!api.isOpen() || tab !== "search" || related || like || debounce) return;
+    const sinceKey = clockNow() - lastInputClock;
+    if (lastInputClock && sinceKey < quietGap()) {
+      pdfRefreshTimer = timers.later(runPdfRefresh, quietGap() - sinceKey);
+      return;
+    }
+    pdfRefreshAt = clockNow();
+    refreshTimer?.();
+    refreshTimer = null;
+    void runSearch({ refresh: true }).then(narrowRows, () => {});
+  };
+  const schedulePdfRefresh = () => {
+    if (pdfRefreshTimer) return;
+    pdfRefreshTimer = timers.later(runPdfRefresh, Math.max(300, pdfRefreshAt + PDF_REFRESH_GAP_MS - clockNow()));
   };
   const searchNow = () => {
     refreshTimer?.();
@@ -2962,7 +2995,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "input", () => {
     lastInputAt = Date.now();
-    const keyAt = keyStamp > 0 ? keyStamp : clockNow();
+    lastInputClock = clockNow();
+    const keyAt = keyStamp > 0 ? keyStamp : lastInputClock;
     keyStamp = 0;
     const keyText = String(input.value || "");
     keyLike = oneCharEdit(lastKeyText, keyText);
@@ -3907,11 +3941,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
           const wantFigures = typeof on.searchImages === "function" && checked.has("figure");
           const explicitKinds = PARSE_PART_TYPES.filter((t) => checked.has(t) && !(wantFigures && t === "figure"));
           const wantPdfBody = allOn || checked.has("pdf") || explicitKinds.length > 0;
-          if (kind === "pdf-text" && !wantPdfBody) return;
+          if (kind === "pdf-text" && (!wantPdfBody || !hasQuery)) return;
           if (kind === "parts" && !wantPdfBody && !checked.has("figure")) return;
           if (kind === "pictures" && !checked.has("image") && !checked.has("figure")) return;
         }
       }
+      if (kind === "pdf-text") { schedulePdfRefresh(); return; }
       refreshTimer?.();
       refreshTimer = timers.later(() => {
         refreshTimer = null;

@@ -1292,7 +1292,9 @@ test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unch
     { url: "https://x.test/b.pdf", page: 5, title: "Paper B", snippet: { before: "c ", hit: "diagram", after: " d" } },
   ];
   fPdf.panel.refreshSearch("pdf-text");
-  await flushTimers(300);
+  // R8 LA-e: index progress re-runs the search at most once per 5 s, so this notice waits out that gap.
+  pending.filter((j) => !j.cancelled && j.ms > 300).forEach((j) => { j.cancelled = true; j.fn(); });
+  await tick(10);
   assert.equal(pdfHostCalls, 3);
   assert.equal(pdfResults.querySelectorAll(".pxd-panel__row--pdftext").length, 2, "new PDF hit shown");
   assert.equal(pdfResults.scrollTop, 140, "scrollTop restored on diff");

@@ -768,11 +768,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     notOn = v;
     paintNotOn();
     try { on.saveNotOnBoard?.(v); } catch { /* storage */ }
-    if (notOn && activeRow && isHiddenRow(activeRow)) {
-      activeRow.classList.remove("pxd-panel__row--active");
-      activeRow.removeAttribute("aria-selected");
-      activeRow = null;
-    }
+    if (notOn) retireHidden();
     paintFoot();
   };
   const tools = el("div", "pxd-panel__libtools", libBar);
@@ -1151,6 +1147,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let pickAnchor = null;
   // R8 LB-b: with Not on this board on, a result on the board is hidden: it is not counted, picked, added or stepped to.
   const isHiddenRow = (r) => notOn && Boolean(r?.classList?.contains?.("pxd-panel__row--on"));
+  // R8 LA-f3: one rule for a row that does not show (a deleted board, a narrowing key, or Not on this board), and one
+  // helper that takes what such a row held: the keyboard's place and its pick.
+  const rowHidden = (r) => !live(r) || isHiddenRow(r);
+  const retireRow = (r) => {
+    if (!r) return false;
+    if (activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
+    const i = picked.indexOf(r);
+    if (i < 0) return false;
+    picked.splice(i, 1);
+    if (pickAnchor === r) pickAnchor = null;
+    r.classList.remove("pxd-panel__row--picked");
+    return true;
+  };
+  const retireHidden = () => {
+    let any = false;
+    for (const r of [activeRow, ...picked]) if (r && results.contains?.(r) && rowHidden(r) && retireRow(r)) any = true;
+    return any;
+  };
   const allCells = () => [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
   const cellsNow = () => allCells().filter((r) => !isHiddenRow(r));
   // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
@@ -1162,7 +1176,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     let byKey = null;
     for (let i = picked.length - 1; i >= 0; i -= 1) {
       const n = picked[i];
-      if (results.contains?.(n)) continue;
+      if (results.contains?.(n)) {
+        if (rowHidden(n)) retireRow(n);
+        continue;
+      }
       const key = rowKeys.get(n);
       if (key && !byKey) {
         byKey = new Map();
@@ -1830,8 +1847,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (gone !== r.classList.contains("pxd-panel__row--gone")) {
       r.classList.toggle("pxd-panel__row--gone", gone);
       r.style.display = gone || r.classList.contains("pxd-panel__row--narrowed") ? "none" : "";
-      if (gone && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
-      if (gone && picked.includes(r)) togglePick(r);
+      if (gone && retireRow(r)) queueFoot();
     }
     if (gone || r.dataset.cellFilled !== "1" || boardSame(r, v)) return;
     r.querySelector(".pxd-panel__cell-body")?.replaceChildren();
@@ -3139,8 +3155,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       changed = true;
       r.classList.toggle("pxd-panel__row--narrowed", hide);
       r.style.display = hide || r.classList.contains("pxd-panel__row--gone") ? "none" : "";
-      if (hide && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
-      if (hide && picked.includes(r)) togglePick(r);
+      if (hide) retireRow(r);
     }
     // The foot's count and the Not on this board headings follow the rows a key hid or showed.
     if (changed) queueFoot();
@@ -4151,7 +4166,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.
         if (wantsFilterBrowse(filter) || libraryFilterActive(filter) || typeof host?.browse === "function") searchNow();
       }
-      if (!wasOpen) followBoards();
+      if (!wasOpen) { followBoards(); queueFoot(); }
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },
@@ -4377,7 +4392,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       calendar?.refreshMarks();
       const shown = api.isOpen();
       if (flipped && notOn) {
-        if (activeRow && isHiddenRow(activeRow)) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); activeRow = null; }
+        retireHidden();
         if (shown) paintFoot();
       }
       if (structural && shown && clockNow() - followAt >= PREVIEW_MAX_AGE) followBoards();

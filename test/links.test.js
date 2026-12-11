@@ -63,7 +63,8 @@ test("reduceLinks collapses duplicates", () => {
   const rows = [[1, 2, "s1", "Rel:: [[B]]"], [1, 2, "s1", "Rel:: [[B]]"], [1, 2, "s2", "Rel:: [[B]] x"]];
   const links = reduceLinks(rows, { eidToItems });
   assert.equal(links.length, 1);
-  assert.deepEqual(links[0].labels, ["Rel"]);
+  // R9: "Rel:: [[B]] x" is a text tail, so a mention.
+  assert.deepEqual(links[0].labels, ["Rel", "mentions"]);
   assert.deepEqual(links[0].sources.map((s) => s.uid), ["s1", "s2"]);
 });
 

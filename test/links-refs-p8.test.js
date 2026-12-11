@@ -73,7 +73,8 @@ test("host.linkRows: refs index + one pull_many give linksQuery()'s rows (page, 
   assert.equal(parentOf.get("sX1"), "a block card");
   assert.deepEqual(got, want);
   assert.equal(route.calls.length, 1, "one refs query");
-  assert.equal(fake.pullLog.filter((p) => p.many).length, 1, "one pull_many of the sources");
+  // R9: sA5 sits under a bare Owner:: on page A, so its grandparent is read in one more pull_many.
+  assert.equal(fake.pullLog.filter((p) => p.many).length, 2, "one pull_many of the sources, one of the grandparents");
 });
 
 test("host.linkRows without pull_many falls back to linksQuery()", () => {

@@ -86,7 +86,7 @@ function rowOf(idb) {
 
 // Counts and uid lists only. A page badge is ["p", title, ...]; a block badge is ["u", uid, ...].
 const GHOST = {
-  v: 1,
+  v: 2,
   b: [["u", "c0_0", 4, 0, 0, 0]],
   l: [["c0_0", "c2_0", 0, ["srcGhost"]]],
 };

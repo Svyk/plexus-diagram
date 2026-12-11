@@ -1,8 +1,9 @@
 // PXD-16: arrows for refs written ON the board. linksQuery() leaves out every block under the board, so a note card's
 // own text and the child rows of any card never drew a link. This reads them from the board already built (no query,
 // no host, no writes) and gives links in the shape reduceLinks makes, plus tree links for a followed block's outline.
+import { assertedRef } from "./attr-model.js";
 import { refsIn } from "./endpoints.js";
-import { attrNameOf, colorForLabel } from "./schema.js";
+import { colorForLabel } from "./schema.js";
 
 // Same number as VIRTUAL_MIN in src/view/cards.js: past it the board is big and draws no ref arrows.
 export const CARD_REFS_MAX = 400;
@@ -17,7 +18,6 @@ export function cardRefsOn(board) {
   return board.plexus?.refs !== false;
 }
 
-const isBareAttr = (s) => typeof s === "string" && /^\s*[^:\n]{1,60}::\s*$/.test(s);
 const PAGE_RE = /\[\[([^\[\]]+)\]\]/g;
 const TAG_RE = /(?:^|[\s(,;])#([^\s\[\]#,.!?;:()`]+)/g;
 
@@ -52,38 +52,65 @@ function cardIndex(board) {
   return byKey;
 }
 
-// Strings under a card, with the string of the enclosing block (a bare `Attr::` parent labels its children).
-function* descendants(content, budget) {
+// Strings under a card. `up` links each to its enclosing entry, ending at the card's own string (the chain the
+// attribute rule walks).
+function* descendants(content, budget, top) {
   const stack = [];
-  for (let i = (Array.isArray(content) ? content.length : 0) - 1; i >= 0; i -= 1) stack.push([content[i], 1, null]);
+  for (let i = (Array.isArray(content) ? content.length : 0) - 1; i >= 0; i -= 1) stack.push([content[i], 1, top]);
   while (stack.length && budget.n > 0) {
-    const [node, depth, parent] = stack.pop();
+    const [node, depth, up] = stack.pop();
     const string = typeof node?.[":block/string"] === "string" ? node[":block/string"] : "";
     budget.n -= 1;
-    yield { uid: node?.[":block/uid"], string, parent };
+    const entry = { uid: node?.[":block/uid"], string, up };
+    yield entry;
     const kids = node?.[":block/children"];
     if (depth >= MAX_DEPTH || !Array.isArray(kids)) continue;
-    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push([kids[i], depth + 1, string]);
+    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push([kids[i], depth + 1, entry]);
   }
 }
 
-export function cardRefLinks(board) {
+// The card's parent is not in the board model; a plain stand-in ends every chain so a card that is itself the
+// attribute block still resolves (its entity is then not the card, but the attribute block is).
+const OUTSIDE = { uid: null, string: "", up: null };
+
+function chainOf(entry) {
+  const chain = [];
+  for (let e = entry; e; e = e.up) chain.push({ uid: e.uid, string: e.string });
+  return chain;
+}
+
+// R9: an attribute label only when Roam derives the assertion with this card as entity (directly or as the proxy's
+// target) or when the card is the attribute block itself.
+function cardLabel(item, entry, target, passThrough) {
+  if (entry.string.indexOf("::") === -1 && (entry.up?.string ?? "").indexOf("::") === -1) return null;
+  const r = assertedRef(chainOf(entry), target, { passThrough });
+  if (!r) return null;
+  if (r.attr != null && r.attr === item.uid) return r.name;
+  const e = r.entity;
+  const t = item.target;
+  if (e?.uid != null && (e.uid === item.uid || (t.uid != null && e.uid === t.uid))) return r.name;
+  if (e?.title != null && t.kind === "page" && e.title === t.title) return r.name;
+  return null;
+}
+
+export function cardRefLinks(board, { passThrough } = {}) {
   if (!board?.items) return [];
   const index = cardIndex(board);
   if (!index.size) return [];
   const byKey = new Map();
-  const note = (from, uid, string, parent) => {
+  const note = (item, entry) => {
+    const from = item.uid;
+    const { uid, string } = entry;
     const refs = refsOf(string);
     if (!refs.pages.size && !refs.uids.length) return;
-    let label = attrNameOf(string);
-    if (label == null && isBareAttr(parent)) label = attrNameOf(parent);
-    const isAttr = label != null;
-    if (!isAttr) label = "mentions";
-    const targets = new Set();
-    for (const title of refs.pages) for (const uid of index.get(`p:${title}`) || []) targets.add(uid);
-    for (const uid of refs.uids) for (const card of index.get(`u:${uid}`) || []) targets.add(card);
-    for (const to of targets) {
+    const targets = new Map();
+    for (const title of refs.pages) for (const card of index.get(`p:${title}`) || []) if (!targets.has(card)) targets.set(card, { title });
+    for (const ref of refs.uids) for (const card of index.get(`u:${ref}`) || []) if (!targets.has(card)) targets.set(card, { uid: ref });
+    for (const [to, target] of targets) {
       if (to === from) continue;
+      let label = cardLabel(item, entry, target, passThrough);
+      const isAttr = label != null;
+      if (!isAttr) label = "mentions";
       const key = `${from}->${to}`;
       let link = byKey.get(key);
       if (!link) {
@@ -97,9 +124,10 @@ export function cardRefLinks(board) {
   };
   for (const item of board.items.values()) {
     if (item.type !== "card" || !item.target) continue;
-    if (item.target.kind === "self") note(item.uid, item.uid, item.string, null);
+    const top = { uid: item.uid, string: typeof item.string === "string" ? item.string : "", up: OUTSIDE };
+    if (item.target.kind === "self") note(item, top);
     const budget = { n: MAX_STRINGS };
-    for (const { uid, string, parent } of descendants(item.content, budget)) note(item.uid, uid, string, parent);
+    for (const entry of descendants(item.content, budget, top)) note(item, entry);
   }
   const out = [];
   for (const link of byKey.values()) {

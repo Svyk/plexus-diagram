@@ -3,6 +3,7 @@
 
 import { boardPictures } from "./board-pictures.js";
 import { itemLabel, plainText } from "./schema.js";
+import { attrDateUtc } from "./timeline.js";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY = /(\d{1,2})(?:st|nd|rd|th)?/;
@@ -132,7 +133,8 @@ export function parseCardDate(item) {
   }
   const blob = `${title}\n${item?.string ?? ""}`;
   const iso = /(\d{4})-(\d{2})-(\d{2})/.exec(blob);
-  if (!iso) return null;
+  // F1: a Date:: / Due:: value in the card's children (a bare Name:: with a child value too).
+  if (!iso) return attrDateUtc(item);
   const year = Number(iso[1]);
   const month = Number(iso[2]) - 1;
   const day = Number(iso[3]);

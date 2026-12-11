@@ -132,7 +132,7 @@ export function planKanbanMove({ field, column, row, raw = null } = {}) {
     return { op: "string", uid: targetUid, string: rewriteHighlightTag(targetString, column) };
   }
   if (field === STATUS_FIELD) return null;
-  if (!columnNameOk(field)) return null;
+  if (!columnNameOk(field) || row.unknown) return null;
   const attr = (row.attrs || []).find((item) => item.name === field);
   if (attr && String(attr.value ?? "") === column) return null;
   return planSetValue({ name: field, assertions: rowAssertions(row), raw: raw ?? column, home: row.writeUid ?? row.uid, all: true });

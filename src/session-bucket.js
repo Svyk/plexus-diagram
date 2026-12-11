@@ -49,12 +49,17 @@ extendSession((session, api) => {
       return { uid: item.uid, string: String(node[STR] ?? node.string ?? ""), kids, self: true };
     }
     if (target?.kind === "block" && target.uid && !target.page) {
+      // F1: a roam-plexus drawing or library shape block is never written.
+      if (api.targetReadOnly?.(item) === true) return null;
       let string = null;
       try { string = host.blockString?.(target.uid); } catch { string = null; }
       if (typeof string !== "string") return null;
-      // R9: the referenced block's attributes with the values under a bare Name:: (host.attrKids, or pullTree).
-      let kids = [];
-      try { kids = api.laneKids(target.uid) || []; } catch { kids = []; }
+      // R9: the referenced block's attributes with the values under a bare Name:: (host.attrKids, or pullTree). A
+      // failed read is unknown: no target, so nothing is written.
+      let kids = null;
+      try { kids = api.laneKids(target.uid); } catch { kids = null; }
+      if (kids === undefined) kids = [];
+      if (!Array.isArray(kids)) return null;
       return { uid: target.uid, string, kids };
     }
     return null;

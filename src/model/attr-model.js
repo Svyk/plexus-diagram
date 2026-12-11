@@ -382,7 +382,7 @@ function rewrite(v, x) {
 // Without it (lanes): change the first value, or swap when raw is a later one.
 export function planSetValue({ name, assertions, raw, home = null, all = false, passThrough } = {}) {
   const x = String(raw ?? "").trim();
-  if (!name || !x || isPassThrough(name, passThrough)) return null;
+  if (!name || !x || isPassThrough(name, passThrough) || parseAttr(x)) return null;
   const a = firstOf(assertions, name);
   if (!a) return home ? { op: "create", parent: home, string: `${name}:: ${x}` } : null;
   if (a.partial) return null;
@@ -391,7 +391,8 @@ export function planSetValue({ name, assertions, raw, home = null, all = false, 
   if (values.length === 1 && values[0].key === k) return null;
   if (a.form === "empty") return strOp(a.uid, a.string, setTail(a, x));
   if (a.form === "tail") {
-    if (a.tail === "text" || (all && values.length > 1)) return strOp(a.uid, a.string, setTail(a, x));
+    if (a.tail === "text") return strOp(a.uid, a.string, setTail(a, x));
+    if (all && values.length > 1) return null;
     if (values.length === 1) return strOp(a.uid, a.string, replaceAt(a.string, values[0].at, values[0].raw.length, x));
     const j = values.findIndex((v) => v.key === k);
     if (j === 0) return null;
@@ -432,7 +433,10 @@ export function planRemoveValue({ name, assertions, key } = {}) {
   if (!a || a.partial || !k) return null;
   const i = a.values.findIndex((v) => v.key === k);
   if (i < 0) return null;
-  if (a.values.length === 1) return delOp(a.uid, a.parent, a.order, a.string);
+  if (a.values.length === 1) {
+    if (a.form === "children" && (a.values[0].kids || a.rel.length)) return null;
+    return delOp(a.uid, a.parent, a.order, a.string);
+  }
   const v = a.values[i];
   if (a.form === "tail") return strOp(a.uid, a.string, removeAt(a.string, v.at, v.raw.length));
   if (v.whole) return v.kids ? null : delOp(v.uid, v.parent, v.order, v.src);

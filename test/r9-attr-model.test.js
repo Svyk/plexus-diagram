@@ -294,11 +294,12 @@ test("write inline refs, one: set replaces the ref, clear and remove as text, ad
   assert.equal(add("refOne", "[[Active]]"), null);
 });
 
-test("write inline refs, several: lanes replace or swap, all replaces the tail, clear nothing, remove one token, add appends", () => {
+test("write inline refs, several: lanes replace or swap, all writes nothing, clear nothing, remove one token, add appends", () => {
   assert.deepEqual(set("refMany", "[[Done]]"), { op: "string", uid: "w-refn", string: "Status:: [[Done]] [[Blocked]]" });
   assert.deepEqual(set("refMany", "[[Blocked]]"), { op: "string", uid: "w-refn", string: "Status:: [[Blocked]] [[Active]]" });
   assert.equal(set("refMany", "Active"), null);
-  assert.deepEqual(set("refMany", "[[Done]]", true), { op: "string", uid: "w-refn", string: "Status:: [[Done]]" });
+  assert.equal(set("refMany", "[[Done]]", true), null);
+  assert.equal(set("refMany", "[[Active]]", true), null);
   assert.equal(clear("refMany"), null);
   assert.deepEqual(remove("refMany", "Blocked"), { op: "string", uid: "w-refn", string: "Status:: [[Active]]" });
   assert.deepEqual(remove("refMany", "Active"), { op: "string", uid: "w-refn", string: "Status:: [[Blocked]]" });

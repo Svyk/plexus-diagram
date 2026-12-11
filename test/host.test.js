@@ -471,7 +471,8 @@ test("cardInfo reads page attributes, tags, refs, and v2 boards", () => {
     string: "[[Alpha]]",
     target: { kind: "page", title: "Alpha" },
   });
-  assert.deepEqual(info.attributes, [{ name: "Role", value: "tester" }]);
+  // F1: attributes under the card's own board block show too (lanes, Kanban and table write new ones there).
+  assert.deepEqual(info.attributes, [{ name: "Role", value: "tester" }, { name: "Nope", value: "x", from: "Lab" }]);
   assert.deepEqual(info.tags, ["Tag Page", "alpha"]);
   assert.deepEqual(info.refs, [{ uid: "other1", string: "see Alpha", pageTitle: "Notes" }]);
   assert.deepEqual(info.boards, [{ uid: "boardV2", title: "Fixture", pageTitle: "Lab" }]);

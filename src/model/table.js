@@ -4,6 +4,8 @@
 
 import { itemLabel } from "./schema.js";
 import { assertionsOf, displayValue, entityRefOf, planSetValue } from "./attr-model.js";
+import { isDrawingString } from "./drawing-card.js";
+import { PLEXUS_LIBRARIES_PREFIX } from "./plexus-library.js";
 
 const FIXED = ["Title", "Section", "Type", "Edited"];
 
@@ -109,10 +111,22 @@ const safeResolve = (resolve) => (typeof resolve === "function"
   ? (uid) => { try { return resolve(uid); } catch { return null; } }
   : null);
 
+// R9 F1: a roam-plexus drawing or library shape block is never written. `string` and `pageTitle` are the target
+// block's, when the caller read them.
+export function readOnlyTarget(item, { string = null, pageTitle = null } = {}) {
+  if (!item) return false;
+  if (item.kind === "drawing-ref" || item.shapeRef) return true;
+  if (item.kind === "page" && String(item.target?.title ?? "").startsWith(PLEXUS_LIBRARIES_PREFIX)) return true;
+  if (isDrawingString(string)) return true;
+  return typeof pageTitle === "string" && pageTitle.startsWith(PLEXUS_LIBRARIES_PREFIX);
+}
+
 // One row for one card. The 4th argument is either { entityKids, passThrough } or (older callers) an array of child
 // nodes that replaces item.content. `entityKids` are the entity's own children (a page's top-level blocks, a block-ref
 // card's referenced block): they are read first and flagged `direct`; the card block's children follow. A note card is
-// its own entity, so its children are direct. A block-ref card writes new attributes on the referenced block.
+// its own entity, so its children are direct. A block-ref card writes new attributes on the referenced block, unless
+// that block is read-only (`readOnly`, readOnlyTarget): then the entity is not read and the card block takes them.
+// `unknown`: the entity read failed or was capped, so the row plans no write.
 export function tableRow(board, item, resolve, kids = null) {
   const items = board?.items;
   const parent = items?.get?.(item.parentUid);
@@ -120,12 +134,13 @@ export function tableRow(board, item, resolve, kids = null) {
   const ref = entityRefOf(item);
   const opts = Array.isArray(kids) || kids == null ? {} : kids;
   const passThrough = opts.passThrough;
+  const readOnly = opts.readOnly === true || readOnlyTarget(item);
   let assertions;
   if (Array.isArray(kids)) {
     assertions = assertionsOf(kids, { passThrough, parent: ref ? ref.uid ?? null : item.uid });
     for (const a of assertions) a.direct = true;
   } else {
-    const own = ref && Array.isArray(opts.entityKids) ? assertionsOf(opts.entityKids, { passThrough, parent: ref.uid ?? null }) : [];
+    const own = ref && !readOnly && Array.isArray(opts.entityKids) ? assertionsOf(opts.entityKids, { passThrough, parent: ref.uid ?? null }) : [];
     for (const a of own) a.direct = true;
     const card = assertionsOf(item.content || [], { passThrough, parent: item.uid });
     for (const a of card) a.direct = !ref;
@@ -142,7 +157,8 @@ export function tableRow(board, item, resolve, kids = null) {
     assertions,
     entity: ref ? { ...ref } : { uid: item.uid },
   };
-  if (item.kind === "block" && item.target?.uid) row.writeUid = item.target.uid;
+  if (item.kind === "block" && item.target?.uid && !readOnly) row.writeUid = item.target.uid;
+  if (opts.unknown === true && !readOnly) row.unknown = true;
   return row;
 }
 
@@ -161,8 +177,20 @@ export function tableRows(board, resolve, extra = null) {
     const item = items.get(uid);
     if (!isTableRow(item)) continue;
     let entityKids = null;
+    let unknown = false;
     try { entityKids = extra?.of?.(item) ?? null; } catch { entityKids = null; }
-    rows.push(tableRow(board, item, resolve, { entityKids, passThrough }));
+    try { unknown = extra?.unknown?.(item) === true; } catch { unknown = true; }
+    let readOnly = false;
+    try { readOnly = extra?.readOnlyOf?.(item) === true; } catch { readOnly = false; }
+    rows.push(tableRow(board, item, resolve, { entityKids, passThrough, unknown, readOnly }));
   }
   return rows;
+}
+
+// F1: one card's row read fresh (extra.reread) just before a drop or fill plans a write. null when not a row.
+export function freshRow(board, uid, resolve, extra) {
+  const item = board?.items?.get?.(uid);
+  if (!isTableRow(item)) return null;
+  try { extra?.reread?.(item); } catch { /* the row below is unknown */ }
+  return tableRows({ items: board.items, order: [uid] }, resolve, extra)[0] ?? null;
 }

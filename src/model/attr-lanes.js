@@ -153,7 +153,7 @@ export function snapIntoBand(band, axis, r, lane = null, pad = 0) {
 // none. The none band clears a single value (a leaf value child is deleted); a card with two values cannot become none
 // without losing one, so it plans nothing. Ops: string, create, or delete with a restore.
 export function planLaneDrop({ name, row, band, passThrough } = {}) {
-  if (!row?.uid || !band || !laneAttrOk(name)) return null;
+  if (!row?.uid || row.unknown || !band || !laneAttrOk(name)) return null;
   const attr = name.trim();
   const v = laneValueOf(row, attr);
   const assertions = rowAssertions(row);
@@ -191,13 +191,22 @@ export function arrangeLane({ w, h, axis, bands, cards, pad = LANE_PAD, gap = LA
 // Rows for a lane's member cards (tableRows shape). A block-ref card reads the referenced block's children
 // (`readKids(targetUid)`) and writes to that block (`writeUid`); a page card reads the page's top-level blocks
 // (`readKids({ title, uid })`). The card block's own children follow. Sections and text are not rows.
-export function laneRow(board, item, readKids, resolve, passThrough) {
+// `readOnly(item)` (optional): true when the card's target block must not be written (a roam-plexus drawing or
+// shape); the entity is then not read and new attributes go on the card block. A null read is unknown: no write.
+export function laneRow(board, item, readKids, resolve, passThrough, readOnly = null) {
   const ref = entityRefOf(item);
-  let entityKids = null;
-  if (ref && typeof readKids === "function") {
-    try { entityKids = readKids(item.kind === "block" ? ref.uid : ref) || []; } catch { entityKids = []; }
+  let ro = false;
+  if (ref && typeof readOnly === "function") {
+    try { ro = readOnly(item) === true; } catch { ro = true; }
   }
-  return tableRow(board, item, resolve, { entityKids, passThrough });
+  let entityKids = null;
+  let unknown = false;
+  if (ref && !ro && typeof readKids === "function") {
+    try { entityKids = readKids(item.kind === "block" ? ref.uid : ref); } catch { entityKids = null; }
+    if (entityKids === undefined) entityKids = [];
+    unknown = entityKids === null;
+  }
+  return tableRow(board, item, resolve, { entityKids, passThrough, unknown, readOnly: ro });
 }
 
 export function laneRows(board, laneUid, readKids, resolve, passThrough) {

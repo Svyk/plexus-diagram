@@ -3,8 +3,9 @@
 // Nothing is written on open. The lane choice is stored on plexus.kanban only when the user picks it.
 
 import { readPlexus } from "../model/schema.js";
-import { DONE_COLUMN, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanFields, kanbanRows, planKanbanMove } from "../model/kanban.js";
+import { DONE_COLUMN, HIGHLIGHT_FIELD, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanFields, kanbanRows, planKanbanMove } from "../model/kanban.js";
 import { paletteEntries, paletteVars, statusApi, statusPalette } from "../model/status-tags.js";
+import { freshRow } from "../model/table.js";
 import { createAttrExtra } from "./attr-extra.js";
 
 const BAD_STATUS = new Set(["rejected", "unknown", "conflict", "not-updated"]);
@@ -168,12 +169,20 @@ export function mountKanban({
     return found?.name || NO_STATUS;
   };
 
+  // F1: an attribute drop plans against the card's entity read again just now, not the read from when it opened.
+  const freshFor = (row) => {
+    if (field === TODO_FIELD || field === HIGHLIGHT_FIELD || field === STATUS_FIELD) return row;
+    const board = getBoard?.();
+    const next = board ? freshRow(board, row.uid, (uid) => host?.blockString?.(uid), extra) : null;
+    return next ? { ...next, string: row.string } : row;
+  };
+
   // Status lanes call setStatus. Done keeps the checkbox path. Leaving Done reopens only after setStatus accepts.
   const moveToLane = async (row, columnName) => {
     if (!open || !row?.uid || columnName == null || columnName === "") return { ok: false };
     const from = field === STATUS_FIELD ? laneOf(row) : null;
     if (field !== STATUS_FIELD) {
-      const plan = planKanbanMove({ field, column: columnName, row, raw: rawByColumn.get(columnName) ?? null });
+      const plan = planKanbanMove({ field, column: columnName, row: freshFor(row), raw: rawByColumn.get(columnName) ?? null });
       if (!plan) return { ok: false };
       await commit(plan, row);
       return { ok: true };
@@ -306,7 +315,7 @@ export function mountKanban({
         if (!row) return;
         if (field === STATUS_FIELD) void moveToLane(row, column.name);
         else {
-          const plan = planKanbanMove({ field, column: column.name, row, raw: column.raw ?? null });
+          const plan = planKanbanMove({ field, column: column.name, row: freshFor(row), raw: column.raw ?? null });
           if (plan) void commit(plan, row);
         }
       }, paintOffs);

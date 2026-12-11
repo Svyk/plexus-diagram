@@ -14,6 +14,7 @@ import { notedSpeedFlags } from "../settings.js";
 import { renderEndpointPicker } from "./edge-endpoints.js";
 import { buildCrumbModel, crumbColorVar } from "../model/crumbs.js";
 import { drawBoardPreview, previewTheme } from "./board-preview-canvas.js";
+import { liftClearOfCovers } from "./toast-clear.js";
 
 const CTX_GAP = 12;
 // A card's connect port reaches 6 px past its edge and the bar's hover bridge 14 px past the bar, so a bar above a
@@ -2208,11 +2209,19 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
         button(toast, "pxd-toast__action", action.label, action.label, () => { action.run?.(); toastApi.hide(); });
       }
       toast.style.display = "";
+      clearToast();
       toastTimer?.();
       toastTimer = timers.later(() => toastApi.hide(), TOAST_MS);
     },
     hide() { toast.style.display = "none"; toastTimer?.(); toastTimer = null; },
   };
+  // R8 M1-c: the toast moves up clear of another extension's fixed bar over the bottom of the window.
+  function clearToast() {
+    if (toast.style.display === "none") return;
+    const h = root.getBoundingClientRect?.().height || 0;
+    liftClearOfCovers(toast, doc, { scope: root, maxLift: Math.max(0, h - 96) });
+  }
+  if (doc.defaultView) listen(doc.defaultView, "resize", clearToast);
 
   // ---------------------------------------------------------------- board search
   const search = el("div", "pxd-search pxd-chrome", root);

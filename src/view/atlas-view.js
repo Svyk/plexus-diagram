@@ -17,6 +17,7 @@ import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-dr
 import { isComposingKey } from "./editor-keys.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createAtlasRecount } from "../model/atlas-recount.js";
+import { liftClearOfCovers } from "./toast-clear.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
   arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, focusAfterDelete, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
@@ -2688,7 +2689,13 @@ export function createAtlasView({
     if (fitted) cam = fitAll();
     draw();
     placeUnfoldOnTile();
+    clearToast();
   };
+  // R8 M1-c: the toast moves up clear of another extension's fixed bar over the bottom of the window.
+  function clearToast() {
+    if (toastEl.style.display === "none") return;
+    liftClearOfCovers(toastEl, doc, { scope: root, maxLift: Math.max(0, size.h - 96) });
+  }
   // R8 M1-b: the unfolded box sits over its tile after the canvas changes size (it stayed where it was, and the tile's
   // ring showed beside it). Not a pan or a zoom of the user's, so it stays open.
   function placeUnfoldOnTile() {
@@ -3142,6 +3149,7 @@ export function createAtlasView({
         toastEl.prepend(line);
       }
       toastEl.style.display = "";
+      clearToast();
       const close = () => toastLineClose(slot);
       if (open && Number(ms) > 0) slot.timer = later(close, Number(ms));
       return {

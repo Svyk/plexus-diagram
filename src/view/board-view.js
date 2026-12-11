@@ -51,7 +51,7 @@ import { PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
 import { createCoverStore } from "../host/cover-store.js";
 import { chipsForPdf } from "../model/pdf-chips.js";
 import { expandDateHighlights, highlightRows, placeHighlights } from "../model/highlight-pick.js";
-import { extractBlockImages, isDailyTitle, parsePageRange } from "../model/library.js";
+import { extractBlockImages, isDailyTitle, libraryQuickItem, parsePageRange } from "../model/library.js";
 import { highlightLensTag, lensBright, lensCatalog, tagsForCard } from "../model/lens.js";
 import { HALO_PULL_LIGHT, company, haloRefs, headerText, readHaloPull } from "../model/halo.js";
 import { openHaloPopover } from "./halo-pop.js";
@@ -3337,11 +3337,69 @@ function buildBoardView(onFail, {
     });
     return pdfWarm;
   };
+  // R8 LB-a: the library's PDF covers. The same store and key as the board's cards; its own warm instance so a
+  // library cover does not spend the board's WARM_MAX, with the same renderer (pdf.js page 1, else the hidden reader).
+  let libWarm = null;
+  const libCoverSrc = new Map();
+  const ensureLibWarm = () => {
+    if (libWarm) return libWarm;
+    probePdfjs();
+    libWarm = createPdfWarm({
+      doc,
+      root,
+      host,
+      store: ensureCoverStore(),
+      timers: warmTimers,
+      max: 1000,
+      renderFirst: (spec) => {
+        if (!firstPage) return spec?.titleOnly ? { busy: true } : null;
+        return firstPage.busy() ? (spec?.titleOnly ? { busy: true } : null) : firstPage.render(spec);
+      },
+    });
+    return libWarm;
+  };
+  const libraryCoverPeek = async (url) => {
+    const key = coverKey(url);
+    if (!key) return null;
+    if (libCoverSrc.has(key)) return libCoverSrc.get(key);
+    const face = coverFaces.get(key);
+    if (face?.state === "ready" && face.src) return face.src;
+    let record = null;
+    try { record = await ensureCoverStore().get(key); } catch { record = null; }
+    const image = imageOfCover(record);
+    const src = image ? await srcOfCover(image) : "";
+    if (src) libCoverSrc.set(key, src);
+    return src || null;
+  };
+  const libraryCoverMake = async (url, string) => {
+    const key = coverKey(url);
+    const uid = /^\(\(([^()\s]+)\)\)$/.exec(String(string || "").trim())?.[1] || "";
+    if (!key || !uid || disposed) return null;
+    let hash = "";
+    try { const c = host?.pdfCover?.(string); hash = typeof c?.hash === "string" ? c.hash.trim() : ""; } catch { hash = ""; }
+    const warm = ensureLibWarm();
+    const jobUid = `lib:${uid}`;
+    let record = null;
+    try { record = await warm.request({ uid: jobUid, blockUid: uid, url: key, ...(hash ? { hash } : {}) }); } catch { record = null; }
+    if (disposed) return null;
+    const outcome = warm.outcome(jobUid);
+    // Skipped (a Roam reader is open, no renderer yet) or still idle is not a failure: try again later.
+    if (!record && (outcome === "skipped" || outcome === "idle" || outcome === "loading")) return { busy: true };
+    const image = imageOfCover(record);
+    const src = image ? await srcOfCover(image) : "";
+    if (!src) return null;
+    libCoverSrc.set(key, src);
+    // A PDF card on this board waiting for the same cover reads it again.
+    const face = coverFaces.get(key);
+    if (face && face.state !== "ready") dropCover(key);
+    return { src };
+  };
   const coverReport = () => ({
     on: coverWarmOn(),
     pdfjs: pdfjsProbe || { found: null },
     firstPage: firstPage ? firstPage.report() : null,
     warm: pdfWarm ? pdfWarm.report() : null,
+    lib: libWarm ? libWarm.report() : null,
     why: warmWhy,
     titles: [...coverFaces.entries()].map(([url, face]) => ({
       url: url.slice(-12),
@@ -10376,6 +10434,7 @@ function buildBoardView(onFail, {
   // R7 L1-b: "For this board" under Recent. Pages linked from a few cards here that are not on the board yet, read
   // one card per background slice (the Related source), after the library's first paint.
   const LIBRARY_VIEW_KEY = "plexus-diagram:library-view";
+  const LIBRARY_NOT_ON_KEY = "plexus-diagram:library-not-on";
   let libraryPreviewInst = null;
   const libraryPreviewR = () => (libraryPreviewInst ||= createLibraryPreview({ host, budget: notedSpeedFlags().bgBudget === false || typeof globalThis.requestIdleCallback !== "function" ? null : sharedBgBudget(), later: (fn) => timers.later(fn, 0) }));
   const BOARD_SUGGEST_SEEDS = 6;
@@ -10454,6 +10513,24 @@ function buildBoardView(onFail, {
       preview: libraryPreviewR(),
       loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
       saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
+      // R8 LB-a: PDF covers for library cells, from the board's cover cache and cover code.
+      libraryCover: {
+        peek: (url) => libraryCoverPeek(url),
+        make: (url, string) => libraryCoverMake(url, string),
+        busy: () => gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
+          || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
+        budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
+      },
+      // R8 LB-c: Space on a library result opens the board's Quick Look on a preview item (nothing written or placed).
+      quickLook: (entry) => {
+        const item = libraryQuickItem(entry, { blockString: (uid) => { try { return host?.blockString?.(uid); } catch { return ""; } } });
+        return Boolean(item) && quicklook.open(item) === true;
+      },
+      isQuickLookOpen: () => quicklook.isOpen(),
+      closeQuickLook: () => { quicklook.close(); },
+      // R8 LB-b: Not on this board is kept per device with the panel's other choices.
+      loadNotOnBoard: () => { try { return storage?.getItem?.(LIBRARY_NOT_ON_KEY) === "1"; } catch { return false; } },
+      saveNotOnBoard: (v) => { try { if (v) storage?.setItem?.(LIBRARY_NOT_ON_KEY, "1"); else storage?.removeItem?.(LIBRARY_NOT_ON_KEY); } catch { /* private mode */ } },
       opened: (open) => {
         if (open) {
           try { storage?.setItem?.(LIBRARY_SEEN_KEY, "1"); } catch { /* private mode */ }
@@ -10876,8 +10953,8 @@ function buildBoardView(onFail, {
     timers,
     on: {
       getRefCount: (item) => badgeCache.get(badgeKeyOf(item))?.stats?.refs,
-      titleOf: (item) => pdfDisplayTitle(item),
-      pdfOf: (item) => ({ url: pdfUrlOf(item.uid), page: pdfFlip?.pageOf?.(item.uid) || 1 }),
+      titleOf: (item) => (item?.libPdf ? item.title || "" : pdfDisplayTitle(item)),
+      pdfOf: (item) => (item?.libPdf ? { url: item.libPdf.url || "", page: 1 } : { url: pdfUrlOf(item.uid), page: pdfFlip?.pageOf?.(item.uid) || 1 }),
       pictures: () => {
         const b = board();
         if (!b) return [];
@@ -16248,7 +16325,7 @@ function buildBoardView(onFail, {
     },
     // P32 live probes: cover source (pdf.js or hidden reader) and the pane's fit path. Read-only.
     pdfProbe() {
-      return { covers: coverReport(), fit: readPane?.fitInfo?.() || null, inline: itemsR.inlineUid?.() || "" };
+      return { covers: coverReport(), libCovers: panel?.libraryCoverStats?.() || null, fit: readPane?.fitInfo?.() || null, inline: itemsR.inlineUid?.() || "" };
     },
     pdfTextStats() {
       try {

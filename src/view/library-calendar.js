@@ -65,6 +65,7 @@ export function mountLibraryCalendar({
   loadDay = null,
   pagesOnBoard = null,
   dayCell,
+  dayCellKey = null,
   beforeDay = null,
   dayTools = null,
   startDrag = null,
@@ -747,6 +748,14 @@ export function mountLibraryCalendar({
       return;
     }
     const inGrid = t === grid || grid.contains(t);
+    // R8 LB-c: a focused day cell's keys (Space quick look, arrows, Enter) belong to the library.
+    const cell = !inGrid ? t?.closest?.(".pxd-panel__row--cell") : null;
+    if (cell && list.contains(cell) && typeof dayCellKey === "function" && dayCellKey(event, cell)) {
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      event.preventDefault();
+      return;
+    }
     if (!inGrid) {
       event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); try { grid.focus({ preventScroll: true }); } catch { /* stub */ } }

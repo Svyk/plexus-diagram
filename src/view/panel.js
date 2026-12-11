@@ -29,6 +29,8 @@ import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
 import { ADD_ALL_ASK, inHand, LIB_STACK_MAX } from "../model/library-drop.js";
 import { createPropsPanel } from "./props-panel.js";
+import { createLibraryCovers } from "./library-covers.js";
+import { motionAllowed } from "./motion.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -50,6 +52,8 @@ const LIBRARY_NARROW_PX = 360;
 const SORT_FLIP = Object.freeze({ created: "oldest", oldest: "created" });
 const SORT_UP = new Set(["oldest", "title"]);
 // R7 L1-c: kinds that show as card cells, and their type icons.
+export const NOT_ON_LABEL = "Not on this board";
+export const NOT_ON_CLASS = "pxd-panel--not-on";
 const CELL_ICONS = Object.freeze({ page: "document", daily: "calendar", block: "paragraph", board: "grid-view", pdf: "manual", image: "media", web: "globe-network" });
 const CELL_LINES = 4;
 // R7 L1-f: Show more blocks unfolds this many more top-level blocks of a page or day card.
@@ -68,6 +72,11 @@ function knownSize(item) {
 
 // R7 Q1: Cmd+P / Ctrl+P is Roam's command palette (and the way to the Plexus Diagram command sheet). The panel keeps
 // every other key, so this one combination passes through from its fields and buttons.
+const isSpaceKey = (event) => {
+  const k = String(event?.key || "");
+  return (k === " " || k === "Spacebar") && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+};
+
 export function isRoamPaletteKey(event) {
   return Boolean(event && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "p" || event.key === "P"));
 }
@@ -115,6 +124,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R7 L1-d: the rows in hand dim while they are away (a picked stack lifts every picked cell).
   let lifted = [];
   const startCardDrag = (event, row, { string = "", title, kind, size = null, count = 1, strings = null, what = "", rows = null, owner = null }) => {
+    covers?.note();
     const rect = row?.getBoundingClientRect?.() || null;
     dragRow = owner || row || null;
     lifted = (rows || [row]).filter(Boolean);
@@ -733,6 +743,37 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     } else for (const t of chipTypes(id)) checked.add(t);
     changeTypes();
   };
+  // R8 LB-b: Not on this board hides results already on the board (the On board marks; no query). It sits apart from
+  // the type chips and combines with them, the search, Recent, For this board and the calendar's day lists.
+  el("span", "pxd-panel__chip-sep", chipRow).setAttribute("aria-hidden", "true");
+  const notOnBtn = el("button", "pxd-btn pxd-panel__chip pxd-panel__chip--noton", chipRow);
+  notOnBtn.type = "button";
+  notOnBtn.setAttribute("aria-label", NOT_ON_LABEL);
+  notOnBtn.setAttribute("title", "Hide results already on this board");
+  el("span", "bp3-icon bp3-icon-eye-off pxd-panel__chip-icon", notOnBtn).setAttribute("aria-hidden", "true");
+  el("span", "pxd-panel__chip-label", notOnBtn, NOT_ON_LABEL);
+  notOnBtn.dataset.notOn = "1";
+  notOnBtn.setAttribute("data-not-on", "1");
+  let notOn = false;
+  try { notOn = on.loadNotOnBoard?.() === true; } catch { notOn = false; }
+  const paintNotOn = () => {
+    notOnBtn.classList.toggle("pxd-panel__chip--on", notOn);
+    notOnBtn.setAttribute("aria-pressed", notOn ? "true" : "false");
+    panel.classList.toggle(NOT_ON_CLASS, notOn);
+  };
+  const setNotOn = (next) => {
+    const v = next === true;
+    if (v === notOn) return;
+    notOn = v;
+    paintNotOn();
+    try { on.saveNotOnBoard?.(v); } catch { /* storage */ }
+    if (notOn && activeRow && isHiddenRow(activeRow)) {
+      activeRow.classList.remove("pxd-panel__row--active");
+      activeRow.removeAttribute("aria-selected");
+      activeRow = null;
+    }
+    paintFoot();
+  };
   const tools = el("div", "pxd-panel__libtools", libBar);
   // R7 L2-e: the calendar's day carries a second Cards | List switch; both paint from the one choice.
   const viewBtns = [];
@@ -770,11 +811,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (v === libView) return;
     libView = v;
     paintView();
-    if (v === "cards") for (const r of [...results.querySelectorAll(".pxd-panel__row--cell"), ...(calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || [])]) watchCell(r);
+    if (v === "cards") for (const r of [...results.querySelectorAll(".pxd-panel__row--cell"), ...(calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || [])]) { watchCell(r); coverWatch(r); }
     try { on.saveLibraryView?.(v); } catch { /* storage */ }
     try { on.libraryViewChanged?.(v); } catch { /* host */ }
   };
   paintView();
+  paintNotOn();
   tools.append(gridBtn);
   const filtersBtn = el("button", "pxd-btn pxd-panel__filters-btn", tools);
   filtersBtn.type = "button";
@@ -842,6 +884,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const t = event.target;
     if (footClick(event)) return true;
     const chip = t?.closest?.(".pxd-panel__chip");
+    if (chip === notOnBtn) { setNotOn(!notOn); return true; }
     if (chip && chipRow.contains?.(chip)) { pickChip(chip.dataset.chip || chip.getAttribute("data-chip")); return true; }
     const vb = t?.closest?.(".pxd-panel__view-btn");
     if (vb && (viewSwitch.contains?.(vb) || dayViewSwitch?.contains?.(vb))) { setLibView(vb.dataset.libview || vb.getAttribute("data-libview")); return true; }
@@ -900,6 +943,25 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   relClear.setAttribute("aria-label", "Clear related search");
   relClear.setAttribute("title", "Clear");
   const results = el("div", "pxd-panel__list", searchPane);
+  // R8 LB-a: PDF cells show the board's PDF cover (on.libraryCover is the board's cover cache and cover code).
+  const covers = on.libraryCover && typeof on.libraryCover === "object"
+    ? createLibraryCovers({
+      doc,
+      source: on.libraryCover,
+      budget: (() => { try { return on.libraryCover.budget?.() || null; } catch { return null; } })(),
+      later: (fn, ms) => (typeof timers?.later === "function" ? timers.later(fn, ms) : (() => { const id = setTimeout(fn, ms); return () => clearTimeout(id); })()),
+      motion: () => motionAllowed(root?.dataset?.motion || "full", doc.defaultView, { unknown: false }),
+    })
+    : null;
+  const coverRoots = new Set();
+  const noteStill = () => { covers?.note(); };
+  const coverWatch = (r) => {
+    const pdf = r?.pxdPdf;
+    if (!covers || !pdf?.url || libView !== "cards") return;
+    const scroller = r.pxdCellRoot || results;
+    if (!coverRoots.has(scroller)) { coverRoots.add(scroller); listen(scroller, "scroll", noteStill, { passive: true }); }
+    covers.watch(r, { url: pdf.url, string: pdf.string, root: scroller });
+  };
   let activeRow = null;
   // R7 L1-d: in Cards view Up and Down step a visual row (the cell below or above, nearest across), measured from the
   // cells' rects; Left and Right step one cell. Without measurable rects (or in List view) Up and Down step one row.
@@ -907,7 +969,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const live = (r) => !r.classList.contains("pxd-panel__row--gone") && !r.classList.contains("pxd-panel__row--narrowed");
   const cellBelow = (from, down) => {
     if (!from?.classList?.contains?.("pxd-panel__row--cell") || libView !== "cards") return undefined;
-    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
+    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")].filter((c) => live(c) && !isHiddenRow(c));
     const i = cells.indexOf(from);
     if (i < 0) return undefined;
     const rs = cells.map((c) => c.getBoundingClientRect?.() || null);
@@ -956,7 +1018,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     try { activeRow.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
   };
   const moveActive = (dir, { across = false } = {}) => {
-    const list = [...results.querySelectorAll(".pxd-panel__row")].filter(live);
+    const list = [...results.querySelectorAll(".pxd-panel__row")].filter((r) => live(r) && !isHiddenRow(r));
     if (!list.length) return;
     setActiveLine(null);
     if (!across && activeRow && results.contains?.(activeRow)) {
@@ -972,6 +1034,113 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     activeRow.setAttribute("aria-selected", "true");
     try { activeRow.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
   };
+  // R8 LB-c: Quick Look from the library. The board's Quick Look shows the result (on.quickLook builds a preview item
+  // from the result; nothing is written or placed). While it is open, keys are taken in the window's capture phase:
+  // Space or Escape close it and give focus back to the result, the arrows step to the next result and the quick look
+  // follows. Roam never sees these keys.
+  let kbOnCells = false;
+  let qlCell = null;
+  let qlKeysOn = false;
+  const qlWin = doc.defaultView || null;
+  const entryForQuickLook = (r, line = null) => {
+    if (line) {
+      const uid = line.dataset?.uid || line.getAttribute?.("data-uid") || "";
+      if (uid) return { string: `((${uid}))`, kind: "block", text: line.textContent || "" };
+    }
+    const string = r?.dataset?.string || r?.getAttribute?.("data-string") || "";
+    if (!string) return null;
+    const kind = r.dataset?.kind || r.getAttribute?.("data-kind") || "page";
+    const titleNode = r.querySelector?.(".pxd-panel__row-title") || r.querySelector?.(".pxd-panel__row-text");
+    const text = String(r.getAttribute?.("title") || titleNode?.textContent || "").trim();
+    const url = r.dataset?.pdfUrl || r.getAttribute?.("data-pdf-url") || "";
+    const entry = { string, kind, text };
+    if (url) entry.url = url;
+    if (Number.isFinite(r.pxdCount)) entry.count = r.pxdCount;
+    return entry;
+  };
+  const qlOpen = () => Boolean(qlCell) && on.isQuickLookOpen?.() === true;
+  const qlReturnFocus = (cell) => {
+    const target = cell && cell.getAttribute?.("tabindex") != null && cell.isConnected !== false ? cell : input;
+    try { target.focus?.({ preventScroll: true }); } catch { target.focus?.(); }
+    // Nothing in the quick look edits a block; if Roam's editor still holds focus, end it the Plexus way.
+    const active = doc.activeElement;
+    if (active?.closest?.(".rm-block__input, .rm-block-input")) {
+      try { host?.endPlexusFocus?.({ within: active }); } catch { /* host */ }
+    }
+  };
+  const roveDayStop = (from, to) => {
+    if (!to || to === from) return;
+    from?.setAttribute?.("tabindex", "-1");
+    to.setAttribute?.("tabindex", "0");
+    const list = to.parentElement;
+    if (list) list.pxdTabStop = to;
+  };
+  const qlKeys = (onNow) => {
+    if (onNow === qlKeysOn || !qlWin) return;
+    qlKeysOn = onNow;
+    if (onNow) qlWin.addEventListener?.("keydown", qlKey, true);
+    else qlWin.removeEventListener?.("keydown", qlKey, true);
+  };
+  const closeQuickLook = () => {
+    const cell = qlCell;
+    qlCell = null;
+    qlKeys(false);
+    try { on.closeQuickLook?.(); } catch { /* host */ }
+    qlReturnFocus(cell?.pxdQlDay ? cell : null);
+  };
+  // The next result for an arrow key: in the library the same step the keys take without a quick look; in a day list
+  // the next or previous cell of that list.
+  const qlStep = (cell, key) => {
+    if (cell?.pxdQlDay) {
+      const list = cell.parentElement;
+      const cells = list ? [...list.querySelectorAll(".pxd-panel__row--cell")].filter((c) => live(c) && !isHiddenRow(c)) : [];
+      const i = cells.indexOf(cell);
+      const d = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1;
+      return i < 0 ? null : cells[i + d] || null;
+    }
+    if (key === "ArrowUp" || key === "ArrowDown") moveActive(key === "ArrowDown" ? 1 : -1);
+    else moveActive(key === "ArrowRight" ? 1 : -1, { across: true });
+    return activeRow;
+  };
+  function qlKey(event) {
+    if (!qlOpen()) { qlCell = null; qlKeys(false); return; }
+    if (isRoamPaletteKey(event)) return;
+    const k = String(event.key || "");
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+    if (plain && (isSpaceKey(event) || k === "Escape")) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeQuickLook();
+      return;
+    }
+    if (plain && !event.shiftKey && (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowRight")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const from = qlCell;
+      const next = qlStep(from, k);
+      if (!next || next === from) return;
+      try { on.closeQuickLook?.(); } catch { /* host */ }
+      qlCell = null;
+      qlKeys(false);
+      if (from?.pxdQlDay) {
+        roveDayStop(from, next);
+        try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); }
+        try { next.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+      }
+      openQuickLook(next, { day: Boolean(from?.pxdQlDay) });
+    }
+  }
+  function openQuickLook(cell, { line = null, day = false } = {}) {
+    const entry = entryForQuickLook(cell, line);
+    if (!entry || typeof on.quickLook !== "function") return false;
+    let opened = false;
+    try { opened = on.quickLook(entry) === true; } catch { opened = false; }
+    if (!opened) return false;
+    if (day) cell.pxdQlDay = true;
+    qlCell = cell;
+    qlKeys(true);
+    return true;
+  }
   const indexNote = el("div", "pxd-panel__index-note", searchPane);
   indexNote.style.display = "none";
   indexNote.setAttribute("aria-live", "polite");
@@ -979,7 +1148,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // cell carries the whole stack, Enter on one adds it, and the foot's button adds it. A new search drops the picks.
   const picked = [];
   let pickAnchor = null;
-  const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
+  // R8 LB-b: with Not on this board on, a result on the board is hidden: it is not counted, picked, added or stepped to.
+  const isHiddenRow = (r) => notOn && Boolean(r?.classList?.contains?.("pxd-panel__row--on"));
+  const allCells = () => [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
+  const cellsNow = () => allCells().filter((r) => !isHiddenRow(r));
   // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
   // row left the results is dropped, the foot says how many, and Enter or the foot's button does nothing until the
   // next key or click (pickHold), so Add all never runs where picks were a moment ago.
@@ -1030,10 +1202,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     footQueued = true;
     queueMicrotask(() => { footQueued = false; paintFoot(); });
   };
+  // R8 LB-b: a group heading whose rows Not on this board hides all of is hidden with them.
+  const paintGroupsNotOn = () => {
+    let head = null;
+    let any = false;
+    const close = () => head?.classList.toggle("pxd-panel__head--noton", notOn && !any);
+    for (const n of results.querySelectorAll(".pxd-panel__group, .pxd-panel__section-head, .pxd-panel__row")) {
+      if (!n.classList.contains("pxd-panel__row")) { close(); head = n; any = false; } else if (live(n) && !isHiddenRow(n)) any = true;
+    }
+    close();
+  };
   const paintFoot = (more = footMore) => {
     footMore = more === true;
     const n = cellsNow().length;
-    foot.style.display = n ? "" : "none";
+    const hidden = notOn ? allCells().length - n : 0;
+    foot.style.display = n || hidden ? "" : "none";
+    footAdd.style.display = n ? "" : "none";
+    foot.classList.toggle("pxd-panel__libfoot--noton", hidden > 0);
+    paintGroupsNotOn();
     const picks = livePicks().length;
     if (picksMoved) {
       picksMoved = false;
@@ -1045,7 +1231,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       footAdd.textContent = `Add ${picks}`;
       footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
     } else {
-      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${gone}`;
+      footCount.textContent = !n && hidden
+        ? `${hidden === 1 ? "The only result is" : `All ${hidden} results are`} on this board · ${NOT_ON_LABEL} is on`
+        : `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${hidden ? ` · ${hidden} on this board hidden` : ""}${gone}`;
       footAdd.textContent = "Add all";
       footAdd.setAttribute("aria-label", "Add all to the board");
     }
@@ -1358,6 +1546,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const clearResults = () => {
     dropCellQueue();
+    covers?.stop();
     picked.length = 0;
     pickAnchor = null;
     pickHold = 0;
@@ -1603,6 +1792,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (age) {
       const parts = [];
       if (kind === "board" && Number.isFinite(v?.count)) parts.push(`${v.count} ${v.count === 1 ? "card" : "cards"}`);
+      if (kind === "board" && Number.isFinite(v?.count)) r.pxdCount = v.count;
       if (Number(v?.edited) > 0) parts.push(timeAgo(Number(v.edited), Number(journalNow()) || Date.now()));
       age.textContent = parts.join(" · ");
     }
@@ -1714,6 +1904,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.pxdCellKey = previewKeyOf(card.string, kind);
     if (ioRoot) r.pxdCellRoot = ioRoot;
     watchCell(r);
+    if (kind === "pdf" && card.url) { r.pxdPdf = { url: card.url, string: card.string }; coverWatch(r); }
   };
   const row = (parent, card, opts = null) => {
     queueFoot();
@@ -2995,6 +3186,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "input", () => {
     lastInputAt = Date.now();
+    kbOnCells = false;
+    noteStill();
     lastInputClock = clockNow();
     const keyAt = keyStamp > 0 ? keyStamp : lastInputClock;
     keyStamp = 0;
@@ -3101,6 +3294,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       api.close();
       return;
     }
+    // R8 LB-c: Space on a result chosen with the arrow keys opens a quick look of it (nothing is placed). A space typed
+    // after any other key is text for the search.
+    if (isSpaceKey(event) && kbOnCells && activeRow && results.contains?.(activeRow)) {
+      event.preventDefault();
+      openQuickLook(activeRow, { line: activeLine && activeRow.contains?.(activeLine) ? activeLine : null });
+      return;
+    }
+    if (String(event.key || "").startsWith("Arrow")) kbOnCells = true;
     // R7 L1-f: the keyboard twin of a line drag. Right on a page or day card steps into its lines; Up and Down move
     // between them (Show more blocks is the last stop); Enter adds that block (Cmd/Ctrl+Enter keeps focus here) or
     // unfolds; Left or Escape steps back out to the card.
@@ -3434,7 +3635,33 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
 
   // R7 L2: the calendar. Every item it lists is the Library's cell (Cards view) or row (List view), so it click-adds,
   // drags, shows On board and fills its preview after paint as Library cells do.
-  const dayCell = (parent, card) => row(parent, card, { cell: true, cellRoot: parent });
+  // R8 LB-c: a day's cell takes focus (a click or the calendar's keys), so Space can open its quick look.
+  // One Tab stop per day list (its first cell); the arrows move it, so Tab from the grid comes back to the last cell used.
+  const dayCell = (parent, card) => {
+    const r = row(parent, card, { cell: true, cellRoot: parent });
+    const stop = parent.pxdTabStop;
+    const first = !stop || stop.isConnected === false || parent.contains?.(stop) === false;
+    r.setAttribute("tabindex", first ? "0" : "-1");
+    if (first) parent.pxdTabStop = r;
+    return r;
+  };
+  // Keys on a focused day cell (the calendar passes them here): Space opens a quick look, arrows step between the
+  // list's cells, Enter adds the cell as a click does.
+  const dayCellKey = (event, cell) => {
+    const k = String(event.key || "");
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    if (!plain) return false;
+    if (isSpaceKey(event)) return openQuickLook(cell, { day: true }) || true;
+    if (k === "Enter") { try { cell.click(); } catch { /* stub */ } return true; }
+    if (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowRight") {
+      cell.pxdQlDay = true;
+      const next = qlStep(cell, k);
+      if (next) roveDayStop(cell, next);
+      if (next) { try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); } try { next.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ } }
+      return true;
+    }
+    return false;
+  };
   const ensureCalendar = () => {
     if (calendar || panelDisposed) return calendar;
     calendar = mountLibraryCalendar({
@@ -3447,6 +3674,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       loadDay: typeof on.loadJournal === "function" ? (date) => on.loadJournal(date.getTime()) : null,
       pagesOnBoard: () => on.pagesOnBoard?.() || null,
       dayCell,
+      dayCellKey,
       beforeDay: forgetDayCells,
       dayTools: (head) => {
         if (!dayViewSwitch) { dayViewSwitch = makeViewSwitch(null); paintView(); }
@@ -3875,6 +4103,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
 
   const api = {
     el: panel,
+    // R8 LB-a probe: the library cover queue (read-only).
+    libraryCoverStats() { return covers ? covers.stats() : null; },
     open(which = tab) {
       const wasOpen = api.isOpen();
       imgHintShown = false;
@@ -3884,6 +4114,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       setTab(which);
       if (tab === "search") grid?.relayout();
       if (!wasOpen) on.opened?.(true);
+      if (!wasOpen && covers) { covers.reset(); for (const r of results.querySelectorAll(".pxd-panel__row--cell")) coverWatch(r); }
       if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
         const filter = readFilter();
         // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.
@@ -4042,6 +4273,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
+      covers?.stop();
       on.opened?.(false);
       if (held) { try { on.focusBoard?.(); } catch { /* host */ } }
     },
@@ -4105,6 +4337,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         }
       }
       calendar?.refreshMarks();
+      if (notOn) {
+        if (activeRow && isHiddenRow(activeRow)) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); activeRow = null; }
+        paintFoot();
+      }
       followBoards();
     },
     // R8 LA-b: a board was deleted or brought back (the map's delete, its Undo, Roam's own undo). The board rows' cached
@@ -4118,6 +4354,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     dispose() {
       panelDisposed = true;
+      if (qlCell) { qlCell = null; try { on.closeQuickLook?.(); } catch { /* host */ } }
+      covers?.dispose();
+      qlKeys(false);
       stopPickerOutside();
       clearSearchTimers();
       underTimer?.();

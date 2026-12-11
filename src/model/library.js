@@ -554,3 +554,29 @@ export function recentDailyTitles(days = 14, now = new Date()) {
 export function libraryCap() {
   return LIBRARY_CAP;
 }
+
+// R8 LB-c: the item the board's Quick Look shows for a library result, built without touching the graph or the board.
+// entry = { string, kind, text, url?, count? } from a library cell; blockString(uid) reads a block's text.
+export const LIBRARY_QL_UID = "pxd-library-quicklook";
+export function libraryQuickItem(entry, { blockString = null } = {}) {
+  const string = String(entry?.string ?? "").trim();
+  const kind = String(entry?.kind || "");
+  const text = String(entry?.text ?? "").trim();
+  const page = /^\[\[([\s\S]+)\]\]$/.exec(string);
+  if (page) {
+    const title = page[1];
+    return { uid: LIBRARY_QL_UID, type: "card", kind: "page", title, string, target: { kind: "page", title, page: title } };
+  }
+  const ref = /^\(\(([^()\s]+)\)\)$/.exec(string);
+  if (!ref) return null;
+  const uid = ref[1];
+  if (kind !== "board" && kind !== "pdf") return { uid: LIBRARY_QL_UID, type: "card", kind: "block", title: text, string, target: { kind: "block", uid } };
+  let own = "";
+  try { own = typeof blockString === "function" ? String(blockString(uid) ?? "") : ""; } catch { own = ""; }
+  if (kind === "board") {
+    const item = { uid, type: "card", kind: "board", title: text || "Board", string: own, content: [] };
+    if (Number.isFinite(entry?.count)) item.qlCount = entry.count;
+    return item;
+  }
+  return { uid, type: "card", kind: "pdf", title: text || "PDF", string: own, libPdf: { url: String(entry?.url || "") } };
+}

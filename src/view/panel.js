@@ -3934,6 +3934,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
 
   const api = {
     el: panel,
+    // R8 LB-a probe: the library cover queue (read-only).
+    libraryCoverStats() { return covers ? covers.stats() : null; },
     open(which = tab) {
       const wasOpen = api.isOpen();
       imgHintShown = false;

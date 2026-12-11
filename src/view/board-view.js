@@ -3399,6 +3399,7 @@ function buildBoardView(onFail, {
     pdfjs: pdfjsProbe || { found: null },
     firstPage: firstPage ? firstPage.report() : null,
     warm: pdfWarm ? pdfWarm.report() : null,
+    lib: libWarm ? libWarm.report() : null,
     why: warmWhy,
     titles: [...coverFaces.entries()].map(([url, face]) => ({
       url: url.slice(-12),
@@ -16259,7 +16260,7 @@ function buildBoardView(onFail, {
     },
     // P32 live probes: cover source (pdf.js or hidden reader) and the pane's fit path. Read-only.
     pdfProbe() {
-      return { covers: coverReport(), fit: readPane?.fitInfo?.() || null, inline: itemsR.inlineUid?.() || "" };
+      return { covers: coverReport(), libCovers: panel?.libraryCoverStats?.() || null, fit: readPane?.fitInfo?.() || null, inline: itemsR.inlineUid?.() || "" };
     },
     pdfTextStats() {
       try {

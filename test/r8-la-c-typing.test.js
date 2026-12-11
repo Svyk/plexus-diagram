@@ -119,6 +119,8 @@ test("LA-c: rows already listed narrow to the new text in the same task as the k
   f.key("scrat");
   assert.deepEqual(f.shown(), ["scratch alpha", "scratch beta"]);
   assert.equal(f.searches.length, 0, "narrowing asks nothing");
+  await f.clock.settle();
+  assert.match(String(f.root.querySelector(".pxd-panel__libfoot-count")?.textContent || ""), /^2 results/, "the foot counts the rows the key left");
   f.key("scra");
   assert.deepEqual(f.shown(), ["scratch alpha", "scratch beta", "scrap delta"], "Backspace shows the rows the shorter text matches");
   // Keys step over a narrowed row.

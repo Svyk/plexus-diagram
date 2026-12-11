@@ -3108,15 +3108,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const parsed = splitImageQuery(text);
     const terms = parsed.exclude.length || parsed.textOnly.length ? [] : queryTerms(positiveSearchText(text));
     const now = narrowKey(text);
+    let changed = false;
     for (const r of results.querySelectorAll(".pxd-panel__row")) {
       if (r.pxdHay == null) continue;
       const hide = terms.length > 0 && narrowKey(r.pxdFor) !== now && !terms.every((w) => r.pxdHay.includes(w));
       if (hide === r.classList.contains("pxd-panel__row--narrowed")) continue;
+      changed = true;
       r.classList.toggle("pxd-panel__row--narrowed", hide);
       r.style.display = hide || r.classList.contains("pxd-panel__row--gone") ? "none" : "";
       if (hide && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
       if (hide && picked.includes(r)) togglePick(r);
     }
+    // The foot's count and the Not on this board headings follow the rows a key hid or showed.
+    if (changed) queueFoot();
   };
   // A key adds or removes one character anywhere in the text; a paste or a new text set at once is not a key.
   const oneCharEdit = (a, b) => {

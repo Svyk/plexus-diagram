@@ -62,3 +62,35 @@ test("neighborLayout rings page cards and writes no edges", () => {
   for (let i = 0; i < 30; i++) many.push(`N${i}`);
   assert.equal(neighborLayout({ x: 0, y: 0, w: 10, h: 10 }, many).length, 24);
 });
+
+test("R9: outgoing attribute values come from the entity's assertions when given", () => {
+  const assertions = [
+    { name: "Owner", values: [{ kind: "page", key: "Jane" }] },
+    { name: "Note", values: [{ kind: "text", key: "see [[Gamma]]" }] },
+    { name: "Tags", values: [{ kind: "page", key: "Alpha" }, { kind: "page", key: "Tags" }, { kind: "page", key: "ops" }] },
+  ];
+  const split = splitNeighbors({
+    selfTitle: "Alpha",
+    assertions,
+    outgoing: [
+      ["Jane", "Owner:: [[Jane]]"],
+      ["Gamma", "Note:: see [[Gamma]]"],
+      ["Beta", "deep Causes:: [[Beta]]"],
+      ["Delta", "outer"],
+      ["Delta", "Causes:: [[Delta]]"],
+    ],
+  });
+  assert.deepEqual(split.attr, ["Jane", "ops"]);
+  assert.deepEqual(split.out, ["Gamma", "Beta", "Delta"]);
+});
+
+test("R9: the string rule without assertions: a text tail is a link, a refs-only tail is an attribute", () => {
+  const split = splitNeighbors({
+    selfTitle: "Alpha",
+    outgoing: [["Beta", "Status:: see [[Beta]]"], ["Gamma", "Owner:: [[Gamma]]"], ["Delta", "roam/meta:: [[Delta]]"]],
+    incoming: [["b1", "Owner:: about [[Alpha]]", "Notes"], ["b2", "Owner:: [[Alpha]]", "Zed"], ["b3", "roam/meta:: [[Alpha]]", "Meta"]],
+  });
+  assert.deepEqual(split.attr, ["Gamma"]);
+  assert.deepEqual(split.out, ["Beta", "Delta"]);
+  assert.deepEqual(split.in, ["Meta", "Notes"]);
+});

@@ -1,4 +1,5 @@
-import { attrNameOf, colorForLabel } from "./schema.js";
+import { isPassThrough, parseAttr, refTokens } from "./attr-model.js";
+import { colorForLabel } from "./schema.js";
 
 const MAX_SOURCES = 20;
 
@@ -15,20 +16,35 @@ export function linksQuery() {
  [?src :block/string ?ss]]`;
 }
 
-function isBareAttr(s) {
-  return typeof s === "string" && /^\s*[^:\n]{1,60}::\s*$/.test(s);
+// R9: the label of a 4- or 5-element row by the string rules, without the target or depth check: a refs-only tail on
+// an attribute block, or a refs-only block under a bare attribute block. Pass-through names give no label.
+function stringLabel(ss, ps, passThrough) {
+  const p = typeof ss === "string" && ss.indexOf("::") !== -1 ? parseAttr(ss) : null;
+  if (p) return p.kind === "refs" && !isPassThrough(p.name, passThrough) ? p.name : null;
+  if (typeof ps !== "string" || ps.indexOf("::") === -1 || !refTokens(ss)) return null;
+  const pp = parseAttr(ps);
+  return pp && pp.kind === "blank" && !isPassThrough(pp.name, passThrough) ? pp.name : null;
 }
 
-export function reduceLinks(rows, { eidToItems, parentStrings = new Map() } = {}) {
+// Rows from host.linkRows carry a sixth element: the attribute name when the row's card is the assertion's entity or
+// the attribute block itself, else null. Shorter rows (linksQuery(), test hosts) use stringLabel.
+export function reduceLinks(rows, { eidToItems, parentStrings = new Map(), passThrough } = {}) {
   const byKey = new Map();
-  for (const [aEid, bEid, su, ss] of rows) {
+  const memo = new Map();
+  for (const row of rows) {
+    const [aEid, bEid, su, ss] = row;
     const froms = eidToItems.get(aEid) || [];
     const tos = eidToItems.get(bEid) || [];
     if (!froms.length || !tos.length) continue;
-    let label = attrNameOf(ss);
-    if (label == null) {
-      const ps = parentStrings.get(su);
-      if (isBareAttr(ps)) label = attrNameOf(ps);
+    let label;
+    if (row.length > 5) label = row[5] ?? null;
+    else {
+      const ps = row.length > 4 && row[4] != null ? row[4] : parentStrings.get(su);
+      if (memo.has(su)) label = memo.get(su);
+      else {
+        label = stringLabel(ss, ps, passThrough);
+        memo.set(su, label);
+      }
     }
     const isAttr = label != null;
     if (!isAttr) label = "mentions";

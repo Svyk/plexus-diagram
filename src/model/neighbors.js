@@ -1,7 +1,7 @@
 // Neighbour cards around a page or block. The ring is cards only.
 // Derived links are drawn by the existing graph-link pass and are not written.
 
-import { attrNameOf } from "./schema.js";
+import { attrName, isPassThrough, parseAttr } from "./attr-model.js";
 
 export const NEIGHBOR_CAP = 24;
 const CARD_W = 280;
@@ -13,23 +13,46 @@ export function pageRefString(title) {
   return `[[${s}]]`;
 }
 
-export function splitNeighbors({ outgoing = [], incoming = [], selfTitle = "", selfUid = "" } = {}) {
+// R9: a row is an attribute relation when its string is an attribute block whose refs-only tail holds the page
+// `title` or the block `uid` (pass-through names excluded). Text tails and plain lines are links.
+function tailHolds(string, title, uid, passThrough) {
+  if (typeof string !== "string" || string.indexOf("::") === -1) return null;
+  const p = parseAttr(string);
+  if (!p || p.kind !== "refs" || isPassThrough(p.name, passThrough)) return null;
+  const hit = p.tokens.some((t) => (t.type === "block" ? !!uid && t.key === uid : !!title && t.key === title));
+  return hit ? p.name : null;
+}
+
+// `assertions` (the entity's, from attrKids): outgoing attribute values come from them, and the rows are links.
+// Without them the rows are split by the string rule.
+export function splitNeighbors({ outgoing = [], incoming = [], selfTitle = "", selfUid = "", assertions, passThrough } = {}) {
   const out = [];
   const attr = [];
   const counts = new Map();
   const seenOut = new Set();
   const seenAttr = new Set();
+  const addAttr = (title) => {
+    if (seenAttr.has(title)) return;
+    seenAttr.add(title);
+    attr.push(title);
+  };
+  if (Array.isArray(assertions)) {
+    for (const a of assertions) {
+      for (const v of a?.values || []) {
+        if (v.kind !== "page" || !v.key || v.key === a.name || (selfTitle && v.key === selfTitle)) continue;
+        addAttr(v.key);
+      }
+    }
+  }
   for (const row of outgoing) {
     const title = row?.[0];
     if (typeof title !== "string" || !title) continue;
-    const name = attrNameOf(row?.[1]);
-    if (name && title === name) continue;
     if (selfTitle && title === selfTitle) continue;
-    if (name) {
-      if (seenAttr.has(title)) continue;
-      seenAttr.add(title);
-      attr.push(title);
-    } else if (!seenOut.has(title)) {
+    if (attrName(row?.[1]) === title) continue;
+    if (!assertions) {
+      if (tailHolds(row?.[1], title, "", passThrough)) { addAttr(title); continue; }
+    } else if (seenAttr.has(title)) continue;
+    if (!seenOut.has(title) && !seenAttr.has(title)) {
       seenOut.add(title);
       out.push(title);
     }
@@ -40,7 +63,7 @@ export function splitNeighbors({ outgoing = [], incoming = [], selfTitle = "", s
     if (typeof title !== "string" || !title) continue;
     if (selfUid && uid === selfUid) continue;
     if (selfTitle && title === selfTitle) continue;
-    if (attrNameOf(row?.[1])) continue;
+    if (tailHolds(row?.[1], selfTitle, selfUid, passThrough)) continue;
     counts.set(title, (counts.get(title) || 0) + 1);
   }
   const inn = [...counts.entries()]

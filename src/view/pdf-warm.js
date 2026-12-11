@@ -189,7 +189,10 @@ function applyHolderStyle(el) {
 
 // P32-2: `renderFirst({ url, maxW })` is the pdf.js path (pdf-first-page.js). When it resolves a page
 // image the job never mounts a reader; null falls through to the hidden mount. `paths` counts both.
-export function createPdfWarm({ doc, root, host, store, timers, now, renderFirst } = {}) {
+// `max` caps the finished mounts per instance (WARM_MAX for a board). R8 LB-a: the library's own instance passes a
+// larger cap and keeps its own count per panel opening.
+export function createPdfWarm({ doc, root, host, store, timers, now, renderFirst, max = WARM_MAX } = {}) {
+  const cap = Number(max) > 0 ? Number(max) : WARM_MAX;
   const time = timersOf(timers);
   const nowFn = clockOf(now);
   const outcomes = new Map();
@@ -331,7 +334,7 @@ export function createPdfWarm({ doc, root, host, store, timers, now, renderFirst
   function finishSlot(job) {
     if (job.counted) return;
     job.counted = true;
-    if (spentCount < WARM_MAX) spentCount += 1;
+    if (spentCount < cap) spentCount += 1;
   }
 
   function settle(job, value) {
@@ -529,7 +532,7 @@ export function createPdfWarm({ doc, root, host, store, timers, now, renderFirst
         const blockUid = typeof card?.blockUid === "string" ? card.blockUid.trim() : "";
         const url = coverKey(card?.url);
         if (!uid || !blockUid || !url) return Promise.resolve(null);
-        if (current || spentCount >= WARM_MAX) return Promise.resolve(null);
+        if (current || spentCount >= cap) return Promise.resolve(null);
         const gen = generation;
         let resolve = () => {};
         const promise = new Promise((done) => { resolve = done; });
@@ -580,6 +583,14 @@ export function createPdfWarm({ doc, root, host, store, timers, now, renderFirst
     // reader do not spend a slot. Pass this as warmPlan's done.
     spent() {
       return spentCount;
+    },
+    // R8 LB-d4: the cap is spent; every further request resolves null.
+    full() {
+      return spentCount >= cap;
+    },
+    // R8 LB-d4: a Roam PDF reader in the window (not this warm's own holder, not the board's pane).
+    readerInView() {
+      return foreignReader(doc, null);
     },
     running() {
       return pending > 0;

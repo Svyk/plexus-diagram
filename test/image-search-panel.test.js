@@ -1291,8 +1291,15 @@ test("WO-11 Item 0: refreshSearch(kind) ignores irrelevant kinds, preserves unch
     ...pdfRows,
     { url: "https://x.test/b.pdf", page: 5, title: "Paper B", snippet: { before: "c ", hit: "diagram", after: " d" } },
   ];
+  const jobsBefore = pending.length;
   fPdf.panel.refreshSearch("pdf-text");
-  await flushTimers(300);
+  // R8 LA-e: index progress re-runs the search at most once per 5 s, so this notice waits out that gap. R8 LA-f10: only
+  // the PDF refresh this notice queued fires, not every other job that waits longer than 300 ms.
+  const pdfJobs = pending.slice(jobsBefore).filter((j) => !j.cancelled && j.ms >= 300 && j.ms <= 5000);
+  assert.equal(pdfJobs.length, 1, "one PDF refresh waits");
+  pdfJobs[0].cancelled = true;
+  pdfJobs[0].fn();
+  await tick(10);
   assert.equal(pdfHostCalls, 3);
   assert.equal(pdfResults.querySelectorAll(".pxd-panel__row--pdftext").length, 2, "new PDF hit shown");
   assert.equal(pdfResults.scrollTop, 140, "scrollTop restored on diff");

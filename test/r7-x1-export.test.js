@@ -325,6 +325,44 @@ test("X1-a the static picture keeps its plain light canvas", async () => {
   } finally { raster.restore(); f.restore(); }
 });
 
+// R8 X1-b: two decisions pinned (no behaviour change). Transparent stays truly transparent even on a board with its own
+// tone and grid; the static picture stays plain and light even while the board shows dark, because it stands in for
+// the board in Roam clients without Plexus Diagram and Roam syncs the file to every device.
+test("R8 X1-b Transparent draws no tone and no grid even when the board has its own tone and pattern", async () => {
+  const f = mountExport({ settings: { "export-background": "transparent" }, computed: { teal: "rgb(229, 243, 242)" }, rootPlexus: { ":bgColor": "teal", ":bg": "lines" } });
+  const raster = catchRasterSvg();
+  try {
+    const svg = await f.view.exportSvg({ download: false });
+    const [vx, vy, vw, vh] = viewBoxOf(svg);
+    assert.ok(!svg.includes(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}"`), "no canvas rect over the picture");
+    assert.equal(count(svg, /<pattern /g), 0, "no grid");
+    assert.ok(!svg.includes("#e5f3f2"), "not the board's own tone");
+    assert.ok(svg.includes("Outside card"), "the cards are still drawn");
+    await f.view.exportPng();
+    const [png] = await raster.texts();
+    assert.equal(count(png, /<pattern /g), 0);
+    assert.ok(!png.includes("#e5f3f2") && !png.includes(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}"`), "Save PNG is transparent too");
+  } finally { raster.restore(); f.restore(); }
+});
+
+test("R8 X1-b the static picture stays plain and light while the board shows dark", async () => {
+  const f = mountExport({ computed: { surface: "rgb(30, 42, 53)", teal: "rgb(31, 58, 58)" }, rootPlexus: { ":bgColor": "teal", ":bg": "lines" }, picture: true });
+  const raster = catchRasterSvg();
+  try {
+    f.root.classList.add("pxd-root--dark");
+    const shown = await f.view.exportSvg({ download: false });
+    assert.ok(shown.includes("#26333f"), "the export as you see it is dark (dark card colour)");
+    await f.view.refreshPicture();
+    const svgs = await raster.texts();
+    assert.equal(svgs.length, 1, "the static picture path drew one SVG");
+    const pic = svgs[0];
+    const [vx, vy, vw, vh] = viewBoxOf(pic);
+    assert.ok(pic.includes(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="#ffffff"/>`), "a plain white canvas");
+    assert.equal(count(pic, /<pattern /g), 0, "no grid");
+    assert.ok(!pic.includes("#1f3a3a") && !pic.includes("#1e2a35") && !pic.includes("#26333f"), "no dark tone, no dark theme colours");
+  } finally { raster.restore(); f.restore(); }
+});
+
 // X2-3: sections export as the screen paints them (.pxd-section: no colour, no fill; dark palette fills are transparent).
 function sectionBoard() {
   return buildBoard({

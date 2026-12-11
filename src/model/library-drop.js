@@ -122,3 +122,141 @@ export function addedToast(added, skipped) {
   if (!skipped) return `${added} added`;
   return `${added} added, ${skipped} already here`;
 }
+
+// R8 LA-d: a landing on the bare board lies clear of what is there. `box` is the landing rect (the one card, or the whole
+// stack's grid) and `obstacles` the rects it must not overlap (the view leaves out a card under the pointer). When the
+// box overlaps one, it shifts the shortest way to a spot that overlaps none, `gap` apart, nearest the drop point first;
+// with snap on, each spot is snapped before it is tried. The outline while dragging and the drop both call this, so the
+// outline shows where the cards land. A box that overlaps nothing, or finds no free spot within three times its
+// width plus height, stays where it is.
+export const LAND_GAP = 16;
+const LAND_NEAR = 40;
+const LAND_TRIES = 2000;
+const LAND_REACH = 3;
+const overlaps = (x, y, w, h, o, gap) => x < o.x + o.w + gap && x + w + gap > o.x && y < o.y + o.h + gap && y + h + gap > o.y;
+// R8 LA-f2: a drag asks this on every move. Spots beyond reach and repeated snapped spots are dropped before the sort,
+// and each spot is tested only against the obstacles in the grid cells it covers (each obstacle is filed, gap
+// included, in every cell it touches), so a packed board costs a few tests per spot. The answer is the same spot the
+// plain search finds. `landingStats.searches` counts the full searches (tests).
+const LAND_CELL = 400;
+export const landingStats = { searches: 0 };
+export function clearLanding(box, obstacles, { gap = LAND_GAP, snap = false, pitch = GRID_PITCH } = {}) {
+  const b = { x: Number(box?.x), y: Number(box?.y), w: Number(box?.w), h: Number(box?.h) };
+  if (![b.x, b.y, b.w, b.h].every(Number.isFinite) || !(b.w > 0) || !(b.h > 0)) return { ...box, moved: false };
+  const list = (Array.isArray(obstacles) ? obstacles : [])
+    .filter((o) => o && [o.x, o.y, o.w, o.h].every((v) => Number.isFinite(Number(v))) && o.w > 0 && o.h > 0);
+  if (!list.some((o) => overlaps(b.x, b.y, b.w, b.h, o, 0))) return { ...b, moved: false };
+  landingStats.searches += 1;
+  const cx = b.x + b.w / 2;
+  const cy = b.y + b.h / 2;
+  const away = (o) => Math.max(0, Math.abs(o.x + o.w / 2 - cx) - (o.w + b.w) / 2) + Math.max(0, Math.abs(o.y + o.h / 2 - cy) - (o.h + b.h) / 2);
+  // A shift is at most `reach` (x plus y); only an obstacle that close can touch a shifted box, so a big board costs
+  // one pass over its rects per call, not one per spot tried.
+  const reach = LAND_REACH * (b.w + b.h);
+  const local = list.filter((o) => away(o) <= reach + 2 * gap);
+  const near = local.length > LAND_NEAR ? [...local].sort((p, q) => away(p) - away(q)).slice(0, LAND_NEAR) : local;
+  const xs = new Set([b.x]);
+  const ys = new Set([b.y]);
+  for (const o of near) {
+    xs.add(o.x - b.w - gap);
+    xs.add(o.x + o.w + gap);
+    ys.add(o.y - b.h - gap);
+    ys.add(o.y + o.h + gap);
+  }
+  // A candidate further than reach on one axis is out of reach whatever the other axis is (a snapped one moves by
+  // less than one pitch). Each spot carries its distance and its first place in the plain search's x-then-y order, so
+  // the sort gives the same order the plain search tried (it kept the first of equal distances).
+  const slack = snap ? pitch : 0;
+  const axis = (vals, at) => {
+    const out = new Map();
+    let i = 0;
+    for (const v of vals) {
+      if (Math.abs(v - at) <= reach + slack) {
+        if (!snap) out.set(v, i * 2);
+        else {
+          const lo = Math.floor(v / pitch) * pitch;
+          const hi = Math.ceil(v / pitch) * pitch;
+          if (!out.has(lo)) out.set(lo, i * 2);
+          if (!out.has(hi)) out.set(hi, i * 2 + 1);
+        }
+      }
+      i += 1;
+    }
+    return [...out].filter(([v]) => Math.abs(v - at) <= reach);
+  };
+  const xl = axis(xs, b.x);
+  const yl = axis(ys, b.y);
+  const cap = xl.length * yl.length;
+  const SX = new Float64Array(cap);
+  const SY = new Float64Array(cap);
+  const SD = new Float64Array(cap);
+  const SK = new Float64Array(cap);
+  let n = 0;
+  for (const [x, rx] of xl) {
+    const dx = Math.abs(x - b.x);
+    for (const [y, ry] of yl) {
+      const dy = Math.abs(y - b.y);
+      if (dx + dy > reach || (dx === 0 && dy === 0)) continue;
+      SX[n] = x;
+      SY[n] = y;
+      SD[n] = dx * dx + dy * dy;
+      // The plain search went x, then y, then the snapped x (down, up), then the snapped y.
+      SK[n] = (rx >> 1) * 4194304 + (ry >> 1) * 4 + (rx & 1) * 2 + (ry & 1);
+      n += 1;
+    }
+  }
+  // Nearest first: a plain number sort of the distances places each spot; equal distances keep the plain search's order.
+  const sorted = SD.slice(0, n).sort();
+  const filled = new Uint32Array(n);
+  const order = new Uint32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < SD[i]) lo = mid + 1; else hi = mid; }
+    order[lo + filled[lo]] = i;
+    filled[lo] += 1;
+  }
+  for (let a = 0; a < n;) {
+    let e = a + 1;
+    while (e < n && sorted[e] === sorted[a]) e += 1;
+    for (let i = a + 1; i < e; i += 1) {
+      const v = order[i];
+      let j = i - 1;
+      while (j >= a && SK[order[j]] > SK[v]) { order[j + 1] = order[j]; j -= 1; }
+      order[j + 1] = v;
+    }
+    a = e;
+  }
+  // The cells cover the region every spot lies in; an obstacle reaching past it is filed only where it is inside.
+  const x0 = b.x - reach - slack - LAND_CELL;
+  const y0 = b.y - reach - slack - LAND_CELL;
+  const nx = Math.ceil((2 * (reach + slack + LAND_CELL) + b.w) / LAND_CELL) + 1;
+  const ny = Math.ceil((2 * (reach + slack + LAND_CELL) + b.h) / LAND_CELL) + 1;
+  const cellX = (v) => Math.max(0, Math.min(nx - 1, Math.floor((v - x0) / LAND_CELL)));
+  const cellY = (v) => Math.max(0, Math.min(ny - 1, Math.floor((v - y0) / LAND_CELL)));
+  const cells = new Map();
+  for (const o of local) {
+    for (let i = cellX(o.x - gap), i1 = cellX(o.x + o.w + gap); i <= i1; i += 1) {
+      for (let j = cellY(o.y - gap), j1 = cellY(o.y + o.h + gap); j <= j1; j += 1) {
+        const k = i * ny + j;
+        const at = cells.get(k);
+        if (at) at.push(o); else cells.set(k, [o]);
+      }
+    }
+  }
+  const blocked = (x, y) => {
+    for (let i = cellX(x), i1 = cellX(x + b.w); i <= i1; i += 1) {
+      for (let j = cellY(y), j1 = cellY(y + b.h); j <= j1; j += 1) {
+        const at = cells.get(i * ny + j);
+        if (at && at.some((o) => overlaps(x, y, b.w, b.h, o, gap))) return true;
+      }
+    }
+    return false;
+  };
+  for (let t = 0; t < n && t < LAND_TRIES; t += 1) {
+    const x = SX[order[t]];
+    const y = SY[order[t]];
+    if (!blocked(x, y)) return { x, y, w: b.w, h: b.h, moved: true };
+  }
+  return { ...b, moved: false };
+}

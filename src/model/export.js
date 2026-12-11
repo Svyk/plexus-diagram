@@ -1,7 +1,7 @@
 // Pure exporters: a standalone SVG picture of a board and a Markdown outline. No DOM, no external refs.
 import { arrowHeadPath, arrowSize, dotGrid, edgePath, gridBackground } from "./geometry.js";
 import { boundsOf } from "./board.js";
-import { PALETTE, UNTITLED_BOARD, itemLabel, plainText } from "./schema.js";
+import { PALETTE, UNTITLED_BOARD, classifyString, firstLine, itemLabel, parseBoardTitle, plainText } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 import { mindBranchColor, mindLinkPath, nodeLines, resolveBlockRefs } from "./mind-tree.js";
 
@@ -407,15 +407,90 @@ function mindNodeRect(item, r, block) {
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
-export function boardToMarkdown(board, rects) {
+// X1-a (r8): block refs in the Markdown outline. Outside Roam "((uid))" is noise, so the outline prints the referenced
+// block's text, two levels deep (resolveBlockRefs, the picture export's rule). An alias keeps only its label; a ref
+// that cannot be read, or one deeper than that, prints REF_MARK, never the uid.
+export const REF_MARK = "(block reference)";
+const MD_REF_RE = /\(\(([\w-]+)\)\)/g;
+const MD_ALIAS_RE = /\[([^[\]]*)\]\(\(\(([\w-]+)\)\)\)/g;
+// Uids read per level in one export: two bounded reads, never one per line.
+export const MD_REF_CAP = 1000;
+const MD_OWN_TITLE = new Set(["region-ref", "drawing-ref", "pdf", "highlight"]);
+
+const refUidsIn = (s, into) => {
+  const t = String(s ?? "");
+  if (!t.includes("((")) return;
+  for (const m of t.matchAll(MD_REF_RE)) into.add(m[1]);
+};
+
+// The lookup table for one export. blockTexts(uids) gives a Map uid -> string (null when unknown), read in one go;
+// level 1 is every ref in the exported strings, level 2 the refs inside those texts. Deeper refs are never read.
+function refTable(strings, blockTexts) {
+  const table = new Map();
+  const read = (uids) => {
+    const want = [...uids].filter((u) => !table.has(u)).slice(0, MD_REF_CAP);
+    if (!want.length) return [];
+    let got = null;
+    try { got = blockTexts(want); } catch { got = null; }
+    const out = [];
+    for (const u of want) {
+      const v = got && typeof got.get === "function" ? got.get(u) : null;
+      table.set(u, typeof v === "string" ? v : null);
+      if (typeof v === "string") out.push(v);
+    }
+    return out;
+  };
+  const level1 = new Set();
+  for (const s of strings) refUidsIn(s, level1);
+  const texts = read(level1);
+  const level2 = new Set();
+  for (const t of texts) refUidsIn(t, level2);
+  read(level2);
+  return table;
+}
+
+export function boardToMarkdown(board, rects, { blockTexts = null } = {}) {
   const lines = [];
+  // Without blockTexts (the AI read_board tool) the outline is what it always was.
+  let refs = null;
+  if (typeof blockTexts === "function") {
+    const strings = [];
+    const gather = (children) => {
+      for (const c of children ?? []) { strings.push(c?.[":block/string"]); gather(c?.[":block/children"]); }
+    };
+    for (const item of board.items.values()) { strings.push(item.string); gather(item.content); }
+    for (const e of board.edges.values()) if (e.valid) strings.push(e.label);
+    refs = refTable(strings, blockTexts);
+  }
+  const lookup = (uid) => (refs?.has(uid) ? refs.get(uid) : null);
+  const md = (s) => {
+    const t = String(s ?? "");
+    if (!refs || !t.includes("((")) return t;
+    return resolveBlockRefs(t, lookup).replace(MD_ALIAS_RE, "$1").replace(MD_REF_RE, REF_MARK);
+  };
+  // A card's or section's line: a card that is only a block ref shows the referenced block (its first line, as every
+  // card prints its first line); a title read from a string with refs in it is read again with the refs filled in.
+  const shown = (item) => {
+    if (!item || !refs) return titleOf(item);
+    const string = String(item.string ?? "");
+    if (item.kind === "block" && item.target?.uid && !item.title) {
+      const raw = lookup(item.target.uid);
+      if (typeof raw === "string" && classifyString(raw).kind === "board") return parseBoardTitle(raw) || UNTITLED_BOARD;
+      return firstLine(md(string)) || REF_MARK;
+    }
+    // A region, drawing, PDF or highlight card names itself; its target's text is not what the card shows.
+    if (!MD_OWN_TITLE.has(item.kind) && string.includes("((") && String(item.title ?? "") === firstLine(string)) {
+      return firstLine(md(string)) || item.title || REF_MARK;
+    }
+    return String(titleOf(item)).replace(MD_ALIAS_RE, "$1").replace(MD_REF_RE, REF_MARK);
+  };
   const readingOrder = (uids) => uids
     .map((uid, i) => ({ uid, i, r: rects.get(uid) }))
     .sort((a, b) => (a.r?.y ?? 0) - (b.r?.y ?? 0) || (a.r?.x ?? 0) - (b.r?.x ?? 0) || a.i - b.i)
     .map((e) => e.uid);
   const content = (children, depth) => {
     for (const c of children ?? []) {
-      const s = oneLine(c[":block/string"]);
+      const s = oneLine(md(c[":block/string"]));
       if (s) lines.push(`${"  ".repeat(depth)}- ${s}`);
       content(c[":block/children"], depth + 1);
     }
@@ -430,10 +505,10 @@ export function boardToMarkdown(board, rects) {
       if (!item) continue;
       if (item.type === "section") {
         if (lines.length) lines.push("");
-        lines.push(`${"#".repeat(Math.min(6, item.depth + 1))} ${oneLine(titleOf(item))}`);
+        lines.push(`${"#".repeat(Math.min(6, item.depth + 1))} ${oneLine(shown(item))}`);
         walk(item.members);
       } else {
-        lines.push(`- ${oneLine(titleOf(item))}`);
+        lines.push(`- ${oneLine(shown(item))}`);
         const kids = [...(item.content ?? [])].sort((a, b) => (a[":block/order"] ?? 0) - (b[":block/order"] ?? 0));
         // A caption card's content is its table's rows: they go back under the {{[[table]]}} line.
         if (item.tableUid) lines.push("  - {{[[table]]}}");
@@ -447,9 +522,12 @@ export function boardToMarkdown(board, rects) {
     if (lines.length) lines.push("");
     lines.push("## Connections");
     for (const e of edges) {
-      const a = oneLine(titleOf(board.items.get(e.from)));
-      const b = oneLine(titleOf(board.items.get(e.to)));
-      lines.push(e.label ? `${a} -> ${e.label} -> ${b}` : `${a} -> ${b}`);
+      const a = oneLine(shown(board.items.get(e.from)));
+      const b = oneLine(shown(board.items.get(e.to)));
+      // R8 M1-e3: one line, like every other resolved string: a label that refers to a block of several lines would
+      // otherwise add a heading or list items to the Connections section.
+      const label = e.label ? oneLine(md(e.label)) : e.label;
+      lines.push(label ? `${a} -> ${label} -> ${b}` : `${a} -> ${b}`);
     }
   }
   return `${lines.join("\n")}\n`;

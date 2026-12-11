@@ -26,11 +26,50 @@ const clear = (node) => {
 // focus back to is remembered here: the last one focused outside the palette and the sheet. Focus that leaves for
 // nowhere (a click on the page) forgets it, so a later sheet does not jump to a field the user had left.
 const FOCUS_SKIP = ".rm-command-palette, .pxd-commands";
+// R8 Q1: Roam's palette closed with Escape leaves focus on <body>; a Plexus element it came from gets it back. The map
+// root carries `.pxd-tokens` (start code never spells the Atlas class prefix). Q1-b: the Escape listener exists only
+// while the palette has the focus, on the window in the capture phase.
+const FOCUS_GIVE_BACK = ".pxd-root, .pxd-panel, .pxd-tokens";
+const PALETTE = ".rm-command-palette";
 export function createFocusMemory(doc) {
   let last = null;
+  let timer = null;
+  let armed = null;
+  const win = doc.defaultView;
   const outside = (node) => Boolean(node && node !== doc.body && !node.closest?.(FOCUS_SKIP));
-  const onIn = (event) => { if (outside(event.target)) last = event.target; };
-  const onOut = (event) => { if (event.target === last && !event.relatedTarget) last = null; };
+  const disarm = () => {
+    armed?.removeEventListener?.("keydown", onKey, true);
+    armed = null;
+  };
+  const onKey = (event) => {
+    if (event.key !== "Escape") return;
+    disarm();
+    const back = last;
+    if (!event.target?.closest?.(PALETTE) || !back?.closest?.(FOCUS_GIVE_BACK) || typeof win?.setTimeout !== "function") return;
+    win.clearTimeout?.(timer);
+    timer = win.setTimeout(() => {
+      timer = null;
+      const now = doc.activeElement;
+      if ((now && now !== doc.body) || back.isConnected === false) return;
+      try { back.focus({ preventScroll: true }); } catch { /* gone */ }
+    }, 0);
+  };
+  const onIn = (event) => {
+    const node = event.target;
+    if (node?.closest?.(PALETTE)) {
+      if (!armed && last?.closest?.(FOCUS_GIVE_BACK) && typeof win?.addEventListener === "function") {
+        armed = win;
+        win.addEventListener("keydown", onKey, true);
+      }
+      return;
+    }
+    disarm();
+    if (outside(node)) last = node;
+  };
+  const onOut = (event) => {
+    if (event.target === last && !event.relatedTarget) last = null;
+    if (armed && !event.relatedTarget && event.target?.closest?.(PALETTE)) disarm();
+  };
   doc.addEventListener("focusin", onIn, true);
   doc.addEventListener("focusout", onOut, true);
   return {
@@ -38,6 +77,9 @@ export function createFocusMemory(doc) {
     dispose() {
       doc.removeEventListener("focusin", onIn, true);
       doc.removeEventListener("focusout", onOut, true);
+      disarm();
+      if (timer != null) win?.clearTimeout?.(timer);
+      timer = null;
       last = null;
     },
   };

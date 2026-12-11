@@ -345,6 +345,50 @@ export function createUnfold({
     }
   }
 
+  // R8 M1-a/M1-b: counts read since it opened (a chip that had none, a count that moved): the text changes in place, no
+  // chip is rebuilt, so focus, hover, the filter and the scroll stay. A chip shows a count once its board is read.
+  function setCounts(next, nextOwner = null) {
+    if (folded) return;
+    for (const n of next || []) {
+      const it = byUid.get(n?.uid);
+      if (!it) continue;
+      it.cards = n.cards;
+    }
+    for (const c of chips) {
+      const it = byUid.get(c.dataset.uid);
+      if (!it) continue;
+      const want = Number.isFinite(it.cards) && it.cards >= 0 ? String(it.cards) : null;
+      let span = c.querySelector(".pxd-atlas__unfold-cards");
+      if (want == null) { span?.remove(); continue; }
+      if (span) { if (span.textContent !== want) span.textContent = want; continue; }
+      span = el("span", "pxd-atlas__unfold-cards", null, want);
+      const field = c.querySelector(".pxd-atlas__unfold-rename");
+      if (field) c.insertBefore(span, field);
+      else c.append(span);
+    }
+    if (nextOwner) {
+      const count = String(nextOwner.count);
+      if (countEl.textContent !== count) countEl.textContent = count;
+      const foot = nextOwner.foot || "";
+      if (footEl.textContent !== foot) footEl.textContent = foot;
+    }
+  }
+
+  // R8 M1-b: the map's canvas changed size (a sidebar opened, the window resized) and the camera moved the tile: the box
+  // goes back over its tile at once (no ease), keeping its columns, filter, active chip and scroll.
+  function relocate(nextTile, nextView) {
+    if (folded || !place || !nextTile || !nextView) return;
+    const cols = place.cols;
+    const top0 = box.scrollTop;
+    const next = placeUnfold({ tile: nextTile, view: nextView, top, height: unfoldHeight(sections().secs, cols) });
+    place = { ...next, cols };
+    box.style.transform = `translate(${place.x}px, ${place.y}px)`;
+    box.style.width = `${place.w}px`;
+    box.style.height = `${place.h}px`;
+    box.classList.toggle("pxd-atlas__unfold--scroll", Boolean(place.scroll));
+    box.scrollTop = top0;
+  }
+
   // Keys while unfolded. true: the key was the unfold's.
   function onKey(ev) {
     if (folded) return false;
@@ -386,6 +430,16 @@ export function createUnfold({
       ev.preventDefault?.();
       ev.stopPropagation?.();
       step(arrows[key]);
+      return true;
+    }
+    // R8 M1-b: the menu key (or Shift+F10) opens the active chip's menu, as a right-click does.
+    if ((key === "ContextMenu" || (key === "F10" && ev.shiftKey)) && !inField && active) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      const c = chips.find((x) => x.dataset.uid === active);
+      let r = null;
+      try { r = c?.getBoundingClientRect?.() || null; } catch { r = null; }
+      onMenu(active, { x: r ? r.left + Math.min(24, r.width / 2) : 0, y: r ? r.top + r.height : 0 });
       return true;
     }
     if (key === "F2" && !inField) {
@@ -493,6 +547,8 @@ export function createUnfold({
     setFocus(on) { box.classList.toggle("pxd-atlas__unfold--focus", Boolean(on)); },
     rename,
     setItems,
+    setCounts,
+    relocate,
     filter(text) {
       query = String(text ?? "");
       if (input) input.value = query;

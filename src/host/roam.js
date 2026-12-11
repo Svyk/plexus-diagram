@@ -428,6 +428,9 @@ export const ATLAS_TOP_PULL = "[:block/uid :block/string :block/props {(limit :b
 // uids only (a heading there with children is a section, without is a card). R7 A5: the limit form at every level; a
 // bare :block/children pull stops at 1,000 values in Roam.
 export const ATLAS_SECTIONS_PULL = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading {(limit :block/children nil) [:block/uid :block/string :block/props :block/heading {(limit :block/children nil) [:block/uid]}]}]}]";
+// R8 M1-a: the edit stamp of each page that holds a drawn tile, one pull_many per pass while the map is open. Roam
+// stamps a page on every write under it, so a stamp that moved names the boards to count again.
+export const ATLAS_PAGE_STAMP_PULL = "[:block/uid :page/edit-time :page/edit-nonce]";
 export const ATLAS_MEMBERS_LIMIT = 60;
 export const ATLAS_MEMBERS_MAX = 6;
 export const atlasMembersPull = (limit = ATLAS_MEMBERS_LIMIT) => `[:block/uid {(limit :block/children ${Number.isInteger(limit) && limit > 0 ? limit : ATLAS_MEMBERS_LIMIT}) [:block/uid :block/string :block/order :block/props]}]`;
@@ -5039,6 +5042,21 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       let res = null;
       try { res = rawPull(ATLAS_TOP_PULL, eidKey(uid)); } catch { res = null; }
       return res && typeof res === "object" && !Array.isArray(res) ? res : null;
+    },
+
+    // R8 M1-a: the edit stamp of each page (ATLAS_PAGE_STAMP_PULL), one pull_many. Rows of pages that exist.
+    pullPageStamps(uids) {
+      const ids = [...new Set((uids || []).filter((id) => typeof id === "string" && id))];
+      if (!ids.length) return [];
+      const entities = ids.map((id) => eidKey(id));
+      let res = null;
+      try {
+        res = typeof data.pull_many === "function"
+          ? data.pull_many(ATLAS_PAGE_STAMP_PULL, entities)
+          : entities.map((entity) => rawPull(ATLAS_PAGE_STAMP_PULL, entity));
+      } catch { res = null; }
+      const rows = pullRows(res);
+      return rows ? rows.filter((row) => row && typeof row === "object" && typeof row[":block/uid"] === "string") : [];
     },
 
     // R7 A2: the count read for a tile's sections, at most six per call (ATLAS_SECTIONS_PULL).

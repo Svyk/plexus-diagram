@@ -1,0 +1,43 @@
+/* R8 LB-b: Not on this board. The chip sits apart from the type chips; on, results already on the board are hidden in
+   the library and in the calendar's day lists (the On board marks decide). */
+.pxd-root .pxd-panel .pxd-panel__chip-sep {
+  flex: 0 0 1px;
+  align-self: stretch;
+  margin: 3px 2px;
+  background: var(--pxd-lib-line);
+}
+.pxd-root .pxd-panel .pxd-panel__chip--noton.pxd-panel__chip--on {
+  border-color: var(--pxd-accent-text);
+  border-style: solid;
+  font-weight: 600;
+}
+.pxd-root .pxd-panel.pxd-panel--not-on .pxd-panel__pane--search .pxd-panel__row--on,
+.pxd-root .pxd-panel.pxd-panel--not-on .pxd-lcal .pxd-panel__row--on,
+.pxd-root .pxd-panel.pxd-panel--not-on .pxd-panel__pane--search .pxd-panel__head--noton {
+  display: none;
+}
+.pxd-root .pxd-panel .pxd-panel__libfoot--noton .pxd-panel__libfoot-count {
+  color: var(--pxd-text);
+}
+
+/* R8 LB-a: a PDF cell shows page 1 in its body. The body's height is fixed, so the cover never shifts the cell; it
+   fades in, and the title row above keeps the cell's own colours in both looks. */
+.pxd-root .pxd-panel__pane--cards .pxd-panel__cell-body > .pxd-panel__cell-cover {
+  display: block;
+  width: 100%;
+  height: 72px;
+  object-fit: cover;
+  object-position: center top;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  box-sizing: border-box;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+.pxd-root .pxd-panel__pane--cards .pxd-panel__cell-body > .pxd-panel__cell-cover--in { opacity: 1; }
+.pxd-root .pxd-panel__pane--cards .pxd-panel__cell-body > .pxd-panel__cell-cover--still { transition: none; }
+.pxd-root.pxd-root--motion-off .pxd-panel__pane--cards .pxd-panel__cell-body > .pxd-panel__cell-cover { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-panel__pane--cards .pxd-panel__cell-body > .pxd-panel__cell-cover { transition: none; }
+}

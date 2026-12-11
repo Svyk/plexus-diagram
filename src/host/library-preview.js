@@ -210,5 +210,7 @@ export function createLibraryPreview({ host, budget = null, later = (fn) => setT
     },
     pending: () => queue.length,
     clear() { cache.clear(); },
+    // R8 LA-b: one key's read goes (a board was deleted or brought back), so the next ask reads it again.
+    forget(key) { cache.delete(String(key || "")); },
   };
 }

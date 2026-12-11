@@ -2976,6 +2976,8 @@ test("WO-16b S5: attachFigureThumbs uses peekImage with no usage writes, caches 
     f.typeQuery(q);
     await tick(FILTER_DEBOUNCE_MS + 60);
   }
+  // R8 LA-c: keys this far apart are a typing rhythm; the query waits out the learned quiet gap (at most 700 ms).
+  await tick(700);
   const k80 = imageKey(sha, "fig-80");
   const k81 = imageKey(sha, "fig-81");
   const k82 = imageKey(sha, "fig-82");

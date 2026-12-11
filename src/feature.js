@@ -6176,6 +6176,10 @@ export async function installPlexusDiagram({
     deleteBusy: deleteBusyReason,
     forgetBoards: forgetDeletedBoards,
     forgetBoardKeys: forgetDeletedBoardKeys,
+    // R8 LA-b: every open board's library follows a delete and its Undo (board rows, counts, minimaps).
+    boardsChanged: (uids) => {
+      for (const rec of mounts.values()) { try { rec?.view?.libraryBoardsChanged?.(uids); } catch { /* view gone */ } }
+    },
     // R7 A3: a delete's Undo outlives the map closing on the page's own toast.
     pageToast: (opts) => pageToast(doc, opts),
   });

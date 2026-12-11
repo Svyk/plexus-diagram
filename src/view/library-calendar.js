@@ -65,6 +65,7 @@ export function mountLibraryCalendar({
   loadDay = null,
   pagesOnBoard = null,
   dayCell,
+  dayCellKey = null,
   beforeDay = null,
   dayTools = null,
   startDrag = null,
@@ -73,6 +74,7 @@ export function mountLibraryCalendar({
   onPlace = null,
   onMoreOptions = null,
   onOpenDay = null,
+  onEscape = null,
   budget = () => sharedBgBudget(),
 } = {}) {
   const win = doc.defaultView || globalThis;
@@ -576,7 +578,7 @@ export function mountLibraryCalendar({
     else if (place.contains(t)) placeRange();
     else if (more.contains(t)) {
       const span = rangeSpan(range);
-      if (span.start) onMoreOptions?.({ start: span.start, end: span.end });
+      if (span.start) onMoreOptions?.({ start: span.start, end: span.end }, { from: more });
     } else if (clear.contains(t)) { range = { anchor: focus, end: focus }; paint(); }
     else if (t?.closest?.(".pxd-lcal__add-day")) {
       const d2 = keyDay(t.closest(".pxd-lcal__add-day").dataset.addDay);
@@ -746,6 +748,14 @@ export function mountLibraryCalendar({
       return;
     }
     const inGrid = t === grid || grid.contains(t);
+    // R8 LB-c: a focused day cell's keys (Space quick look, arrows, Enter) belong to the library.
+    const cell = !inGrid ? t?.closest?.(".pxd-panel__row--cell") : null;
+    if (cell && list.contains(cell) && typeof dayCellKey === "function" && dayCellKey(event, cell)) {
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      event.preventDefault();
+      return;
+    }
     if (!inGrid) {
       event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); try { grid.focus({ preventScroll: true }); } catch { /* stub */ } }
@@ -777,6 +787,8 @@ export function mountLibraryCalendar({
         break;
       case "Escape":
         if (span.multi) { range = { anchor: focus, end: focus }; paint(); }
+        // R8 LA-a: nothing open: the library's rule closes the panel, and focus goes to the board, never the page.
+        else if (typeof onEscape === "function") onEscape();
         else { try { grid.blur(); } catch { /* stub */ } }
         break;
       default: handled = false;

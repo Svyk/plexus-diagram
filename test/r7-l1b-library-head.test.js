@@ -41,7 +41,8 @@ test("L1-b: type chips are multi-select; All clears; the last chip off is All ag
   f.panel.open("search");
   const input = q(f.root, ".pxd-panel__input");
   assert.equal(input.placeholder, "Search the library…");
-  assert.deepEqual(f.root.querySelectorAll(".pxd-panel__chip").map((b) => b.getAttribute("aria-label")), ["All", "Pages", "Blocks", "Days", "PDFs", "Pictures", "Boards"]);
+  // R8 LB-b: Not on this board sits in the same row, apart from the type chips (no data-chip).
+  assert.deepEqual(f.root.querySelectorAll(".pxd-panel__chip").filter((b) => b.dataset.chip).map((b) => b.getAttribute("aria-label")), ["All", "Pages", "Blocks", "Days", "PDFs", "Pictures", "Boards"]);
   assert.deepEqual(lit(f), ["all"]);
   chip(f, "pages").click();
   assert.deepEqual(saved.at(-1), ["page"]);

@@ -98,6 +98,11 @@ async function setup() {
   const settle = async () => { for (let i = 0; i < 6; i += 1) { timers.runAll(); await flush(); } };
   index.refresh();
   await settle();
+  // R8 M1-e2: the view's clock is the test's (the stub window has no performance.now, so the view fell back to
+  // Date.now and the typing quiet gap ran on the wall clock).
+  let clockMs = 1000;
+  stub.window.performance = { now: () => clockMs };
+  const advance = (ms) => { clockMs += ms; };
   const view = createAtlasView({
     doc, win: stub.window, mount, index, budget,
     insets: () => ({ top: 40, right: 0, bottom: 0, left: 0 }),
@@ -125,7 +130,7 @@ async function setup() {
   const chip = (uid) => [...root.querySelectorAll(".pxd-atlas__unfold-chip")].find((c) => c.dataset.uid === uid) || null;
   const chipCount = (uid) => chip(uid)?.querySelector(".pxd-atlas__unfold-cards")?.textContent ?? null;
   const unfoldNow = () => { click(view.nestChipScreenRect("rcRoot001", "more")); return root.querySelector(".pxd-atlas__unfold"); };
-  return { stub, restore, doc, root, canvas, view, index, budget, timers, settle, pass, chip, chipCount, unfoldNow, fire, ...r };
+  return { stub, restore, doc, root, canvas, view, index, budget, timers, settle, pass, chip, chipCount, unfoldNow, fire, advance, ...r };
 }
 
 test("M1-a: a write elsewhere reaches the open map's counts without reopening it, the chip text in place", async () => {
@@ -203,8 +208,16 @@ test("M1-a: a pan in progress and typing in the search defer the pass; it runs o
     const before = t.calls.stamps;
     t.write(kidUid(5), 1);
     t.stub.dispatch(search, "input", {});
-    await t.pass();
+    // A runner that stalls between the key and the pass (GC, a loaded CI box): the wall clock jumps, the map's does not.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 5000;
+    try { await t.pass(); } finally { Date.now = realNow; }
     assert.equal(t.calls.stamps, before, "deferred while the search is typed in");
+    t.advance(1600);
+    await t.pass();
+    await t.pass();
+    assert.ok(t.calls.stamps > before, "counted once typing has been quiet for 1.5 s");
+    assert.equal(t.index.get(kidUid(5)).cards, 3);
   } finally { t.view.destroy(); t.restore(); }
 });
 

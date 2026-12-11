@@ -1544,9 +1544,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     grid?.clear();
     return first;
   };
+  // R8 LB-d5: covers.stop() also ends the calendar day list's watch; its cells are watched again (they stay put).
+  const rewatchDayCovers = () => { for (const r of calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || []) coverWatch(r); };
   const clearResults = () => {
     dropCellQueue();
     covers?.stop();
+    rewatchDayCovers();
     picked.length = 0;
     pickAnchor = null;
     pickHold = 0;
@@ -4122,7 +4125,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       setTab(which);
       if (tab === "search") grid?.relayout();
       if (!wasOpen) on.opened?.(true);
-      if (!wasOpen && covers) { covers.reset(); for (const r of results.querySelectorAll(".pxd-panel__row--cell")) coverWatch(r); }
+      if (!wasOpen && covers) { covers.reset(); for (const r of results.querySelectorAll(".pxd-panel__row--cell")) coverWatch(r); rewatchDayCovers(); }
       if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
         const filter = readFilter();
         // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.

@@ -4,21 +4,21 @@ Measured 2026-12-10. The size gate fails when an artifact is at or over its budg
 
 | artifact | bytes | budget |
 | --- | ---: | --- |
-| extension.js | 3057821 | 921600 (900 KB) |
-| extension.css | 330206 | 92160 (90 KB) |
+| extension.js | 3058639 | 921600 (900 KB) |
+| extension.css | 329808 | 92160 (90 KB) |
 
-Start code in extension.js: 2331180 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
+Start code in extension.js: 2331662 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
 
 | piece | code bytes | CSS bytes | stored bytes |
 | --- | ---: | ---: | ---: |
-| changelog | 192088 | 0 | 93264 |
-| parse | 546028 | 20959 | 275724 |
-| read | 86317 | 18724 | 45892 |
+| changelog | 192196 | 0 | 93312 |
+| parse | 546028 | 20959 | 275720 |
+| read | 86317 | 18724 | 45888 |
 | ai | 110612 | 13590 | 61592 |
 | views | 42892 | 6755 | 24188 |
-| io | 12888 | 0 | 7476 |
-| tools | 198146 | 59265 | 105016 |
-| atlas | 206513 | 32001 | 111544 |
+| io | 12888 | 0 | 7472 |
+| tools | 198454 | 59265 | 105232 |
+| atlas | 206513 | 32399 | 111628 |
 
 Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 
@@ -26,16 +26,16 @@ Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 
 | bytes | module |
 | ---: | --- |
-| 726923 | `<stdin>` |
-| 338322 | `src/view/board-view.js` |
+| 727262 | `<stdin>` |
+| 338323 | `src/view/board-view.js` |
 | 218170 | `src/view/cards.js` |
-| 137398 | `src/host/roam.js` |
+| 137399 | `src/host/roam.js` |
 | 116964 | `src/session.js` |
 | 115096 | `src/feature.js` |
 | 69754 | `src/view/chrome.js` |
 | 36976 | `src/view/edges.js` |
 | 34675 | `src/view/interactions.js` |
-| 32831 | `src/settings.js` |
+| 32832 | `src/settings.js` |
 | 28594 | `src/view/tooltip-text.js` |
 | 28531 | `src/model/board.js` |
 | 23103 | `src/host/image-index.js` |

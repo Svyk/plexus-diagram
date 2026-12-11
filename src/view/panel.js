@@ -6,7 +6,7 @@ import { askAiIcon } from "./ask-icon.js";
 import { closeInfoTab, infoTabList, markCurrentBoard, nextPanelWidth, PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from "../model/info.js";
 import { PANEL_GROUPS, PANEL_PRIMARY_TABS, isKnownPanelTab, isSecondaryTab, mruSlotTab, panelTabMeta, recordPanelTab } from "../model/panel-nav.js";
 import { mountTimeline } from "./timeline.js";
-import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, librarySelective, normalizeLibraryFilter, queryTerms } from "../model/library.js";
+import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, LIBRARY_PLEXUS_TYPES, PARSE_PART_TYPES, isEncryptedUploadUrl, libraryCard, libraryFilterActive, librarySelective, normalizeLibraryFilter, queryTerms } from "../model/library.js";
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
@@ -55,7 +55,7 @@ const SORT_UP = new Set(["oldest", "title"]);
 // R7 L1-c: kinds that show as card cells, and their type icons.
 export const NOT_ON_LABEL = "Not on this board";
 export const NOT_ON_CLASS = "pxd-panel--not-on";
-const CELL_ICONS = Object.freeze({ page: "document", daily: "calendar", block: "paragraph", board: "grid-view", pdf: "manual", image: "media", web: "globe-network" });
+const CELL_ICONS = Object.freeze({ page: "document", daily: "calendar", block: "paragraph", board: "grid-view", pdf: "manual", image: "media", web: "globe-network", drawing: "draw", shape: "polygon-filter" });
 const CELL_LINES = 4;
 // R7 L1-f: Show more blocks unfolds this many more top-level blocks of a page or day card.
 const CELL_MORE = 10;
@@ -125,7 +125,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R7 L1-d: the rows in hand dim while they are away (a picked stack lifts every picked cell).
   let lifted = [];
   const startCardDrag = (event, row, { string = "", title, kind, size = null, count = 1, strings = null, what = "", rows = null, owner = null }) => {
-    covers?.note();
+    noteStill();
     const rect = row?.getBoundingClientRect?.() || null;
     dragRow = owner || row || null;
     lifted = (rows || [row]).filter(Boolean);
@@ -451,6 +451,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const typeLabels = {
     page: "Page", block: "Block", board: "Board", daily: "Daily", pdf: "PDF", image: "Image", web: "Web link",
     paragraph: "Paragraph", table: "Table", figure: "Figure", caption: "Caption", heading: "Heading", formula: "Formula", region: "Region", pin: "Pin",
+    drawing: "Drawing", shape: "Shape",
   };
   const ALL_TYPES = [...LIBRARY_DOC_TYPES, ...LIBRARY_PART_TYPES];
   const typeBoxes = new Map();
@@ -458,12 +459,36 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let paintChips = null;
   let paintFilterCount = null;
   let checked = new Set(ALL_TYPES);
+  // R9 B2: the roam-plexus picks (drawing, shape) live apart from `checked`, so they never reach the host's filter.
+  // Empty with every base type on is All. pxHeld: the picks stand alone while roam-plexus is away, so All shows in
+  // memory (not saved) until it is back.
+  let pxChecked = new Set();
+  let pxHeld = false;
+  const pxReady = () => {
+    try { return Boolean(on.plexus) && on.plexus.available?.() === true; } catch { return false; }
+  };
   try {
     const saved = on.loadTypes?.();
-    if (Array.isArray(saved)) checked = new Set(saved.filter((t) => ALL_TYPES.includes(t)));
+    if (Array.isArray(saved)) {
+      checked = new Set(saved.filter((t) => ALL_TYPES.includes(t)));
+      pxChecked = new Set(saved.filter((t) => LIBRARY_PLEXUS_TYPES.includes(t)));
+      if (checked.size === ALL_TYPES.length) pxChecked = new Set();
+    }
     // R7 L1-b: a stored empty list (the old menu's Hide all) would open a blank library with no chip lit; open on All.
-    if (checked.size === 0) checked = new Set(ALL_TYPES);
+    if (checked.size === 0 && pxChecked.size === 0) checked = new Set(ALL_TYPES);
   } catch { /* default: every type */ }
+  const holdPlexus = () => {
+    const ready = pxReady();
+    if (!ready && checked.size === 0 && pxChecked.size > 0) { checked = new Set(ALL_TYPES); pxHeld = true; }
+    else if (ready && pxHeld) { checked = new Set(); pxHeld = false; }
+  };
+  holdPlexus();
+  // The roam-plexus kinds this search shows: both under All, else the picks; none while roam-plexus is away.
+  const pxKinds = () => {
+    if (!pxReady() || pxHeld) return [];
+    if (checked.size === ALL_TYPES.length && (pxChecked.size === 0 || pxChecked.size === LIBRARY_PLEXUS_TYPES.length)) return [...LIBRARY_PLEXUS_TYPES];
+    return LIBRARY_PLEXUS_TYPES.filter((t) => pxChecked.has(t));
+  };
   const typeBulk = el("div", "pxd-panel__type-bulk", typePop);
   const showAll = el("button", "pxd-btn pxd-panel__type-all", typeBulk, "Show all");
   showAll.type = "button";
@@ -471,10 +496,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const hideAll = el("button", "pxd-btn pxd-panel__type-none", typeBulk, "Hide all");
   hideAll.type = "button";
   hideAll.setAttribute("aria-label", "Hide all");
-  for (const [title, list] of [["Documents", LIBRARY_DOC_TYPES], ["Inside PDFs", LIBRARY_PART_TYPES]]) {
-    el("div", "pxd-panel__type-group", typePop, title);
+  const pxTypeNodes = [];
+  for (const [title, list] of [["Documents", LIBRARY_DOC_TYPES], ["Inside PDFs", LIBRARY_PART_TYPES], ["roam-plexus", LIBRARY_PLEXUS_TYPES]]) {
+    const head = el("div", "pxd-panel__type-group", typePop, title);
+    if (list === LIBRARY_PLEXUS_TYPES) pxTypeNodes.push(head);
     for (const value of list) {
       const line = el("label", "pxd-panel__type-row", typePop);
+      if (list === LIBRARY_PLEXUS_TYPES) pxTypeNodes.push(line);
       line.dataset.type = value;
       const box = el("input", "pxd-panel__type-box", line);
       box.type = "checkbox";
@@ -486,9 +514,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
   }
   const paintTypes = () => {
-    for (const [value, box] of typeBoxes) box.checked = checked.has(value);
-    const n = checked.size;
-    typeBtn.textContent = n === ALL_TYPES.length ? "All" : n === 0 ? "None" : `${n} ${n === 1 ? "type" : "types"}`;
+    const shownPx = new Set(pxKinds());
+    for (const [value, box] of typeBoxes) box.checked = LIBRARY_PLEXUS_TYPES.includes(value) ? shownPx.has(value) : checked.has(value);
+    const ready = pxReady() && !pxHeld;
+    for (const node of pxTypeNodes) node.style.display = ready ? "" : "none";
+    const n = checked.size + (ready ? pxChecked.size : 0);
+    const all = checked.size === ALL_TYPES.length && (!ready || pxChecked.size === 0 || pxChecked.size === LIBRARY_PLEXUS_TYPES.length);
+    typeBtn.textContent = all ? "All" : n === 0 ? "None" : `${n} ${n === 1 ? "type" : "types"}`;
     if (swatches) swatches.style.display = typeof on.searchImages === "function" && (checked.has("image") || checked.has("figure")) ? "" : "none";
     paintChips?.();
   };
@@ -711,46 +743,77 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     pictures: ["image", "figure"],
     boards: ["board"],
   };
+  const PX_CHIPS = { drawings: "drawing", shapes: "shape" };
   const chipBtns = new Map();
-  for (const [id, label, icon] of [["all", "All", "layers"], ["pages", "Pages", "document"], ["blocks", "Blocks", "paragraph"], ["days", "Days", "calendar"], ["pdfs", "PDFs", "manual"], ["pictures", "Pictures", "media"], ["boards", "Boards", "grid-view"]]) {
-    const b = el("button", "pxd-btn pxd-panel__chip", chipRow);
+  const makeChip = (id, label, icon, before = null) => {
+    const b = el("button", "pxd-btn pxd-panel__chip", null);
     b.type = "button";
     b.setAttribute("aria-label", label);
-    b.setAttribute("title", label);
+    // R9 B2: the chip's words live in TIP_TEXT (tooltip-text.js); the board's tooltip shows them, not a native title.
+    b.setAttribute("data-tip", `library.chip.${id}`);
     el("span", `bp3-icon bp3-icon-${icon} pxd-panel__chip-icon`, b).setAttribute("aria-hidden", "true");
     el("span", "pxd-panel__chip-label", b, label);
     b.dataset.chip = id;
     b.setAttribute("data-chip", id);
     b.setAttribute("aria-pressed", "false");
+    if (before) chipRow.insertBefore(b, before);
+    else chipRow.append(b);
     chipBtns.set(id, b);
-  }
-  const allTypesOn = () => checked.size === ALL_TYPES.length;
+    return b;
+  };
+  for (const [id, label, icon] of [["all", "All", "layers"], ["pages", "Pages", "document"], ["blocks", "Blocks", "paragraph"], ["days", "Days", "calendar"], ["pdfs", "PDFs", "manual"], ["pictures", "Pictures", "media"], ["boards", "Boards", "grid-view"]]) makeChip(id, label, icon);
+  const pxShown = () => pxReady() && !pxHeld;
+  const allTypesOn = () => checked.size === ALL_TYPES.length
+    && (!pxShown() || pxChecked.size === 0 || pxChecked.size === LIBRARY_PLEXUS_TYPES.length);
+  const noTypes = () => checked.size === 0 && pxChecked.size === 0;
   const chipTypes = (id) => (CHIP_TYPES[id] || []).filter((t) => ALL_TYPES.includes(t));
-  const chipOn = (id) => !allTypesOn() && chipTypes(id).some((t) => checked.has(t));
+  const chipOn = (id) => !allTypesOn() && (PX_CHIPS[id] ? pxChecked.has(PX_CHIPS[id]) : chipTypes(id).some((t) => checked.has(t)));
   paintChips = () => {
     for (const [id, b] of chipBtns) {
       const lit = id === "all" ? allTypesOn() : chipOn(id);
       b.classList.toggle("pxd-panel__chip--on", lit);
       b.setAttribute("aria-pressed", lit ? "true" : "false");
     }
+    const all = chipBtns.get("all");
+    if (pxShown()) all?.setAttribute("data-tip-state", "plexus");
+    else all?.removeAttribute("data-tip-state");
   };
   // All shows every type. A chip from All shows only that kind; more chips add kinds; the last one off is All again.
   const pickChip = (id) => {
-    if (id === "all") checked = new Set(ALL_TYPES);
-    else if (allTypesOn() || checked.size === 0) checked = new Set(chipTypes(id));
-    else if (chipOn(id)) {
-      for (const t of chipTypes(id)) checked.delete(t);
-      if (!checked.size) checked = new Set(ALL_TYPES);
-    } else for (const t of chipTypes(id)) checked.add(t);
+    const px = PX_CHIPS[id];
+    if (id === "all") { checked = new Set(ALL_TYPES); pxChecked = new Set(); }
+    else if (allTypesOn() || noTypes()) {
+      checked = px ? new Set() : new Set(chipTypes(id));
+      // While roam-plexus is away its picks are kept as they are.
+      pxChecked = px ? new Set([px]) : (pxShown() ? new Set() : pxChecked);
+    } else if (chipOn(id)) {
+      if (px) pxChecked.delete(px);
+      else for (const t of chipTypes(id)) checked.delete(t);
+      if (noTypes()) checked = new Set(ALL_TYPES);
+    } else if (px) pxChecked.add(px);
+    else for (const t of chipTypes(id)) checked.add(t);
     changeTypes();
   };
   // R8 LB-b: Not on this board hides results already on the board (the On board marks; no query). It sits apart from
   // the type chips and combines with them, the search, Recent, For this board and the calendar's day lists.
-  el("span", "pxd-panel__chip-sep", chipRow).setAttribute("aria-hidden", "true");
+  const chipSep = el("span", "pxd-panel__chip-sep", chipRow);
+  chipSep.setAttribute("aria-hidden", "true");
+  // R9 B2: Drawings and Shapes are in the row only while roam-plexus is usable (at build, every opening, its events).
+  const syncPlexus = () => {
+    holdPlexus();
+    const ready = pxShown();
+    for (const [id, label, icon] of [["drawings", "Drawings", "draw"], ["shapes", "Shapes", "polygon-filter"]]) {
+      const b = chipBtns.get(id);
+      if (ready && !b) makeChip(id, label, icon, chipSep);
+      else if (!ready && b) { b.remove(); chipBtns.delete(id); }
+    }
+    paintTypes();
+  };
+  syncPlexus();
   const notOnBtn = el("button", "pxd-btn pxd-panel__chip pxd-panel__chip--noton", chipRow);
   notOnBtn.type = "button";
   notOnBtn.setAttribute("aria-label", NOT_ON_LABEL);
-  notOnBtn.setAttribute("title", "Hide results already on this board");
+  notOnBtn.setAttribute("data-tip", "library.chip.noton");
   el("span", "bp3-icon bp3-icon-eye-off pxd-panel__chip-icon", notOnBtn).setAttribute("aria-hidden", "true");
   el("span", "pxd-panel__chip-label", notOnBtn, NOT_ON_LABEL);
   notOnBtn.dataset.notOn = "1";
@@ -760,6 +823,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const paintNotOn = () => {
     notOnBtn.classList.toggle("pxd-panel__chip--on", notOn);
     notOnBtn.setAttribute("aria-pressed", notOn ? "true" : "false");
+    if (notOn) notOnBtn.setAttribute("data-tip-state", "on");
+    else notOnBtn.removeAttribute("data-tip-state");
     panel.classList.toggle(NOT_ON_CLASS, notOn);
   };
   const setNotOn = (next) => {
@@ -951,9 +1016,28 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       motion: () => motionAllowed(root?.dataset?.motion || "full", doc.defaultView, { unknown: false }),
     })
     : null;
+  // R9 B2: roam-plexus drawing and shape cells get their own cover queue (the adapter's cover source, its own cap).
+  const pxCovers = on.plexus?.cover && typeof on.plexus.cover === "object"
+    ? createLibraryCovers({
+      doc,
+      source: on.plexus.cover,
+      cap: 12,
+      budget: (() => { try { return on.libraryCover?.budget?.() || null; } catch { return null; } })(),
+      later: (fn, ms) => (typeof timers?.later === "function" ? timers.later(fn, ms) : (() => { const id = setTimeout(fn, ms); return () => clearTimeout(id); })()),
+      motion: () => motionAllowed(root?.dataset?.motion || "full", doc.defaultView, { unknown: false }),
+    })
+    : null;
   const coverRoots = new Set();
-  const noteStill = () => { covers?.note(); };
+  const noteStill = () => { covers?.note(); pxCovers?.note(); };
   const coverWatch = (r) => {
+    const px = r?.pxdPlexus;
+    if (px) {
+      if (!pxCovers || !px.coverKey || libView !== "cards") return;
+      const scroller = r.pxdCellRoot || results;
+      if (!coverRoots.has(scroller)) { coverRoots.add(scroller); listen(scroller, "scroll", noteStill, { passive: true }); }
+      pxCovers.watch(r, { url: px.coverKey, string: px.string, root: scroller });
+      return;
+    }
     const pdf = r?.pxdPdf;
     if (!covers || !pdf?.url || libView !== "cards") return;
     const scroller = r.pxdCellRoot || results;
@@ -1575,6 +1659,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const clearResults = () => {
     dropCellQueue();
     covers?.stop();
+    pxCovers?.stop();
     rewatchDayCovers();
     picked.length = 0;
     pickAnchor = null;
@@ -1948,8 +2033,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     side.setAttribute("aria-label", "Open in sidebar");
     side.setAttribute("title", "Open in sidebar");
     el("span", "bp3-icon bp3-icon-add-column-right", side).setAttribute("aria-hidden", "true");
-    r.pxdCellKey = previewKeyOf(card.string, kind);
     if (ioRoot) r.pxdCellRoot = ioRoot;
+    // R9 B2: a drawing or shape is never read or rendered by the block preview; its picture comes from roam-plexus.
+    if (kind === "drawing" || kind === "shape") {
+      r.classList.add("pxd-panel__row--plexus");
+      const uid = /^\(\(([^()\s]+)\)\)$/.exec(String(card.string || ""))?.[1] || "";
+      r.pxdPlexus = { kind, uid, string: card.string, coverKey: String(card.coverKey || "") };
+      coverWatch(r);
+      return;
+    }
+    r.pxdCellKey = previewKeyOf(card.string, kind);
     watchCell(r);
     if (kind === "pdf" && card.url) { r.pxdPdf = { url: card.url, string: card.string }; coverWatch(r); }
   };
@@ -2057,8 +2150,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       }
       if (picked.length) clearPicks();
       // R7 L1-c: the sidebar button and Shift-click open the item in Roam's sidebar.
-      if (t?.closest?.(".pxd-panel__cell-side") || (event.shiftKey === true && typeof on.openInSidebar === "function")) {
-        try { on.openInSidebar?.(string); } catch { /* host */ }
+      if (t?.closest?.(".pxd-panel__cell-side") || (event.shiftKey === true && (typeof on.openInSidebar === "function" || r.pxdPlexus?.kind === "drawing"))) {
+        // R9 B2: a drawing opens through roam-plexus; when that fails it opens as a block in the sidebar.
+        let opened = false;
+        if (r.pxdPlexus?.kind === "drawing" && r.pxdPlexus.uid) {
+          try { opened = on.plexus?.open?.(r.pxdPlexus.uid, { sidebar: true }) === true; } catch { opened = false; }
+        }
+        if (!opened) { try { on.openInSidebar?.(string); } catch { /* host */ } }
         return;
       }
       // A click on an item already on the board goes to that card; + (Add again) still adds a second one.
@@ -2750,6 +2848,40 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     rows.slice(0, BOARD_SUGGEST_CAP).forEach((r) => tagRow(row(results, r), cardRowKey(r)));
     paintFoot();
   };
+  // R9 B2: roam-plexus cards under "Drawings" and "Shapes" (one Shapes head per library when there are several).
+  const plexusHead = (card, many) => {
+    if (card.kind === "drawing" && card.group !== "shape") return "Drawings";
+    return many && card.library ? `Shapes: ${card.library}` : "Shapes";
+  };
+  const paintPlexus = (cards, group) => {
+    const libs = new Set(cards.filter((c) => c.kind === "shape" || c.group === "shape").map((c) => c.library || ""));
+    let head = null;
+    for (const card of cards) {
+      const title = plexusHead(card, libs.size > 1);
+      if (title !== head) { head = title; group(title)?.classList?.add("pxd-panel__group--plexus"); }
+      tagRow(row(results, card), cardRowKey(card));
+    }
+  };
+  const findPlexus = async (text, limit) => {
+    const kinds = pxKinds();
+    if (!kinds.length) return [];
+    try {
+      const got = await Promise.resolve(on.plexus.find({ text, kinds, limit }));
+      return Array.isArray(got) ? got.filter((c) => c && typeof c.string === "string") : [];
+    } catch { return []; }
+  };
+  const runPlexusOnly = async (id) => {
+    const cards = await findPlexus(String(input.value || "").trim(), browseLimit + 1);
+    if (id !== queryId) return;
+    clearResults();
+    activeRow = null;
+    const more = cards.length > browseLimit;
+    const shown = cards.slice(0, browseLimit);
+    if (!shown.length) el("div", "pxd-panel__empty", results, String(input.value || "").trim() ? "No matches" : "No drawings or shapes");
+    else paintPlexus(shown, (title) => el("div", "pxd-panel__group", results, title));
+    shownLiteralKeys = shown.map(cardRowKey);
+    showMoreRow({ more });
+  };
   const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
     paintText = String(input.value || "");
     if (!more && !refresh) browseLimit = LIMIT;
@@ -2767,7 +2899,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if ((!quiet && !refresh) || (like && !more && !refresh) || related) clearResults();
     if (like) { await runSimilar(id, { refresh }); return; }
     if (related) { await runRelated(id); return; }
-    if (checked.size === 0) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
+    if (checked.size === 0 && !pxKinds().length) { clearResults(); el("div", "pxd-panel__empty", results, "No card types selected"); return; }
+    // R9 B2: only Drawings or Shapes picked: the roam-plexus lists answer in memory, with no host search.
+    if (checked.size === 0) { await runPlexusOnly(id); return; }
     const hasPages = Boolean(String(filter.pages || "").trim());
     // Browse lists pages by time or title only; "Most linked" and the like would need every page's numbers.
     // R7 L1-b: an empty library is never blank. Best match has nothing to rank, so it lists what was edited last (Recent).
@@ -2847,6 +2981,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const stripImageFromHost = wantImages;
     const hostTypes = stripImageFromHost ? ALL_TYPES.filter((t) => checked.has(t) && t !== "image") : filter.types;
     const hostFilter = { ...filter, text: otherNeedle, types: hostTypes };
+    // R9 B2: with a word and no other filter, roam-plexus drawings and shapes join as their own groups (in memory, in
+    // parallel with the host search). Tag, day, page and the "more" filters leave them out this round.
+    const pxMixed = Boolean(otherNeedle) && !normFilter.tag && !normFilter.days && filter.orphan !== true && !hasPages
+      && !metaActive && !filter.thisBoard && pxKinds().length > 0;
+    const pxJob = pxMixed ? findPlexus(otherNeedle, browseLimit) : null;
     try {
       if (textOnlyQuery || (!libActive && hasPages) || (stripImageFromHost && !hostFilter.types.length)) {
         pack = { rows: [], queries: [] };
@@ -2901,6 +3040,18 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       rows = rows.filter((r) => ok.has(r));
     }
     if (exclude.length) rows = rows.filter((r) => !cardExcluded(r, exclude));
+    let pxCards = [];
+    if (pxJob) {
+      pxCards = await pxJob;
+      if (id !== queryId) return;
+      if (exclude.length) pxCards = pxCards.filter((r) => !cardExcluded(r, exclude));
+      // A drawing or shape found by the host as a plain block shows once, in its own group.
+      rows = rows.filter((r) => {
+        const uid = r?.kind === "block" ? /^\(\(([^()\s]+)\)\)$/.exec(String(r.string || ""))?.[1] : "";
+        if (!uid) return true;
+        try { return on.plexus.owns?.(uid) !== true; } catch { return true; }
+      });
+    }
     let parts = [];
     const figAllowed = !normFilter.tag && !normFilter.days && filter.orphan !== true && !nonParsedMetaActive(metaFilter);
     const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && (otherNeedle || hasPages) ? textPartKinds : []));
@@ -2955,6 +3106,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       ...images.map(imgRowKey),
       ...figureParts.map(figRowKey),
       ...figures.map(figRowKey),
+      ...pxCards.map(cardRowKey),
       ...(hasMore ? ["__more__"] : []),
     ];
     const partNeedle = otherNeedle || needle;
@@ -2988,7 +3140,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       shownImgSemMore = false;
       shownRoamSemKeys = [];
     }
-    const anyHit = rows.length || textParts.length || pdfHits.length || images.length || figureParts.length || figures.length;
+    const anyHit = rows.length || textParts.length || pdfHits.length || images.length || figureParts.length || figures.length || pxCards.length;
     const group = (title) => el("div", "pxd-panel__group", results, title);
     let swapped = !refresh || !oldNodes?.length;
     const startWith = (makeFirst) => {
@@ -3016,6 +3168,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         imgHintShown = true;
         el("div", "pxd-panel__empty pxd-panel__hint pxd-panel__img-hint", results, IMAGE_VECTORS_HINT);
       }
+    }
+    if (pxCards.length) {
+      let firstHead = true;
+      paintPlexus(pxCards, (title) => {
+        if (!firstHead) return group(title);
+        firstHead = false;
+        let node = null;
+        startWith(() => { node = group(title); return node; });
+        return node;
+      });
     }
     shownLiteralKeys = nextLiteralKeys;
     const waitMeaningScroll = Boolean(pendingScroll != null && !anyHit && found?.meaning && typeof found.meaning.then === "function");
@@ -3282,20 +3444,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(tagInput, "input", scheduleSearch);
   listen(daysInput, "input", scheduleFilter);
   listen(pagesInput, "input", scheduleSearch);
-  const saveTypes = () => { try { on.saveTypes?.([...checked]); } catch { /* storage */ } };
-  const changeTypes = () => { paintTypes(); saveTypes(); searchNow(); };
+  const saveTypes = () => { try { on.saveTypes?.([...checked, ...pxChecked]); } catch { /* storage */ } };
+  const changeTypes = () => { pxHeld = false; paintTypes(); saveTypes(); searchNow(); };
   listen(typeBtn, "click", (event) => {
     event.stopPropagation();
     setTypesOpen(!typesOpen());
   });
-  listen(showAll, "click", () => { checked = new Set(ALL_TYPES); changeTypes(); });
-  listen(hideAll, "click", () => { checked = new Set(); changeTypes(); });
+  listen(showAll, "click", () => { checked = new Set(ALL_TYPES); pxChecked = new Set(); changeTypes(); });
+  listen(hideAll, "click", () => { checked = new Set(); pxChecked = new Set(); changeTypes(); });
   listen(typePop, "change", (event) => {
     const box = event.target;
     const value = box?.dataset?.type;
-    if (!ALL_TYPES.includes(value)) return;
-    if (box.checked) checked.add(value);
-    else checked.delete(value);
+    const px = LIBRARY_PLEXUS_TYPES.includes(value);
+    if (!px && !ALL_TYPES.includes(value)) return;
+    // Leaving All from the popover keeps the roam-plexus kinds All was showing.
+    if (pxShown() && allTypesOn() && pxChecked.size === 0) pxChecked = new Set(LIBRARY_PLEXUS_TYPES);
+    const set = px ? pxChecked : checked;
+    if (box.checked) set.add(value);
+    else set.delete(value);
     changeTypes();
   });
   listen(panel, "click", (event) => {
@@ -4189,10 +4355,28 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     return parts.length ? parts.join(", ") : `${failed} unreadable`;
   };
 
+  // R9 B2: roam-plexus loading or leaving adds or removes its chips; an open library searches again when what it
+  // shows changed.
+  let pxOff = null;
+  try {
+    pxOff = on.plexus?.onChange?.(() => {
+      if (panelDisposed) return;
+      const before = `${pxKinds().join()}|${checked.size}`;
+      syncPlexus();
+      if (`${pxKinds().join()}|${checked.size}` !== before && api.isOpen() && tab === "search") searchNow();
+    }) || null;
+  } catch { pxOff = null; }
   const api = {
     el: panel,
     // R8 LB-a probe: the library cover queue (read-only).
     libraryCoverStats() { return covers ? covers.stats() : null; },
+    // R9 B2 probe: the roam-plexus adapter and the panel's plexus cover queue (read-only).
+    plexusStats() {
+      if (!on.plexus) return null;
+      let adapter = null;
+      try { adapter = on.plexus.stats?.() || null; } catch { adapter = null; }
+      return { available: pxShown(), kinds: pxKinds(), covers: pxCovers ? pxCovers.stats() : null, adapter };
+    },
     open(which = tab) {
       const wasOpen = api.isOpen();
       if (!wasOpen) { kbOnCells = false; keyGaps.length = 0; }
@@ -4203,11 +4387,18 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       setTab(which);
       if (tab === "search") grid?.relayout();
       if (!wasOpen) on.opened?.(true);
-      if (!wasOpen && covers) { covers.reset(); for (const r of results.querySelectorAll(".pxd-panel__row--cell")) coverWatch(r); rewatchDayCovers(); }
+      if (!wasOpen) syncPlexus();
+      if (!wasOpen && pxShown()) { try { void Promise.resolve(on.plexus.warm?.()).catch(() => {}); } catch { /* adapter */ } }
+      if (!wasOpen && (covers || pxCovers)) {
+        covers?.reset();
+        pxCovers?.reset();
+        for (const r of results.querySelectorAll(".pxd-panel__row--cell")) coverWatch(r);
+        rewatchDayCovers();
+      }
       if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
         const filter = readFilter();
         // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.
-        if (wantsFilterBrowse(filter) || libraryFilterActive(filter) || typeof host?.browse === "function") searchNow();
+        if (wantsFilterBrowse(filter) || libraryFilterActive(filter) || typeof host?.browse === "function" || (checked.size === 0 && pxKinds().length > 0)) searchNow();
       }
       if (!wasOpen) { followBoards(); queueFoot(); }
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
@@ -4365,6 +4556,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
       covers?.stop();
+      pxCovers?.stop();
+      try { on.plexus?.cover?.cancel?.(); } catch { /* adapter */ }
       on.opened?.(false);
       if (held) { try { on.focusBoard?.(); } catch { /* host */ } }
     },
@@ -4456,6 +4649,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       panelDisposed = true;
       if (qlCell) { qlCell = null; try { on.closeQuickLook?.(); } catch { /* host */ } }
       covers?.dispose();
+      pxCovers?.dispose();
+      try { pxOff?.(); } catch { /* adapter */ }
       qlKeys(false);
       stopPickerOutside();
       clearSearchTimers();

@@ -1,6 +1,7 @@
 // MEM-3 memory lane, and the NAV-3 daily-notes spine. No Roam calls.
 // Play is 700ms per month so two years finish under 20s.
 import { pageTitleToDate } from "./resurface.js";
+import { assertionsOf } from "./attr-model.js";
 
 export const LANE_STEP_MS = 700;
 const WEEK = 7 * 86400000;
@@ -222,12 +223,50 @@ function blobsOf(item) {
   return blobs;
 }
 
+function dateOfValue(text) {
+  const value = cleanAttr(text);
+  const daily = pageTitleToDate(value);
+  if (daily != null) return daily;
+  return isoDate(value);
+}
+
+// Date:: and Due:: through the attribute model: the card's own string (a bare Due:: card with child values) first, then
+// its children (inline tails and values under a bare Name::).
+function modelDate(item) {
+  const kids = item?.content || item?.children || [];
+  const lists = [];
+  if (typeof item?.string === "string" && item.string.indexOf("::") !== -1) lists.push([{ uid: item.uid ?? null, string: item.string, children: kids }]);
+  if (kids.length) lists.push(kids);
+  for (const list of lists) {
+    for (const a of assertionsOf(list, { depth: 1 })) {
+      const name = a.name.toLowerCase();
+      if (name !== "date" && name !== "due") continue;
+      for (const v of a.values) {
+        const t = dateOfValue(v.kind === "page" ? v.key : v.raw);
+        if (t != null) return t;
+      }
+    }
+  }
+  return null;
+}
+
+// F1: Date:: / Due:: through the attribute model (child values included), as a UTC day for calendarLayout and
+// timelineAxis. null when the card has none.
+export function attrDateUtc(item) {
+  const t = modelDate(item);
+  if (t == null) return null;
+  const d = new Date(t);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
 function attributeDate(item) {
   if (!item) return null;
   if (Number.isFinite(item.date)) return item.date;
   if (Number.isFinite(item.attributeDate)) return item.attributeDate;
   const titled = pageTitleToDate(item.title);
   if (titled != null) return titled;
+  const modeled = modelDate(item);
+  if (modeled != null) return modeled;
   for (const blob of blobsOf(item)) {
     const attr = /(?:^|\n)\s*(?:Date|Due)::\s*([^\n]+)/i.exec(blob);
     if (!attr) continue;

@@ -20,6 +20,9 @@ function setup(children, plexus = { v: 2 }, { pages = [], enhanced = true } = {}
   let pulls = 0;
   const real = host.pullTree.bind(host);
   host.pullTree = (...args) => { pulls += 1; return real(...args); };
+  // R9: entity reads go through host.attrKids, which reads through attrKidsMany; count those too.
+  const realMany = host.attrKidsMany.bind(host);
+  host.attrKidsMany = (...args) => { pulls += 1; return realMany(...args); };
   const session = acquireSession("BRD", { host, linkDelay: 0 });
   fake.clearLog();
   return { fake, host, session, pulls: () => pulls };
@@ -122,6 +125,19 @@ test("PXD-7 cardPropChips: a card's own text and a ref card's block text count, 
   assert.deepEqual(session.cardPropChips("o"), [{ name: "Status", text: "open" }, { name: "Author", text: "Ada" }]);
   assert.deepEqual(session.cardPropChips("s"), [{ name: "Status", text: "Done" }]);
   assert.deepEqual(session.cardPropChips("r"), [{ name: "Status", text: "Shipped" }, { name: "Author", text: "Lin" }]);
+});
+
+test("R9 cardPropChips: values under a bare Name:: and under roam/meta count; relationship attributes do not", async () => {
+  const { fake, session } = setup([
+    card("v", "Task V", 20, 40, [
+      { uid: "v1", string: "Owner::", children: [{ uid: "v1a", string: "[[Jane]]" }] },
+      { uid: "v2", string: "Lead:: [[Sam]]", children: [{ uid: "v2a", string: "Role:: Chair" }] },
+      { uid: "v3", string: "roam/meta::", children: [{ uid: "v3a", string: "Stage:: Draft" }] },
+    ]),
+  ]);
+  await session.setBoardChips(["Owner", "Role", "Stage"]);
+  await fake.flush();
+  assert.deepEqual(session.cardPropChips("v"), [{ name: "Owner", text: "Jane" }, { name: "Stage", text: "Draft" }]);
 });
 
 test("PXD-7 no picks: no host reads at all", async () => {

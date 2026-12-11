@@ -7,6 +7,7 @@ import { pictureOf, pictureResolver } from "../model/board-pictures.js";
 import { isEncryptedUploadUrl } from "../model/library.js";
 import { quickLookTitle, startPage } from "../model/card-face.js";
 import { isDiagramString } from "../model/query-fold.js";
+import { isDrawingString } from "../model/drawing-card.js";
 import { parseBoardTitle, UNTITLED_BOARD } from "../model/schema.js";
 import {
   KEY_ZOOM_STEP,
@@ -130,6 +131,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     // R8 Q1-c: Roam's renderString throws on a diagram macro ("Failed to render"); a board shows its name.
     if (isDiagramString(string)) {
       n.textContent = parseBoardTitle(string) || UNTITLED_BOARD;
+      return n;
+    }
+    // R9 F2: a drawing macro would start Roam's and roam-plexus's renderers inside the preview; it shows its name.
+    if (isDrawingString(string)) {
+      n.textContent = string.trim().replace(/^\{\{(\[\[)?excalidraw(\]\])?\}\}/, "").trim() || "Drawing";
       return n;
     }
     try {
@@ -836,7 +842,49 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     return true;
   };
 
-  const fill = (body, item, pic, headEls) => {
+  // R9 B3: a roam-plexus drawing or shape from the library shows a picture from on.libraryPicture. Never fillRoam:
+  // renderString on a drawing macro would start Roam's and roam-plexus's own renderers inside the preview.
+  // R9 F2: a drawing (a library result, a drawing card, or a block whose text is a drawing) or a library shape card
+  // shows its picture; none of them is ever handed to renderString or renderBlock.
+  const libPictureOf = (item) => {
+    if (item.libPicture) return item.libPicture;
+    const uid = item.target?.uid;
+    if (typeof uid !== "string" || !uid) return null;
+    if (item.kind === "drawing-ref") return { kind: "drawing", uid };
+    if (item.kind !== "block") return null;
+    if (item.shapeRef) return { kind: "shape", uid };
+    let s = "";
+    try { s = host?.blockString?.(uid); } catch { s = ""; }
+    return isDrawingString(s) ? { kind: "drawing", uid } : null;
+  };
+  const fillLibPicture = (body, item, lib) => {
+    const mine = node;
+    node.classList.add("pxd-quicklook--libpic");
+    const wait = el("div", "pxd-ql__placeholder", body, "Loading preview");
+    const paint = (src) => {
+      if (!node || node !== mine || current !== item) return;
+      wait.remove();
+      if (typeof src === "string" && src) {
+        const img = el("img", "pxd-ql__libpic", body);
+        img.alt = item.title || "";
+        img.draggable = false;
+        img.style.display = "block";
+        img.style.maxWidth = "100%";
+        img.style.maxHeight = "70vh";
+        img.style.margin = "0 auto";
+        img.style.objectFit = "contain";
+        img.src = src;
+        return;
+      }
+      el("div", "pxd-ql__summary", body, item.title || "");
+      el("div", "pxd-ql__placeholder", body, "No preview");
+    };
+    let got = null;
+    try { got = on.libraryPicture ? on.libraryPicture(lib) : null; } catch { got = null; }
+    Promise.resolve(got).then(paint, () => paint(null));
+  };
+  const fill = (body, item, pic, headEls, lib) => {
+    if (lib) { fillLibPicture(body, item, lib); return; }
     if (pic && fillImage(body, item, pic, headEls)) return;
     if (item.kind === "pdf" && fillPdf(body, item, () => { if (node && current === item) fillRoam(body, item); })) return;
     fillRoam(body, item);
@@ -895,7 +943,8 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
     const head = el("div", "pxd-ql__head", node);
-    const pic = pictureOf(item, pictureResolver(host));
+    const lib = libPictureOf(item);
+    const pic = lib ? null : pictureOf(item, pictureResolver(host));
     let shown = "";
     try { shown = !pic && item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
     const titleEl = el("div", "pxd-ql__title", head, pic ? pic.name : item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));
@@ -905,7 +954,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     try { refs = on.getRefCount?.(item); } catch { refs = null; }
     const refsEl = typeof refs === "number" && refs > 0 ? el("span", "pxd-ql__refs", head, String(refs)) : null;
     const body = el("div", "pxd-ql__body", node);
-    fill(body, item, pic, { head, titleEl, dimsEl, refsEl });
+    fill(body, item, pic, { head, titleEl, dimsEl, refsEl }, lib);
     listen(doc, "pointerdown", (event) => {
       if (node && !node.contains(event.target)) close();
     }, true);

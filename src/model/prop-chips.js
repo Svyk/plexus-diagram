@@ -1,8 +1,9 @@
 // PXD-7 property chips. A board picks Name:: attributes to show as read-only chips on its cards. The only stored
 // state is the board block's own plexus `chips` list. Pure helpers, no Roam calls.
 
-import { laneAttrOk, valueKey, valueTokens } from "./attr-lanes.js";
+import { laneAttrOk } from "./attr-lanes.js";
 import { plainText } from "./schema.js";
+import { rowAssertions } from "./table.js";
 
 export const PROP_CHIPS_KEY = "chips";
 export const PROP_CHIPS_CAP = 6;
@@ -30,14 +31,16 @@ export function togglePropChip(list, name) {
   return [...cur, name];
 }
 
-// [{ name, text }] in `names` order, for the names the row has (first Name:: attribute of each). Empty values skip.
+// [{ name, text }] in `names` order, for the names the row has (first Name:: assertion of each: its inline tail, its
+// refs, or the children of a bare Name::). Relationship attributes are not chips. Empty values skip.
 export function propChipsOf(row, names) {
   const out = [];
   if (!row || !Array.isArray(names)) return out;
+  const assertions = rowAssertions(row);
   for (const name of names) {
-    const attr = (row.attrs || []).find((a) => a?.name === name);
-    if (!attr) continue;
-    const joined = valueTokens(attr.value).map((t) => valueKey(t.raw)).join(", ");
+    const a = assertions.find((x) => x?.name === name);
+    if (!a) continue;
+    const joined = a.values.map((v) => (v.kind === "page" ? v.key : v.raw)).join(", ");
     const text = plainText(joined, PROP_VALUE_MAX);
     if (text) out.push({ name, text });
   }

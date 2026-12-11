@@ -519,6 +519,24 @@ test("badges: an image card with two regions shows the count, and badges off hid
   }
 });
 
+test("R9 badges: a bare Name:: shows its child value; a relationship attribute is not a chip", () => {
+  const children = [
+    blk("cardRRRR1", "Card", CARD, 0, [
+      blk("kidOWN001", "Owner::", null, 0, [blk("kidOWNv01", "[[Jane]]", null, 0)]),
+      blk("kidLEAD01", "Lead:: [[Sam]]", null, 1, [blk("kidROLE01", "Role:: Chair", null, 0)]),
+    ]),
+  ];
+  const h = harness({ children });
+  try {
+    h.show("detail");
+    h.r.setShowBadges(true);
+    const attrs = h.shell("cardRRRR1").querySelectorAll(".pxd-badge-chip--attr").map((n) => n.textContent);
+    assert.deepEqual(attrs, ["Owner: Jane", "Lead: Sam"]);
+  } finally {
+    h.done();
+  }
+});
+
 test("badges: a block-ref card takes attribute chips from the referenced string; board cards take none", () => {
   const h = harness({
     children: [

@@ -130,7 +130,7 @@ export function decodeTree(model) {
 // a source string is not stored. Over DERIVED_MAX the source lists go, then links from the end; still over means
 // no derived field (the open falls back to prime and refreshLinks).
 export const DERIVED_MAX = 180_000;
-const DERIVED_V = 1;
+const DERIVED_V = 2;
 const DERIVED_UID = 64;
 const DERIVED_TITLE = 120;
 const DERIVED_SOURCES = 8;

@@ -49,34 +49,51 @@ extendSession((session, api) => {
       return { uid: item.uid, string: String(node[STR] ?? node.string ?? ""), kids, self: true };
     }
     if (target?.kind === "block" && target.uid && !target.page) {
+      // F1: a roam-plexus drawing or library shape block is never written.
+      if (api.targetReadOnly?.(item) === true) return null;
       let string = null;
       try { string = host.blockString?.(target.uid); } catch { string = null; }
       if (typeof string !== "string") return null;
-      let kids = [];
-      try {
-        const node = host.pullTree?.(target.uid, 1, 500);
-        kids = Array.isArray(node) ? node : Array.isArray(node?.[KIDS]) ? node[KIDS] : [];
-      } catch { kids = []; }
+      // R9: the referenced block's attributes with the values under a bare Name:: (host.attrKids, or pullTree). A
+      // failed read is unknown: no target, so nothing is written.
+      let kids = null;
+      try { kids = api.laneKids(target.uid); } catch { kids = null; }
+      if (kids === undefined) kids = [];
+      if (!Array.isArray(kids)) return null;
       return { uid: target.uid, string, kids };
     }
     return null;
   };
 
-  const rowOf = (target) => ({ uid: target.uid, string: target.string, attrs: attrsOfKids(target.kids) });
+  const rowOf = (target) => ({ uid: target.uid, string: target.string, attrs: attrsOfKids(target.kids, { passThrough: api.passNames?.(), parent: target.uid }) });
+
+  const kidsIn = (node) => {
+    const list = Array.isArray(node?.[KIDS]) ? node[KIDS] : Array.isArray(node?.children) ? node.children : [];
+    return [...list].sort((a, b) => (a?.[ORDER] ?? a?.order ?? 0) - (b?.[ORDER] ?? b?.order ?? 0));
+  };
+  // A child of the target or of one of its children (a value under a bare Name::): { node, index } in sibling order.
+  const findKid = (target, uid) => {
+    const same = (k) => (k[UID] ?? k.uid) === uid;
+    const top = kidsIn({ children: target.kids });
+    const at = top.findIndex(same);
+    if (at >= 0) return { node: top[at], index: at };
+    for (const k of top) {
+      const list = kidsIn(k);
+      const i = list.findIndex(same);
+      if (i >= 0) return { node: list[i], index: i };
+    }
+    return null;
+  };
 
   const kidString = (target, uid) => {
-    const kid = target.kids.find((k) => (k[UID] ?? k.uid) === uid);
+    const kid = findKid(target, uid)?.node;
     return String(kid?.[STR] ?? kid?.string ?? "");
   };
 
   // Create ops for a block and everything under it, parent first, each with its own uid, string, order, fold,
   // heading, alignment and props. Read from Roam in one recursive pull; the board's copy or pullTree when that misses.
-  const subtreeCreates = (target, attrUid, order) => {
+  const subtreeCreates = (target, attrUid, order, parent = target.uid) => {
     const out = [];
-    const kidsIn = (node) => {
-      const list = Array.isArray(node?.[KIDS]) ? node[KIDS] : Array.isArray(node?.children) ? node.children : [];
-      return [...list].sort((a, b) => (a?.[ORDER] ?? 0) - (b?.[ORDER] ?? 0));
-    };
     const walk = (node, parent, ord) => {
       const op = { op: "create", uid: node[UID] ?? node.uid, parent, order: ord, string: String(node[STR] ?? node.string ?? "") };
       const open = node[OPEN] ?? node.open;
@@ -90,7 +107,7 @@ extendSession((session, api) => {
       out.push(op);
       kidsIn(node).forEach((k, i) => walk(k, op.uid, i));
     };
-    const attr = target.kids.find((k) => (k[UID] ?? k.uid) === attrUid) ?? { [UID]: attrUid };
+    const attr = findKid(target, attrUid)?.node ?? { [UID]: attrUid };
     let full = null;
     try { full = host.pullEntity?.(SUBTREE, attrUid) ?? null; } catch { full = null; }
     if (!full && target.self) full = api.rawNode(attrUid);
@@ -102,12 +119,15 @@ extendSession((session, api) => {
       } catch { kids = []; }
       full = { ...attr, [KIDS]: kids };
     }
-    walk(full, target.uid, order);
+    walk(full, parent, order);
     return out;
   };
 
   // Emits one plan through the txn and pushes its inverse.
   const emitPlan = (t, plan, target, undo) => {
+    if (!target.self) {
+      try { host.forgetAttrKids?.({ uid: target.uid }); } catch { /* memo only */ }
+    }
     if (plan.op === "string") {
       const prev = plan.uid === target.uid ? target.string : kidString(target, plan.uid);
       t.string(plan.uid, plan.string);
@@ -116,8 +136,8 @@ extendSession((session, api) => {
       const id = t.create({ parent: plan.parent, string: plan.string, order: "last" });
       undo.push({ op: "delete", uid: id });
     } else if (plan.op === "delete") {
-      const at = target.kids.findIndex((k) => (k[UID] ?? k.uid) === plan.uid);
-      const creates = subtreeCreates(target, plan.uid, at >= 0 ? at : "last");
+      const at = findKid(target, plan.uid)?.index ?? -1;
+      const creates = subtreeCreates(target, plan.uid, at >= 0 ? at : "last", plan.parent ?? target.uid);
       t.del(plan.uid);
       // Undo runs reversed: the parent goes last in the list so it is created first.
       for (const op of creates.reverse()) undo.push(op);

@@ -161,7 +161,8 @@ test("L1-b: the chips fold to icons when the panel is narrow", (t) => {
   const panel = q(f.root, ".pxd-panel");
   assert.equal(panel.classList.contains("pxd-panel--narrow"), true);
   assert.ok(chip(f, "pages").querySelector(".bp3-icon-document"));
-  assert.equal(chip(f, "pages").getAttribute("title"), "Pages");
+  assert.equal(chip(f, "pages").getAttribute("title"), null);
+  assert.equal(chip(f, "pages").getAttribute("data-tip"), "library.chip.pages");
   f.panel.setWidth(440);
   assert.equal(panel.classList.contains("pxd-panel--narrow"), false);
 });

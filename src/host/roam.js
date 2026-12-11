@@ -1,7 +1,7 @@
 import { isDiagramString } from "../discovery.js";
 import { deskEntryKey, deskEntryString, sameDeskEntry } from "../model/desk.js";
 import { isShowableCard, showPlacements } from "../model/deeplink.js";
-import { attributeRows, boardsFromRows, tagNames } from "../model/info.js";
+import { boardsFromRows, tagNames } from "../model/info.js";
 import {
   IMAGE_LIST_PATTERN,
   collectImageBlocks,
@@ -36,6 +36,7 @@ import { SPLIT_WATCH_MIN, containerKind, createSplitWatch, treeSize } from "./sp
 import { notedSpeedFlags } from "../settings.js";
 import { buildBoard } from "../model/board.js";
 import { linksQuery, reduceLinks } from "../model/links.js";
+import { assertedRef, assertionsOf, displayValue, entityKey, parseAttr, PASS_THROUGH_FIXED, refTokens, singleRefOf } from "../model/attr-model.js";
 import { createSlicedRead, SLICED_SLICE_MS } from "./sliced-read.js";
 import { createTreeDecoder, createTreeEncoder, packDerived, unpackDerived } from "./model-store.js";
 import { createPartSizer } from "../part-sizer.js";
@@ -513,7 +514,49 @@ function linkPairsByPull(pullMany, targets) {
   });
   return pairs;
 }
-const LINK_SRC_PATTERN = "[:db/id :block/uid :block/string {:block/page [:db/id]} {:block/parents [:db/id]} {:block/_children [:block/string]}]";
+const LINK_SRC_PATTERN = "[:db/id :block/uid :block/string {:block/page [:db/id]} {:block/parents [:db/id]} {:block/_children [:db/id :block/uid :block/string :node/title]}]";
+// R9: the grandparent and the level above it, only for link sources whose attribute entity sits above their parent.
+const LINK_UP_PATTERN = "[:db/id {:block/_children [:db/id :block/uid :block/string :node/title {:block/_children [:db/id :block/uid :block/string :node/title]}]}]";
+// R9 host.attrKids: an entity's children with a child count, then three levels under bare and pass-through ones.
+const ATTR_KIDS_L1 = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid]}]}]";
+const ATTR_KIDS_DEEP = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid]}]}]}]}]";
+const ATTR_KIDS_MS = 1500;
+const PASS_THROUGH_MS = 60000;
+const PASS_THROUGH_QUERY = "[:find ?t :where [?p :attr/proxy true] [?p :node/title ?t]]";
+// R9: a :block/_children entry as an attribute-chain node: a page is { title }, a block { uid, string }.
+const chainNode = (n) => {
+  if (!n || typeof n !== "object") return null;
+  if (typeof n[":node/title"] === "string") return { title: n[":node/title"], eid: n[":db/id"] ?? null };
+  if (typeof n[":block/string"] !== "string") return null;
+  return { uid: n[":block/uid"] ?? null, string: n[":block/string"], eid: n[":db/id"] ?? null };
+};
+const firstOf = (x) => (Array.isArray(x) ? x[0] : x);
+const PROXY_INFO_CAP = 20;
+// R9 Info tab rows: { name, value } per assertion, then its relationship attributes as `Owner › Role`.
+const infoRows = (assertions) => {
+  const out = [];
+  for (const a of assertions || []) {
+    out.push({ name: a.name, value: displayValue(a) });
+    for (const r of a.rel || []) out.push({ name: `${a.name} › ${r.name}`, value: displayValue(r) });
+  }
+  return out;
+};
+const sortByOrder = (list) => {
+  const arr = Array.isArray(list) ? list.slice() : [];
+  return arr.every((k) => typeof k?.[":block/order"] === "number") ? arr.sort((a, b) => a[":block/order"] - b[":block/order"]) : arr;
+};
+// Pulled children as plain attribute-model nodes, `depth` levels deep.
+const plainKids = (list, depth) => sortByOrder(list).map((k) => {
+  const ch = k?.[":block/children"];
+  const n = {
+    uid: k?.[":block/uid"] ?? null,
+    string: typeof k?.[":block/string"] === "string" ? k[":block/string"] : "",
+    order: k?.[":block/order"],
+    kids: Array.isArray(ch) ? ch.length : 0,
+  };
+  if (depth > 1 && Array.isArray(ch)) n.children = plainKids(ch, depth - 1);
+  return n;
+});
 const OUTLINE_KIDS_PATTERN = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/open :block/order]}]";
 const PDF_PAGE_PATTERN = "[:block/uid :node/title {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
 const PDF_HASH_PAGE_QUERY = `[:find ?u ?t :in $ ?h :where [?p :pdf/content-hash ?h] [?p :block/uid ?u] [?p :node/title ?t]]`;
@@ -2336,6 +2379,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const watchedKids = new Map();
   const eidByUid = new Map();
   const eidByTitle = new Map();
+  const attrKidsMemo = new Map();
+  let passMemo = null;
   const statsCache = new Map();
   const PRIME_CHUNK = 40;
   // Card-stat targets per idle slice (~1.3 ms each on a 28k-block board).
@@ -3963,6 +4008,101 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return value;
     },
 
+    // R9: an entity's child blocks for the attribute model ({ title } page or { uid } block): plain nodes
+    // { uid, string, order, kids, children? }, children only under bare and pass-through attribute blocks.
+    // null when the entity does not exist. A watched board's cache answers a block it covers; otherwise a
+    // per-entity memo of ATTR_KIDS_MS, dropped by forgetAttrKids.
+    attrKids(ref) {
+      const key = entityKey(ref);
+      if (!key) return null;
+      return host.attrKidsMany([ref]).get(key) ?? null;
+    },
+
+    // R9: attrKids for many entities in at most two pull_many calls. Map(entityKey -> nodes | null).
+    attrKidsMany(refs) {
+      const out = new Map();
+      const now = Date.now();
+      const miss = [];
+      for (const ref of refs || []) {
+        const key = entityKey(ref);
+        if (!key || out.has(key)) continue;
+        if (ref.uid && !ref.title) {
+          const live = liveCached(ref.uid);
+          if (live && Array.isArray(live[":block/children"])) {
+            out.set(key, plainKids(live[":block/children"], 4));
+            continue;
+          }
+        }
+        const memo = attrKidsMemo.get(key);
+        if (memo && now - memo.at < ATTR_KIDS_MS) {
+          out.set(key, memo.kids);
+          continue;
+        }
+        out.set(key, null);
+        miss.push([key, ref]);
+      }
+      if (!miss.length) return out;
+      const entity = (ref) => (ref.title ? [":node/title", ref.title] : eidKey(ref.uid));
+      let level1 = null;
+      try {
+        level1 = typeof data.pull_many === "function"
+          ? data.pull_many(ATTR_KIDS_L1, miss.map(([, ref]) => entity(ref)))
+          : miss.map(([, ref]) => rawPull(ATTR_KIDS_L1, entity(ref)));
+      } catch { level1 = null; }
+      if (!Array.isArray(level1)) return out;
+      let pass = null;
+      const deep = [];
+      const lists = miss.map(([key], i) => {
+        const node = level1[i];
+        if (!node || typeof node !== "object" || !node[":block/uid"]) return [key, null];
+        const kids = sortByOrder(node[":block/children"]).map((k) => {
+          const string = typeof k?.[":block/string"] === "string" ? k[":block/string"] : "";
+          const ch = k?.[":block/children"];
+          const n = { uid: k?.[":block/uid"] ?? null, string, order: k?.[":block/order"], kids: Array.isArray(ch) ? ch.length : 0 };
+          if (n.kids > 0 && string.indexOf("::") !== -1) {
+            const p = parseAttr(string);
+            if (p && (p.kind === "blank" || (pass || (pass = host.passThroughNames())).has(p.name))) deep.push(n);
+          }
+          return n;
+        });
+        return [key, kids];
+      });
+      if (deep.length) {
+        let got = null;
+        try {
+          got = typeof data.pull_many === "function"
+            ? data.pull_many(ATTR_KIDS_DEEP, deep.map((n) => eidKey(n.uid)))
+            : deep.map((n) => rawPull(ATTR_KIDS_DEEP, eidKey(n.uid)));
+        } catch { got = null; }
+        deep.forEach((n, i) => {
+          const res = Array.isArray(got) ? got[i] : null;
+          if (res && Array.isArray(res[":block/children"])) n.children = plainKids(res[":block/children"], 3);
+        });
+      }
+      for (const [key, kids] of lists) {
+        attrKidsMemo.set(key, { at: now, kids });
+        out.set(key, kids);
+      }
+      return out;
+    },
+
+    forgetAttrKids(ref) {
+      const key = entityKey(ref);
+      if (key) attrKidsMemo.delete(key);
+    },
+
+    // R9: pass-through attribute names: roam/meta and pages marked :attr/proxy. Memoized; never throws.
+    passThroughNames() {
+      const now = Date.now();
+      if (passMemo && now - passMemo.at < PASS_THROUGH_MS) return passMemo.names;
+      const names = new Set([PASS_THROUGH_FIXED]);
+      try {
+        for (const row of host.q(PASS_THROUGH_QUERY) || []) if (typeof row?.[0] === "string" && row[0]) names.add(row[0]);
+      } catch { return names; }
+      passMemo = { at: now, names };
+      return names;
+    },
+
     pullPage(title) {
       const res = pull(BOARD_PATTERN, [":node/title", title]);
       return res && res[":block/uid"] ? res : null;
@@ -4707,6 +4847,9 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     // the refs index, then one pull_many of their page and parents, filtered here. Same rows as the datalog (live MAIN:
     // 34-61 ms per 120 targets instead of 762-1,294 ms). `eids` is a Set of the board's card eids. Each row carries the
     // source's parent string fifth (null at the top of a page), so the caller needs no parentString read.
+    // R9: and a sixth element, the attribute name when the row's card is the assertion's entity or the attribute block
+    // itself (else null), by the attribute model's arrow rule. A proxy entity that is a card gets a row of its own.
+    // Sources whose entity sits above their parent cost one more pull_many per call; string parsing is per source.
     linkRows(boardEid, eids, targets) {
       if (typeof data.pull_many !== "function") return host.q(linksQuery(), boardEid, [...eids], targets) || [];
       // WS9: the reverse-ref pull once this host's pull is known to answer :block/_refs (one small pull decides it).
@@ -4721,6 +4864,86 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const srcs = [...new Set(pairs.map((p) => p[1]))];
       const info = new Map();
       for (const n of data.pull_many(LINK_SRC_PATTERN, srcs) || []) if (n?.[":db/id"] != null) info.set(n[":db/id"], n);
+      const tokenEid = (t) => (t.type === "block" ? eidByUid.get(t.key) : eidByTitle.get(t.key)) ?? null;
+      let pass = null;
+      const passNames = () => pass || (pass = host.passThroughNames());
+      // Per source: the tokens that can be attribute values, their eids, and the chain so far.
+      const attrSrc = new Map();
+      const needUp = new Map();
+      for (const [, src] of pairs) {
+        if (attrSrc.has(src)) continue;
+        const n = info.get(src);
+        const ss = n?.[":block/string"];
+        attrSrc.set(src, null);
+        if (typeof ss !== "string") continue;
+        const parent = chainNode(firstOf(n[":block/_children"]));
+        const ps = parent?.string;
+        if (ss.indexOf("::") === -1 && (typeof ps !== "string" || ps.indexOf("::") === -1)) continue;
+        let tokens = null;
+        let at = 0;
+        const p = ss.indexOf("::") !== -1 ? parseAttr(ss) : null;
+        if (p) {
+          if (p.kind === "refs" && !passNames().has(p.name)) tokens = p.tokens;
+        } else if (typeof ps === "string" && ps.indexOf("::") !== -1) {
+          const pp = parseAttr(ps);
+          if (pp && pp.kind === "blank" && !passNames().has(pp.name)) {
+            tokens = refTokens(ss);
+            at = 1;
+          }
+        }
+        if (!tokens) continue;
+        const hit = new Set();
+        for (const t of tokens) {
+          const id = tokenEid(t);
+          if (id != null) hit.add(id);
+        }
+        if (!hit.size) continue;
+        const chain = [{ uid: n[":block/uid"], string: ss, eid: src }];
+        if (parent) chain.push(parent);
+        const rec = { tokens, hit, chain, result: undefined };
+        attrSrc.set(src, rec);
+        // The walk starts above the attribute block: a value child needs its grandparent, and so does an attribute
+        // block whose parent is pass-through.
+        const walk = chain[at + 1];
+        const pt = walk?.string;
+        const passParent = typeof pt === "string" && pt.indexOf("::") !== -1 && passNames().has(parseAttr(pt)?.name);
+        if (parent?.eid != null && parent.string != null && (at === 1 || passParent)) needUp.set(src, parent.eid);
+      }
+      if (needUp.size) {
+        const ups = [...new Set(needUp.values())];
+        let got = null;
+        try { got = data.pull_many(LINK_UP_PATTERN, ups); } catch { got = null; }
+        const byEid = new Map();
+        for (const n of got || []) if (n?.[":db/id"] != null) byEid.set(n[":db/id"], n);
+        for (const [src, pe] of needUp) {
+          const rec = attrSrc.get(src);
+          let up = firstOf(byEid.get(pe)?.[":block/_children"]);
+          for (let k = 0; k < 2 && up; k += 1) {
+            const node = chainNode(up);
+            if (!node) break;
+            rec.chain.push(node);
+            up = firstOf(up[":block/_children"]);
+          }
+        }
+      }
+      const resultOf = (rec) => {
+        if (rec.result !== undefined) return rec.result;
+        const t = rec.tokens[0];
+        const target = t.type === "block" ? { uid: t.key } : { title: t.key };
+        let r = null;
+        try { r = assertedRef(rec.chain, target, { passThrough: passNames() }); } catch { r = null; }
+        let entityEid = null;
+        let attrEid = null;
+        if (r) {
+          for (const c of rec.chain) {
+            if (r.attr != null && c.uid === r.attr) attrEid = c.eid;
+            if (!r.proxy && ((r.entity.uid != null && c.uid === r.entity.uid) || (r.entity.title != null && c.title === r.entity.title))) entityEid = c.eid;
+          }
+          if (r.proxy) entityEid = (r.entity.uid != null ? eidByUid.get(r.entity.uid) : eidByTitle.get(r.entity.title)) ?? null;
+        }
+        rec.result = r ? { name: r.name, entityEid, attrEid } : null;
+        return rec.result;
+      };
       const seen = new Set();
       const rows = [];
       for (const [b, src] of pairs) {
@@ -4731,15 +4954,19 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         if (typeof su !== "string" || typeof ss !== "string") continue;
         const parents = Array.isArray(n[":block/parents"]) ? n[":block/parents"].map((p) => p?.[":db/id"]) : [];
         if (parents.includes(boardEid)) continue;
-        const up = n[":block/_children"];
-        const first = Array.isArray(up) ? up[0] : up;
+        const first = firstOf(n[":block/_children"]);
         const ps = typeof first?.[":block/string"] === "string" ? first[":block/string"] : null;
-        for (const a of [n[":block/page"]?.[":db/id"], ...parents, src]) {
+        const rec = attrSrc.get(src);
+        const r = rec && rec.hit.has(b) ? resultOf(rec) : null;
+        const labelFor = (a) => (r && (a === r.entityEid || a === r.attrEid) ? r.name : null);
+        const cands = [n[":block/page"]?.[":db/id"], ...parents, src];
+        if (r?.entityEid != null && !cands.includes(r.entityEid)) cands.push(r.entityEid);
+        for (const a of cands) {
           if (a == null || a === b || !eids.has(a)) continue;
           const key = `${a}|${b}|${su}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          rows.push([a, b, su, ss, ps]);
+          rows.push([a, b, su, ss, ps, labelFor(a)]);
         }
       }
       return rows;
@@ -6523,16 +6750,33 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         seen.add(key);
         list.push({ relation, target, text });
       };
+      // R9: outgoing attribute relations are the entity's own assertions; incoming ones are attribute blocks whose
+      // refs-only tail holds the target.
+      const pass = host.passThroughNames();
+      const kids = host.attrKids(byPage ? { title: ref.title } : { uid: ref.uid });
+      const valued = new Set();
+      for (const a of kids ? assertionsOf(kids, { passThrough: pass }) : []) {
+        for (const v of a.values) {
+          if (v.kind !== "page" || v.key === a.name || (byPage && v.key === ref.title)) continue;
+          valued.add(v.key);
+          add(attrs, `${a.name} →`, { kind: "page", title: v.key }, v.key);
+        }
+      }
+      const tailName = (ss) => {
+        if (typeof ss !== "string" || ss.indexOf("::") === -1) return null;
+        const p = parseAttr(ss);
+        if (!p || p.kind !== "refs" || pass.has(p.name)) return null;
+        return p.tokens.some((t) => (byPage ? t.type !== "block" && t.key === ref.title : t.type === "block" && t.key === ref.uid)) ? p.name : null;
+      };
       for (const [rt, ss] of outgoing) {
-        const attr = attrNameOf(ss);
-        if (attr && rt === attr) continue; // the attribute's own name page
+        if (attrNameOf(ss) === rt) continue; // the attribute's own name page
         if (byPage && rt === ref.title) continue;
-        if (attr) add(attrs, `${attr} →`, { kind: "page", title: rt }, rt);
-        else add(links, "links to", { kind: "page", title: rt }, rt);
+        if (valued.has(rt)) continue;
+        add(links, "links to", { kind: "page", title: rt }, rt);
       }
       for (const [u, ss, pt] of incoming) {
         if (u === ref.uid || (byPage && pt === ref.title)) continue;
-        const attr = attrNameOf(ss);
+        const attr = tailName(ss);
         if (attr) { add(attrs, `← ${attr}`, { kind: "page", title: pt }, pt); continue; }
         const g = pages.get(pt) || { count: 0 };
         g.count += 1;
@@ -6562,13 +6806,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         ? `[:find ?u ?ss ?pt :in $ ?title ?board :where [?p :node/title ?title] [?b :block/refs ?p] (not [?b :block/parents ?board]) [(not= ?b ?board)] [?b :block/uid ?u] [?b :block/string ?ss] [?b :block/page ?pg] [?pg :node/title ?pt]]`
         : `[:find ?u ?ss ?pt :in $ ?uid ?board :where [?s :block/uid ?uid] [?b :block/refs ?s] (not [?b :block/parents ?board]) [(not= ?b ?board)] [?b :block/uid ?u] [?b :block/string ?ss] [?b :block/page ?pg] [?pg :node/title ?pt]]`;
       try {
+        const passThrough = host.passThroughNames();
         if (mode === "in") {
           const boardEid = boardUid ? host.resolveEid({ uid: boardUid }) ?? -1 : -1;
           const incoming = host.q(inQuery, pageTitle || blockUid, boardEid) || [];
-          return splitNeighbors({ incoming, selfTitle: pageTitle, selfUid: blockUid }).in;
+          return splitNeighbors({ incoming, selfTitle: pageTitle, selfUid: blockUid, passThrough }).in;
         }
         const outgoing = host.q(outQuery, pageTitle || blockUid) || [];
-        const split = splitNeighbors({ outgoing, selfTitle: pageTitle, selfUid: blockUid });
+        // R9: the entity's own assertions give the attribute values; an entity that cannot be read falls back to
+        // the string rule over the rows.
+        const kids = host.attrKids(byPage ? { title: pageTitle } : { uid: blockUid });
+        const assertions = kids ? assertionsOf(kids, { passThrough }) : undefined;
+        const split = splitNeighbors({ outgoing, selfTitle: pageTitle, selfUid: blockUid, assertions, passThrough });
         return mode === "attr" ? split.attr : split.out;
       } catch {
         return [];
@@ -6691,11 +6940,14 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       let pageUid = null;
       let body = String(item.string ?? "");
       let attrSource = [];
+      // R9: attributes through the attribute model: the entity's children (values below bare attributes too).
+      let entityKids = [];
       if (pageTitle) {
         const page = host.pullPage(pageTitle);
         pageUid = page?.[":block/uid"] ?? null;
         const kids = Array.isArray(page?.[":block/children"]) ? page[":block/children"] : [];
         attrSource = kids.map((k) => k?.[":block/string"] ?? "");
+        entityKids = kids;
         body = pageTitle;
       } else if (targetUid) {
         let res = null;
@@ -6704,6 +6956,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           body = res[":block/string"] ?? body;
           const kids = Array.isArray(res[":block/children"]) ? res[":block/children"] : [];
           attrSource = kids.map((k) => k?.[":block/string"] ?? "");
+          entityKids = attrSource.some((x) => x.indexOf("::") !== -1) ? host.attrKids({ uid: targetUid }) || [] : [];
         }
       }
       const parentRows = cardUid
@@ -6754,6 +7007,33 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         refs.push({ uid, string: String(string ?? "").slice(0, 160), pageTitle: pt || "" });
         if (refs.length >= refLimit) break;
       }
+      const passThrough = host.passThroughNames();
+      const attributes = infoRows(assertionsOf(entityKids, { passThrough }));
+      // R9: proxy blocks elsewhere (a block that is exactly the target's ref) give the target attributes too, with
+      // `from` their page, the card's own board block included. At most PROXY_INFO_CAP, one pull_many.
+      const proxies = [];
+      const seenProxy = new Set();
+      for (const [uid, string, pt] of refRows) {
+        if (!uid || seenProxy.has(uid)) continue;
+        const single = singleRefOf(string);
+        if (!single || (pageTitle ? single.title !== pageTitle : single.uid !== targetUid)) continue;
+        seenProxy.add(uid);
+        proxies.push([uid, pt || ""]);
+        if (proxies.length >= PROXY_INFO_CAP) break;
+      }
+      if (proxies.length) {
+        let got = null;
+        try {
+          got = typeof data.pull_many === "function"
+            ? data.pull_many(ATTR_KIDS_DEEP, proxies.map(([uid]) => eidKey(uid)))
+            : proxies.map(([uid]) => rawPull(ATTR_KIDS_DEEP, eidKey(uid)));
+        } catch { got = null; }
+        proxies.forEach(([, from], i) => {
+          const res = Array.isArray(got) ? got[i] : null;
+          if (!res || !Array.isArray(res[":block/children"])) return;
+          for (const row of infoRows(assertionsOf(plainKids(res[":block/children"], 3), { passThrough }))) attributes.push({ ...row, from });
+        });
+      }
       return {
         kind,
         uid: pageTitle ? pageUid : targetUid,
@@ -6761,7 +7041,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         pageUid,
         title: item.title || pageTitle || "",
         body,
-        attributes: attributeRows(attrSource),
+        attributes,
         refs,
         boards: boardsFromRows(rawBoards, { limit: boardLimit }),
         tags: tagNames([body, ...attrSource].join("\n")),

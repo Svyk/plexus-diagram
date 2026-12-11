@@ -28,8 +28,9 @@ import {
   topLevelOf,
   worldRects,
 } from "./model/board.js";
-import { isTableRow } from "./model/table.js";
+import { isTableRow, readOnlyTarget } from "./model/table.js";
 import { bandIndexAt, bandRect, laneRow, laneRows, laneValueOf, laneView, planLaneDrop, shownBands, snapIntoBand } from "./model/attr-lanes.js";
+import { assertionsOf, entityKey, entityRefOf, isPassThrough, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
 import { readWhy, whyPlan } from "./model/why.js";
 import { isInlinePdfCard, pageCardString } from "./model/pdf-page.js";
 import { isOldTableCard } from "./model/table-captions.js";
@@ -647,21 +648,114 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   };
 
   // ---- PXD-11 attribute lanes ----
-  // A drop into a ref card's referenced block is shown at once from here (the board watch does not see that block).
-  // Dropped when the host read agrees, or after LANE_WRITE_MS.
-  const laneWrites = new Map(); // block uid -> { uid, string, at }
+  // R9: an entity's own children (a page's top-level blocks, a ref card's referenced block) through host.attrKids, or
+  // a three-level pullTree when the host has none. A write to an entity outside the board is shown at once from
+  // laneWrites (the board watch does not see that block): string, delete and create patches two levels deep, keyed
+  // by entityKey. Each patch drops when the host read agrees, or after LANE_WRITE_MS.
+  const laneWrites = new Map(); // entityKey -> [{ op, uid, string?, parent?, at }]
   const LANE_WRITE_MS = 10000;
-  function laneKids(targetUid) {
-    let kids = [];
-    try { kids = host.pullTree?.(targetUid, 1, 500) || []; } catch { kids = []; }
-    const w = laneWrites.get(targetUid);
-    if (!w) return kids;
-    const hit = kids.find((k) => k.uid === w.uid);
-    if ((hit && hit.string === w.string) || Date.now() - w.at > LANE_WRITE_MS) {
-      laneWrites.delete(targetUid);
-      return kids;
+  const LANE_MEMO_MS = 1500;
+  let laneMemo = new Map();
+  let laneMemoAt = 0;
+  const passNames = () => {
+    try { return host.passThroughNames?.() ?? undefined; } catch { return undefined; }
+  };
+  function readAttrKids(ref) {
+    if (typeof host.attrKids === "function") {
+      try {
+        const kids = host.attrKids(ref);
+        if (Array.isArray(kids)) return kids;
+        // F1: a failed or missing read is unknown, not empty.
+        if (kids === null) return null;
+      } catch { /* the pullTree read below */ }
     }
-    return hit ? kids.map((k) => (k.uid === w.uid ? { ...k, string: w.string } : k)) : [...kids, { uid: w.uid, string: w.string }];
+    let id = ref?.uid ?? null;
+    if (!id && ref?.title) {
+      try { id = host.pageUid?.(ref.title) ?? null; } catch { id = null; }
+    }
+    if (!id) return [];
+    try { return host.pullTree?.(id, 3, 500) || []; } catch { return []; }
+  }
+  const kidUid = (k) => k?.uid ?? k?.[":block/uid"] ?? null;
+  const kidStr = (k) => String(k?.string ?? k?.[":block/string"] ?? "");
+  const kidList = (k) => {
+    const list = k?.children ?? k?.[":block/children"];
+    return Array.isArray(list) ? list : null;
+  };
+  function findKid(kids, id) {
+    for (const k of kids) {
+      if (kidUid(k) === id) return k;
+      for (const c of kidList(k) || []) if (kidUid(c) === id) return c;
+    }
+    return null;
+  }
+  function laneAgrees(kids, w) {
+    const hit = findKid(kids, w.uid);
+    if (w.op === "string") return Boolean(hit) && kidStr(hit) === w.string;
+    if (w.op === "delete") return !hit;
+    return Boolean(hit);
+  }
+  function lanePatch(kids, w) {
+    const ord = (list) => list.reduce((m, c) => Math.max(m, Number(c?.order ?? c?.[":block/order"] ?? -1)), -1) + 1;
+    if (w.op === "create") {
+      const node = { uid: w.uid, string: w.string, children: [] };
+      if (kids.some((k) => kidUid(k) === w.parent)) {
+        return kids.map((k) => {
+          if (kidUid(k) !== w.parent) return k;
+          const list = kidList(k) || [];
+          return { ...k, children: [...list, { ...node, order: ord(list) }] };
+        });
+      }
+      return [...kids, { ...node, order: ord(kids) }];
+    }
+    const next = (k) => (w.op === "string" ? { ...k, string: w.string } : null);
+    return kids.map((k) => {
+      if (kidUid(k) === w.uid) return next(k);
+      const list = kidList(k);
+      if (!list || !list.some((c) => kidUid(c) === w.uid)) return k;
+      return { ...k, children: list.map((c) => (kidUid(c) === w.uid ? next(c) : c)).filter(Boolean) };
+    }).filter(Boolean);
+  }
+  // `ref` is a block uid (ref card) or { title, uid? } / { uid } (page card, entity).
+  function laneKids(ref) {
+    const r = typeof ref === "string" ? { uid: ref } : ref;
+    const key = entityKey(r);
+    if (!key) return [];
+    let kids = Date.now() - laneMemoAt < LANE_MEMO_MS && laneMemo.has(key) ? laneMemo.get(key) : readAttrKids(r);
+    const list = laneWrites.get(key);
+    if (!list || !Array.isArray(kids)) return kids;
+    const now = Date.now();
+    const live = list.filter((w) => now - w.at <= LANE_WRITE_MS && !laneAgrees(kids, w));
+    if (live.length) laneWrites.set(key, live);
+    else laneWrites.delete(key);
+    for (const w of live) kids = lanePatch(kids, w);
+    return kids;
+  }
+  function noteLaneWrite(key, w, ref) {
+    if (!key) return;
+    const list = laneWrites.get(key) || [];
+    list.push({ ...w, at: Date.now() });
+    laneWrites.set(key, list);
+    laneMemo.delete(key);
+    if (ref) laneTouched.set(key, ref);
+  }
+  // Entities a lane write touched; undo and redo forget them all, since their read memos hold the state before.
+  const laneTouched = new Map(); // entityKey -> ref
+  function settleLane(refs) {
+    for (const ref of refs) {
+      const key = entityKey(ref);
+      if (!key) continue;
+      laneWrites.delete(key);
+      laneMemo.delete(key);
+      try { host.forgetAttrKids?.(ref); } catch { /* memo only */ }
+    }
+  }
+  function resetLaneState() {
+    settleLane([...laneTouched.values()]);
+    laneTouched.clear();
+    laneWrites.clear();
+    laneMemo = new Map();
+    laneMemoAt = 0;
   }
   const laneResolve = (id) => {
     try {
@@ -669,13 +763,53 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return typeof text === "string" ? text : null;
     } catch { return null; }
   };
+  // F1: a card whose target is a roam-plexus drawing or library shape block (or the library page) writes nothing
+  // there. Reads the target's string and page title, so it runs only when a write is planned.
+  function targetReadOnly(item) {
+    if (readOnlyTarget(item)) return true;
+    const t = item?.target;
+    if (t?.kind !== "block" || !t.uid || t.page) return false;
+    let string = null;
+    let pageTitle = null;
+    try { string = host.blockString?.(t.uid) ?? null; } catch { string = null; }
+    try { pageTitle = host.pageTitleOf?.(t.uid) ?? null; } catch { pageTitle = null; }
+    return readOnlyTarget(item, { string, pageTitle });
+  }
+  const laneEntity = (item) => {
+    const ref = entityRefOf(item);
+    return ref && item.kind === "block" ? { uid: ref.uid } : ref;
+  };
   // Bound lanes only: the bands with their counts on the lane, the value mark on each member card. No work when no
-  // lane is bound.
+  // lane is bound. The member cards' entities are read in one host.attrKidsMany call per build.
   function annotateLanes(b) {
     if (!b) return;
+    const lanes = [];
     for (const item of b.items.values()) {
-      if (item.type !== "section" || item.look !== "lane" || !item.laneAttr) continue;
-      const rows = laneRows(b, item.uid, laneKids, laneResolve);
+      if (item.type === "section" && item.look === "lane" && item.laneAttr) lanes.push(item);
+    }
+    if (!lanes.length) return;
+    laneMemo = new Map();
+    laneMemoAt = Date.now();
+    if (typeof host.attrKidsMany === "function") {
+      const refs = new Map();
+      for (const lane of lanes) {
+        for (const id of lane.members || []) {
+          const card = b.items.get(id);
+          const ref = isTableRow(card) ? laneEntity(card) : null;
+          const key = entityKey(ref);
+          if (key && !refs.has(key)) refs.set(key, ref);
+        }
+      }
+      if (refs.size) {
+        try {
+          const res = host.attrKidsMany([...refs.values()]);
+          if (res instanceof Map) for (const key of refs.keys()) if (res.has(key)) laneMemo.set(key, res.get(key) ?? null);
+        } catch { /* laneKids reads one at a time */ }
+      }
+    }
+    const passThrough = passNames();
+    for (const item of lanes) {
+      const rows = laneRows(b, item.uid, laneKids, laneResolve, passThrough);
       const view = laneView(shownBands(item.laneBands), rows, item.laneAttr);
       item.laneView = view.bands;
       for (const [id, mark] of view.marks) {
@@ -683,6 +817,18 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (card) card.laneMark = mark;
       }
     }
+  }
+
+  // True when a lane op edits the card's own entity (outside the board tree): a block of a direct assertion, or a new
+  // attribute on a ref card's referenced block.
+  function laneOpDirect(row, op) {
+    for (const a of row.assertions || []) {
+      if (!a.direct) continue;
+      if (op.op === "string" && (a.uid === op.uid || a.values.some((v) => v.uid === op.uid))) return true;
+      if (op.op === "delete" && a.values.some((v) => v.uid === op.uid)) return true;
+      if (op.op === "create" && a.uid === op.parent) return true;
+    }
+    return op.op === "create" && Boolean(row.writeUid) && op.parent === row.writeUid;
   }
 
   // Lane drops for a drag: for each moved card that ends up in a bound lane, the band under its center and the one write
@@ -706,12 +852,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (shift.dx || shift.dy) out.snap.set(id, shift);
       const was = rects.get(id);
       if (item.parentUid === lane.uid && was && bandIndexAt(laneRect, lane.axis, bands.length, center(was)) === at) continue;
-      const row = laneRow(board, item, laneKids, laneResolve);
+      const passThrough = passNames();
+      const row = laneRow(board, item, laneKids, laneResolve, passThrough, targetReadOnly);
       // None clears a value the lane shows; a value with no band (typed in Roam, past the cap) is never cleared by it.
       const key = laneValueOf(row, lane.laneAttr).key;
       if (bands[at].none && key && !bands.some((b) => b.key === key)) continue;
-      const step = planLaneDrop({ name: lane.laneAttr, row, band: bands[at] });
-      if (step) out.writes.push({ ...step, ref: item.kind === "block" ? item.target?.uid ?? null : null });
+      const step = planLaneDrop({ name: lane.laneAttr, row, band: bands[at], passThrough });
+      if (!step) continue;
+      const entity = laneEntity(item);
+      out.writes.push({ ...step, ref: entity && laneOpDirect(row, step) ? entity : null });
     }
     return out;
   }
@@ -3629,7 +3778,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!board || (!dx && !dy)) return Promise.resolve();
       for (const id of uids || []) autoSizePending.delete(id);
       const { remember, track, custom, wrap } = dragUndo();
-      return txn((t) => {
+      const touched = [];
+      const done = txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
         wrap(t);
         const top = topLevelOf(board, uids).filter((id) => !board.items.get(id).pinned);
@@ -3662,22 +3812,33 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         }
         // PXD-11 value writes; their inverses go to track.undo for the custom undo of a big drag.
         for (const w of drops.writes) {
+          const key = w.ref ? entityKey(w.ref) : null;
+          if (w.ref) touched.push(w.ref);
           if (w.op === "string") {
             let prev = rawNode(w.uid)?.[STR];
             if (typeof prev !== "string") prev = laneResolve(w.uid);
             t.string(w.uid, w.string);
             if (typeof prev === "string") track.undo.push({ op: "string", uid: w.uid, string: prev });
-            if (w.ref) laneWrites.set(w.ref, { uid: w.uid, string: w.string, at: Date.now() });
+            noteLaneWrite(key, { op: "string", uid: w.uid, string: w.string }, w.ref);
           } else if (w.op === "create") {
             const made = t.create({ parent: w.parent, string: w.string, order: "last" });
             track.undo.push({ op: "delete", uid: made });
-            if (w.ref) laneWrites.set(w.ref, { uid: made, string: w.string, at: Date.now() });
+            noteLaneWrite(key, { op: "create", uid: made, parent: w.parent, string: w.string }, w.ref);
+          } else if (w.op === "delete") {
+            const r = w.restore || {};
+            t.del(w.uid);
+            track.undo.push({ op: "create", uid: w.uid, parent: r.parent, order: Number.isFinite(r.order) ? r.order : "last", string: String(r.string ?? "") });
+            noteLaneWrite(key, { op: "delete", uid: w.uid }, w.ref);
           }
         }
         runMoveHooks(t, parents, track);
         applyFit(t, top);
         if (flag("space-out", false)) spaceOutAfter(t, top);
       }, custom);
+      if (!touched.length) return done;
+      for (const ref of touched) { try { host.forgetAttrKids?.(ref); } catch { /* memo only */ } }
+      // Settled: the host read now shows the write (or its failure), so the overlay patches go.
+      return done.then((v) => { settleLane(touched); return v; }, (err) => { settleLane(touched); throw err; });
     },
 
     commitRects(list) {
@@ -6020,21 +6181,37 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         return list.length ? stampedRun(list, fn) : queue.run(fn);
       };
       try {
-        if (src.kind === "page") {
-          const page = host.pullPage(src.target.title);
-          if (!page) return { ok: false, reason: "no-page" };
-          const attr = kidsOf(page).find((k) => String(k[STR] ?? "").trim() === `${label}::`);
-          if (attr) {
-            await write(() => host.createBlock({ parentUid: attr[UID], order: "last", string: dstRef }));
-            return { ok: true, reason: "appended" };
+        // R9: the source entity's attributes through the attribute model. A refs-only tail gets the ref appended, a bare
+        // Name:: a child, a text tail a new block; a ref that is already a value writes nothing.
+        const passThrough = passNames();
+        if (isPassThrough(label, passThrough)) return { ok: false, reason: "reserved-label" };
+        let ref;
+        if (targetReadOnly(src)) ref = { uid: src.uid };
+        else if (src.kind === "page") {
+          const title = src.target.title;
+          let home = src.target.uid ?? null;
+          if (!home) {
+            try { home = host.pageUid?.(title) ?? host.pullPage?.(title)?.[UID] ?? null; } catch { home = null; }
           }
-          await write(() => host.createBlock({ parentUid: page[UID], order: "last", string: `${label}:: ${dstRef}` }));
-          return { ok: true, reason: "created" };
+          if (!home) return { ok: false, reason: "no-page" };
+          ref = { title, uid: home };
+        } else {
+          const srcUid = src.kind === "block" ? src.target.uid : src.uid;
+          if (host.blockString(srcUid) == null) return { ok: false, reason: "unresolved" };
+          ref = { uid: srcUid };
         }
-        const srcUid = src.kind === "block" ? src.target.uid : src.uid;
-        if (host.blockString(srcUid) == null) return { ok: false, reason: "unresolved" };
-        await write(() => host.createBlock({ parentUid: srcUid, order: "last", string: `${label}:: ${dstRef}` }));
-        return { ok: true, reason: "created" };
+        const home = ref.uid;
+        const kids = readAttrKids(ref);
+        if (!Array.isArray(kids)) return { ok: false, reason: "unresolved" };
+        const assertions = assertionsOf(kids, { passThrough, parent: home });
+        const want = refTokens(dstRef)?.[0]?.key ?? attrValueKey(dstRef);
+        if (assertions.some((a) => a.name === label && a.values.some((v) => v.key === want))) return { ok: true, reason: "exists" };
+        const plan = planAddValue({ name: label, assertions, ref: dstRef, home, passThrough });
+        if (!plan) return { ok: false, reason: "unresolved" };
+        if (plan.op === "string") await write(() => host.updateString(plan.uid, plan.string));
+        else await write(() => host.createBlock({ parentUid: plan.parent, order: "last", string: plan.string }));
+        try { host.forgetAttrKids?.(ref); } catch { /* memo only */ }
+        return { ok: true, reason: plan.op === "create" && plan.parent === home ? "created" : "appended" };
       } catch (err) {
         emit("toast", { message: "Couldn't write the connection to the graph." });
         return { ok: false, reason: "write-failed" };
@@ -6044,6 +6221,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     async undo() {
       try {
         await queue.run(async () => { ledger.clear(); await host.undo(); });
+        resetLaneState();
         repull({ patch: true });
         republishOutline();
       } catch (err) { handleFailure(err); }
@@ -6075,6 +6253,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           return true;
         });
         if (!undone) return false;
+        resetLaneState();
         repull({ patch: true });
         republishOutline();
         return true;
@@ -6084,6 +6263,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     async redo() {
       try {
         await queue.run(async () => { ledger.clear(); await host.redo(); });
+        resetLaneState();
         repull({ patch: true });
         republishOutline();
       } catch (err) { handleFailure(err); }
@@ -6321,6 +6501,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     laneKids,
     laneResolve,
     laneWrites,
+    targetReadOnly,
+    passNames,
     insertOrder,
     ensureContainer,
     edgeStringFor,

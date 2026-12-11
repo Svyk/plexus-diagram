@@ -3,8 +3,10 @@
 // Nothing is written on open. The lane choice is stored on plexus.kanban only when the user picks it.
 
 import { readPlexus } from "../model/schema.js";
-import { DONE_COLUMN, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanFields, kanbanRows, planKanbanMove } from "../model/kanban.js";
+import { DONE_COLUMN, HIGHLIGHT_FIELD, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanFields, kanbanRows, planKanbanMove } from "../model/kanban.js";
 import { paletteEntries, paletteVars, statusApi, statusPalette } from "../model/status-tags.js";
+import { freshRow } from "../model/table.js";
+import { createAttrExtra } from "./attr-extra.js";
 
 const BAD_STATUS = new Set(["rejected", "unknown", "conflict", "not-updated"]);
 
@@ -67,7 +69,12 @@ export function mountKanban({
   let picked = false;
   let dragUid = null;
   let painted = [];
+  // R9: an attribute column's raw value (a [[ref]] column writes the ref), from the last paint.
+  let rawByColumn = new Map();
   const pending = new Map();
+  // R9: page and block-ref cards also read their entity's own attributes (one batched read per open and per commit).
+  const extra = createAttrExtra(host);
+  let extraLater = false;
 
   const place = () => {
     const toolbar = root?.querySelector?.(".pxd-toolbar");
@@ -84,7 +91,7 @@ export function mountKanban({
     return typeof api?.setStatus === "function" ? api.setStatus.bind(api) : null;
   };
 
-  const commit = async (plan) => {
+  const commit = async (plan, row = null) => {
     try {
       // A task moved between To do and Done goes through Better Tasks when it is loaded, so it writes the
       // Completed date. When Better Tasks refuses, the marker write below still moves the card.
@@ -106,6 +113,8 @@ export function mountKanban({
         if (typeof host.group === "function") await host.group(write);
         else await write();
       }
+      const item = row ? getBoard?.()?.items?.get?.(row.uid) : null;
+      if (item) extra.forget(item);
     } catch {
       /* leave the card where it was */
     }
@@ -160,14 +169,22 @@ export function mountKanban({
     return found?.name || NO_STATUS;
   };
 
+  // F1: an attribute drop plans against the card's entity read again just now, not the read from when it opened.
+  const freshFor = (row) => {
+    if (field === TODO_FIELD || field === HIGHLIGHT_FIELD || field === STATUS_FIELD) return row;
+    const board = getBoard?.();
+    const next = board ? freshRow(board, row.uid, (uid) => host?.blockString?.(uid), extra) : null;
+    return next ? { ...next, string: row.string } : row;
+  };
+
   // Status lanes call setStatus. Done keeps the checkbox path. Leaving Done reopens only after setStatus accepts.
   const moveToLane = async (row, columnName) => {
     if (!open || !row?.uid || columnName == null || columnName === "") return { ok: false };
     const from = field === STATUS_FIELD ? laneOf(row) : null;
     if (field !== STATUS_FIELD) {
-      const plan = planKanbanMove({ field, column: columnName, row });
+      const plan = planKanbanMove({ field, column: columnName, row: freshFor(row), raw: rawByColumn.get(columnName) ?? null });
       if (!plan) return { ok: false };
-      await commit(plan);
+      await commit(plan, row);
       return { ok: true };
     }
     if (from === columnName) return { ok: false };
@@ -218,7 +235,14 @@ export function mountKanban({
     if (!open) return;
     paintOffs.splice(0).forEach((off) => off());
     const focusUid = doc.activeElement?.closest?.(".pxd-kanban__card")?.getAttribute?.("data-uid") || null;
-    const rows = kanbanRows(getBoard?.() || null, (uid) => host?.blockString?.(uid));
+    const board = getBoard?.() || null;
+    if (extra.load(board) > 0 && !extraLater) {
+      extraLater = true;
+      const later = () => { if (open) paint(); };
+      if (typeof doc.defaultView?.setTimeout === "function") doc.defaultView.setTimeout(later, 0);
+      else Promise.resolve().then(later);
+    }
+    const rows = kanbanRows(board, (uid) => host?.blockString?.(uid), extra);
     painted = rows;
     const fields = kanbanFields(rows);
     if (!fields.includes(STATUS_FIELD)) fields.push(STATUS_FIELD);
@@ -233,6 +257,7 @@ export function mountKanban({
     }
     select.value = field;
     const source = field === STATUS_FIELD ? applyPending(groupByStatus(rows, palette())) : kanbanColumns(rows, field);
+    rawByColumn = new Map(source.filter((column) => column.raw != null).map((column) => [column.name, column.raw]));
     const entries = field === STATUS_FIELD ? paletteEntries(palette()) : [];
     const byKey = new Map(entries.map((entry) => [entry.name.toLowerCase(), entry]));
     const theme = root?.classList?.contains?.("pxd-root--dark") ? "dark" : "light";
@@ -290,8 +315,8 @@ export function mountKanban({
         if (!row) return;
         if (field === STATUS_FIELD) void moveToLane(row, column.name);
         else {
-          const plan = planKanbanMove({ field, column: column.name, row });
-          if (plan) void commit(plan);
+          const plan = planKanbanMove({ field, column: column.name, row: freshFor(row), raw: column.raw ?? null });
+          if (plan) void commit(plan, row);
         }
       }, paintOffs);
       columnsEl.append(col);
@@ -351,6 +376,8 @@ export function mountKanban({
       open = true;
       armKeys();
       pending.clear();
+      extra.clear();
+      extraLater = false;
       if (!picked) {
         const saved = getBoard?.()?.plexus?.kanban;
         if (typeof saved === "string" && saved) field = saved;

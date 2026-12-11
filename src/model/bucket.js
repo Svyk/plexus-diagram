@@ -3,7 +3,8 @@
 
 import { attrNameOf, classifyString } from "./schema.js";
 import { isQueryString } from "./query.js";
-import { columnNameOk } from "./table.js";
+import { attrsOf, columnNameOk, rowAssertions } from "./table.js";
+import { applyAttrOp, assertionsOf, attrName, planRemoveValue } from "./attr-model.js";
 import { planKanbanMove } from "./kanban.js";
 
 export const WRITE_CHUNK = 45;
@@ -79,15 +80,12 @@ export function removeTag(string, tag) {
   return s.replace(gone, "").trimEnd();
 }
 
-// Raw child nodes to [{ name, value, uid }], the way tableRows reads them.
-export function attrsOfKids(kids) {
-  const out = [];
-  for (const child of kids || []) {
-    const string = String(child?.[":block/string"] ?? child?.string ?? "");
-    const name = attrNameOf(string);
-    if (!name || !columnNameOk(name)) continue;
-    out.push({ name, value: string.slice(string.indexOf("::") + 2).trim(), uid: child?.[":block/uid"] ?? child?.uid ?? null });
-  }
+// Raw child nodes to [{ name, value, uid }], the way tableRows reads them (display values, children of a bare Name::
+// included). The assertions ride along on the array (not enumerable) so the plans below see value children.
+export function attrsOfKids(kids, opts = {}) {
+  const assertions = assertionsOf(kids || [], { passThrough: opts.passThrough, parent: opts.parent ?? null });
+  const out = attrsOf(assertions).filter((a) => columnNameOk(a.name));
+  Object.defineProperty(out, "assertions", { value: assertions, enumerable: false, configurable: true, writable: true });
   return out;
 }
 
@@ -109,26 +107,28 @@ export function planBucketAdd(binding, row) {
   return planKanbanMove({ field: binding.name, column: binding.value, row });
 }
 
+// A delete in the shape the bucket session writes: `parent` only when the block is not a direct child of the card.
+function bucketOp(op, row) {
+  if (!op || op.op !== "delete") return op;
+  const out = { op: "delete", uid: op.uid };
+  const parent = op.restore?.parent;
+  if (parent && parent !== row.uid && parent !== row.writeUid) out.parent = parent;
+  return out;
+}
+
 export function planBucketRemove(binding, row) {
   if (!binding || !row?.uid) return null;
   if (binding.kind === "tag") {
     const string = removeTag(row.string, binding.tag);
     return string === String(row.string ?? "") ? null : { op: "string", uid: row.uid, string };
   }
-  const attr = (row.attrs || []).find((a) => a.name === binding.name);
-  if (!attr?.uid || attr.value !== binding.value) return null;
-  return { op: "delete", uid: attr.uid };
+  return bucketOp(planRemoveValue({ name: binding.name, assertions: rowAssertions(row), key: binding.value }), row);
 }
 
 function applyPlan(row, plan) {
   if (plan.op === "string" && plan.uid === row.uid) return { ...row, string: plan.string };
-  if (plan.op === "string") return { ...row, attrs: row.attrs.map((a) => (a.uid === plan.uid ? { ...a, value: plan.string.slice(plan.string.indexOf("::") + 2).trim() } : a)) };
-  if (plan.op === "delete") return { ...row, attrs: row.attrs.filter((a) => a.uid !== plan.uid) };
-  if (plan.op === "create") {
-    const name = attrNameOf(plan.string);
-    return { ...row, attrs: [...row.attrs, { name, value: plan.string.slice(plan.string.indexOf("::") + 2).trim(), uid: null, pending: true }] };
-  }
-  return row;
+  const assertions = applyAttrOp(row.assertions, plan);
+  return { ...row, assertions, attrs: attrsOf(assertions) };
 }
 
 // before/after: bindings of the bound ancestor sections, innermost first. Plans in order, applied to a working copy
@@ -140,9 +140,20 @@ export function planChainChange(before, after, row) {
   const removes = [...had].filter(([k]) => !has.has(k)).map(([, b]) => b)
     .filter((b) => b.kind !== "attr" || !adds.some((a) => a.kind === "attr" && a.name === b.name));
   const plans = [];
-  let work = { uid: row.uid, string: row.string ?? "", attrs: (row.attrs || []).map((a) => ({ ...a })) };
+  const assertions = rowAssertions(row);
+  let work = { uid: row.uid, string: row.string ?? "", writeUid: row.writeUid, assertions, attrs: attrsOf(assertions) };
   const push = (plan) => {
     if (!plan) return;
+    // F1: a block created earlier in this chain has no uid yet; a later op on it rewrites the create instead.
+    if ((plan.op === "string" || plan.op === "delete") && plan.uid == null) {
+      const name = plan.op === "string" ? attrName(plan.string) : null;
+      const made = name ? plans.findLast((p) => p.op === "create" && attrName(p.string) === name) : null;
+      if (made) {
+        made.string = plan.string;
+        work = applyPlan(work, plan);
+      }
+      return;
+    }
     const last = plans.at(-1);
     if (plan.op === "string" && plan.uid === work.uid && last?.op === "string" && last.uid === plan.uid) last.string = plan.string;
     else plans.push(plan);

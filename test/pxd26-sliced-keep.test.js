@@ -213,7 +213,7 @@ function stubLinks(host) {
     for (const b of targets) {
       const i = at.get(b);
       if (i == null || i % 3 !== 0) continue;
-      rows.push([all[(i * 7 + 3) % all.length], b, `src${b}`, i % 6 === 0 ? "Supports:: here" : "a mention", null]);
+      rows.push([all[(i * 7 + 3) % all.length], b, `src${b}`, i % 6 === 0 ? "Supports:: [[here]]" : "a mention", null]);
     }
     return rows;
   };

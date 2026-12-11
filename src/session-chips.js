@@ -9,7 +9,6 @@ const FIELD_SCAN_CAP = 400;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 extendSession((session, api) => {
-  const { host } = api;
   const boardUid = session.uid;
   let memoBoard = null;
   let memo = new Map();
@@ -28,12 +27,14 @@ extendSession((session, api) => {
       const ref = item.kind === "block" && item.target?.uid ? item.target.uid : null;
       const own = ref ? api.laneResolve(ref) : item.string;
       const lines = typeof own === "string" ? own.split("\n").map((string) => ({ string, uid: null })) : [];
+      // R9: the entity's children through laneKids (host.attrKids or pullTree), so values under a bare Name:: and
+      // pass-through blocks count; relationship attributes are not chips.
+      const passThrough = api.passNames?.();
       let more = [];
       if (ref) more = api.laneKids(ref) || [];
-      else if (item.kind === "page" && item.target?.uid) {
-        try { more = host.pullTree?.(item.target.uid, 1, 40) || []; } catch { more = []; }
-      }
-      row = tableRow(board, item, api.laneResolve, [...lines, ...(ref ? [] : item.content || []), ...more]);
+      else if (item.kind === "page" && item.target?.title) more = api.laneKids({ title: item.target.title, ...(item.target.uid ? { uid: item.target.uid } : {}) }) || [];
+      const nodes = [...lines, ...(ref ? [] : item.content || []), ...more];
+      row = tableRow(board, { ...item, kind: "note", target: null, content: nodes }, api.laneResolve, { passThrough });
     }
     memo.set(uid, row);
     return row;

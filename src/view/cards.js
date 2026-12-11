@@ -36,6 +36,10 @@ import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
 import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
+import { PLEXUS_LIBRARIES_PREFIX, shapeRefModel } from "../model/plexus-library.js";
+import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
+import { assertionsOf, displayValue } from "../model/attr-model.js";
+import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
@@ -94,6 +98,8 @@ const HEADER_H = 32;
 const META_H = 28;
 const REF_TITLE_MAX = 120;
 const HEADER_TEXT_MAX = 160;
+const SHAPE_MEMO_MAX = 400;
+const SHAPE_REF_PULL = "[:block/uid :block/string {(limit :block/children nil) [:block/uid :block/string]}]";
 const TINY_MINI_PX = 28;
 const ATTR_CHIPS_MAX = 3;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -1004,6 +1010,46 @@ export function createItemRenderer({
     if (typeof interopOn !== "function") return true;
     try { return interopOn() !== false; } catch { return true; }
   };
+  // R9 B4: a block-ref card of a roam-plexus library shape. The board pull fills item.shapeRef when it embedded the
+  // target; otherwise one memoised read per target per session (pageTitleOf, then one pullMany on a library title).
+  const shapeMemo = new Map();
+  const knownShape = (item) => {
+    if (item?.kind !== "block" || item.type !== "card") return null;
+    if (item.shapeRef !== undefined) return item.shapeRef || null;
+    const ref = item.target?.uid;
+    return ref ? shapeMemo.get(ref) || null : null;
+  };
+  const shapeRefOf = (item, { read = false } = {}) => {
+    if (item?.kind !== "block" || item.type !== "card" || !interopAllowed()) return null;
+    if (item.shapeRef !== undefined) return item.shapeRef || null;
+    const ref = item.target?.uid;
+    if (!ref) return null;
+    if (shapeMemo.has(ref) || !read) return shapeMemo.get(ref) || null;
+    let model = null;
+    try {
+      // A shape block is a plain name: a macro, an attribute or a code block is never one, so it costs no read.
+      const own = typeof host?.blockString === "function" ? String(host.blockString(ref) ?? "").trim() : "";
+      const plain = !(own.startsWith("{{") || own.startsWith("```") || own.includes("::"));
+      const title = plain ? host?.pageTitleOf?.(ref) || "" : "";
+      if (typeof title === "string" && title.startsWith(PLEXUS_LIBRARIES_PREFIX) && typeof host?.pullMany === "function") {
+        const node = host.pullMany(SHAPE_REF_PULL, [ref])?.[0];
+        if (node) model = shapeRefModel({ string: node[":block/string"], pageTitle: title, children: node[":block/children"] });
+      }
+    } catch { model = null; }
+    if (shapeMemo.size >= SHAPE_MEMO_MAX) shapeMemo.delete(shapeMemo.keys().next().value);
+    shapeMemo.set(ref, model || null);
+    return model || null;
+  };
+  const shapeSrcMemo = new Map();
+  const shapeSrcOf = (shape) => {
+    let pending = shapeSrcMemo.get(shape.key);
+    if (!pending) {
+      pending = shapeSvgSrc(shape.payload, defaultInflate(doc.defaultView || globalThis)).catch(() => null);
+      if (shapeSrcMemo.size >= SHAPE_MEMO_MAX) shapeSrcMemo.delete(shapeSrcMemo.keys().next().value);
+      shapeSrcMemo.set(shape.key, pending);
+    }
+    return pending;
+  };
   // One pull of a reading page's children per sync. The next sync sees an author rename.
   let sourcePass = 0;
   let pageKids = new Map();
@@ -1101,6 +1147,10 @@ export function createItemRenderer({
       if (sig) key += `\u0001${sig}`;
     }
     if ((item?.kind === "drawing-ref" || item?.kind === "region-ref") && !interopAllowed()) key += "\u0001interop-off";
+    if (item?.kind === "block") {
+      const shape = knownShape(item);
+      if (shape) key += interopAllowed() ? `\u0001shape:${shape.key}` : "\u0001interop-off";
+    }
     const pin = sourcePinOf(item?.content);
     if (pin) key += `\u0001pin:${pin.uid}`;
     if (item?.hitsKey) key += `\u0001hits:${item.hitsKey}`;
@@ -1374,6 +1424,7 @@ export function createItemRenderer({
   ownHeavyUid = (item) => {
     if (!item || item.collapsed || item.type === "section") return null;
     if (item.kind === "highlight" || item.kind === "image" || item.kind === "board" || item.kind === "region-ref" || item.kind === "drawing-ref") return null;
+    if (shapeRefOf(item)) return null;
     if (item.kind === "pdf") return item.uid;
     return heavyMounts(item)[0]?.uid || null;
   };
@@ -2491,6 +2542,7 @@ export function createItemRenderer({
       if (rec.regionImg) cls.push("pxd-item--imgregion");
       if (item.kind === "region-ref") cls.push("pxd-item--region");
       if (item.kind === "drawing-ref") cls.push("pxd-item--drawing");
+      if (shapeRefOf(item)) cls.push("pxd-item--libshape");
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
@@ -6663,6 +6715,8 @@ export function createItemRenderer({
       mountRegionBody(rec, item);
     } else if (item.kind === "drawing-ref") {
       mountDrawingBody(rec, item);
+    } else if (item.kind === "block" && shapeRefOf(item, { read: true })) {
+      mountShapeBody(rec, item, shapeRefOf(item));
     } else if (item.kind === "pdf") {
       const cover = pdfCoverOf(item);
       rec.pdfCover = cover;
@@ -6944,6 +6998,28 @@ export function createItemRenderer({
     paint(null);
     if (!detail || !ref) return;
     void loadDrawingBlob(api, ref).then((blob) => { if (blob) paint(blob); }).catch(() => {});
+  };
+  const mountShapeBody = (rec, item, shape) => {
+    const ref = item.target?.uid;
+    rec.el.classList.add("pxd-item--libshape");
+    rec.refTitle = String(shape.name || "Shape").slice(0, REF_TITLE_MAX);
+    if (editing?.uid !== item.uid && !rec.renaming) setHeaderTitle(rec.header, rec.refTitle);
+    const off = rec.el.classList.contains("pxd-item--offscreen");
+    const detail = lod === "detail" && !off;
+    const token = {};
+    rec.shapeToken = token;
+    const paint = (src) => {
+      if (disposed || rec.shapeToken !== token || !rec.body?.isConnected) return;
+      rec.shapeNode = renderShapeCard(doc, rec.body, { name: shape.name, library: shape.library }, {
+        tier: lod,
+        visible: detail,
+        src: detail ? src : null,
+        openSidebar: () => { try { host?.openInSidebar?.(ref, "block"); } catch { /* host */ } },
+      });
+    };
+    paint(null);
+    if (!detail) return;
+    void shapeSrcOf(shape).then((src) => { if (src) paint(src); }).catch(() => {});
   };
   const mountRegionBody = (rec, item) => {
     const api = regionWindow().RoamPlexus ?? null;
@@ -7380,7 +7456,7 @@ export function createItemRenderer({
   const cardHeavy = (item, rec) => {
     if (!item || item.type === "section") return false;
     if (isHeavyRow(item.string) || isHeavyRow(rec?.refString) || item.tableUid) return true;
-    return item.kind === "image" || item.kind === "pdf" || item.kind === "board" || item.kind === "drawing-ref";
+    return item.kind === "image" || item.kind === "pdf" || item.kind === "board" || item.kind === "drawing-ref" || Boolean(shapeRefOf(item));
   };
   const centreDist = (uid, visibleRect) => {
     const r = drawnRect(uid, lastRects?.get(uid));
@@ -8002,14 +8078,19 @@ export function createItemRenderer({
     const lines = [];
     const own = item.kind === "block" ? rec.refString : item.string;
     if (typeof own === "string") lines.push(...own.split("\n"));
-    for (const c of item.content || []) lines.push(...String(childString(c)).split("\n"));
     const out = [];
-    for (const line of lines) {
-      if (out.length >= ATTR_CHIPS_MAX) break;
-      const name = attrNameOf(line);
-      if (!name || skipChildString(line) || shown?.has(name)) continue;
-      const value = plainText(line.slice(line.indexOf("::") + 2), 40);
+    const push = (name, raw) => {
+      if (out.length >= ATTR_CHIPS_MAX || shown?.has(name)) return;
+      const value = plainText(raw, 40);
       if (value) out.push(`${plainText(name, 24)}: ${value}`);
+    };
+    for (const line of lines) {
+      const name = attrNameOf(line);
+      if (name && !skipChildString(line)) push(name, line.slice(line.indexOf("::") + 2));
+    }
+    // R9: children through the attribute model (values under a bare Name::, pass-through blocks, no relationship attrs).
+    for (const a of assertionsOf(item.content || [])) {
+      if (!skipChildString(a.string)) push(a.name, displayValue(a));
     }
     return out;
   };
@@ -8933,6 +9014,7 @@ export function createItemRenderer({
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || rec.type === "section" || item.kind === "board" || item.kind === "drawing-ref" || rec.refBoard) return false;
+    if (shapeRefOf(item)) return false;
     if (editing?.uid === uid) return true;
     hideRowPort();
     if (virtual()) attachShell(rec);

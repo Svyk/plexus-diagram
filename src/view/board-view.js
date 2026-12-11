@@ -12,6 +12,7 @@ import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
+import { createPlexusLibrary } from "../host/roam-plexus.js";
 import { addedToast, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
@@ -246,6 +247,12 @@ let pointerBoard = null;
 const neutralVecByEngine = new WeakMap();
 
 // Sidebar window ids look like sidebar-window-sidebar-block-<uid> or sidebar-outline- / mentions.
+// F1: the toast for a Write to graph result; a value already there wrote nothing.
+export function writeToGraphMessage(r) {
+  if (r?.ok) return r.reason === "exists" ? "Already in the graph" : "Written to the graph";
+  return `Not written: ${r?.reason || "unknown"}`;
+}
+
 export function sidebarMountKind(nativeEl) {
   const win = nativeEl?.closest?.(".rm-sidebar-window");
   if (!win) return "main";
@@ -3411,6 +3418,34 @@ function buildBoardView(onFail, {
     busy: () => !coverWarmOn() || gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
       || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
     budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
+  };
+  // R9 B3: roam-plexus drawings and library shapes in the library. One adapter per board; read-only. Its covers wait
+  // on the board's gesture, suspend, read-pane and PDF-flip checks (not the PDF-cover setting) and share the budget.
+  const plexusLib = createPlexusLibrary({
+    win,
+    host,
+    setting: () => readSetting("interop") !== false,
+    idle: (fn) => timers.bgIdle(fn, "plexus-library"),
+    busy: () => gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
+      || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
+  });
+  // A mount that throws later must not leave the adapter's window listeners behind.
+  onFail.push(() => plexusLib.dispose());
+  // The settings handler re-checks the adapter: interop on or off tells the library's listeners as well.
+  const plexusListeners = new Set();
+  const libraryPlexus = {
+    ...plexusLib,
+    onChange(fn) {
+      if (typeof fn !== "function") return () => {};
+      const off = plexusLib.onChange(fn);
+      plexusListeners.add(fn);
+      return () => { off(); plexusListeners.delete(fn); };
+    },
+    cover: { ...plexusLib.cover, budget: libraryCoverSource.budget },
+  };
+  const plexusRecheck = () => {
+    if (!plexusLib.available()) plexusLib.cover.cancel();
+    for (const fn of [...plexusListeners]) { try { fn(); } catch { /* listener */ } }
   };
   const coverReport = () => ({
     on: coverWarmOn(),
@@ -6731,7 +6766,7 @@ function buildBoardView(onFail, {
   const writeEdgeToGraph = async () => {
     if (!selection.edge) return;
     const r = await session.writeToGraph?.(selection.edge);
-    chrome.toast.show({ message: r?.ok ? "Written to the graph" : `Not written: ${r?.reason || "unknown"}` });
+    chrome.toast.show({ message: writeToGraphMessage(r) });
   };
   const duplicate = (uids, { dx = 24, dy = 24, asRef = false } = {}) => {
     if (!uids.length) return;
@@ -10533,6 +10568,8 @@ function buildBoardView(onFail, {
       saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
       // R8 LB-a: PDF covers for library cells, from the board's cover cache and cover code.
       libraryCover: libraryCoverSource,
+      // R9 B3: roam-plexus drawings and shapes (chips, search, covers, open).
+      plexus: libraryPlexus,
       // R8 LB-c: Space on a library result opens the board's Quick Look on a preview item (nothing written or placed).
       quickLook: (entry) => {
         const item = libraryQuickItem(entry, { blockString: (uid) => { try { return host?.blockString?.(uid); } catch { return ""; } } });
@@ -10994,6 +11031,8 @@ function buildBoardView(onFail, {
         panel.moreLike?.({ key: entry.url, name: entry.name || "Image", fromBoard: true });
       },
       toast: (message) => { if (!disposed) toast(message); },
+      // R9 B3: a library drawing or shape's picture (roam-plexus thumbnail or the shape's SVG), never a Roam render.
+      libraryPicture: (pic) => plexusLib.picture(pic),
     },
   });
   const presenter = createPresenter({
@@ -16168,8 +16207,9 @@ function buildBoardView(onFail, {
       if (interopBefore !== (readSetting("interop") !== false)) {
         const live = board();
         if (live) for (const item of live.items.values()) {
-          if (item?.kind === "drawing-ref" || item?.kind === "region-ref") dirty.items.add(item.uid);
+          if (item?.kind === "drawing-ref" || item?.kind === "region-ref" || item?.shapeRef !== undefined) dirty.items.add(item.uid);
         }
+        plexusRecheck();
       }
       armSpeedLog();
       const nextLinks = setting("graph-links", "all");
@@ -16385,6 +16425,10 @@ function buildBoardView(onFail, {
     libraryCoverSource() {
       return libraryCoverSource;
     },
+    // R9 B3: the library's roam-plexus adapter, as the panel gets it (tests and the live probe).
+    libraryPlexus() {
+      return libraryPlexus;
+    },
     pdfTextStats() {
       try {
         const got = pdfText?.counts?.() || { docs: 0, pages: 0, queue: 0 };
@@ -16490,6 +16534,7 @@ function buildBoardView(onFail, {
       step(() => { cardMotion?.dispose(); cardMotion = null; });
       step(() => { pdfFlip?.destroy?.(); pdfFlip = null; });
       step(() => { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); libCoverSrc.clear(); });
+      step(() => { plexusListeners.clear(); plexusLib.dispose(); });
       step(() => itemsR.dispose());
       step(() => edgesR.dispose());
       step(() => { offPartsChange?.(); partsIdx?.dispose(); partsIdx = null; });

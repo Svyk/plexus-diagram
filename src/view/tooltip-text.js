@@ -8,6 +8,7 @@ import { PALETTE } from "../model/schema.js";
 import { SHAPES, shapeLabel } from "../model/shapes.js";
 
 const LOCK = "Double-click to keep this tool.";
+const CHIP_HINT = "A chip shows only that kind; more chips add kinds.";
 const e = (name, desc, key, hint) => {
   const out = { name, desc };
   if (key) out.key = key;
@@ -232,6 +233,19 @@ export const TIP_TEXT = {
   "edge.row": e("Linked block", "An arrow on the board ends on this block."),
   "edge.child": e("Arrow to a child block", "This arrow ends on a child block of the folded card. Click the dot, or Alt+click the arrow, to unfold the card at that block."),
 
+  // ---- library filter chips
+  "library.chip.all": e("All", "Show every kind: pages, blocks, days, PDFs, pictures and boards."),
+  "library.chip.all:plexus": e("All", "Show every kind, with roam-plexus drawings and shapes."),
+  "library.chip.pages": e("Pages", "Show pages.", null, CHIP_HINT),
+  "library.chip.blocks": e("Blocks", "Show blocks. Type a word to find them.", null, CHIP_HINT),
+  "library.chip.days": e("Days", "Show daily notes.", null, CHIP_HINT),
+  "library.chip.pdfs": e("PDFs", "Show PDFs and what is inside parsed ones: text, tables, headings, formulas, regions and pins.", null, CHIP_HINT),
+  "library.chip.pictures": e("Pictures", "Show images and the figures inside parsed PDFs.", null, CHIP_HINT),
+  "library.chip.boards": e("Boards", "Show Plexus boards.", null, CHIP_HINT),
+  "library.chip.drawings": e("Drawings", "Show roam-plexus drawings. Add one to the board as a card that opens the drawing.", null, CHIP_HINT),
+  "library.chip.shapes": e("Shapes", "Show shapes from your roam-plexus libraries. Add one to the board as a picture.", null, CHIP_HINT),
+  "library.chip.noton": e("Not on this board", "Hide results that are already on this board."),
+  "library.chip.noton:on": e("Not on this board", "Results already on this board are hidden. Click to show them."),
   // ---- PDF parse (settings descriptions, and the flat-merge chip)
   "page-chip.table": e("Table", "Insert this table as a Roam Grid with its merged cells: a preview follows the pointer, click the board to place it, Esc cancels. Open the arrow for native, flat, Markdown, a card or Insert beside PDF."),
   "page-chip.more": e("More ways", "Other ways to insert this block, including Insert beside PDF."),

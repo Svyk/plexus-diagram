@@ -532,3 +532,30 @@ createFocusMemory(doc)                                    // view/command-sheet.
 ```
 
 Rules the library keeps: a camera-only frame does no library work (`panel.refreshMarks` repaints the foot only when a row's on-board mark flipped and the panel is open; board rows follow from `boardsChanged`, `api.open` and a structural frame, at most once per `PREVIEW_MAX_AGE`). A row that stops showing (Not on this board, a narrowing key, a deleted board) leaves the pick and the keyboard's place through one helper. The library's cover warm (`libWarm`) is cancelled wherever the board's `pdfWarm` is, and makes nothing with `pdf-cover-warm` off.
+
+## 3.59.0 additions (round 9)
+
+```js
+// model/attr-model.js: Roam's new attribute model, pure
+assertionsOf(kids, { passThrough }) → [assertion]       // one per Name:: block: { name, uid, form: "tail"|"children"|"empty", tail: "text"|"refs"|null, values: [{ kind: "page"|"block"|"text"|"node", key, raw, uid, whole, kids, parent }], rel, via, string }; a non-blank tail claims the value, a bare Name:: holds its values in its children (a refs-only child gives its refs, a text child is one value); pass-through attributes (roam/meta, :attr/proxy pages) attach their nested attributes to the parent
+valuesFor(assertions, name) → [value]; displayValue(assertion, resolve) → string
+assertedRef(chain, target, { passThrough }) → { name, entity } | null   // whether a ref in a block is an attribute value, and whose; a block that is exactly one ref stands for that page (proxy entity); refs inside text tails or text children are mentions
+planSetValue({ name, assertions, raw, home, all, passThrough }) → [op] | null   // rewrites the block that holds the value; null when the drop could lose a value (several inline values, a value with content under it) or the value parses as an attribute
+planClearValue({ name, assertions }) / planRemoveValue({ name, assertions, key }) / planAddValue({ name, assertions, ref, home, passThrough }) → [op] | null
+applyAttrOp(assertions, op) → assertions                 // the model after an op, for tests and optimistic paint
+harcAssertions(pulled) → [assertion]                     // the same shape from :harc/* when Roam exposes it (no graph has harcs yet)
+valueKey(raw), entityRefOf(item), entityKey(ref), attrName(s), parseAttr(s), refTokens(text), singleRefOf(string), isPassThrough(name, set), PASS_THROUGH_FIXED
+
+host.attrKids(ref) → nodes | null                        // host/roam.js; an entity's children, three levels under bare and pass-through attributes; null when the read failed or hit the cap (callers then write nothing)
+host.attrKidsMany(refs) → Map entityKey → nodes | null   // at most two pull_many calls
+host.forgetAttrKids(ref); host.passThroughNames() → Set  // roam/meta plus pages marked :attr/proxy, memoized
+
+// host/roam-plexus.js: the Roam Plexus library adapter; reads window.RoamPlexus and Roam, never writes either
+createPlexusLibrary({ win, host, setting, now, inflate, idle, busy }) → { available(), onChange(fn), warm(), find({ text, kinds, limit }), owns(uid), cover, picture({ kind, uid }), open(uid, { sidebar }), stats(), dispose() }
+shapeSvgSrc(payload, inflate) → data URL                 // a plexus-shape/ payload (deflate-raw + base64) drawn as SVG, at most SHAPE_SVG_MAX elements
+renderShapeCard(doc, node, model, hooks)                 // view/shape-card.js; a framed picture card that points at the shape block
+attrDateUtc(item) → UTC day ms | null                     // model/timeline.js; a Date:: or Due:: value through the attribute model, a value held in a child included; parseCardDate falls back to it
+writeToGraphMessage(r) → string                           // view/board-view.js; "Already in the graph" for reason "exists"
+```
+
+Rules the attribute model keeps: a failed, missing or capped read is unknown, not empty, so lanes, Kanban, bound sections, table fill and Write to graph plan no write for it. Roam Plexus drawing blocks and shape blocks on `Plexus/Libraries/` pages are never a write target; attributes from the table or Kanban for such a card go under its board block. Settled lane writes and every undo or redo drop the lane memos, so a drop after Undo reads the graph again.

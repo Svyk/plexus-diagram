@@ -23,11 +23,15 @@ import {
   snapIntoBand,
   valueKey,
 } from "./model/attr-lanes.js";
+import { assertionsOf, isPassThrough, parseAttr, singleRefOf } from "./model/attr-model.js";
 import { extendSession } from "./session.js";
 import { SPREAD_CAP } from "./session-clip.js";
 
-// Attribute blocks of a name: they ref the attribute page. Page-level attribute blocks (parent is a page) are skipped.
-const ATTR_BLOCKS = "[:find ?pu ?s ?o :in $ ?title :where [?p :node/title ?title] [?a :block/refs ?p] [?a :block/string ?s] [?a :block/order ?o] [?par :block/children ?a] [?par :block/uid ?pu] (not [?par :node/title _])]";
+// Attribute blocks that ref the name's page, with their parent's uid and string. Page-level attribute blocks (parent is
+// a page) are skipped. R9: the name is matched by parseAttr, so `[[Status]]::` counts.
+const ATTR_BLOCKS = "[:find ?pu ?ps ?au ?s ?o :in $ ?title :where [?p :node/title ?title] [?a :block/refs ?p] [?a :block/string ?s] [?a :block/order ?o] [?a :block/uid ?au] [?par :block/children ?a] [?par :block/uid ?pu] [?par :block/string ?ps] (not [?par :node/title _])]";
+// The parent block of each pass-through block (pages have no :block/string).
+const GRAND_BLOCKS = "[:find ?pu ?gu :in $ [?pu ...] :where [?par :block/uid ?pu] [?g :block/children ?par] [?g :block/uid ?gu] [?g :block/string _]]";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -38,7 +42,7 @@ extendSession((session, api) => {
     const lane = api.board()?.items.get(id);
     return lane && lane.type === "section" && lane.look === "lane" ? lane : null;
   };
-  const rowsOf = (id) => laneRows(api.board(), id, api.laneKids, api.laneResolve);
+  const rowsOf = (id) => laneRows(api.board(), id, api.laneKids, api.laneResolve, api.passNames?.());
 
   // New bands for `bands` (stored values first) without moving an old band edge: the lane grows by one old band per
   // added value, the cards in the none band move with it, and `ends` is where each band's stack ends (lane-local).
@@ -156,26 +160,63 @@ extendSession((session, api) => {
         if (item.target?.uid) onBoard.add(item.target.uid);
       }
       const inTree = api.ix();
+      const passThrough = api.passNames?.();
+      if (isPassThrough(name, passThrough)) return Promise.resolve(none);
       let rows = [];
       try { rows = host.q?.(ATTR_BLOCKS, name) || []; } catch { rows = []; }
-      const prefix = `${name}::`;
-      // Every Name:: child per block in child order, so a block with two values lands in the band of its first.
-      const found = new Map();
+      // R9: the card is the attribute block's entity. A relationship attribute (parent is an attribute block) is skipped,
+      // a pass-through parent gives its own parent block, a ((uid)) parent gives the referenced block, a [[page]] parent
+      // is skipped (pages are not pulled).
+      const hits = [];
+      const grand = [];
       for (const row of rows) {
-        const [parent, string, order] = Array.isArray(row) ? row : [];
-        if (typeof parent !== "string" || typeof string !== "string") continue;
-        const text = string.trim();
-        if (!text.startsWith(prefix)) continue;
-        if (onBoard.has(parent) || inTree.has(parent)) continue;
-        if (!found.has(parent)) found.set(parent, []);
-        found.get(parent).push({ order: Number(order) || 0, value: text.slice(prefix.length).trim() });
+        const [pu, ps, au, string, order] = Array.isArray(row) ? row : [];
+        if (typeof pu !== "string" || typeof string !== "string") continue;
+        const p = parseAttr(string);
+        if (!p || p.name !== name) continue;
+        const pp = parseAttr(typeof ps === "string" ? ps : "");
+        let card = pu;
+        if (pp) {
+          if (!isPassThrough(pp.name, passThrough)) continue;
+          card = null;
+          grand.push(pu);
+        } else {
+          const single = singleRefOf(typeof ps === "string" ? ps : "");
+          if (single?.title) continue;
+          if (single?.uid) card = single.uid;
+        }
+        hits.push({ pu, card, uid: typeof au === "string" ? au : null, string, blank: p.kind === "blank", order: Number(order) || 0 });
+      }
+      if (grand.length) {
+        let pairs = [];
+        try { pairs = host.q?.(GRAND_BLOCKS, [...new Set(grand)]) || []; } catch { pairs = []; }
+        const up = new Map(pairs.filter((x) => Array.isArray(x) && typeof x[1] === "string").map((x) => [x[0], x[1]]));
+        for (const h of hits) if (!h.card) h.card = up.get(h.pu) ?? null;
+      }
+      // Every Name:: block per card in child order, so a card with two values lands in the band of its first.
+      const found = new Map();
+      for (const h of hits) {
+        if (!h.card || onBoard.has(h.card) || inTree.has(h.card) || inTree.has(h.pu)) continue;
+        if (!found.has(h.card)) found.set(h.card, []);
+        found.get(h.card).push(h);
       }
       const all = [...found.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
       if (!all.length) return Promise.resolve(none);
       const batch = all.slice(0, SPREAD_CAP);
+      // Child values of a bare Name::, one outline level for the whole batch.
+      const bare = batch.flatMap(([, list]) => list.filter((h) => h.blank && h.uid).map((h) => h.uid));
+      let values = new Map();
+      if (bare.length) {
+        try { values = host.outlineKids?.(bare) || new Map(); } catch { values = new Map(); }
+      }
       const fake = batch.map(([uid, list]) => ({
         uid,
-        attrs: list.sort((a, b) => a.order - b.order).map((v) => ({ name, value: v.value, uid: null })),
+        assertions: assertionsOf(list.sort((a, b) => a.order - b.order).map((h) => ({
+          uid: h.uid,
+          string: h.string,
+          order: h.order,
+          ...(h.blank && h.uid && values.has(h.uid) ? { children: values.get(h.uid) } : {}),
+        })), { passThrough }),
       }));
       const rect = api.rects().get(id);
       if (!rect) return Promise.resolve(none);

@@ -408,16 +408,23 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
       const pg = chain.length ? pages.get(chain[chain.length - 1]) : null;
       if (pg) out[":block/page"] = { ":db/id": pg.eid };
     }
+    // R9: a page parent also carries :node/title, and each nested {:block/_children ...} level is answered.
     if (out && String(pattern).includes(":block/_children")) {
-      const child = blocks.get(out[":block/uid"]);
-      const par = child?.parent ? containerOf(child.parent) : null;
-      if (par) {
-        out[":block/_children"] = [{
-          ":db/id": par.eid,
-          ":block/uid": par.uid,
-          ":block/string": par.string ?? par.title ?? "",
-        }];
-      }
+      const levels = String(pattern).split(":block/_children").length - 1;
+      const up = (uid, left) => {
+        const child = blocks.get(uid);
+        const par = child?.parent ? containerOf(child.parent) : null;
+        if (!par) return null;
+        const node = { ":db/id": par.eid, ":block/uid": par.uid, ":block/string": par.string ?? par.title ?? "" };
+        if (par.title != null) node[":node/title"] = par.title;
+        if (left > 1) {
+          const next = up(par.uid, left - 1);
+          if (next) node[":block/_children"] = [next];
+        }
+        return node;
+      };
+      const parent = up(out[":block/uid"], levels);
+      if (parent) out[":block/_children"] = [parent];
     }
     // The Atlas move pre-read: ancestors as uids, and one level of children (Roam pulls the pattern's one level).
     if (out && String(pattern) === MOVE_READ_PULL) {

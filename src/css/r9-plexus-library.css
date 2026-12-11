@@ -1,0 +1,8 @@
+/* R9 B2: roam-plexus drawing and shape cells show the whole picture, centred on light paper in both looks (drawings
+   and shapes are drawn for a light page). */
+.pxd-root .pxd-panel__pane--cards .pxd-panel__row--plexus .pxd-panel__cell-body > .pxd-panel__cell-cover {
+  object-fit: contain;
+  object-position: center center;
+  background: #fbfaf7;
+  padding: 4px;
+}

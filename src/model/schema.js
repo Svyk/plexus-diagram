@@ -1,5 +1,6 @@
 import { isShape } from "./shapes.js";
 import { isContainerString, parseRegion } from "./regions.js";
+import { attrName } from "./attr-model.js";
 
 export const PLEXUS_KEY = "plexus";
 export const SCHEMA_VERSION = 2;
@@ -628,8 +629,5 @@ export function colorForLabel(label) {
 export function attrNameOf(s) {
   if (typeof s !== "string") return null;
   if (s.indexOf("::") === -1) return null;
-  const m = /^\s*([^:\n]{1,60})::/.exec(s);
-  if (!m) return null;
-  const name = m[1].trim();
-  return name ? name : null;
+  return attrName(s);
 }

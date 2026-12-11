@@ -4,7 +4,10 @@
 // card's mark, not the card. Pure helpers, no Roam calls. BT_attr* names are refused here (Kanban owns them).
 
 import { HIGHLIGHT_FIELD, TODO_FIELD, kanbanFields } from "./kanban.js";
-import { columnNameOk, isTableRow, planAttrCell, tableRow } from "./table.js";
+import { columnNameOk, isTableRow, rowAssertions, tableRow } from "./table.js";
+import { entityRefOf, planClearValue, planSetValue, refTokens, valueKey, valuesFor } from "./attr-model.js";
+
+export { valueKey };
 
 // Lane plexus keys: the bound attribute name and the band order seen at bind (raw values, none excluded).
 export const LANE_ATTR_KEY = "attr";
@@ -21,39 +24,27 @@ export function laneFields(rows) {
   return kanbanFields(rows).filter((name) => name !== TODO_FIELD && name !== HIGHLIGHT_FIELD && laneAttrOk(name));
 }
 
-const TOKEN = /#\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|#[^\s,#\[\]]+/g;
-
-// Value tokens with their offsets. A value made only of page refs and tags (spaces or commas between) is one token
-// per ref; anything else is the whole trimmed value.
+// Value tokens with their offsets. A value made only of refs and tags (whitespace between) is one token per ref;
+// anything else, commas between refs included, is the whole trimmed value.
 export function valueTokens(value) {
   const text = String(value ?? "");
   const trimmed = text.trim();
   if (!trimmed) return [];
-  const out = [];
-  let rest = text;
-  TOKEN.lastIndex = 0;
-  let hit;
-  while ((hit = TOKEN.exec(text))) out.push({ raw: hit[0], at: hit.index });
-  if (out.length) {
-    for (const t of out) rest = rest.replace(t.raw, "");
-    if (/^[\s,]*$/.test(rest)) return out;
-  }
+  const refs = refTokens(text);
+  if (refs) return refs.map((t) => ({ raw: t.raw, at: t.at }));
   return [{ raw: trimmed, at: text.indexOf(trimmed) }];
 }
 
-export function valueKey(raw) {
-  const s = String(raw ?? "").trim();
-  const m = /^#?\[\[([^\]]+)\]\]$/.exec(s) || /^#([^\s,#\[\]]+)$/.exec(s);
-  return (m ? m[1] : s).trim();
-}
-
-// { key, raw, attr, tokens, two }. key "" is none. `two` when the card has a second Name:: child or a second value.
+// { key, raw, attr, tokens, two, values }. key "" is none. Values run across every Name:: assertion of the card (inline
+// tail, refs, or the children of a bare Name::). `two` when the card has more than one value or a second Name:: block.
 export function laneValueOf(row, name) {
-  const attrs = (row?.attrs || []).filter((a) => a?.name === name);
-  const attr = attrs[0] || null;
-  const tokens = valueTokens(attr?.value);
-  const raw = tokens[0]?.raw ?? "";
-  return { key: valueKey(raw), raw, attr, tokens, two: attrs.length > 1 || tokens.length > 1 };
+  const assertions = rowAssertions(row);
+  const values = valuesFor(assertions, name);
+  const count = assertions.reduce((n, a) => n + (a.name === name ? 1 : 0), 0);
+  const attr = (row?.attrs || []).find((a) => a?.name === name) || null;
+  const first = values[0];
+  const raw = first ? (first.kind === "page" || first.kind === "block" ? first.raw : String(first.raw).trim()) : "";
+  return { key: first ? valueKey(raw) : "", raw, attr, tokens: values, values, two: values.length > 1 || count > 1 };
 }
 
 export function readLaneBind(plexus) {
@@ -157,37 +148,21 @@ export function snapIntoBand(band, axis, r, lane = null, pad = 0) {
   return vertical ? { dx: 0, dy: d } : { dx: d, dy: 0 };
 }
 
-function rewriteTokens(value, tokens, band) {
-  const text = String(value ?? "");
-  const first = tokens[0];
-  const same = tokens.findIndex((t, i) => i > 0 && valueKey(t.raw) === band.key);
-  if (same > 0) {
-    // The target is already a later value: swap it to the front so no value is lost or doubled.
-    const other = tokens[same];
-    return text.slice(0, first.at) + other.raw + text.slice(first.at + first.raw.length, other.at) + first.raw + text.slice(other.at + other.raw.length);
-  }
-  return text.slice(0, first.at) + band.raw + text.slice(first.at + first.raw.length);
-}
-
-// One drop into `band`. Rewrites only the first Name:: child (a second child and later values are kept), or
-// creates Name:: under `row.writeUid ?? row.uid` when the card has none. The none band clears a single value; a card
-// with two values cannot become none without losing one, so it plans nothing.
-export function planLaneDrop({ name, row, band } = {}) {
-  if (!row?.uid || !band || !laneAttrOk(name)) return null;
-  const v = laneValueOf(row, name);
+// One drop into `band`, planned by attr-model: the first value's block is rewritten (inline tail or the value child;
+// a later value is swapped to the front), or Name:: is created under `row.writeUid ?? row.uid` when the card has
+// none. The none band clears a single value (a leaf value child is deleted); a card with two values cannot become none
+// without losing one, so it plans nothing. Ops: string, create, or delete with a restore.
+export function planLaneDrop({ name, row, band, passThrough } = {}) {
+  if (!row?.uid || row.unknown || !band || !laneAttrOk(name)) return null;
+  const attr = name.trim();
+  const v = laneValueOf(row, attr);
+  const assertions = rowAssertions(row);
   if (band.none) {
-    if (!v.key || v.two || !v.attr?.uid) return null;
-    return { op: "string", uid: v.attr.uid, string: `${name.trim()}::` };
+    if (!v.key || v.two) return null;
+    return planClearValue({ name: attr, assertions });
   }
   if (v.key === band.key) return null;
-  if (v.tokens.length > 1 && v.attr?.uid) {
-    const value = rewriteTokens(v.attr.value, v.tokens, band).trim();
-    return { op: "string", uid: v.attr.uid, string: `${name.trim()}:: ${value}` };
-  }
-  const plan = planAttrCell({ name, value: band.raw, blockUid: v.attr?.uid || null, parentUid: row.writeUid ?? row.uid });
-  if (!plan) return null;
-  if (plan.op === "update") return { op: "string", uid: plan.uid, string: plan.string };
-  return plan;
+  return planSetValue({ name: attr, assertions, raw: band.raw, home: row.writeUid ?? row.uid, passThrough });
 }
 
 // Bind layout: each card centered in its band, stacked across the lane. The lane grows so every band fits its
@@ -213,24 +188,33 @@ export function arrangeLane({ w, h, axis, bands, cards, pad = LANE_PAD, gap = LA
   return { ...size, cards: out };
 }
 
-// Rows for a lane's member cards (tableRows shape). A block-ref card takes its attributes from the referenced block's
-// children (`readKids(targetUid)` -> [{uid, string}]) and writes to that block (`writeUid`). Sections and text are
-// not rows.
-export function laneRow(board, item, readKids, resolve) {
-  if (item.kind === "block" && item.target?.uid) {
-    let kids = [];
-    try { kids = readKids?.(item.target.uid) || []; } catch { kids = []; }
-    return { ...tableRow(board, item, resolve, kids), writeUid: item.target.uid };
+// Rows for a lane's member cards (tableRows shape). A block-ref card reads the referenced block's children
+// (`readKids(targetUid)`) and writes to that block (`writeUid`); a page card reads the page's top-level blocks
+// (`readKids({ title, uid })`). The card block's own children follow. Sections and text are not rows.
+// `readOnly(item)` (optional): true when the card's target block must not be written (a roam-plexus drawing or
+// shape); the entity is then not read and new attributes go on the card block. A null read is unknown: no write.
+export function laneRow(board, item, readKids, resolve, passThrough, readOnly = null) {
+  const ref = entityRefOf(item);
+  let ro = false;
+  if (ref && typeof readOnly === "function") {
+    try { ro = readOnly(item) === true; } catch { ro = true; }
   }
-  return tableRow(board, item, resolve);
+  let entityKids = null;
+  let unknown = false;
+  if (ref && !ro && typeof readKids === "function") {
+    try { entityKids = readKids(item.kind === "block" ? ref.uid : ref); } catch { entityKids = null; }
+    if (entityKids === undefined) entityKids = [];
+    unknown = entityKids === null;
+  }
+  return tableRow(board, item, resolve, { entityKids, passThrough, unknown, readOnly: ro });
 }
 
-export function laneRows(board, laneUid, readKids, resolve) {
+export function laneRows(board, laneUid, readKids, resolve, passThrough) {
   const lane = board?.items?.get(laneUid);
   const rows = [];
   for (const id of lane?.members || []) {
     const item = board.items.get(id);
-    if (isTableRow(item)) rows.push(laneRow(board, item, readKids, resolve));
+    if (isTableRow(item)) rows.push(laneRow(board, item, readKids, resolve, passThrough));
   }
   return rows;
 }

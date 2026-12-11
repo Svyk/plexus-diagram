@@ -39,10 +39,10 @@ test("R7 Q1: refreshMarks puts the On board badge on a cell dropped onto the boa
 
 test("R7 Q1: the board repaints the open panel's marks when its items change, not only while Find runs", () => {
   const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
-  const line = src.split("\n").find((l) => l.includes("panel.refreshMarks()"));
+  const line = src.split("\n").find((l) => l.includes("panel.refreshMarks("));
   assert.ok(line, "refreshMarks is called");
   // Item changes outside a gesture re-mark the open panel; structural changes (L2-f) re-mark even mid-gesture.
   assert.match(line, /\(itemsChanged && !gesturing\)/);
   assert.match(line, /dirty\.structural/);
-  assert.match(line, /\) && panel\.isOpen\?\.\(\) === true\)\) panel\.refreshMarks\(\)/);
+  assert.match(line, /\) && panel\.isOpen\?\.\(\) === true\)\) panel\.refreshMarks\(\{ structural: /);
 });

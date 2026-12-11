@@ -30,6 +30,7 @@ import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } fr
 import { ADD_ALL_ASK, inHand, LIB_STACK_MAX } from "../model/library-drop.js";
 import { createPropsPanel } from "./props-panel.js";
 import { createLibraryCovers } from "./library-covers.js";
+import { PREVIEW_MAX_AGE } from "../host/library-preview.js";
 import { motionAllowed } from "./motion.js";
 
 export { CARD_MIME, parseDropPayload };
@@ -1202,11 +1203,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     footQueued = true;
     queueMicrotask(() => { footQueued = false; paintFoot(); });
   };
+  // R8 LA-f1: the foot sits inside the board, so each write restyles it; a value that did not change is not written.
+  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  const setShown = (node, shown) => { const d = shown ? "" : "none"; if (node.style.display !== d) node.style.display = d; };
+  const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
+  const setClass = (node, name, onOff) => { if (node.classList.contains(name) !== onOff) node.classList.toggle(name, onOff); };
   // R8 LB-b: a group heading whose rows Not on this board hides all of is hidden with them.
   const paintGroupsNotOn = () => {
     let head = null;
     let any = false;
-    const close = () => head?.classList.toggle("pxd-panel__head--noton", notOn && !any);
+    const close = () => { if (head) setClass(head, "pxd-panel__head--noton", notOn && !any); };
     for (const n of results.querySelectorAll(".pxd-panel__group, .pxd-panel__section-head, .pxd-panel__row")) {
       if (!n.classList.contains("pxd-panel__row")) { close(); head = n; any = false; } else if (live(n) && !isHiddenRow(n)) any = true;
     }
@@ -1216,9 +1222,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     footMore = more === true;
     const n = cellsNow().length;
     const hidden = notOn ? allCells().length - n : 0;
-    foot.style.display = n || hidden ? "" : "none";
-    footAdd.style.display = n ? "" : "none";
-    foot.classList.toggle("pxd-panel__libfoot--noton", hidden > 0);
+    setShown(foot, Boolean(n || hidden));
+    setShown(footAdd, Boolean(n));
+    setClass(foot, "pxd-panel__libfoot--noton", hidden > 0);
     paintGroupsNotOn();
     const picks = livePicks().length;
     if (picksMoved) {
@@ -1227,15 +1233,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     const gone = pickHold ? ` · ${pickHold} ${pickHold === 1 ? "pick" : "picks"} gone` : "";
     if (picks) {
-      footCount.textContent = `${picks} picked${gone}`;
-      footAdd.textContent = `Add ${picks}`;
-      footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
+      setText(footCount, `${picks} picked${gone}`);
+      setText(footAdd, `Add ${picks}`);
+      setAttr(footAdd, "aria-label", `Add ${picks} picked to the board`);
     } else {
-      footCount.textContent = !n && hidden
+      setText(footCount, !n && hidden
         ? `${hidden === 1 ? "The only result is" : `All ${hidden} results are`} on this board · ${NOT_ON_LABEL} is on`
-        : `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${hidden ? ` · ${hidden} on this board hidden` : ""}${gone}`;
-      footAdd.textContent = "Add all";
-      footAdd.setAttribute("aria-label", "Add all to the board");
+        : `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${hidden ? ` · ${hidden} on this board hidden` : ""}${gone}`);
+      setText(footAdd, "Add all");
+      setAttr(footAdd, "aria-label", "Add all to the board");
     }
   };
   const paintPicks = () => {
@@ -1782,7 +1788,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       map.setAttribute("class", "pxd-view-map pxd-panel__cell-map");
       body.append(map);
     }
-    if (kind === "board") r.pxdBoardSig = boardSig(v);
+    if (kind === "board") { r.pxdBoardSig = boardSig(v); r.pxdBoardCheap = boardCheap(v); r.pxdBoardRead = v; }
     const lines = Array.isArray(v?.lines) ? v.lines : [];
     if (kind === "block" && v?.text && !v.hl) markInto(el("div", "pxd-panel__cell-line pxd-panel__cell-line--own", body), v.text, terms);
     r.pxdLines = lines;
@@ -1807,8 +1813,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // board row (a cache hit costs nothing; an old entry is read again in the background batch, never on the typing
   // path). A board that is gone hides its row, one that came back (Undo) shows it again, and a cell whose count or
   // minimap changed paints again. A delete or a restore drops those cache entries first (boardsChanged).
-  const boardSig = (v) => (v?.missing === true ? "gone"
+  // R8 LA-f1: the signature is built once per read and kept on the read; a cheap key (count and box count) rules out
+  // most changes before it.
+  const boardCheap = (v) => (v?.missing === true ? "gone" : `${Number.isFinite(v?.count) ? v.count : ""}|${Array.isArray(v?.items) ? v.items.length : 0}`);
+  const boardSigOf = (v) => (v?.missing === true ? "gone"
     : `${Number.isFinite(v?.count) ? v.count : ""}|${(Array.isArray(v?.items) ? v.items : []).map((b) => `${b.x},${b.y},${b.w},${b.h}`).join(";")}`);
+  const boardSig = (v) => {
+    if (!v || typeof v !== "object") return boardSigOf(v);
+    if (typeof v.pxdSig !== "string") { try { v.pxdSig = boardSigOf(v); } catch { return boardSigOf(v); } }
+    return v.pxdSig;
+  };
+  const boardSame = (r, v) => r.pxdBoardRead === v || (r.pxdBoardCheap === boardCheap(v) && r.pxdBoardSig === boardSig(v));
   const followBoard = (r, v) => {
     if (!r.isConnected && root.isConnected !== false) return;
     const gone = v?.missing === true;
@@ -1818,16 +1833,24 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (gone && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
       if (gone && picked.includes(r)) togglePick(r);
     }
-    if (gone || r.dataset.cellFilled !== "1" || r.pxdBoardSig === boardSig(v)) return;
+    if (gone || r.dataset.cellFilled !== "1" || boardSame(r, v)) return;
     r.querySelector(".pxd-panel__cell-body")?.replaceChildren();
     r.dataset.cellFilled = "";
     r.removeAttribute("data-cell-filled");
     paintCell(r, v);
   };
+  // R8 LA-f1: runs from boardsChanged, from an open and from a structural mark refresh at most once per preview age;
+  // a row whose read is still queued is not asked again (one callback per read).
+  let followAt = -Infinity;
   const followBoards = () => {
     if (panel.style.display === "none" || typeof on.preview?.request !== "function") return;
+    const now = clockNow();
+    followAt = now;
     for (const r of results.querySelectorAll(".pxd-panel__row")) {
-      if (r.pxdBoardKey) on.preview.request(r.pxdBoardKey, (v) => followBoard(r, v));
+      if (!r.pxdBoardKey) continue;
+      if (r.pxdFollowAsked != null && now - r.pxdFollowAsked < 2 * PREVIEW_MAX_AGE) continue;
+      r.pxdFollowAsked = now;
+      on.preview.request(r.pxdBoardKey, (v) => { r.pxdFollowAsked = null; followBoard(r, v); });
     }
   };
   const watchCell = (r) => {
@@ -4330,12 +4353,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     infoTabs: () => cardTabs.map((t) => t.uid),
     infoCurrent: () => cardCurrent,
     // R7 Q1: the badge and the add button follow the class, so a card dropped or deleted on the board shows here.
-    refreshMarks() {
+    // R8 LA-f1: the board calls this on every frame while its own search is active. Only a mark that really flipped
+    // recounts the foot (and only while the library shows); board rows follow on a structural frame, at most once per
+    // preview age, never on a frame that only moved the camera.
+    refreshMarks({ structural = false } = {}) {
+      let flipped = false;
       for (const r of panel.querySelectorAll(".pxd-panel__row")) {
         const s = r.dataset?.string || r.getAttribute("data-string");
         const onNow = Boolean(on.isOnBoard?.(s));
-        r.classList.toggle("pxd-panel__row--on", onNow);
         const badge = [...(r.children || [])].find((c) => c.classList?.contains("pxd-panel__row-on")) || null;
+        // A row an add marked ahead of the board (class on, no badge yet) counts as a flip too.
+        if (r.classList.contains("pxd-panel__row--on") === onNow && Boolean(badge) === (onNow && Boolean(s))) continue;
+        flipped = true;
+        r.classList.toggle("pxd-panel__row--on", onNow);
         if (onNow && !badge && s) el("span", "pxd-panel__row-on", r, "On board");
         else if (!onNow && badge) badge.remove();
         const add = r.querySelector(".pxd-panel__cell-add");
@@ -4345,11 +4375,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         }
       }
       calendar?.refreshMarks();
-      if (notOn) {
+      const shown = api.isOpen();
+      if (flipped && notOn) {
         if (activeRow && isHiddenRow(activeRow)) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); activeRow = null; }
-        paintFoot();
+        if (shown) paintFoot();
       }
-      followBoards();
+      if (structural && shown && clockNow() - followAt >= PREVIEW_MAX_AGE) followBoards();
     },
     // R8 LA-b: a board was deleted or brought back (the map's delete, its Undo, Roam's own undo). The board rows' cached
     // reads go and the rows follow at once when the panel shows, else at its next open. The boards it names lose their

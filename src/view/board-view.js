@@ -15323,7 +15323,8 @@ function buildBoardView(onFail, {
     }
     // R7 L2-f + Q1: a card added, removed or dropped re-marks an open panel (the calendar's ring, the cells' On board).
     // A structural change marks even mid-gesture, so the marks are right when the gesture ends.
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks();
+    // R8 LA-f1: refreshMarks is told whether the frame changed the board; a camera-only frame does no library work.
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks({ structural: Boolean(dirty.all || dirty.structural || itemsChanged) });
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {

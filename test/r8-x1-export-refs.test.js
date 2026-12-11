@@ -221,3 +221,16 @@ test("X1-a the view's Copy as Markdown outline reads the refs in one batch and c
     restoreNav();
   }
 });
+
+test("M1-e3 an arrow label that is a block reference to a block of several lines stays on one Connections line", () => {
+  const graph = { ...GRAPH, tgtML: "# Shopping\n- kettle\n  - ferns" };
+  const b = build([
+    card("c1", 0, "Kitchen", 0, 0),
+    card("c2", 1, "Stove", 300, 0),
+    blk("cont", 2, "Connections", { type: "edges" }, {
+      ":block/children": [blk("e1", 0, "((c1)) → ((tgtML)) → ((c2))", { type: "edge", from: "c1", to: "c2" })],
+    }),
+  ]);
+  const out = boardToMarkdown(b, worldRects(b), { blockTexts: reader(graph).blockTexts });
+  assert.equal(out, "- Kitchen\n- Stove\n\n## Connections\nKitchen -> # Shopping - kettle - ferns -> Stove\n");
+});

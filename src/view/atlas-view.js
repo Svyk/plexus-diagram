@@ -2610,7 +2610,9 @@ export function createAtlasView({
     if (menu) {
       if (key === "Escape") { closeMenu(); handled(); }
       else if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") { handled(); menuStep(key); }
-      else if (key === "Tab") handled();
+      // R8 M1-e1: Tab and Shift+Tab leave the menu: it closes, the keyboard goes back as on Escape, and the key keeps
+      // its default from there.
+      else if (key === "Tab") closeMenu();
       return;
     }
     if (key === "Escape") {

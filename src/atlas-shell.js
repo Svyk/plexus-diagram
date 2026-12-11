@@ -122,6 +122,7 @@ export function createAtlasShell({
   forgetBoards = null,
   forgetBoardKeys = null, // R7 A3: uids -> per-board storage keys removed (when the undo window ends)
   pageToast = null,
+  boardsChanged = () => {}, // R8 LA-b: uids -> a board was deleted or brought back (open views' libraries follow)
   factories = {},
 } = {}) {
   const make = {
@@ -642,6 +643,7 @@ export function createAtlasShell({
         forget: (uids) => forgetBoards?.(uids) || [],
         forgetStored: (uids) => [...(forgetBoardKeys?.(uids) || []), ...forgetInShell(uids)],
         docToast: typeof pageToast === "function" ? pageToast : null,
+        changed: (uids) => boardsChanged(uids),
       });
     }
     return deleter;

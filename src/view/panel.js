@@ -894,9 +894,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let activeRow = null;
   // R7 L1-d: in Cards view Up and Down step a visual row (the cell below or above, nearest across), measured from the
   // cells' rects; Left and Right step one cell. Without measurable rects (or in List view) Up and Down step one row.
+  // R8 LA-b: a board row whose board was deleted stays in the list hidden (Undo can bring it back); keys and Add all skip it.
+  const live = (r) => !r.classList.contains("pxd-panel__row--gone");
   const cellBelow = (from, down) => {
     if (!from?.classList?.contains?.("pxd-panel__row--cell") || libView !== "cards") return undefined;
-    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")];
+    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
     const i = cells.indexOf(from);
     if (i < 0) return undefined;
     const rs = cells.map((c) => c.getBoundingClientRect?.() || null);
@@ -945,7 +947,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     try { activeRow.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
   };
   const moveActive = (dir, { across = false } = {}) => {
-    const list = [...results.querySelectorAll(".pxd-panel__row")];
+    const list = [...results.querySelectorAll(".pxd-panel__row")].filter(live);
     if (!list.length) return;
     setActiveLine(null);
     if (!across && activeRow && results.contains?.(activeRow)) {
@@ -968,7 +970,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // cell carries the whole stack, Enter on one adds it, and the foot's button adds it. A new search drops the picks.
   const picked = [];
   let pickAnchor = null;
-  const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")];
+  const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
   // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
   // row left the results is dropped, the foot says how many, and Enter or the foot's button does nothing until the
   // next key or click (pickHold), so Add all never runs where picks were a moment ago.
@@ -1569,6 +1571,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       map.setAttribute("class", "pxd-view-map pxd-panel__cell-map");
       body.append(map);
     }
+    if (kind === "board") r.pxdBoardSig = boardSig(v);
     const lines = Array.isArray(v?.lines) ? v.lines : [];
     if (kind === "block" && v?.text && !v.hl) markInto(el("div", "pxd-panel__cell-line pxd-panel__cell-line--own", body), v.text, terms);
     r.pxdLines = lines;
@@ -1587,6 +1590,33 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const key = r.pxdCellKey;
     if (!key || r.dataset.cellFilled === "1" || typeof on.preview?.request !== "function") return;
     on.preview.request(key, (v) => paintCell(r, v), { front });
+  };
+  // R8 LA-b: board rows follow their board without a new search. Each mark refresh asks the preview reader for every
+  // board row (a cache hit costs nothing; an old entry is read again in the background batch, never on the typing
+  // path). A board that is gone hides its row, one that came back (Undo) shows it again, and a cell whose count or
+  // minimap changed paints again. A delete or a restore drops those cache entries first (boardsChanged).
+  const boardSig = (v) => (v?.missing === true ? "gone"
+    : `${Number.isFinite(v?.count) ? v.count : ""}|${(Array.isArray(v?.items) ? v.items : []).map((b) => `${b.x},${b.y},${b.w},${b.h}`).join(";")}`);
+  const followBoard = (r, v) => {
+    if (!r.isConnected && root.isConnected !== false) return;
+    const gone = v?.missing === true;
+    if (gone !== r.classList.contains("pxd-panel__row--gone")) {
+      r.classList.toggle("pxd-panel__row--gone", gone);
+      r.style.display = gone ? "none" : "";
+      if (gone && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
+      if (gone && picked.includes(r)) togglePick(r);
+    }
+    if (gone || r.dataset.cellFilled !== "1" || r.pxdBoardSig === boardSig(v)) return;
+    r.querySelector(".pxd-panel__cell-body")?.replaceChildren();
+    r.dataset.cellFilled = "";
+    r.removeAttribute("data-cell-filled");
+    paintCell(r, v);
+  };
+  const followBoards = () => {
+    if (panel.style.display === "none" || typeof on.preview?.request !== "function") return;
+    for (const r of results.querySelectorAll(".pxd-panel__row")) {
+      if (r.pxdBoardKey) on.preview.request(r.pxdBoardKey, (v) => followBoard(r, v));
+    }
   };
   const watchCell = (r) => {
     if (libView !== "cards" || !r.pxdCellKey || r.dataset.cellFilled === "1") return;
@@ -1671,6 +1701,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.draggable = true;
     r.dataset.string = string;
     r.setAttribute("data-string", string);
+    if (kind === "board") r.pxdBoardKey = previewKeyOf(string, "board");
     if (card.semantic) {
       r.classList.add("pxd-panel__row--sem");
       if (card.imgSemantic) {
@@ -3756,6 +3787,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.
         if (wantsFilterBrowse(filter) || libraryFilterActive(filter) || typeof host?.browse === "function") searchNow();
       }
+      if (!wasOpen) followBoards();
       const focusTarget = which === "search" ? input : which === "boards" ? boardsFilter : null;
       if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch { focusTarget.focus?.(); } }
     },
@@ -3970,6 +4002,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         }
       }
       calendar?.refreshMarks();
+      followBoards();
+    },
+    // R8 LA-b: a board was deleted or brought back (the map's delete, its Undo, Roam's own undo). The board rows' cached
+    // reads go and the rows follow at once when the panel shows, else at its next open.
+    boardsChanged() {
+      for (const r of results.querySelectorAll(".pxd-panel__row")) {
+        if (r.pxdBoardKey) { try { on.preview?.forget?.(r.pxdBoardKey); } catch { /* host */ } }
+      }
+      followBoards();
     },
     dispose() {
       panelDisposed = true;

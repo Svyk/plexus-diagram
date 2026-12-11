@@ -16046,6 +16046,11 @@ function buildBoardView(onFail, {
       panel.open("search");
       return true;
     },
+    // R8 LA-b: a board was deleted or brought back somewhere: the library's board rows follow.
+    libraryBoardsChanged() {
+      if (disposed) return;
+      try { panel.boardsChanged?.(); } catch { /* panel */ }
+    },
     findRelated() {
       const item = board()?.items.get(selection.items[0] || "");
       if (item && item.type !== "section") { findRelatedFor(item); return true; }

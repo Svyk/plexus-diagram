@@ -40,6 +40,7 @@ export function createBoardDeleter({
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => { later(resolve, ms); }),
   docToast = null, // R7 A3: the page's own toast ({ message, ms, action } -> { update, close }) for when the map is closed
+  changed = () => {}, // R8 LA-b: uids -> after a delete, a rebuild (whole or part) and a board Roam's undo brought back
 } = {}) {
   let dialog = null;
   let working = false;
@@ -58,6 +59,7 @@ export function createBoardDeleter({
   const msLeft = () => looksLeft * RESTORE_POLL_MS;
   const entryOf = (plan) => pending.find((e) => e.plan === plan) || null;
   const drop = (entry) => { pending = pending.filter((e) => e !== entry); };
+  const tell = (uids) => { try { changed([...(uids || [])]); } catch { /* listeners */ } };
 
   const toast = (opts, { page = false } = {}) => {
     const v = view();
@@ -99,6 +101,7 @@ export function createBoardDeleter({
         const ix = index();
         try { ix?.touchAll?.(); } catch { /* index */ }
         try { void ix?.refresh?.(); } catch { /* index */ }
+        tell(e.plan.boardUids);
         const wasOffered = offerPlan === e.plan;
         if (wasOffered) offer();
         toast({ message: `Restored "${e.plan.title}"`, ms: 3000 });
@@ -248,6 +251,7 @@ export function createBoardDeleter({
       let keys = [];
       try { keys = forget(plan.boardUids) || []; } catch { keys = []; }
       try { forgetShell(plan.boardUids); } catch { /* lists */ }
+      tell(plan.boardUids);
       last = { uid: plan.uid, keys, undone: false };
       startWindow(plan);
       if (plan.undoable) offer();
@@ -302,6 +306,7 @@ export function createBoardDeleter({
       const ix = index();
       try { ix?.touchAll?.(); } catch { /* index */ }
       try { void ix?.refresh?.(); } catch { /* index */ }
+      tell(plan.boardUids);
       handle?.close?.();
       if (!res.ok) {
         if (res.error) console.warn("[plexus-diagram] Undo delete stopped", plan.uid, res.error);

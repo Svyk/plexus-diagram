@@ -141,6 +141,12 @@ test("attrNameOf", () => {
   assert.equal(attrNameOf("no attr"), null);
   assert.equal(attrNameOf("x".repeat(61) + "::"), null);
   assert.equal(attrNameOf(null), null);
+  assert.equal(attrNameOf("[[Status]]:: x"), "Status");
+  assert.equal(attrNameOf("[[hello [[world]]]]:: x"), "hello [[world]]");
+  assert.equal(attrNameOf("#.red Status:: x"), "Status");
+  assert.equal(attrNameOf("#Status:: x"), "#Status");
+  assert.equal(attrNameOf("#.red:: x"), null);
+  assert.equal(attrNameOf("[[a::b]]"), null);
 });
 
 test("semanticRef", () => {

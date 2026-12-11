@@ -3380,6 +3380,11 @@ function buildBoardView(onFail, {
     let hash = "";
     try { const c = host?.pdfCover?.(string); hash = typeof c?.hash === "string" ? c.hash.trim() : ""; } catch { hash = ""; }
     const warm = ensureLibWarm();
+    // R8 LB-d4: the session's cap is spent: a failure for the session, not a retry.
+    if (warm.full?.()) return null;
+    // Only the hidden Roam reader can draw this one (no pdf.js, or an encrypted upload) and a Roam reader is in view:
+    // busy before a job starts. Cells pdf.js can draw still go ahead.
+    if ((!firstPage || !firstPageAllowed(key)) && warm.readerInView?.()) return { busy: true };
     const jobUid = `lib:${uid}`;
     let record = null;
     try { record = await warm.request({ uid: jobUid, blockUid: uid, url: key, ...(hash ? { hash } : {}) }); } catch { record = null; }

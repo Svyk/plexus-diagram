@@ -74,7 +74,7 @@ function equip(el, shots, tainted) {
   };
 }
 
-function harness({ tainted = false, paint } = {}) {
+function harness({ tainted = false, paint, max } = {}) {
   const stub = createDomStub();
   const doc = stub.document;
   const shots = [];
@@ -110,6 +110,7 @@ function harness({ tainted = false, paint } = {}) {
     store,
     timers,
     now: () => 12345,
+    ...(max ? { max } : {}),
   });
   return { stub, doc, root, timers, store, host, warm, shots };
 }
@@ -483,4 +484,16 @@ test("the warm module has no graph write, no log, and no display none", () => {
   assert.equal(text.includes("display: none"), false);
   assert.equal(text.includes("display:none"), false);
   assert.equal(text.includes('display = "none"'), false);
+});
+
+test("R8 LB-d4: full() says the instance's cap is spent; a request past it resolves null", async () => {
+  const { timers, warm } = harness({ max: 1, paint(el, uid, doc) { paintPages(el, doc, [{ n: 1, marker: "page-1", w: 0, h: 0 }]); } });
+  assert.equal(warm.full(), false);
+  const pending = warm.request(card());
+  timers.flush(0);
+  await tick();
+  timers.flush(WARM_TIMEOUT_MS);
+  assert.equal(await pending, null);
+  assert.equal(warm.full(), true);
+  assert.equal(await warm.request(card({ uid: "card-2", blockUid: "block-2" })), null);
 });

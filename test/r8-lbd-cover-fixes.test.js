@@ -1,5 +1,6 @@
 // R8 LB-d: fixes from the review round for the library's PDF covers. A real board view on the DOM stub.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { COVER_LS_KEY } from "../src/host/cover-store.js";
@@ -211,4 +212,30 @@ test("LB-d3: only a file in Roam's own storage for this graph gets a cover made;
     f.view.dispose();
     f.restore();
   }
+});
+
+test("LB-d4: a Roam reader in view is busy before a job starts when only the hidden reader could draw the cover", async () => {
+  const f = mount();
+  try {
+    const source = f.view.libraryCoverSource();
+    const reader = f.stub.document.createElement("div");
+    reader.className = "rm-pdf-container";
+    f.stub.document.body.append(reader);
+    const made = source.make(LIB_URL, "((libpdf001))");
+    assert.equal(f.view.pdfProbe().covers.lib?.pending || 0, 0, "no job was started");
+    assert.equal((await made)?.busy, true);
+    f.stub.flushTimers();
+    await tick(0);
+    assert.equal(Boolean(f.view.root.querySelector(".pxd-pdf-warm")), false);
+    reader.remove();
+    await startJob(f);
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+});
+
+test("LB-d4: the library warm's spent cap ends as a failure, not a busy retry", () => {
+  const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
+  assert.match(src, /if \(warm\.full\?\.\(\)\) return null;/);
 });

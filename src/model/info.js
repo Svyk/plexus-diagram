@@ -1,6 +1,6 @@
 // Pure slices of a card for the Info panel. Roam stays the store; this file only shapes strings.
 
-import { attrNameOf } from "./schema.js";
+import { assertionsOf, displayValue } from "./attr-model.js";
 
 export const PANEL_WIDTH_MIN = 260;
 export const PANEL_WIDTH_MAX = 640;
@@ -37,16 +37,25 @@ export function closeInfoTab(tabs, current, uid) {
   return { tabs: list, current: cur };
 }
 
-// Direct child strings of the form `Name:: value`. The page card's own `[[title]]` is not an attribute.
-export function attributeRows(strings) {
-  const out = [];
-  for (const raw of strings || []) {
-    const name = attrNameOf(raw);
-    if (!name) continue;
-    const text = String(raw);
-    const cut = text.indexOf("::");
-    out.push({ name, value: cut >= 0 ? text.slice(cut + 2).trim() : "" });
+// The entity's attributes from its child nodes (or plain strings): `Name:: value` tails, the values under a bare
+// `Name::`, and relationship attributes as `Owner › Role`. The page card's own `[[title]]` is not an attribute.
+// opts: { from (the page a proxy block sits on), passThrough, resolve (block uid -> text) }.
+export function attributeRows(nodes, opts = {}) {
+  const kids = [];
+  for (const raw of nodes || []) {
+    if (raw && typeof raw === "object") kids.push(raw);
+    else if (raw != null) kids.push({ string: String(raw) });
   }
+  const from = opts.from ? { from: String(opts.from) } : {};
+  const out = [];
+  const add = (list, prefix) => {
+    for (const a of list) {
+      const name = prefix ? `${prefix} › ${a.name}` : a.name;
+      out.push({ name, value: displayValue(a, opts.resolve), ...from });
+      if (a.rel?.length) add(a.rel, name);
+    }
+  };
+  add(assertionsOf(kids, { passThrough: opts.passThrough }), "");
   return out;
 }
 

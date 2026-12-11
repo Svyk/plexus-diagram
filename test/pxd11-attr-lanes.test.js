@@ -63,9 +63,10 @@ test("values map to bands: stored order first, refs and plain text share a key, 
   assert.deepEqual(cleared.map((b) => b.label), ["High", "Low", "Mid", "none"]);
 });
 
-test("value tokens: refs and tags split, prose stays whole", () => {
+test("value tokens: refs and tags split, prose and comma lists stay whole (R9 A14)", () => {
   assert.deepEqual(valueTokens("[[A]] [[B]]").map((t) => t.raw), ["[[A]]", "[[B]]"]);
-  assert.deepEqual(valueTokens("#[[A b]], #c").map((t) => t.raw), ["#[[A b]]", "#c"]);
+  assert.deepEqual(valueTokens("#[[A b]] #c").map((t) => t.raw), ["#[[A b]]", "#c"]);
+  assert.deepEqual(valueTokens("#[[A b]], #c").map((t) => t.raw), ["#[[A b]], #c"]);
   assert.deepEqual(valueTokens("[[A]] later").map((t) => t.raw), ["[[A]] later"]);
   assert.deepEqual(valueTokens("  "), []);
   assert.equal(valueKey("#[[A b]]"), "A b");

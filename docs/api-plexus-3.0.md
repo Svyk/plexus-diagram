@@ -226,6 +226,7 @@ Memory lane and the daily-notes spine. No Roam calls. Play is 700 ms per month s
 | `TIMELINE_DAY_CAP` | 365 daily pages kept after the newest-first sort. |
 | `DAILY_TITLE_PATTERN` | The datalog regex source for a Roam daily title. |
 | `timelineQuery(uids)` | Out: `{query, args}`. `args` is `[unique uids, DAILY_TITLE_PATTERN]`. The query finds referring blocks on pages whose title matches that pattern. Tuple order is card uid, block uid, page title, page uid, create time. Fail: blank uids are dropped. This function does not run the query. |
+| `attrDateUtc(item)` | In: a card item. Out: the UTC day (ms) of its `Date::` or `Due::` value, read through the attribute model, so a value held in a child block counts. `parseCardDate`, `calendarLayout` and `timelineAxis` fall back to it. Fail: `null` when the card has neither. |
 | `groupTimeline(rows)` | In: tuples `[cardUid, blockUid, pageTitle, pageUid, time]` or objects with those fields. Out: `[{year, days}]`, newest day first, at most `TIMELINE_DAY_CAP` days. Each day is `{date, title, pageUid, count, cardUids}`. `date` comes from `pageTitleToDate`. Fail: a row with no card uid, or a title that is not a daily page, is skipped. |
 | `firstMention(rows)` | Out: a Map of card uid to the earliest daily-page date in the rows. Non-daily titles are skipped. |
 | `lastMention(rows)` | Out: the same Map, using the latest daily-page date. |

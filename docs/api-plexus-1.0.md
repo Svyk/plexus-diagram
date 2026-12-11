@@ -554,6 +554,7 @@ host.forgetAttrKids(ref); host.passThroughNames() → Set  // roam/meta plus pag
 createPlexusLibrary({ win, host, setting, now, inflate, idle, busy }) → { available(), onChange(fn), warm(), find({ text, kinds, limit }), owns(uid), cover, picture({ kind, uid }), open(uid, { sidebar }), stats(), dispose() }
 shapeSvgSrc(payload, inflate) → data URL                 // a plexus-shape/ payload (deflate-raw + base64) drawn as SVG, at most SHAPE_SVG_MAX elements
 renderShapeCard(doc, node, model, hooks)                 // view/shape-card.js; a framed picture card that points at the shape block
+attrDateUtc(item) → UTC day ms | null                     // model/timeline.js; a Date:: or Due:: value through the attribute model, a value held in a child included; parseCardDate falls back to it
 writeToGraphMessage(r) → string                           // view/board-view.js; "Already in the graph" for reason "exists"
 ```
 

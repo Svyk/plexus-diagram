@@ -836,7 +836,36 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     return true;
   };
 
+  // R9 B3: a roam-plexus drawing or shape from the library shows a picture from on.libraryPicture. Never fillRoam:
+  // renderString on a drawing macro would start Roam's and roam-plexus's own renderers inside the preview.
+  const fillLibPicture = (body, item) => {
+    const mine = node;
+    node.classList.add("pxd-quicklook--libpic");
+    const wait = el("div", "pxd-ql__placeholder", body, "Loading preview");
+    const paint = (src) => {
+      if (!node || node !== mine || current !== item) return;
+      wait.remove();
+      if (typeof src === "string" && src) {
+        const img = el("img", "pxd-ql__libpic", body);
+        img.alt = item.title || "";
+        img.draggable = false;
+        img.style.display = "block";
+        img.style.maxWidth = "100%";
+        img.style.maxHeight = "70vh";
+        img.style.margin = "0 auto";
+        img.style.objectFit = "contain";
+        img.src = src;
+        return;
+      }
+      el("div", "pxd-ql__summary", body, item.title || "");
+      el("div", "pxd-ql__placeholder", body, "No preview");
+    };
+    let got = null;
+    try { got = on.libraryPicture ? on.libraryPicture(item.libPicture) : null; } catch { got = null; }
+    Promise.resolve(got).then(paint, () => paint(null));
+  };
   const fill = (body, item, pic, headEls) => {
+    if (item.libPicture) { fillLibPicture(body, item); return; }
     if (pic && fillImage(body, item, pic, headEls)) return;
     if (item.kind === "pdf" && fillPdf(body, item, () => { if (node && current === item) fillRoam(body, item); })) return;
     fillRoam(body, item);
@@ -895,7 +924,7 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     node.setAttribute("aria-label", "Quick Look");
     for (const type of STOP_EVENTS) listen(node, type, (event) => event.stopPropagation());
     const head = el("div", "pxd-ql__head", node);
-    const pic = pictureOf(item, pictureResolver(host));
+    const pic = item.libPicture ? null : pictureOf(item, pictureResolver(host));
     let shown = "";
     try { shown = !pic && item.kind === "pdf" ? on.titleOf?.(item) || "" : ""; } catch { shown = ""; }
     const titleEl = el("div", "pxd-ql__title", head, pic ? pic.name : item.kind === "board" ? item.title : item.kind === "pdf" ? quickLookTitle(item, shown) : (item.title || item.string || ""));

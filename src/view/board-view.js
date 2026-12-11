@@ -16090,9 +16090,9 @@ function buildBoardView(onFail, {
       return true;
     },
     // R8 LA-b: a board was deleted or brought back somewhere: the library's board rows follow.
-    libraryBoardsChanged() {
+    libraryBoardsChanged(uids) {
       if (disposed) return;
-      try { panel.boardsChanged?.(); } catch { /* panel */ }
+      try { panel.boardsChanged?.(uids); } catch { /* panel */ }
     },
     findRelated() {
       const item = board()?.items.get(selection.items[0] || "");

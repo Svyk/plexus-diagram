@@ -56,7 +56,7 @@ function setup() {
   };
   const age = (uid) => (cell(uid)?.querySelector(".pxd-panel__cell-age")?.textContent || "").split(" · ")[0];
   const rects = (uid) => cell(uid)?.querySelectorAll(".pxd-panel__cell-map rect").length || 0;
-  return { stub, restore, root, panel, g, flush, cell, shown, age, rects, advance: (ms) => { clock += ms; } };
+  return { stub, restore, root, panel, preview, g, flush, cell, shown, age, rects, advance: (ms) => { clock += ms; } };
 }
 
 const until = async (check, what) => {
@@ -104,6 +104,26 @@ test("LA-b: a delete tells the panel at once, inside the preview's cache time", 
     f.stub.dispatch(input, "keydown", { key: "ArrowDown" });
     const active = f.root.querySelector(".pxd-panel__row--active");
     assert.equal(active?.dataset.string || "", "((brdLAb002))");
+  } finally { f.restore(); }
+});
+
+test("LA-b: a restore drops the cached read of a board the list no longer shows, so its next row paints it whole", async () => {
+  const f = setup();
+  try {
+    await until(() => f.cell("brdLAb002"), "the rows");
+    f.flush();
+    f.g.boards.delete("brdLAb002");
+    f.panel.boardsChanged(["brdLAb002"]);
+    f.flush();
+    // A search that ran while the board was gone listed it no more.
+    f.cell("brdLAb002").remove();
+    f.g.boards.set("brdLAb002", [[0, 0], [300, 0]]);
+    f.panel.boardsChanged(["brdLAb002"]);
+    let got = null;
+    f.preview.request("board:brdLAb002", (v) => { got = v; });
+    f.flush();
+    assert.equal(got?.missing === true, false, "the read after the restore is not the cached 'missing'");
+    assert.equal(got?.count, 2);
   } finally { f.restore(); }
 });
 

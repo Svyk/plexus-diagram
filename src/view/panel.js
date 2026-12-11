@@ -4065,11 +4065,12 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       followBoards();
     },
     // R8 LA-b: a board was deleted or brought back (the map's delete, its Undo, Roam's own undo). The board rows' cached
-    // reads go and the rows follow at once when the panel shows, else at its next open.
-    boardsChanged() {
-      for (const r of results.querySelectorAll(".pxd-panel__row")) {
-        if (r.pxdBoardKey) { try { on.preview?.forget?.(r.pxdBoardKey); } catch { /* host */ } }
-      }
+    // reads go and the rows follow at once when the panel shows, else at its next open. The boards it names lose their
+    // reads too, listed or not: a search that ran while a board was gone may list it again later.
+    boardsChanged(uids = []) {
+      const keys = new Set((Array.isArray(uids) ? uids : []).filter(Boolean).map((u) => `board:${u}`));
+      for (const r of results.querySelectorAll(".pxd-panel__row")) if (r.pxdBoardKey) keys.add(r.pxdBoardKey);
+      for (const key of keys) { try { on.preview?.forget?.(key); } catch { /* host */ } }
       followBoards();
     },
     dispose() {

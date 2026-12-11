@@ -122,3 +122,57 @@ export function addedToast(added, skipped) {
   if (!skipped) return `${added} added`;
   return `${added} added, ${skipped} already here`;
 }
+
+// R8 LA-d: a landing on the bare board lies clear of what is there. `box` is the landing rect (the one card, or the whole
+// stack's grid) and `obstacles` the rects it must not overlap (the view leaves out a card under the pointer). When the
+// box overlaps one, it shifts the shortest way to a spot that overlaps none, `gap` apart, nearest the drop point first;
+// with snap on, each spot is snapped before it is tried. The outline while dragging and the drop both call this, so the
+// outline shows where the cards land. A box that overlaps nothing, or finds no free spot within three times its
+// width plus height, stays where it is.
+export const LAND_GAP = 16;
+const LAND_NEAR = 40;
+const LAND_TRIES = 2000;
+const LAND_REACH = 3;
+const overlaps = (x, y, w, h, o, gap) => x < o.x + o.w + gap && x + w + gap > o.x && y < o.y + o.h + gap && y + h + gap > o.y;
+export function clearLanding(box, obstacles, { gap = LAND_GAP, snap = false, pitch = GRID_PITCH } = {}) {
+  const b = { x: Number(box?.x), y: Number(box?.y), w: Number(box?.w), h: Number(box?.h) };
+  if (![b.x, b.y, b.w, b.h].every(Number.isFinite) || !(b.w > 0) || !(b.h > 0)) return { ...box, moved: false };
+  const list = (Array.isArray(obstacles) ? obstacles : [])
+    .filter((o) => o && [o.x, o.y, o.w, o.h].every((v) => Number.isFinite(Number(v))) && o.w > 0 && o.h > 0);
+  if (!list.some((o) => overlaps(b.x, b.y, b.w, b.h, o, 0))) return { ...b, moved: false };
+  const cx = b.x + b.w / 2;
+  const cy = b.y + b.h / 2;
+  const away = (o) => Math.max(0, Math.abs(o.x + o.w / 2 - cx) - (o.w + b.w) / 2) + Math.max(0, Math.abs(o.y + o.h / 2 - cy) - (o.h + b.h) / 2);
+  // A shift is at most `reach` (x plus y); only an obstacle that close can touch a shifted box, so a big board costs
+  // one pass over its rects per call, not one per spot tried.
+  const reach = LAND_REACH * (b.w + b.h);
+  const local = list.filter((o) => away(o) <= reach + 2 * gap);
+  const near = local.length > LAND_NEAR ? [...local].sort((p, q) => away(p) - away(q)).slice(0, LAND_NEAR) : local;
+  const xs = new Set([b.x]);
+  const ys = new Set([b.y]);
+  for (const o of near) {
+    xs.add(o.x - b.w - gap);
+    xs.add(o.x + o.w + gap);
+    ys.add(o.y - b.h - gap);
+    ys.add(o.y + o.h + gap);
+  }
+  const snapped = (v, up) => (up ? Math.ceil(v / pitch) : Math.floor(v / pitch)) * pitch;
+  const spots = [];
+  for (const x of xs) {
+    for (const y of ys) {
+      if (!snap) { spots.push([x, y]); continue; }
+      for (const sx of [snapped(x, false), snapped(x, true)]) for (const sy of [snapped(y, false), snapped(y, true)]) spots.push([sx, sy]);
+    }
+  }
+  const dist = (s) => (s[0] - b.x) ** 2 + (s[1] - b.y) ** 2;
+  spots.sort((p, q) => dist(p) - dist(q));
+  let tries = 0;
+  for (const [x, y] of spots) {
+    if (x === b.x && y === b.y) continue;
+    if (Math.abs(x - b.x) + Math.abs(y - b.y) > reach) continue;
+    tries += 1;
+    if (tries > LAND_TRIES) break;
+    if (!local.some((o) => overlaps(x, y, b.w, b.h, o, gap))) return { x, y, w: b.w, h: b.h, moved: true };
+  }
+  return { ...b, moved: false };
+}

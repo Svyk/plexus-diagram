@@ -12,7 +12,7 @@ import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
-import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
+import { addedToast, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -7007,9 +7007,24 @@ function buildBoardView(onFail, {
   // day… (one daily page). The dialog writes nothing; Insert is one undo step at the point that asked for it, or the
   // view centre from a toolbar. "Only days with notes" is one query, run on Insert.
   let calendarDialog = null;
-  const closeCalendarDialog = () => {
+  // R8 LA-a: a closed calendar dialog hands focus back to what opened it (the library's More options button), else to
+  // the board, so focus never falls to the page.
+  let calendarReturn = null;
+  const closeCalendarDialog = ({ restore = false } = {}) => {
+    const back = calendarReturn;
+    calendarReturn = null;
+    const had = Boolean(calendarDialog);
+    const held = had && calendarDialog.el?.contains?.(doc.activeElement);
     calendarDialog?.close();
     calendarDialog = null;
+    if (!had || disposed) return;
+    const active = doc.activeElement;
+    if (!restore && !held && active && active !== doc.body) return;
+    if (back && back.isConnected !== false && back.offsetParent !== null) {
+      try { back.focus({ preventScroll: true }); } catch { /* stub */ }
+      if (doc.activeElement === back) return;
+    }
+    if (!active || active === doc.body || held) focusBoardAfterInsert();
   };
   const insertCalendar = async (choice, spot) => {
     // Keep up to date: the journals source replaces one-time cards; its tray places days as they come.
@@ -7036,9 +7051,10 @@ function buildBoardView(onFail, {
     fitSelection(shown);
     if (!made.length) toast("Already on this board");
   };
-  const openCalendar = ({ at = null, day = false, range = null } = {}) => {
+  const openCalendar = ({ at = null, day = false, range = null, returnTo = null } = {}) => {
     if (disposed) return;
     closeCalendarDialog();
+    calendarReturn = returnTo || null;
     measure();
     const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
     calendarDialog = openCalendarDialog(doc, {
@@ -7047,8 +7063,9 @@ function buildBoardView(onFail, {
       storage,
       range,
       canFollow: !day && typeof session.followSource === "function",
-      onCancel: closeCalendarDialog,
+      onCancel: () => closeCalendarDialog({ restore: true }),
       onInsert: (choice) => {
+        calendarReturn = null;
         closeCalendarDialog();
         if (day) addDaily(choice.days.slice(0, 1), spot);
         else void insertCalendar(choice, spot);
@@ -10704,7 +10721,7 @@ function buildBoardView(onFail, {
       },
       addDays: (dates) => { measure(); addDaily(dates, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
       placeDays: (choice) => { measure(); void insertCalendar(choice, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
-      moreDayOptions: (span) => openCalendar({ range: span }),
+      moreDayOptions: (span, { from = null } = {}) => openCalendar({ range: span, returnTo: from || doc.activeElement }),
       listChanged: () => changedModel(),
       loadChanged: () => refreshChanged(),
       selectChanged: (uid) => { fitSelection([uid]); ctl.select([uid]); },
@@ -13676,6 +13693,34 @@ function buildBoardView(onFail, {
     root.append(n);
     return n;
   };
+  // R8 LA-d: on the bare board a landing lies clear of sections and of cards, except a card under the pointer. The rects
+  // are gathered once per drag (the board does not change under a drag); the outline and the drop call the same rule.
+  let libObstacles = null;
+  const SECTION_TITLE_ROOM = 32;
+  const landingObstacles = () => {
+    if (libObstacles) return libObstacles;
+    const b = board();
+    const r = rects();
+    const out = [];
+    if (b) {
+      for (const item of b.items.values()) {
+        const rect = r?.get?.(item.uid);
+        if (!rect || !(rect.w > 0) || !(rect.h > 0)) continue;
+        out.push(item.type === "section"
+          ? { x: rect.x, y: rect.y - SECTION_TITLE_ROOM, w: rect.w, h: rect.h + SECTION_TITLE_ROOM, section: true }
+          : { x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+      }
+    }
+    libObstacles = out;
+    return out;
+  };
+  const onBareBoard = (into) => !into || into === board()?.uid;
+  const clearOfBoard = (land, p) => {
+    // A section is always kept clear (the drop is not into it); a card the pointer is over may be landed on.
+    const under = (o) => !o.section && p.x >= o.x && p.x <= o.x + o.w && p.y >= o.y && p.y <= o.y + o.h;
+    const out = clearLanding(land, landingObstacles().filter((o) => !under(o)), { snap: setting("snap-grid", false) === true });
+    return { x: out.x, y: out.y, w: out.w, h: out.h };
+  };
   const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
     if (!libLabel) libLabel = libBox("pxd-lib-outcome");
     const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
@@ -13690,7 +13735,8 @@ function buildBoardView(onFail, {
     }
     const first = panelGhostSize;
     const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
-    const land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    let land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    if (onBareBoard(into)) land = clearOfBoard(land, p);
     if (!libOutline) libOutline = libBox("pxd-lib-landing");
     libOutline.style.display = "";
     const tl = worldToScreen(vp, { x: land.x, y: land.y });
@@ -13709,6 +13755,7 @@ function buildBoardView(onFail, {
     libLabelText = "";
     libAlready = 0;
     libLands = 0;
+    libObstacles = null;
   };
   const clearPanelGhost = (how = "cancel") => {
     clearLibDrop();
@@ -13819,12 +13866,13 @@ function buildBoardView(onFail, {
     try { sized = planDroppedCards(fresh, { card: { w, h }, page: PAGE_CARD, at: { x: 0, y: 0 }, blockString: readBlock }); } catch { sized = null; }
     if (!Array.isArray(sized) || !sized.length) return;
     const grid = gridLayout(sized, { defaultW: w, defaultH: h });
-    const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
+    let land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
     // R7 L1-h/L1-i: one drop has one target, the one the drag showed. A section takes the whole stack and grows to fit
-    // it; on the bare board every card stays on the board, even where the grid runs under a section.
+    // it; on the bare board every card stays on the board. R8 LA-d: there the grid lies clear of sections and cards.
     const at = panelSectionAt(p, drag);
     const b = board();
     const into = at && (at === b?.uid || b?.items?.get?.(at)?.type === "section") ? at : null;
+    if (onBareBoard(into)) land = clearOfBoard(land, p);
     const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;
@@ -13944,6 +13992,15 @@ function buildBoardView(onFail, {
       const dx = land.x - planned[0].x;
       const dy = land.y - planned[0].y;
       for (const card of planned) { card.x += dx; card.y += dy; }
+    }
+    // R8 LA-d: one library card on the bare board follows the stack's rule: clear of sections and cards.
+    if (paneDrag && planned.length === 1 && onBareBoard(panelSectionAt(p, paneDrag))) {
+      const c = planned[0];
+      const w0 = Number(c.w) || w;
+      const h0 = Number(c.h) || h;
+      const moved = clearOfBoard({ x: c.x, y: c.y, w: w0, h: h0 }, p);
+      c.x = moved.x;
+      c.y = moved.y;
     }
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
     const fromReader = Boolean(doc.activeElement?.closest?.(".pxd-read"));
@@ -14404,6 +14461,9 @@ function buildBoardView(onFail, {
       event.stopPropagation();
       return;
     }
+    // R8 LA-a: Escape with focus in the library follows the library's one rule (close what is open, then the search
+    // field, then the panel). The board's ladder below (a focused child, the selection, up a level) waits for the board.
+    if (event.key === "Escape" && !itemsR.isEditing() && panel.el?.contains?.(doc.activeElement)) return;
     // A focused child steps back one crumb level. Editing and an open peek close first.
     if (event.key === "Escape" && !itemsR.isEditing() && itemsR.stepFocus?.()) {
       event.preventDefault();
@@ -16105,6 +16165,11 @@ function buildBoardView(onFail, {
       if (disposed) return false;
       panel.open("search");
       return true;
+    },
+    // R8 LA-b: a board was deleted or brought back somewhere: the library's board rows follow.
+    libraryBoardsChanged() {
+      if (disposed) return;
+      try { panel.boardsChanged?.(); } catch { /* panel */ }
     },
     findRelated() {
       const item = board()?.items.get(selection.items[0] || "");

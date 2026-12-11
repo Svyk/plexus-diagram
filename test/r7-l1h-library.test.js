@@ -486,7 +486,8 @@ test("L1-i 2: a stack dropped on the bare board just left of a section names no 
     f.stub.dispatch(f.view.root, "drop", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: JSON.stringify({ list }) }) });
     const [, cards] = f.mutations.find((row) => row[0] === "addRefCards");
     assert.equal(cards.length, 9);
-    assert.ok(cards.some((c) => c.x + c.w / 2 > 560), "some cards' centres fall over the section");
+    // R8 LA-d: the grid that would run under the section shifts clear of it (its frame and title band).
+    assert.ok(cards.every((c) => c.x + c.w <= 560 || c.y >= 900 || c.y + c.h <= -32), "no card lies on the section");
     assert.deepEqual([...new Set(cards.map((c) => c.into))], ["board0001"], "the board is the one target");
     await tick(0);
   } finally {

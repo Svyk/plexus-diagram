@@ -3423,6 +3423,8 @@ function buildBoardView(onFail, {
     busy: () => gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
       || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
   });
+  // A mount that throws later must not leave the adapter's window listeners behind.
+  onFail.push(() => plexusLib.dispose());
   // The settings handler re-checks the adapter: interop on or off tells the library's listeners as well.
   const plexusListeners = new Set();
   const libraryPlexus = {

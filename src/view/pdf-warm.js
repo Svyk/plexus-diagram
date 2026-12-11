@@ -584,6 +584,14 @@ export function createPdfWarm({ doc, root, host, store, timers, now, renderFirst
     spent() {
       return spentCount;
     },
+    // R8 LB-d4: the cap is spent; every further request resolves null.
+    full() {
+      return spentCount >= cap;
+    },
+    // R8 LB-d4: a Roam PDF reader in the window (not this warm's own holder, not the board's pane).
+    readerInView() {
+      return foreignReader(doc, null);
+    },
     running() {
       return pending > 0;
     },

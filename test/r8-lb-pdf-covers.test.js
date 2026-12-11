@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { LIB_COVER_CAP, LIB_COVER_STILL_MS, createLibraryCovers, resetLibraryCoverFailures } from "../src/view/library-covers.js";
+import { LIB_COVER_BUSY_MAX, LIB_COVER_BUSY_MS, LIB_COVER_CAP, LIB_COVER_STILL_MS, createLibraryCovers, resetLibraryCoverFailures } from "../src/view/library-covers.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const flush = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); };
 
-function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;base64,${url}` }), motion = false } = {}) {
+function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;base64,${url}` }), motion = false, allow } = {}) {
   resetLibraryCoverFailures();
   const stub = createDomStub();
   const restore = stub.install();
@@ -33,6 +33,7 @@ function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;bas
     peek: (url) => { peeks.push(url); return Promise.resolve(cached[url] || null); },
     make: (url, string) => { made.push(url); return new Promise((resolve) => pending.push(() => resolve(makeAnswer(url, string)))); },
     busy: () => busy,
+    ...(allow ? { allow } : {}),
   };
   const covers = createLibraryCovers({ doc: stub.document, source, budget, later, now: () => clock, motion: () => motion });
   const list = stub.document.createElement("div");
@@ -62,7 +63,7 @@ function setup({ cached = {}, makeAnswer = (url) => ({ src: `data:image/jpeg;bas
   };
   const finish = async () => { for (const go of pending.splice(0)) go(); await flush(); };
   const covered = (r) => Boolean(r.querySelector(".pxd-panel__cell-cover"));
-  return { stub, restore, covers, cell, show, advance, finish, made, peeks, covered, setBusy: (v) => { busy = v; }, note: () => covers.note() };
+  return { stub, restore, covers, cell, show, advance, finish, made, peeks, covered, setBusy: (v) => { busy = v; }, note: () => covers.note(), timers, clock: () => clock };
 }
 
 test("LB-a: a visible PDF cell without a cached cover gets one, one PDF at a time, after the panel is still", async (t) => {
@@ -183,6 +184,59 @@ test("LB-a: with motion the cover fades in on load; the board reuses its own cov
   assert.match(css, /pxd-root--motion-off [^{]*\.pxd-panel__cell-cover \{ transition: none; \}/);
   const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
   assert.match(src, /libWarm = createPdfWarm\(\{[\s\S]{0,200}store: ensureCoverStore\(\)/, "same store");
-  assert.match(src, /libraryCover: \{\n\s+peek: \(url\) => libraryCoverPeek\(url\)/);
+  assert.match(src, /const libraryCoverSource = \{\n\s+peek: \(url\) => libraryCoverPeek\(url\)/);
+  assert.match(src, /libraryCover: libraryCoverSource,/);
   assert.equal((src.match(/createFirstPageRenderer\(/g) || []).length, 1, "no second renderer");
+});
+
+test("LB-d3: a URL the source does not allow is never queued or made; its cached cover still paints", async (t) => {
+  const f = setup({ cached: { "web-cached.pdf": "data:image/jpeg;base64,cached" }, allow: (url) => url.startsWith("roam") });
+  t.after(f.restore);
+  const web = f.cell("web.pdf");
+  const cachedWeb = f.cell("web-cached.pdf");
+  const own = f.cell("roam-own.pdf");
+  await f.show([web, cachedWeb, own]);
+  assert.equal(f.covered(cachedWeb), true, "cached paints");
+  for (let i = 0; i < 4; i += 1) { await f.advance(LIB_COVER_STILL_MS + 10); await f.finish(); }
+  assert.deepEqual(f.made, ["roam-own.pdf"], "only the allowed URL is made");
+  assert.equal(f.covered(web), false, "the web PDF keeps its icon and name");
+  assert.equal(f.covers.stats().queued, 0);
+});
+
+test("LB-d4: a PDF that keeps answering busy backs off, goes to the back, stops after LIB_COVER_BUSY_MAX; others still get covers", async (t) => {
+  const f = setup({ makeAnswer: (url) => (url === "stuck.pdf" ? { busy: true } : { src: `data:x,${url}` }) });
+  t.after(f.restore);
+  const stuck = f.cell("stuck.pdf");
+  const b = f.cell("b.pdf");
+  const c = f.cell("c.pdf");
+  await f.show([stuck, b, c]);
+  const tries = [];
+  for (let i = 0; i < 80; i += 1) {
+    await f.advance(200);
+    const before = f.made.length;
+    await f.finish();
+    if (f.made.length > before || f.made.length !== tries.length) for (const u of f.made.slice(tries.length)) tries.push([u, f.clock()]);
+  }
+  await f.finish();
+  const stuckTries = f.made.filter((u) => u === "stuck.pdf").length;
+  assert.equal(stuckTries, LIB_COVER_BUSY_MAX, "it stops after the busy limit for this opening");
+  assert.equal(f.covered(b), true, "a busy PDF does not hold the others back");
+  assert.equal(f.covered(c), true);
+  assert.ok(f.made.indexOf("b.pdf") < f.made.lastIndexOf("stuck.pdf"), "after the second busy answer it goes to the back");
+  const at = tries.filter(([u]) => u === "stuck.pdf").map(([, time]) => time);
+  const gaps = at.slice(1).map((time, i) => time - at[i]);
+  for (let i = 2; i < gaps.length; i += 1) assert.ok(gaps[i] > gaps[i - 1], `the wait grows (${gaps.join(", ")})`);
+  assert.ok(gaps[0] >= LIB_COVER_BUSY_MS);
+  assert.equal(f.covers.stats().made, 2, "busy tries do not spend the cap");
+  // Nothing is left armed for it: a long quiet time makes no further try.
+  await f.advance(60000);
+  await f.finish();
+  assert.equal(f.made.filter((u) => u === "stuck.pdf").length, LIB_COVER_BUSY_MAX);
+  // A new panel opening gives it fresh tries.
+  f.covers.stop();
+  f.covers.reset();
+  const again = f.cell("stuck.pdf");
+  await f.show([again]);
+  await f.advance(LIB_COVER_STILL_MS + 10);
+  assert.equal(f.made.filter((u) => u === "stuck.pdf").length, LIB_COVER_BUSY_MAX + 1);
 });

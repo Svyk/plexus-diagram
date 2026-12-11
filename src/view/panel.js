@@ -4346,6 +4346,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     close() {
       // R8 LA-a: focus held inside the panel goes to the board when the panel hides, not to the page.
       const held = api.isOpen() && panel.contains?.(doc.activeElement);
+      // R8 LA-f7: a quick look opened from the library does not outlive it.
+      if (qlCell) { qlCell = null; qlKeys(false); try { on.closeQuickLook?.(); } catch { /* host */ } }
       setPickerOpen(false);
       setTypesOpen(false);
       setPopsOpen(null);

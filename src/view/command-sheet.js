@@ -26,18 +26,38 @@ const clear = (node) => {
 // focus back to is remembered here: the last one focused outside the palette and the sheet. Focus that leaves for
 // nowhere (a click on the page) forgets it, so a later sheet does not jump to a field the user had left.
 const FOCUS_SKIP = ".rm-command-palette, .pxd-commands";
+// R8 Q1: Roam's palette closed with Escape leaves focus on <body>; a Plexus element it came from gets it back.
+const FOCUS_GIVE_BACK = ".pxd-root, .pxd-panel, .pxd-atlas";
 export function createFocusMemory(doc) {
   let last = null;
+  let timer = null;
+  const win = doc.defaultView;
   const outside = (node) => Boolean(node && node !== doc.body && !node.closest?.(FOCUS_SKIP));
   const onIn = (event) => { if (outside(event.target)) last = event.target; };
   const onOut = (event) => { if (event.target === last && !event.relatedTarget) last = null; };
+  const onKey = (event) => {
+    if (event.key !== "Escape" || !event.target?.closest?.(".rm-command-palette")) return;
+    const back = last;
+    if (!back?.closest?.(FOCUS_GIVE_BACK) || typeof win?.setTimeout !== "function") return;
+    win.clearTimeout?.(timer);
+    timer = win.setTimeout(() => {
+      timer = null;
+      const now = doc.activeElement;
+      if ((now && now !== doc.body) || back.isConnected === false) return;
+      try { back.focus({ preventScroll: true }); } catch { /* gone */ }
+    }, 0);
+  };
   doc.addEventListener("focusin", onIn, true);
   doc.addEventListener("focusout", onOut, true);
+  doc.addEventListener("keydown", onKey, true);
   return {
     last: () => (last && last.isConnected !== false ? last : null),
     dispose() {
       doc.removeEventListener("focusin", onIn, true);
       doc.removeEventListener("focusout", onOut, true);
+      doc.removeEventListener("keydown", onKey, true);
+      if (timer != null) win?.clearTimeout?.(timer);
+      timer = null;
       last = null;
     },
   };

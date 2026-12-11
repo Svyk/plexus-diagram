@@ -43,13 +43,15 @@
 }
 
 /* RF-4: an invisible bridge over most of the gap between a card and its hover toolbar, so the pointer can cross it.
-   It stops short of the card's top port (the gap is CTX_GAP + CTX_PORT_CLEAR in chrome.js). */
+   It stops short of the card's top port (the gap is CTX_GAP + CTX_PORT_CLEAR in chrome.js).
+   R8 M1-d: positionCtx sets its span (--pxd-ctx-bridge-x/-w): for a card bar only where bar and card overlap, so it
+   never lies over the card next to it. */
 .pxd-root .pxd-ctx::before,
 .pxd-root .pxd-ctx::after {
   content: "";
   position: absolute;
-  left: -8px;
-  right: -8px;
+  left: var(--pxd-ctx-bridge-x, -8px);
+  width: var(--pxd-ctx-bridge-w, calc(100% + 16px));
   height: 14px;
   background: transparent;
 }
@@ -66,6 +68,20 @@
 
 .pxd-root .pxd-ctx::after {
   top: 100%;
+}
+
+/* R8 M1-d: a card bar bridges only on the side facing its card: below the bar when above the card, above it when
+   below. The arrow bar keeps both. */
+.pxd-root .pxd-ctx:not([data-kind="edge"])::before {
+  display: none;
+}
+
+.pxd-root .pxd-ctx.pxd-ctx--below:not([data-kind="edge"])::before {
+  display: block;
+}
+
+.pxd-root .pxd-ctx.pxd-ctx--below:not([data-kind="edge"])::after {
+  display: none;
 }
 
 /* The arrow bar stays one short row. Style, width and color open from here, clear of the dock and the board bar. */

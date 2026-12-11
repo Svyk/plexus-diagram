@@ -2068,6 +2068,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     }
   };
 
+  let bridgeX = "";
+  let bridgeW = "";
   const positionCtx = () => {
     if (ctx.style.display === "none" || !ctxAnchor) return;
     const a = ctxAnchor();
@@ -2179,6 +2181,21 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     ctx.style.left = `${Math.round(left)}px`;
     ctx.style.top = `${Math.round(top)}px`;
     ctx.classList.toggle("pxd-ctx--below", top > a.rect.y);
+    // R8 M1-d: a card bar's hover bridge lies only between the bar and its own card: across the span where the two
+    // overlap (the stylesheet draws it on the side facing the card). It used to run the bar's whole width plus 8 px on
+    // both sides and covered the first line of the card next to it. The arrow bar keeps its full-width bridge.
+    let bx = -8;
+    let bw = barW + 16;
+    if (a.kind !== "edge") {
+      const l = Math.max(left, a.rect.x);
+      const r = Math.min(left + barW, a.rect.x + a.rect.w);
+      bx = r > l ? l - left : 0;
+      bw = Math.max(0, r - l);
+    }
+    const bxs = `${Math.round(bx)}px`;
+    const bws = `${Math.round(bw)}px`;
+    if (bxs !== bridgeX) { bridgeX = bxs; ctx.style.setProperty("--pxd-ctx-bridge-x", bxs); }
+    if (bws !== bridgeW) { bridgeW = bws; ctx.style.setProperty("--pxd-ctx-bridge-w", bws); }
     on.ctxPlaced?.();
   };
 

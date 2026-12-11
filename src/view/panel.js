@@ -1059,6 +1059,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       try { host?.endPlexusFocus?.({ within: active }); } catch { /* host */ }
     }
   };
+  const roveDayStop = (from, to) => {
+    if (!to || to === from) return;
+    from?.setAttribute?.("tabindex", "-1");
+    to.setAttribute?.("tabindex", "0");
+    const list = to.parentElement;
+    if (list) list.pxdTabStop = to;
+  };
   const qlKeys = (onNow) => {
     if (onNow === qlKeysOn || !qlWin) return;
     qlKeysOn = onNow;
@@ -1107,6 +1114,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       qlCell = null;
       qlKeys(false);
       if (from?.pxdQlDay) {
+        roveDayStop(from, next);
         try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); }
         try { next.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
       }
@@ -3526,9 +3534,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R7 L2: the calendar. Every item it lists is the Library's cell (Cards view) or row (List view), so it click-adds,
   // drags, shows On board and fills its preview after paint as Library cells do.
   // R8 LB-c: a day's cell takes focus (a click or the calendar's keys), so Space can open its quick look.
+  // One Tab stop per day list (its first cell); the arrows move it, so Tab from the grid comes back to the last cell used.
   const dayCell = (parent, card) => {
     const r = row(parent, card, { cell: true, cellRoot: parent });
-    r.setAttribute("tabindex", "-1");
+    const stop = parent.pxdTabStop;
+    const first = !stop || stop.isConnected === false || parent.contains?.(stop) === false;
+    r.setAttribute("tabindex", first ? "0" : "-1");
+    if (first) parent.pxdTabStop = r;
     return r;
   };
   // Keys on a focused day cell (the calendar passes them here): Space opens a quick look, arrows step between the
@@ -3542,6 +3554,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowRight") {
       cell.pxdQlDay = true;
       const next = qlStep(cell, k);
+      if (next) roveDayStop(cell, next);
       if (next) { try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); } try { next.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ } }
       return true;
     }

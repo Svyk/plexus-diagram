@@ -154,6 +154,14 @@ test("LB-c: a calendar day's cell takes focus; Space opens its quick look and Es
   const shed = cells.find((r) => r.dataset.string === "[[Tool shed]]");
   assert.ok(shed, "the day lists Tool shed");
   assert.equal(shed.getAttribute("tabindex"), "-1", "a day cell can hold focus");
+  const list = shed.parentElement;
+  const inList = cells.filter((c) => c.parentElement === list);
+  assert.deepEqual(inList.map((c) => c.getAttribute("tabindex")), ["0", ...inList.slice(1).map(() => "-1")], "one Tab stop per day list: its first cell");
+  inList[0].focus();
+  stub.dispatch(inList[0], "focusin", {});
+  stub.dispatch(inList[0], "keydown", { key: "ArrowDown" });
+  assert.equal(stub.document.activeElement === inList[1], true, "Down steps to the next cell");
+  assert.deepEqual([inList[0].getAttribute("tabindex"), inList[1].getAttribute("tabindex")], ["-1", "0"], "the Tab stop moves with it");
   shed.focus();
   stub.dispatch(shed, "focusin", {});
   const sp = stub.dispatch(shed, "keydown", { key: " " });

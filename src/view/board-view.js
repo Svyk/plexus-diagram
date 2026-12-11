@@ -2040,7 +2040,7 @@ function buildBoardView(onFail, {
   // A throw after the renderer exists must dispose it. Otherwise a retrying reconcile leaks a listener set per tick.
   onFail.push(
     () => { try { pdfFlip?.destroy?.(); pdfFlip = null; } catch { /* flip */ } },
-    () => { try { pdfWarm?.cancelAll?.(); } catch { /* warm */ } },
+    () => { try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ } },
     () => readPane?.dispose?.(),
     () => itemsR?.dispose?.(),
     () => routeOff(),
@@ -2255,7 +2255,7 @@ function buildBoardView(onFail, {
         if (!disposed) armCoverWarmLater(700, { replace: true });
         return;
       }
-      try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
+      try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
       let cover = null;
       try { cover = detail.source ? host?.pdfCover?.(detail.source, { fresh: true }) : null; } catch { cover = null; }
       ensureReadPane().open?.({
@@ -3374,14 +3374,16 @@ function buildBoardView(onFail, {
   const libraryCoverMake = async (url, string) => {
     const key = coverKey(url);
     const uid = /^\(\(([^()\s]+)\)\)$/.exec(String(string || "").trim())?.[1] || "";
-    if (!key || !uid || disposed) return null;
+    // A board going away is not the PDF failing: the cell tries again in the next board's library.
+    if (disposed) return { busy: true };
+    if (!key || !uid) return null;
     let hash = "";
     try { const c = host?.pdfCover?.(string); hash = typeof c?.hash === "string" ? c.hash.trim() : ""; } catch { hash = ""; }
     const warm = ensureLibWarm();
     const jobUid = `lib:${uid}`;
     let record = null;
     try { record = await warm.request({ uid: jobUid, blockUid: uid, url: key, ...(hash ? { hash } : {}) }); } catch { record = null; }
-    if (disposed) return null;
+    if (disposed) return { busy: true };
     const outcome = warm.outcome(jobUid);
     // Skipped (a Roam reader is open, no renderer yet) or still idle is not a failure: try again later.
     if (!record && (outcome === "skipped" || outcome === "idle" || outcome === "loading")) return { busy: true };
@@ -3393,6 +3395,13 @@ function buildBoardView(onFail, {
     const face = coverFaces.get(key);
     if (face && face.state !== "ready") dropCover(key);
     return { src };
+  };
+  const libraryCoverSource = {
+    peek: (url) => libraryCoverPeek(url),
+    make: (url, string) => libraryCoverMake(url, string),
+    busy: () => gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
+      || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
+    budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
   };
   const coverReport = () => ({
     on: coverWarmOn(),
@@ -8656,7 +8665,7 @@ function buildBoardView(onFail, {
       },
       onLive: (on) => {
         if (!on) return;
-        try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
+        try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
       },
     });
     return pdfFlip;
@@ -10514,13 +10523,7 @@ function buildBoardView(onFail, {
       loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
       saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
       // R8 LB-a: PDF covers for library cells, from the board's cover cache and cover code.
-      libraryCover: {
-        peek: (url) => libraryCoverPeek(url),
-        make: (url, string) => libraryCoverMake(url, string),
-        busy: () => gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
-          || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
-        budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
-      },
+      libraryCover: libraryCoverSource,
       // R8 LB-c: Space on a library result opens the board's Quick Look on a preview item (nothing written or placed).
       quickLook: (entry) => {
         const item = libraryQuickItem(entry, { blockString: (uid) => { try { return host?.blockString?.(uid); } catch { return ""; } } });
@@ -11784,7 +11787,7 @@ function buildBoardView(onFail, {
         itemsR.setPaused(true);
         chrome.ctx.hide();
         menu.close();
-        try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
+        try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
       } else {
         // Only a gesture that actually moved swallows its click; a plain click must reach links and chrome.
         if (info?.moved) {
@@ -15977,7 +15980,7 @@ function buildBoardView(onFail, {
       textDownload = null;
       try { imgIndex?.stop?.(); } catch { /* gone */ }
       try { imgIndex?.cancelVectors?.({ cancelEngine: false }); } catch { /* gone */ }
-      try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
+      try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
       try { cancelHoverGrace(); } catch { /* none armed */ }
       try { clearZoomAnim(); } catch { /* none armed */ }
       // The priority shell pump is its own rAF. pauseBg holds the budget job, not that frame.
@@ -16109,7 +16112,7 @@ function buildBoardView(onFail, {
         if (coverWarmOn()) armCoverWarm();
         else {
           if (coverWarmWait) { coverWarmWait(); coverWarmWait = null; }
-          try { pdfWarm?.cancelAll?.(); } catch { /* warm */ }
+          try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
         }
       }
       if (openStore) {
@@ -16332,6 +16335,10 @@ function buildBoardView(onFail, {
     pdfProbe() {
       return { covers: coverReport(), libCovers: panel?.libraryCoverStats?.() || null, fit: readPane?.fitInfo?.() || null, inline: itemsR.inlineUid?.() || "" };
     },
+    // R8 LB-d: the library's cover source (cache read, cover make, busy), for tests and the live probe.
+    libraryCoverSource() {
+      return libraryCoverSource;
+    },
     pdfTextStats() {
       try {
         const got = pdfText?.counts?.() || { docs: 0, pages: 0, queue: 0 };
@@ -16425,7 +16432,7 @@ function buildBoardView(onFail, {
       step(() => quicklook.dispose());
       step(() => presenter.dispose());
       step(() => clip.dispose());
-      step(() => { try { pdfWarm?.cancelAll?.(); } catch { /* warm */ } });
+      step(() => { try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ } });
       step(() => {
         sharpStore.dispose();
         sharpTimer?.();
@@ -16436,7 +16443,7 @@ function buildBoardView(onFail, {
       step(() => readPane?.dispose?.());
       step(() => { cardMotion?.dispose(); cardMotion = null; });
       step(() => { pdfFlip?.destroy?.(); pdfFlip = null; });
-      step(() => pdfWarm?.cancelAll?.());
+      step(() => { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); libCoverSrc.clear(); });
       step(() => itemsR.dispose());
       step(() => edgesR.dispose());
       step(() => { offPartsChange?.(); partsIdx?.dispose(); partsIdx = null; });

@@ -183,6 +183,7 @@ test("LB-a: with motion the cover fades in on load; the board reuses its own cov
   assert.match(css, /pxd-root--motion-off [^{]*\.pxd-panel__cell-cover \{ transition: none; \}/);
   const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
   assert.match(src, /libWarm = createPdfWarm\(\{[\s\S]{0,200}store: ensureCoverStore\(\)/, "same store");
-  assert.match(src, /libraryCover: \{\n\s+peek: \(url\) => libraryCoverPeek\(url\)/);
+  assert.match(src, /const libraryCoverSource = \{\n\s+peek: \(url\) => libraryCoverPeek\(url\)/);
+  assert.match(src, /libraryCover: libraryCoverSource,/);
   assert.equal((src.match(/createFirstPageRenderer\(/g) || []).length, 1, "no second renderer");
 });

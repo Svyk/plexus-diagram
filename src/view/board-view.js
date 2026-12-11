@@ -16099,7 +16099,12 @@ function buildBoardView(onFail, {
     async copyOutline() {
       const b = board();
       if (!b) return "";
-      const text = boardToMarkdown(b, rects());
+      // X1-a (r8): block refs print the referenced text; one bounded batch read per level (host.blockStrings).
+      const blockTexts = (uids) => {
+        if (typeof host?.blockStrings === "function") return host.blockStrings(uids);
+        return new Map(uids.map((u) => [u, host?.blockString?.(u) ?? null]));
+      };
+      const text = boardToMarkdown(b, rects(), { blockTexts });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");
       return text;

@@ -4251,6 +4251,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const row = el("div", "pxd-panel__info-attr", attrSec);
       el("span", "pxd-panel__info-name", row, attr.name);
       el("span", "pxd-panel__info-value", row, attr.value);
+      if (attr.from) el("span", "pxd-panel__info-from", row, `on ${attr.from}`);
     }
     const refSec = infoSection("Linked references");
     if (!info.refs?.length) el("div", "pxd-panel__empty", refSec, "No linked references");

@@ -3,6 +3,7 @@
 // local until a cell is filled, and that fill is the only write.
 
 import { cellText, columnNameOk, filterRows, planAttrCell, sortRows, tableColumns, tableRows } from "../model/table.js";
+import { createAttrExtra } from "./attr-extra.js";
 
 const EDITED_QUERY = "[:find ?u ?e :in $ [?u ...] :where [?b :block/uid ?u] [?b :edit/time ?e]]";
 
@@ -87,8 +88,18 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
     }
   };
 
+  // R9: page and block-ref cards also read their entity's own attributes (one batched read per open and per commit).
+  const extra = createAttrExtra(host);
+  let extraLater = false;
   const sourceRows = () => {
-    const rows = tableRows(getBoard?.() || null, (uid) => host?.blockString?.(uid));
+    const board = getBoard?.() || null;
+    if (extra.load(board) > 0 && !extraLater) {
+      extraLater = true;
+      const later = () => { if (open) paint(); };
+      if (typeof doc.defaultView?.setTimeout === "function") doc.defaultView.setTimeout(later, 0);
+      else Promise.resolve().then(later);
+    }
+    const rows = tableRows(board, (uid) => host?.blockString?.(uid), extra);
     const missing = rows.map((row) => row.uid).filter((uid) => !edited.has(uid));
     if (missing.length && typeof host?.q === "function") {
       let found = [];
@@ -118,7 +129,7 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
   const commitFill = async (row, column, raw) => {
     const key = `${row.uid}\u0000${column}`;
     if (inflight.has(key) || filled.has(key)) return;
-    const plan = planAttrCell({ name: column, value: raw, parentUid: row.uid });
+    const plan = planAttrCell({ name: column, value: raw, parentUid: row.writeUid ?? row.uid });
     if (!plan || plan.op !== "create") return;
     if (typeof host?.createBlock !== "function") return;
     inflight.add(key);
@@ -127,6 +138,8 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
       if (typeof host.group === "function") await host.group(write);
       else await write();
       filled.set(key, String(raw).trim());
+      const item = getBoard?.()?.items?.get?.(row.uid);
+      if (item) extra.forget(item);
     } catch {
       /* leave the input so the fill can be tried again */
     } finally {
@@ -278,7 +291,7 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
 
   return {
     el: box,
-    open() { open = true; place(); paint(); },
+    open() { open = true; extra.clear(); extraLater = false; place(); paint(); },
     close() { open = false; closeEditors(); },
     refresh() { if (open) paint(); },
     dispose() {

@@ -38,6 +38,7 @@ import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PLEXUS_LIBRARIES_PREFIX, shapeRefModel } from "../model/plexus-library.js";
 import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
+import { assertionsOf, displayValue } from "../model/attr-model.js";
 import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
@@ -8074,14 +8075,19 @@ export function createItemRenderer({
     const lines = [];
     const own = item.kind === "block" ? rec.refString : item.string;
     if (typeof own === "string") lines.push(...own.split("\n"));
-    for (const c of item.content || []) lines.push(...String(childString(c)).split("\n"));
     const out = [];
-    for (const line of lines) {
-      if (out.length >= ATTR_CHIPS_MAX) break;
-      const name = attrNameOf(line);
-      if (!name || skipChildString(line) || shown?.has(name)) continue;
-      const value = plainText(line.slice(line.indexOf("::") + 2), 40);
+    const push = (name, raw) => {
+      if (out.length >= ATTR_CHIPS_MAX || shown?.has(name)) return;
+      const value = plainText(raw, 40);
       if (value) out.push(`${plainText(name, 24)}: ${value}`);
+    };
+    for (const line of lines) {
+      const name = attrNameOf(line);
+      if (name && !skipChildString(line)) push(name, line.slice(line.indexOf("::") + 2));
+    }
+    // R9: children through the attribute model (values under a bare Name::, pass-through blocks, no relationship attrs).
+    for (const a of assertionsOf(item.content || [])) {
+      if (!skipChildString(a.string)) push(a.name, displayValue(a));
     }
     return out;
   };

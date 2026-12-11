@@ -407,6 +407,7 @@ planEdgeClones(edges, uidMap, {genUid, containerUid, refOfNew}) → creates     
 ```js
 boardToSvg(board, rects, {dark=false, padding=48, maxItems=500}) → string   // standalone SVG, no external refs
 boardToMarkdown(board, rects) → string                                     // sections become headings (depth), cards bullets, then connections
+boardToMarkdown(board, rects, { blockTexts? }) → string                     // 3.58.0: blockTexts(uids) → Map uid → string|null, called at most twice (refs in the board, then refs in those texts), ≤ MD_REF_CAP uids each; a ref prints the referenced text on one line, an alias its label, anything unread or deeper REF_MARK "(block reference)"; without blockTexts (the AI read_board tool) the output is unchanged
 ```
 
 ### session.js
@@ -506,3 +507,28 @@ Commands added: "Plexus Diagram: Export board as SVG" (`view.exportSvg`) and "Pl
 - **session.addDailyCards** skips any spot an existing or just-placed card occupies. **session.expandOutline** lays descendants of a reused card around where that card really sits, and its result gains `skipped` and `total` (nodes left out by the cap, and nodes found; both absent when nothing was skipped); the view says so in the toast. The duplicate and paste toasts say "section" or "item" when the result is not all cards.
 - **cards.js / CSS**: map-tile headers are `flex: 0 1 auto` with `max-height: calc(3 * 1.2em + 6px)`, so exactly three lines paint. The Roam-rendered section title child carries the ellipsis. Whiteboard-shortcut cards (`pxd-item--wb`) keep their thumbnail at map zoom. The overview tier tints colored cards by their line color. The context bar clears the toolbar and an open panel. A double-click on the bottom connection port fits like the bottom grip. A sync of a dirty card while editing keeps the grown section preview (sync receives the live rects).
 
+## 3.58.0 additions (round 8)
+
+```js
+host.pullPageStamps(pageUids) → [{":block/uid", ":page/edit-time", ":page/edit-nonce"}]   // host/roam.js; one pull_many (ATLAS_PAGE_STAMP_PULL), rows of pages that exist, no children
+createAtlasRecount({ index, budget, later, cancel, drawn, ready, everyMs }) → { start(), stop(), kick(ms), running(), stats() }   // model/atlas-recount.js; one stamp pull per pass, counts again only boards whose page stamp moved, one host read per budget part, ≤ RECOUNT_MAX boards per pass, every RECOUNT_EVERY_MS while the map is open and visible
+atlasIndex.pageStamps(pageUids) → Map pageUid → "time:nonce"; atlasIndex.recount(uid) → step() | null   // step() does one read, true when done; the tile keeps its old count and members until the new ones are whole
+clearLanding(box, obstacles, { gap = LAND_GAP, snap, pitch }) → { x, y, w, h, moved }   // model/library-drop.js; pure; nearest free spot in reach, spots deduped and tested against their grid cells only; the view reuses the answer while the land rect is unchanged and searches at most once a frame
+libraryQuickItem(entry, { blockString }) → item | null   // model/library.js; the Quick Look item for a library result, nothing written
+isRoamGraphFile(url, graph) → bool                        // model/pdf.js; https, Roam's storage host, path under this graph's uploads (.pdf.enc included)
+createLibraryPreview(...).forget(key)                    // drop one cached read
+createBoardDeleter({ ..., changed(uids) })               // after a delete, a rebuild and a restore (Roam undo included)
+createAtlasShell({ ..., boardsChanged(uids) })           // feature.js fans it out to view.libraryBoardsChanged
+view.libraryBoardsChanged(uids)                           // → panel.boardsChanged(uids): forget those board reads, rows follow (hide gone, show restored, repaint count and minimap)
+view.libraryCoverSource()                                 // the object passed to the panel as on.libraryCover (tests and probes)
+panel.boardsChanged(uids); panel.libraryCoverStats() → { made, queued, running, visible } | null
+panel on: libraryCover { peek(url), make(url, string) → {src}|{busy:true}|null, allow(url), busy(), budget() }, quickLook(entry) → bool, isQuickLookOpen(), closeQuickLook(), loadNotOnBoard() / saveNotOnBoard(bool), moreDayOptions(span, { from })
+createLibraryCovers({ doc, source, budget, later, now, motion, cap = LIB_COVER_CAP, stillMs = LIB_COVER_STILL_MS }) → { watch(cell, { url, string, root }), note(), reset(), stop(), stats(), dispose() }   // view/library-covers.js; a busy answer backs off and stops after LIB_COVER_BUSY_MAX tries per panel opening
+createCoverSrcCache(max = LIB_COVER_SRC_MAX)             // view/library-covers.js; the session's cover images, least recently read dropped first
+createPdfWarm({ ..., max = WARM_MAX }) → { ..., full() }  // finished-mount cap per instance; full() once it is spent
+liftClearOfCovers(el, doc, { scope, maxLift }) → px; coverTop(el, doc, scope) → top | null   // view/toast-clear.js; a toast moves up clear of another extension's fixed bar
+mountLibraryCalendar({ ..., dayCellKey(event, cell) → bool, onEscape() }); onMoreOptions(span, { from })
+createFocusMemory(doc)                                    // view/command-sheet.js; also gives focus back to a Plexus element when Roam's palette closes on Escape with focus left on <body>
+```
+
+Rules the library keeps: a camera-only frame does no library work (`panel.refreshMarks` repaints the foot only when a row's on-board mark flipped and the panel is open; board rows follow from `boardsChanged`, `api.open` and a structural frame, at most once per `PREVIEW_MAX_AGE`). A row that stops showing (Not on this board, a narrowing key, a deleted board) leaves the pick and the keyboard's place through one helper. The library's cover warm (`libWarm`) is cancelled wherever the board's `pdfWarm` is, and makes nothing with `pdf-cover-warm` off.

@@ -38,7 +38,7 @@ const DEBOUNCE_MS = 150;
 // R8 LA-c: after a key (one character added or removed) the quiet gap before a library query follows the typing rhythm:
 // 1.35 x the longest of the last three gaps between keys, at least DEBOUNCE_MS, at most QUIET_MAX_MS. A gap longer than
 // QUIET_MAX_MS is a pause, not rhythm. A paste or a whole new text waits DEBOUNCE_MS.
-const QUIET_MAX_MS = 700;
+export const QUIET_MAX_MS = 700;
 const QUIET_FACTOR = 1.35;
 const NARROW_KINDS = new Set(["page", "daily", "block", "board"]);
 // R8 LA-e: while the PDF-text index builds, its notices re-run the search at most once per PDF_REFRESH_GAP_MS, and once

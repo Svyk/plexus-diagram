@@ -14384,6 +14384,9 @@ function buildBoardView(onFail, {
       event.stopPropagation();
       return;
     }
+    // R8 LA-a: Escape with focus in the library follows the library's one rule (close what is open, then the search
+    // field, then the panel). The board's ladder below (a focused child, the selection, up a level) waits for the board.
+    if (event.key === "Escape" && !itemsR.isEditing() && panel.el?.contains?.(doc.activeElement)) return;
     // A focused child steps back one crumb level. Editing and an open peek close first.
     if (event.key === "Escape" && !itemsR.isEditing() && itemsR.stepFocus?.()) {
       event.preventDefault();

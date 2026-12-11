@@ -205,3 +205,22 @@ test("LA-a: Escape from the calendar's More options dialog gives focus back to t
     assert.equal(f.stub.document.activeElement === more, true, "focus is back on More options");
   } finally { f.restore(); }
 });
+
+test("LA-a: with board cards selected, Escape in the library is the library's: the selection stays, focus goes to the search field", () => {
+  const f = mountBoard();
+  try {
+    f.stub.flushFrames?.();
+    f.root.focus();
+    f.stub.dispatch(f.root, "keydown", { key: "a", code: "KeyA", metaKey: true });
+    f.stub.flushFrames?.();
+    const picked = () => f.root.querySelectorAll(".pxd-item--selected").length;
+    assert.equal(picked(), 1, "the board card is selected");
+    f.view.openLibrary();
+    const chip = [...f.root.querySelectorAll(".pxd-panel__view-btn")].find((n) => /Cards/.test(n.textContent));
+    chip.focus();
+    f.stub.dispatch(chip, "keydown", { key: "Escape" });
+    const input = f.root.querySelector(".pxd-panel__input");
+    assert.equal(f.stub.document.activeElement === input, true, "focus is in the search field");
+    assert.equal(picked(), 1, "the board selection is untouched");
+  } finally { f.restore(); }
+});

@@ -1027,7 +1027,10 @@ export function createItemRenderer({
     if (shapeMemo.has(ref) || !read) return shapeMemo.get(ref) || null;
     let model = null;
     try {
-      const title = host?.pageTitleOf?.(ref) || "";
+      // A shape block is a plain name: a macro, an attribute or a code block is never one, so it costs no read.
+      const own = typeof host?.blockString === "function" ? String(host.blockString(ref) ?? "").trim() : "";
+      const plain = !(own.startsWith("{{") || own.startsWith("```") || own.includes("::"));
+      const title = plain ? host?.pageTitleOf?.(ref) || "" : "";
       if (typeof title === "string" && title.startsWith(PLEXUS_LIBRARIES_PREFIX) && typeof host?.pullMany === "function") {
         const node = host.pullMany(SHAPE_REF_PULL, [ref])?.[0];
         if (node) model = shapeRefModel({ string: node[":block/string"], pageTitle: title, children: node[":block/children"] });

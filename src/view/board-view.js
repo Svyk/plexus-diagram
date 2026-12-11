@@ -3375,7 +3375,7 @@ function buildBoardView(onFail, {
     const key = coverKey(url);
     const uid = /^\(\(([^()\s]+)\)\)$/.exec(String(string || "").trim())?.[1] || "";
     // A board going away is not the PDF failing: the cell tries again in the next board's library.
-    if (disposed) return { busy: true };
+    if (disposed || !coverWarmOn()) return { busy: true };
     if (!key || !uid) return null;
     let hash = "";
     try { const c = host?.pdfCover?.(string); hash = typeof c?.hash === "string" ? c.hash.trim() : ""; } catch { hash = ""; }
@@ -3399,7 +3399,8 @@ function buildBoardView(onFail, {
   const libraryCoverSource = {
     peek: (url) => libraryCoverPeek(url),
     make: (url, string) => libraryCoverMake(url, string),
-    busy: () => gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
+    // R8 LB-d2: "Prepare PDF covers in the background" off means the library makes none either; peek still paints.
+    busy: () => !coverWarmOn() || gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
       || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
     budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
   };

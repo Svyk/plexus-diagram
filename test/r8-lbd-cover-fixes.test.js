@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { COVER_LS_KEY } from "../src/host/cover-store.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { WARM_POLL_MS, WARM_TIMEOUT_MS } from "../src/view/pdf-warm.js";
@@ -48,9 +49,36 @@ function fakeSession(board) {
   return session;
 }
 
-function mount({ settings = { "pdf-cover-warm": true }, renderBlock } = {}) {
+function installFileReader() {
+  const prev = globalThis.FileReader;
+  globalThis.FileReader = class {
+    readAsDataURL(blob) {
+      Promise.resolve(blob?.arrayBuffer?.()).then((buf) => {
+        if (!buf) { this.onerror?.(); return; }
+        this.result = `data:image/jpeg;base64,${Buffer.from(buf).toString("base64")}`;
+        this.onload?.();
+      }).catch(() => { this.onerror?.(); });
+    }
+  };
+  return () => {
+    if (prev) globalThis.FileReader = prev;
+    else delete globalThis.FileReader;
+  };
+}
+
+function seedCover(storage, url) {
+  storage.setItem(COVER_LS_KEY, JSON.stringify({
+    order: [url],
+    items: { [url]: { url, hash: "", first: `data:image/jpeg;base64,${Buffer.from("seed").toString("base64")}`, last: null, lastPage: 1, pageCount: 3, w: 120, h: 160, ts: 1 } },
+  }));
+}
+
+function mount({ settings = { "pdf-cover-warm": true }, renderBlock, seed = "" } = {}) {
+  const restoreReader = installFileReader();
   const stub = createDomStub();
-  const restore = stub.install();
+  const restoreDom = stub.install();
+  const restore = () => { restoreDom(); restoreReader(); };
+  if (seed) seedCover(stub.localStorage, seed);
   stub.localStorage.setItem(`plexus-diagram:vp:Svy:${BOARD}`, JSON.stringify({ x: 0, y: 0, zoom: 1 }));
   const board = buildBoard({
     ":block/uid": BOARD,
@@ -129,5 +157,31 @@ test("LB-d1: a gesture start cancels a running library cover job; the cell tries
   } finally {
     f.view.dispose();
     f.restore();
+  }
+});
+
+test("LB-d2: with background covers off the library makes no cover; a cached cover still paints", async () => {
+  const f = mount({ settings: {}, seed: LIB_URL });
+  try {
+    const source = f.view.libraryCoverSource();
+    assert.equal(source.busy(), true, "the setting off reads as busy");
+    const answer = await source.make(LIB_URL, "((libpdf001))");
+    assert.equal(answer?.busy, true, "a make that slips through still makes nothing");
+    f.stub.flushTimers();
+    await tick(0);
+    assert.equal(Boolean(f.view.root.querySelector(".pxd-pdf-warm")), false, "no hidden reader");
+    assert.equal(f.rendered.includes("libpdf001"), false);
+    const src = await source.peek(LIB_URL);
+    assert.match(String(src), /^data:image\/jpeg;base64,/, "the cached cover still paints");
+  } finally {
+    f.view.dispose();
+    f.restore();
+  }
+  const on = mount();
+  try {
+    assert.equal(on.view.libraryCoverSource().busy(), false, "with the setting on an idle board is free");
+  } finally {
+    on.view.dispose();
+    on.restore();
   }
 });

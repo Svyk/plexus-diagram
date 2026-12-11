@@ -2,7 +2,7 @@
 // attribute cell mounts host.renderBlock on that child. A new column stays
 // local until a cell is filled, and that fill is the only write.
 
-import { cellText, columnNameOk, filterRows, planAttrCell, sortRows, tableColumns, tableRows } from "../model/table.js";
+import { cellText, columnNameOk, filterRows, freshRow, planAttrCell, sortRows, tableColumns, tableRows } from "../model/table.js";
 import { createAttrExtra } from "./attr-extra.js";
 
 const EDITED_QUERY = "[:find ?u ?e :in $ [?u ...] :where [?b :block/uid ?u] [?b :edit/time ?e]]";
@@ -129,7 +129,11 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
   const commitFill = async (row, column, raw) => {
     const key = `${row.uid}\u0000${column}`;
     if (inflight.has(key) || filled.has(key)) return;
-    const plan = planAttrCell({ name: column, value: raw, parentUid: row.writeUid ?? row.uid });
+    // F1: plan against the entity read again now; an unknown read or a value set meanwhile writes nothing.
+    const board = getBoard?.();
+    const fresh = board ? freshRow(board, row.uid, (uid) => host?.blockString?.(uid), extra) : row;
+    if (!fresh || fresh.unknown || (fresh.attrs || []).some((a) => a.name === column)) return;
+    const plan = planAttrCell({ name: column, value: raw, parentUid: fresh.writeUid ?? fresh.uid });
     if (!plan || plan.op !== "create") return;
     if (typeof host?.createBlock !== "function") return;
     inflight.add(key);

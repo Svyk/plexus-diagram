@@ -21,7 +21,7 @@ test("cardInfo lists child values, relationship attributes and a proxied row wit
     uid: "boardV2",
     string: "{{[[diagram]]:Fixture}}",
     props: { plexus: { v: 2 } },
-    children: [{ uid: "cardP", string: "[[Alpha]]", children: [{ uid: "bad", string: "Card:: x" }] }],
+    children: [{ uid: "cardP", string: "[[Alpha]]", children: [{ uid: "own", string: "Card:: x" }] }],
   });
   const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
   fake.setQ((query) => {
@@ -49,6 +49,7 @@ test("cardInfo lists child values, relationship attributes and a proxied row wit
     { name: "Tags", value: "urgent backend" },
     { name: "Owner", value: "Jane" },
     { name: "Owner › Role", value: "Lead" },
+    { name: "Card", value: "x", from: "Lab" },
     { name: "Due", value: "Friday", from: "December 1st, 2026" },
   ]);
 });

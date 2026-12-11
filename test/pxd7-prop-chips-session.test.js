@@ -20,6 +20,9 @@ function setup(children, plexus = { v: 2 }, { pages = [], enhanced = true } = {}
   let pulls = 0;
   const real = host.pullTree.bind(host);
   host.pullTree = (...args) => { pulls += 1; return real(...args); };
+  // R9: entity reads go through host.attrKids, which reads through attrKidsMany; count those too.
+  const realMany = host.attrKidsMany.bind(host);
+  host.attrKidsMany = (...args) => { pulls += 1; return realMany(...args); };
   const session = acquireSession("BRD", { host, linkDelay: 0 });
   fake.clearLog();
   return { fake, host, session, pulls: () => pulls };

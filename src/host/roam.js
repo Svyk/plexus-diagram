@@ -519,7 +519,7 @@ const LINK_SRC_PATTERN = "[:db/id :block/uid :block/string {:block/page [:db/id]
 const LINK_UP_PATTERN = "[:db/id {:block/_children [:db/id :block/uid :block/string :node/title {:block/_children [:db/id :block/uid :block/string :node/title]}]}]";
 // R9 host.attrKids: an entity's children with a child count, then three levels under bare and pass-through ones.
 const ATTR_KIDS_L1 = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid]}]}]";
-const ATTR_KIDS_DEEP = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid :block/string :block/order]}]}]}]";
+const ATTR_KIDS_DEEP = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid]}]}]}]}]";
 const ATTR_KIDS_MS = 1500;
 const PASS_THROUGH_MS = 60000;
 const PASS_THROUGH_QUERY = "[:find ?t :where [?p :attr/proxy true] [?p :node/title ?t]]";
@@ -7010,11 +7010,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const passThrough = host.passThroughNames();
       const attributes = infoRows(assertionsOf(entityKids, { passThrough }));
       // R9: proxy blocks elsewhere (a block that is exactly the target's ref) give the target attributes too, with
-      // `from` their page. The card's own board block is left out, as before. At most PROXY_INFO_CAP, one pull_many.
+      // `from` their page, the card's own board block included. At most PROXY_INFO_CAP, one pull_many.
       const proxies = [];
       const seenProxy = new Set();
       for (const [uid, string, pt] of refRows) {
-        if (!uid || uid === cardUid || seenProxy.has(uid)) continue;
+        if (!uid || seenProxy.has(uid)) continue;
         const single = singleRefOf(string);
         if (!single || (pageTitle ? single.title !== pageTitle : single.uid !== targetUid)) continue;
         seenProxy.add(uid);

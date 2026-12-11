@@ -250,6 +250,15 @@ function modelDate(item) {
   return null;
 }
 
+// F1: Date:: / Due:: through the attribute model (child values included), as a UTC day for calendarLayout and
+// timelineAxis. null when the card has none.
+export function attrDateUtc(item) {
+  const t = modelDate(item);
+  if (t == null) return null;
+  const d = new Date(t);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
 function attributeDate(item) {
   if (!item) return null;
   if (Number.isFinite(item.date)) return item.date;

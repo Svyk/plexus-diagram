@@ -247,6 +247,12 @@ let pointerBoard = null;
 const neutralVecByEngine = new WeakMap();
 
 // Sidebar window ids look like sidebar-window-sidebar-block-<uid> or sidebar-outline- / mentions.
+// F1: the toast for a Write to graph result; a value already there wrote nothing.
+export function writeToGraphMessage(r) {
+  if (r?.ok) return r.reason === "exists" ? "Already in the graph" : "Written to the graph";
+  return `Not written: ${r?.reason || "unknown"}`;
+}
+
 export function sidebarMountKind(nativeEl) {
   const win = nativeEl?.closest?.(".rm-sidebar-window");
   if (!win) return "main";
@@ -6758,7 +6764,7 @@ function buildBoardView(onFail, {
   const writeEdgeToGraph = async () => {
     if (!selection.edge) return;
     const r = await session.writeToGraph?.(selection.edge);
-    chrome.toast.show({ message: r?.ok ? "Written to the graph" : `Not written: ${r?.reason || "unknown"}` });
+    chrome.toast.show({ message: writeToGraphMessage(r) });
   };
   const duplicate = (uids, { dx = 24, dy = 24, asRef = false } = {}) => {
     if (!uids.length) return;

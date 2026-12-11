@@ -4,7 +4,7 @@
 import { attrNameOf, classifyString } from "./schema.js";
 import { isQueryString } from "./query.js";
 import { attrsOf, columnNameOk, rowAssertions } from "./table.js";
-import { applyAttrOp, assertionsOf, planRemoveValue } from "./attr-model.js";
+import { applyAttrOp, assertionsOf, attrName, planRemoveValue } from "./attr-model.js";
 import { planKanbanMove } from "./kanban.js";
 
 export const WRITE_CHUNK = 45;
@@ -144,6 +144,16 @@ export function planChainChange(before, after, row) {
   let work = { uid: row.uid, string: row.string ?? "", writeUid: row.writeUid, assertions, attrs: attrsOf(assertions) };
   const push = (plan) => {
     if (!plan) return;
+    // F1: a block created earlier in this chain has no uid yet; a later op on it rewrites the create instead.
+    if ((plan.op === "string" || plan.op === "delete") && plan.uid == null) {
+      const name = plan.op === "string" ? attrName(plan.string) : null;
+      const made = name ? plans.findLast((p) => p.op === "create" && attrName(p.string) === name) : null;
+      if (made) {
+        made.string = plan.string;
+        work = applyPlan(work, plan);
+      }
+      return;
+    }
     const last = plans.at(-1);
     if (plan.op === "string" && plan.uid === work.uid && last?.op === "string" && last.uid === plan.uid) last.string = plan.string;
     else plans.push(plan);

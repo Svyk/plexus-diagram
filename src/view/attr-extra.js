@@ -2,9 +2,11 @@
 // card's referenced block are read through host.attrKidsMany: misses only, at most EXTRA_CAP per load, so a view reads
 // once per open and once per committed entity. A note card is its own entity and is never read here.
 import { entityKey, entityRefOf } from "../model/attr-model.js";
-import { isTableRow } from "../model/table.js";
+import { isTableRow, readOnlyTarget } from "../model/table.js";
 
 export const EXTRA_CAP = 600;
+// F1: a list read this recently is current enough to plan a drop on; older ones are read again first.
+export const EXTRA_FRESH_MS = 1500;
 
 const refOf = (item) => {
   const ref = entityRefOf(item);
@@ -13,6 +15,10 @@ const refOf = (item) => {
 
 export function createAttrExtra(host) {
   let cache = new Map();
+  // F1: entityKey -> true when reread found the target a roam-plexus drawing or library shape block.
+  let ro = new Map();
+  const readAt = new Map(); // entityKey -> when its list was read
+  const canRead = () => typeof host?.attrKidsMany === "function" || typeof host?.attrKids === "function";
   let pass;
   let passRead = false;
 
@@ -48,9 +54,11 @@ export function createAttrExtra(host) {
       if (!misses.size) return 0;
       const batch = [...misses].slice(0, EXTRA_CAP);
       const res = readMany(batch.map(([, ref]) => ref));
+      const now = Date.now();
       for (const [key] of batch) {
         const kids = res.get(key);
         cache.set(key, Array.isArray(kids) ? kids : null);
+        readAt.set(key, now);
       }
       return misses.size - batch.length;
     },
@@ -63,7 +71,41 @@ export function createAttrExtra(host) {
       const key = entityKey(ref);
       if (!key) return;
       cache.delete(key);
+      ro.delete(key);
+      readAt.delete(key);
       try { host?.forgetAttrKids?.(ref); } catch { /* memo only */ }
+    },
+    // F1: forget, then read this one entity again (and whether its block is read-only), just before a drop or fill.
+    reread(item) {
+      const ref = refOf(item);
+      const key = entityKey(ref);
+      if (!key || !canRead()) return;
+      const fresh = Array.isArray(cache.get(key)) && Date.now() - (readAt.get(key) ?? 0) < EXTRA_FRESH_MS;
+      if (!fresh) {
+        this.forget(item);
+        const kids = readMany([ref]).get(key);
+        cache.set(key, Array.isArray(kids) ? kids : null);
+        readAt.set(key, Date.now());
+      }
+      if (ref.uid && !ref.title) {
+        let string = null;
+        let pageTitle = null;
+        try { string = host?.blockString?.(ref.uid) ?? null; } catch { string = null; }
+        try { pageTitle = host?.pageTitleOf?.(ref.uid) ?? null; } catch { pageTitle = null; }
+        if (readOnlyTarget(item, { string, pageTitle })) ro.set(key, true);
+      }
+    },
+    readOnlyOf(item) {
+      if (readOnlyTarget(item)) return true;
+      const key = entityKey(refOf(item));
+      return Boolean(key) && ro.get(key) === true;
+    },
+    // A failed, capped or missing read is unknown, not empty: true when this card's entity has no list read yet.
+    unknown(item) {
+      if (!canRead()) return false;
+      const key = entityKey(refOf(item));
+      if (!key) return false;
+      return !Array.isArray(cache.get(key));
     },
     names() {
       if (!passRead) {
@@ -74,6 +116,8 @@ export function createAttrExtra(host) {
     },
     clear() {
       cache = new Map();
+      ro = new Map();
+      readAt.clear();
       passRead = false;
       pass = undefined;
     },

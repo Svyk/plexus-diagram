@@ -1850,7 +1850,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (gone !== r.classList.contains("pxd-panel__row--gone")) {
       r.classList.toggle("pxd-panel__row--gone", gone);
       r.style.display = gone || r.classList.contains("pxd-panel__row--narrowed") ? "none" : "";
-      if (gone && retireRow(r)) queueFoot();
+      if (gone) retireRow(r);
+      // R8 LA-f5: the foot's count (and the Not on this board headings) follow a board that went or came back.
+      queueFoot();
     }
     if (gone || r.dataset.cellFilled !== "1" || boardSame(r, v)) return;
     r.querySelector(".pxd-panel__cell-body")?.replaceChildren();

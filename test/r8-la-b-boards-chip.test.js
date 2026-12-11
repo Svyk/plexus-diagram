@@ -202,3 +202,21 @@ test("LA-b: the delete flow tells its listeners after a delete and after its Und
     assert.deepEqual(told, ["brdLAb009", "brdLAb009"]);
   } finally { restore(); }
 });
+
+test("LA-f5: the foot recounts when a board row goes and when it comes back, with Not on this board off", async () => {
+  const f = setup();
+  try {
+    await until(() => f.cell("brdLAb003"), "the rows");
+    f.flush();
+    const foot = () => f.root.querySelector(".pxd-panel__libfoot-count").textContent;
+    await until(() => /^3 results/.test(foot()), "the first count");
+    f.g.boards.delete("brdLAb002");
+    f.panel.boardsChanged(["brdLAb002"]);
+    f.flush();
+    await until(() => /^2 results/.test(foot()), "the count without the deleted board");
+    f.g.boards.set("brdLAb002", [[0, 0]]);
+    f.panel.boardsChanged(["brdLAb002"]);
+    f.flush();
+    await until(() => /^3 results/.test(foot()), "the count with the board back");
+  } finally { f.restore(); }
+});

@@ -85,12 +85,13 @@ test("LA-c: a key every 250 ms starts no query between keys; the latest text is 
   await f.clock.advance(1000);
   assert.deepEqual(f.searches.filter((s) => s.text === word).length, 1, "the latest text is asked once");
   assert.deepEqual(f.shown(), ["scratch alpha", "scratch beta"]);
-  // A second stretch at the same pace starts no query until it stops.
+  // R8 LA-f8: a pause forgets the rhythm, so a second stretch learns it again: at most its first key asks early.
   f.searches.length = 0;
   for (const text of ["scratch ", "scratch a", "scratch al"]) { f.key(text); await f.clock.advance(250); }
-  assert.deepEqual(f.searches.map((s) => s.text), [], "the learned rhythm holds for the next stretch");
+  // The search trims, so the first key's text "scratch " is asked as "scratch".
+  assert.ok(f.searches.length <= 1 && f.searches.every((s) => s.text.trim() === "scratch"), `queries mid-stretch: ${JSON.stringify(f.searches.map((s) => s.text))}`);
   await f.clock.advance(1000);
-  assert.deepEqual(f.searches.map((s) => s.text), ["scratch al"]);
+  assert.deepEqual(f.searches.filter((s) => s.text.trim() !== "scratch").map((s) => s.text), ["scratch al"]);
 });
 
 test("LA-c: a fast typist gets one query, at the old 150 ms gap after the last key", async (t) => {
@@ -190,4 +191,36 @@ test("LA-c: keys held up by a busy page keep the rhythm they were pressed at (ke
   assert.deepEqual(between, [], "no query between keys pressed 250 ms apart");
   await f.clock.advance(1000);
   assert.deepEqual(f.searches.filter((s) => s.text !== "s").map((s) => s.text), ["scratc"]);
+});
+
+test("LA-f8: after a pause the slow rhythm is forgotten; fast keys are asked at the 150 ms gap", async (t) => {
+  const f = mount();
+  t.after(() => f.restore());
+  await f.clock.advance(1000);
+  for (const text of ["s", "sc", "scr"]) { f.key(text); await f.clock.advance(600); }
+  await f.clock.advance(1500);
+  f.searches.length = 0;
+  for (const text of ["scra", "scrat"]) { f.key(text); await f.clock.advance(60); }
+  const last = f.clock.now() - 60;
+  await f.clock.advance(1000);
+  const asked = f.searches.find((s) => s.text === "scrat");
+  assert.ok(asked, "the text is asked");
+  assert.ok(asked.at - last <= 150, `asked ${asked.at - last} ms after the last key`);
+});
+
+test("LA-f8: reopening the library forgets the rhythm of the last visit", async (t) => {
+  const f = mount();
+  t.after(() => f.restore());
+  await f.clock.advance(1000);
+  for (const text of ["s", "sc", "scr"]) { f.key(text); await f.clock.advance(600); }
+  f.panel.close();
+  await f.clock.advance(100);
+  f.panel.open("search");
+  f.searches.length = 0;
+  for (const text of ["scra", "scrat"]) { f.key(text); await f.clock.advance(60); }
+  const last = f.clock.now() - 60;
+  await f.clock.advance(1000);
+  const asked = f.searches.find((s) => s.text === "scrat");
+  assert.ok(asked, "the text is asked");
+  assert.ok(asked.at - last <= 150, `asked ${asked.at - last} ms after the last key`);
 });

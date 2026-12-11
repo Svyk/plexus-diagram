@@ -3244,7 +3244,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (keyLike && lastKeyAt && gap >= 0 && gap < QUIET_MAX_MS) {
       keyGaps.push(gap);
       if (keyGaps.length > 3) keyGaps.shift();
-    }
+    } else if (gap >= QUIET_MAX_MS) keyGaps.length = 0; // R8 LA-f8: a pause forgets the rhythm; the next keys learn it again.
     lastKeyAt = keyAt;
     lastKeyText = keyText;
     pauseThumbs();
@@ -3465,6 +3465,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     semTimer = null;
     refreshTimer?.();
     refreshTimer = null;
+    // R8 LA-f8: a PDF refresh waiting for its gap goes with the rest.
+    pdfRefreshTimer?.();
+    pdfRefreshTimer = null;
     try { imgMeaningAbort?.abort(); } catch { /* ignore */ }
     imgMeaningAbort = null;
   };
@@ -4189,7 +4192,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     libraryCoverStats() { return covers ? covers.stats() : null; },
     open(which = tab) {
       const wasOpen = api.isOpen();
-      if (!wasOpen) kbOnCells = false;
+      if (!wasOpen) { kbOnCells = false; keyGaps.length = 0; }
       imgHintShown = false;
       paintMeaning();
       panel.style.display = "";

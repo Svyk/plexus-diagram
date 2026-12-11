@@ -3349,9 +3349,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       openQuickLook(activeRow, { line: activeLine && activeRow.contains?.(activeLine) ? activeLine : null });
       return;
     }
-    // Any other key, a click in the field or a reopened library makes the next space text again.
-    if (String(event.key || "").startsWith("Arrow")) kbOnCells = true;
-    else if (!["Shift", "Meta", "Control", "Alt"].includes(String(event.key || ""))) kbOnCells = false;
+    // Any other key, a click in the field or a reopened library makes the next space text again. R8 LA-f6: so does an
+    // arrow that only moves the text caret; an arrow the list takes (the branches below) makes it a quick look again.
+    if (!["Shift", "Meta", "Control", "Alt"].includes(String(event.key || ""))) kbOnCells = false;
     // R7 L1-f: the keyboard twin of a line drag. Right on a page or day card steps into its lines; Up and Down move
     // between them (Show more blocks is the last stop); Enter adds that block (Cmd/Ctrl+Enter keeps focus here) or
     // unfolds; Left or Escape steps back out to the card.
@@ -3364,11 +3364,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         event.preventDefault();
         const next = stops[at + (k === "ArrowDown" ? 1 : -1)];
         if (next) setActiveLine(next);
+        kbOnCells = true;
         return;
       }
       if (k === "ArrowLeft" || k === "Escape") {
         event.preventDefault();
         setActiveLine(null);
+        if (k === "ArrowLeft") kbOnCells = true;
         return;
       }
       if (k === "Enter") {
@@ -3395,12 +3397,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (Number(input.selectionStart ?? len) >= len && Number(input.selectionEnd ?? len) >= len) {
         event.preventDefault();
         setActiveLine(lineStops(activeRow)[0]);
+        kbOnCells = true;
         return;
       }
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       moveActive(event.key === "ArrowDown" ? 1 : -1);
+      kbOnCells = Boolean(activeRow);
       return;
     }
     // R7 L1-d: Left and Right step between cells once the caret cannot move further that way.
@@ -3412,6 +3416,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if ((event.key === "ArrowRight" && atEnd) || (event.key === "ArrowLeft" && atStart)) {
         event.preventDefault();
         moveActive(event.key === "ArrowRight" ? 1 : -1, { across: true });
+        kbOnCells = Boolean(activeRow);
         return;
       }
     }

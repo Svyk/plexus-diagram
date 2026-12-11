@@ -162,3 +162,9 @@ test("M1-b 4: the menu key opens the active chip's menu with the keyboard in it"
     assert.equal(activeUid(t), from);
   } finally { t.restore(); }
 });
+
+test("M1-b 4: the focused menu item shows a ring an outline-killing rule cannot hide", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/css/atlas.css", import.meta.url), "utf8");
+  assert.match(css, /button\.pxd-atlas__menu-item:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--pxd-accent\)/);
+});

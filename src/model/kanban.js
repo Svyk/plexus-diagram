@@ -4,7 +4,8 @@
 
 import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./highlight.js";
 import { paletteEntries, taskStatusOf } from "./status-tags.js";
-import { columnNameOk, planAttrCell, tableRows } from "./table.js";
+import { columnNameOk, rowAssertions, tableRows } from "./table.js";
+import { planSetValue } from "./attr-model.js";
 
 export const TODO_FIELD = "To do";
 export const DONE_COLUMN = "Done";
@@ -19,9 +20,9 @@ export function todoState(string) {
   return hit[1] === "DONE" ? DONE_COLUMN : TODO_FIELD;
 }
 
-export function kanbanRows(board, resolve) {
+export function kanbanRows(board, resolve, extra = null) {
   const items = board?.items;
-  return tableRows(board, resolve).map((row) => {
+  return tableRows(board, resolve, extra).map((row) => {
     const item = items?.get?.(row.uid);
     const next = { ...row, string: item?.string ?? row.title ?? "" };
     if (item?.kind !== "highlight") return next;
@@ -59,6 +60,13 @@ function columnOf(row, field) {
   return hit ? String(hit.value ?? "") : "";
 }
 
+// The raw text a column's value is written as (a ref stays a ref): the first card's first value of that name.
+function rawOf(row, field) {
+  const a = rowAssertions(row).find((x) => x.name === field);
+  if (!a?.values.length) return "";
+  return a.values.length === 1 ? a.values[0].raw : a.values.map((v) => v.raw).join(" ");
+}
+
 // To do and Done are always present for the marker field, so a card can move
 // into an empty Done column. Attribute columns are the values on the cards.
 export function kanbanColumns(rows, field) {
@@ -84,7 +92,7 @@ export function kanbanColumns(rows, field) {
   for (const row of list) {
     const name = columnOf(row, field);
     if (!byName.has(name)) {
-      const column = { name, cards: [] };
+      const column = { name, raw: rawOf(row, field) || name, cards: [] };
       byName.set(name, column);
       columns.push(column);
     }
@@ -100,9 +108,10 @@ function withMarker(string, column) {
   return current.trim() ? `${mark} ${current}` : mark;
 }
 
-// One drop. The marker field rewrites the card string. An attribute field
-// rewrites that Name:: child, or creates it when the card has none.
-export function planKanbanMove({ field, column, row } = {}) {
+// One drop. The marker field rewrites the card string. An attribute field writes through attr-model planSetValue
+// (`all`: several values write nothing, or replace an inline tail), or creates Name:: under `row.writeUid ?? row.uid`.
+// `raw` is the column's raw value (kanbanColumns), so a ref column stays a ref.
+export function planKanbanMove({ field, column, row, raw = null } = {}) {
   if (!row?.uid || column == null || column === "") return null;
   if (field === TODO_FIELD) {
     if (column !== TODO_FIELD && column !== DONE_COLUMN) return null;
@@ -125,16 +134,8 @@ export function planKanbanMove({ field, column, row } = {}) {
   if (field === STATUS_FIELD) return null;
   if (!columnNameOk(field)) return null;
   const attr = (row.attrs || []).find((item) => item.name === field);
-  if (String(attr?.value ?? "") === column) return null;
-  const plan = planAttrCell({
-    name: field,
-    value: column,
-    blockUid: attr?.uid || null,
-    parentUid: row.uid,
-  });
-  if (!plan) return null;
-  if (plan.op === "update") return { op: "string", uid: plan.uid, string: plan.string };
-  return plan;
+  if (attr && String(attr.value ?? "") === column) return null;
+  return planSetValue({ name: field, assertions: rowAssertions(row), raw: raw ?? column, home: row.writeUid ?? row.uid, all: true });
 }
 
 function isDoneItem(item) {

@@ -2,7 +2,8 @@
 // Title, Section, Type, Edited, then each Name:: attribute found on those
 // blocks. No Roam calls. A new column writes nothing until a cell is filled.
 
-import { attrNameOf, itemLabel } from "./schema.js";
+import { itemLabel } from "./schema.js";
+import { assertionsOf, displayValue, entityRefOf, planSetValue } from "./attr-model.js";
 
 const FIXED = ["Title", "Section", "Type", "Edited"];
 
@@ -74,53 +75,94 @@ export function planAttrCell({ name, value, blockUid = null, parentUid = null } 
   const attr = cleanName(name);
   if (!attr) return null;
   const text = String(value ?? "").trim();
-  const string = text ? `${attr}:: ${text}` : `${attr}::`;
-  if (blockUid) return { op: "update", uid: blockUid, string };
+  if (blockUid) return { op: "update", uid: blockUid, string: text ? `${attr}:: ${text}` : `${attr}::` };
   if (!text || !parentUid) return null;
-  return { op: "create", parent: parentUid, string };
+  return planSetValue({ name: attr, assertions: [], raw: text, home: parentUid });
 }
 
-// One row for one card. `kids` overrides item.content (a block-ref card reads the referenced block's children).
+const ROW_ASSERTIONS = new WeakMap();
+
+// A row's assertions. Rows built by hand (or older callers) without `assertions` are upgraded by parsing name:: value.
+export function rowAssertions(row) {
+  if (!row) return [];
+  if (Array.isArray(row.assertions)) return row.assertions;
+  if (Array.isArray(row.attrs?.assertions)) return row.attrs.assertions;
+  if (ROW_ASSERTIONS.has(row)) return ROW_ASSERTIONS.get(row);
+  const nodes = (row.attrs || []).filter((a) => a?.name).map((a) => ({ uid: a.uid ?? null, string: `${a.name}:: ${a.value ?? ""}` }));
+  const out = assertionsOf(nodes, { parent: row.writeUid ?? row.uid ?? null });
+  ROW_ASSERTIONS.set(row, out);
+  return out;
+}
+
+// [{ name, value, uid }] from assertions: the display value, BT_attr* and the fixed column names left out.
+export function attrsOf(assertions, resolve) {
+  const out = [];
+  for (const a of assertions || []) {
+    const name = cleanName(a.name);
+    if (!name) continue;
+    out.push({ name, value: displayValue(a, resolve), uid: a.uid ?? null });
+  }
+  return out;
+}
+
+const safeResolve = (resolve) => (typeof resolve === "function"
+  ? (uid) => { try { return resolve(uid); } catch { return null; } }
+  : null);
+
+// One row for one card. The 4th argument is either { entityKids, passThrough } or (older callers) an array of child
+// nodes that replaces item.content. `entityKids` are the entity's own children (a page's top-level blocks, a block-ref
+// card's referenced block): they are read first and flagged `direct`; the card block's children follow. A note card is
+// its own entity, so its children are direct. A block-ref card writes new attributes on the referenced block.
 export function tableRow(board, item, resolve, kids = null) {
   const items = board?.items;
   const parent = items?.get?.(item.parentUid);
   const section = parent?.type === "section" ? String(parent.title || "") : "";
-  const attrs = [];
-  for (const child of kids || item.content || []) {
-    const string = child?.[":block/string"] ?? child?.string ?? "";
-    const name = cleanName(attrNameOf(String(string)));
-    if (!name) continue;
-    const text = String(string);
-    const cut = text.indexOf("::");
-    attrs.push({
-      name,
-      value: cut >= 0 ? text.slice(cut + 2).trim() : "",
-      uid: child?.[":block/uid"] ?? child?.uid ?? null,
-    });
+  const ref = entityRefOf(item);
+  const opts = Array.isArray(kids) || kids == null ? {} : kids;
+  const passThrough = opts.passThrough;
+  let assertions;
+  if (Array.isArray(kids)) {
+    assertions = assertionsOf(kids, { passThrough, parent: ref ? ref.uid ?? null : item.uid });
+    for (const a of assertions) a.direct = true;
+  } else {
+    const own = ref && Array.isArray(opts.entityKids) ? assertionsOf(opts.entityKids, { passThrough, parent: ref.uid ?? null }) : [];
+    for (const a of own) a.direct = true;
+    const card = assertionsOf(item.content || [], { passThrough, parent: item.uid });
+    for (const a of card) a.direct = !ref;
+    assertions = own.concat(card);
   }
-  return {
+  const row = {
     uid: item.uid,
     kind: item.kind,
     title: itemLabel(item, resolve),
     section,
     type: item.kind || "",
     edited: item.edited ?? null,
-    attrs,
+    attrs: attrsOf(assertions, safeResolve(resolve)),
+    assertions,
+    entity: ref ? { ...ref } : { uid: item.uid },
   };
+  if (item.kind === "block" && item.target?.uid) row.writeUid = item.target.uid;
+  return row;
 }
 
 // One row per card and nested board, in board order. Attribute children keep
 // their block uid so a cell can mount renderBlock. BT_attr* and the fixed
 // column names are not columns.
-export function tableRows(board, resolve) {
+// `extra` (optional): { of(item) -> the entity's own children or null, names() -> pass-through names }.
+export function tableRows(board, resolve, extra = null) {
   const items = board?.items;
   if (!items || typeof items.get !== "function") return [];
   const order = Array.isArray(board.order) ? board.order : [...items.keys()];
+  let passThrough;
+  try { passThrough = extra?.names?.(); } catch { passThrough = undefined; }
   const rows = [];
   for (const uid of order) {
     const item = items.get(uid);
     if (!isTableRow(item)) continue;
-    rows.push(tableRow(board, item, resolve));
+    let entityKids = null;
+    try { entityKids = extra?.of?.(item) ?? null; } catch { entityKids = null; }
+    rows.push(tableRow(board, item, resolve, { entityKids, passThrough }));
   }
   return rows;
 }

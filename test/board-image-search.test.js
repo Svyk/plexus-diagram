@@ -24,6 +24,7 @@ import { FILTER_DEBOUNCE_MS } from "../src/model/filter-browse.js";
 import { NEUTRAL_PROMPTS } from "../src/model/image-search.js";
 import { PARSE_REV } from "../src/model/parse/index.js";
 import { mountBoardView } from "../src/view/board-view.js";
+import { QUIET_MAX_MS } from "../src/view/panel.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -2899,6 +2900,7 @@ test("WO-16b S5: attachFigureThumbs uses peekImage with no usage writes, caches 
   const blocks = {};
   const imageReads = new Map();
   let metaWrites = 0;
+  const searchedTexts = [];
 
   // Build 95 figures: 0..39 ("batcha"), 40..79 ("batchb"), 80..94 ("batchc", with 80..82 also "chart"; fig-81 has no crop).
   const parseStore = createParseStore({ indexedDB: idb, now: () => 100 });
@@ -2955,6 +2957,7 @@ test("WO-16b S5: attachFigureThumbs uses peekImage with no usage writes, caches 
     settings: { "image-vectors": false, "image-index-colors": false },
     hostOverrides: {
       listPdfBlocks: () => [{ uid: "pdf-u1", url: pdfUrl, string: `{{[[pdf]]:${pdfUrl}}}`, title: "Atlas", pageTitle: "P", edited: 1000 }],
+      librarySearch: (filter) => { searchedTexts.push(String(filter?.text || "")); return { rows: [], queries: [] }; },
     },
   });
   t.after(() => f.restore());
@@ -2972,12 +2975,13 @@ test("WO-16b S5: attachFigureThumbs uses peekImage with no usage writes, caches 
 
   // 1. Type three letters matching the same 3 figures (fig-80, fig-81 [missing crop], fig-82).
   // Each figure must be read from the store ONCE across all three searches, with ZERO __meta__ writes.
+  // R8 LA-f9: each key comes after a pause (QUIET_MAX_MS + 60), so no typing rhythm is learned and every key is searched.
+  searchedTexts.length = 0;
   for (const q of ["ch", "cha", "char"]) {
     f.typeQuery(q);
-    await tick(FILTER_DEBOUNCE_MS + 60);
+    await tick(QUIET_MAX_MS + 60);
   }
-  // R8 LA-c: keys this far apart are a typing rhythm; the query waits out the learned quiet gap (at most 700 ms).
-  await tick(700);
+  assert.deepEqual([...new Set(searchedTexts)], ["ch", "cha", "char"], "three searches, one per key");
   const k80 = imageKey(sha, "fig-80");
   const k81 = imageKey(sha, "fig-81");
   const k82 = imageKey(sha, "fig-82");

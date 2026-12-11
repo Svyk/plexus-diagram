@@ -497,6 +497,44 @@ test("L1-i 2: a stack dropped on the bare board just left of a section names no 
   }
 });
 
+// R8 LA-f11: boxed in on every side, the stack finds no free spot and keeps overlapping the section; the board is
+// still the one target, so no card goes into the section its centre falls on.
+const boxSection = (uid, x, y, w, h, order) => ({
+  ":block/uid": uid,
+  ":block/string": `Box ${uid.slice(-1)}`,
+  ":block/order": order,
+  ":block/props": { ":plexus": { ":type": "section", ":x": x, ":y": y, ":w": w, ":h": h } },
+  ":block/children": [],
+});
+
+test("L1-i 2: boxed in with no free spot, a stack that still overlaps the section targets the board only", async () => {
+  const children = [
+    sideSection,
+    boxSection("sectBox001", -20000, -20000, 19900, 40000, 1),
+    boxSection("sectBox002", -100, -20000, 20100, 19800, 2),
+    boxSection("sectBox003", 1300, -168, 20000, 1108, 3),
+    boxSection("sectBox004", -100, 972, 20100, 20000, 4),
+  ];
+  const f = mount({ children });
+  try {
+    const list = Array.from({ length: 9 }, (_, i) => ({ string: `[[Boxed ${i}]]` }));
+    beginPanelDrag({ string: list[0].string, title: "Boxed 0", kind: "page", count: 9, strings: list.map((e) => e.string), grab: { fx: 0.5, fy: 0.18 } });
+    f.stub.dispatch(f.view.root, "dragover", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: "" }) });
+    assert.equal(f.view.root.querySelector(".pxd-lib-outcome").textContent, "9 new cards");
+    f.stub.dispatch(f.view.root, "drop", { clientX: 60, clientY: 40, dataTransfer: dt({ [CARD_MIME]: JSON.stringify({ list }) }) });
+    const [, cards] = f.mutations.find((row) => row[0] === "addRefCards");
+    assert.equal(cards.length, 9);
+    const onSection = (c) => c.x + c.w / 2 >= 560 && c.x + c.w / 2 <= 1260 && c.y + c.h / 2 >= 0 && c.y + c.h / 2 <= 900;
+    assert.ok(cards.some(onSection), "with no free spot some cards still sit over the section");
+    assert.deepEqual([...new Set(cards.map((c) => c.into))], ["board0001"], "the board is the one target");
+    await tick(0);
+  } finally {
+    endPanelDrag();
+    f.view.dispose();
+    f.restore();
+  }
+});
+
 test("L1-i 2: cards sent to the board as their target stay on the board, none go into the section under them", async () => {
   const fake = createFakeRoam();
   const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });

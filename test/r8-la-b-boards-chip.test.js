@@ -47,7 +47,8 @@ function setup() {
   const preview = createLibraryPreview({ host: g.host, later: (fn) => { queue.push(fn); return () => {}; }, now: () => clock });
   const flush = () => { for (let i = 0; i < 50 && queue.length; i += 1) queue.shift()(); };
   const rows = [boardRow("brdLAb001", "Board one"), boardRow("brdLAb002", "Board two"), boardRow("brdLAb003", "Board three")];
-  const panel = createPanel({ doc: stub.document, root, host: { browse: () => ({ rows, queries: [] }) }, timers, on: { preview, isOnBoard: () => false } });
+  // R8 LA-f1: the panel's clock is the same owned clock, so its once-per-preview-age follow gate sees the advances.
+  const panel = createPanel({ doc: stub.document, root, host: { browse: () => ({ rows, queries: [] }) }, timers: { ...timers, now: () => clock }, on: { preview, isOnBoard: () => false } });
   panel.open("search");
   const cell = (uid) => [...root.querySelectorAll(".pxd-panel__row")].find((r) => r.dataset.string === `((${uid}))`) || null;
   const shown = (uid) => {
@@ -77,7 +78,7 @@ test("LA-b: a deleted board's row leaves at the next mark refresh, no new search
     // The board goes (the map's delete). A mark refresh after the cached read is old enough hides its row.
     f.g.boards.delete("brdLAb002");
     f.advance(PREVIEW_MAX_AGE + 1);
-    f.panel.refreshMarks();
+    f.panel.refreshMarks({ structural: true });
     f.flush();
     assert.equal(f.shown("brdLAb002"), false, "the deleted board is not listed");
     assert.equal(f.shown("brdLAb001"), true);
@@ -138,11 +139,11 @@ test("LA-b: a board cell's count and minimap follow the board", async () => {
     f.g.boards.set("brdLAb001", [[0, 0], [300, 0], [0, 200], [300, 200], [600, 0]]);
     // Within the cache time a plain refresh reads nothing new.
     const pulls = f.g.pulls.length;
-    f.panel.refreshMarks();
+    f.panel.refreshMarks({ structural: true });
     f.flush();
     assert.equal(f.g.pulls.length, pulls, "a fresh cached read costs no pull");
     f.advance(PREVIEW_MAX_AGE + 1);
-    f.panel.refreshMarks();
+    f.panel.refreshMarks({ structural: true });
     f.flush();
     assert.equal(f.age("brdLAb001"), "5 cards");
     assert.ok(f.rects("brdLAb001") > before, "the minimap shows the new cards");
@@ -159,7 +160,7 @@ test("LA-b: a closed panel reads nothing on a mark refresh; it follows when it o
     f.g.boards.delete("brdLAb002");
     f.panel.boardsChanged();
     const pulls = f.g.pulls.length;
-    f.panel.refreshMarks();
+    f.panel.refreshMarks({ structural: true });
     f.flush();
     assert.equal(f.g.pulls.length, pulls, "no read for a hidden panel");
     f.panel.open("search");
@@ -200,4 +201,22 @@ test("LA-b: the delete flow tells its listeners after a delete and after its Und
     await until(() => told.length === 2, "the Undo told");
     assert.deepEqual(told, ["brdLAb009", "brdLAb009"]);
   } finally { restore(); }
+});
+
+test("LA-f5: the foot recounts when a board row goes and when it comes back, with Not on this board off", async () => {
+  const f = setup();
+  try {
+    await until(() => f.cell("brdLAb003"), "the rows");
+    f.flush();
+    const foot = () => f.root.querySelector(".pxd-panel__libfoot-count").textContent;
+    await until(() => /^3 results/.test(foot()), "the first count");
+    f.g.boards.delete("brdLAb002");
+    f.panel.boardsChanged(["brdLAb002"]);
+    f.flush();
+    await until(() => /^2 results/.test(foot()), "the count without the deleted board");
+    f.g.boards.set("brdLAb002", [[0, 0]]);
+    f.panel.boardsChanged(["brdLAb002"]);
+    f.flush();
+    await until(() => /^3 results/.test(foot()), "the count with the board back");
+  } finally { f.restore(); }
 });

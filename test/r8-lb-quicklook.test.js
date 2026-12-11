@@ -203,3 +203,21 @@ test("LB-c (merge): a space after any other key, a click in the field or reopeni
   assert.equal(key(f, input, " ").defaultPrevented, true, "the arrows still choose a result for Space");
   assert.equal(f.ql.opened.length, 1);
 });
+
+test("LA-f7: a quick look opened from the library closes with the library, and its keys go with it", async (t) => {
+  const f = setup();
+  t.after(f.restore);
+  f.panel.open("search");
+  await tick();
+  const input = f.root.querySelector(".pxd-panel__input");
+  key(f, input, "ArrowDown");
+  key(f, input, " ");
+  assert.equal(f.ql.open, true);
+  f.panel.close();
+  assert.equal(f.ql.open, false, "the quick look closed with the panel");
+  assert.equal(f.ql.closes, 1);
+  // The window no longer hands Space or the arrows to the library.
+  const ev = f.stub.dispatch(f.win, "keydown", { key: "ArrowDown" });
+  assert.equal(ev.defaultPrevented, false);
+  assert.equal(f.ql.opened.length, 1, "no quick look follows an arrow after the close");
+});

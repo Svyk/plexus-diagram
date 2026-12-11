@@ -13727,13 +13727,43 @@ function buildBoardView(onFail, {
     return out;
   };
   const onBareBoard = (into) => !into || into === board()?.uid;
-  const clearOfBoard = (land, p) => {
+  // R8 LA-f2: the drag keeps the last answer and reuses it while the land rect and the card under the pointer are the
+  // same (with snap on the rect changes once per grid cell); the drop always asks afresh.
+  let libClear = null;
+  const clearInput = (land, p) => {
     // A section is always kept clear (the drop is not into it); a card the pointer is over may be landed on.
     const under = (o) => !o.section && p.x >= o.x && p.x <= o.x + o.w && p.y >= o.y && p.y <= o.y + o.h;
-    const out = clearLanding(land, landingObstacles().filter((o) => !under(o)), { snap: setting("snap-grid", false) === true });
-    return { x: out.x, y: out.y, w: out.w, h: out.h };
+    const all = landingObstacles();
+    const kept = [];
+    let skipped = "";
+    for (let i = 0; i < all.length; i += 1) { if (under(all[i])) skipped += `${i},`; else kept.push(all[i]); }
+    return { kept, key: `${land.x},${land.y},${land.w},${land.h}|${skipped}|${setting("snap-grid", false) === true}` };
+  };
+  const clearOfBoard = (land, p, { reuse = false, input = null } = {}) => {
+    const { kept, key } = input || clearInput(land, p);
+    if (reuse && libClear?.key === key) return { ...libClear.out };
+    const out = clearLanding(land, kept, { snap: setting("snap-grid", false) === true });
+    const box = { x: out.x, y: out.y, w: out.w, h: out.h };
+    libClear = { key, out: box };
+    return { ...box };
+  };
+  // R8 LA-f2: at most one landing search per animation frame during a drag. A move that would search again in the same
+  // frame keeps the outline where it is and paints the latest point on the next frame.
+  let libClearFrame = false;
+  let libPaintLater = null;
+  const searchedThisFrame = () => {
+    if (libClearFrame) return true;
+    libClearFrame = true;
+    timers.frame(() => {
+      libClearFrame = false;
+      const later = libPaintLater;
+      libPaintLater = null;
+      if (later && panelGhost && !disposed) paintLibDrop(...later);
+    });
+    return false;
   };
   const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
+    libPaintLater = null;
     if (!libLabel) libLabel = libBox("pxd-lib-outcome");
     const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
     const text = dropOutcome({ zone: onBoard ? "board" : "out", section, count: drag.count, already: libAlready, lands: libLands, what: drag.what });
@@ -13748,7 +13778,11 @@ function buildBoardView(onFail, {
     const first = panelGhostSize;
     const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
     let land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
-    if (onBareBoard(into)) land = clearOfBoard(land, p);
+    if (onBareBoard(into)) {
+      const input = clearInput(land, p);
+      if (input.key !== libClear?.key && searchedThisFrame() && libOutline) { libPaintLater = [drag, { x, y, onBoard, into, p }]; return; }
+      land = clearOfBoard(land, p, { reuse: true, input });
+    }
     if (!libOutline) libOutline = libBox("pxd-lib-landing");
     libOutline.style.display = "";
     const tl = worldToScreen(vp, { x: land.x, y: land.y });
@@ -13768,6 +13802,8 @@ function buildBoardView(onFail, {
     libAlready = 0;
     libLands = 0;
     libObstacles = null;
+    libClear = null;
+    libPaintLater = null;
   };
   const clearPanelGhost = (how = "cancel") => {
     clearLibDrop();
@@ -15335,7 +15371,8 @@ function buildBoardView(onFail, {
     }
     // R7 L2-f + Q1: a card added, removed or dropped re-marks an open panel (the calendar's ring, the cells' On board).
     // A structural change marks even mid-gesture, so the marks are right when the gesture ends.
-    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks();
+    // R8 LA-f1: refreshMarks is told whether the frame changed the board; a camera-only frame does no library work.
+    if (searchMatches.length || root.hasAttribute("data-pxd-searching") || ((dirty.all || dirty.structural || (itemsChanged && !gesturing)) && panel.isOpen?.() === true)) panel.refreshMarks({ structural: Boolean(dirty.all || dirty.structural || itemsChanged) });
     if (itemsChanged || edgesDue || itemsMoveEdges) paintLenses();
     // The open's sliced edge render and a settle's badge pass leave the model as it was: no redraw for those.
     if (overviewCanvasOn()) {

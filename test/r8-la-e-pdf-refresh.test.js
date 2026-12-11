@@ -36,7 +36,7 @@ function ownedClock() {
     now = end;
     await settle();
   };
-  return { timers, advance, now: () => now };
+  return { timers, advance, now: () => now, last: () => due[due.length - 1] };
 }
 
 function mount() {
@@ -125,4 +125,16 @@ test("LA-e: with no search text, or with the panel closed, an index notice runs 
   for (let i = 0; i < 6; i += 1) { f.panel.refreshSearch("pdf-text"); await f.clock.advance(500); }
   await f.clock.advance(10_000);
   assert.equal(f.searches.length, 0, "closed panel");
+});
+
+test("LA-f8: closing the panel cancels a PDF refresh that is waiting", async (t) => {
+  const f = mount();
+  t.after(() => f.restore());
+  f.key("scratch");
+  await f.clock.advance(2000);
+  f.panel.refreshSearch("pdf-text");
+  const job = f.clock.last();
+  assert.equal(job.live, true, "a refresh waits");
+  f.panel.close();
+  assert.equal(job.live, false, "the close cancels it");
 });

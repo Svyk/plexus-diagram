@@ -12,7 +12,7 @@ import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
-import { addedToast, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
+import { addedToast, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -13616,6 +13616,34 @@ function buildBoardView(onFail, {
     root.append(n);
     return n;
   };
+  // R8 LA-d: on the bare board a landing lies clear of sections and of cards, except a card under the pointer. The rects
+  // are gathered once per drag (the board does not change under a drag); the outline and the drop call the same rule.
+  let libObstacles = null;
+  const SECTION_TITLE_ROOM = 32;
+  const landingObstacles = () => {
+    if (libObstacles) return libObstacles;
+    const b = board();
+    const r = rects();
+    const out = [];
+    if (b) {
+      for (const item of b.items.values()) {
+        const rect = r?.get?.(item.uid);
+        if (!rect || !(rect.w > 0) || !(rect.h > 0)) continue;
+        out.push(item.type === "section"
+          ? { x: rect.x, y: rect.y - SECTION_TITLE_ROOM, w: rect.w, h: rect.h + SECTION_TITLE_ROOM, section: true }
+          : { x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+      }
+    }
+    libObstacles = out;
+    return out;
+  };
+  const onBareBoard = (into) => !into || into === board()?.uid;
+  const clearOfBoard = (land, p) => {
+    // A section is always kept clear (the drop is not into it); a card the pointer is over may be landed on.
+    const under = (o) => !o.section && p.x >= o.x && p.x <= o.x + o.w && p.y >= o.y && p.y <= o.y + o.h;
+    const out = clearLanding(land, landingObstacles().filter((o) => !under(o)), { snap: setting("snap-grid", false) === true });
+    return { x: out.x, y: out.y, w: out.w, h: out.h };
+  };
   const paintLibDrop = (drag, { x, y, onBoard, into, p }) => {
     if (!libLabel) libLabel = libBox("pxd-lib-outcome");
     const section = into ? (board()?.items?.get?.(into)?.title || "") : "";
@@ -13630,7 +13658,8 @@ function buildBoardView(onFail, {
     }
     const first = panelGhostSize;
     const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
-    const land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    let land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    if (onBareBoard(into)) land = clearOfBoard(land, p);
     if (!libOutline) libOutline = libBox("pxd-lib-landing");
     libOutline.style.display = "";
     const tl = worldToScreen(vp, { x: land.x, y: land.y });
@@ -13649,6 +13678,7 @@ function buildBoardView(onFail, {
     libLabelText = "";
     libAlready = 0;
     libLands = 0;
+    libObstacles = null;
   };
   const clearPanelGhost = (how = "cancel") => {
     clearLibDrop();
@@ -13759,12 +13789,13 @@ function buildBoardView(onFail, {
     try { sized = planDroppedCards(fresh, { card: { w, h }, page: PAGE_CARD, at: { x: 0, y: 0 }, blockString: readBlock }); } catch { sized = null; }
     if (!Array.isArray(sized) || !sized.length) return;
     const grid = gridLayout(sized, { defaultW: w, defaultH: h });
-    const land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
+    let land = landing({ point: p, grab: drag.grab, first: grid[0], bounds: layoutBounds(grid), snap: setting("snap-grid", false) === true });
     // R7 L1-h/L1-i: one drop has one target, the one the drag showed. A section takes the whole stack and grows to fit
-    // it; on the bare board every card stays on the board, even where the grid runs under a section.
+    // it; on the bare board every card stays on the board. R8 LA-d: there the grid lies clear of sections and cards.
     const at = panelSectionAt(p, drag);
     const b = board();
     const into = at && (at === b?.uid || b?.items?.get?.(at)?.type === "section") ? at : null;
+    if (onBareBoard(into)) land = clearOfBoard(land, p);
     const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;
@@ -13884,6 +13915,15 @@ function buildBoardView(onFail, {
       const dx = land.x - planned[0].x;
       const dy = land.y - planned[0].y;
       for (const card of planned) { card.x += dx; card.y += dy; }
+    }
+    // R8 LA-d: one library card on the bare board follows the stack's rule: clear of sections and cards.
+    if (paneDrag && planned.length === 1 && onBareBoard(panelSectionAt(p, paneDrag))) {
+      const c = planned[0];
+      const w0 = Number(c.w) || w;
+      const h0 = Number(c.h) || h;
+      const moved = clearOfBoard({ x: c.x, y: c.y, w: w0, h: h0 }, p);
+      c.x = moved.x;
+      c.y = moved.y;
     }
     if (droppedDrawingUids(planned.map((x) => x.string), (id) => host?.blockString?.(id)).length) toast(DRAWING_DROP_TOAST);
     const fromReader = Boolean(doc.activeElement?.closest?.(".pxd-read"));

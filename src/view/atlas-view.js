@@ -285,6 +285,7 @@ export function createAtlasView({
   // a fade whose timer the hide cancelled).
   const dropWaits = new Set();
   let focusAfterDrop = null;
+  let chipAfterDrop = null; // R8 M1-b: the unfold chip that takes the keyboard after a chip's board is deleted
   // R7 A1-c: a board moved from the menu keeps keyboard focus through the relayout.
   let keepFocusUid = null;
   let markId = null;
@@ -2197,12 +2198,33 @@ export function createAtlasView({
 
   // ---------------------------------------------------------------- context menu
   let menuRuns = [];
+  // R8 M1-b: the element that had the keyboard when the menu opened (a chip, the map); it gets it back on close.
+  let menuReturn = null;
   function closeMenu() {
     menuRuns = [];
     if (!menu) return false;
+    const had = menu.contains(doc.activeElement) || doc.activeElement === doc.body || doc.activeElement == null;
     try { menu.remove(); } catch { /* gone */ }
     menu = null;
+    const back = menuReturn;
+    menuReturn = null;
+    if (had && open && !destroyed) {
+      const to = back && back.isConnected !== false && root.contains(back) ? back : root;
+      try { to.focus?.({ preventScroll: true }); } catch { to.focus?.(); }
+    }
     return true;
+  }
+  const menuItems = () => (menu ? [...menu.querySelectorAll(".pxd-atlas__menu-item")] : []);
+  function menuStep(key) {
+    const list = menuItems();
+    if (!list.length) return;
+    const at = list.indexOf(doc.activeElement);
+    let i;
+    if (key === "Home") i = 0;
+    else if (key === "End") i = list.length - 1;
+    else if (key === "ArrowDown") i = at < 0 ? 0 : (at + 1) % list.length;
+    else i = at < 0 ? list.length - 1 : (at - 1 + list.length) % list.length;
+    try { list[i].focus({ preventScroll: true }); } catch { list[i].focus?.(); }
   }
   const openMenu = (n, p) => {
     const runs = {
@@ -2283,6 +2305,11 @@ export function createAtlasView({
     const x = Math.max(4, Math.min(p.x, size.w - 210));
     const y = Math.max(4, Math.min(p.y, size.h - mh - 4));
     menu.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    // R8 M1-b: the menu takes the keyboard (pointer or keyboard open); closing it gives the keyboard back.
+    const a = doc.activeElement;
+    menuReturn = a && a !== doc.body && root.contains(a) ? a : null;
+    const first = menu.querySelector(".pxd-atlas__menu-item");
+    try { first?.focus?.({ preventScroll: true }); } catch { first?.focus?.(); }
   };
 
   // ---------------------------------------------------------------- input handlers
@@ -2581,6 +2608,8 @@ export function createAtlasView({
     };
     if (menu) {
       if (key === "Escape") { closeMenu(); handled(); }
+      else if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") { handled(); menuStep(key); }
+      else if (key === "Tab") handled();
       return;
     }
     if (key === "Escape") {
@@ -2597,6 +2626,16 @@ export function createAtlasView({
       handled();
       const n = layout?.byId?.get(focusId);
       if (n?.type === "tile" && n.uid) beginRename(n.uid);
+      return;
+    }
+    // R8 M1-b: the menu key (or Shift+F10) opens the focused tile's menu.
+    if (key === "ContextMenu" || (key === "F10" && ev.shiftKey)) {
+      handled();
+      const n = layout?.byId?.get(focusId);
+      if (n?.type === "tile" && n.uid) {
+        const r = rectOf(n);
+        openMenu(n, { x: r.x * cam.zoom + cam.tx + 16, y: r.y * cam.zoom + cam.ty + 16 });
+      }
       return;
     }
     finishEntry();
@@ -2648,7 +2687,18 @@ export function createAtlasView({
     measure();
     if (fitted) cam = fitAll();
     draw();
+    placeUnfoldOnTile();
   };
+  // R8 M1-b: the unfolded box sits over its tile after the canvas changes size (it stayed where it was, and the tile's
+  // ring showed beside it). Not a pan or a zoom of the user's, so it stays open.
+  function placeUnfoldOnTile() {
+    if (!unfoldOpen() || !layout) return;
+    const owner = unfoldNodeId ? layout.byId?.get(unfoldNodeId) : null;
+    if (!owner) return;
+    const r = rectOf(owner);
+    unfold.relocate?.({ x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom }, { w: size.w, h: size.h });
+    unfoldCam = { ...cam };
+  }
   const onEnter = () => {
     if (leftAt && now() - leftAt >= RETURN_MS) refreshOpen();
     leftAt = 0;
@@ -3006,6 +3056,13 @@ export function createAtlasView({
       if (!open || destroyed) return false;
       const a = doc.activeElement;
       if (a && a !== doc.body && a.isConnected !== false && !root.contains(a)) return false;
+      const chip = chipAfterDrop;
+      chipAfterDrop = null;
+      if (chip && unfoldOpen() && unfold.chips().includes(chip)) {
+        unfold.setActive(chip);
+        invalidate();
+        return true;
+      }
       try { root.focus?.({ preventScroll: true }); } catch { root.focus?.(); }
       invalidate();
       return true;
@@ -3036,6 +3093,14 @@ export function createAtlasView({
       const set = new Set(list);
       if (!set.size) return Promise.resolve();
       closeMenu();
+      // R8 M1-b: a chip of the unfolded tile: the next chip takes the keyboard (else the one before) while the unfold
+      // stays; with no chip left the unfold folds and the tile rule below applies.
+      chipAfterDrop = null;
+      if (unfoldOpen()) {
+        const order = unfold.chips();
+        const at = order.findIndex((u) => set.has(u));
+        if (at >= 0) chipAfterDrop = order.slice(at + 1).find((u) => !set.has(u)) || order.slice(0, at).reverse().find((u) => !set.has(u)) || null;
+      }
       focusAfterDrop = focusAfterDelete(layout, list, (u) => entryOf(u)?.parent ?? null);
       const to = focusAfterDrop ? layout?.tileOf?.get(focusAfterDrop) : null;
       focusId = to ? to.id : null;

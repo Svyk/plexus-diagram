@@ -374,6 +374,21 @@ export function createUnfold({
     }
   }
 
+  // R8 M1-b: the map's canvas changed size (a sidebar opened, the window resized) and the camera moved the tile: the box
+  // goes back over its tile at once (no ease), keeping its columns, filter, active chip and scroll.
+  function relocate(nextTile, nextView) {
+    if (folded || !place || !nextTile || !nextView) return;
+    const cols = place.cols;
+    const top0 = box.scrollTop;
+    const next = placeUnfold({ tile: nextTile, view: nextView, top, height: unfoldHeight(sections().secs, cols) });
+    place = { ...next, cols };
+    box.style.transform = `translate(${place.x}px, ${place.y}px)`;
+    box.style.width = `${place.w}px`;
+    box.style.height = `${place.h}px`;
+    box.classList.toggle("pxd-atlas__unfold--scroll", Boolean(place.scroll));
+    box.scrollTop = top0;
+  }
+
   // Keys while unfolded. true: the key was the unfold's.
   function onKey(ev) {
     if (folded) return false;
@@ -415,6 +430,16 @@ export function createUnfold({
       ev.preventDefault?.();
       ev.stopPropagation?.();
       step(arrows[key]);
+      return true;
+    }
+    // R8 M1-b: the menu key (or Shift+F10) opens the active chip's menu, as a right-click does.
+    if ((key === "ContextMenu" || (key === "F10" && ev.shiftKey)) && !inField && active) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      const c = chips.find((x) => x.dataset.uid === active);
+      let r = null;
+      try { r = c?.getBoundingClientRect?.() || null; } catch { r = null; }
+      onMenu(active, { x: r ? r.left + Math.min(24, r.width / 2) : 0, y: r ? r.top + r.height : 0 });
       return true;
     }
     if (key === "F2" && !inField) {
@@ -523,6 +548,7 @@ export function createUnfold({
     rename,
     setItems,
     setCounts,
+    relocate,
     filter(text) {
       query = String(text ?? "");
       if (input) input.value = query;

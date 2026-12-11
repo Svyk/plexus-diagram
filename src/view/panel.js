@@ -32,6 +32,12 @@ import { createPropsPanel } from "./props-panel.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
+// R8 LA-c: after a key (one character added or removed) the quiet gap before a library query follows the typing rhythm:
+// 1.35 x the longest of the last three gaps between keys, at least DEBOUNCE_MS, at most QUIET_MAX_MS. A gap longer than
+// QUIET_MAX_MS is a pause, not rhythm. A paste or a whole new text waits DEBOUNCE_MS.
+const QUIET_MAX_MS = 700;
+const QUIET_FACTOR = 1.35;
+const NARROW_KINDS = new Set(["page", "daily", "block", "board"]);
 const UNDER_PAUSE_MS = 200;
 const BROWSE_SORTS = new Set(["edited", "created", "oldest", "title"]);
 const LIMIT = 40;
@@ -895,7 +901,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R7 L1-d: in Cards view Up and Down step a visual row (the cell below or above, nearest across), measured from the
   // cells' rects; Left and Right step one cell. Without measurable rects (or in List view) Up and Down step one row.
   // R8 LA-b: a board row whose board was deleted stays in the list hidden (Undo can bring it back); keys and Add all skip it.
-  const live = (r) => !r.classList.contains("pxd-panel__row--gone");
+  const live = (r) => !r.classList.contains("pxd-panel__row--gone") && !r.classList.contains("pxd-panel__row--narrowed");
   const cellBelow = (from, down) => {
     if (!from?.classList?.contains?.("pxd-panel__row--cell") || libView !== "cards") return undefined;
     const cells = [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
@@ -1189,6 +1195,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let semTimer = null;
   let lastInputAt = 0;
   let debounce = null;
+  // R8 LA-c: the typing rhythm (gaps between keys, on the timers' clock) and the text the listed rows were found for.
+  const clockNow = () => (typeof timers?.now === "function" ? timers.now() : Date.now());
+  const keyGaps = [];
+  let lastKeyAt = 0;
+  let lastKeyText = "";
+  let keyLike = false;
+  let paintText = "";
   let selected = null;
   let relatedRows = [];
   let queryId = 0;
@@ -1602,7 +1615,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const gone = v?.missing === true;
     if (gone !== r.classList.contains("pxd-panel__row--gone")) {
       r.classList.toggle("pxd-panel__row--gone", gone);
-      r.style.display = gone ? "none" : "";
+      r.style.display = gone || r.classList.contains("pxd-panel__row--narrowed") ? "none" : "";
       if (gone && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
       if (gone && picked.includes(r)) togglePick(r);
     }
@@ -1702,6 +1715,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.dataset.string = string;
     r.setAttribute("data-string", string);
     if (kind === "board") r.pxdBoardKey = previewKeyOf(string, "board");
+    // R8 LA-c: what a key can narrow this row by, and the text the row was found for.
+    if (!card.semantic && NARROW_KINDS.has(kind)) {
+      r.pxdHay = [text, label, card.title, card.pageTitle, string].filter((v) => v != null && v !== "").join("\n").toLowerCase();
+      r.pxdFor = paintText;
+    }
     if (card.semantic) {
       r.classList.add("pxd-panel__row--sem");
       if (card.imgSemantic) {
@@ -2486,6 +2504,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     paintFoot();
   };
   const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
+    paintText = String(input.value || "");
     if (!more && !refresh) browseLimit = LIMIT;
     if (!more) try { on.preview?.cancel?.(); } catch { /* host */ }
     pendingScroll = more ? results.scrollTop : null;
@@ -2705,6 +2724,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       }
     };
     if (refresh && sameKeys(shownLiteralKeys, nextLiteralKeys)) {
+      for (const r of results.querySelectorAll(".pxd-panel__row")) if (r.pxdHay != null) r.pxdFor = paintText;
       if (!textOnlyQuery) scheduleSemantic(id, semFilter, rows, parsedUrls, { exclude, refresh: true });
       handleMeaning();
       return;
@@ -2879,18 +2899,48 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
 
   let refreshTimer = null;
+  // R8 LA-c: rows already listed follow the typed text at once, before any query: a row found for other text hides when
+  // it does not hold every word, and shows again when it does (Backspace). The query that follows is the truth.
+  const narrowKey = (v) => String(v || "").trim().replace(/\s+/g, " ").toLowerCase();
+  const narrowRows = () => {
+    if (tab !== "search" || like || related) return;
+    const text = String(input.value || "");
+    const parsed = splitImageQuery(text);
+    const terms = parsed.exclude.length || parsed.textOnly.length ? [] : queryTerms(positiveSearchText(text));
+    const now = narrowKey(text);
+    for (const r of results.querySelectorAll(".pxd-panel__row")) {
+      if (r.pxdHay == null) continue;
+      const hide = terms.length > 0 && narrowKey(r.pxdFor) !== now && !terms.every((w) => r.pxdHay.includes(w));
+      if (hide === r.classList.contains("pxd-panel__row--narrowed")) continue;
+      r.classList.toggle("pxd-panel__row--narrowed", hide);
+      r.style.display = hide || r.classList.contains("pxd-panel__row--gone") ? "none" : "";
+      if (hide && activeRow === r) { r.classList.remove("pxd-panel__row--active"); r.removeAttribute("aria-selected"); activeRow = null; }
+      if (hide && picked.includes(r)) togglePick(r);
+    }
+  };
+  // A key adds or removes one character anywhere in the text; a paste or a new text set at once is not a key.
+  const oneCharEdit = (a, b) => {
+    const [short, long] = a.length < b.length ? [a, b] : [b, a];
+    if (long.length - short.length !== 1) return false;
+    let i = 0;
+    while (i < short.length && short[i] === long[i]) i += 1;
+    return short.slice(i) === long.slice(i + 1);
+  };
+  const quietGap = () => (keyLike && keyGaps.length
+    ? Math.min(QUIET_MAX_MS, Math.max(DEBOUNCE_MS, Math.round(Math.max(...keyGaps) * QUIET_FACTOR)))
+    : DEBOUNCE_MS);
   const scheduleSearch = () => {
     refreshTimer?.();
     refreshTimer = null;
     debounce?.();
-    debounce = timers.later(() => { debounce = null; void runSearch(); }, DEBOUNCE_MS);
+    debounce = timers.later(() => { debounce = null; void runSearch().then(narrowRows, () => {}); }, quietGap());
   };
   const searchNow = () => {
     refreshTimer?.();
     refreshTimer = null;
     debounce?.();
     debounce = null;
-    void runSearch();
+    void runSearch().then(narrowRows, () => {});
   };
   // Filter changes (More, the days box) wait for a pause, so flipping several runs one search.
   const scheduleFilter = () => {
@@ -2910,11 +2960,21 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "input", () => {
     lastInputAt = Date.now();
+    const keyAt = clockNow();
+    const keyText = String(input.value || "");
+    keyLike = oneCharEdit(lastKeyText, keyText);
+    if (keyLike && lastKeyAt && keyAt - lastKeyAt < QUIET_MAX_MS) {
+      keyGaps.push(keyAt - lastKeyAt);
+      if (keyGaps.length > 3) keyGaps.shift();
+    }
+    lastKeyAt = keyAt;
+    lastKeyText = keyText;
     pauseThumbs();
     try { on.typing?.(); } catch { /* host */ }
     if (like && !isLikeExcludeOnly(input.value)) { like = null; paintLike(); }
     if (related) { related = null; paintRelated(); }
     paintSwatches();
+    narrowRows();
     scheduleSearch();
   });
   const paintSwatches = () => {

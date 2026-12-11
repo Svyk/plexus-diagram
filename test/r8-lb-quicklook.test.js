@@ -180,3 +180,26 @@ test("LB-c: the board view opens its own Quick Look from the result and reads PD
   const ql = readFileSync(new URL("../src/view/quicklook.js", import.meta.url), "utf8");
   assert.match(ql, /Number\.isFinite\(item\.qlCount\)/);
 });
+
+test("LB-c (merge): a space after any other key, a click in the field or reopening the library is text", async (t) => {
+  const f = setup();
+  t.after(f.restore);
+  f.panel.open("search");
+  await tick();
+  const input = f.root.querySelector(".pxd-panel__input");
+  key(f, input, "ArrowDown");
+  key(f, input, "End");
+  assert.equal(key(f, input, " ").defaultPrevented, false, "End then Space types a space");
+  key(f, input, "ArrowDown");
+  f.stub.dispatch(input, "pointerdown", { bubbles: true });
+  assert.equal(key(f, input, " ").defaultPrevented, false, "a click in the field then Space types a space");
+  key(f, input, "ArrowDown");
+  f.panel.close();
+  f.panel.open("search");
+  await tick();
+  assert.equal(key(f, input, " ").defaultPrevented, false, "after reopening, Space types a space");
+  key(f, input, "Shift");
+  key(f, input, "ArrowDown");
+  assert.equal(key(f, input, " ").defaultPrevented, true, "the arrows still choose a result for Space");
+  assert.equal(f.ql.opened.length, 1);
+});

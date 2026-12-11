@@ -3216,6 +3216,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const k = String(event.key || "");
     if (k.length === 1 || k === "Backspace" || k === "Delete") keyStamp = Number(event.timeStamp) || 0;
   });
+  listen(input, "pointerdown", () => { kbOnCells = false; });
   const paintSwatches = () => {
     const have = new Set(input.value.toLowerCase().split(/\s+/));
     for (const [name, b] of swatchBtns) b.setAttribute("aria-pressed", have.has(name) ? "true" : "false");
@@ -3305,7 +3306,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       openQuickLook(activeRow, { line: activeLine && activeRow.contains?.(activeLine) ? activeLine : null });
       return;
     }
+    // Any other key, a click in the field or a reopened library makes the next space text again.
     if (String(event.key || "").startsWith("Arrow")) kbOnCells = true;
+    else if (!["Shift", "Meta", "Control", "Alt"].includes(String(event.key || ""))) kbOnCells = false;
     // R7 L1-f: the keyboard twin of a line drag. Right on a page or day card steps into its lines; Up and Down move
     // between them (Show more blocks is the last stop); Enter adds that block (Cmd/Ctrl+Enter keeps focus here) or
     // unfolds; Left or Escape steps back out to the card.
@@ -4111,6 +4114,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     libraryCoverStats() { return covers ? covers.stats() : null; },
     open(which = tab) {
       const wasOpen = api.isOpen();
+      if (!wasOpen) kbOnCells = false;
       imgHintShown = false;
       paintMeaning();
       panel.style.display = "";

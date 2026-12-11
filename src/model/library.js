@@ -7,6 +7,8 @@ import { pdfFileTitle } from "./pdf.js";
 export const LIBRARY_DOC_TYPES = ["page", "block", "board", "daily", "pdf", "image", "web"];
 export const LIBRARY_PART_TYPES = ["paragraph", "table", "figure", "caption", "heading", "formula", "region", "pin"];
 export const LIBRARY_TYPES = ["all", ...LIBRARY_DOC_TYPES, ...LIBRARY_PART_TYPES];
+// R9 B1: roam-plexus kinds. The panel keeps them apart from the types sent to the host.
+export const LIBRARY_PLEXUS_TYPES = ["drawing", "shape"];
 // Part types that come from the parse index. Region and pin are found in the graph.
 export const PARSE_PART_TYPES = ["paragraph", "table", "figure", "caption", "heading", "formula"];
 // Types whose host query is bounded by a title list, a diagram marker, or a string pattern.
@@ -570,6 +572,9 @@ export function libraryQuickItem(entry, { blockString = null } = {}) {
   const ref = /^\(\(([^()\s]+)\)\)$/.exec(string);
   if (!ref) return null;
   const uid = ref[1];
+  // R9 B1: a roam-plexus drawing or shape shows its picture; the block is never rendered in the preview.
+  if (kind === "drawing") return { uid: LIBRARY_QL_UID, type: "card", kind: "drawing-ref", title: text || "Drawing", string, target: { kind: "block", uid }, libPicture: { kind: "drawing", uid } };
+  if (kind === "shape") return { uid: LIBRARY_QL_UID, type: "card", kind: "block", title: text || "Shape", string, target: { kind: "block", uid }, libPicture: { kind: "shape", uid } };
   if (kind !== "board" && kind !== "pdf") return { uid: LIBRARY_QL_UID, type: "card", kind: "block", title: text, string, target: { kind: "block", uid } };
   let own = "";
   try { own = typeof blockString === "function" ? String(blockString(uid) ?? "") : ""; } catch { own = ""; }

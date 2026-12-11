@@ -1161,6 +1161,16 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     footQueued = true;
     queueMicrotask(() => { footQueued = false; paintFoot(); });
   };
+  // R8 LB-b: a group heading whose rows Not on this board hides all of is hidden with them.
+  const paintGroupsNotOn = () => {
+    let head = null;
+    let any = false;
+    const close = () => head?.classList.toggle("pxd-panel__head--noton", notOn && !any);
+    for (const n of results.querySelectorAll(".pxd-panel__group, .pxd-panel__section-head, .pxd-panel__row")) {
+      if (!n.classList.contains("pxd-panel__row")) { close(); head = n; any = false; } else if (!isHiddenRow(n)) any = true;
+    }
+    close();
+  };
   const paintFoot = (more = footMore) => {
     footMore = more === true;
     const n = cellsNow().length;
@@ -1168,6 +1178,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     foot.style.display = n || hidden ? "" : "none";
     footAdd.style.display = n ? "" : "none";
     foot.classList.toggle("pxd-panel__libfoot--noton", hidden > 0);
+    paintGroupsNotOn();
     const picks = livePicks().length;
     if (picksMoved) {
       picksMoved = false;
@@ -1180,7 +1191,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
     } else {
       footCount.textContent = !n && hidden
-        ? `All ${hidden} ${hidden === 1 ? "result is" : "results are"} on this board · ${NOT_ON_LABEL} is on`
+        ? `${hidden === 1 ? "The only result is" : `All ${hidden} results are`} on this board · ${NOT_ON_LABEL} is on`
         : `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${hidden ? ` · ${hidden} on this board hidden` : ""}${gone}`;
       footAdd.textContent = "Add all";
       footAdd.setAttribute("aria-label", "Add all to the board");

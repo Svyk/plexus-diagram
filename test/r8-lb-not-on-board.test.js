@@ -81,6 +81,23 @@ test("LB-b: when every result is on the board the foot says the filter is why no
   assert.notEqual(foot.style.display, "none", "the foot shows");
   assert.equal(footText(f), "All 3 results are on this board · Not on this board is on");
   assert.equal(f.root.querySelector(".pxd-panel__libfoot-add").style.display, "none", "nothing to add");
+  const head = f.root.querySelector(".pxd-panel__list .pxd-panel__section-head");
+  assert.ok(head?.classList.contains("pxd-panel__head--noton"), "the emptied heading hides with its rows");
+  f.onBoard.delete("[[Beta]]");
+  f.panel.refreshMarks();
+  assert.equal(head.classList.contains("pxd-panel__head--noton"), false, "one row back, the heading is back");
+  f.onBoard.add("[[Beta]]");
+  f.onBoard.delete("[[Alpha]]");
+  f.panel.refreshMarks();
+  assert.equal(footText(f), "1 result · 2 on this board hidden");
+});
+
+test("LB-b: one hidden result alone reads as the only result", async (t) => {
+  const f = setup({ saved: true, rows: ["Alpha"], onBoard: new Set(["[[Alpha]]"]) });
+  t.after(f.restore);
+  f.panel.open("search");
+  await tick();
+  assert.equal(footText(f), "The only result is on this board · Not on this board is on");
 });
 
 test("LB-b: Down skips hidden rows; Add all leaves them out", async (t) => {
@@ -105,4 +122,5 @@ test("LB-b: the board view keeps the choice under its own key; the CSS hides onl
   const css = readFileSync(new URL("../src/css/r8-library.css", import.meta.url), "utf8");
   assert.match(css, /\.pxd-panel--not-on \.pxd-panel__pane--search \.pxd-panel__row--on/);
   assert.match(css, /\.pxd-panel--not-on \.pxd-lcal \.pxd-panel__row--on/);
+  assert.match(css, /\.pxd-panel--not-on \.pxd-panel__pane--search \.pxd-panel__head--noton/);
 });

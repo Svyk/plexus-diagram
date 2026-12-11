@@ -12,7 +12,8 @@
   font-weight: 600;
 }
 .pxd-root .pxd-panel.pxd-panel--not-on .pxd-panel__pane--search .pxd-panel__row--on,
-.pxd-root .pxd-panel.pxd-panel--not-on .pxd-lcal .pxd-panel__row--on {
+.pxd-root .pxd-panel.pxd-panel--not-on .pxd-lcal .pxd-panel__row--on,
+.pxd-root .pxd-panel.pxd-panel--not-on .pxd-panel__pane--search .pxd-panel__head--noton {
   display: none;
 }
 .pxd-root .pxd-panel .pxd-panel__libfoot--noton .pxd-panel__libfoot-count {

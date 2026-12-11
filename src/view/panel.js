@@ -769,6 +769,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     paintNotOn();
     try { on.saveNotOnBoard?.(v); } catch { /* storage */ }
     if (notOn) retireHidden();
+    fixDayStops();
     paintFoot();
   };
   const tools = el("div", "pxd-panel__libtools", libBar);
@@ -1240,6 +1241,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const n = cellsNow().length;
     const hidden = notOn ? allCells().length - n : 0;
     setShown(foot, Boolean(n || hidden));
+    // R8 LA-f4: Add all is about to hide under the focus (all it listed is on the board now): the search field takes it.
+    if (!n && doc.activeElement === footAdd) { try { input.focus({ preventScroll: true }); } catch { input.focus?.(); } }
     setShown(footAdd, Boolean(n));
     setClass(foot, "pxd-panel__libfoot--noton", hidden > 0);
     paintGroupsNotOn();
@@ -3682,13 +3685,26 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // drags, shows On board and fills its preview after paint as Library cells do.
   // R8 LB-c: a day's cell takes focus (a click or the calendar's keys), so Space can open its quick look.
   // One Tab stop per day list (its first cell); the arrows move it, so Tab from the grid comes back to the last cell used.
+  // R8 LA-f4: a cell Not on this board hides is never the list's Tab stop; the first cell that shows is.
+  const dayLists = new Set();
   const dayCell = (parent, card) => {
     const r = row(parent, card, { cell: true, cellRoot: parent });
     const stop = parent.pxdTabStop;
-    const first = !stop || stop.isConnected === false || parent.contains?.(stop) === false;
+    const first = !rowHidden(r) && (!stop || stop.isConnected === false || parent.contains?.(stop) === false || rowHidden(stop));
+    if (first && stop && parent.contains?.(stop)) stop.setAttribute("tabindex", "-1");
     r.setAttribute("tabindex", first ? "0" : "-1");
     if (first) parent.pxdTabStop = r;
+    dayLists.add(parent);
     return r;
+  };
+  const fixDayStops = () => {
+    for (const list of dayLists) {
+      if (list.isConnected === false) { dayLists.delete(list); continue; }
+      const stop = list.pxdTabStop;
+      if (stop && list.contains?.(stop) && !rowHidden(stop)) continue;
+      const next = [...list.querySelectorAll(".pxd-panel__row--cell")].find((c) => !rowHidden(c));
+      if (next) roveDayStop(stop && list.contains?.(stop) ? stop : null, next);
+    }
   };
   // Keys on a focused day cell (the calendar passes them here): Space opens a quick look, arrows step between the
   // list's cells, Enter adds the cell as a click does.
@@ -3697,7 +3713,21 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
     if (!plain) return false;
     if (isSpaceKey(event)) return openQuickLook(cell, { day: true }) || true;
-    if (k === "Enter") { try { cell.click(); } catch { /* stub */ } return true; }
+    if (k === "Enter") {
+      try { cell.click(); } catch { /* stub */ }
+      // R8 LA-f4: the add can hide the cell (Not on this board); focus moves on before it is lost.
+      if (rowHidden(cell)) {
+        const list = cell.parentElement;
+        const cells = list ? [...list.querySelectorAll(".pxd-panel__row--cell")] : [];
+        const at = cells.indexOf(cell);
+        const next = cells.slice(at + 1).find((c) => !rowHidden(c)) || cells.slice(0, Math.max(0, at)).reverse().find((c) => !rowHidden(c)) || null;
+        const grid = calendar?.el?.querySelector?.(".pxd-lcal__grid") || null;
+        if (next) { roveDayStop(cell, next); try { next.focus({ preventScroll: true }); } catch { next.focus?.(); } }
+        else if (grid) { try { grid.focus({ preventScroll: true }); } catch { grid.focus?.(); } }
+        else on.focusBoard?.();
+      }
+      return true;
+    }
     if (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowRight") {
       cell.pxdQlDay = true;
       const next = qlStep(cell, k);
@@ -4393,6 +4423,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       const shown = api.isOpen();
       if (flipped && notOn) {
         retireHidden();
+        fixDayStops();
         if (shown) paintFoot();
       }
       if (structural && shown && clockNow() - followAt >= PREVIEW_MAX_AGE) followBoards();

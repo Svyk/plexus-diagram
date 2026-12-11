@@ -345,6 +345,35 @@ export function createUnfold({
     }
   }
 
+  // R8 M1-a/M1-b: counts read since it opened (a chip that had none, a count that moved): the text changes in place, no
+  // chip is rebuilt, so focus, hover, the filter and the scroll stay. A chip shows a count once its board is read.
+  function setCounts(next, nextOwner = null) {
+    if (folded) return;
+    for (const n of next || []) {
+      const it = byUid.get(n?.uid);
+      if (!it) continue;
+      it.cards = n.cards;
+    }
+    for (const c of chips) {
+      const it = byUid.get(c.dataset.uid);
+      if (!it) continue;
+      const want = Number.isFinite(it.cards) && it.cards >= 0 ? String(it.cards) : null;
+      let span = c.querySelector(".pxd-atlas__unfold-cards");
+      if (want == null) { span?.remove(); continue; }
+      if (span) { if (span.textContent !== want) span.textContent = want; continue; }
+      span = el("span", "pxd-atlas__unfold-cards", null, want);
+      const field = c.querySelector(".pxd-atlas__unfold-rename");
+      if (field) c.insertBefore(span, field);
+      else c.append(span);
+    }
+    if (nextOwner) {
+      const count = String(nextOwner.count);
+      if (countEl.textContent !== count) countEl.textContent = count;
+      const foot = nextOwner.foot || "";
+      if (footEl.textContent !== foot) footEl.textContent = foot;
+    }
+  }
+
   // Keys while unfolded. true: the key was the unfold's.
   function onKey(ev) {
     if (folded) return false;
@@ -493,6 +522,7 @@ export function createUnfold({
     setFocus(on) { box.classList.toggle("pxd-atlas__unfold--focus", Boolean(on)); },
     rename,
     setItems,
+    setCounts,
     filter(text) {
       query = String(text ?? "");
       if (input) input.value = query;

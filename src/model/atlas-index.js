@@ -800,6 +800,39 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     },
   });
 
+  // R8 M1-a: what a recount read changed, at once (its own budget slice has ended by then).
+  const flushMinis = () => {
+    if (!pendingMinis.size || disposed) return;
+    const minis = [...pendingMinis];
+    pendingMinis = new Set();
+    emit({ membership: false, minis });
+  };
+  // R8 M1-a: a board block under this board (top level or in a section) that the index does not hold, or holds under
+  // another board: made or moved there since the last membership read. Each uid asks once.
+  const askedBoards = new Set();
+  const unknownBoardIn = (s) => {
+    const seen = [];
+    const walk = (kids, depth) => {
+      for (const k of listOf(kids)) {
+        if (!isObject(k)) continue;
+        if (itemKind(k, null) === "board") { seen.push(str(k[":block/uid"])); continue; }
+        if (depth < 3) walk(k[":block/children"], depth + 1);
+      }
+    };
+    walk(kidsOf(s.top), 3);
+    for (const kids of s.trees.values()) walk(kids, 1);
+    const own = str(s.top?.[":block/uid"]);
+    let unknown = false;
+    for (const id of seen) {
+      if (!id || askedBoards.has(id)) continue;
+      const e = byUid.get(id);
+      if (e && e.parent === own) continue;
+      askedBoards.add(id);
+      unknown = true;
+    }
+    return unknown;
+  };
+
   const queue = (uids, { front }) => {
     const want = [];
     const seen = new Set();
@@ -938,6 +971,42 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     },
     touchAll() {
       membershipStale = true;
+    },
+    // R8 M1-a: each page's edit stamp now (time:nonce), one host read; Map pageUid -> stamp. Empty when the host has no read.
+    pageStamps(pageUids) {
+      const out = new Map();
+      if (disposed || typeof host?.pullPageStamps !== "function") return out;
+      let rows = [];
+      try { rows = listOf(host.pullPageStamps(listOf(pageUids))); } catch { rows = []; }
+      for (const row of rows) {
+        const uid = str(row?.[":block/uid"]);
+        const stamp = uid ? pageStamp(row) : null;
+        if (stamp) out.set(uid, stamp);
+      }
+      return out;
+    },
+    // R8 M1-a: count one drawn board again while the map stays open. Returns step(): one host read per call, true when
+    // done. The tile keeps its thumbnail (the old section members stay until theirs are read) and its count until the
+    // new count is whole, so only the text changes. A board no longer there takes the gone path of readTop; a board
+    // inside it that the index does not hold yet asks for one membership read.
+    recount(uid) {
+      if (disposed || !byUid.has(uid)) return null;
+      const old = reads.get(uid);
+      reads.delete(uid);
+      const s = stateOf(uid);
+      if (old?.members?.size) s.members = new Map(old.members);
+      return () => {
+        if (disposed || !byUid.has(uid) || reads.get(uid) !== s) return true;
+        const job = jobFor(uid, "top") || jobFor(uid, "count") || jobFor(uid, "members");
+        if (job) {
+          try { job(); } catch { /* the tile stays as it was */ }
+          flushMinis();
+          return false;
+        }
+        if (s.top && byUid.has(uid) && unknownBoardIn(s)) void refresh();
+        flushMinis();
+        return true;
+      };
     },
     // Fix R3 (live L1, N5): a board renamed from its crumb, or the Undo of that rename. Only that entry's title
     // changes, at once, so the finder and the Atlas drop the old name without a read.

@@ -12,9 +12,11 @@ import { drawBoardPreview, previewTheme, previewThemeKey } from "./board-preview
 import { FLOAT_SELECTOR, floatOwnsKeys } from "./float-surface.js";
 import { motionAllowed } from "./motion.js";
 import { boardMark } from "../model/finder-tree.js";
-import { createUnfold } from "./atlas-unfold.js";
+import { UNFOLD_MAX, createUnfold } from "./atlas-unfold.js";
 import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
 import { isComposingKey } from "./editor-keys.js";
+import { sharedBgBudget } from "../bg-budget.js";
+import { createAtlasRecount } from "../model/atlas-recount.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
   arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, focusAfterDelete, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
@@ -34,6 +36,7 @@ const EDGE_SPEED = 16;
 const MIN_FIT_TILE_PX = 120;
 const LEVEL_TOP_MAX = 48; // R6 N1-e: the top margin of a short level
 const TOAST_MS = 4000;
+const RECOUNT_SOON_MS = 150;
 const CLICK_GUARD_MS = 450;
 // R6 N1-b: a tile's `+ N more` list gets a filter field above this many boards.
 const NEST_FILTER_MIN = 12;
@@ -148,6 +151,8 @@ export function createAtlasView({
   arrangement = null,
   // R6 F1b S4: the board tile under the pointer (uid), or null when it leaves the tiles.
   onHoverBoard = null,
+  // R8 M1-a: the background budget the open map's recount passes run in (tests pass their own).
+  budget = null,
 } = {}) {
   const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
   const setting = (key, def) => {
@@ -355,6 +360,29 @@ export function createAtlasView({
   const attached = [];
   const stats = { draws: 0, layouts: 0, lastDrawMs: 0, showMs: 0, ensureCalls: 0, refreshCalls: 0 };
   const unsubscribe = typeof index?.subscribe === "function" ? index.subscribe(onIndexChange) : null;
+  // R8 M1-a: counts follow the graph while the map is open (src/model/atlas-recount.js).
+  let typedAt = -Infinity; // the last key typed in the map's search or an unfold's filter
+  const TYPING_QUIET_MS = 1500;
+  const drawnUids = () => {
+    const out = [];
+    for (const n of lastFrame.visible || []) {
+      if (n?.type !== "tile") continue;
+      if (n.uid) out.push(n.uid);
+      if (n.nested && Array.isArray(n.chips)) for (const c of n.chips) if (c?.uid) out.push(c.uid);
+    }
+    if (unfoldOpen()) for (const uid of unfoldUids()) out.push(uid);
+    return out;
+  };
+  const recountReady = () => live() && doc.visibilityState !== "hidden" && !gesture && !camAnim && !entering && !slide && !ren
+    && now() - typedAt >= TYPING_QUIET_MS;
+  const recounter = createAtlasRecount({
+    index,
+    budget: budget || sharedBgBudget(),
+    later: (fn, ms) => later(fn, ms),
+    cancel: (id) => cancel(id),
+    drawn: drawnUids,
+    ready: recountReady,
+  });
 
   const later = (fn, ms) => {
     const id = win.setTimeout(() => { timers.delete(id); fn(); }, ms);
@@ -811,8 +839,16 @@ export function createAtlasView({
         }
       } else if (n.type === "stack" && Array.isArray(n.samples)) for (const uid of n.samples) want(uid, n);
     }
-    if (!list.length) return;
     list.sort((a, b) => a.d - b.d);
+    // R8 M1-b: then every board the unfold lists (a chip past the tile's drawn ones was never read, so it had no count).
+    if (unfoldOpen()) {
+      for (const uid of unfoldUids()) {
+        if (seen.has(uid)) continue;
+        seen.add(uid);
+        if (needsMini(entryOf(uid))) list.push({ uid, d: Infinity });
+      }
+    }
+    if (!list.length) return;
     stats.ensureCalls += 1;
     try { index.ensureMinis(list.map((x) => x.uid)); } catch { /* index */ }
   }
@@ -835,6 +871,8 @@ export function createAtlasView({
   function onIndexChange(change = {}) {
     if (destroyed) return;
     if (change?.membership || change?.names) {
+      // R8 M1-a: a write the map made (delete, Undo, move, new board) or a membership read: count the drawn tiles soon.
+      if (change?.membership) recounter.kick(RECOUNT_SOON_MS);
       layoutDirty = true;
       layoutGen += 1;
       if (live()) {
@@ -849,6 +887,8 @@ export function createAtlasView({
     }
     if (live()) {
       if (peekUid && Array.isArray(change?.minis) && change.minis.includes(peekUid) && peekPoint) renderPeek(peekUid, peekPoint);
+      // R8 M1-a/M1-b: the unfolded tile's counts change in place (text only).
+      if (unfoldOpen() && Array.isArray(change?.minis) && change.minis.length) syncUnfoldCounts();
       invalidate();
     }
   }
@@ -1390,6 +1430,17 @@ export function createAtlasView({
     foot.push(items.length > direct ? `${direct} ${direct === 1 ? "board" : "boards"} (${items.length} total)` : `${direct} ${direct === 1 ? "board" : "boards"}`);
     return { items, owner: { uid: n.uid, name: owner.text, dim: Boolean(owner.dim), count: direct, foot: foot.join(" \u00b7 ") } };
   }
+  // R8 M1-a/M1-b: the boards the open unfold lists (all of them, up to what it can render), and their counts and the
+  // owner's line in place as the index reads them. A chip shows its count once it is read; every chip is asked for.
+  function unfoldUids() {
+    const owner = unfoldNodeId && layout ? layout.byId?.get(unfoldNodeId) : null;
+    return owner?.uid ? nestedTree(entries(), owner.uid).slice(0, UNFOLD_MAX).map((x) => x.uid) : [];
+  }
+  function syncUnfoldCounts() {
+    const owner = unfoldNodeId && unfoldLevel === level && layout ? layout.byId?.get(unfoldNodeId) : null;
+    const model = owner ? unfoldModel(owner) : null;
+    if (model) unfold?.setCounts?.(model.items, model.owner);
+  }
   function openUnfold(n) {
     closeMenu();
     closePopover();
@@ -1439,6 +1490,7 @@ export function createAtlasView({
     unfoldNodeId = n.id;
     unfoldLevel = level;
     doc.addEventListener("pointerdown", unfoldOutside, true);
+    requestMinis();
   }
   function openPopover() {
     if (level == null || typeof onNewPage !== "function" || !open || !canNestUnder(level)) return;
@@ -2695,6 +2747,7 @@ export function createAtlasView({
     }
   };
   const onRootInput = (ev) => {
+    typedAt = now();
     if (live() && pop && ev.target === pop.input) popoverInput();
   };
 
@@ -2713,6 +2766,7 @@ export function createAtlasView({
     listen(root, "pointerenter", onEnter);
     listen(root, "pointerleave", onLeave);
     listen(search, "input", () => {
+      typedAt = now();
       if (!live()) return;
       finishEntry();
       searchNow();
@@ -2729,6 +2783,9 @@ export function createAtlasView({
     listen(win, "blur", onWinBlur);
     listen(win, "keydown", onKey, true);
     listen(win, "focus", refreshOpen);
+    // R8 M1-a: back to the window, or the window shown again: count the drawn tiles now.
+    listen(win, "focus", () => recounter.kick(0));
+    listen(doc, "visibilitychange", () => { if (doc.visibilityState !== "hidden") recounter.kick(0); });
     listen(win, "resize", onInsets);
   };
 
@@ -2761,6 +2818,7 @@ export function createAtlasView({
     gesture = null;
     pendingFocus = null;
     refreshing = false;
+    recounter.stop();
     for (const id of [...timers]) cancel(id);
     for (const done of [...dropWaits]) done();
     settleTimer = null;
@@ -2898,6 +2956,7 @@ export function createAtlasView({
       }
       if (!wasOpen) {
         attach();
+        recounter.start();
         try { stopWatch = typeof watchInsets === "function" ? watchInsets(onInsets) : null; } catch { stopWatch = null; }
         try { stopThemeWatch = watchTheme(); } catch { stopThemeWatch = null; }
       }
@@ -3082,6 +3141,7 @@ export function createAtlasView({
       if (destroyed) return;
       api.hide();
       destroyed = true;
+      recounter.stop();
       for (const done of [...dropWaits]) done();
       for (const id of [...timers]) cancel(id);
       try { unsubscribe?.(); } catch { /* index */ }

@@ -81,3 +81,69 @@ test("R8 Q1: dispose stops the Escape listener", () => {
   stub.flushTimers();
   assert.equal(active(), "BODY");
 });
+
+// R8 Q1-b: the Escape listener lives only while Roam's palette has the focus, on the window in the capture phase
+// (a session-long document keydown listener broke the command sheet's listener counts), and the map root is
+// recognised by `.pxd-tokens`, because start code must not spell the Atlas class prefix.
+const keyListeners = (stub) => ({
+  doc: stub.document.listeners.get("keydown")?.size || 0,
+  win: [...(stub.window.listeners.get("keydown")?.values() || [])].map((entry) => entry.capture),
+});
+
+test("R8 Q1-b: no keydown listener before the palette takes focus, one on the window capture phase while it has it, none after the Escape", () => {
+  const { stub, openPalette, closeBy, active } = setup();
+  assert.deepEqual(keyListeners(stub), { doc: 0, win: [] });
+  openPalette();
+  assert.deepEqual(keyListeners(stub), { doc: 0, win: [true] });
+  closeBy("Escape");
+  assert.deepEqual(keyListeners(stub), { doc: 0, win: [] });
+  stub.flushTimers();
+  assert.equal(active(), "pxd-panel__input");
+});
+
+test("R8 Q1-b: no listener for a palette opened from outside Plexus; focus that enters anything else and dispose drop it", () => {
+  const outside = setup({ inPlexus: false });
+  outside.openPalette();
+  assert.deepEqual(keyListeners(outside.stub), { doc: 0, win: [] });
+
+  const { stub, doc, memory, openPalette } = setup();
+  openPalette();
+  const other = doc.createElement("button");
+  other.className = "elsewhere";
+  doc.body.append(other);
+  other.focus();
+  stub.dispatch(other, "focusin", {});
+  assert.deepEqual(keyListeners(stub), { doc: 0, win: [] });
+  openPalette();
+  assert.deepEqual(keyListeners(stub), { doc: 0, win: [true] });
+  memory.dispose();
+  assert.deepEqual(keyListeners(stub), { doc: 0, win: [] });
+});
+
+test("R8 Q1-b: the map root (.pxd-tokens) gets focus back; the source never spells the Atlas class prefix", async () => {
+  const stub = createDomStub();
+  const doc = stub.document;
+  const map = doc.createElement("div");
+  map.className = "pxd-tokens";
+  const tile = doc.createElement("button");
+  tile.className = "map-tile";
+  map.append(tile);
+  const palette = doc.createElement("div");
+  palette.className = "rm-command-palette";
+  const pin = doc.createElement("input");
+  palette.append(pin);
+  doc.body.append(map, palette);
+  sheetMod.createFocusMemory(doc);
+  tile.focus();
+  stub.dispatch(tile, "focusin", {});
+  pin.focus();
+  stub.dispatch(pin, "focusin", {});
+  stub.dispatch(pin, "keydown", { key: "Escape" });
+  palette.remove();
+  doc.activeElement = doc.body;
+  stub.flushTimers();
+  assert.equal(doc.activeElement === tile, true);
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/view/command-sheet.js", import.meta.url), "utf8");
+  assert.equal(src.includes("pxd-atlas"), false);
+});

@@ -201,7 +201,7 @@ test("PXD-11 bands: Pull adds bands without moving a card into another band; sma
   const { fake, session } = setup(children, BOUND, { pages: [{ title: "Src", uid: "SRC", children: [
     { uid: "P2", string: "Pulled", children: [{ uid: "P2a", string: "Priority:: Mid" }] },
   ] }] });
-  fake.onQuery(/node\/title/, () => [["P2", "Priority:: Mid", 0]]);
+  fake.onQuery(/node\/title/, () => [["P2", "Pulled", "P2a", "Priority:: Mid", 0]]);
   const band = (uid, n, w) => Math.floor((plexusOf(fake, uid).x + plexusOf(fake, uid).w / 2) / (w / n));
   assert.deepEqual(["a", "b", "c"].map((u) => band(u, 3, 600)), [0, 1, 2]);
   assert.deepEqual(await session.pullLaneSource("L"), { placed: 1, total: 1 });
@@ -324,7 +324,7 @@ test("PXD-11 pull: blocks with Name:: not on the board become ref cards in their
     { uid: "P1", string: "Pulled one", children: [{ uid: "P1a", string: "Priority:: Low" }] },
     { uid: "P2", string: "Pulled two", children: [{ uid: "P2a", string: "Priority:: Mid" }] },
   ] }] });
-  fake.onQuery(/node\/title/, () => [["P1", "Priority:: Low"], ["P2", "Priority:: Mid"], ["a", "Priority:: High"], ["P3", "Not an attribute [[Priority]]"]]);
+  fake.onQuery(/node\/title/, () => [["P1", "Pulled one", "P1a", "Priority:: Low", 0], ["P2", "Pulled two", "P2a", "Priority:: Mid", 0], ["a", "Task A", "a1", "Priority:: High", 0], ["P3", "Three", "P3a", "Not an attribute [[Priority]]", 0]]);
   const res = await session.pullLaneSource("L");
   await fake.flush();
   assert.deepEqual(res, { placed: 2, total: 2 }, "a is already on the board, P3 has no Name:: prefix");
@@ -371,7 +371,7 @@ test("PXD-11 pull: a block with two Name:: children lands in the band of its fir
     { uid: "P1", string: "Two values", children: [{ uid: "P1a", string: "Priority:: Low" }, { uid: "P1b", string: "Priority:: High" }] },
   ] }] });
   // The query returns the second child first; child order decides.
-  fake.onQuery(/node\/title/, () => [["P1", "Priority:: High", 1], ["P1", "Priority:: Low", 0]]);
+  fake.onQuery(/node\/title/, () => [["P1", "Two values", "P1b", "Priority:: High", 1], ["P1", "Two values", "P1a", "Priority:: Low", 0]]);
   const res = await session.pullLaneSource("L");
   await fake.flush();
   assert.deepEqual(res, { placed: 1, total: 1 });

@@ -165,3 +165,27 @@ test("LA-c: a whole new text (a paste) is asked at the old 150 ms gap, even afte
   assert.deepEqual(f.searches.map((s) => s.text), ["other words"]);
   assert.ok(f.searches[0].at - at <= 150, `asked ${f.searches[0].at - at} ms after the paste`);
 });
+
+test("LA-c: keys held up by a busy page keep the rhythm they were pressed at (keydown time), so no query starts mid-stretch", async (t) => {
+  const f = mount();
+  t.after(() => f.restore());
+  await f.clock.advance(1000);
+  f.searches.length = 0;
+  // Each key: its keydown carries the time it was pressed; its input lands when the page lets it in.
+  const press = (text, stamp) => { f.stub.dispatch(f.input, "keydown", { key: text.slice(-1), timeStamp: stamp }); f.key(text); };
+  press("s", 5000);
+  // The first key's query held the page for 800 ms: "sc", "scr", "scra" land together at 950 ms, though they were
+  // pressed 250 ms apart.
+  await f.clock.advance(950);
+  press("sc", 5250);
+  press("scr", 5500);
+  press("scra", 5750);
+  await f.clock.advance(200);
+  press("scrat", 6000);
+  await f.clock.advance(250);
+  press("scratc", 6250);
+  const between = f.searches.filter((s) => s.text !== "s").map((s) => s.text);
+  assert.deepEqual(between, [], "no query between keys pressed 250 ms apart");
+  await f.clock.advance(1000);
+  assert.deepEqual(f.searches.filter((s) => s.text !== "s").map((s) => s.text), ["scratc"]);
+});

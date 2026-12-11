@@ -1201,6 +1201,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   let lastKeyAt = 0;
   let lastKeyText = "";
   let keyLike = false;
+  // When the last text key was pressed (its keydown's time): a key a busy page held back keeps the rhythm it was typed at.
+  let keyStamp = 0;
   let paintText = "";
   let selected = null;
   let relatedRows = [];
@@ -2960,11 +2962,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "input", () => {
     lastInputAt = Date.now();
-    const keyAt = clockNow();
+    const keyAt = keyStamp > 0 ? keyStamp : clockNow();
+    keyStamp = 0;
     const keyText = String(input.value || "");
     keyLike = oneCharEdit(lastKeyText, keyText);
-    if (keyLike && lastKeyAt && keyAt - lastKeyAt < QUIET_MAX_MS) {
-      keyGaps.push(keyAt - lastKeyAt);
+    const gap = keyAt - lastKeyAt;
+    if (keyLike && lastKeyAt && gap >= 0 && gap < QUIET_MAX_MS) {
+      keyGaps.push(gap);
       if (keyGaps.length > 3) keyGaps.shift();
     }
     lastKeyAt = keyAt;
@@ -2976,6 +2980,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     paintSwatches();
     narrowRows();
     scheduleSearch();
+  });
+  listen(input, "keydown", (event) => {
+    const k = String(event.key || "");
+    if (k.length === 1 || k === "Backspace" || k === "Delete") keyStamp = Number(event.timeStamp) || 0;
   });
   const paintSwatches = () => {
     const have = new Set(input.value.toLowerCase().split(/\s+/));

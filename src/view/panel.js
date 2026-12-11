@@ -41,6 +41,8 @@ const LIBRARY_NARROW_PX = 360;
 const SORT_FLIP = Object.freeze({ created: "oldest", oldest: "created" });
 const SORT_UP = new Set(["oldest", "title"]);
 // R7 L1-c: kinds that show as card cells, and their type icons.
+export const NOT_ON_LABEL = "Not on this board";
+export const NOT_ON_CLASS = "pxd-panel--not-on";
 const CELL_ICONS = Object.freeze({ page: "document", daily: "calendar", block: "paragraph", board: "grid-view", pdf: "manual", image: "media", web: "globe-network" });
 const CELL_LINES = 4;
 // R7 L1-f: Show more blocks unfolds this many more top-level blocks of a page or day card.
@@ -724,6 +726,37 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     } else for (const t of chipTypes(id)) checked.add(t);
     changeTypes();
   };
+  // R8 LB-b: Not on this board hides results already on the board (the On board marks; no query). It sits apart from
+  // the type chips and combines with them, the search, Recent, For this board and the calendar's day lists.
+  el("span", "pxd-panel__chip-sep", chipRow).setAttribute("aria-hidden", "true");
+  const notOnBtn = el("button", "pxd-btn pxd-panel__chip pxd-panel__chip--noton", chipRow);
+  notOnBtn.type = "button";
+  notOnBtn.setAttribute("aria-label", NOT_ON_LABEL);
+  notOnBtn.setAttribute("title", "Hide results already on this board");
+  el("span", "bp3-icon bp3-icon-eye-off pxd-panel__chip-icon", notOnBtn).setAttribute("aria-hidden", "true");
+  el("span", "pxd-panel__chip-label", notOnBtn, NOT_ON_LABEL);
+  notOnBtn.dataset.notOn = "1";
+  notOnBtn.setAttribute("data-not-on", "1");
+  let notOn = false;
+  try { notOn = on.loadNotOnBoard?.() === true; } catch { notOn = false; }
+  const paintNotOn = () => {
+    notOnBtn.classList.toggle("pxd-panel__chip--on", notOn);
+    notOnBtn.setAttribute("aria-pressed", notOn ? "true" : "false");
+    panel.classList.toggle(NOT_ON_CLASS, notOn);
+  };
+  const setNotOn = (next) => {
+    const v = next === true;
+    if (v === notOn) return;
+    notOn = v;
+    paintNotOn();
+    try { on.saveNotOnBoard?.(v); } catch { /* storage */ }
+    if (notOn && activeRow && isHiddenRow(activeRow)) {
+      activeRow.classList.remove("pxd-panel__row--active");
+      activeRow.removeAttribute("aria-selected");
+      activeRow = null;
+    }
+    paintFoot();
+  };
   const tools = el("div", "pxd-panel__libtools", libBar);
   // R7 L2-e: the calendar's day carries a second Cards | List switch; both paint from the one choice.
   const viewBtns = [];
@@ -766,6 +799,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     try { on.libraryViewChanged?.(v); } catch { /* host */ }
   };
   paintView();
+  paintNotOn();
   tools.append(gridBtn);
   const filtersBtn = el("button", "pxd-btn pxd-panel__filters-btn", tools);
   filtersBtn.type = "button";
@@ -833,6 +867,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const t = event.target;
     if (footClick(event)) return true;
     const chip = t?.closest?.(".pxd-panel__chip");
+    if (chip === notOnBtn) { setNotOn(!notOn); return true; }
     if (chip && chipRow.contains?.(chip)) { pickChip(chip.dataset.chip || chip.getAttribute("data-chip")); return true; }
     const vb = t?.closest?.(".pxd-panel__view-btn");
     if (vb && (viewSwitch.contains?.(vb) || dayViewSwitch?.contains?.(vb))) { setLibView(vb.dataset.libview || vb.getAttribute("data-libview")); return true; }
@@ -874,7 +909,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // cells' rects; Left and Right step one cell. Without measurable rects (or in List view) Up and Down step one row.
   const cellBelow = (from, down) => {
     if (!from?.classList?.contains?.("pxd-panel__row--cell") || libView !== "cards") return undefined;
-    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")];
+    const cells = [...results.querySelectorAll(".pxd-panel__row--cell")].filter((c) => !isHiddenRow(c));
     const i = cells.indexOf(from);
     if (i < 0) return undefined;
     const rs = cells.map((c) => c.getBoundingClientRect?.() || null);
@@ -923,7 +958,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     try { activeRow.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
   };
   const moveActive = (dir, { across = false } = {}) => {
-    const list = [...results.querySelectorAll(".pxd-panel__row")];
+    const list = [...results.querySelectorAll(".pxd-panel__row")].filter((r) => !isHiddenRow(r));
     if (!list.length) return;
     setActiveLine(null);
     if (!across && activeRow && results.contains?.(activeRow)) {
@@ -946,7 +981,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // cell carries the whole stack, Enter on one adds it, and the foot's button adds it. A new search drops the picks.
   const picked = [];
   let pickAnchor = null;
-  const cellsNow = () => [...results.querySelectorAll(".pxd-panel__row--cell")];
+  // R8 LB-b: with Not on this board on, a result on the board is hidden: it is not counted, picked, added or stepped to.
+  const isHiddenRow = (r) => notOn && Boolean(r?.classList?.contains?.("pxd-panel__row--on"));
+  const allCells = () => [...results.querySelectorAll(".pxd-panel__row--cell")];
+  const cellsNow = () => allCells().filter((r) => !isHiddenRow(r));
   // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
   // row left the results is dropped, the foot says how many, and Enter or the foot's button does nothing until the
   // next key or click (pickHold), so Add all never runs where picks were a moment ago.
@@ -1000,7 +1038,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const paintFoot = (more = footMore) => {
     footMore = more === true;
     const n = cellsNow().length;
-    foot.style.display = n ? "" : "none";
+    const hidden = notOn ? allCells().length - n : 0;
+    foot.style.display = n || hidden ? "" : "none";
+    footAdd.style.display = n ? "" : "none";
+    foot.classList.toggle("pxd-panel__libfoot--noton", hidden > 0);
     const picks = livePicks().length;
     if (picksMoved) {
       picksMoved = false;
@@ -1012,7 +1053,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       footAdd.textContent = `Add ${picks}`;
       footAdd.setAttribute("aria-label", `Add ${picks} picked to the board`);
     } else {
-      footCount.textContent = `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${gone}`;
+      footCount.textContent = !n && hidden
+        ? `All ${hidden} ${hidden === 1 ? "result is" : "results are"} on this board · ${NOT_ON_LABEL} is on`
+        : `${n}${footMore ? "+" : ""} ${n === 1 && !footMore ? "result" : "results"}${hidden ? ` · ${hidden} on this board hidden` : ""}${gone}`;
       footAdd.textContent = "Add all";
       footAdd.setAttribute("aria-label", "Add all to the board");
     }
@@ -3944,6 +3987,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         }
       }
       calendar?.refreshMarks();
+      if (notOn) {
+        if (activeRow && isHiddenRow(activeRow)) { activeRow.classList.remove("pxd-panel__row--active"); activeRow.removeAttribute("aria-selected"); activeRow = null; }
+        paintFoot();
+      }
     },
     dispose() {
       panelDisposed = true;

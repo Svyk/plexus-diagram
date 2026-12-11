@@ -10359,6 +10359,7 @@ function buildBoardView(onFail, {
   // R7 L1-b: "For this board" under Recent. Pages linked from a few cards here that are not on the board yet, read
   // one card per background slice (the Related source), after the library's first paint.
   const LIBRARY_VIEW_KEY = "plexus-diagram:library-view";
+  const LIBRARY_NOT_ON_KEY = "plexus-diagram:library-not-on";
   let libraryPreviewInst = null;
   const libraryPreviewR = () => (libraryPreviewInst ||= createLibraryPreview({ host, budget: notedSpeedFlags().bgBudget === false || typeof globalThis.requestIdleCallback !== "function" ? null : sharedBgBudget(), later: (fn) => timers.later(fn, 0) }));
   const BOARD_SUGGEST_SEEDS = 6;
@@ -10437,6 +10438,9 @@ function buildBoardView(onFail, {
       preview: libraryPreviewR(),
       loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
       saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
+      // R8 LB-b: Not on this board is kept per device with the panel's other choices.
+      loadNotOnBoard: () => { try { return storage?.getItem?.(LIBRARY_NOT_ON_KEY) === "1"; } catch { return false; } },
+      saveNotOnBoard: (v) => { try { if (v) storage?.setItem?.(LIBRARY_NOT_ON_KEY, "1"); else storage?.removeItem?.(LIBRARY_NOT_ON_KEY); } catch { /* private mode */ } },
       opened: (open) => {
         if (open) {
           try { storage?.setItem?.(LIBRARY_SEEN_KEY, "1"); } catch { /* private mode */ }

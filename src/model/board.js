@@ -26,6 +26,7 @@ import { readFollow } from "./follow.js";
 import { captionTableKid, isRoamTableString, rowsCaption } from "./roam-table.js";
 import { regionRefModel } from "./region-card.js";
 import { drawingRefModel, isDrawingString } from "./drawing-card.js";
+import { shapeRefModel } from "./plexus-library.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { listFromNodes } from "./snapshots.js";
 import { parseTrails } from "./trails.js";
@@ -251,6 +252,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
       else title = firstLine(cstring);
       let regionDrawing;
       let highlight;
+      let shapeRef;
       if (kind === "block" && cls.refUid) {
         const embedded = embeddedRef(child, cls.refUid);
         let targetText = null;
@@ -286,6 +288,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
             highlight = model;
           }
         }
+        // R9 B4: a roam-plexus library shape, read from the embedded target only (zero extra reads).
+        if (kind === "block" && embedded) shapeRef = shapeRefModel(bagFromRef(embedded)) || null;
       }
       let pdfPage = null;
       if (type === "card" && (kind === "page" || kind === "note")) {
@@ -355,6 +359,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(tableKid ? { tableUid: tableKid[":block/uid"] } : {}),
         ...(regionDrawing ? { regionDrawing } : {}),
         ...(highlight ? { highlight } : {}),
+        ...(shapeRef !== undefined ? { shapeRef } : {}),
         ...(layout.landmark ? { landmark: true, glyph: layout.glyph || "", size: layout.size === "S" || layout.size === "L" ? layout.size : "M" } : {}),
         enhanced: kind === "board" && (cplexus?.v === 2 || (typeof autoBoard === "function" && autoBoard(cuid, cplexus, kids) === true)),
         members: [],

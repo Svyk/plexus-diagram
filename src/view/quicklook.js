@@ -6,6 +6,8 @@ import { boardPreview } from "../model/board.js";
 import { pictureOf, pictureResolver } from "../model/board-pictures.js";
 import { isEncryptedUploadUrl } from "../model/library.js";
 import { quickLookTitle, startPage } from "../model/card-face.js";
+import { isDiagramString } from "../model/query-fold.js";
+import { parseBoardTitle, UNTITLED_BOARD } from "../model/schema.js";
 import {
   KEY_ZOOM_STEP,
   canPan,
@@ -125,6 +127,11 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     const n = el("div", cls, parent);
     roots.push(n);
     if (!string) return n;
+    // R8 Q1-c: Roam's renderString throws on a diagram macro ("Failed to render"); a board shows its name.
+    if (isDiagramString(string)) {
+      n.textContent = parseBoardTitle(string) || UNTITLED_BOARD;
+      return n;
+    }
     try {
       if (host?.renderString) host.renderString(n, string);
       else n.textContent = string;

@@ -848,7 +848,9 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
     };
     if (item.kind === "board") {
       let count = 0;
-      try { count = boardPreview(item)?.count ?? 0; } catch { count = 0; }
+      // R8 LB-c: a board from the library brings the count its cell already read (the map's rule).
+      if (Number.isFinite(item.qlCount)) count = item.qlCount;
+      else try { count = boardPreview(item)?.count ?? 0; } catch { count = 0; }
       el("div", "pxd-ql__summary", body, `${count} ${count === 1 ? "item" : "items"}`);
     } else if (item.kind === "page") {
       settle(host?.pagePreview?.(item.title, DEPTH, LIMIT), (p) => {

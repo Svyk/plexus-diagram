@@ -61,6 +61,11 @@ function knownSize(item) {
 
 // R7 Q1: Cmd+P / Ctrl+P is Roam's command palette (and the way to the Plexus Diagram command sheet). The panel keeps
 // every other key, so this one combination passes through from its fields and buttons.
+const isSpaceKey = (event) => {
+  const k = String(event?.key || "");
+  return (k === " " || k === "Spacebar") && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+};
+
 export function isRoamPaletteKey(event) {
   return Boolean(event && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "p" || event.key === "P"));
 }
@@ -974,6 +979,105 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     activeRow.setAttribute("aria-selected", "true");
     try { activeRow.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
   };
+  // R8 LB-c: Quick Look from the library. The board's Quick Look shows the result (on.quickLook builds a preview item
+  // from the result; nothing is written or placed). While it is open, keys are taken in the window's capture phase:
+  // Space or Escape close it and give focus back to the result, the arrows step to the next result and the quick look
+  // follows. Roam never sees these keys.
+  let kbOnCells = false;
+  let qlCell = null;
+  let qlKeysOn = false;
+  const qlWin = doc.defaultView || null;
+  const entryForQuickLook = (r, line = null) => {
+    if (line) {
+      const uid = line.dataset?.uid || line.getAttribute?.("data-uid") || "";
+      if (uid) return { string: `((${uid}))`, kind: "block", text: line.textContent || "" };
+    }
+    const string = r?.dataset?.string || r?.getAttribute?.("data-string") || "";
+    if (!string) return null;
+    const kind = r.dataset?.kind || r.getAttribute?.("data-kind") || "page";
+    const titleNode = r.querySelector?.(".pxd-panel__row-title") || r.querySelector?.(".pxd-panel__row-text");
+    const text = String(r.getAttribute?.("title") || titleNode?.textContent || "").trim();
+    const url = r.dataset?.pdfUrl || r.getAttribute?.("data-pdf-url") || "";
+    const entry = { string, kind, text };
+    if (url) entry.url = url;
+    if (Number.isFinite(r.pxdCount)) entry.count = r.pxdCount;
+    return entry;
+  };
+  const qlOpen = () => Boolean(qlCell) && on.isQuickLookOpen?.() === true;
+  const qlReturnFocus = (cell) => {
+    const target = cell && cell.getAttribute?.("tabindex") != null && cell.isConnected !== false ? cell : input;
+    try { target.focus?.({ preventScroll: true }); } catch { target.focus?.(); }
+    // Nothing in the quick look edits a block; if Roam's editor still holds focus, end it the Plexus way.
+    const active = doc.activeElement;
+    if (active?.closest?.(".rm-block__input, .rm-block-input")) {
+      try { host?.endPlexusFocus?.({ within: active }); } catch { /* host */ }
+    }
+  };
+  const qlKeys = (onNow) => {
+    if (onNow === qlKeysOn || !qlWin) return;
+    qlKeysOn = onNow;
+    if (onNow) qlWin.addEventListener?.("keydown", qlKey, true);
+    else qlWin.removeEventListener?.("keydown", qlKey, true);
+  };
+  const closeQuickLook = () => {
+    const cell = qlCell;
+    qlCell = null;
+    qlKeys(false);
+    try { on.closeQuickLook?.(); } catch { /* host */ }
+    qlReturnFocus(cell?.pxdQlDay ? cell : null);
+  };
+  // The next result for an arrow key: in the library the same step the keys take without a quick look; in a day list
+  // the next or previous cell of that list.
+  const qlStep = (cell, key) => {
+    if (cell?.pxdQlDay) {
+      const list = cell.parentElement;
+      const cells = list ? [...list.querySelectorAll(".pxd-panel__row--cell")].filter((c) => !isHiddenRow(c)) : [];
+      const i = cells.indexOf(cell);
+      const d = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1;
+      return i < 0 ? null : cells[i + d] || null;
+    }
+    if (key === "ArrowUp" || key === "ArrowDown") moveActive(key === "ArrowDown" ? 1 : -1);
+    else moveActive(key === "ArrowRight" ? 1 : -1, { across: true });
+    return activeRow;
+  };
+  function qlKey(event) {
+    if (!qlOpen()) { qlCell = null; qlKeys(false); return; }
+    if (isRoamPaletteKey(event)) return;
+    const k = String(event.key || "");
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+    if (plain && (isSpaceKey(event) || k === "Escape")) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeQuickLook();
+      return;
+    }
+    if (plain && !event.shiftKey && (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowRight")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const from = qlCell;
+      const next = qlStep(from, k);
+      if (!next || next === from) return;
+      try { on.closeQuickLook?.(); } catch { /* host */ }
+      qlCell = null;
+      qlKeys(false);
+      if (from?.pxdQlDay) {
+        try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); }
+        try { next.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+      }
+      openQuickLook(next, { day: Boolean(from?.pxdQlDay) });
+    }
+  }
+  function openQuickLook(cell, { line = null, day = false } = {}) {
+    const entry = entryForQuickLook(cell, line);
+    if (!entry || typeof on.quickLook !== "function") return false;
+    let opened = false;
+    try { opened = on.quickLook(entry) === true; } catch { opened = false; }
+    if (!opened) return false;
+    if (day) cell.pxdQlDay = true;
+    qlCell = cell;
+    qlKeys(true);
+    return true;
+  }
   const indexNote = el("div", "pxd-panel__index-note", searchPane);
   indexNote.style.display = "none";
   indexNote.setAttribute("aria-live", "polite");
@@ -1599,6 +1703,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (age) {
       const parts = [];
       if (kind === "board" && Number.isFinite(v?.count)) parts.push(`${v.count} ${v.count === 1 ? "card" : "cards"}`);
+      if (kind === "board" && Number.isFinite(v?.count)) r.pxdCount = v.count;
       if (Number(v?.edited) > 0) parts.push(timeAgo(Number(v.edited), Number(journalNow()) || Date.now()));
       age.textContent = parts.join(" · ");
     }
@@ -2900,6 +3005,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   listen(input, "input", () => {
     lastInputAt = Date.now();
+    kbOnCells = false;
     pauseThumbs();
     try { on.typing?.(); } catch { /* host */ }
     if (like && !isLikeExcludeOnly(input.value)) { like = null; paintLike(); }
@@ -2989,6 +3095,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       api.close();
       return;
     }
+    // R8 LB-c: Space on a result chosen with the arrow keys opens a quick look of it (nothing is placed). A space typed
+    // after any other key is text for the search.
+    if (isSpaceKey(event) && kbOnCells && activeRow && results.contains?.(activeRow)) {
+      event.preventDefault();
+      openQuickLook(activeRow, { line: activeLine && activeRow.contains?.(activeLine) ? activeLine : null });
+      return;
+    }
+    if (String(event.key || "").startsWith("Arrow")) kbOnCells = true;
     // R7 L1-f: the keyboard twin of a line drag. Right on a page or day card steps into its lines; Up and Down move
     // between them (Show more blocks is the last stop); Enter adds that block (Cmd/Ctrl+Enter keeps focus here) or
     // unfolds; Left or Escape steps back out to the card.
@@ -3322,7 +3436,28 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
 
   // R7 L2: the calendar. Every item it lists is the Library's cell (Cards view) or row (List view), so it click-adds,
   // drags, shows On board and fills its preview after paint as Library cells do.
-  const dayCell = (parent, card) => row(parent, card, { cell: true, cellRoot: parent });
+  // R8 LB-c: a day's cell takes focus (a click or the calendar's keys), so Space can open its quick look.
+  const dayCell = (parent, card) => {
+    const r = row(parent, card, { cell: true, cellRoot: parent });
+    r.setAttribute("tabindex", "-1");
+    return r;
+  };
+  // Keys on a focused day cell (the calendar passes them here): Space opens a quick look, arrows step between the
+  // list's cells, Enter adds the cell as a click does.
+  const dayCellKey = (event, cell) => {
+    const k = String(event.key || "");
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    if (!plain) return false;
+    if (isSpaceKey(event)) return openQuickLook(cell, { day: true }) || true;
+    if (k === "Enter") { try { cell.click(); } catch { /* stub */ } return true; }
+    if (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowRight") {
+      cell.pxdQlDay = true;
+      const next = qlStep(cell, k);
+      if (next) { try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); } try { next.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ } }
+      return true;
+    }
+    return false;
+  };
   const ensureCalendar = () => {
     if (calendar || panelDisposed) return calendar;
     calendar = mountLibraryCalendar({
@@ -3335,6 +3470,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       loadDay: typeof on.loadJournal === "function" ? (date) => on.loadJournal(date.getTime()) : null,
       pagesOnBoard: () => on.pagesOnBoard?.() || null,
       dayCell,
+      dayCellKey,
       beforeDay: forgetDayCells,
       dayTools: (head) => {
         if (!dayViewSwitch) { dayViewSwitch = makeViewSwitch(null); paintView(); }
@@ -3994,6 +4130,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     dispose() {
       panelDisposed = true;
+      if (qlCell) { qlCell = null; try { on.closeQuickLook?.(); } catch { /* host */ } }
+      qlKeys(false);
       stopPickerOutside();
       clearSearchTimers();
       underTimer?.();

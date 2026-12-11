@@ -51,7 +51,7 @@ import { PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
 import { createCoverStore } from "../host/cover-store.js";
 import { chipsForPdf } from "../model/pdf-chips.js";
 import { expandDateHighlights, highlightRows, placeHighlights } from "../model/highlight-pick.js";
-import { extractBlockImages, isDailyTitle, parsePageRange } from "../model/library.js";
+import { extractBlockImages, isDailyTitle, libraryQuickItem, parsePageRange } from "../model/library.js";
 import { highlightLensTag, lensBright, lensCatalog, tagsForCard } from "../model/lens.js";
 import { HALO_PULL_LIGHT, company, haloRefs, headerText, readHaloPull } from "../model/halo.js";
 import { openHaloPopover } from "./halo-pop.js";
@@ -10438,6 +10438,13 @@ function buildBoardView(onFail, {
       preview: libraryPreviewR(),
       loadLibraryView: () => { try { return storage?.getItem?.(LIBRARY_VIEW_KEY) || ""; } catch { return ""; } },
       saveLibraryView: (v) => { try { storage?.setItem?.(LIBRARY_VIEW_KEY, v); } catch { /* private mode */ } },
+      // R8 LB-c: Space on a library result opens the board's Quick Look on a preview item (nothing written or placed).
+      quickLook: (entry) => {
+        const item = libraryQuickItem(entry, { blockString: (uid) => { try { return host?.blockString?.(uid); } catch { return ""; } } });
+        return Boolean(item) && quicklook.open(item) === true;
+      },
+      isQuickLookOpen: () => quicklook.isOpen(),
+      closeQuickLook: () => { quicklook.close(); },
       // R8 LB-b: Not on this board is kept per device with the panel's other choices.
       loadNotOnBoard: () => { try { return storage?.getItem?.(LIBRARY_NOT_ON_KEY) === "1"; } catch { return false; } },
       saveNotOnBoard: (v) => { try { if (v) storage?.setItem?.(LIBRARY_NOT_ON_KEY, "1"); else storage?.removeItem?.(LIBRARY_NOT_ON_KEY); } catch { /* private mode */ } },
@@ -10863,8 +10870,8 @@ function buildBoardView(onFail, {
     timers,
     on: {
       getRefCount: (item) => badgeCache.get(badgeKeyOf(item))?.stats?.refs,
-      titleOf: (item) => pdfDisplayTitle(item),
-      pdfOf: (item) => ({ url: pdfUrlOf(item.uid), page: pdfFlip?.pageOf?.(item.uid) || 1 }),
+      titleOf: (item) => (item?.libPdf ? item.title || "" : pdfDisplayTitle(item)),
+      pdfOf: (item) => (item?.libPdf ? { url: item.libPdf.url || "", page: 1 } : { url: pdfUrlOf(item.uid), page: pdfFlip?.pageOf?.(item.uid) || 1 }),
       pictures: () => {
         const b = board();
         if (!b) return [];

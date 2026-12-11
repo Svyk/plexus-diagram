@@ -6949,9 +6949,24 @@ function buildBoardView(onFail, {
   // day… (one daily page). The dialog writes nothing; Insert is one undo step at the point that asked for it, or the
   // view centre from a toolbar. "Only days with notes" is one query, run on Insert.
   let calendarDialog = null;
-  const closeCalendarDialog = () => {
+  // R8 LA-a: a closed calendar dialog hands focus back to what opened it (the library's More options button), else to
+  // the board, so focus never falls to the page.
+  let calendarReturn = null;
+  const closeCalendarDialog = ({ restore = false } = {}) => {
+    const back = calendarReturn;
+    calendarReturn = null;
+    const had = Boolean(calendarDialog);
+    const held = had && calendarDialog.el?.contains?.(doc.activeElement);
     calendarDialog?.close();
     calendarDialog = null;
+    if (!had || disposed) return;
+    const active = doc.activeElement;
+    if (!restore && !held && active && active !== doc.body) return;
+    if (back && back.isConnected !== false && back.offsetParent !== null) {
+      try { back.focus({ preventScroll: true }); } catch { /* stub */ }
+      if (doc.activeElement === back) return;
+    }
+    if (!active || active === doc.body || held) focusBoardAfterInsert();
   };
   const insertCalendar = async (choice, spot) => {
     // Keep up to date: the journals source replaces one-time cards; its tray places days as they come.
@@ -6978,9 +6993,10 @@ function buildBoardView(onFail, {
     fitSelection(shown);
     if (!made.length) toast("Already on this board");
   };
-  const openCalendar = ({ at = null, day = false, range = null } = {}) => {
+  const openCalendar = ({ at = null, day = false, range = null, returnTo = null } = {}) => {
     if (disposed) return;
     closeCalendarDialog();
+    calendarReturn = returnTo || null;
     measure();
     const spot = at || screenToWorld(vp, { x: size.width / 2, y: size.height / 2 });
     calendarDialog = openCalendarDialog(doc, {
@@ -6989,8 +7005,9 @@ function buildBoardView(onFail, {
       storage,
       range,
       canFollow: !day && typeof session.followSource === "function",
-      onCancel: closeCalendarDialog,
+      onCancel: () => closeCalendarDialog({ restore: true }),
       onInsert: (choice) => {
+        calendarReturn = null;
         closeCalendarDialog();
         if (day) addDaily(choice.days.slice(0, 1), spot);
         else void insertCalendar(choice, spot);
@@ -10627,7 +10644,7 @@ function buildBoardView(onFail, {
       },
       addDays: (dates) => { measure(); addDaily(dates, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
       placeDays: (choice) => { measure(); void insertCalendar(choice, screenToWorld(vp, { x: size.width / 2, y: size.height / 2 })); },
-      moreDayOptions: (span) => openCalendar({ range: span }),
+      moreDayOptions: (span, { from = null } = {}) => openCalendar({ range: span, returnTo: from || doc.activeElement }),
       listChanged: () => changedModel(),
       loadChanged: () => refreshChanged(),
       selectChanged: (uid) => { fitSelection([uid]); ctl.select([uid]); },

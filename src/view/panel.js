@@ -182,7 +182,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
       else if (type === "pointerdown") { if (pickHold && !(event.target === footAdd || footAdd.contains?.(event.target))) releasePickHold(); trailPointerDown(event); }
-      else if (type === "keydown") { releasePickHold(); if (pickerKey(event) || filtersKey(event)) return; trailKey(event); contentsKey(event); }
+      else if (type === "keydown") { releasePickHold(); if (pickerKey(event) || filtersKey(event) || libraryEscape(event)) return; trailKey(event); contentsKey(event); }
     });
   }
   let resizing = null;
@@ -839,7 +839,13 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (t === filtersBtn || filtersBtn.contains?.(t)) { setFiltersOpen(!filtersOpen()); return true; }
     if (t === filtersClear || filtersClear.contains?.(t)) { clearFilters(); return true; }
     const sb = t?.closest?.(".pxd-panel__seg-btn");
-    if (sb && seg.contains?.(sb)) { setTab(sb.dataset.seg || sb.getAttribute("data-seg")); return true; }
+    if (sb && seg.contains?.(sb)) {
+      const id = sb.dataset.seg || sb.getAttribute("data-seg");
+      setTab(id);
+      // R8 LA-a: the user's switch back to Cards puts the caret in the search field (a programmatic setTab does not).
+      if (id === "search" && tab === "search") { try { input.focus({ preventScroll: true }); } catch { input.focus?.(); } }
+      return true;
+    }
     return false;
   };
   const filtersKey = (event) => {
@@ -851,6 +857,22 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     event.stopPropagation?.();
     setFiltersOpen(false);
     try { filtersBtn.focus?.({ preventScroll: true }); } catch { filtersBtn.focus?.(); }
+    return true;
+  };
+  // R8 LA-a: one Escape rule for the library. What is open closes first (innermost: a list inside Filters, then
+  // Filters, then the tab picker) and its button takes focus; else focus goes back to the search field; Escape in the
+  // search field closes the panel (its own handler). Focus never falls to the page.
+  const libraryEscape = (event) => {
+    if (event.key !== "Escape" || event.isComposing === true || event.keyCode === 229 || tab !== "search") return false;
+    const back = (b) => { try { b.focus?.({ preventScroll: true }); } catch { b.focus?.(); } };
+    event.preventDefault?.();
+    if (typesOpen()) { setTypesOpen(false); back(typeBtn); return true; }
+    if (sortPop.style.display !== "none") { setPopsOpen(null); back(sortBtn); return true; }
+    if (moreOpen()) { setPopsOpen(null); back(moreBtn); return true; }
+    if (filtersOpen()) { setFiltersOpen(false); back(filtersBtn); return true; }
+    if (pickerOpen()) { setPickerOpen(false); back(pickerBtn); return true; }
+    if (doc.activeElement !== input) { back(input); return true; }
+    api.close();
     return true;
   };
   paintTypes();
@@ -3301,8 +3323,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       endDrag: (why) => endCardDrag(why),
       onAddDay: (date) => on.addDays?.([date]),
       onPlace: (choice) => on.placeDays?.(choice),
-      onMoreOptions: (span) => on.moreDayOptions?.(span),
+      onMoreOptions: (span, opts) => on.moreDayOptions?.(span, opts),
       onOpenDay: (pageUid) => on.openDay?.(pageUid),
+      onEscape: () => api.close(),
     });
     paintView();
     return calendar;
@@ -3872,6 +3895,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       renderViews();
     },
     close() {
+      // R8 LA-a: focus held inside the panel goes to the board when the panel hides, not to the page.
+      const held = api.isOpen() && panel.contains?.(doc.activeElement);
       setPickerOpen(false);
       setTypesOpen(false);
       setPopsOpen(null);
@@ -3883,6 +3908,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
       on.opened?.(false);
+      if (held) { try { on.focusBoard?.(); } catch { /* host */ } }
     },
     toggle() { if (api.isOpen()) api.close(); else api.open(); },
     isOpen: () => panel.style.display !== "none",

@@ -6,6 +6,7 @@ import test from "node:test";
 import { COVER_LS_KEY } from "../src/host/cover-store.js";
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { mountBoardView } from "../src/view/board-view.js";
+import { LIB_COVER_SRC_MAX, createCoverSrcCache } from "../src/view/library-covers.js";
 import { WARM_POLL_MS, WARM_TIMEOUT_MS } from "../src/view/pdf-warm.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
@@ -238,4 +239,20 @@ test("LB-d4: a Roam reader in view is busy before a job starts when only the hid
 test("LB-d4: the library warm's spent cap ends as a failure, not a busy retry", () => {
   const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
   assert.match(src, /if \(warm\.full\?\.\(\)\) return null;/);
+});
+
+test("LB-d6: the session's library cover sources keep at most LIB_COVER_SRC_MAX and drop the oldest", () => {
+  assert.ok(LIB_COVER_SRC_MAX >= 80 && LIB_COVER_SRC_MAX <= 120, "about 100");
+  const cache = createCoverSrcCache();
+  for (let i = 0; i < LIB_COVER_SRC_MAX; i += 1) cache.set(`u${i}`, `src${i}`);
+  assert.equal(cache.get("u0"), "src0", "a read keeps it recent");
+  cache.set("new", "srcNew");
+  assert.equal(cache.size, LIB_COVER_SRC_MAX);
+  assert.equal(cache.has("u1"), false, "the oldest unread one went");
+  assert.equal(cache.has("u0"), true);
+  assert.equal(cache.get("new"), "srcNew");
+  cache.clear();
+  assert.equal(cache.size, 0);
+  const src = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
+  assert.match(src, /const libCoverSrc = createCoverSrcCache\(\);/, "the board's library covers use it");
 });

@@ -116,6 +116,7 @@ import { setAskSettings } from "../model/ask-setting.js";
 import { BASKET_MESSAGES, basketFor, makePart, pillText } from "../model/ask-basket.js";
 import { graphOfWindow } from "../model/ask-models.js";
 import { BUILTIN_OPTIONS, readParsedUrls } from "./parse-view.js";
+import { createCoverSrcCache } from "./library-covers.js";
 import { createPdfWarm } from "./pdf-warm.js";
 import { createFirstPageRenderer, createPdfMetaLookup, detectPdfjs, firstPageAllowed } from "./pdf-first-page.js";
 import { createThemeFollow, sampleRoam } from "./theme-follow.js";
@@ -3340,7 +3341,7 @@ function buildBoardView(onFail, {
   // R8 LB-a: the library's PDF covers. The same store and key as the board's cards; its own warm instance so a
   // library cover does not spend the board's WARM_MAX, with the same renderer (pdf.js page 1, else the hidden reader).
   let libWarm = null;
-  const libCoverSrc = new Map();
+  const libCoverSrc = createCoverSrcCache();
   const ensureLibWarm = () => {
     if (libWarm) return libWarm;
     probePdfjs();

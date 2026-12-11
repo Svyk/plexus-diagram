@@ -13,6 +13,30 @@ export const LIB_COVER_BUSY_MAX = 5;
 export const COVER_CLASS = "pxd-panel__cell-cover";
 export const COVERED_CLASS = "pxd-panel__row--covered";
 
+// R8 LB-d6: the board keeps the cover images the library painted this session (data URLs) in a bounded map: at most
+// LIB_COVER_SRC_MAX, the least recently read dropped first. A dropped one is read again from the cover cache.
+export const LIB_COVER_SRC_MAX = 100;
+export function createCoverSrcCache(max = LIB_COVER_SRC_MAX) {
+  const map = new Map();
+  return {
+    has: (key) => map.has(key),
+    get(key) {
+      if (!map.has(key)) return undefined;
+      const value = map.get(key);
+      map.delete(key);
+      map.set(key, value);
+      return value;
+    },
+    set(key, value) {
+      map.delete(key);
+      map.set(key, value);
+      while (map.size > max) map.delete(map.keys().next().value);
+    },
+    clear: () => map.clear(),
+    get size() { return map.size; },
+  };
+}
+
 const failed = new Set();
 export function libraryCoverFailures() { return failed; }
 export function resetLibraryCoverFailures() { failed.clear(); }

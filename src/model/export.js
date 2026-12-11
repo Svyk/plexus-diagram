@@ -524,7 +524,9 @@ export function boardToMarkdown(board, rects, { blockTexts = null } = {}) {
     for (const e of edges) {
       const a = oneLine(shown(board.items.get(e.from)));
       const b = oneLine(shown(board.items.get(e.to)));
-      const label = e.label ? md(e.label) : e.label;
+      // R8 M1-e3: one line, like every other resolved string: a label that refers to a block of several lines would
+      // otherwise add a heading or list items to the Connections section.
+      const label = e.label ? oneLine(md(e.label)) : e.label;
       lines.push(label ? `${a} -> ${label} -> ${b}` : `${a} -> ${b}`);
     }
   }

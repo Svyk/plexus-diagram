@@ -29,6 +29,8 @@ import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
 import { ADD_ALL_ASK, inHand, LIB_STACK_MAX } from "../model/library-drop.js";
 import { createPropsPanel } from "./props-panel.js";
+import { createLibraryCovers } from "./library-covers.js";
+import { motionAllowed } from "./motion.js";
 
 export { CARD_MIME, parseDropPayload };
 const DEBOUNCE_MS = 150;
@@ -113,6 +115,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R7 L1-d: the rows in hand dim while they are away (a picked stack lifts every picked cell).
   let lifted = [];
   const startCardDrag = (event, row, { string = "", title, kind, size = null, count = 1, strings = null, what = "", rows = null, owner = null }) => {
+    covers?.note();
     const rect = row?.getBoundingClientRect?.() || null;
     dragRow = owner || row || null;
     lifted = (rows || [row]).filter(Boolean);
@@ -799,7 +802,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (v === libView) return;
     libView = v;
     paintView();
-    if (v === "cards") for (const r of [...results.querySelectorAll(".pxd-panel__row--cell"), ...(calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || [])]) watchCell(r);
+    if (v === "cards") for (const r of [...results.querySelectorAll(".pxd-panel__row--cell"), ...(calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || [])]) { watchCell(r); coverWatch(r); }
     try { on.saveLibraryView?.(v); } catch { /* storage */ }
     try { on.libraryViewChanged?.(v); } catch { /* host */ }
   };
@@ -909,6 +912,25 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   relClear.setAttribute("aria-label", "Clear related search");
   relClear.setAttribute("title", "Clear");
   const results = el("div", "pxd-panel__list", searchPane);
+  // R8 LB-a: PDF cells show the board's PDF cover (on.libraryCover is the board's cover cache and cover code).
+  const covers = on.libraryCover && typeof on.libraryCover === "object"
+    ? createLibraryCovers({
+      doc,
+      source: on.libraryCover,
+      budget: (() => { try { return on.libraryCover.budget?.() || null; } catch { return null; } })(),
+      later: (fn, ms) => (typeof timers?.later === "function" ? timers.later(fn, ms) : (() => { const id = setTimeout(fn, ms); return () => clearTimeout(id); })()),
+      motion: () => motionAllowed(root?.dataset?.motion || "full", doc.defaultView, { unknown: false }),
+    })
+    : null;
+  const coverRoots = new Set();
+  const noteStill = () => { covers?.note(); };
+  const coverWatch = (r) => {
+    const pdf = r?.pxdPdf;
+    if (!covers || !pdf?.url || libView !== "cards") return;
+    const scroller = r.pxdCellRoot || results;
+    if (!coverRoots.has(scroller)) { coverRoots.add(scroller); listen(scroller, "scroll", noteStill, { passive: true }); }
+    covers.watch(r, { url: pdf.url, string: pdf.string, root: scroller });
+  };
   let activeRow = null;
   // R7 L1-d: in Cards view Up and Down step a visual row (the cell below or above, nearest across), measured from the
   // cells' rects; Left and Right step one cell. Without measurable rects (or in List view) Up and Down step one row.
@@ -1459,6 +1481,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   };
   const clearResults = () => {
     dropCellQueue();
+    covers?.stop();
     picked.length = 0;
     pickAnchor = null;
     pickHold = 0;
@@ -1788,6 +1811,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     r.pxdCellKey = previewKeyOf(card.string, kind);
     if (ioRoot) r.pxdCellRoot = ioRoot;
     watchCell(r);
+    if (kind === "pdf" && card.url) { r.pxdPdf = { url: card.url, string: card.string }; coverWatch(r); }
   };
   const row = (parent, card, opts = null) => {
     queueFoot();
@@ -3006,6 +3030,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   listen(input, "input", () => {
     lastInputAt = Date.now();
     kbOnCells = false;
+    noteStill();
     pauseThumbs();
     try { on.typing?.(); } catch { /* host */ }
     if (like && !isLikeExcludeOnly(input.value)) { like = null; paintLike(); }
@@ -3907,6 +3932,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       setTab(which);
       if (tab === "search") grid?.relayout();
       if (!wasOpen) on.opened?.(true);
+      if (!wasOpen && covers) { covers.reset(); for (const r of results.querySelectorAll(".pxd-panel__row--cell")) coverWatch(r); }
       if (!wasOpen && tab === "search" && !like && !related && !String(input.value || "").trim() && !results.querySelector(".pxd-panel__row")) {
         const filter = readFilter();
         // R7 L1-b: an empty library opens on Recent (the browse list), not on a blank pane.
@@ -4061,6 +4087,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (tab === "info") unmountInfo();
       panel.style.display = "none";
       root.removeAttribute("data-pxd-panel-open");
+      covers?.stop();
       on.opened?.(false);
     },
     toggle() { if (api.isOpen()) api.close(); else api.open(); },
@@ -4131,6 +4158,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     dispose() {
       panelDisposed = true;
       if (qlCell) { qlCell = null; try { on.closeQuickLook?.(); } catch { /* host */ } }
+      covers?.dispose();
       qlKeys(false);
       stopPickerOutside();
       clearSearchTimers();

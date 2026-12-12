@@ -137,7 +137,7 @@ import { syncEmptyHint } from "./empty-hint.js";
 import { applyMotionClasses, motionProfile, resolveMotion } from "./motion.js";
 import { mountTable } from "./table-view.js";
 import { mountKanban } from "./kanban-view.js";
-import { laneFields } from "../model/attr-lanes.js";
+import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
 import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, nextPanelWidth } from "../model/info.js";
@@ -1873,6 +1873,8 @@ function buildBoardView(onFail, {
   let tableCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
   let kanbanMode = false;
   let kanbanCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
+  // R10: the link legend is painted later; Kanban and Table hide it (no links are drawn there).
+  let legendForMode = () => {};
   let lastOverlayClose = 0;
   const noteOverlayClosed = () => { lastOverlayClose = Date.now(); };
   let laterCtl = { open() { return false; }, close() {}, refresh() {}, isOpen() { return false; }, dispose() {} };
@@ -1895,6 +1897,7 @@ function buildBoardView(onFail, {
     chrome?.toolbar?.setTable?.(tableMode);
     if (tableMode) tableCtl.open();
     else tableCtl.close();
+    legendForMode();
   };
   const setKanban = (on) => {
     const next = Boolean(on);
@@ -1906,6 +1909,7 @@ function buildBoardView(onFail, {
     chrome?.toolbar?.setKanban?.(kanbanMode);
     if (kanbanMode) kanbanCtl.open();
     else kanbanCtl.close();
+    legendForMode();
   };
   const setOutline = (on) => {
     outlineMode = Boolean(on);
@@ -5995,6 +5999,8 @@ function buildBoardView(onFail, {
       const ir = r.get(it.uid);
       if (ir) avoid.push(ir);
     }
+    // R10: a bound lane is not a free spot: a card from the library lands outside it, unless the selection is in it.
+    avoid.push(...laneAvoidRects(b, r, sel?.uid ?? null));
     const minX = Math.min(...planned.map((c) => c.x));
     const minY = Math.min(...planned.map((c) => c.y));
     const maxR = Math.max(...planned.map((c) => c.x + (c.w ?? w)));
@@ -11082,7 +11088,7 @@ function buildBoardView(onFail, {
   const paintLegend = () => {
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
     legend.replaceChildren();
-    if (!rows.length) {
+    if (!rows.length || tableMode || kanbanMode) {
       legend.hidden = true;
       legend.setAttribute("hidden", "");
       return;
@@ -11101,6 +11107,7 @@ function buildBoardView(onFail, {
       legend.append(btn);
     }
   };
+  legendForMode = () => { if (!disposed) paintLegend(); };
   listen(legend, "click", (ev) => {
     const btn = ev.target?.closest?.(".pxd-legend__row");
     if (!btn || disposed) return;
@@ -14123,6 +14130,23 @@ function buildBoardView(onFail, {
     if (ok) menu.focusFirst?.();
     return ok;
   };
+  // R10: Cmd+Z / Cmd+Shift+Z while Kanban or Table is open. True when it ran the board's undo or redo.
+  const viewModeUndo = (event) => {
+    const k = String(event.key || "").toLowerCase();
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || k !== "z") return false;
+    if (isVisibleTextEntry(event.target) || isVisibleTextEntry(doc.activeElement)) return false;
+    if (!ownsKeyboard()) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    const run = event.shiftKey ? actions.redo : actions.undo;
+    void Promise.resolve(run()).catch(() => {}).finally(() => {
+      if (disposed) return;
+      if (kanbanMode) kanbanCtl.refresh();
+      if (tableMode) tableCtl.refresh();
+    });
+    return true;
+  };
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
     if (keysElsewhere?.() === true) return false;
@@ -14472,6 +14496,8 @@ function buildBoardView(onFail, {
     }
     // Outline mode is real Roam blocks. Canvas shortcuts stay off so a key there is not a board command.
     if (outlineMode && !event.target?.closest?.(".pxd-mode")) return;
+    // R10: Kanban and Table keep Cmd+Z and Cmd+Shift+Z for the board's undo and redo (a text field keeps its own).
+    if ((tableMode || kanbanMode) && viewModeUndo(event)) return;
     if (tableMode && !event.target?.closest?.(".pxd-toolbar__table")) return;
     if (kanbanMode && !event.target?.closest?.(".pxd-toolbar__kanban")) return;
     // The Add to board picker sits outside every root. Escape closes it; other keys stay with its filter.

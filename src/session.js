@@ -586,6 +586,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   };
   const disposeHighlightWatches = () => {
     for (const id of [...highlightWatches.keys()]) disposeHighlightWatch(id);
+    disposeLaneWatches();
   };
 
   const ix = () => (rix ??= indexTree(raw));
@@ -655,8 +656,18 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   const laneWrites = new Map(); // entityKey -> [{ op, uid, string?, parent?, at }]
   const LANE_WRITE_MS = 10000;
   const LANE_MEMO_MS = 1500;
-  let laneMemo = new Map();
-  let laneMemoAt = 0;
+  // R10: a lane member's entity read is kept until a pull watch on that entity (or on one of its bare Name:: blocks)
+  // fires, a lane write or undo forgets it, or the watches go (park, close). An entity with no watch (past the cap, or
+  // a host with no watchBlock) is read again after LANE_MEMO_MS as before. No timer re-reads anything.
+  const LANE_WATCH_CAP = 200;
+  let laneMemo = new Map(); // entityKey -> kids
+  const laneMemoAt = new Map(); // entityKey -> when read
+  const laneWatches = new Map(); // entityKey -> { ref, off, attrs: Map(attrUid -> off) }
+  let laneParked = false;
+  let laneDirty = false;
+  const laneFresh = (key) => laneMemo.has(key) && (laneWatches.has(key) || Date.now() - (laneMemoAt.get(key) ?? 0) < LANE_MEMO_MS);
+  const laneRemember = (key, kids) => { laneMemo.set(key, kids); laneMemoAt.set(key, Date.now()); };
+  const laneForget = (key) => { laneMemo.delete(key); laneMemoAt.delete(key); };
   const passNames = () => {
     try { return host.passThroughNames?.() ?? undefined; } catch { return undefined; }
   };
@@ -721,7 +732,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     const r = typeof ref === "string" ? { uid: ref } : ref;
     const key = entityKey(r);
     if (!key) return [];
-    let kids = Date.now() - laneMemoAt < LANE_MEMO_MS && laneMemo.has(key) ? laneMemo.get(key) : readAttrKids(r);
+    let kids;
+    if (laneFresh(key)) kids = laneMemo.get(key);
+    else {
+      kids = readAttrKids(r);
+      if (laneWatches.has(key)) {
+        laneRemember(key, kids);
+        watchLaneAttrs(key, kids);
+      }
+    }
     const list = laneWrites.get(key);
     if (!list || !Array.isArray(kids)) return kids;
     const now = Date.now();
@@ -736,7 +755,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     const list = laneWrites.get(key) || [];
     list.push({ ...w, at: Date.now() });
     laneWrites.set(key, list);
-    laneMemo.delete(key);
+    laneForget(key);
     if (ref) laneTouched.set(key, ref);
   }
   // Entities a lane write touched; undo and redo forget them all, since their read memos hold the state before.
@@ -746,7 +765,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const key = entityKey(ref);
       if (!key) continue;
       laneWrites.delete(key);
-      laneMemo.delete(key);
+      laneForget(key);
       try { host.forgetAttrKids?.(ref); } catch { /* memo only */ }
     }
   }
@@ -755,7 +774,81 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     laneTouched.clear();
     laneWrites.clear();
     laneMemo = new Map();
-    laneMemoAt = 0;
+    laneMemoAt.clear();
+  }
+  // A watched entity changed: forget its read and build the board again once (one pull, however many fired).
+  function laneChanged(key) {
+    if (destroyed) return;
+    const w = laneWatches.get(key);
+    laneForget(key);
+    if (w) { try { host.forgetAttrKids?.(w.ref); } catch { /* memo only */ } }
+    if (laneDirty) return;
+    laneDirty = true;
+    schedule(flushLanes);
+  }
+  function flushLanes() {
+    laneDirty = false;
+    if (destroyed || pausedHolds >= holders) return;
+    skipLayoutOnce = true;
+    onBoard(host.pullBoard(uid, { light: true }));
+  }
+  const offWatch = (off) => { try { off?.(); } catch { /* watch already gone */ } };
+  // The entity's bare (and pass-through) Name:: blocks hold values in their children: one watch each.
+  function watchLaneAttrs(key, kids) {
+    const w = laneWatches.get(key);
+    if (!w) return;
+    const want = new Set();
+    for (const k of Array.isArray(kids) ? kids : []) {
+      const id = kidUid(k);
+      if (id && kidStr(k).indexOf("::") !== -1 && (Number(k?.kids) > 0 || (kidList(k) || []).length > 0)) want.add(id);
+    }
+    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); }
+    for (const id of want) {
+      if (w.attrs.has(id)) continue;
+      let off = null;
+      try { off = host.watchBlock(id, () => laneChanged(key)); } catch { off = null; }
+      w.attrs.set(id, off);
+    }
+  }
+  function unwatchLane(key) {
+    const w = laneWatches.get(key);
+    if (!w) return;
+    laneWatches.delete(key);
+    offWatch(w.off);
+    for (const off of w.attrs.values()) offWatch(off);
+    // Nothing tells us about changes now: the read goes stale by time again.
+    laneForget(key);
+  }
+  function disposeLaneWatches() {
+    if (laneWatches.size) laneParked = true;
+    for (const key of [...laneWatches.keys()]) unwatchLane(key);
+  }
+  // One watch per lane member entity (refs: entityKey -> ref), up to LANE_WATCH_CAP; the others are released.
+  function syncLaneWatches(refs) {
+    laneParked = false;
+    for (const key of [...laneWatches.keys()]) if (!refs.has(key)) unwatchLane(key);
+    if (typeof host.watchBlock !== "function" || destroyed) return;
+    for (const [key, ref] of refs) {
+      if (laneWatches.has(key)) continue;
+      if (laneWatches.size >= LANE_WATCH_CAP) break;
+      let id = ref?.uid ?? null;
+      if (!id && ref?.title) {
+        try { id = host.pageUid?.(ref.title) ?? null; } catch { id = null; }
+      }
+      if (!id) continue;
+      let off = null;
+      try { off = host.watchBlock(id, () => laneChanged(key)); } catch { continue; }
+      laneWatches.set(key, { ref, off, attrs: new Map() });
+      if (laneMemo.has(key)) watchLaneAttrs(key, laneMemo.get(key));
+    }
+  }
+  // After a park the watches were released: read the lanes again once.
+  function resumeLanes() {
+    if (!laneParked || destroyed) return;
+    laneParked = false;
+    if (laneDirty) return;
+    laneDirty = true;
+    schedule(flushLanes);
   }
   const laneResolve = (id) => {
     try {
@@ -787,25 +880,33 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     for (const item of b.items.values()) {
       if (item.type === "section" && item.look === "lane" && item.laneAttr) lanes.push(item);
     }
-    if (!lanes.length) return;
-    laneMemo = new Map();
-    laneMemoAt = Date.now();
-    if (typeof host.attrKidsMany === "function") {
-      const refs = new Map();
-      for (const lane of lanes) {
-        for (const id of lane.members || []) {
-          const card = b.items.get(id);
-          const ref = isTableRow(card) ? laneEntity(card) : null;
-          const key = entityKey(ref);
-          if (key && !refs.has(key)) refs.set(key, ref);
+    if (!lanes.length) {
+      if (laneWatches.size) syncLaneWatches(new Map());
+      return;
+    }
+    const refs = new Map();
+    for (const lane of lanes) {
+      for (const id of lane.members || []) {
+        const card = b.items.get(id);
+        const ref = isTableRow(card) ? laneEntity(card) : null;
+        const key = entityKey(ref);
+        if (key && !refs.has(key)) refs.set(key, ref);
+      }
+    }
+    syncLaneWatches(refs);
+    // R10: only entities whose read is not current (new on the lane, or changed under a watch) are read.
+    const stale = [...refs].filter(([key]) => !laneFresh(key));
+    if (stale.length && typeof host.attrKidsMany === "function") {
+      try {
+        const res = host.attrKidsMany(stale.map(([, ref]) => ref));
+        if (res instanceof Map) {
+          for (const [key] of stale) {
+            if (!res.has(key)) continue;
+            laneRemember(key, res.get(key) ?? null);
+            if (laneWatches.has(key)) watchLaneAttrs(key, laneMemo.get(key));
+          }
         }
-      }
-      if (refs.size) {
-        try {
-          const res = host.attrKidsMany([...refs.values()]);
-          if (res instanceof Map) for (const key of refs.keys()) if (res.has(key)) laneMemo.set(key, res.get(key) ?? null);
-        } catch { /* laneKids reads one at a time */ }
-      }
+      } catch { /* laneKids reads one at a time */ }
     }
     const passThrough = passNames();
     for (const item of lanes) {
@@ -2304,6 +2405,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     onBoard(host.pullBoard(uid, { light: true }));
   };
   syncHighlightWatches = () => {
+    resumeLanes();
     const live = new Set();
     if (board && !destroyed) {
       for (const item of board.items.values()) {

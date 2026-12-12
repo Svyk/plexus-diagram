@@ -96,6 +96,8 @@ extendSession((session, api) => {
       const g = growWith(lane, rect, laneBands([], lane.laneAttr, [...(lane.laneBands || []), ...add]));
       return api.txn((t) => {
         writeGrow(t, id, lane, g);
+        // R10: what the grown lane now covers moves out of the way, in this undo step.
+        api.applyFit(t, [id], { grew: new Map([[id, { ...rect }]]) });
         return add.length;
       }).then((n) => n ?? 0);
     },
@@ -251,7 +253,7 @@ extendSession((session, api) => {
           if (look) layout.look = look;
           return t.create({ parent: id, string, plexus: serializeItemLayout(layout) });
         });
-        api.applyFit(t, ids);
+        api.applyFit(t, ids, { grew: new Map([[id, { ...rect }]]) });
         return ids.length;
       }).then((placed) => ({ placed: placed ?? 0, total: all.length }));
     },

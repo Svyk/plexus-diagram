@@ -234,3 +234,22 @@ export function laneView(bands, rows, name) {
   }
   return { bands: bands.map((b, i) => ({ key: b.key, label: b.label, n: counts[i], ...(b.none ? { none: true } : {}) })), marks };
 }
+
+// R10: rects a new card from the library stays out of: every bound lane, except one that holds the selected item (or
+// is the selected item), so "beside the selection" can still land in the selection's own lane.
+export function laneAvoidRects(board, rects, selUid = null) {
+  const items = board?.items;
+  if (!items || typeof items.values !== "function") return [];
+  const own = new Set();
+  for (let cur = selUid, hop = 0; cur && hop < 64; hop += 1) {
+    own.add(cur);
+    cur = items.get(cur)?.parentUid ?? null;
+  }
+  const out = [];
+  for (const item of items.values()) {
+    if (item?.type !== "section" || item.look !== "lane" || !item.laneAttr || own.has(item.uid)) continue;
+    const r = rects?.get?.(item.uid);
+    if (r) out.push({ x: r.x, y: r.y, w: r.w, h: r.h });
+  }
+  return out;
+}

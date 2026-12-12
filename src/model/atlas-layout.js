@@ -416,6 +416,19 @@ function buildRoot(prep, recent, { names, created }) {
   return { recentNode, dailyNode, pagesNode };
 }
 
+// R10 X1: roam-plexus drawings ({ uid, name, pageTitle, edited }), newest edited first, as one root region after Pages.
+// Its tiles have role "drawing": never board tiles (no tileOf entry, no board actions).
+function drawingsRegion(drawings) {
+  const rows = Array.isArray(drawings) ? drawings.filter((r) => r && typeof r.uid === "string" && r.uid) : [];
+  if (!rows.length) return null;
+  const sorted = rows.slice().sort((a, b) => (Number(b.edited) || 0) - (Number(a.edited) || 0) || (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0));
+  const children = sorted.map((r) => ({
+    kind: "tile", role: "drawing", id: `drawing:${r.uid}`, uid: r.uid, via: null, drop: null,
+    title: String(r.name || "Drawing"), label: String(r.pageTitle || ""), edited: Number(r.edited) || 0,
+  }));
+  return { kind: "container", role: "region", id: "region:excalidraw", key: "excalidraw", title: "Excalidraw", children };
+}
+
 // Lowercase chip labels, cached by the name tree's children array (it is the same array until the tree changes).
 const lowerCache = new WeakMap();
 const lowerLabels = (list, cut) => {
@@ -526,7 +539,13 @@ function emit(node, x, y, depth, out) {
 }
 
 function tileOut(t) {
-  const out = { id: t.id, type: "tile", role: "board", uid: t.uid };
+  const out = { id: t.id, type: "tile", role: t.role === "drawing" ? "drawing" : "board", uid: t.uid };
+  if (t.role === "drawing") {
+    out.title = t.title;
+    out.label = t.label;
+    out.edited = t.edited;
+    return out;
+  }
   if (t.pageUid != null) out.pageUid = t.pageUid;
   if (t.via) out.via = t.via;
   if (t.recent) out.recent = true;
@@ -611,7 +630,7 @@ function candidates(region) {
 // `level` null is the root (All diagrams); a title lays out that page's or namespace's level. `names` is the name
 // tree (section 3), `created` the titles made this session, `allChips` opens `+ N more`, `chipFilter` the search's
 // word list (only matching chips are laid out).
-export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = null, names = null, created = null, allChips = false, chipFilter = null } = {}) {
+export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = null, names = null, created = null, allChips = false, chipFilter = null, drawings = null } = {}) {
   const want = Number(aspect) > 0 && Number.isFinite(Number(aspect)) ? Number(aspect) : 16 / 10;
   const prep = prepare(entries);
   if (typeof level === "string" && level) return layoutLevel(prep, level, { aspect: want, names, created, allChips, chipFilter });
@@ -646,7 +665,16 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = nu
     }
   }
   const nodes = [];
-  if (!best) return { ...finish(nodes, { x: 0, y: 0, w: 0, h: 0 }), level: null };
+  const drawNode = drawingsRegion(drawings);
+  // The Excalidraw region goes under the rest, as wide as the map above it (four tiles at least).
+  const putDrawings = (w, h, arrangement) => {
+    if (!drawNode) return { ...finish(nodes, { x: 0, y: 0, w, h }, arrangement), level: null };
+    const at = h ? h + REGION_GAP : 0;
+    const size = measure(drawNode, Math.max(w, widthFor(4)));
+    emit(drawNode, 0, at, 0, nodes);
+    return { ...finish(nodes, { x: 0, y: 0, w: Math.max(w, size.w), h: at + size.h }, arrangement), level: null };
+  };
+  if (!best) return putDrawings(0, 0, "single");
   let y = 0;
   if (recentNode) {
     measure(recentNode, Infinity);
@@ -662,7 +690,7 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = nu
     if (best.d && best.stacked) put(best.p, 0, y + best.d.h + REGION_GAP);
     else put(best.p, best.d ? best.d.w + REGION_GAP : 0, y);
   }
-  return { ...finish(nodes, { x: 0, y: 0, w: best.w, h: best.h }, best.stacked && best.d && best.p ? "stacked" : best.d && best.p ? "side" : "single"), level: null };
+  return putDrawings(best.w, best.h, best.stacked && best.d && best.p ? "stacked" : best.d && best.p ? "side" : "single");
 }
 
 // The level whose layout shows a diagram's tile: null when its tile is at the root (a daily diagram, or a page
@@ -744,7 +772,7 @@ function finish(nodes, bounds, arrangement = "single") {
     if (n.type === "container") stack.push(i);
     else n.end = i + 1;
     byId.set(n.id, n);
-    if (n.type === "tile" && !n.recent) tileOf.set(n.uid, n);
+    if (n.type === "tile" && !n.recent && n.role !== "drawing") tileOf.set(n.uid, n);
     if (n.nested) {
       for (const c of n.chips || []) if (c.uid) chipOf.set(c.uid, { node: n, chip: c });
       for (const d of n.descendants || []) nestOf.set(d, n);

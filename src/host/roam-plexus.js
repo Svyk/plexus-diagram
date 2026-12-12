@@ -347,6 +347,11 @@ export function createPlexusLibrary({
         ? findPlexusCards({ drawings: drawings || [], shapes: shapes || [], text, kinds: [...want], limit })
         : []), () => []);
     },
+    // R10 X1: the drawing rows ({ uid, name, pageTitle, edited, texts }) for the map; the same list and keep time as find.
+    drawings() {
+      if (!available()) return Promise.resolve([]);
+      return ensureDrawings().then((rows) => (available() ? rows.slice() : []), () => []);
+    },
     owns: (uid) => typeof uid === "string" && owned.has(uid),
     cover: {
       peek,

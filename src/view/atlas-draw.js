@@ -217,7 +217,98 @@ function drawBadge(ctx, entry, box, colors) {
   }
 }
 
+// R10 X1: a roam-plexus drawing: its cover (or a plain thumbnail band until it arrives), its name, its page at the right.
+function drawDrawingTile(ctx, n, s, rect, out) {
+  const { colors, cam } = s;
+  const r = screenRect(rect, cam);
+  const sw = r.w;
+  if (sw < 2) return;
+  const zoom = sw / TILE_W;
+  const focused = s.focusId === n.id;
+  const dimmed = Boolean(s.drawMatches) && !s.drawMatches.has(n.uid);
+  const hover = s.hoverId === n.id;
+  ctx.save();
+  if (dimmed) ctx.globalAlpha = 0.22;
+  if (sw < LOD_TINT_PX) {
+    ctx.fillStyle = colors.border;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.restore();
+    if (focused) ring(ctx, r, colors.accent, 2);
+    return;
+  }
+  const plain = sw < LOD_PLAIN_PX;
+  if (plain) {
+    ctx.fillStyle = colors.card;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hover ? colors.accent : colors.border;
+    ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
+  } else {
+    rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, clamp(8 * zoom, 2, 8));
+    ctx.fillStyle = colors.card;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hover ? colors.accent : colors.border;
+    ctx.stroke();
+  }
+  const inset = 6 * zoom;
+  const bw = r.w - 2 * inset;
+  const box = { x: r.x + inset, y: r.y + inset * 0.6, w: bw, h: bw * 0.6 };
+  const cap = captionBand(r, zoom);
+  if (cap.reserve) {
+    const left = cap.top - 2 - box.y;
+    if (left >= box.h * MIN_THUMB_SHARE) box.h = Math.min(box.h, left);
+    else cap.show = false;
+  }
+  ctx.fillStyle = THUMB_FILL;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  out.thumbRects.push({ ...box });
+  let img = null;
+  try { img = s.drawingCover ? s.drawingCover(n) : null; } catch { img = null; }
+  const iw = Number(img?.naturalWidth || img?.width) || 0;
+  const ih = Number(img?.naturalHeight || img?.height) || 0;
+  if (img && iw > 0 && ih > 0) {
+    const k = Math.min(box.w / iw, box.h / ih);
+    const w = iw * k;
+    const h = ih * k;
+    try {
+      ctx.drawImage(img, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h);
+      out.thumbs += 1;
+    } catch { /* image */ }
+  }
+  if (cap.show) {
+    const { font, lineH, cy } = cap;
+    const pad = clamp(8 * zoom, 4, 8);
+    out.captions.push({ x: r.x, y: cy - font / 2 - 2, w: r.w, h: font + 4 });
+    out.named.add(n.id);
+    let maxW = r.w - 2 * pad;
+    ctx.textBaseline = "middle";
+    const label = r.w >= LOD_FEW_PX && lineH >= font + 4 ? String(n.label || "") : "";
+    if (label) {
+      ctx.font = `500 ${(font - 1.5).toFixed(1)}px ${colors.font}`;
+      const room = Math.min(maxW * 0.45, maxW - 60);
+      const lf = room > 20 ? fitLabel(ctx, label, room) : { text: "" };
+      if (lf.text) {
+        ctx.fillStyle = colors.muted;
+        ctx.fillText(lf.text, r.x + r.w - pad - lf.width, cy);
+        maxW -= lf.width + 8;
+      }
+    }
+    ctx.font = `600 ${font.toFixed(1)}px ${colors.font}`;
+    const fit = fitLabel(ctx, n.title || "", maxW);
+    ctx.fillStyle = colors.text;
+    if (fit.text) ctx.fillText(fit.text, r.x + pad, cy);
+    if (fit.clipped || label) out.clipped.set(n.id, label ? `${n.title} · ${label}` : n.title);
+  }
+  ctx.restore();
+  if (focused) ring(ctx, r, colors.accent, 2);
+}
+
 function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
+  if (n.role === "drawing") {
+    if (!ghost) drawDrawingTile(ctx, n, s, rect, out);
+    return;
+  }
   if (n.nested) {
     drawNestedBoard(ctx, n, s, rect, out, { ghost });
     return;
@@ -638,7 +729,7 @@ function drawFarNames(ctx, s, out) {
     const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
     if (out.named.has(n.id) || r.w < 6) continue;
     // R6 L1: a sub-page's stack is named the same way as a tile.
-    const text = n.type === "stack" ? n.title || "" : s.nameOf(n.uid)?.text || "";
+    const text = n.type === "stack" || n.role === "drawing" ? n.title || "" : s.nameOf(n.uid)?.text || "";
     if (!text) continue;
     const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
     if (!fit.text) continue;

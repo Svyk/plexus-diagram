@@ -103,7 +103,7 @@ test("the overlay is built once, hidden, with a canvas and a small toolbar; noth
     assert.equal(t.root.style.display, "none");
     assert.ok(t.root.classList.contains("pxd-atlas") && t.root.classList.contains("pxd-tokens"));
     assert.equal(t.root.querySelectorAll("canvas").length, 1);
-    assert.ok(t.root.querySelectorAll("*").length <= 22, `${t.root.querySelectorAll("*").length} nodes`);
+    assert.ok(t.root.querySelectorAll("*").length <= 23, `${t.root.querySelectorAll("*").length} nodes`);
     assert.equal(t.stub.listenerCount(), 0);
     assert.equal(t.stub.frames.length, 0);
     assert.equal(t.stub.timers.size, 0);

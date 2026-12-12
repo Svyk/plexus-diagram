@@ -714,6 +714,9 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Image search | Read pictures other sites block | Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent. |
 | Image search | Read text in images | Pages install only (the Depot build has no such row). Off. On lets the board search find words inside pictures, using the in-browser reading models. It only runs when those models are already on this device, never downloads them, and reads at most a few dozen pictures per session. |
 | Image search | Search pictures by what they show | Pages install only (the Depot build has no such row). Off. Downloads about 75 MB once (a model from Hugging Face and its runtime from jsDelivr), and 45 MB more the first time you search with words. It runs on this device. Pictures and searches are not sent anywhere. |
+| Advanced | Commas between refs | Off (the default): `Tags:: [[a]], [[b]]` is one text value. On: each ref is its own value in lanes, Kanban, the table, arrows and chips. |
+| Advanced | Attributes reached through another block | Off (the default): attributes under a block elsewhere that is just a card's `[[page]]` or `((block))` show only in Info and arrows. On: chips, lanes, Kanban and the table show them too. |
+| Advanced | Shape cards | Framed (the default) shows a library shape as a picture in a card. Unframed shows only the drawing; the frame comes back while it is selected. |
 | Performance | speed-flags | Hidden. Not a panel row. A JSON object, parsed by parseSpeedFlags. |
 | Board | atlas-arranged | Hidden. Not a panel row. A JSON object of the hand-arranged pages of the map, keyed by graph and then by page. Plexus writes it when you drop a tile; Tidy up clears a page's entry. |
 

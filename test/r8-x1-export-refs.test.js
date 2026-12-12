@@ -38,11 +38,11 @@ function reader(graph = GRAPH) {
 const card = (uid, order, string, x, y, extra = {}) => blk(uid, order, string, { x, y, w: 200, h: 100 }, extra);
 const build = (children) => buildBoard({ ":block/uid": "board0001", ":block/string": "{{[[diagram]]:Made up}}", ":block/children": children });
 
-test("X1-a a block-reference card prints the referenced block's first line, as plain as any card line", () => {
+test("X1-a / Y3-5 a block-reference card prints the referenced block: its first line as plain as any card line, then the rest", () => {
   const b = build([card("c1", 0, "((tgt01))", 0, 0)]);
   const { blockTexts } = reader();
   assert.equal(boardToMarkdown(b, worldRects(b)), "- ((tgt01))\n", "without a reader the outline is what it always was");
-  assert.equal(boardToMarkdown(b, worldRects(b), { blockTexts }), "- Water the ferns on Tuesday\n");
+  assert.equal(boardToMarkdown(b, worldRects(b), { blockTexts }), "- Water the ferns on Tuesday\n  - second line\n");
 });
 
 test("X1-a an inline reference prints the block's text in place, in card lines and child rows", () => {
@@ -210,7 +210,7 @@ test("X1-a the view's Copy as Markdown outline reads the refs in one batch and c
     batches.length = 0;
     const md = await view.copyOutline();
     assert.equal(clipboardText, md);
-    assert.equal(md, `- Water the ferns on Tuesday\n- Bring the blue kettle\n  - and ${REF_MARK}\n`);
+    assert.equal(md, `- Water the ferns on Tuesday\n  - second line\n- Bring the blue kettle\n  - and ${REF_MARK}\n`);
     assert.equal(batches.length, 1, "one batch: none of these texts hold a ref of their own");
     assert.deepEqual([...batches[0]].sort(), ["gone01", "tgt01", "tgt02"]);
     assert.equal(singles, 0, "no read per line");

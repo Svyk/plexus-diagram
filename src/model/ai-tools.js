@@ -2,6 +2,7 @@
 // come in through deps, so the tools run under node:test without Roam.
 import { buildBoard, worldRects } from "./board.js";
 import { boardToMarkdown, titleOf } from "./export.js";
+import { embedRefUid } from "./shortcut.js";
 import {
   ADD_CAP,
   assertCardBatch,
@@ -28,8 +29,10 @@ const round = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.
 const str = (description) => ({ type: "string", description });
 const boardProp = str("Board block uid, with or without (( )). Get it from list_boards.");
 
+// R10 Y3-5: `blockTexts(uids)` (Map uid -> string) and `blockKids(uids)` (Map uid -> children) let read_board print a
+// block reference as the referenced text, the uid kept in the card's `ref` field. Left out, the outline keeps ((uid)).
 export function createAiTools(deps) {
-  const { listBoards, pullBoard, withSession } = deps;
+  const { listBoards, pullBoard, withSession, blockTexts = null, blockKids = null } = deps;
 
   const load = (raw) => loadPlexusBoard(raw, pullBoard);
   const run = (context, raw, fn) => runBoardWrite({ context, raw, withSession, pullBoard, fn });
@@ -53,7 +56,7 @@ export function createAiTools(deps) {
   const read_board = {
     name: "read_board",
     scope: "read",
-    description: "Reads one Plexus board: its outline as text, plus every section, card and arrow with world rectangles. Use it before changing a board. Returns at most 500 cards and 40000 characters of text.",
+    description: "Reads one Plexus board: its outline as text, plus every section, card and arrow with world rectangles. Block references print as the referenced text; a card that is a block reference keeps that block's uid in `ref`. Use it before changing a board. Returns at most 500 cards and 40000 characters of text.",
     inputSchema: {
       type: "object",
       properties: { board: boardProp },
@@ -63,6 +66,10 @@ export function createAiTools(deps) {
     handler(args) {
       const { uid, board } = load(args?.board);
       const rects = worldRects(board);
+      const labels = new Map();
+      let text = boardToMarkdown(board, rects, { blockTexts, blockKids, labels });
+      const named = (item) => labels.get(item.uid) || titleOf(item);
+      const refOf = (item) => (item.kind === "block" && item.target?.uid ? item.target.uid : embedRefUid(item.string));
       const top = (item) => (item.parentUid === board.uid ? null : item.parentUid);
       const sections = [];
       const cards = [];
@@ -71,14 +78,14 @@ export function createAiTools(deps) {
         const r = rects.get(item.uid);
         if (!r) continue;
         if (item.type === "section") {
-          sections.push({ uid: item.uid, title: titleOf(item), parent: top(item), rect: round(r) });
+          sections.push({ uid: item.uid, title: named(item), parent: top(item), rect: round(r) });
         } else if (cards.length < CARD_CAP) {
-          cards.push({ uid: item.uid, title: titleOf(item), kind: item.kind, section: top(item), rect: round(r) });
+          const ref = refOf(item);
+          cards.push({ uid: item.uid, title: named(item), kind: item.kind, ...(ref ? { ref } : {}), section: top(item), rect: round(r) });
         } else truncated = true;
       }
       const arrows = [...board.edges.values()].filter((e) => e.valid)
         .map((e) => ({ uid: e.uid, from: e.from, to: e.to, label: e.label || "", direction: e.dir }));
-      let text = boardToMarkdown(board, rects);
       if (text.length > TEXT_CAP) { text = text.slice(0, TEXT_CAP); truncated = true; }
       const out = { uid, title: board.title, text, sections, cards, arrows };
       if (truncated) out.truncated = true;

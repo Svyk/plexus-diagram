@@ -6017,6 +6017,9 @@ export async function installPlexusDiagram({
     listBoards: () => host.listBoards?.() ?? [],
     pullBoard: (uid) => host.pullBoard?.(uid),
     withSession,
+    // R10 Y3-5: read_board prints block references as text.
+    blockTexts: (uids) => host.blockStrings?.(uids) ?? new Map(),
+    blockKids: (uids) => new Map(uids.map((u) => [u, host.pullTree?.(u, 20, 500) ?? []])),
   })));
   lifecycle.add(installAiMeta(extensionAPI, win));
 

@@ -75,3 +75,35 @@ test("Y3-4 placeBarClear: with no spot anywhere but over the card, it still park
   assert.ok(placed && Number.isFinite(placed.left) && Number.isFinite(placed.top));
   assert.ok(placed.top >= 56 && placed.left >= 8);
 });
+
+// R10 F1-4: the live check's geometry (3.59.0 int, 834 x 558 board, left dock, rail, minimap). The card sits just
+// under the board's two-row toolbar with another card 9 px below it, and the bar is 747 px wide: no spot clears both
+// the dock and the card underneath, and the bar was parked at the toolbar's edge over 3230 of its card's 4165 px².
+test("F1-4: live geometry: the wide card bar does not cover its own card near the top", () => {
+  const stub = createDomStub({ width: 1400, height: 900 });
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const root = doc.createElement("div");
+    root.className = "pxd-root pxd-root--dock-left";
+    root._rect = R(67, 58, 834, 558);
+    doc.body.append(root);
+    const chrome = createChrome({ doc, root, on: {}, timers: { later: () => () => {}, frame: () => () => {} } });
+    root.querySelector(".pxd-toolbar")._rect = R(67, 58, 834, 73);
+    root.querySelector(".pxd-dock__bar")._rect = R(77, 130, 43, 416);
+    root.querySelector(".pxd-rail")._rect = R(855, 68, 37, 299);
+    root.querySelector(".pxd-minimap")._rect = R(670, 489, 179, 119);
+    const ctx = root.querySelector(".pxd-ctx");
+    ctx._rect = R(0, 0, 747, 38);
+    // Root coordinates: client [486,131,85,49] and [486,189,85,49] less the root's 67, 58.
+    const card = { x: 419, y: 73, w: 85, h: 49 };
+    const under = { x: 419, y: 131, w: 85, h: 49 };
+    chrome.ctx.show("card", { kind: "block", refs: 0 }, () => ({ kind: "items", rect: card, cards: [under] }));
+    const left = Number.parseFloat(ctx.style.left);
+    const top = Number.parseFloat(ctx.style.top);
+    const p = { left, top, right: left + 747, bottom: top + 38 };
+    assert.equal(overlaps(p, rectBox(card)), false, `bar ${JSON.stringify(p)} covers its own card`);
+    assert.ok(top >= 73 + 8 - 0.5, "never over the board toolbar");
+    chrome.dispose();
+  } finally { restore(); }
+});

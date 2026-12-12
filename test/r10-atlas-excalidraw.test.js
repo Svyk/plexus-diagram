@@ -7,7 +7,7 @@ import { createDomStub } from "./fixtures/dom-stub.js";
 import { createAtlasView } from "../src/view/atlas-view.js";
 import { layoutAtlas } from "../src/model/atlas-layout.js";
 import { createPlexusLibrary } from "../src/host/roam-plexus.js";
-import { drawingCoverKey } from "../src/model/plexus-library.js";
+import { drawingCoverKey, drawingRows } from "../src/model/plexus-library.js";
 
 const MINI = {
   count: 1, aspect: 5 / 3, empty: false, bounds: { x: 0, y: 0, w: 100, h: 60 },
@@ -276,6 +276,31 @@ test("search matches drawing names, page titles and drawing texts; the count add
     t.fire(search, "keydown", { key: "Enter" });
     assert.deepEqual(px.calls.filter((c) => c[0] === "open"), [["open", "d-old", { sidebar: false }]], "Enter opens the matching drawing");
     assert.equal(t.log.filter((l) => l[0] === "open").length, 0, "not as a board");
+  } finally { t.restore(); }
+});
+
+// R10 F1-3: the rows roam-plexus's adapter hands the map come from drawingRows; they must keep the drawing's texts.
+test("F1-3: search finds a drawing whose only match is a word inside it, on rows built by drawingRows", async () => {
+  const rows = drawingRows([[{
+    ":block/uid": "dtext0001",
+    ":block/string": "{{[[excalidraw]]}} {{-: Text elements in drawing: Bloom filter; hash ring}}",
+    ":edit/time": 5000,
+    ":block/page": { ":node/title": "Sketches", ":block/uid": "p-sketches" },
+    ":block/children": [{ ":block/uid": "dname001", ":block/string": "Name:: Data structures" }],
+  }]]);
+  assert.deepEqual(rows[0].texts, ["Bloom filter", "hash ring"], "the texts stay on the row");
+  const px = fakePlexus({ rows });
+  const t = setup({ plexus: px, list: [entry("a", { title: "Golf swing" })] });
+  try {
+    t.view.show({});
+    await flush(t);
+    const search = t.root.querySelector(".pxd-atlas__search");
+    search.value = "bloom";
+    t.fire(search, "input");
+    assert.deepEqual([...t.view.stats().drawMatches], ["dtext0001"], "found by a word inside the drawing");
+    search.value = "hash ring";
+    t.fire(search, "input");
+    assert.deepEqual([...t.view.stats().drawMatches], ["dtext0001"]);
   } finally { t.restore(); }
 });
 

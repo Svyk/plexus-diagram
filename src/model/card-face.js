@@ -252,6 +252,23 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, gap
     rescue.sort((p, q) => distToAnchor(p) - distToAnchor(q));
     return rescue[0];
   }
+  // R10 F1-4: no spot clears every hard obstacle (a bar wider than the room beside a left dock, with the minimap below
+  // the dock): a spot off the card that covers the least of them wins over parking on the card. Live, a 747 px bar
+  // was parked at the toolbar's edge over 78% of its own card.
+  const area = (b) => hardList.reduce((sum, o) => {
+    const x = Math.min(b.left + b.w, o.right) - Math.max(b.left, o.left);
+    const y = Math.min(b.top + b.h, o.bottom) - Math.max(b.top, o.top);
+    return sum + (x > 0 && y > 0 ? x * y : 0);
+  }, 0);
+  const offSelf = [];
+  for (const c of primary) {
+    const k = clearHardX(c, true);
+    if (k && fits(k) && !onSelf(k)) offSelf.push([{ ...k, where: "fallback" }, area(k)]);
+  }
+  if (offSelf.length) {
+    offSelf.sort((p, q) => p[1] - q[1] || distToAnchor(p[0]) - distToAnchor(q[0]));
+    return offSelf[0][0];
+  }
   for (const c of primary) {
     const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList)) return { ...k, where: "fallback" };

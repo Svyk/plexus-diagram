@@ -2768,7 +2768,9 @@ export function createAtlasView({
     }
     // R10 Y3-1: Tab and Shift+Tab stay inside the map while it is open: past its last control comes its first, and
     // before its first its last (Shift+Tab used to reach a Roam block behind the map). A menu has its own Tab below.
-    if (ev.key === "Tab" && !menu && !ev.ctrlKey && !ev.metaKey && !ev.altKey && (t == null || t === doc.body || root.contains(t)) && cycleTab(t, ev.shiftKey)) {
+    // R10 F1-5: a Tab from the board the map covers (its opener's root) comes into the map too.
+    const behind = Boolean(openedFromRoot && t && openedFromRoot.contains?.(t));
+    if (ev.key === "Tab" && !menu && !ev.ctrlKey && !ev.metaKey && !ev.altKey && (t == null || t === doc.body || root.contains(t) || behind) && cycleTab(t, ev.shiftKey)) {
       ev.preventDefault?.();
       ev.stopPropagation?.();
       return;
@@ -3267,6 +3269,12 @@ export function createAtlasView({
       }
       if (!wasOpen) {
         attach();
+        // R10 F1-5: the map takes the keyboard when it opens (mouse, button or command), so a Tab walks the map, not
+        // the board behind it. Esc and Close give it back to openedFrom.
+        const a = doc.activeElement;
+        if (!a || !root.contains(a)) {
+          try { root.focus({ preventScroll: true }); } catch { root.focus?.(); }
+        }
         recounter.start();
         try { stopWatch = typeof watchInsets === "function" ? watchInsets(onInsets) : null; } catch { stopWatch = null; }
         try { stopThemeWatch = watchTheme(); } catch { stopThemeWatch = null; }

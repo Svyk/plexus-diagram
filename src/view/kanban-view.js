@@ -73,7 +73,7 @@ export function mountKanban({
   let rawByColumn = new Map();
   const pending = new Map();
   // R9: page and block-ref cards also read their entity's own attributes (one batched read per open and per commit).
-  const extra = createAttrExtra(host);
+  const extra = createAttrExtra(host, { onChange: () => { if (open) paint(); } });
   let extraLater = false;
 
   const place = () => {
@@ -188,7 +188,7 @@ export function mountKanban({
     }
     const reason = kanbanRefusal(fresh, field);
     if (reason && kanbanColumns([fresh], field)[0]?.name !== columnName) {
-      toast({ message: reason });
+      toast(reason);
       return { ok: false, reason };
     }
     return { ok: false };
@@ -213,7 +213,7 @@ export function mountKanban({
     const write = writer();
     if (typeof write !== "function") {
       pending.delete(row.uid);
-      toast({ message: "Task Status Tags is not loaded" });
+      toast("Task Status Tags is not loaded");
       paint();
       return { ok: false, reverted: true };
     }
@@ -225,7 +225,7 @@ export function mountKanban({
     }
     if (!res || BAD_STATUS.has(res.status)) {
       pending.delete(row.uid);
-      toast({ message: res?.reason || "Could not set that status" });
+      toast(res?.reason || "Could not set that status");
       paint();
       return { ok: false, reverted: true, reason: res?.reason };
     }
@@ -404,11 +404,17 @@ export function mountKanban({
       place();
       paint();
     },
-    close() { open = false; dragUid = null; disarmKeys(); },
-    refresh() { if (open) paint(); },
+    close() { open = false; dragUid = null; disarmKeys(); extra.clear(); },
+    // R10 F1: `{ reread: true }` after the board's undo or redo: every card's own attributes are read again.
+    refresh({ reread = false } = {}) {
+      if (!open) return;
+      if (reread) extra.stale();
+      paint();
+    },
     dispose() {
       open = false;
       dragUid = null;
+      extra.clear();
       disarmKeys();
       pending.clear();
       try { resizeObs?.disconnect(); } catch { /* stub */ }

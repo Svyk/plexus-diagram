@@ -188,3 +188,43 @@ test("Y3-2: Tab from a tile's menu closes the menu and leaves the keyboard on th
     } finally { t.restore(); }
   }
 });
+
+// R10 F1-5: opened with the mouse, the map used to leave the keyboard on the board's button behind it, so Tab walked
+// the board's hidden controls (live: Tab went to the board's crumb).
+test("F1-5: opening the map moves the keyboard into it; Tab stays inside; Esc gives it back to the opener", () => {
+  const t = setup();
+  try {
+    const crumb = t.doc.createElement("button");
+    crumb.className = "pxd-crumb";
+    t.board.append(crumb);
+    t.opener.focus();
+    t.view.show({ level: null });
+    t.stub.flushFrames();
+    const a = t.doc.activeElement;
+    assert.equal(Boolean(a && t.root.contains(a)), true, `focus on ${a?.className || a?.tagName}`);
+    const ev = t.key("Tab", a);
+    assert.equal(ev.defaultPrevented, true, "the map takes the Tab");
+    assert.equal(t.root.contains(t.doc.activeElement), true, "the keyboard is still in the map");
+    assert.notEqual(t.doc.activeElement, crumb);
+    t.key("Escape", t.doc.activeElement);
+    assert.equal(t.view.isOpen(), false);
+    assert.equal(t.doc.activeElement === t.opener, true, "Esc gives the keyboard back to the opener");
+  } finally { t.restore(); }
+});
+
+test("F1-5: a Tab from a control of the board behind the open map comes into the map", () => {
+  const t = setup();
+  try {
+    t.opener.focus();
+    t.view.show({ level: null });
+    t.stub.flushFrames();
+    // Something put the keyboard back on the board under the map.
+    t.opener.focus();
+    const ev = t.key("Tab", t.opener);
+    assert.equal(ev.defaultPrevented, true);
+    assert.equal(t.root.contains(t.doc.activeElement), true);
+    // A Roam block outside that board keeps its own Tab (indent).
+    t.roamBlock.focus();
+    assert.equal(t.key("Tab", t.roamBlock).defaultPrevented, false);
+  } finally { t.restore(); }
+});

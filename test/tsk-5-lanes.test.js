@@ -158,7 +158,7 @@ test("a rejected setStatus puts the card back and toasts the reason", async () =
   assert.deepEqual(calls, [{ uid: "a1", name: "Waiting" }]);
   assert.equal(column(root, "Active").querySelector('[data-uid="a1"]')?.getAttribute("data-uid"), "a1");
   assert.equal(column(root, "Waiting").querySelector(".pxd-kanban__card"), null);
-  assert.deepEqual(toasts, [{ message: "conflict on the block" }]);
+  assert.deepEqual(toasts, ["conflict on the block"], "R10 F1: the board's toast takes a string");
   view.dispose();
 });
 

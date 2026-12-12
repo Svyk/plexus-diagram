@@ -167,6 +167,15 @@
   font-size: 13px;
 }
 
+.pxd-root .pxd-quicklook .pxd-ql__map {
+  display: block;
+  width: 240px;
+  height: 240px;
+  flex: none;
+  margin: 8px 0 0;
+  color: var(--pxd-muted);
+}
+
 /* Quick Look on a PDF card: the page drawn to the width, a themed page pill at the bottom, no sideways scroll. */
 .pxd-root .pxd-quicklook.pxd-quicklook--pdf {
   width: min(720px, calc(100% - 32px));

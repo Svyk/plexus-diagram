@@ -22,6 +22,7 @@ import {
   zoomAt,
 } from "../model/picture-view.js";
 import { flipStep } from "./pdf-flip.js";
+import { minimapSvg } from "./minimap-svg.js";
 import { detectPdfjs, firstPageAllowed } from "./pdf-first-page.js";
 
 const DEPTH = 3;
@@ -907,6 +908,18 @@ export function createQuickLook({ doc = globalThis.document, root, host, timers,
       if (Number.isFinite(item.qlCount)) count = item.qlCount;
       else try { count = boardPreview(item)?.count ?? 0; } catch { count = 0; }
       el("div", "pxd-ql__summary", body, `${count} ${count === 1 ? "item" : "items"}`);
+      if (Array.isArray(item.qlMap) && item.qlMap.length) {
+        const rects = item.qlMap.filter((b) => Number.isFinite(b?.x) && Number.isFinite(b?.y) && b.w > 0 && b.h > 0);
+        if (rects.length) {
+          const x0 = Math.min(...rects.map((b) => b.x));
+          const y0 = Math.min(...rects.map((b) => b.y));
+          const x1 = Math.max(...rects.map((b) => b.x + b.w));
+          const y1 = Math.max(...rects.map((b) => b.y + b.h));
+          const map = minimapSvg(doc, { v: [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)], items: rects, size: 240, pad: 20 });
+          map.setAttribute("class", "pxd-view-map pxd-ql__map");
+          body.append(map);
+        }
+      }
     } else if (item.kind === "page") {
       settle(host?.pagePreview?.(item.title, DEPTH, LIMIT), (p) => {
         if (!p?.exists) { el("div", "pxd-ql__placeholder", body, "Empty page"); return; }

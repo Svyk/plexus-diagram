@@ -13,7 +13,7 @@ import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
 import { createPlexusLibrary } from "../host/roam-plexus.js";
-import { addedToast, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
+import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -3366,6 +3366,7 @@ function buildBoardView(onFail, {
     });
     return libWarm;
   };
+  const coverFreeFns = new Set();
   const libraryCoverPeek = async (url) => {
     const key = coverKey(url);
     if (!key) return null;
@@ -3417,6 +3418,12 @@ function buildBoardView(onFail, {
     // R8 LB-d2: "Prepare PDF covers in the background" off means the library makes none either; peek still paints.
     busy: () => !coverWarmOn() || gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
       || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
+    // R10 Y2: told when a board gesture ends, so the library's cover queue starts then instead of after its busy wait.
+    onFree: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      coverFreeFns.add(fn);
+      return () => coverFreeFns.delete(fn);
+    },
     budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
   };
   // R9 B3: roam-plexus drawings and library shapes in the library. One adapter per board; read-only. Its covers wait
@@ -10273,10 +10280,10 @@ function buildBoardView(onFail, {
           found: pdfJsForText(win, doc),
           open: (lib) => openPdfDocument(lib, url, { allow: firstPageAllowed }),
         }),
-        onReady: () => {
+        onReady: (hash) => {
           try {
             if (pdfText?.paused?.()) return;
-            panel?.refreshSearch?.("pdf-text");
+            panel?.refreshSearch?.("pdf-text", { hash });
           } catch { /* panel gone */ }
         },
       });
@@ -10658,6 +10665,9 @@ function buildBoardView(onFail, {
       typing: () => { cancelImgEnqueue(); imgIndex?.pause(); pdfText?.pause(); },
       searchPdfText: (query, limit) => {
         try { return pdfTextIndex().search(query, limit); } catch { return []; }
+      },
+      pdfDocMatches: (hash, text) => {
+        try { return pdfTextIndex().docMatches(hash, text); } catch { return true; }
       },
       openPdfHit: (hit) => openPdfTextHit(hit, { add: false }),
       openPdfText: (hit, opts) => openPdfTextHit(hit, opts || {}),
@@ -11820,7 +11830,11 @@ function buildBoardView(onFail, {
       zoomGesture = gesturing && Boolean(info?.wheelZoom);
       itemsR.setPeekBlocked?.(gesturing);
       guardSelection(gesturing && Boolean(ctl.gestureKind?.()));
-      if (!gesturing) { hitShield.drop(); endUnderlay(); }
+      if (!gesturing) {
+        hitShield.drop();
+        endUnderlay();
+        for (const fn of [...coverFreeFns]) { try { fn(); } catch { /* panel gone */ } }
+      }
       setRootFlag("gesturing", gesturing);
       if (gesturing) markGestureShells();
       else clearGestureShells();
@@ -13766,6 +13780,16 @@ function buildBoardView(onFail, {
     return out;
   };
   const onBareBoard = (into) => !into || into === board()?.uid;
+  // R10 Y2: the board header's bottom edge in board units, plus a gap: a library stack lands below it. Null when the
+  // top bar is not measured.
+  const headerLine = () => {
+    try {
+      const tb = chrome.toolbar.el?.getBoundingClientRect?.();
+      if (!tb?.height || chrome.toolbar.el?.style?.display === "none") return null;
+      const rr = root.getBoundingClientRect?.() || rootRect;
+      return screenToWorld(vp, { x: 0, y: Math.max(0, tb.bottom - (rr.top || 0)) + 12 }).y;
+    } catch { return null; }
+  };
   // R8 LA-f2: the drag keeps the last answer and reuses it while the land rect and the card under the pointer are the
   // same (with snap on the rect changes once per grid cell); the drop always asks afresh.
   let libClear = null;
@@ -13817,10 +13841,12 @@ function buildBoardView(onFail, {
     const first = panelGhostSize;
     const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
     let land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    if (fresh > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
     if (onBareBoard(into)) {
       const input = clearInput(land, p);
       if (input.key !== libClear?.key && searchedThisFrame() && libOutline) { libPaintLater = [drag, { x, y, onBoard, into, p }]; return; }
       land = clearOfBoard(land, p, { reuse: true, input });
+      if (fresh > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
     }
     if (!libOutline) libOutline = libBox("pxd-lib-landing");
     libOutline.style.display = "";
@@ -13959,7 +13985,12 @@ function buildBoardView(onFail, {
     const at = panelSectionAt(p, drag);
     const b = board();
     const into = at && (at === b?.uid || b?.items?.get?.(at)?.type === "section") ? at : null;
-    if (onBareBoard(into)) land = clearOfBoard(land, p);
+    // R10 Y2: a stack lands below the board header, as its outline showed.
+    if (grid.length > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
+    if (onBareBoard(into)) {
+      land = clearOfBoard(land, p);
+      if (grid.length > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
+    }
     const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;

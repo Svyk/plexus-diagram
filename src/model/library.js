@@ -581,6 +581,7 @@ export function libraryQuickItem(entry, { blockString = null } = {}) {
   if (kind === "board") {
     const item = { uid, type: "card", kind: "board", title: text || "Board", string: own, content: [] };
     if (Number.isFinite(entry?.count)) item.qlCount = entry.count;
+    if (Array.isArray(entry?.map) && entry.map.length) item.qlMap = entry.map;
     return item;
   }
   return { uid, type: "card", kind: "pdf", title: text || "PDF", string: own, libPdf: { url: String(entry?.url || "") } };

@@ -3,7 +3,7 @@
 // cells in view, one PDF at a time, through the shared background budget, after the panel has been still for a moment,
 // never during a board gesture, at most LIB_COVER_CAP per panel opening. A cell that leaves view before its turn loses
 // it; a read already started finishes and warms the cache. A PDF whose cover could not be made is not tried again this
-// session. Only URLs the source allows (files in Roam's own storage for this graph) are made. Nothing here writes to
+// session (R10 Y2: tried again after 30 s, then 2 min). Only URLs the source allows (files in Roam's own storage for this graph) are made. Nothing here writes to
 // the graph.
 
 export const LIB_COVER_CAP = 12;
@@ -37,7 +37,30 @@ export function createCoverSrcCache(max = LIB_COVER_SRC_MAX) {
   };
 }
 
-const failed = new Set();
+// R10 Y2: a PDF whose cover could not be made (a moment offline, a read that broke) is tried again after these waits,
+// then left alone for the session. url → { n: failures, at: time of the last }.
+export const LIB_COVER_RETRY_MS = [30_000, 120_000];
+const failures = new Map();
+const failed = {
+  add(url, at = Date.now()) { const prev = failures.get(url); failures.set(url, { n: (prev?.n || 0) + 1, at }); },
+  // Not to be tried now: past its last retry, or still inside its wait.
+  has(url, at = Date.now()) {
+    const rec = failures.get(url);
+    if (!rec) return false;
+    if (rec.n > LIB_COVER_RETRY_MS.length) return true;
+    return at - rec.at < LIB_COVER_RETRY_MS[rec.n - 1];
+  },
+  // When a URL inside its wait may be tried again (Infinity when it never will).
+  dueAt(url) {
+    const rec = failures.get(url);
+    if (!rec) return 0;
+    if (rec.n > LIB_COVER_RETRY_MS.length) return Infinity;
+    return rec.at + LIB_COVER_RETRY_MS[rec.n - 1];
+  },
+  delete: (url) => failures.delete(url),
+  clear: () => failures.clear(),
+  get size() { return failures.size; },
+};
 export function libraryCoverFailures() { return failed; }
 export function resetLibraryCoverFailures() { failed.clear(); }
 
@@ -63,6 +86,7 @@ export function createLibraryCovers({
   let idleOff = null;
   let disposed = false;
   let stopped = false;
+  let freeOff = null;
   // R8 LB-d4: busy answers per URL this panel opening, the time a cell may be tried again, and the board-busy streak.
   const busyTries = new Map();
   const dueAt = new WeakMap();
@@ -112,6 +136,7 @@ export function createLibraryCovers({
   const clearWait = () => {
     if (waitOff) { try { waitOff(); } catch { /* gone */ } waitOff = null; }
     if (idleOff) { try { idleOff(); } catch { /* gone */ } idleOff = null; }
+    dropFree();
   };
 
   // The first cell that is due; a cell still waiting after a busy answer keeps its place and does not hold the rest.
@@ -121,7 +146,9 @@ export function createLibraryCovers({
     for (let i = 0; i < queue.length;) {
       const cell = queue[i];
       const spec = specOf(cell);
-      if (!spec || !live(cell) || hasCover(cell) || failed.has(spec.url) || givenUp(spec.url)) { queue.splice(i, 1); continue; }
+      if (!spec || !live(cell) || hasCover(cell) || failed.dueAt(spec.url) === Infinity || givenUp(spec.url)) { queue.splice(i, 1); continue; }
+      const retryAt = failed.dueAt(spec.url);
+      if (retryAt > t) { wait = Math.min(wait, retryAt - t); i += 1; continue; }
       const due = dueAt.get(cell) || 0;
       if (due > t) { wait = Math.min(wait, due - t); i += 1; continue; }
       queue.splice(i, 1);
@@ -139,11 +166,14 @@ export function createLibraryCovers({
     try { busy = source?.busy?.() === true; } catch { busy = false; }
     if (busy) {
       // A busy board (gesture, its own warm, the setting off): look again later, less often the longer it lasts.
+      // R10 Y2: a source that says when it is free (a gesture ended) starts the queue then.
       busyStreak += 1;
-      waitOff = later(() => { waitOff = null; pump(); }, LIB_COVER_BUSY_MS * 2 ** Math.min(busyStreak - 1, 3));
+      waitOff = later(() => { waitOff = null; dropFree(); pump(); }, LIB_COVER_BUSY_MS * 2 ** Math.min(busyStreak - 1, 3));
+      armFree();
       return;
     }
     busyStreak = 0;
+    dropFree();
     const { cell, wait } = next();
     if (!cell) {
       if (Number.isFinite(wait)) waitOff = later(() => { waitOff = null; pump(); }, wait);
@@ -171,16 +201,41 @@ export function createLibraryCovers({
         pump();
         return;
       }
-      if (res && typeof res.src === "string" && res.src) paintUrl(spec.url, res.src);
-      else failed.add(spec.url);
+      if (res && typeof res.src === "string" && res.src) { failed.delete(spec.url); paintUrl(spec.url, res.src); } else retryLater(cell, spec);
       pump();
     }, () => {
       running = false;
       if (disposed) return;
-      failed.add(spec.url);
+      retryLater(cell, spec);
       pump();
     });
   };
+  // R10 Y2: a failure waits its turn to be tried again; the try is given back, so a retry does not eat the cap.
+  const retryLater = (cell, spec) => {
+    failed.add(spec.url, now());
+    if (failed.dueAt(spec.url) === Infinity) return;
+    made = Math.max(0, made - 1);
+    if (live(cell) && !queue.includes(cell)) queue.push(cell);
+  };
+  function armFree() {
+    if (freeOff || typeof source?.onFree !== "function") return;
+    try {
+      const off = source.onFree(() => {
+        dropFree();
+        if (disposed || stopped) return;
+        if (waitOff) { try { waitOff(); } catch { /* gone */ } waitOff = null; }
+        busyStreak = 0;
+        pump();
+      });
+      freeOff = typeof off === "function" ? off : null;
+    } catch { freeOff = null; }
+  }
+  function dropFree() {
+    if (!freeOff) return;
+    const off = freeOff;
+    freeOff = null;
+    try { off(); } catch { /* gone */ }
+  }
 
   function pump() {
     if (disposed || stopped || running || made >= cap || !queue.length || waitOff || idleOff) return;
@@ -203,7 +258,7 @@ export function createLibraryCovers({
       if (disposed || cell.isConnected === false) return;
       if (typeof src === "string" && src) { paint(cell, src); return; }
       if (!allowed(spec.url)) return;
-      if (!live(cell) || failed.has(spec.url) || givenUp(spec.url) || queue.includes(cell) || hasCover(cell)) return;
+      if (!live(cell) || failed.dueAt(spec.url) === Infinity || givenUp(spec.url) || queue.includes(cell) || hasCover(cell)) return;
       queue.push(cell);
       pump();
     }, () => {});

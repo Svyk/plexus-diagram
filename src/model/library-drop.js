@@ -84,6 +84,15 @@ export function landing({ point, grab, first, bounds, snap = false, pitch = GRID
   return { x, y, w: Number(b.w), h: Number(b.h) };
 }
 
+// R10 Y2: the top of a landing never lies above `top` (board units: the board header's bottom edge plus a gap), so a
+// stack dropped near the top of the view is not partly under the header. With snap on it moves to the next grid line.
+export function belowHeader(land, top, { snap = false, pitch = GRID_PITCH } = {}) {
+  const t = Number(top);
+  if (!land || top == null || !Number.isFinite(t) || !(Number(land.y) < t)) return land;
+  const y = snap && pitch > 0 ? Math.ceil(t / pitch) * pitch : t;
+  return { ...land, y };
+}
+
 const firstWords = (text, max = 6) => {
   const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const head = words.slice(0, max).join(" ");

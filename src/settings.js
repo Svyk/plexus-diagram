@@ -1,5 +1,6 @@
 import { DEPOT_BUILD } from "./host/build-flavor.js";
 import { onGuardCount } from "./guard.js";
+import { setAttrOptions } from "./model/attr-model.js";
 import { integrations, statusLine } from "./model/detect.js";
 import { bindPerfReadout, perfReadoutText, readHostPerf } from "./perf-log.js";
 
@@ -85,6 +86,10 @@ export const SETTING_IDS = Object.freeze({
   exportBackground: "export-background",
   // R7 F1.
   boardLinksInPlace: "board-links-in-place",
+  // R10 Y4: Advanced. Defaults keep 3.59.0.
+  commaRefs: "comma-refs",
+  remoteProxies: "remote-proxies",
+  shapeCardLook: "shape-card-look",
   // Hidden. Not a panel row. JSON object, parsed by parseSpeedFlags.
   speedFlags: "speed-flags",
 });
@@ -169,12 +174,32 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.exportBackground]: "board background",
   // R7 F1.
   [SETTING_IDS.boardLinksInPlace]: true,
+  // R10 Y4.
+  [SETTING_IDS.commaRefs]: false,
+  [SETTING_IDS.remoteProxies]: false,
+  [SETTING_IDS.shapeCardLook]: "framed",
 });
 
 const BOARD_TONES = ["none", "paper", "gray", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink"];
 const MAP_ZOOMS = ["0.3", "0.45", "0.6"];
 const TOOLTIP_DELAYS = ["instant", "350 ms", "800 ms"];
 const TASK_CHIPS = ["full", "due only", "none"];
+const SHAPE_CARD_LOOKS = ["framed", "unframed"];
+const ADVANCED_IDS = [SETTING_IDS.commaRefs, SETTING_IDS.remoteProxies, SETTING_IDS.shapeCardLook];
+
+// R10 Y4: the attribute model and the shape card renderer read these on every model build and card paint. Set from
+// readSettings at install and from every panel change (and Reset), so a change needs no reload.
+let shapeLook = "framed";
+function noteAdvanced(id, value) {
+  const next = normalizeSetting(id, value);
+  if (id === SETTING_IDS.commaRefs) setAttrOptions({ commaRefs: next });
+  else if (id === SETTING_IDS.remoteProxies) setAttrOptions({ remoteProxies: next });
+  else if (id === SETTING_IDS.shapeCardLook) shapeLook = next;
+}
+
+export function shapeCardLook() {
+  return shapeLook;
+}
 
 const ENUMS = Object.freeze({
   [SETTING_IDS.graphLinks]: ["off", "attributes", "all"],
@@ -207,6 +232,7 @@ const ENUMS = Object.freeze({
   [SETTING_IDS.parseFootnotes]: ["inline", "end"],
   [SETTING_IDS.parseFootnoteFormat]: ["extension", "plain", "off"],
   [SETTING_IDS.exportBackground]: ["board background", "transparent"],
+  [SETTING_IDS.shapeCardLook]: SHAPE_CARD_LOOKS,
 });
 
 const NUMBERS = new Set([SETTING_IDS.defaultCardWidth, SETTING_IDS.defaultCardHeight]);
@@ -360,6 +386,7 @@ export function readSettings(extensionAPI) {
     }
     out[id] = normalizeSetting(id, raw);
   }
+  for (const id of ADVANCED_IDS) noteAdvanced(id, out[id]);
   let speedRaw = null;
   try { speedRaw = extensionAPI?.settings?.get?.(SETTING_IDS.speedFlags); } catch { speedRaw = null; }
   out[SETTING_IDS.speedFlags] = noteSpeedFlags(speedRaw);
@@ -396,6 +423,7 @@ export function onSettingsChange(fn) {
 }
 
 function emit(id, value) {
+  if (ADVANCED_IDS.includes(id)) noteAdvanced(id, value);
   if (INTEGRATION_SWITCH_IDS.has(id)) liveSwitches.set(id, normalizeSetting(id, value) === true);
   for (const fn of [...listeners]) {
     try {
@@ -759,6 +787,9 @@ const SETTING_ROWS = {
   [SETTING_IDS.parseFootnotes]: () => selectRow(SETTING_IDS.parseFootnotes, "Footnotes", "Inline places each note after the paragraph that cites it. End places every note after the insert.", ["inline", "end"]),
   [SETTING_IDS.parseFootnoteFormat]: () => selectRow(SETTING_IDS.parseFootnoteFormat, "PDF footnotes", "Extension writes each note under the page's #footnotes block and links it with an alias, the format of the Footnotes extension (it works without the extension). Plain keeps (N) in the text with the notes as lines. Off keeps the PDF's own marks.", ["extension", "plain", "off"]),
   [SETTING_IDS.exportBackground]: () => selectRow(SETTING_IDS.exportBackground, "Export background", "What a PNG or SVG export draws under the board. Board background is the board's tone and grid as you see them at 100 % zoom. Transparent draws no canvas, only the cards, sections and arrows.", ["board background", "transparent"]),
+  [SETTING_IDS.commaRefs]: () => switchRow(SETTING_IDS.commaRefs, "Commas between refs", "Off (the default): Tags:: [[a]], [[b]] is one text value. On: each ref is its own value in lanes, Kanban, the table, arrows and chips."),
+  [SETTING_IDS.remoteProxies]: () => switchRow(SETTING_IDS.remoteProxies, "Attributes reached through another block", "Off (the default): attributes under a block elsewhere that is just a card's [[page]] or ((block)) show only in Info and arrows. On: chips, lanes, the table and the timeline show them too."),
+  [SETTING_IDS.shapeCardLook]: () => selectRow(SETTING_IDS.shapeCardLook, "Shape cards", "Framed (the default) shows a library shape as a picture in a card. Unframed shows only the drawing; the frame comes back while it is selected.", SHAPE_CARD_LOOKS),
   // R7 F1.
   [SETTING_IDS.boardLinksInPlace]: () => switchRow(SETTING_IDS.boardLinksInPlace, "Board links open in place", "On (the default): a plain click on a link to a Plexus board (a block alias, a Roam link to the board, a link in a card) opens the board full screen over the page you are on; Back returns to that page where you left it. Off: Roam goes to the board's block as before. Shift-click and Cmd-click always keep Roam's handling."),
 };
@@ -806,6 +837,8 @@ const SETTING_GROUPS = [
   ["group-images", "Image search", DEPOT_BUILD ? "Search inside pictures by colour." : "Search inside pictures by colour, by the words in them, and by what they show.", [
     SETTING_IDS.imageColors, SETTING_IDS.imageProxyRead, ...(DEPOT_BUILD ? [] : [SETTING_IDS.imageText, SETTING_IDS.imageVectors]),
   ]],
+  // R10 Y4: other choices behind the 3.59.0 defaults.
+  ["group-advanced", "Advanced", "Other ways to read attributes and show library shapes. The defaults match Roam's attribute model.", ADVANCED_IDS],
 ];
 
 const ERROR_ROW_ID = "plexus-errors";

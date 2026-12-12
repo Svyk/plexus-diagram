@@ -20,6 +20,8 @@ function part(doc, node, tag, className) {
 export function renderShapeCard(doc, node, model, hooks = {}) {
   const el = node || doc.createElement("div");
   el.classList.add("pxd-shape-card");
+  // R10 Y4: the "Shape cards" setting. Unframed: only the drawing (cards.js drops the card frame on the item).
+  el.classList.toggle("pxd-shape-card--unframed", hooks.look === "unframed");
   const name = String(model?.name || "Shape");
   const src = typeof hooks.src === "string" && IMAGE_SRC.test(hooks.src) ? hooks.src : "";
   const show = hooks.tier === "detail" && hooks.visible !== false && src;

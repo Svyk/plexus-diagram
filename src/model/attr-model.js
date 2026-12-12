@@ -7,6 +7,23 @@ const TAG_Y = /#([^\s,#[\]]+)/y;
 const BLOCK_Y = /\(\(([\w-]+)\)\)/y;
 export const PASS_THROUGH_FIXED = "roam/meta";
 
+// R10 Y4: advanced settings (settings.js sets them). commaRefs: a comma between refs separates values, so
+// `[[a]], [[b]]` is two values (3.59.0 and the default read it as one text value). remoteProxies: the host's
+// attrKids also returns the attributes under blocks elsewhere that are exactly the entity's ref.
+const OPTIONS = { commaRefs: false, remoteProxies: false };
+
+export function setAttrOptions(next = {}) {
+  if (next && typeof next === "object") {
+    if ("commaRefs" in next) OPTIONS.commaRefs = next.commaRefs === true;
+    if ("remoteProxies" in next) OPTIONS.remoteProxies = next.remoteProxies === true;
+  }
+  return attrOptions();
+}
+
+export function attrOptions() {
+  return { commaRefs: OPTIONS.commaRefs, remoteProxies: OPTIONS.remoteProxies };
+}
+
 const stripClass = (s) => (s.indexOf("#") === -1 ? s : s.replace(CLASS_RE, ""));
 const isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
 
@@ -37,10 +54,11 @@ function balanced(s) {
 function scanRefs(s, from, to) {
   const tokens = [];
   const classTags = [];
+  const comma = OPTIONS.commaRefs;
   let i = from;
   while (i < to) {
     const c = s.charCodeAt(i);
-    if (isSpace(c)) { i++; continue; }
+    if (isSpace(c) || (comma && c === 44)) { i++; continue; }
     if (c === 35 && s.startsWith("#[[", i)) {
       const end = wikiEnd(s, i + 1, to);
       if (end < 0) return null;
@@ -363,6 +381,13 @@ function replaceAt(s, at, len, x) {
 function removeAt(s, at, len) {
   let a = s.slice(0, at);
   let b = s.slice(at + len);
+  if (OPTIONS.commaRefs) {
+    // The comma that separated the value goes with it: the one after it, else the one before it.
+    const after = /^\s*,/.exec(b);
+    const before = /,\s*$/.exec(a);
+    if (after) b = b.slice(after[0].length);
+    else if (before && !b.trim()) a = a.slice(0, a.length - before[0].length);
+  }
   if (!a) b = b.trimStart();
   else if (/\s$/.test(a) && /^\s/.test(b)) b = b.slice(1);
   else if (!b.trim()) a = a.trimEnd();
@@ -454,7 +479,10 @@ export function planAddValue({ name, assertions, ref, home = null, passThrough }
   if (!a) return home ? { op: "create", parent: home, string: `${name}:: ${r}` } : null;
   if (a.partial) return null;
   if (a.form === "tail" && a.tail === "text") return home ? { op: "create", parent: home, string: `${name}:: ${r}` } : null;
-  if (a.form === "tail") return strOp(a.uid, a.string, `${a.string.replace(/\s+$/, "")} ${r}`);
+  if (a.form === "tail") {
+    const sep = OPTIONS.commaRefs && a.values.length > 1 && a.string.slice(a.tailAt).includes(",") ? ", " : " ";
+    return strOp(a.uid, a.string, `${a.string.replace(/\s+$/, "")}${sep}${r}`);
+  }
   return { op: "create", parent: a.uid, string: r };
 }
 

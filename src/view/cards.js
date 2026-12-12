@@ -43,7 +43,7 @@ import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
-import { notedSpeedFlags, parseSpeedFlags, SETTING_IDS } from "../settings.js";
+import { notedSpeedFlags, onSettingsChange, parseSpeedFlags, SETTING_IDS, shapeCardLook } from "../settings.js";
 import { BODY_EDITING, setBodyState } from "../body-state.js";
 import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceChipKey } from "../model/source-chip.js";
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
@@ -2542,7 +2542,10 @@ export function createItemRenderer({
       if (rec.regionImg) cls.push("pxd-item--imgregion");
       if (item.kind === "region-ref") cls.push("pxd-item--region");
       if (item.kind === "drawing-ref") cls.push("pxd-item--drawing");
-      if (shapeRefOf(item)) cls.push("pxd-item--libshape");
+      if (shapeRefOf(item)) {
+        cls.push("pxd-item--libshape");
+        if (shapeCardLook() === "unframed") cls.push("pxd-item--unframed");
+      }
       if (item.kind === "pdf" && pdfLiveUid === item.uid) cls.push("pxd-pdf-live");
       if (item.kind === "pdf" && readingUidOf() === item.uid) cls.push("pxd-item--reading");
       if (item.kind === "highlight" && item.highlight?.image === true) cls.push("pxd-item--image");
@@ -7002,6 +7005,7 @@ export function createItemRenderer({
   const mountShapeBody = (rec, item, shape) => {
     const ref = item.target?.uid;
     rec.el.classList.add("pxd-item--libshape");
+    rec.el.classList.toggle("pxd-item--unframed", shapeCardLook() === "unframed");
     rec.refTitle = String(shape.name || "Shape").slice(0, REF_TITLE_MAX);
     if (editing?.uid !== item.uid && !rec.renaming) setHeaderTitle(rec.header, rec.refTitle);
     const off = rec.el.classList.contains("pxd-item--offscreen");
@@ -7014,6 +7018,7 @@ export function createItemRenderer({
         tier: lod,
         visible: detail,
         src: detail ? src : null,
+        look: shapeCardLook(),
         openSidebar: () => { try { host?.openInSidebar?.(ref, "block"); } catch { /* host */ } },
       });
     };
@@ -7021,6 +7026,16 @@ export function createItemRenderer({
     if (!detail) return;
     void shapeSrcOf(shape).then((src) => { if (src) paint(src); }).catch(() => {});
   };
+  // R10 Y4: a "Shape cards" change reaches the shape cards already on the board, with no rebuild.
+  const offShapeLook = onSettingsChange((id) => {
+    if (id !== SETTING_IDS.shapeCardLook || disposed) return;
+    const bare = shapeCardLook() === "unframed";
+    for (const rec of shells.values()) {
+      if (!rec?.el?.classList?.contains("pxd-item--libshape")) continue;
+      rec.el.classList.toggle("pxd-item--unframed", bare);
+      rec.shapeNode?.classList?.toggle("pxd-shape-card--unframed", bare);
+    }
+  });
   const mountRegionBody = (rec, item) => {
     const api = regionWindow().RoamPlexus ?? null;
     const ref = item.target?.uid;
@@ -10265,6 +10280,7 @@ export function createItemRenderer({
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    offShapeLook();
     hideRowPort();
     rowPort = null;
     upgradedTables.clear();

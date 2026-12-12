@@ -954,6 +954,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const was = rects.get(id);
       if (item.parentUid === lane.uid && was && bandIndexAt(laneRect, lane.axis, bands.length, center(was)) === at) continue;
       const passThrough = passNames();
+      // F2: the watches see only the entity's direct Name:: blocks, so a drop reads the entity again before planning.
+      const fresh = laneEntity(item);
+      const freshKey = entityKey(fresh);
+      if (freshKey) {
+        laneForget(freshKey);
+        try { host.forgetAttrKids?.(fresh); } catch { /* memo only */ }
+      }
       const row = laneRow(board, item, laneKids, laneResolve, passThrough, targetReadOnly);
       // None clears a value the lane shows; a value with no band (typed in Roam, past the cap) is never cleared by it.
       const key = laneValueOf(row, lane.laneAttr).key;

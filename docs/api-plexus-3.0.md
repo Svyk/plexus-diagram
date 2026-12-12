@@ -484,3 +484,21 @@ Session: `layoutOf(uid)`, `addPdfPageCards(rows)` (rows `{title, x, y, pageUid?,
 | `highlightAsk({highlight, string, uid, parsed?, title?})` | `highlight` is `highlightModel(...)`. Text: with a parse, `{doc: parsed, focus: {selection, page}}` (the parse supplies the nearby text); without, a `selectionDoc`. Area: the `![](url)` snapshot is the figure `image`; with a parse the focus is the page, without it an `imageDoc`. `source` is `{sourceUid: uid}`. Null for an empty text highlight or an area with no image. |
 | `highlightPart(ask, {uid, pdfUid, url})` | The basket part, keyed `hl:<uid>`. |
 | `highlightImageUrl(string)` | The url of the first `![](url)`, else `""`. |
+
+## 3.60.0 additions
+
+Excalidraw in the map, Kanban and table fixes, library and map leftovers, Advanced settings.
+
+| Export | Contract |
+|---|---|
+| `drawings()` (src/host/roam-plexus.js, on the adapter `createPlexusLibrary` returns) | Out: a Promise of a copy of the drawing rows `{uid, name, pageTitle, edited, texts}`. These are the same list and the same keep time as `find`. Resolves `[]` when Roam Plexus is not available or the read fails. No write. |
+| `layoutAtlas(entries, {…, drawings})` (src/model/atlas-layout.js) | `drawings`: null, or the rows above. Each row becomes a tile with id `drawing:<uid>` and role `drawing` in region `region:excalidraw` behind the Excalidraw chip. Drawing tiles are not in `tileOf`, so board links never point at them. |
+| atlas view options `plexus`, `onLeaveFor(go)` (src/view/atlas-view.js) | `plexus`: the adapter, or a function that returns it. Without it the map has no Excalidraw chip. `onLeaveFor(go)`: called before Open or Open in sidebar leaves the map for a drawing. `stats()` adds `drawings` and `drawMatches`. A drawing tile's menu has only Open and Open in sidebar. |
+| `laneAvoidRects(board, rects, selUid)` (src/model/attr-lanes.js) | Out: the rects `{x, y, w, h}` of every bound lane (a section with look `lane` and a `laneAttr`). A lane that holds `selUid`, or is `selUid`, is left out. Cmd+Enter placement stays out of these. Out: `[]` for a board with no items. |
+| `setAttrOptions({commaRefs, remoteProxies})`, `attrOptions()` (src/model/attr-model.js) | Out: `{commaRefs, remoteProxies}`. Both are false unless set to `true`. `commaRefs` makes `[[a]], [[b]]` two values; when false it is one text value. `remoteProxies` makes the host's `attrKidsMany` add the attributes under blocks elsewhere whose whole text is the entity's ref. `settings.js` sets both, and a change takes effect on the next model build. |
+| `kanbanExtraValues(row, field)`, `kanbanRefusal(row, field)` (src/model/kanban.js) | `kanbanExtraValues` returns how many values beyond the first one the column shows (0 for the To do, highlight and status fields). `kanbanRefusal` returns `""`, or the toast text for a card that holds several values of `field`. |
+| `belowHeader(land, top, {snap, pitch})` (src/model/library-drop.js) | Out: `land` with `y` raised to `top` when it lay above it, or to the next grid line when `snap` is on. Otherwise `land` unchanged. |
+| `DAY_PDF_Q` (src/host/library-days.js) | The query for the calendar's PDF cells: blocks on the given day pages whose string contains `pdf`. At most 50 rows a day are kept. |
+| `LIB_COVER_RETRY_MS` (src/view/library-covers.js) | `[30000, 120000]`: a failed cover is tried again after 30 s and then after 2 min, then left. |
+| `shapeCardLook()` (src/settings.js) | Out: `framed` (the default) or `unframed`. This is the Advanced setting Shape cards. |
+| `boardToMarkdown(board, rects, {blockTexts, blockKids, labels})` (src/model/export.js) | `blockKids`: a Map from uid to the child tree (`host.pullTree(uid, 20, 500)`). A referenced or embedded block prints with its children. `labels`: an optional Map that is filled with uid -> the line each card and section prints. The AI tool `read_board` uses those lines as titles and adds a `ref` field for a card that points at a block or page. |

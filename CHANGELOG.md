@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.60.0 — 2026-12-12
+
+The map finds your Excalidraw drawings, and the leftovers from 3.58.0 and 3.59.0 are done. Kanban and the table undo and refuse the way the board does, lanes make room for themselves, the library and the map are quicker to use from the keyboard, and Advanced settings let you change three of 3.59.0's choices.
+
+- **Excalidraw in the map.** With Roam Plexus installed, the map of all diagrams has an **Excalidraw** chip next to Recent, Daily notes and Pages. It shows your drawings in their own region, and the count line says how many (`27 diagrams · 5 drawings`). Search finds a drawing by its name, its page or the words inside it. Open a drawing from its tile, or open it in the sidebar.
+- **Kanban and the table.** Cmd+Z and Cmd+Shift+Z undo and redo a move. A card that holds several values of the column's attribute shows the first one with a `+N` mark, and a drop that would lose a value is refused with a note that says why. The views stay current when a card's attributes change somewhere else in Roam. The legend is hidden in both views.
+- **Lanes make room.** A bound lane that grows pushes the cards and sections beside it out of the way, in one undo step. A new card from Cmd+Enter does not land inside a lane it does not belong to. Lanes now follow changes as they happen instead of checking every second and a half.
+- **Library.** Search with several words finds items that have all of them. A dropped stack never lands under the board's header. The calendar shows the day's PDFs. Empty headings are hidden. A board row comes back after Undo. A cover that failed to load is tried again after 30 seconds and after 2 minutes. Drawings from Roam Plexus join the list when it loads after Plexus. Quick look shows a small map of a board. Focus goes back to the right place after Hide and Close.
+- **Map and keyboard.** Opening the map moves focus into it, Tab stays inside, and Esc or Close returns focus to where it was. The map's counts refresh in the background without slowing the board.
+- **Toolbar and export.** The card toolbar no longer covers its own card. Copy as text prints a referenced or embedded block with its children, and the AI tool `read_board` says what a card points at.
+- **Advanced settings.** Three new settings under Advanced. **Commas between refs** (off): when on, `Tags:: [[a]], [[b]]` is two values. **Attributes reached through another block** (off): when on, chips, lanes, Kanban and the table show them too, not only Info and arrows. **Shape cards** (Framed): Unframed shows only the drawing, and the frame comes back while the card is selected.
+
 ## 3.59.0 — 2026-12-11
 
 Attributes read the way Roam's new attribute model reads them, and Roam Plexus drawings and shapes join the library. Lanes, Kanban, the table, bound sections, property chips, the Info tab, the timeline and the attribute arrows now agree with Roam on what an attribute's values are, and a drop never changes which blocks are values. The library's filter chips say what they do when you rest on them.

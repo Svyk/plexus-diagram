@@ -93,6 +93,11 @@ function holdPdfTextDb(factory) {
   };
 }
 
+// R10 Y2: a board view that stops hands its finished words to the next one on the same database (board views come
+// and go one after another), so a new view does not read and fold the whole cache again. Only documents whose words
+// are all posted are handed over; a load or a fold still running is not.
+const warmIndex = new WeakMap();
+
 function requestResult(req) {
   return new Promise((resolve) => {
     try {
@@ -115,10 +120,13 @@ export function createPdfTextIndex({
   later = timerLater,
   onReady = null,
 } = {}) {
-  const docs = [];
-  const byKey = new Map();
-  const postings = new Map();
-  const buckets = new Map();
+  const usableFactory = Boolean(factory) && (typeof factory === "object" || typeof factory === "function");
+  const warm = usableFactory ? warmIndex.get(factory) || null : null;
+  if (warm) warmIndex.delete(factory);
+  const docs = warm ? warm.docs : [];
+  const byKey = warm ? warm.byKey : new Map();
+  const postings = warm ? warm.postings : new Map();
+  const buckets = warm ? warm.buckets : new Map();
   const queue = [];
   const queued = new Set();
   let pausedUntil = 0;
@@ -132,8 +140,8 @@ export function createPdfTextIndex({
   let cancelPostings = null;
   let finishSlices = null;
   const share = holdPdfTextDb(factory);
-  const byUrl = new Map();
-  let seq = 0;
+  const byUrl = warm ? warm.byUrl : new Map();
+  let seq = warm ? warm.seq : 0;
   const postingQueue = [];
   const postingLive = new Set();
   let postingPumping = false;
@@ -142,7 +150,7 @@ export function createPdfTextIndex({
   let rowSource = null;
   let rowCursor = 0;
   let rowFoldDone = true;
-  let rowStamp = "";
+  let rowStamp = warm ? warm.rowStamp : "";
   let foldDocs = new Map();
   // R7 L2-e: documents read back from the cache, remembered a few per slice.
   const rememberQueue = [];
@@ -444,6 +452,11 @@ export function createPdfTextIndex({
 
   function whenLoaded() {
     if (loaded) return loaded;
+    if (warm && !loadToken) {
+      loadDone = true;
+      loaded = Promise.resolve(true);
+      return loaded;
+    }
     const token = loadToken;
     loaded = (async () => {
       const keys = await withStore("readonly", (store) => requestResult(store.getAllKeys()));
@@ -736,8 +749,24 @@ export function createPdfTextIndex({
       loaded = null;
       try { finishSlices?.(); } catch { /* gone */ }
       finishSlices = null;
+    } else if (usableFactory) {
+      warmIndex.set(factory, { docs, byKey, byUrl, postings, buckets, seq, rowStamp: keepStamp ? rowStamp : "" });
     }
     share.release();
+  }
+
+  // R10 Y2: whether a document whose words are posted holds every typed word (exact or one edit away, as search
+  // matches), so the library re-runs its search only for a document that can change what it shows.
+  function docMatches(hash, text) {
+    const stored = byKey.get(hash);
+    if (!stored || stored.empty || postingLive.has(hash)) return false;
+    const needles = [];
+    for (const term of queryTerms(text)) {
+      if (term.includes(" ")) needles.push(...term.split(/\s+/).filter((word) => word.length >= 2));
+      else needles.push(term);
+    }
+    if (!needles.length) return false;
+    return needles.every((needle) => hitsFor(needle).list.some((hit) => hit.doc === stored));
   }
 
   function counts() {
@@ -757,5 +786,5 @@ export function createPdfTextIndex({
     arm();
   }
 
-  return { search, noteParsed, enqueue, pause, paused, stop, whenLoaded, counts, docs, version: PDF_TEXT_DB_VERSION };
+  return { search, docMatches, noteParsed, enqueue, pause, paused, stop, whenLoaded, counts, docs, version: PDF_TEXT_DB_VERSION };
 }

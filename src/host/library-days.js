@@ -5,7 +5,7 @@
 // the cache.
 
 import { sharedBgBudget } from "../bg-budget.js";
-import { isDailyTitle } from "../model/library.js";
+import { blockKind, isDailyTitle } from "../model/library.js";
 import { journalRows } from "../model/journal.js";
 import { LCAL_DAY_CAP, daysInMonth } from "../model/library-calendar.js";
 import { dailyPageTitle } from "../model/schema.js";
@@ -13,6 +13,11 @@ import { dailyPageTitle } from "../model/schema.js";
 // A daily page by title: its uid and its top-level blocks (uid, text, order).
 // `(limit … nil)`: a plain pull stops at 1,000 children.
 export const DAY_PULL = "[:block/uid :node/title {(limit :block/children nil) [:block/uid :block/string :block/order]}]";
+// R10 Y2: PDF blocks anywhere on the month's daily pages (nested ones too), one query per month read. The string test
+// is loose ("pdf"); the reader keeps only real PDF macros below the top level.
+export const DAY_PDF_Q = "[:find ?t ?u ?s :in $ [?t ...] :where [?p :node/title ?t] [?b :block/page ?p] [?b :block/string ?s] [(clojure.string/includes? ?s \"pdf\")] [?b :block/uid ?u]]";
+// Nested PDFs kept per day.
+const DAY_PDFS_CAP = 50;
 // Pages created and last edited, by day: one index for the whole graph, built once per session in small parts. A
 // range query per month cost 110-125 ms on an 8,129-page graph (one long task each, two per month); the page ids
 // take ~8 ms and each 500-page pull ~7 ms, so the index never holds the main thread long and every month after the
@@ -47,6 +52,8 @@ export function createLibraryDays({
   indexAge = 60_000,
   // Pages read off: no created or edited marks (a graph where the page scan is too slow to run per month).
   pagesOff = () => false,
+  // R10 Y2: (titles) → [[title, uid, string], …] PDF blocks anywhere on those pages; null leaves nested PDFs out.
+  pdfs = null,
   // The wall clock the index's build and refresh times are kept on (Roam's :edit/time is one too).
   wall = () => Date.now(),
 } = {}) {
@@ -89,12 +96,35 @@ export function createLibraryDays({
       entry.title = titles[i];
       if (!node || !node[":block/uid"]) continue;
       const all = journalRows(node);
-      const rows = all.slice(0, DAY_ROWS_CAP).map((r) => ({ ...r, text: String(r.text ?? "").slice(0, ROW_TEXT_MAX) }));
+      const bodies = new Map();
+      for (const kid of Array.isArray(node[":block/children"]) ? node[":block/children"] : []) {
+        const body = kid?.[":block/string"];
+        if (typeof body === "string" && kid?.[":block/uid"]) bodies.set(String(kid[":block/uid"]), body);
+      }
+      // R10 Y2: a PDF row keeps its whole string, so the day list makes a PDF cell with the right url.
+      const rows = all.slice(0, DAY_ROWS_CAP).map((r) => {
+        const row = { ...r, text: String(r.text ?? "").slice(0, ROW_TEXT_MAX) };
+        const body = bodies.get(r.uid);
+        if (body && blockKind(body) === "pdf") row.pdf = body;
+        return row;
+      });
       entry.exists = true;
       entry.uid = String(node[":block/uid"]);
       entry.count = all.length;
       entry.rows = rows;
       entry.lines = rows.map((r) => r.text).filter((s) => s.trim()).slice(0, 2);
+    }
+    if (typeof pdfs !== "function") return;
+    let found = [];
+    try { found = pdfs(titles) || []; } catch { found = []; }
+    const dayOf = new Map(titles.map((t, i) => [t, i + 1]));
+    for (const rec of Array.isArray(found) ? found : []) {
+      const [title, uid, string] = Array.isArray(rec) ? rec : [];
+      const entry = out.days[dayOf.get(title)];
+      if (!entry || !uid || typeof string !== "string" || blockKind(string) !== "pdf") continue;
+      if (entry.rows.some((r) => r.uid === uid)) continue;
+      if (!entry.pdfs) entry.pdfs = [];
+      if (entry.pdfs.length < DAY_PDFS_CAP && !entry.pdfs.some((p) => p.uid === uid)) entry.pdfs.push({ uid: String(uid), string });
     }
   };
 
@@ -446,6 +476,7 @@ export function roamLibraryDays(host, opts = {}) {
     pullMany: typeof data?.pull_many === "function" ? (pattern, eids) => data.pull_many(pattern, eids) : null,
     pull: typeof data?.pull === "function" ? (pattern, eid) => data.pull(pattern, eid) : null,
     q: (query, ...inputs) => host.q(query, ...inputs),
+    pdfs: typeof host?.q === "function" ? (titles) => host.q(DAY_PDF_Q, titles) : null,
     ...opts,
   });
   if (keep) roamReaders.set(host, reader);

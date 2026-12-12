@@ -44,6 +44,8 @@ const NARROW_KINDS = new Set(["page", "daily", "block", "board"]);
 // R8 LA-e: while the PDF-text index builds, its notices re-run the search at most once per PDF_REFRESH_GAP_MS, and once
 // after the last notice.
 const PDF_REFRESH_GAP_MS = 5000;
+// R10 Y2: how long one part of a typed search may hold the main thread before the next part waits for a new task.
+const SEARCH_SLICE_MS = 12;
 const UNDER_PAUSE_MS = 200;
 const BROWSE_SORTS = new Set(["edited", "created", "oldest", "title"]);
 const LIMIT = 40;
@@ -857,6 +859,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const viewSwitch = makeViewSwitch(tools);
   let dayViewSwitch = null;
   let calendar = null;
+  // The calendar's day lists (dayCell adds each), for their Tab stops and Not on this board.
+  const dayLists = new Set();
   let libView = "cards";
   try { libView = on.loadLibraryView?.() === "list" ? "list" : "cards"; } catch { libView = "cards"; }
   const paintView = () => {
@@ -1138,6 +1142,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const entry = { string, kind, text };
     if (url) entry.url = url;
     if (Number.isFinite(r.pxdCount)) entry.count = r.pxdCount;
+    if (kind === "board" && Array.isArray(r.pxdBoardRead?.items) && r.pxdBoardRead.items.length) entry.map = r.pxdBoardRead.items;
     return entry;
   };
   const qlOpen = () => Boolean(qlCell) && on.isQuickLookOpen?.() === true;
@@ -1250,6 +1255,28 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     for (const r of [activeRow, ...picked]) if (r && results.contains?.(r) && rowHidden(r) && retireRow(r)) any = true;
     return any;
   };
+  // R10 Y2: a row that hid under the focus (or with the focus already on the page): a day list's next cell takes it,
+  // in the results the next row becomes the active one and the search field takes the keys.
+  const focusPastHidden = (r) => {
+    const a = doc.activeElement;
+    if (a && a !== doc.body && a !== r && !r.contains?.(a)) return;
+    const list = r.parentElement;
+    const day = Boolean(list) && dayLists.has(list);
+    const rows = list ? [...list.querySelectorAll(day ? ".pxd-panel__row--cell" : ".pxd-panel__row")] : [];
+    const at = rows.indexOf(r);
+    const next = rows.slice(at + 1).find((c) => !rowHidden(c)) || rows.slice(0, Math.max(0, at)).reverse().find((c) => !rowHidden(c)) || null;
+    retireRow(r);
+    const take = (n) => { try { n.focus({ preventScroll: true }); } catch { n.focus?.(); } };
+    if (day) {
+      if (next) { roveDayStop(r, next); take(next); return; }
+      const grid = calendar?.el?.querySelector?.(".pxd-lcal__grid") || null;
+      if (grid) { take(grid); return; }
+      take(input);
+      return;
+    }
+    if (next) setActive(next);
+    take(input);
+  };
   const allCells = () => [...results.querySelectorAll(".pxd-panel__row--cell")].filter(live);
   const cellsNow = () => allCells().filter((r) => !isHiddenRow(r));
   // R7 L1-h: a refresh repaints the cells as new nodes. A pick follows its row's key onto the new cell; a pick whose
@@ -1319,6 +1346,29 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (!n.classList.contains("pxd-panel__row")) { close(); head = n; any = false; } else if (live(n) && !isHiddenRow(n)) any = true;
     }
     close();
+    paintDaysNotOn();
+  };
+  // R10 Y2: in a calendar day list a section heading over cells that all hide goes with them, and a list whose every
+  // cell hides says "All on this board".
+  const paintDaysNotOn = () => {
+    for (const list of dayLists) {
+      if (list.isConnected === false) continue;
+      let head = null;
+      let any = false;
+      let anyCell = false;
+      let anyShown = false;
+      const close = () => { if (head) setShown(head, !notOn || any); };
+      for (const n of list.querySelectorAll(".pxd-lcal__sec, .pxd-panel__row--cell")) {
+        if (n.classList.contains("pxd-lcal__sec")) { close(); head = n; any = false; continue; }
+        anyCell = true;
+        if (!rowHidden(n)) { any = true; anyShown = true; }
+      }
+      close();
+      let line = list.querySelector(".pxd-lcal__allon");
+      const allOn = notOn && anyCell && !anyShown;
+      if (allOn && !line) line = el("div", "pxd-panel__empty pxd-lcal__allon", list, "All on this board");
+      if (line) setShown(line, allOn);
+    }
   };
   const paintFoot = (more = footMore) => {
     footMore = more === true;
@@ -1657,6 +1707,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R8 LB-d5: covers.stop() also ends the calendar day list's watch; its cells are watched again (they stay put).
   const rewatchDayCovers = () => { for (const r of calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || []) coverWatch(r); };
   const clearResults = () => {
+    unwatchAllGone();
     dropCellQueue();
     covers?.stop();
     pxCovers?.stop();
@@ -1932,9 +1983,38 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     return v.pxdSig;
   };
   const boardSame = (r, v) => r.pxdBoardRead === v || (r.pxdBoardCheap === boardCheap(v) && r.pxdBoardSig === boardSig(v));
+  // R10 Y2: a board row hidden because its board went watches the board block, so a board brought back by Roam's own
+  // undo (after the 12 s Undo window, which tells the library nothing) shows its row again. One watch per hidden row,
+  // only while the panel shows; a new search, a close or the board's return ends it.
+  const goneWatches = new Map();
+  const unwatchGone = (r) => {
+    const off = goneWatches.get(r);
+    if (!goneWatches.delete(r)) return;
+    try { off?.(); } catch { /* host */ }
+  };
+  const unwatchAllGone = () => { for (const r of [...goneWatches.keys()]) unwatchGone(r); };
+  const watchGone = (r) => {
+    if (goneWatches.has(r) || typeof host?.watchBlock !== "function" || panel.style.display === "none") return;
+    const key = String(r.pxdBoardKey || "");
+    const uid = key.startsWith("board:") ? key.slice(6) : "";
+    if (!uid) return;
+    let off = null;
+    try {
+      off = host.watchBlock(uid, (after) => {
+        if (typeof after?.[":block/string"] !== "string" || !goneWatches.has(r)) return;
+        unwatchGone(r);
+        try { on.preview?.forget?.(key); } catch { /* host */ }
+        r.pxdFollowAsked = null;
+        try { on.preview?.request?.(key, (v) => followBoard(r, v)); } catch { /* host */ }
+      });
+    } catch { off = null; }
+    if (typeof off === "function") goneWatches.set(r, off);
+  };
   const followBoard = (r, v) => {
     if (!r.isConnected && root.isConnected !== false) return;
     const gone = v?.missing === true;
+    if (gone) watchGone(r);
+    else unwatchGone(r);
     if (gone !== r.classList.contains("pxd-panel__row--gone")) {
       r.classList.toggle("pxd-panel__row--gone", gone);
       r.style.display = gone || r.classList.contains("pxd-panel__row--narrowed") ? "none" : "";
@@ -2168,6 +2248,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (size) on.addBeside?.(string, size);
       else on.addBeside?.(string);
       r.classList.add("pxd-panel__row--on");
+      // R10 Y2: Not on this board hides the row just added: focus does not stay on it (or fall to the page).
+      if (isHiddenRow(r)) focusPastHidden(r);
     });
     listenRow(r, "dragstart", (event) => {
       try {
@@ -2882,7 +2964,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     shownLiteralKeys = shown.map(cardRowKey);
     showMoreRow({ more });
   };
+  // R10 Y2: a typed search hands the main thread back between its parts (each graph query, the PDF text, the parts
+  // index) once a part has run for most of a frame, and a newer search stops the rest. A part that took less runs on.
+  let sliceAt = 0;
+  const sliceClock = () => (typeof timers?.now === "function" ? timers.now() : (globalThis.performance?.now?.() ?? Date.now()));
+  const yieldIfLong = async () => {
+    if (sliceClock() - sliceAt < SEARCH_SLICE_MS) return;
+    await new Promise((resolve) => { if (typeof setTimeout === "function") setTimeout(resolve, 0); else resolve(); });
+    sliceAt = sliceClock();
+  };
   const runSearch = async ({ quiet = false, more = false, refresh = false } = {}) => {
+    sliceAt = sliceClock();
     paintText = String(input.value || "");
     if (!more && !refresh) browseLimit = LIMIT;
     if (!more) try { on.preview?.cancel?.(); } catch { /* host */ }
@@ -2985,12 +3077,19 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     // parallel with the host search). Tag, day, page and the "more" filters leave them out this round.
     const pxMixed = Boolean(otherNeedle) && !normFilter.tag && !normFilter.days && filter.orphan !== true && !hasPages
       && !metaActive && !filter.thisBoard && pxKinds().length > 0;
+    await yieldIfLong();
+    if (id !== queryId) return;
     const pxJob = pxMixed ? findPlexus(otherNeedle, browseLimit) : null;
+    // R10 Y2: the host's rows do not wait for roam-plexus. An answer ready by paint time paints in place; a later one
+    // joins after the host's groups (a refresh still waits, so its rows do not flicker).
+    let pxDone = null;
+    if (pxJob) pxJob.then((cards) => { pxDone = cards; }, () => { pxDone = []; });
     try {
       if (textOnlyQuery || (!libActive && hasPages) || (stripImageFromHost && !hostFilter.types.length)) {
         pack = { rows: [], queries: [] };
       } else if (typeof host?.librarySearch === "function") {
-        pack = await Promise.resolve(host.librarySearch(hostFilter, browseLimit, { pdfMatch: on.pdfMatch, pdfList: on.pdfList, sort }));
+        // R10 Y2: the fourth argument lets the host pause between its queries; a host without it answers at once.
+        pack = await Promise.resolve(host.librarySearch(hostFilter, browseLimit, { pdfMatch: on.pdfMatch, pdfList: on.pdfList, sort }, { pause: yieldIfLong, stale: () => id !== queryId }));
       } else {
         const q = otherNeedle;
         if (!q) {
@@ -3041,8 +3140,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     if (exclude.length) rows = rows.filter((r) => !cardExcluded(r, exclude));
     let pxCards = [];
+    let pxLate = false;
     if (pxJob) {
-      pxCards = await pxJob;
+      for (let i = 0; i < 8 && !pxDone; i += 1) await null;
+      if (pxDone || refresh) pxCards = pxDone || await pxJob;
+      else pxLate = true;
       if (id !== queryId) return;
       if (exclude.length) pxCards = pxCards.filter((r) => !cardExcluded(r, exclude));
       // A drawing or shape found by the host as a plain block shows once, in its own group.
@@ -3057,6 +3159,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const kinds = allOn && !wantFigures ? [] : (explicitKinds.length ? explicitKinds : (checked.has("pdf") && (otherNeedle || hasPages) ? textPartKinds : []));
     if (!textOnlyQuery && typeof on.searchParts === "function" && wantPdfBody
       && (otherNeedle || kinds.length || hasPages) && figAllowed) {
+      await yieldIfLong();
+      if (id !== queryId) return;
       const t0 = Date.now();
       try { parts = (await Promise.resolve(on.searchParts({ text: otherNeedle, kinds, pages: filter.pages }, LIMIT))) || []; } catch { parts = []; }
       if (id !== queryId) return;
@@ -3067,6 +3171,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const runImg = useImageSearch;
     const runFig = wantFigures && figAllowed;
     if ((runImg || runFig) && (needle || hasPages || filter.types.length || normFilter.tag || normFilter.days || filter.orphan === true || metaActive)) {
+      await yieldIfLong();
+      if (id !== queryId) return;
       const imgQuery = buildImageQuery({ text: needle, images: runImg, figures: runFig, pages: filter.pages }, normFilter, metaFilter, filter);
       const imgAc = typeof AbortController === "function" ? new AbortController() : null;
       imgMeaningAbort = imgAc;
@@ -3197,6 +3303,22 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     wantNames(rows, { front: true, all: checked.has("pdf") && checked.size < ALL_TYPES.length });
     if (!textOnlyQuery) scheduleSemantic(id, semFilter, rows, parsedUrls, { exclude, refresh, restore: pendingRestore });
     handleMeaning(pendingRestore);
+    if (pxLate) pxJob.then((cards) => joinPlexus(id, exclude.length ? cards.filter((r) => !cardExcluded(r, exclude)) : cards), () => {});
+  };
+  // R10 Y2: roam-plexus groups that answered after the host's rows painted: after the literal groups, before Show more
+  // and the by-meaning rows.
+  const joinPlexus = (id, cards) => {
+    if (id !== queryId || !Array.isArray(cards) || !cards.length || panel.style.display === "none" || tab !== "search") return;
+    const isTail = (n) => ["pxd-panel__show-more", "pxd-panel__sem-head", "pxd-panel__row--sem", "pxd-panel__img-hint"].some((c) => n.classList?.contains?.(c));
+    const anchor = [...results.children].find(isTail) || null;
+    const had = new Set(results.children);
+    paintPlexus(cards, (title) => el("div", "pxd-panel__group", results, title));
+    if (anchor) for (const n of [...results.children]) if (!had.has(n)) results.insertBefore(n, anchor);
+    for (const n of [...results.querySelectorAll(".pxd-panel__empty")]) if (!n.classList?.contains?.("pxd-panel__hint")) n.remove();
+    const keys = (shownLiteralKeys || []).filter((k) => k !== "__more__");
+    const more = (shownLiteralKeys || []).includes("__more__");
+    shownLiteralKeys = [...keys, ...cards.map(cardRowKey), ...(more ? ["__more__"] : [])];
+    queueFoot();
   };
 
   // The local parse store's PDF urls (Parsed PDFs). Null when the board does not say.
@@ -3858,14 +3980,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const name = b?.dataset?.tab;
     if (name && head.contains?.(b) && Object.prototype.hasOwnProperty.call(tabButtons, name)) setTab(name);
   });
-  listen(closeBtn, "click", () => api.close());
+  // R10 Y2: the Close button gives focus to the board, not the page.
+  listen(closeBtn, "click", () => api.close({ focusBoard: true }));
 
   // R7 L2: the calendar. Every item it lists is the Library's cell (Cards view) or row (List view), so it click-adds,
   // drags, shows On board and fills its preview after paint as Library cells do.
   // R8 LB-c: a day's cell takes focus (a click or the calendar's keys), so Space can open its quick look.
   // One Tab stop per day list (its first cell); the arrows move it, so Tab from the grid comes back to the last cell used.
   // R8 LA-f4: a cell Not on this board hides is never the list's Tab stop; the first cell that shows is.
-  const dayLists = new Set();
   const dayCell = (parent, card) => {
     const r = row(parent, card, { cell: true, cellRoot: parent });
     const stop = parent.pxdTabStop;
@@ -4438,7 +4560,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       else indexNote.removeAttribute("title");
     },
     refreshOutline() { if (api.isOpen() && tab === "outline") renderOutline(); },
-    refreshSearch(kind) {
+    refreshSearch(kind, info = null) {
       if (!api.isOpen() || tab !== "search" || related) return;
       if (like) {
         if (kind === "pdf-text") return;
@@ -4458,7 +4580,17 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
           if (kind === "pictures" && !checked.has("image") && !checked.has("figure")) return;
         }
       }
-      if (kind === "pdf-text") { schedulePdfRefresh(); return; }
+      if (kind === "pdf-text") {
+        // R10 Y2: a document that finished indexing re-runs the search only when it holds the typed words.
+        const hash = info?.hash;
+        if (hash && typeof on.pdfDocMatches === "function") {
+          let hit = true;
+          try { hit = on.pdfDocMatches(hash, positiveSearchText(String(input.value || "").trim())) === true; } catch { hit = true; }
+          if (!hit) return;
+        }
+        schedulePdfRefresh();
+        return;
+      }
       refreshTimer?.();
       refreshTimer = timers.later(() => {
         refreshTimer = null;
@@ -4541,9 +4673,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if (viewSignature(views) === viewSig) return;
       renderViews();
     },
-    close() {
+    close({ focusBoard = false } = {}) {
       // R8 LA-a: focus held inside the panel goes to the board when the panel hides, not to the page.
-      const held = api.isOpen() && panel.contains?.(doc.activeElement);
+      const held = (api.isOpen() && panel.contains?.(doc.activeElement)) || focusBoard === true;
       // R8 LA-f7: a quick look opened from the library does not outlive it.
       if (qlCell) { qlCell = null; qlKeys(false); try { on.closeQuickLook?.(); } catch { /* host */ } }
       setPickerOpen(false);
@@ -4558,6 +4690,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       root.removeAttribute("data-pxd-panel-open");
       covers?.stop();
       pxCovers?.stop();
+      unwatchAllGone();
       try { on.plexus?.cover?.cancel?.(); } catch { /* adapter */ }
       on.opened?.(false);
       if (held) { try { on.focusBoard?.(); } catch { /* host */ } }
@@ -4648,6 +4781,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     },
     dispose() {
       panelDisposed = true;
+      unwatchAllGone();
       if (qlCell) { qlCell = null; try { on.closeQuickLook?.(); } catch { /* host */ } }
       covers?.dispose();
       pxCovers?.dispose();

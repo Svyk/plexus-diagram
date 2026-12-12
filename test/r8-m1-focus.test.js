@@ -169,7 +169,7 @@ test("M1-b 4: the focused menu item shows a ring an outline-killing rule cannot 
   assert.match(css, /button\.pxd-atlas__menu-item:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--pxd-accent\)/);
 });
 
-test("M1-e1: Tab and Shift+Tab leave an open map menu: it closes, the chip has the keyboard, the key keeps its default", () => {
+test("M1-e1 / Y3-2: Tab and Shift+Tab leave an open map menu: it closes and the chip keeps the keyboard", () => {
   for (const shiftKey of [false, true]) {
     const t = setup(family(10));
     try {
@@ -183,7 +183,8 @@ test("M1-e1: Tab and Shift+Tab leave an open map menu: it closes, the chip has t
       const ev = t.key("Tab", t.doc.activeElement, { shiftKey });
       assert.equal(Boolean(t.root.querySelector(".pxd-atlas__menu")), false, `menu closed (shift ${shiftKey})`);
       assert.equal(activeUid(t), "kid3", "back on the chip, as on Escape");
-      assert.equal(ev.defaultPrevented, false, "Tab takes its default from the chip");
+      // R10 Y3-2: the Tab ends on the chip the menu belonged to; it does not move on.
+      assert.equal(ev.defaultPrevented, true, "Tab stays on the chip");
       assert.ok(t.unfolded());
     } finally { t.restore(); }
   }

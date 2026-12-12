@@ -13,7 +13,7 @@ import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createLibraryPreview } from "../host/library-preview.js";
 import { createPlexusLibrary } from "../host/roam-plexus.js";
-import { addedToast, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
+import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
@@ -137,7 +137,7 @@ import { syncEmptyHint } from "./empty-hint.js";
 import { applyMotionClasses, motionProfile, resolveMotion } from "./motion.js";
 import { mountTable } from "./table-view.js";
 import { mountKanban } from "./kanban-view.js";
-import { laneFields } from "../model/attr-lanes.js";
+import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
 import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, nextPanelWidth } from "../model/info.js";
@@ -1873,6 +1873,8 @@ function buildBoardView(onFail, {
   let tableCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
   let kanbanMode = false;
   let kanbanCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
+  // R10: the link legend is painted later; Kanban and Table hide it (no links are drawn there).
+  let legendForMode = () => {};
   let lastOverlayClose = 0;
   const noteOverlayClosed = () => { lastOverlayClose = Date.now(); };
   let laterCtl = { open() { return false; }, close() {}, refresh() {}, isOpen() { return false; }, dispose() {} };
@@ -1895,6 +1897,7 @@ function buildBoardView(onFail, {
     chrome?.toolbar?.setTable?.(tableMode);
     if (tableMode) tableCtl.open();
     else tableCtl.close();
+    legendForMode();
   };
   const setKanban = (on) => {
     const next = Boolean(on);
@@ -1906,6 +1909,7 @@ function buildBoardView(onFail, {
     chrome?.toolbar?.setKanban?.(kanbanMode);
     if (kanbanMode) kanbanCtl.open();
     else kanbanCtl.close();
+    legendForMode();
   };
   const setOutline = (on) => {
     outlineMode = Boolean(on);
@@ -3366,6 +3370,7 @@ function buildBoardView(onFail, {
     });
     return libWarm;
   };
+  const coverFreeFns = new Set();
   const libraryCoverPeek = async (url) => {
     const key = coverKey(url);
     if (!key) return null;
@@ -3417,6 +3422,12 @@ function buildBoardView(onFail, {
     // R8 LB-d2: "Prepare PDF covers in the background" off means the library makes none either; peek still paints.
     busy: () => !coverWarmOn() || gesturing || disposed || suspended || Boolean(pdfWarm?.running?.()) || Boolean(firstPage?.busy?.())
       || readPane?.isOpen?.() === true || Boolean(pdfFlip?.live?.()),
+    // R10 Y2: told when a board gesture ends, so the library's cover queue starts then instead of after its busy wait.
+    onFree: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      coverFreeFns.add(fn);
+      return () => coverFreeFns.delete(fn);
+    },
     budget: () => (notedSpeedFlags().bgBudget === false ? null : sharedBgBudget()),
   };
   // R9 B3: roam-plexus drawings and library shapes in the library. One adapter per board; read-only. Its covers wait
@@ -5995,6 +6006,8 @@ function buildBoardView(onFail, {
       const ir = r.get(it.uid);
       if (ir) avoid.push(ir);
     }
+    // R10: a bound lane is not a free spot: a card from the library lands outside it, unless the selection is in it.
+    avoid.push(...laneAvoidRects(b, r, sel?.uid ?? null));
     const minX = Math.min(...planned.map((c) => c.x));
     const minY = Math.min(...planned.map((c) => c.y));
     const maxR = Math.max(...planned.map((c) => c.x + (c.w ?? w)));
@@ -10273,10 +10286,10 @@ function buildBoardView(onFail, {
           found: pdfJsForText(win, doc),
           open: (lib) => openPdfDocument(lib, url, { allow: firstPageAllowed }),
         }),
-        onReady: () => {
+        onReady: (hash) => {
           try {
             if (pdfText?.paused?.()) return;
-            panel?.refreshSearch?.("pdf-text");
+            panel?.refreshSearch?.("pdf-text", { hash });
           } catch { /* panel gone */ }
         },
       });
@@ -10658,6 +10671,9 @@ function buildBoardView(onFail, {
       typing: () => { cancelImgEnqueue(); imgIndex?.pause(); pdfText?.pause(); },
       searchPdfText: (query, limit) => {
         try { return pdfTextIndex().search(query, limit); } catch { return []; }
+      },
+      pdfDocMatches: (hash, text) => {
+        try { return pdfTextIndex().docMatches(hash, text); } catch { return true; }
       },
       openPdfHit: (hit) => openPdfTextHit(hit, { add: false }),
       openPdfText: (hit, opts) => openPdfTextHit(hit, opts || {}),
@@ -11082,7 +11098,7 @@ function buildBoardView(onFail, {
   const paintLegend = () => {
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
     legend.replaceChildren();
-    if (!rows.length) {
+    if (!rows.length || tableMode || kanbanMode) {
       legend.hidden = true;
       legend.setAttribute("hidden", "");
       return;
@@ -11101,6 +11117,7 @@ function buildBoardView(onFail, {
       legend.append(btn);
     }
   };
+  legendForMode = () => { if (!disposed) paintLegend(); };
   listen(legend, "click", (ev) => {
     const btn = ev.target?.closest?.(".pxd-legend__row");
     if (!btn || disposed) return;
@@ -11820,7 +11837,11 @@ function buildBoardView(onFail, {
       zoomGesture = gesturing && Boolean(info?.wheelZoom);
       itemsR.setPeekBlocked?.(gesturing);
       guardSelection(gesturing && Boolean(ctl.gestureKind?.()));
-      if (!gesturing) { hitShield.drop(); endUnderlay(); }
+      if (!gesturing) {
+        hitShield.drop();
+        endUnderlay();
+        for (const fn of [...coverFreeFns]) { try { fn(); } catch { /* panel gone */ } }
+      }
       setRootFlag("gesturing", gesturing);
       if (gesturing) markGestureShells();
       else clearGestureShells();
@@ -13766,6 +13787,16 @@ function buildBoardView(onFail, {
     return out;
   };
   const onBareBoard = (into) => !into || into === board()?.uid;
+  // R10 Y2: the board header's bottom edge in board units, plus a gap: a library stack lands below it. Null when the
+  // top bar is not measured.
+  const headerLine = () => {
+    try {
+      const tb = chrome.toolbar.el?.getBoundingClientRect?.();
+      if (!tb?.height || chrome.toolbar.el?.style?.display === "none") return null;
+      const rr = root.getBoundingClientRect?.() || rootRect;
+      return screenToWorld(vp, { x: 0, y: Math.max(0, tb.bottom - (rr.top || 0)) + 12 }).y;
+    } catch { return null; }
+  };
   // R8 LA-f2: the drag keeps the last answer and reuses it while the land rect and the card under the pointer are the
   // same (with snap on the rect changes once per grid cell); the drop always asks afresh.
   let libClear = null;
@@ -13817,10 +13848,12 @@ function buildBoardView(onFail, {
     const first = panelGhostSize;
     const bounds = fresh > 1 ? layoutBounds(gridLayout(Array.from({ length: fresh }, () => ({ ...first })))) : first;
     let land = landing({ point: p, grab: drag.grab, first, bounds, snap: setting("snap-grid", false) === true });
+    if (fresh > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
     if (onBareBoard(into)) {
       const input = clearInput(land, p);
       if (input.key !== libClear?.key && searchedThisFrame() && libOutline) { libPaintLater = [drag, { x, y, onBoard, into, p }]; return; }
       land = clearOfBoard(land, p, { reuse: true, input });
+      if (fresh > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
     }
     if (!libOutline) libOutline = libBox("pxd-lib-landing");
     libOutline.style.display = "";
@@ -13959,7 +13992,12 @@ function buildBoardView(onFail, {
     const at = panelSectionAt(p, drag);
     const b = board();
     const into = at && (at === b?.uid || b?.items?.get?.(at)?.type === "section") ? at : null;
-    if (onBareBoard(into)) land = clearOfBoard(land, p);
+    // R10 Y2: a stack lands below the board header, as its outline showed.
+    if (grid.length > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
+    if (onBareBoard(into)) {
+      land = clearOfBoard(land, p);
+      if (grid.length > 1) land = belowHeader(land, headerLine(), { snap: setting("snap-grid", false) === true });
+    }
     const cards = grid.map((c) => ({ ...c, x: c.x + land.x, y: c.y + land.y, ...(into ? { into } : {}) }));
     Promise.resolve(session.addRefCards?.(cards)).then((uids) => {
       if (disposed) return;
@@ -14122,6 +14160,23 @@ function buildBoardView(onFail, {
     const ok = openMenuAt(kind, uid, { x: rect.left || 0, y: rect.bottom || 0 }, screenToWorld(vp, screen));
     if (ok) menu.focusFirst?.();
     return ok;
+  };
+  // R10: Cmd+Z / Cmd+Shift+Z while Kanban or Table is open. True when it ran the board's undo or redo.
+  const viewModeUndo = (event) => {
+    const k = String(event.key || "").toLowerCase();
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || k !== "z") return false;
+    if (isVisibleTextEntry(event.target) || isVisibleTextEntry(doc.activeElement)) return false;
+    if (!ownsKeyboard()) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    const run = event.shiftKey ? actions.redo : actions.undo;
+    void Promise.resolve(run()).catch(() => {}).finally(() => {
+      if (disposed) return;
+      if (kanbanMode) kanbanCtl.refresh({ reread: true });
+      if (tableMode) tableCtl.refresh({ reread: true });
+    });
+    return true;
   };
   const ownsKeyboard = () => {
     if (isAtlasOpen?.() === true) return false;
@@ -14472,6 +14527,8 @@ function buildBoardView(onFail, {
     }
     // Outline mode is real Roam blocks. Canvas shortcuts stay off so a key there is not a board command.
     if (outlineMode && !event.target?.closest?.(".pxd-mode")) return;
+    // R10: Kanban and Table keep Cmd+Z and Cmd+Shift+Z for the board's undo and redo (a text field keeps its own).
+    if ((tableMode || kanbanMode) && viewModeUndo(event)) return;
     if (tableMode && !event.target?.closest?.(".pxd-toolbar__table")) return;
     if (kanbanMode && !event.target?.closest?.(".pxd-toolbar__kanban")) return;
     // The Add to board picker sits outside every root. Escape closes it; other keys stay with its filter.
@@ -16335,7 +16392,9 @@ function buildBoardView(onFail, {
         if (typeof host?.blockStrings === "function") return host.blockStrings(uids);
         return new Map(uids.map((u) => [u, host?.blockString?.(u) ?? null]));
       };
-      const text = boardToMarkdown(b, rects(), { blockTexts });
+      // R10 Y3-5: a block-reference or embed card prints the referenced block's children too (one tree read per such card).
+      const blockKids = typeof host?.pullTree === "function" ? (uids) => new Map(uids.map((u) => [u, host.pullTree(u, 20, 500)])) : null;
+      const text = boardToMarkdown(b, rects(), { blockTexts, blockKids });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");
       return text;

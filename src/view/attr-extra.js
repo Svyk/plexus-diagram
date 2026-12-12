@@ -7,13 +7,25 @@ import { isTableRow, readOnlyTarget } from "../model/table.js";
 export const EXTRA_CAP = 600;
 // F1: a list read this recently is current enough to plan a drop on; older ones are read again first.
 export const EXTRA_FRESH_MS = 1500;
+// R10 F1: entities an open view keeps under a pull watch (the entity and its bare Name:: blocks).
+export const EXTRA_WATCH_CAP = 200;
 
 const refOf = (item) => {
   const ref = entityRefOf(item);
   return ref && item.kind === "block" ? { uid: ref.uid } : ref;
 };
 
-export function createAttrExtra(host) {
+const kidUid = (k) => k?.uid ?? k?.[":block/uid"] ?? null;
+const kidStr = (k) => String(k?.string ?? k?.[":block/string"] ?? "");
+const kidList = (k) => {
+  const list = k?.children ?? k?.[":block/children"];
+  return Array.isArray(list) ? list : null;
+};
+const offWatch = (off) => { try { off?.(); } catch { /* watch already gone */ } };
+
+// R10 F1: `onChange` is called once (on a later microtask) after a watched entity's attributes change: its read is
+// forgotten then, so the view's next load reads that one entity again. No watch, no callback, no timer.
+export function createAttrExtra(host, { onChange = null } = {}) {
   let cache = new Map();
   // F1: entityKey -> true when reread found the target a roam-plexus drawing or library shape block.
   let ro = new Map();
@@ -21,6 +33,63 @@ export function createAttrExtra(host) {
   const canRead = () => typeof host?.attrKidsMany === "function" || typeof host?.attrKids === "function";
   let pass;
   let passRead = false;
+
+  const watches = new Map(); // entityKey -> { ref, off, attrs: Map(attrUid -> off) }
+  let changeQueued = false;
+  const canWatch = () => typeof onChange === "function" && typeof host?.watchBlock === "function";
+
+  function changed(key) {
+    const w = watches.get(key);
+    cache.delete(key);
+    readAt.delete(key);
+    if (w) { try { host?.forgetAttrKids?.(w.ref); } catch { /* memo only */ } }
+    if (changeQueued) return;
+    changeQueued = true;
+    Promise.resolve().then(() => {
+      changeQueued = false;
+      if (!watches.size) return;
+      try { onChange(); } catch { /* view gone */ }
+    });
+  }
+  // The entity's bare Name:: blocks hold their values in children: one watch each, as lanes do.
+  function watchAttrs(key, kids) {
+    const w = watches.get(key);
+    if (!w) return;
+    const want = new Set();
+    for (const k of Array.isArray(kids) ? kids : []) {
+      const id = kidUid(k);
+      if (id && kidStr(k).indexOf("::") !== -1 && (Number(k?.kids) > 0 || (kidList(k) || []).length > 0)) want.add(id);
+    }
+    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); }
+    for (const id of want) {
+      if (w.attrs.has(id)) continue;
+      let off = null;
+      try { off = host.watchBlock(id, () => changed(key)); } catch { off = null; }
+      w.attrs.set(id, off);
+    }
+  }
+  function watch(key, ref, kids) {
+    if (!canWatch()) return;
+    if (!watches.has(key)) {
+      if (watches.size >= EXTRA_WATCH_CAP) return;
+      let id = ref?.uid ?? null;
+      if (!id && ref?.title) {
+        try { id = host.pageUid?.(ref.title) ?? null; } catch { id = null; }
+      }
+      if (!id) return;
+      let off = null;
+      try { off = host.watchBlock(id, () => changed(key)); } catch { return; }
+      watches.set(key, { ref, off, attrs: new Map() });
+    }
+    watchAttrs(key, kids);
+  }
+  function unwatch(key) {
+    const w = watches.get(key);
+    if (!w) return;
+    watches.delete(key);
+    offWatch(w.off);
+    for (const off of w.attrs.values()) offWatch(off);
+  }
 
   function readMany(refs) {
     if (typeof host?.attrKidsMany === "function") {
@@ -45,20 +114,25 @@ export function createAttrExtra(host) {
       if (!items || typeof items.values !== "function") return 0;
       if (typeof host?.attrKidsMany !== "function" && typeof host?.attrKids !== "function") return 0;
       const misses = new Map();
+      const shown = new Set();
       for (const item of items.values()) {
         if (!isTableRow(item)) continue;
         const ref = refOf(item);
         const key = entityKey(ref);
+        if (key) shown.add(key);
         if (key && !cache.has(key) && !misses.has(key)) misses.set(key, ref);
       }
+      // Cards gone from the board lose their watch.
+      for (const key of [...watches.keys()]) if (!shown.has(key)) unwatch(key);
       if (!misses.size) return 0;
       const batch = [...misses].slice(0, EXTRA_CAP);
       const res = readMany(batch.map(([, ref]) => ref));
       const now = Date.now();
-      for (const [key] of batch) {
+      for (const [key, ref] of batch) {
         const kids = res.get(key);
         cache.set(key, Array.isArray(kids) ? kids : null);
         readAt.set(key, now);
+        if (Array.isArray(kids)) watch(key, ref, kids);
       }
       return misses.size - batch.length;
     },
@@ -86,6 +160,7 @@ export function createAttrExtra(host) {
         const kids = readMany([ref]).get(key);
         cache.set(key, Array.isArray(kids) ? kids : null);
         readAt.set(key, Date.now());
+        if (Array.isArray(kids)) watch(key, ref, kids);
       }
       if (ref.uid && !ref.title) {
         let string = null;
@@ -107,6 +182,7 @@ export function createAttrExtra(host) {
       if (!key) return false;
       return !Array.isArray(cache.get(key));
     },
+    watching: () => watches.size,
     names() {
       if (!passRead) {
         passRead = true;
@@ -114,7 +190,16 @@ export function createAttrExtra(host) {
       }
       return pass;
     },
+    // R10 F1: after the board's undo or redo every read is old: forget them all (the watches stay) for one new read.
+    stale() {
+      for (const w of watches.values()) { try { host?.forgetAttrKids?.(w.ref); } catch { /* memo only */ } }
+      cache = new Map();
+      ro = new Map();
+      readAt.clear();
+    },
+    // The view closed or opened again: every watch goes with the reads.
     clear() {
+      for (const key of [...watches.keys()]) unwatch(key);
       cache = new Map();
       ro = new Map();
       readAt.clear();

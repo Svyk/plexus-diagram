@@ -57,14 +57,37 @@ function columnOf(row, field) {
     return typeof color === "string" && color !== "" ? color : "";
   }
   const hit = (row?.attrs || []).find((attr) => attr.name === field);
-  return hit ? String(hit.value ?? "") : "";
+  if (!hit) return "";
+  // R10: several values in one assertion (a bare Name:: with value children, or refs after ::): the first value is
+  // the column; the others show as a "+N" mark (kanbanExtraValues). A drop cannot move such a card.
+  const a = rowAssertions(row).find((x) => x.name === field);
+  if (a && a.values.length > 1) return firstValueText(a.values[0]);
+  return String(hit.value ?? "");
+}
+
+function firstValueText(v) {
+  if (v?.kind === "page") return String(v.key ?? "");
+  return String(v?.raw ?? "");
+}
+
+// R10: how many more values than the one the column shows (0 for one value or none).
+export function kanbanExtraValues(row, field) {
+  if (field === TODO_FIELD || field === HIGHLIGHT_FIELD || field === STATUS_FIELD) return 0;
+  const a = rowAssertions(row).find((x) => x.name === field);
+  return a && a.values.length > 1 ? a.values.length - 1 : 0;
+}
+
+// R10: a drop the card refuses because it holds several values of the field (planSetValue `all`).
+export function kanbanRefusal(row, field) {
+  if (kanbanExtraValues(row, field) === 0) return "";
+  return `This card has several ${field} values; edit it to move it.`;
 }
 
 // The raw text a column's value is written as (a ref stays a ref): the first card's first value of that name.
 function rawOf(row, field) {
   const a = rowAssertions(row).find((x) => x.name === field);
   if (!a?.values.length) return "";
-  return a.values.length === 1 ? a.values[0].raw : a.values.map((v) => v.raw).join(" ");
+  return a.values[0].raw;
 }
 
 // To do and Done are always present for the marker field, so a card can move

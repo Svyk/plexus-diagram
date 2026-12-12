@@ -36,7 +36,7 @@ import { SPLIT_WATCH_MIN, containerKind, createSplitWatch, treeSize } from "./sp
 import { notedSpeedFlags } from "../settings.js";
 import { buildBoard } from "../model/board.js";
 import { linksQuery, reduceLinks } from "../model/links.js";
-import { assertedRef, assertionsOf, displayValue, entityKey, parseAttr, PASS_THROUGH_FIXED, refTokens, singleRefOf } from "../model/attr-model.js";
+import { assertedRef, assertionsOf, attrOptions, displayValue, entityKey, parseAttr, PASS_THROUGH_FIXED, refTokens, singleRefOf } from "../model/attr-model.js";
 import { createSlicedRead, SLICED_SLICE_MS } from "./sliced-read.js";
 import { createTreeDecoder, createTreeEncoder, packDerived, unpackDerived } from "./model-store.js";
 import { createPartSizer } from "../part-sizer.js";
@@ -342,6 +342,8 @@ function unpackPulls(rows) {
   return out;
 }
 
+// R10 Y2: the most typed words a library query turns into patterns; the rest are checked on the rows it returns.
+const LIBRARY_TEXT_TERMS = 6;
 const ciPattern = (text) => `(?i)${String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
 
 export const NATIVE_PATTERN = `[:block/props
@@ -523,6 +525,11 @@ const ATTR_KIDS_DEEP = "[:block/uid {(limit :block/children nil) [:block/uid :bl
 const ATTR_KIDS_MS = 1500;
 const PASS_THROUGH_MS = 60000;
 const PASS_THROUGH_QUERY = "[:find ?t :where [?p :attr/proxy true] [?p :node/title ?t]]";
+// R10 Y4 (setting "Attributes reached through another block"): blocks that reference an entity, to find the ones that
+// are exactly its ref. One indexed lookup per entity; read only while the setting is on.
+const PROXY_PAGE_QUERY = "[:find ?u ?s :in $ ?t :where [?p :node/title ?t] [?b :block/refs ?p] [?b :block/uid ?u] [?b :block/string ?s]]";
+const PROXY_BLOCK_QUERY = "[:find ?u ?s :in $ ?x :where [?e :block/uid ?x] [?b :block/refs ?e] [?b :block/uid ?u] [?b :block/string ?s]]";
+const PROXY_KIDS_CAP = 20;
 // R9: a :block/_children entry as an attribute-chain node: a page is { title }, a block { uid, string }.
 const chainNode = (n) => {
   if (!n || typeof n !== "object") return null;
@@ -2380,6 +2387,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const eidByUid = new Map();
   const eidByTitle = new Map();
   const attrKidsMemo = new Map();
+  const proxyKidsMemo = new Map();
   let passMemo = null;
   const statsCache = new Map();
   const PRIME_CHUNK = 40;
@@ -4019,7 +4027,66 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     // R9: attrKids for many entities in at most two pull_many calls. Map(entityKey -> nodes | null).
+    // R10 Y4: with the remote-proxies setting on, the children of blocks elsewhere that are exactly the entity's ref
+    // follow the entity's own (no order field, so they sort after them). A block an open board covers is left out: a
+    // card's own board block is read from the board tree already.
     attrKidsMany(refs) {
+      const out = host.ownAttrKidsMany(refs);
+      if (!attrOptions().remoteProxies) return out;
+      const now = Date.now();
+      const need = [];
+      for (const ref of refs || []) {
+        const key = entityKey(ref);
+        if (!key || !Array.isArray(out.get(key))) continue;
+        const memo = proxyKidsMemo.get(key);
+        if (memo && now - memo.at < ATTR_KIDS_MS) {
+          if (memo.kids.length) out.set(key, [...out.get(key), ...memo.kids]);
+          continue;
+        }
+        need.push([key, ref]);
+      }
+      if (!need.length) return out;
+      const found = [];
+      for (const [key, ref] of need) {
+        let rows = [];
+        try {
+          rows = (ref.title ? host.q(PROXY_PAGE_QUERY, ref.title) : host.q(PROXY_BLOCK_QUERY, ref.uid)) || [];
+        } catch { rows = []; }
+        const uids = [];
+        for (const row of rows) {
+          const [uid, string] = Array.isArray(row) ? row : [];
+          if (!uid || uids.length >= PROXY_KIDS_CAP || liveCached(uid)) continue;
+          const single = singleRefOf(string);
+          if (!single || (ref.title ? single.title !== ref.title : single.uid !== ref.uid)) continue;
+          uids.push(uid);
+        }
+        found.push([key, uids.sort()]);
+      }
+      const all = found.flatMap(([, uids]) => uids);
+      let got = null;
+      if (all.length) {
+        try {
+          got = typeof data.pull_many === "function"
+            ? data.pull_many(ATTR_KIDS_DEEP, all.map((uid) => eidKey(uid)))
+            : all.map((uid) => rawPull(ATTR_KIDS_DEEP, eidKey(uid)));
+        } catch { got = null; }
+      }
+      let at = 0;
+      for (const [key, uids] of found) {
+        const kids = [];
+        for (let i = 0; i < uids.length; i++, at++) {
+          const res = Array.isArray(got) ? got[at] : null;
+          if (!res || !Array.isArray(res[":block/children"])) continue;
+          for (const n of plainKids(res[":block/children"], 3)) kids.push({ ...n, order: undefined });
+        }
+        proxyKidsMemo.set(key, { at: now, kids });
+        if (kids.length) out.set(key, [...out.get(key), ...kids]);
+      }
+      return out;
+    },
+
+    // The entity's own children only (attrKidsMany before R10 Y4).
+    ownAttrKidsMany(refs) {
       const out = new Map();
       const now = Date.now();
       const miss = [];
@@ -4088,7 +4155,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
 
     forgetAttrKids(ref) {
       const key = entityKey(ref);
-      if (key) attrKidsMemo.delete(key);
+      if (key) {
+        attrKidsMemo.delete(key);
+        proxyKidsMemo.delete(key);
+      }
     },
 
     // R9: pass-through attribute names: roam/meta and pages marked :attr/proxy. Memoized; never throws.
@@ -6118,7 +6188,26 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     // Add-panel filters. Read-only. Each query is timed. Days and orphan never scan the graph alone.
     // `pdfMatch(url, terms)` → the PDF's identity text when it holds every term (pdf-ident), else "".
     // `pdfList()` → the graph's PDF blocks ({ uid, string, pageTitle }), cached by the caller, so typing runs no extra query.
-    librarySearch(filter, limit = 40, { pdfMatch = null, pdfList = null, sort = "best" } = {}) {
+    // R10 Y2: the library search runs as steps, one graph query each. librarySearch runs them all at once; given a
+    // slice { pause, stale } it pauses between queries (a frame for typing) and stops when the search is stale.
+    librarySearch(filter, limit = 40, opts = {}, slice = null) {
+      if (slice) return host.librarySearchSliced(filter, limit, opts, slice);
+      const it = host.librarySteps(filter, limit, opts);
+      let step = it.next();
+      while (!step.done) step = it.next();
+      return step.value;
+    },
+    async librarySearchSliced(filter, limit = 40, opts = {}, { pause = null, stale = null } = {}) {
+      const it = host.librarySteps(filter, limit, opts);
+      let step = it.next();
+      while (!step.done) {
+        if (typeof pause === "function") await pause();
+        if (typeof stale === "function" && stale()) { it.return(); return null; }
+        step = it.next();
+      }
+      return step.value;
+    },
+    *librarySteps(filter, limit = 40, { pdfMatch = null, pdfList = null, sort = "best" } = {}) {
       const f = normalizeLibraryFilter(filter);
       const queries = [];
       const lim = Math.max(1, Math.floor(Number(limit) || 40));
@@ -6136,6 +6225,19 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         seen.add(key);
         candidates.push(row);
         return true;
+      };
+      // R10 Y2: every typed word is its own pattern (a few at most), so a query's rows hold all the words and the cap is
+      // spent on full matches. One word for the first pattern only used to fill the cap with rows the rest then dropped.
+      const textWhere = (inputs, args, where, sym) => {
+        const terms = queryTerms(f.text).slice(0, LIBRARY_TEXT_TERMS);
+        const list = terms.length ? terms : [f.text];
+        // The first word keeps the names a one-word query always had.
+        list.forEach((term, i) => {
+          const n = i ? String(i) : "";
+          inputs.push(`?pat${n}`);
+          args.push(ciPattern(term));
+          where.push(`[(re-pattern ?pat${n}) ?re${n}]`, `[(re-find ?re${n} ${sym})]`);
+        });
       };
       const timed = (name, fn) => {
         const t0 = performance.now();
@@ -6197,6 +6299,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             where.push("[?b :edit/time ?e]", "[(> ?e ?since)]");
           }
           const found = timed("pdf-names", () => host.q(`[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`, ...args));
+          yield;
           for (const rec of found) {
             const string = rec?.[0];
             const uid = rec?.[1];
@@ -6238,11 +6341,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           where.push("[?tag :node/title ?name]", "[?b :block/refs ?tag]", "[?b :block/page ?p]");
         }
         where.push("[?p :node/title ?t]");
-        if (f.text) {
-          inputs.push("?pat");
-          args.push(ciPattern(queryTerms(f.text)[0] || f.text));
-          where.push("[(re-pattern ?pat) ?re]", "[(re-find ?re ?t)]");
-        }
+        if (f.text) textWhere(inputs, args, where, "?t");
         where.push("[?p :block/uid ?u]");
         if (since != null) {
           inputs.push("?since");
@@ -6254,6 +6353,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           `[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
           ...args,
         ));
+        yield;
         const needle = f.text.toLowerCase();
         const ranked = found.slice().sort((a, b) => {
           const at = String(a?.[0] ?? "");
@@ -6288,11 +6388,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           where.push("[?tag :node/title ?name]", "[?b :block/refs ?tag]");
         }
         where.push("[?b :block/string ?s]");
-        if (f.text) {
-          inputs.push("?pat");
-          args.push(ciPattern(queryTerms(f.text)[0] || f.text));
-          where.push("[(re-pattern ?pat) ?re]", "[(re-find ?re ?s)]");
-        }
+        if (f.text) textWhere(inputs, args, where, "?s");
         where.push("[?b :block/uid ?u]", "[?b :block/page ?p]", "[?p :node/title ?t]");
         if (since != null) {
           inputs.push("?since");
@@ -6304,6 +6400,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           `[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
           ...args,
         ));
+        yield;
         for (const rec of found) {
           const string = rec?.[0];
           const uid = rec?.[1];
@@ -6341,6 +6438,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             DIAGRAM_RE,
           ));
         }
+        yield;
         for (const rec of found) {
           if (candidates.length >= cap) break;
           const uid = rec?.[0];
@@ -6411,11 +6509,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           where.push("[?tag :node/title ?name]", "[?b :block/refs ?tag]");
         }
         where.push("[?b :block/string ?s]", "[(re-pattern ?kind) ?kre]", "[(re-find ?kre ?s)]");
-        if (f.text) {
-          inputs.push("?pat");
-          args.push(ciPattern(queryTerms(f.text)[0] || f.text));
-          where.push("[(re-pattern ?pat) ?re]", "[(re-find ?re ?s)]");
-        }
+        if (f.text) textWhere(inputs, args, where, "?s");
         where.push("[?b :block/uid ?u]", "[?b :block/page ?p]", "[?p :node/title ?t]");
         if (since != null) {
           inputs.push("?since");
@@ -6427,6 +6521,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           `[:find ${find.join(" ")} :in ${inputs.join(" ")} :where ${where.join(" ")}]`,
           ...args,
         ));
+        yield;
         for (const rec of found) {
           const string = rec?.[0];
           const uid = rec?.[1];
@@ -6461,6 +6556,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             `[:find ${find} :in ${since != null ? `${inputs} ?since` : inputs} :where ${where.join(" ")}]`,
             ...args,
           ));
+          yield;
           for (const rec of found) {
             const title = rec?.[0];
             const uid = rec?.[1];

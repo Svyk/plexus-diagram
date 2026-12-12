@@ -3,7 +3,7 @@
 // Nothing is written on open. The lane choice is stored on plexus.kanban only when the user picks it.
 
 import { readPlexus } from "../model/schema.js";
-import { DONE_COLUMN, HIGHLIGHT_FIELD, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanFields, kanbanRows, planKanbanMove } from "../model/kanban.js";
+import { DONE_COLUMN, HIGHLIGHT_FIELD, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanExtraValues, kanbanFields, kanbanRefusal, kanbanRows, planKanbanMove } from "../model/kanban.js";
 import { paletteEntries, paletteVars, statusApi, statusPalette } from "../model/status-tags.js";
 import { freshRow } from "../model/table.js";
 import { createAttrExtra } from "./attr-extra.js";
@@ -73,7 +73,7 @@ export function mountKanban({
   let rawByColumn = new Map();
   const pending = new Map();
   // R9: page and block-ref cards also read their entity's own attributes (one batched read per open and per commit).
-  const extra = createAttrExtra(host);
+  const extra = createAttrExtra(host, { onChange: () => { if (open) paint(); } });
   let extraLater = false;
 
   const place = () => {
@@ -177,16 +177,28 @@ export function mountKanban({
     return next ? { ...next, string: row.string } : row;
   };
 
+  // R10: an attribute drop the card refuses (several values of the field) says why, unless it is a drop into the
+  // column the card is already in.
+  const attrMove = async (row, columnName, raw) => {
+    const fresh = freshFor(row);
+    const plan = planKanbanMove({ field, column: columnName, row: fresh, raw });
+    if (plan) {
+      await commit(plan, row);
+      return { ok: true };
+    }
+    const reason = kanbanRefusal(fresh, field);
+    if (reason && kanbanColumns([fresh], field)[0]?.name !== columnName) {
+      toast(reason);
+      return { ok: false, reason };
+    }
+    return { ok: false };
+  };
+
   // Status lanes call setStatus. Done keeps the checkbox path. Leaving Done reopens only after setStatus accepts.
   const moveToLane = async (row, columnName) => {
     if (!open || !row?.uid || columnName == null || columnName === "") return { ok: false };
     const from = field === STATUS_FIELD ? laneOf(row) : null;
-    if (field !== STATUS_FIELD) {
-      const plan = planKanbanMove({ field, column: columnName, row: freshFor(row), raw: rawByColumn.get(columnName) ?? null });
-      if (!plan) return { ok: false };
-      await commit(plan, row);
-      return { ok: true };
-    }
+    if (field !== STATUS_FIELD) return attrMove(row, columnName, rawByColumn.get(columnName) ?? null);
     if (from === columnName) return { ok: false };
     if (columnName === DONE_COLUMN) {
       pending.delete(row.uid);
@@ -201,7 +213,7 @@ export function mountKanban({
     const write = writer();
     if (typeof write !== "function") {
       pending.delete(row.uid);
-      toast({ message: "Task Status Tags is not loaded" });
+      toast("Task Status Tags is not loaded");
       paint();
       return { ok: false, reverted: true };
     }
@@ -213,7 +225,7 @@ export function mountKanban({
     }
     if (!res || BAD_STATUS.has(res.status)) {
       pending.delete(row.uid);
-      toast({ message: res?.reason || "Could not set that status" });
+      toast(res?.reason || "Could not set that status");
       paint();
       return { ok: false, reverted: true, reason: res?.reason };
     }
@@ -301,6 +313,16 @@ export function mountKanban({
         item.setAttribute("role", "button");
         item.textContent = kanbanTitle(card) || card.uid;
         item.setAttribute("aria-label", item.textContent);
+        // R10: a card with several values of the field sits in its first value's column with a "+N" mark.
+        const more = kanbanExtraValues(card, field);
+        if (more > 0) {
+          const mark = doc.createElement("span");
+          mark.className = "pxd-kanban__more";
+          mark.textContent = `+${more}`;
+          mark.title = `${more} more ${field} ${more === 1 ? "value" : "values"}`;
+          item.append(mark);
+          item.setAttribute("aria-label", `${item.getAttribute("aria-label")}, ${more} more ${field} ${more === 1 ? "value" : "values"}`);
+        }
         listen(item, "pointerdown", (event) => {
           dragUid = card.uid;
           event.stopPropagation();
@@ -314,10 +336,7 @@ export function mountKanban({
         const row = rows.find((item) => item.uid === uid);
         if (!row) return;
         if (field === STATUS_FIELD) void moveToLane(row, column.name);
-        else {
-          const plan = planKanbanMove({ field, column: column.name, row: freshFor(row), raw: column.raw ?? null });
-          if (plan) void commit(plan, row);
-        }
+        else void attrMove(row, column.name, column.raw ?? null);
       }, paintOffs);
       columnsEl.append(col);
     }
@@ -385,11 +404,17 @@ export function mountKanban({
       place();
       paint();
     },
-    close() { open = false; dragUid = null; disarmKeys(); },
-    refresh() { if (open) paint(); },
+    close() { open = false; dragUid = null; disarmKeys(); extra.clear(); },
+    // R10 F1: `{ reread: true }` after the board's undo or redo: every card's own attributes are read again.
+    refresh({ reread = false } = {}) {
+      if (!open) return;
+      if (reread) extra.stale();
+      paint();
+    },
     dispose() {
       open = false;
       dragUid = null;
+      extra.clear();
       disarmKeys();
       pending.clear();
       try { resizeObs?.disconnect(); } catch { /* stub */ }

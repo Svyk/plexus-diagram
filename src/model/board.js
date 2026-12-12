@@ -1182,9 +1182,10 @@ export function sectionFitClearPlan(board, rects, touchedUids, {
   for (let round = 0; round < 64 && touched.length; round++) {
     const queue = [];
     if (round === 0) {
+      // R10: a grown section passed here (a lane that grew to hold new bands or cards) pushes the same way.
       for (const [u, before] of cardBefore) {
         const now = world.get(u);
-        if (!now || !before || board.items.get(u)?.type === "section") continue;
+        if (!now || !before) continue;
         if (now.h > before.h + 0.01 || now.w > before.w + 0.01) queue.push({ uid: u, before, forward: true, delta: null });
       }
     }

@@ -222,6 +222,53 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, gap
     const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList) && !onSelf(k)) return { ...k, where: "fallback" };
   }
+  // R10 Y3-4: still nothing: step each spot clear of the hard obstacle it meets (above it, below it, beside it) before
+  // the bar may cover its own card. Near the board's top the spot below the card met the dock, and the bar was parked
+  // at the top limit over the card's first 26 px. The nearest such spot wins.
+  const rescue = [];
+  const steps = (b) => {
+    const out = [];
+    for (const o of hardList) {
+      if (!overlaps(box(b), o)) continue;
+      out.push(
+        slide({ ...b, top: o.top - margin - b.h }, true),
+        slide({ ...b, top: o.bottom + margin }, true),
+        slide({ ...b, left: o.right + margin }, true),
+        slide({ ...b, left: o.left - margin - b.w }, true),
+      );
+    }
+    return out.filter(Boolean);
+  };
+  for (const c of primary) {
+    const base = slide(c, true);
+    if (!base) continue;
+    // Two steps at most: a spot moved off the dock may land on the minimap or the rail.
+    const first = steps(base);
+    for (const k of [base, ...first, ...first.flatMap(steps)]) {
+      if (fits(k) && !hits(k, hardList) && !onSelf(k)) rescue.push({ ...k, where: "fallback" });
+    }
+  }
+  if (rescue.length) {
+    rescue.sort((p, q) => distToAnchor(p) - distToAnchor(q));
+    return rescue[0];
+  }
+  // R10 F1-4: no spot clears every hard obstacle (a bar wider than the room beside a left dock, with the minimap below
+  // the dock): a spot off the card that covers the least of them wins over parking on the card. Live, a 747 px bar
+  // was parked at the toolbar's edge over 78% of its own card.
+  const area = (b) => hardList.reduce((sum, o) => {
+    const x = Math.min(b.left + b.w, o.right) - Math.max(b.left, o.left);
+    const y = Math.min(b.top + b.h, o.bottom) - Math.max(b.top, o.top);
+    return sum + (x > 0 && y > 0 ? x * y : 0);
+  }, 0);
+  const offSelf = [];
+  for (const c of primary) {
+    const k = clearHardX(c, true);
+    if (k && fits(k) && !onSelf(k)) offSelf.push([{ ...k, where: "fallback" }, area(k)]);
+  }
+  if (offSelf.length) {
+    offSelf.sort((p, q) => p[1] - q[1] || distToAnchor(p[0]) - distToAnchor(q[0]));
+    return offSelf[0][0];
+  }
   for (const c of primary) {
     const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList)) return { ...k, where: "fallback" };

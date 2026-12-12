@@ -4,6 +4,7 @@
 // dragged onto a board. No Roam, no DOM. Dates are local calendar days.
 
 import { CAL_DEFAULT_COLUMNS, CAL_MAX_DAYS, presetRange, rangeDays } from "./calendar-plan.js";
+import { blockKind, libraryCard } from "./library.js";
 import { dailyPageTitle } from "./schema.js";
 
 export const CAL_CHOICES_KEY = "plexus-diagram:calendar";
@@ -201,11 +202,18 @@ export function dayPack(date, info) {
     sections.push({
       id: "blocks",
       label: `On this day · ${n}`,
-      items: rows.map((r) => ({ uid: r.uid, string: r.string || `((${r.uid}))`, text: r.text ?? "", kind: "block", label: "block" })),
+      // R10 Y2: a PDF block is a PDF cell, as in the main list (url, cover).
+      items: rows.map((r) => (r.pdf ? { ...libraryCard({ kind: "block", blockKind: "pdf", uid: r.uid, string: r.pdf, pageTitle: title }), label: "block" }
+        : { uid: r.uid, string: r.string || `((${r.uid}))`, text: r.text ?? "", kind: "block", label: "block" })),
       // Rows past the read's cap: the list ends with a line that opens the daily page.
       more: n - rows.length,
     });
   }
+  const top = new Set(rows.map((r) => r.uid));
+  const nested = (Array.isArray(info?.pdfs) ? info.pdfs : [])
+    .filter((p) => p?.uid && !top.has(p.uid) && typeof p.string === "string" && blockKind(p.string) === "pdf")
+    .map((p) => ({ ...libraryCard({ kind: "block", blockKind: "pdf", uid: p.uid, string: p.string, pageTitle: title }), label: "on the page" }));
+  if (nested.length) sections.push({ id: "pdfs", label: `PDFs on the page · ${nested.length}`, items: nested });
   const seen = new Set([title]);
   const created = [];
   for (const p of info?.created || []) {

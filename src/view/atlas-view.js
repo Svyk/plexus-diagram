@@ -18,6 +18,7 @@ import { isComposingKey } from "./editor-keys.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createAtlasRecount } from "../model/atlas-recount.js";
 import { liftClearOfCovers } from "./toast-clear.js";
+import { drawingCoverKey } from "../model/plexus-library.js";
 import {
   LOD_FEW_PX, MAX_ZOOM, MIN_ZOOM, THUMB_H, TILE_W,
   arrangeKey, arrangeLayout, arrangedPositions, countsLine, crumbsOf, displayName, fitCamera, focusAfterDelete, hitTest, layoutAtlas, levelOfDiagram, matchesQuery, nearestFree, neighbourTile, nestedTree, parentTitle, parseDay, prepareQuery,
@@ -154,6 +155,10 @@ export function createAtlasView({
   onHoverBoard = null,
   // R8 M1-a: the background budget the open map's recount passes run in (tests pass their own).
   budget = null,
+  // R10 X1: roam-plexus drawings (src/host/roam-plexus.js createPlexusLibrary): a factory, called on the first show, or
+  // the adapter itself; null: no Excalidraw region. `onLeaveFor(go)`: the map leaves for a drawing the way a board open does.
+  plexus = null,
+  onLeaveFor = null,
 } = {}) {
   const now = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
   const setting = (key, def) => {
@@ -222,6 +227,7 @@ export function createAtlasView({
   const chipRecent = chip("Recent", "region:recent");
   const chipDaily = chip("Daily notes", "region:daily");
   const chipPages = chip("Pages", "region:pages");
+  const chipDrawings = chip("Excalidraw", "region:excalidraw");
   // `Go to <page>`: the page Roam shows under the Atlas, filled in the task after the paint (section 5).
   const gotoChip = el("button", "pxd-atlas__chip pxd-atlas__goto", chips, "");
   gotoChip.type = "button";
@@ -330,6 +336,11 @@ export function createAtlasView({
   let leftAt = 0;
   let refreshing = false;
   let menu = null;
+  // R10 Y3-1: where the keyboard was when the map opened (the button that opened it, else its board root), and
+  // whether the user asked to close (Esc at the root, the close button): then hide() gives the keyboard back there.
+  let openedFrom = null;
+  let openedFromRoot = null;
+  let closeAsked = false;
   let lastOpenClick = { uid: null, at: 0 };
   // Levels: the place shown (null is the root), a camera and focus per level for the session, the levels whose
   // `+ N more` is open (until hide), the transition in flight, the popover and the empty-level block.
@@ -355,6 +366,16 @@ export function createAtlasView({
   let emptyEl = null;
   let hits = null;
   let layoutGen = 0;
+  // R10 X1: the roam-plexus adapter (made on the first show), its drawing rows and the search's drawing matches.
+  let px = null;
+  let pxOff = null;
+  let drawRows = [];
+  let drawKey = "";
+  let drawMatches = null;
+  let drawLoading = false;
+  let coverGen = 0;
+  let coverRunning = false;
+  const covers = new Map(); // cover key -> { state: "wait" | "ready" | "none", img }
   const layoutCache = new Map();
   let crumbsFor;
   let toolbarKey = "";
@@ -368,7 +389,7 @@ export function createAtlasView({
   const drawnUids = () => {
     const out = [];
     for (const n of lastFrame.visible || []) {
-      if (n?.type !== "tile") continue;
+      if (n?.type !== "tile" || n.role === "drawing") continue;
       if (n.uid) out.push(n.uid);
       if (n.nested && Array.isArray(n.chips)) for (const c of n.chips) if (c?.uid) out.push(c.uid);
     }
@@ -379,7 +400,16 @@ export function createAtlasView({
     && now() - typedAt >= TYPING_QUIET_MS;
   const recounter = createAtlasRecount({
     index,
-    budget: budget || sharedBgBudget(),
+    // R10 Y3-3 (review N5): the speed flag bgBudget off runs the passes in plain idle callbacks, like the board does.
+    budget: () => (flagOn("bgBudget") ? budget || sharedBgBudget() : null),
+    idle: (fn) => {
+      if (typeof win.requestIdleCallback === "function") {
+        const id = win.requestIdleCallback(fn, { timeout: 2000 });
+        return () => { try { win.cancelIdleCallback?.(id); } catch { /* gone */ } };
+      }
+      const id = later(() => fn({ timeRemaining: () => 12, didTimeout: true }), 0);
+      return () => cancel(id);
+    },
     later: (fn, ms) => later(fn, ms),
     cancel: (id) => cancel(id),
     drawn: drawnUids,
@@ -592,6 +622,7 @@ export function createAtlasView({
     if (hit && hit.key === key) return hit.layout;
     let next = layoutAtlas(entries(), {
       recent: currentRecent, aspect, level, names: namesNow(), created: createdNow(), allChips: all, chipFilter: words,
+      drawings: level == null ? drawRows : null,
     });
     // R6 N1-d: an arranged level: every tile where it was dropped, the group headers gone. Not while a search filters
     // the chips (the filter shows matches only; the arrangement is kept for after).
@@ -798,6 +829,7 @@ export function createAtlasView({
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: true,
       focusId: ringOnBox ? null : focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
+      drawMatches, drawingCover,
       fade: fading ? fadeOf : null,
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
@@ -819,6 +851,7 @@ export function createAtlasView({
   // ---------------------------------------------------------------- thumbnails and refresh
   const needsMini = (e) => Boolean(e) && (!e.mini || e.miniState !== "full" || e.stale === true);
   function requestMinis() {
+    requestCovers();
     if (!open || !layout || typeof index?.ensureMinis !== "function") return;
     const cx = (size.w / 2 - cam.tx) / cam.zoom;
     const cy = (size.h / 2 - cam.ty) / cam.zoom;
@@ -834,6 +867,7 @@ export function createAtlasView({
       list.push({ uid, d: dx * dx + dy * dy });
     };
     for (const n of visibleNodes(layout, view)) {
+      if (n.type === "tile" && n.role === "drawing") continue;
       if (n.type === "tile") {
         want(n.uid, n);
         if (n.nested && Array.isArray(n.chips)) {
@@ -921,6 +955,155 @@ export function createAtlasView({
     }
   }
 
+  // ---------------------------------------------------------------- roam-plexus drawings (R10 X1)
+  // The adapter is made on the first show; its list is read in a task after the paint (the adapter reads the graph once
+  // per keep time, on idle); covers only for drawing tiles on screen, one at a time, dropped on hide.
+  const plexusNow = () => {
+    if (px || destroyed || !plexus) return px;
+    try { px = typeof plexus === "function" ? plexus() || null : plexus; } catch { px = null; }
+    if (px && typeof px.onChange === "function") {
+      try { pxOff = px.onChange(() => { if (!destroyed && open) refreshDrawings(); }); } catch { pxOff = null; }
+    }
+    return px;
+  };
+  const plexusOn = () => {
+    const a = plexusNow();
+    try { return Boolean(a && a.available?.() === true); } catch { return false; }
+  };
+  const drawKeyCache = new WeakMap();
+  const drawingSearchKey = (row) => {
+    let key = drawKeyCache.get(row);
+    if (key !== undefined) return key;
+    key = [row.name || "", row.pageTitle || "", ...(Array.isArray(row.texts) ? row.texts : [])].join(" \u0001 ").toLowerCase();
+    drawKeyCache.set(row, key);
+    return key;
+  };
+  const setDrawings = (rows) => {
+    const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r.uid === "string" && r.uid) : [];
+    const key = list.map((r) => `${r.uid}@${r.edited}|${r.name}|${r.pageTitle}`).join("\u0002");
+    if (key === drawKey) return;
+    drawKey = key;
+    drawRows = list;
+    layoutDirty = true;
+    layoutGen += 1;
+    if (!live()) return;
+    const cold = !camSet;
+    relayout(false);
+    if (cold) chooseFirstCamera();
+    invalidate();
+    settleSoon();
+  };
+  function refreshDrawings() {
+    if (destroyed || !open) return;
+    if (!plexusOn()) {
+      if (px) { try { px.cover?.cancel?.(); } catch { /* adapter */ } }
+      covers.clear();
+      setDrawings([]);
+      return;
+    }
+    if (drawLoading || typeof px.drawings !== "function") return;
+    drawLoading = true;
+    let job;
+    try { job = Promise.resolve(px.drawings()); } catch { job = Promise.resolve([]); }
+    job.catch(() => []).then((rows) => {
+      drawLoading = false;
+      if (destroyed || !open) return;
+      setDrawings(plexusOn() ? rows : []);
+      requestCovers();
+    });
+  }
+  function drawingCover(n) {
+    const hit = covers.get(drawingCoverKey(n.uid, n.edited));
+    return hit?.state === "ready" ? hit.img : null;
+  }
+  function stopCovers() {
+    coverGen += 1;
+    coverRunning = false;
+    for (const [k, v] of covers) if (v.state === "wait") covers.delete(k);
+    try { px?.cover?.cancel?.(); } catch { /* adapter */ }
+  }
+  const loadImage = (src) => new Promise((resolve) => {
+    const I = win?.Image;
+    if (typeof I !== "function" || typeof src !== "string" || !src) { resolve(null); return; }
+    let img;
+    try { img = new I(); } catch { resolve(null); return; }
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    try { img.src = src; } catch { resolve(null); }
+  });
+  // The drawing tiles on screen without a cover yet, nearest the middle first.
+  const coverTodo = () => {
+    if (!open || !layout || level != null || !drawRows.length) return [];
+    const view = { x: -cam.tx / cam.zoom, y: -cam.ty / cam.zoom, w: size.w / cam.zoom, h: size.h / cam.zoom };
+    const cx = view.x + view.w / 2;
+    const cy = view.y + view.h / 2;
+    const out = [];
+    for (const n of visibleNodes(layout, view)) {
+      if (n.type !== "tile" || n.role !== "drawing") continue;
+      const key = drawingCoverKey(n.uid, n.edited);
+      if (covers.has(key)) continue;
+      const dx = n.rect.x + n.rect.w / 2 - cx;
+      const dy = n.rect.y + n.rect.h / 2 - cy;
+      out.push({ key, d: dx * dx + dy * dy });
+    }
+    return out.sort((a, b) => a.d - b.d).map((x) => x.key);
+  };
+  // One cover at a time: peek, else make (busy: try again at the next settle); the run stops when nothing on screen
+  // lacks a cover, and a hide (coverGen) drops it between steps.
+  function requestCovers() {
+    if (coverRunning || !live() || !px?.cover || !plexusOn()) return;
+    const gen = coverGen;
+    const next = () => {
+      const key = gen === coverGen && live() ? coverTodo()[0] : null;
+      if (!key) {
+        if (gen === coverGen) coverRunning = false;
+        return;
+      }
+      coverRunning = true;
+      const slot = { state: "wait", img: null };
+      covers.set(key, slot);
+      const done = (img, busy) => {
+        if (gen !== coverGen) return;
+        if (busy) {
+          covers.delete(key);
+          coverRunning = false;
+          return;
+        }
+        slot.state = img ? "ready" : "none";
+        slot.img = img;
+        if (img) invalidate();
+        next();
+      };
+      const peek = (() => { try { return Promise.resolve(px.cover.peek?.(key)); } catch { return Promise.resolve(null); } })();
+      peek.catch(() => null).then((src) => {
+        if (gen !== coverGen) return null;
+        if (src) return { src };
+        try { return Promise.resolve(px.cover.make?.(key)).catch(() => null); } catch { return null; }
+      }).then((made) => {
+        if (gen !== coverGen) return;
+        if (made?.busy) { done(null, true); return; }
+        const src = made?.src || null;
+        (src ? loadImage(src) : Promise.resolve(null)).then((img) => done(img, false));
+      });
+    };
+    next();
+  }
+  const openDrawing = (uid, { sidebar = false } = {}) => {
+    const a = plexusNow();
+    if (!a || typeof a.open !== "function" || !uid) return;
+    if (sidebar) {
+      try { a.open(uid, { sidebar: true }); } catch { /* adapter */ }
+      return;
+    }
+    const go = () => { try { a.open(uid, { sidebar: false }); } catch { /* adapter */ } };
+    if (typeof onLeaveFor === "function") {
+      try { onLeaveFor(go); } catch { /* shell */ }
+      return;
+    }
+    go();
+    onClose();
+  };
+
   // ---------------------------------------------------------------- search (section 9)
   const setCount = (text) => { if (countText.textContent !== text) countText.textContent = text; };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -930,7 +1113,7 @@ export function createAtlasView({
     for (const e of entries()) if (prefixesOf(e).includes(title)) n += 1;
     return n;
   };
-  const isMatchNode = (n) => (n.type === "tile" ? !n.recent && (matches.has(n.uid) || Boolean(n.nested && hits?.has(n.id))) : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
+  const isMatchNode = (n) => (n.type === "tile" ? n.role === "drawing" ? Boolean(drawMatches?.has(n.uid)) : !n.recent && (matches.has(n.uid) || Boolean(n.nested && hits?.has(n.id))) : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
   // Search keeps its text across places. Per keystroke: the matches over the prepared diagram keys, one prefix
   // count per matching diagram, and a level relayout only when the level has empty sub-pages to filter.
   function searchNow({ move = true } = {}) {
@@ -955,11 +1138,15 @@ export function createAtlasView({
       matches = null;
       hits = null;
       chipHits = null;
+      drawMatches = null;
       allBtn.style.display = "none";
-      setCount(level ? plural(diagramsBelow(level), "diagram", "diagrams") : plural(all.length, "diagram", "diagrams"));
+      const drawn = !level && drawRows.length ? ` · ${plural(drawRows.length, "drawing", "drawings")}` : "";
+      setCount(level ? plural(diagramsBelow(level), "diagram", "diagrams") : `${plural(all.length, "diagram", "diagrams")}${drawn}`);
       if (had) invalidate();
       return;
     }
+    drawMatches = new Set();
+    for (const row of drawRows) if (matchesQuery(drawingSearchKey(row), queryWords)) drawMatches.add(row.uid);
     matches = new Set();
     const below = new Map();
     for (const e of all) {
@@ -996,7 +1183,8 @@ export function createAtlasView({
       }
     }
     const here = level ? below.get(level) || 0 : matches.size;
-    setCount(level ? `${here} here · ${matches.size} in all` : `${matches.size} of ${all.length}`);
+    const drawn = drawRows.length ? level ? drawMatches.size ? ` · ${plural(drawMatches.size, "drawing", "drawings")}` : "" : ` · ${drawMatches.size} of ${drawRows.length} drawings` : "";
+    setCount(level ? `${here} here · ${matches.size} in all${drawn}` : `${matches.size} of ${all.length}${drawn}`);
     let first = null;
     const rects = [];
     if (layout) {
@@ -1012,10 +1200,10 @@ export function createAtlasView({
         setCam(fitRect(unionRect(rects), 1), { animate: true });
       }
     }
-    const elsewhere = !rects.length && matches.size > 0 && level != null;
+    const elsewhere = !rects.length && matches.size + drawMatches.size > 0 && level != null;
     allBtn.style.display = elsewhere ? "" : "none";
     if (elsewhere) {
-      const text = `${matches.size} in All diagrams`;
+      const text = `${matches.size + drawMatches.size} in All diagrams`;
       if (allBtn.textContent !== text) allBtn.textContent = text;
     }
     invalidate();
@@ -1033,7 +1221,8 @@ export function createAtlasView({
       return;
     }
     if (!n.uid) return;
-    if (sidebar) onOpenSidebar(n.uid);
+    if (n.role === "drawing") openDrawing(n.uid, { sidebar: Boolean(sidebar) });
+    else if (sidebar) onOpenSidebar(n.uid);
     else openTile(n.uid);
   };
   const openTile = (uid) => {
@@ -1074,6 +1263,7 @@ export function createAtlasView({
   const goUpOrClose = () => {
     const here = shownLevel();
     if (here == null) {
+      closeAsked = true;
       onClose();
       return;
     }
@@ -1137,12 +1327,13 @@ export function createAtlasView({
     const canOpen = !atRoot && canOpenPageOf(level, null);
     const canSub = !atRoot && typeof onNewPage === "function" && canNestUnder(level);
     const tidy = isArranged();
-    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${tidy}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}`;
+    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${tidy}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}|${layout?.byId?.has("region:excalidraw")}`;
     if (key === toolbarKey) return;
     toolbarKey = key;
     chipRecent.style.display = atRoot && layout?.byId?.has("region:recent") ? "" : "none";
     chipDaily.style.display = atRoot && layout?.byId?.has("region:daily") ? "" : "none";
     chipPages.style.display = atRoot && layout?.byId?.has("region:pages") ? "" : "none";
+    chipDrawings.style.display = atRoot && layout?.byId?.has("region:excalidraw") ? "" : "none";
     if (!atRoot) gotoChip.style.display = "none";
     openPageBtn.style.display = canOpen ? "" : "none";
     if (canOpen) {
@@ -1864,7 +2055,7 @@ export function createAtlasView({
     const w = world(p);
     const hit = hitAt(w);
     const id = hit?.node?.id ?? null;
-    noteHoverBoard(hit?.node?.type === "tile" && hit.node.uid ? hit.node.uid : null);
+    noteHoverBoard(hit?.node?.type === "tile" && hit.node.uid && hit.node.role !== "drawing" ? hit.node.uid : null);
     const part = hit?.part ?? null;
     const chip = part === "chip" && hit.chip ? hit.chip : null;
     const nextChipUid = chip ? (chip.more ? MORE_CHIP : chip.uid ?? null) : null;
@@ -1904,6 +2095,7 @@ export function createAtlasView({
     showTip(clipped || small, p);
   };
   const captionOf = (n) => {
+    if (n.role === "drawing") return n.label ? `${n.title} · ${n.label}` : n.title || "";
     const e = entryOf(n.uid);
     const name = nameOf(n.uid).text;
     return e?.day ? `${e.day} · ${name}` : name;
@@ -2228,6 +2420,11 @@ export function createAtlasView({
     try { list[i].focus({ preventScroll: true }); } catch { list[i].focus?.(); }
   }
   const openMenu = (n, p) => {
+    if (n?.role === "drawing") {
+      const uid = n.uid;
+      showMenu([["Open", () => openDrawing(uid, { sidebar: false })], ["Open in sidebar", () => openDrawing(uid, { sidebar: true })]], p);
+      return;
+    }
     const runs = {
       open: () => openTile(n.uid),
       sidebar: () => onOpenSidebar(n.uid),
@@ -2359,7 +2556,7 @@ export function createAtlasView({
       if (moved <= DRAG_PX) return;
       invalidate();
       const arrangeable = level != null && g.hit?.node && g.hit.node.type !== "container" && arrangeKey(g.hit.node) && typeof arrangement?.set === "function";
-      if (g.hit?.node?.type === "tile" || arrangeable) startDrag(g);
+      if ((g.hit?.node?.type === "tile" && g.hit.node.role !== "drawing") || arrangeable) startDrag(g);
       else {
         g.kind = "pan";
         setCursor("grabbing");
@@ -2410,6 +2607,13 @@ export function createAtlasView({
       focusId = n.id;
       invalidate();
       pageGesture(n, ev, p);
+      return;
+    }
+    if (n.type === "tile" && n.role === "drawing") {
+      pendingFocus = null;
+      focusId = n.id;
+      invalidate();
+      openDrawing(n.uid, { sidebar: Boolean(ev.metaKey || ev.ctrlKey || ev.shiftKey) });
       return;
     }
     if (n.type === "tile") {
@@ -2562,6 +2766,15 @@ export function createAtlasView({
       }
       return;
     }
+    // R10 Y3-1: Tab and Shift+Tab stay inside the map while it is open: past its last control comes its first, and
+    // before its first its last (Shift+Tab used to reach a Roam block behind the map). A menu has its own Tab below.
+    // R10 F1-5: a Tab from the board the map covers (its opener's root) comes into the map too.
+    const behind = Boolean(openedFromRoot && t && openedFromRoot.contains?.(t));
+    if (ev.key === "Tab" && !menu && !ev.ctrlKey && !ev.metaKey && !ev.altKey && (t == null || t === doc.body || root.contains(t) || behind) && cycleTab(t, ev.shiftKey)) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      return;
+    }
     // R7 A1-b: the unfolded tile has the keys while it is open (arrows, Enter, F2, Esc; typing stays in its field). A
     // menu over it keeps the keys wherever the focus is (the focus stays on the chip): Esc closes the menu first.
     if (unfoldOpen() && !menu && unfold.onKey(ev)) return;
@@ -2610,9 +2823,9 @@ export function createAtlasView({
     if (menu) {
       if (key === "Escape") { closeMenu(); handled(); }
       else if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") { handled(); menuStep(key); }
-      // R8 M1-e1: Tab and Shift+Tab leave the menu: it closes, the keyboard goes back as on Escape, and the key keeps
-      // its default from there.
-      else if (key === "Tab") closeMenu();
+      // R8 M1-e1 / R10 Y3-2: Tab and Shift+Tab leave the menu: it closes and the keyboard goes back as on Escape, to
+      // the tile or chip the menu belonged to. The key stops there (it used to move on to the search field).
+      else if (key === "Tab") { handled(); closeMenu(); }
       return;
     }
     if (key === "Escape") {
@@ -2628,7 +2841,7 @@ export function createAtlasView({
     if (key === "F2") {
       handled();
       const n = layout?.byId?.get(focusId);
-      if (n?.type === "tile" && n.uid) beginRename(n.uid);
+      if (n?.type === "tile" && n.uid && n.role !== "drawing") beginRename(n.uid);
       return;
     }
     // R8 M1-b: the menu key (or Shift+F10) opens the focused tile's menu.
@@ -2663,6 +2876,40 @@ export function createAtlasView({
   const focusSearch = () => {
     try { search.focus({ preventScroll: true }); } catch { search.focus?.(); }
   };
+  // R10 Y3-1: the map's controls a Tab reaches, in document order: shown, enabled, not taken out of the tab order.
+  const TABBABLE = "button, input, textarea, select, a[href], [tabindex]";
+  const tabStops = () => {
+    let nodes = [];
+    try { nodes = [...root.querySelectorAll(TABBABLE)]; } catch { nodes = []; }
+    return nodes.filter((n) => {
+      if (n === root || n.disabled || n.hidden) return false;
+      if (n.tabIndex === -1 || n.getAttribute?.("tabindex") === "-1") return false;
+      for (let p = n; p && p !== root; p = p.parentElement) if (p.hidden || p.style?.display === "none") return false;
+      return true;
+    });
+  };
+  // Moves the keyboard when a Tab would leave the map; true when it did. In between, the browser's own order holds.
+  function cycleTab(t, back) {
+    const stops = tabStops();
+    if (!stops.length) return false;
+    const at = stops.indexOf(t);
+    let to = null;
+    if (at < 0) to = back ? stops[stops.length - 1] : stops[0];
+    else if (back && at === 0) to = stops[stops.length - 1];
+    else if (!back && at === stops.length - 1) to = stops[0];
+    if (!to) return false;
+    try { to.focus({ preventScroll: true }); } catch { to.focus?.(); }
+    return true;
+  }
+  // R10 Y3-1: after a close the user asked for, the keyboard goes back to where it was before the map opened, unless
+  // it has moved somewhere outside the map meanwhile (a Roam block being typed in keeps it).
+  function giveFocusBack() {
+    const a = doc.activeElement;
+    if (a && a !== doc.body && a.isConnected !== false && !root.contains(a)) return;
+    const to = [openedFrom, openedFromRoot].find((n) => n && n.isConnected !== false && !root.contains(n) && typeof n.focus === "function");
+    if (!to) return;
+    try { to.focus({ preventScroll: true }); } catch { to.focus?.(); }
+  }
   const onSearchKey = (ev) => {
     if (!live()) return;
     ev.stopPropagation?.();
@@ -2831,11 +3078,11 @@ export function createAtlasView({
       searchNow();
     });
     listen(search, "keydown", onSearchKey);
-    for (const c of [chipRecent, chipDaily, chipPages]) listen(c, "click", onChip);
+    for (const c of [chipRecent, chipDaily, chipPages, chipDrawings]) listen(c, "click", onChip);
     listen(fitBtn, "click", onFit);
     listen(tidyBtn, "click", () => { if (live()) tidyUp(); });
     listen(newBtn, "click", () => { if (live()) void newHere(shownLevel()); });
-    listen(closeBtn, "click", () => { if (live()) onClose(); });
+    listen(closeBtn, "click", () => { if (live()) { closeAsked = true; onClose(); } });
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
     listen(win, "pointercancel", cancelGesture, true);
@@ -2878,6 +3125,7 @@ export function createAtlasView({
     pendingFocus = null;
     refreshing = false;
     recounter.stop();
+    stopCovers();
     for (const id of [...timers]) cancel(id);
     for (const done of [...dropWaits]) done();
     settleTimer = null;
@@ -2959,6 +3207,12 @@ export function createAtlasView({
         preZoomCam = null;
       }
       const wasOpen = open;
+      if (!wasOpen) {
+        const a = doc.activeElement;
+        openedFrom = a && a !== doc.body && !root.contains(a) ? a : null;
+        openedFromRoot = openedFrom?.closest?.(".pxd-root") || null;
+        closeAsked = false;
+      }
       root.classList.remove("pxd-atlas--fading");
       open = true;
       attachRoot();
@@ -3015,6 +3269,12 @@ export function createAtlasView({
       }
       if (!wasOpen) {
         attach();
+        // R10 F1-5: the map takes the keyboard when it opens (mouse, button or command), so a Tab walks the map, not
+        // the board behind it. Esc and Close give it back to openedFrom.
+        const a = doc.activeElement;
+        if (!a || !root.contains(a)) {
+          try { root.focus({ preventScroll: true }); } catch { root.focus?.(); }
+        }
         recounter.start();
         try { stopWatch = typeof watchInsets === "function" ? watchInsets(onInsets) : null; } catch { stopWatch = null; }
         try { stopThemeWatch = watchTheme(); } catch { stopThemeWatch = null; }
@@ -3028,6 +3288,7 @@ export function createAtlasView({
       } catch { /* perf */ }
       // Reads wait for the next task: the paint above is what the click shows.
       if (!wasOpen || fromCover) later(() => refreshOpen(), 0);
+      if (!wasOpen) later(() => refreshDrawings(), 0);
       if (!wasOpen && level == null) later(updateGoto, 0);
     },
     hide({ fade = false } = {}) {
@@ -3035,6 +3296,8 @@ export function createAtlasView({
       if (fadeTimer == null) { try { onHide?.(); } catch { /* caller */ } }
       finishRename(true);
       const budgetBlown = now() - lastLongFrameAt <= 250;
+      const giveBack = closeAsked;
+      closeAsked = false;
       if (fade && motionOn() && !budgetBlown) {
         root.classList.add("pxd-atlas--fading");
         try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
@@ -3042,6 +3305,7 @@ export function createAtlasView({
         cancel(fadeTimer);
         fadeTimer = later(finishHide, FADE_MS);
       } else finishHide();
+      if (giveBack) giveFocusBack();
     },
     // False once a fade has begun: the board under it has the keys, and a Back is a fresh open.
     isOpen: () => open && fadeTimer == null,
@@ -3211,7 +3475,7 @@ export function createAtlasView({
     },
     // R7 A1-b: the unfolded tile, for tests and the live harness (null when folded).
     unfolded: () => (unfoldOpen() ? unfold : null),
-    stats: () => ({ ...stats, captions: lastFrame?.captions?.length || 0, farNames: lastFrame?.farNames || 0, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
+    stats: () => ({ ...stats, captions: lastFrame?.captions?.length || 0, farNames: lastFrame?.farNames || 0, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, drawings: drawRows.length, drawMatches: drawMatches ? new Set(drawMatches) : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;
       api.hide();
@@ -3220,6 +3484,11 @@ export function createAtlasView({
       for (const done of [...dropWaits]) done();
       for (const id of [...timers]) cancel(id);
       try { unsubscribe?.(); } catch { /* index */ }
+      try { pxOff?.(); } catch { /* adapter */ }
+      pxOff = null;
+      try { px?.dispose?.(); } catch { /* adapter */ }
+      px = null;
+      covers.clear();
       try { root.remove(); } catch { /* gone */ }
     },
   };

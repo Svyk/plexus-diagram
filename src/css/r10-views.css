@@ -1,0 +1,21 @@
+/* R10 Y1. The Info tab is a scrolling column: a section or the card preview (a Roam page or block rendered in the
+   mount) never shrinks below its content, so it cannot sit under Context and Attributes. */
+.pxd-panel__info > .pxd-panel__info-sec {
+  flex: 0 0 auto;
+}
+
+.pxd-panel__info-mount {
+  flex: 0 0 auto;
+  display: flow-root;
+  min-width: 0;
+}
+
+/* A Kanban card with several values of the field: "+N" after its title. */
+.pxd-root .pxd-kanban__more {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--pxd-muted);
+  background: var(--pxd-accent-soft);
+}

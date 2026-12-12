@@ -70,7 +70,8 @@ function attrName(kids) {
   return "";
 }
 
-// host.q rows of DRAWINGS_QUERY -> [{uid, name, pageTitle, edited, hay}], newest first.
+// host.q rows of DRAWINGS_QUERY -> [{uid, name, pageTitle, edited, texts, hay}], newest first. R10 F1: `texts` stays on
+// the row, since the map's search key is built from it.
 export function drawingRows(results) {
   const rows = [];
   for (const res of Array.isArray(results) ? results : []) {
@@ -101,7 +102,7 @@ export function drawingRows(results) {
     row.name = k === 1 ? row.pageTitle : `${row.pageTitle} ${k}`;
   }
   rows.sort((a, b) => b.edited - a.edited || (a.uid < b.uid ? -1 : 1));
-  return rows.map(({ texts, ...row }) => ({ ...row, hay: [row.name, row.pageTitle, ...texts].join(" ").toLowerCase() }));
+  return rows.map((row) => ({ ...row, hay: [row.name, row.pageTitle, ...row.texts].join(" ").toLowerCase() }));
 }
 
 // The payload of a fenced data block, or null. Only a fence counts (roam-plexus's own read takes a bare one too).

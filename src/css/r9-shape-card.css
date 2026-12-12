@@ -65,3 +65,28 @@ body.roam-body.dark .pxd-root .pxd-shape-card__sidebar,
   background: var(--pxd-card);
   box-shadow: none;
 }
+
+/* R10 Y4: Shape cards: Unframed. Only the drawing: no card border, fill, shadow or title row. The selection border
+   still shows, and the sidebar button shows while the card is selected or hovered. */
+.pxd-root .pxd-item.pxd-item--libshape.pxd-item--unframed {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pxd-root .pxd-item.pxd-item--libshape.pxd-item--unframed.pxd-item--selected {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-item.pxd-item--libshape.pxd-item--unframed > .pxd-item__header {
+  display: none;
+}
+
+.pxd-root .pxd-shape-card--unframed .pxd-shape-card__img {
+  padding: 0;
+  border-radius: 4px;
+}
+
+.pxd-root .pxd-item--unframed:not(.pxd-item--selected):not([data-pxd-hover]) .pxd-shape-card--unframed .pxd-shape-card__bar {
+  visibility: hidden;
+}

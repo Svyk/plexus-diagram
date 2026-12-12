@@ -3,6 +3,8 @@
 // the drawn boards whose page took a write since the last look. Passes run RECOUNT_EVERY_MS apart through the shared
 // background budget, never while the map is hidden, the window is not visible, a gesture runs or the search is typed in
 // (`ready()`), and stop when the map closes. `kick(ms)` brings the next pass forward (the map's own writes, focus).
+// R10 Y3-3 (review N5): `budget` may be a function, read at each pass; null there (speed flag bgBudget off) runs the
+// pass's parts in one plain idle callback (`idle(fn) -> cancel`), as the board's other background work does then.
 export const RECOUNT_EVERY_MS = 3000;
 // A pass looks at this many drawn boards at most (the view lists the nearest first).
 export const RECOUNT_MAX = 240;
@@ -15,6 +17,15 @@ export function createAtlasRecount({
   drawn = () => [],
   ready = () => true,
   everyMs = RECOUNT_EVERY_MS,
+  idle = (fn) => {
+    const ric = globalThis.requestIdleCallback;
+    if (typeof ric === "function") {
+      const id = ric(fn, { timeout: 2000 });
+      return () => { try { globalThis.cancelIdleCallback?.(id); } catch { /* gone */ } };
+    }
+    const id = setTimeout(() => fn({ timeRemaining: () => 12, didTimeout: true }), 0);
+    return () => clearTimeout(id);
+  },
 } = {}) {
   let running = false;
   let timer = null;
@@ -111,7 +122,12 @@ export function createAtlasRecount({
     // A budget that runs the first part at once (tests) may finish the pass before run() returns.
     const token = {};
     job = token;
-    const stopJob = budget.run(part, { label: "atlas-recount", timeout: 2000 });
+    let b = null;
+    try { b = typeof budget === "function" ? budget() : budget; } catch { b = null; }
+    // part() ends the pass itself (closed, deferred or done), so the plain path runs it to the end in one callback.
+    const stopJob = b && typeof b.run === "function"
+      ? b.run(part, { label: "atlas-recount", timeout: 2000 })
+      : idle(() => { while (part() !== true); });
     if (job === token) job = typeof stopJob === "function" ? stopJob : token;
   }
 

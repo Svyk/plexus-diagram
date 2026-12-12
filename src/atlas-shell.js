@@ -13,6 +13,7 @@ import { createBoardFinder } from "./view/board-finder.js";
 import { createPressGrow, pressSurface } from "./view/press-grow.js";
 import { createBoardDeleter } from "./view/board-delete-flow.js";
 import { motionAllowed } from "./view/motion.js";
+import { createPlexusLibrary } from "./host/roam-plexus.js";
 
 export const RECENT_MAX = 12;
 // The one-shot full screen for a board opened from a tile. The spec names no number: long enough for a cold
@@ -346,6 +347,13 @@ export function createAtlasShell({
       onConvert: convert,
       onCopyRef: copyRef,
       onClose: () => { dropPendingFocus(); route.close(); },
+      // R10 X1: roam-plexus drawings in the map, behind the same setting as the library's; opening one leaves the map.
+      plexus: () => createPlexusLibrary({ win, host, setting: () => setting("interop", true) !== false, idle: typeof idle === "function" ? (fn) => idle(fn) : null }),
+      onLeaveFor: (go) => {
+        dropPendingFocus();
+        try { beforeLeave(); } catch { /* surface */ }
+        route.leave({ samePage: false, go });
+      },
     });
     return view;
   }

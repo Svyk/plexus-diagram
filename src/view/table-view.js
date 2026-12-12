@@ -89,7 +89,7 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
   };
 
   // R9: page and block-ref cards also read their entity's own attributes (one batched read per open and per commit).
-  const extra = createAttrExtra(host);
+  const extra = createAttrExtra(host, { onChange: () => { if (open) paint(); } });
   let extraLater = false;
   const sourceRows = () => {
     const board = getBoard?.() || null;
@@ -296,11 +296,17 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
   return {
     el: box,
     open() { open = true; extra.clear(); extraLater = false; place(); paint(); },
-    close() { open = false; closeEditors(); },
-    refresh() { if (open) paint(); },
+    close() { open = false; closeEditors(); extra.clear(); },
+    // R10 F1: `{ reread: true }` after the board's undo or redo: every card's own attributes are read again.
+    refresh({ reread = false } = {}) {
+      if (!open) return;
+      if (reread) extra.stale();
+      paint();
+    },
     dispose() {
       open = false;
       closeEditors();
+      extra.clear();
       try { resizeObs?.disconnect(); } catch { /* stub */ }
       paintOffs.splice(0).forEach((off) => off());
       offs.splice(0).forEach((off) => off());

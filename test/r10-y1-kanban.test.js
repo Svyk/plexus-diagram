@@ -95,8 +95,7 @@ test("R10 Y1: a refused Kanban drop (several Status values) shows a toast with t
   await tick();
   assert.deepEqual(k.writes, [], "nothing written");
   assert.equal(k.toasts.length, 1);
-  const message = typeof k.toasts[0] === "string" ? k.toasts[0] : k.toasts[0]?.message;
-  assert.equal(message, "This card has several Status values; edit it to move it.");
+  assert.equal(k.toasts[0], "This card has several Status values; edit it to move it.");
   k.drag("ncard0001", "Active");
   await tick();
   assert.equal(k.toasts.length, 1, "a drop into the lane it is already in says nothing");

@@ -14173,8 +14173,8 @@ function buildBoardView(onFail, {
     const run = event.shiftKey ? actions.redo : actions.undo;
     void Promise.resolve(run()).catch(() => {}).finally(() => {
       if (disposed) return;
-      if (kanbanMode) kanbanCtl.refresh();
-      if (tableMode) tableCtl.refresh();
+      if (kanbanMode) kanbanCtl.refresh({ reread: true });
+      if (tableMode) tableCtl.refresh({ reread: true });
     });
     return true;
   };

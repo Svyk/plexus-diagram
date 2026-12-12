@@ -16335,7 +16335,9 @@ function buildBoardView(onFail, {
         if (typeof host?.blockStrings === "function") return host.blockStrings(uids);
         return new Map(uids.map((u) => [u, host?.blockString?.(u) ?? null]));
       };
-      const text = boardToMarkdown(b, rects(), { blockTexts });
+      // R10 Y3-5: a block-reference or embed card prints the referenced block's children too (one tree read per such card).
+      const blockKids = typeof host?.pullTree === "function" ? (uids) => new Map(uids.map((u) => [u, host.pullTree(u, 20, 500)])) : null;
+      const text = boardToMarkdown(b, rects(), { blockTexts, blockKids });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");
       return text;

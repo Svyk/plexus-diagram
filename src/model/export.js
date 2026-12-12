@@ -4,6 +4,7 @@ import { boundsOf } from "./board.js";
 import { PALETTE, UNTITLED_BOARD, classifyString, firstLine, itemLabel, parseBoardTitle, plainText } from "./schema.js";
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 import { mindBranchColor, mindLinkPath, nodeLines, resolveBlockRefs } from "./mind-tree.js";
+import { embedRefUid } from "./shortcut.js";
 
 export { resolveBlockRefs };
 
@@ -416,6 +417,16 @@ const MD_ALIAS_RE = /\[([^[\]]*)\]\(\(\(([\w-]+)\)\)\)/g;
 // Uids read per level in one export: two bounded reads, never one per line.
 export const MD_REF_CAP = 1000;
 const MD_OWN_TITLE = new Set(["region-ref", "drawing-ref", "pdf", "highlight"]);
+// R10 Y3-5: an embed prints the embedded block's content, never "{{embed: text}}".
+const MD_EMBED_RE = /\{\{\s*(?:\[\[)?embed(?:-path|-children)?(?:\]\])?\s*:\s*\(\(([\w-]+)\)\)\s*\}\}/gi;
+// A child row of a referenced block: Roam's pull ({":block/string", ":block/children", ":block/order"}) or the host's
+// trimmed tree ({ string, children }, already in order).
+const kidString = (n) => n?.[":block/string"] ?? n?.string ?? "";
+const kidList = (n) => n?.[":block/children"] ?? n?.children ?? [];
+const kidsInOrder = (list) => (Array.isArray(list) ? list : [])
+  .map((n, i) => ({ n, o: Number.isFinite(n?.[":block/order"]) ? n[":block/order"] : Number.isFinite(n?.order) ? n.order : i }))
+  .sort((a, b) => a.o - b.o)
+  .map((e) => e.n);
 
 const refUidsIn = (s, into) => {
   const t = String(s ?? "");
@@ -449,30 +460,68 @@ function refTable(strings, blockTexts) {
   return table;
 }
 
-export function boardToMarkdown(board, rects, { blockTexts = null } = {}) {
+// R10 Y3-5: blockKids(uids) gives a Map uid -> the block's children (pull nodes, nested), read in one go; with it a
+// block-reference or embed card prints the whole referenced block, its children under its line like a page card's rows.
+// `labels` (a Map, optional) is filled with uid -> the line each card and section prints (the AI read_board titles).
+export function boardToMarkdown(board, rects, { blockTexts = null, blockKids = null, labels = null } = {}) {
   const lines = [];
-  // Without blockTexts (the AI read_board tool) the outline is what it always was.
+  // Without blockTexts the outline is what it always was.
   let refs = null;
+  let wholeKids = null;
+  // The uid a card stands for when it is only a block reference or only an embed (a board shortcut is left out later).
+  const wholeUid = (item) => {
+    if (!item || item.type === "section") return null;
+    if (item.kind === "block" && item.target?.uid && !item.title) return item.target.uid;
+    return embedRefUid(item.string);
+  };
   if (typeof blockTexts === "function") {
     const strings = [];
     const gather = (children) => {
-      for (const c of children ?? []) { strings.push(c?.[":block/string"]); gather(c?.[":block/children"]); }
+      for (const c of children ?? []) { strings.push(kidString(c)); gather(kidList(c)); }
     };
     for (const item of board.items.values()) { strings.push(item.string); gather(item.content); }
     for (const e of board.edges.values()) if (e.valid) strings.push(e.label);
+    if (typeof blockKids === "function") {
+      const want = [...new Set([...board.items.values()].map(wholeUid).filter(Boolean))].slice(0, MD_REF_CAP);
+      if (want.length) {
+        let got = null;
+        try { got = blockKids(want); } catch { got = null; }
+        wholeKids = new Map();
+        for (const u of want) {
+          const v = got && typeof got.get === "function" ? got.get(u) : null;
+          if (Array.isArray(v) && v.length) { wholeKids.set(u, v); gather(v); }
+        }
+      }
+    }
     refs = refTable(strings, blockTexts);
   }
   const lookup = (uid) => (refs?.has(uid) ? refs.get(uid) : null);
   const md = (s) => {
     const t = String(s ?? "");
     if (!refs || !t.includes("((")) return t;
-    return resolveBlockRefs(t, lookup).replace(MD_ALIAS_RE, "$1").replace(MD_REF_RE, REF_MARK);
+    const embeds = t.replace(MD_EMBED_RE, (all, uid) => {
+      const v = lookup(uid);
+      return typeof v === "string" ? v : REF_MARK;
+    });
+    return resolveBlockRefs(embeds, lookup).replace(MD_ALIAS_RE, "$1").replace(MD_REF_RE, REF_MARK);
   };
-  // A card's or section's line: a card that is only a block ref shows the referenced block (its first line, as every
-  // card prints its first line); a title read from a string with refs in it is read again with the refs filled in.
+  // { uid, raw } for a card printed as the whole referenced block; null for every other card and a board shortcut.
+  const wholeOf = (item) => {
+    if (!refs) return null;
+    const uid = wholeUid(item);
+    if (!uid) return null;
+    const raw = lookup(uid);
+    if (typeof raw !== "string" || classifyString(raw).kind === "board") return null;
+    return { uid, raw };
+  };
+  // A card's or section's line: a card that is only a block ref (or an embed) shows the referenced block's first line,
+  // as every card prints its first line, and the rest of that block goes under it (walk); a title read from a string
+  // with refs in it is read again with the refs filled in.
   const shown = (item) => {
     if (!item || !refs) return titleOf(item);
     const string = String(item.string ?? "");
+    const whole = wholeOf(item);
+    if (whole) return firstLine(md(whole.raw)) || REF_MARK;
     if (item.kind === "block" && item.target?.uid && !item.title) {
       const raw = lookup(item.target.uid);
       if (typeof raw === "string" && classifyString(raw).kind === "board") return parseBoardTitle(raw) || UNTITLED_BOARD;
@@ -490,10 +539,20 @@ export function boardToMarkdown(board, rects, { blockTexts = null } = {}) {
     .map((e) => e.uid);
   const content = (children, depth) => {
     for (const c of children ?? []) {
-      const s = oneLine(md(c[":block/string"]));
+      const s = oneLine(md(kidString(c)));
       if (s) lines.push(`${"  ".repeat(depth)}- ${s}`);
-      content(c[":block/children"], depth + 1);
+      content(kidsInOrder(kidList(c)), depth + 1);
     }
+  };
+  // R10 Y3-5: the referenced block after its first line: the rest of its text, then its children.
+  const wholeRest = (item) => {
+    const whole = wholeOf(item);
+    if (!whole) return;
+    const text = md(whole.raw).split("\n");
+    const at = text.findIndex((l) => l.trim() !== "");
+    const rest = at < 0 ? "" : oneLine(text.slice(at + 1).join(" "));
+    if (rest) lines.push(`  - ${rest}`);
+    content(kidsInOrder(wholeKids?.get(whole.uid)), 1);
   };
   // Cards at a level come before that level's sections: Markdown cannot close a heading, so a card read after a
   // section would land under it.
@@ -509,6 +568,7 @@ export function boardToMarkdown(board, rects, { blockTexts = null } = {}) {
         walk(item.members);
       } else {
         lines.push(`- ${oneLine(shown(item))}`);
+        wholeRest(item);
         const kids = [...(item.content ?? [])].sort((a, b) => (a[":block/order"] ?? 0) - (b[":block/order"] ?? 0));
         // A caption card's content is its table's rows: they go back under the {{[[table]]}} line.
         if (item.tableUid) lines.push("  - {{[[table]]}}");
@@ -517,6 +577,7 @@ export function boardToMarkdown(board, rects, { blockTexts = null } = {}) {
     }
   };
   walk(board.roots);
+  if (labels instanceof Map) for (const item of board.items.values()) labels.set(item.uid, oneLine(shown(item)));
   const edges = [...board.edges.values()].filter((e) => e.valid);
   if (edges.length) {
     if (lines.length) lines.push("");

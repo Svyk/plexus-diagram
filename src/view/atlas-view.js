@@ -336,6 +336,11 @@ export function createAtlasView({
   let leftAt = 0;
   let refreshing = false;
   let menu = null;
+  // R10 Y3-1: where the keyboard was when the map opened (the button that opened it, else its board root), and
+  // whether the user asked to close (Esc at the root, the close button): then hide() gives the keyboard back there.
+  let openedFrom = null;
+  let openedFromRoot = null;
+  let closeAsked = false;
   let lastOpenClick = { uid: null, at: 0 };
   // Levels: the place shown (null is the root), a camera and focus per level for the session, the levels whose
   // `+ N more` is open (until hide), the transition in flight, the popover and the empty-level block.
@@ -395,7 +400,16 @@ export function createAtlasView({
     && now() - typedAt >= TYPING_QUIET_MS;
   const recounter = createAtlasRecount({
     index,
-    budget: budget || sharedBgBudget(),
+    // R10 Y3-3 (review N5): the speed flag bgBudget off runs the passes in plain idle callbacks, like the board does.
+    budget: () => (flagOn("bgBudget") ? budget || sharedBgBudget() : null),
+    idle: (fn) => {
+      if (typeof win.requestIdleCallback === "function") {
+        const id = win.requestIdleCallback(fn, { timeout: 2000 });
+        return () => { try { win.cancelIdleCallback?.(id); } catch { /* gone */ } };
+      }
+      const id = later(() => fn({ timeRemaining: () => 12, didTimeout: true }), 0);
+      return () => cancel(id);
+    },
     later: (fn, ms) => later(fn, ms),
     cancel: (id) => cancel(id),
     drawn: drawnUids,
@@ -1249,6 +1263,7 @@ export function createAtlasView({
   const goUpOrClose = () => {
     const here = shownLevel();
     if (here == null) {
+      closeAsked = true;
       onClose();
       return;
     }
@@ -2751,6 +2766,13 @@ export function createAtlasView({
       }
       return;
     }
+    // R10 Y3-1: Tab and Shift+Tab stay inside the map while it is open: past its last control comes its first, and
+    // before its first its last (Shift+Tab used to reach a Roam block behind the map). A menu has its own Tab below.
+    if (ev.key === "Tab" && !menu && !ev.ctrlKey && !ev.metaKey && !ev.altKey && (t == null || t === doc.body || root.contains(t)) && cycleTab(t, ev.shiftKey)) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      return;
+    }
     // R7 A1-b: the unfolded tile has the keys while it is open (arrows, Enter, F2, Esc; typing stays in its field). A
     // menu over it keeps the keys wherever the focus is (the focus stays on the chip): Esc closes the menu first.
     if (unfoldOpen() && !menu && unfold.onKey(ev)) return;
@@ -2799,9 +2821,9 @@ export function createAtlasView({
     if (menu) {
       if (key === "Escape") { closeMenu(); handled(); }
       else if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") { handled(); menuStep(key); }
-      // R8 M1-e1: Tab and Shift+Tab leave the menu: it closes, the keyboard goes back as on Escape, and the key keeps
-      // its default from there.
-      else if (key === "Tab") closeMenu();
+      // R8 M1-e1 / R10 Y3-2: Tab and Shift+Tab leave the menu: it closes and the keyboard goes back as on Escape, to
+      // the tile or chip the menu belonged to. The key stops there (it used to move on to the search field).
+      else if (key === "Tab") { handled(); closeMenu(); }
       return;
     }
     if (key === "Escape") {
@@ -2852,6 +2874,40 @@ export function createAtlasView({
   const focusSearch = () => {
     try { search.focus({ preventScroll: true }); } catch { search.focus?.(); }
   };
+  // R10 Y3-1: the map's controls a Tab reaches, in document order: shown, enabled, not taken out of the tab order.
+  const TABBABLE = "button, input, textarea, select, a[href], [tabindex]";
+  const tabStops = () => {
+    let nodes = [];
+    try { nodes = [...root.querySelectorAll(TABBABLE)]; } catch { nodes = []; }
+    return nodes.filter((n) => {
+      if (n === root || n.disabled || n.hidden) return false;
+      if (n.tabIndex === -1 || n.getAttribute?.("tabindex") === "-1") return false;
+      for (let p = n; p && p !== root; p = p.parentElement) if (p.hidden || p.style?.display === "none") return false;
+      return true;
+    });
+  };
+  // Moves the keyboard when a Tab would leave the map; true when it did. In between, the browser's own order holds.
+  function cycleTab(t, back) {
+    const stops = tabStops();
+    if (!stops.length) return false;
+    const at = stops.indexOf(t);
+    let to = null;
+    if (at < 0) to = back ? stops[stops.length - 1] : stops[0];
+    else if (back && at === 0) to = stops[stops.length - 1];
+    else if (!back && at === stops.length - 1) to = stops[0];
+    if (!to) return false;
+    try { to.focus({ preventScroll: true }); } catch { to.focus?.(); }
+    return true;
+  }
+  // R10 Y3-1: after a close the user asked for, the keyboard goes back to where it was before the map opened, unless
+  // it has moved somewhere outside the map meanwhile (a Roam block being typed in keeps it).
+  function giveFocusBack() {
+    const a = doc.activeElement;
+    if (a && a !== doc.body && a.isConnected !== false && !root.contains(a)) return;
+    const to = [openedFrom, openedFromRoot].find((n) => n && n.isConnected !== false && !root.contains(n) && typeof n.focus === "function");
+    if (!to) return;
+    try { to.focus({ preventScroll: true }); } catch { to.focus?.(); }
+  }
   const onSearchKey = (ev) => {
     if (!live()) return;
     ev.stopPropagation?.();
@@ -3024,7 +3080,7 @@ export function createAtlasView({
     listen(fitBtn, "click", onFit);
     listen(tidyBtn, "click", () => { if (live()) tidyUp(); });
     listen(newBtn, "click", () => { if (live()) void newHere(shownLevel()); });
-    listen(closeBtn, "click", () => { if (live()) onClose(); });
+    listen(closeBtn, "click", () => { if (live()) { closeAsked = true; onClose(); } });
     listen(win, "pointermove", onPointerMove, true);
     listen(win, "pointerup", onPointerUp, true);
     listen(win, "pointercancel", cancelGesture, true);
@@ -3149,6 +3205,12 @@ export function createAtlasView({
         preZoomCam = null;
       }
       const wasOpen = open;
+      if (!wasOpen) {
+        const a = doc.activeElement;
+        openedFrom = a && a !== doc.body && !root.contains(a) ? a : null;
+        openedFromRoot = openedFrom?.closest?.(".pxd-root") || null;
+        closeAsked = false;
+      }
       root.classList.remove("pxd-atlas--fading");
       open = true;
       attachRoot();
@@ -3226,6 +3288,8 @@ export function createAtlasView({
       if (fadeTimer == null) { try { onHide?.(); } catch { /* caller */ } }
       finishRename(true);
       const budgetBlown = now() - lastLongFrameAt <= 250;
+      const giveBack = closeAsked;
+      closeAsked = false;
       if (fade && motionOn() && !budgetBlown) {
         root.classList.add("pxd-atlas--fading");
         try { if (root.contains(doc.activeElement)) doc.activeElement.blur?.(); } catch { /* focus */ }
@@ -3233,6 +3297,7 @@ export function createAtlasView({
         cancel(fadeTimer);
         fadeTimer = later(finishHide, FADE_MS);
       } else finishHide();
+      if (giveBack) giveFocusBack();
     },
     // False once a fade has begun: the board under it has the keys, and a Back is a fresh open.
     isOpen: () => open && fadeTimer == null,

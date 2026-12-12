@@ -222,6 +222,36 @@ export function placeBarClear(bar, { anchor, soft = [], hard = [], gap = 12, gap
     const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList) && !onSelf(k)) return { ...k, where: "fallback" };
   }
+  // R10 Y3-4: still nothing: step each spot clear of the hard obstacle it meets (above it, below it, beside it) before
+  // the bar may cover its own card. Near the board's top the spot below the card met the dock, and the bar was parked
+  // at the top limit over the card's first 26 px. The nearest such spot wins.
+  const rescue = [];
+  const steps = (b) => {
+    const out = [];
+    for (const o of hardList) {
+      if (!overlaps(box(b), o)) continue;
+      out.push(
+        slide({ ...b, top: o.top - margin - b.h }, true),
+        slide({ ...b, top: o.bottom + margin }, true),
+        slide({ ...b, left: o.right + margin }, true),
+        slide({ ...b, left: o.left - margin - b.w }, true),
+      );
+    }
+    return out.filter(Boolean);
+  };
+  for (const c of primary) {
+    const base = slide(c, true);
+    if (!base) continue;
+    // Two steps at most: a spot moved off the dock may land on the minimap or the rail.
+    const first = steps(base);
+    for (const k of [base, ...first, ...first.flatMap(steps)]) {
+      if (fits(k) && !hits(k, hardList) && !onSelf(k)) rescue.push({ ...k, where: "fallback" });
+    }
+  }
+  if (rescue.length) {
+    rescue.sort((p, q) => distToAnchor(p) - distToAnchor(q));
+    return rescue[0];
+  }
   for (const c of primary) {
     const k = clearHardX(c, true);
     if (k && fits(k) && !hits(k, hardList)) return { ...k, where: "fallback" };

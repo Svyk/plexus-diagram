@@ -84,7 +84,7 @@ function manualBudget() {
   };
 }
 
-async function setup() {
+async function setup({ flags = { atlasMotion: false } } = {}) {
   const stub = createDomStub({ width: 1400, height: 900 });
   const restore = stub.install();
   const doc = stub.document;
@@ -108,7 +108,7 @@ async function setup() {
     insets: () => ({ top: 40, right: 0, bottom: 0, left: 0 }),
     watchInsets: () => () => {},
     getRecent: () => [],
-    flags: { atlasMotion: false },
+    flags,
     onClose: () => {},
   });
   const root = mount.querySelector(".pxd-atlas");
@@ -304,4 +304,76 @@ test("M1-a recount: the thumbnail keeps its section members while the board is c
   assert.ok(seen.length > 0, "the recount published");
   assert.equal(Math.min(...seen), full, "never a thumbnail without the section's members");
   index.dispose();
+});
+
+test("Y3-3 (N5): with the bgBudget speed flag off the recount runs in plain idle callbacks, not the shared budget", async () => {
+  const t = await setup({ flags: { atlasMotion: false, bgBudget: false } });
+  try {
+    t.budget.jobs.length = 0;
+    let runs = 0;
+    const run = t.budget.run;
+    t.budget.run = (...args) => { runs += 1; return run(...args); };
+    t.write(kidUid(1), 2);
+    await t.pass();
+    t.stub.flushIdle();
+    await t.settle();
+    t.stub.flushFrames();
+    assert.equal(runs, 0, "no recount pass went to the background budget");
+    assert.equal(t.index.get(kidUid(1)).cards, 4, "the count still follows the write");
+    // Hidden: the plain path keeps the same rules (no read while the map cannot be seen).
+    t.doc.visibilityState = "hidden";
+    const stamps = t.calls.stamps;
+    t.write(kidUid(2), 1);
+    await t.pass();
+    t.stub.flushIdle();
+    await t.settle();
+    assert.equal(t.calls.stamps, stamps);
+    t.view.hide();
+    assert.equal(t.stub.flushTimers(), 0, "no timer left armed after the map closed");
+  } finally { t.view.destroy(); t.restore(); }
+});
+
+test("Y3-3 (N5): the flag on keeps the recount in the background budget", async () => {
+  const t = await setup({ flags: { atlasMotion: false, bgBudget: true } });
+  try {
+    t.budget.jobs.length = 0;
+    t.write(kidUid(1), 2);
+    t.stub.flushTimers();
+    assert.ok(t.budget.jobs.some((j) => j.live), "the pass is a budget job");
+    t.budget.drain();
+    await t.settle();
+    assert.equal(t.index.get(kidUid(1)).cards, 4);
+  } finally { t.view.destroy(); t.restore(); }
+});
+
+test("Y3-3 (N5): createAtlasRecount with no budget (the flag off) runs a pass's parts in one idle callback", () => {
+  const entries = new Map([["a", { uid: "a", pageUid: "p1", pageStamp: "1:x" }]]);
+  let stamps = new Map([["p1", "2:y"]]);
+  const counted = [];
+  const index = {
+    get: (u) => entries.get(u) || null,
+    pageStamps: () => stamps,
+    recount: (u) => { let n = 0; return () => { n += 1; if (n === 3) { counted.push(u); return true; } return false; }; },
+  };
+  const fired = [];
+  const idles = [];
+  const rc = createAtlasRecount({
+    index,
+    budget: () => null,
+    idle: (fn) => { const job = { fn, live: true }; idles.push(job); return () => { job.live = false; }; },
+    later: (fn, ms) => { fired.push({ fn, ms }); return fired.length; },
+    cancel: () => {},
+    drawn: () => ["a"],
+  });
+  rc.start();
+  fired.shift().fn();
+  assert.equal(idles.length, 1, "one idle callback for the pass");
+  idles.shift().fn({ timeRemaining: () => 10, didTimeout: false });
+  assert.deepEqual(counted, ["a"], "the whole pass ran in it");
+  assert.equal(fired.length, 1, "the next pass is armed");
+  // stop() cancels an idle callback not yet run.
+  stamps = new Map([["p1", "3:z"]]);
+  fired.shift().fn();
+  rc.stop();
+  assert.equal(idles[0].live, false);
 });

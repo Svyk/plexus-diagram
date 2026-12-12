@@ -2158,7 +2158,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       : null);
     const soft = [...(a.cards || []).map(cardBox), labelBox(a.label)].filter(Boolean);
     const covers = (l, t, o) => l < o.right && o.left < l + barW && t < o.bottom && o.top < t + barH;
-    if (a.kind === "edge" || soft.some((o) => covers(left, top, o))) {
+    // R10 Y3-4: a card bar that the steps above put over its own card (stepping clear of the dock or the minimap near
+    // the board's top) takes the same search, which never lands on the card while any other spot is free.
+    const own = a.kind !== "edge" && a.rect?.w > 1 && a.rect?.h > 1 ? { left: a.rect.x, top: a.rect.y, right: a.rect.x + a.rect.w, bottom: a.rect.y + a.rect.h } : null;
+    if (a.kind === "edge" || soft.some((o) => covers(left, top, o)) || (own && covers(left, top, own))) {
       const hard = [...blocks];
       if (tb.height) hard.push({ left: tb.left - (rootRect.left || 0), top: tb.top - (rootRect.top || 0), right: tb.right - (rootRect.left || 0), bottom: tb.bottom - (rootRect.top || 0) });
       if (propsBox?.height) hard.push({ left: propsBox.left - (rootRect.left || 0), top: propsBox.top - (rootRect.top || 0), right: propsRight, bottom: propsBot });

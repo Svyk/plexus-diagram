@@ -1,0 +1,300 @@
+/* HEP-14. Web page cards: the head on the card (domain, picture, highlight count, Read and Fetch) and the web reader
+   pane beside the board. Light and dark come from Roam's markers through the board tokens; marks and the pill get
+   their own dark values below. */
+
+.pxd-root .pxd-web-card {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 6px;
+}
+
+.pxd-root .pxd-web-card__thumb {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 42px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--pxd-chrome-bg, rgba(127, 127, 127, 0.12));
+}
+
+.pxd-root .pxd-web-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pxd-root .pxd-web-card__domain {
+  max-width: 180px;
+  overflow: hidden;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(19, 124, 189, 0.12);
+  color: #106ba3;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pxd-root .pxd-web-card__count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(217, 130, 43, 0.16);
+  color: #a6611a;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.pxd-root .pxd-web-card__btn {
+  padding: 1px 8px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 4px;
+  background: var(--pxd-surface, #fff);
+  color: var(--pxd-text, inherit);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-web-card__btn:hover {
+  border-color: var(--pxd-accent, #2d72d2);
+}
+
+.pxd-root .pxd-web-card__link {
+  font-weight: 600;
+}
+
+.pxd-root--web .pxd-web-pane {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: 90%;
+  border-left: 1px solid var(--pxd-border, #d0d7de);
+  background: var(--pxd-chrome-bg, var(--pxd-surface, #fff));
+  color: var(--pxd-text, inherit);
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+}
+
+.pxd-root .pxd-web-pane__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: flex-start;
+  padding: 10px 12px 6px;
+  border-bottom: 1px solid var(--pxd-border, #d0d7de);
+}
+
+.pxd-root .pxd-web-pane__title {
+  flex: 1 1 200px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.pxd-root .pxd-web-pane__meta {
+  flex: 1 1 100%;
+  order: 3;
+  font-size: 12px;
+}
+
+.pxd-root .pxd-web-pane__domain {
+  color: var(--pxd-accent, #2d72d2);
+  text-decoration: none;
+}
+
+.pxd-root .pxd-web-pane__actions,
+.pxd-root .pxd-web-pane__pasterow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.pxd-root .pxd-web-pane__btn {
+  padding: 3px 10px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 4px;
+  background: var(--pxd-surface, #fff);
+  color: var(--pxd-text, inherit);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-web-pane__btn[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pxd-root .pxd-web-pane__blocked {
+  margin: 0 12px 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: rgba(217, 130, 43, 0.12);
+  font-size: 12px;
+}
+
+.pxd-root .pxd-web-pane__pastebox {
+  padding: 0 12px;
+}
+
+.pxd-root .pxd-web-pane__pastearea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 140px;
+  padding: 6px 8px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 4px;
+  background: var(--pxd-surface, #fff);
+  color: var(--pxd-text, inherit);
+  font: inherit;
+  resize: vertical;
+}
+
+.pxd-root .pxd-web-pane__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 16px 12px;
+}
+
+.pxd-root .pxd-web-pane__hero {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  margin: 6px 0 10px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.pxd-root .pxd-web-pane__text {
+  line-height: 1.55;
+  user-select: text;
+}
+
+.pxd-root .pxd-web-pane__p {
+  margin: 0 0 10px;
+}
+
+.pxd-root .pxd-web-pane__h {
+  margin: 14px 0 6px;
+  font-size: 14px;
+}
+
+.pxd-root .pxd-web-pane__empty,
+.pxd-root .pxd-web-pane__hls-empty {
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.pxd-root .pxd-web-pane__mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: rgba(255, 213, 79, 0.55);
+  color: inherit;
+}
+
+.pxd-root .pxd-web-pane__bar {
+  position: absolute;
+  top: 96px;
+  right: 12px;
+  left: 12px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 6px;
+  background: var(--pxd-surface, #fff);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.pxd-root .pxd-web-pane__note {
+  flex: 1 1 100%;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 4px;
+  background: var(--pxd-surface, #fff);
+  color: var(--pxd-text, inherit);
+  font: inherit;
+  font-size: 12px;
+}
+
+.pxd-root .pxd-web-pane__hls {
+  flex: 0 1 auto;
+  max-height: 34%;
+  overflow: auto;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--pxd-border, #d0d7de);
+}
+
+.pxd-root .pxd-web-pane__hls-title {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pxd-root .pxd-web-pane__hl-row {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-left: 3px solid rgba(255, 193, 7, 0.9);
+  border-radius: 3px;
+  background: var(--pxd-surface, #fff);
+  cursor: grab;
+}
+
+.pxd-root .pxd-web-pane__hl-quote {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.pxd-root .pxd-web-pane__hl-note {
+  margin-top: 2px;
+  opacity: 0.75;
+  font-size: 11px;
+}
+
+.pxd-root .pxd-web-pane__hl-board {
+  margin-top: 4px;
+  padding: 1px 8px;
+  font-size: 11px;
+}
+
+.bp3-dark .pxd-root .pxd-web-card__domain,
+body.bt-theme-dark .pxd-root .pxd-web-card__domain,
+.pxd-root--dark .pxd-web-card__domain {
+  background: rgba(72, 175, 240, 0.18);
+  color: #8abbff;
+}
+
+.bp3-dark .pxd-root .pxd-web-card__count,
+body.bt-theme-dark .pxd-root .pxd-web-card__count,
+.pxd-root--dark .pxd-web-card__count {
+  background: rgba(255, 179, 102, 0.18);
+  color: #ffb366;
+}
+
+.bp3-dark .pxd-root .pxd-web-pane__mark,
+body.bt-theme-dark .pxd-root .pxd-web-pane__mark,
+.pxd-root--dark .pxd-web-pane__mark {
+  background: rgba(255, 193, 7, 0.32);
+}
+
+.bp3-dark .pxd-root .pxd-web-pane,
+body.bt-theme-dark .pxd-root .pxd-web-pane,
+.pxd-root--dark .pxd-web-pane {
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.45);
+}

@@ -25,7 +25,8 @@ import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normaliz
 import { minimapSvg } from "./minimap-svg.js";
 import { DEFAULT_WINDOW_NOTE, FILTER_DEBOUNCE_MS, browseEmptyText, wantsFilterBrowse } from "../model/filter-browse.js";
 import { DEPOT_BUILD } from "../host/build-flavor.js";
-import { positiveSearchText, splitImageQuery } from "../model/image-search.js";
+import { positiveSearchText, splitImageQuery, withImageKind } from "../model/image-search.js";
+import { IMAGE_KINDS, imageKindName } from "../model/image-kinds.js";
 import { createPanelGrid } from "./panel-grid.js";
 import { beginPanelDrag, blankDragImage, endPanelDrag, panelDrag, panelGrab } from "./panel-drag.js";
 import { ADD_ALL_ASK, inHand, LIB_STACK_MAX } from "../model/library-drop.js";
@@ -202,10 +203,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       if ((type === "keydown" || type === "keyup") && isRoamPaletteKey(event)) return;
       event.stopPropagation();
       // Trails controls share this listener so listenersPerBoard does not rise.
-      if (type === "click") { if (grid?.click(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
+      // IMG-1: the kind chips and the Change kind menu use these same listeners (kindClick, kindKey, kindPointerDown).
+      if (type === "click") { if (grid?.click(event) || kindClick(event) || pickerClick(event) || libraryClick(event)) return; trailClick(event); changedClick(event); searchClick(event); }
       else if (type === "keyup") underKey(event);
-      else if (type === "pointerdown") { if (pickHold && !(event.target === footAdd || footAdd.contains?.(event.target))) releasePickHold(); trailPointerDown(event); }
-      else if (type === "keydown") { releasePickHold(); if (pickerKey(event) || filtersKey(event) || libraryEscape(event)) return; trailKey(event); contentsKey(event); }
+      else if (type === "pointerdown") { kindPointerDown(event); if (pickHold && !(event.target === footAdd || footAdd.contains?.(event.target))) releasePickHold(); trailPointerDown(event); }
+      else if (type === "keydown") { releasePickHold(); if (kindKey(event) || pickerKey(event) || filtersKey(event) || libraryEscape(event)) return; trailKey(event); contentsKey(event); }
     });
   }
   let resizing = null;
@@ -460,6 +462,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   const typeBoxes = new Map();
   let swatches = null;
   let paintChips = null;
+  // IMG-1: repaints the picture kind chips (set once the chip row exists).
+  let paintKinds = null;
   let paintFilterCount = null;
   let checked = new Set(ALL_TYPES);
   // R9 B2: the roam-plexus picks (drawing, shape) live apart from `checked`, so they never reach the host's filter.
@@ -780,6 +784,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const all = chipBtns.get("all");
     if (pxShown()) all?.setAttribute("data-tip-state", "plexus");
     else all?.removeAttribute("data-tip-state");
+    paintKinds?.();
   };
   // All shows every type. A chip from All shows only that kind; more chips add kinds; the last one off is All again.
   const pickChip = (id) => {
@@ -796,6 +801,144 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     } else if (px) pxChecked.add(px);
     else for (const t of chipTypes(id)) checked.add(t);
     changeTypes();
+  };
+  // IMG-1: picture kinds. While Pictures is on, a row of kind chips (All plus each kind with pictures, with counts)
+  // narrows the pictures by toggling a kind:<id> token in the search text, like the colour swatches. Every picture row
+  // carries a quiet kind pill and a Change kind button; the menu it opens sets the kind by hand (on.setImageKind).
+  const kindRow = el("div", "pxd-panel__kinds", null);
+  kindRow.setAttribute("role", "group");
+  kindRow.setAttribute("aria-label", "Picture kind");
+  kindRow.style.display = "none";
+  searchPane.insertBefore(kindRow, filters);
+  let kindSig = "";
+  const activeKind = () => splitImageQuery(input.value).kind || "";
+  paintKinds = () => {
+    const can = typeof on.searchImages === "function" && typeof on.imageKindCounts === "function";
+    const active = activeKind();
+    let counts = {};
+    if (can) { try { counts = on.imageKindCounts() || {}; } catch { counts = {}; } }
+    const shown = IMAGE_KINDS.filter((k) => Number(counts[k.id]) > 0 || k.id === active);
+    const show = can && (chipOn("pictures") || Boolean(active)) && shown.length > 0;
+    if (kindRow.style.display !== (show ? "" : "none")) kindRow.style.display = show ? "" : "none";
+    if (!show) return;
+    const sig = `${active}|${shown.map((k) => `${k.id}:${Number(counts[k.id]) || 0}`).join(",")}`;
+    if (sig === kindSig) return;
+    kindSig = sig;
+    kindRow.replaceChildren();
+    const chip = (id, label, n) => {
+      const b = el("button", `pxd-btn pxd-panel__kind-chip${active === id ? " pxd-panel__kind-chip--on" : ""}`, kindRow);
+      b.type = "button";
+      b.dataset.kind = id;
+      b.setAttribute("data-kind", id);
+      b.setAttribute("aria-pressed", active === id ? "true" : "false");
+      b.setAttribute("aria-label", n ? `${label}, ${n}` : label);
+      b.setAttribute("data-tip", id ? "panel.kind.chip" : "panel.kind.all");
+      el("span", "pxd-panel__kind-label", b, label);
+      if (n) el("span", "pxd-panel__kind-count", b, String(n));
+    };
+    chip("", "All", 0);
+    for (const k of shown) chip(k.id, k.label, Number(counts[k.id]) || 0);
+  };
+  const kindMenu = el("div", "pxd-panel__kind-menu", panel);
+  kindMenu.style.display = "none";
+  kindMenu.setAttribute("role", "menu");
+  kindMenu.setAttribute("aria-label", "Picture kind");
+  let kindMenuFor = null;
+  const kindMenuOpen = () => kindMenu.style.display !== "none";
+  const closeKindMenu = ({ focus = false } = {}) => {
+    if (!kindMenuOpen()) return;
+    const from = kindMenuFor;
+    kindMenu.style.display = "none";
+    kindMenu.replaceChildren();
+    kindMenuFor = null;
+    from?.setAttribute?.("aria-expanded", "false");
+    if (focus && from?.isConnected !== false) { try { from.focus?.({ preventScroll: true }); } catch { from.focus?.(); } }
+  };
+  const openKindMenu = (btn) => {
+    const key = btn?.getAttribute?.("data-kind-key") || "";
+    if (!key || typeof on.setImageKind !== "function") return;
+    if (kindMenuFor === btn && kindMenuOpen()) { closeKindMenu({ focus: true }); return; }
+    if (kindMenuFor && kindMenuFor !== btn) kindMenuFor.setAttribute?.("aria-expanded", "false");
+    kindMenu.replaceChildren();
+    kindMenuFor = btn;
+    btn.setAttribute("aria-expanded", "true");
+    const hand = btn.getAttribute("data-kind-hand") || "";
+    const item = (id, label) => {
+      const b = el("button", "pxd-panel__kind-item", kindMenu, label);
+      b.type = "button";
+      b.setAttribute("role", "menuitemradio");
+      b.setAttribute("aria-checked", hand === id ? "true" : "false");
+      b.setAttribute("aria-label", label);
+      b.dataset.setKind = id;
+      b.setAttribute("data-set-kind", id);
+      return b;
+    };
+    el("div", "pxd-panel__kind-head", kindMenu, "Kind");
+    const first = item("", "Auto (clear)");
+    for (const k of IMAGE_KINDS) item(k.id, imageKindName(k.id));
+    const pr = panel.getBoundingClientRect?.() || null;
+    const br = btn.getBoundingClientRect?.() || null;
+    if (pr && br) {
+      const maxLeft = pr.width > 160 ? pr.width - 152 : pr.width;
+      kindMenu.style.left = `${Math.max(4, Math.min(maxLeft, Math.round(br.left - pr.left - 120)))}px`;
+      const rawTop = Math.round(br.bottom - pr.top + 2);
+      const top = pr.height > 260 && rawTop + 230 > pr.height ? Math.max(4, Math.round(br.top - pr.top - 230)) : Math.max(4, rawTop);
+      kindMenu.style.top = `${top}px`;
+    }
+    kindMenu.style.display = "";
+    try { first.focus?.({ preventScroll: true }); } catch { first.focus?.(); }
+  };
+  const setKindOf = async (key, kind) => {
+    let ok = false;
+    try { ok = (await Promise.resolve(on.setImageKind(key, kind))) !== false; } catch { ok = false; }
+    if (!ok || !api.isOpen()) return;
+    kindSig = "";
+    paintKinds();
+    if (tab === "search") searchNow();
+  };
+  // The panel's click listener: kind chips and menu items.
+  const kindClick = (event) => {
+    const t = event.target;
+    const pick = t?.closest?.(".pxd-panel__kind-item");
+    if (pick && kindMenu.contains?.(pick)) {
+      const key = kindMenuFor?.getAttribute?.("data-kind-key") || "";
+      const kind = pick.getAttribute("data-set-kind") || "";
+      closeKindMenu({ focus: true });
+      if (key) void setKindOf(key, kind);
+      return true;
+    }
+    const chip = t?.closest?.(".pxd-panel__kind-chip");
+    if (chip && kindRow.contains?.(chip)) {
+      const kind = chip.getAttribute("data-kind") || "";
+      input.value = withImageKind(input.value, kind === activeKind() ? "" : kind);
+      if (like) { like = null; paintLike(); }
+      if (related) { related = null; paintRelated(); }
+      paintSwatches();
+      paintKinds();
+      searchNow();
+      return true;
+    }
+    return false;
+  };
+  // Escape closes the menu; arrows walk its items.
+  const kindKey = (event) => {
+    if (!kindMenuOpen()) return false;
+    const k = String(event.key || "");
+    if (k === "Escape") { event.preventDefault?.(); closeKindMenu({ focus: true }); return true; }
+    if (k !== "ArrowDown" && k !== "ArrowUp") return false;
+    const items = [...kindMenu.querySelectorAll(".pxd-panel__kind-item")];
+    if (!items.length) return false;
+    const at = items.indexOf(doc.activeElement);
+    const next = items[(at + (k === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+    event.preventDefault?.();
+    try { next.focus?.({ preventScroll: true }); } catch { next.focus?.(); }
+    return true;
+  };
+  const kindPointerDown = (event) => {
+    if (!kindMenuOpen()) return;
+    const t = event.target;
+    if (kindMenu.contains?.(t) || t?.closest?.(".pxd-panel__row-kind") === kindMenuFor) return;
+    closeKindMenu();
   };
   // R8 LB-b: Not on this board hides results already on the board (the On board marks; no query). It sits apart from
   // the type chips and combines with them, the search, Recent, For this board and the calendar's day lists.
@@ -1577,6 +1720,25 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     listenRow(b, "click", (event) => { event.stopPropagation(); startLike(key, name); });
   };
 
+  // IMG-1: a picture's kind pill (hand-set kinds marked) and its Change kind button. The button has no listener of its
+  // own: the row's click handler opens the menu.
+  const kindControls = (parent, key, kind, hand) => {
+    if (!key || typeof on.setImageKind !== "function") return;
+    if (kind) {
+      const pill = el("span", `pxd-panel__kind-pill${hand ? " pxd-panel__kind-pill--hand" : ""}`, parent, imageKindName(kind));
+      pill.setAttribute("data-kind", kind);
+    }
+    const b = el("button", "pxd-panel__row-act pxd-panel__row-kind", parent);
+    b.setAttribute("type", "button");
+    b.setAttribute("aria-label", "Change kind…");
+    b.setAttribute("aria-haspopup", "menu");
+    b.setAttribute("aria-expanded", "false");
+    b.setAttribute("data-tip", "panel.kind.change");
+    b.setAttribute("data-kind-key", key);
+    b.setAttribute("data-kind-hand", hand && kind ? kind : "");
+    el("span", "bp3-icon bp3-icon-tag", b).setAttribute("aria-hidden", "true");
+  };
+
   // A PDF row: file icon, its title (two lines, query words marked), then venue · pages · page.
   const paintPdf = (r, card, terms) => {
     let info = null;
@@ -1699,6 +1861,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // R8 LB-d5: covers.stop() also ends the calendar day list's watch; its cells are watched again (they stay put).
   const rewatchDayCovers = () => { for (const r of calendar?.el?.querySelectorAll(".pxd-panel__row--cell") || []) coverWatch(r); };
   const clearResults = () => {
+    closeKindMenu();
     unwatchAllGone();
     dropCellQueue();
     covers?.stop();
@@ -2189,6 +2352,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     }
     paletteDots(r, palette);
     likeButton(r, likeKey, likeName);
+    if (thumb && kind === "image") kindControls(r, card.kindKey, card.pictureKind, card.pictureKindHand);
     if (card.meta && sort !== DEFAULT_SORT) {
       const line = metaLine(card, sort, journalNow());
       if (line) { r.classList.add("pxd-panel__row--meta"); el("span", "pxd-panel__row-meta", r, line); }
@@ -2212,6 +2376,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     listenRow(r, "click", (event) => {
       event.stopPropagation();
       const t = event.target;
+      // IMG-1: Change kind opens the kind menu; it adds nothing.
+      const kindBtn = t?.closest?.(".pxd-panel__row-kind");
+      if (kindBtn) { openKindMenu(kindBtn); return; }
       // R7 L1-f: Show more blocks / Show fewer fold the card's lines in place; they add nothing.
       if (t?.closest?.(".pxd-panel__cell-more")) { unfoldCell(r, true); return; }
       if (t?.closest?.(".pxd-panel__cell-fewer")) { unfoldCell(r, false); return; }
@@ -2422,7 +2589,10 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       img.setAttribute("decoding", "async");
     }
     paletteDots(r, part.palette);
-    if (part.kind === "figure" && !part.failed) likeButton(head, part.key, `Figure p. ${part.page}`);
+    if (part.kind === "figure" && !part.failed) {
+      likeButton(head, part.key, `Figure p. ${part.page}`);
+      kindControls(head, part.key, part.pictureKind, part.pictureKindHand);
+    }
     const figSize = part.kind === "figure" ? knownSize(part) : null;
     const payload = {
       sha256: part.sha256, engine: part.engine || "builtin", optsHash: part.optsHash || "", ids: [part.blockId],
@@ -2434,6 +2604,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     if (textHit) r.setAttribute("title", PDF_TEXT_OPEN_TIP);
     const openThis = (event) => {
       event.stopPropagation();
+      const kindBtn = event.target?.closest?.(".pxd-panel__row-kind");
+      if (kindBtn) { openKindMenu(kindBtn); return; }
       if (textHit && typeof on.openPdfText === "function") {
         try {
           on.openPdfText({ ...part, title: part.docTitle || part.title || "", needle: input.value }, { add: event.shiftKey === true, needle: input.value });
@@ -2504,7 +2676,9 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       ...(size ? size : {}),
       ...(img.semantic ? { semantic: true, imgSemantic: true } : {}),
       palette: img.palette,
-      ...(img.failed ? {} : { likeKey: img.key, likeName: imageName(img) }),
+      ...(img.failed ? {} : { likeKey: img.key, likeName: imageName(img), kindKey: img.key }),
+      ...(img.pictureKind ? { pictureKind: img.pictureKind } : {}),
+      ...(img.pictureKindHand ? { pictureKindHand: true } : {}),
       snippet: img.snippet,
     };
   };
@@ -3170,6 +3344,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       imgMeaningAbort = imgAc;
       try { found = (await Promise.resolve(on.searchImages(imgQuery, browseLimit, imgAc ? { signal: imgAc.signal } : undefined))) || found; } catch { /* keep none */ }
       if (id !== queryId) return;
+      paintKinds?.();
     }
     const covered = new Set();
     for (const part of parts) {
@@ -4553,6 +4728,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         bits.push(`Getting picture model… ${loadedMb} / ${totalMb} MB`);
       }
       if (count) bits.push(`Indexing ${count} ${count === 1 ? "image" : "images"}…`);
+      const reading = Math.max(0, Math.floor(Number(info.textPending) || 0));
+      if (reading) bits.push(`Reading text in ${reading} ${reading === 1 ? "picture" : "pictures"}…`);
       if (unavail) bits.push("Picture model unavailable");
       if (failed) bits.push(`${failed} unreadable`);
       indexNote.textContent = bits.join(" · ");

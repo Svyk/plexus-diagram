@@ -628,6 +628,13 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
     return { ...body, sha256: sha };
   }
 
+  const isLoopbackUrl = (raw) => {
+    try {
+      const h = new URL(String(raw || "")).hostname.toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+    } catch { return false; }
+  };
+
   // Words in a picture that already lives on this machine. Today's helper only reads PDF bytes
   // (`/v1/ocr`), so a missing route or a dead helper returns null and the caller skips the picture.
   async function ocrImagePath(path) {
@@ -635,7 +642,7 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
     if (!file) return null;
     try {
       const { url, token } = config();
-      if (!token || typeof fetchFn !== "function") return null;
+      if (!token || typeof fetchFn !== "function" || !isLoopbackUrl(url)) return null;
       const res = await call(`${url}/v1/ocr-image`, {
         method: "POST",
         headers: {
@@ -650,6 +657,36 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
       if (typeof body?.text === "string") return body.text;
       if (Array.isArray(body?.pages)) return body.pages.map((page) => String(page?.text || "")).filter(Boolean).join("\n");
       return "";
+    } catch {
+      return null;
+    }
+  }
+
+  // Words in a picture's own bytes (a Roam upload, a PDF figure, a decrypted .enc picture). The
+  // bytes go only to the loopback helper, which reads them and keeps nothing. null: helper off,
+  // unpaired, without the route, or failing, so the caller tries again later. "": the helper
+  // looked and could not read this picture (bad or too large), so the caller does not retry it.
+  async function ocrImageBytes({ bytes, mimeType = "image/png", signal } = {}) {
+    if (!bytes || !(bytes.byteLength > 0)) return null;
+    if (signal?.aborted) return null;
+    try {
+      const { url, token } = config();
+      if (!token || typeof fetchFn !== "function" || !isLoopbackUrl(url)) return null;
+      const type = /^image\/[a-z0-9.+-]+$/i.test(String(mimeType || "")) ? String(mimeType).toLowerCase() : "image/png";
+      const res = await call(`${url}/v1/ocr-image`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": type,
+        },
+        body: bytes,
+      }, signal);
+      const code = Number(res?.status) || 0;
+      if (code === 400 || code === 413 || code === 415 || code === 422) return "";
+      if (code < 200 || code >= 300) return null;
+      let body = null;
+      try { body = await res.json(); } catch { body = null; }
+      return typeof body?.text === "string" ? body.text : null;
     } catch {
       return null;
     }
@@ -745,7 +782,7 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
   }
 
   return {
-    health, status, pair, setToken, migrateToken, models, downloadModels, cancelModels, invalidate, parse, cancel, reparseTable, ocr, ocrImagePath, tables, vlm, endpoint,
+    health, status, pair, setToken, migrateToken, models, downloadModels, cancelModels, invalidate, parse, cancel, reparseTable, ocr, ocrImagePath, ocrImageBytes, tables, vlm, endpoint,
     get vlmTables() { return vlmOn; },
     get vlmHigh() { return vlmHighOn; },
   };

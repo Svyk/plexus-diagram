@@ -2433,7 +2433,11 @@ test("NP-9: native embeds keep a shield until edit, and a drag still moves the c
     ["np9vid001", "{{[[video]]: https://example.com/a.mp4}}", 680, 0],
     ["np9tw0001", "{{tweet: https://twitter.com/jack/status/20}}", 680, 90],
     ["np9yt0001", "{{[[youtube]]: dQw4w9WgXcQ}}", 680, 180],
+    // HEP-12: video and YouTube Play opens the video pane, so the one-live-embed rule is checked on two iframes.
+    ["np9fr0001", "{{iframe: https://frames.example/a}}", 840, 0],
+    ["np9fr0002", "{{iframe: https://frames.example/b}}", 840, 90],
   ];
+  const strings = new Map(native.map(([uid, string]) => [uid, string]));
   const extra = native.map(([uid, string, x, y], i) => ({
     ":block/uid": uid,
     ":block/string": string,
@@ -2444,6 +2448,7 @@ test("NP-9: native embeds keep a shield until edit, and a drag still moves the c
   const f = mountFixture({
     extraChildren: extra,
     hostOverrides: {
+      blockString: (uid) => strings.get(uid) ?? null,
       renderString(el, string) {
         this.calls.renderString += 1;
         const doc = globalThis.document;
@@ -2506,20 +2511,26 @@ test("NP-9: native embeds keep a shield until edit, and a drag still moves the c
       await settle();
       return root.querySelector(`[data-uid=${uid}]`);
     };
-    let ytOpen = await open("np9yt0001");
-    assert.equal(ytOpen.querySelector(".pxd-embed-poster"), null, "Open replaces the poster");
-    const live = ytOpen.querySelector(".pxd-rs__live");
+    const frOpen = await open("np9fr0001");
+    assert.equal(frOpen.querySelector(".pxd-embed-poster"), null, "Open replaces the poster");
+    const live = frOpen.querySelector(".pxd-rs__live");
     assert.ok(live, "the opened embed has a live root");
     live.append(f.stub.document.createElement("iframe"));
     for (const o of f.stub.observers) if (o.active) o.cb([]);
-    const shield = ytOpen.querySelector(".pxd-embed-shield");
+    const shield = frOpen.querySelector(".pxd-embed-shield");
     assert.ok(shield, "a live embed grows a shield");
     drag(shield);
-    const vidOpen = await open("np9vid001");
-    assert.ok(vidOpen.querySelector(".pxd-rs__live"), "the video card is live now");
-    ytOpen = root.querySelector("[data-uid=np9yt0001]");
-    assert.ok(ytOpen.querySelector(".pxd-embed-poster"), "only one heavy embed is live per board");
+    const fr2Open = await open("np9fr0002");
+    assert.ok(fr2Open.querySelector(".pxd-rs__live"), "the second embed is live now");
+    const frBack = root.querySelector("[data-uid=np9fr0001]");
+    assert.ok(frBack.querySelector(".pxd-embed-poster"), "only one heavy embed is live per board");
+    assert.equal(frBack.querySelector(".pxd-rs__live"), null);
+    // HEP-12: Play on a YouTube card opens the video pane; the card stays a poster.
+    let ytOpen = await open("np9yt0001");
+    assert.ok(root.querySelector(".pxd-video iframe"), "the player is in the pane");
+    assert.ok(ytOpen.querySelector(".pxd-embed-poster"));
     assert.equal(ytOpen.querySelector(".pxd-rs__live"), null);
+    ytOpen = root.querySelector("[data-uid=np9yt0001]");
     const renderedBefore = f.host.calls.renderBlock;
     f.stub.dispatch(ytOpen.querySelector(".pxd-embed-poster"), "dblclick", { clientX: 40, clientY: 40 });
     for (let i = 0; i < 4; i += 1) { f.stub.flushFrames(); await tick(); }

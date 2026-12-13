@@ -40,6 +40,10 @@ const SURFACES = {
   "view/study-modal.js": "modal",
   // HEP-11: the note box on a PDF page (modal: Enter and Escape are its own while it is open).
   "view/pdf-annotate-layer.js": "modal",
+  // HEP-14: the web reader pane (its note, paste box and Escape are its own while focus is in it).
+  "view/web-pane.js": "modal",
+  // HEP-12: the video pane (its note field and paste box take Enter, Backspace and Escape).
+  "view/video-pane.js": "modal",
 };
 // Dialog roles that are not floating surfaces, and why.
 const NOT_FLOATING = {

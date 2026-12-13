@@ -42,6 +42,7 @@ import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
 import { assertionsOf, displayValue } from "../model/attr-model.js";
 import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
+import { PROVIDER_LABEL, VIDEO_MACRO_RE, classifyVideoUrl, countTimestampBlocks, hasVideoTimestamp, parseVideoSource, parseVideoTimestamp } from "../model/video-macro.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
 import { notedSpeedFlags, onSettingsChange, parseSpeedFlags, SETTING_IDS, shapeCardLook } from "../settings.js";
@@ -64,6 +65,10 @@ import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LE
 import { shortcutPlace } from "../model/shortcut.js";
 import { isOwnLocked } from "../model/lock.js";
 import { summarizeCardFocus } from "../model/card-focus.js";
+import { epubCardState } from "../model/epub-source.js";
+import { mayBeWebLink, parseWebCardSource, readWebCardChildren } from "../model/web-link.js";
+
+export { epubCardState };
 
 const SIDES = ["top", "right", "bottom", "left"];
 const CHUNK_MS = 8;
@@ -791,10 +796,44 @@ export function paintEmbedPoster(doc, parent, model, onOpen) {
   if ((thumb.startsWith("data:image/") || thumb.startsWith("blob:")) && !/["'()]/.test(thumb)) {
     node.style.backgroundImage = `url("${thumb}")`;
   }
+  // HEP-12: a video poster: its provider, a YouTube thumbnail (no iframe until Play), how many timestamps it has.
+  const video = model?.video && typeof model.video === "object" ? model.video : null;
+  if (video) {
+    node.classList.add("pxd-video-poster");
+    if (video.provider === "html5-audio") node.classList.add("pxd-video-poster--audio");
+    node.setAttribute("data-provider", String(video.provider || ""));
+    const poster = String(video.posterUrl || "");
+    if (/^https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/hqdefault\.jpg$/.test(poster)) {
+      const img = doc.createElement("img");
+      img.className = "pxd-video-poster__img";
+      img.setAttribute("alt", "");
+      img.setAttribute("loading", "lazy");
+      img.setAttribute("decoding", "async");
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.setAttribute("draggable", "false");
+      img.src = poster;
+      node.prepend(img);
+    }
+    const pill = doc.createElement("span");
+    pill.className = "pxd-video-poster__pill";
+    pill.textContent = PROVIDER_LABEL[video.provider] || "Video";
+    node.append(pill);
+    const n = Number(model.timestamps) || 0;
+    if (n > 0) {
+      const chip = doc.createElement("span");
+      chip.className = "pxd-video-poster__count";
+      chip.textContent = `${n} timestamp${n === 1 ? "" : "s"}`;
+      node.append(chip);
+    }
+  }
   const open = doc.createElement("button");
   open.type = "button";
-  open.className = "pxd-embed-open pxd-chrome";
-  open.textContent = "Open";
+  open.className = video ? "pxd-embed-open pxd-video-play pxd-chrome" : "pxd-embed-open pxd-chrome";
+  open.textContent = video ? "\u25B6" : "Open";
+  if (video) {
+    open.setAttribute("aria-label", video.provider === "html5-audio" ? "Play audio" : "Play video");
+    open.setAttribute("data-tip", "video.play");
+  }
   const stop = (event) => event.stopPropagation();
   const onClick = (event) => {
     stop(event);
@@ -811,6 +850,74 @@ export function paintEmbedPoster(doc, parent, model, onOpen) {
   node.append(open);
   parent?.append?.(node);
   return node;
+}
+
+// HEP-14: the head of a web page card: picture (once stored), domain, highlight count, Read and Fetch. The link
+// itself is still drawn by Roam under it. Buttons route through one handler set on the head.
+export function paintWebHead(doc, parent, model, onAction) {
+  const head = doc.createElement("div");
+  head.className = "pxd-web-card";
+  const uid = String(model?.uid || "");
+  if (model?.imageUrl) {
+    const img = doc.createElement("img");
+    img.className = "pxd-web-card__thumb";
+    img.setAttribute("alt", "");
+    img.setAttribute("loading", "lazy");
+    img.setAttribute("referrerpolicy", "no-referrer");
+    img.setAttribute("src", String(model.imageUrl));
+    head.append(img);
+  }
+  const meta = doc.createElement("div");
+  meta.className = "pxd-web-card__meta";
+  head.append(meta);
+  const domain = doc.createElement("span");
+  domain.className = "pxd-web-card__domain";
+  domain.textContent = String(model?.domain || "link");
+  meta.append(domain);
+  const count = Number(model?.highlights) || 0;
+  if (count > 0) {
+    const badge = doc.createElement("span");
+    badge.className = "pxd-web-card__count";
+    badge.setAttribute("data-tip", "web.count");
+    badge.textContent = String(count);
+    meta.append(badge);
+  }
+  const action = (name, label, tip) => {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.className = `pxd-web-card__btn pxd-web-card__${name} pxd-chrome`;
+    b.setAttribute("data-web-action", name);
+    b.setAttribute("data-tip", tip);
+    b.setAttribute("aria-label", label);
+    b.textContent = label;
+    meta.append(b);
+  };
+  action("read", "Read", "web.read");
+  if (!model?.fetched) action("fetch", "Fetch readable text", "web.fetch");
+  const stop = (event) => {
+    const b = event.target?.closest?.("[data-web-action]");
+    if (!b) return;
+    event.stopPropagation();
+    if (event.type !== "click") return;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    if (uid) onAction?.(uid, b.getAttribute("data-web-action"));
+  };
+  for (const type of ["pointerdown", "mousedown", "dblclick", "click"]) head.addEventListener(type, stop);
+  head._pxdWebOff = () => {
+    for (const type of ["pointerdown", "mousedown", "dblclick", "click"]) head.removeEventListener(type, stop);
+    head._pxdWebOff = null;
+  };
+  parent?.append?.(head);
+  return head;
+}
+
+// A note card whose block is only a web page link: { url, domain, title, imageUrl, highlights, fetched }.
+export function webCardModel(item) {
+  if (item?.type !== "card" || item.kind !== "note" || !mayBeWebLink(item.string)) return null;
+  const source = parseWebCardSource(item.string);
+  if (!source) return null;
+  const kids = readWebCardChildren(item.content || []);
+  return { ...source, uid: item.uid, imageUrl: kids.imageUrl, highlights: kids.highlights.length, fetched: Boolean(kids.readableUid) };
 }
 
 export function dropEmbedPoster(node) {
@@ -926,6 +1033,8 @@ export function createItemRenderer({
   onPdfPulse = null,
   onPdfOpen = null,
   onEmbedOpen = null,
+  // HEP-12: (videoUid, { seconds }) opens the video side pane. Without it a video stays Roam's in-card embed.
+  onVideoOpen = null,
   onReadPane = null,
   onHighlightOpen = null,
   onHighlightNote = null,
@@ -949,6 +1058,9 @@ export function createItemRenderer({
   onBulletPointerDown = null,
   bulletClickSuppressed = null,
   onRefRowClick = null,
+  // HEP-13: (state, item) for an EPUB card's Read pill or an EPUB highlight card's Open in book pill.
+  onEpubOpen = null,
+  onWebCard = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -1093,6 +1205,7 @@ export function createItemRenderer({
   };
   const clearBody = (rec) => {
     dropFreezeWait(rec);
+    for (const head of rec.body?.querySelectorAll?.(".pxd-web-card") || []) { try { head._pxdWebOff?.(); } catch { /* already off */ } }
     if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
@@ -1838,10 +1951,57 @@ export function createItemRenderer({
     node.classList.add("pxd-rs--plain");
     el("span", "pxd-rs__plain", node).textContent = String(string ?? "");
   };
+  // HEP-12: video posters and Roam's {{[[video-timestamp]]}} lines. A heavy-embed poster is a video when its link is a
+  // known player or a media file; a lone {{[[audio]]: …}} macro, and on a card's own text a lone link to one, is too.
+  const videoOfPoster = (poster) => {
+    if (!poster || (poster.kind !== "video" && poster.kind !== "iframe")) return null;
+    return classifyVideoUrl(poster.url, { title: poster.kind === "video" && poster.title !== "Video" ? poster.title : "", youtubeId: poster.title === "YouTube" });
+  };
+  const loneVideoPoster = (string, uid, bare) => {
+    const text = string.trim();
+    const macro = VIDEO_MACRO_RE.exec(text);
+    if (macro && macro[0] !== text) return null;
+    if (!macro && !bare) return null;
+    const video = parseVideoSource(text, { bare });
+    if (!video) return null;
+    return { kind: "video", title: video.title, url: video.url, uid, thumb: "" };
+  };
+  const timestampCountOf = (uid) => {
+    if (!uid) return 0;
+    let kids = null;
+    try { kids = host?.pullTree?.(uid, 2, 400); } catch { kids = null; }
+    return Array.isArray(kids) ? countTimestampBlocks(kids) : 0;
+  };
+  const paintVideoTimestamp = (node, string, uid) => {
+    const hit = parseVideoTimestamp(string);
+    if (!hit) return false;
+    node.classList.add("pxd-video-ts-line");
+    const badge = el("button", "pxd-video-ts pxd-chrome", node);
+    badge.type = "button";
+    badge.textContent = `\u25B6 ${hit.displayTime}`;
+    badge.setAttribute("data-video-uid", hit.videoUid);
+    badge.setAttribute("data-seconds", String(hit.seconds));
+    if (uid) badge.setAttribute("data-ts-uid", uid);
+    badge.setAttribute("data-tip", "video.timestamp");
+    badge.setAttribute("aria-label", `Play the video from ${hit.displayTime}`);
+    if (hit.rest) {
+      const live = el("div", "pxd-rs__live", node);
+      try {
+        if (host?.renderString) host.renderString(live, hit.rest);
+        else live.textContent = plainText(hit.rest);
+      } catch { live.textContent = plainText(hit.rest); }
+    }
+    return true;
+  };
   const renderRoot = (parent, string, cls = "pxd-rs", uid = "", { plain = false } = {}) => {
     const node = el("div", cls, parent);
     if (!string) return node;
-    const split = embedSplit(String(string), embedOptsFor(uid));
+    if (onVideoOpen && hasVideoTimestamp(string) && paintVideoTimestamp(node, String(string), uid)) return node;
+    let split = embedSplit(String(string), embedOptsFor(uid));
+    if (onVideoOpen && !split.posters.length && speedOf().posters !== false) {
+      const lone = loneVideoPoster(String(string), uid, / pxd-item__string(?: |$)/.test(` ${cls}`));
+      if (lone) split = { posters: [lone], rest: "" };
+    }
     if (split.posters.length && speedOf().posters === false) {
       paintLiveEmbed(node, string, split.posters[0].uid || uid);
       return node;
@@ -1858,7 +2018,11 @@ export function createItemRenderer({
       }
       for (const poster of split.posters) {
         const mount = poster.uid || uid;
-        const painted = paintEmbedPoster(doc, node, { ...poster, uid: mount }, (id) => openEmbed(id || mount));
+        const video = onVideoOpen ? videoOfPoster(poster) : null;
+        const model = video ? { ...poster, uid: mount, video, title: video.title || poster.title, timestamps: timestampCountOf(mount) } : { ...poster, uid: mount };
+        const painted = paintEmbedPoster(doc, node, model, video
+          ? (id) => { try { onVideoOpen(id || mount, { seconds: null, source: video }); } catch { /* pane */ } }
+          : (id) => openEmbed(id || mount));
         fitEmbedOuter(painted, embedBoxFor(mount));
       }
       return node;
@@ -2239,6 +2403,9 @@ export function createItemRenderer({
       if (target?.closest?.(".pxd-item__editor")) return;
       const poster = target?.closest?.(".pxd-embed-poster");
       if (poster && rec.el.contains?.(poster)) {
+        // HEP-12: a real click on a video poster's Play button focuses it before click fires. With the
+        // video side pane wired, focusing the poster must not swap it for Roam's inline embed.
+        if (typeof onVideoOpen === "function" && poster.classList?.contains?.("pxd-video-poster")) return;
         const id = poster.getAttribute("data-pxd-embed");
         if (id) openEmbed(id);
         return;
@@ -6375,6 +6542,15 @@ export function createItemRenderer({
       const picked = paneItem(uid) || lastBoard?.items.get(uid);
       if (picked?.kind === "pdf") return;
     }
+    // HEP-12: selecting or focusing a video card when the side pane exists keeps its poster at rest.
+    if (opts?.implicit === true && typeof onVideoOpen === "function") {
+      const picked = paneItem(uid) || lastBoard?.items.get(uid);
+      if (picked) {
+        const mounts = heavyMounts(picked);
+        const hit = mounts.find((m) => m.uid === uid) || mounts[0];
+        if (hit && videoOfPoster(hit)) return;
+      }
+    }
     // One live reader per board: opening the pane puts an inline card back to its cover. Selecting or
     // focusing the card that is reading inline (implicit) opens nothing else; an explicit open (pill,
     // double-click, highlight, menu) still goes to the pane.
@@ -7068,7 +7244,9 @@ export function createItemRenderer({
       // v3.49: zoomed in on a child, the crumb names the card, so its own text is not drawn above the block again.
       const showKids = Boolean(item.kids || revealing(item));
       const focusHit = showKids ? focusHitOf(item, item.content || []) : null;
-      if (item.string?.trim() && !focusHit) budget.roots.push(taskBlockOn(item) ? mountTaskLine(body, item) : renderRoot(body, item.string, "pxd-rs pxd-item__string", item.uid));
+      const web = !focusHit && !taskBlockOn(item) ? webCardModel(item) : null;
+      if (web) paintWebHead(doc, body, web, (uid, action) => { try { onWebCard?.(uid, action); } catch { /* host */ } });
+      if (item.string?.trim() && !focusHit) budget.roots.push(taskBlockOn(item) ? mountTaskLine(body, item) : renderRoot(body, item.string, web ? "pxd-rs pxd-item__string pxd-web-card__link" : "pxd-rs pxd-item__string", item.uid));
       rec.kidCount = visibleKids(item.content).length;
       rec.kidRows = kidRowsOf(item.content);
       if (showKids) paintCardKids(body, item, budget, item.content || [], false, focusHit);
@@ -7265,6 +7443,28 @@ export function createItemRenderer({
     if (detail) rec.regionWidth = rec.rect?.w ?? item.w;
   };
 
+  // HEP-13: a book card gets a Read pill, a highlight of a book an Open in book pill. String tests only, plus one
+  // props read for a ((ref)) target whose string opens with a quote mark.
+  const paintEpubPill = (rec, item) => {
+    if (typeof onEpubOpen !== "function" || item.type !== "card" || (item.kind !== "note" && item.kind !== "block")) return;
+    if (item.collapsed && !revealing(item)) return;
+    let state = null;
+    try { state = epubCardState(item, rec.refString, host); } catch { state = null; }
+    rec.el.classList.toggle("pxd-item--epub", state?.kind === "book");
+    rec.el.classList.toggle("pxd-item--epub-hl", state?.kind === "highlight");
+    if (!state) return;
+    const pill = el("button", `pxd-epub-pill pxd-epub-pill--${state.kind} pxd-chrome`, rec.body);
+    pill.type = "button";
+    pill.textContent = state.kind === "book" ? "Read" : "Open in book";
+    pill.setAttribute("aria-label", state.kind === "book" ? `Read ${state.source.title || "this book"}` : "Open in book");
+    pill.setAttribute("data-tip", state.kind === "book" ? "epub.read" : "epub.open-in-book");
+    for (const type of ["pointerdown", "mousedown", "dblclick"]) pill.addEventListener(type, stopEvent);
+    pill.addEventListener("click", (event) => {
+      stopEvent(event);
+      try { onEpubOpen(state, item); } catch { /* host */ }
+    });
+  };
+
   const mountContent = (rec, item) => {
     const frozenKeep = Boolean(rec.frozen?.length);
     rec.frozen = null;
@@ -7273,6 +7473,7 @@ export function createItemRenderer({
     try {
       reserveCardHeight(rec, item);
       mountContentBody(rec, item);
+      paintEpubPill(rec, item);
       syncFocused(rec);
       syncKidsBadge(rec, item);
       // Big boards watch their cards' contents only while the card is mounted.

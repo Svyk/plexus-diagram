@@ -3611,7 +3611,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (!board) return;
     const filtered = filterLinks(allWithLocal(), linkMode);
     const res = coveredBy(filtered, board);
-    const fp = `${linkMode}|${res.visible.map((l) => l.key).join(",")}|${[...res.coveredEdges].sort().join(",")}`;
+    const fp = `${linkMode}|${res.visible.map((l) => `${l.key}\u0001${l.kind || ""}\u0001${(l.labels || []).join("/")}\u0001${l.color || ""}`).join(",")}|${[...res.coveredEdges].sort().join(",")}`;
     const changed = fp !== linkFingerprint;
     visibleLinks = res.visible;
     covered = res.coveredEdges;

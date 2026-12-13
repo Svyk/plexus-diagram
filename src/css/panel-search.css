@@ -273,7 +273,7 @@ body.bt-theme-dark .pxd-root .pxd-panel__page-chip,
 .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-on,
 .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__badge,
 .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__page-chip,
-.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-act:not(.pxd-panel__row-like) {
+.pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-act:not(.pxd-panel__row-like):not(.pxd-panel__row-kind) {
   display: none;
 }
 

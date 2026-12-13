@@ -19,7 +19,7 @@ from plexus_parse_helper.cache import ParseCache
 from plexus_parse_helper.cloud import TIERS, CloudCancelled, CloudError, run_llamaparse
 from plexus_parse_helper.jobs import JobCancelled, JobManager, expand_pages
 from plexus_parse_helper.models import model_report, start_download, stop_download
-from plexus_parse_helper.ocr import ocr_cells, ocr_options_hash, ocr_pdf
+from plexus_parse_helper.ocr import IMAGE_SUFFIXES, ocr_cells, ocr_image, ocr_options_hash, ocr_pdf
 from plexus_parse_helper.pair import close_window, mac_consent, open_window, window_open
 from plexus_parse_helper.schema import normalize_options, options_hash, sha256_bytes
 from plexus_parse_helper.vlm_layout import layout_available
@@ -27,6 +27,8 @@ from plexus_parse_helper.vlm_read import read_pages
 from plexus_parse_helper.vlm_tables import read_tables, vlm_tables_available
 
 MAX_BODY = 200 * 1024 * 1024
+MAX_IMAGE_BODY = 20 * 1024 * 1024
+IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/bmp", "image/tiff", "image/heic", "image/heif"})
 _ALLOW_HEADERS = "Authorization, Content-Type, X-Pxd-Options, X-Pxd-Cloud-Key"
 _ALLOW_METHODS = "GET, POST, DELETE, HEAD, OPTIONS"
 
@@ -187,7 +189,7 @@ class JobBook:
         return 204
 
 
-def create_app(*, token: str, allow_origins: list[str] | None = None, jobs: JobManager | None = None, cache: ParseCache | None = None, ocr_runner=None, cell_runner=None, pair_file=None, cloud_runner=None, table_runner=None, vlm_runner=None, consent_runner=None) -> FastAPI:
+def create_app(*, token: str, allow_origins: list[str] | None = None, jobs: JobManager | None = None, cache: ParseCache | None = None, ocr_runner=None, cell_runner=None, pair_file=None, cloud_runner=None, table_runner=None, vlm_runner=None, consent_runner=None, image_runner=None) -> FastAPI:
     allow = set(allow_origins or ["https://roamresearch.com"])
     manager = jobs or JobManager()
     store = cache or ParseCache()
@@ -198,6 +200,7 @@ def create_app(*, token: str, allow_origins: list[str] | None = None, jobs: JobM
     app.state.manager = manager
     run_ocr = ocr_runner or ocr_pdf
     run_cells = cell_runner or ocr_cells
+    run_image = image_runner or ocr_image
     run_cloud = cloud_runner or run_llamaparse
     ocr_lock = threading.Lock()
     table_lock = threading.Lock()
@@ -432,6 +435,63 @@ def create_app(*, token: str, allow_origins: list[str] | None = None, jobs: JobM
         if not cells:
             store.put(sha, ohash, out)
         return out
+
+    @app.post("/v1/ocr-image")
+    async def post_ocr_image(request: Request):
+        """Words in one picture, read on this machine and never stored. Body is either JSON
+        {path} for a picture file already on this machine, or the picture's own bytes with an
+        image/* Content-Type (at most 20 MB). 200 {text, engine, elapsedMs}."""
+        if not authed(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        kind = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        raw_length = request.headers.get("content-length")
+        length = None
+        if raw_length is not None:
+            try:
+                length = int(raw_length)
+            except ValueError:
+                return JSONResponse({"error": "bad content-length"}, status_code=400)
+        if kind == "application/json":
+            if length is not None and length > 64 * 1024:
+                return JSONResponse({"error": "too large"}, status_code=413)
+            try:
+                body = json.loads(await request.body() or b"{}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return JSONResponse({"error": "bad json"}, status_code=400)
+            raw = body.get("path") if isinstance(body, dict) else None
+            if not isinstance(raw, str) or not raw.strip():
+                return JSONResponse({"error": "path required"}, status_code=400)
+            path = Path(raw.strip())
+            if not path.is_absolute():
+                return JSONResponse({"error": "path must be absolute"}, status_code=400)
+            if path.suffix.lower() not in IMAGE_SUFFIXES:
+                return JSONResponse({"error": "not a picture file"}, status_code=415)
+            if not path.is_file():
+                return JSONResponse({"error": "no such file"}, status_code=404 if not path.exists() else 400)
+            if path.stat().st_size > MAX_IMAGE_BODY:
+                return JSONResponse({"error": "too large"}, status_code=413)
+            source = str(path)
+        elif kind in IMAGE_TYPES:
+            if length is not None and length > MAX_IMAGE_BODY:
+                return JSONResponse({"error": "too large"}, status_code=413)
+            data = await request.body()
+            if len(data) > MAX_IMAGE_BODY:
+                return JSONResponse({"error": "too large"}, status_code=413)
+            if not data:
+                return JSONResponse({"error": "empty body"}, status_code=400)
+            source = data
+        else:
+            return JSONResponse({"error": "send application/json {path} or image bytes"}, status_code=415)
+        started = time.perf_counter()
+        try:
+            with ocr_lock:
+                out = run_image(source)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        except Exception as exc:
+            return JSONResponse({"error": f"ocr failed: {exc}"}, status_code=500)
+        text = str((out or {}).get("text") or "")
+        return {"text": text, "engine": "vision", "elapsedMs": int((time.perf_counter() - started) * 1000)}
 
     @app.post("/v1/tables")
     async def post_tables(request: Request):

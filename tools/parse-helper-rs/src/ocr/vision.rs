@@ -18,6 +18,32 @@ pub fn recognize(img: &GrayImage, language_correction: bool) -> Result<Vec<Obser
     autoreleasepool(|_pool| unsafe { recognize_png(&png, language_correction) })
 }
 
+/// Words in one picture (PNG/JPEG/WebP/GIF/BMP/TIFF/HEIC bytes), read on this machine.
+/// Lines run top to bottom, then left to right, matching `ocr.py::ocr_image`.
+pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
+    let mut obs = autoreleasepool(|_pool| unsafe { recognize_png(bytes, true) })?;
+    obs.sort_by(|a, b| {
+        let ay = ((a.bbox.1 + a.bbox.3) * 1000.0).round() as i64;
+        let by = ((b.bbox.1 + b.bbox.3) * 1000.0).round() as i64;
+        by.cmp(&ay).then_with(|| {
+            a.bbox
+                .0
+                .partial_cmp(&b.bbox.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for o in obs {
+        let text = o.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() || !seen.insert(text.clone()) {
+            continue;
+        }
+        lines.push(text);
+    }
+    Ok(lines.join("\n"))
+}
+
 fn png_bytes(img: &GrayImage) -> Result<Vec<u8>, String> {
     let mut buf = Cursor::new(Vec::new());
     let encoder = image::codecs::png::PngEncoder::new(&mut buf);

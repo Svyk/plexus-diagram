@@ -897,3 +897,45 @@ def ocr_options_hash(pages) -> str:
         body["pages"] = pages
     blob = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------- pictures
+
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic"})
+IMAGE_MAX_SIDE = 4096
+
+
+def _searchable_vision(img) -> list[Observation]:
+    return vision_observations(img, language_correction=True)
+
+
+def ocr_image(source, *, recognize=_searchable_vision) -> dict:
+    """Words in one picture (a path or raw bytes), read on this machine. Returns
+    {"text", "lines", "width", "height"}; lines run top to bottom, then left to right."""
+    from PIL import Image
+
+    raw = Path(source) if isinstance(source, (str, Path)) else io.BytesIO(bytes(source))
+    try:
+        img = Image.open(raw)
+        img.seek(0)
+        img = img.convert("RGB")
+    except Exception as exc:
+        raise ValueError(f"not a picture: {exc}") from exc
+    width, height = img.size
+    longest = max(width, height)
+    if longest > IMAGE_MAX_SIDE:
+        k = IMAGE_MAX_SIDE / longest
+        img = img.resize((max(1, round(width * k)), max(1, round(height * k))))
+    obs = list(recognize(img))
+    if len(obs) >= TILE_FULL:
+        obs = [o for _tile, found in ocr_tiles(img, recognize) for o in found]
+    obs.sort(key=lambda o: (-round(o.box[1] + o.box[3], 3), o.box[0]))
+    lines: list[str] = []
+    seen: set[str] = set()
+    for o in obs:
+        text = " ".join(str(o.text or "").split())
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        lines.append(text)
+    return {"text": "\n".join(lines), "lines": lines, "width": width, "height": height}

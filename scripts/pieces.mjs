@@ -55,7 +55,14 @@ export const PIECES = {
     "src/model/read-drawer-model.js",
     "src/view/text-layer.js",
     "src/view/pdf-annotate-layer.js",
-    "src/model/pdf-annotate.js"
+    "src/model/pdf-annotate.js",
+    "src/model/epub.js",
+    "src/view/epub-pane.js",
+    "src/model/web-card.js",
+    "src/host/web-fetch.js",
+    "src/view/web-pane.js",
+    "src/view/video-pane.js",
+    "src/model/video.js"
   ],
   "ai": [
     "src/view/ask-ai.js",

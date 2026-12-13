@@ -253,6 +253,10 @@ export const TIP_TEXT = {
   "library.chip.boards": e("Boards", "Show Plexus boards.", null, CHIP_HINT),
   "library.chip.drawings": e("Drawings", "Show roam-plexus drawings. Add one to the board as a card that opens the drawing.", null, CHIP_HINT),
   "library.chip.shapes": e("Shapes", "Show shapes from your roam-plexus libraries. Add one to the board as a picture.", null, CHIP_HINT),
+  // IMG-1: picture kinds in the Add panel.
+  "panel.kind.all": e("All kinds", "Show pictures of every kind."),
+  "panel.kind.chip": e(null, "Show only pictures of this kind. Click again to show every kind.", null, "Kinds are sorted on this device; a kind you set by hand wins."),
+  "panel.kind.change": e("Change kind…", "Set this picture's kind by hand, or put it back to Auto.", null, "A kind set by hand stays set."),
   "library.chip.noton": e("Not on this board", "Hide results that are already on this board."),
   "library.chip.noton:on": e("Not on this board", "Results already on this board are hidden. Click to show them."),
   // ---- PDF parse (settings descriptions, and the flat-merge chip)

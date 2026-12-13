@@ -206,7 +206,10 @@ import {
   searchImagesByMeaning,
   similarImages,
   splitImageQuery,
+  withImageKind,
 } from "../model/image-search.js";
+// IMG-1: picture kind counts for the Add panel.
+import { imageKindCounts } from "../model/image-kinds.js";
 import { createFigureImages, getFigureImages, setFigureImages, shrinkImage } from "../host/figure-image.js";
 import { imageDoc } from "../model/ai-context.js";
 import { sha256Hex } from "../model/parse-hash.js";
@@ -10112,6 +10115,8 @@ function buildBoardView(onFail, {
         helperOcr: imageHelperOcr(),
         vectors: vectorStore,
         clip: clipEngine,
+        // IMG-1: pictures indexed before kinds existed are read once more to sort them.
+        kindBackfill: true,
         settings: {
           colors: () => readSetting("image-index-colors") !== false,
           readText: () => readSetting("image-read-text") === true,
@@ -10453,7 +10458,10 @@ function buildBoardView(onFail, {
     thisBoard = false,
     parsed = false,
     highlights = false,
+    kind = "",
   }, limit, opts = {}) => {
+    // IMG-1: a kind narrows pictures like kind:<id> typed in the box (searchImages and meaning search read it there).
+    if (kind) text = withImageKind(text, kind);
     const signal = opts?.signal || null;
     if (signal?.aborted || disposed) return { images: [], figures: [] };
     const index = imageIndex();
@@ -11196,6 +11204,10 @@ function buildBoardView(onFail, {
       saveMeaning: (on) => { try { storage?.setItem?.(MEANING_KEY, on ? "1" : "0"); } catch { /* private mode */ } },
       saveTypes: (types) => { try { storage?.setItem?.(LIB_TYPES_KEY, JSON.stringify(types)); } catch { /* private mode */ } },
       searchImages: searchImageCards,
+      // IMG-1: picture kinds for the Add panel's kind chips, and a kind set by hand (kept across reloads).
+      // Counts read an index that is already open; they never open one (no DB before Search is used).
+      imageKindCounts: () => { try { return imgIndex ? imageKindCounts(imgIndex.records) : {}; } catch { return {}; } },
+      setImageKind: (key, kind) => imageIndex().setKind(key, kind),
       imageVectorsOn,
       typing: () => { cancelImgEnqueue(); imgIndex?.pause(); pdfText?.pause(); },
       searchPdfText: (query, limit) => {

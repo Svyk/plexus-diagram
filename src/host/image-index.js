@@ -1,10 +1,13 @@
 // Background index of images for search inside them: a colour palette and, when the user opts in, the text in the picture.
 // Records live in the store "image-index" of their own database "plexus-diagram-images", keyed by source key (graph image: its URL; PDF figure: imageKey).
 // Nothing runs while the user types in the panel, and nothing runs at all until enqueue() is called.
-// Record: { palette: [{hex, lab, weight}], text?, w, h, at, v } or { failed: true, stage, reason, at }.
+// Record: { palette: [{hex, lab, weight}], text?, w, h, at, v, kind?, kindScore?, kindCues?, userKind? } or { failed: true, stage, reason, at }.
 // For encrypted (.enc) pictures, text stays in memory only and is left out of the stored record.
+// IMG-1: kind/kindScore/kindCues are the automatic picture kind (model/image-kinds.js); userKind is a kind set by hand.
+// Every job carries userKind over untouched, so a corrected kind stays corrected.
 
 import { colorPalette } from "../model/color.js";
+import { IMAGE_KIND_SET, classifyImageKind, extractPixelCues, normalizeImageKind } from "../model/image-kinds.js";
 import { isEncryptedUploadUrl, localImagePath } from "../model/library.js";
 import { dataUrlToBlob } from "../view/parse-crop.js";
 import { IMAGE_DB_VERSION, STORE_IMAGE_INDEX, openImageDb } from "./diagram-db.js";
@@ -265,6 +268,19 @@ function stripEncryptedText(key, record, encrypted) {
   return stored;
 }
 
+// IMG-1: the automatic kind fields for a record. Text read from an encrypted picture never feeds its stored kind.
+function autoKindFields(cues, { vector = null, text = "", fileName = "", encrypted = false } = {}) {
+  if (!cues) return {};
+  // No usable sample: remember that it was tried (so the backfill does not loop) and leave the kind to a vector.
+  if (!cues.ok) return { kind: "", kindScore: 0, kindCues: cues };
+  try {
+    const got = classifyImageKind({ cues, vector, text: encrypted ? "" : text, fileName });
+    return { kind: got.kind, kindScore: got.confidence, kindCues: cues };
+  } catch {
+    return {};
+  }
+}
+
 function isSessionOnlyEncFailure(key, record, encrypted = false) {
   if (!record?.failed) return false;
   if (!encrypted && !isEncryptedUploadUrl(key)) return false;
@@ -313,6 +329,8 @@ export function createImageIndex({
   online = () => globalThis.navigator?.onLine !== false,
   onProgress = null,
   ocrCap = OCR_SESSION_CAP,
+  // IMG-1: re-read pictures indexed before kinds existed (no kindCues) once, to sort them.
+  kindBackfill = false,
 } = {}) {
   const wantColors = () => (typeof settings.colors === "function" ? settings.colors() !== false : true);
   const wantText = () => (typeof settings.readText === "function" ? settings.readText() === true : false);
@@ -928,7 +946,15 @@ export function createImageIndex({
       if (disposed || removed()) return;
       const old = records.get(item.key);
       const keep = old && !old.failed && old.text !== undefined ? { text: old.text } : {};
-      await save(item.key, { ...keep, palette, w: sampled.w, h: sampled.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
+      // IMG-1: sort the picture from the sample already decoded for the palette; a hand-set kind rides along.
+      const encKey = Boolean(item.encrypted) || isEncryptedUploadUrl(item.key);
+      const kindFields = kindsFor(item.key, {
+        rgba: sampled.rgba, w: sampled.w, h: sampled.h, text: encKey ? "" : keep.text, fileName: item.url || item.key, encrypted: encKey,
+      });
+      const userKind = normalizeImageKind(old?.userKind);
+      await save(item.key, {
+        ...keep, palette, w: sampled.w, h: sampled.h, at: now(), v: IMAGE_INDEX_V, ...kindFields, ...(userKind ? { userKind } : {}),
+      }, { encrypted: item.encrypted });
       if (disposed || removed()) return;
       if (item.encrypted && myStop === stopGen && queued.has(`t:${item.key}`)
         && canReadText()
@@ -952,6 +978,9 @@ export function createImageIndex({
         else seenBlocked.delete(item.key);
         const failed = { failed: true, stage, reason: shortReason(error), at: now(), v: IMAGE_INDEX_V };
         if (error?.proxied) failed.proxied = true;
+        // IMG-1: a hand-set kind outlives a failed read and shows again once the picture reads.
+        const userKind = normalizeImageKind(records.get(item.key)?.userKind);
+        if (userKind) failed.userKind = userKind;
         await save(item.key, failed, { encrypted: item.encrypted });
       }
     } finally {
@@ -986,7 +1015,7 @@ export function createImageIndex({
       if (disposed || removed()) return;
       const old = records.get(item.key) || {};
       if (typeof got === "string") {
-        const next = { ...old, text: got, w: old.w, h: old.h, at: now(), v: IMAGE_INDEX_V };
+        const next = { ...old, text: got, w: old.w, h: old.h, at: now(), v: IMAGE_INDEX_V, ...refineKind(item.key, old, { text: got }) };
         delete next.failed;
         delete next.stage;
         delete next.reason;
@@ -1084,7 +1113,11 @@ export function createImageIndex({
       if (read === undefined && !small) { clearEncBlobs(); return; }
       if (read !== undefined) counted = true;
       const old = records.get(item.key) || {};
-      await save(item.key, { ...old, text: read ?? "", w: old.w || size?.w, h: old.h || size?.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
+      const text = read ?? "";
+      await save(item.key, {
+        ...old, text, w: old.w || size?.w, h: old.h || size?.h, at: now(), v: IMAGE_INDEX_V,
+        ...(text && !item.encrypted ? refineKind(item.key, old, { text }) : {}),
+      }, { encrypted: item.encrypted });
     } catch (error) {
       if (disposed || removed()) return;
       const old = records.get(item.key) || {};
@@ -1178,6 +1211,14 @@ export function createImageIndex({
       if (disposed || removed() || gen !== vectorGen || !wantVectors()) return;
       pendingVectorDeletes.delete(item.key);
       await store.put(item.key, vec);
+      // IMG-1: a picture vector sharpens the kind (photo, page, handwriting, cover); the hand-set kind is left alone.
+      const rec = records.get(item.key);
+      if (!disposed && !removed() && rec && !rec.failed && rec.kindCues) {
+        const refined = refineKind(item.key, rec, { vector: vec });
+        if (refined.kind !== undefined && (refined.kind !== rec.kind || refined.kindScore !== rec.kindScore)) {
+          await save(item.key, { ...rec, ...refined }, { encrypted: item.encrypted });
+        }
+      }
     } catch (error) {
       releaseBlob();
       vectorDownload = null;
@@ -1312,7 +1353,9 @@ export function createImageIndex({
         if (!retryForProxy && !retryForInvalidBytes && t - (rec.at || 0) < retryWaitMs(rec)) continue;
       }
       let queuedColor = false;
-      if (!fresh) {
+      // IMG-1: pictures indexed before kinds existed get one more read to sort them (opt-in, background).
+      const needKind = kindBackfill && fresh && !rec.kindCues;
+      if (!fresh || needKind) {
         if (wantColors() && !queued.has(item.key)) {
           colorQ.push({ item, token: claimSlot(item.key) });
           queuedColor = true;
@@ -1332,6 +1375,59 @@ export function createImageIndex({
     progress();
     schedulePump(0);
     return status();
+  }
+
+  // IMG-1: the stored picture vector, when the vector store is already in use (never starts it).
+  function storedVector(key) {
+    try { return usedVectors?.get?.(key) || null; } catch { return null; }
+  }
+
+  function kindsFor(key, { rgba, w, h, text = "", fileName = "", encrypted = false }) {
+    let cues = null;
+    try { cues = extractPixelCues({ rgba, w, h, text, fileName }); } catch { cues = null; }
+    return autoKindFields(cues, { vector: storedVector(key), encrypted });
+  }
+
+  // { kind, kindScore } from a record's stored cues plus new evidence; {} when the record has no cues.
+  function refineKind(key, rec, { vector = null, text = "" } = {}) {
+    if (!rec?.kindCues) return {};
+    const encrypted = isEncryptedUploadUrl(key);
+    const got = autoKindFields(rec.kindCues, {
+      vector: vector || storedVector(key),
+      text: encrypted ? "" : (text || (typeof rec.text === "string" ? rec.text : "")),
+      encrypted,
+    });
+    return got.kind === undefined ? {} : { kind: got.kind, kindScore: got.kindScore };
+  }
+
+  // IMG-1: set a picture's kind by hand ("" puts it back to automatic). Works for pictures not read yet: a small
+  // record holds the hand-set kind until the index reads the picture. Returns false for an unknown kind.
+  async function setKind(key, kind) {
+    if (disposed || !key) return false;
+    const raw = String(kind ?? "").trim();
+    const want = normalizeImageKind(raw);
+    if (raw && !IMAGE_KIND_SET.has(want)) return false;
+    await load();
+    if (disposed) return false;
+    const encrypted = Boolean(seenItems.get(key)?.encrypted) || isEncryptedUploadUrl(key);
+    const prev = records.get(key) || null;
+    if (!want) {
+      if (!prev || !prev.userKind) return true;
+      const { userKind: _drop, ...rest } = prev;
+      const empty = !rest.failed && !Array.isArray(rest.palette) && rest.text === undefined && !rest.kindCues;
+      if (empty) {
+        noteRecord(key, null);
+        await withStore("readwrite", (store) => requestResult(store.delete(key)));
+      } else {
+        await save(key, rest, { encrypted });
+      }
+      progress();
+      return true;
+    }
+    const next = prev ? { ...prev, userKind: want } : { userKind: want, at: now(), v: IMAGE_INDEX_V };
+    await save(key, next, { encrypted });
+    progress();
+    return true;
   }
 
   function stop() {
@@ -1437,6 +1533,7 @@ export function createImageIndex({
     resumeVectors,
     clearVectorUnavailable,
     remove,
+    setKind,
     pause,
     status,
     records,

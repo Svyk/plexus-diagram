@@ -1,0 +1,107 @@
+/* IMG-1: picture kinds in the Add panel. Kind chips under the type chips, a quiet kind pill on picture rows,
+   the Change kind button and its menu. Colours come from the board tokens, so dark mode follows Roam's markers. */
+
+.pxd-root .pxd-panel__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 6px;
+}
+
+.pxd-root .pxd-panel__kind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--pxd-text);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-panel__kind-chip:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-panel__kind-chip--on {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-panel__kind-count {
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-root .pxd-panel__kind-pill {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+  font-size: 10px;
+  line-height: 15px;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-panel__kind-pill--hand {
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px var(--pxd-accent);
+}
+
+.pxd-root .pxd-panel__row:hover .pxd-panel__row-kind,
+.pxd-root .pxd-panel__row-kind[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.pxd-root .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__kind-pill {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 1;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+}
+
+.pxd-root .pxd-panel__kind-menu {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 6px;
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.pxd-root .pxd-panel__kind-head {
+  padding: 2px 6px 4px;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+.pxd-root .pxd-panel__kind-item {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-panel__kind-item:hover,
+.pxd-root .pxd-panel__kind-item:focus-visible {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-panel__kind-item[aria-checked="true"] {
+  font-weight: 600;
+}

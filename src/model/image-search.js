@@ -2,11 +2,14 @@
 // the image. Colour words (red, #1e90ff) rank by palette. Pure: records come from the host image index.
 
 import { COLOR_MIN_SCORE, colorQuery, colorScore, paletteDistance } from "./color.js";
+import { effectiveImageKind, normalizeImageKind } from "./image-kinds.js";
 import { parsePageRange } from "./library.js";
 import { partSnippet } from "./parts-search.js";
 
 const IMAGE_QUERY_RE = /text:"([^"]*)"|-"([^"]*)"|"([^"]*)"|(?:text:|-)#\[\[[^\]]*\]\]|#\[\[[^\]]*\]\]|(\S+)/gi;
 const TEXT_PREFIX_RE = /^text:(.*)$/i;
+// IMG-1: kind:chart (or kind:charts) narrows pictures to one kind; an unknown kind stays an ordinary word.
+const KIND_PREFIX_RE = /^kind:(.+)$/i;
 const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|tiff?|heic)(?:\.enc)?$/i;
 const DAY_MS = 86400000;
 
@@ -52,6 +55,12 @@ function parseImageTokens(text) {
       if (value) tokens.push({ kind: "textOnly", value, raw: tok, quoted: false });
       continue;
     }
+    const km = KIND_PREFIX_RE.exec(tok);
+    const wantKind = km ? normalizeImageKind(km[1]) : "";
+    if (wantKind) {
+      tokens.push({ kind: "pictureKind", value: wantKind, raw: tok, quoted: false });
+      continue;
+    }
     if (/^-+$/.test(tok)) continue;
     if (tok.startsWith("-")) {
       const value = tok.slice(1).toLowerCase();
@@ -85,19 +94,30 @@ export function isFileNameToken(token) {
   return false;
 }
 
-// { words, colors, exclude, textOnly } from a query. Quoted phrases stay single terms.
+// { words, colors, exclude, textOnly, kind? } from a query. Quoted phrases stay single terms.
+// IMG-1: kind is set only when the query holds kind:<name> (the last one wins).
 export function splitImageQuery(text) {
   const words = [];
   const colors = [];
   const exclude = [];
   const textOnly = [];
+  let kind = "";
   for (const tok of parseImageTokens(text)) {
     if (tok.kind === "word" || tok.kind === "tag") words.push(tok.value);
     else if (tok.kind === "color") colors.push(tok.target);
     else if (tok.kind === "exclude") exclude.push(tok.value);
     else if (tok.kind === "textOnly") textOnly.push(tok.value);
+    else if (tok.kind === "pictureKind") kind = tok.value;
   }
-  return { words, colors, exclude, textOnly };
+  return kind ? { words, colors, exclude, textOnly, kind } : { words, colors, exclude, textOnly };
+}
+
+// IMG-1: the query with its kind:<name> tokens toggled to `kind` ("" removes them). Used by the panel's kind chips.
+export function withImageKind(text, kind) {
+  const want = normalizeImageKind(kind);
+  const kept = String(text ?? "").split(/\s+/).filter((t) => t && !(KIND_PREFIX_RE.test(t) && normalizeImageKind(t.slice(5))));
+  if (want) kept.push(`kind:${want}`);
+  return kept.join(" ");
 }
 
 // The query without its colour tokens, exclusions or text: terms.
@@ -109,7 +129,7 @@ export function stripColorWords(text) {
 export function positiveSearchText(text) {
   const parts = [];
   for (const tok of parseImageTokens(text)) {
-    if (tok.kind === "exclude" || tok.kind === "textOnly") continue;
+    if (tok.kind === "exclude" || tok.kind === "textOnly" || tok.kind === "pictureKind") continue;
     parts.push(tok.quoted ? `"${tok.raw}"` : tok.raw);
   }
   return parts.join(" ");
@@ -126,7 +146,7 @@ export function meaningPrompt(text) {
   const kept = [];
   let hasWord = false;
   for (const tok of tokens) {
-    if (tok.kind === "exclude" || tok.kind === "textOnly" || tok.kind === "tag") continue;
+    if (tok.kind === "exclude" || tok.kind === "textOnly" || tok.kind === "tag" || tok.kind === "pictureKind") continue;
     if (!tok.quoted && tok.raw.startsWith("#")) continue;
     if (excluded.has(tok.value)) continue;
     if (tok.kind === "word") hasWord = true;
@@ -308,6 +328,12 @@ function attachSize(row, item, rec) {
   if (w > 0 && h > 0) {
     row.w = w;
     row.h = h;
+  }
+  // IMG-1: the kind the picture shows as, and whether it was set by hand (rows of unsorted pictures carry neither).
+  const pictureKind = effectiveImageKind(rec);
+  if (pictureKind) {
+    row.pictureKind = pictureKind;
+    if (normalizeImageKind(rec.userKind)) row.pictureKindHand = true;
   }
   return row;
 }
@@ -501,8 +527,10 @@ function allTermsIn(terms, baseHay, recLower) {
 
 // items: [{ key, hay (lowercased name/caption), page?, ...passthrough }]. records: Map key -> index record.
 // Ranked by colour score, then word hits, then input order. Each result gets palette (top 3 hex), colorScore, and w/h when known.
-export function searchImages(items, records, { text = "", pages = "" } = {}, limit = 40) {
-  const { words, colors, exclude, textOnly } = splitImageQuery(text);
+export function searchImages(items, records, { text = "", pages = "", kind = "" } = {}, limit = 40) {
+  const { words, colors, exclude, textOnly, kind: queryKind = "" } = splitImageQuery(text);
+  // IMG-1: a kind (parameter or kind:<name> in the text) keeps only pictures of that kind, hand-set kinds first.
+  const wantKind = normalizeImageKind(kind) || queryKind;
   const range = parsePageRange(pages);
   const hits = [];
   let seq = 0;
@@ -511,6 +539,7 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
     seq += 1;
     if (range && !(item.page >= range.from && item.page <= range.to)) continue;
     const rec = records?.get?.(item.key) || null;
+    if (wantKind && effectiveImageKind(rec) !== wantKind) continue;
     const ok = Boolean(rec) && !rec.failed;
     let score = 0;
     if (colors.length) {
@@ -593,7 +622,7 @@ export function searchImagesByMeaning(
   } = {},
   limit = 40,
 ) {
-  const { words, colors, exclude, textOnly } = splitImageQuery(text);
+  const { words, colors, exclude, textOnly, kind: wantKind = "" } = splitImageQuery(text);
   const prompt = meaningPrompt(text);
   if (!prompt || !words.length || !queryVector || !vectors || typeof vectors.rowIndex !== "function") return [];
   const excluded = excludeKeys instanceof Set ? excludeKeys : new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
@@ -609,6 +638,7 @@ export function searchImagesByMeaning(
     if (rowIdx < 0) continue;
     const rec = records?.get?.(item.key) || null;
     if (rec?.failed) continue;
+    if (wantKind && effectiveImageKind(rec) !== wantKind) continue;
     const ok = Boolean(rec);
     let colorTotal = 0;
     if (colors.length) {

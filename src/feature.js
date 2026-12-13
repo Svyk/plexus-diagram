@@ -139,6 +139,42 @@ export const RECONCILE_INTERVAL_MS = 400;
 const NEGATIVE_TTL_MS = 30000;
 // R6 N1-d: the extension setting that holds hand-arranged Atlas page levels (JSON, keyed by graph, then level).
 const ARRANGED_SETTING = "atlas-arranged";
+// SW5-C: the All diagrams prewarm (and every other idle read the Atlas controller asks for) waits until no board has
+// opened for this long. A cold open of a big board settles for seconds; the prewarm's first read is one long query.
+export const ATLAS_QUIET_MS = 3500;
+
+// SW5-C: an idle for the Atlas controller. While a board opened less than `quietMs` ago it waits (a timer that looks
+// again when the quiet would end, so a later open pushes it back), then asks `idle` for the slice. With the Atlas open
+// (`open()` true) it asks at once. Returns cancel().
+export function createQuietIdle({ idle, quietMs = ATLAS_QUIET_MS, busyAt = () => -Infinity, open = () => false, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  return (fn) => {
+    let cancelled = false;
+    let inner = null;
+    let timer = null;
+    const arm = () => {
+      timer = null;
+      if (cancelled) return;
+      let isOpen = false;
+      try { isOpen = open() === true; } catch { isOpen = false; }
+      let since = -Infinity;
+      try { since = Number(busyAt()); } catch { since = -Infinity; }
+      const wait = isOpen || !Number.isFinite(since) ? 0 : quietMs - (now() - since);
+      if (wait > 0) {
+        timer = setTimer(arm, Math.ceil(wait));
+        try { timer?.unref?.(); } catch { /* fake timer */ }
+        return;
+      }
+      inner = idle(fn);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer != null) { try { clearTimer(timer); } catch { /* gone */ } timer = null; }
+      if (typeof inner === "function") { try { inner(); } catch { /* gone */ } }
+      inner = null;
+    };
+  };
+}
 const MOUNT_BACKOFF_MS = [5000, 30000];
 // FAST-5. Navigation keeps this many canvases, off the document, per window.
 const KEEP_ALIVE_CAP = 2;
@@ -481,6 +517,13 @@ export async function installPlexusDiagram({
   const virtualUids = new Set(); // uids shown as a board with no :plexus written yet
   // The Atlas controller (src/atlas-shell.js), made at the end of install. Its lazy parts wait for first use.
   let atlasShell = null;
+  // SW5-C: when a board last opened (mounted, stepped into, made); the Atlas idle waits ATLAS_QUIET_MS past it.
+  let boardBusyAt = -Infinity;
+  const atlasIdle = createQuietIdle({
+    idle: (fn) => sharedBgBudget().idle(fn, { timeout: 2000, label: "atlas" }),
+    busyAt: () => boardBusyAt,
+    open: () => atlasShell?.isOpen?.() === true,
+  });
   // Levels section 10: the inline mounts openDiagram navigated away from, until the one-shot would have expired.
   // onNavigate puts none of them in full screen where it stands.
   const leaving = new WeakMap();
@@ -2582,6 +2625,7 @@ export async function installPlexusDiagram({
   }
   function noteBoardInAtlas(rec, uid = currentUid(rec)) {
     if (!uid) return;
+    boardBusyAt = Date.now();
     const info = mountIndexInfo(rec, uid);
     atlasShell?.boardMounted(uid, info);
     const board = rec?.session?.board;
@@ -3370,6 +3414,7 @@ export async function installPlexusDiagram({
       recByMount.set(mountEl, rec);
       viewportWatch?.observe(mountEl);
       applyVisibility(rec, sidebarWindows(), false);
+      boardBusyAt = Date.now();
       atlasShell?.boardMounted(uid);
       publicEmit("mount", { boardUid: uid });
       return rec;
@@ -4680,6 +4725,7 @@ export async function installPlexusDiagram({
       open: settings[SETTING_IDS.collapseOutline] === false ? undefined : false,
     });
     markEnhanced(uid);
+    boardBusyAt = Date.now();
     atlasShell?.boardMounted(uid, { uid, parentUid, string: NEW_BOARD_STRING, title: "", kind: "plexus", cards: 0 });
     atlasShell?.noteOpened(uid);
     openDiagram(uid);
@@ -6124,7 +6170,7 @@ export async function installPlexusDiagram({
     flags: () => speedFlags(),
     known: () => [...guardUids, ...virtualUids],
     perf: (evt) => { openPerf.atlas = evt; },
-    idle: (fn) => sharedBgBudget().idle(fn, { timeout: 2000, label: "atlas" }),
+    idle: atlasIdle,
     hashUid: () => pageUidFromHash(win.location?.hash || ""),
     // The board actually on screen: inside a zoomed root, the nested board shown in place (as mainBoardUid does).
     onScreenUid: () => {

@@ -1113,7 +1113,11 @@ test("a costly outline level shrinks the next idle ref batch below 20", () => {
     host.pullBoard("slowBoard", { light: true, deferRefs: true });
     assert.equal(calls.length, 0);
     queued[0]({ timeRemaining: () => 40, didTimeout: false });
-    assert.equal(calls.length, 2, "the slice fits the root and one more level");
+    // SW5-C: a 6 ms slice ends after the 20 ms root pull; the next level is the next slice's.
+    assert.equal(calls.length, 1, "the slice ends after the costly root");
+    now += 100; // past the duty-cycle gap the 20 ms part owes
+    queued[1]({ timeRemaining: () => 40, didTimeout: false });
+    assert.equal(calls.length, 2, "the next slice reads one more level");
     assert.equal(calls[0].n, 1, "the root is its own pull");
     assert.equal(calls[1].n, 1, "a 20 ms pull shrinks the next batch to one node");
     assert.ok(calls.every((c) => !c.pattern.includes("...")));

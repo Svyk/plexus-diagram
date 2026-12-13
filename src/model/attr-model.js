@@ -12,12 +12,28 @@ export const PASS_THROUGH_FIXED = "roam/meta";
 // attrKids also returns the attributes under blocks elsewhere that are exactly the entity's ref.
 const OPTIONS = { commaRefs: false, remoteProxies: false };
 
+// R11: views that show attribute values (Kanban, Table) repaint when an option changes; called only on a real change.
+const optionListeners = new Set();
+
+export function onAttrOptions(fn) {
+  if (typeof fn !== "function") return () => {};
+  optionListeners.add(fn);
+  return () => { optionListeners.delete(fn); };
+}
+
 export function setAttrOptions(next = {}) {
+  const before = `${OPTIONS.commaRefs}|${OPTIONS.remoteProxies}`;
   if (next && typeof next === "object") {
     if ("commaRefs" in next) OPTIONS.commaRefs = next.commaRefs === true;
     if ("remoteProxies" in next) OPTIONS.remoteProxies = next.remoteProxies === true;
   }
-  return attrOptions();
+  const now = attrOptions();
+  if (`${now.commaRefs}|${now.remoteProxies}` !== before) {
+    for (const fn of [...optionListeners]) {
+      try { fn(now); } catch { /* a view that is gone */ }
+    }
+  }
+  return now;
 }
 
 export function attrOptions() {
@@ -182,6 +198,31 @@ function passTest(passThrough) {
 }
 
 export const isPassThrough = (name, passThrough) => passTest(passThrough)(name);
+
+// R11: the blocks of an entity (attrKids nodes) a view watches besides the entity itself, since an entity watch sees
+// only its own children's strings: every Name:: block with children, every bare Name:: (an empty one too, so its first
+// value child repaints), and the same again inside a pass-through block (roam/meta::), two levels down at most.
+// `max` bounds how many uids come back.
+export function attrWatchUids(kids, passThrough, max = Infinity) {
+  const out = [];
+  const pass = passTest(passThrough);
+  const walk = (list, depth) => {
+    for (const k of Array.isArray(list) ? list : []) {
+      if (out.length >= max) return;
+      const id = k?.uid ?? k?.[":block/uid"] ?? null;
+      const string = String(k?.string ?? k?.[":block/string"] ?? "");
+      if (!id || string.indexOf("::") === -1) continue;
+      const list2 = k?.children ?? k?.[":block/children"];
+      const n = Array.isArray(list2) ? list2.length : Number(k?.kids) || 0;
+      const p = parseAttr(string);
+      const through = Boolean(p) && pass(p.name);
+      if (n > 0 || p?.kind === "blank" || through) out.push(id);
+      if (through && depth < 2 && Array.isArray(list2)) walk(list2, depth + 1);
+    }
+  };
+  walk(kids, 1);
+  return out;
+}
 
 function norm(n) {
   if (!n || typeof n !== "object") return null;
@@ -567,4 +608,36 @@ export function harcAssertions(pulled) {
       entity: uidOf(arr(h[":harc/e"])[0]),
     };
   });
+}
+
+// R11: where a pulled tree's refs and attribute names sit (block uid + its tokens), sorted. An edit that changes only
+// plain text keeps it, so a page card's page watch reads the board's links again only when a ref came or went.
+// At most `cap` blocks are read.
+const SIG_RE = /#?\[\[[^\]]*\]\]|#[^\s#[\],]+|\(\([\w-]+\)\)|^\s*[^:\n]{1,60}::/g;
+export function refSignature(node, cap = 4000) {
+  const parts = [];
+  let left = cap;
+  const stack = [node];
+  while (stack.length && left > 0) {
+    const n = stack.pop();
+    if (!n || typeof n !== "object") continue;
+    left -= 1;
+    const string = n[":block/string"] ?? n.string;
+    if (typeof string === "string" && string) {
+      const hits = string.match(SIG_RE);
+      if (hits) parts.push(`${n[":block/uid"] ?? n.uid ?? ""}:${hits.join("|")}`);
+    }
+    const kids = n[":block/children"] ?? n.children;
+    if (Array.isArray(kids)) for (const k of kids) stack.push(k);
+  }
+  return parts.sort().join("\n");
+}
+
+// R11: whether a watched page's refs changed since its last fire (`memo`: title -> signature, updated here). With no
+// earlier fire the pull before (when Roam gave one) is the baseline; with neither, it counts as a change.
+export function pageRefsChanged(memo, title, after, before) {
+  const sig = refSignature(after);
+  const was = memo.has(title) ? memo.get(title) : (before ? refSignature(before) : undefined);
+  memo.set(title, sig);
+  return was !== sig;
 }

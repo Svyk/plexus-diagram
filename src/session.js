@@ -30,7 +30,7 @@ import {
 } from "./model/board.js";
 import { isTableRow, readOnlyTarget } from "./model/table.js";
 import { bandIndexAt, bandRect, laneRow, laneRows, laneValueOf, laneView, planLaneDrop, shownBands, snapIntoBand } from "./model/attr-lanes.js";
-import { assertionsOf, entityKey, entityRefOf, isPassThrough, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
+import { assertionsOf, attrWatchUids, entityKey, entityRefOf, isPassThrough, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
 import { readWhy, whyPlan } from "./model/why.js";
 import { isInlinePdfCard, pageCardString } from "./model/pdf-page.js";
 import { isOldTableCard } from "./model/table-captions.js";
@@ -659,13 +659,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // R10: a lane member's entity read is kept until a pull watch on that entity (or on one of its bare Name:: blocks)
   // fires, a lane write or undo forgets it, or the watches go (park, close). An entity with no watch (past the cap, or
   // a host with no watchBlock) is read again after LANE_MEMO_MS as before. No timer re-reads anything.
-  const LANE_WATCH_CAP = 200;
+  // R11: the cap counts every pull watch (entities, their Name:: and roam/meta:: blocks, proxy blocks), not entities.
+  const LANE_WATCH_CAP = 400;
+  let laneWatchTotal = 0;
   let laneMemo = new Map(); // entityKey -> kids
   const laneMemoAt = new Map(); // entityKey -> when read
   const laneWatches = new Map(); // entityKey -> { ref, off, attrs: Map(attrUid -> off) }
   let laneParked = false;
   let laneDirty = false;
-  const laneFresh = (key) => laneMemo.has(key) && (laneWatches.has(key) || Date.now() - (laneMemoAt.get(key) ?? 0) < LANE_MEMO_MS);
+  // A read under a watch that covers all of the entity's attribute blocks stays current; a capped one ages as before.
+  const laneFresh = (key) => laneMemo.has(key) && (laneWatches.get(key)?.full === true || Date.now() - (laneMemoAt.get(key) ?? 0) < LANE_MEMO_MS);
   const laneRemember = (key, kids) => { laneMemo.set(key, kids); laneMemoAt.set(key, Date.now()); };
   const laneForget = (key) => { laneMemo.delete(key); laneMemoAt.delete(key); };
   const passNames = () => {
@@ -797,17 +800,20 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   function watchLaneAttrs(key, kids) {
     const w = laneWatches.get(key);
     if (!w) return;
-    const want = new Set();
-    for (const k of Array.isArray(kids) ? kids : []) {
-      const id = kidUid(k);
-      if (id && kidStr(k).indexOf("::") !== -1 && (Number(k?.kids) > 0 || (kidList(k) || []).length > 0)) want.add(id);
-    }
-    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); }
+    // R11: empty bare Name:: blocks and those inside roam/meta:: too, and the proxy blocks that stand for the entity.
+    const want = new Set(attrWatchUids(kids, passNames()));
+    let proxies = null;
+    try { proxies = host.attrProxyUids?.(w.ref) ?? null; } catch { proxies = null; }
+    for (const id of Array.isArray(proxies) ? proxies : []) if (id) want.add(id);
+    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); laneWatchTotal -= 1; }
+    w.full = true;
     for (const id of want) {
       if (w.attrs.has(id)) continue;
+      if (laneWatchTotal >= LANE_WATCH_CAP) { w.full = false; break; }
       let off = null;
       try { off = host.watchBlock(id, () => laneChanged(key)); } catch { off = null; }
       w.attrs.set(id, off);
+      laneWatchTotal += 1;
     }
   }
   function unwatchLane(key) {
@@ -816,6 +822,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     laneWatches.delete(key);
     offWatch(w.off);
     for (const off of w.attrs.values()) offWatch(off);
+    laneWatchTotal -= 1 + w.attrs.size;
     // Nothing tells us about changes now: the read goes stale by time again.
     laneForget(key);
   }
@@ -830,7 +837,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (typeof host.watchBlock !== "function" || destroyed) return;
     for (const [key, ref] of refs) {
       if (laneWatches.has(key)) continue;
-      if (laneWatches.size >= LANE_WATCH_CAP) break;
+      if (laneWatchTotal >= LANE_WATCH_CAP) break;
       let id = ref?.uid ?? null;
       if (!id && ref?.title) {
         try { id = host.pageUid?.(ref.title) ?? null; } catch { id = null; }
@@ -838,7 +845,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!id) continue;
       let off = null;
       try { off = host.watchBlock(id, () => laneChanged(key)); } catch { continue; }
-      laneWatches.set(key, { ref, off, attrs: new Map() });
+      laneWatches.set(key, { ref, off, attrs: new Map(), full: false });
+      laneWatchTotal += 1;
       if (laneMemo.has(key)) watchLaneAttrs(key, laneMemo.get(key));
     }
   }

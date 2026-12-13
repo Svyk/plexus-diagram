@@ -19,3 +19,15 @@
   color: var(--pxd-muted);
   background: var(--pxd-accent-soft);
 }
+
+/* R11: dragging a Kanban card never selects text: the cards are not edited in place, so the columns hold no
+   selectable text, and while a card is held nothing in the view is. */
+.pxd-root .pxd-kanban__columns,
+.pxd-root .pxd-kanban.pxd-kanban--dragging {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pxd-root .pxd-kanban.pxd-kanban--dragging .pxd-kanban__card {
+  cursor: grabbing;
+}

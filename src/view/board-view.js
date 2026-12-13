@@ -101,7 +101,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -137,6 +137,7 @@ import { syncEmptyHint } from "./empty-hint.js";
 import { applyMotionClasses, motionProfile, resolveMotion } from "./motion.js";
 import { mountTable } from "./table-view.js";
 import { mountKanban } from "./kanban-view.js";
+import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
@@ -2098,6 +2099,7 @@ function buildBoardView(onFail, {
   // E2-2: the cover on the underlay holds boxes for in-view cards with no shell in the DOM (refreshGapCover).
   let gapCover = false;
   let refreshGapCover = () => {};
+  const pageRefSigs = new Map(); // R11: page title -> refSignature of its last watched pull
   itemsR = createItemRenderer({
     doc,
     host,
@@ -2235,6 +2237,12 @@ function buildBoardView(onFail, {
     onTaskChip: (uid, kind, anchor) => taskPop.open(uid, kind, anchor),
     propChipsOf: (uid) => session.cardPropChips?.(uid) ?? [],
     onPageLayout: (uid) => { if (blockCards.has(uid)) scheduleAnchors(); },
+    // R11: a page card's page gained or lost a ref (a new `Owner:: [[Jane]]`): the board's arrows and legend read again.
+    // A text-only edit keeps the page's ref signature and reads nothing.
+    onPageWatch: (title, after, before) => {
+      if (disposed || suspended || !after) return;
+      if (pageRefsChanged(pageRefSigs, title, after, before)) session.refreshLinks?.();
+    },
     onToast: (message) => chrome.toast.show({ message }),
     pdfChips: (item) => pdfChipsFor(item),
     onPdfPulse: (uids) => { for (const uid of uids || []) pulseItem(uid); },
@@ -16393,7 +16401,7 @@ function buildBoardView(onFail, {
         return new Map(uids.map((u) => [u, host?.blockString?.(u) ?? null]));
       };
       // R10 Y3-5: a block-reference or embed card prints the referenced block's children too (one tree read per such card).
-      const blockKids = typeof host?.pullTree === "function" ? (uids) => new Map(uids.map((u) => [u, host.pullTree(u, 20, 500)])) : null;
+      const blockKids = typeof host?.pullTree === "function" ? (uids) => new Map(uids.map((u) => [u, host.pullTree(u, MD_KIDS_DEPTH, MD_KIDS_LIMIT)])) : null;
       const text = boardToMarkdown(b, rects(), { blockTexts, blockKids });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");

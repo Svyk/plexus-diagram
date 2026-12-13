@@ -912,6 +912,8 @@ export function createItemRenderer({
   onRemoveShortcut = null,
   onBadgeClick,
   onPageLayout,
+  // R11: a page card's page watch fired (title, the page pulled after, before when Roam gave it).
+  onPageWatch = null,
   onTaskChip,
   propChipsOf = null,
   onToast,
@@ -5662,9 +5664,10 @@ export function createItemRenderer({
     const fns = new Set();
     let off = null;
     try {
-      off = host.watchPage(title, () => {
+      off = host.watchPage(title, (after, before) => {
         watchGen.set(title, (watchGen.get(title) || 0) + 1);
         for (const fn of [...fns]) fn();
+        try { onPageWatch?.(title, after, before); } catch { /* listener */ }
       });
     } catch { return null; }
     const slot = { off, fns };

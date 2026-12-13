@@ -48,7 +48,7 @@ import { createResurface } from "./view/resurface-panel.js";
 import { closeOpenWhyPopovers } from "./view/why-pop.js";
 import { createCardCache } from "./model/card-cache.js";
 import { createCardSweep } from "./model/card-sweep.js";
-import { imageSrc } from "./model/export.js";
+import { imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT } from "./model/export.js";
 import { closeAskAI } from "./view/ask-ai.js";
 import { imageRegionFrac, polygonClipPath } from "./model/image-region.js";
 import { parseRegion } from "./model/regions.js";
@@ -6019,7 +6019,7 @@ export async function installPlexusDiagram({
     withSession,
     // R10 Y3-5: read_board prints block references as text.
     blockTexts: (uids) => host.blockStrings?.(uids) ?? new Map(),
-    blockKids: (uids) => new Map(uids.map((u) => [u, host.pullTree?.(u, 20, 500) ?? []])),
+    blockKids: (uids) => new Map(uids.map((u) => [u, host.pullTree?.(u, MD_KIDS_DEPTH, MD_KIDS_LIMIT) ?? []])),
   })));
   lifecycle.add(installAiMeta(extensionAPI, win));
 

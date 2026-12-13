@@ -4,6 +4,7 @@
 
 import { cellText, columnNameOk, filterRows, freshRow, planAttrCell, sortRows, tableColumns, tableRows } from "../model/table.js";
 import { createAttrExtra } from "./attr-extra.js";
+import { onAttrOptions } from "../model/attr-model.js";
 
 const EDITED_QUERY = "[:find ?u ?e :in $ [?u ...] :where [?b :block/uid ?u] [?b :edit/time ?e]]";
 
@@ -293,10 +294,22 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
     resizeObs.observe(toolbar);
   }
 
+  // R11: an attribute option changed (Commas between refs, Attributes reached through another block): read every row
+  // again and repaint at once. Subscribed only while open.
+  let offOptions = null;
+  const leaveOptions = () => { try { offOptions?.(); } catch { /* gone */ } offOptions = null; };
+
   return {
     el: box,
-    open() { open = true; extra.clear(); extraLater = false; place(); paint(); },
-    close() { open = false; closeEditors(); extra.clear(); },
+    open() {
+      open = true;
+      if (!offOptions) offOptions = onAttrOptions(() => { if (open) { extra.stale(); paint(); } });
+      extra.clear();
+      extraLater = false;
+      place();
+      paint();
+    },
+    close() { open = false; leaveOptions(); closeEditors(); extra.clear(); },
     // R10 F1: `{ reread: true }` after the board's undo or redo: every card's own attributes are read again.
     refresh({ reread = false } = {}) {
       if (!open) return;
@@ -305,6 +318,7 @@ export function mountTable({ doc = globalThis.document, root, host, getBoard } =
     },
     dispose() {
       open = false;
+      leaveOptions();
       closeEditors();
       extra.clear();
       try { resizeObs?.disconnect(); } catch { /* stub */ }

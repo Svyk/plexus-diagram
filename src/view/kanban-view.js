@@ -6,6 +6,7 @@ import { readPlexus } from "../model/schema.js";
 import { DONE_COLUMN, HIGHLIGHT_FIELD, NO_STATUS, STATUS_FIELD, TODO_FIELD, groupByStatus, kanbanColumns, kanbanExtraValues, kanbanFields, kanbanRefusal, kanbanRows, planKanbanMove } from "../model/kanban.js";
 import { paletteEntries, paletteVars, statusApi, statusPalette } from "../model/status-tags.js";
 import { freshRow } from "../model/table.js";
+import { onAttrOptions } from "../model/attr-model.js";
 import { createAttrExtra } from "./attr-extra.js";
 
 const BAD_STATUS = new Set(["rejected", "unknown", "conflict", "not-updated"]);
@@ -63,6 +64,11 @@ export function mountKanban({
   for (const type of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "contextmenu"]) {
     listen(box, type, stop);
   }
+  // R11: while a card is held, no text selection starts anywhere in the view; the hold ends on any pointerup.
+  const endDrag = () => { box.classList?.remove?.("pxd-kanban--dragging"); };
+  listen(box, "selectstart", (event) => { if (dragUid) event.preventDefault?.(); });
+  listen(box, "pointerup", () => { dragUid = null; endDrag(); });
+  listen(box, "pointercancel", () => { dragUid = null; endDrag(); });
 
   let open = false;
   let field = TODO_FIELD;
@@ -324,8 +330,14 @@ export function mountKanban({
           item.setAttribute("aria-label", `${item.getAttribute("aria-label")}, ${more} more ${field} ${more === 1 ? "value" : "values"}`);
         }
         listen(item, "pointerdown", (event) => {
+          if (Number(event?.button ?? 0) !== 0) return;
           dragUid = card.uid;
           event.stopPropagation();
+          // R11: a drag selects no page text: the pointerdown default (selection start, focus) is cancelled and the
+          // card is focused by hand, so `[` and `]` still move it.
+          event.preventDefault?.();
+          box.classList?.add?.("pxd-kanban--dragging");
+          try { item.focus?.({ preventScroll: true }); } catch { item.focus?.(); }
         }, paintOffs);
         col.append(item);
       }
@@ -388,11 +400,20 @@ export function mountKanban({
     resizeObs.observe(toolbar);
   }
 
+  // R11: Commas between refs or Attributes reached through another block changed: every card is read again and the
+  // open view repaints at once, as lanes do. Subscribed only while open.
+  let offOptions = null;
+  const followOptions = () => {
+    if (!offOptions) offOptions = onAttrOptions(() => { if (open) { extra.stale(); paint(); } });
+  };
+  const leaveOptions = () => { try { offOptions?.(); } catch { /* gone */ } offOptions = null; };
+
   return {
     el: box,
     moveToLane,
     open() {
       open = true;
+      followOptions();
       armKeys();
       pending.clear();
       extra.clear();
@@ -404,7 +425,7 @@ export function mountKanban({
       place();
       paint();
     },
-    close() { open = false; dragUid = null; disarmKeys(); extra.clear(); },
+    close() { open = false; dragUid = null; endDrag(); leaveOptions(); disarmKeys(); extra.clear(); },
     // R10 F1: `{ reread: true }` after the board's undo or redo: every card's own attributes are read again.
     refresh({ reread = false } = {}) {
       if (!open) return;
@@ -414,6 +435,7 @@ export function mountKanban({
     dispose() {
       open = false;
       dragUid = null;
+      leaveOptions();
       extra.clear();
       disarmKeys();
       pending.clear();

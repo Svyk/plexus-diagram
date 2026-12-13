@@ -423,8 +423,9 @@ test("big board: bodies in view mount first, through a plain task; the margin fo
     // Only margin bodies left: back on the idle callback.
     let guard = 0;
     while (h.laterQueue.some((row) => row.label === "content-soon") && guard++ < 20) h.runLater((row) => row.label === "content-soon");
-    if (h.r.mountedUids().length < 7) assert.ok(h.idleQueue.length >= 1, "the margin waits for idle");
+    if (h.r.mountedUids().length < 7) assert.ok(h.idleQueue.length + h.bgQueue.length >= 1, "the margin waits for idle");
     h.flush();
+    h.flushBg();
     assert.equal(h.r.mountedUids().length, 7, "every wanted body mounts");
   } finally {
     h.done();

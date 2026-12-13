@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.63.0 — 2026-12-13
+
+Speed Wave 5: eliminates forced layouts and main-thread stalls on large boards (measured on a 1,579-card, 2,121-edge stress board).
+
+- **Bulk creation & editing stalls cut in half.** Creating 50 cards via the API drops total main-thread stalls by 55% (`2.72 s → 1.22 s`) and Plexus CPU by 62% (`437 ms → 166 ms`). Incremental `DocumentFragment` shell insertion avoids re-placing untouched cards, `diffQuick` compares values without `JSON.stringify`, untouched connections keep their objects across edits/undo/redo, and `split-watch` preserves unchanged subtrees while still publishing 4th-level why-note changes and external edits.
+- **Zero forced layout on legend, context bar, rail & fullscreen.** `paintLegend` is memoized and never reads toolbar layout; `--pxd-legend-top` follows the board's `ResizeObserver`. `positionCtx` batches every obstacle read before style writes, the tool rail skips redundant fits, and `.rm-topbar` offset is cached with observer cleanup on unload. Fullscreen exit stalls drop to `0 ms`.
+- **Faster overview panning, zooming & search indexing.** Underlay title wrapping caches word widths and em-width buckets, skips tiny cards, and caches palette reads across non-theme class toggles. `refreshRegionLayers` tracks mounted region layers directly without DOM scans. The search index keeps nested-board parses across non-nested edits and stays within 6 ms slices.
+- **Quieter cold opens & lighter Roam reads.** Atlas prewarm waits 3.5 s of board quiet time and slices at 6 ms. Derived link rows cache per target (validated by reverse-ref `:edit/time` and external write/page invalidation), card stats stay warm across fast reopens, and board snapshot `readStyle` reads only listed inline properties.
+
 ## 3.62.0 — 2026-12-13
 
 Draw freehand on the board, browse boards and sections in a cover-grid Gallery view, study any board as spaced-repetition flashcards, and add pen or typed text annotations directly on PDF pages.

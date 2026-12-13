@@ -125,18 +125,28 @@ export function plainKeys(value) {
   if (Array.isArray(value)) return value.map(plainKeys);
   if (isObject(value)) {
     const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k.startsWith(":") ? k.slice(1) : k] = plainKeys(v);
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      out[k.charCodeAt(0) === 58 ? k.slice(1) : k] = plainKeys(value[k]);
     }
     return out;
   }
   return value;
 }
 
+const COLON_PLEXUS_KEY = `:${PLEXUS_KEY}`;
+// SW5-B: plainKeys(props)[PLEXUS_KEY] without copying the rest of the props (the last of `plexus` / `:plexus` wins,
+// as it did in the copy).
 export function readPlexus(props) {
   if (!isObject(props)) return null;
-  const plexus = plainKeys(props)[PLEXUS_KEY];
-  return isObject(plexus) ? plexus : null;
+  let plexus;
+  const keys = Object.keys(props);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === PLEXUS_KEY || k === COLON_PLEXUS_KEY) plexus = props[k];
+  }
+  return isObject(plexus) ? plainKeys(plexus) : null;
 }
 
 export function mergePropsForWrite(props, plexus) {
@@ -612,16 +622,25 @@ export function relabelEdgeString(s, label) {
 export function parseEdgeLabel(s, srcRef, dstRef) {
   const str = String(s ?? "").trim();
   if (srcRef && dstRef) {
-    let rest = null;
-    for (const a of ARROW_TOKENS) {
-      const prefix = `${srcRef} ${a} `;
-      if (str.startsWith(prefix)) { rest = str.slice(prefix.length); break; }
+    // SW5-B: `${srcRef} ${a} ` and ` ${b} ${dstRef}` matched in place (no prefix, suffix or rest strings).
+    const sl = srcRef.length;
+    let at = -1;
+    if (str.startsWith(srcRef) && str.charCodeAt(sl) === 32) {
+      for (let i = 0; i < ARROW_TOKENS.length; i += 1) {
+        const a = ARROW_TOKENS[i];
+        if (str.startsWith(a, sl + 1) && str.charCodeAt(sl + 1 + a.length) === 32) { at = sl + 2 + a.length; break; }
+      }
     }
-    if (rest !== null) {
-      if (rest === dstRef) return "";
-      for (const b of ARROW_TOKENS) {
-        const suffix = ` ${b} ${dstRef}`;
-        if (rest.endsWith(suffix)) return rest.slice(0, rest.length - suffix.length).trim();
+    if (at >= 0) {
+      const dl = dstRef.length;
+      const len = str.length;
+      if (len - at === dl && str.startsWith(dstRef, at)) return "";
+      if (str.endsWith(dstRef) && str.charCodeAt(len - dl - 1) === 32) {
+        for (let i = 0; i < ARROW_TOKENS.length; i += 1) {
+          const b = ARROW_TOKENS[i];
+          const cut = len - dl - 2 - b.length;
+          if (cut >= at && str.startsWith(b, cut + 1) && str.charCodeAt(cut) === 32) return str.slice(at, cut).trim();
+        }
       }
     }
   }

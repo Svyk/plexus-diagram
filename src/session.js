@@ -324,21 +324,52 @@ function sameHostValue(a, b) {
 // WS11: a tree from the host (`incoming`) as an owned tree that shares every unchanged subtree with `base` (an owned,
 // copy-on-write tree). Equal to clone(incoming) by value; `base` itself when nothing differs. `incoming` is never kept
 // by reference (the host may write it later). Each block and children array made here goes in `fresh` when given.
-export function mergeIncoming(incoming, base, fresh = null) {
-  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) return clone(incoming);
-  if (!base || typeof base !== "object" || Array.isArray(base) || incoming[UID] !== base[UID]) return clone(incoming);
-  let ownSame = true;
-  let n = 0;
+// SW5-B `memo` ({ map: WeakMap, frozen(node) }): a host block found equal to an owned block that is never written in
+// place again (frozen: not made since the last adopt or build) is remembered with its own fields. The same host block
+// with the same field values (by reference: the host replaces a changed props map, it does not write one in place)
+// merged against that same block again is equal without comparing its fields by value. Children are always walked
+// (the host writes some strings in place).
+function hostFieldsAre(incoming, vals) {
+  let i = 0;
   for (const k in incoming) {
     if (k === KIDS) continue;
     const x = incoming[k];
     if (x === undefined || typeof x === "function") continue;
-    n += 1;
-    if (!Object.prototype.hasOwnProperty.call(base, k) || !sameHostValue(x, base[k])) { ownSame = false; break; }
+    if (vals[i] !== k || vals[i + 1] !== x) return false;
+    i += 2;
   }
-  if (ownSame) {
-    for (const k in base) if (k !== KIDS && Object.prototype.hasOwnProperty.call(base, k) && base[k] !== undefined) n -= 1;
-    ownSame = n === 0;
+  return i === vals.length;
+}
+function hostFieldsOf(incoming) {
+  const vals = [];
+  for (const k in incoming) {
+    if (k === KIDS) continue;
+    const x = incoming[k];
+    if (x === undefined || typeof x === "function") continue;
+    vals.push(k, x);
+  }
+  return vals;
+}
+export function mergeIncoming(incoming, base, fresh = null, memo = null) {
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) return clone(incoming);
+  if (!base || typeof base !== "object" || Array.isArray(base) || incoming[UID] !== base[UID]) return clone(incoming);
+  let ownSame = true;
+  const seen = memo ? memo.map.get(incoming) : undefined;
+  const known = seen !== undefined && seen.base === base && memo.frozen(base) && hostFieldsAre(incoming, seen.vals);
+  if (!known) {
+    let n = 0;
+    for (const k in incoming) {
+      if (k === KIDS) continue;
+      const x = incoming[k];
+      if (x === undefined || typeof x === "function") continue;
+      n += 1;
+      if (!Object.prototype.hasOwnProperty.call(base, k) || !sameHostValue(x, base[k])) { ownSame = false; break; }
+    }
+    if (ownSame) {
+      for (const k in base) if (k !== KIDS && Object.prototype.hasOwnProperty.call(base, k) && base[k] !== undefined) n -= 1;
+      ownSame = n === 0;
+    }
+    if (ownSame && memo && memo.frozen(base)) memo.map.set(incoming, { base, vals: hostFieldsOf(incoming) });
   }
   const incKids = incoming[KIDS];
   const baseKids = base[KIDS];
@@ -366,7 +397,7 @@ export function mergeIncoming(incoming, base, fresh = null) {
           match = byUid.get(id) ?? null;
         }
       }
-      const merged = match ? mergeIncoming(child, match, fresh) : clone(child);
+      const merged = match ? mergeIncoming(child, match, fresh, memo) : clone(child);
       mergedKids[i] = merged;
       if (kidsSame && merged !== list[i]) kidsSame = false;
     }
@@ -402,6 +433,46 @@ function sortKeys(v) {
   return v;
 }
 const stable = (v) => (v == null ? "null" : JSON.stringify(sortKeys(v)));
+
+// SW5-B: JSON.stringify(a) === JSON.stringify(b) without writing either text: key order counts, undefined, functions
+// and symbols are left out of objects (null in arrays), a number that is not finite is null, toJSON and boxed values
+// are unwrapped. `skip`: one top-level key set aside on both sides (an item's content).
+const JSON_OMIT = Symbol("omit");
+function jsonLeaf(v, inArray) {
+  if (v === undefined || typeof v === "function" || typeof v === "symbol") return inArray ? null : JSON_OMIT;
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (v !== null && typeof v === "object") {
+    if (typeof v.toJSON === "function") return jsonLeaf(v.toJSON(), inArray);
+    if (v instanceof Number || v instanceof String || v instanceof Boolean) return jsonLeaf(v.valueOf(), inArray);
+  }
+  return v;
+}
+export function sameJsonValue(a, b, inArray = false, skip = null) {
+  if (a === b && !skip) return true;
+  const x = jsonLeaf(a, inArray);
+  const y = jsonLeaf(b, inArray);
+  if (x === y && !skip) return true;
+  if (x === null || y === null || typeof x !== "object" || typeof y !== "object") return x === y;
+  const xa = Array.isArray(x);
+  if (xa !== Array.isArray(y)) return false;
+  if (xa) {
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i += 1) if (!sameJsonValue(x[i], y[i], true, null)) return false;
+    return true;
+  }
+  const kx = Object.keys(x);
+  const ky = Object.keys(y);
+  let i = 0;
+  let j = 0;
+  for (;;) {
+    while (i < kx.length && (kx[i] === skip || jsonLeaf(x[kx[i]], false) === JSON_OMIT)) i += 1;
+    while (j < ky.length && (ky[j] === skip || jsonLeaf(y[ky[j]], false) === JSON_OMIT)) j += 1;
+    if (i >= kx.length || j >= ky.length) return i >= kx.length && j >= ky.length;
+    if (kx[i] !== ky[j] || !sameJsonValue(x[kx[i]], y[ky[j]], false, null)) return false;
+    i += 1;
+    j += 1;
+  }
+}
 
 function kidsOf(node) {
   const kids = Array.isArray(node?.[KIDS]) ? node[KIDS] : [];
@@ -565,6 +636,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // WS7: the objects of `raw` (blocks and children arrays) made since the last build. Only these are written in place;
   // see the raw tree helpers.
   let owned = new WeakSet();
+  // SW5-B: host blocks already found equal to a frozen block of raw (mergeIncoming).
+  const mergeMemo = { map: new WeakMap(), frozen: (node) => !owned.has(node) };
   // A tree from the host (open, echo, repull) replaces the model: always a private copy, since the host keeps its
   // trees (split-watch seeds, cache entries) and writes some of them in place (patchTreeString).
   const adoptRaw = (tree) => {
@@ -1002,6 +1075,23 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let structuralPatchHits = 0;
   let lanesBound = false;
   const LAYOUT_POS = new Set(["x", "y", "w", "h"]);
+  // SW5-B: readPlexus and the item layout of a props object, read once per object. A block's props are replaced whole
+  // on every write (never written in place), so an unchanged block keeps its object and its reads. Read only.
+  const plexusMemo = new WeakMap();
+  const layoutMemo = new WeakMap();
+  const NO_PROPS_LAYOUT = normalizeItemLayout(null);
+  function peekPlexus(props) {
+    if (!props || typeof props !== "object") return readPlexus(props);
+    let got = plexusMemo.get(props);
+    if (got === undefined) { got = readPlexus(props); plexusMemo.set(props, got); }
+    return got;
+  }
+  function peekLayout(props) {
+    if (!props || typeof props !== "object") return props == null ? NO_PROPS_LAYOUT : normalizeItemLayout(readPlexus(props));
+    let got = layoutMemo.get(props);
+    if (got === undefined) { got = normalizeItemLayout(peekPlexus(props)); layoutMemo.set(props, got); }
+    return got;
+  }
   function propsBody(props) {
     if (props == null) return stable(null);
     const plain = plainKeys(props);
@@ -1082,7 +1172,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const child of orderedKids(node)) {
         const item = board.items.get(child[UID]);
         if (item) {
-          const layout = normalizeItemLayout(readPlexus(child[PROPS]));
+          const layout = peekLayout(child[PROPS]);
           // A mind map stores its root's point and no size: the frame is that point plus the tree's offset, sized by
           // the tree, and the tree did not change here.
           const mind = Boolean(item.mind && item.mindLayout);
@@ -1133,7 +1223,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // not an item, false when the block cannot be built apart from its siblings (a section, a marker, an auto-placed
   // card, no stored order).
   function synthItem(child, parentUid, depth) {
-    if (PATCH_MARKERS.has(readPlexus(child[PROPS])?.type)) return false;
+    if (PATCH_MARKERS.has(peekPlexus(child[PROPS])?.type)) return false;
     if (typeof child[ORD] !== "number") return false;
     let mini = null;
     try { mini = buildBoard({ [UID]: uid, [STR]: "", [KIDS]: [child] }, boardOptions()); } catch { return false; }
@@ -1149,7 +1239,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // on their own) under a root with the board's props (section defaults). False when that cannot stand in for the full
   // build: not a stored section (a heading section needs its children), no stored order or place, a bound lane.
   function synthSection(child, parentUid, depth) {
-    if (readPlexus(child[PROPS])?.type !== "section" || typeof child[ORD] !== "number") return false;
+    if (peekPlexus(child[PROPS])?.type !== "section" || typeof child[ORD] !== "number") return false;
     let mini = null;
     try {
       mini = buildBoard({ [UID]: uid, [STR]: "", [PROPS]: raw?.[PROPS], [KIDS]: [{ ...child, [KIDS]: [] }] }, boardOptions());
@@ -1192,7 +1282,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   }
   // An item whose block is unchanged but for its layout and order: the same object when nothing it shows moved.
   function reuseItem(prev, child, index, members) {
-    const layout = normalizeItemLayout(readPlexus(child[PROPS]));
+    const layout = peekLayout(child[PROPS]);
     const hasLayout = isFiniteNum(layout.x) && isFiniteNum(layout.y);
     if (hasLayout !== prev.hasLayout) return null;
     const size = DEFAULT_SIZES[prev.type];
@@ -1215,31 +1305,64 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { ...prev, x, y, w, h, order, members: ids };
   }
   // Connections as buildBoard reads them, against the items already built.
-  function patchEdges(container, items) {
+  // SW5-B `prev` ({ node, items, edges }: the Connections block, items and connections of the board being patched): a
+  // connection whose block is unchanged, whose ends are no connections (now or then), and whose ends are the same
+  // cards or cards with the same ref (or the same missing end) is the same object as before: its label is not read
+  // again. Every other connection is built and labelled as buildBoard builds it.
+  function edgeFromNode(e, eplexus, items) {
+    const n = normalizeEdge(eplexus);
+    const a = items.get(n.from);
+    const b = items.get(n.to);
+    const kids = orderedKids(e);
+    const why = readWhy(kids);
+    return {
+      uid: e[UID],
+      string: e[STR] ?? "",
+      ...n,
+      label: "",
+      why: why?.text || "",
+      whyUid: why?.uid || "",
+      whyKids: why ? (kids.find((c) => c[UID] === why.uid)?.[KIDS] || []).length : 0,
+      valid: Boolean(a && b),
+    };
+  }
+  const sameEnd = (now, was) => now === was || (Boolean(now) === Boolean(was) && (!now || semanticRef(now) === semanticRef(was)));
+  function patchEdges(container, items, prev = null) {
     const edges = new Map();
     if (!container) return edges;
+    let oldKids = null;
+    if (prev && prev.node && prev.node !== container) {
+      oldKids = new Map();
+      for (const k of orderedKids(prev.node)) oldKids.set(k[UID], k);
+    }
+    let kept = null;
     for (const e of orderedKids(container)) {
-      const eplexus = readPlexus(e[PROPS]);
-      if (eplexus?.type !== "edge") continue;
       const euid = e[UID];
-      const estring = e[STR] ?? "";
-      const n = normalizeEdge(eplexus);
-      const a = items.get(n.from);
-      const b = items.get(n.to);
-      const kids = orderedKids(e);
-      const why = readWhy(kids);
-      edges.set(euid, {
-        uid: euid,
-        string: estring,
-        ...n,
-        label: parseEdgeLabel(estring, n.fromBlock ? `((${n.fromBlock}))` : a ? semanticRef(a) : "", n.toBlock ? `((${n.toBlock}))` : b ? semanticRef(b) : ""),
-        why: why?.text || "",
-        whyUid: why?.uid || "",
-        whyKids: why ? (kids.find((c) => c[UID] === why.uid)?.[KIDS] || []).length : 0,
-        valid: Boolean(a && b),
-      });
+      const was = prev ? prev.edges.get(euid) : undefined;
+      if (was) {
+        const old = prev.node === container ? e : oldKids?.get(euid);
+        if (old && (old === e || sameSubtree(e, old, false, true))) {
+          edges.set(euid, was);
+          (kept ??= new Map()).set(euid, e);
+          continue;
+        }
+      }
+      const eplexus = peekPlexus(e[PROPS]);
+      if (eplexus?.type !== "edge") continue;
+      edges.set(euid, edgeFromNode(e, eplexus, items));
+    }
+    if (kept) {
+      for (const [euid, e] of kept) {
+        const was = edges.get(euid);
+        const { from, to } = was;
+        if (!edges.has(from) && !edges.has(to) && !prev.edges.has(from) && !prev.edges.has(to)
+          && sameEnd(items.get(from), prev.items.get(from)) && sameEnd(items.get(to), prev.items.get(to))) continue;
+        edges.set(euid, edgeFromNode(e, peekPlexus(e[PROPS]), items));
+        kept.delete(euid);
+      }
     }
     for (const edge of edges.values()) {
+      if (kept?.has(edge.uid)) continue;
       const a = items.get(edge.from);
       const b = items.get(edge.to);
       const aEdge = !a ? edges.get(edge.from) : null;
@@ -1277,7 +1400,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     let pictureUid = null;
     for (let index = 0; index < boardKids.length; index += 1) {
       const child = boardKids[index];
-      const marker = readPlexus(child[PROPS])?.type;
+      const marker = peekPlexus(child[PROPS])?.type;
       if (containerUid === null && marker === "edges") { containerUid = child[UID]; containerIndex = index; }
       if (snapshotsUid === null && marker === "snapshots") snapshotsUid = child[UID];
       if (regionsUid === null && marker === "regions") regionsUid = child[UID];
@@ -1352,7 +1475,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (item !== prev && (item.x !== prev.x || item.y !== prev.y || item.w !== prev.w || item.h !== prev.h || item.order !== prev.order)) changed = true;
         } else {
           if (old && sameSubtree(child, old, true, true)) continue;
-          if (readPlexus(child[PROPS])?.type === "section") {
+          if (peekPlexus(child[PROPS])?.type === "section") {
             // WS7: a new section, its header alone, then its blocks. A block that was an item anywhere else fails
             // in that walk (a move to another parent builds the whole board).
             item = synthSection(child, parentUid, depth);
@@ -1398,11 +1521,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     else for (const id of board.items.keys()) if (!items.has(id)) { membership = true; break; }
     let edges;
     const now = containerUid != null ? nowById.get(containerUid) : null;
-    if (!membership && !rebuilt && (!now || sameSubtree(now, oldById.get(containerUid), false, true))) {
-      edges = new Map();
-      for (const [id, edge] of board.edges) edges.set(id, { ...edge });
+    const was = containerUid != null ? oldById.get(containerUid) : null;
+    if (!membership && !rebuilt && (!now || sameSubtree(now, was, false, true))) {
+      // SW5-B: the same connection objects (applyArrowCache copies one before it changes it).
+      edges = new Map(board.edges);
     } else {
-      edges = patchEdges(now, items);
+      edges = patchEdges(now, items, { node: was, items: board.items, edges: board.edges });
     }
     const sections = preorder.filter((u) => items.get(u).type === "section");
     const rest = preorder.filter((u) => items.get(u).type !== "section");
@@ -1584,16 +1708,26 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     return JSON.stringify(rows);
   };
+  // SW5-B: a connection may be the same object in the last emitted board (the patch keeps unchanged ones), so one
+  // whose homes change is copied (in a copied map), never written in place.
   const applyArrowCache = (target) => {
     if (!target?.edges) return;
-    for (const edge of target.edges.values()) {
+    let next = null;
+    for (const [id, edge] of target.edges) {
       const from = homeCache.get(edge.from);
       const to = homeCache.get(edge.to);
-      if (from) edge.homeFrom = from;
-      else delete edge.homeFrom;
-      if (to) edge.homeTo = to;
-      else delete edge.homeTo;
+      const fromOk = from ? edge.homeFrom === from : !Object.prototype.hasOwnProperty.call(edge, "homeFrom");
+      const toOk = to ? edge.homeTo === to : !Object.prototype.hasOwnProperty.call(edge, "homeTo");
+      if (fromOk && toOk) continue;
+      const copy = { ...edge };
+      if (from) copy.homeFrom = from;
+      else delete copy.homeFrom;
+      if (to) copy.homeTo = to;
+      else delete copy.homeTo;
+      if (!next) next = new Map(target.edges);
+      next.set(id, copy);
     }
+    if (next) target.edges = next;
     target.outsides = outsideCache;
   };
   // A card this board already holds (just moved into a board card) answers from that tree. Roam's pull
@@ -1914,11 +2048,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   // diffBoards with one shortcut (speed flag fastStructuralPatch): an item or connection a patch kept is the same object
   // in both boards, and an object always equals itself, so it is passed without stringifying it.
-  const sameJsonText = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const itemBody = (item) => {
-    const { content, ...rest } = item;
-    return rest;
-  };
+  // SW5-B: equal JSON text (key order included) without writing the text: sameJsonText(a, b) of before.
+  const sameJsonText = (a, b) => sameJsonValue(a, b, false, null);
+  // An item's body (everything but its content) as JSON text, the same way.
+  const sameItemBody = (a, b) => a === b || sameJsonValue(a, b, false, "content");
   function diffQuick(prev, next) {
     if (!prev || !next) return diffBoards(prev, next);
     let structural = prev.containerUid !== next.containerUid
@@ -1935,7 +2068,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (old === item) continue;
       if (!old) { structural = true; dirty.add(id); continue; }
       if (old.parentUid !== item.parentUid || !sameJsonText(old.members, item.members)) structural = true;
-      if (old.string !== item.string || old.kind !== item.kind || old.parentUid !== item.parentUid || old.order !== item.order || !sameJsonText(itemBody(old), itemBody(item))) dirty.add(id);
+      if (old.string !== item.string || old.kind !== item.kind || old.parentUid !== item.parentUid || old.order !== item.order || !sameItemBody(old, item)) dirty.add(id);
     }
     for (const [id, edge] of next.edges) {
       const old = prev.edges.get(id);
@@ -2012,7 +2145,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // what an undo just took away (the cards of an undone Place all came back until Roam's next echo).
     latest = null;
     if (patch && raw && board && notedSpeedFlags().fastStructuralPatch !== false) {
-      const merged = mergeIncoming(fresh, raw);
+      const merged = mergeIncoming(fresh, raw, null, mergeMemo);
       if (merged === raw && builtFrom === raw && emitted === board && !skipLayoutOnce && pendingPdfPages.size === 0) return;
       if (merged !== raw) adoptRaw(merged);
       propsCache.clear();
@@ -2265,7 +2398,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // rebase copies before it writes one, and the patch below passes them on identity.
     const share = raw && notedSpeedFlags().fastStructuralPatch !== false;
     const fresh = share ? new WeakSet() : null;
-    const incoming = share ? mergeIncoming(latest, raw, fresh) : clone(latest);
+    const incoming = share ? mergeIncoming(latest, raw, fresh, mergeMemo) : clone(latest);
     latest = null;
     const prev = raw;
     // Roam echoed exactly what the board shows (our own write coming back): settle the ledger, nothing to build. A

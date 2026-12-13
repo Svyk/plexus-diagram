@@ -29,11 +29,51 @@ function firstMatch(root, selectors) {
   return null;
 }
 
+// SW5-A: the topbar's bottom, cached per document while a ResizeObserver on the topbar sees no resize (each
+// fullscreen and nested mount read it again). No observer: read every time, as before. A different or detached topbar
+// element reads again.
+const topbarCache = new WeakMap();
+const topbarEntries = new Set();
+export const topbarStats = { reads: 0, hits: 0 };
+function topbarEntry(root, topbar) {
+  let entry = topbarCache.get(root);
+  if (entry && entry.el === topbar) return entry;
+  if (entry) {
+    topbarEntries.delete(entry);
+    try { entry.ro?.disconnect?.(); } catch { /* gone */ }
+  }
+  entry = { root, el: topbar, bottom: null, ro: null };
+  const RO = root?.defaultView?.ResizeObserver || globalThis.ResizeObserver;
+  if (typeof RO === "function") {
+    try {
+      const ro = new RO(() => { entry.bottom = null; });
+      ro.observe(topbar);
+      entry.ro = ro;
+    } catch { entry.ro = null; }
+  }
+  topbarCache.set(root, entry);
+  if (entry.ro) topbarEntries.add(entry);
+  return entry;
+}
+export function disposeTopbarCache() {
+  for (const entry of topbarEntries) {
+    try { entry.ro?.disconnect?.(); } catch { /* gone */ }
+    entry.ro = null;
+    entry.bottom = null;
+    if (entry.root && typeof entry.root === "object") topbarCache.delete(entry.root);
+  }
+  topbarEntries.clear();
+}
 export function topbarOffset(root = globalThis.document) {
   const topbar = root?.querySelector?.(".rm-topbar");
   if (!topbar?.getBoundingClientRect) return 0;
-  const bottom = topbar.getBoundingClientRect().bottom;
-  return Number.isFinite(bottom) ? Math.max(0, Math.round(bottom)) : 0;
+  const entry = root && typeof root === "object" ? topbarEntry(root, topbar) : null;
+  if (entry?.ro && entry.bottom != null && topbar.isConnected !== false) { topbarStats.hits += 1; return entry.bottom; }
+  topbarStats.reads += 1;
+  const raw = topbar.getBoundingClientRect().bottom;
+  const bottom = Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0;
+  if (entry?.ro) entry.bottom = bottom;
+  return bottom;
 }
 
 export function sidebarOffset(root = globalThis.document) {

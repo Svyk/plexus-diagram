@@ -489,11 +489,12 @@ const PDF_KIDS_PATTERN = `[:block/uid {(limit :block/children nil) [:block/uid :
  {(limit :block/children nil) [:block/uid :block/string :block/order :block/props]}]}]`;
 const LINK_REFS_QUERY = "[:find ?b ?src :in $ [?b ...] :where [?src :block/refs ?b]]";
 // WS9: the same pairs from the targets' reverse refs (live: 3.2 ms instead of 22.8 ms per 60 targets).
-const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id]}]";
+// SW5: include :edit/time on each referencing block so editing a link label/attribute busts linkRowsCache immediately.
+const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id :edit/time]}]";
 // Roam answers a reverse-ref pull with :block/_refs, or with {:db/id n} alone when nothing refs the entity.
 const refsPullShaped = (nd) => Boolean(nd) && typeof nd === "object" && !Array.isArray(nd)
   && (":block/_refs" in nd || (":db/id" in nd && Object.keys(nd).length === 1));
-// [target, src] pairs for LINK_REFS_QUERY from one pull_many, or null when the answer is not Roam's shape.
+// [target, src, editTime] tuples for LINK_REFS_QUERY from one pull_many, or null when the answer is not Roam's shape.
 function linkPairsByPull(pullMany, targets) {
   let nodes = null;
   try { nodes = pullMany(LINK_REFS_PULL, targets); } catch { return null; }
@@ -511,7 +512,7 @@ function linkPairsByPull(pullMany, targets) {
       const key = `${b}|${src}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      pairs.push([b, src]);
+      pairs.push([b, src, ref?.[":edit/time"] ?? ""]);
     }
   });
   return pairs;
@@ -2411,15 +2412,23 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   const proxyKidsMemo = new Map();
   let passMemo = null;
   const statsCache = new Map();
+  // SW5-C: link rows kept per (board, target); see cachedLinkRows.
+  const LINK_ROWS_TTL_MS = 30000;
+  const LINK_ROWS_MAX = 20000;
+  const linkStats = { hits: 0, misses: 0 };
   const PRIME_CHUNK = 40;
   // Card-stat targets per idle slice (~1.3 ms each on a 28k-block board).
   const STATS_CHUNK = 80;
   const STATS_PART = 20;
   const STATS_TTL_MS = 120000;
+  const STATS_KEEP_MS = 30000;
   // Idle work after an open: parts this small, until ~IDLE_SLICE_MS of a slice is used.
   // P8 U2: 30 ms slices; 60 refs were one ~42 ms part on the PhD main board.
-  const IDLE_SLICE_MS = 30;
-  const IDLE_RESERVE_MS = 6;
+  // SW5-C: 6 ms slices (30 ms slices were long tasks under a 1,579-card board's settle and pans); parts are sized to fit.
+  const IDLE_SLICE_MS = 6;
+  const IDLE_RESERVE_MS = 1;
+  // The finished ref outlines join the cache in parts of about this long (1,000 roots in one part was ~0.8 s).
+  const REFS_ADD_MS = 4;
   const IDLE_REF_PART = 30;
   const MISS = Symbol("pull-miss");
   const rawPull = typeof data.pull === "function" ? data.pull.bind(data) : () => null;
@@ -2692,9 +2701,12 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     }
     for (const [title, list] of byTitle) cache.rememberLinked(`page:${title}`, list);
   };
-  const dropStats = (boardUid) => {
+  // SW5-C: an open drops the board's stats older than STATS_KEEP_MS only. Full screen, a crumb back or a reopen within
+  // that time answer from the cache instead of reading every card's stats again (0.3-0.8 s on a 1,579-card board).
+  const dropStats = (boardUid, keepMs = STATS_KEEP_MS) => {
     const prefix = `${boardUid || ""}\0`;
-    for (const key of [...statsCache.keys()]) if (key.startsWith(prefix)) statsCache.delete(key);
+    const now = Date.now();
+    for (const [key, hit] of [...statsCache]) if (key.startsWith(prefix) && !(now - hit.at < keepMs)) statsCache.delete(key);
   };
   const freshStat = (boardUid, key) => {
     const hit = statsCache.get(`${boardUid || ""}\0${key}`);
@@ -3195,6 +3207,179 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     return rows;
   };
 
+  // Link rows for [target, src] pairs, the rows whose card end `keep(a)` accepts (linkRows' body; see there).
+  const linkRowsOf = (boardEid, pairs, keep) => {
+    if (!pairs.length) return [];
+    const srcs = [...new Set(pairs.map((p) => p[1]))];
+    const info = new Map();
+    for (const n of data.pull_many(LINK_SRC_PATTERN, srcs) || []) if (n?.[":db/id"] != null) info.set(n[":db/id"], n);
+    const tokenEid = (t) => (t.type === "block" ? eidByUid.get(t.key) : eidByTitle.get(t.key)) ?? null;
+    let pass = null;
+    const passNames = () => pass || (pass = host.passThroughNames());
+    // Per source: the tokens that can be attribute values, their eids, and the chain so far.
+    const attrSrc = new Map();
+    const needUp = new Map();
+    for (const [, src] of pairs) {
+      if (attrSrc.has(src)) continue;
+      const n = info.get(src);
+      const ss = n?.[":block/string"];
+      attrSrc.set(src, null);
+      if (typeof ss !== "string") continue;
+      const parent = chainNode(firstOf(n[":block/_children"]));
+      const ps = parent?.string;
+      if (ss.indexOf("::") === -1 && (typeof ps !== "string" || ps.indexOf("::") === -1)) continue;
+      let tokens = null;
+      let at = 0;
+      const p = ss.indexOf("::") !== -1 ? parseAttr(ss) : null;
+      if (p) {
+        if (p.kind === "refs" && !passNames().has(p.name)) tokens = p.tokens;
+      } else if (typeof ps === "string" && ps.indexOf("::") !== -1) {
+        const pp = parseAttr(ps);
+        if (pp && pp.kind === "blank" && !passNames().has(pp.name)) {
+          tokens = refTokens(ss);
+          at = 1;
+        }
+      }
+      if (!tokens) continue;
+      const hit = new Set();
+      for (const t of tokens) {
+        const id = tokenEid(t);
+        if (id != null) hit.add(id);
+      }
+      if (!hit.size) continue;
+      const chain = [{ uid: n[":block/uid"], string: ss, eid: src }];
+      if (parent) chain.push(parent);
+      const rec = { tokens, hit, chain, result: undefined };
+      attrSrc.set(src, rec);
+      // The walk starts above the attribute block: a value child needs its grandparent, and so does an attribute
+      // block whose parent is pass-through.
+      const walk = chain[at + 1];
+      const pt = walk?.string;
+      const passParent = typeof pt === "string" && pt.indexOf("::") !== -1 && passNames().has(parseAttr(pt)?.name);
+      if (parent?.eid != null && parent.string != null && (at === 1 || passParent)) needUp.set(src, parent.eid);
+    }
+    if (needUp.size) {
+      const ups = [...new Set(needUp.values())];
+      let got = null;
+      try { got = data.pull_many(LINK_UP_PATTERN, ups); } catch { got = null; }
+      const byEid = new Map();
+      for (const n of got || []) if (n?.[":db/id"] != null) byEid.set(n[":db/id"], n);
+      for (const [src, pe] of needUp) {
+        const rec = attrSrc.get(src);
+        let up = firstOf(byEid.get(pe)?.[":block/_children"]);
+        for (let k = 0; k < 2 && up; k += 1) {
+          const node = chainNode(up);
+          if (!node) break;
+          rec.chain.push(node);
+          up = firstOf(up[":block/_children"]);
+        }
+      }
+    }
+    const resultOf = (rec) => {
+      if (rec.result !== undefined) return rec.result;
+      const t = rec.tokens[0];
+      const target = t.type === "block" ? { uid: t.key } : { title: t.key };
+      let r = null;
+      try { r = assertedRef(rec.chain, target, { passThrough: passNames() }); } catch { r = null; }
+      let entityEid = null;
+      let attrEid = null;
+      if (r) {
+        for (const c of rec.chain) {
+          if (r.attr != null && c.uid === r.attr) attrEid = c.eid;
+          if (!r.proxy && ((r.entity.uid != null && c.uid === r.entity.uid) || (r.entity.title != null && c.title === r.entity.title))) entityEid = c.eid;
+        }
+        if (r.proxy) entityEid = (r.entity.uid != null ? eidByUid.get(r.entity.uid) : eidByTitle.get(r.entity.title)) ?? null;
+      }
+      rec.result = r ? { name: r.name, entityEid, attrEid } : null;
+      return rec.result;
+    };
+    const seen = new Set();
+    const rows = [];
+    for (const [b, src] of pairs) {
+      const n = info.get(src);
+      if (!n || src === boardEid) continue;
+      const su = n[":block/uid"];
+      const ss = n[":block/string"];
+      if (typeof su !== "string" || typeof ss !== "string") continue;
+      const parents = Array.isArray(n[":block/parents"]) ? n[":block/parents"].map((p) => p?.[":db/id"]) : [];
+      if (parents.includes(boardEid)) continue;
+      const first = firstOf(n[":block/_children"]);
+      const ps = typeof first?.[":block/string"] === "string" ? first[":block/string"] : null;
+      const rec = attrSrc.get(src);
+      const r = rec && rec.hit.has(b) ? resultOf(rec) : null;
+      const labelFor = (a) => (r && (a === r.entityEid || a === r.attrEid) ? r.name : null);
+      const cands = [n[":block/page"]?.[":db/id"], ...parents, src];
+      if (r?.entityEid != null && !cands.includes(r.entityEid)) cands.push(r.entityEid);
+      for (const a of cands) {
+        if (a == null || a === b || !keep(a)) continue;
+        const key = `${a}|${b}|${su}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push([a, b, su, ss, ps, labelFor(a)]);
+      }
+    }
+    return rows;
+  };
+  // SW5-C: link rows per (board, target), every card end kept, for LINK_ROWS_TTL_MS. A target answers from here while
+  // its reverse refs (the pairs, read every call) are the same sources in the same order with the same :edit/time; a
+  // new, dropped, or edited ref reads that target again. Reopening, a crumb back or full screen read only the pairs; a
+  // new card reads only its own rows.
+  const linkRowsCache = new Map(); // `${boardEid}|${b}` -> { at, srcs, rows }
+  const dropLinkRowsFor = (uid, parentUid = null) => {
+    if (!linkRowsCache.size) return;
+    const isOwn = (keys, id) => Boolean(id) && keys.has(`b:${id}`) && !cache.isRef(id);
+    const skip = new Set();
+    for (const [boardUid, keys] of boardKeys) {
+      if (isOwn(keys, uid) && (!parentUid || isOwn(keys, parentUid))) {
+        const eid = host.resolveEid({ uid: boardUid });
+        if (eid != null) skip.add(`${eid}|`);
+      }
+    }
+    if (!skip.size) { linkRowsCache.clear(); return; }
+    for (const key of [...linkRowsCache.keys()]) {
+      let keep = false;
+      for (const pre of skip) if (key.startsWith(pre)) { keep = true; break; }
+      if (!keep) linkRowsCache.delete(key);
+    }
+  };
+  const cachedLinkRows = (boardEid, eids, pairs) => {
+    const order = [];
+    const srcsOf = new Map();
+    for (const [b, src, et] of pairs) {
+      let list = srcsOf.get(b);
+      if (!list) { list = []; srcsOf.set(b, list); order.push(b); }
+      list.push(et === undefined || et === "" ? String(src) : `${src}@${et}`);
+    }
+    const now = Date.now();
+    const misses = new Set();
+    const hits = new Map();
+    for (const b of order) {
+      const key = `${boardEid}|${b}`;
+      const hit = linkRowsCache.get(key);
+      const srcs = srcsOf.get(b).join(",");
+      if (hit && now - hit.at <= LINK_ROWS_TTL_MS && hit.srcs === srcs) {
+        hits.set(b, hit.rows);
+        linkStats.hits += 1;
+      } else misses.add(b);
+    }
+    if (misses.size) {
+      linkStats.misses += misses.size;
+      const fresh = linkRowsOf(boardEid, misses.size === order.length ? pairs : pairs.filter(([b]) => misses.has(b)), () => true);
+      const byTarget = new Map();
+      for (const b of misses) byTarget.set(b, []);
+      for (const row of fresh) byTarget.get(row[1])?.push(row);
+      for (const [b, rows] of byTarget) {
+        const key = `${boardEid}|${b}`;
+        linkRowsCache.delete(key);
+        linkRowsCache.set(key, { at: now, srcs: srcsOf.get(b).join(","), rows });
+        hits.set(b, rows);
+      }
+      while (linkRowsCache.size > LINK_ROWS_MAX) linkRowsCache.delete(linkRowsCache.keys().next().value);
+    }
+    const out = [];
+    for (const b of order) for (const row of hits.get(b) || []) if (eids.has(row[0])) out.push(row.slice());
+    return out;
+  };
   const host = {
     api,
     pull,
@@ -3328,6 +3513,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       // One level at a time. The idle sizer picks how many nodes; a missing count stays at OUTLINE_BATCH.
       // A page with a deep outline was one recursive REF_BODY (77–199 ms). The synchronous pullRefs() above stays that one pull.
       let refAsm = null;
+      let refsPulled = false;
+      let refsAdded = 0;
       const pullLevel = (pattern, entities) => {
         if (typeof data.pull_many === "function") {
           try {
@@ -3381,8 +3568,19 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           refAsm.addRoots(found.uids, found.titles);
           if (refAsm.pending() === 0) return true;
           if (refAsm.start(asked) !== true) return false;
-        } else if (refAsm.step(asked) !== true) return false;
-        for (const entity of refAsm.entities()) addEntity(uid, entity);
+          refsPulled = true;
+        } else if (!refsPulled) {
+          if (refAsm.step(asked) !== true) return false;
+          refsPulled = true;
+        }
+        const roots = refAsm.entities();
+        const clock = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
+        const t0 = clock();
+        while (refsAdded < roots.length) {
+          addEntity(uid, roots[refsAdded]);
+          refsAdded += 1;
+          if (refsAdded < roots.length && clock() - t0 >= REFS_ADD_MS) return false;
+        }
         return true;
       };
       // A keep-alive catch-up already shows its cards: their refs are read again in the first idle slice
@@ -3413,14 +3611,19 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         const clock = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
         // Parts of STATS_PART while the idle slice lasts, one part at least. A whole chunk per callback (PhD main
         // board targets: 20 of them can take 150 ms) ran back to back under a pan on another board: 50-100 ms frames.
+        const statSizer = createPartSizer({ max: STATS_PART, start: 4 });
         const step = (deadline) => {
           if (si >= found.stats.length || (unwatchedAt.has(uid) && unwatchedAt.get(uid) >= pulledAt)) return;
           const t0 = clock();
           // A callback past its timeout runs in a busy window (a pan): one part only.
           const left = () => (deadline?.didTimeout ? 0 : Math.min(IDLE_SLICE_MS - (clock() - t0), typeof deadline?.timeRemaining === "function" ? deadline.timeRemaining() : Infinity));
           do {
-            try { host.cardStats(found.stats.slice(si, si + STATS_PART), { boardUid: uid }); } catch { /* badges ask again */ }
-            si += STATS_PART;
+            // SW5-C: as many targets as fit the slice at their measured cost (20 at once were 20-150 ms parts).
+            const n = statSizer.size(left() - IDLE_RESERVE_MS);
+            const p0 = clock();
+            try { host.cardStats(found.stats.slice(si, si + n), { boardUid: uid }); } catch { /* badges ask again */ }
+            statSizer.note(n, clock() - p0);
+            si += n;
           } while (si < found.stats.length && left() > IDLE_RESERVE_MS);
           later(step);
         };
@@ -3454,6 +3657,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         let refsDone = !refsLater;
         let dropped = false;
         const refSizer = createPartSizer({ max: IDLE_REF_PART, start: 4 });
+        const statSizer = createPartSizer({ max: Number.isFinite(statsPart) ? statsPart : Infinity, start: Number.isFinite(statsPart) ? 4 : Infinity });
         const clock = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
         // Small parts until the idle slice is nearly spent (PhD main board: 80 card stats or all refs per slice were
         // 0.2-0.6 s tasks). One part always runs, so a busy window still makes progress.
@@ -3476,11 +3680,15 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
               try { fetchLinked(titles.slice(ti, ti + PRIME_CHUNK)); } catch { /* a later linkedRefs ask reads Roam */ }
               ti += PRIME_CHUNK;
             } else if (!statsDone) {
-              const part = targets.slice(si, si + statsPart);
-              si = Math.min(targets.length, si + statsPart);
+              // SW5-C: a big board's stats in parts sized to the slice (80 at once were 0.1-0.3 s parts).
+              const n = Number.isFinite(statsPart) ? statSizer.size(left() - IDLE_RESERVE_MS) : statsPart;
+              const part = targets.slice(si, si + n);
+              si = Math.min(targets.length, si + n);
               if (si >= targets.length) statsDone = true;
               if (part.length) {
+                const p0 = clock();
                 try { host.cardStats(part, { boardUid: uid }); } catch { /* badges ask again */ }
+                statSizer.note(part.length, clock() - p0);
               }
             } else break;
           } while (left() > IDLE_RESERVE_MS);
@@ -4261,6 +4469,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const entity = `[:node/title ${JSON.stringify(name)}]`;
       const wrapped = (before, after) => {
         forgetLinkedForTitle(name);
+        linkRowsCache.clear();
         cb(after, before);
       };
       watchData.addPullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
@@ -4685,6 +4894,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       let cur = null;
       try { cur = rawPull("[:block/string]", eidKey(uid)); } catch { cur = null; }
       if (typeof cur?.[":block/string"] === "string" && cur[":block/string"] === string) return;
+      dropLinkRowsFor(uid);
       if (PDF_STRING_RE.test(String(string ?? ""))) dropCoverIndex();
       const block = { uid, string };
       if (user && typeof user === "string") block["user-uid"] = user;
@@ -4722,6 +4932,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     async moveBlock(uid, parentUid, order = "last", user) {
+      dropLinkRowsFor(uid, parentUid);
       stats.writes++;
       const block = { uid };
       if (user && typeof user === "string") block["user-uid"] = user;
@@ -4962,117 +5173,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         linkPullOk = probe == null ? null : refsPullShaped(probe);
       }
       const byPull = linkPullOk ? linkPairsByPull((pattern, ids) => data.pull_many(pattern, ids), targets) : null;
-      const pairs = byPull || host.q(LINK_REFS_QUERY, targets) || [];
-      if (!pairs.length) return [];
-      const srcs = [...new Set(pairs.map((p) => p[1]))];
-      const info = new Map();
-      for (const n of data.pull_many(LINK_SRC_PATTERN, srcs) || []) if (n?.[":db/id"] != null) info.set(n[":db/id"], n);
-      const tokenEid = (t) => (t.type === "block" ? eidByUid.get(t.key) : eidByTitle.get(t.key)) ?? null;
-      let pass = null;
-      const passNames = () => pass || (pass = host.passThroughNames());
-      // Per source: the tokens that can be attribute values, their eids, and the chain so far.
-      const attrSrc = new Map();
-      const needUp = new Map();
-      for (const [, src] of pairs) {
-        if (attrSrc.has(src)) continue;
-        const n = info.get(src);
-        const ss = n?.[":block/string"];
-        attrSrc.set(src, null);
-        if (typeof ss !== "string") continue;
-        const parent = chainNode(firstOf(n[":block/_children"]));
-        const ps = parent?.string;
-        if (ss.indexOf("::") === -1 && (typeof ps !== "string" || ps.indexOf("::") === -1)) continue;
-        let tokens = null;
-        let at = 0;
-        const p = ss.indexOf("::") !== -1 ? parseAttr(ss) : null;
-        if (p) {
-          if (p.kind === "refs" && !passNames().has(p.name)) tokens = p.tokens;
-        } else if (typeof ps === "string" && ps.indexOf("::") !== -1) {
-          const pp = parseAttr(ps);
-          if (pp && pp.kind === "blank" && !passNames().has(pp.name)) {
-            tokens = refTokens(ss);
-            at = 1;
-          }
-        }
-        if (!tokens) continue;
-        const hit = new Set();
-        for (const t of tokens) {
-          const id = tokenEid(t);
-          if (id != null) hit.add(id);
-        }
-        if (!hit.size) continue;
-        const chain = [{ uid: n[":block/uid"], string: ss, eid: src }];
-        if (parent) chain.push(parent);
-        const rec = { tokens, hit, chain, result: undefined };
-        attrSrc.set(src, rec);
-        // The walk starts above the attribute block: a value child needs its grandparent, and so does an attribute
-        // block whose parent is pass-through.
-        const walk = chain[at + 1];
-        const pt = walk?.string;
-        const passParent = typeof pt === "string" && pt.indexOf("::") !== -1 && passNames().has(parseAttr(pt)?.name);
-        if (parent?.eid != null && parent.string != null && (at === 1 || passParent)) needUp.set(src, parent.eid);
-      }
-      if (needUp.size) {
-        const ups = [...new Set(needUp.values())];
-        let got = null;
-        try { got = data.pull_many(LINK_UP_PATTERN, ups); } catch { got = null; }
-        const byEid = new Map();
-        for (const n of got || []) if (n?.[":db/id"] != null) byEid.set(n[":db/id"], n);
-        for (const [src, pe] of needUp) {
-          const rec = attrSrc.get(src);
-          let up = firstOf(byEid.get(pe)?.[":block/_children"]);
-          for (let k = 0; k < 2 && up; k += 1) {
-            const node = chainNode(up);
-            if (!node) break;
-            rec.chain.push(node);
-            up = firstOf(up[":block/_children"]);
-          }
-        }
-      }
-      const resultOf = (rec) => {
-        if (rec.result !== undefined) return rec.result;
-        const t = rec.tokens[0];
-        const target = t.type === "block" ? { uid: t.key } : { title: t.key };
-        let r = null;
-        try { r = assertedRef(rec.chain, target, { passThrough: passNames() }); } catch { r = null; }
-        let entityEid = null;
-        let attrEid = null;
-        if (r) {
-          for (const c of rec.chain) {
-            if (r.attr != null && c.uid === r.attr) attrEid = c.eid;
-            if (!r.proxy && ((r.entity.uid != null && c.uid === r.entity.uid) || (r.entity.title != null && c.title === r.entity.title))) entityEid = c.eid;
-          }
-          if (r.proxy) entityEid = (r.entity.uid != null ? eidByUid.get(r.entity.uid) : eidByTitle.get(r.entity.title)) ?? null;
-        }
-        rec.result = r ? { name: r.name, entityEid, attrEid } : null;
-        return rec.result;
-      };
-      const seen = new Set();
-      const rows = [];
-      for (const [b, src] of pairs) {
-        const n = info.get(src);
-        if (!n || src === boardEid) continue;
-        const su = n[":block/uid"];
-        const ss = n[":block/string"];
-        if (typeof su !== "string" || typeof ss !== "string") continue;
-        const parents = Array.isArray(n[":block/parents"]) ? n[":block/parents"].map((p) => p?.[":db/id"]) : [];
-        if (parents.includes(boardEid)) continue;
-        const first = firstOf(n[":block/_children"]);
-        const ps = typeof first?.[":block/string"] === "string" ? first[":block/string"] : null;
-        const rec = attrSrc.get(src);
-        const r = rec && rec.hit.has(b) ? resultOf(rec) : null;
-        const labelFor = (a) => (r && (a === r.entityEid || a === r.attrEid) ? r.name : null);
-        const cands = [n[":block/page"]?.[":db/id"], ...parents, src];
-        if (r?.entityEid != null && !cands.includes(r.entityEid)) cands.push(r.entityEid);
-        for (const a of cands) {
-          if (a == null || a === b || !eids.has(a)) continue;
-          const key = `${a}|${b}|${su}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          rows.push([a, b, su, ss, ps, labelFor(a)]);
-        }
-      }
-      return rows;
+      if (byPull) return cachedLinkRows(boardEid, eids, byPull);
+      return linkRowsOf(boardEid, host.q(LINK_REFS_QUERY, targets) || [], (a) => eids.has(a));
     },
 
     // Page children for the highlight picker, four levels. No url query.

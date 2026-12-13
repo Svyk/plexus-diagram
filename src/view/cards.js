@@ -1896,9 +1896,13 @@ export function createItemRenderer({
     return node;
   };
 
+  // SW5-D: the shells that carry a region layer (rec.regionPlace set). refreshRegionLayers walks only these: on
+  // KT_KHnsXe a querySelector per mounted shell on every zoom step was 32 ms of move/trackpad.
+  const regionRecs = new Set();
   const dropRegionPlace = (rec) => {
     const w = rec?.regionPlace;
     if (!w) return;
+    regionRecs.delete(rec);
     rec.regionPlace = null;
     try { w.cancel?.(); } catch { /* already off */ }
     try { w.off?.(); } catch { /* already off */ }
@@ -3319,6 +3323,85 @@ export function createItemRenderer({
   };
   // view: a screen around the camera (which shells to build first, which bodies are offscreen). attachView: the tighter
   // rect a big board's shells attach within.
+  // SW5-D: true while a sync built shells during a burst and left the full placement to the next one.
+  let shellsUnplaced = false;
+  // The board order at the last placement, copied: a structural edit may reorder the same board object in place.
+  let placedOrder = null;
+  let placedBoard = "";
+  // prev and next hold the same uids in the same order once `fresh` (built this sync) and uids gone from the board
+  // are left out: the shells already placed are still in board order, so only the fresh ones need a place.
+  const sameOrderBut = (prev, next, fresh, items) => {
+    if (!Array.isArray(prev) || !Array.isArray(next)) return false;
+    let i = 0;
+    let j = 0;
+    for (;;) {
+      while (i < prev.length && (fresh.has(prev[i]) || !items.has(prev[i]))) i += 1;
+      while (j < next.length && fresh.has(next[j])) j += 1;
+      if (i >= prev.length || j >= next.length) return i >= prev.length && j >= next.length;
+      if (prev[i] !== next[j]) return false;
+      i += 1;
+      j += 1;
+    }
+  };
+  // SW5-D: shells built by a sync go in at their board-order place, a run of neighbours as one fragment, and no
+  // placed shell moves. placeShells / placeVirtual re-appended every placed shell for one new card (api-create-50:
+  // 50 creates, each moving the whole attached layer). A big board attaches only the fresh shells near the view.
+  const insertFresh = (recs) => {
+    const virt = virtual();
+    const active = virt ? activeShellUid() : null;
+    const batch = new Set();
+    for (const rec of recs) {
+      if (!rec?.el || isAttached(rec)) continue;
+      if (virt && !(keepAttached(rec.uid, rec, active) || nearView(rec.uid))) continue;
+      batch.add(rec);
+    }
+    if (!batch.size) return 0;
+    const order = lastBoard?.order || [];
+    const next = new Map([[sectionsHost, null], [itemsHost, null]]);
+    // Walking back: each run is the fresh shells between two placed shells of one layer, newest first.
+    const runs = [];
+    let run = null;
+    for (let i = order.length - 1; i >= 0; i -= 1) {
+      const rec = shells.get(order[i]);
+      if (!rec?.el) continue;
+      const host = hostOf(rec);
+      if (batch.has(rec)) {
+        const before = next.get(host);
+        if (!run || run.host !== host || run.before !== before) {
+          run = { host, before, els: [] };
+          runs.push(run);
+        }
+        run.els.push(rec.el);
+        continue;
+      }
+      if (host.has(rec.el)) next.set(host, rec.el);
+    }
+    const frag = typeof doc.createDocumentFragment === "function";
+    for (let k = runs.length - 1; k >= 0; k -= 1) {
+      const { host, before, els } = runs[k];
+      els.reverse();
+      if (!before) { host.appendAll(els); continue; }
+      if (frag && els.length > 1) {
+        const f = doc.createDocumentFragment();
+        f.append(...els);
+        host.insertBefore(f, before);
+      } else {
+        for (const el of els) host.insertBefore(el, before);
+      }
+    }
+    if (virt) attachedSeen += batch.size;
+    return batch.size;
+  };
+  // The fast path holds when the board is the same, the placed shells keep their order, no fresh shell was adopted
+  // already attached (a snapshot shell may sit out of order), and on a small board every other shell is in the DOM.
+  const freshOnly = (freshRecs, board) => {
+    if (!freshRecs.length || shellsUnplaced || placeLater || !placedOrder || !placedBoard || placedBoard !== board?.uid) return false;
+    if (freshRecs.some(isAttached)) return false;
+    const fresh = new Set(freshRecs.map((rec) => rec.uid));
+    if (!sameOrderBut(placedOrder, board.order, fresh, board.items)) return false;
+    if (!virtual()) for (const [uid, rec] of shells) if (!fresh.has(uid) && rec.el && !isAttached(rec)) return false;
+    return true;
+  };
   const sync = ({ board, rects, dirty: changed = null, structural = false, view = null, attachView = null }) => {
     const prevBoardUid = lastBoard?.uid || "";
     const prevChips = lastBoard?.chips || [];
@@ -3483,6 +3566,7 @@ export function createItemRenderer({
       noteOverviewQueue();
     }
     const held = holdQueue ? new Set(shellQueue) : null;
+    const freshRecs = [];
     for (const uid of board.order) {
       if (defer?.has(uid)) continue;
       if (held?.has(uid)) {
@@ -3501,7 +3585,7 @@ export function createItemRenderer({
       const item = board.items.get(uid);
       let rec = shells.get(uid);
       const fresh = !rec;
-      if (!rec) { rec = buildShell(item); orderChanged = true; }
+      if (!rec) { rec = buildShell(item); orderChanged = true; freshRecs.push(rec); }
       const rect = rects.get(uid);
       rec.el.style.display = rect ? "" : "none";
       if (fresh || !dirty || dirty.has(uid)) {
@@ -3558,9 +3642,16 @@ export function createItemRenderer({
     if (orderChanged) {
       if (attachView || view) cullRect = attachView || view;
       // A sync during a burst used to place every near shell in that frame. The settle cull does it.
-      if (!shellsHeld) {
-        if (virtual()) placeVirtual();
-        else placeShells();
+      if (shellsHeld) shellsUnplaced = true;
+      else {
+        if (freshOnly(freshRecs, board)) insertFresh(freshRecs);
+        else {
+          shellsUnplaced = false;
+          if (virtual()) placeVirtual();
+          else placeShells();
+        }
+        placedOrder = board.order.slice();
+        placedBoard = board.uid || "";
       }
     }
     if (defer?.size) armShellPump();
@@ -5414,13 +5505,21 @@ export function createItemRenderer({
     }
     w.off = () => { for (const fn of offs) { try { fn(); } catch { /* already off */ } } };
     rec.regionPlace = w;
+    regionRecs.add(rec);
   };
+  // No region layer on the board: nothing to read. Otherwise only the shells in regionRecs, with the layer, host and
+  // picture armRegionPlace kept; a layer that left its card body (a cleared or remounted body) is skipped.
   const refreshRegionLayers = () => {
-    for (const rec of shells.values()) {
-      const layer = rec.body?.querySelector?.(".pxd-region-hits");
-      if (!layer?.parentElement) continue;
-      const hostEl = layer.parentElement;
-      const img = hostEl.matches?.("img") ? hostEl : hostEl.querySelector?.("img");
+    if (!regionRecs.size) return;
+    for (const rec of [...regionRecs]) {
+      const w = rec.regionPlace;
+      if (!w || shells.get(rec.uid) !== rec) { regionRecs.delete(rec); continue; }
+      const layer = w.layer;
+      const hostEl = layer?.parentElement;
+      if (!hostEl || !rec.body || (hostEl !== rec.body && !rec.body.contains?.(hostEl))) continue;
+      let img = w.img;
+      if (img && img !== hostEl && img.parentElement && !hostEl.contains?.(img)) img = null;
+      if (!img || !img.parentElement) img = hostEl.matches?.("img") ? hostEl : hostEl.querySelector?.("img");
       const before = regionLayerSig(layer);
       placeRegionLayer(layer, hostEl, img);
       if (regionLayerSig(layer) !== before) onPageLayout?.(rec.uid);

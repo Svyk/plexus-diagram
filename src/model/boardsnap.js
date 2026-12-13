@@ -39,6 +39,12 @@ const STYLE_PROPS = [
   "width", "height", "max-width", "min-height", "transform", "background", "background-color", "color",
   "border-color", "background-size", "background-position", "display", "left", "top",
 ];
+const STYLE_PROP_SET = new Set(STYLE_PROPS);
+// A real CSSStyleDeclaration lists longhands only: "background" shows as background-color, background-image, ...,
+// "background-position" as -x/-y, "border-color" as the four sides. These map each listed name back to the kept names
+// whose getPropertyValue can be non-empty, so readStyle asks for those alone and gets the same values in the same order.
+const BACKGROUND_PROPS = ["background", "background-color", "background-size", "background-position"];
+const BORDER_COLOR_LONG = /^border-(?:top|right|bottom|left|block-start|block-end|inline-start|inline-end)-color$/;
 const CLASS_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DATA_RE = /^data-[a-z0-9-]{1,32}$/;
 const UNSAFE_VALUE = /(javascript:|expression\(|url\(|@import|<)/i;
@@ -51,8 +57,21 @@ const TRANSIENT = new Set([
 ]);
 const ROOT_TRANSIENT = new Set(["pxd-root--gesturing", "pxd-root--editing", "pxd-root--searching", "pxd-root--focus", "pxd-root--present"]);
 
+// SW5-C: hashes of mid-sized texts are kept (an item sig's JSON on every rebuild, the same text each time). Texts outside
+// FNV_MEMO_MIN..FNV_MEMO_MAX_LEN (short ones are cheap; thumbnails are large) are hashed each time. Same values.
+const FNV_MEMO_MIN = 48;
+const FNV_MEMO_MAX_LEN = 512;
+const FNV_MEMO_MAX = 2048;
+const fnvMemo = new Map();
 export function fnv(text) {
-  return (fnvStep(0x811c9dc5, String(text ?? "")) >>> 0).toString(36);
+  const s = String(text ?? "");
+  if (s.length < FNV_MEMO_MIN || s.length > FNV_MEMO_MAX_LEN) return (fnvStep(0x811c9dc5, s) >>> 0).toString(36);
+  const hit = fnvMemo.get(s);
+  if (hit !== undefined) return hit;
+  const out = (fnvStep(0x811c9dc5, s) >>> 0).toString(36);
+  if (fnvMemo.size >= FNV_MEMO_MAX) fnvMemo.delete(fnvMemo.keys().next().value);
+  fnvMemo.set(s, out);
+  return out;
 }
 
 // One step of the same hash over `s`: fnv(a + b) === fnvStep(fnvStep(basis, a), b), so a long text is hashed without
@@ -244,13 +263,33 @@ function classOf(el) {
   return typeof raw === "string" ? raw : (raw?.baseVal ?? "");
 }
 
+// SW5-C: the kept names an inline style can answer, in STYLE_PROPS order; [] when it has none; null when the style
+// does not list its names (a stub without a numeric length, or one whose entries are missing): then every name is read.
+function stylePropsOf(style) {
+  const len = style.length;
+  if (typeof len !== "number" || !(len >= 0)) return null;
+  if (len === 0) return [];
+  const want = new Set();
+  for (let i = 0; i < len; i += 1) {
+    const name = style[i];
+    if (typeof name !== "string" || !name) return null;
+    if (STYLE_PROP_SET.has(name)) want.add(name);
+    if (name.startsWith("background")) for (const p of BACKGROUND_PROPS) want.add(p);
+    else if (BORDER_COLOR_LONG.test(name)) want.add("border-color");
+  }
+  if (want.size === STYLE_PROPS.length) return STYLE_PROPS;
+  return STYLE_PROPS.filter((name) => want.has(name));
+}
+
 function readStyle(el, thumbs) {
   const style = el.style;
   if (!style) return null;
+  const props = stylePropsOf(style);
+  if (props && !props.length && style.length === 0) return null;
   const out = {};
   let n = 0;
   const get = (name) => (typeof style.getPropertyValue === "function" ? style.getPropertyValue(name) : style[name]) || "";
-  for (const name of STYLE_PROPS) {
+  for (const name of props || STYLE_PROPS) {
     const value = String(get(name) || "").trim();
     if (!value || value.length > 120 || UNSAFE_VALUE.test(value)) continue;
     out[name] = value;

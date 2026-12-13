@@ -531,3 +531,14 @@ Pen on the board (HEP-10), Gallery view (HEP-8), Flashcard study (HEP-9), and Pe
 | `galleryCards`, `extractCardCover`, `gallerySources` (src/model/gallery.js) | Pure cover-grid model for whole board, followed sections, and query cards (image > PDF > drawing > text cover priority, sort by title/created/edited, zero writes). |
 | `buildStudyDeck`, `readCardSchedule`, `scheduleReview`, `planReviewWrites` (src/model/flashcards.js) | Pure SM-2 flashcard deck builder (Trails order or reading order) with Roam Memo auto-detection and scalar attribute fallback. |
 | `planPdfPenNote`, `planPdfTextNote`, `pdfAnnotationsOnPage` (src/model/pdf-annotate.js) | Pure PDF page-fraction pen & typed-note annotation planner writing Roam-compatible highlight blocks + ink/note children in one undo group. |
+
+## 3.63.0 additions
+
+Speed Wave 5 performance helpers and cleanup hooks.
+
+| Export | Contract |
+|---|---|
+| `sameJsonValue(a, b, inArray, skipKey)` (src/session.js) | Allocation-free structural equality matching `JSON.stringify(a) === JSON.stringify(b)` with an optional top-level key skip for diffing board items without serializing. |
+| `ATLAS_QUIET_MS`, `createQuietIdle(opts)` (src/feature.js) | Holds background Atlas prewarm slices until `ATLAS_QUIET_MS` (3500 ms) after the last board open unless the Atlas overlay is open. |
+| `ATLAS_SLICE_MS` (src/model/atlas-index.js) | 6 ms slice budget for Atlas background name/diagram indexing. |
+| `disposeTopbarCache()`, `topbarStats` (src/view/fullscreen.js) | Disconnects cached `.rm-topbar` `ResizeObserver` entries on extension unload and exposes topbar read/hit counters. |

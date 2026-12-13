@@ -968,7 +968,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const layoutDock = ({ reuse = false } = {}) => {
     const sig = dockSig();
-    fitRail();
+    fitRail({ reuse });
     if (reuse && dockRoLive && !dockDirty && dockBoxLast && sig === dockSigLast) { paintIndicator(dockBoxLast); return; }
     if (!reuse) dockNatural.clear();
     fitDock();
@@ -1004,6 +1004,9 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   let railMenu = null;
   let railMenuOffs = [];
   let railFitKey = "";
+  let railDirty = true;
+  let railShape = "";
+  let railSkips = 0;
   let railExtraNaturalH = 0;
   let railExtraNaturalBadge = null;
   let clearDismissTail = null;
@@ -1126,13 +1129,22 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     closeRailMenu({ restoreFocus: true });
     return true;
   };
-  const fitRail = () => {
+  // SW5-A: a scheduled pass (reuse) with the observer live, no resize since the last fit and the same buttons and badge
+  // shown reads nothing: root.clientHeight in a frame right after the board's writes was a forced layout (34 ms on
+  // fullscreen-in). Inline display reads are not layout. Every read below still comes before the first write.
+  const fitRail = ({ reuse = false } = {}) => {
     if (railEl.style.display === "none") return;
+    let mask = "";
+    for (const it of railItems) mask += it.btn.style.display !== "none" ? "1" : "0";
+    const showBadge = railBadge.style.display !== "none";
+    const shape = `${mask}|${showBadge}`;
+    if (reuse && dockRoLive && !railDirty && railFitKey && shape === railShape) { railSkips += 1; return; }
     const rootH = px(root.clientHeight) || Math.floor(px(root.getBoundingClientRect?.()?.height));
     const avail = Math.max(0, Math.floor(rootH) - 16);
     if (!(avail > 0)) return;
+    railDirty = false;
+    railShape = shape;
     const activeItems = railItems.filter((it) => it.btn.style.display !== "none");
-    const showBadge = railBadge.style.display !== "none";
     const pad = 10;
     const gap = 2;
     const measuredBtn = Math.max(px(railZoomIn.offsetHeight), px(railZoomIn.scrollHeight));
@@ -1396,7 +1408,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const RO = doc.defaultView?.ResizeObserver || globalThis.ResizeObserver;
     if (typeof RO === "function") {
       try {
-        const ro = new RO(() => { dockRoLive = true; dockDirty = true; scheduleDock(); });
+        const ro = new RO(() => { dockRoLive = true; dockDirty = true; railDirty = true; scheduleDock(); });
         ro.observe(root);
         ro.observe(palette);
         ro.observe(paletteBar);
@@ -1566,6 +1578,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     },
     layoutDock,
     scheduleDock,
+    // SW5-A probe: rail fits skipped on a scheduled pass, context-bar reads and max-width writes.
+    layoutStats: () => ({ railSkips, ctxPlacements, ctxMaxWidthWrites }),
     isMoreOpen: () => Boolean(dockMenu || railMenu),
     closeMore: () => { closeDockMenu(); closeRailMenu(); },
     closeMoreOnEscape: (event) => handleDockMenuEscape(event) || handleRailMenuEscape(event),
@@ -2134,6 +2148,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
 
   let bridgeX = "";
   let bridgeW = "";
+  let ctxMaxWidth = null;
+  let ctxPlacements = 0;
+  let ctxMaxWidthWrites = 0;
+  // SW5-A: every box the placement needs is read in one batch before the first style write (max-width, the row fit):
+  // the obstacle boxes (minimap, rail, dock, its options) used to be read after fitCtxRow's writes, a second forced
+  // layout (142 ms on fullscreen-in). Absent or hidden chrome (properties, panel, reader) is not read at all.
   const positionCtx = () => {
     if (ctx.style.display === "none" || !ctxAnchor) return;
     const a = ctxAnchor();
@@ -2144,9 +2164,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const gap = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_PORT_CLEAR;
     const gapBelow = a.kind === "edge" ? CTX_EDGE_CLEARANCE : CTX_GAP + CTX_BOTTOM_PORT_CLEAR;
     // The bar never covers the toolbar (two rows tall) or an open side panel: it flips below / stays left of them.
+    ctxPlacements += 1;
     const tb = toolbar.getBoundingClientRect();
     const rawProps = root.querySelector?.(".pxd-props");
-    const propsEl = rawProps && !rawProps.classList?.contains?.("pxd-props--embedded") ? rawProps : null;
+    const propsEl = rawProps && !rawProps.classList?.contains?.("pxd-props--embedded") && rawProps.style?.display !== "none" && !rawProps.hidden ? rawProps : null;
     const propsBox = propsEl ? propsEl.getBoundingClientRect() : null;
     const propsRight = propsBox?.width ? propsBox.right - (rootRect.left || 0) : 0;
     const propsBot = propsBox?.height ? propsBox.bottom - (rootRect.top || 0) : 0;
@@ -2154,7 +2175,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const railBox = railEl.style.display !== "none" ? railEl.getBoundingClientRect() : null;
     const railClear = railBox?.width ? Math.max(0, rootRect.right - railBox.left) : 0;
     const panelEl = root.querySelector?.(".pxd-panel");
-    const pr = panelEl && panelEl.style?.display !== "none" ? panelEl.getBoundingClientRect() : null;
+    const pr = panelEl && panelEl.style?.display !== "none" && !panelEl.hidden ? panelEl.getBoundingClientRect() : null;
     // The format bar is placed with left, so a CSS right offset would crush it. The open
     // reader is the same kind of right-edge obstacle as the side panel.
     // Stacked under a narrow board, the reader is a bottom edge instead (its left is the root's left, which used
@@ -2169,16 +2190,28 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     // R10 UI polish: account for the left tool rail (.pxd-dock) as a hard left bound before sizing/placing the bar.
     const dockEl = palette.style.display !== "none" ? palette : null;
     const dockLeft = root.classList?.contains?.("pxd-root--dock-left");
-    const db = dockEl ? (paletteBar.getBoundingClientRect?.() || palette.getBoundingClientRect?.() || null) : null;
+    const barBox = dockEl ? (paletteBar.getBoundingClientRect?.() || null) : null;
+    const db = dockEl ? (barBox || palette.getBoundingClientRect?.() || null) : null;
     const leftLimit = dockEl && (dockLeft || (db && db.height > db.width))
       ? leftDockClearance(db, rootRect, { margin: CTX_MARGIN })
       : CTX_MARGIN;
+    // The minimap, zoom rail, tool bar (.pxd-dock) and any open options flyout are hard obstacles. Read here, before
+    // the bar is sized; none of them moves when the bar does.
+    const asRoot = (node, box) => {
+      if (!node || node.style?.display === "none") return null;
+      const b = box || node.getBoundingClientRect?.();
+      if (!b?.width || !b?.height) return null;
+      return { left: b.left - (rootRect.left || 0), top: b.top - (rootRect.top || 0), right: b.right - (rootRect.left || 0), bottom: b.bottom - (rootRect.top || 0) };
+    };
+    const dockBox = dockEl ? (asRoot(paletteBar, barBox) || (dockLeft ? asRoot(palette) : null)) : null;
+    const blocks = [asRoot(minimap), railBox ? asRoot(railEl, railBox) : null, dockBox, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
     // A bar wider than the space left of the panel or the reader wraps into more rows instead of covering them.
     // The arrow bar is also capped, so the row of popover buttons stays short on a wide board.
     const edgeBar = ctx.dataset.kind === "edge";
     const panelCap = stops.length && room > leftLimit + CTX_MARGIN ? room - leftLimit - CTX_MARGIN : null;
     const cap = edgeBar ? Math.min(EDGE_BAR_MAX, panelCap ?? EDGE_BAR_MAX) : panelCap;
-    ctx.style.maxWidth = cap == null ? "" : `${Math.round(cap)}px`;
+    const maxW = cap == null ? "" : `${Math.round(cap)}px`;
+    if (maxW !== ctxMaxWidth || ctx.style.maxWidth !== maxW) { ctxMaxWidth = maxW; ctxMaxWidthWrites += 1; ctx.style.maxWidth = maxW; }
     const fullAvailW = Math.max(120, (cap == null ? W - railClear - leftLimit - CTX_MARGIN : cap));
     fitCtxRow(fullAvailW);
     let barW = ctx.offsetWidth || 320;
@@ -2204,15 +2237,6 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       const placed = avoidDock({ left, top, w: barW, h: barH }, { card: a.rect, dock, gap, topLimit, margin: CTX_MARGIN });
       top = placed.top;
     }
-    // The minimap, zoom rail, tool bar (.pxd-dock) and any open options flyout are hard obstacles.
-    const asRoot = (node) => {
-      if (!node || node.style?.display === "none") return null;
-      const b = node.getBoundingClientRect?.();
-      if (!b?.width || !b?.height) return null;
-      return { left: b.left - (rootRect.left || 0), top: b.top - (rootRect.top || 0), right: b.right - (rootRect.left || 0), bottom: b.bottom - (rootRect.top || 0) };
-    };
-    const dockBox = dockEl ? (asRoot(paletteBar) || (dockLeft ? asRoot(palette) : null)) : null;
-    const blocks = [asRoot(minimap), asRoot(railEl), dockBox, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
     if (a.kind !== "edge" && blocks.length) {
       const placed = avoidObstacles({ left, top, w: barW, h: barH }, blocks, { topLimit, margin: CTX_MARGIN, bounds: { right: rightLimit, bottom: H } });
       left = Math.max(leftLimit, placed.left);

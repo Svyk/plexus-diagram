@@ -9,7 +9,7 @@ import { createHost } from "../src/host/roam.js";
 import { sampleRoam } from "../src/view/theme-follow.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 
-const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id]}]";
+const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id :edit/time]}]";
 
 // ---------------------------------------------------------------- 1. comment threads
 const anchor = (uid, refs, kids) => ({

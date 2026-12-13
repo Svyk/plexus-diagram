@@ -18,6 +18,9 @@ export const MEMBERS_PER_READ = 6;
 export const MEMBERS_LIMIT = 60;
 export const CONNECTIONS_LIMIT = 120;
 export const SLICE_MS = 8;
+// SW5-C: the index's own idle slices stop at 6 ms (8 ms slices of the prewarm were long tasks under a big board's
+// settle). The budget loop's default stays SLICE_MS for other callers.
+export const ATLAS_SLICE_MS = 6;
 // Names (docs/spec-plexus-levels.md section 3): a refresh reads them at most once in this long.
 export const NAMES_EVERY_MS = 10000;
 export const UNTITLED = "Untitled";
@@ -420,12 +423,19 @@ export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS
     pending = null;
     if (typeof p === "function") { try { p(); } catch { /* cancelled */ } }
   };
-  const run = () => {
+  const run = (deadline) => {
     pending = null;
     if (disposed) return;
     running = true;
     const start = now();
     let ran = 0;
+    // A real idle period shorter than the budget ends the slice sooner (one read always runs).
+    let budget = budgetMs;
+    if (typeof deadline?.timeRemaining === "function") {
+      let left = budgetMs;
+      try { left = Number(deadline.timeRemaining()); } catch { left = budgetMs; }
+      if (Number.isFinite(left)) budget = Math.max(0, Math.min(budgetMs, left));
+    }
     try {
       for (;;) {
         if (ran > 0 && next.peekSolo?.()) break;
@@ -433,7 +443,7 @@ export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS
         if (!job) break;
         ran += 1;
         try { job(); } catch { /* a failed read leaves that board as it was */ }
-        if (job.solo || now() - start >= budgetMs) break;
+        if (job.solo || now() - start >= budget) break;
       }
     } finally {
       running = false;
@@ -472,7 +482,7 @@ const flagOn = (flags, name) => {
 function defaultIdle(fn) {
   const g = globalThis;
   if (typeof g.requestIdleCallback === "function") {
-    const id = g.requestIdleCallback(() => fn(), { timeout: 1000 });
+    const id = g.requestIdleCallback((d) => fn(d), { timeout: 1000 });
     return () => g.cancelIdleCallback?.(id);
   }
   const id = g.setTimeout(fn, 0);
@@ -756,7 +766,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     } else if (n.phase === "build") {
       job = () => {
         const start = now();
-        if (!n.steps.step(() => now() - start >= SLICE_MS)) return;
+        if (!n.steps.step(() => now() - start >= ATLAS_SLICE_MS)) return;
         if (n.steps.changed()) n.changed = true;
         n.phase = "exists";
       };
@@ -817,6 +827,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   const loop = createBudgetLoop({
     idle,
     now,
+    budgetMs: ATLAS_SLICE_MS,
     next,
     onSlice: () => {
       if (scanAfter && !next.peek()) {

@@ -15,6 +15,7 @@ function srcText() {
   const out = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
+      if (name.startsWith(".")) continue;
       const path = join(dir, name);
       if (statSync(path).isDirectory()) walk(path);
       else if (name.endsWith(".js")) out.push(readFileSync(path, "utf8"));

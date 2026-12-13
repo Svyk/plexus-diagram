@@ -221,6 +221,11 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
   let disposed = false;
   let pending = false;
   let lastTree = null;
+  // SW5-B: what the last assemble built for each block (its source block, its stored contents, the block it made), so
+  // an unchanged block is the same object in the next tree; and whether a refresh() read a change that no subscriber
+  // has been sent yet (its tree went to the caller only): the next watch callback publishes then, changed or not.
+  let built = new Map();
+  let owed = false;
   // Held: every subscriber is parked (keep-alive, crumb pool). The watches stay registered, so a park and its return
   // cost no addPullWatch/removePullWatch (each counts toward Roam's 1,500/min limiter, as do openPage and writes).
   // Callbacks only store what Roam sent and mark the tree dirty; release() assembles once if anything changed.
@@ -234,17 +239,20 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
     } catch { return true; }
   };
 
+  const depthOfKind = (kind) => (kind === "edges" ? 4 : kind === "deep" ? Infinity : 2);
   const patternOf = (kind) => (kind === "edges" ? EDGES_PATTERN : kind === "deep" ? deepPattern : STRUCT_PATTERN);
   const read = (pattern, id) => {
     try { return pull(pattern, entityOf(id)); } catch { return null; }
   };
+  const refreshed = new Set();
 
   // True when a container in the seed differs from the stored one (to its direct children). Contents are not
   // compared here (a walk of every card body on each refreshCardCache pull): a mounting card compares against what
   // was last published instead.
   const seedFrom = (full) => {
     if (!full?.[UID]) return false;
-    const depthOf = (kind) => (kind === "edges" ? 3 : kind === "deep" ? Infinity : 2);
+    refreshed.clear();
+    const depthOf = (kind) => (kind === "edges" ? 4 : kind === "deep" ? Infinity : 2);
     let changed = !sameKids([nodes.get(uid)], [full], 2);
     nodes.set(uid, full);
     const nextContent = new Map();
@@ -268,6 +276,7 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
   };
 
   const kick = () => {
+    owed = false;
     if (held) { dirty = true; return; }
     if (pending || disposed) return;
     pending = true;
@@ -293,6 +302,9 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
       return;
     }
     const before = nodes.get(id);
+    // SW5-B: only skip Roam's echo for a container that refresh() itself just replaced unchanged.
+    const wasRefreshed = refreshed.delete(id);
+    if (!owed && wasRefreshed && before?.[UID] && sameKids([before], [after], depthOfKind(kinds.get(id)))) return;
     const sole = before && editingUid ? soleStringChange(before, after) : null;
     nodes.set(id, after);
     if (sole && sole === editingUid && editQuietOn()) {
@@ -378,10 +390,14 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
       const times = !diff.removed.length && !diff.reordered ? timeChangedIds(prev, next) : null;
       if (times && times.length && edgeStringsMatch(stored, times)) {
         fingerprints.set(id, next);
+        if (owed) kick();
         return;
       }
       if (!diff.changed.length && !diff.removed.length) {
-        if (!diff.reordered) return;
+        if (!diff.reordered) {
+          if (owed) kick();
+          return;
+        }
         reordered = true;
       }
     }
@@ -430,13 +446,33 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
   };
 
   // The board tree as the open pull would give it: containers from their own watches, items with their stored contents.
+  // The block shallow(src) (with `kids`) would make, when `was` (what the last assemble made from `src`) still is one:
+  // the host writes some strings of published blocks in place.
+  const stillShallow = (was, src, kids) => {
+    if (!was || was.src !== src) return null;
+    const out = was.out;
+    let n = 0;
+    for (const k in src) {
+      if (k === KIDS) continue;
+      if (out[k] !== src[k]) return null;
+      n += 1;
+    }
+    for (const k in out) if (k !== KIDS) n -= 1;
+    if (n !== 0) return null;
+    const have = out[KIDS];
+    if (!kids) return have === undefined ? out : null;
+    if (!Array.isArray(have) || have.length !== kids.length) return null;
+    for (let i = 0; i < kids.length; i += 1) if (have[i] !== kids[i]) return null;
+    return out;
+  };
   const assemble = () => {
     const root = nodes.get(uid);
     if (!root?.[UID]) return null;
     const seenKinds = new Map([[uid, "struct"]]);
     const seenContent = new Map();
+    const prevBuilt = built;
+    const nextBuilt = new Map();
     const build = (node, atRoot) => {
-      const out = shallow(node);
       const kids = [];
       for (const kid of kidsOf(node)) {
         const id = kid?.[UID];
@@ -460,14 +496,26 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
           stored = kidsOf(pulled);
         }
         seenContent.set(id, stored);
-        const item = shallow(kid);
-        if (stored.length) item[KIDS] = stored;
+        const was = prevBuilt.get(id);
+        let item = was && was.stored === stored ? stillShallow(was, kid, stored.length ? stored : null) : null;
+        if (!item) {
+          item = shallow(kid);
+          if (stored.length) item[KIDS] = stored;
+        }
+        nextBuilt.set(id, { src: kid, stored, out: item });
         kids.push(item);
       }
-      if (kids.length) out[KIDS] = kids;
+      const nid = node[UID];
+      let out = stillShallow(prevBuilt.get(nid), node, kids.length ? kids : null);
+      if (!out) {
+        out = shallow(node);
+        if (kids.length) out[KIDS] = kids;
+      }
+      nextBuilt.set(nid, { src: node, stored: null, out });
       return out;
     };
     const tree = build(root, true);
+    built = nextBuilt;
     kinds.clear();
     for (const [id, kind] of seenKinds) kinds.set(id, kind);
     for (const [id, kids] of content) if (!seenContent.has(id) && itemWatch.has(id)) seenContent.set(id, kids);
@@ -506,6 +554,8 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
     content = new Map();
     published = new Map();
     lastTree = null;
+    built = new Map();
+    owed = false;
   };
 
   // A mounted card keeps its contents live. Null when the item is not on this board; with `pending`, a card the
@@ -593,16 +643,49 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
       editingUid = typeof id === "string" && id ? id : null;
     },
     // Read every container again now (an undo, a refresh) and return the assembled tree; contents stay as stored.
+    // SW5-B: a container read equal to the stored one stays the same object (its blocks stay the same objects in the
+    // tree); a fingerprinted Connections block whose fingerprint did not move is not read whole; one that did is read
+    // with its fingerprint, so Roam's own echo of the same change finds nothing new.
     refresh() {
       if (disposed) return null;
+      let changed = false;
       for (const [id, kind] of kinds) {
+        const stored = nodes.get(id);
+        if (kind === "edges" && fingerprints.has(id)) {
+          const print = fingerprints.get(id);
+          if (print && stored?.[UID]) {
+            const now = read(FINGERPRINT_PATTERN, id);
+            if (now?.[UID]) {
+              const diff = diffFingerprints(print, fingerprintOf(now));
+              if (!diff.changed.length && !diff.removed.length && !diff.reordered) continue;
+            }
+          }
+          const got = readConsistent(id);
+          if (got) {
+            fingerprints.set(id, got.print);
+            if (stored?.[UID] && sameKids([stored], [got.whole], 4)) continue;
+            nodes.set(id, got.whole);
+            refreshed.add(id);
+            changed = true;
+            continue;
+          }
+        }
         const fresh = read(patternOf(kind), id);
         if (fresh?.[UID]) {
+          if (kind === "struct" && stored?.[UID] && sameKids([stored], [fresh], 2)) continue;
+          if (kind === "edges" && stored?.[UID] && sameKids([stored], [fresh], 4)) continue;
           nodes.set(id, fresh);
+          refreshed.add(id);
+          changed = true;
           if (kind === "edges" && fingerprints.has(id)) fingerprints.set(id, null);
         } else if (id === uid) return null;
-        else nodes.delete(id);
+        else {
+          nodes.delete(id);
+          refreshed.add(id);
+          changed = true;
+        }
       }
+      if (changed) owed = true;
       return assemble();
     },
     // A fresh full pull of the board (catch-up, refresh) replaces what the watches hold.

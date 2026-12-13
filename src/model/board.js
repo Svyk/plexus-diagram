@@ -428,7 +428,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         uid: euid,
         string: estring,
         ...n,
-        label: parseEdgeLabel(estring, n.fromBlock ? `((${n.fromBlock}))` : a ? semanticRef(a) : "", n.toBlock ? `((${n.toBlock}))` : b ? semanticRef(b) : ""),
+        // SW5-B: read once, in the second pass (it always set the label again; edgeMayTarget reads no label).
+        label: "",
         why: why?.text || "",
         whyUid: why?.uid || "",
         whyKids: why ? (sortedChildren(e).find((c) => c[":block/uid"] === why.uid)?.[":block/children"] || []).length : 0,

@@ -168,6 +168,8 @@ import { createPanel, parseDropPayload } from "./panel.js";
 import { endPanelDrag, onPanelDragEnd, panelDrag } from "./panel-drag.js";
 import { createDragGhost } from "./drag-ghost.js";
 import { CARD_MIME } from "../model/drop.js";
+import { parseWebCardSource } from "../model/web-link.js";
+import { createWebReader } from "./web-pane.js";
 import { createInbox } from "./inbox.js";
 import { REASONS as FOLLOW_REASONS, createFollowTray } from "./follow-tray.js";
 import { createQueryFilter } from "./query-filter.js";
@@ -2066,6 +2068,22 @@ function buildBoardView(onFail, {
   };
 
   let readPane = null;
+  // HEP-14: the web reader exists only after a web card's Read or Fetch (read piece).
+  let webReader = null;
+  const ensureWebReader = () => {
+    if (webReader || disposed) return webReader;
+    webReader = createWebReader({
+      doc,
+      root,
+      host,
+      session,
+      itemOf: (uid) => board()?.items?.get?.(uid) || null,
+      rectOf: (uid) => rects().get(uid) || null,
+      toast: (message) => { if (!disposed) chrome.toast.show({ message }); },
+    });
+    return webReader;
+  };
+  const isWebItem = (item) => Boolean(item?.type === "card" && item.kind === "note" && parseWebCardSource(item.string));
   // Cover bytes stay local. The store and the warm mount exist only after a card asks, or a reader settles.
   let coverStore = null;
   let pdfWarm = null;
@@ -2194,6 +2212,12 @@ function buildBoardView(onFail, {
     onBulletPointerDown: (event, info) => tearOff?.bulletDown(event, info),
     bulletClickSuppressed: () => tearOff?.clickSuppressed() === true,
     onEpubOpen: (state, item) => openEpub(state, item),
+    onWebCard: (uid, action) => {
+      const reader = ensureWebReader();
+      if (!reader) return;
+      if (action === "fetch") void reader.fetch(uid);
+      else void reader.open(uid);
+    },
     onRefRowClick: (uid, event) => {
       if (!uid || !board()?.items.has(uid)) return;
       if (itemsR.isEditing() && itemsR.editingUid() !== uid) void exitEdit();
@@ -7523,7 +7547,15 @@ function buildBoardView(onFail, {
     Promise.resolve(session.pasteItems?.(data, { x: at.x, y: at.y, mode: clone ? "clone" : "refs" })).then(afterCreate("Pasted")).catch(() => {});
   };
   const pasteEntries = (entries, at = pastePoint()) => {
-    Promise.resolve(session.pasteText?.(entries, { x: at.x, y: at.y })).then(afterCreate("Pasted")).catch(() => {});
+    Promise.resolve(session.pasteText?.(entries, { x: at.x, y: at.y })).then((res) => {
+      afterCreate("Pasted")(res);
+      // HEP-14: a pasted web link stays a plain card at once; reading the page waits for the user to ask.
+      const list = Array.isArray(res) ? res : [];
+      const one = list.length === 1 ? board()?.items.get(list[0]) : null;
+      if (!disposed && isWebItem(one)) {
+        chrome.toast.show({ message: "Pasted a web link", action: { label: "Fetch readable text", run: () => { void ensureWebReader()?.fetch(one.uid); } } });
+      }
+    }).catch(() => {});
   };
   const pasteCardAt = (data, at = pastePoint()) => {
     const plan = pasteCardPlan(data, at);
@@ -7797,7 +7829,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8560,6 +8592,8 @@ function buildBoardView(onFail, {
         try { ensureReadPane().parse?.(); } catch { /* pane */ }
         break;
       }
+      case "web-read": if (isWebItem(item)) void ensureWebReader()?.open(item.uid); break;
+      case "web-fetch": if (isWebItem(item)) void ensureWebReader()?.fetch(item.uid); break;
       case "convert-office": {
         const office = menuContext("card", item?.uid).officeFile;
         if (office) runOffice(office, world);
@@ -17218,6 +17252,7 @@ function buildBoardView(onFail, {
       step(() => visitStore.set(boardUid, Date.now()));
       step(() => closeViewDialog());
       step(() => closeHighlightDialog());
+      step(() => { webReader?.dispose(); webReader = null; });
       step(() => closeLens());
       step(() => pagePicker?.close());
       step(() => closeBlockEdit());

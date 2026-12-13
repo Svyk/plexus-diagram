@@ -418,6 +418,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.isPdf && c.hasParse ? [make("ask-ai", "Ask AI…", { icon: "ask-ai" }), make("add-to-ask", "Add to question")] : []),
         ...(c.isImage || c.isHighlight ? [make("ask-ai", "Ask AI…", { icon: "ask-ai" }), make("add-to-ask", "Add to question")] : []),
         ...(c.officeFile ? [make("convert-office", "Convert to cards")] : []),
+        ...(c.isWeb ? [make("web-read", "Read & highlight"), make("web-fetch", c.webFetched ? "Refresh readable text" : "Fetch readable text")] : []),
         sep(),
         make("copy", "Copy", { hint: "Cmd C" }),
         make("copy-png", "Copy selection as PNG"),

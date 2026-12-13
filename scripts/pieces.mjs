@@ -57,7 +57,10 @@ export const PIECES = {
     "src/view/pdf-annotate-layer.js",
     "src/model/pdf-annotate.js",
     "src/model/epub.js",
-    "src/view/epub-pane.js"
+    "src/view/epub-pane.js",
+    "src/model/web-card.js",
+    "src/host/web-fetch.js",
+    "src/view/web-pane.js"
   ],
   "ai": [
     "src/view/ask-ai.js",

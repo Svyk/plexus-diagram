@@ -352,6 +352,19 @@ export const TIP_TEXT = {
   "parse.insert": e("Insert below PDF", "Insert the selection under the PDF card."),
   "parse.send": e("Send to board", "Place the selection on the board."),
   "parse.highlight": e("Make highlight", "Ask Roam to highlight this text. Plexus does not write the highlight."),
+  // ---- HEP-14 web page cards and the web reader
+  "web.read": e("Read", "Open the page's readable text beside the board to read and highlight it."),
+  "web.fetch": e("Fetch readable text", "Read the page once and keep its text in a folded child block, searchable in Roam.", null, "Sites that block reading keep the title and link; paste the text instead."),
+  "web.refresh": e("Refresh", "Read the page again and replace the stored readable text. Highlights stay."),
+  "web.count": e("Highlights", "Highlights made on this page. Open Read to see them."),
+  "web.open": e("Open the page", "Open the link in a new browser tab."),
+  "web.close": e("Close", "Close the web reader.", "Esc"),
+  "web.paste": e("Paste article text", "Paste the article yourself when the site blocks reading from Roam."),
+  "web.pasteSave": e("Save text", "Keep the pasted text as the page's readable text."),
+  "web.pasteCancel": e("Cancel", "Close the paste box without saving."),
+  "web.highlight": e("Highlight", "Save the selected words as a highlight block under the web card. One undo removes it."),
+  "web.highlightAdd": e("Highlight & add to board", "Save the highlight and place it on the board as its own card, linked to the page."),
+  "web.hlAdd": e("Add to board", "Place this highlight on the board as its own card, with an arrow from the page. Or drag it there."),
 };
 
 const LOCKED_HINT = "Locked — stays active after each click. Press Esc or pick Select to unlock.";

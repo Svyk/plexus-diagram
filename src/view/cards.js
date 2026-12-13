@@ -65,6 +65,7 @@ import { shortcutPlace } from "../model/shortcut.js";
 import { isOwnLocked } from "../model/lock.js";
 import { summarizeCardFocus } from "../model/card-focus.js";
 import { epubCardState } from "../model/epub-source.js";
+import { mayBeWebLink, parseWebCardSource, readWebCardChildren } from "../model/web-link.js";
 
 export { epubCardState };
 
@@ -816,6 +817,74 @@ export function paintEmbedPoster(doc, parent, model, onOpen) {
   return node;
 }
 
+// HEP-14: the head of a web page card: picture (once stored), domain, highlight count, Read and Fetch. The link
+// itself is still drawn by Roam under it. Buttons route through one handler set on the head.
+export function paintWebHead(doc, parent, model, onAction) {
+  const head = doc.createElement("div");
+  head.className = "pxd-web-card";
+  const uid = String(model?.uid || "");
+  if (model?.imageUrl) {
+    const img = doc.createElement("img");
+    img.className = "pxd-web-card__thumb";
+    img.setAttribute("alt", "");
+    img.setAttribute("loading", "lazy");
+    img.setAttribute("referrerpolicy", "no-referrer");
+    img.setAttribute("src", String(model.imageUrl));
+    head.append(img);
+  }
+  const meta = doc.createElement("div");
+  meta.className = "pxd-web-card__meta";
+  head.append(meta);
+  const domain = doc.createElement("span");
+  domain.className = "pxd-web-card__domain";
+  domain.textContent = String(model?.domain || "link");
+  meta.append(domain);
+  const count = Number(model?.highlights) || 0;
+  if (count > 0) {
+    const badge = doc.createElement("span");
+    badge.className = "pxd-web-card__count";
+    badge.setAttribute("data-tip", "web.count");
+    badge.textContent = String(count);
+    meta.append(badge);
+  }
+  const action = (name, label, tip) => {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.className = `pxd-web-card__btn pxd-web-card__${name} pxd-chrome`;
+    b.setAttribute("data-web-action", name);
+    b.setAttribute("data-tip", tip);
+    b.setAttribute("aria-label", label);
+    b.textContent = label;
+    meta.append(b);
+  };
+  action("read", "Read", "web.read");
+  if (!model?.fetched) action("fetch", "Fetch readable text", "web.fetch");
+  const stop = (event) => {
+    const b = event.target?.closest?.("[data-web-action]");
+    if (!b) return;
+    event.stopPropagation();
+    if (event.type !== "click") return;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    if (uid) onAction?.(uid, b.getAttribute("data-web-action"));
+  };
+  for (const type of ["pointerdown", "mousedown", "dblclick", "click"]) head.addEventListener(type, stop);
+  head._pxdWebOff = () => {
+    for (const type of ["pointerdown", "mousedown", "dblclick", "click"]) head.removeEventListener(type, stop);
+    head._pxdWebOff = null;
+  };
+  parent?.append?.(head);
+  return head;
+}
+
+// A note card whose block is only a web page link: { url, domain, title, imageUrl, highlights, fetched }.
+export function webCardModel(item) {
+  if (item?.type !== "card" || item.kind !== "note" || !mayBeWebLink(item.string)) return null;
+  const source = parseWebCardSource(item.string);
+  if (!source) return null;
+  const kids = readWebCardChildren(item.content || []);
+  return { ...source, uid: item.uid, imageUrl: kids.imageUrl, highlights: kids.highlights.length, fetched: Boolean(kids.readableUid) };
+}
+
 export function dropEmbedPoster(node) {
   try { node?._pxdPosterOff?.(); } catch { /* already off */ }
   const nested = node?.querySelectorAll?.(".pxd-embed-poster") || [];
@@ -954,6 +1023,7 @@ export function createItemRenderer({
   onRefRowClick = null,
   // HEP-13: (state, item) for an EPUB card's Read pill or an EPUB highlight card's Open in book pill.
   onEpubOpen = null,
+  onWebCard = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -1098,6 +1168,7 @@ export function createItemRenderer({
   };
   const clearBody = (rec) => {
     dropFreezeWait(rec);
+    for (const head of rec.body?.querySelectorAll?.(".pxd-web-card") || []) { try { head._pxdWebOff?.(); } catch { /* already off */ } }
     if (rowPortHost && rec.body?.contains?.(rowPortHost)) hideRowPort();
     rec.body?.replaceChildren?.();
     rec.body?.classList?.remove?.(SOURCE_BODY);
@@ -7073,7 +7144,9 @@ export function createItemRenderer({
       // v3.49: zoomed in on a child, the crumb names the card, so its own text is not drawn above the block again.
       const showKids = Boolean(item.kids || revealing(item));
       const focusHit = showKids ? focusHitOf(item, item.content || []) : null;
-      if (item.string?.trim() && !focusHit) budget.roots.push(taskBlockOn(item) ? mountTaskLine(body, item) : renderRoot(body, item.string, "pxd-rs pxd-item__string", item.uid));
+      const web = !focusHit && !taskBlockOn(item) ? webCardModel(item) : null;
+      if (web) paintWebHead(doc, body, web, (uid, action) => { try { onWebCard?.(uid, action); } catch { /* host */ } });
+      if (item.string?.trim() && !focusHit) budget.roots.push(taskBlockOn(item) ? mountTaskLine(body, item) : renderRoot(body, item.string, web ? "pxd-rs pxd-item__string pxd-web-card__link" : "pxd-rs pxd-item__string", item.uid));
       rec.kidCount = visibleKids(item.content).length;
       rec.kidRows = kidRowsOf(item.content);
       if (showKids) paintCardKids(body, item, budget, item.content || [], false, focusHit);

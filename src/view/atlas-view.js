@@ -13,7 +13,9 @@ import { FLOAT_SELECTOR, floatOwnsKeys } from "./float-surface.js";
 import { motionAllowed } from "./motion.js";
 import { boardMark } from "../model/finder-tree.js";
 import { UNFOLD_MAX, createUnfold } from "./atlas-unfold.js";
-import { COLOR_FALLBACK, MORE_CHIP, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
+import { COLOR_FALLBACK, MORE_CHIP, activeTileActions, drawAtlas, nestChipsDrawn } from "./atlas-draw.js";
+import { cleanTagName, collectAtlasTags, displayTag, entryHasTag, extractBlockTags, tagKey } from "../model/atlas-tags.js";
+import { ACTIVE_DAYS_DEFAULT } from "../model/atlas-active.js";
 import { isComposingKey } from "./editor-keys.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { createAtlasRecount } from "../model/atlas-recount.js";
@@ -102,9 +104,10 @@ export function pageMenuItems({ exists = null, canOpenPage = true, canSidebar = 
 // not ours to delete). R7 A1-c: a nested board moves up one level (the hint names where it goes); Move out to page
 // shows only two or more levels deep, where it does something else. `lookup(uid)` is the index entry, `nameOf(entry)`
 // its shown name.
-export function tileMenuItems(e, { canRename = false, canDelete = false, lookup = null, nameOf = null } = {}) {
+export function tileMenuItems(e, { canRename = false, canEditTags = false, canDelete = false, lookup = null, nameOf = null } = {}) {
   const items = [["Open", "open"], ["Open in sidebar", "sidebar"], ["Go to block", "goto"]];
   if (canRename && e) items.push(["Rename", "rename"]);
+  if (canEditTags && e) items.push(["Edit tags\u2026", "tags"]);
   if (e?.parent) {
     const parent = typeof lookup === "function" ? lookup(e.parent) : null;
     const grand = parent?.parent ? lookup(parent.parent) : null;
@@ -144,6 +147,12 @@ export function createAtlasView({
   onOpenPageTitle = null,
   onNewPage = null,
   onRename = null,
+  // HEP-16: edit inline `#tag` tokens on a board block in one undo step; defaults to actions.editTags when present.
+  onEditTags = null,
+  // Gap #4: on-demand whole-graph active pages query; defaults to actions.queryActive when present.
+  onQueryActive = null,
+  // R10 focus fallback: board uid currently on screen behind the Atlas, when opener & its root detached.
+  activeBoardUid = null,
   // R7 A1-a: asks to delete a Plexus board (the shell reads it and shows the dialog); null: no Delete in the menu.
   onDelete = null,
   // R7 A3: the map starts to hide (any route: close, Back, a page opened, destroy). Surfaces of the map (the delete
@@ -228,6 +237,9 @@ export function createAtlasView({
   const chipDaily = chip("Daily notes", "region:daily");
   const chipPages = chip("Pages", "region:pages");
   const chipDrawings = chip("Excalidraw", "region:excalidraw");
+  // Lazily built on first show() so the closed DOM stays compact: Tags filter chip & Active (30d/90d) chip.
+  let chipTags = null;
+  let chipActive = null;
   // `Go to <page>`: the page Roam shows under the Atlas, filled in the task after the paint (section 5).
   const gotoChip = el("button", "pxd-atlas__chip pxd-atlas__goto", chips, "");
   gotoChip.type = "button";
@@ -305,7 +317,27 @@ export function createAtlasView({
   let hoverId = null;
   let hoverPart = null;
   let hoverChipUid = null;
+  let hoverActiveAct = null;
   let highlightUid = null;
+  // HEP-16: tag filter chip/popover & inline Edit tags popover.
+  let activeTag = null;
+  let tagFilterPop = null;
+  let tagEditPop = null;
+  // Gap #4: on-demand whole-graph "What has been active" (30d / 90d) state.
+  let activeOpen = false;
+  let activeDays = ACTIVE_DAYS_DEFAULT;
+  let activeIncludeDaily = false;
+  let activePages = null;
+  let activeMatches = null;
+  let activeVer = 0;
+  let activeSeq = 0;
+  let activeBarEl = null;
+  const editTagsFn = typeof onEditTags === "function"
+    ? onEditTags
+    : (typeof actions?.editTags === "function" ? (uid, diff) => actions.editTags(uid, diff) : null);
+  const queryActiveFn = typeof onQueryActive === "function"
+    ? onQueryActive
+    : (typeof actions?.queryActive === "function" ? (opts) => actions.queryActive(opts) : null);
   let hoverText = "";
   let peekEl = null;
   let peekCanvas = null;
@@ -340,6 +372,7 @@ export function createAtlasView({
   // whether the user asked to close (Esc at the root, the close button): then hide() gives the keyboard back there.
   let openedFrom = null;
   let openedFromRoot = null;
+  let openedFromBoardUid = null;
   let closeAsked = false;
   let lastOpenClick = { uid: null, at: 0 };
   // Levels: the place shown (null is the root), a camera and focus per level for the session, the levels whose
@@ -389,14 +422,14 @@ export function createAtlasView({
   const drawnUids = () => {
     const out = [];
     for (const n of lastFrame.visible || []) {
-      if (n?.type !== "tile" || n.role === "drawing") continue;
+      if (n?.type !== "tile" || n.role === "drawing" || n.role === "active") continue;
       if (n.uid) out.push(n.uid);
       if (n.nested && Array.isArray(n.chips)) for (const c of n.chips) if (c?.uid) out.push(c.uid);
     }
     if (unfoldOpen()) for (const uid of unfoldUids()) out.push(uid);
     return out;
   };
-  const recountReady = () => live() && doc.visibilityState !== "hidden" && !gesture && !camAnim && !entering && !slide && !ren
+  const recountReady = () => live() && doc.visibilityState !== "hidden" && !gesture && !camAnim && !entering && !slide && !ren && !tagEditPop
     && now() - typedAt >= TYPING_QUIET_MS;
   const recounter = createAtlasRecount({
     index,
@@ -442,6 +475,40 @@ export function createAtlasView({
   const entryOf = (uid) => (uid ? index?.get?.(uid) || null : null);
   const nameOf = (uid) => displayName(entryOf(uid));
   const entries = () => index?.entries?.() || [];
+  const visibleEntries = () => (activeTag ? entries().filter((e) => entryHasTag(e, activeTag)) : entries());
+  const compassApi = () => {
+    try { return win?.RoamCompass || globalThis.RoamCompass || null; } catch { return null; }
+  };
+  const isCompassAvailable = () => {
+    const c = compassApi();
+    if (!c || typeof c.open !== "function") return false;
+    try { return c.isAvailable?.() === true; } catch { return false; }
+  };
+  const openInCompass = (pageUid) => {
+    if (!pageUid || !isCompassAvailable()) return;
+    const c = compassApi();
+    onClose();
+    try { c.open(pageUid); } catch { /* compass */ }
+  };
+  const ensureExtraChips = () => {
+    if (!chipTags) {
+      chipTags = doc.createElement("button");
+      chipTags.className = "pxd-atlas__chip pxd-atlas__tags-chip";
+      chipTags.type = "button";
+      chipTags.textContent = "Tags";
+      chipTags.style.display = "none";
+      chips.insertBefore(chipTags, gotoChip);
+    }
+    if (!chipActive) {
+      chipActive = doc.createElement("button");
+      chipActive.className = "pxd-atlas__chip pxd-atlas__active-chip";
+      chipActive.type = "button";
+      chipActive.textContent = "Active";
+      chipActive.dataset.region = "region:active";
+      chipActive.style.display = "none";
+      chips.insertBefore(chipActive, gotoChip);
+    }
+  };
   // Both may be missing on an old index: then no chips and no made-this-session rules.
   const namesNow = () => { try { return typeof index?.names === "function" ? index.names() || null : null; } catch { return null; } };
   const createdNow = () => { try { return typeof index?.created === "function" ? index.created() || null : null; } catch { return null; } };
@@ -617,12 +684,16 @@ export function createAtlasView({
     const aspect = level ? size.w / Math.max(1, size.h - TOOLBAR_SPACE) : layoutAspect;
     const all = moreOpen.has(levelKey(level));
     const words = chipWords();
-    const key = `${layoutGen}|${arrangeVer}|${all ? 1 : 0}|${words ? words.join(" ") : ""}|${aspect.toFixed(level ? 2 : 4)}`;
+    const tagPart = activeTag ? tagKey(activeTag) : "";
+    const actPart = level == null && activeOpen ? `${activeDays}:${activeIncludeDaily ? 1 : 0}:${activeVer}` : "";
+    const key = `${layoutGen}|${arrangeVer}|${all ? 1 : 0}|${words ? words.join(" ") : ""}|${tagPart}|${actPart}|${aspect.toFixed(level ? 2 : 4)}`;
     const hit = layoutCache.get(levelKey(level));
     if (hit && hit.key === key) return hit.layout;
-    let next = layoutAtlas(entries(), {
+    let next = layoutAtlas(visibleEntries(), {
       recent: currentRecent, aspect, level, names: namesNow(), created: createdNow(), allChips: all, chipFilter: words,
       drawings: level == null ? drawRows : null,
+      activePages: level == null && activeOpen ? activePages : null,
+      activeDays,
     });
     // R6 N1-d: an arranged level: every tile where it was dropped, the group headers gone. Not while a search filters
     // the chips (the filter shows matches only; the arrangement is kept for after).
@@ -828,8 +899,11 @@ export function createAtlasView({
     if (unfoldOpen()) unfold.setFocus?.(ringOnBox);
     lastFrame = drawAtlas(ctx, {
       size, dpr, cam, layout, rectOf, entryOf, nameOf, theme: theme || previewTheme(doc, root), colors, farNames: true,
-      focusId: ringOnBox ? null : focusId, markId, hoverId, hoverPart, hoverChipUid, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
+      focusId: ringOnBox ? null : focusId, markId, hoverId, hoverPart, hoverChipUid, hoverActiveAct, highlightUid, matches, hits, chipHits, now, sliding: Boolean(slide), press: pressOf(),
       drawMatches, drawingCover,
+      activeTagKey: activeTag ? tagKey(activeTag) : "",
+      activeMatches,
+      compassAvailable: isCompassAvailable(),
       fade: fading ? fadeOf : null,
       lift: lifting ? { id: g0.nodeId, guides: g0.guides || [] } : null,
       drag: d ? {
@@ -867,7 +941,7 @@ export function createAtlasView({
       list.push({ uid, d: dx * dx + dy * dy });
     };
     for (const n of visibleNodes(layout, view)) {
-      if (n.type === "tile" && n.role === "drawing") continue;
+      if (n.type === "tile" && (n.role === "drawing" || n.role === "active")) continue;
       if (n.type === "tile") {
         want(n.uid, n);
         if (n.nested && Array.isArray(n.chips)) {
@@ -925,6 +999,7 @@ export function createAtlasView({
       if (peekUid && Array.isArray(change?.minis) && change.minis.includes(peekUid) && peekPoint) renderPeek(peekUid, peekPoint);
       // R8 M1-a/M1-b: the unfolded tile's counts change in place (text only).
       if (unfoldOpen() && Array.isArray(change?.minis) && change.minis.length) syncUnfoldCounts();
+      if (Array.isArray(change?.minis) && change.minis.length) updateToolbar();
       invalidate();
     }
   }
@@ -1108,12 +1183,16 @@ export function createAtlasView({
   const setCount = (text) => { if (countText.textContent !== text) countText.textContent = text; };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   // Diagrams at or below a title: one pass over the entries, using each entry's cached prefixes.
-  const diagramsBelow = (title) => {
+  const diagramsBelow = (title, list = entries()) => {
     let n = 0;
-    for (const e of entries()) if (prefixesOf(e).includes(title)) n += 1;
+    for (const e of list) if (prefixesOf(e).includes(title)) n += 1;
     return n;
   };
-  const isMatchNode = (n) => (n.type === "tile" ? n.role === "drawing" ? Boolean(drawMatches?.has(n.uid)) : !n.recent && (matches.has(n.uid) || Boolean(n.nested && hits?.has(n.id))) : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
+  const isMatchNode = (n) => (n.type === "tile"
+    ? n.role === "drawing" ? Boolean(drawMatches?.has(n.uid))
+      : n.role === "active" ? Boolean(activeMatches?.has(n.pageUid))
+        : !n.recent && (matches.has(n.uid) || Boolean(n.nested && hits?.has(n.id)))
+    : (n.type === "stack" || n.type === "chip") && hits.has(n.id));
   // Search keeps its text across places. Per keystroke: the matches over the prepared diagram keys, one prefix
   // count per matching diagram, and a level relayout only when the level has empty sub-pages to filter.
   function searchNow({ move = true } = {}) {
@@ -1133,23 +1212,36 @@ export function createAtlasView({
   }
   function applySearch({ move = true } = {}) {
     const all = entries();
+    const scoped = visibleEntries();
+    const tagSuffix = activeTag ? ` · ${activeTag}` : "";
     if (!queryWords.length) {
-      const had = matches;
+      const had = matches || activeMatches;
       matches = null;
       hits = null;
       chipHits = null;
       drawMatches = null;
+      activeMatches = null;
       allBtn.style.display = "none";
       const drawn = !level && drawRows.length ? ` · ${plural(drawRows.length, "drawing", "drawings")}` : "";
-      setCount(level ? plural(diagramsBelow(level), "diagram", "diagrams") : `${plural(all.length, "diagram", "diagrams")}${drawn}`);
+      if (activeTag) {
+        const shownHere = level ? diagramsBelow(level, scoped) : scoped.length;
+        const totalHere = level ? diagramsBelow(level, all) : all.length;
+        setCount(`${shownHere} of ${totalHere} ${totalHere === 1 ? "diagram" : "diagrams"}${tagSuffix}`);
+      } else {
+        setCount(level ? plural(diagramsBelow(level), "diagram", "diagrams") : `${plural(all.length, "diagram", "diagrams")}${drawn}`);
+      }
       if (had) invalidate();
       return;
     }
     drawMatches = new Set();
     for (const row of drawRows) if (matchesQuery(drawingSearchKey(row), queryWords)) drawMatches.add(row.uid);
+    activeMatches = activeOpen && Array.isArray(activePages) ? new Set() : null;
+    if (activeMatches) {
+      for (const p of activePages) if (matchesQuery(String(p.pageTitle || "").toLowerCase(), queryWords)) activeMatches.add(p.pageUid);
+    }
     matches = new Set();
     const below = new Map();
-    for (const e of all) {
+    for (const e of scoped) {
       if (!matchesQuery(searchKey(e), queryWords)) continue;
       matches.add(e.uid);
       for (const p of prefixesOf(e)) below.set(p, (below.get(p) || 0) + 1);
@@ -1184,7 +1276,7 @@ export function createAtlasView({
     }
     const here = level ? below.get(level) || 0 : matches.size;
     const drawn = drawRows.length ? level ? drawMatches.size ? ` · ${plural(drawMatches.size, "drawing", "drawings")}` : "" : ` · ${drawMatches.size} of ${drawRows.length} drawings` : "";
-    setCount(level ? `${here} here · ${matches.size} in all${drawn}` : `${matches.size} of ${all.length}${drawn}`);
+    setCount(level ? `${here} here · ${matches.size} in all${drawn}${tagSuffix}` : `${matches.size} of ${scoped.length}${drawn}${tagSuffix}`);
     let first = null;
     const rects = [];
     if (layout) {
@@ -1222,7 +1314,11 @@ export function createAtlasView({
     }
     if (!n.uid) return;
     if (n.role === "drawing") openDrawing(n.uid, { sidebar: Boolean(sidebar) });
-    else if (sidebar) onOpenSidebar(n.uid);
+    else if (n.role === "active") {
+      if (sidebar) openPageTitle(n.pageTitle, n, { sidebar: true });
+      else if (n.hasBoard && n.primaryBoardUid) openTile(n.primaryBoardUid);
+      else openPageTitle(n.pageTitle, n, { sidebar: false });
+    } else if (sidebar) onOpenSidebar(n.uid);
     else openTile(n.uid);
   };
   const openTile = (uid) => {
@@ -1327,14 +1423,36 @@ export function createAtlasView({
     const canOpen = !atRoot && canOpenPageOf(level, null);
     const canSub = !atRoot && typeof onNewPage === "function" && canNestUnder(level);
     const tidy = isArranged();
-    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${tidy}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}|${layout?.byId?.has("region:excalidraw")}`;
+    const tagList = collectAtlasTags(entries());
+    const hasTags = tagList.length > 0 || Boolean(activeTag);
+    const canActive = atRoot && typeof queryActiveFn === "function";
+    const key = `${levelKey(level)}|${exists}|${canOpen}|${canSub}|${tidy}|${hasTags}|${activeTag || ""}|${canActive}|${activeOpen}|${activeDays}|${layout?.byId?.has("region:recent")}|${layout?.byId?.has("region:daily")}|${layout?.byId?.has("region:pages")}|${layout?.byId?.has("region:excalidraw")}|${layout?.byId?.has("region:active")}`;
     if (key === toolbarKey) return;
     toolbarKey = key;
     chipRecent.style.display = atRoot && layout?.byId?.has("region:recent") ? "" : "none";
     chipDaily.style.display = atRoot && layout?.byId?.has("region:daily") ? "" : "none";
     chipPages.style.display = atRoot && layout?.byId?.has("region:pages") ? "" : "none";
     chipDrawings.style.display = atRoot && layout?.byId?.has("region:excalidraw") ? "" : "none";
-    if (!atRoot) gotoChip.style.display = "none";
+    if (chipTags) {
+      chipTags.style.display = hasTags ? "" : "none";
+      const label = activeTag ? `${activeTag} \u00d7` : "Tags";
+      if (chipTags.textContent !== label) chipTags.textContent = label;
+      chipTags.classList.toggle("pxd-atlas__chip--active", Boolean(activeTag));
+      chipTags.setAttribute("aria-pressed", activeTag ? "true" : "false");
+      chipTags.setAttribute("title", activeTag ? `Filtered by ${activeTag} (click to change or clear)` : "Filter boards by tag or attribute");
+    }
+    if (chipActive) {
+      chipActive.style.display = canActive ? "" : "none";
+      chipActive.classList.toggle("pxd-atlas__chip--active", activeOpen);
+      chipActive.setAttribute("aria-pressed", activeOpen ? "true" : "false");
+      chipActive.setAttribute("title", "Show pages active in the last 30 or 90 days");
+    }
+    if (!atRoot) {
+      gotoChip.style.display = "none";
+      if (activeBarEl) activeBarEl.style.display = "none";
+    } else if (activeBarEl) {
+      activeBarEl.style.display = activeOpen ? "" : "none";
+    }
     openPageBtn.style.display = canOpen ? "" : "none";
     if (canOpen) {
       const label = exists === false ? "Create & open page" : "Open page";
@@ -1559,12 +1677,307 @@ export function createAtlasView({
     ren.input.setAttribute("aria-invalid", "true");
   }
 
-  // ---------------------------------------------------------------- New sub-page popover (section 7)
+  // ---------------------------------------------------------------- New sub-page popover (section 7), Tags & Active
   function closePopover() {
-    if (!pop) return false;
-    try { pop.el.remove(); } catch { /* gone */ }
-    pop = null;
+    let closed = false;
+    if (pop) {
+      try { pop.el.remove(); } catch { /* gone */ }
+      pop = null;
+      closed = true;
+    }
+    if (tagFilterPop) {
+      try { tagFilterPop.el.remove(); } catch { /* gone */ }
+      tagFilterPop = null;
+      closed = true;
+    }
+    if (tagEditPop) {
+      try { tagEditPop.el.remove(); } catch { /* gone */ }
+      tagEditPop = null;
+      closed = true;
+    }
+    return closed;
+  }
+
+  // HEP-16: filter the map by a board tag or attribute.
+  function setActiveTag(nextTag) {
+    const clean = typeof nextTag === "string" && tagKey(nextTag) ? nextTag : null;
+    const next = clean && activeTag && tagKey(clean) === tagKey(activeTag) ? null : clean;
+    if (tagFilterPop) {
+      try { tagFilterPop.el.remove(); } catch { /* gone */ }
+      tagFilterPop = null;
+    }
+    if (next === activeTag) return;
+    activeTag = next;
+    layoutDirty = true;
+    layoutGen += 1;
+    if (!live()) return;
+    relayout(true);
+    if (hasItems()) {
+      fitted = true;
+      setCam(fitAll(), { animate: true });
+    }
+    invalidate();
+  }
+
+  function openTagFilterPopover() {
+    if (!open || !chipTags) return;
+    if (tagFilterPop) {
+      closePopover();
+      return;
+    }
+    closeMenu();
+    closePopover();
+    const list = collectAtlasTags(entries());
+    if (!list.length && !activeTag) return;
+    const box2 = el("div", "pxd-atlas__tag-pop", root);
+    box2.setAttribute("role", "dialog");
+    box2.setAttribute("aria-label", "Filter by tag");
+    const listEl = el("div", "pxd-atlas__tag-list", box2);
+    const activeK = activeTag ? tagKey(activeTag) : "";
+    if (activeTag) {
+      const clr = el("button", "pxd-atlas__tag-opt pxd-atlas__tag-clear", listEl, "Show all boards");
+      clr.type = "button";
+      clr.dataset.tagClear = "1";
+      clr.setAttribute("data-tag-clear", "1");
+    }
+    for (const item of list) {
+      const on = Boolean(activeK && item.key === activeK);
+      const b = el("button", `pxd-atlas__tag-opt${on ? " pxd-atlas__tag-opt--active" : ""}`, listEl);
+      b.type = "button";
+      b.dataset.tagLabel = item.label;
+      b.setAttribute("data-tag-label", item.label);
+      el("span", "pxd-atlas__tag-opt-label", b, item.label);
+      el("span", "pxd-atlas__tag-count", b, String(item.count));
+    }
+    let left = 12;
+    let top = TOOLBAR_SPACE;
+    try {
+      const r = chipTags.getBoundingClientRect?.();
+      if (r && (r.width || r.height)) {
+        left = Math.max(8, Math.min(r.left - box.left, size.w - 260));
+        top = r.bottom - box.top + 6;
+      }
+    } catch { /* layout */ }
+    box2.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    tagFilterPop = { el: box2 };
+    const first = box2.querySelector("button");
+    try { first?.focus?.({ preventScroll: true }); } catch { first?.focus?.(); }
+  }
+
+  // HEP-16: inline popover to add/remove `#tag` on a board block in one undo step (never touches `{{[[diagram]]}}` or props).
+  function openTagEditor(uid, p = null) {
+    if (typeof editTagsFn !== "function" || !open || !uid) return false;
+    const entry = entryOf(uid);
+    if (!entry) return false;
+    closeMenu();
+    closePopover();
+    foldUnfold({ animate: false });
+    finishRename(true);
+    const initialBlockTags = extractBlockTags(entry.string || "");
+    const initialKeys = new Set(initialBlockTags.map(tagKey));
+    const childOnly = (Array.isArray(entry.tags) ? entry.tags : []).filter((t) => !initialKeys.has(tagKey(t)));
+    const staged = initialBlockTags.slice();
+
+    const box2 = el("div", "pxd-atlas__tag-editor", root);
+    box2.setAttribute("role", "dialog");
+    box2.setAttribute("aria-label", "Edit board tags");
+    el("div", "pxd-atlas__tag-editor-head", box2, `Tags · ${displayName(entry).text}`);
+    const pillsEl = el("div", "pxd-atlas__tag-pills", box2);
+    const row = el("div", "pxd-atlas__pop-row", box2);
+    const input = el("input", "pxd-atlas__pop-input", row);
+    input.type = "text";
+    input.setAttribute("aria-label", "Add tag");
+    input.setAttribute("placeholder", "Add #tag…");
+    input.placeholder = "Add #tag…";
+    input.setAttribute("spellcheck", "false");
+    const addBtn = el("button", "pxd-atlas__btn pxd-atlas__tag-add", row, "Add");
+    addBtn.type = "button";
+    const suggestEl = el("div", "pxd-atlas__tag-suggest", box2);
+    const actionsRow = el("div", "pxd-atlas__tag-editor-actions", box2);
+    const cancelBtn = el("button", "pxd-atlas__btn pxd-atlas__quiet pxd-atlas__tag-cancel", actionsRow, "Cancel");
+    cancelBtn.type = "button";
+    const saveBtn = el("button", "pxd-atlas__btn pxd-atlas__pop-ok pxd-atlas__tag-save", actionsRow, "Save");
+    saveBtn.type = "button";
+
+    const render = () => {
+      pillsEl.replaceChildren();
+      for (const tag of staged) {
+        const pill = el("span", "pxd-atlas__tag-pill", pillsEl);
+        el("span", "pxd-atlas__tag-pill-text", pill, tag);
+        const rm = el("button", "pxd-atlas__tag-pill-x", pill, "\u00d7");
+        rm.type = "button";
+        rm.dataset.removeTag = tag;
+        rm.setAttribute("data-remove-tag", tag);
+        rm.setAttribute("aria-label", `Remove ${tag}`);
+      }
+      for (const attr of childOnly) {
+        const pill = el("span", "pxd-atlas__tag-pill pxd-atlas__tag-pill--attr", pillsEl, attr);
+        pill.setAttribute("title", "Attribute from child block");
+      }
+      if (!staged.length && !childOnly.length) {
+        el("span", "pxd-atlas__empty-line", pillsEl, "No tags yet");
+      }
+      suggestEl.replaceChildren();
+      const stagedKeys = new Set(staged.map(tagKey));
+      const suggestions = collectAtlasTags(entries())
+        .filter((it) => !it.isAttr && !stagedKeys.has(it.key))
+        .slice(0, 6);
+      for (const s of suggestions) {
+        const sb = el("button", "pxd-atlas__tag-suggest-btn", suggestEl, `+ ${s.label}`);
+        sb.type = "button";
+        sb.dataset.suggestTag = s.label;
+        sb.setAttribute("data-suggest-tag", s.label);
+      }
+      suggestEl.style.display = suggestions.length ? "" : "none";
+    };
+    const stageAdd = (raw) => {
+      const label = displayTag(raw);
+      if (!label) return false;
+      const k = tagKey(label);
+      if (!staged.some((t) => tagKey(t) === k)) {
+        staged.push(label);
+        render();
+      }
+      input.value = "";
+      return true;
+    };
+    const stageRemove = (tag) => {
+      const k = tagKey(tag);
+      const i = staged.findIndex((t) => tagKey(t) === k);
+      if (i >= 0) {
+        staged.splice(i, 1);
+        render();
+      }
+    };
+    const save = async () => {
+      if (!tagEditPop || tagEditPop.busy) return;
+      if (cleanTagName(input.value)) stageAdd(input.value);
+      const stagedKeys = new Set(staged.map(tagKey));
+      const remove = initialBlockTags.filter((t) => !stagedKeys.has(tagKey(t)));
+      const add = staged.filter((t) => !initialKeys.has(tagKey(t)));
+      const mine = tagEditPop;
+      mine.busy = true;
+      closePopover();
+      if (!add.length && !remove.length) {
+        try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
+        return;
+      }
+      let res;
+      try { res = await editTagsFn(uid, { add, remove }); } catch { res = { ok: false, label: "Could not update tags" }; }
+      if (destroyed) return;
+      if (res?.ok) {
+        layoutGen += 1;
+        if (open) {
+          relayout(false);
+          invalidate();
+        }
+      } else if (open) {
+        api.toast({ message: res?.label || "Could not update tags" });
+      }
+      try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
+    };
+
+    render();
+    let left = Math.max(12, Math.round((size.w - 310) / 2));
+    let top = TOOLBAR_SPACE + 12;
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      left = Math.max(8, Math.min(Math.round(p.x), size.w - 320));
+      top = Math.max(TOOLBAR_SPACE, Math.min(Math.round(p.y), size.h - 210));
+    } else {
+      const tr = api.tileScreenRect(uid);
+      if (tr) {
+        left = Math.max(8, Math.min(Math.round(tr.x), size.w - 320));
+        top = Math.max(TOOLBAR_SPACE, Math.min(Math.round(tr.y + tr.h + 6), size.h - 210));
+      }
+    }
+    box2.style.transform = `translate(${left}px, ${top}px)`;
+    tagEditPop = { el: box2, uid, input, busy: false, stageAdd, stageRemove, save };
+    try { input.focus({ preventScroll: true }); } catch { input.focus?.(); }
     return true;
+  }
+
+  // Gap #4: whole-graph Active (30d / 90d) controls bar and on-demand loader (never called on initial Atlas open).
+  function renderActiveBar() {
+    if (!activeOpen || level != null) {
+      if (activeBarEl) activeBarEl.style.display = "none";
+      return;
+    }
+    if (!activeBarEl) {
+      activeBarEl = el("div", "pxd-atlas__active-bar", root);
+      activeBarEl.setAttribute("role", "region");
+      activeBarEl.setAttribute("aria-label", "Active pages controls");
+    }
+    activeBarEl.style.display = "";
+    activeBarEl.replaceChildren();
+    el("span", "pxd-atlas__active-label", activeBarEl, "Active:");
+    const seg = el("div", "pxd-atlas__active-seg", activeBarEl);
+    for (const d of [30, 90]) {
+      const b = el("button", `pxd-atlas__active-seg-btn${activeDays === d ? " pxd-atlas__active-seg-btn--on" : ""}`, seg, `${d}d`);
+      b.type = "button";
+      b.dataset.activeDays = String(d);
+      b.setAttribute("data-active-days", String(d));
+      b.setAttribute("aria-pressed", activeDays === d ? "true" : "false");
+    }
+    const dailyBtn = el("button", `pxd-atlas__active-daily${activeIncludeDaily ? " pxd-atlas__active-daily--on" : ""}`, activeBarEl, "Include daily notes");
+    dailyBtn.type = "button";
+    dailyBtn.dataset.activeDaily = "1";
+    dailyBtn.setAttribute("data-active-daily", "1");
+    dailyBtn.setAttribute("aria-pressed", activeIncludeDaily ? "true" : "false");
+    const n = Array.isArray(activePages) ? activePages.length : 0;
+    el("span", "pxd-atlas__active-meta", activeBarEl, n ? `${n} active ${n === 1 ? "page" : "pages"}` : `No active pages in last ${activeDays}d`);
+    const closeActive = el("button", "pxd-atlas__active-close", activeBarEl, "\u00d7");
+    closeActive.type = "button";
+    closeActive.dataset.activeClose = "1";
+    closeActive.setAttribute("data-active-close", "1");
+    closeActive.setAttribute("aria-label", "Hide Active view");
+    closeActive.setAttribute("title", "Hide Active view");
+  }
+
+  function closeActiveRegion() {
+    if (!activeOpen && !activeBarEl) return;
+    activeSeq += 1;
+    activeOpen = false;
+    activePages = null;
+    activeMatches = null;
+    if (activeBarEl) {
+      try { activeBarEl.remove(); } catch { /* gone */ }
+      activeBarEl = null;
+    }
+    layoutDirty = true;
+    layoutGen += 1;
+    if (live()) {
+      relayout(false);
+      invalidate();
+    }
+  }
+
+  function loadActivePages({ jump = false } = {}) {
+    if (typeof queryActiveFn !== "function" || destroyed || !open) return;
+    const seq = ++activeSeq;
+    activeOpen = true;
+    const apply = (rows) => {
+      if (seq !== activeSeq || destroyed || !open || !activeOpen) return;
+      activePages = Array.isArray(rows) ? rows : [];
+      activeVer += 1;
+      layoutDirty = true;
+      layoutGen += 1;
+      relayout(false);
+      renderActiveBar();
+      const region = layout?.byId?.get("region:active");
+      if (jump && region) {
+        fitted = false;
+        const rect = { ...region.rect, h: Math.min(region.rect.h, region.rect.w * Math.max(0.2, (size.h - TOOLBAR_SPACE) / Math.max(1, size.w))) };
+        setCam(fitRect(rect, 1), { animate: true });
+      }
+      invalidate();
+    };
+    let result;
+    try { result = queryActiveFn({ days: activeDays, includeDaily: activeIncludeDaily }); } catch { result = []; }
+    if (result && typeof result.then === "function") {
+      result.then(apply, () => apply([]));
+    } else {
+      apply(result);
+    }
   }
   // ---------------------------------------------------------------- `+ N more` unfolds the tile (R7 A1-b)
   // The tile grows in place into every board inside it (src/view/atlas-unfold.js). Built from the index in memory (no
@@ -2051,20 +2464,33 @@ export function createAtlasView({
     hoverBoardUid = uid;
     try { onHoverBoard?.(uid); } catch { /* warming is optional */ }
   };
+  const activeActionAt = (n, p) => {
+    if (!n || n.role !== "active" || !p) return null;
+    const r = rectOf(n);
+    const sr = { x: r.x * cam.zoom + cam.tx, y: r.y * cam.zoom + cam.ty, w: r.w * cam.zoom, h: r.h * cam.zoom };
+    const acts = activeTileActions(n, sr, { compassAvailable: isCompassAvailable() });
+    for (const act of acts) {
+      const ar = act.rect;
+      if (p.x >= ar.x && p.x <= ar.x + ar.w && p.y >= ar.y && p.y <= ar.y + ar.h) return act.id;
+    }
+    return null;
+  };
   const hover = (p) => {
     const w = world(p);
     const hit = hitAt(w);
     const id = hit?.node?.id ?? null;
-    noteHoverBoard(hit?.node?.type === "tile" && hit.node.uid && hit.node.role !== "drawing" ? hit.node.uid : null);
+    noteHoverBoard(hit?.node?.type === "tile" && hit.node.uid && hit.node.role !== "drawing" && hit.node.role !== "active" ? hit.node.uid : null);
     const part = hit?.part ?? null;
     const chip = part === "chip" && hit.chip ? hit.chip : null;
     const nextChipUid = chip ? (chip.more ? MORE_CHIP : chip.uid ?? null) : null;
     const nextHighlight = nextChipUid && nextChipUid !== MORE_CHIP && isDrawnOnMap(nextChipUid) ? nextChipUid : null;
-    if (id !== hoverId || part !== hoverPart || nextChipUid !== hoverChipUid || nextHighlight !== highlightUid) {
+    const nextActiveAct = hit?.node?.role === "active" ? activeActionAt(hit.node, p) : null;
+    if (id !== hoverId || part !== hoverPart || nextChipUid !== hoverChipUid || nextHighlight !== highlightUid || nextActiveAct !== hoverActiveAct) {
       hoverId = id;
       hoverPart = part;
       hoverChipUid = nextChipUid;
       highlightUid = nextHighlight;
+      hoverActiveAct = nextActiveAct;
       invalidate();
     }
     const n = hit?.node;
@@ -2096,9 +2522,11 @@ export function createAtlasView({
   };
   const captionOf = (n) => {
     if (n.role === "drawing") return n.label ? `${n.title} · ${n.label}` : n.title || "";
+    if (n.role === "active") return n.meta ? `${n.pageTitle || n.title}\n${n.meta}` : (n.pageTitle || n.title || "");
     const e = entryOf(n.uid);
     const name = nameOf(n.uid).text;
-    return e?.day ? `${e.day} · ${name}` : name;
+    const head = e?.day ? `${e.day} · ${name}` : name;
+    return e?.tags?.length ? `${head}\n${e.tags.join(" ")}` : head;
   };
 
   // ---------------------------------------------------------------- drag and drop
@@ -2425,6 +2853,16 @@ export function createAtlasView({
       showMenu([["Open", () => openDrawing(uid, { sidebar: false })], ["Open in sidebar", () => openDrawing(uid, { sidebar: true })]], p);
       return;
     }
+    if (n?.role === "active") {
+      const items = [];
+      if (n.hasBoard && n.primaryBoardUid) items.push(["Open board", () => openTile(n.primaryBoardUid)]);
+      items.push(["New whiteboard on page", () => { void newHere(n.pageTitle); }]);
+      if (isCompassAvailable()) items.push(["Open in Compass", () => openInCompass(n.pageUid)]);
+      items.push(["Open page", () => openPageTitle(n.pageTitle, n, { sidebar: false })]);
+      items.push(["Open in sidebar", () => openPageTitle(n.pageTitle, n, { sidebar: true })]);
+      showMenu(items, p);
+      return;
+    }
     const runs = {
       open: () => openTile(n.uid),
       sidebar: () => onOpenSidebar(n.uid),
@@ -2436,11 +2874,13 @@ export function createAtlasView({
         if (unfoldOpen() && unfold.chips().includes(n.uid)) unfold.rename(n.uid);
         else beginRename(n.uid);
       },
+      tags: () => openTagEditor(n.uid, p),
       up: () => moveUp(n.uid),
       delete: () => onDelete(n.uid),
     };
     const items = tileMenuItems(entryOf(n.uid), {
       canRename: typeof onRename === "function",
+      canEditTags: typeof editTagsFn === "function",
       canDelete: typeof onDelete === "function",
       lookup: entryOf,
       nameOf: (x) => (x ? displayName(x).text : ""),
@@ -2556,7 +2996,7 @@ export function createAtlasView({
       if (moved <= DRAG_PX) return;
       invalidate();
       const arrangeable = level != null && g.hit?.node && g.hit.node.type !== "container" && arrangeKey(g.hit.node) && typeof arrangement?.set === "function";
-      if ((g.hit?.node?.type === "tile" && g.hit.node.role !== "drawing") || arrangeable) startDrag(g);
+      if ((g.hit?.node?.type === "tile" && g.hit.node.role !== "drawing" && g.hit.node.role !== "active") || arrangeable) startDrag(g);
       else {
         g.kind = "pan";
         setCursor("grabbing");
@@ -2614,6 +3054,25 @@ export function createAtlasView({
       focusId = n.id;
       invalidate();
       openDrawing(n.uid, { sidebar: Boolean(ev.metaKey || ev.ctrlKey || ev.shiftKey) });
+      return;
+    }
+    if (n.type === "tile" && n.role === "active") {
+      pendingFocus = null;
+      focusId = n.id;
+      invalidate();
+      const act = activeActionAt(n, p);
+      const sidebar = Boolean(ev.metaKey || ev.ctrlKey || ev.shiftKey);
+      if (act === "compass") { openInCompass(n.pageUid); return; }
+      if (act === "board" && n.primaryBoardUid) {
+        if (sidebar) onOpenSidebar(n.primaryBoardUid);
+        else openTile(n.primaryBoardUid);
+        return;
+      }
+      if (act === "new-board") { void newHere(n.pageTitle); return; }
+      if (sidebar) openPageTitle(n.pageTitle, n, { sidebar: true });
+      else if (ev.altKey) openPageTitle(n.pageTitle, n, { sidebar: false });
+      else if (n.hasBoard && n.primaryBoardUid) openTile(n.primaryBoardUid);
+      else openPageTitle(n.pageTitle, n, { sidebar: false });
       return;
     }
     if (n.type === "tile") {
@@ -2746,8 +3205,29 @@ export function createAtlasView({
     if (floatOwnsKeys(root, t, doc.activeElement)) return;
     // Q1-R 12: a key that confirms an IME composition (Enter, arrows, Esc) in the tile name field, the `+ N more` filter
     // or the New sub-page field belongs to the IME, as on the board.
-    if (isComposingKey(ev) && ((ren && t === ren.input) || unfold?.el?.contains?.(t) || pop?.el?.contains?.(t))) {
+    if (isComposingKey(ev) && ((ren && t === ren.input) || unfold?.el?.contains?.(t) || pop?.el?.contains?.(t) || tagEditPop?.el?.contains?.(t))) {
       ev.stopPropagation?.();
+      return;
+    }
+    // HEP-16: inline tag editor popover keys stay inside it (Enter adds tag or saves, Esc cancels without writing).
+    if (tagEditPop && tagEditPop.el.contains(t)) {
+      ev.stopPropagation?.();
+      if (ev.key === "Escape") {
+        ev.preventDefault?.();
+        closePopover();
+        try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
+      } else if (ev.key === "Enter" && t === tagEditPop.input) {
+        ev.preventDefault?.();
+        if ((ev.metaKey || ev.ctrlKey) || !String(tagEditPop.input.value || "").trim()) void tagEditPop.save();
+        else tagEditPop.stageAdd(tagEditPop.input.value);
+      }
+      return;
+    }
+    if (tagFilterPop && tagFilterPop.el.contains(t) && ev.key === "Escape") {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      closePopover();
+      try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
       return;
     }
     // R6 N1-c: the tile name field has its keys: Enter keeps a non-empty name, Esc keeps the old one.
@@ -2833,6 +3313,7 @@ export function createAtlasView({
       if (cancelDrag()) return;
       if (closePopover()) return;
       if (search.value) { clearSearch(); return; }
+      if (activeTag) { setActiveTag(null); return; }
       goUpOrClose();
       return;
     }
@@ -2841,7 +3322,7 @@ export function createAtlasView({
     if (key === "F2") {
       handled();
       const n = layout?.byId?.get(focusId);
-      if (n?.type === "tile" && n.uid && n.role !== "drawing") beginRename(n.uid);
+      if (n?.type === "tile" && n.uid && n.role !== "drawing" && n.role !== "active") beginRename(n.uid);
       return;
     }
     // R8 M1-b: the menu key (or Shift+F10) opens the focused tile's menu.
@@ -2901,12 +3382,41 @@ export function createAtlasView({
     try { to.focus({ preventScroll: true }); } catch { to.focus?.(); }
     return true;
   }
-  // R10 Y3-1: after a close the user asked for, the keyboard goes back to where it was before the map opened, unless
-  // it has moved somewhere outside the map meanwhile (a Roam block being typed in keeps it).
+  // R10 Y3-1 & R10 Polish: after a close the user asked for, the keyboard goes back to where it was before the map
+  // opened (unless moved outside the map meanwhile). When the opener button and/or its old board root detached (e.g.,
+  // Shift-clicking a tile to open the right sidebar re-rendered the board behind), fall back to the active visible
+  // `.pxd-root` for the same board (or any visible main board root) before falling back to `document.body`.
+  const isFocusableTarget = (n) => {
+    if (!n || n.isConnected === false || root.contains(n) || typeof n.focus !== "function") return false;
+    for (let p = n; p && p !== doc.documentElement; p = p.parentElement) {
+      if (p.hidden || p.style?.display === "none" || p.style?.visibility === "hidden") return false;
+    }
+    return true;
+  };
+  function findFallbackBoardRoot() {
+    let list = [];
+    try { list = [...(doc.querySelectorAll?.(".pxd-root") || [])]; } catch { list = []; }
+    const valid = list.filter((n) => (
+      isFocusableTarget(n)
+      && !n.classList?.contains?.("pxd-sketch")
+      && !n.classList?.contains?.("pxd-linksmenu")
+    ));
+    if (!valid.length) return null;
+    const isSidebar = (n) => Boolean(n.classList?.contains?.("pxd-root--sidebar") || n.closest?.("#right-sidebar, .rm-sidebar-window"));
+    let wantUid = openedFromBoardUid;
+    if (!wantUid && typeof activeBoardUid === "function") {
+      try { wantUid = activeBoardUid() || null; } catch { wantUid = null; }
+    }
+    const sameBoard = (n) => Boolean(wantUid && (n.dataset?.board === wantUid || n.getAttribute?.("data-board") === wantUid));
+    return valid.find((n) => sameBoard(n) && !isSidebar(n))
+      || valid.find((n) => sameBoard(n))
+      || valid.find((n) => !isSidebar(n))
+      || valid[0];
+  }
   function giveFocusBack() {
     const a = doc.activeElement;
     if (a && a !== doc.body && a.isConnected !== false && !root.contains(a)) return;
-    const to = [openedFrom, openedFromRoot].find((n) => n && n.isConnected !== false && !root.contains(n) && typeof n.focus === "function");
+    const to = [openedFrom, openedFromRoot].find(isFocusableTarget) || findFallbackBoardRoot();
     if (!to) return;
     try { to.focus({ preventScroll: true }); } catch { to.focus?.(); }
   }
@@ -2917,6 +3427,7 @@ export function createAtlasView({
       ev.preventDefault?.();
       if (closePopover()) return;
       if (search.value) clearSearch();
+      else if (activeTag) setActiveTag(null);
       else {
         search.blur?.();
         goUpOrClose();
@@ -3014,6 +3525,66 @@ export function createAtlasView({
       return;
     }
     if (unfold && unfold.el.contains(ev.target)) return;
+    if (tagFilterPop && tagFilterPop.el.contains(ev.target)) {
+      const clr = ev.target?.closest?.(".pxd-atlas__tag-clear");
+      if (clr) { setActiveTag(null); return; }
+      const opt = ev.target?.closest?.(".pxd-atlas__tag-opt");
+      if (opt && opt.dataset?.tagLabel) { setActiveTag(opt.dataset.tagLabel); return; }
+      return;
+    }
+    if (tagEditPop && tagEditPop.el.contains(ev.target)) {
+      const rm = ev.target?.closest?.(".pxd-atlas__tag-pill-x");
+      if (rm && rm.dataset?.removeTag) { tagEditPop.stageRemove(rm.dataset.removeTag); return; }
+      const sug = ev.target?.closest?.(".pxd-atlas__tag-suggest-btn");
+      if (sug && sug.dataset?.suggestTag) { tagEditPop.stageAdd(sug.dataset.suggestTag); return; }
+      if (ev.target?.closest?.(".pxd-atlas__tag-add")) { tagEditPop.stageAdd(tagEditPop.input.value); return; }
+      if (ev.target?.closest?.(".pxd-atlas__tag-save")) { void tagEditPop.save(); return; }
+      if (ev.target?.closest?.(".pxd-atlas__tag-cancel")) {
+        closePopover();
+        try { if (open) root.focus?.({ preventScroll: true }); } catch { /* focus */ }
+        return;
+      }
+      return;
+    }
+    if (activeBarEl && activeBarEl.contains(ev.target)) {
+      const dBtn = ev.target?.closest?.(".pxd-atlas__active-seg-btn");
+      if (dBtn) {
+        const nextDays = Number(dBtn.dataset?.activeDays) === 90 ? 90 : 30;
+        if (nextDays !== activeDays) {
+          activeDays = nextDays;
+          loadActivePages({ jump: true });
+        }
+        return;
+      }
+      if (ev.target?.closest?.(".pxd-atlas__active-daily")) {
+        activeIncludeDaily = !activeIncludeDaily;
+        loadActivePages({ jump: true });
+        return;
+      }
+      if (ev.target?.closest?.(".pxd-atlas__active-close")) {
+        closeActiveRegion();
+        return;
+      }
+      return;
+    }
+    if (chipTags && ev.target?.closest?.(".pxd-atlas__tags-chip") === chipTags) {
+      finishEntry();
+      openTagFilterPopover();
+      return;
+    }
+    if (chipActive && ev.target?.closest?.(".pxd-atlas__active-chip") === chipActive) {
+      finishEntry();
+      if (!activeOpen) loadActivePages({ jump: true });
+      else {
+        const region = layout?.byId?.get("region:active");
+        if (region) {
+          fitted = false;
+          const rect = { ...region.rect, h: Math.min(region.rect.h, region.rect.w * Math.max(0.2, (size.h - TOOLBAR_SPACE) / Math.max(1, size.w))) };
+          setCam(fitRect(rect, 1), { animate: true });
+        } else loadActivePages({ jump: true });
+      }
+      return;
+    }
     if (pop && pop.el.contains(ev.target)) {
       if (ev.target?.closest?.(".pxd-atlas__pop-ok")) void submitPopover();
       return;
@@ -3145,7 +3716,19 @@ export function createAtlasView({
     hoverId = null;
     hoverPart = null;
     hoverChipUid = null;
+    hoverActiveAct = null;
     highlightUid = null;
+    if (activeOpen || activeBarEl) {
+      activeSeq += 1;
+      activeOpen = false;
+      activePages = null;
+      activeMatches = null;
+      if (activeBarEl) {
+        try { activeBarEl.remove(); } catch { /* gone */ }
+        activeBarEl = null;
+      }
+      layoutDirty = true;
+    }
     leftAt = 0;
     levelSeq += 1;
     entering = null;
@@ -3208,9 +3791,14 @@ export function createAtlasView({
       }
       const wasOpen = open;
       if (!wasOpen) {
+        ensureExtraChips();
         const a = doc.activeElement;
         openedFrom = a && a !== doc.body && !root.contains(a) ? a : null;
         openedFromRoot = openedFrom?.closest?.(".pxd-root") || null;
+        const rootUid = openedFromRoot?.dataset?.board || openedFromRoot?.getAttribute?.("data-board") || null;
+        let screenUid = null;
+        try { screenUid = typeof activeBoardUid === "function" ? activeBoardUid() || null : null; } catch { screenUid = null; }
+        openedFromBoardUid = rootUid || screenUid || focusUid || null;
         closeAsked = false;
       }
       root.classList.remove("pxd-atlas--fading");
@@ -3475,7 +4063,7 @@ export function createAtlasView({
     },
     // R7 A1-b: the unfolded tile, for tests and the live harness (null when folded).
     unfolded: () => (unfoldOpen() ? unfold : null),
-    stats: () => ({ ...stats, captions: lastFrame?.captions?.length || 0, farNames: lastFrame?.farNames || 0, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, drawings: drawRows.length, drawMatches: drawMatches ? new Set(drawMatches) : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
+    stats: () => ({ ...stats, captions: lastFrame?.captions?.length || 0, farNames: lastFrame?.farNames || 0, layoutNodes: layout?.nodes?.length || 0, camera: { ...cam }, focusId, highlightUid, hoverChipUid, pressed: pressOf(), matches: matches ? matches.size : null, drawings: drawRows.length, drawMatches: drawMatches ? new Set(drawMatches) : null, activeTag, activeOpen, activeDays, activePages: Array.isArray(activePages) ? activePages.length : null, level: shownLevel(), entering: Boolean(entering), moving: Boolean(camAnim) }),
     destroy() {
       if (destroyed) return;
       api.hide();

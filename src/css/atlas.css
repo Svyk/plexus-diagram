@@ -592,3 +592,275 @@
     transition: none;
   }
 }
+
+/* HEP-16: Tags filter chip, dropdown popover, and inline Edit tags popover */
+.pxd-atlas.pxd-tokens button.pxd-atlas__chip.pxd-atlas__chip--active {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-pop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  min-width: 210px;
+  max-width: 280px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-opt {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-opt:hover {
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-opt--active {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-clear {
+  border-bottom: 1px solid var(--pxd-border);
+  border-radius: 5px 5px 0 0;
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-opt-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-count {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-editor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  width: 310px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 13px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-editor-head {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 22px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--pxd-accent);
+  border-radius: 12px;
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-pill--attr {
+  border-color: var(--pxd-border);
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-pill-x {
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-suggest-btn {
+  margin: 0;
+  padding: 2px 7px;
+  border: 1px dashed var(--pxd-border);
+  border-radius: 12px;
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__tag-suggest-btn:hover {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__tag-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Gap #4: Active 30d / 90d whole-graph controls bar */
+.pxd-atlas.pxd-tokens .pxd-atlas__active-bar {
+  position: absolute;
+  left: 12px;
+  top: 52px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 9px;
+  background: var(--pxd-chrome-bg);
+  box-shadow: var(--pxd-shadow);
+  color: var(--pxd-text);
+  font-size: 12px;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__active-label {
+  font-weight: 600;
+  color: var(--pxd-text);
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__active-seg {
+  display: inline-flex;
+  border: 1px solid var(--pxd-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--pxd-card);
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__active-seg-btn {
+  margin: 0;
+  padding: 2px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__active-seg-btn--on {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__active-daily {
+  margin: 0;
+  padding: 2px 9px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 12px;
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__active-daily--on {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+.pxd-atlas.pxd-tokens .pxd-atlas__active-meta {
+  color: var(--pxd-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__active-close {
+  margin: 0;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pxd-muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.pxd-atlas.pxd-tokens button.pxd-atlas__active-close:hover {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-text);
+}

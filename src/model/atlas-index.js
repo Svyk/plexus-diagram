@@ -8,6 +8,7 @@ import { createNameTree, splitTitle } from "./atlas-names.js";
 import { crumbBoardName } from "./crumbs.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
+import { bareAttrUids, stripTrailingBlockTags, tagsFromBoard } from "./atlas-tags.js";
 import { boardColor, classifyString, DEFAULT_SIZES, FIT_PAD, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, SCHEMA_VERSION, UNTITLED_BOARD } from "./schema.js";
 
 export const ATLAS_ASPECT = 5 / 3;
@@ -93,6 +94,8 @@ const DIAGRAM_MACRO = /\{\{\s*(?:\[\[diagram\]\]|diagram)(?=[\s:}(])(?:[^{}]|\{\
 export function atlasTitle(string) {
   const own = parseBoardTitle(string);
   if (own) return own;
+  const stripped = stripTrailingBlockTags(string);
+  if (stripped) return parseBoardTitle(stripped.macro);
   return str(string).replace(DIAGRAM_MACRO, " ").replace(/\s+/g, " ").trim();
 }
 
@@ -138,6 +141,7 @@ export function entryFromRow(row) {
     cards: null,
     boards: 0,
     refs: null,
+    tags: tagsFromBoard(string),
   };
 }
 
@@ -162,6 +166,9 @@ export function entriesFromRows(rows, { prev = null } = {}) {
       e.stamp = was.stamp;
       e.cards = was.cards;
       e.refs = Array.isArray(was.refs) ? was.refs : null;
+      if (was.string === e.string && was.edited === e.edited && was.pageStamp === e.pageStamp && Array.isArray(was.tags)) {
+        e.tags = was.tags;
+      }
       if (e.kind === "roam" && (was.kind === "native" || was.kind === "empty")) e.kind = was.kind;
     }
     out.push(e);
@@ -171,7 +178,8 @@ export function entriesFromRows(rows, { prev = null } = {}) {
 
 // What a layout depends on, per entry: membership, parents, pages, order, titles.
 function layoutKey(e) {
-  return [e.parentUid, e.pageUid, e.pageTitle, e.day, e.parent, e.root, e.title, e.kind, e.restored, e.follow, e.boards, e.ancestors.join("/"), e.orderPath.join("/")].join("\u0001");
+  const tags = Array.isArray(e.tags) ? e.tags.join("\u0002") : "";
+  return [e.parentUid, e.pageUid, e.pageTitle, e.day, e.parent, e.root, e.title, e.kind, e.restored, e.follow, e.boards, e.ancestors.join("/"), e.orderPath.join("/"), tags].join("\u0001");
 }
 
 // The difference between two entry sets: added and removed uids, uids whose layout fields changed, and
@@ -522,7 +530,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
   // ---- Read 2 ----
   const stateOf = (uid) => {
     let s = reads.get(uid);
-    if (!s) { s = { top: null, plan: null, next: 0, members: new Map(), budget: 0, native: false, needNative: false, connDone: false, done: false, counts: null, countNext: 0, trees: new Map() }; reads.set(uid, s); }
+    if (!s) { s = { top: null, plan: null, next: 0, members: new Map(), budget: 0, native: false, needNative: false, connDone: false, done: false, counts: null, countNext: 0, trees: new Map(), attrKids: null, attrNext: 0, attrMembers: new Map() }; reads.set(uid, s); }
     return s;
   };
   const needsRead = (uid) => {
@@ -554,12 +562,13 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       return () => readMembers(uid);
     }
     if (plan?.connections && !s.connDone) return () => readConnections(uid);
+    if (s.attrKids && s.attrNext < s.attrKids.length) return () => readAttrValues(uid);
     s.done = true;
     return null;
   };
   // Top alone is the whole thumbnail: no section and no Connections, or Top already fills the 120 rects (then arrows
   // between section members could not draw anyway, so Members is skipped, Connections too).
-  const topIsFull = (plan) => (!plan.sections.length && !plan.connections) || plan.items >= MINI_MAX_RECTS;
+  const topIsFull = (plan, attrCount = 0) => ((!plan.sections.length && !plan.connections) || plan.items >= MINI_MAX_RECTS) && attrCount === 0;
   const finishMini = (uid, mini, miniState, extra = {}) => {
     const e = byUid.get(uid);
     if (!e) return;
@@ -579,6 +588,10 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       return;
     }
     s.top = top;
+    const topKids = kidsOf(top);
+    s.attrKids = bareAttrUids(topKids);
+    s.attrNext = 0;
+    s.attrMembers = new Map();
     s.counts = sectionsToCount(top);
     s.countNext = 0;
     s.trees = new Map();
@@ -587,19 +600,19 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     s.budget = plan.items;
     let kind = e.kind;
     if (e.kind !== "plexus") {
-      const kids = kidsOf(top);
       const plexus = readPlexus(top[":block/props"]);
       if (plexus?.v === SCHEMA_VERSION) kind = "plexus";
-      else if (storedLayoutIn(kids)) kind = "native";
+      else if (storedLayoutIn(topKids)) kind = "native";
       else {
         // Roam's own shapes decide native or empty: one more read, its own step.
         s.needNative = true;
         return;
       }
     }
-    const full = topIsFull(plan);
+    const full = topIsFull(plan, s.attrKids.length);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, ...cardsPatch(s), refs: boardRefsFromTop(top, s.members) });
+    const tags = tagsFromBoard(str(top[":block/string"]) || e.string, topKids, s.attrMembers);
+    finishMini(uid, miniFromTop(top, s.members), full ? "full" : "top", { kind, ...cardsPatch(s), refs: boardRefsFromTop(top, s.members), tags });
   };
   const readNativeOf = (uid) => {
     const s = stateOf(uid);
@@ -607,21 +620,38 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     let native = null;
     try { native = readNative(host, uid); } catch { native = null; }
     const refs = boardRefsFromTop(s.top, s.members);
+    const e = byUid.get(uid);
+    const tags = tagsFromBoard(str(s.top?.[":block/string"]) || e?.string, kidsOf(s.top), s.attrMembers);
     if (native && native.nodes.length) {
       s.native = true;
       s.done = true;
-      finishMini(uid, miniFromNative(native), "full", { kind: "native", ...cardsPatch(s), refs });
+      finishMini(uid, miniFromNative(native), "full", { kind: "native", ...cardsPatch(s), refs, tags });
       return;
     }
     const plan = s.plan;
-    const full = topIsFull(plan);
+    const full = topIsFull(plan, s.attrKids?.length || 0);
     if (full) s.done = true;
-    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", ...cardsPatch(s), refs });
+    finishMini(uid, miniFromTop(s.top, s.members), full ? "full" : "top", { kind: "empty", ...cardsPatch(s), refs, tags });
   };
   const rebuild = (uid) => {
     const s = stateOf(uid);
     const complete = jobFor(uid, "members") === null;
-    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top", { ...cardsPatch(s), refs: boardRefsFromTop(s.top, s.members) });
+    const e = byUid.get(uid);
+    const tags = tagsFromBoard(str(s.top?.[":block/string"]) || e?.string, kidsOf(s.top), s.attrMembers);
+    finishMini(uid, miniFromTop(s.top, s.members), complete ? "full" : "top", { ...cardsPatch(s), refs: boardRefsFromTop(s.top, s.members), tags });
+  };
+  const readAttrValues = (uid) => {
+    const s = stateOf(uid);
+    const batch = s.attrKids.slice(s.attrNext, s.attrNext + MEMBERS_PER_READ);
+    s.attrNext += batch.length;
+    let rows = [];
+    try { rows = host.pullBoardMembers(batch) || []; } catch { rows = []; }
+    for (const row of rows) {
+      const id = str(row?.[":block/uid"]);
+      if (!id) continue;
+      s.attrMembers.set(id, Array.isArray(row[":block/children"]) ? row[":block/children"] : []);
+    }
+    rebuild(uid);
   };
   const readMembers = (uid) => {
     const s = stateOf(uid);
@@ -1016,6 +1046,19 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       replaceEntry(uid, { title });
       emit({ membership: true, minis: [] });
     },
+    // HEP-16: update one board's tags/string in memory right after an inline Edit tags save (zero extra reads).
+    applyTags(uid, { string = null, tags = null } = {}) {
+      const e = byUid.get(uid);
+      if (!e) return;
+      const nextString = typeof string === "string" ? string : e.string;
+      const s = reads.get(uid);
+      const nextTags = Array.isArray(tags)
+        ? tags.slice()
+        : tagsFromBoard(nextString, s?.top ? kidsOf(s.top) : null, s?.attrMembers || null);
+      const nextTitle = typeof string === "string" ? atlasTitle(nextString) : e.title;
+      replaceEntry(uid, { string: nextString, title: nextTitle, tags: nextTags });
+      emit({ membership: true, minis: [] });
+    },
     // L2B-5: add or update a session-created or mounted board directly from in-memory mount data (zero Roam queries).
     upsertBoard(info = {}) {
       if (disposed || !isObject(info)) return false;
@@ -1028,7 +1071,11 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
       const existing = byUid.get(uid);
       if (existing) {
         const patch = {};
-        if (typeof info.string === "string" && info.string && info.string !== existing.string) patch.string = info.string;
+        if (typeof info.string === "string" && info.string && info.string !== existing.string) {
+          patch.string = info.string;
+          if (!Array.isArray(info.tags)) patch.tags = tagsFromBoard(info.string);
+        }
+        if (Array.isArray(info.tags)) patch.tags = info.tags.slice();
         if ((typeof info.title === "string" || typeof info.string === "string") && cleanTitle !== existing.title) patch.title = cleanTitle;
         if (!existing.pageUid && str(info.pageUid)) patch.pageUid = str(info.pageUid);
         if (!existing.pageTitle && str(info.pageTitle)) patch.pageTitle = str(info.pageTitle);
@@ -1083,6 +1130,7 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
         cards: Number.isFinite(info.cards) ? info.cards : null,
         boards: Number.isFinite(info.boards) ? info.boards : 0,
         refs: Array.isArray(info.refs) ? info.refs : null,
+        tags: Array.isArray(info.tags) ? info.tags.slice() : tagsFromBoard(str(info.string)),
       };
       let nextList = [...list, entry];
       if (parent && byUid.has(parent)) {

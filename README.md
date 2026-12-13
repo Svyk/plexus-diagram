@@ -503,6 +503,7 @@ Plexus Diagram, Roam Compass, and Roam Plexus notice each other. Settings → In
 | Tools | W | Board |
 | Tools | B | Table |
 | Tools | C | Connect |
+| Tools | D | Pen |
 | Edit | Enter | Edit, open, or rename |
 | Edit | F2 | Rename page |
 | Edit | ⌘D | Duplicate |

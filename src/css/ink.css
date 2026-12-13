@@ -1,0 +1,119 @@
+/* R11 HEP-10: Pen. The live ink layer over the board world while the Pen is armed, and the stored ink card: a
+   frameless text item whose body is its strokes. Every rule is scoped under .pxd-root. */
+
+.pxd-root .pxd-ink-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-ink-layer[hidden],
+.pxd-root.pxd-root--table .pxd-ink-layer,
+.pxd-root.pxd-root--kanban .pxd-ink-layer,
+.pxd-root.pxd-root--gallery .pxd-ink-layer,
+.pxd-root.pxd-root--outline .pxd-ink-layer {
+  display: none;
+}
+
+.pxd-root .pxd-ink-layer.pxd-ink-layer--eraser {
+  cursor: cell;
+}
+
+.pxd-root .pxd-ink-layer__svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pxd-root .pxd-ink-layer__stroke {
+  stroke: none;
+}
+
+/* The stored ink card. */
+.pxd-root .pxd-item.pxd-item--ink {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.pxd-root .pxd-item.pxd-item--ink .pxd-item__text,
+.pxd-root .pxd-item.pxd-item--ink .pxd-item__header {
+  display: none;
+}
+
+.pxd-root .pxd-item.pxd-item--ink .pxd-item__body {
+  overflow: visible;
+  padding: 0;
+}
+
+.pxd-root .pxd-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-ink path {
+  stroke: none;
+}
+
+.pxd-root .pxd-item.pxd-item--ink.pxd-item--selected {
+  outline: 1.5px solid var(--pxd-accent);
+  outline-offset: 2px;
+}
+
+/* Marked by the eraser, gone on release. */
+.pxd-root .pxd-item.pxd-item--ink-erase {
+  opacity: 0.3;
+}
+
+/* Pen options in the dock. */
+.pxd-root .pxd-dock__pen {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pxd-root .pxd-dock__pen-width {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
+.pxd-root .pxd-dock__pen-width > span {
+  display: block;
+  width: 14px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.pxd-root .pxd-dock__pen-width[data-width="2"] > span { height: 2px; }
+.pxd-root .pxd-dock__pen-width[data-width="4"] > span { height: 4px; }
+.pxd-root .pxd-dock__pen-width[data-width="8"] > span { height: 7px; }
+
+.pxd-root .pxd-dock__pen-eraser.pxd-dock__chosen,
+.pxd-root .pxd-dock__pen-width.pxd-dock__chosen {
+  background: var(--pxd-accent-soft);
+  color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-dock__pen-done {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}

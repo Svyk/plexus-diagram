@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.62.0 — 2026-12-13
+
+Draw freehand on the board, browse boards and sections in a cover-grid Gallery view, study any board as spaced-repetition flashcards, and add pen or typed text annotations directly on PDF pages.
+
+- **Pen on the board (handwriting & sketches).** New **Pen** tool (`D`) on the tool dock with pressure-sensitive freehand strokes, colour/width options, and an **Eraser** (`E` while Pen is active or stylus eraser end). Strokes drawn within a second group into one ink item in one undo step, movable, resizable, recolourable and connectable with arrows, with **Open in Excalidraw** to promote an ink item into a Roam Plexus drawing when installed. Respects locked boards and locked items.
+- **Gallery view.** New **Gallery** view toggle next to Kanban and Table, plus **Open in Gallery view** on followed sections and query cards. Shows cards as a cover grid (first image, PDF cover, Excalidraw/shape cover or text excerpt) sorted by title, created or edited date, with lazy visible-only cover loading, Quick Look on click and zero graph writes.
+- **Study a board as flashcards.** **Study this board** in the board More menu and command sheet walks the board's cards in Trail order (or reading order), showing the first line as question and children as answer with SM-2 ratings (`Again`, `Hard`, `Good`, `Easy`). Detects `#memo` cards and rates them in session without altering Roam Memo's card text, writing clean `Next review::`, `Interval::` and `Ease::` attributes on plain cards in one undo step per rating.
+- **Pen & text notes on PDF pages.** Toggleable **Pen** and **Note** buttons in the PDF side pane header (beside `⚙` and `✕`) let you sketch freehand marks or drop typed notes directly onto PDF pages, saved as Roam-compatible PDF highlight blocks (`Notes by` → date) with an ink or note child so they list in the highlight drawer and drag onto the board as cards. Also keeps the board's relation legend and selection bar cleanly behind and to the left of an open PDF reader so they never cover the reader toolbar.
+
 ## 3.61.0 — 2026-12-12
 
 Lock boards and cards, browse a board as a folding outline, focus chosen blocks on a page card, sort loose fragments into ghost piles, use Roam Compass's relation vocabulary on arrows, filter the map by board tags or recent 30d/90d graph activity, plus 7 new AI tools, mind-map editing upgrades, and Round 10 polish.

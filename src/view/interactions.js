@@ -67,7 +67,7 @@ function dayTargetOf(b, hit) {
 }
 
 export const TOOL_KEYS = Object.fromEntries(SHORTCUTS.filter((row) => row.letter).map((row) => [row.letter, row.tool]));
-export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect"];
+export const TOOLS = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect", "pen"];
 // The tools that put an object on the board. Each shows a placement ghost while armed, and Escape disarms it.
 export const CREATE_TOOLS = new Set(["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"]);
 const SHAPE_PLACE = { w: 160, h: 100 };
@@ -127,7 +127,8 @@ export function whyLabelField(target, active) {
   return fieldOf(target) || (active && active !== target ? fieldOf(active) : null);
 }
 export const SNAP_PX = 6;
-const STICKY_TOOLS = new Set(["select", "hand"]);
+// R11 HEP-10: the Pen stays armed between strokes; its layer (ink-layer.js) takes the presses.
+const STICKY_TOOLS = new Set(["select", "hand", "pen"]);
 
 function boxRegion(imageRect, a, b) {
   const frac = regionBoxFrac(imageRect, a, b);

@@ -53,7 +53,9 @@ export const PIECES = {
     "src/view/read-drawer.js",
     "src/model/read-pane-model.js",
     "src/model/read-drawer-model.js",
-    "src/view/text-layer.js"
+    "src/view/text-layer.js",
+    "src/view/pdf-annotate-layer.js",
+    "src/model/pdf-annotate.js"
   ],
   "ai": [
     "src/view/ask-ai.js",
@@ -69,6 +71,8 @@ export const PIECES = {
   "views": [
     "src/view/kanban-view.js",
     "src/view/table-view.js",
+    "src/view/gallery-view.js",
+    "src/view/study-modal.js",
     "src/view/timeline.js",
     "src/view/present.js",
     "src/view/later-views.js",
@@ -192,6 +196,16 @@ export const DEFERRED = {
       "calls": {
         "close": null,
         "refresh": null,
+        "dispose": null
+      }
+    }
+  },
+  "src/view/gallery-view.js": {
+    "mountGallery": {
+      "calls": {
+        "close": null,
+        "refresh": null,
+        "isOpen": false,
         "dispose": null
       }
     }

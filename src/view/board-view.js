@@ -151,6 +151,9 @@ import { syncEmptyHint } from "./empty-hint.js";
 import { applyMotionClasses, motionProfile, resolveMotion } from "./motion.js";
 import { mountTable } from "./table-view.js";
 import { mountKanban } from "./kanban-view.js";
+import { mountGallery } from "./gallery-view.js";
+import { openStudyModal } from "./study-modal.js";
+import { registerBoardCommands } from "./command-sheet.js";
 import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
@@ -244,6 +247,9 @@ import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
+import { INK_DEFAULT_WIDTH, inkItemHit } from "../model/ink.js";
+import { inkDrawingApi } from "../session-ink.js";
+import { createInkLayer } from "./ink-layer.js";
 import { openCardFocusPopover } from "./card-focus-popover.js";
 import { legendTopForToolbar } from "./avoid.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
@@ -1422,6 +1428,10 @@ function buildBoardView(onFail, {
   const labelsLayer = el("div", "pxd-labels", world);
   const itemsLayer = el("div", "pxd-items", world);
   const overlaySvg = svg("pxd-overlay", world);
+  // R11 HEP-10: the Pen's live layer, made the first time the Pen is armed, and the ink cards the eraser has marked.
+  let inkLayer = null;
+  let inkMarked = [];
+  const penState = { color: "", width: INK_DEFAULT_WIDTH, eraser: false };
   // PXD-2: where the zoom variables go (paintZoomVar). Fixed for the mount: a host that changed later would leave the
   // old one's values shadowing or missing.
   const zoomVarScope = (() => { try { return notedSpeedFlags().zoomVarScope !== false; } catch { return true; } })();
@@ -1891,7 +1901,15 @@ function buildBoardView(onFail, {
   let tableCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
   let kanbanMode = false;
   let kanbanCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
-  // R10: the link legend is painted later; Kanban and Table hide it (no links are drawn there).
+  let galleryMode = false;
+  let galleryCtl = { open() {}, close() {}, refresh() {}, isOpen() { return false; }, dispose() {} };
+  let studyCtl = null;
+  const closeStudy = () => {
+    try { studyCtl?.close?.(); } catch { /* gone */ }
+    studyCtl = null;
+  };
+  let offBoardCommands = () => {};
+  // R10: the link legend is painted later; Kanban, Table and Gallery hide it (no links are drawn there).
   let legendForMode = () => {};
   let lastOverlayClose = 0;
   const noteOverlayClosed = () => { lastOverlayClose = Date.now(); };
@@ -1905,10 +1923,18 @@ function buildBoardView(onFail, {
     disconnectOutline();
     clearOutline();
   };
+  const disarmPenForView = () => {
+    if (root.dataset.tool === "pen") {
+      void inkLayer?.commitNow?.();
+      ctl.setTool("select");
+    }
+  };
   const setTable = (on) => {
     const next = Boolean(on);
+    if (next) disarmPenForView();
     if (next && outlineMode) leaveOutline();
     if (next && kanbanMode) setKanban(false);
+    if (next && galleryMode) setGallery(false);
     if (next) laterCtl.close();
     tableMode = next;
     root.classList.toggle("pxd-root--table", tableMode);
@@ -1919,8 +1945,10 @@ function buildBoardView(onFail, {
   };
   const setKanban = (on) => {
     const next = Boolean(on);
+    if (next) disarmPenForView();
     if (next && outlineMode) leaveOutline();
     if (next && tableMode) setTable(false);
+    if (next && galleryMode) setGallery(false);
     if (next) laterCtl.close();
     kanbanMode = next;
     root.classList.toggle("pxd-root--kanban", kanbanMode);
@@ -1929,10 +1957,26 @@ function buildBoardView(onFail, {
     else kanbanCtl.close();
     legendForMode();
   };
+  const setGallery = (on, opts = null) => {
+    const next = Boolean(on);
+    if (next) disarmPenForView();
+    if (next && outlineMode) leaveOutline();
+    if (next && tableMode) setTable(false);
+    if (next && kanbanMode) setKanban(false);
+    if (next) laterCtl.close();
+    galleryMode = next;
+    root.classList.toggle("pxd-root--gallery", galleryMode);
+    chrome?.toolbar?.setGallery?.(galleryMode);
+    if (galleryMode) galleryCtl.open(opts || {});
+    else galleryCtl.close();
+    legendForMode();
+  };
   const setOutline = (on) => {
     outlineMode = Boolean(on);
+    if (outlineMode) disarmPenForView();
     if (outlineMode && tableMode) setTable(false);
     if (outlineMode && kanbanMode) setKanban(false);
+    if (outlineMode && galleryMode) setGallery(false);
     root.classList.toggle("pxd-root--outline", outlineMode);
     outlineBtn?.classList.toggle("pxd-mode__btn--on", outlineMode);
     boardBtn?.classList.toggle("pxd-mode__btn--on", !outlineMode);
@@ -5375,6 +5419,8 @@ function buildBoardView(onFail, {
   let slicing = false;
   const resumeView = () => {
     suspended = false;
+    bindBoardCommands();
+    if (galleryMode) galleryCtl.open({ preserve: true });
     try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
     resumeObservers();
     try { itemsR.resumeShells?.(); } catch { /* shells */ }
@@ -7634,7 +7680,7 @@ function buildBoardView(onFail, {
     switch (kind) {
       case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { commands: typeof onOpenCommands === "function", boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", canStudy: true, boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -7675,7 +7721,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -7699,7 +7745,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
@@ -8265,6 +8311,10 @@ function buildBoardView(onFail, {
       case "background": chrome.popover.open(); break;
       case "bar-table": setTable(!tableMode); break;
       case "bar-kanban": setKanban(!kanbanMode); break;
+      case "bar-gallery": setGallery(!galleryMode); break;
+      case "study-board": openStudy(); break;
+      case "open-gallery-section": if (item?.type === "section") setGallery(true, { scope: "section", sectionUid: item.uid }); break;
+      case "open-gallery-query": if (item) setGallery(true, { scope: "query", queryCardUid: item.uid, queryUids: queryCardResultUids(item.uid) }); break;
       case "bar-lens": toggleLens(); break;
       case "bar-focus": toggleFocus(); break;
       case "bar-present": startPresent(); break;
@@ -8284,6 +8334,7 @@ function buildBoardView(onFail, {
       case "graph":
         if (tableMode) setTable(false);
         if (kanbanMode) setKanban(false);
+        if (galleryMode) setGallery(false);
         laterCtl.open(head);
         break;
       case "print": {
@@ -8553,6 +8604,7 @@ function buildBoardView(onFail, {
         })();
         break;
       }
+      case "ink-to-drawing": if (item?.ink) void session.inkToDrawing?.(item.uid); break;
       case "copy": doCopy(uids); break;
       case "copy-ref": if (item) copyText(`((${item.uid}))`, "Reference copied"); break;
       case "copy-link": {
@@ -9176,6 +9228,7 @@ function buildBoardView(onFail, {
       openLinksMenu: (anchor) => openLinksMenu(anchor),
       toggleTable: () => setTable(!tableMode),
       toggleKanban: () => setKanban(!kanbanMode),
+      toggleGallery: () => setGallery(!galleryMode),
       zoomIn: () => animateViewport(zoomAt(vp, { x: size.width / 2, y: size.height / 2 }, 1.2)),
       zoomOut: () => animateViewport(zoomAt(vp, { x: size.width / 2, y: size.height / 2 }, 1 / 1.2)),
       zoomReset: () => animateViewport(zoomAt(vp, { x: size.width / 2, y: size.height / 2 }, 1 / vp.zoom)),
@@ -9203,6 +9256,10 @@ function buildBoardView(onFail, {
         if (selection.items.length) { for (const uid of selection.items) void session.setLook?.(uid, look); }
         else setPending("look", look);
       },
+      setPenColor: (c) => setPen({ color: c || "" }),
+      setPenWidth: (w) => setPen({ width: w }),
+      togglePenEraser: () => setPen({ eraser: !penState.eraser }),
+      penDone: () => { void inkLayer?.commitNow(); ctl.setTool("select"); },
       setShape: (shape) => {
         if (selection.items.length) {
           void session.setItemStyle?.(selection.items.slice(), { shape });
@@ -11391,7 +11448,7 @@ function buildBoardView(onFail, {
   const paintLegend = () => {
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
     legend.replaceChildren();
-    if (!rows.length || tableMode || kanbanMode) {
+    if (!rows.length || tableMode || kanbanMode || galleryMode) {
       legend.hidden = true;
       legend.setAttribute("hidden", "");
       return;
@@ -12114,6 +12171,7 @@ function buildBoardView(onFail, {
     onTool: (tool, locked) => {
       root.dataset.tool = tool;
       root.setAttribute("data-tool", tool);
+      syncPenTool(tool);
       if (tooltip.isVisible()) tooltip.hide();
       chrome.toolbar.setTool(tool, locked);
       ghostAtPointer();
@@ -12705,6 +12763,71 @@ function buildBoardView(onFail, {
     return false;
   };
 
+  // R11 HEP-10: Pen. The ink cards an eraser trail (world points) touches, that may be erased.
+  const inkHitsAt = (trail, radius) => {
+    const b = board();
+    if (!b || !trail?.length) return [];
+    let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+    for (const p of trail) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    const r = rects();
+    const out = [];
+    for (const it of b.items.values()) {
+      if (!it.ink) continue;
+      const box = r.get(it.uid);
+      if (!box || box.x > x1 + radius || box.x + box.w < x0 - radius || box.y > y1 + radius || box.y + box.h < y0 - radius) continue;
+      if (inkItemHit(it.ink, box, trail, radius)) out.push(it.uid);
+    }
+    return session.erasableInk ? session.erasableInk(out) : out;
+  };
+  const markInkErase = (uids) => {
+    for (const uid of inkMarked) root.querySelector?.(`.pxd-item[data-uid="${uid}"]`)?.classList?.remove("pxd-item--ink-erase");
+    inkMarked = [...(uids || [])];
+    for (const uid of inkMarked) root.querySelector?.(`.pxd-item[data-uid="${uid}"]`)?.classList?.add("pxd-item--ink-erase");
+  };
+  const ensureInkLayer = () => {
+    if (inkLayer || disposed) return inkLayer;
+    inkLayer = createInkLayer({
+      doc,
+      root,
+      prepare: () => measure(),
+      toWorld: (cx, cy) => screenToWorld(vp, { x: cx - rootRect.left, y: cy - rootRect.top }),
+      toClient: (w) => {
+        const p = worldToScreen(vp, w);
+        return { x: p.x + rootRect.left, y: p.y + rootRect.top };
+      },
+      onCommit: (group) => session.commitInkGroup?.(group),
+      eraseCandidates: (trail, radius) => inkHitsAt(trail, radius),
+      onErase: (uids) => { void session.eraseInk?.(uids); },
+      markErasing: (uids) => markInkErase(uids),
+      isLocked: () => isBoardLocked(board()),
+      onLocked: () => toast(LOCKED_TOAST),
+      spaceHeld: () => root.hasAttribute?.("data-pxd-space") === true,
+      later: (fn, ms) => {
+        let live = true;
+        timers.later(() => { if (live) fn(); }, ms);
+        return () => { live = false; };
+      },
+    });
+    inkLayer.setPen(penState);
+    inkLayer.setEraser(penState.eraser);
+    return inkLayer;
+  };
+  const paintPen = () => chrome?.toolbar?.setPenState?.({ ...penState });
+  const setPen = (next) => {
+    Object.assign(penState, next);
+    if (inkLayer) {
+      inkLayer.setPen({ color: penState.color, width: penState.width });
+      if (inkLayer.isEraser() !== penState.eraser) inkLayer.setEraser(penState.eraser);
+    }
+    paintPen();
+  };
+  const syncPenTool = (tool) => {
+    if (tool === "pen") ensureInkLayer()?.arm(true);
+    else if (inkLayer) {
+      inkLayer.arm(false);
+      if (penState.eraser) { penState.eraser = false; paintPen(); }
+    }
+  };
   const ctl = createInteractions({ actions, settings: settingsProxy });
   ctl.setTool("select");
   tearOff = createTearOff({
@@ -14847,6 +14970,24 @@ function buildBoardView(onFail, {
     if ((tableMode || kanbanMode) && viewModeUndo(event)) return;
     if (tableMode && !event.target?.closest?.(".pxd-toolbar__table")) return;
     if (kanbanMode && !event.target?.closest?.(".pxd-toolbar__kanban")) return;
+    if (galleryMode) {
+      if (quicklook.isOpen()) {
+        const k = String(event.key || "");
+        if (k === "Escape" || (!event.metaKey && !event.ctrlKey && !event.altKey && k.toLowerCase() === "q")) {
+          event.preventDefault();
+          event.stopPropagation();
+          quicklook.close();
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setGallery(false);
+        return;
+      }
+      if (!event.target?.closest?.(".pxd-toolbar__gallery")) return;
+    }
     // The Add to board picker sits outside every root. Escape closes it; other keys stay with its filter.
     const addBoard = doc.querySelector?.(".pxd-addboard");
     if (addBoard) {
@@ -14961,6 +15102,13 @@ function buildBoardView(onFail, {
       const wasInBoard = Boolean(root.contains?.(doc.activeElement));
       try { doc.activeElement?.blur?.(); } catch { /* blur stale hidden/detached input */ }
       if (wasInBoard) { try { root.focus?.({ preventScroll: true }); } catch { /* stub */ } }
+    }
+    if (!inputFocused && ctl.getTool() === "pen" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+      && String(event.key).toLowerCase() === "e") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) setPen({ eraser: !penState.eraser });
+      return;
     }
     const labelField = whyLabelField(event.target, doc.activeElement);
     if (emptyLabelShouldDeleteEdge({
@@ -15381,6 +15529,7 @@ function buildBoardView(onFail, {
     if (outlineMode) syncOutline();
     if (tableMode) tableCtl.refresh();
     if (kanbanMode) kanbanCtl.refresh();
+    if (galleryMode) galleryCtl.refresh();
     if (laterCtl.isOpen()) laterCtl.refresh();
     panel.refreshViews?.();
   }));
@@ -15416,6 +15565,84 @@ function buildBoardView(onFail, {
     if (wasOpen) kanbanCtl.open();
   };
   syncKanbanTask();
+  const goToBoardCard = (uid) => {
+    const b = board();
+    if (!b?.items?.has?.(uid)) return;
+    let target = uid;
+    let walk = uid;
+    while (walk && walk !== b.uid) {
+      const it = b.items.get(walk);
+      if (!it) break;
+      if (it.type === "section" && it.collapsed) target = it.uid;
+      walk = it.parentUid;
+    }
+    ctl.select([target]);
+    const shown = target !== uid ? displayRects(b, rects()).get(target) : null;
+    if (shown) {
+      itemsR.ensureShell?.(target);
+      fitTo(shown, { maxZoom: 1 });
+    } else {
+      fitSelection([target]);
+    }
+  };
+  const queryCardResultUids = (cardUid) => {
+    const b = board();
+    const item = cardUid ? b?.items?.get?.(cardUid) : null;
+    if (!item) return [];
+    const sourceUid = isQueryString(item.string) ? item.uid : (item.target?.kind === "block" ? item.target.uid : item.uid);
+    const live = root.querySelector?.(`[data-uid="${item.uid}"] .pxd-item__query .pxd-rs__live`);
+    return queryResultUids(live, sourceUid);
+  };
+  const openStudy = () => {
+    if (disposed) return;
+    closeStudy();
+    const b = board();
+    if (!b) return;
+    studyCtl = openStudyModal({
+      doc,
+      win,
+      root,
+      board: b,
+      getBoard: () => board(),
+      boardTitle: b.title || "",
+      host,
+      onGoToCard: (uid) => {
+        if (galleryMode) setGallery(false);
+        if (tableMode) setTable(false);
+        if (kanbanMode) setKanban(false);
+        goToBoardCard(uid);
+      },
+      onClose: () => { studyCtl = null; },
+      toast: (message) => toast(message),
+    });
+  };
+  const bindBoardCommands = () => {
+    offBoardCommands();
+    offBoardCommands = registerBoardCommands(root, [["Study this board", () => openStudy()]]);
+  };
+  bindBoardCommands();
+  onFail.push(() => { offBoardCommands(); offBoardCommands = () => {}; });
+  galleryCtl = mountGallery({
+    doc,
+    win,
+    root,
+    host,
+    getBoard: board,
+    coverSource: libraryCoverSource,
+    plexusCover: plexusLib.cover,
+    queryUidsFor: queryCardResultUids,
+    onQuickLook: (card) => {
+      const item = card?.cardUid ? board()?.items?.get?.(card.cardUid) : null;
+      if (item && item.type !== "section") quicklook.open(item);
+      else if (card?.sourceUid && typeof host?.openInSidebar === "function") host.openInSidebar(card.sourceUid);
+    },
+    onGoToCard: (card) => {
+      setGallery(false);
+      if (card?.cardUid) goToBoardCard(card.cardUid);
+      else if (card?.sourceUid && typeof host?.openInSidebar === "function") host.openInSidebar(card.sourceUid);
+    },
+    onClose: () => setGallery(false),
+  });
   laterCtl = mountLater({
     doc,
     win,
@@ -15432,26 +15659,7 @@ function buildBoardView(onFail, {
       const item = board()?.items?.get?.(uid);
       if (item && item.type !== "section") quicklook.open(item);
     },
-    onGoToCard: (uid) => {
-      const b = board();
-      if (!b?.items?.has?.(uid)) return;
-      let target = uid;
-      let walk = uid;
-      while (walk && walk !== b.uid) {
-        const it = b.items.get(walk);
-        if (!it) break;
-        if (it.type === "section" && it.collapsed) target = it.uid;
-        walk = it.parentUid;
-      }
-      ctl.select([target]);
-      const shown = target !== uid ? displayRects(b, rects()).get(target) : null;
-      if (shown) {
-        itemsR.ensureShell?.(target);
-        fitTo(shown, { maxZoom: 1 });
-      } else {
-        fitSelection([target]);
-      }
-    },
+    onGoToCard: (uid) => goToBoardCard(uid),
     isQuickLookOpen: () => quicklook.isOpen(),
   });
   if (inSidebar) setOutline(readSidebarMode() === "outline");
@@ -15691,6 +15899,7 @@ function buildBoardView(onFail, {
       const willFlipToOverview = nextTier !== tier && !deferReveal() && nextTier === "overview";
       world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
       paintedVp = { x: vp.x, y: vp.y, zoom: vp.zoom };
+      inkLayer?.redraw();
       if (ghostOn) ghostAtPointer();
       // Big boards keep far shells and edges out of the DOM: put back what this camera brings near.
       if (!zoomStep && size.width && !deferReveal()) {
@@ -16434,6 +16643,9 @@ function buildBoardView(onFail, {
       suspended = true;
       hitShield.drop();
       try { quicklook.close(); } catch { /* gone */ }
+      try { closeStudy(); } catch { /* gone */ }
+      try { offBoardCommands(); offBoardCommands = () => {}; } catch { /* gone */ }
+      try { if (galleryMode) galleryCtl.close(); } catch { /* gone */ }
       try { laterCtl.close(); } catch { /* gone */ }
       try { if (chrome.toolbar.switchButton) onCloseSwitchBoard?.(chrome.toolbar.switchButton); } catch { /* gone */ }
       try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
@@ -16827,6 +17039,8 @@ function buildBoardView(onFail, {
     dispose() {
       if (disposing) return;
       disposing = true;
+      try { inkLayer?.dispose(); } catch { /* gone */ }
+      inkLayer = null;
       disposed = true;
       imgDetailsEpoch += 1;
       try { imgDetailsWake?.(); } catch { /* gone */ }
@@ -16879,8 +17093,11 @@ function buildBoardView(onFail, {
       step(() => { if (pointerBoard === root) pointerBoard = null; });
       step(() => disconnectOutline());
       step(() => clearOutline());
+      step(() => closeStudy());
+      step(() => { offBoardCommands(); offBoardCommands = () => {}; });
       step(() => tableCtl.dispose());
       step(() => kanbanCtl.dispose());
+      step(() => galleryCtl.dispose());
       step(() => taskPop.dispose());
       step(() => laterCtl.dispose());
       step(() => stopTimer());

@@ -352,6 +352,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(type === "text" && layout.shape ? { shape: layout.shape } : {}),
         ...(type === "text" && layout.shape && layout.borderWidth ? { borderWidth: layout.borderWidth } : {}),
         ...(type === "text" && layout.shape && layout.borderStyle ? { borderStyle: layout.borderStyle } : {}),
+        ...(type === "text" && layout.ink ? { ink: layout.ink } : {}),
         open: type === "card" ? child[":block/open"] !== false : undefined,
         autofit: !(type === "section" && layout.fit === false),
         keepOrder: type === "section" && layout.keepOrder === true,

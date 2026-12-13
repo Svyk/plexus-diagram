@@ -35,6 +35,7 @@ import { imageRegionRows, regionBadge } from "../model/region-menu.js";
 import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
 import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
+import { inkKey, inkSvgPaths } from "../model/ink.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PLEXUS_LIBRARIES_PREFIX, shapeRefModel } from "../model/plexus-library.js";
 import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
@@ -667,6 +668,7 @@ function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", cover
     item.kind, item.enhanced ? "e" : "", item.string, item.collapsed ? "c" : "", item.open === false ? "x" : "", item.kids ? "k" : "",
     item.fontSize || "", item.textColor || "", item.align || "", item.fill || "", item.border || "",
     item.borderWidth || "", item.borderStyle || "",
+    item.ink ? `ink:${item.color || ""}:${inkKey(item.ink)}` : "",
     item.titleSize || "", item.titleColor || "", item.titleFill || "", item.areaFill || "",
     taskBlockOn(item) ? `tb${taskNamesSig()}${statusSig}` : "",
     item.kind === "pdf" ? (pdfOpen ? "o" : "") : (pdfOpen ? "h" : ""),
@@ -2330,6 +2332,27 @@ export function createItemRenderer({
     paintTagChip(rec, tagFill);
   };
 
+  // R11 HEP-10: an ink card's body is its strokes, scaled into the card with their proportions kept. The card's own
+  // colour (recolour) wins over the colour they were drawn in.
+  const mountInk = (body, item) => {
+    const ink = item.ink;
+    const svg = doc.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "pxd-ink");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", `0 0 ${ink.vw} ${ink.vh}`);
+    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    const fill = cssColor(item.color, "line") || cssColor(ink.color, "line") || "currentColor";
+    const g = doc.createElementNS(SVG_NS, "g");
+    g.setAttribute("style", `fill: ${fill}`);
+    for (const d of inkSvgPaths(ink)) {
+      const path = doc.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", d);
+      g.append(path);
+    }
+    svg.append(g);
+    body.append(svg);
+  };
+
   const syncShape = (rec, item, size) => {
     const name = item?.type === "text" && isShape(item.shape) ? item.shape : "";
     if (!name) {
@@ -2495,6 +2518,7 @@ export function createItemRenderer({
     if (item.type === "text" && FONT_SIZES.includes(item.fontSize)) cls.push(`pxd-item--fs${item.fontSize}`);
     if (item.type !== "section" && item.fontSize) cls.push("pxd-fs");
     if (item.textColor) cls.push("pxd-has-textc");
+    if (item.type === "text" && item.ink) cls.push("pxd-item--ink");
     if (item.type === "text" && item.shape) cls.push("pxd-item--shape", `pxd-item--shape-${item.shape}`);
     else if (isSticky(item)) cls.push("pxd-item--sticky");
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
@@ -6731,6 +6755,8 @@ export function createItemRenderer({
       mountMind(rec, item);
     } else if (isSticky(item)) {
       mountSticky(rec, item, budget);
+    } else if (item.type === "text" && item.ink) {
+      mountInk(body, item);
     } else if (item.type === "text") {
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
     } else if (item.kind === "image") {
@@ -9878,7 +9904,7 @@ export function createItemRenderer({
   // its text needs it but never shrinks; a fixed card does neither. Fix R3: a card with child bullets is measured too
   // (its rest body shows the rows); a lone picture is not (its height follows the picture).
   const shrinkMeasurable = (item, rec) => Boolean(
-    item && !item.collapsed && !item.tableUid && !isSticky(item) && !(rec && isLoneImageCard(rec, item))
+    item && !item.collapsed && !item.tableUid && !item.ink && !isSticky(item) && !(rec && isLoneImageCard(rec, item))
     && (item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block")))
   );
   // E3: did this edit change the card's text or its children? Typing, Enter/Backspace/Tab in a block, or a board model

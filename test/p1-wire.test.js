@@ -120,17 +120,17 @@ test("P1-a: O arms the tool on the board, and does nothing while a text field or
 
 // ------------------------------------------------------------------ P1-b the dock always fits its tools
 
-const ALL = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect"];
+const ALL = ["select", "hand", "card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table", "connect", "pen"];
 
 // A left dock on a board of this height, with 34px buttons (what chrome.css draws).
-function dockAt(height, on = {}) {
+function dockAt(height, on = {}, values = {}) {
   const stub = createDomStub();
   const restore = stub.install();
   const root = stub.document.createElement("div");
   root.className = "pxd-root";
   root._rect = { left: 0, top: 0, right: 900, bottom: height, width: 900, height };
   stub.document.body.append(root);
-  const chrome = createChrome({ doc: stub.document, root, version: "1.0.0", settings: { get: () => undefined }, timers, on });
+  const chrome = createChrome({ doc: stub.document, root, version: "1.0.0", settings: { get: (k) => values[k] }, timers, on });
   for (const b of root.querySelectorAll(".pxd-dock__btn")) Object.defineProperties(b, { offsetHeight: { configurable: true, value: 34 }, offsetWidth: { configurable: true, value: 34 } });
   const row = () => root.querySelectorAll(".pxd-dock__btn").filter((b) => !has(b, "pxd-dock__more"));
   const shown = () => row().filter((b) => !has(b, "pxd-dock__btn--overflow")).map((b) => b.dataset.tool);
@@ -140,18 +140,24 @@ function dockAt(height, on = {}) {
   return { stub, root, chrome, shown, folded, more, close: () => { chrome.dispose(); restore(); } };
 }
 
-test("P1-b: all 12 tools show with no fold on a 560px inline board and on taller ones", () => {
-  for (const height of [560, 700, 1000]) {
+test("P1-b: all 13 tools show with no fold from 600px; with the Task tool off (the default) the 12 fit a 560px inline board", () => {
+  for (const height of [600, 700, 1000]) {
     const f = dockAt(height);
     try {
       assert.deepEqual(f.shown(), ALL, `at ${height}px`);
       assert.equal(Boolean(f.more()), false, `no More at ${height}px`);
     } finally { f.close(); }
   }
+  // R11 HEP-10: the Pen is the 13th tool. The default dock hides Task, so a 560px board still folds nothing.
+  const f = dockAt(560, {}, { "task-tool": false });
+  try {
+    assert.equal(Boolean(f.more()), false, "no More at 560px with the default settings");
+    assert.deepEqual(f.folded(), []);
+  } finally { f.close(); }
 });
 
 test("P1-b: a short board folds the last tools into More, in order, at any height, and loses none", () => {
-  for (const height of [110, 160, 240, 320, 420, 500, 556]) {
+  for (const height of [110, 160, 240, 320, 420, 500, 556, 560, 592]) {
     const f = dockAt(height);
     try {
       assert.ok(f.more(), `More at ${height}px`);

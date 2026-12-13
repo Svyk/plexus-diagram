@@ -33,6 +33,7 @@ export const SHORTCUTS = [
   { group: "Tools", keys: "W", label: "Board", action: "tool", tool: "board", letter: "w", events: [{ key: "w" }], match: (ev) => letter(ev, "w") },
   { group: "Tools", keys: "B", label: "Table", action: "tool", tool: "table", letter: "b", events: [{ key: "b" }], match: (ev) => letter(ev, "b") },
   { group: "Tools", keys: "C", label: "Connect", action: "tool", tool: "connect", letter: "c", events: [{ key: "c" }], match: (ev) => letter(ev, "c") },
+  { group: "Tools", keys: "D", label: "Pen", action: "tool", tool: "pen", letter: "d", events: [{ key: "d" }], match: (ev) => letter(ev, "d") },
 
   { group: "Edit", keys: "Enter", label: "Edit, open, or rename", action: "enter", events: [{ key: "Enter" }], match: (ev) => !hasMod(ev) && !ev.alt && !ev.shift && ev.key === "Enter" },
   { group: "Edit", keys: "F2", label: "Rename page", action: "renamePage", events: [{ key: "F2" }], match: (ev) => !hasMod(ev) && !ev.alt && ev.key === "F2" },

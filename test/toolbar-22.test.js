@@ -62,7 +62,7 @@ test("TB-1: classic shows the tools in the top bar and sets no dock classes, so 
   for (const name of ["bottom", "left", "top"]) assert.ok(!has(f.root, `pxd-root--dock-${name}`), name);
   assert.ok(!has(f.root, "pxd-root--dock-labels"));
   assert.equal(q(f.root, ".pxd-toolbar__tools").style.display, "");
-  assert.equal(f.root.querySelectorAll(".pxd-palette__btn").length, 12, "the old palette is still there");
+  assert.equal(f.root.querySelectorAll(".pxd-palette__btn").length, 13, "the old palette is still there (R11: and the Pen)");
 });
 
 test("TB-1: every dock rule is gated on pxd-root--docked, so classic is untouched", async () => {
@@ -150,16 +150,17 @@ test("TB-1: the reveal listeners exist only in dock-only and dispose removes the
 
 // ------------------------------------------------------------------ TB-2 / TB-3 dock look, active tool, lock
 
-test("TB-2: the dock groups twelve tools as navigate | create | connect with separators and keeps the palette aliases", (t) => {
+test("TB-2: the dock groups thirteen tools as navigate | create | connect and pen with separators and keeps the palette aliases", (t) => {
   const f = setup();
   t.after(f.restore);
   const dock = q(f.root, ".pxd-dock");
   assert.ok(dock && has(dock, "pxd-palette"));
   assert.ok(q(f.root, ".pxd-dock__bar") && has(q(f.root, ".pxd-dock__bar"), "pxd-palette__bar"));
   const groups = f.root.querySelectorAll(".pxd-dock__group").map((g) => g.querySelectorAll(".pxd-dock__btn").map((b) => b.dataset.tool));
-  assert.deepEqual(groups, [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect"]]);
+  assert.deepEqual(groups, [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect", "pen"]]);
   assert.equal(f.root.querySelectorAll(".pxd-dock__sep").filter((s) => s.parentElement === q(f.root, ".pxd-dock__bar")).length, 2);
-  for (const b of f.root.querySelectorAll(".pxd-dock__btn")) {
+  // R11 HEP-10: with thirteen tools this board folds the tail into More, which has no label of its own.
+  for (const b of f.root.querySelectorAll(".pxd-dock__btn").filter((x) => x.dataset.tool)) {
     assert.ok(has(b, "pxd-palette__btn"));
     assert.equal(b.textContent, "");
     assert.equal(q(b, ".pxd-dock__label").getAttribute("data-label"), b.getAttribute("aria-label"));
@@ -334,11 +335,11 @@ test("TB-6: the dock key is written only by the explicit action, validated, and 
 
 // ------------------------------------------------------------------ TB-7 LOD and narrow
 
-test("TB-7: overview keeps Select, Hand and Board and hides the other nine dock buttons", async (t) => {
+test("TB-7: overview keeps Select, Hand and Board and hides the other ten dock tools", async (t) => {
   const f = setup();
   t.after(f.restore);
-  const hidden = f.root.querySelectorAll(".pxd-dock__btn").filter((b) => !["select", "hand", "board"].includes(b.dataset.tool));
-  assert.equal(hidden.length, 9);
+  const hidden = f.root.querySelectorAll(".pxd-dock__btn").filter((b) => b.dataset.tool && !["select", "hand", "board"].includes(b.dataset.tool));
+  assert.equal(hidden.length, 10);
   const css = await read("chrome.css");
   assert.match(css, /\[data-pxd-lod="overview"\] \.pxd-dock__btn:not\(\[data-tool="select"\]\):not\(\[data-tool="hand"\]\):not\(\[data-tool="board"\]\)/);
   assert.match(css, /\[data-pxd-lod="overview"\] \.pxd-dock__options/);

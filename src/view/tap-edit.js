@@ -20,6 +20,7 @@ export const CARD_TEXT = CARD_TEXT_PARTS.join(", ");
 export const NOT_CARD_TEXT = [...TEXT_POINTER_PARTS, ...NOT_TEXT_AREAS, ...CHROME_PARTS].join(", ");
 
 export function tapEditItem(item) {
-  if (!item || tableUidOf(item)) return false;
+  // R11 HEP-10: an ink card has no text to put a caret in.
+  if (!item || tableUidOf(item) || item.ink) return false;
   return item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block"));
 }

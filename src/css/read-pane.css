@@ -40,7 +40,7 @@
   top: var(--pxd-tabs-h, 0px);
   right: 0;
   bottom: 0;
-  z-index: 2;
+  z-index: 13;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -520,6 +520,15 @@
 /* With the control rail, the pane sits left of it, and the board area ends where the pane starts. */
 .pxd-root.pxd-root--rail .pxd-read:not(.pxd-read--stack) {
   right: calc(var(--pxd-rail-w, 40px) + 16px);
+  max-width: calc(100% - var(--pxd-rail-w, 40px) - 64px);
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-read:not(.pxd-read--stack) {
+  max-width: calc(100% - 60px);
+}
+
+.pxd-root.pxd-root--rail.pxd-root--docked.pxd-root--dock-left .pxd-read:not(.pxd-read--stack) {
+  max-width: calc(100% - var(--pxd-rail-w, 40px) - 76px);
 }
 
 .pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) > .pxd-viewport {
@@ -539,8 +548,9 @@
   bottom: calc(46% + 12px);
 }
 
-/* A board area under 420 × 280 px (a stacked reader under a narrow board) has no room for the minimap. */
-.pxd-root.pxd-root--cramped .pxd-minimap {
+/* A board area under 420 × 280 px (a stacked reader under a narrow board) has no room for the minimap or legend. */
+.pxd-root.pxd-root--cramped .pxd-minimap,
+.pxd-root.pxd-root--cramped .pxd-legend {
   display: none !important;
 }
 
@@ -549,10 +559,15 @@
 .pxd-read .pxd-read__title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pxd-read .pxd-read__switch { flex: 0 1 auto; max-width: 40%; }
 
-/* The board bar and the tool dock end where the pane starts, so neither covers the reader. */
+/* The board bar, legend, and tool dock end where the pane starts, so none cover the reader. */
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar,
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-palette {
   right: calc(var(--pxd-read-w, 360px) + 8px);
+}
+
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-legend {
+  right: calc(var(--pxd-read-w, 360px) + 8px);
+  max-width: calc(100% - var(--pxd-read-w, 360px) - 72px);
 }
 
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-ctx {
@@ -562,6 +577,11 @@
 .pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar,
 .pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) .pxd-palette {
   right: calc(var(--pxd-read-w, 360px) + var(--pxd-rail-w, 40px) + 24px);
+}
+
+.pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) .pxd-legend {
+  right: calc(var(--pxd-read-w, 360px) + var(--pxd-rail-w, 40px) + 24px);
+  max-width: calc(100% - var(--pxd-read-w, 360px) - var(--pxd-rail-w, 40px) - 88px);
 }
 
 .pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) .pxd-ctx {
@@ -1013,6 +1033,7 @@ html.pxd-pdf-reader-dark:not(.rm-sidecar) .pxd-root .PdfHighlighter {
 
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__table,
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__kanban,
+.pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__gallery,
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__bg,
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__lens,
 .pxd-root.pxd-root--read:not(.pxd-root--read-stack) .pxd-toolbar .pxd-toolbar__focus,

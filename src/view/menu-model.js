@@ -467,6 +467,7 @@ export function buildMenu(kind, ctx = {}) {
       if (c.isQuery) {
         out.push(make("query-results", "Add results as cards"));
         out.push(make("query-filter", c.filtering ? "Stop filtering" : "Use as filter", { checked: Boolean(c.filtering) }));
+        out.push(make("open-gallery-query", "Open in Gallery view"));
       }
       if (c.canExpand) {
         out.push(make("neighbors:out", "Add pages it links to"));
@@ -520,6 +521,7 @@ export function buildMenu(kind, ctx = {}) {
         }),
         make("focus-timer", "Focus timer"),
         ...followSectionMenu(c.follow),
+        ...(c.follow?.following ? [make("open-gallery-section", "Open in Gallery view")] : []),
         ...(c.bucket ? [] : laneItems(c.lane)),
         sep(),
         make("fit-section", "Fit to contents", { disabled: empty }),
@@ -667,6 +669,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.picture ? [make("refresh-picture", "Refresh static picture")] : []),
         make("save-view", "Save view…"),
         make("memory-lane", "Memory lane", { hint: "Shift T" }),
+        ...(c.canStudy ? [make("study-board", "Study this board")] : []),
         ...(c.changes ? [make("changed-since", "Changed since last visit", { checked: c.changed === true })] : []),
         ...(c.filtering ? [make("query-filter-stop", "Stop filtering")] : []),
         ...(c.lens ? [
@@ -714,6 +717,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.readOpen ? [
           make("bar-table", "Table view"),
           make("bar-kanban", "Kanban view"),
+          make("bar-gallery", "Gallery view"),
           make("bar-lens", "Tag lens"),
           make("bar-focus", "Focus mode"),
           make("bar-present", "Present"),

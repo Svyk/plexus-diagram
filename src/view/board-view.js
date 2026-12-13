@@ -151,6 +151,9 @@ import { syncEmptyHint } from "./empty-hint.js";
 import { applyMotionClasses, motionProfile, resolveMotion } from "./motion.js";
 import { mountTable } from "./table-view.js";
 import { mountKanban } from "./kanban-view.js";
+import { mountGallery } from "./gallery-view.js";
+import { openStudyModal } from "./study-modal.js";
+import { registerBoardCommands } from "./command-sheet.js";
 import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
@@ -1891,7 +1894,15 @@ function buildBoardView(onFail, {
   let tableCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
   let kanbanMode = false;
   let kanbanCtl = { open() {}, close() {}, refresh() {}, dispose() {} };
-  // R10: the link legend is painted later; Kanban and Table hide it (no links are drawn there).
+  let galleryMode = false;
+  let galleryCtl = { open() {}, close() {}, refresh() {}, isOpen() { return false; }, dispose() {} };
+  let studyCtl = null;
+  const closeStudy = () => {
+    try { studyCtl?.close?.(); } catch { /* gone */ }
+    studyCtl = null;
+  };
+  let offBoardCommands = () => {};
+  // R10: the link legend is painted later; Kanban, Table and Gallery hide it (no links are drawn there).
   let legendForMode = () => {};
   let lastOverlayClose = 0;
   const noteOverlayClosed = () => { lastOverlayClose = Date.now(); };
@@ -1909,6 +1920,7 @@ function buildBoardView(onFail, {
     const next = Boolean(on);
     if (next && outlineMode) leaveOutline();
     if (next && kanbanMode) setKanban(false);
+    if (next && galleryMode) setGallery(false);
     if (next) laterCtl.close();
     tableMode = next;
     root.classList.toggle("pxd-root--table", tableMode);
@@ -1921,6 +1933,7 @@ function buildBoardView(onFail, {
     const next = Boolean(on);
     if (next && outlineMode) leaveOutline();
     if (next && tableMode) setTable(false);
+    if (next && galleryMode) setGallery(false);
     if (next) laterCtl.close();
     kanbanMode = next;
     root.classList.toggle("pxd-root--kanban", kanbanMode);
@@ -1929,10 +1942,24 @@ function buildBoardView(onFail, {
     else kanbanCtl.close();
     legendForMode();
   };
+  const setGallery = (on, opts = null) => {
+    const next = Boolean(on);
+    if (next && outlineMode) leaveOutline();
+    if (next && tableMode) setTable(false);
+    if (next && kanbanMode) setKanban(false);
+    if (next) laterCtl.close();
+    galleryMode = next;
+    root.classList.toggle("pxd-root--gallery", galleryMode);
+    chrome?.toolbar?.setGallery?.(galleryMode);
+    if (galleryMode) galleryCtl.open(opts || {});
+    else galleryCtl.close();
+    legendForMode();
+  };
   const setOutline = (on) => {
     outlineMode = Boolean(on);
     if (outlineMode && tableMode) setTable(false);
     if (outlineMode && kanbanMode) setKanban(false);
+    if (outlineMode && galleryMode) setGallery(false);
     root.classList.toggle("pxd-root--outline", outlineMode);
     outlineBtn?.classList.toggle("pxd-mode__btn--on", outlineMode);
     boardBtn?.classList.toggle("pxd-mode__btn--on", !outlineMode);
@@ -5375,6 +5402,8 @@ function buildBoardView(onFail, {
   let slicing = false;
   const resumeView = () => {
     suspended = false;
+    bindBoardCommands();
+    if (galleryMode) galleryCtl.open({ preserve: true });
     try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
     resumeObservers();
     try { itemsR.resumeShells?.(); } catch { /* shells */ }
@@ -7634,7 +7663,7 @@ function buildBoardView(onFail, {
     switch (kind) {
       case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { commands: typeof onOpenCommands === "function", boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", canStudy: true, boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -8265,6 +8294,10 @@ function buildBoardView(onFail, {
       case "background": chrome.popover.open(); break;
       case "bar-table": setTable(!tableMode); break;
       case "bar-kanban": setKanban(!kanbanMode); break;
+      case "bar-gallery": setGallery(!galleryMode); break;
+      case "study-board": openStudy(); break;
+      case "open-gallery-section": if (item?.type === "section") setGallery(true, { scope: "section", sectionUid: item.uid }); break;
+      case "open-gallery-query": if (item) setGallery(true, { scope: "query", queryCardUid: item.uid, queryUids: queryCardResultUids(item.uid) }); break;
       case "bar-lens": toggleLens(); break;
       case "bar-focus": toggleFocus(); break;
       case "bar-present": startPresent(); break;
@@ -8284,6 +8317,7 @@ function buildBoardView(onFail, {
       case "graph":
         if (tableMode) setTable(false);
         if (kanbanMode) setKanban(false);
+        if (galleryMode) setGallery(false);
         laterCtl.open(head);
         break;
       case "print": {
@@ -9176,6 +9210,7 @@ function buildBoardView(onFail, {
       openLinksMenu: (anchor) => openLinksMenu(anchor),
       toggleTable: () => setTable(!tableMode),
       toggleKanban: () => setKanban(!kanbanMode),
+      toggleGallery: () => setGallery(!galleryMode),
       zoomIn: () => animateViewport(zoomAt(vp, { x: size.width / 2, y: size.height / 2 }, 1.2)),
       zoomOut: () => animateViewport(zoomAt(vp, { x: size.width / 2, y: size.height / 2 }, 1 / 1.2)),
       zoomReset: () => animateViewport(zoomAt(vp, { x: size.width / 2, y: size.height / 2 }, 1 / vp.zoom)),
@@ -11391,7 +11426,7 @@ function buildBoardView(onFail, {
   const paintLegend = () => {
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
     legend.replaceChildren();
-    if (!rows.length || tableMode || kanbanMode) {
+    if (!rows.length || tableMode || kanbanMode || galleryMode) {
       legend.hidden = true;
       legend.setAttribute("hidden", "");
       return;
@@ -14847,6 +14882,24 @@ function buildBoardView(onFail, {
     if ((tableMode || kanbanMode) && viewModeUndo(event)) return;
     if (tableMode && !event.target?.closest?.(".pxd-toolbar__table")) return;
     if (kanbanMode && !event.target?.closest?.(".pxd-toolbar__kanban")) return;
+    if (galleryMode) {
+      if (quicklook.isOpen()) {
+        const k = String(event.key || "");
+        if (k === "Escape" || (!event.metaKey && !event.ctrlKey && !event.altKey && k.toLowerCase() === "q")) {
+          event.preventDefault();
+          event.stopPropagation();
+          quicklook.close();
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setGallery(false);
+        return;
+      }
+      if (!event.target?.closest?.(".pxd-toolbar__gallery")) return;
+    }
     // The Add to board picker sits outside every root. Escape closes it; other keys stay with its filter.
     const addBoard = doc.querySelector?.(".pxd-addboard");
     if (addBoard) {
@@ -15381,6 +15434,7 @@ function buildBoardView(onFail, {
     if (outlineMode) syncOutline();
     if (tableMode) tableCtl.refresh();
     if (kanbanMode) kanbanCtl.refresh();
+    if (galleryMode) galleryCtl.refresh();
     if (laterCtl.isOpen()) laterCtl.refresh();
     panel.refreshViews?.();
   }));
@@ -15416,6 +15470,83 @@ function buildBoardView(onFail, {
     if (wasOpen) kanbanCtl.open();
   };
   syncKanbanTask();
+  const goToBoardCard = (uid) => {
+    const b = board();
+    if (!b?.items?.has?.(uid)) return;
+    let target = uid;
+    let walk = uid;
+    while (walk && walk !== b.uid) {
+      const it = b.items.get(walk);
+      if (!it) break;
+      if (it.type === "section" && it.collapsed) target = it.uid;
+      walk = it.parentUid;
+    }
+    ctl.select([target]);
+    const shown = target !== uid ? displayRects(b, rects()).get(target) : null;
+    if (shown) {
+      itemsR.ensureShell?.(target);
+      fitTo(shown, { maxZoom: 1 });
+    } else {
+      fitSelection([target]);
+    }
+  };
+  const queryCardResultUids = (cardUid) => {
+    const b = board();
+    const item = cardUid ? b?.items?.get?.(cardUid) : null;
+    if (!item) return [];
+    const sourceUid = isQueryString(item.string) ? item.uid : (item.target?.kind === "block" ? item.target.uid : item.uid);
+    const live = root.querySelector?.(`[data-uid="${item.uid}"] .pxd-item__query .pxd-rs__live`);
+    return queryResultUids(live, sourceUid);
+  };
+  const openStudy = () => {
+    if (disposed) return;
+    closeStudy();
+    const b = board();
+    if (!b) return;
+    studyCtl = openStudyModal({
+      doc,
+      win,
+      root,
+      board: b,
+      boardTitle: b.title || "",
+      host,
+      onGoToCard: (uid) => {
+        if (galleryMode) setGallery(false);
+        if (tableMode) setTable(false);
+        if (kanbanMode) setKanban(false);
+        goToBoardCard(uid);
+      },
+      onClose: () => { studyCtl = null; },
+      toast: (message) => toast(message),
+    });
+  };
+  const bindBoardCommands = () => {
+    offBoardCommands();
+    offBoardCommands = registerBoardCommands(root, [["Study this board", () => openStudy()]]);
+  };
+  bindBoardCommands();
+  onFail.push(() => { offBoardCommands(); offBoardCommands = () => {}; });
+  galleryCtl = mountGallery({
+    doc,
+    win,
+    root,
+    host,
+    getBoard: board,
+    coverSource: libraryCoverSource,
+    plexusCover: plexusLib.cover,
+    queryUidsFor: queryCardResultUids,
+    onQuickLook: (card) => {
+      const item = card?.cardUid ? board()?.items?.get?.(card.cardUid) : null;
+      if (item && item.type !== "section") quicklook.open(item);
+      else if (card?.sourceUid && typeof host?.openInSidebar === "function") host.openInSidebar(card.sourceUid);
+    },
+    onGoToCard: (card) => {
+      setGallery(false);
+      if (card?.cardUid) goToBoardCard(card.cardUid);
+      else if (card?.sourceUid && typeof host?.openInSidebar === "function") host.openInSidebar(card.sourceUid);
+    },
+    onClose: () => setGallery(false),
+  });
   laterCtl = mountLater({
     doc,
     win,
@@ -15432,26 +15563,7 @@ function buildBoardView(onFail, {
       const item = board()?.items?.get?.(uid);
       if (item && item.type !== "section") quicklook.open(item);
     },
-    onGoToCard: (uid) => {
-      const b = board();
-      if (!b?.items?.has?.(uid)) return;
-      let target = uid;
-      let walk = uid;
-      while (walk && walk !== b.uid) {
-        const it = b.items.get(walk);
-        if (!it) break;
-        if (it.type === "section" && it.collapsed) target = it.uid;
-        walk = it.parentUid;
-      }
-      ctl.select([target]);
-      const shown = target !== uid ? displayRects(b, rects()).get(target) : null;
-      if (shown) {
-        itemsR.ensureShell?.(target);
-        fitTo(shown, { maxZoom: 1 });
-      } else {
-        fitSelection([target]);
-      }
-    },
+    onGoToCard: (uid) => goToBoardCard(uid),
     isQuickLookOpen: () => quicklook.isOpen(),
   });
   if (inSidebar) setOutline(readSidebarMode() === "outline");
@@ -16434,6 +16546,9 @@ function buildBoardView(onFail, {
       suspended = true;
       hitShield.drop();
       try { quicklook.close(); } catch { /* gone */ }
+      try { closeStudy(); } catch { /* gone */ }
+      try { offBoardCommands(); offBoardCommands = () => {}; } catch { /* gone */ }
+      try { if (galleryMode) galleryCtl.close(); } catch { /* gone */ }
       try { laterCtl.close(); } catch { /* gone */ }
       try { if (chrome.toolbar.switchButton) onCloseSwitchBoard?.(chrome.toolbar.switchButton); } catch { /* gone */ }
       try { chrome.toolbar.setSwitcherOpen(false); } catch { /* gone */ }
@@ -16879,8 +16994,11 @@ function buildBoardView(onFail, {
       step(() => { if (pointerBoard === root) pointerBoard = null; });
       step(() => disconnectOutline());
       step(() => clearOutline());
+      step(() => closeStudy());
+      step(() => { offBoardCommands(); offBoardCommands = () => {}; });
       step(() => tableCtl.dispose());
       step(() => kanbanCtl.dispose());
+      step(() => galleryCtl.dispose());
       step(() => taskPop.dispose());
       step(() => laterCtl.dispose());
       step(() => stopTimer());

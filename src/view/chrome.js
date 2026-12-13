@@ -716,6 +716,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   tableBtn.setAttribute("aria-pressed", "false");
   const kanbanBtn = iconButton(groupView, "pxd-toolbar__kanban", "layout-auto", "Kanban", "Kanban view", () => on.toggleKanban?.());
   kanbanBtn.setAttribute("aria-pressed", "false");
+  const galleryBtn = iconButton(groupView, "pxd-toolbar__gallery", "media", "Gallery", "Gallery view", () => on.toggleGallery?.());
+  galleryBtn.setAttribute("aria-pressed", "false");
   const bgBtn = iconButton(groupView, "pxd-toolbar__bg", "style", "Background", "Background pattern and tone", () => (popover.isOpen() ? popover.close() : popover.open()));
   bgBtn.setAttribute("aria-haspopup", "dialog");
   bgBtn.setAttribute("aria-expanded", "false");
@@ -1608,6 +1610,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       kanbanBtn.classList.toggle("pxd-btn--active", active);
       setIcon(kanbanBtn, active ? "grid-view" : "layout-auto", active ? "Board" : "Kanban", active ? "on" : "off");
       kanbanBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    },
+    setGallery(on) {
+      const active = Boolean(on);
+      galleryBtn.classList.toggle("pxd-btn--active", active);
+      setIcon(galleryBtn, active ? "grid-view" : "media", active ? "Board" : "Gallery", active ? "on" : "off");
+      galleryBtn.setAttribute("aria-pressed", active ? "true" : "false");
     },
     setBackground(state) { popover.setState(state); },
     setLocked(on) {

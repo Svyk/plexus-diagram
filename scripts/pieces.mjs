@@ -69,6 +69,8 @@ export const PIECES = {
   "views": [
     "src/view/kanban-view.js",
     "src/view/table-view.js",
+    "src/view/gallery-view.js",
+    "src/view/study-modal.js",
     "src/view/timeline.js",
     "src/view/present.js",
     "src/view/later-views.js",
@@ -192,6 +194,16 @@ export const DEFERRED = {
       "calls": {
         "close": null,
         "refresh": null,
+        "dispose": null
+      }
+    }
+  },
+  "src/view/gallery-view.js": {
+    "mountGallery": {
+      "calls": {
+        "close": null,
+        "refresh": null,
+        "isOpen": false,
         "dispose": null
       }
     }

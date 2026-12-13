@@ -481,6 +481,7 @@ export function buildMenu(kind, ctx = {}) {
       }
       out.push(...followCardItems(c.follow));
       if (c.canAnnotate) out.push(make("annotate-drawing", "Annotate as drawing"));
+      if (c.canInkDrawing) out.push(make("ink-to-drawing", "Open in Excalidraw"));
       out.push(
         make("send-to", "Send to board…"),
         make("related", "Related…"),

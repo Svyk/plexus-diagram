@@ -90,8 +90,9 @@ test("T1 default layout: left vertical floating bar inside .pxd-root, bottom is 
 });
 
 test("T1 overflow: short left bar overflows into More with icons and keycaps, flyout never inflates vertical budget", (t) => {
-  // Standard 560px inline board fits all 12 tools even with Card options open as a flyout.
-  const tall = setup({}, {}, { height: 560 });
+  // Standard 560px inline board fits all 12 tools even with Card options open as a flyout. R11 HEP-10: twelve with the
+  // Pen, since the default dock hides Task (task-tool off).
+  const tall = setup({ "task-tool": false }, {}, { height: 560 });
   t.after(() => { tall.chrome.dispose(); tall.restore(); });
   tall.chrome.toolbar.setTool("card", false);
   tall.chrome.toolbar.layoutDock();
@@ -110,7 +111,7 @@ test("T1 overflow: short left bar overflows into More with icons and keycaps, fl
   assert.ok(hidden.length > 0, "trailing tools move behind More");
   const visible = short.palette.querySelectorAll(".pxd-dock__btn").filter((b) => !has(b, "pxd-dock__btn--overflow") && !has(b, "pxd-dock__more"));
   assert.ok(visible.some((b) => b.dataset.tool === "select"), "active tool stays visible");
-  assert.equal(hidden.length, dockOverflow(Array(12).fill(34), 280 - 104, { gap: 3, pad: 12, more: 34 }).length);
+  assert.equal(hidden.length, dockOverflow(Array(13).fill(34), 280 - 104, { gap: 3, pad: 12, more: 34 }).length);
 
   more.click();
   const menu = short.root.querySelector(".pxd-dock__more-menu");
@@ -817,7 +818,7 @@ test("T-fix 5: stacked reader reserves top toolbar height at H=560 and dockSig r
   assert.ok(center + barH / 2 <= H * 0.54, `bar bottom (${center + barH / 2}) must stay above the stacked reader`);
 
   // 2. dockSig() includes pxd-root--read and pxd-root--read-stack so reuse passes refit when reader toggles.
-  const g = setup({}, {}, { height: 560 });
+  const g = setup({ "task-tool": false }, {}, { height: 560 });
   t.after(() => { g.chrome.dispose(); g.restore(); });
   g.chrome.toolbar.setTool("select", false);
   // Trigger ResizeObserver once so dockRoLive becomes true, then clear dirty via layoutDock.
@@ -834,7 +835,8 @@ test("T-fix 5: stacked reader reserves top toolbar height at H=560 and dockSig r
 test("T-fix 9: fitDock separator count ignores the hidden separator inside options flyout", (t) => {
   // 12 tools * 34px + 11 * 3px gap + 12px pad = 453px; 2 visible group seps = +12px -> 465px.
   // Counting the hidden 3rd sep inside dockOptions made full=471px, overflowing at avail=466 (height=570).
-  const f = setup({}, {}, { height: 570 });
+  // R11 HEP-10: the 12 visible tools of the default dock (Pen in, Task off).
+  const f = setup({ "task-tool": false }, {}, { height: 570 });
   t.after(() => { f.chrome.dispose(); f.restore(); });
   f.chrome.toolbar.setTool("card", false);
   f.chrome.toolbar.layoutDock();

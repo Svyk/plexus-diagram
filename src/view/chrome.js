@@ -57,12 +57,13 @@ const PALETTE_LIST = [
   ["board", "Board", "W", "grid-view"],
   ["table", "Table", "B", "th-list"],
   ["connect", "Connect", "C", "flows"],
+  ["pen", "Pen", "D", "draw"],
 ];
 
 const PALETTE_META = new Map(PALETTE_LIST.map(([id, label, key, icon]) => [id, { label, key, icon }]));
 const LAYOUTS = ["split", "classic", "dock-only"];
 const DOCK_STYLES = ["pill", "strip"];
-const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect"]];
+const DOCK_GROUPS = [["select", "hand"], ["card", "task", "text", "sticky", "shape", "mindmap", "section", "board", "table"], ["connect", "pen"]];
 const SWATCH_TOOLS = new Set(["card", "sticky", "section"]);
 const REVEAL_PX = 48;
 const cap = (word) => word.charAt(0).toUpperCase() + word.slice(1);
@@ -858,6 +859,29 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     return shapeGallery;
   };
   for (const type of ["pointerdown", "mousedown", "click", "keydown"]) listen(shapeOpts, type, (ev) => shapeGallery?.handleEvent(ev));
+  // R11 HEP-10: the Pen's colour, width, eraser and Done. Marked from setPenState, not from the pending map.
+  const penOpts = optionSet("pxd-dock__pen");
+  swatches(penOpts, (c) => on.setPenColor?.(c));
+  for (const [word, w] of [["thin", 2], ["medium", 4], ["thick", 8]]) {
+    const b = button(penOpts, "pxd-dock__opt pxd-dock__pen-width", "", `${cap(word)} pen`, () => on.setPenWidth?.(w));
+    b.setAttribute("data-width", String(w));
+    el("span", "", b);
+    tip(b, `dock.pen.${word}`);
+  }
+  tip(button(penOpts, "pxd-dock__opt pxd-dock__pen-eraser", "Eraser", "Eraser", () => on.togglePenEraser?.()), "dock.pen.eraser");
+  tip(button(penOpts, "pxd-dock__opt pxd-dock__pen-done", "Done", "Done drawing", () => on.penDone?.()), "dock.pen.done");
+  let penState = { color: "", width: 4, eraser: false };
+  const paintPen = () => {
+    const mark = (node, onOff) => {
+      node.classList.toggle("pxd-dock__chosen", onOff);
+      node.setAttribute("aria-pressed", onOff ? "true" : "false");
+    };
+    for (const sw of penOpts.querySelectorAll(".pxd-swatch")) mark(sw, (sw.getAttribute("data-color") || "") === (penState.color || ""));
+    for (const b of penOpts.querySelectorAll(".pxd-dock__pen-width")) mark(b, Number(b.getAttribute("data-width")) === penState.width);
+    for (const b of penOpts.querySelectorAll(".pxd-dock__pen-eraser")) mark(b, penState.eraser === true);
+  };
+  paintPen();
+  optionSets.set("pen", [penOpts]);
   optionSets.set("card", [colorOpts, lookOpts]);
   optionSets.set("sticky", [colorOpts]);
   optionSets.set("section", [colorOpts]);
@@ -1386,10 +1410,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const flyout = root.classList.contains("pxd-root--docked") && root.classList.contains("pxd-root--dock-left");
     dockOptions.classList.toggle("pxd-dock__options--flyout", flyout);
     const sets = optionSets.get(activeTool) || [];
-    const show = sets.length > 0 && setting("dock-options") !== false;
+    const show = sets.length > 0 && (setting("dock-options") !== false || activeTool === "pen");
     if (show && sets.includes(shapeOpts) && !shapeGallery) { ensureShapeGallery(); paintPending(); }
     dockOptions.style.display = show ? "" : "none";
-    for (const node of new Set([colorOpts, lookOpts, shapeOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
+    for (const node of new Set([colorOpts, lookOpts, shapeOpts, penOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
     if (!show || !flyout) {
       dockOptions.style.removeProperty?.("--pxd-opt-x");
       dockOptions.style.removeProperty?.("--pxd-opt-y");
@@ -1520,6 +1544,10 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     setPending(map) {
       pendingMap = map || {};
       paintPending();
+    },
+    setPenState(next) {
+      penState = { ...penState, ...(next || {}) };
+      paintPen();
     },
     layoutDock,
     scheduleDock,

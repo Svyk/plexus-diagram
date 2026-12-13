@@ -1,6 +1,7 @@
 import { isShape } from "./shapes.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { attrName } from "./attr-model.js";
+import { readInk, writeInk } from "./ink.js";
 
 export const PLEXUS_KEY = "plexus";
 export const SCHEMA_VERSION = 2;
@@ -206,6 +207,8 @@ export function normalizeItemLayout(plexus) {
     // M is the detail default and is omitted. S and L are the only stored sizes. landmark:false is never stored.
     size: p.landmark === true && (p.size === "S" || p.size === "L") ? p.size : undefined,
     mind: type === "card" ? (readMind(p.mind) || undefined) : undefined,
+    // R11 HEP-10: a pen drawing (model/ink.js). Text items only: they are frameless.
+    ink: type === "text" ? (readInk(p.ink) || undefined) : undefined,
   };
 }
 
@@ -309,6 +312,10 @@ export function serializeItemLayout(layout) {
   const tone = boardColor(l.bgColor);
   if (tone) out.bgColor = tone;
   if (type === "card" && readMind(l.mind)) out.mind = writeMind(l.mind);
+  if (type === "text") {
+    const ink = writeInk(l.ink);
+    if (ink) out.ink = ink;
+  }
   if (l.landmark === true) {
     out.landmark = true;
     const glyph = clampGlyph(l.glyph);

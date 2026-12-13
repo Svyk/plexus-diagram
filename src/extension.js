@@ -5,6 +5,7 @@ import "./session-chips.js";
 import "./session-source-order.js";
 import "./session-bucket.js";
 import "./session-ai-writes.js";
+import "./session-ink.js";
 import "./templates.js";
 import "./snapshots.js";
 import "./picture.js";

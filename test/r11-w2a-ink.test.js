@@ -481,6 +481,8 @@ test("HEP-10 shortcut, tips, tool list and menu row", () => {
   const ids = (menu) => menu.map((r) => r.id);
   assert.ok(!ids(buildMenu("card", {})).includes("ink-to-drawing"));
   assert.ok(ids(buildMenu("card", { canInkDrawing: true })).includes("ink-to-drawing"));
+  assert.ok(!ids(buildMenu("text", {})).includes("ink-to-drawing"));
+  assert.ok(ids(buildMenu("text", { canInkDrawing: true })).includes("ink-to-drawing"));
 
   // CSS fallback hides ink layer under Table/Kanban/Gallery/Outline views.
   const inkCss = readFileSync(new URL("../src/css/ink.css", import.meta.url), "utf8");

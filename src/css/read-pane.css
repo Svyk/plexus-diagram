@@ -520,6 +520,15 @@
 /* With the control rail, the pane sits left of it, and the board area ends where the pane starts. */
 .pxd-root.pxd-root--rail .pxd-read:not(.pxd-read--stack) {
   right: calc(var(--pxd-rail-w, 40px) + 16px);
+  max-width: calc(100% - var(--pxd-rail-w, 40px) - 64px);
+}
+
+.pxd-root.pxd-root--docked.pxd-root--dock-left .pxd-read:not(.pxd-read--stack) {
+  max-width: calc(100% - 60px);
+}
+
+.pxd-root.pxd-root--rail.pxd-root--docked.pxd-root--dock-left .pxd-read:not(.pxd-read--stack) {
+  max-width: calc(100% - var(--pxd-rail-w, 40px) - 76px);
 }
 
 .pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) > .pxd-viewport {
@@ -577,10 +586,6 @@
 
 .pxd-root.pxd-root--rail.pxd-root--read:not(.pxd-root--read-stack) .pxd-ctx {
   max-width: calc(100% - var(--pxd-read-w, 360px) - var(--pxd-rail-w, 40px) - 40px);
-}
-
-.pxd-root.pxd-root--docked.pxd-root--dock-left.pxd-root--read:not(.pxd-root--read-stack) .pxd-palette {
-  z-index: 14;
 }
 
 .pxd-read .pxd-read__hold {

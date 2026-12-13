@@ -547,6 +547,7 @@ export function buildMenu(kind, ctx = {}) {
 
     case "text":
       return [
+        ...(c.canInkDrawing ? [make("ink-to-drawing", "Open in Excalidraw")] : []),
         make("edit", "Edit", { hint: "Enter" }),
         colorMenu(),
         make("size", "Size", {

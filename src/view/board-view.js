@@ -7745,7 +7745,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);

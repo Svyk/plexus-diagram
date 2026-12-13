@@ -672,7 +672,9 @@ export function createReadPane({
       const got = typeof placed === "function" ? placed() : [];
       placedItems = Array.isArray(got) ? got : [];
     } catch { placedItems = []; }
-    try { annot?.setTree(tree); } catch { /* overlay */ }
+    if (openFlag) {
+      try { annot?.setTree(tree); } catch { /* overlay */ }
+    }
     let rows = [];
     try { rows = highlightRows(tree, { placed: placedItems }); } catch { rows = []; }
     catalog = sortRows(rows);
@@ -815,13 +817,13 @@ export function createReadPane({
     userMoves += 1;
     if (event.metaKey || event.ctrlKey) return;
     const target = event.target;
-    if (target?.closest?.(".rm-pdf-container")) return;
-    if (isTextEntryTarget(target)) return;
     if (event.key === "Escape" && annot?.escape()) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
+    if (target?.closest?.(".rm-pdf-container")) return;
+    if (isTextEntryTarget(target)) return;
     if (event.key === "Escape") {
       if (escSeen === event) { escSeen = null; return; }
       event.preventDefault();

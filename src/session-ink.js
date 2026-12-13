@@ -39,6 +39,15 @@ extendSession((session, api) => {
       }
       const made = normalizeInkItem(strokes, { color, width });
       if (!made) return Promise.resolve(null);
+      const b0 = board();
+      const r0 = rects();
+      const { rect: rect0 } = made;
+      const parent0 = containerAt(b0, { x: rect0.x + rect0.w / 2, y: rect0.y + rect0.h / 2 }, { rects: r0 });
+      const parentItem = parent0 && parent0 !== b0?.uid ? b0?.items?.get?.(parent0) : null;
+      if (parentItem && isItemLocked(parentItem, b0)) {
+        api.emit("toast", { message: LOCKED_TOAST });
+        return Promise.resolve(null);
+      }
       return api.txn((t) => {
         const b = board();
         const r = rects();

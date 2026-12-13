@@ -245,10 +245,13 @@ export function formatIntervalShort(days) {
 }
 
 // Plans minimal create/update block ops to persist nextSchedule on the card's child attributes in one undo step.
+// Roam Memo (#memo) cards are never mutated here: Roam Memo stores its own schedule on the roam/memo page,
+// and children of a #memo block belong to the card's answer.
 export function planReviewWrites(existingChildren, nextSchedule, { memoMode, parentUid = null } = {}) {
   if (!nextSchedule || typeof nextSchedule !== "object") return [];
-  const list = Array.isArray(existingChildren) ? existingChildren : [];
   const isMemo = memoMode !== undefined ? Boolean(memoMode) : Boolean(nextSchedule.memoMode);
+  if (isMemo) return [];
+  const list = Array.isArray(existingChildren) ? existingChildren : [];
 
   const findAttr = (keys) => {
     for (const child of list) {
@@ -261,13 +264,11 @@ export function planReviewWrites(existingChildren, nextSchedule, { memoMode, par
     return null;
   };
 
-  const existingDate = findAttr(isMemo ? ["next-review", "srs-next-review", "next review"] : ["next review", "next-review"]);
-  const existingInterval = findAttr(isMemo ? ["interval", "srs-interval"] : ["interval"]);
-  const existingEase = findAttr(isMemo ? ["factor", "srs-factor", "ease"] : ["ease", "factor"]);
+  const existingDate = findAttr(["next review", "next-review"]);
+  const existingInterval = findAttr(["interval"]);
+  const existingEase = findAttr(["ease", "factor"]);
 
-  const existingFactorNum = existingEase ? parseFloat(existingEase.parsed.value) : NaN;
-  const usePercentFactor = isMemo && (nextSchedule.factorScale === 100 || (Number.isFinite(existingFactorNum) && existingFactorNum > 10));
-  const easeValue = usePercentFactor ? String(Math.round(nextSchedule.ease * 100)) : String(nextSchedule.ease);
+  const easeValue = String(nextSchedule.ease);
 
   const formatLine = (existing, defaultName, value) => {
     const name = existing?.parsed?.rawName || defaultName;
@@ -278,15 +279,15 @@ export function planReviewWrites(existingChildren, nextSchedule, { memoMode, par
   const targets = [
     {
       existing: existingDate,
-      line: formatLine(existingDate, isMemo ? "next-review" : "Next review", `[[${nextSchedule.nextDateTitle}]]`),
+      line: formatLine(existingDate, "Next review", `[[${nextSchedule.nextDateTitle}]]`),
     },
     {
       existing: existingInterval,
-      line: formatLine(existingInterval, isMemo ? "interval" : "Interval", String(nextSchedule.intervalDays)),
+      line: formatLine(existingInterval, "Interval", String(nextSchedule.intervalDays)),
     },
     {
       existing: existingEase,
-      line: formatLine(existingEase, isMemo ? "factor" : "Ease", easeValue),
+      line: formatLine(existingEase, "Ease", easeValue),
     },
   ];
 
@@ -420,9 +421,10 @@ export function buildStudyDeck(board, {
       continue;
     }
 
-    const ownChildren = Array.isArray(item.content) && item.content.length
-      ? item.content
-      : readChildren(childrenOf, item.uid, { kind, item });
+    const freshOwn = readChildren(childrenOf, item.uid, { kind, item });
+    const ownChildren = freshOwn.length
+      ? freshOwn
+      : (Array.isArray(item.content) && item.content.length ? item.content : []);
     let sourceChildren = ownChildren;
     let writeUid = item.uid;
     let scheduleChildren = ownChildren;
@@ -432,8 +434,10 @@ export function buildStudyDeck(board, {
       if (targetKids.length) sourceChildren = targetKids;
       const ownSched = readCardSchedule(item.string, ownChildren, now);
       const targetSched = readCardSchedule(rawText, targetKids, now);
-      if (!ownSched.hasSchedule && (targetSched.hasSchedule || targetSched.memoMode)) {
+      if (!ownSched.hasSchedule && targetSched.hasSchedule) {
         writeUid = item.target.uid;
+        scheduleChildren = targetKids;
+      } else if (!ownSched.memoMode && targetSched.memoMode) {
         scheduleChildren = targetKids;
       }
     } else if (kind === "page") {
@@ -443,8 +447,10 @@ export function buildStudyDeck(board, {
       if (pageKids.length) sourceChildren = pageKids;
       const ownSched = readCardSchedule(item.string, ownChildren, now);
       const pageSched = readCardSchedule(pageTitle, pageKids, now);
-      if (!ownSched.hasSchedule && pageUid && (pageSched.hasSchedule || pageSched.memoMode)) {
+      if (!ownSched.hasSchedule && pageUid && pageSched.hasSchedule) {
         writeUid = pageUid;
+        scheduleChildren = pageKids;
+      } else if (!ownSched.memoMode && pageSched.memoMode) {
         scheduleChildren = pageKids;
       }
     }

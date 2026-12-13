@@ -452,11 +452,55 @@ test("read pane: Pen and Note sit in the header, tips and no native title, Escap
     stub.dispatch(pen, "keydown", { key: "Escape" });
     assert.equal(pane.annotate().mode(), "off");
     assert.equal(pane.isOpen(), true, "the first Escape only put the pen down");
+    // Escape while focus is inside .rm-pdf-container still puts Pen down before bubbling/ignoring.
+    const pdfBox = doc.createElement("div");
+    pdfBox.className = "rm-pdf-container";
+    root.querySelector(".pxd-read__live").append(pdfBox);
+    stub.dispatch(pen, "click");
+    assert.equal(pane.annotate().mode(), "pen");
+    stub.dispatch(pdfBox, "keydown", { key: "Escape" });
+    assert.equal(pane.annotate().mode(), "off", "Escape inside .rm-pdf-container puts Pen down");
     stub.dispatch(note, "click");
     pane.close({ notify: false });
     assert.equal(pane.annotate().mode(), "off", "closing the pane puts the tool down");
     pane.dispose();
     assert.equal(stub.listenerCount(), before);
+  } finally {
+    restore();
+  }
+});
+
+test("pdf-annotate regression: disposing within the 1.1 s grouping window still saves pending pen strokes", async () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const f = readerFixture(stub);
+    const tree = { value: [] };
+    const { host, log } = writeHost(tree);
+    const layer = createPdfAnnotateLayer({
+      doc: f.doc,
+      readerEl: f.live,
+      floatHost: f.pane,
+      toolsParent: f.head,
+      toolsBefore: f.closeBtn,
+      host,
+      pdf: () => ({ pageUid: "PAGE" }),
+      now: () => new Date(2026, 11, 12).getTime(),
+      authorTitle: () => "Svy",
+    });
+    layer.setMode("pen");
+    stub.flushFrames();
+    const o1 = ov(f.pageEls[0]);
+    o1._rect = f.pageEls[0]._rect;
+    stub.dispatch(o1, "pointerdown", { button: 0, clientX: 40, clientY: 50, pointerId: 1 });
+    stub.dispatch(o1, "pointermove", { clientX: 90, clientY: 70, pointerId: 1 });
+    stub.dispatch(o1, "pointerup", { clientX: 90, clientY: 70, pointerId: 1 });
+    assert.equal(layer.pendingStrokes(), 1);
+    // Dispose immediately before the 1.1 s timer fires -> flush() must still commit the write!
+    layer.dispose();
+    await layer.idle();
+    assert.equal(layer.stats().saves, 1, "pending stroke flushed on dispose completed its write");
+    assert.equal(log.creates.filter((w) => w.props?.["pdf-highlight"]).length, 1);
   } finally {
     restore();
   }

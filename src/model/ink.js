@@ -410,7 +410,11 @@ export function inkToExcalidrawElements(strokes, { color = "", width = INK_DEFAU
       maxY = Math.max(maxY, dy);
       return [dx, dy];
     });
-    if (points.length === 1) points.push([0.1, 0.1]);
+    const pressures = pts.map((pt) => Math.round(clamp01(pt.p) * 100) / 100);
+    if (points.length === 1) {
+      points.push([0.1, 0.1]);
+      pressures.push(pressures[0] ?? 0.5);
+    }
     out.push({
       type: "freedraw",
       id: makeId(),
@@ -438,7 +442,7 @@ export function inkToExcalidrawElements(strokes, { color = "", width = INK_DEFAU
       link: null,
       locked: false,
       points,
-      pressures: pts.map((pt) => Math.round(clamp01(pt.p) * 100) / 100),
+      pressures,
       simulatePressure: false,
       lastCommittedPoint: null,
     });

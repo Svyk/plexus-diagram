@@ -221,22 +221,23 @@ export function createPdfAnnotateLayer({
   };
 
   // The PDF is taken now (a switch may follow at once); the tree and the rest when the write's turn comes, so a
-  // second note sees the "Notes by" and date blocks the first one made.
+  // second note sees the "Notes by" and date blocks the first one made. A save queued by flush() right before
+  // dispose() still finishes its write, then skips DOM refresh/onSaved once dead.
   const save = (build) => {
+    if (dead) return chain;
     const pageUid = String(pdf?.()?.pageUid || "");
     chain = chain.then(async () => {
-      if (dead) return;
       const ctx = pageUid ? context(pageUid) : { ok: false, reason: "no-pdf-page" };
-      if (!ctx.ok) { say(MESSAGES[ctx.reason] || MESSAGES.failed); return; }
+      if (!ctx.ok) { if (!dead) say(MESSAGES[ctx.reason] || MESSAGES.failed); return; }
       const plan = build(ctx);
       if (!plan?.ok) {
-        if (plan?.reason && plan.reason !== "no-ink" && plan.reason !== "no-text") say(MESSAGES[plan.reason] || MESSAGES.failed);
+        if (!dead && plan?.reason && plan.reason !== "no-ink" && plan.reason !== "no-text") say(MESSAGES[plan.reason] || MESSAGES.failed);
         return;
       }
       try {
         await runPlan(plan);
       } catch {
-        say(MESSAGES.failed);
+        if (!dead) say(MESSAGES.failed);
         return;
       }
       if (dead) return;

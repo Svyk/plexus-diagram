@@ -178,7 +178,7 @@ test("HEP-9 model: scheduleReview implements SM-2 cleanly across again/hard/good
   assert.equal(low.ease, 1.3);
 });
 
-test("HEP-9 model: planReviewWrites produces minimal create/update ops and preserves Roam Memo format", () => {
+test("HEP-9 model: planReviewWrites produces minimal create/update ops and never mutates Roam Memo cards", () => {
   // Fresh Plexus card -> 3 creates.
   const sched = scheduleReview({}, "good", NOW);
   const freshOps = planReviewWrites([], sched, { memoMode: false, parentUid: "c2" });
@@ -201,18 +201,15 @@ test("HEP-9 model: planReviewWrites produces minimal create/update ops and prese
     { op: "update", uid: "u2", string: "Interval:: 6" },
   ]);
 
-  // Roam Memo format preserved (including 100x factor scale!).
+  // Roam Memo (#memo) cards produce 0 writes so real Roam Memo answers are never polluted.
   const memoKids = CHILDREN_OF("blkMemo");
   const memoState = readCardSchedule("Define LTP #[[memo]]", memoKids, NOW);
   const memoNext = scheduleReview(memoState, "easy", NOW);
   const memoOps = planReviewWrites(memoKids, memoNext, { memoMode: true });
-  assert.deepEqual(memoOps.map((o) => o.op), ["update", "update", "update"]);
-  assert.ok(memoOps.some((o) => o.uid === "mDue" && o.string.startsWith("next-review:: [[")));
-  assert.ok(memoOps.some((o) => o.uid === "mInt" && o.string === `interval:: ${memoNext.intervalDays}`));
-  assert.ok(memoOps.some((o) => o.uid === "mFac" && o.string === `factor:: ${Math.round(memoNext.ease * 100)}`));
+  assert.deepEqual(memoOps, [], "Memo cards are rated in session only with zero graph writes");
 
   // Never emits forbidden attribute namespaces.
-  for (const op of [...freshOps, ...updateOps, ...memoOps]) {
+  for (const op of [...freshOps, ...updateOps]) {
     assert.doesNotMatch(op.string, /:harc\/|BT_attr|:diagram\//);
   }
 });
@@ -293,15 +290,16 @@ test("HEP-9 modal: floating modal swallows keys, writes nothing until rated, com
   assert.ok(modal.el.querySelector(".pxd-study__badge--memo"), "Memo badge shown on Memo card");
 
   // Reveal and rate remaining two cards to reach summary screen.
+  // Memo card rates in session only (0 extra graph writes, toast notice).
   stub.dispatch(modal.el, "keydown", { key: "Enter" });
   stub.dispatch(modal.el, "keydown", { key: "4" }); // Easy on Memo card
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(groups.length, 2);
+  assert.equal(groups.length, 1, "Memo card skips graph writes");
 
   stub.dispatch(modal.el, "keydown", { key: " " });
   stub.dispatch(modal.el, "keydown", { key: "2" }); // Hard on page card
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(groups.length, 3);
+  assert.equal(groups.length, 2);
 
   const summary = modal.el.querySelector(".pxd-study__summary");
   assert.ok(summary, "summary screen shown when deck completes");
@@ -327,6 +325,66 @@ test("HEP-9 modal: floating modal swallows keys, writes nothing until rated, com
   modal2.el.querySelector(".pxd-study__goto").click();
   assert.equal(modal2.isOpen(), false);
   assert.deepEqual(wentTo, ["c1"]);
+});
+
+test("HEP-9 regression: Study again updates newly created schedule blocks without duplicating them", async (t) => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  t.after(restore);
+  const doc = stub.document;
+  const boardRoot = doc.createElement("div");
+  boardRoot.className = "pxd-root";
+  doc.body.append(boardRoot);
+
+  const kidsByUid = new Map([
+    ["n1", [{ ":block/uid": "ans1", ":block/string": "Answer line", ":block/order": 0 }]],
+  ]);
+  let seq = 0;
+  const ops = [];
+  const host = {
+    generateUid: () => `gen-${++seq}`,
+    pullTree: (uid) => (kidsByUid.get(uid) || []).map((k) => ({ ...k })),
+    async group(fn) { return await fn(); },
+    async createBlock({ parentUid, uid, string }) {
+      const id = uid || `gen-${++seq}`;
+      ops.push({ op: "create", parentUid, uid: id, string });
+      const arr = kidsByUid.get(parentUid) || [];
+      arr.push({ ":block/uid": id, ":block/string": string, ":block/order": arr.length });
+      kidsByUid.set(parentUid, arr);
+      return id;
+    },
+    async updateString(uid, string) {
+      ops.push({ op: "update", uid, string });
+      for (const arr of kidsByUid.values()) {
+        for (const k of arr) if (k[":block/uid"] === uid) k[":block/string"] = string;
+      }
+    },
+  };
+  const b = {
+    uid: "b1", title: "Fresh", roots: ["n1"], order: ["n1"],
+    items: new Map([["n1", {
+      uid: "n1", type: "card", kind: "note", title: "Question", string: "Question",
+      x: 0, y: 0, w: 240, h: 100, parentUid: "b1", members: [],
+      content: [{ ":block/uid": "ans1", ":block/string": "Answer line", ":block/order": 0 }],
+    }]]),
+    edges: new Map(), trails: [],
+  };
+
+  const modal = openStudyModal({ doc, win: stub.window, root: boardRoot, board: b, getBoard: () => b, host, now: () => NOW });
+  t.after(() => modal.close());
+
+  stub.dispatch(modal.el, "keydown", { key: " " });
+  stub.dispatch(modal.el, "keydown", { key: "3" }); // Good -> creates 3 attrs
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ops.filter((o) => o.op === "create").length, 3);
+
+  // Click "Study again" and rate Easy -> must update existing blocks, zero extra creates!
+  modal.el.querySelector(".pxd-study__secondary").click();
+  stub.dispatch(modal.el, "keydown", { key: " " });
+  stub.dispatch(modal.el, "keydown", { key: "4" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ops.filter((o) => o.op === "create").length, 3, "no duplicate schedule blocks created on Study again");
+  assert.ok(ops.filter((o) => o.op === "update").length >= 2, "existing schedule blocks updated in place");
 });
 
 test("HEP-9 entry points: board More menu (canStudy) and command sheet expose Study this board without breaking defaults", (t) => {

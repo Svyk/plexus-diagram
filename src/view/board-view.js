@@ -1923,8 +1923,15 @@ function buildBoardView(onFail, {
     disconnectOutline();
     clearOutline();
   };
+  const disarmPenForView = () => {
+    if (root.dataset.tool === "pen") {
+      void inkLayer?.commitNow?.();
+      ctl.setTool("select");
+    }
+  };
   const setTable = (on) => {
     const next = Boolean(on);
+    if (next) disarmPenForView();
     if (next && outlineMode) leaveOutline();
     if (next && kanbanMode) setKanban(false);
     if (next && galleryMode) setGallery(false);
@@ -1938,6 +1945,7 @@ function buildBoardView(onFail, {
   };
   const setKanban = (on) => {
     const next = Boolean(on);
+    if (next) disarmPenForView();
     if (next && outlineMode) leaveOutline();
     if (next && tableMode) setTable(false);
     if (next && galleryMode) setGallery(false);
@@ -1951,6 +1959,7 @@ function buildBoardView(onFail, {
   };
   const setGallery = (on, opts = null) => {
     const next = Boolean(on);
+    if (next) disarmPenForView();
     if (next && outlineMode) leaveOutline();
     if (next && tableMode) setTable(false);
     if (next && kanbanMode) setKanban(false);
@@ -1964,6 +1973,7 @@ function buildBoardView(onFail, {
   };
   const setOutline = (on) => {
     outlineMode = Boolean(on);
+    if (outlineMode) disarmPenForView();
     if (outlineMode && tableMode) setTable(false);
     if (outlineMode && kanbanMode) setKanban(false);
     if (outlineMode && galleryMode) setGallery(false);
@@ -15593,6 +15603,7 @@ function buildBoardView(onFail, {
       win,
       root,
       board: b,
+      getBoard: () => board(),
       boardTitle: b.title || "",
       host,
       onGoToCard: (uid) => {

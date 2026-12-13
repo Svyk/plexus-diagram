@@ -1,6 +1,7 @@
 // R11 W2-A HEP-10: Pen on the board. Ink model, schema, session writes (one undo step, lock), the live layer, the
 // dock tool and its options, the shortcut and the menu row.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { afterEach } from "node:test";
 
 import {
@@ -152,6 +153,7 @@ test("HEP-10 model: Excalidraw freedraw elements keep points, pressures and colo
   assert.equal(a.simulatePressure, false);
   assert.equal(a.isDeleted, false);
   assert.equal(b.points.length, 2, "a dot gets a second point so Excalidraw draws it");
+  assert.equal(b.pressures.length, 2, "a dot keeps pressures aligned with points");
 });
 
 test("HEP-10 speed: 200 strokes process and render inside one 60 fps frame", () => {
@@ -479,4 +481,10 @@ test("HEP-10 shortcut, tips, tool list and menu row", () => {
   const ids = (menu) => menu.map((r) => r.id);
   assert.ok(!ids(buildMenu("card", {})).includes("ink-to-drawing"));
   assert.ok(ids(buildMenu("card", { canInkDrawing: true })).includes("ink-to-drawing"));
+
+  // CSS fallback hides ink layer under Table/Kanban/Gallery/Outline views.
+  const inkCss = readFileSync(new URL("../src/css/ink.css", import.meta.url), "utf8");
+  for (const mode of ["table", "kanban", "gallery", "outline"]) {
+    assert.match(inkCss, new RegExp(`\\.pxd-root\\.pxd-root--${mode} \\.pxd-ink-layer`), `ink hidden in ${mode}`);
+  }
 });

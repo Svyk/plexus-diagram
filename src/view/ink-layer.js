@@ -233,13 +233,16 @@ export function createInkLayer({
     const move = (ev) => onMove(ev);
     const up = (ev) => finish(ev);
     const cancel = (ev) => finish(ev, true);
+    const win = doc?.defaultView || null;
     doc.addEventListener("pointermove", move, opts);
     doc.addEventListener("pointerup", up, opts);
     doc.addEventListener("pointercancel", cancel, opts);
+    win?.addEventListener?.("blur", cancel);
     offs.push(
       () => doc.removeEventListener("pointermove", move, opts),
       () => doc.removeEventListener("pointerup", up, opts),
       () => doc.removeEventListener("pointercancel", cancel, opts),
+      () => win?.removeEventListener?.("blur", cancel),
     );
   };
 

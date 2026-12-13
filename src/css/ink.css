@@ -13,7 +13,11 @@
   color: var(--pxd-text);
 }
 
-.pxd-root .pxd-ink-layer[hidden] {
+.pxd-root .pxd-ink-layer[hidden],
+.pxd-root.pxd-root--table .pxd-ink-layer,
+.pxd-root.pxd-root--kanban .pxd-ink-layer,
+.pxd-root.pxd-root--gallery .pxd-ink-layer,
+.pxd-root.pxd-root--outline .pxd-ink-layer {
   display: none;
 }
 

@@ -38,6 +38,7 @@ export function openStudyModal({
   root = null,
   mountOn = doc?.body,
   board = null,
+  getBoard = null,
   boardTitle = "",
   host = null,
   resolve = null,
@@ -48,6 +49,7 @@ export function openStudyModal({
   onClose = null,
   toast = null,
 } = {}) {
+  const currentBoard = () => (typeof getBoard === "function" ? (getBoard() || board) : board);
   const prior = doc?.activeElement || null;
   const resolveFn = typeof resolve === "function"
     ? resolve
@@ -123,10 +125,11 @@ export function openStudyModal({
 
   let closed = false;
   let dueOnly = Boolean(initialDueOnly);
-  let deck = buildStudyDeck(board, { resolve: resolveFn, childrenOf: childrenFn, now: now(), dueOnly });
+  let deck = buildStudyDeck(currentBoard(), { resolve: resolveFn, childrenOf: childrenFn, now: now(), dueOnly });
   let index = 0;
   let revealed = false;
   let saving = false;
+  let memoNoticeShown = false;
   const counts = { again: 0, hard: 0, good: 0, easy: 0 };
   const reviewedUids = new Set();
 
@@ -159,16 +162,38 @@ export function openStudyModal({
     const ops = planReviewWrites(card.existingChildren, next, { memoMode: card.memoMode, parentUid: card.writeUid });
 
     const runOps = async () => {
+      const created = [];
       for (const op of ops) {
         if (op.op === "update" && typeof host?.updateString === "function") {
           await host.updateString(op.uid, op.string);
+          for (const child of card.existingChildren || []) {
+            if ((child?.[":block/uid"] || child?.uid) === op.uid) {
+              if (":block/string" in child) child[":block/string"] = op.string;
+              else child.string = op.string;
+            }
+          }
         } else if (op.op === "create" && typeof host?.createBlock === "function") {
-          await host.createBlock({ parentUid: op.parentUid || card.writeUid, order: op.order || "last", string: op.string });
+          const genUid = typeof host.generateUid === "function" ? host.generateUid() : undefined;
+          const got = await host.createBlock({
+            parentUid: op.parentUid || card.writeUid,
+            order: op.order || "last",
+            ...(genUid ? { uid: genUid } : {}),
+            string: op.string,
+          });
+          const uid = typeof got === "string" ? got : (got?.uid || genUid || "");
+          if (uid) created.push({ ":block/uid": uid, ":block/string": op.string });
         }
+      }
+      if (created.length) {
+        card.existingChildren = [...(card.existingChildren || []), ...created];
       }
     };
 
     try {
+      if (card.memoMode && !memoNoticeShown) {
+        memoNoticeShown = true;
+        toast?.("Roam Memo card — rated in session only (Roam Memo manages its schedule)");
+      }
       if (ops.length && host) {
         if (typeof host.group === "function") await host.group(runOps, "Flashcard review");
         else await runOps();
@@ -333,7 +358,7 @@ export function openStudyModal({
   };
 
   const rebuildDeck = () => {
-    deck = buildStudyDeck(board, { resolve: resolveFn, childrenOf: childrenFn, now: now(), dueOnly });
+    deck = buildStudyDeck(currentBoard(), { resolve: resolveFn, childrenOf: childrenFn, now: now(), dueOnly });
     index = 0;
     revealed = false;
     render();

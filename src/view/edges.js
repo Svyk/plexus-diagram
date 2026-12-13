@@ -16,6 +16,7 @@ import { paintSuggest } from "./suggest-lines.js";
 import { notedSpeedFlags } from "../settings.js";
 import { isShape, shapePath } from "../model/shapes.js";
 import { createPlacementGhost } from "./placement-ghost.js";
+import { filterCompassRelations, groupCompassRelations } from "../model/compass-relations.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PAIR_OFFSET = 18;
@@ -1494,9 +1495,77 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     el.setAttribute("role", "textbox");
     el.setAttribute("aria-label", "Arrow label");
     el.spellcheck = false;
+    // Gap 3: Roam Compass relation names under the pill, filtered as you type. A click fills the exact name and saves.
+    const rels = Array.isArray(opts.relations) ? opts.relations : [];
+    let strip = null;
+    const paintStrip = () => {
+      if (!strip) return;
+      strip.replaceChildren();
+      const shown = filterCompassRelations(rels, el.textContent || "");
+      strip.style.display = shown.length ? "" : "none";
+      for (const g of groupCompassRelations(shown)) {
+        const group = doc.createElement("div");
+        group.className = "pxd-rel-strip__group";
+        if (g.group) {
+          const name = doc.createElement("span");
+          name.className = "pxd-rel-strip__group-name";
+          name.textContent = g.group;
+          group.append(name);
+        }
+        for (const r of g.rows) {
+          const b = doc.createElement("button");
+          b.type = "button";
+          b.className = "pxd-btn pxd-rel-strip__item";
+          b.textContent = r.label;
+          b.dataset.relation = r.id;
+          b.setAttribute("data-relation", r.id);
+          group.append(b);
+        }
+        strip.append(group);
+      }
+    };
+    // In the labels layer (world units): under the pill, counter-scaled so it reads the same at any zoom.
+    const placeStrip = () => {
+      if (!strip) return;
+      const z = Number(editZoom ?? zoomCache) > 0 ? Number(editZoom ?? zoomCache) : 1;
+      const pill = el.getBoundingClientRect?.();
+      const layer = labelsLayer.getBoundingClientRect?.();
+      if (!pill || !layer) return;
+      strip.style.left = `${Math.round(((pill.left - layer.left) / z) * 10) / 10}px`;
+      strip.style.top = `${Math.round(((pill.bottom - layer.top + 4) / z) * 10) / 10}px`;
+      strip.style.setProperty("--pxd-strip-inv", String(Math.round((1 / z) * 1000) / 1000));
+    };
+    const stripDown = (event) => { event.preventDefault?.(); event.stopPropagation?.(); };
+    const stripClick = (event) => {
+      const b = event.target?.closest?.(".pxd-rel-strip__item");
+      const name = b?.dataset?.relation ?? b?.getAttribute?.("data-relation");
+      event.stopPropagation?.();
+      if (!name) return;
+      el.textContent = name;
+      finish(true);
+    };
+    const onInput = () => paintStrip();
+    if (rels.length && labelsLayer) {
+      strip = doc.createElement("div");
+      strip.className = "pxd-rel-strip";
+      strip.setAttribute("aria-label", "Compass relations");
+      labelsLayer.append(strip);
+      strip.addEventListener("pointerdown", stripDown);
+      strip.addEventListener("click", stripClick);
+      el.addEventListener("input", onInput);
+      paintStrip();
+      placeStrip();
+    }
     const finish = (commit) => {
       if (!editingLabel || editingLabel.uid !== uid) return;
       editingLabel = null; editZoom = null;
+      if (strip) {
+        strip.removeEventListener("pointerdown", stripDown);
+        strip.removeEventListener("click", stripClick);
+        el.removeEventListener("input", onInput);
+        try { strip.remove(); } catch { /* gone */ }
+        strip = null;
+      }
       el.contentEditable = "false";
       el.removeAttribute("contenteditable");
       el.removeAttribute("role");

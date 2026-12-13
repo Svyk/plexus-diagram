@@ -4,6 +4,7 @@
 
 import { buildBoard } from "./board.js";
 import {
+  ADD_CAP,
   assertCardBatch,
   loadPlexusBoard,
   placeCards,
@@ -14,6 +15,7 @@ import {
   writeEdges,
 } from "./board-writes.js";
 import { isShowableCard } from "./deeplink.js";
+import { normalizePileRequest, pilesTarget, waitPilesTarget } from "./piles.js";
 import { regionsOf as regionList } from "./regions.js";
 import { parseBoardTitle, readPlexus } from "./schema.js";
 
@@ -36,6 +38,8 @@ const REF_QUERY = `[:find ?board ?page ?card :in $ ?uid ?pat :where
  [(re-pattern ?pat) ?re] [(re-find ?re ?s)] [?diagram :block/page ?p] [?p :block/uid ?page]]`;
 
 const BLOCK_REF = /^\(\(([\w-]+)\)\)$/;
+// sortIntoPiles opens a board that is not on screen and waits this long for its view to mount.
+const PILES_WAIT_MS = 8000;
 
 function pullBlock(host, uid) {
   const fn = typeof host?.pullBoard === "function" ? host.pullBoard : host?.pull;
@@ -176,7 +180,7 @@ function capabilityList(capList) {
   return Object.freeze(out);
 }
 
-export function createPublicApi({ host, version, addCard: addCardFn, openBoard, thumbnail: thumbnailFn, tablesFromPdf: tablesFn, capabilities: capList, withSession } = {}) {
+export function createPublicApi({ host, version, addCard: addCardFn, openBoard, thumbnail: thumbnailFn, tablesFromPdf: tablesFn, capabilities: capList, withSession, pilesWaitMs = PILES_WAIT_MS } = {}) {
   const capabilities = capabilityList(capList);
   const pull = (uid) => pullBlock(host, uid);
   const buckets = new Map();
@@ -340,6 +344,28 @@ export function createPublicApi({ host, version, addCard: addCardFn, openBoard, 
       if (uids.some((id) => !id)) throw new Error("Could not connect these two");
       emit("change", { boardUid: uid, uids });
       return { uids };
+    },
+    // Visual Thinking gap 2: a sibling plugin (roam-fragment-queue) sends loose fragments to a board's Sort into piles
+    // preview. The preview writes nothing; the user accepts or cancels it on the board.
+    async sortIntoPiles(boardUid, fragmentsOrOptions) {
+      const { uid } = loadPlexusBoard(boardUid, pull);
+      const request = normalizePileRequest(fragmentsOrOptions);
+      let handler = pilesTarget(uid);
+      if (!handler && typeof openBoard === "function") {
+        try { openBoard(uid); } catch { /* the wait below reports it */ }
+        handler = await waitPilesTarget(uid, { timeoutMs: pilesWaitMs });
+      }
+      if (!handler) throw new Error("Open the board first");
+      return handler(request);
+    },
+    async sendFragmentsToBoard(boardUid, uids, opts) {
+      const request = normalizePileRequest(Array.isArray(uids) ? uids : [uids]);
+      const list = [...request.uids, ...request.rows.map((row) => row.uid)];
+      if (!list.length) throw new Error("Give at least one block uid");
+      if (opts?.sort !== false) return api.sortIntoPiles(boardUid, { uids: request.uids, fragments: request.rows });
+      const cards = list.slice(0, ADD_CAP).map((id) => ({ text: `((${id}))` }));
+      const done = await api.addCards(boardUid, cards);
+      return list.length > ADD_CAP ? { ...done, skipped: list.length - ADD_CAP } : done;
     },
     async tablesFromPdf(opts) {
       if (typeof tablesFn !== "function") throw new Error("PDF tables are not available");

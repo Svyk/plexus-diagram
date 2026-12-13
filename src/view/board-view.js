@@ -31,7 +31,21 @@ import { annotatePlan } from "../model/annotate.js";
 import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpand } from "../model/compass-expand.js";
 import { bindingLabel, parseBinding } from "../model/bucket.js";
 import { extractHighlights, rewriteBgTag } from "../model/highlighter.js";
-import { boardContents } from "../model/contents.js";
+import { activeInViewport, boardContents, boardContentsTree } from "../model/contents.js";
+import { readCompassRelations } from "../model/compass-relations.js";
+import {
+  PILE_FRAGMENT_CAP,
+  RECENT_DAYS,
+  SOURCE_LABELS,
+  candidatesFromRows,
+  candidatesFromSelection,
+  groupByLinks,
+  journalDaysOnBoard,
+  readDayFragments,
+  recentDayUids,
+  registerPilesTarget,
+} from "../model/piles.js";
+import { openPilesOverlay, openPilesPicker } from "./piles-overlay.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
@@ -6146,6 +6160,178 @@ function buildBoardView(onFail, {
     toast: (message) => toast(message),
   });
 
+  // R11 W1-C: Sort into piles (Visual Thinking gaps 1 and 2). The picker and the ghost preview write nothing; Accept
+  // makes the sections, new cards and moves inside one host group (one undo step, at most 45 writes).
+  let pilesCtl = null;
+  let pilesPicker = null;
+  const closePiles = () => {
+    pilesPicker?.close();
+    pilesPicker = null;
+    pilesCtl?.cancel();
+    pilesCtl = null;
+  };
+  const pilesPage = () => {
+    const b = board();
+    const one = selection.items.length === 1 ? b?.items.get(selection.items[0]) : null;
+    if (one?.target?.kind === "page" && one.target.title) return one.target.title;
+    try { return typeof host?.pageTitleOf === "function" ? host.pageTitleOf(boardUid) || "" : ""; } catch { return ""; }
+  };
+  const pullDays = (pattern, uids) => (typeof host?.pullMany === "function" ? host.pullMany(pattern, uids) : []);
+  const stringsOf = (uids) => {
+    if (!uids.length || typeof host?.blockStrings !== "function") return null;
+    try { return host.blockStrings(uids) || null; } catch { return null; }
+  };
+  const pilesFragments = (source, request = null) => {
+    const b = board();
+    if (!b) return { cands: [], exclude: [] };
+    if (source === "selection") return { cands: candidatesFromSelection(b, selection.items, { resolve: readBlock }), exclude: [] };
+    if (source === "follow") {
+      const rows = followCtl?.rows?.() || [];
+      return { cands: candidatesFromRows(rows, { board: b, strings: stringsOf(rows.filter((r) => r?.kind !== "page").map((r) => r.uid)) }), exclude: [] };
+    }
+    if (source === "journal") return { cands: readDayFragments({ pullMany: pullDays, uids: journalDaysOnBoard(b), board: b }), exclude: [] };
+    if (source === "linked") {
+      const title = pilesPage();
+      if (!title) return { cands: [], exclude: [] };
+      let refs = [];
+      try { refs = host?.linkedRefs?.({ uid: "", kind: "page", title, target: { kind: "page", title } }, { limit: PILE_FRAGMENT_CAP }) || []; } catch { refs = []; }
+      return { cands: candidatesFromRows(refs, { board: b }), exclude: [title] };
+    }
+    if (source === "recent") return { cands: readDayFragments({ pullMany: pullDays, uids: recentDayUids(Date.now(), request?.days || RECENT_DAYS), board: b }), exclude: [] };
+    if (source === "api") {
+      const uids = request?.uids || [];
+      const rows = [...(request?.rows || []), ...uids.map((uid) => ({ uid }))];
+      return { cands: candidatesFromRows(rows, { board: b, strings: stringsOf(uids) }), exclude: [] };
+    }
+    return { cands: [], exclude: [] };
+  };
+  const acceptPiles = async (ghosts) => {
+    const list = Array.isArray(ghosts) ? ghosts : [];
+    if (!list.length || disposed) return [];
+    const write = async () => {
+      const made = [];
+      for (const g of list) {
+        const sec = await Promise.resolve(session.createSection?.({ rect: g.rect, title: g.title })).catch(() => null);
+        if (typeof sec !== "string" || !sec) continue;
+        made.push(sec);
+        const fresh = g.slots.filter((slot) => !slot.cardUid).map((slot) => ({ string: slot.string, x: slot.x, y: slot.y, into: sec }));
+        if (fresh.length) await Promise.resolve(session.addRefCards?.(fresh)).catch(() => null);
+        for (const slot of g.slots) {
+          if (!slot.cardUid) continue;
+          const r = rects().get(slot.cardUid);
+          if (!r) continue;
+          await Promise.resolve(session.commitMove?.([slot.cardUid], slot.x - r.x, slot.y - r.y)).catch(() => null);
+        }
+      }
+      return made;
+    };
+    const made = typeof host?.group === "function" ? await host.group(write, "Sort into piles") : await write();
+    if (disposed) return made;
+    if (made.length) {
+      ctl.select(made);
+      toast(`Sorted into ${made.length} ${made.length === 1 ? "pile" : "piles"}`, true);
+    }
+    return made;
+  };
+  const startPiles = (source, request = null) => {
+    if (disposed || !board()) return null;
+    closePiles();
+    const { cands, exclude } = pilesFragments(source, request);
+    if (cands.length < 2) {
+      toast(cands.length ? "Only one fragment to sort" : "Nothing to sort");
+      return { previewed: false, piles: 0, fragments: cands.length, ungrouped: cands.length };
+    }
+    const grouping = groupByLinks(cands, { exclude });
+    pilesCtl = openPilesOverlay({
+      doc,
+      world,
+      mount: root,
+      board: board(),
+      rects: rects(),
+      cands,
+      grouping,
+      keepUngrouped: source !== "selection",
+      semantic: { enabled: () => semanticR().enabled(), search: (q) => semanticR().search(q) },
+      sourceLabel: SOURCE_LABELS[source] || (source === "api" ? "Sent fragments" : ""),
+      onAccept: (ghosts) => acceptPiles(ghosts),
+      onClose: () => { pilesCtl = null; },
+    });
+    const plan = pilesCtl.plan();
+    let bounds = null;
+    for (const g of plan.ghosts) bounds = bounds ? boundsOf([bounds, g.rect]) : { ...g.rect };
+    if (bounds) animateViewport(fitViewport(bounds, viewSize(), { padding: 48, maxZoom: 1, insets: fitInsets(bounds) }));
+    return { previewed: true, piles: plan.ghosts.length, fragments: cands.length, ungrouped: grouping.ungrouped.length };
+  };
+  const pilesSources = () => {
+    const b = board();
+    const page = pilesPage();
+    const follow = followCtl?.rows?.()?.length || 0;
+    const days = b ? journalDaysOnBoard(b).length : 0;
+    return [
+      { id: "selection", count: selection.items.length, disabled: selection.items.length < 2, note: selection.items.length < 2 ? "Select 2 or more cards" : undefined },
+      { id: "follow", count: follow, disabled: follow < 2, note: follow < 2 ? "Nothing waiting" : undefined },
+      { id: "journal", count: days, disabled: days < 1, note: days < 1 ? "No journal days on this board" : undefined },
+      { id: "linked", label: page ? `Linked references of ${page}` : SOURCE_LABELS.linked, disabled: !page },
+      { id: "recent" },
+    ];
+  };
+  const openPilesMenu = (source = null) => {
+    if (disposed || !board()) return;
+    if (source) { startPiles(source); return; }
+    closePiles();
+    pilesPicker = openPilesPicker({
+      doc,
+      mount: root,
+      sources: pilesSources(),
+      onPick: (id) => { pilesPicker = null; startPiles(id); },
+      onClose: () => { pilesPicker = null; },
+    });
+  };
+  // HEP-6: a card row dropped on a section row (or on the Top level strip) in the Contents tab. The move is the canvas
+  // drag's commitMove, so membership, fit and undo are the same as a drag: the card lands inside the section, under its
+  // lowest card (its center stays inside the frame), or right of the board's top-level content.
+  const contentsMove = (uid, into) => {
+    const b = board();
+    const item = b?.items.get(uid);
+    if (!item || item.type === "section" || item.pinned) return false;
+    const all = rects();
+    const r = all.get(uid);
+    if (!r) return false;
+    let x;
+    let y;
+    if (into) {
+      const sec = b.items.get(into);
+      const sr = all.get(into);
+      if (!sec || sec.type !== "section" || !sr || sectionAllUids(b, uid).includes(into)) return false;
+      if (item.parentUid === into) return false;
+      x = sr.x + 24;
+      y = sr.y + 56;
+      for (const m of sec.members) {
+        const mr = all.get(m);
+        if (mr && m !== uid) y = Math.max(y, mr.y + mr.h + 16);
+      }
+      y = Math.min(y, sr.y + sr.h - r.h / 2 - 8);
+    } else {
+      if (item.parentUid === b.uid) return false;
+      let right = -Infinity;
+      let top = Infinity;
+      for (const root of b.roots) {
+        const rr = all.get(root);
+        if (!rr || root === uid) continue;
+        right = Math.max(right, rr.x + rr.w);
+        top = Math.min(top, rr.y);
+      }
+      x = Number.isFinite(right) ? right + 80 : 0;
+      y = Number.isFinite(top) ? top : 0;
+    }
+    void session.commitMove?.([uid], x - r.x, y - r.y);
+    return true;
+  };
+  const offPilesTarget = inSidebar ? () => {} : registerPilesTarget(boardUid, (request) => {
+    const source = request?.source && request.source !== "api" ? request.source : "api";
+    return startPiles(source, request) || { previewed: false, piles: 0, fragments: 0, ungrouped: 0 };
+  });
+
   // PXD-17: "Use as filter" on a query card. Reads only; the dim is the focus/lens class path.
   filterCtl = createQueryFilter({
     host,
@@ -6364,6 +6550,7 @@ function buildBoardView(onFail, {
       label: edge.label || "",
       why: edge.why || "",
       focus,
+      relations: readCompassRelations(win),
       onSave: (next) => { whyPop = null; void session.commitWhy?.(uid, next); },
       onCancel: () => { whyPop = null; },
     });
@@ -6380,6 +6567,7 @@ function buildBoardView(onFail, {
       const ok = edgesR.editLabel(uid, {
         zoom: vp.zoom,
         text: edge.label || "",
+        relations: readCompassRelations(win),
         onCommit: (next) => { void session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }); },
         onDeleteEmpty: () => {
           if (selection.edge === uid) ctl.deleteSelection(false);
@@ -7515,12 +7703,26 @@ function buildBoardView(onFail, {
       default: return {};
     }
   };
+  // R11 W1-C: "Sort into piles…" in the board menu, the Add menu and a selection of two or more cards.
+  const withPilesItem = (kind, items) => {
+    const item = { id: "sort-piles", label: "Sort into piles…", keywords: "group cluster fragments" };
+    const after = (id) => {
+      const at = items.findIndex((entry) => entry.id === id);
+      const out = items.slice();
+      out.splice(at < 0 ? out.length : at + 1, 0, item);
+      return out;
+    };
+    if (kind === "board-menu") return after("sort-outline");
+    if (kind === "add" || kind === "canvas") return after("add-page");
+    if (kind === "multi" && selection.items.length >= 2) return after("wrap-section");
+    return items;
+  };
   const openMenuAt = (kind, uid, client, world) => {
     if (!board()) return false;
     // The row under a right-click, taken once so a keyboard or toolbar menu never reuses a stale one.
     const rowUid = kind === "card" && uid && lastMenuRowUid && lastMenuRowUid !== uid ? lastMenuRowUid : null;
     lastMenuRowUid = null;
-    const items = buildMenu(kind, menuContext(kind, uid, { rowUid }));
+    const items = withPilesItem(kind, buildMenu(kind, menuContext(kind, uid, { rowUid })));
     const ok = menu.open({ x: client.x, y: client.y, items });
     if (ok) menuCtx = { kind, uid, world, selection: selection.items.slice(), rowUid };
     return ok;
@@ -8492,6 +8694,7 @@ function buildBoardView(onFail, {
       case "toggle-fit": if (item) void session.setFit?.(item.uid, item.autofit === false); break;
       case "tidy": void session.tidyItems?.(mc.kind === "board-menu" ? b.roots : uids, arg); break;
       case "sort-outline": void session.sortOutline?.(); break;
+      case "sort-piles": openPilesMenu(mc.kind === "multi" ? "selection" : null); break;
       case "apply-source-order": applySourceOrder(uids); break;
       case "keep-order": if (item) void session.setKeepOrder?.(item.uid, item.keepOrder !== true); break;
       case "follow": runFollow(arg, item); break;
@@ -10705,6 +10908,11 @@ function buildBoardView(onFail, {
       },
       addBoardCard: (uid) => addStringsBeside([shortcutString(uid)]),
       getOutline: () => boardContents(board()),
+      // HEP-6: the folding Contents outline. Block ref titles come from what the host already holds (no Roam read).
+      getContentsTree: ({ filter } = {}) => boardContentsTree(board(), { filter, resolve: (id) => host?.blockStringCached?.(id) ?? null }),
+      boardKey: () => boardUid,
+      contentsActive: () => (size.width > 0 && size.height > 0 ? activeInViewport(board(), visibleWorldRect(vp, size, 0), { rects: rects() }) : null),
+      contentsMove: ({ uid, into }) => contentsMove(uid, into),
       outlineClick: (uid) => { fitSelection([uid]); ctl.select([uid]); },
       contentsClick: ({ kind, uid }) => {
         if (kind === "trail") {
@@ -14401,6 +14609,16 @@ function buildBoardView(onFail, {
       endMindDrag(false);
       return;
     }
+    // R11 W1-C: Escape cancels the Sort into piles picker or preview (nothing written); a pile title owns its keys.
+    if (pilesPicker?.isOpen?.() || pilesCtl?.isOpen?.()) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePiles();
+        return;
+      }
+      if (event.target?.closest?.(".pxd-piles")) return;
+    }
     // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
     // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
     // runs, so the board behind it does not change.
@@ -15451,6 +15669,8 @@ function buildBoardView(onFail, {
       // rebuild. The minimap canvas follows the camera; the dots follow at the settle.
       if (!(deferReveal() && !itemsChanged) && !dragRide) paintLandmarkDots(b, shown);
     }
+    // HEP-6: the Contents row in view follows the camera once it settles (the panel checks its tab first).
+    if (dirty.viewport && !gesturing && panel.isOpen?.() !== false) panel.refreshContentsActive?.();
     if (itemsChanged && !gesturing) {
       scheduleContent();
       updateBackToContent();
@@ -16537,6 +16757,7 @@ function buildBoardView(onFail, {
       step(() => { inboxCtl?.dispose(); inboxCtl = null; });
       step(() => { libraryPreviewInst?.cancel?.(); libraryPreviewInst = null; });
       step(() => { followCtl?.dispose(); followCtl = null; });
+      step(() => { closePiles(); offPilesTarget(); });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());
       step(() => endMindDrag(false));

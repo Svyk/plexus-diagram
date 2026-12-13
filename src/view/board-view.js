@@ -2223,7 +2223,12 @@ function buildBoardView(onFail, {
       const reader = ensureWebReader();
       if (!reader) return;
       if (action === "fetch") void reader.fetch(uid);
-      else void reader.open(uid);
+      else {
+        if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
+        if (epubPane?.isOpen?.()) epubPane.close?.();
+        if (videoPane?.isOpen?.()) videoPane.close?.();
+        void reader.open(uid);
+      }
     },
     onRefRowClick: (uid, event) => {
       if (!uid || !board()?.items.has(uid)) return;
@@ -2385,8 +2390,9 @@ function buildBoardView(onFail, {
       }
       try { epubPane?.close?.({ notify: false }); } catch { /* pane */ }
       try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
-      // HEP-12: one pane docks right at a time.
+      // HEP-12/14: one pane docks right at a time.
       if (videoPane?.isOpen?.() === true) videoPane.close({ notify: false });
+      try { webReader?.close?.(); } catch { /* pane */ }
       let cover = null;
       try { cover = detail.source ? host?.pdfCover?.(detail.source, { fresh: true }) : null; } catch { cover = null; }
       ensureReadPane().open?.({
@@ -2718,6 +2724,9 @@ function buildBoardView(onFail, {
     const blockUid = item.target?.kind === "block" ? item.target.uid : item.uid;
     // A ref card's own string is ((uid)). The PDF macro lives on the block it points at.
     const source = pdfSourceOfItem(item) || item.string || "";
+    try { epubPane?.close?.({ notify: false }); } catch { /* pane */ }
+    try { if (videoPane?.isOpen?.()) videoPane.close?.({ notify: false }); } catch { /* pane */ }
+    try { webReader?.close?.(); } catch { /* pane */ }
     ensureReadPane().open?.({
       cardUid: item.uid,
       blockUid,
@@ -8673,7 +8682,12 @@ function buildBoardView(onFail, {
         try { ensureReadPane().parse?.(); } catch { /* pane */ }
         break;
       }
-      case "web-read": if (isWebItem(item)) void ensureWebReader()?.open(item.uid); break;
+      case "web-read": if (isWebItem(item)) {
+        if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
+        if (epubPane?.isOpen?.()) epubPane.close?.();
+        if (videoPane?.isOpen?.()) videoPane.close?.();
+        void ensureWebReader()?.open(item.uid);
+      } break;
       case "web-fetch": if (isWebItem(item)) void ensureWebReader()?.fetch(item.uid); break;
       case "convert-office": {
         const office = menuContext("card", item?.uid).officeFile;
@@ -10981,6 +10995,9 @@ function buildBoardView(onFail, {
     }
     const openReader = (detail) => {
       if (disposed) return false;
+      try { epubPane?.close?.({ notify: false }); } catch { /* pane */ }
+      try { if (videoPane?.isOpen?.()) videoPane.close?.({ notify: false }); } catch { /* pane */ }
+      try { webReader?.close?.(); } catch { /* pane */ }
       try { ensureReadPane().open?.(detail); } catch { return false; }
       return true;
     };

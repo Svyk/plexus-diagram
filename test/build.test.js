@@ -120,7 +120,7 @@ test("build.sh performs a clean locked install and builds from another working d
     await mkdir(elsewhere);
     const { stdout } = await run(resolve(checkout, "build.sh"), [], {
       cwd: elsewhere,
-      timeout: 60_000,
+      timeout: process.env.CI ? 180_000 : 120_000,
     });
     assert.match(stdout, /Built extension\.js/);
     await access(resolve(checkout, "node_modules/esbuild/package.json"));

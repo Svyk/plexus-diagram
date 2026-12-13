@@ -275,10 +275,21 @@ export function createInkLayer({
     paintStroke(stroke, group.width);
     follow();
   };
-  el.addEventListener("pointerdown", onDown);
   // A stylus barrel button would open the board menu; the pen keeps it.
   const onMenu = (ev) => { if (armed && active) { ev.preventDefault(); ev.stopPropagation(); } };
-  el.addEventListener("contextmenu", onMenu);
+  let listenersOn = false;
+  const setListeners = (on) => {
+    const next = Boolean(on);
+    if (next === listenersOn) return;
+    listenersOn = next;
+    if (next) {
+      el.addEventListener("pointerdown", onDown);
+      el.addEventListener("contextmenu", onMenu);
+    } else {
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("contextmenu", onMenu);
+    }
+  };
 
   const paintMode = () => {
     el.classList.toggle("pxd-ink-layer--eraser", eraser);
@@ -293,11 +304,13 @@ export function createInkLayer({
       el.hidden = !armed;
       root?.classList?.toggle?.("pxd-root--inking", armed);
       if (!armed) {
+        setListeners(false);
         if (active) finish(null, active.kind === "draw" ? false : true);
         void commitNow();
         eraser = false;
         paintMode();
       } else {
+        setListeners(true);
         refreshBox();
         lastCam = "";
         paintCamera();
@@ -340,8 +353,7 @@ export function createInkLayer({
       disposed = true;
       clearCommitTimer();
       stopFollow();
-      el.removeEventListener("pointerdown", onDown);
-      el.removeEventListener("contextmenu", onMenu);
+      setListeners(false);
       root?.classList?.remove?.("pxd-root--inking");
       el.remove();
     },

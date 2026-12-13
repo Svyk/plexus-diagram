@@ -144,22 +144,28 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const swatches = (parent, onPick, { key = "color", paper = false } = {}) => {
     const wrap = el("div", "pxd-swatches", parent);
-    const none = button(wrap, "pxd-swatch pxd-swatch--none", "", key === "tone" ? "Default" : "No color", () => onPick(null));
-    tip(none, "swatch.none");
-    none.dataset[key] = "";
-    if (key !== "color") none.setAttribute(`data-${key}`, "");
-    if (paper) {
-      const p = button(wrap, "pxd-swatch pxd-swatch--paper", "", "Paper", () => onPick("paper"));
-      tip(p, "swatch.paper");
-      p.dataset[key] = "paper";
-      p.setAttribute(`data-${key}`, "paper");
-    }
-    for (const c of PALETTE) {
-      const s = button(wrap, `pxd-swatch pxd-c-${c}`, "", c, () => onPick(c));
-      tip(s, `swatch.${c}`);
-      s.dataset[key] = c;
-      s.setAttribute(`data-${key}`, c);
-    }
+    const add = (cls, aria, tipId, val) => {
+      const b = el("button", `pxd-btn ${cls}`, wrap, "");
+      b.type = "button";
+      b.setAttribute("aria-label", aria);
+      tip(b, tipId);
+      b.dataset[key] = val;
+      b.setAttribute(`data-${key}`, val);
+      return b;
+    };
+    add("pxd-swatch pxd-swatch--none", key === "tone" ? "Default" : "No color", "swatch.none", "");
+    if (paper) add("pxd-swatch pxd-swatch--paper", "Paper", "swatch.paper", "paper");
+    for (const c of PALETTE) add(`pxd-swatch pxd-c-${c}`, c, `swatch.${c}`, c);
+    listen(wrap, "pointerdown", (event) => { if (event.target?.closest?.(".pxd-swatch")) event.stopPropagation(); });
+    listen(wrap, "dblclick", (event) => { if (event.target?.closest?.(".pxd-swatch")) event.stopPropagation(); });
+    listen(wrap, "click", (event) => {
+      const b = event.target?.closest?.(".pxd-swatch");
+      if (!b || !wrap.contains(b)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const raw = b.getAttribute(`data-${key}`) ?? b.dataset[key] ?? "";
+      onPick(raw || null);
+    });
     return wrap;
   };
   const stopAll = (node, onClick = null, onDblClick = null) => {
@@ -861,19 +867,12 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     return shapeGallery;
   };
   for (const type of ["pointerdown", "mousedown", "click", "keydown"]) listen(shapeOpts, type, (ev) => shapeGallery?.handleEvent(ev));
-  // R11 HEP-10: the Pen's colour, width, eraser and Done. Marked from setPenState, not from the pending map.
+  // R11 HEP-10: the Pen's colour, width, eraser and Done. Built lazily on first Pen open so every board pays 0 mount listeners.
   const penOpts = optionSet("pxd-dock__pen");
-  swatches(penOpts, (c) => on.setPenColor?.(c));
-  for (const [word, w] of [["thin", 2], ["medium", 4], ["thick", 8]]) {
-    const b = button(penOpts, "pxd-dock__opt pxd-dock__pen-width", "", `${cap(word)} pen`, () => on.setPenWidth?.(w));
-    b.setAttribute("data-width", String(w));
-    el("span", "", b);
-    tip(b, `dock.pen.${word}`);
-  }
-  tip(button(penOpts, "pxd-dock__opt pxd-dock__pen-eraser", "Eraser", "Eraser", () => on.togglePenEraser?.()), "dock.pen.eraser");
-  tip(button(penOpts, "pxd-dock__opt pxd-dock__pen-done", "Done", "Done drawing", () => on.penDone?.()), "dock.pen.done");
+  let penBuilt = false;
   let penState = { color: "", width: 4, eraser: false };
   const paintPen = () => {
+    if (!penBuilt) return;
     const mark = (node, onOff) => {
       node.classList.toggle("pxd-dock__chosen", onOff);
       node.setAttribute("aria-pressed", onOff ? "true" : "false");
@@ -882,7 +881,20 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     for (const b of penOpts.querySelectorAll(".pxd-dock__pen-width")) mark(b, Number(b.getAttribute("data-width")) === penState.width);
     for (const b of penOpts.querySelectorAll(".pxd-dock__pen-eraser")) mark(b, penState.eraser === true);
   };
-  paintPen();
+  const ensurePenOpts = () => {
+    if (penBuilt) return;
+    penBuilt = true;
+    swatches(penOpts, (c) => on.setPenColor?.(c));
+    for (const [word, w] of [["thin", 2], ["medium", 4], ["thick", 8]]) {
+      const b = button(penOpts, "pxd-dock__opt pxd-dock__pen-width", "", `${cap(word)} pen`, () => on.setPenWidth?.(w));
+      b.setAttribute("data-width", String(w));
+      el("span", "", b);
+      tip(b, `dock.pen.${word}`);
+    }
+    tip(button(penOpts, "pxd-dock__opt pxd-dock__pen-eraser", "Eraser", "Eraser", () => on.togglePenEraser?.()), "dock.pen.eraser");
+    tip(button(penOpts, "pxd-dock__opt pxd-dock__pen-done", "Done", "Done drawing", () => on.penDone?.()), "dock.pen.done");
+    paintPen();
+  };
   optionSets.set("pen", [penOpts]);
   optionSets.set("card", [colorOpts, lookOpts]);
   optionSets.set("sticky", [colorOpts]);
@@ -1414,6 +1426,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     const sets = optionSets.get(activeTool) || [];
     const show = sets.length > 0 && (setting("dock-options") !== false || activeTool === "pen");
     if (show && sets.includes(shapeOpts) && !shapeGallery) { ensureShapeGallery(); paintPending(); }
+    if (show && sets.includes(penOpts) && !penBuilt) ensurePenOpts();
     dockOptions.style.display = show ? "" : "none";
     for (const node of new Set([colorOpts, lookOpts, shapeOpts, penOpts])) node.style.display = show && sets.includes(node) ? "" : "none";
     if (!show || !flyout) {

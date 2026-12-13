@@ -520,3 +520,14 @@ Locking (HEP-5), Contents outline (HEP-6), Card block focus (HEP-7), Board tags 
 | `queryActivePages`, `sizeActiveTiles` (src/model/atlas-active.js) | On-demand 30d/90d active-page query (capped at 60 pages, daily notes toggleable) with log-scaled tile sizing and board cross-reference. |
 | `createAiTools` additions (src/model/ai-tools.js) | Adds `add_text_or_shape`, `add_mindmap`, `recolor_items`, `move_items`, `read_pdf_highlights`, `delete_items` (returning a plain-JSON `restore` payload), and `restore_items` (13 tools total, 45-write cap, one undo step). |
 | `planDeleteNodeKeepChildren`, `planMindMapToCards` (src/model/mind-tree.js) | Pure planners for `Alt+Delete` (delete mind-map node and lift children) and **Turn into cards** (nodes → board cards + arrows, 45-write cap, one undo step). |
+
+## 3.62.0 additions
+
+Pen on the board (HEP-10), Gallery view (HEP-8), Flashcard study (HEP-9), and Pen & text notes on PDF pages (HEP-11).
+
+| Export | Contract |
+|---|---|
+| `strokesBounds`, `normalizeInkItem`, `strokesHitByEraser`, `inkToExcalidrawElements` (src/model/ink.js) | Pure freehand ink geometry, pressure-modulated path serialization (`plexus.ink`), eraser hit-testing, and Excalidraw `freedraw` export. |
+| `galleryCards`, `extractCardCover`, `gallerySources` (src/model/gallery.js) | Pure cover-grid model for whole board, followed sections, and query cards (image > PDF > drawing > text cover priority, sort by title/created/edited, zero writes). |
+| `buildStudyDeck`, `readCardSchedule`, `scheduleReview`, `planReviewWrites` (src/model/flashcards.js) | Pure SM-2 flashcard deck builder (Trails order or reading order) with Roam Memo auto-detection and scalar attribute fallback. |
+| `planPdfPenNote`, `planPdfTextNote`, `pdfAnnotationsOnPage` (src/model/pdf-annotate.js) | Pure PDF page-fraction pen & typed-note annotation planner writing Roam-compatible highlight blocks + ink/note children in one undo group. |

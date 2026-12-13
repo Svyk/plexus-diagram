@@ -409,6 +409,8 @@ test("the pane source adds no document listener and the toolbar is tucked withou
   assert.match(css, /\.pxd-read \.pxd-read__tools,\s*\.pxd-read \.pxd-read__close\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px/);
   assert.match(css, /\.pxd-read \.pxd-read__highlights\s*\{[^}]*height:\s*28px/);
   assert.match(css, /\.pxd-root\.pxd-root--read:not\(\.pxd-root--read-stack\) \.pxd-ctx\s*\{[^}]*--pxd-read-w/);
+  assert.match(css, /\.pxd-root\.pxd-root--read:not\(\.pxd-root--read-stack\) \.pxd-legend\s*\{[^}]*--pxd-read-w/);
+  assert.match(css, /\.pxd-read\s*\{[^}]*z-index:\s*13;/);
   assert.match(css, /\.pxd-read \.pxd-read__hold\s*\{[^}]*pointer-events:\s*none/);
   assert.match(css, /\.pxd-read \.pxd-read__head\s*\{[^}]*height:\s*var\(--pxd-read-head-h,\s*40px\)/);
 });

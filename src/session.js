@@ -1,4 +1,5 @@
 import { namespaceParent } from "./model/namespace.js";
+import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
@@ -3899,7 +3900,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const done = txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
         wrap(t);
-        const top = topLevelOf(board, uids).filter((id) => !board.items.get(id).pinned);
+        const top = topLevelOf(board, uids).filter((id) => {
+          const item = board.items.get(id);
+          return item && !item.pinned && !isItemLocked(item, board);
+        });
         if (!top.length) return;
         for (const id of top) remember(id);
         const moved = new Map(rects);
@@ -3976,7 +3980,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const fitTouched = [];
         for (const r of list) {
           const item = board.items.get(r.uid);
-          if (!item || item.pinned) continue;
+          if (!item || item.pinned || isItemLocked(item, board)) continue;
           fitTouched.push(r.uid);
           const parentRect = item.parentUid === uid ? { x: 0, y: 0 } : rects.get(item.parentUid) ?? { x: 0, y: 0 };
           const size = clampSize(item.type, r.w ?? item.w, r.h ?? item.h, item);
@@ -5114,8 +5118,14 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     deleteItems(uids, opts = {}) {
       const { withContents = false, force = false } = opts || {};
       return txn((t) => {
-        const protectedItem = (id) => board.items.get(id).pinned
-          || (withContents && [...descendantsOf(board, id)].some((d) => board.items.get(d).pinned));
+        const protectedItem = (id) => {
+          const it = board.items.get(id);
+          return Boolean(it?.pinned) || isBoardLocked(board) || isItemLocked(it, board)
+            || (withContents && [...descendantsOf(board, id)].some((d) => {
+              const child = board.items.get(d);
+              return Boolean(child?.pinned) || isItemLocked(child, board);
+            }));
+        };
         const set = new Set([...uids].filter((id) => board.items.has(id) && (force || !protectedItem(id))));
         if (!set.size) return;
         let edgeSet;
@@ -5534,6 +5544,59 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return this.setPinned([id, ...descendantsOf(board, id)], Boolean(on));
     },
 
+    // Visual Thinking Gap #1: commit Sort-into-piles ghost sections in ONE atomic transaction (one undo step, <= 45 writes).
+    acceptPiles(ghosts) {
+      const list = Array.isArray(ghosts) ? ghosts : [];
+      if (!board || !list.length) return Promise.resolve([]);
+      if (isBoardLocked(board)) {
+        emit("toast", { message: LOCKED_TOAST });
+        return Promise.resolve([]);
+      }
+      return txn((t) => {
+        const made = [];
+        let budget = 45;
+        for (const g of list) {
+          if (budget < 1 || !g?.rect) break;
+          const size = clampSize("section", g.rect.w, g.rect.h);
+          const sec = t.create({
+            parent: uid,
+            string: String(g.title || "Pile"),
+            plexus: serializeItemLayout({ type: "section", x: round1(g.rect.x), y: round1(g.rect.y), w: size.w, h: size.h }),
+          });
+          budget -= 1;
+          made.push(sec);
+          for (const slot of g.slots || []) {
+            if (slot.cardUid) {
+              if (budget < 2) break;
+              const item = board.items.get(slot.cardUid);
+              if (!item || item.pinned || isItemLocked(item, board)) continue;
+              t.move(slot.cardUid, sec, "last");
+              t.props(slot.cardUid, itemPlexus(slot.cardUid, {
+                x: round1(slot.x - g.rect.x),
+                y: round1(slot.y - g.rect.y),
+              }));
+              budget -= 2;
+            } else {
+              if (budget < 1) break;
+              t.create({
+                parent: sec,
+                string: String(slot.string ?? ""),
+                plexus: serializeItemLayout({
+                  type: "card",
+                  x: round1(slot.x - g.rect.x),
+                  y: round1(slot.y - g.rect.y),
+                  w: DEFAULT_SIZES.card.w,
+                  h: DEFAULT_SIZES.card.h,
+                }),
+              });
+              budget -= 1;
+            }
+          }
+        }
+        return made;
+      });
+    },
+
     // HEP-5: Lock or unlock the board itself (`plexus.locked: true` on the board block props, one undo step).
     setBoardLocked(on) {
       const back = [];
@@ -5758,15 +5821,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // selected items are tidied among themselves. Writes only x and y. Resolves the number of items moved.
     // An explicit `order` (item uids) replaces the outline order for mode "outline"; unlisted items follow in reading order.
     tidyItems(uids, mode = "grid", { gap, order } = {}) {
+      if (isBoardLocked(board)) return Promise.resolve(0);
       return txn((t) => {
         const top = topLevelOf(board, uids ?? []);
         const groups = new Map();
         if (top.length === 1 && board.items.get(top[0]).type === "section") {
-          groups.set(top[0], board.items.get(top[0]).members.filter((m) => !board.items.get(m).pinned));
+          groups.set(top[0], board.items.get(top[0]).members.filter((m) => {
+            const it = board.items.get(m);
+            return it && !it.pinned && !isItemLocked(it, board);
+          }));
         } else {
           for (const id of top) {
             const it = board.items.get(id);
-            if (it.pinned) continue;
+            if (!it || it.pinned || isItemLocked(it, board)) continue;
             if (!groups.has(it.parentUid)) groups.set(it.parentUid, []);
             groups.get(it.parentUid).push(id);
           }

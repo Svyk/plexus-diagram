@@ -5,6 +5,7 @@ import { containerAt, toRelative } from "./model/board.js";
 import { readPlexus, serializeEdge, serializeItemLayout, writeMind } from "./model/schema.js";
 import { planDeleteNodeKeepChildren, planMindMapToCards } from "./model/mind-tree.js";
 import { RESTORE_VERSION } from "./model/board-writes.js";
+import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { extendSession } from "./session.js";
 
 const UID = ":block/uid";
@@ -152,13 +153,15 @@ extendSession((session, api) => {
       });
     },
 
-    // Throws when a move is not possible: an unknown or pinned item, a target that is not a section, or a section
-    // moved into itself.
+    // Throws when a move is not possible: an unknown, pinned or locked item, a locked board, a target that is not a
+    // section, or a section moved into itself.
     aiCheckMoves(moves) {
       const b = board();
+      const boardLocked = isBoardLocked(b);
       for (const m of moves) {
         const item = b.items.get(m.uid);
         if (!item) throw new Error(`Not a card or section on this board: ${m.uid}`);
+        if (boardLocked || isItemLocked(item, b)) throw new Error(`${m.uid} is locked: unlock it first`);
         if (item.pinned) throw new Error(`${m.uid} is pinned: unpin it first`);
         if (m.section) {
           const sec = b.items.get(m.section);
@@ -172,18 +175,28 @@ extendSession((session, api) => {
     // outline) and every arrow that ends on one of them, as a restore payload. Nothing is written.
     aiDeletePlan(uids) {
       const b = board();
+      const boardLocked = isBoardLocked(b);
       const items = new Set();
       const edges = new Set();
       for (const id of uids) {
         if (b.items.has(id)) {
-          if (b.items.get(id).pinned) throw new Error(`${id} is pinned: unpin it first`);
+          const it = b.items.get(id);
+          if (boardLocked || isItemLocked(it, b)) throw new Error(`${id} is locked: unlock it first`);
+          if (it.pinned) throw new Error(`${id} is pinned: unpin it first`);
           items.add(id);
-        } else if (b.edges.has(id)) edges.add(id);
-        else throw new Error(`Not a card, section or arrow on this board: ${id}`);
+        } else if (b.edges.has(id)) {
+          if (boardLocked) throw new Error(`${id} is locked: unlock it first`);
+          edges.add(id);
+        } else throw new Error(`Not a card, section or arrow on this board: ${id}`);
       }
-      // Everything inside a deleted section goes with it.
+      // Everything inside a deleted section goes with it. Refuse if any descendant is locked.
       const gone = new Set(items);
-      for (const item of b.items.values()) if (chainOf(item.uid).some((a) => items.has(a))) gone.add(item.uid);
+      for (const item of b.items.values()) {
+        if (chainOf(item.uid).some((a) => items.has(a))) {
+          if (isItemLocked(item, b)) throw new Error(`${item.uid} is locked: unlock it first`);
+          gone.add(item.uid);
+        }
+      }
       for (let round = 0; round < 2; round += 1) {
         for (const e of b.edges.values()) if (gone.has(e.from) || gone.has(e.to) || edges.has(e.from) || edges.has(e.to)) edges.add(e.uid);
       }
@@ -230,6 +243,12 @@ extendSession((session, api) => {
     mindDeleteKeepChildren(nodeUid) {
       const owner = session.mindOwner?.(nodeUid);
       if (!owner || owner === nodeUid) return Promise.resolve(false);
+      const b = board();
+      const ownerItem = b?.items.get(owner);
+      if (isBoardLocked(b) || isItemLocked(ownerItem, b)) {
+        api.emit("toast", { message: LOCKED_TOAST });
+        return Promise.resolve(false);
+      }
       const plan = planDeleteNodeKeepChildren(api.rawNode(owner), nodeUid);
       if (!plan || plan.error) {
         if (plan?.error) api.emit("toast", { message: plan.error });
@@ -244,8 +263,10 @@ extendSession((session, api) => {
 
     // HEP-18: "Turn into cards". Over the write cap it says so and writes nothing.
     mindPlanToCards(cardUid, { cap } = {}) {
-      const item = board()?.items.get(cardUid);
+      const b = board();
+      const item = b?.items.get(cardUid);
       if (!item?.mind) return { error: "Not a mind map." };
+      if (isBoardLocked(b) || isItemLocked(item, b)) return { error: LOCKED_TOAST };
       return planMindMapToCards(item, { worldRect: rects().get(cardUid), containerExists: hasEdgeContainer(), ...(cap ? { cap } : {}) });
     },
 

@@ -182,6 +182,8 @@ export function openPilesOverlay({
     let res = null;
     try {
       res = await onAccept?.(ghosts, { writes: plan.writes, notice: plan.notice });
+    } catch {
+      res = null;
     } finally {
       busy = false;
       close(true);

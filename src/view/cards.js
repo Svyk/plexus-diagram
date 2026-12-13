@@ -3899,9 +3899,11 @@ export function createItemRenderer({
   // HEP-7: Subtle chip showing "N of M blocks" with a quick "Show all" button when a card focuses chosen blocks.
   const paintFocusBar = (parent, cardUid, label) => {
     const bar = el("div", "pxd-card-focus-bar", parent);
-    el("span", "pxd-card-focus-bar__label", bar, label);
-    const btn = el("button", "pxd-card-focus-bar__show-all", bar, "Show all");
+    const labelEl = el("span", "pxd-card-focus-bar__label", bar);
+    labelEl.textContent = String(label || "");
+    const btn = el("button", "pxd-card-focus-bar__show-all", bar);
     btn.type = "button";
+    btn.textContent = "Show all";
     const stop = (ev) => ev.stopPropagation();
     for (const type of ["pointerdown", "mousedown", "dblclick"]) btn.addEventListener(type, stop);
     btn.addEventListener("click", (ev) => {
@@ -5277,7 +5279,7 @@ export function createItemRenderer({
     if (summary) paintFocusBar(holder, rec.uid, summary.label);
     const b = { n: 0, more: 0, roots: [], live: liveRowsFor(rec), soon: soonRowsFor(rec) };
     if (summary?.allDeleted) {
-      el("div", "pxd-card-focus-empty", holder, "Chosen blocks were removed from this page.");
+      el("div", "pxd-card-focus-empty", holder).textContent = "Chosen blocks were removed from this page.";
     } else {
       renderOutline(holder, shownBlocks, b, rec);
       if (!b.n) el("div", "pxd-item__placeholder", holder).textContent = "Empty page";
@@ -5743,7 +5745,18 @@ export function createItemRenderer({
       try { got = fetchPage(item.title, true); } catch { return; }
       Promise.resolve(got).then((p) => {
         if (disposed || editing?.uid === rec.uid || rec.pageHolder !== holder) return;
-        if (p?.exists ? pageKeyOf(p.blocks) === rec.pageKey : rec.pageKey === "") return;
+        let nextKey = "";
+        if (p?.exists) {
+          const curItem = lastBoard?.items.get(rec.uid) || item;
+          const focusUids = Array.isArray(curItem?.focus) && curItem.focus.length ? curItem.focus : null;
+          if (focusUids) {
+            const summary = summarizeCardFocus(p.blocks || [], focusUids);
+            nextKey = `cFocus:${focusUids.join(",")}|${pageKeyOf(summary.blocks)}`;
+          } else {
+            nextKey = pageKeyOf(p.blocks);
+          }
+        }
+        if (nextKey === rec.pageKey) return;
         const keep = Number(rec.body?.scrollTop) || 0;
         rec.roots.push(...paintPage(rec, holder, p));
         if (rec.body && keep) rec.body.scrollTop = keep;

@@ -5,6 +5,7 @@
 // Pure except readDayFragments, which takes the host's pullMany and makes one read.
 
 import { worldRects } from "./board.js";
+import { isBoardLocked, isItemLocked } from "./lock.js";
 import { dailyUid, stepDay, startOfDay } from "./journal.js";
 import { pageTitleToDate } from "./resurface.js";
 import { DEFAULT_SIZES, plainText } from "./schema.js";
@@ -111,7 +112,7 @@ function dedupe(list, cap = PILE_FRAGMENT_CAP) {
 // Selected cards (a selected section brings its cards). `resolve(uid)` reads a block ref card's text; sections and
 // text labels are not fragments.
 export function candidatesFromSelection(board, uids, { resolve = null, cap = PILE_FRAGMENT_CAP } = {}) {
-  if (!board?.items) return [];
+  if (!board?.items || isBoardLocked(board)) return [];
   const out = [];
   const visit = (uid, depth) => {
     const it = board.items.get(uid);
@@ -120,7 +121,7 @@ export function candidatesFromSelection(board, uids, { resolve = null, cap = PIL
       for (const m of it.members || []) visit(m, depth + 1);
       return;
     }
-    if (it.type === "text") return;
+    if (it.type === "text" || it.pinned || isItemLocked(it, board)) return;
     const t = it.target;
     if (t?.kind === "page" && t.title) {
       out.push(makeCandidate({ kind: "page", title: t.title, onBoard: true, cardUid: it.uid }));

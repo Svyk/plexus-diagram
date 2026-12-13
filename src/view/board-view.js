@@ -6219,24 +6219,8 @@ function buildBoardView(onFail, {
   const acceptPiles = async (ghosts) => {
     const list = Array.isArray(ghosts) ? ghosts : [];
     if (!list.length || disposed) return [];
-    const write = async () => {
-      const made = [];
-      for (const g of list) {
-        const sec = await Promise.resolve(session.createSection?.({ rect: g.rect, title: g.title })).catch(() => null);
-        if (typeof sec !== "string" || !sec) continue;
-        made.push(sec);
-        const fresh = g.slots.filter((slot) => !slot.cardUid).map((slot) => ({ string: slot.string, x: slot.x, y: slot.y, into: sec }));
-        if (fresh.length) await Promise.resolve(session.addRefCards?.(fresh)).catch(() => null);
-        for (const slot of g.slots) {
-          if (!slot.cardUid) continue;
-          const r = rects().get(slot.cardUid);
-          if (!r) continue;
-          await Promise.resolve(session.commitMove?.([slot.cardUid], slot.x - r.x, slot.y - r.y)).catch(() => null);
-        }
-      }
-      return made;
-    };
-    const made = typeof host?.group === "function" ? await host.group(write, "Sort into piles") : await write();
+    if (isBoardLocked(board())) { toast(LOCKED_TOAST); return []; }
+    const made = (await Promise.resolve(session.acceptPiles?.(list)).catch(() => [])) || [];
     if (disposed) return made;
     if (made.length) {
       ctl.select(made);
@@ -6304,7 +6288,9 @@ function buildBoardView(onFail, {
   const contentsMove = (uid, into) => {
     const b = board();
     const item = b?.items.get(uid);
-    if (!item || item.type === "section" || item.pinned) return false;
+    if (!item || item.type === "section") return false;
+    if (isBoardLocked(b) || isItemLocked(item, b)) { toast(LOCKED_TOAST); return false; }
+    if (item.pinned) return false;
     const all = rects();
     const r = all.get(uid);
     if (!r) return false;
@@ -6772,6 +6758,7 @@ function buildBoardView(onFail, {
     const own = b?.plexus;
     chrome.toolbar.setBoardColor?.(own?.bgColor);
     chrome.toolbar.setBoardDock?.(own?.dock);
+    chrome.toolbar.setLocked?.(isBoardLocked(b));
     syncPicture();
     const ownPattern = BOARD_PATTERNS.includes(own?.bg) ? own.bg : null;
     const ownHex = hexColor(own?.bgColor) || null;
@@ -6824,7 +6811,6 @@ function buildBoardView(onFail, {
     }
     bgOverride = override;
     chrome.toolbar.setBackground({ pattern, tone: ownHex || tone, override });
-    chrome.toolbar.setLocked?.(isBoardLocked(board()));
   };
   // G3. Root classes for the three optional looks. Defaults leave today's canvas, sections, and bar. The Flat grey
   // class depends on the board's own colour too, so applyBackground sets it.
@@ -6962,14 +6948,26 @@ function buildBoardView(onFail, {
   const alignSel = (mode, uids = selection.items) => {
     const r = rects();
     const b = board();
-    const list = uids.filter((uid) => !b?.items.get(uid)?.pinned).map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
+    if (isBoardLocked(b)) { toast(LOCKED_TOAST); return; }
+    const free = uids.filter((uid) => {
+      const it = b?.items.get(uid);
+      return it && !it.pinned && !isItemLocked(it, b);
+    });
+    if (!free.length && uids.some((uid) => isItemLocked(b?.items.get(uid), b))) { toast(LOCKED_TOAST); return; }
+    const list = free.map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
     const moved = alignRects(list, mode).map((m) => ({ ...m, w: r.get(m.uid).w, h: r.get(m.uid).h }));
     void session.commitRects?.(moved);
   };
   const distributeSel = (axis, uids = selection.items) => {
     const r = rects();
     const b = board();
-    const list = uids.filter((uid) => !b?.items.get(uid)?.pinned).map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
+    if (isBoardLocked(b)) { toast(LOCKED_TOAST); return; }
+    const free = uids.filter((uid) => {
+      const it = b?.items.get(uid);
+      return it && !it.pinned && !isItemLocked(it, b);
+    });
+    if (!free.length && uids.some((uid) => isItemLocked(b?.items.get(uid), b))) { toast(LOCKED_TOAST); return; }
+    const list = free.map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
     const moved = distributeRects(list, axis).map((m) => ({ ...m, w: r.get(m.uid).w, h: r.get(m.uid).h }));
     void session.commitRects?.(moved);
   };
@@ -16867,7 +16865,7 @@ function buildBoardView(onFail, {
       step(() => { inboxCtl?.dispose(); inboxCtl = null; });
       step(() => { libraryPreviewInst?.cancel?.(); libraryPreviewInst = null; });
       step(() => { followCtl?.dispose(); followCtl = null; });
-      step(() => { closePiles(); offPilesTarget(); });
+      step(() => { closePiles(); offPilesTarget(); closeCardFocus(); });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());
       step(() => endMindDrag(false));

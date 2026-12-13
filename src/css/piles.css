@@ -177,49 +177,62 @@
 /* Gap 3: Compass relations. */
 
 .pxd-why .pxd-why__rels {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: block;
   max-height: 120px;
   margin: 0 0 6px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .pxd-why .pxd-why__rel-group,
 .pxd-root .pxd-rel-strip__group {
   display: flex;
   flex-wrap: wrap;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
+  margin-bottom: 4px;
+}
+
+.pxd-why .pxd-why__rel-group:last-child,
+.pxd-root .pxd-rel-strip__group:last-child {
+  margin-bottom: 0;
 }
 
 .pxd-why .pxd-why__rel-group-name,
 .pxd-root .pxd-rel-strip__group-name {
+  flex: 0 0 auto;
   margin-right: 2px;
   color: #6b7280;
   font-size: 10px;
+  line-height: 18px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
-.pxd-why .pxd-why__rel,
-.pxd-root .pxd-rel-strip__item {
-  min-height: 0;
-  padding: 1px 8px;
+.pxd-root.pxd-why .pxd-btn.pxd-why__rel,
+.pxd-root .pxd-btn.pxd-rel-strip__item {
+  flex: 0 0 auto;
+  min-height: 22px;
+  height: auto;
+  max-width: 100%;
+  padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
-  line-height: 18px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pxd-root .pxd-rel-strip {
   position: absolute;
   z-index: 5;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: block;
   width: 260px;
   max-height: 140px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 6px;
   border: 1px solid var(--pxd-border, #d0d7de);
   border-radius: 8px;

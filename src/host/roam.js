@@ -527,9 +527,12 @@ const PASS_THROUGH_MS = 60000;
 const PASS_THROUGH_QUERY = "[:find ?t :where [?p :attr/proxy true] [?p :node/title ?t]]";
 // R10 Y4 (setting "Attributes reached through another block"): blocks that reference an entity, to find the ones that
 // are exactly its ref. One indexed lookup per entity; read only while the setting is on.
-const PROXY_PAGE_QUERY = "[:find ?u ?s :in $ ?t :where [?p :node/title ?t] [?b :block/refs ?p] [?b :block/uid ?u] [?b :block/string ?s]]";
-const PROXY_BLOCK_QUERY = "[:find ?u ?s :in $ ?x :where [?e :block/uid ?x] [?b :block/refs ?e] [?b :block/uid ?u] [?b :block/string ?s]]";
+// R11: only strings short enough to be the bare ref (plus class tags, PROXY_SLACK characters) come back, so a popular
+// tag's thousands of mentions are not returned and walked before the cap of PROXY_KIDS_CAP.
+const PROXY_PAGE_QUERY = "[:find ?u ?s :in $ ?t ?max :where [?p :node/title ?t] [?b :block/refs ?p] [?b :block/string ?s] [(count ?s) ?n] [(<= ?n ?max)] [?b :block/uid ?u]]";
+const PROXY_BLOCK_QUERY = "[:find ?u ?s :in $ ?x ?max :where [?e :block/uid ?x] [?b :block/refs ?e] [?b :block/string ?s] [(count ?s) ?n] [(<= ?n ?max)] [?b :block/uid ?u]]";
 const PROXY_KIDS_CAP = 20;
+const PROXY_SLACK = 64;
 // R9: a :block/_children entry as an attribute-chain node: a page is { title }, a block { uid, string }.
 const chainNode = (n) => {
   if (!n || typeof n !== "object") return null;
@@ -587,6 +590,24 @@ function sortedKids(node) {
     .map((c, i) => ({ c, i }))
     .sort((a, b) => (a.c[":block/order"] ?? a.i) - (b.c[":block/order"] ?? b.i) || a.i - b.i)
     .map(({ c }) => c);
+}
+
+// R11: pullTree pulls only the levels it keeps: a pattern `depth` levels deep (up to TREE_PATTERN_MAX), not the whole
+// subtree that BOARD_PATTERN's recursive `...` brings.
+const TREE_ATTRS = ":block/uid :block/string :block/order :block/open";
+const TREE_PATTERN_MAX = 6;
+const treePatterns = new Map();
+export function treePattern(depth) {
+  const d = Math.max(0, Math.floor(Number(depth) || 0));
+  if (d > TREE_PATTERN_MAX) return BOARD_PATTERN;
+  let out = treePatterns.get(d);
+  if (!out) {
+    let inner = "";
+    for (let i = 0; i < d; i += 1) inner = `{(limit :block/children nil) [${TREE_ATTRS}${inner ? ` ${inner}` : ""}]}`;
+    out = `[${TREE_ATTRS}${inner ? ` ${inner}` : ""}]`;
+    treePatterns.set(d, out);
+  }
+  return out;
 }
 
 function trimTree(node, depth, budget) {
@@ -4010,7 +4031,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const burstKey = `tr:${id}\0${depth}\0${limit}`;
       const burst = readBurst(burstKey);
       if (burst !== MISS) return burst;
-      const res = rawPull(BOARD_PATTERN, eidKey(uid));
+      const res = rawPull(treePattern(depth), eidKey(uid));
       const value = res ? trimTree(res, depth, { left: limit }) : [];
       writeBurst(burstKey, value);
       return value;
@@ -4050,12 +4071,16 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       for (const [key, ref] of need) {
         let rows = [];
         try {
-          rows = (ref.title ? host.q(PROXY_PAGE_QUERY, ref.title) : host.q(PROXY_BLOCK_QUERY, ref.uid)) || [];
+          // `#[[title]]` is the longest bare form of a page ref, `((uid))` of a block ref.
+          rows = (ref.title
+            ? host.q(PROXY_PAGE_QUERY, ref.title, String(ref.title).length + 5 + PROXY_SLACK)
+            : host.q(PROXY_BLOCK_QUERY, ref.uid, String(ref.uid).length + 4 + PROXY_SLACK)) || [];
         } catch { rows = []; }
         const uids = [];
         for (const row of rows) {
+          if (uids.length >= PROXY_KIDS_CAP) break;
           const [uid, string] = Array.isArray(row) ? row : [];
-          if (!uid || uids.length >= PROXY_KIDS_CAP || liveCached(uid)) continue;
+          if (!uid || liveCached(uid)) continue;
           const single = singleRefOf(string);
           if (!single || (ref.title ? single.title !== ref.title : single.uid !== ref.uid)) continue;
           uids.push(uid);
@@ -4079,10 +4104,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           if (!res || !Array.isArray(res[":block/children"])) continue;
           for (const n of plainKids(res[":block/children"], 3)) kids.push({ ...n, order: undefined });
         }
-        proxyKidsMemo.set(key, { at: now, kids });
+        proxyKidsMemo.set(key, { at: now, kids, uids });
         if (kids.length) out.set(key, [...out.get(key), ...kids]);
       }
       return out;
+    },
+
+    // R11: the proxy blocks the last attrKidsMany found for an entity (no query), so a view can watch them; empty when
+    // the setting is off or nothing was read.
+    attrProxyUids(ref) {
+      if (!attrOptions().remoteProxies) return [];
+      const memo = proxyKidsMemo.get(entityKey(ref));
+      return memo && Array.isArray(memo.uids) ? memo.uids.slice() : [];
     },
 
     // The entity's own children only (attrKidsMany before R10 Y4).
@@ -4228,7 +4261,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const entity = `[:node/title ${JSON.stringify(name)}]`;
       const wrapped = (before, after) => {
         forgetLinkedForTitle(name);
-        cb(after);
+        cb(after, before);
       };
       watchData.addPullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
       stats.pageWatches++;

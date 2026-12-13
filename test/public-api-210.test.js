@@ -36,6 +36,8 @@ const METHODS = [
   "open",
   "regionsOf",
   "removeEventListener",
+  "sendFragmentsToBoard",
+  "sortIntoPiles",
   "spec",
   "tablesFromPdf",
   "thumbnail",

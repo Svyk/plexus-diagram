@@ -21,7 +21,9 @@ export function renderShapeCard(doc, node, model, hooks = {}) {
   const el = node || doc.createElement("div");
   el.classList.add("pxd-shape-card");
   // R10 Y4: the "Shape cards" setting. Unframed: only the drawing (cards.js drops the card frame on the item).
-  el.classList.toggle("pxd-shape-card--unframed", hooks.look === "unframed");
+  const unframed = hooks.look === "unframed";
+  el.classList.toggle("pxd-shape-card--unframed", unframed);
+  el.dataset.look = unframed ? "unframed" : "framed";
   const name = String(model?.name || "Shape");
   const src = typeof hooks.src === "string" && IMAGE_SRC.test(hooks.src) ? hooks.src : "";
   const show = hooks.tier === "detail" && hooks.visible !== false && src;
@@ -35,6 +37,7 @@ export function renderShapeCard(doc, node, model, hooks = {}) {
     }
     img.alt = name;
     if (img.src !== src) img.src = src;
+    if (img.style) img.style.background = unframed ? "transparent" : "";
   } else if (img) {
     img.remove();
   }

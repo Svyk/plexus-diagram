@@ -1,0 +1,245 @@
+/* Visual Thinking gaps 1-3. Sort into piles: the source picker, ghost sections in the world layer, the accept bar.
+   Gap 3: Roam Compass relation names under the arrow label (popover and in-place pill). */
+
+.pxd-root .pxd-piles__picker {
+  position: absolute;
+  z-index: 40;
+  top: 56px;
+  left: 50%;
+  width: 300px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 8px;
+  background: var(--pxd-surface, #fff);
+  box-shadow: var(--pxd-shadow, 0 4px 16px rgba(16, 22, 26, 0.2));
+  font-size: 12px;
+}
+
+.pxd-root .pxd-piles__picker-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.pxd-root .pxd-piles__picker-note {
+  margin-bottom: 4px;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-piles__source {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  text-align: left;
+}
+
+.pxd-root .pxd-piles__source-note {
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-piles__layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.pxd-root .pxd-piles__ghost {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed var(--pxd-accent);
+  border-radius: 10px;
+  background: var(--pxd-accent-soft);
+  pointer-events: auto;
+}
+
+.pxd-root .pxd-piles__ghost--meaning {
+  border-style: dotted;
+}
+
+.pxd-root .pxd-piles__ghost--ungrouped {
+  border-color: var(--pxd-border-strong, #8a9ba8);
+  background: transparent;
+}
+
+.pxd-root .pxd-piles__head {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pxd-root .pxd-piles__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.pxd-root .pxd-piles__title:hover,
+.pxd-root .pxd-piles__title:focus {
+  border-color: var(--pxd-border, #d0d7de);
+  background: var(--pxd-surface, #fff);
+}
+
+.pxd-root .pxd-piles__reason {
+  flex: 0 0 auto;
+  max-width: 50%;
+  overflow: hidden;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--pxd-surface, #fff);
+  color: var(--pxd-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-piles__remove {
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: 0 6px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.pxd-root .pxd-piles__slot {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 8px 10px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 8px;
+  background: var(--pxd-card, #fff);
+  opacity: 0.85;
+  font-size: 13px;
+}
+
+.pxd-root .pxd-piles__slot--moved {
+  border-style: dashed;
+}
+
+.pxd-root .pxd-piles__slot-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+}
+
+.pxd-root .pxd-piles__bar {
+  position: absolute;
+  z-index: 40;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 8px;
+  background: var(--pxd-surface, #fff);
+  box-shadow: var(--pxd-shadow, 0 4px 16px rgba(16, 22, 26, 0.2));
+  font-size: 12px;
+}
+
+.pxd-root .pxd-piles__status {
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-piles__notice {
+  color: var(--pxd-red-text, #c23030);
+}
+
+.pxd-root .pxd-piles__accept {
+  border-color: var(--pxd-accent);
+  color: var(--pxd-accent);
+  font-weight: 600;
+}
+
+/* Gap 3: Compass relations. */
+
+.pxd-why .pxd-why__rels {
+  display: block;
+  max-height: 120px;
+  margin: 0 0 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.pxd-why .pxd-why__rel-group,
+.pxd-root .pxd-rel-strip__group {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.pxd-why .pxd-why__rel-group:last-child,
+.pxd-root .pxd-rel-strip__group:last-child {
+  margin-bottom: 0;
+}
+
+.pxd-why .pxd-why__rel-group-name,
+.pxd-root .pxd-rel-strip__group-name {
+  flex: 0 0 auto;
+  margin-right: 2px;
+  color: #6b7280;
+  font-size: 10px;
+  line-height: 18px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pxd-root.pxd-why .pxd-btn.pxd-why__rel,
+.pxd-root .pxd-btn.pxd-rel-strip__item {
+  flex: 0 0 auto;
+  min-height: 22px;
+  height: auto;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pxd-root .pxd-rel-strip {
+  position: absolute;
+  z-index: 5;
+  display: block;
+  width: 260px;
+  max-height: 140px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 8px;
+  background: var(--pxd-surface, #fff);
+  box-shadow: var(--pxd-shadow, 0 4px 16px rgba(16, 22, 26, 0.2));
+  transform: scale(var(--pxd-strip-inv, 1));
+  transform-origin: 0 0;
+  font-size: 12px;
+  pointer-events: auto;
+}

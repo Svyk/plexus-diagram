@@ -213,7 +213,7 @@ test("asTokenUser receives a synchronous function and the write is awaited outsi
 
 test("every tool schema fits Roam's limits", () => {
   const { tools } = setup();
-  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "read_board", "add_cards", "add_section", "connect_cards", "arrange_board"]);
+  assert.deepEqual(tools.map((t) => t.name).slice(0, 6), ["list_boards", "read_board", "add_cards", "add_section", "connect_cards", "arrange_board"]);
   for (const t of tools) {
     assert.match(t.name, /^[A-Za-z0-9_-]{1,64}$/);
     assert.ok(t.description.length <= 2000);

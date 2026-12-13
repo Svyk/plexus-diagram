@@ -210,8 +210,8 @@ function shift(d, dx, dy) {
 // The keys a mind map owns while one of its nodes is selected (editing: false) or edited (editing: true).
 // Returns { action, ... } or null when the key is not the map's (Roam's while editing, the board's otherwise).
 // Selected: Tab child, Shift+Tab parent, Enter sibling below, Shift+Enter above, F2 or a printable key edits,
-// Delete removes, arrows travel, Cmd/Ctrl+Up and Down reorder, Escape lets go. The root edits on Enter and is not
-// deleted from here. Editing: Enter and Tab end the edit and add; Escape ends it; an open autocomplete keeps all three.
+// Delete removes (with its branch), Option/Alt+Delete removes the node and keeps its children, arrows travel,
+// Cmd/Ctrl+Up and Down reorder, Escape lets go. The root edits on Enter and is not deleted from here. Editing: Enter and Tab end the edit and add; Escape ends it; an open autocomplete keeps all three.
 export function mindKeyAction(ev, { editing = false, root = false, autocomplete = false } = {}) {
   const key = String(ev?.key || "");
   const mod = Boolean(ev?.metaKey || ev?.ctrlKey);
@@ -224,7 +224,10 @@ export function mindKeyAction(ev, { editing = false, root = false, autocomplete 
     if (key === "Tab" && !shift) return { action: "child", commit: true };
     return null;
   }
-  if (alt) return null;
+  if (alt) {
+    if (mod || shift || !(key === "Delete" || key === "Backspace")) return null;
+    return root ? null : { action: "delete-keep-children" };
+  }
   if (mod) {
     if (shift) return null;
     if (key === "ArrowUp") return root ? null : { action: "reorder", step: -1 };

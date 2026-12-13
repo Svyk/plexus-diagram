@@ -36,6 +36,7 @@ const SURFACES = {
   "view/page-chips.js": "modal",
   "view/command-sheet.js": "modal",
   "cardchips.js": "float",
+  "view/card-focus-popover.js": "float",
 };
 // Dialog roles that are not floating surfaces, and why.
 const NOT_FLOATING = {

@@ -151,6 +151,7 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
   box-sizing: border-box;
   min-width: 190px;
   max-width: 280px;
+  max-height: calc(100% - 8px);
   padding: 4px;
   border: 1px solid var(--pxd-border);
   border-radius: 8px;
@@ -182,6 +183,11 @@ body.roam-body.dark .pxd-root .pxd-bg__tones .pxd-swatch--paper,
 .pxd-root .pxd-menu.pxd-menu--scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* R10 UI polish: legend chip always tracks the full actual height of the board toolbar (including wrapped second row). */
+.pxd-root .pxd-legend.pxd-chrome {
+  top: var(--pxd-legend-top, 56px);
 }
 
 .pxd-root .pxd-menu.pxd-menu--scroll .pxd-menu__sub {

@@ -6,7 +6,7 @@ import { createShapeGallery } from "./shape-gallery.js";
 import { changelogEntry } from "../model/changelog.js";
 import { changelogText } from "../changelog-text.js";
 import { buildColorPicker } from "./color-picker.js";
-import { placeNearAnchor } from "./avoid.js";
+import { chooseBesideRoom, leftDockClearance, placeNearAnchor } from "./avoid.js";
 import { EDGE_BAR_MAX, avoidDock, avoidObstacles, dockOverflow, placeBarClear, placeOptionsFlyout, readerLimit } from "../model/card-face.js";
 import { tipIdForClass } from "./tooltip-text.js";
 import { CANVAS_GEN } from "../model/boardsnap.js";
@@ -755,6 +755,14 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
   };
   const badge = button(toolbar, "pxd-badge", version ? `v${version}` : "", "Show changelog", toggleLog);
   if (version) badge.setAttribute("data-tip-extra", `v${version}`);
+  // HEP-5: crisp board lock badge on the header bar; visible when the board is locked, clickable to unlock.
+  const lockBadge = button(toolbar, "pxd-toolbar__lock-badge", "", "Board locked — click to unlock", () => on.unlockBoard?.());
+  lockBadge.setAttribute("aria-label", "Board locked — click to unlock");
+  lockBadge.hidden = true;
+  lockBadge.style.display = "none";
+  const lockBadgeIcon = el("span", "bp3-icon bp3-icon-lock pxd-lock-badge__icon", lockBadge);
+  lockBadgeIcon.setAttribute("aria-hidden", "true");
+  el("span", "pxd-lock-badge__text", lockBadge, "Locked");
   const sync = el("span", "pxd-sync", toolbar);
   tip(sync, "sync", "idle");
   sync.setAttribute("aria-label", "Synced");
@@ -1602,6 +1610,13 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       kanbanBtn.setAttribute("aria-pressed", active ? "true" : "false");
     },
     setBackground(state) { popover.setState(state); },
+    setLocked(on) {
+      const locked = Boolean(on);
+      lockBadge.hidden = !locked;
+      lockBadge.style.display = locked ? "" : "none";
+      root.classList.toggle("pxd-root--locked", locked);
+    },
+    lockBadge,
     bgButton: bgBtn,
     moreButton: moreBtn,
     linksButton: linksBtn,
@@ -2102,16 +2117,24 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (readEdge?.right != null) stops.push(readEdge.right);
     const room = stops.length ? Math.min(W, ...stops) : W;
     const H = readEdge?.bottom != null ? Math.min(Hroot, readEdge.bottom) : Hroot;
+    // R10 UI polish: account for the left tool rail (.pxd-dock) as a hard left bound before sizing/placing the bar.
+    const dockEl = palette.style.display !== "none" ? palette : null;
+    const dockLeft = root.classList?.contains?.("pxd-root--dock-left");
+    const db = dockEl ? (paletteBar.getBoundingClientRect?.() || palette.getBoundingClientRect?.() || null) : null;
+    const leftLimit = dockEl && (dockLeft || (db && db.height > db.width))
+      ? leftDockClearance(db, rootRect, { margin: CTX_MARGIN })
+      : CTX_MARGIN;
     // A bar wider than the space left of the panel or the reader wraps into more rows instead of covering them.
     // The arrow bar is also capped, so the row of popover buttons stays short on a wide board.
     const edgeBar = ctx.dataset.kind === "edge";
-    const panelCap = stops.length && room > 2 * CTX_MARGIN ? room - 2 * CTX_MARGIN : null;
+    const panelCap = stops.length && room > leftLimit + CTX_MARGIN ? room - leftLimit - CTX_MARGIN : null;
     const cap = edgeBar ? Math.min(EDGE_BAR_MAX, panelCap ?? EDGE_BAR_MAX) : panelCap;
     ctx.style.maxWidth = cap == null ? "" : `${Math.round(cap)}px`;
-    fitCtxRow(cap == null ? W - railClear - 2 * CTX_MARGIN : cap);
-    const barW = ctx.offsetWidth || 320;
-    const barH = ctx.offsetHeight || 36;
-    const rightLimit = stops.length ? room : Math.max(barW + CTX_MARGIN, W - railClear);
+    const fullAvailW = Math.max(120, (cap == null ? W - railClear - leftLimit - CTX_MARGIN : cap));
+    fitCtxRow(fullAvailW);
+    let barW = ctx.offsetWidth || 320;
+    let barH = ctx.offsetHeight || 36;
+    const rightLimit = stops.length ? room : Math.max(leftLimit + barW + CTX_MARGIN, W - railClear);
     let top = a.rect.y - gap - barH;
     if (top < topLimit) top = a.rect.y + a.rect.h + gapBelow; // flip below near the top edge
     if (top + barH > H - CTX_MARGIN && a.rect.y - gap - barH >= topLimit) top = a.rect.y - gap - barH;
@@ -2119,37 +2142,35 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
     if (top + barH > H - CTX_MARGIN) top = H - CTX_MARGIN - barH;
     top = Math.max(top, topLimit); // a card panned under the toolbar: the bar sits at the toolbar's edge, never over it
     let left = a.rect.x + a.rect.w / 2 - barW / 2;
-    left = Math.max(CTX_MARGIN, Math.min(left, rightLimit - barW - CTX_MARGIN));
+    left = Math.max(leftLimit, Math.min(left, rightLimit - barW - CTX_MARGIN));
     // An open Properties panel sits under the toolbar on the left. Push the bar below it, or to its right.
     if (propsBox?.height && left < propsRight && top < propsBot) {
       const below = propsBot + CTX_MARGIN;
       if (below + barH <= H - CTX_MARGIN) top = Math.max(top, below);
       else left = Math.max(left, propsRight + CTX_MARGIN);
     }
-    // The tool dock is never covered: above the card or dock when horizontal; stepped right via avoidObstacles when on the left.
-    const dockEl = palette.style.display !== "none" ? palette : null;
-    const dockLeft = root.classList?.contains?.("pxd-root--dock-left");
-    const db = dockEl ? (paletteBar.getBoundingClientRect?.() || null) : null;
+    // The tool dock is never covered: above the card or dock when horizontal; stepped right via hard bounds when on the left.
     if (db?.width && db?.height && !dockLeft) {
       const dock = { left: db.left - (rootRect.left || 0), top: db.top - (rootRect.top || 0), right: db.right - (rootRect.left || 0), bottom: db.bottom - (rootRect.top || 0) };
       const placed = avoidDock({ left, top, w: barW, h: barH }, { card: a.rect, dock, gap, topLimit, margin: CTX_MARGIN });
       top = placed.top;
     }
-    // The minimap, zoom rail, tool bar and any open options flyout are obstacles too: the bar steps aside instead of landing on them.
+    // The minimap, zoom rail, tool bar (.pxd-dock) and any open options flyout are hard obstacles.
     const asRoot = (node) => {
       if (!node || node.style?.display === "none") return null;
       const b = node.getBoundingClientRect?.();
       if (!b?.width || !b?.height) return null;
       return { left: b.left - (rootRect.left || 0), top: b.top - (rootRect.top || 0), right: b.right - (rootRect.left || 0), bottom: b.bottom - (rootRect.top || 0) };
     };
-    const blocks = [asRoot(minimap), asRoot(railEl), dockEl ? asRoot(paletteBar) : null, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
+    const dockBox = dockEl ? (asRoot(paletteBar) || (dockLeft ? asRoot(palette) : null)) : null;
+    const blocks = [asRoot(minimap), asRoot(railEl), dockBox, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
     if (a.kind !== "edge" && blocks.length) {
       const placed = avoidObstacles({ left, top, w: barW, h: barH }, blocks, { topLimit, margin: CTX_MARGIN, bounds: { right: rightLimit, bottom: H } });
-      left = placed.left;
+      left = Math.max(leftLimit, placed.left);
       top = placed.top;
     }
     // Arrow: above the midpoint, then below, then beside, missing both end cards and the label.
-    // A card bar uses the same search only when its usual spot already covers another card.
+    // A card bar uses the same search when its usual spot covers another card, its own card, or any hard chrome.
     const cardBox = (c) => (c && c.w > 0 && c.h > 0
       ? { left: c.x - PORT_REACH.x, top: c.y - PORT_REACH.y, right: c.x + c.w + PORT_REACH.x, bottom: c.y + c.h + PORT_REACH.y }
       : null);
@@ -2157,33 +2178,52 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       ? { left: r.x - 4, top: r.y - 4, right: r.x + r.w + 4, bottom: r.y + r.h + 4 }
       : null);
     const soft = [...(a.cards || []).map(cardBox), labelBox(a.label)].filter(Boolean);
-    const covers = (l, t, o) => l < o.right && o.left < l + barW && t < o.bottom && o.top < t + barH;
-    // R10 Y3-4: a card bar that the steps above put over its own card (stepping clear of the dock or the minimap near
-    // the board's top) takes the same search, which never lands on the card while any other spot is free.
+    const coversBox = (l, t, w, h, o) => l < o.right && o.left < l + w && t < o.bottom && o.top < t + h;
+    const covers = (l, t, o) => coversBox(l, t, barW, barH, o);
+    // R10 Y3-4 + R10 polish: never land on own card, left dock, or cover a neighbour below when beside fits (even compacted).
     const own = a.kind !== "edge" && a.rect?.w > 1 && a.rect?.h > 1 ? { left: a.rect.x, top: a.rect.y, right: a.rect.x + a.rect.w, bottom: a.rect.y + a.rect.h } : null;
-    if (a.kind === "edge" || soft.some((o) => covers(left, top, o)) || (own && covers(left, top, own))) {
+    if (a.kind === "edge" || soft.some((o) => covers(left, top, o)) || (own && covers(left, top, own)) || blocks.some((o) => covers(left, top, o)) || left < leftLimit) {
       const hard = [...blocks];
       if (tb.height) hard.push({ left: tb.left - (rootRect.left || 0), top: tb.top - (rootRect.top || 0), right: tb.right - (rootRect.left || 0), bottom: tb.bottom - (rootRect.top || 0) });
       if (propsBox?.height) hard.push({ left: propsBox.left - (rootRect.left || 0), top: propsBox.top - (rootRect.top || 0), right: propsRight, bottom: propsBot });
-      const placed = placeBarClear(
-        { w: barW, h: barH },
-        {
-          anchor: a.rect,
-          soft,
-          hard,
-          gap,
-          gapBelow,
-          margin: CTX_MARGIN,
-          reach: a.kind === "edge" ? Infinity : 120,
-          bounds: { left: CTX_MARGIN, top: topLimit, right: rightLimit - CTX_MARGIN, bottom: H - CTX_MARGIN },
-        },
-      );
+      const searchOpts = {
+        anchor: a.rect,
+        soft,
+        hard,
+        gap,
+        gapBelow,
+        margin: CTX_MARGIN,
+        reach: a.kind === "edge" ? Infinity : 120,
+        bounds: { left: leftLimit, top: topLimit, right: rightLimit - CTX_MARGIN, bottom: H - CTX_MARGIN },
+      };
+      let placed = placeBarClear({ w: barW, h: barH }, searchOpts);
+      if (a.kind !== "edge" && placed?.where === "fallback" && soft.some((o) => coversBox(placed.left, placed.top, barW, barH, o))) {
+        const beside = chooseBesideRoom({ anchor: a.rect, leftLimit, rightLimit, gap, margin: CTX_MARGIN, minWidth: 140 });
+        if (beside && beside.room < barW) {
+          fitCtxRow(beside.room);
+          const cw = ctx.offsetWidth || Math.min(barW, beside.room);
+          const ch = ctx.offsetHeight || barH;
+          const compact = placeBarClear({ w: cw, h: ch }, searchOpts);
+          const compactClear = compact && !soft.some((o) => coversBox(compact.left, compact.top, cw, ch, o))
+            && !hard.some((o) => coversBox(compact.left, compact.top, cw, ch, o))
+            && (!own || !coversBox(compact.left, compact.top, cw, ch, own));
+          if (compactClear) {
+            placed = compact;
+            barW = cw;
+            barH = ch;
+          } else {
+            fitCtxRow(fullAvailW);
+          }
+        }
+      }
       left = placed.left;
       top = placed.top;
     }
     ctx.style.left = `${Math.round(left)}px`;
     ctx.style.top = `${Math.round(top)}px`;
-    ctx.classList.toggle("pxd-ctx--below", top > a.rect.y);
+    const isBeside = a.kind !== "edge" && (left >= a.rect.x + a.rect.w - 1 || left + barW <= a.rect.x + 1);
+    ctx.classList.toggle("pxd-ctx--below", !isBeside && top > a.rect.y);
+    ctx.classList.toggle("pxd-ctx--beside", isBeside);
     // R8 M1-d: a card bar's hover bridge lies only between the bar and its own card: across the span where the two
     // overlap (the stylesheet draws it on the side facing the card). It used to run the bar's whole width plus 8 px on
     // both sides and covered the first line of the card next to it. The arrow bar keeps its full-width bridge.

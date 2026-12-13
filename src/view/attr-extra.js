@@ -1,26 +1,21 @@
 // R9: the entity reads Table and Kanban add to a card's own children. A page card's top-level blocks and a block-ref
 // card's referenced block are read through host.attrKidsMany: misses only, at most EXTRA_CAP per load, so a view reads
 // once per open and once per committed entity. A note card is its own entity and is never read here.
-import { entityKey, entityRefOf } from "../model/attr-model.js";
+import { attrWatchUids, entityKey, entityRefOf } from "../model/attr-model.js";
 import { isTableRow, readOnlyTarget } from "../model/table.js";
 
 export const EXTRA_CAP = 600;
 // F1: a list read this recently is current enough to plan a drop on; older ones are read again first.
 export const EXTRA_FRESH_MS = 1500;
-// R10 F1: entities an open view keeps under a pull watch (the entity and its bare Name:: blocks).
-export const EXTRA_WATCH_CAP = 200;
+// R10 F1, R11: the pull watches an open view keeps, all counted: an entity's own watch, its Name:: blocks (inside
+// roam/meta:: too) and the proxy blocks that stand for it. Roam re-pulls each one per transaction.
+export const EXTRA_WATCH_CAP = 400;
 
 const refOf = (item) => {
   const ref = entityRefOf(item);
   return ref && item.kind === "block" ? { uid: ref.uid } : ref;
 };
 
-const kidUid = (k) => k?.uid ?? k?.[":block/uid"] ?? null;
-const kidStr = (k) => String(k?.string ?? k?.[":block/string"] ?? "");
-const kidList = (k) => {
-  const list = k?.children ?? k?.[":block/children"];
-  return Array.isArray(list) ? list : null;
-};
 const offWatch = (off) => { try { off?.(); } catch { /* watch already gone */ } };
 
 // R10 F1: `onChange` is called once (on a later microtask) after a watched entity's attributes change: its read is
@@ -51,27 +46,33 @@ export function createAttrExtra(host, { onChange = null } = {}) {
       try { onChange(); } catch { /* view gone */ }
     });
   }
-  // The entity's bare Name:: blocks hold their values in children: one watch each, as lanes do.
+  let total = 0; // pull watches held: entities plus their attribute and proxy blocks
+  const passNames = () => {
+    try { return host?.passThroughNames?.() ?? undefined; } catch { return undefined; }
+  };
+  // The entity's Name:: blocks (bare ones, empty ones, those inside roam/meta::) and the proxy blocks that stand for
+  // it: one watch each, as lanes do, within what is left of EXTRA_WATCH_CAP.
   function watchAttrs(key, kids) {
     const w = watches.get(key);
     if (!w) return;
-    const want = new Set();
-    for (const k of Array.isArray(kids) ? kids : []) {
-      const id = kidUid(k);
-      if (id && kidStr(k).indexOf("::") !== -1 && (Number(k?.kids) > 0 || (kidList(k) || []).length > 0)) want.add(id);
-    }
-    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); }
+    const want = new Set(attrWatchUids(kids, passNames()));
+    let proxies = null;
+    try { proxies = host?.attrProxyUids?.(w.ref) ?? null; } catch { proxies = null; }
+    for (const id of Array.isArray(proxies) ? proxies : []) if (id) want.add(id);
+    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); total -= 1; }
     for (const id of want) {
       if (w.attrs.has(id)) continue;
+      if (total >= EXTRA_WATCH_CAP) break;
       let off = null;
       try { off = host.watchBlock(id, () => changed(key)); } catch { off = null; }
       w.attrs.set(id, off);
+      total += 1;
     }
   }
   function watch(key, ref, kids) {
     if (!canWatch()) return;
     if (!watches.has(key)) {
-      if (watches.size >= EXTRA_WATCH_CAP) return;
+      if (total >= EXTRA_WATCH_CAP) return;
       let id = ref?.uid ?? null;
       if (!id && ref?.title) {
         try { id = host.pageUid?.(ref.title) ?? null; } catch { id = null; }
@@ -80,6 +81,7 @@ export function createAttrExtra(host, { onChange = null } = {}) {
       let off = null;
       try { off = host.watchBlock(id, () => changed(key)); } catch { return; }
       watches.set(key, { ref, off, attrs: new Map() });
+      total += 1;
     }
     watchAttrs(key, kids);
   }
@@ -89,6 +91,7 @@ export function createAttrExtra(host, { onChange = null } = {}) {
     watches.delete(key);
     offWatch(w.off);
     for (const off of w.attrs.values()) offWatch(off);
+    total -= 1 + w.attrs.size;
   }
 
   function readMany(refs) {
@@ -183,6 +186,8 @@ export function createAttrExtra(host, { onChange = null } = {}) {
       return !Array.isArray(cache.get(key));
     },
     watching: () => watches.size,
+    // R11: every pull watch held (entities, their attribute blocks, proxy blocks); at most EXTRA_WATCH_CAP.
+    watchCount: () => total,
     names() {
       if (!passRead) {
         passRead = true;

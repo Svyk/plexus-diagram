@@ -121,6 +121,12 @@ export function kanbanColumns(rows, field) {
     }
     byName.get(name).cards.push(row);
   }
+  // R11: None (cards without the field) is always the last column, so a value added later sorts before it.
+  const none = byName.get("");
+  if (none && columns[columns.length - 1] !== none) {
+    columns.splice(columns.indexOf(none), 1);
+    columns.push(none);
+  }
   return columns;
 }
 

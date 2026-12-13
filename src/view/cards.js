@@ -61,6 +61,8 @@ import { createMindBody } from "./mind-view.js";
 import { mindRowMeasure } from "../model/mind-tree.js";
 import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LEAVE_MS, peekAllowed } from "../model/card-children.js";
 import { shortcutPlace } from "../model/shortcut.js";
+import { isOwnLocked } from "../model/lock.js";
+import { summarizeCardFocus } from "../model/card-focus.js";
 
 const SIDES = ["top", "right", "bottom", "left"];
 const CHUNK_MS = 8;
@@ -912,6 +914,8 @@ export function createItemRenderer({
   onRemoveShortcut = null,
   onBadgeClick,
   onPageLayout,
+  // R11: a page card's page watch fired (title, the page pulled after, before when Roam gave it).
+  onPageWatch = null,
   onTaskChip,
   propChipsOf = null,
   onToast,
@@ -1157,6 +1161,7 @@ export function createItemRenderer({
     if (item?.outlineRev) key += `\u0001rev:${item.outlineRev}`;
     const focused = cardFocus.get(item?.uid);
     if (focused) key += `\u0001focus:${focused}`;
+    if (Array.isArray(item?.focus) && item.focus.length) key += `\u0001cFocus:${item.focus.join(",")}`;
     return key;
   };
   const shells = new Map(); // uid → rec
@@ -2511,6 +2516,7 @@ export function createItemRenderer({
     }
     if (isSticky(item) && item.min) cls.push("pxd-item--min");
     if (item.pinned) cls.push(item.type === "section" ? "pxd-section--pinned" : "pxd-item--pinned");
+    if (isOwnLocked(item)) cls.push(item.type === "section" ? "pxd-section--locked" : "pxd-item--locked");
     if (item.landmark) {
       cls.push(item.type === "section" ? "pxd-section--landmark" : "pxd-item--landmark");
       cls.push(`pxd-landmark--${item.size === "S" || item.size === "L" ? item.size : "M"}`);
@@ -2625,11 +2631,29 @@ export function createItemRenderer({
     const announced = item.type === "section" ? (item.title || "Section") : String((item.kind === "pdf" && rec.pdfCover?.title) || rec.refTitle || item.title || "Untitled");
     node.setAttribute("aria-label", `${announced}, ${item.type}`);
     if (item.landmark || rec.landmarkEl) paintLandmarkMark(rec, item);
+    if (isOwnLocked(item) || rec.lockMarkEl) paintLockMark(rec, item);
     if (trailBadgeMap.size || rec.trailBadge) paintTrailBadge(rec, item.uid);
     if (item.type !== "section") paintOutside(rec, item.uid);
     if (item.type === "section" ? (item.laneView || rec.laneEl) : (item.laneMark || rec.laneMarkEl)) paintLane(rec, item);
     if (item.type === "card" && (item.kind === "block" || item.kind === "page")) armLinkHover(rec, item);
     if (item.type === "card" && item.kind === "page") armPageCaret(rec);
+  };
+
+  // HEP-5: crisp corner lock badge on locked cards and sections.
+  const paintLockMark = (rec, item) => {
+    const locked = isOwnLocked(item);
+    if (!locked) {
+      if (rec.lockMarkEl) { rec.lockMarkEl.remove(); rec.lockMarkEl = null; }
+      return;
+    }
+    if (!rec.lockMarkEl) {
+      const mark = el("span", "pxd-lock-mark", rec.el);
+      mark.setAttribute("title", "Locked");
+      mark.setAttribute("aria-label", "Locked");
+      const icon = el("span", "bp3-icon bp3-icon-lock", mark);
+      icon.setAttribute("aria-hidden", "true");
+      rec.lockMarkEl = mark;
+    }
   };
 
   // PXD-11. A bound lane draws a divider and a "label count" header per band; a card in it carries its value as a
@@ -3872,6 +3896,24 @@ export function createItemRenderer({
     }
     return crumb;
   };
+  // HEP-7: Subtle chip showing "N of M blocks" with a quick "Show all" button when a card focuses chosen blocks.
+  const paintFocusBar = (parent, cardUid, label) => {
+    const bar = el("div", "pxd-card-focus-bar", parent);
+    const labelEl = el("span", "pxd-card-focus-bar__label", bar);
+    labelEl.textContent = String(label || "");
+    const btn = el("button", "pxd-card-focus-bar__show-all", bar);
+    btn.type = "button";
+    btn.textContent = "Show all";
+    const stop = (ev) => ev.stopPropagation();
+    for (const type of ["pointerdown", "mousedown", "dblclick"]) btn.addEventListener(type, stop);
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault?.();
+      try { void session?.setCardFocus?.(cardUid, null); } catch { /* host */ }
+    });
+    return bar;
+  };
+
   // Returns true when the card drew a zoomed-in block (crumb + that block) instead of its whole outline.
   const paintCardKids = (body, item, budget, blocks, viewOnly = false, known = undefined) => {
     let list = blocks || [];
@@ -3884,6 +3926,14 @@ export function createItemRenderer({
         list = [hit.block];
         zoomed = true;
       }
+    } else if (!viewOnly && Array.isArray(item?.focus) && item.focus.length) {
+      const summary = summarizeCardFocus(list, item.focus);
+      paintFocusBar(body, item.uid, summary.label);
+      if (summary.allDeleted) {
+        el("div", "pxd-card-focus-empty", body, "Chosen blocks are no longer present.");
+        return false;
+      }
+      list = summary.blocks;
     }
     renderBlocks(body, list, 1, budget, { viewOnly, cardUid: item?.uid || "" });
     if (zoomed) markZoomed(body.querySelector?.(`.pxd-block[data-pxd-row="${focusUid}"]`));
@@ -5143,7 +5193,7 @@ export function createItemRenderer({
     if (lod !== "detail" || item?.kind !== "page" || !rec?.body || speedOf().steadyRows === false) return false;
     if (mounted.has(rec.uid) || editing?.uid === rec.uid || item.collapsed || item.open === false) return false;
     if (rec.body.firstElementChild || rec.body.children?.length) return false;
-    if (cardFocus.has(rec.uid)) return false;
+    if (cardFocus.has(rec.uid) || (Array.isArray(item?.focus) && item.focus.length)) return false;
     let blocks = previewRows.get(item.title);
     if (!blocks?.length) blocks = seededRows(item);
     if (!blocks) return false;
@@ -5201,7 +5251,9 @@ export function createItemRenderer({
       onPageLayout?.(rec.uid);
       return b.roots;
     }
-    if (p?.exists && rec.rowState?.size && holder.querySelector?.(".pxd-prow")) return patchPage(rec, holder, p);
+    const item = lastBoard?.items.get(rec.uid);
+    const cardFocusUids = Array.isArray(item?.focus) && item.focus.length ? item.focus : null;
+    if (!cardFocusUids && p?.exists && rec.rowState?.size && holder.querySelector?.(".pxd-prow") && !holder.querySelector?.(".pxd-card-focus-bar")) return patchPage(rec, holder, p);
     startRows();
     const old = new Set(rec.pageRoots || []);
     for (const node of old) {
@@ -5221,11 +5273,18 @@ export function createItemRenderer({
       return [];
     }
     rec.pageUid = p.uid || null;
-    rec.pageKey = pageKeyOf(p.blocks);
+    const summary = cardFocusUids ? summarizeCardFocus(p.blocks || [], cardFocusUids) : null;
+    const shownBlocks = summary ? summary.blocks : (p.blocks || []);
+    rec.pageKey = summary ? `cFocus:${cardFocusUids.join(",")}|${pageKeyOf(shownBlocks)}` : pageKeyOf(p.blocks);
+    if (summary) paintFocusBar(holder, rec.uid, summary.label);
     const b = { n: 0, more: 0, roots: [], live: liveRowsFor(rec), soon: soonRowsFor(rec) };
-    renderOutline(holder, p.blocks || [], b, rec);
-    if (!b.n) el("div", "pxd-item__placeholder", holder).textContent = "Empty page";
-    if (b.more) moreRow(holder, b.more, rec.pageTitle, rec.pageUid);
+    if (summary?.allDeleted) {
+      el("div", "pxd-card-focus-empty", holder).textContent = "Chosen blocks were removed from this page.";
+    } else {
+      renderOutline(holder, shownBlocks, b, rec);
+      if (!b.n) el("div", "pxd-item__placeholder", holder).textContent = "Empty page";
+      if (b.more) moreRow(holder, b.more, rec.pageTitle, rec.pageUid);
+    }
     rec.pageRoots = [...b.roots];
     rec.primed = primeRows(rec);
     armLayoutWatch(rec);
@@ -5662,9 +5721,10 @@ export function createItemRenderer({
     const fns = new Set();
     let off = null;
     try {
-      off = host.watchPage(title, () => {
+      off = host.watchPage(title, (after, before) => {
         watchGen.set(title, (watchGen.get(title) || 0) + 1);
         for (const fn of [...fns]) fn();
+        try { onPageWatch?.(title, after, before); } catch { /* listener */ }
       });
     } catch { return null; }
     const slot = { off, fns };
@@ -5685,7 +5745,18 @@ export function createItemRenderer({
       try { got = fetchPage(item.title, true); } catch { return; }
       Promise.resolve(got).then((p) => {
         if (disposed || editing?.uid === rec.uid || rec.pageHolder !== holder) return;
-        if (p?.exists ? pageKeyOf(p.blocks) === rec.pageKey : rec.pageKey === "") return;
+        let nextKey = "";
+        if (p?.exists) {
+          const curItem = lastBoard?.items.get(rec.uid) || item;
+          const focusUids = Array.isArray(curItem?.focus) && curItem.focus.length ? curItem.focus : null;
+          if (focusUids) {
+            const summary = summarizeCardFocus(p.blocks || [], focusUids);
+            nextKey = `cFocus:${focusUids.join(",")}|${pageKeyOf(summary.blocks)}`;
+          } else {
+            nextKey = pageKeyOf(p.blocks);
+          }
+        }
+        if (nextKey === rec.pageKey) return;
         const keep = Number(rec.body?.scrollTop) || 0;
         rec.roots.push(...paintPage(rec, holder, p));
         if (rec.body && keep) rec.body.scrollTop = keep;
@@ -7034,6 +7105,9 @@ export function createItemRenderer({
       if (!rec?.el?.classList?.contains("pxd-item--libshape")) continue;
       rec.el.classList.toggle("pxd-item--unframed", bare);
       rec.shapeNode?.classList?.toggle("pxd-shape-card--unframed", bare);
+      if (rec.shapeNode?.dataset) rec.shapeNode.dataset.look = bare ? "unframed" : "framed";
+      const img = rec.shapeNode?.querySelector?.("img.pxd-shape-card__img");
+      if (img?.style) img.style.background = bare ? "transparent" : "";
     }
   });
   const mountRegionBody = (rec, item) => {
@@ -10651,6 +10725,28 @@ export function createItemRenderer({
     openEmbed,
     closeEmbed,
     endPdfInteract,
+    blocksForCard(uid) {
+      const rec = shells.get(uid);
+      const item = lastBoard?.items.get(uid);
+      if (!item) return [];
+      if (item.kind === "page") {
+        if (Array.isArray(rec?.pageBlocks) && rec.pageBlocks.length) return rec.pageBlocks;
+        try {
+          const pulled = host?.pullPage?.(item.title || item.target?.title || "", { depth: 3, cap: 200 });
+          if (Array.isArray(pulled?.blocks)) return pulled.blocks;
+        } catch { /* host */ }
+        return [];
+      }
+      if (item.kind === "block") {
+        if (Array.isArray(rec?.refBlocks) && rec.refBlocks.length) return rec.refBlocks;
+        try {
+          const pulled = item.target?.uid ? host?.pullTree?.(item.target.uid, 3, 200) : null;
+          if (Array.isArray(pulled)) return pulled;
+        } catch { /* host */ }
+        return [];
+      }
+      return Array.isArray(item.content) ? item.content : [];
+    },
     flash: flashItem,
     mountedCount: () => mounted.size,
     mountedUids: () => [...mounted.keys()],

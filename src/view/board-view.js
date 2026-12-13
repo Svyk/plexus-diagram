@@ -31,7 +31,21 @@ import { annotatePlan } from "../model/annotate.js";
 import { canExpandCard, compassExpandTarget, planCompassExpand, writeCompassExpand } from "../model/compass-expand.js";
 import { bindingLabel, parseBinding } from "../model/bucket.js";
 import { extractHighlights, rewriteBgTag } from "../model/highlighter.js";
-import { boardContents } from "../model/contents.js";
+import { activeInViewport, boardContents, boardContentsTree } from "../model/contents.js";
+import { readCompassRelations } from "../model/compass-relations.js";
+import {
+  PILE_FRAGMENT_CAP,
+  RECENT_DAYS,
+  SOURCE_LABELS,
+  candidatesFromRows,
+  candidatesFromSelection,
+  groupByLinks,
+  journalDaysOnBoard,
+  readDayFragments,
+  recentDayUids,
+  registerPilesTarget,
+} from "../model/piles.js";
+import { openPilesOverlay, openPilesPicker } from "./piles-overlay.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
@@ -101,7 +115,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -137,6 +151,7 @@ import { syncEmptyHint } from "./empty-hint.js";
 import { applyMotionClasses, motionProfile, resolveMotion } from "./motion.js";
 import { mountTable } from "./table-view.js";
 import { mountKanban } from "./kanban-view.js";
+import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
 import { tableRows } from "../model/table.js";
@@ -228,6 +243,9 @@ import { mountLater, mountPrintSheet } from "./later-views.js";
 import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
+import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
+import { openCardFocusPopover } from "./card-focus-popover.js";
+import { legendTopForToolbar } from "./avoid.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
 import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js";
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
@@ -2098,6 +2116,7 @@ function buildBoardView(onFail, {
   // E2-2: the cover on the underlay holds boxes for in-view cards with no shell in the DOM (refreshGapCover).
   let gapCover = false;
   let refreshGapCover = () => {};
+  const pageRefSigs = new Map(); // R11: page title -> refSignature of its last watched pull
   itemsR = createItemRenderer({
     doc,
     host,
@@ -2235,6 +2254,12 @@ function buildBoardView(onFail, {
     onTaskChip: (uid, kind, anchor) => taskPop.open(uid, kind, anchor),
     propChipsOf: (uid) => session.cardPropChips?.(uid) ?? [],
     onPageLayout: (uid) => { if (blockCards.has(uid)) scheduleAnchors(); },
+    // R11: a page card's page gained or lost a ref (a new `Owner:: [[Jane]]`): the board's arrows and legend read again.
+    // A text-only edit keeps the page's ref signature and reads nothing.
+    onPageWatch: (title, after, before) => {
+      if (disposed || suspended || !after) return;
+      if (pageRefsChanged(pageRefSigs, title, after, before)) session.refreshLinks?.();
+    },
     onToast: (message) => chrome.toast.show({ message }),
     pdfChips: (item) => pdfChipsFor(item),
     onPdfPulse: (uids) => { for (const uid of uids || []) pulseItem(uid); },
@@ -6146,6 +6171,164 @@ function buildBoardView(onFail, {
     toast: (message) => toast(message),
   });
 
+  // R11 W1-C: Sort into piles (Visual Thinking gaps 1 and 2). The picker and the ghost preview write nothing; Accept
+  // makes the sections, new cards and moves inside one host group (one undo step, at most 45 writes).
+  let pilesCtl = null;
+  let pilesPicker = null;
+  const closePiles = () => {
+    pilesPicker?.close();
+    pilesPicker = null;
+    pilesCtl?.cancel();
+    pilesCtl = null;
+  };
+  const pilesPage = () => {
+    const b = board();
+    const one = selection.items.length === 1 ? b?.items.get(selection.items[0]) : null;
+    if (one?.target?.kind === "page" && one.target.title) return one.target.title;
+    try { return typeof host?.pageTitleOf === "function" ? host.pageTitleOf(boardUid) || "" : ""; } catch { return ""; }
+  };
+  const pullDays = (pattern, uids) => (typeof host?.pullMany === "function" ? host.pullMany(pattern, uids) : []);
+  const stringsOf = (uids) => {
+    if (!uids.length || typeof host?.blockStrings !== "function") return null;
+    try { return host.blockStrings(uids) || null; } catch { return null; }
+  };
+  const pilesFragments = (source, request = null) => {
+    const b = board();
+    if (!b) return { cands: [], exclude: [] };
+    if (source === "selection") return { cands: candidatesFromSelection(b, selection.items, { resolve: readBlock }), exclude: [] };
+    if (source === "follow") {
+      const rows = followCtl?.rows?.() || [];
+      return { cands: candidatesFromRows(rows, { board: b, strings: stringsOf(rows.filter((r) => r?.kind !== "page").map((r) => r.uid)) }), exclude: [] };
+    }
+    if (source === "journal") return { cands: readDayFragments({ pullMany: pullDays, uids: journalDaysOnBoard(b), board: b }), exclude: [] };
+    if (source === "linked") {
+      const title = pilesPage();
+      if (!title) return { cands: [], exclude: [] };
+      let refs = [];
+      try { refs = host?.linkedRefs?.({ uid: "", kind: "page", title, target: { kind: "page", title } }, { limit: PILE_FRAGMENT_CAP }) || []; } catch { refs = []; }
+      return { cands: candidatesFromRows(refs, { board: b }), exclude: [title] };
+    }
+    if (source === "recent") return { cands: readDayFragments({ pullMany: pullDays, uids: recentDayUids(Date.now(), request?.days || RECENT_DAYS), board: b }), exclude: [] };
+    if (source === "api") {
+      const uids = request?.uids || [];
+      const rows = [...(request?.rows || []), ...uids.map((uid) => ({ uid }))];
+      return { cands: candidatesFromRows(rows, { board: b, strings: stringsOf(uids) }), exclude: [] };
+    }
+    return { cands: [], exclude: [] };
+  };
+  const acceptPiles = async (ghosts) => {
+    const list = Array.isArray(ghosts) ? ghosts : [];
+    if (!list.length || disposed) return [];
+    if (isBoardLocked(board())) { toast(LOCKED_TOAST); return []; }
+    const made = (await Promise.resolve(session.acceptPiles?.(list)).catch(() => [])) || [];
+    if (disposed) return made;
+    if (made.length) {
+      ctl.select(made);
+      toast(`Sorted into ${made.length} ${made.length === 1 ? "pile" : "piles"}`, true);
+    }
+    return made;
+  };
+  const startPiles = (source, request = null) => {
+    if (disposed || !board()) return null;
+    closePiles();
+    const { cands, exclude } = pilesFragments(source, request);
+    if (cands.length < 2) {
+      toast(cands.length ? "Only one fragment to sort" : "Nothing to sort");
+      return { previewed: false, piles: 0, fragments: cands.length, ungrouped: cands.length };
+    }
+    const grouping = groupByLinks(cands, { exclude });
+    pilesCtl = openPilesOverlay({
+      doc,
+      world,
+      mount: root,
+      board: board(),
+      rects: rects(),
+      cands,
+      grouping,
+      keepUngrouped: source !== "selection",
+      semantic: { enabled: () => semanticR().enabled(), search: (q) => semanticR().search(q) },
+      sourceLabel: SOURCE_LABELS[source] || (source === "api" ? "Sent fragments" : ""),
+      onAccept: (ghosts) => acceptPiles(ghosts),
+      onClose: () => { pilesCtl = null; },
+    });
+    const plan = pilesCtl.plan();
+    let bounds = null;
+    for (const g of plan.ghosts) bounds = bounds ? boundsOf([bounds, g.rect]) : { ...g.rect };
+    if (bounds) animateViewport(fitViewport(bounds, viewSize(), { padding: 48, maxZoom: 1, insets: fitInsets(bounds) }));
+    return { previewed: true, piles: plan.ghosts.length, fragments: cands.length, ungrouped: grouping.ungrouped.length };
+  };
+  const pilesSources = () => {
+    const b = board();
+    const page = pilesPage();
+    const follow = followCtl?.rows?.()?.length || 0;
+    const days = b ? journalDaysOnBoard(b).length : 0;
+    return [
+      { id: "selection", count: selection.items.length, disabled: selection.items.length < 2, note: selection.items.length < 2 ? "Select 2 or more cards" : undefined },
+      { id: "follow", count: follow, disabled: follow < 2, note: follow < 2 ? "Nothing waiting" : undefined },
+      { id: "journal", count: days, disabled: days < 1, note: days < 1 ? "No journal days on this board" : undefined },
+      { id: "linked", label: page ? `Linked references of ${page}` : SOURCE_LABELS.linked, disabled: !page },
+      { id: "recent" },
+    ];
+  };
+  const openPilesMenu = (source = null) => {
+    if (disposed || !board()) return;
+    if (source) { startPiles(source); return; }
+    closePiles();
+    pilesPicker = openPilesPicker({
+      doc,
+      mount: root,
+      sources: pilesSources(),
+      onPick: (id) => { pilesPicker = null; startPiles(id); },
+      onClose: () => { pilesPicker = null; },
+    });
+  };
+  // HEP-6: a card row dropped on a section row (or on the Top level strip) in the Contents tab. The move is the canvas
+  // drag's commitMove, so membership, fit and undo are the same as a drag: the card lands inside the section, under its
+  // lowest card (its center stays inside the frame), or right of the board's top-level content.
+  const contentsMove = (uid, into) => {
+    const b = board();
+    const item = b?.items.get(uid);
+    if (!item || item.type === "section") return false;
+    if (isBoardLocked(b) || isItemLocked(item, b)) { toast(LOCKED_TOAST); return false; }
+    if (item.pinned) return false;
+    const all = rects();
+    const r = all.get(uid);
+    if (!r) return false;
+    let x;
+    let y;
+    if (into) {
+      const sec = b.items.get(into);
+      const sr = all.get(into);
+      if (!sec || sec.type !== "section" || !sr || sectionAllUids(b, uid).includes(into)) return false;
+      if (item.parentUid === into) return false;
+      x = sr.x + 24;
+      y = sr.y + 56;
+      for (const m of sec.members) {
+        const mr = all.get(m);
+        if (mr && m !== uid) y = Math.max(y, mr.y + mr.h + 16);
+      }
+      y = Math.min(y, sr.y + sr.h - r.h / 2 - 8);
+    } else {
+      if (item.parentUid === b.uid) return false;
+      let right = -Infinity;
+      let top = Infinity;
+      for (const root of b.roots) {
+        const rr = all.get(root);
+        if (!rr || root === uid) continue;
+        right = Math.max(right, rr.x + rr.w);
+        top = Math.min(top, rr.y);
+      }
+      x = Number.isFinite(right) ? right + 80 : 0;
+      y = Number.isFinite(top) ? top : 0;
+    }
+    void session.commitMove?.([uid], x - r.x, y - r.y);
+    return true;
+  };
+  const offPilesTarget = inSidebar ? () => {} : registerPilesTarget(boardUid, (request) => {
+    const source = request?.source && request.source !== "api" ? request.source : "api";
+    return startPiles(source, request) || { previewed: false, piles: 0, fragments: 0, ungrouped: 0 };
+  });
+
   // PXD-17: "Use as filter" on a query card. Reads only; the dim is the focus/lens class path.
   filterCtl = createQueryFilter({
     host,
@@ -6364,6 +6547,7 @@ function buildBoardView(onFail, {
       label: edge.label || "",
       why: edge.why || "",
       focus,
+      relations: readCompassRelations(win),
       onSave: (next) => { whyPop = null; void session.commitWhy?.(uid, next); },
       onCancel: () => { whyPop = null; },
     });
@@ -6380,6 +6564,7 @@ function buildBoardView(onFail, {
       const ok = edgesR.editLabel(uid, {
         zoom: vp.zoom,
         text: edge.label || "",
+        relations: readCompassRelations(win),
         onCommit: (next) => { void session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }); },
         onDeleteEmpty: () => {
           if (selection.edge === uid) ctl.deleteSelection(false);
@@ -6567,11 +6752,13 @@ function buildBoardView(onFail, {
   };
 
   // ------------------------------------------------------------ background (pattern + tone)
+  let syncLegendTop = () => {};
   const applyBackground = () => {
     const b = board();
     const own = b?.plexus;
     chrome.toolbar.setBoardColor?.(own?.bgColor);
     chrome.toolbar.setBoardDock?.(own?.dock);
+    chrome.toolbar.setLocked?.(isBoardLocked(b));
     syncPicture();
     const ownPattern = BOARD_PATTERNS.includes(own?.bg) ? own.bg : null;
     const ownHex = hexColor(own?.bgColor) || null;
@@ -6761,14 +6948,26 @@ function buildBoardView(onFail, {
   const alignSel = (mode, uids = selection.items) => {
     const r = rects();
     const b = board();
-    const list = uids.filter((uid) => !b?.items.get(uid)?.pinned).map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
+    if (isBoardLocked(b)) { toast(LOCKED_TOAST); return; }
+    const free = uids.filter((uid) => {
+      const it = b?.items.get(uid);
+      return it && !it.pinned && !isItemLocked(it, b);
+    });
+    if (!free.length && uids.some((uid) => isItemLocked(b?.items.get(uid), b))) { toast(LOCKED_TOAST); return; }
+    const list = free.map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
     const moved = alignRects(list, mode).map((m) => ({ ...m, w: r.get(m.uid).w, h: r.get(m.uid).h }));
     void session.commitRects?.(moved);
   };
   const distributeSel = (axis, uids = selection.items) => {
     const r = rects();
     const b = board();
-    const list = uids.filter((uid) => !b?.items.get(uid)?.pinned).map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
+    if (isBoardLocked(b)) { toast(LOCKED_TOAST); return; }
+    const free = uids.filter((uid) => {
+      const it = b?.items.get(uid);
+      return it && !it.pinned && !isItemLocked(it, b);
+    });
+    if (!free.length && uids.some((uid) => isItemLocked(b?.items.get(uid), b))) { toast(LOCKED_TOAST); return; }
+    const list = free.map((uid) => ({ uid, ...r.get(uid) })).filter((x) => Number.isFinite(x.x));
     const moved = distributeRects(list, axis).map((m) => ({ ...m, w: r.get(m.uid).w, h: r.get(m.uid).h }));
     void session.commitRects?.(moved);
   };
@@ -7435,7 +7634,7 @@ function buildBoardView(onFail, {
     switch (kind) {
       case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { commands: typeof onOpenCommands === "function", canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -7471,7 +7670,12 @@ function buildBoardView(onFail, {
         const rowUid = extra?.rowUid && extra.rowUid !== item?.uid ? extra.rowUid : null;
         const highlightCount = item?.type === "card" ? collectCardHighlights(item, { rowUid }).length : 0;
         const tearRow = rowUid && item?.type === "card" ? { rowUid, rowDefaultMode: item.kind === "note" ? "move" : "ref" } : {};
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        const canFocusBlocks = Boolean(item?.type === "card" && (
+          item.kind === "page"
+          || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
+          || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
+        ));
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -7482,6 +7686,7 @@ function buildBoardView(onFail, {
           keepOrder: item?.keepOrder === true,
           refCards: item ? refCardCount([item.uid]) : 0,
           pinned: Boolean(item?.pinned),
+          itemLocked: isOwnLocked(item),
           collapsed: Boolean(item?.collapsed),
           hasNote: Boolean(item && sectionNoteUid(b, item.uid)),
           bucket: item ? bindingLabel(session.sectionBinding?.(item.uid)) : "",
@@ -7494,7 +7699,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, pinned: Boolean(item?.pinned), trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
@@ -7506,6 +7711,7 @@ function buildBoardView(onFail, {
           count: items.length,
           refCards: refCardCount(items.map((i) => i.uid)),
           allPinned: items.length > 0 && items.every((i) => i.pinned),
+          allLocked: items.length > 0 && items.every((i) => isOwnLocked(i)),
           anyCollapsed: items.some((i) => i.type === "card" && i.collapsed),
           canFitHeight: items.length > 0 && items.some((i) => i.type === "card" && !i.collapsed && isLoneImageString(i.string, readBlock)),
           sectionPair: sectionPair(items.map((i) => i.uid), (id) => b?.items.get(id)),
@@ -7515,12 +7721,26 @@ function buildBoardView(onFail, {
       default: return {};
     }
   };
+  // R11 W1-C: "Sort into piles…" in the board menu, the Add menu and a selection of two or more cards.
+  const withPilesItem = (kind, items) => {
+    const item = { id: "sort-piles", label: "Sort into piles…", keywords: "group cluster fragments" };
+    const after = (id) => {
+      const at = items.findIndex((entry) => entry.id === id);
+      const out = items.slice();
+      out.splice(at < 0 ? out.length : at + 1, 0, item);
+      return out;
+    };
+    if (kind === "board-menu") return after("sort-outline");
+    if (kind === "add" || kind === "canvas") return after("add-page");
+    if (kind === "multi" && selection.items.length >= 2) return after("wrap-section");
+    return items;
+  };
   const openMenuAt = (kind, uid, client, world) => {
     if (!board()) return false;
     // The row under a right-click, taken once so a keyboard or toolbar menu never reuses a stale one.
     const rowUid = kind === "card" && uid && lastMenuRowUid && lastMenuRowUid !== uid ? lastMenuRowUid : null;
     lastMenuRowUid = null;
-    const items = buildMenu(kind, menuContext(kind, uid, { rowUid }));
+    const items = withPilesItem(kind, buildMenu(kind, menuContext(kind, uid, { rowUid })));
     const ok = menu.open({ x: client.x, y: client.y, items });
     if (ok) menuCtx = { kind, uid, world, selection: selection.items.slice(), rowUid };
     return ok;
@@ -8354,6 +8574,11 @@ function buildBoardView(onFail, {
       case "reset-size": void session.resetSize?.(uids); break;
       case "pin": void session.setPinned?.(uids, true); break;
       case "unpin": void session.setPinned?.(uids, false); break;
+      case "lock-board": void session.setBoardLocked?.(true); break;
+      case "unlock-board": void session.setBoardLocked?.(false); break;
+      case "lock-item": void session.setItemsLocked?.(uids, true); break;
+      case "unlock-item": void session.setItemsLocked?.(uids, false); break;
+      case "focus-blocks": if (item) openCardFocus(item); break;
       case "mind-map": if (item) expandOutline(item.uid); break;
       case "mind-show": if (item) void session.toggleMindMap?.(item.uid); break;
       case "mind-rotate": if (item?.mind) void session.setMind?.(item.uid, { dir: item.mind.dir === "down" ? "right" : "down" }); break;
@@ -8362,6 +8587,12 @@ function buildBoardView(onFail, {
         if (text) copyText(text, "Branch copied as outline");
         break;
       }
+      case "mind-delete-keep": {
+        const node = mc.rowUid || mindSel?.node || "";
+        if (item?.mind && node && node !== item.uid) void runMindAction({ action: "delete-keep-children" }, item.uid, node);
+        break;
+      }
+      case "mind-to-cards": if (item?.mind) { setMindSel("", ""); void session.mindToCards?.(item.uid); } break;
       case "spread-children": if (item) spreadChildren(item.uid); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
       case "connect-from-row":
@@ -8490,8 +8721,14 @@ function buildBoardView(onFail, {
       }
       case "fit-section": if (item) void session.fitSection?.(item.uid); break;
       case "toggle-fit": if (item) void session.setFit?.(item.uid, item.autofit === false); break;
-      case "tidy": void session.tidyItems?.(mc.kind === "board-menu" ? b.roots : uids, arg); break;
+      case "tidy": {
+        const target = mc.kind === "board-menu" ? b.roots : uids;
+        if (tidyBlocked(b, target)) { toast({ message: LOCKED_TOAST }); break; }
+        void session.tidyItems?.(target, arg);
+        break;
+      }
       case "sort-outline": void session.sortOutline?.(); break;
+      case "sort-piles": openPilesMenu(mc.kind === "multi" ? "selection" : null); break;
       case "apply-source-order": applySourceOrder(uids); break;
       case "keep-order": if (item) void session.setKeepOrder?.(item.uid, item.keepOrder !== true); break;
       case "follow": runFollow(arg, item); break;
@@ -9126,7 +9363,13 @@ function buildBoardView(onFail, {
       expandOutline: () => { const it = singleItem(); if (it) expandOutline(it.uid); },
       fitSection: () => { const it = singleItem(); if (it) void session.fitSection?.(it.uid); },
       toggleFit: () => { const it = singleItem(); if (it) void session.setFit?.(it.uid, it.autofit === false); },
-      tidy: (mode) => { if (selection.items.length) void session.tidyItems?.(selection.items, mode); },
+      tidy: (mode) => {
+        const b = board();
+        if (!selection.items.length) return;
+        if (tidyBlocked(b, selection.items)) { toast({ message: LOCKED_TOAST }); return; }
+        void session.tidyItems?.(selection.items, mode);
+      },
+      unlockBoard: () => { void session.setBoardLocked?.(false); },
       foldAll: (value) => { const it = singleItem(); if (it) void session.collapseAll?.(Boolean(value), { within: it.uid }); },
       collapseSection: () => { const it = singleItem(); if (it?.type === "section") void session.setCollapsed?.(it.uid, !it.collapsed); },
       sectionNote: () => { const it = singleItem(); if (it?.type === "section") void session.toggleSectionNote?.(it.uid); },
@@ -10705,6 +10948,11 @@ function buildBoardView(onFail, {
       },
       addBoardCard: (uid) => addStringsBeside([shortcutString(uid)]),
       getOutline: () => boardContents(board()),
+      // HEP-6: the folding Contents outline. Block ref titles come from what the host already holds (no Roam read).
+      getContentsTree: ({ filter } = {}) => boardContentsTree(board(), { filter, resolve: (id) => host?.blockStringCached?.(id) ?? null }),
+      boardKey: () => boardUid,
+      contentsActive: () => (size.width > 0 && size.height > 0 ? activeInViewport(board(), visibleWorldRect(vp, size, 0), { rects: rects() }) : null),
+      contentsMove: ({ uid, into }) => contentsMove(uid, into),
       outlineClick: (uid) => { fitSelection([uid]); ctl.select([uid]); },
       contentsClick: ({ kind, uid }) => {
         if (kind === "trail") {
@@ -10874,6 +11122,7 @@ function buildBoardView(onFail, {
   };
   let viewDialog = null;
   let regionDelete = null;
+  let cardFocusPop = null;
   const closeViewDialog = () => {
     viewDialog?.close();
     viewDialog = null;
@@ -10881,6 +11130,39 @@ function buildBoardView(onFail, {
   const closeRegionDelete = () => {
     regionDelete?.close();
     regionDelete = null;
+  };
+  const closeCardFocus = () => {
+    cardFocusPop?.close();
+    cardFocusPop = null;
+  };
+  onFail.unshift(() => closeCardFocus());
+  const tidyBlocked = (b, targetUids) => {
+    if (isBoardLocked(b)) return true;
+    for (const id of targetUids || []) {
+      const it = b?.items?.get(id);
+      if (!it) continue;
+      if (isItemLocked(it, b)) return true;
+      if (it.type === "section" && (it.members || []).some((m) => isItemLocked(b.items.get(m), b))) return true;
+    }
+    return false;
+  };
+  const openCardFocus = (item) => {
+    if (!item || item.type !== "card") return;
+    closeCardFocus();
+    const blocks = itemsR.blocksForCard?.(item.uid) || [];
+    const cardEl = root.querySelector?.(`[data-uid="${item.uid}"]`);
+    const anchor = cardEl?.getBoundingClientRect?.() || null;
+    cardFocusPop = openCardFocusPopover({
+      doc,
+      root,
+      anchor,
+      title: item.title || item.target?.title || "",
+      blocks,
+      selectedUids: item.focus || null,
+      onApply: (uids) => { void session.setCardFocus?.(item.uid, uids); },
+      onShowAll: () => { void session.setCardFocus?.(item.uid, null); },
+      onClose: () => { cardFocusPop = null; },
+    });
   };
   let cutting = false; // a cut carries its regions in the clip snapshot, so it does not ask
   const regionsLostBy = (uids) => {
@@ -11093,6 +11375,17 @@ function buildBoardView(onFail, {
   const legend = el("div", "pxd-legend pxd-chrome", root);
   legend.hidden = true;
   legend.setAttribute("hidden", "");
+  let lastLegendTop = "";
+  syncLegendTop = () => {
+    const tb = chrome.toolbar?.el;
+    if (!tb) return;
+    const h = tb.getBoundingClientRect?.()?.height || tb.offsetHeight || 0;
+    const next = `${legendTopForToolbar(h)}px`;
+    if (next !== lastLegendTop) {
+      lastLegendTop = next;
+      root.style.setProperty("--pxd-legend-top", next);
+    }
+  };
   const attrStyleMap = () => parseAttrStyles(setting("attr-styles", ""));
   const paintedLinks = () => styleAttrLinks(session.links || [], attrStyleMap(), hiddenAttrs);
   const paintLegend = () => {
@@ -11103,6 +11396,7 @@ function buildBoardView(onFail, {
       legend.setAttribute("hidden", "");
       return;
     }
+    syncLegendTop();
     legend.hidden = false;
     legend.removeAttribute("hidden");
     for (const row of rows) {
@@ -11997,6 +12291,7 @@ function buildBoardView(onFail, {
         return true;
       }
       if (regionDelete) { closeRegionDelete(); noteOverlayClosed(); return true; }
+      if (cardFocusPop) { closeCardFocus(); noteOverlayClosed(); return true; }
       if (pdfPagesDialog) { pdfPagesDialog.cancel?.(); noteOverlayClosed(); return true; }
       if (!laterCtl.isOpen()) return false;
       laterCtl.close();
@@ -14257,6 +14552,17 @@ function buildBoardView(onFail, {
         setMindSel(card, next);
         break;
       }
+      // R11 HEP-18: Option+Delete. The node goes, its children take its place; the first child (else a neighbour) is picked.
+      case "delete-keep-children": {
+        const n = layout.nodes.get(node);
+        if (!n || !n.parentUid) break;
+        const parent = layout.nodes.get(n.parentUid);
+        const at = parent ? parent.kids.indexOf(node) : -1;
+        const next = n.kids[0] || (parent ? (parent.kids[at - 1] || parent.kids[at + 1] || parent.uid) : card);
+        const ok = await session.mindDeleteKeepChildren?.(node);
+        if (ok) setMindSel(card, next);
+        break;
+      }
       default: break;
     }
   };
@@ -14400,6 +14706,16 @@ function buildBoardView(onFail, {
       event.stopPropagation();
       endMindDrag(false);
       return;
+    }
+    // R11 W1-C: Escape cancels the Sort into piles picker or preview (nothing written); a pile title owns its keys.
+    if (pilesPicker?.isOpen?.() || pilesCtl?.isOpen?.()) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePiles();
+        return;
+      }
+      if (event.target?.closest?.(".pxd-piles")) return;
     }
     // A Plexus floating surface outside this board (finder, board chooser, Parse PDF, Ask AI, Add to board), or a modal
     // one anywhere, owns every key while focus is in it, on a button or a row as much as in its field: nothing here
@@ -14954,6 +15270,10 @@ function buildBoardView(onFail, {
       },
       getPayload: ({ cut = false } = {}) => {
         const b = board();
+        if (cut && (isBoardLocked(b) || (selection.items || []).some((u) => isItemLocked(b?.items?.get(u), b)))) {
+          toast({ message: LOCKED_TOAST });
+          return null;
+        }
         if (selection.edge && !selection.items?.length) {
           const edge = b?.edges.get(selection.edge);
           if (!edge) return null;
@@ -14976,6 +15296,11 @@ function buildBoardView(onFail, {
         return payload;
       },
       cutDone: () => {
+        const b = board();
+        if (isBoardLocked(b) || (selection.items || []).some((u) => isItemLocked(b?.items?.get(u), b))) {
+          toast({ message: LOCKED_TOAST });
+          return;
+        }
         if (selection.edge && !selection.items?.length) {
           ctl.deleteSelection(false);
           return;
@@ -15137,9 +15462,10 @@ function buildBoardView(onFail, {
     try {
       const ro = trackObserver(new RO(() => {
         if (disposed || suspended) return;
-        measure(); markViewport(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
+        measure(); markViewport(); syncLegendTop(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
       }));
       ro.observe(root);
+      if (chrome.toolbar?.el) ro.observe(chrome.toolbar.el);
       observers.push(ro);
       // The board area shrinks and grows with the reader (beside or stacked). The minimap and the context bar's
       // overflow follow it, including after the pane closes.
@@ -15451,6 +15777,8 @@ function buildBoardView(onFail, {
       // rebuild. The minimap canvas follows the camera; the dots follow at the settle.
       if (!(deferReveal() && !itemsChanged) && !dragRide) paintLandmarkDots(b, shown);
     }
+    // HEP-6: the Contents row in view follows the camera once it settles (the panel checks its tab first).
+    if (dirty.viewport && !gesturing && panel.isOpen?.() !== false) panel.refreshContentsActive?.();
     if (itemsChanged && !gesturing) {
       scheduleContent();
       updateBackToContent();
@@ -16393,7 +16721,7 @@ function buildBoardView(onFail, {
         return new Map(uids.map((u) => [u, host?.blockString?.(u) ?? null]));
       };
       // R10 Y3-5: a block-reference or embed card prints the referenced block's children too (one tree read per such card).
-      const blockKids = typeof host?.pullTree === "function" ? (uids) => new Map(uids.map((u) => [u, host.pullTree(u, 20, 500)])) : null;
+      const blockKids = typeof host?.pullTree === "function" ? (uids) => new Map(uids.map((u) => [u, host.pullTree(u, MD_KIDS_DEPTH, MD_KIDS_LIMIT)])) : null;
       const text = boardToMarkdown(b, rects(), { blockTexts, blockKids });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");
@@ -16537,6 +16865,7 @@ function buildBoardView(onFail, {
       step(() => { inboxCtl?.dispose(); inboxCtl = null; });
       step(() => { libraryPreviewInst?.cancel?.(); libraryPreviewInst = null; });
       step(() => { followCtl?.dispose(); followCtl = null; });
+      step(() => { closePiles(); offPilesTarget(); closeCardFocus(); });
       step(() => { filterCtl?.dispose(); filterCtl = null; filterPill?.remove?.(); filterPill = null; });
       step(() => closeHalo());
       step(() => endMindDrag(false));

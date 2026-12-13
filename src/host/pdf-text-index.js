@@ -97,6 +97,16 @@ function holdPdfTextDb(factory) {
 // and go one after another), so a new view does not read and fold the whole cache again. Only documents whose words
 // are all posted are handed over; a load or a fold still running is not.
 const warmIndex = new WeakMap();
+// R11: the live indexes on one database (main view and sidebar view at once). A document one of them reads and stores
+// is handed to the others, and to the warm copy waiting for the next view, so no view misses it until reload.
+const liveIndexes = new WeakMap();
+const docCopy = (stored) => ({
+  hash: stored.hash,
+  url: stored.url || "",
+  pdfUid: stored.pdfUid || "",
+  title: stored.title || "",
+  pages: (stored.pages || []).map((page) => ({ n: page.n, text: page.text, lower: page.lower })),
+});
 
 function requestResult(req) {
   return new Promise((resolve) => {
@@ -123,6 +133,11 @@ export function createPdfTextIndex({
   const usableFactory = Boolean(factory) && (typeof factory === "object" || typeof factory === "function");
   const warm = usableFactory ? warmIndex.get(factory) || null : null;
   if (warm) warmIndex.delete(factory);
+  let peers = null;
+  if (usableFactory) {
+    peers = liveIndexes.get(factory);
+    if (!peers) liveIndexes.set(factory, peers = new Set());
+  }
   const docs = warm ? warm.docs : [];
   const byKey = warm ? warm.byKey : new Map();
   const postings = warm ? warm.postings : new Map();
@@ -154,6 +169,8 @@ export function createPdfTextIndex({
   let foldDocs = new Map();
   // R7 L2-e: documents read back from the cache, remembered a few per slice.
   const rememberQueue = [];
+  // R11: documents another view stored while this one was warm in the hand-over copy, remembered like cache reads.
+  if (warm && Array.isArray(warm.later)) rememberQueue.push(...warm.later);
 
   const openDbOnce = () => {
     if (!factory) return Promise.resolve(null);
@@ -497,6 +514,7 @@ export function createPdfTextIndex({
     return loaded;
   }
   if (factory) void whenLoaded();
+  if (rememberQueue.length) armPostings();
 
   function hitsFor(needle) {
     const exact = postings.get(needle) || [];
@@ -688,6 +706,7 @@ export function createPdfTextIndex({
       rememberDoc(doc);
       if (!known && byKey.has(doc.hash)) {
         try { await save(byKey.get(doc.hash)); } catch { /* cache is optional */ }
+        shareDoc(byKey.get(doc.hash));
       }
       armPostings();
       await dropHandle(takeHandle(job));
@@ -716,9 +735,41 @@ export function createPdfTextIndex({
     return false;
   }
 
+  // R11: a document this view read and stored goes to every other live view on the database, and into a warm copy that
+  // waits for the next view, so neither misses it until a reload.
+  function shareDoc(stored) {
+    if (!peers || !stored?.hash) return;
+    const copy = docCopy(stored);
+    for (const peer of peers) if (peer !== self) peer.adopt(copy);
+    const waiting = warmIndex.get(factory);
+    if (waiting && !waiting.byKey.has(copy.hash)) (waiting.later || (waiting.later = [])).push(copy);
+  }
+
+  // A document another live view stored: remembered here like a cache read (pages this index has are skipped).
+  function adopt(doc) {
+    if (!doc?.hash) return;
+    const have = byKey.get(doc.hash);
+    if (have && !postingLive.has(doc.hash) && have.pages.length >= (doc.pages || []).length) return;
+    rememberQueue.push(doc);
+    if (typeof budget?.idle === "function") { armPostings(); return; }
+    let guard = 0;
+    while ((rememberQueue.length || postingQueue.length) && guard < 100000) {
+      runOneChunk({ notify: true });
+      guard += 1;
+    }
+  }
+  const self = { adopt };
+  peers?.add(self);
+
   function stop() {
+    peers?.delete(self);
     // R7 L2-e: a finished fold whose postings are all built stays folded, so the next open does not fold the same rows.
     const keepStamp = rowFoldDone && !foldDocs.size && !postingQueue.length;
+    // R11: documents still being posted (or waiting to be remembered) are not dropped from the hand-over: the next view
+    // remembers them again from these copies instead of missing them until a reload.
+    const unfinished = [];
+    for (const job of postingQueue) { const stored = byKey.get(job.hash); if (stored) unfinished.push(docCopy(stored)); }
+    for (const doc of rememberQueue) if (doc?.hash) unfinished.push(doc);
     generation += 1;
     try { stopIdle?.(); } catch { /* gone */ }
     stopIdle = null;
@@ -750,7 +801,7 @@ export function createPdfTextIndex({
       try { finishSlices?.(); } catch { /* gone */ }
       finishSlices = null;
     } else if (usableFactory) {
-      warmIndex.set(factory, { docs, byKey, byUrl, postings, buckets, seq, rowStamp: keepStamp ? rowStamp : "" });
+      warmIndex.set(factory, { docs, byKey, byUrl, postings, buckets, seq, rowStamp: keepStamp ? rowStamp : "", later: unfinished });
     }
     share.release();
   }

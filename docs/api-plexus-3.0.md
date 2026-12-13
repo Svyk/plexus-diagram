@@ -501,4 +501,22 @@ Excalidraw in the map, Kanban and table fixes, library and map leftovers, Advanc
 | `DAY_PDF_Q` (src/host/library-days.js) | The query for the calendar's PDF cells: blocks on the given day pages whose string contains `pdf`. At most 50 rows a day are kept. |
 | `LIB_COVER_RETRY_MS` (src/view/library-covers.js) | `[30000, 120000]`: a failed cover is tried again after 30 s and then after 2 min, then left. |
 | `shapeCardLook()` (src/settings.js) | Out: `framed` (the default) or `unframed`. This is the Advanced setting Shape cards. |
-| `boardToMarkdown(board, rects, {blockTexts, blockKids, labels})` (src/model/export.js) | `blockKids`: a Map from uid to the child tree (`host.pullTree(uid, 20, 500)`). A referenced or embedded block prints with its children. `labels`: an optional Map that is filled with uid -> the line each card and section prints. The AI tool `read_board` uses those lines as titles and adds a `ref` field for a card that points at a block or page. |
+| `boardToMarkdown(board, rects, {blockTexts, blockKids, labels})` (src/model/export.js) | `blockKids`: a Map from uid to the child tree (`MD_KIDS_DEPTH` = 3, `MD_KIDS_LIMIT` = 200). A referenced or embedded block prints with its children. `labels`: an optional Map that is filled with uid -> the line each card and section prints. The AI tool `read_board` uses those lines as titles and adds a `ref` field for a card that points at a block or page. |
+
+## 3.61.0 additions
+
+Locking (HEP-5), Contents outline (HEP-6), Card block focus (HEP-7), Board tags & Active 30d/90d view in Atlas (HEP-16, Gap #4), Sort into piles + Compass relation vocabulary (Gaps #1–#3), More AI tools (HEP-17), Mind-map editing (HEP-18), and Round 10 polish.
+
+| Export | Contract |
+|---|---|
+| `window.PlexusDiagram.sortIntoPiles(boardUid, fragmentsOrOptions)` (src/model/public-api.js) | Opens the board (if needed) and launches the Sort into piles ghost-section preview for the given fragments or source option. |
+| `window.PlexusDiagram.sendFragmentsToBoard(boardUid, uids, {sort = true})` (src/model/public-api.js) | Sends a batch of loose fragment UIDs (or `{uid, text}` objects) from a sibling extension (e.g. Fragment Queue) onto a Plexus board, optionally opening Sort into piles. |
+| `isBoardLocked`, `isOwnLocked`, `isItemLocked`, `canMutateItem`, `LOCKED_TOAST` (src/model/lock.js) | Pure lock model backed by `plexus.locked: true` on board or card/section props. Blocks structural mutation while allowing pan, zoom, text edit and undo. |
+| `readFocusUids`, `writeFocusUids`, `filterFocusedBlocks`, `focusCountLabel` (src/model/card-focus.js) | Pure chosen-blocks focus model backed by `plexus.focus` (array of child uids) in card props. Leaves source pages unchanged. |
+| `boardContentsTree`, `activeInViewport` (src/model/contents.js) | Builds a folding reading-order outline tree of sections, nested boards, cards, trails and views purely from the in-memory board model; highlights the innermost item covering the viewport center. |
+| `groupFragmentsIntoPiles`, `planPilesLayout` (src/model/piles.js) | Deterministic primary grouping by shared `[[page links]]` / `#tags` with human-readable reasons, optional semantic-search pass on leftovers, and ghost-section layout obeying the 45-write cap. |
+| `readCompassRelations`, `filterCompassRelations` (src/model/compass-relations.js) | Safely reads `window.RoamCompass.ontology()` on demand (never cached) to offer Compass's relation vocabulary in arrow label editors. |
+| `extractBoardTags`, `applyTagDiff` (src/model/atlas-tags.js) | Reads board block tags and attributes (including bare `Name::` children) for Atlas tiles and tag filtering, and diffs `#tag` edits in one undo step without disturbing `{{[[diagram]]}}`. |
+| `queryActivePages`, `sizeActiveTiles` (src/model/atlas-active.js) | On-demand 30d/90d active-page query (capped at 60 pages, daily notes toggleable) with log-scaled tile sizing and board cross-reference. |
+| `createAiTools` additions (src/model/ai-tools.js) | Adds `add_text_or_shape`, `add_mindmap`, `recolor_items`, `move_items`, `read_pdf_highlights`, `delete_items` (returning a plain-JSON `restore` payload), and `restore_items` (13 tools total, 45-write cap, one undo step). |
+| `planDeleteNodeKeepChildren`, `planMindMapToCards` (src/model/mind-tree.js) | Pure planners for `Alt+Delete` (delete mind-map node and lift children) and **Turn into cards** (nodes → board cards + arrows, 45-write cap, one undo step). |

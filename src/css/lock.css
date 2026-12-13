@@ -1,0 +1,80 @@
+/* HEP-5: Crisp lock indicators on the board header bar and on locked cards/sections.
+   Every rule is scoped under .pxd-root so global Roam styles are never affected. */
+
+.pxd-root .pxd-toolbar__lock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  height: 24px;
+  margin: 0 2px;
+  padding: 0 8px;
+  border: 1px solid var(--pxd-amber-line, #d97706);
+  border-radius: 999px;
+  background: var(--pxd-amber-fill, rgba(245, 158, 11, 0.14));
+  color: var(--pxd-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-toolbar__lock-badge:hover {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-toolbar__lock-badge .pxd-lock-badge__icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* Dark theme signals: rely on a clear border signal rather than a tinted fill. */
+.bp3-dark .pxd-root .pxd-toolbar__lock-badge,
+body.bt-theme-dark .pxd-root .pxd-toolbar__lock-badge,
+.rm-dark-theme .pxd-root .pxd-toolbar__lock-badge,
+body.roam-body.dark .pxd-root .pxd-toolbar__lock-badge,
+.pxd-root.pxd-root--dark .pxd-toolbar__lock-badge {
+  border-color: var(--pxd-amber-line, #f59e0b);
+  background: var(--pxd-card);
+  color: var(--pxd-text);
+}
+
+/* Locked cards/sections and locked boards hide resize grips. */
+.pxd-root .pxd-item.pxd-item--locked .pxd-grip,
+.pxd-root .pxd-section.pxd-section--locked .pxd-grip,
+.pxd-root.pxd-root--locked .pxd-grip {
+  display: none;
+}
+
+/* Crisp corner lock mark on locked cards and sections. */
+.pxd-root .pxd-lock-mark {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  background: var(--pxd-card);
+  color: var(--pxd-muted);
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.pxd-root .pxd-item.pxd-item--pinned .pxd-lock-mark,
+.pxd-root .pxd-section.pxd-section--pinned .pxd-lock-mark {
+  right: 20px;
+}
+
+.pxd-root .pxd-lock-mark .bp3-icon {
+  font-size: 10px;
+  line-height: 1;
+}

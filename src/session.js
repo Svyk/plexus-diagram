@@ -1,4 +1,5 @@
 import { namespaceParent } from "./model/namespace.js";
+import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
@@ -30,7 +31,7 @@ import {
 } from "./model/board.js";
 import { isTableRow, readOnlyTarget } from "./model/table.js";
 import { bandIndexAt, bandRect, laneRow, laneRows, laneValueOf, laneView, planLaneDrop, shownBands, snapIntoBand } from "./model/attr-lanes.js";
-import { assertionsOf, entityKey, entityRefOf, isPassThrough, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
+import { assertionsOf, attrWatchUids, entityKey, entityRefOf, isPassThrough, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
 import { readWhy, whyPlan } from "./model/why.js";
 import { isInlinePdfCard, pageCardString } from "./model/pdf-page.js";
 import { isOldTableCard } from "./model/table-captions.js";
@@ -106,7 +107,7 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind", "shortcut"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "locked", "focus", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind", "shortcut"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
@@ -659,13 +660,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   // R10: a lane member's entity read is kept until a pull watch on that entity (or on one of its bare Name:: blocks)
   // fires, a lane write or undo forgets it, or the watches go (park, close). An entity with no watch (past the cap, or
   // a host with no watchBlock) is read again after LANE_MEMO_MS as before. No timer re-reads anything.
-  const LANE_WATCH_CAP = 200;
+  // R11: the cap counts every pull watch (entities, their Name:: and roam/meta:: blocks, proxy blocks), not entities.
+  const LANE_WATCH_CAP = 400;
+  let laneWatchTotal = 0;
   let laneMemo = new Map(); // entityKey -> kids
   const laneMemoAt = new Map(); // entityKey -> when read
   const laneWatches = new Map(); // entityKey -> { ref, off, attrs: Map(attrUid -> off) }
   let laneParked = false;
   let laneDirty = false;
-  const laneFresh = (key) => laneMemo.has(key) && (laneWatches.has(key) || Date.now() - (laneMemoAt.get(key) ?? 0) < LANE_MEMO_MS);
+  // A read under a watch that covers all of the entity's attribute blocks stays current; a capped one ages as before.
+  const laneFresh = (key) => laneMemo.has(key) && (laneWatches.get(key)?.full === true || Date.now() - (laneMemoAt.get(key) ?? 0) < LANE_MEMO_MS);
   const laneRemember = (key, kids) => { laneMemo.set(key, kids); laneMemoAt.set(key, Date.now()); };
   const laneForget = (key) => { laneMemo.delete(key); laneMemoAt.delete(key); };
   const passNames = () => {
@@ -797,17 +801,20 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   function watchLaneAttrs(key, kids) {
     const w = laneWatches.get(key);
     if (!w) return;
-    const want = new Set();
-    for (const k of Array.isArray(kids) ? kids : []) {
-      const id = kidUid(k);
-      if (id && kidStr(k).indexOf("::") !== -1 && (Number(k?.kids) > 0 || (kidList(k) || []).length > 0)) want.add(id);
-    }
-    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); }
+    // R11: empty bare Name:: blocks and those inside roam/meta:: too, and the proxy blocks that stand for the entity.
+    const want = new Set(attrWatchUids(kids, passNames()));
+    let proxies = null;
+    try { proxies = host.attrProxyUids?.(w.ref) ?? null; } catch { proxies = null; }
+    for (const id of Array.isArray(proxies) ? proxies : []) if (id) want.add(id);
+    for (const [id, off] of [...w.attrs]) if (!want.has(id)) { offWatch(off); w.attrs.delete(id); laneWatchTotal -= 1; }
+    w.full = true;
     for (const id of want) {
       if (w.attrs.has(id)) continue;
+      if (laneWatchTotal >= LANE_WATCH_CAP) { w.full = false; break; }
       let off = null;
       try { off = host.watchBlock(id, () => laneChanged(key)); } catch { off = null; }
       w.attrs.set(id, off);
+      laneWatchTotal += 1;
     }
   }
   function unwatchLane(key) {
@@ -816,6 +823,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     laneWatches.delete(key);
     offWatch(w.off);
     for (const off of w.attrs.values()) offWatch(off);
+    laneWatchTotal -= 1 + w.attrs.size;
     // Nothing tells us about changes now: the read goes stale by time again.
     laneForget(key);
   }
@@ -830,7 +838,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (typeof host.watchBlock !== "function" || destroyed) return;
     for (const [key, ref] of refs) {
       if (laneWatches.has(key)) continue;
-      if (laneWatches.size >= LANE_WATCH_CAP) break;
+      if (laneWatchTotal >= LANE_WATCH_CAP) break;
       let id = ref?.uid ?? null;
       if (!id && ref?.title) {
         try { id = host.pageUid?.(ref.title) ?? null; } catch { id = null; }
@@ -838,7 +846,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!id) continue;
       let off = null;
       try { off = host.watchBlock(id, () => laneChanged(key)); } catch { continue; }
-      laneWatches.set(key, { ref, off, attrs: new Map() });
+      laneWatches.set(key, { ref, off, attrs: new Map(), full: false });
+      laneWatchTotal += 1;
       if (laneMemo.has(key)) watchLaneAttrs(key, laneMemo.get(key));
     }
   }
@@ -3891,7 +3900,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const done = txn((t) => {
         if (notedSpeedFlags().layoutPatch !== false) layoutArmed = true;
         wrap(t);
-        const top = topLevelOf(board, uids).filter((id) => !board.items.get(id).pinned);
+        const top = topLevelOf(board, uids).filter((id) => {
+          const item = board.items.get(id);
+          return item && !item.pinned && !isItemLocked(item, board);
+        });
         if (!top.length) return;
         for (const id of top) remember(id);
         const moved = new Map(rects);
@@ -3968,7 +3980,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const fitTouched = [];
         for (const r of list) {
           const item = board.items.get(r.uid);
-          if (!item || item.pinned) continue;
+          if (!item || item.pinned || isItemLocked(item, board)) continue;
           fitTouched.push(r.uid);
           const parentRect = item.parentUid === uid ? { x: 0, y: 0 } : rects.get(item.parentUid) ?? { x: 0, y: 0 };
           const size = clampSize(item.type, r.w ?? item.w, r.h ?? item.h, item);
@@ -5106,8 +5118,14 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     deleteItems(uids, opts = {}) {
       const { withContents = false, force = false } = opts || {};
       return txn((t) => {
-        const protectedItem = (id) => board.items.get(id).pinned
-          || (withContents && [...descendantsOf(board, id)].some((d) => board.items.get(d).pinned));
+        const protectedItem = (id) => {
+          const it = board.items.get(id);
+          return Boolean(it?.pinned) || isBoardLocked(board) || isItemLocked(it, board)
+            || (withContents && [...descendantsOf(board, id)].some((d) => {
+              const child = board.items.get(d);
+              return Boolean(child?.pinned) || isItemLocked(child, board);
+            }));
+        };
         const set = new Set([...uids].filter((id) => board.items.has(id) && (force || !protectedItem(id))));
         if (!set.size) return;
         let edgeSet;
@@ -5526,6 +5544,122 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return this.setPinned([id, ...descendantsOf(board, id)], Boolean(on));
     },
 
+    // Visual Thinking Gap #1: commit Sort-into-piles ghost sections in ONE atomic transaction (one undo step, <= 45 writes).
+    acceptPiles(ghosts) {
+      const list = Array.isArray(ghosts) ? ghosts : [];
+      if (!board || !list.length) return Promise.resolve([]);
+      if (isBoardLocked(board)) {
+        emit("toast", { message: LOCKED_TOAST });
+        return Promise.resolve([]);
+      }
+      return txn((t) => {
+        const made = [];
+        let budget = 45;
+        for (const g of list) {
+          if (budget < 1 || !g?.rect) break;
+          const size = clampSize("section", g.rect.w, g.rect.h);
+          const sec = t.create({
+            parent: uid,
+            string: String(g.title || "Pile"),
+            plexus: serializeItemLayout({ type: "section", x: round1(g.rect.x), y: round1(g.rect.y), w: size.w, h: size.h }),
+          });
+          budget -= 1;
+          made.push(sec);
+          for (const slot of g.slots || []) {
+            if (slot.cardUid) {
+              if (budget < 2) break;
+              const item = board.items.get(slot.cardUid);
+              if (!item || item.pinned || isItemLocked(item, board)) continue;
+              t.move(slot.cardUid, sec, "last");
+              t.props(slot.cardUid, itemPlexus(slot.cardUid, {
+                x: round1(slot.x - g.rect.x),
+                y: round1(slot.y - g.rect.y),
+              }));
+              budget -= 2;
+            } else {
+              if (budget < 1) break;
+              t.create({
+                parent: sec,
+                string: String(slot.string ?? ""),
+                plexus: serializeItemLayout({
+                  type: "card",
+                  x: round1(slot.x - g.rect.x),
+                  y: round1(slot.y - g.rect.y),
+                  w: DEFAULT_SIZES.card.w,
+                  h: DEFAULT_SIZES.card.h,
+                }),
+              });
+              budget -= 1;
+            }
+          }
+        }
+        return made;
+      });
+    },
+
+    // HEP-5: Lock or unlock the board itself (`plexus.locked: true` on the board block props, one undo step).
+    setBoardLocked(on) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const flag = Boolean(on);
+        const base = rawPlexus(uid);
+        const next = { ...base };
+        if (flag) next.locked = true;
+        else delete next.locked;
+        if (stable(next) !== stable(base)) {
+          back.push({ op: "props", uid, plexus: base });
+          t.props(uid, next);
+        }
+        return true;
+      }, custom);
+    },
+
+    // HEP-5: Lock or unlock items/sections (`plexus.locked: true` on each item block's props, one undo step).
+    setItemsLocked(uids, on) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const flag = Boolean(on);
+        for (const id of new Set(uids ?? [])) {
+          const item = board.items.get(id);
+          if (!item || Boolean(item.locked) === flag) continue;
+          const prev = rawPlexus(id);
+          back.push({ op: "props", uid: id, plexus: prev });
+          t.props(id, itemPlexus(id, { locked: flag ? true : undefined }));
+        }
+      }, custom);
+    },
+
+    // HEP-7: Store chosen child block uids in the CARD block's `plexus.focus` props (never touches the underlying page).
+    setCardFocus(id, uids) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const item = board.items.get(id);
+        if (!item || item.type !== "card") return false;
+        const next = Array.isArray(uids)
+          ? [...new Set(uids.filter((u) => typeof u === "string" && u.trim()).map((u) => u.trim()))].slice(0, 500)
+          : [];
+        const prev = rawPlexus(id);
+        const target = itemPlexus(id, { focus: next.length ? next : undefined });
+        if (stable(target) !== stable(prev)) {
+          back.push({ op: "props", uid: id, plexus: prev });
+          t.props(id, target);
+        }
+        return true;
+      }, custom);
+    },
+
     // Adds the description line, or deletes it. The block is a text child with look section-note.
     // No auto-fit: the section's stored size stays put.
     toggleSectionNote(id, string = "Description") {
@@ -5687,15 +5821,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // selected items are tidied among themselves. Writes only x and y. Resolves the number of items moved.
     // An explicit `order` (item uids) replaces the outline order for mode "outline"; unlisted items follow in reading order.
     tidyItems(uids, mode = "grid", { gap, order } = {}) {
+      if (isBoardLocked(board)) return Promise.resolve(0);
       return txn((t) => {
         const top = topLevelOf(board, uids ?? []);
         const groups = new Map();
         if (top.length === 1 && board.items.get(top[0]).type === "section") {
-          groups.set(top[0], board.items.get(top[0]).members.filter((m) => !board.items.get(m).pinned));
+          groups.set(top[0], board.items.get(top[0]).members.filter((m) => {
+            const it = board.items.get(m);
+            return it && !it.pinned && !isItemLocked(it, board);
+          }));
         } else {
           for (const id of top) {
             const it = board.items.get(id);
-            if (it.pinned) continue;
+            if (!it || it.pinned || isItemLocked(it, board)) continue;
             if (!groups.has(it.parentUid)) groups.set(it.parentUid, []);
             groups.get(it.parentUid).push(id);
           }

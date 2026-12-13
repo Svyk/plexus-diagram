@@ -82,6 +82,8 @@ export const PIECES = {
   ],
   "tools": [
     "src/view/panel.js",
+    "src/view/contents-tab.js",
+    "src/view/piles-overlay.js",
     "src/view/board-chooser.js",
     "src/view/shortcut-sheet.js",
     "src/view/view-dialog.js",
@@ -94,6 +96,8 @@ export const PIECES = {
   "atlas": [
     "src/model/atlas-index.js",
     "src/model/atlas-actions.js",
+    "src/model/atlas-tags.js",
+    "src/model/atlas-active.js",
     "src/model/convert-all.js",
     "src/model/convert-run.js",
     "src/view/atlas-view.js",
@@ -125,6 +129,7 @@ export const DEFERRED = {
         "infoTabs": [],
         "relatedQuery": "",
         "refreshOutline": null,
+        "refreshContentsActive": null,
         "refreshSearch": null,
         "refreshBoards": null,
         "refreshPdfNames": null,

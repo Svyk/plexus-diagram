@@ -429,6 +429,35 @@ function drawingsRegion(drawings) {
   return { kind: "container", role: "region", id: "region:excalidraw", key: "excalidraw", title: "Excalidraw", children };
 }
 
+// Gap #4: whole-graph "What has been active" (30d / 90d) region, shown on demand when the user opens Active.
+// Its tiles have role "active" and proportional w/h from fragment counts: never board tiles.
+function activeRegion(activePages, activeDays = 30) {
+  const rows = Array.isArray(activePages) ? activePages.filter((p) => p && typeof p.pageUid === "string" && p.pageUid) : [];
+  if (!rows.length) return null;
+  const span = Number(activeDays) === 90 ? 90 : 30;
+  const children = rows.map((p) => ({
+    kind: "tile",
+    role: "active",
+    id: `active:${p.pageUid}`,
+    uid: p.pageUid,
+    pageUid: p.pageUid,
+    pageTitle: String(p.pageTitle || ""),
+    title: String(p.pageTitle || ""),
+    fragments: Number(p.fragments) || 0,
+    lastEdited: Number(p.lastEdited) || 0,
+    meta: String(p.meta || ""),
+    boardCount: Number(p.boardCount) || 0,
+    primaryBoardUid: p.primaryBoardUid || null,
+    hasBoard: Boolean(p.hasBoard),
+    weight: Number.isFinite(p.weight) ? p.weight : 0.5,
+    w: Number(p.w) || TILE_W,
+    h: Number(p.h) || 112,
+    via: null,
+    drop: null,
+  }));
+  return { kind: "container", role: "region", id: "region:active", key: "active", title: `Active · Last ${span}d`, children };
+}
+
 // Lowercase chip labels, cached by the name tree's children array (it is the same array until the tree changes).
 const lowerCache = new WeakMap();
 const lowerLabels = (list, cut) => {
@@ -482,7 +511,10 @@ function buildLevel(prep, level, { names, created, allChips, chipFilter }) {
 // Measures a node with content wrapping at `maxW`: returns its size and keeps each child's offset on the node
 // (`_pos`) for `emit`. No node objects are built here, so trying many widths stays cheap.
 function measure(node, maxW) {
-  if (node.kind === "tile") return { w: TILE_W, h: tileH(node.via) };
+  if (node.kind === "tile") {
+    if (node.role === "active") return { w: Number(node.w) || TILE_W, h: Number(node.h) || 112 };
+    return { w: TILE_W, h: tileH(node.via) };
+  }
   if (node.kind === "nest") return { w: node.w, h: node.h };
   if (node.kind === "stack") return { w: STACK_W, h: STACK_H };
   if (node.kind === "chip") return { w: CHIP_W, h: CHIP_H };
@@ -523,7 +555,9 @@ function measure(node, maxW) {
 // Writes the nodes of a measured subtree in pre-order with absolute rects.
 function emit(node, x, y, depth, out) {
   if (node.kind === "tile") {
-    out.push({ ...tileOut(node), depth, rect: { x, y, w: TILE_W, h: tileH(node.via) } });
+    const w = node.role === "active" ? (Number(node.w) || TILE_W) : TILE_W;
+    const h = node.role === "active" ? (Number(node.h) || 112) : tileH(node.via);
+    out.push({ ...tileOut(node), depth, rect: { x, y, w, h } });
     return;
   }
   if (node.kind === "nest") {
@@ -539,11 +573,25 @@ function emit(node, x, y, depth, out) {
 }
 
 function tileOut(t) {
-  const out = { id: t.id, type: "tile", role: t.role === "drawing" ? "drawing" : "board", uid: t.uid };
-  if (t.role === "drawing") {
+  const role = t.role === "drawing" ? "drawing" : t.role === "active" ? "active" : "board";
+  const out = { id: t.id, type: "tile", role, uid: t.uid };
+  if (role === "drawing") {
     out.title = t.title;
     out.label = t.label;
     out.edited = t.edited;
+    return out;
+  }
+  if (role === "active") {
+    out.pageUid = t.pageUid;
+    out.pageTitle = t.pageTitle;
+    out.title = t.title;
+    out.fragments = t.fragments;
+    out.lastEdited = t.lastEdited;
+    out.meta = t.meta;
+    out.boardCount = t.boardCount;
+    out.primaryBoardUid = t.primaryBoardUid;
+    out.hasBoard = t.hasBoard;
+    out.weight = t.weight;
     return out;
   }
   if (t.pageUid != null) out.pageUid = t.pageUid;
@@ -630,7 +678,7 @@ function candidates(region) {
 // `level` null is the root (All diagrams); a title lays out that page's or namespace's level. `names` is the name
 // tree (section 3), `created` the titles made this session, `allChips` opens `+ N more`, `chipFilter` the search's
 // word list (only matching chips are laid out).
-export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = null, names = null, created = null, allChips = false, chipFilter = null, drawings = null } = {}) {
+export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = null, names = null, created = null, allChips = false, chipFilter = null, drawings = null, activePages = null, activeDays = 30 } = {}) {
   const want = Number(aspect) > 0 && Number.isFinite(Number(aspect)) ? Number(aspect) : 16 / 10;
   const prep = prepare(entries);
   if (typeof level === "string" && level) return layoutLevel(prep, level, { aspect: want, names, created, allChips, chipFilter });
@@ -666,15 +714,28 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = nu
   }
   const nodes = [];
   const drawNode = drawingsRegion(drawings);
-  // The Excalidraw region goes under the rest, as wide as the map above it (four tiles at least).
-  const putDrawings = (w, h, arrangement) => {
-    if (!drawNode) return { ...finish(nodes, { x: 0, y: 0, w, h }, arrangement), level: null };
-    const at = h ? h + REGION_GAP : 0;
-    const size = measure(drawNode, Math.max(w, widthFor(4)));
-    emit(drawNode, 0, at, 0, nodes);
-    return { ...finish(nodes, { x: 0, y: 0, w: Math.max(w, size.w), h: at + size.h }, arrangement), level: null };
+  const actNode = activeRegion(activePages, activeDays);
+  // Extra root regions (Excalidraw, then Active when requested) go under the rest, wide enough for clean rows.
+  const putExtras = (w, h, arrangement) => {
+    let outW = w;
+    let outH = h;
+    if (drawNode) {
+      const at = outH ? outH + REGION_GAP : 0;
+      const size = measure(drawNode, Math.max(outW, widthFor(4)));
+      emit(drawNode, 0, at, 0, nodes);
+      outW = Math.max(outW, size.w);
+      outH = at + size.h;
+    }
+    if (actNode) {
+      const at = outH ? outH + REGION_GAP : 0;
+      const size = measure(actNode, Math.max(outW, widthFor(5)));
+      emit(actNode, 0, at, 0, nodes);
+      outW = Math.max(outW, size.w);
+      outH = at + size.h;
+    }
+    return { ...finish(nodes, { x: 0, y: 0, w: outW, h: outH }, arrangement), level: null };
   };
-  if (!best) return putDrawings(0, 0, "single");
+  if (!best) return putExtras(0, 0, "single");
   let y = 0;
   if (recentNode) {
     measure(recentNode, Infinity);
@@ -690,7 +751,7 @@ export function layoutAtlas(entries, { recent = [], aspect = 16 / 10, level = nu
     if (best.d && best.stacked) put(best.p, 0, y + best.d.h + REGION_GAP);
     else put(best.p, best.d ? best.d.w + REGION_GAP : 0, y);
   }
-  return putDrawings(best.w, best.h, best.stacked && best.d && best.p ? "stacked" : best.d && best.p ? "side" : "single");
+  return putExtras(best.w, best.h, best.stacked && best.d && best.p ? "stacked" : best.d && best.p ? "side" : "single");
 }
 
 // The level whose layout shows a diagram's tile: null when its tile is at the root (a daily diagram, or a page
@@ -772,7 +833,7 @@ function finish(nodes, bounds, arrangement = "single") {
     if (n.type === "container") stack.push(i);
     else n.end = i + 1;
     byId.set(n.id, n);
-    if (n.type === "tile" && !n.recent && n.role !== "drawing") tileOf.set(n.uid, n);
+    if (n.type === "tile" && !n.recent && n.role !== "drawing" && n.role !== "active") tileOf.set(n.uid, n);
     if (n.nested) {
       for (const c of n.chips || []) if (c.uid) chipOf.set(c.uid, { node: n, chip: c });
       for (const d of n.descendants || []) nestOf.set(d, n);
@@ -972,7 +1033,8 @@ export function hitTest(layout, x, y, { skip = null } = {}) {
     return { node: hit, part: y < r.y + NEST_HEAD_H ? "header" : "body" };
   }
   let part;
-  if (hit.type === "tile") part = y < r.y + THUMB_H ? "thumb" : "caption";
+  if (hit.type === "tile" && hit.role === "active") part = "body";
+  else if (hit.type === "tile") part = y < r.y + THUMB_H ? "thumb" : "caption";
   else if (hit.type === "stack" || hit.type === "chip") part = "body";
   else part = y < r.y + headerOf(hit.role) ? "header" : "body";
   return { node: hit, part };
@@ -1105,7 +1167,8 @@ export function searchKey(entry) {
   const hit = keyCache.get(entry);
   if (hit !== undefined) return hit;
   const name = displayName(entry).text;
-  const key = [entry.title || "", name, entry.pageTitle || "", dateWords(entry.day)].join(" \u0001 ").toLowerCase();
+  const tags = Array.isArray(entry.tags) && entry.tags.length ? entry.tags.join(" ") : "";
+  const key = [entry.title || "", name, entry.pageTitle || "", dateWords(entry.day), tags].join(" \u0001 ").toLowerCase();
   keyCache.set(entry, key);
   return key;
 }

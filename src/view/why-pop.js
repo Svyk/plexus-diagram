@@ -2,6 +2,7 @@
 
 import { placePopover } from "../relchips.js";
 import { isComposingKey } from "./editor-keys.js";
+import { filterCompassRelations, groupCompassRelations } from "../model/compass-relations.js";
 
 const openPops = new Set();
 
@@ -36,6 +37,7 @@ export function openWhyPopover({
   focus = "label",
   onSave,
   onCancel,
+  relations = null,
 } = {}) {
   const pop = doc.createElement("div");
   pop.className = "pxd-why pxd-root";
@@ -62,6 +64,42 @@ export function openWhyPopover({
 
   // The other field stays in memory so a save does not wipe the value that is not on screen.
   pop.append(showWhy ? whyField : labelField, hint);
+  // Gap 3: Roam Compass relation names under the label field. A click fills the exact name; free text still works.
+  const rels = !showWhy && Array.isArray(relations) ? relations : [];
+  let strip = null;
+  const paintRelations = () => {
+    if (!strip) return;
+    strip.replaceChildren();
+    const shown = filterCompassRelations(rels, labelField.value);
+    strip.style.display = shown.length ? "" : "none";
+    for (const g of groupCompassRelations(shown)) {
+      const group = doc.createElement("div");
+      group.className = "pxd-why__rel-group";
+      if (g.group) {
+        const name = doc.createElement("span");
+        name.className = "pxd-why__rel-group-name";
+        name.textContent = g.group;
+        group.append(name);
+      }
+      for (const r of g.rows) {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.className = "pxd-btn pxd-why__rel";
+        b.textContent = r.label;
+        b.dataset.relation = r.id;
+        b.setAttribute("data-relation", r.id);
+        group.append(b);
+      }
+      strip.append(group);
+    }
+  };
+  if (rels.length) {
+    strip = doc.createElement("div");
+    strip.className = "pxd-why__rels";
+    strip.setAttribute("aria-label", "Compass relations");
+    pop.insertBefore(strip, hint);
+    paintRelations();
+  }
   openPops.add(pop);
   const offs = [];
   const on = (el, type, fn) => {
@@ -80,6 +118,20 @@ export function openWhyPopover({
     else onCancel?.();
   };
   on(pop, "pointerdown", (event) => event.stopPropagation());
+  if (strip) {
+    // pointerdown keeps focus in the label field; the click fills it.
+    on(strip, "pointerdown", (event) => event.preventDefault());
+    on(strip, "click", (event) => {
+      const b = event.target?.closest?.(".pxd-why__rel");
+      const name = b?.dataset?.relation ?? b?.getAttribute?.("data-relation");
+      if (!name) return;
+      event.stopPropagation();
+      labelField.value = name;
+      paintRelations();
+      focusEl(labelField);
+    });
+    on(labelField, "input", () => paintRelations());
+  }
   on(pop, "keydown", (event) => {
     // E5: Enter or Escape that confirms or cancels an IME candidate belongs to the input method.
     if (isComposingKey(event)) { event.stopPropagation(); return; }
@@ -124,7 +176,7 @@ export function openWhyPopover({
   const view = doc.defaultView || globalThis;
   const placed = placePopover({
     anchor: box,
-    size: { w: 280, h: 140 },
+    size: { w: 280, h: strip ? 240 : 140 },
     viewport: { left: 0, top: 0, right: view.innerWidth || 800, bottom: view.innerHeight || 600 },
   });
   pop.style.left = `${placed.left}px`;

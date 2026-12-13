@@ -416,6 +416,10 @@ const MD_REF_RE = /\(\(([\w-]+)\)\)/g;
 const MD_ALIAS_RE = /\[([^[\]]*)\]\(\(\(([\w-]+)\)\)\)/g;
 // Uids read per level in one export: two bounded reads, never one per line.
 export const MD_REF_CAP = 1000;
+// R11: how much of a referenced block's tree Copy as outline and the AI read_board print: three levels, 200 blocks.
+// The host pull is bounded to the same depth (host.pullTree builds a pattern that deep).
+export const MD_KIDS_DEPTH = 3;
+export const MD_KIDS_LIMIT = 200;
 const MD_OWN_TITLE = new Set(["region-ref", "drawing-ref", "pdf", "highlight"]);
 // R10 Y3-5: an embed prints the embedded block's content, never "{{embed: text}}".
 const MD_EMBED_RE = /\{\{\s*(?:\[\[)?embed(?:-path|-children)?(?:\]\])?\s*:\s*\(\(([\w-]+)\)\)\s*\}\}/gi;

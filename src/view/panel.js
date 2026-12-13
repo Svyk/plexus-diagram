@@ -10,6 +10,7 @@ import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, LIBRARY_PLEXUS_TYPES, PARSE_PART
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
+import { mountContentsTab } from "./contents-tab.js";
 import { mergeSemantic } from "../model/semantic.js";
 import { PART_LABELS, partSnippet } from "../model/parts-search.js";
 import { PDF_TEXT_OPEN_TIP } from "../model/pdf-text-search.js";
@@ -17,7 +18,7 @@ import { COLOR_ANCHORS, COLOR_NAMES } from "../model/color.js";
 import { CARD_MIME, PARSE_MIME, parseDropPayload } from "../model/drop.js";
 import { shortcutString } from "../model/shortcut.js";
 import { DEFAULT_BOARD_CARD } from "../model/schema.js";
-import { mountLibraryCalendar } from "./library-calendar.js";
+import { mountLibraryCalendar, syncDayListSections } from "./library-calendar.js";
 import { roamLibraryDays } from "../host/library-days.js";
 import { timeAgo } from "../model/changes.js";
 import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normalizeSort, SORTS, sortLabel } from "../model/search-sort.js";
@@ -1348,24 +1349,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     close();
     paintDaysNotOn();
   };
-  // R10 Y2: in a calendar day list a section heading over cells that all hide goes with them, and a list whose every
-  // cell hides says "All on this board".
+  // R10 Y2 + R10 UI polish: in a calendar day list a section heading over cells that all hide goes with them,
+  // visible/total counts update under "Not on this board", and a list whose every cell hides says "All on this board".
   const paintDaysNotOn = () => {
     for (const list of dayLists) {
       if (list.isConnected === false) continue;
-      let head = null;
-      let any = false;
-      let anyCell = false;
-      let anyShown = false;
-      const close = () => { if (head) setShown(head, !notOn || any); };
-      for (const n of list.querySelectorAll(".pxd-lcal__sec, .pxd-panel__row--cell")) {
-        if (n.classList.contains("pxd-lcal__sec")) { close(); head = n; any = false; continue; }
-        anyCell = true;
-        if (!rowHidden(n)) { any = true; anyShown = true; }
-      }
-      close();
+      const res = syncDayListSections(list, { filtered: notOn, isHidden: rowHidden });
+      for (const sec of res.sections) setShown(sec.head, !notOn || sec.visible > 0);
       let line = list.querySelector(".pxd-lcal__allon");
-      const allOn = notOn && anyCell && !anyShown;
+      const allOn = notOn && res.anyCell && !res.anyShown;
       if (allOn && !line) line = el("div", "pxd-panel__empty pxd-lcal__allon", list, "All on this board");
       if (line) setShown(line, allOn);
     }
@@ -4052,6 +4044,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       dayCell,
       dayCellKey,
       beforeDay: forgetDayCells,
+      afterDay: paintDaysNotOn,
       dayTools: (head) => {
         if (!dayViewSwitch) { dayViewSwitch = makeViewSwitch(null); paintView(); }
         head.append(dayViewSwitch);
@@ -4178,7 +4171,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // ---- Contents: sections and landmarks (outline order), trails and saved views. Rebuilt only when the sig moves.
   let outlineSig = null;
   const GROUPS = [["Sections", (k) => k === "section" || k === "landmark"], ["Trails", (k) => k === "trail"], ["Views", (k) => k === "view"]];
+  // HEP-6: with on.getContentsTree the tab is the folding outline (contents-tab.js), built on first show.
+  let contents = null;
+  const ensureContents = () => {
+    if (!contents && typeof on.getContentsTree === "function") contents = mountContentsTab({ doc, pane: outlinePane, list: outlineList, on, listen });
+    return contents;
+  };
   const renderOutline = () => {
+    if (ensureContents()) { contents.render(); return; }
     let data = [];
     try { data = on.getOutline?.() || []; } catch { data = []; }
     const rows = Array.isArray(data) ? data : Array.isArray(data?.rows) ? data.rows : [];
@@ -4226,12 +4226,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     return true;
   };
   const contentsKey = (event) => {
+    if (contents) return;
     if (event.key !== "Enter" && event.key !== " ") return;
     const row = event.target?.closest?.(".pxd-panel__outline-row");
     if (!row || !contentsActivate(row)) return;
     event.preventDefault?.();
   };
   listen(outlineList, "click", (event) => {
+    if (contents) return;
     const row = event.target?.closest?.(".pxd-panel__outline-row");
     if (!row) return;
     event.stopPropagation();
@@ -4560,6 +4562,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       else indexNote.removeAttribute("title");
     },
     refreshOutline() { if (api.isOpen() && tab === "outline") renderOutline(); },
+    // HEP-6: the camera moved; the Contents row in view lights up. Nothing else is rebuilt.
+    refreshContentsActive() { if (contents && api.isOpen() && tab === "outline") contents.markActive(); },
     refreshSearch(kind, info = null) {
       if (!api.isOpen() || tab !== "search" || related) return;
       if (like) {
@@ -4793,6 +4797,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       underTimer = null;
       queryId += 1;
       calendar?.dispose();
+      contents?.dispose();
+      contents = null;
       calendar = null;
       grid?.dispose();
       stylePanel?.dispose?.();

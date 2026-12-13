@@ -33,6 +33,7 @@ import { askAiIcon } from "./ask-icon.js";
 import { pdfNameFor } from "../model/pdf-name-for.js";
 import { motionRouter } from "./card-parse-motion.js";
 import { createReadDrawer } from "./read-drawer.js";
+import { createPdfAnnotateLayer } from "./pdf-annotate-layer.js";
 
 const PLACE_W = 300;
 const PLACE_H = 140;
@@ -350,6 +351,8 @@ export function createReadPane({
   let list = null;
   let drawer = null;
   let legacyKept = null;
+  // HEP-11: Pen and Note on the PDF pages. Made once the reader box exists (below).
+  let annot = null;
 
   let openFlag = false;
   let mountW = 0;
@@ -669,6 +672,7 @@ export function createReadPane({
       const got = typeof placed === "function" ? placed() : [];
       placedItems = Array.isArray(got) ? got : [];
     } catch { placedItems = []; }
+    try { annot?.setTree(tree); } catch { /* overlay */ }
     let rows = [];
     try { rows = highlightRows(tree, { placed: placedItems }); } catch { rows = []; }
     catalog = sortRows(rows);
@@ -813,6 +817,11 @@ export function createReadPane({
     const target = event.target;
     if (target?.closest?.(".rm-pdf-container")) return;
     if (isTextEntryTarget(target)) return;
+    if (event.key === "Escape" && annot?.escape()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape") {
       if (escSeen === event) { escSeen = null; return; }
       event.preventDefault();
@@ -1002,6 +1011,7 @@ export function createReadPane({
   };
   const onPointerMove = (event) => {
     if (dragging) return;
+    if (annot?.owns(event.target)) { disarm(); return; }
     const x = Number(event.clientX);
     const y = Number(event.clientY);
     lastMove = {
@@ -1155,6 +1165,7 @@ export function createReadPane({
     return rects.some((r) => pointIn(r, x, y)) ? info : null;
   };
   const onLiveDown = (event) => {
+    if (annot?.owns(event.target)) return;
     if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || selectionBusy()) { disarm(); return; }
     if (event.button !== 0) return;
     if (armedUid && targetIsArmed(event.target)) {
@@ -1401,8 +1412,9 @@ export function createReadPane({
       firstHlObserver = mo;
     } catch { firstHlObserver = null; }
   };
-  const onLiveMouseUp = () => {
+  const onLiveMouseUp = (event) => {
     if (dragging || press?.active) return;
+    if (annot?.owns(event?.target)) return;
     cancelBarTimers();
     barTimers.push(later(placeBar, 0), later(placeBar, BAR_SETTLE_MS));
     if (openFlag && !current.pageUid && current.source) scheduleFirstHlCheck([600, 1800, 4500]);
@@ -2037,6 +2049,30 @@ export function createReadPane({
     return legacy;
   };
   drawer = makeDrawer();
+  // A pin on the page shows its highlight in the drawer.
+  const revealHighlight = (uid) => {
+    if (!uid) return;
+    selectedUid = uid;
+    try { if (!drawer?.isOpen?.()) drawer?.open?.(); } catch { /* drawer */ }
+    paintDrawerPressed();
+    refreshList();
+    const rows = [...(drawerMount.querySelectorAll?.("[data-uid]") || [])].filter((node) => node.getAttribute?.("data-uid") === uid);
+    const row = rows.find((node) => node.classList?.contains?.("pxd-read-drawer__row")) || rows[0];
+    try { row?.scrollIntoView?.({ block: "nearest" }); } catch { /* stub */ }
+    try { row?.focus?.({ preventScroll: true }); } catch { /* stub */ }
+  };
+  annot = createPdfAnnotateLayer({
+    doc,
+    readerEl: live,
+    floatHost: pane,
+    toolsParent: head,
+    toolsBefore: closeBtn,
+    host,
+    pdf: () => current,
+    toast: (message) => { try { host?.toast?.(message); } catch { /* host */ } },
+    onSaved: () => refreshList(),
+    onPinClick: revealHighlight,
+  });
   list = drawerMount.querySelector?.(".pxd-read__list") || null;
   colorSel = drawerMount.querySelector?.(".pxd-read__color") || null;
   pageFilt = drawerMount.querySelector?.(".pxd-read__pagefilt") || null;
@@ -2741,6 +2777,7 @@ export function createReadPane({
     const notify = !opts || opts.notify !== false;
     const wasOpen = openFlag;
     if (!openFlag && !pane.isConnected) return;
+    try { annot?.reset(); } catch { /* overlay */ }
     bgGen += 1;
     dropParsed();
     hideBar();
@@ -2786,6 +2823,7 @@ export function createReadPane({
       // Same PDF already showing: keep its zoom through the jump (and through a remount).
       const kept = openFlag && blockUid === current.blockUid && liveBlock === blockUid && fitDone ? readerScale() : null;
       if (blockUid !== current.blockUid) {
+        try { annot?.reset(); } catch { /* overlay */ }
         textLayer.clear();
         ocrSha = "";
         resetOcrState();
@@ -2877,6 +2915,7 @@ export function createReadPane({
       detachReaderWatch();
       try { drawer?.dispose?.(); } catch { /* drawer */ }
       textLayer.dispose();
+      try { annot?.dispose(); } catch { /* overlay */ }
       for (const [node, type, fn, capture] of armed) node.removeEventListener?.(type, fn, capture);
       armed.length = 0;
     },
@@ -2949,5 +2988,6 @@ export function createReadPane({
     ocrRun: () => ({ ...ocrRun }),
     textLayerStats: () => textLayer.stats(),
     selectionBarOpen: () => Boolean(barInfo) && !bar.hasAttribute("hidden"),
+    annotate: () => annot,
   };
 }

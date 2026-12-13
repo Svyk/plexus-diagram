@@ -1,0 +1,227 @@
+/* HEP-11. Pen and Note on PDF pages in the reading pane. Every rule sits under .pxd-read. */
+
+.pxd-read .pxd-read__ann {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.pxd-read .pxd-read__annpen,
+.pxd-read .pxd-read__annnote {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pxd-read .pxd-read__annpen svg,
+.pxd-read .pxd-read__annnote svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+}
+
+.pxd-read .pxd-read__annpen[aria-pressed="true"],
+.pxd-read .pxd-read__annnote[aria-pressed="true"] {
+  background: var(--pxd-accent-soft, rgba(47, 111, 222, .14));
+  color: var(--pxd-accent, #2f6fde);
+}
+
+.pxd-read .pxd-read__annswatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+}
+
+.pxd-read .pxd-read__annswatches[hidden] {
+  display: none;
+}
+
+.pxd-read .pxd-read__annswatch {
+  box-sizing: border-box;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, .25);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.pxd-read .pxd-read__annswatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--pxd-chrome-bg, #fff), 0 0 0 3px var(--pxd-text, #1f2937);
+}
+
+.pxd-read .pxd-read__annswatch[data-color="yellow"],
+.pxd-read .pxd-pdfann__pin[data-color="yellow"],
+.pxd-read .pxd-pdfann__draft[data-color="yellow"] { background: #e0a800; }
+.pxd-read .pxd-read__annswatch[data-color="red"],
+.pxd-read .pxd-pdfann__pin[data-color="red"],
+.pxd-read .pxd-pdfann__draft[data-color="red"] { background: #d9363e; }
+.pxd-read .pxd-read__annswatch[data-color="green"],
+.pxd-read .pxd-pdfann__pin[data-color="green"],
+.pxd-read .pxd-pdfann__draft[data-color="green"] { background: #29a35a; }
+.pxd-read .pxd-read__annswatch[data-color="blue"],
+.pxd-read .pxd-pdfann__pin[data-color="blue"],
+.pxd-read .pxd-pdfann__draft[data-color="blue"] { background: #2f6fde; }
+.pxd-read .pxd-read__annswatch[data-color="purple"],
+.pxd-read .pxd-pdfann__pin[data-color="purple"],
+.pxd-read .pxd-pdfann__draft[data-color="purple"] { background: #8a4fd6; }
+
+/* The overlay inside one PDF page. Off: only its pins take the pointer, so the reader scrolls and selects. */
+.pxd-read .pxd-pdfann {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.pxd-read .pxd-pdfann.pxd-pdfann--draw,
+.pxd-read .pxd-pdfann.pxd-pdfann--note {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pxd-read .pxd-pdfann.pxd-pdfann--draw {
+  cursor: crosshair;
+}
+
+.pxd-read .pxd-pdfann.pxd-pdfann--note {
+  cursor: copy;
+}
+
+.pxd-read .pxd-pdfann .pxd-pdfann__ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pxd-read .pxd-pdfann .pxd-pdfann__ink path {
+  fill: none;
+  stroke-width: 2.2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.pxd-read .pxd-pdfann .pxd-pdfann__pin {
+  position: absolute;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  transform: translate(-2px, -12px) rotate(-45deg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.pxd-read .pxd-pdfann .pxd-pdfann__pin:hover::after,
+.pxd-read .pxd-pdfann .pxd-pdfann__pin:focus-visible::after {
+  content: attr(data-note);
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: max-content;
+  max-width: 220px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--pxd-chrome-bg, #fff);
+  color: var(--pxd-text, #1f2937);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  transform: rotate(45deg);
+  transform-origin: bottom left;
+  pointer-events: none;
+}
+
+.pxd-read .pxd-pdfann .pxd-pdfann__draft {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .3);
+  pointer-events: none;
+}
+
+.pxd-read .pxd-pdfann-pop {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 240px;
+  padding: 8px;
+  border: 1px solid var(--pxd-border-strong, rgba(0, 0, 0, .18));
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg, #fff);
+  color: var(--pxd-text, #1f2937);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+}
+
+.pxd-read .pxd-pdfann-pop .pxd-pdfann-pop__text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 56px;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--pxd-border, rgba(0, 0, 0, .14));
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.pxd-read .pxd-pdfann-pop .pxd-pdfann-pop__row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.pxd-read .pxd-pdfann-pop .pxd-pdfann-pop__save,
+.pxd-read .pxd-pdfann-pop .pxd-pdfann-pop__cancel {
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--pxd-border, rgba(0, 0, 0, .14));
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pxd-read .pxd-pdfann-pop .pxd-pdfann-pop__save {
+  border-color: var(--pxd-accent, #2f6fde);
+  background: var(--pxd-accent, #2f6fde);
+  color: #fff;
+}

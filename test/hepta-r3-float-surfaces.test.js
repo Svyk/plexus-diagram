@@ -37,6 +37,8 @@ const SURFACES = {
   "view/command-sheet.js": "modal",
   "cardchips.js": "float",
   "view/card-focus-popover.js": "float",
+  // HEP-11: the note box on a PDF page (modal: Enter and Escape are its own while it is open).
+  "view/pdf-annotate-layer.js": "modal",
 };
 // Dialog roles that are not floating surfaces, and why.
 const NOT_FLOATING = {

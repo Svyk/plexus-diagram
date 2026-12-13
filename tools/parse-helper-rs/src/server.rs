@@ -114,6 +114,7 @@ pub fn router(state: Arc<App>) -> Router {
         )
         .route("/v1/cache/{sha256}", get(get_cache).head(head_cache))
         .route("/v1/ocr", post(post_ocr))
+        .route("/v1/ocr-image", post(post_ocr_image))
         .route("/v1/jobs", post(post_job))
         .route("/v1/jobs/{job_id}", get(get_job).delete(delete_job))
         .route("/v1/jobs/{job_id}/events", get(job_events))
@@ -549,6 +550,212 @@ async fn post_ocr(State(state): State<Arc<App>>, headers: HeaderMap, body: Bytes
         let _ = state.cache.put(&sha, &ohash, &doc);
     }
     Json(doc).into_response()
+}
+
+const MAX_IMAGE_BODY: usize = 20 * 1024 * 1024;
+const IMAGE_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "image/gif",
+    "image/bmp",
+    "image/tiff",
+    "image/heic",
+    "image/heif",
+];
+const IMAGE_SUFFIXES: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif",
+];
+
+fn looks_like_image_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    bytes.starts_with(b"\x89PNG")
+        || bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || (bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || bytes.starts_with(b"II*\0")
+        || bytes.starts_with(b"MM\0*")
+        || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp")
+}
+
+async fn post_ocr_image(State(state): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    if !authed(&headers, &state.token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        )
+            .into_response();
+    }
+    let kind = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    let data: Vec<u8> = if kind == "application/json" {
+        if body.len() > 64 * 1024 {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"error": "too large"})),
+            )
+                .into_response();
+        }
+        let parsed: Value = match serde_json::from_slice(if body.is_empty() { b"{}" } else { &body }) {
+            Ok(v) => v,
+            Err(_) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad json"}))).into_response()
+            }
+        };
+        let raw = parsed
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if raw.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "path required"})),
+            )
+                .into_response();
+        }
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "path must be absolute"})),
+            )
+                .into_response();
+        }
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !IMAGE_SUFFIXES.iter().any(|s| *s == ext) {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(json!({"error": "not a picture file"})),
+            )
+                .into_response();
+        }
+        if !path.is_file() {
+            let status = if path.exists() {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            return (status, Json(json!({"error": "no such file"}))).into_response();
+        }
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error": "no such file"})),
+                )
+                    .into_response()
+            }
+        };
+        if meta.len() as usize > MAX_IMAGE_BODY {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"error": "too large"})),
+            )
+                .into_response();
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"error": format!("not a picture: {err}")})),
+                )
+                    .into_response()
+            }
+        }
+    } else if IMAGE_TYPES.iter().any(|t| *t == kind) {
+        if body.len() > MAX_IMAGE_BODY {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"error": "too large"})),
+            )
+                .into_response();
+        }
+        if body.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "empty body"})),
+            )
+                .into_response();
+        }
+        body.to_vec()
+    } else {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({"error": "send application/json {path} or image bytes"})),
+        )
+            .into_response();
+    };
+
+    if !looks_like_image_bytes(&data) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "not a picture"})),
+        )
+            .into_response();
+    }
+
+    let state_bg = state.clone();
+    let started = std::time::Instant::now();
+    let joined = tokio::task::spawn_blocking(move || {
+        let _guard = state_bg
+            .ocr_lock
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        state_bg.busy.fetch_add(1, Ordering::Relaxed);
+        let result = crate::ocr::recognize_image_bytes(&data);
+        state_bg.busy.fetch_sub(1, Ordering::Relaxed);
+        result
+    })
+    .await;
+
+    let text = match joined {
+        Ok(Ok(text)) => text,
+        Ok(Err(err)) => {
+            let status = if err.to_ascii_lowercase().contains("image")
+                || err.to_ascii_lowercase().contains("cgimage")
+                || err.to_ascii_lowercase().contains("decode")
+            {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return (status, Json(json!({"error": format!("ocr failed: {err}")}))).into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("ocr failed: {err}")})),
+            )
+                .into_response()
+        }
+    };
+
+    Json(json!({
+        "text": text,
+        "engine": "vision",
+        "elapsedMs": started.elapsed().as_millis() as u64,
+    }))
+    .into_response()
 }
 
 fn run_ocr_blocking(
@@ -1190,5 +1397,78 @@ mod tests {
         assert_eq!(pre.status(), StatusCode::NO_CONTENT);
         assert_eq!(pre.headers().get("access-control-allow-origin").unwrap(), ROAM);
         assert!(pre.headers().get("access-control-allow-methods").unwrap().to_str().unwrap().contains("POST"));
+    }
+
+    #[tokio::test]
+    async fn ocr_image_validates_auth_type_and_reads_png_bytes() {
+        let (app, _, _) = pair_app("ocr-img", Arc::new(|_: &str| false));
+        // Unauthenticated -> 401
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ocr-image")
+                    .method("POST")
+                    .header("content-type", "image/png")
+                    .body(Body::from(vec![0u8; 8]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Bad media type -> 415
+        let bad_type = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ocr-image")
+                    .method("POST")
+                    .header("authorization", "Bearer tok")
+                    .header("content-type", "text/plain")
+                    .body(Body::from("hello"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_type.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        // Corrupt image bytes -> 422
+        let bad_img = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ocr-image")
+                    .method("POST")
+                    .header("authorization", "Bearer tok")
+                    .header("content-type", "image/png")
+                    .body(Body::from("not a png at all"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_img.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Valid blank PNG -> 200 { text: "", engine: "vision" }
+        let mut png = std::io::Cursor::new(Vec::new());
+        let blank = image::GrayImage::from_pixel(32, 32, image::Luma([255u8]));
+        blank.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ocr-image")
+                    .method("POST")
+                    .header("authorization", "Bearer tok")
+                    .header("content-type", "image/png")
+                    .body(Body::from(png.into_inner()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = body_json(ok).await;
+        assert_eq!(body["engine"], "vision");
+        assert!(body["text"].is_string());
     }
 }

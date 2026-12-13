@@ -7,6 +7,7 @@ mod spell;
 mod vision;
 
 pub use run::{ocr_cells, ocr_pdf};
+pub use vision::recognize_image_bytes;
 
 use std::path::Path;
 

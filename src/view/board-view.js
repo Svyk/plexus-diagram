@@ -6825,7 +6825,6 @@ function buildBoardView(onFail, {
     bgOverride = override;
     chrome.toolbar.setBackground({ pattern, tone: ownHex || tone, override });
     chrome.toolbar.setLocked?.(isBoardLocked(board()));
-    syncLegendTop?.();
   };
   // G3. Root classes for the three optional looks. Defaults leave today's canvas, sections, and bar. The Flat grey
   // class depends on the board's own colour too, so applyBackground sets it.
@@ -11392,7 +11391,6 @@ function buildBoardView(onFail, {
   const attrStyleMap = () => parseAttrStyles(setting("attr-styles", ""));
   const paintedLinks = () => styleAttrLinks(session.links || [], attrStyleMap(), hiddenAttrs);
   const paintLegend = () => {
-    syncLegendTop();
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
     legend.replaceChildren();
     if (!rows.length || tableMode || kanbanMode) {
@@ -11400,6 +11398,7 @@ function buildBoardView(onFail, {
       legend.setAttribute("hidden", "");
       return;
     }
+    syncLegendTop();
     legend.hidden = false;
     legend.removeAttribute("hidden");
     for (const row of rows) {

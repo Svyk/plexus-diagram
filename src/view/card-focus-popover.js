@@ -3,6 +3,7 @@
 
 import { normalizeFocusUids, selectableFocusRows } from "../model/card-focus.js";
 import { placeNearAnchor } from "./avoid.js";
+import { markFloat } from "./float-surface.js";
 
 const STOP_EVENTS = ["pointerdown", "pointerup", "click", "dblclick", "wheel", "contextmenu"];
 
@@ -37,6 +38,7 @@ export function openCardFocusPopover({
   };
 
   const pop = el("div", "pxd-popover pxd-card-focus pxd-chrome", root);
+  markFloat(pop);
   pop.setAttribute("role", "dialog");
   pop.setAttribute("aria-label", "Show only these blocks");
   for (const type of STOP_EVENTS) listen(pop, type, (ev) => ev.stopPropagation());

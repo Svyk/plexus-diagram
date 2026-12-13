@@ -59,6 +59,8 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | `fill` | card, text | Palette name or `#rrggbb` | None |
 | `border` | card, text, section | Palette name or `#rrggbb` | None |
 | `pinned` | item | `true` | Absent means free |
+| `locked` | board, card, section | `true` | Absent means unlocked. Blocks drag, resize, delete, cut and tidy-up while keeping pan, zoom and text editing active |
+| `focus` | card | array of child block uids | Absent means show all blocks. Limits a page or block card to only the chosen child blocks without changing the source page |
 | `shortcut` | card | `true`: the card embeds a board (`{{[[embed]]: ((uid))}}`) and shows a whiteboard shortcut face; written when the card is made. It keeps the card a shortcut, with Remove shortcut, after the board is deleted | Absent: an embed card is a shortcut only while its target is a board |
 | `fit` | section | `false` opts out of auto-fit | Absent means fit on |
 | `keepOrder` | section | `true` re-tidies the members in outline order when the source parent's children are reordered from outside | Absent means off |

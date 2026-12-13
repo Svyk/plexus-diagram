@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.61.0 — 2026-12-12
+
+Lock boards and cards, browse a board as a folding outline, focus chosen blocks on a page card, sort loose fragments into ghost piles, use Roam Compass's relation vocabulary on arrows, filter the map by board tags or recent 30d/90d graph activity, plus 7 new AI tools, mind-map editing upgrades, and Round 10 polish.
+
+- **Lock boards, cards and sections.** Lock/Unlock in the board's More menu and on card/section menus (`plexus.locked`). Locked boards and items still pan, zoom and edit card text, while drag, resize, Delete, Cmd+X and Tidy up are blocked with a toast until unlocked.
+- **Contents tab.** A folding Contents outline in the side panel lists sections, nested boards, cards, trails and views in reading order, highlights what is in view, filters as you type, flies to clicked rows, and moves cards across sections by drag.
+- **Focus chosen blocks of a page card.** Card menu **Show only these blocks…** picks specific child blocks (`plexus.focus` in card props) without touching the source page, shows a `"N of M blocks"` chip with **Show all**, and edits shown rows in place.
+- **Sort into piles & loose fragments.** Group selected cards, the Following tray, linked references, or loose blocks from the last 7 daily pages by shared `[[page links]]` (with an optional semantic-search pass on leftovers) into editable ghost sections that commit in one undo step. Exposed via `window.PlexusDiagram.sortIntoPiles` and `sendFragmentsToBoard`.
+- **Compass relation vocabulary on arrows.** When Roam Compass is loaded, its relation names appear as quick picks in the arrow label popover and inline editor while keeping free text.
+- **Board tags & Active (30d/90d) view in the map.** Board block tags and attributes show on Atlas map tiles with a **Tags** filter chip and inline **Edit tags…** menu item. An on-demand **Active** chip shows the most active pages from the last 30 or 90 days sized by fragment count, with one-click jump to Compass or boards.
+- **More AI tools & mind-map editing.** Seven new AI tools (`add_text_or_shape`, `add_mindmap`, `recolor_items`, `move_items`, `read_pdf_highlights`, `delete_items`, `restore_items`, 13 total). Mind maps gain `Alt+Delete` / `Alt+Backspace` (delete node and lift children) and **Turn into cards**, both in one undo step.
+- **Round 10 polish.** Open Kanban and Table repaint when **Commas between refs** toggles, `None` stays the last Kanban column, Kanban drags no longer select page text, `roam/meta::` and empty `Name::` blocks plus proxy attributes are watched under a bounded total watch cap, new page attributes refresh derived arrows promptly, export pulls are bounded, multi-view PDF text indices stay in sync, card toolbars avoid the left rail and neighbouring cards, legend chips stay below wrapped toolbars, More menus clamp inside the board, unframed shape cards have a transparent background, Calendar headings reflect visible counts under **Not on this board**, and map Esc after Shift-opening into the sidebar returns focus to the active board.
+
 ## 3.60.0 — 2026-12-12
 
 The map finds your Excalidraw drawings, and the leftovers from 3.58.0 and 3.59.0 are done. Kanban and the table undo and refuse the way the board does, lanes make room for themselves, the library and the map are quicker to use from the keyboard, and Advanced settings let you change three of 3.59.0's choices.

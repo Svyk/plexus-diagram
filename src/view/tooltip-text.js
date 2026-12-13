@@ -55,6 +55,7 @@ export const TIP_TEXT = {
   "toolbar.edit": e("Edit block", "Open the diagram block itself in Roam to edit its text or children."),
   "toolbar.fullscreen": e("Fullscreen", "Open this board full screen. Esc leaves it."),
   "toolbar.fullscreen:on": e("Exit fullscreen", "Return the board to its place on the page.", "Esc"),
+  "toolbar.lock-badge": e("Board locked", "Cards, sections and arrows cannot be moved, resized or deleted while locked. Click to unlock."),
   badge: e("Version", "The installed Plexus version. Click to read what changed in it."),
   "rail.badge": e("Version", "The installed Plexus version. Click to read what changed in it."),
   sync: e("Saved", "Every change is written to Roam."),

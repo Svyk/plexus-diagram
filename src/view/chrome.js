@@ -2162,7 +2162,8 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
       if (!b?.width || !b?.height) return null;
       return { left: b.left - (rootRect.left || 0), top: b.top - (rootRect.top || 0), right: b.right - (rootRect.left || 0), bottom: b.bottom - (rootRect.top || 0) };
     };
-    const blocks = [asRoot(minimap), asRoot(railEl), dockEl ? asRoot(palette) : null, dockEl ? asRoot(paletteBar) : null, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
+    const dockBox = dockEl ? (asRoot(paletteBar) || (dockLeft ? asRoot(palette) : null)) : null;
+    const blocks = [asRoot(minimap), asRoot(railEl), dockBox, dockEl ? asRoot(dockOptions) : null].filter(Boolean);
     if (a.kind !== "edge" && blocks.length) {
       const placed = avoidObstacles({ left, top, w: barW, h: barH }, blocks, { topLimit, margin: CTX_MARGIN, bounds: { right: rightLimit, bottom: H } });
       left = Math.max(leftLimit, placed.left);

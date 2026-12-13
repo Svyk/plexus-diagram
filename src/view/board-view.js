@@ -2094,12 +2094,23 @@ function buildBoardView(onFail, {
     const want = boardCramped(freeBoardArea(box, bar));
     if (root.classList.contains("pxd-root--cramped") !== want) root.classList.toggle("pxd-root--cramped", want);
   };
+  // SW5-A: the legend sits below the toolbar (two rows when it wraps). Its top is written from the toolbar box measure()
+  // already reads (the board's ResizeObserver watches the toolbar), never from a read inside paintLegend: that read
+  // came right after the legend's DOM writes and forced a layout on every render (334 ms in a zoom-button burst).
+  let lastLegendTop = "";
+  const writeLegendTop = (h) => {
+    const next = `${legendTopForToolbar(Number(h) > 0 ? Number(h) : 0)}px`;
+    if (next === lastLegendTop) return;
+    lastLegendTop = next;
+    root.style.setProperty("--pxd-legend-top", next);
+  };
   const measure = () => {
     const r = root.getBoundingClientRect();
     let box = null;
     let bar = null;
     try { box = viewport.getBoundingClientRect?.(); } catch { box = null; }
     try { bar = root.querySelector?.(".pxd-toolbar")?.getBoundingClientRect?.() || null; } catch { bar = null; }
+    if (bar) writeLegendTop(bar.height);
     rootRect = { left: r.left || 0, top: r.top || 0, width: r.width || 0, height: r.height || 0 };
     chromeZoneCache = null;
     size = { width: rootRect.width, height: rootRect.height };
@@ -11432,28 +11443,39 @@ function buildBoardView(onFail, {
   const legend = el("div", "pxd-legend pxd-chrome", root);
   legend.hidden = true;
   legend.setAttribute("hidden", "");
-  let lastLegendTop = "";
+  // Fallback with no ResizeObserver: one read of the toolbar box, deferred to a frame (never right after a DOM write).
   syncLegendTop = () => {
     const tb = chrome.toolbar?.el;
     if (!tb) return;
-    const h = tb.getBoundingClientRect?.()?.height || tb.offsetHeight || 0;
-    const next = `${legendTopForToolbar(h)}px`;
-    if (next !== lastLegendTop) {
-      lastLegendTop = next;
-      root.style.setProperty("--pxd-legend-top", next);
-    }
+    writeLegendTop(tb.getBoundingClientRect?.()?.height || tb.offsetHeight || 0);
+  };
+  let legendTopFrame = false;
+  const deferLegendTop = () => {
+    if (legendTopFrame || typeof globalThis.ResizeObserver === "function") return;
+    legendTopFrame = true;
+    timers.frame(() => { legendTopFrame = false; if (!disposed) syncLegendTop(); });
   };
   const attrStyleMap = () => parseAttrStyles(setting("attr-styles", ""));
   const paintedLinks = () => styleAttrLinks(session.links || [], attrStyleMap(), hiddenAttrs);
+  // SW5-A: memoized on what the legend shows (rows, colours, on/off, view mode). A render, zoom or new card with the
+  // same rows writes nothing (it used to replace every row and measure the toolbar each time).
+  let legendKey = null;
+  const legendStats = { paints: 0, skips: 0 };
   const paintLegend = () => {
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
+    const off = !rows.length || tableMode || kanbanMode || galleryMode;
+    let key = off ? "off" : "";
+    if (!off) for (const row of rows) key += `${row.name}\u0001${row.color}\u0001${row.on ? 1 : 0}\u0002`;
+    if (key === legendKey) { legendStats.skips += 1; return; }
+    legendKey = key;
+    legendStats.paints += 1;
     legend.replaceChildren();
-    if (!rows.length || tableMode || kanbanMode || galleryMode) {
+    if (off) {
       legend.hidden = true;
       legend.setAttribute("hidden", "");
       return;
     }
-    syncLegendTop();
+    deferLegendTop();
     legend.hidden = false;
     legend.removeAttribute("hidden");
     for (const row of rows) {
@@ -11552,14 +11574,45 @@ function buildBoardView(onFail, {
     hay?.refreshImages?.(board());
     chrome.search.open();
   };
+  let hayNestResets = 0;
+  let hayNestSig = 0;
   const resetHayNests = () => {
+    hayNestResets += 1;
     hayPlan = null;
     hayNests = [];
     hayNestsReady = false;
     hayNoted = false;
   };
-  // One nested pull per slice. Block-ref text is cached on the index, so a key never calls the host.
-  const advanceNests = (b) => {
+  const hayNestTarget = (item) => {
+    if (item?.kind === "board") return item.uid;
+    if (item?.kind === "block" && item.target?.uid) {
+      const text = ensureHay().blockText(item.target.uid);
+      if (classifyString(text || "").kind === "board") return item.target.uid;
+    }
+    return null;
+  };
+  // SW5-A: a structural change (a card added, deleted or moved, an arrow drawn) re-pulled every nested board and
+  // re-noted the whole index (208 ms on connect, 207 ms on undo). The nests change only when a nested-board card or
+  // a board ref is added or removed, so the changed uids are checked against the planned nests first; anything else is
+  // left to ix.touch, which sweeps membership in slices. No dirty set, or a plan still discovering: reset as before.
+  const nestsChanged = (b, d) => {
+    const plan = hayPlan;
+    if (!plan || plan.discovering || !b || !d || plan.uid !== b.uid || typeof d[Symbol.iterator] !== "function") return true;
+    let parents = plan.parents;
+    if (!parents) { parents = new Set(plan.list.map((spec) => spec.parentUid)); plan.parents = parents; }
+    for (const uid of d) {
+      if (parents.has(uid)) return true;
+      const item = b.items.get(uid);
+      if (!item) continue;
+      const target = hayNestTarget(item);
+      if (target && target !== b.uid && !plan.seen.has(target)) return true;
+    }
+    return false;
+  };
+  // One nested pull per slice and at most HAY_NEST_MS of discovery. Block-ref text is cached on the index, so a key
+  // never calls the host.
+  const HAY_NEST_MS = 4;
+  const advanceNests = (b, deadline = null) => {
     const ix = ensureHay();
     if (!hayPlan || hayPlan.uid !== b.uid) {
       hayPlan = { uid: b.uid, items: [...b.items.values()], di: 0, list: [], seen: new Set(), pi: 0, discovering: true };
@@ -11568,16 +11621,12 @@ function buildBoardView(onFail, {
     const plan = hayPlan;
     const t0 = globalThis.performance?.now?.() ?? Date.now();
     const elapsed = () => (globalThis.performance?.now?.() ?? Date.now()) - t0;
+    const out = () => elapsed() >= HAY_NEST_MS || (deadline && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() <= 0);
     while (plan.discovering) {
       if (plan.di >= plan.items.length) { plan.discovering = false; break; }
-      if (elapsed() >= 8) return "yield";
+      if (plan.di > 0 && (plan.di & 31) === 0 && out()) return "yield";
       const item = plan.items[plan.di++];
-      let target = null;
-      if (item?.kind === "board") target = item.uid;
-      else if (item?.kind === "block" && item.target?.uid) {
-        const text = ix.blockText(item.target.uid);
-        if (classifyString(text || "").kind === "board") target = item.target.uid;
-      }
+      const target = item?.kind === "board" || item?.kind === "block" ? hayNestTarget(item) : null;
       if (!target || target === b.uid || plan.seen.has(target)) continue;
       plan.seen.add(target);
       plan.list.push({ parentUid: item.uid, target });
@@ -11589,7 +11638,7 @@ function buildBoardView(onFail, {
       let child = null;
       if (raw) { try { child = buildBoard(raw); } catch { child = null; } }
       if (child?.items) hayNests.push({ parentUid: spec.parentUid, board: child });
-      if (plan.pi < plan.list.length || elapsed() >= 8) return "yield";
+      return "yield";
     }
     return "done";
   };
@@ -11599,7 +11648,7 @@ function buildBoardView(onFail, {
     if (!b?.items) return true;
     const ix = ensureHay();
     if (!hayNestsReady) {
-      if (advanceNests(b) === "yield") return false;
+      if (advanceNests(b, deadline) === "yield") return "yield";
       hayNestsReady = true;
     }
     if (!hayNoted) {
@@ -11614,12 +11663,12 @@ function buildBoardView(onFail, {
     const ix = ensureHay();
     if (hayNoted && hayNestsReady && ix.ready()) return;
     hayStop = sharedBgBudget().run((deadline) => {
-      let done = false;
-      try { done = hayPart(deadline) === true; }
-      catch (err) { done = true; console.error("[plexus-diagram] search hay", err); }
-      if (done) hayStop = null;
-      return done;
-    }, { partMs: 1e6, label: "search-hay", direct: () => !disposed && Boolean(chrome?.search?.isOpen?.()) });
+      let res = false;
+      try { res = hayPart(deadline); }
+      catch (err) { res = true; console.error("[plexus-diagram] search hay", err); }
+      if (res === true) { hayStop = null; return true; }
+      return res === "yield" ? "yield" : false;
+    }, { partMs: 6, label: "search-hay", direct: () => !disposed && Boolean(chrome?.search?.isOpen?.()) });
   };
   const cancelSearchScan = () => {
     if (!searchScan) return;
@@ -15519,7 +15568,7 @@ function buildBoardView(onFail, {
     if (!d || d.has?.(boardUid)) applyBackground();
     if (notedSpeedFlags().searchHay !== false) {
       const ix = ensureHay();
-      if (structural) resetHayNests();
+      if (structural && nestsChanged(b, d)) { hayNestSig += 1; resetHayNests(); }
       ix.touch(b, d, Boolean(structural));
       armHay();
     }
@@ -15670,7 +15719,7 @@ function buildBoardView(onFail, {
     try {
       const ro = trackObserver(new RO(() => {
         if (disposed || suspended) return;
-        measure(); markViewport(); syncLegendTop(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
+        measure(); markViewport(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
       }));
       ro.observe(root);
       if (chrome.toolbar?.el) ro.observe(chrome.toolbar.el);
@@ -16966,6 +17015,8 @@ function buildBoardView(onFail, {
       return { timers: timers.count(), listeners: listeners.length + (captured ? 3 : 0), observers: observers.length, mounted: itemsR.mountedCount(), shells: itemsR.shellCount(), edgePlacements: edgesR.placements?.() ?? 0, edgesAttached: edgesR.attachedCount?.() ?? 0, coverRepaints: coverRepaintUids.length, coverRepaintUids: coverRepaintUids.slice(), coverRepaintCalls };
     },
     searchStats() { return { scans: searchScans, keys: searchKeys }; },
+    // SW5-A probe: legend paints vs memo hits, and the search index's nested-board resets.
+    sw5aStats() { return { legend: { ...legendStats }, legendTop: lastLegendTop, hayNestResets, hayNestSig }; },
     // WS2 probe: local edge renders, the PDF count job, the badge memo and the zoom layer.
     ws2Stats() {
       return {

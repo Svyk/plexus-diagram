@@ -51,10 +51,40 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   let lastUids = null;
   let drawn = null;
   // Probe (E3): bitmap redraws and reallocations (each one is a raster and an upload in the browser).
-  const counts = { draws: 0, resizes: 0, measures: 0 };
+  const counts = { draws: 0, resizes: 0, measures: 0, layouts: 0, colorReads: 0 };
 
+  // SW5-A: dropColors (every html/body class change) marks the cache stale; the next read compares a cheap theme
+  // signature (theme classes and inline theme tokens, no computed style) and reads the CSS variables again only when it
+  // moved. A zoom or pan burst that also flips an unrelated body class no longer re-reads 40 variables per draw.
+  let colorStale = false;
+  let colorSig = "";
+  const THEME_TOKEN = /dark|light|theme|mode|colou?r|palette/i;
+  const themeTokens = (node) => {
+    const cls = typeof node?.className === "string" ? node.className : (node?.getAttribute?.("class") || "");
+    if (!cls) return "";
+    let out = "";
+    for (const name of cls.split(/\s+/)) if (name && THEME_TOKEN.test(name)) out += `${name},`;
+    return out;
+  };
+  const themeSig = () => {
+    let sig = "";
+    try {
+      sig += themeTokens(root);
+      sig += `|${themeTokens(doc?.documentElement)}|${themeTokens(doc?.body)}|`;
+      const st = root?.style;
+      if (st?.getPropertyValue) for (const name of ["--pxd-card", "--pxd-text", "--pxd-bg", "--pxd-muted", "--pxd-border"]) sig += `${st.getPropertyValue(name) || ""};`;
+    } catch { sig = `x${Math.random()}`; }
+    return sig;
+  };
   const colors = () => {
+    if (colorCache && colorStale) {
+      const sig = themeSig();
+      colorStale = false;
+      if (sig !== colorSig) { colorCache = null; colorSig = sig; }
+    }
     if (colorCache) return colorCache;
+    if (!colorSig) colorSig = themeSig();
+    counts.colorReads += 1;
     const read = (name, fallback) => {
       let v = "";
       try { v = root?.style?.getPropertyValue?.(name) || ""; } catch { v = ""; }
@@ -356,6 +386,8 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   const EST_SLACK = 0.04;
   const ADVANCE_MAX = 4096;
   const advancesByFamily = new Map();
+  const WORD_MAX = 8192;
+  const wordsByFamily = new Map();
   const ESTIMATE_OFF = /[\u0300-\u036f\u200b-\u200f\u20d0-\u20ff\ufe00-\ufe0f\ud800-\udfff]/;
   // win (W4-A): the drawn window. Cards in the view get their titles first, then the ones in the pad around it (up to
   // TITLE_MAX_CARDS), so a card that slides in from the pad during a pan is not a blank box until the settle.
@@ -406,26 +438,59 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(`${text.slice(0, mid)}…`, width)) lo = mid; else hi = mid - 1; }
       return `${text.slice(0, lo)}…`;
     };
+    // SW5-A: with the advances, a line's estimate is the sum of its words' (cached per family, in em) and a space's,
+    // so adding a word costs one addition instead of walking the whole line again. Same decision as fits(): only an
+    // estimate within EST_SLACK of the limit is measured.
+    let wordEms = null;
+    if (advances) {
+      wordEms = wordsByFamily.get(c.family);
+      if (!wordEms) { wordEms = new Map(); wordsByFamily.set(c.family, wordEms); }
+    }
+    const wordEm = (word) => {
+      let e = wordEms.get(word);
+      if (e === undefined) {
+        e = estimate(word) / font;
+        if (wordEms.size >= WORD_MAX) wordEms.clear();
+        wordEms.set(word, e);
+      }
+      return e;
+    };
     const layout = (title, width, room) => {
+      counts.layouts += 1;
       const words = title.split(/\s+/);
       const out = [];
       let row = 0;
       let line = "";
+      const additive = Boolean(wordEms) && canMeasure && !ESTIMATE_OFF.test(title);
+      const space = additive ? wordEm(" ") : 0;
+      let lineEm = 0;
+      const fitsNext = (next, nextEm) => {
+        if (!additive) return fits(next, width);
+        const e = nextEm * font;
+        if (e <= width * (1 - EST_SLACK)) return true;
+        if (e > width * (1 + EST_SLACK)) return false;
+        return measure(next) <= width;
+      };
       for (let i = 0; i < words.length && row < room; i += 1) {
         const next = line ? `${line} ${words[i]}` : words[i];
-        if (!line || fits(next, width)) { line = next; continue; }
+        const nextEm = additive ? (line ? lineEm + space + wordEm(words[i]) : wordEm(words[i])) : 0;
+        if (!line || fitsNext(next, nextEm)) { line = next; lineEm = nextEm; continue; }
         const last = row === room - 1;
         out.push(last ? fit(`${line} ${words.slice(i).join(" ")}`, width) : line);
         row += 1;
         line = last ? "" : words[i];
+        lineEm = last || !additive ? 0 : wordEm(words[i]);
         if (last) break;
       }
       if (line && row < room) out.push(fit(line, width));
       return out;
     };
+    // SW5-A: the advances are in em, so a wrap depends on width / font (in ems) and the row count, not on the font
+    // size. Keyed by the em width (1/8 em buckets), a zoom step that changes the map font reuses every wrapped title
+    // (keyed by font, each zoom click missed on all 1,579 cards of the stress board: 290 ms self time).
     const laidOut = (title, width, room) => {
       if (!cached) return layout(title, width, room);
-      const key = `${font}|${Math.round(width)}|${room}|${title}`;
+      const key = `${Math.round((width / font) * 8)}|${room}|${title}`;
       const hit = titleLines.get(key);
       if (hit) return hit;
       const out = layout(title, width, room);
@@ -436,18 +501,24 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     const meets = (r, box) => r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y;
     let n = 0;
     // One pass: false when TITLE_MAX_CARDS is reached.
+    // SW5-A: the view test and the width test run before any string work, and fillStyle is set only when the colour
+    // changes (a canvas fillStyle write parses the colour every time).
+    let lastFill = null;
     const pass = (inPass) => {
       for (const item of items) {
         if (item.cover) continue;
-        const title = String(item.title || "").trim();
-        if (!title) continue;
         const r = item.rect;
         if (!inPass(r)) continue;
-        if (++n > TITLE_MAX_CARDS) return false;
         const width = r.w - 24;
         if (width <= font) continue;
+        const raw = item.title;
+        if (!raw) continue;
+        const title = typeof raw === "string" ? raw.trim() : String(raw).trim();
+        if (!title) continue;
+        if (++n > TITLE_MAX_CARDS) return false;
         const name = item.color && c.texts?.[item.color] ? item.color : "";
-        ctx.fillStyle = name ? c.texts[name] : c.text;
+        const fill = name ? c.texts[name] : c.text;
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
         const room = Math.max(1, Math.min(lines, Math.floor((r.h - 12) / lineH)));
         const drawn = laidOut(title, width, room);
         for (let row = 0; row < drawn.length; row += 1) ctx.fillText(drawn[row], r.x + 12, r.y + 6 + row * lineH);
@@ -601,7 +672,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     lastItems = [];
     lastUids = null;
   };
-  const dropColors = () => { colorCache = null; };
+  const dropColors = () => { if (colorCache) colorStale = true; };
 
   return { draw, drawOverview, hide, dispose, dropColors, drawnUids, covers, stats: () => ({ ...counts }), isShown: () => shown, element: () => canvas };
 }

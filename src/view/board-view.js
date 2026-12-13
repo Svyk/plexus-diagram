@@ -122,6 +122,8 @@ import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEn
 import { createTearOff } from "./tear-off.js";
 import { selectionFromDocument } from "./sidebar-drag.js";
 import { createReadPane, highlightDropPlan, originBeside, placeDecision, readerJumpPlan } from "./read-pane.js";
+import { createEpubPane } from "./epub-pane.js";
+import { epubCardState, parseEpubSource } from "../model/epub-source.js";
 import { createPageChips } from "./page-chips.js";
 import { SIDEBAR_WAIT_MS, jumpSidebarPdf, pdfTargetsMatch, sidebarPageEl, sidebarPdfContainer, waitForSidebarPdf, watchNodeGone } from "./pin-reveal.js";
 import { createCardMotionRelay } from "./card-parse-motion.js";
@@ -2127,6 +2129,7 @@ function buildBoardView(onFail, {
     () => { try { pdfFlip?.destroy?.(); pdfFlip = null; } catch { /* flip */ } },
     () => { try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ } },
     () => readPane?.dispose?.(),
+    () => epubPane?.dispose?.(),
     () => itemsR?.dispose?.(),
     () => routeOff(),
     () => fsDispose(),
@@ -2190,6 +2193,7 @@ function buildBoardView(onFail, {
     onTableShown,
     onBulletPointerDown: (event, info) => tearOff?.bulletDown(event, info),
     bulletClickSuppressed: () => tearOff?.clickSuppressed() === true,
+    onEpubOpen: (state, item) => openEpub(state, item),
     onRefRowClick: (uid, event) => {
       if (!uid || !board()?.items.has(uid)) return;
       if (itemsR.isEditing() && itemsR.editingUid() !== uid) void exitEdit();
@@ -2347,6 +2351,7 @@ function buildBoardView(onFail, {
         if (!disposed) armCoverWarmLater(700, { replace: true });
         return;
       }
+      try { epubPane?.close?.({ notify: false }); } catch { /* pane */ }
       try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
       let cover = null;
       try { cover = detail.source ? host?.pdfCover?.(detail.source, { fresh: true }) : null; } catch { cover = null; }
@@ -2387,6 +2392,66 @@ function buildBoardView(onFail, {
     readPane = makeReadPane();
     try { readPane?.layout?.(size.width); } catch { /* first layout on the next resize */ }
     return readPane;
+  };
+  // HEP-13: the EPUB reader. Made on the first Read; it docks where the PDF reader docks, so one closes the other.
+  let epubPane = null;
+  const epubStateOf = (item) => {
+    if (!item || item.type !== "card") return null;
+    let ref = null;
+    if (item.kind === "block" && item.target?.uid) { try { ref = host?.blockString?.(item.target.uid) ?? null; } catch { ref = null; } }
+    try { return epubCardState(item, ref, host); } catch { return null; }
+  };
+  const placeEpubHighlight = (uid) => {
+    if (disposed || typeof uid !== "string" || !uid) return;
+    const b = board();
+    for (const it of b?.items.values() || []) {
+      if (it?.target?.kind === "block" && it.target.uid === uid) { pulseItem(it.uid); return; }
+    }
+    const card = b?.items.get(epubPane?.cardUid?.() || "");
+    const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
+    const at = live ? originBeside(live) : screenToWorld(vp, { x: size.width / 3, y: size.height / 3 });
+    const made = session.addRefCards?.([{ string: `((${uid}))`, x: at.x, y: at.y, w: 300, h: 140 }]);
+    Promise.resolve(made).then((uids) => {
+      if (!disposed && Array.isArray(uids) && uids.length) ctl.select(uids);
+    }).catch(() => {});
+  };
+  const ensureEpubPane = () => {
+    if (epubPane) return epubPane;
+    epubPane = createEpubPane({
+      doc,
+      root,
+      host,
+      storage,
+      toast: (message) => toast(message),
+      onPlace: (uid) => placeEpubHighlight(uid),
+      onClose: () => { if (!disposed) { try { measure(); chrome.ctx.reposition(); } catch { /* chrome */ } } },
+      onHighlightsChange: ({ cardUid } = {}) => {
+        if (!disposed && cardUid && board()?.items.has(cardUid)) { try { itemsR.repaintItems?.([cardUid]); } catch { /* paint */ } }
+      },
+    });
+    return epubPane;
+  };
+  // A book card opens its book; a highlight card opens its book at the passage.
+  const openEpub = (state, item) => {
+    if (disposed || !state) return;
+    let epubUid = state.epubUid || "";
+    let source = state.source || null;
+    let cardUid = state.kind === "book" ? item?.uid || "" : "";
+    if (state.kind === "highlight") {
+      epubUid = state.highlight?.epubUid || "";
+      let str = null;
+      try { str = host?.blockString?.(epubUid) ?? null; } catch { str = null; }
+      source = parseEpubSource(str);
+      for (const it of board()?.items.values() || []) {
+        const st = it?.type === "card" && (it.kind === "note" || it.kind === "block") ? epubStateOf(it) : null;
+        if (st?.kind === "book" && st.epubUid === epubUid) { cardUid = it.uid; break; }
+      }
+    }
+    if (!epubUid || !source) { toast("The book of this highlight is not found."); return; }
+    if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
+    void ensureEpubPane().open({ epubUid, cardUid, source, highlightUid: state.kind === "highlight" ? state.highlightUid : "" }).then(() => {
+      if (!disposed) { try { measure(); chrome.ctx.reposition(); } catch { /* chrome */ } }
+    }).catch(() => {});
   };
   let sidebarChips = null;
   let sidebarHost = null;
@@ -7732,7 +7797,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8477,6 +8542,12 @@ function buildBoardView(onFail, {
       case "open-own-page": openOwnPage(item); break;
       case "open-sidebar": openItemInSidebar(item); break;
       case "add-to-desk": void addItemToDesk(item); break;
+      case "read-epub":
+      case "open-in-book": {
+        const st = epubStateOf(item);
+        if (st) openEpub(st, item);
+        break;
+      }
       case "read-inline": {
         if (!item || item.kind !== "pdf") break;
         if (itemsR.inlineUid?.() === item.uid) itemsR.closeInline?.();
@@ -14901,6 +14972,15 @@ function buildBoardView(onFail, {
       return;
     }
     if (floatOwnsKeys(root, event.target, doc.activeElement)) return;
+    // HEP-13: keys typed in the EPUB reader are the reader's; Escape there closes its bar, then the reader.
+    if (event.target?.closest?.(".pxd-epub")) {
+      if (event.key === "Escape" && epubPane?.isOpen?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+        epubPane.escape?.();
+      }
+      return;
+    }
     // Fix R3: an arrow label edited in place (E4) and the crumb's name field (N5) own their keys before any step of the
     // board's Escape ladder below (a focused child, a live reader, a popover): their own handlers commit or cancel.
     // Delete or Backspace in an empty label still deletes the arrow.
@@ -17187,6 +17267,7 @@ function buildBoardView(onFail, {
       step(() => { try { themeFollow?.stop?.(); } catch { /* theme */ } });
       step(() => { if (coverWarmWait) { coverWarmWait(); coverWarmWait = null; } });
       step(() => readPane?.dispose?.());
+      step(() => { epubPane?.dispose?.(); epubPane = null; });
       step(() => { cardMotion?.dispose(); cardMotion = null; });
       step(() => { pdfFlip?.destroy?.(); pdfFlip = null; });
       step(() => { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); libCoverSrc.clear(); });

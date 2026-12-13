@@ -1,0 +1,301 @@
+/* HEP-13. The EPUB reader. The pane also carries .pxd-read, so it docks, sizes and clears the board chrome
+   exactly like the PDF reader (read-pane.css). Colours come from the board tokens; marks have light and dark sets
+   keyed on Roam's dark markers, never on the OS. */
+
+.pxd-root {
+  --pxd-epub-mark-yellow: #fde68a;
+  --pxd-epub-mark-green: #bbf7d0;
+  --pxd-epub-mark-blue: #bfdbfe;
+  --pxd-epub-mark-pink: #fbcfe8;
+  --pxd-epub-mark-purple: #ddd6fe;
+  --pxd-epub-mark-fg: #111827;
+  --pxd-epub-flash: #f59e0b;
+}
+
+.bp3-dark .pxd-root,
+body.bt-theme-dark .pxd-root,
+.rm-dark-theme .pxd-root,
+body.roam-body.dark .pxd-root,
+.pxd-root.pxd-root--dark {
+  --pxd-epub-mark-yellow: rgba(250, 204, 21, .38);
+  --pxd-epub-mark-green: rgba(74, 222, 128, .32);
+  --pxd-epub-mark-blue: rgba(96, 165, 250, .34);
+  --pxd-epub-mark-pink: rgba(244, 114, 182, .32);
+  --pxd-epub-mark-purple: rgba(167, 139, 250, .34);
+  --pxd-epub-mark-fg: inherit;
+  --pxd-epub-flash: #fbbf24;
+}
+
+.pxd-read.pxd-epub {
+  outline: none;
+}
+
+.pxd-epub .pxd-epub__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--pxd-border, #d0d7de);
+}
+
+.pxd-epub .pxd-epub__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-epub .pxd-epub__btn {
+  flex: 0 0 auto;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pxd-epub .pxd-epub__btn:hover:not(:disabled),
+.pxd-epub .pxd-epub__btn[aria-pressed="true"] {
+  border-color: var(--pxd-border, #d0d7de);
+  background: var(--pxd-hover, rgba(0, 0, 0, .06));
+}
+
+.pxd-epub .pxd-epub__btn:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
+.pxd-epub .pxd-epub__count {
+  margin-left: 3px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-epub .pxd-epub__toc,
+.pxd-epub .pxd-epub__drawer {
+  flex: 0 1 auto;
+  max-height: 45%;
+  overflow: auto;
+  border-bottom: 1px solid var(--pxd-border, #d0d7de);
+  background: var(--pxd-chrome-bg, var(--pxd-surface, #fff));
+}
+
+.pxd-epub .pxd-epub__toc[hidden],
+.pxd-epub .pxd-epub__drawer[hidden],
+.pxd-epub .pxd-epub__bar[hidden],
+.pxd-epub .pxd-epub__status[hidden] {
+  display: none;
+}
+
+.pxd-epub .pxd-epub__tocrow {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-epub .pxd-epub__tocrow:hover,
+.pxd-epub .pxd-epub__tocrow--active {
+  background: var(--pxd-hover, rgba(0, 0, 0, .06));
+}
+
+.pxd-epub .pxd-epub__tocrow--active {
+  font-weight: 600;
+}
+
+.pxd-epub .pxd-epub__hlrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--pxd-epub-mark-yellow);
+  cursor: grab;
+}
+
+.pxd-epub .pxd-epub__hlrow--green { border-left-color: var(--pxd-epub-mark-green); }
+.pxd-epub .pxd-epub__hlrow--blue { border-left-color: var(--pxd-epub-mark-blue); }
+.pxd-epub .pxd-epub__hlrow--pink { border-left-color: var(--pxd-epub-mark-pink); }
+.pxd-epub .pxd-epub__hlrow--purple { border-left-color: var(--pxd-epub-mark-purple); }
+
+.pxd-epub .pxd-epub__hljump {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-epub .pxd-epub__hlchap {
+  font-size: 11px;
+  opacity: .7;
+}
+
+.pxd-epub .pxd-epub__hlquote {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.pxd-epub .pxd-epub__empty,
+.pxd-epub .pxd-epub__status {
+  padding: 10px 12px;
+  opacity: .8;
+}
+
+.pxd-epub .pxd-epub__status[data-kind="error"] {
+  color: var(--pxd-red-line, #b91c1c);
+  opacity: 1;
+}
+
+.pxd-epub .pxd-epub__chapter {
+  padding: 6px 16px 0;
+  font-size: 11px;
+  letter-spacing: .02em;
+  opacity: .65;
+  text-transform: uppercase;
+}
+
+.pxd-epub .pxd-epub__stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 20px 40px;
+  font-size: var(--pxd-epub-font, 16px);
+  line-height: 1.6;
+  user-select: text;
+}
+
+.pxd-epub .pxd-epub__block {
+  margin: 0 0 .8em;
+}
+
+.pxd-epub .pxd-epub__block--li::before {
+  content: "• ";
+}
+
+.pxd-epub blockquote.pxd-epub__block {
+  margin-left: 1em;
+  padding-left: .8em;
+  border-left: 3px solid var(--pxd-border, #d0d7de);
+}
+
+.pxd-epub pre.pxd-epub__block {
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.pxd-epub .pxd-epub__fig {
+  margin: 0 0 .8em;
+  text-align: center;
+}
+
+.pxd-epub .pxd-epub__img {
+  max-width: 100%;
+  height: auto;
+}
+
+.pxd-epub .pxd-epub__mark {
+  border-radius: 2px;
+  background: var(--pxd-epub-mark-yellow);
+  color: var(--pxd-epub-mark-fg);
+  cursor: pointer;
+  transition: box-shadow 200ms ease;
+}
+
+.pxd-epub .pxd-epub__mark--green { background: var(--pxd-epub-mark-green); }
+.pxd-epub .pxd-epub__mark--blue { background: var(--pxd-epub-mark-blue); }
+.pxd-epub .pxd-epub__mark--pink { background: var(--pxd-epub-mark-pink); }
+.pxd-epub .pxd-epub__mark--purple { background: var(--pxd-epub-mark-purple); }
+
+.pxd-epub .pxd-epub__mark--flash {
+  box-shadow: 0 0 0 3px var(--pxd-epub-flash);
+}
+
+.pxd-epub .pxd-epub__bar {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 16px);
+  padding: 6px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 8px;
+  background: var(--pxd-chrome-bg, var(--pxd-surface, #fff));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+}
+
+.pxd-epub .pxd-epub__swatches {
+  display: flex;
+  gap: 3px;
+}
+
+.pxd-epub .pxd-epub__swatch {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--pxd-epub-mark-yellow);
+}
+
+.pxd-epub .pxd-epub__swatch--green { background: var(--pxd-epub-mark-green); }
+.pxd-epub .pxd-epub__swatch--blue { background: var(--pxd-epub-mark-blue); }
+.pxd-epub .pxd-epub__swatch--pink { background: var(--pxd-epub-mark-pink); }
+.pxd-epub .pxd-epub__swatch--purple { background: var(--pxd-epub-mark-purple); }
+
+.pxd-epub .pxd-epub__swatch[aria-pressed="true"] {
+  border-color: var(--pxd-text, #111827);
+}
+
+.pxd-epub .pxd-epub__note {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+/* The pill on a book card (Read) and on a highlight card of a book (Open in book). */
+.pxd-root .pxd-epub-pill {
+  display: inline-flex;
+  align-items: center;
+  margin: 6px 0 2px;
+  padding: 2px 10px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 999px;
+  background: var(--pxd-chrome-bg, var(--pxd-surface, #fff));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-epub-pill:hover {
+  background: var(--pxd-hover, rgba(0, 0, 0, .06));
+}

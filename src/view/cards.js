@@ -64,6 +64,9 @@ import { childIsOpen, findBlock, focusStep, PEEK_ANIM_MS, PEEK_HOVER_MS, PEEK_LE
 import { shortcutPlace } from "../model/shortcut.js";
 import { isOwnLocked } from "../model/lock.js";
 import { summarizeCardFocus } from "../model/card-focus.js";
+import { epubCardState } from "../model/epub-source.js";
+
+export { epubCardState };
 
 const SIDES = ["top", "right", "bottom", "left"];
 const CHUNK_MS = 8;
@@ -949,6 +952,8 @@ export function createItemRenderer({
   onBulletPointerDown = null,
   bulletClickSuppressed = null,
   onRefRowClick = null,
+  // HEP-13: (state, item) for an EPUB card's Read pill or an EPUB highlight card's Open in book pill.
+  onEpubOpen = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -7265,6 +7270,28 @@ export function createItemRenderer({
     if (detail) rec.regionWidth = rec.rect?.w ?? item.w;
   };
 
+  // HEP-13: a book card gets a Read pill, a highlight of a book an Open in book pill. String tests only, plus one
+  // props read for a ((ref)) target whose string opens with a quote mark.
+  const paintEpubPill = (rec, item) => {
+    if (typeof onEpubOpen !== "function" || item.type !== "card" || (item.kind !== "note" && item.kind !== "block")) return;
+    if (item.collapsed && !revealing(item)) return;
+    let state = null;
+    try { state = epubCardState(item, rec.refString, host); } catch { state = null; }
+    rec.el.classList.toggle("pxd-item--epub", state?.kind === "book");
+    rec.el.classList.toggle("pxd-item--epub-hl", state?.kind === "highlight");
+    if (!state) return;
+    const pill = el("button", `pxd-epub-pill pxd-epub-pill--${state.kind} pxd-chrome`, rec.body);
+    pill.type = "button";
+    pill.textContent = state.kind === "book" ? "Read" : "Open in book";
+    pill.setAttribute("aria-label", state.kind === "book" ? `Read ${state.source.title || "this book"}` : "Open in book");
+    pill.setAttribute("data-tip", state.kind === "book" ? "epub.read" : "epub.open-in-book");
+    for (const type of ["pointerdown", "mousedown", "dblclick"]) pill.addEventListener(type, stopEvent);
+    pill.addEventListener("click", (event) => {
+      stopEvent(event);
+      try { onEpubOpen(state, item); } catch { /* host */ }
+    });
+  };
+
   const mountContent = (rec, item) => {
     const frozenKeep = Boolean(rec.frozen?.length);
     rec.frozen = null;
@@ -7273,6 +7300,7 @@ export function createItemRenderer({
     try {
       reserveCardHeight(rec, item);
       mountContentBody(rec, item);
+      paintEpubPill(rec, item);
       syncFocused(rec);
       syncKidsBadge(rec, item);
       // Big boards watch their cards' contents only while the card is mounted.

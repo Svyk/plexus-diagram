@@ -144,7 +144,7 @@ function mark(el) {
   return "";
 }
 
-export function shapeSvg(elements) {
+export function shapeSvg(elements, { background = null } = {}) {
   if (!Array.isArray(elements)) return null;
   const els = [];
   for (const raw of elements) {
@@ -176,5 +176,7 @@ export function shapeSvg(elements) {
   const vy = minY - pad;
   const vw = Math.max(1, maxX - minX + pad * 2);
   const vh = Math.max(1, maxY - minY + pad * 2);
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(vx)} ${n(vy)} ${n(vw)} ${n(vh)}" width="${n(vw)}" height="${n(vh)}">${body.join("")}</svg>`;
+  const bg = background && background !== "transparent" && background !== "none" ? colour(background, "") : "";
+  const bgRect = bg ? `<rect x="${n(vx)}" y="${n(vy)}" width="${n(vw)}" height="${n(vh)}" fill="${esc(bg)}"/>` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(vx)} ${n(vy)} ${n(vw)} ${n(vh)}" width="${n(vw)}" height="${n(vh)}">${bgRect}${body.join("")}</svg>`;
 }

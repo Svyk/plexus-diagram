@@ -161,6 +161,13 @@ export function normalizeItemLayout(plexus) {
     // Sections use titleSize. Cards and text take an integer 10–48 (text used to be the four steps only).
     fontSize: section ? undefined : intIn(p.fontSize, CARD_FONT_MIN, CARD_FONT_MAX),
     pinned: p.pinned === true,
+    locked: p.locked === true ? true : undefined,
+    focus: type === "card" && Array.isArray(p.focus)
+      ? (() => {
+          const out = [...new Set(p.focus.filter((u) => typeof u === "string" && u.trim()).map((u) => u.trim()))].slice(0, 500);
+          return out.length ? out : undefined;
+        })()
+      : undefined,
     min: type === "text" && p.look === "sticky" && p.min === true ? true : undefined,
     kids: type === "card" && p.kids === true ? true : undefined,
     // R6: a whiteboard shortcut card ({{[[embed]]: ((board))}}); kept so a deleted target still reads as a shortcut.
@@ -266,6 +273,11 @@ export function serializeItemLayout(layout) {
   }
   if (l.v === SCHEMA_VERSION) out.v = SCHEMA_VERSION;
   if (l.pinned === true) out.pinned = true;
+  if (l.locked === true) out.locked = true;
+  if (type === "card" && Array.isArray(l.focus)) {
+    const focus = [...new Set(l.focus.filter((u) => typeof u === "string" && u.trim()).map((u) => u.trim()))].slice(0, 500);
+    if (focus.length) out.focus = focus;
+  }
   if (type === "text" && l.look === "sticky" && l.min === true) out.min = true;
   if (type === "card" && l.kids === true) out.kids = true;
   if (type === "card" && l.shortcut === true) out.shortcut = true;

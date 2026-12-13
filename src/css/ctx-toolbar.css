@@ -84,6 +84,12 @@
   display: none;
 }
 
+/* R10 UI polish: when placed beside a card (near top edge with a neighbour below), hide top/bottom hover bridges. */
+.pxd-root .pxd-ctx.pxd-ctx--beside:not([data-kind="edge"])::before,
+.pxd-root .pxd-ctx.pxd-ctx--beside:not([data-kind="edge"])::after {
+  display: none;
+}
+
 /* The arrow bar stays one short row. Style, width and color open from here, clear of the dock and the board bar. */
 .pxd-root .pxd-ctx[data-kind="edge"] {
   max-width: 360px;

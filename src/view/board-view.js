@@ -228,6 +228,9 @@ import { mountLater, mountPrintSheet } from "./later-views.js";
 import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
+import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
+import { openCardFocusPopover } from "./card-focus-popover.js";
+import { legendTopForToolbar } from "./avoid.js";
 import { endpointUnderPointer, focusEnds, imageSourceOf, pickSmallestRegion, regionDropPlan, regionUidFromHover, wireStart } from "../model/endpoints.js";
 import { imageRegionFrac, paintedRectOfElement } from "../model/image-region.js";
 import { CARD_TEXT, NOT_CARD_TEXT, TAP_EDIT_CLASS } from "./tap-edit.js";
@@ -6567,6 +6570,7 @@ function buildBoardView(onFail, {
   };
 
   // ------------------------------------------------------------ background (pattern + tone)
+  let syncLegendTop = () => {};
   const applyBackground = () => {
     const b = board();
     const own = b?.plexus;
@@ -6624,6 +6628,8 @@ function buildBoardView(onFail, {
     }
     bgOverride = override;
     chrome.toolbar.setBackground({ pattern, tone: ownHex || tone, override });
+    chrome.toolbar.setLocked?.(isBoardLocked(board()));
+    syncLegendTop?.();
   };
   // G3. Root classes for the three optional looks. Defaults leave today's canvas, sections, and bar. The Flat grey
   // class depends on the board's own colour too, so applyBackground sets it.
@@ -7435,7 +7441,7 @@ function buildBoardView(onFail, {
     switch (kind) {
       case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { commands: typeof onOpenCommands === "function", canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { commands: typeof onOpenCommands === "function", boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -7471,7 +7477,12 @@ function buildBoardView(onFail, {
         const rowUid = extra?.rowUid && extra.rowUid !== item?.uid ? extra.rowUid : null;
         const highlightCount = item?.type === "card" ? collectCardHighlights(item, { rowUid }).length : 0;
         const tearRow = rowUid && item?.type === "card" ? { rowUid, rowDefaultMode: item.kind === "note" ? "move" : "ref" } : {};
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        const canFocusBlocks = Boolean(item?.type === "card" && (
+          item.kind === "page"
+          || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
+          || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
+        ));
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -7482,6 +7493,7 @@ function buildBoardView(onFail, {
           keepOrder: item?.keepOrder === true,
           refCards: item ? refCardCount([item.uid]) : 0,
           pinned: Boolean(item?.pinned),
+          itemLocked: isOwnLocked(item),
           collapsed: Boolean(item?.collapsed),
           hasNote: Boolean(item && sectionNoteUid(b, item.uid)),
           bucket: item ? bindingLabel(session.sectionBinding?.(item.uid)) : "",
@@ -7494,7 +7506,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, pinned: Boolean(item?.pinned), trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
@@ -7506,6 +7518,7 @@ function buildBoardView(onFail, {
           count: items.length,
           refCards: refCardCount(items.map((i) => i.uid)),
           allPinned: items.length > 0 && items.every((i) => i.pinned),
+          allLocked: items.length > 0 && items.every((i) => isOwnLocked(i)),
           anyCollapsed: items.some((i) => i.type === "card" && i.collapsed),
           canFitHeight: items.length > 0 && items.some((i) => i.type === "card" && !i.collapsed && isLoneImageString(i.string, readBlock)),
           sectionPair: sectionPair(items.map((i) => i.uid), (id) => b?.items.get(id)),
@@ -8354,6 +8367,11 @@ function buildBoardView(onFail, {
       case "reset-size": void session.resetSize?.(uids); break;
       case "pin": void session.setPinned?.(uids, true); break;
       case "unpin": void session.setPinned?.(uids, false); break;
+      case "lock-board": void session.setBoardLocked?.(true); break;
+      case "unlock-board": void session.setBoardLocked?.(false); break;
+      case "lock-item": void session.setItemsLocked?.(uids, true); break;
+      case "unlock-item": void session.setItemsLocked?.(uids, false); break;
+      case "focus-blocks": if (item) openCardFocus(item); break;
       case "mind-map": if (item) expandOutline(item.uid); break;
       case "mind-show": if (item) void session.toggleMindMap?.(item.uid); break;
       case "mind-rotate": if (item?.mind) void session.setMind?.(item.uid, { dir: item.mind.dir === "down" ? "right" : "down" }); break;
@@ -8490,7 +8508,12 @@ function buildBoardView(onFail, {
       }
       case "fit-section": if (item) void session.fitSection?.(item.uid); break;
       case "toggle-fit": if (item) void session.setFit?.(item.uid, item.autofit === false); break;
-      case "tidy": void session.tidyItems?.(mc.kind === "board-menu" ? b.roots : uids, arg); break;
+      case "tidy": {
+        const target = mc.kind === "board-menu" ? b.roots : uids;
+        if (tidyBlocked(b, target)) { toast({ message: LOCKED_TOAST }); break; }
+        void session.tidyItems?.(target, arg);
+        break;
+      }
       case "sort-outline": void session.sortOutline?.(); break;
       case "apply-source-order": applySourceOrder(uids); break;
       case "keep-order": if (item) void session.setKeepOrder?.(item.uid, item.keepOrder !== true); break;
@@ -9126,7 +9149,13 @@ function buildBoardView(onFail, {
       expandOutline: () => { const it = singleItem(); if (it) expandOutline(it.uid); },
       fitSection: () => { const it = singleItem(); if (it) void session.fitSection?.(it.uid); },
       toggleFit: () => { const it = singleItem(); if (it) void session.setFit?.(it.uid, it.autofit === false); },
-      tidy: (mode) => { if (selection.items.length) void session.tidyItems?.(selection.items, mode); },
+      tidy: (mode) => {
+        const b = board();
+        if (!selection.items.length) return;
+        if (tidyBlocked(b, selection.items)) { toast({ message: LOCKED_TOAST }); return; }
+        void session.tidyItems?.(selection.items, mode);
+      },
+      unlockBoard: () => { void session.setBoardLocked?.(false); },
       foldAll: (value) => { const it = singleItem(); if (it) void session.collapseAll?.(Boolean(value), { within: it.uid }); },
       collapseSection: () => { const it = singleItem(); if (it?.type === "section") void session.setCollapsed?.(it.uid, !it.collapsed); },
       sectionNote: () => { const it = singleItem(); if (it?.type === "section") void session.toggleSectionNote?.(it.uid); },
@@ -10874,6 +10903,7 @@ function buildBoardView(onFail, {
   };
   let viewDialog = null;
   let regionDelete = null;
+  let cardFocusPop = null;
   const closeViewDialog = () => {
     viewDialog?.close();
     viewDialog = null;
@@ -10881,6 +10911,39 @@ function buildBoardView(onFail, {
   const closeRegionDelete = () => {
     regionDelete?.close();
     regionDelete = null;
+  };
+  const closeCardFocus = () => {
+    cardFocusPop?.close();
+    cardFocusPop = null;
+  };
+  onFail.unshift(() => closeCardFocus());
+  const tidyBlocked = (b, targetUids) => {
+    if (isBoardLocked(b)) return true;
+    for (const id of targetUids || []) {
+      const it = b?.items?.get(id);
+      if (!it) continue;
+      if (isItemLocked(it, b)) return true;
+      if (it.type === "section" && (it.members || []).some((m) => isItemLocked(b.items.get(m), b))) return true;
+    }
+    return false;
+  };
+  const openCardFocus = (item) => {
+    if (!item || item.type !== "card") return;
+    closeCardFocus();
+    const blocks = itemsR.blocksForCard?.(item.uid) || [];
+    const cardEl = root.querySelector?.(`[data-uid="${item.uid}"]`);
+    const anchor = cardEl?.getBoundingClientRect?.() || null;
+    cardFocusPop = openCardFocusPopover({
+      doc,
+      root,
+      anchor,
+      title: item.title || item.target?.title || "",
+      blocks,
+      selectedUids: item.focus || null,
+      onApply: (uids) => { void session.setCardFocus?.(item.uid, uids); },
+      onShowAll: () => { void session.setCardFocus?.(item.uid, null); },
+      onClose: () => { cardFocusPop = null; },
+    });
   };
   let cutting = false; // a cut carries its regions in the clip snapshot, so it does not ask
   const regionsLostBy = (uids) => {
@@ -11093,9 +11156,21 @@ function buildBoardView(onFail, {
   const legend = el("div", "pxd-legend pxd-chrome", root);
   legend.hidden = true;
   legend.setAttribute("hidden", "");
+  let lastLegendTop = "";
+  syncLegendTop = () => {
+    const tb = chrome.toolbar?.el;
+    if (!tb) return;
+    const h = tb.getBoundingClientRect?.()?.height || tb.offsetHeight || 0;
+    const next = `${legendTopForToolbar(h)}px`;
+    if (next !== lastLegendTop) {
+      lastLegendTop = next;
+      root.style.setProperty("--pxd-legend-top", next);
+    }
+  };
   const attrStyleMap = () => parseAttrStyles(setting("attr-styles", ""));
   const paintedLinks = () => styleAttrLinks(session.links || [], attrStyleMap(), hiddenAttrs);
   const paintLegend = () => {
+    syncLegendTop();
     const rows = attrLegend(session.links || [], hiddenAttrs, attrStyleMap());
     legend.replaceChildren();
     if (!rows.length || tableMode || kanbanMode) {
@@ -11997,6 +12072,7 @@ function buildBoardView(onFail, {
         return true;
       }
       if (regionDelete) { closeRegionDelete(); noteOverlayClosed(); return true; }
+      if (cardFocusPop) { closeCardFocus(); noteOverlayClosed(); return true; }
       if (pdfPagesDialog) { pdfPagesDialog.cancel?.(); noteOverlayClosed(); return true; }
       if (!laterCtl.isOpen()) return false;
       laterCtl.close();
@@ -14954,6 +15030,10 @@ function buildBoardView(onFail, {
       },
       getPayload: ({ cut = false } = {}) => {
         const b = board();
+        if (cut && (isBoardLocked(b) || (selection.items || []).some((u) => isItemLocked(b?.items?.get(u), b)))) {
+          toast({ message: LOCKED_TOAST });
+          return null;
+        }
         if (selection.edge && !selection.items?.length) {
           const edge = b?.edges.get(selection.edge);
           if (!edge) return null;
@@ -14976,6 +15056,11 @@ function buildBoardView(onFail, {
         return payload;
       },
       cutDone: () => {
+        const b = board();
+        if (isBoardLocked(b) || (selection.items || []).some((u) => isItemLocked(b?.items?.get(u), b))) {
+          toast({ message: LOCKED_TOAST });
+          return;
+        }
         if (selection.edge && !selection.items?.length) {
           ctl.deleteSelection(false);
           return;
@@ -15137,9 +15222,10 @@ function buildBoardView(onFail, {
     try {
       const ro = trackObserver(new RO(() => {
         if (disposed || suspended) return;
-        measure(); markViewport(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
+        measure(); markViewport(); syncLegendTop(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
       }));
       ro.observe(root);
+      if (chrome.toolbar?.el) ro.observe(chrome.toolbar.el);
       observers.push(ro);
       // The board area shrinks and grows with the reader (beside or stacked). The minimap and the context bar's
       // overflow follow it, including after the pane closes.

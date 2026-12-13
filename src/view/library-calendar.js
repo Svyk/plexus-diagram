@@ -55,6 +55,57 @@ const startOf = (ms) => {
 };
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 
+const SECTION_COUNT_RE = /^(.* · )(\d+)$/;
+
+// R10 UI polish: update a calendar day-list section heading count (e.g. "Created that day · 38") when "Not on this board"
+// hides some of its items so it shows visible of total instead of the unfiltered total.
+export function formatSectionHeading(baseLabel, visible, total, filtered = false) {
+  const base = String(baseLabel || "");
+  if (!filtered || visible >= total) return base;
+  const m = SECTION_COUNT_RE.exec(base);
+  if (!m) return base;
+  const fullTotal = Math.max(Number(total) || 0, Number(m[2]) || 0);
+  const shown = Math.max(0, Number(visible) || 0);
+  return `${m[1]}${shown} of ${fullTotal}`;
+}
+
+export function syncDayListSections(list, { filtered = false, isHidden = null } = {}) {
+  const hiddenFn = typeof isHidden === "function"
+    ? isHidden
+    : (node) => Boolean(node?.hidden || node?.style?.display === "none");
+  const sections = [];
+  let head = null;
+  let total = 0;
+  let visible = 0;
+  let anyCell = false;
+  let anyShown = false;
+  const finish = () => {
+    if (!head) return;
+    const baseLabel = head.dataset?.baseLabel || head.getAttribute?.("data-base-label") || head.textContent || "";
+    if (!head.dataset?.baseLabel && head.dataset) head.dataset.baseLabel = baseLabel;
+    const label = formatSectionHeading(baseLabel, visible, total, filtered);
+    if (head.textContent !== label) head.textContent = label;
+    sections.push({ head, visible, total, label });
+  };
+  for (const node of list?.querySelectorAll?.(".pxd-lcal__sec, .pxd-panel__row--cell, .pxd-lcal__item") || []) {
+    if (node.classList?.contains("pxd-lcal__sec")) {
+      finish();
+      head = node;
+      total = 0;
+      visible = 0;
+      continue;
+    }
+    anyCell = true;
+    total += 1;
+    if (!hiddenFn(node)) {
+      visible += 1;
+      anyShown = true;
+    }
+  }
+  finish();
+  return { anyCell, anyShown, sections };
+}
+
 export function mountLibraryCalendar({
   doc = globalThis.document,
   parent,
@@ -67,6 +118,7 @@ export function mountLibraryCalendar({
   dayCell,
   dayCellKey = null,
   beforeDay = null,
+  afterDay = null,
   dayTools = null,
   startDrag = null,
   endDrag = null,
@@ -403,7 +455,10 @@ export function mountLibraryCalendar({
     // What the list shows, in order: section heads, cells, the "more on the page" line, the reading line.
     const ops = [];
     for (const section of pack.sections) {
-      ops.push(() => el("div", `pxd-lcal__sec pxd-lcal__sec--${section.id}`, list, section.label));
+      ops.push(() => {
+        const sec = el("div", `pxd-lcal__sec pxd-lcal__sec--${section.id}`, list, section.label);
+        sec.dataset.baseLabel = section.label;
+      });
       for (const card of section.items) {
         ops.push(() => {
           const r = dayCell?.(list, card);
@@ -426,10 +481,12 @@ export function mountLibraryCalendar({
     }
     if (partial) ops.push(() => el("div", "pxd-panel__empty pxd-lcal__reading", list, "Reading pages made that day…"));
     const runOps = (from, to) => { for (let i = from; i < to; i += 1) ops[i](); };
+    const notifyAfter = () => { try { afterDay?.(list); } catch { /* host */ } };
     let b = null;
     if (!whole && ops.length > LCAL_LIST_PART) { try { b = budget?.() || null; } catch { b = null; } }
-    if (!b || typeof b.run !== "function") { runOps(0, ops.length); return; }
+    if (!b || typeof b.run !== "function") { runOps(0, ops.length); notifyAfter(); return; }
     runOps(0, LCAL_LIST_PART);
+    notifyAfter();
     const gen = listParts;
     let at = LCAL_LIST_PART;
     b.run(() => {
@@ -437,6 +494,7 @@ export function mountLibraryCalendar({
       const to = Math.min(ops.length, at + LCAL_LIST_PART);
       runOps(at, to);
       at = to;
+      notifyAfter();
       return at < ops.length ? "yield" : true;
     }, { direct: true, label: "calendar-day-list", urgent: true, quiet: 0, firstQuiet: 0 });
   };

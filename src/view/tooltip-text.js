@@ -365,6 +365,17 @@ export const TIP_TEXT = {
   "web.highlight": e("Highlight", "Save the selected words as a highlight block under the web card. One undo removes it."),
   "web.highlightAdd": e("Highlight & add to board", "Save the highlight and place it on the board as its own card, linked to the page."),
   "web.hlAdd": e("Add to board", "Place this highlight on the board as its own card, with an arrow from the page. Or drag it there."),
+  // ---- HEP-12: video cards and the video pane
+  "video.play": e("Play", "Open the video and its timestamps in the side pane."),
+  "video.timestamp": e("Play from here", "Open the video in the side pane at this time."),
+  "video.close": e("Close video", "Close the video pane.", "Esc"),
+  "video.insert": e("Insert timestamp", "Add a timestamp at the current time under the video block, with the note you typed.", "Enter"),
+  "video.transcript": e("Get transcript", "Fetch YouTube's captions and add them as a folded Transcript under the video. Runs only when you click."),
+  "video.paste": e("Paste transcript", "Paste a WebVTT or SRT file, or lines that start with a time, as a folded Transcript."),
+  "video.pasteSave": e("Add transcript", "Write the pasted lines as timestamps under the video, in one undo step.", "⌘↩"),
+  "video.pasteCancel": e("Cancel", "Close the paste box. Nothing is written.", "Esc"),
+  "video.seek": e("Play from here", "Jump the video to this time."),
+  "video.add": e("Add to board", "Place this line on the board as a card. Its time jumps the video back here."),
 };
 
 const LOCKED_HINT = "Locked — stays active after each click. Press Esc or pick Select to unlock.";

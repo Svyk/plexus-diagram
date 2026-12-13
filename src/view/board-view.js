@@ -124,6 +124,9 @@ import { selectionFromDocument } from "./sidebar-drag.js";
 import { createReadPane, highlightDropPlan, originBeside, placeDecision, readerJumpPlan } from "./read-pane.js";
 import { createEpubPane } from "./epub-pane.js";
 import { epubCardState, parseEpubSource } from "../model/epub-source.js";
+import { createVideoPane } from "./video-pane.js";
+import { planTimestampCard } from "../model/video.js";
+import { parseVideoSource, parseVideoTimestamp } from "../model/video-macro.js";
 import { createPageChips } from "./page-chips.js";
 import { SIDEBAR_WAIT_MS, jumpSidebarPdf, pdfTargetsMatch, sidebarPageEl, sidebarPdfContainer, waitForSidebarPdf, watchNodeGone } from "./pin-reveal.js";
 import { createCardMotionRelay } from "./card-parse-motion.js";
@@ -2085,6 +2088,8 @@ function buildBoardView(onFail, {
     return webReader;
   };
   const isWebItem = (item) => Boolean(item?.type === "card" && item.kind === "note" && parseWebCardSource(item.string));
+  // HEP-12: the video side pane, built on the first Play.
+  let videoPane = null;
   // Cover bytes stay local. The store and the warm mount exist only after a card asks, or a reader settles.
   let coverStore = null;
   let pdfWarm = null;
@@ -2149,6 +2154,7 @@ function buildBoardView(onFail, {
     () => { try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ } },
     () => readPane?.dispose?.(),
     () => epubPane?.dispose?.(),
+    () => videoPane?.dispose?.(),
     () => itemsR?.dispose?.(),
     () => routeOff(),
     () => fsDispose(),
@@ -2369,6 +2375,7 @@ function buildBoardView(onFail, {
     pdfCardPage: (uid) => pdfFlip?.pageOf?.(uid) || 1,
     onHighlightHover: (uid, on) => { try { flashPaneMarks(uid, on); } catch { /* pane */ } },
     onPinOpen: (pinUid, event) => openPinFromChip(pinUid, event),
+    onVideoOpen: (uid, opts) => { openVideo(uid, { seconds: opts?.seconds ?? null }); },
     onReadPane: (detail) => {
       if (!detail?.open) {
         readPane?.close?.({ notify: false });
@@ -2378,6 +2385,8 @@ function buildBoardView(onFail, {
       }
       try { epubPane?.close?.({ notify: false }); } catch { /* pane */ }
       try { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); } catch { /* warm */ }
+      // HEP-12: one pane docks right at a time.
+      if (videoPane?.isOpen?.() === true) videoPane.close({ notify: false });
       let cover = null;
       try { cover = detail.source ? host?.pdfCover?.(detail.source, { fresh: true }) : null; } catch { cover = null; }
       ensureReadPane().open?.({
@@ -2474,9 +2483,80 @@ function buildBoardView(onFail, {
     }
     if (!epubUid || !source) { toast("The book of this highlight is not found."); return; }
     if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
+    if (videoPane?.isOpen?.()) videoPane.close?.();
+    webReader?.close?.();
     void ensureEpubPane().open({ epubUid, cardUid, source, highlightUid: state.kind === "highlight" ? state.highlightUid : "" }).then(() => {
       if (!disposed) { try { measure(); chrome.ctx.reposition(); } catch { /* chrome */ } }
     }).catch(() => {});
+  };
+  // HEP-12: the video block a card plays: its own {{[[video]]}} / lone link, or the block a ((ref)) card points at.
+  const videoUidOfItem = (item) => {
+    if (!item || item.type !== "card") return "";
+    if (item.kind === "note" && parseVideoSource(item.string || "")) return item.uid;
+    if (item.kind === "block" && item.target?.uid) {
+      let ref = "";
+      try { ref = host?.blockString?.(item.target.uid) || ""; } catch { ref = ""; }
+      if (parseVideoSource(ref)) return item.target.uid;
+      const ts = parseVideoTimestamp(ref);
+      if (ts?.videoUid) return ts.videoUid;
+    }
+    const own = item.kind === "note" ? parseVideoTimestamp(item.string || "") : null;
+    return own?.videoUid || "";
+  };
+  const cardOfVideo = (videoUid) => {
+    for (const it of board()?.items.values() || []) {
+      if (it?.type !== "card") continue;
+      if (it.uid === videoUid || it.target?.uid === videoUid) return it;
+    }
+    return null;
+  };
+  const openVideo = (videoUid, { seconds = null } = {}) => {
+    if (disposed || !videoUid) return false;
+    let source = "";
+    try { source = host?.blockString?.(videoUid) || ""; } catch { source = ""; }
+    if (!parseVideoSource(source)) { toast("That timestamp's video is not here"); return false; }
+    if (readPane?.isOpen?.() === true) readPane.close?.({ notify: true });
+    if (epubPane?.isOpen?.() === true) epubPane.close?.();
+    webReader?.close?.();
+    if (!videoPane) {
+      videoPane = createVideoPane({
+        doc,
+        root,
+        host,
+        toast: (message) => toast(message),
+        onLayout: () => { if (!disposed) timers.frame(() => { if (!disposed) measure(); }); },
+        onPlace: (line, { videoUid: vid, cardUid } = {}) => {
+          const card = board()?.items.get(cardUid || "") || cardOfVideo(vid);
+          const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
+          const at = originBeside(live);
+          const plan = planTimestampCard({ videoUid: vid, seconds: line.seconds, text: line.text, lineUid: line.uid, x: at.x, y: at.y });
+          if (!plan) return null;
+          const existing = line.uid ? [...(board()?.items.values() || [])].find((it) => it?.target?.uid === line.uid) : null;
+          if (existing) { pulseItem(existing.uid); return existing.uid; }
+          const made = session.addRefCards?.([plan]);
+          Promise.resolve(made).then((uids) => {
+            if (!disposed && Array.isArray(uids) && uids.length) ctl.select(uids);
+          }).catch(() => {});
+          return made;
+        },
+      });
+    }
+    const card = cardOfVideo(videoUid);
+    return videoPane.open({ videoUid, source, cardUid: card?.uid || "", seconds });
+  };
+  // A {{[[video-timestamp]]}} badge in a card: open its video (the macro's ((ref)), else the card's own video) there.
+  const openVideoTsFromClick = (event) => {
+    const badge = event.target?.closest?.(".pxd-video-ts");
+    if (!badge || !root.contains(badge) || badge.closest?.(".pxd-item--editing")) return false;
+    const seconds = Number(badge.getAttribute("data-seconds"));
+    let vid = badge.getAttribute("data-video-uid") || "";
+    if (!vid) {
+      const cardUid = badge.closest?.(".pxd-item[data-uid]")?.getAttribute?.("data-uid") || "";
+      vid = videoUidOfItem(board()?.items.get(cardUid));
+    }
+    if (!vid) return false;
+    openVideo(vid, { seconds: Number.isFinite(seconds) ? seconds : 0 });
+    return true;
   };
   let sidebarChips = null;
   let sidebarHost = null;
@@ -7830,7 +7910,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8722,6 +8802,14 @@ function buildBoardView(onFail, {
         break;
       }
       case "ink-to-drawing": if (item?.ink) void session.inkToDrawing?.(item.uid); break;
+      case "open-video": {
+        const vid = videoUidOfItem(item);
+        let own = item?.string || "";
+        if (item?.kind === "block" && item.target?.uid) { try { own = host?.blockString?.(item.target.uid) || ""; } catch { own = ""; } }
+        const ts = parseVideoTimestamp(own);
+        if (vid) openVideo(vid, { seconds: ts && ts.videoUid === vid ? ts.seconds : null });
+        break;
+      }
       case "copy": doCopy(uids); break;
       case "copy-ref": if (item) copyText(`((${item.uid}))`, "Reference copied"); break;
       case "copy-link": {
@@ -13614,6 +13702,7 @@ function buildBoardView(onFail, {
         return;
       }
     }
+    if (openVideoTsFromClick(event)) { event.stopPropagation(); event.preventDefault(); return; }
     // Roam's page-ref handlers stop click propagation inside the card's React root, so links are routed here,
     // in the capture phase, before the target sees the click.
     if (openRefFromClick(event)) { event.stopPropagation(); event.preventDefault(); }
@@ -13903,7 +13992,7 @@ function buildBoardView(onFail, {
     if (!it) { if (hoverUid) { hoverUid = null; chrome.ctx.hide(); } return; }
     openHover(it);
   };
-  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-dock__options, .pxd-dock__more-menu, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-fstabs";
+  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-dock__options, .pxd-dock__more-menu, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-video, .pxd-fstabs";
   const CHROME_ZONE_STALE_MS = 1000;
   const chromeZones = () => {
     const now = perfNow();
@@ -14609,7 +14698,7 @@ function buildBoardView(onFail, {
     if (paneDrag) trackPanelDrag(event);
     if (panelDragAway(event)) { endPanelDrag("cancel"); return; }
     endPanelDrag("drop");
-    if (event.target?.closest?.(".pxd-read")) return;
+    if (event.target?.closest?.(".pxd-read, .pxd-video")) return;
     measure();
     const p = screenToWorld(vp, { x: event.clientX - rootRect.left, y: event.clientY - rootRect.top });
     const pdfFiles = pdfFilesFromDataTransfer(event.dataTransfer);
@@ -17311,6 +17400,7 @@ function buildBoardView(onFail, {
       step(() => { if (coverWarmWait) { coverWarmWait(); coverWarmWait = null; } });
       step(() => readPane?.dispose?.());
       step(() => { epubPane?.dispose?.(); epubPane = null; });
+      step(() => { videoPane?.dispose?.(); videoPane = null; });
       step(() => { cardMotion?.dispose(); cardMotion = null; });
       step(() => { pdfFlip?.destroy?.(); pdfFlip = null; });
       step(() => { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); libCoverSrc.clear(); });

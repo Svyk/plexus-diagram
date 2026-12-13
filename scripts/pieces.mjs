@@ -60,7 +60,9 @@ export const PIECES = {
     "src/view/epub-pane.js",
     "src/model/web-card.js",
     "src/host/web-fetch.js",
-    "src/view/web-pane.js"
+    "src/view/web-pane.js",
+    "src/view/video-pane.js",
+    "src/model/video.js"
   ],
   "ai": [
     "src/view/ask-ai.js",

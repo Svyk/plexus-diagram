@@ -412,6 +412,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.compass && c.interop !== false ? [make("open-compass", "Open in Compass"), ...(c.compassExpand ? [make("expand-compass", "Expand with Compass")] : [])] : []),
         ...(c.isEpub ? [make("read-epub", "Read EPUB")] : []),
         ...(c.isEpubHighlight ? [make("open-in-book", "Open in book")] : []),
+        ...(c.videoUid ? [make("open-video", "Open video & transcript")] : []),
         ...(c.isPdf ? [make("read-inline", c.inlineReader ? "Show the cover" : "Read inside the card")] : []),
         ...(c.isPdf ? [make("parse-pdf", "Parse PDF…")] : []),
         ...(c.isPdf && c.hasParse ? [make("open-parsed", "Open parsed")] : []),

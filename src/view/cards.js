@@ -42,6 +42,7 @@ import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
 import { assertionsOf, displayValue } from "../model/attr-model.js";
 import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
+import { PROVIDER_LABEL, VIDEO_MACRO_RE, classifyVideoUrl, countTimestampBlocks, hasVideoTimestamp, parseVideoSource, parseVideoTimestamp } from "../model/video-macro.js";
 import { paintPdfChipStrip } from "./pdf-chip-strip.js";
 import { guardCallback } from "../guard.js";
 import { notedSpeedFlags, onSettingsChange, parseSpeedFlags, SETTING_IDS, shapeCardLook } from "../settings.js";
@@ -795,10 +796,44 @@ export function paintEmbedPoster(doc, parent, model, onOpen) {
   if ((thumb.startsWith("data:image/") || thumb.startsWith("blob:")) && !/["'()]/.test(thumb)) {
     node.style.backgroundImage = `url("${thumb}")`;
   }
+  // HEP-12: a video poster: its provider, a YouTube thumbnail (no iframe until Play), how many timestamps it has.
+  const video = model?.video && typeof model.video === "object" ? model.video : null;
+  if (video) {
+    node.classList.add("pxd-video-poster");
+    if (video.provider === "html5-audio") node.classList.add("pxd-video-poster--audio");
+    node.setAttribute("data-provider", String(video.provider || ""));
+    const poster = String(video.posterUrl || "");
+    if (/^https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/hqdefault\.jpg$/.test(poster)) {
+      const img = doc.createElement("img");
+      img.className = "pxd-video-poster__img";
+      img.setAttribute("alt", "");
+      img.setAttribute("loading", "lazy");
+      img.setAttribute("decoding", "async");
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.setAttribute("draggable", "false");
+      img.src = poster;
+      node.prepend(img);
+    }
+    const pill = doc.createElement("span");
+    pill.className = "pxd-video-poster__pill";
+    pill.textContent = PROVIDER_LABEL[video.provider] || "Video";
+    node.append(pill);
+    const n = Number(model.timestamps) || 0;
+    if (n > 0) {
+      const chip = doc.createElement("span");
+      chip.className = "pxd-video-poster__count";
+      chip.textContent = `${n} timestamp${n === 1 ? "" : "s"}`;
+      node.append(chip);
+    }
+  }
   const open = doc.createElement("button");
   open.type = "button";
-  open.className = "pxd-embed-open pxd-chrome";
-  open.textContent = "Open";
+  open.className = video ? "pxd-embed-open pxd-video-play pxd-chrome" : "pxd-embed-open pxd-chrome";
+  open.textContent = video ? "\u25B6" : "Open";
+  if (video) {
+    open.setAttribute("aria-label", video.provider === "html5-audio" ? "Play audio" : "Play video");
+    open.setAttribute("data-tip", "video.play");
+  }
   const stop = (event) => event.stopPropagation();
   const onClick = (event) => {
     stop(event);
@@ -998,6 +1033,8 @@ export function createItemRenderer({
   onPdfPulse = null,
   onPdfOpen = null,
   onEmbedOpen = null,
+  // HEP-12: (videoUid, { seconds }) opens the video side pane. Without it a video stays Roam's in-card embed.
+  onVideoOpen = null,
   onReadPane = null,
   onHighlightOpen = null,
   onHighlightNote = null,
@@ -1914,10 +1951,57 @@ export function createItemRenderer({
     node.classList.add("pxd-rs--plain");
     el("span", "pxd-rs__plain", node).textContent = String(string ?? "");
   };
+  // HEP-12: video posters and Roam's {{[[video-timestamp]]}} lines. A heavy-embed poster is a video when its link is a
+  // known player or a media file; a lone {{[[audio]]: …}} macro, and on a card's own text a lone link to one, is too.
+  const videoOfPoster = (poster) => {
+    if (!poster || (poster.kind !== "video" && poster.kind !== "iframe")) return null;
+    return classifyVideoUrl(poster.url, { title: poster.kind === "video" && poster.title !== "Video" ? poster.title : "", youtubeId: poster.title === "YouTube" });
+  };
+  const loneVideoPoster = (string, uid, bare) => {
+    const text = string.trim();
+    const macro = VIDEO_MACRO_RE.exec(text);
+    if (macro && macro[0] !== text) return null;
+    if (!macro && !bare) return null;
+    const video = parseVideoSource(text, { bare });
+    if (!video) return null;
+    return { kind: "video", title: video.title, url: video.url, uid, thumb: "" };
+  };
+  const timestampCountOf = (uid) => {
+    if (!uid) return 0;
+    let kids = null;
+    try { kids = host?.pullTree?.(uid, 2, 400); } catch { kids = null; }
+    return Array.isArray(kids) ? countTimestampBlocks(kids) : 0;
+  };
+  const paintVideoTimestamp = (node, string, uid) => {
+    const hit = parseVideoTimestamp(string);
+    if (!hit) return false;
+    node.classList.add("pxd-video-ts-line");
+    const badge = el("button", "pxd-video-ts pxd-chrome", node);
+    badge.type = "button";
+    badge.textContent = `\u25B6 ${hit.displayTime}`;
+    badge.setAttribute("data-video-uid", hit.videoUid);
+    badge.setAttribute("data-seconds", String(hit.seconds));
+    if (uid) badge.setAttribute("data-ts-uid", uid);
+    badge.setAttribute("data-tip", "video.timestamp");
+    badge.setAttribute("aria-label", `Play the video from ${hit.displayTime}`);
+    if (hit.rest) {
+      const live = el("div", "pxd-rs__live", node);
+      try {
+        if (host?.renderString) host.renderString(live, hit.rest);
+        else live.textContent = plainText(hit.rest);
+      } catch { live.textContent = plainText(hit.rest); }
+    }
+    return true;
+  };
   const renderRoot = (parent, string, cls = "pxd-rs", uid = "", { plain = false } = {}) => {
     const node = el("div", cls, parent);
     if (!string) return node;
-    const split = embedSplit(String(string), embedOptsFor(uid));
+    if (onVideoOpen && hasVideoTimestamp(string) && paintVideoTimestamp(node, String(string), uid)) return node;
+    let split = embedSplit(String(string), embedOptsFor(uid));
+    if (onVideoOpen && !split.posters.length && speedOf().posters !== false) {
+      const lone = loneVideoPoster(String(string), uid, / pxd-item__string(?: |$)/.test(` ${cls}`));
+      if (lone) split = { posters: [lone], rest: "" };
+    }
     if (split.posters.length && speedOf().posters === false) {
       paintLiveEmbed(node, string, split.posters[0].uid || uid);
       return node;
@@ -1934,7 +2018,11 @@ export function createItemRenderer({
       }
       for (const poster of split.posters) {
         const mount = poster.uid || uid;
-        const painted = paintEmbedPoster(doc, node, { ...poster, uid: mount }, (id) => openEmbed(id || mount));
+        const video = onVideoOpen ? videoOfPoster(poster) : null;
+        const model = video ? { ...poster, uid: mount, video, title: video.title || poster.title, timestamps: timestampCountOf(mount) } : { ...poster, uid: mount };
+        const painted = paintEmbedPoster(doc, node, model, video
+          ? (id) => { try { onVideoOpen(id || mount, { seconds: null, source: video }); } catch { /* pane */ } }
+          : (id) => openEmbed(id || mount));
         fitEmbedOuter(painted, embedBoxFor(mount));
       }
       return node;

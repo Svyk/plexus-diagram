@@ -216,6 +216,7 @@ import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/ta
 import { queryFoldLines, queryNudgeKey, shouldNudgeQueries } from "../model/query-fold.js";
 import { dataUrlToBlob } from "./parse-crop.js";
 import { sharedDeviceOcr } from "../host/device-ocr.js";
+import { createHelperImageOcr } from "../host/helper-image-ocr.js";
 import { scheduleTitleLexiconWarm } from "./title-lexicon-warm.js";
 import { hasCachedLexicon } from "../model/lexicon-cache.js";
 import { createParseActions, freeSpotBeside } from "./parse-actions.js";
@@ -9992,6 +9993,11 @@ function buildBoardView(onFail, {
   };
 
   const likeRecordWaiters = new Set();
+  let helperImageOcr = null;
+  const imageHelperOcr = () => {
+    if (!helperImageOcr) helperImageOcr = createHelperImageOcr({ helper: () => imageHelper() });
+    return helperImageOcr;
+  };
   const imageIndex = () => {
     if (!imgIndex) {
       ensureOnlineListener();
@@ -10001,6 +10007,7 @@ function buildBoardView(onFail, {
         proxyUrl: () => host?.corsProxyUrl?.() || "",
         ocr: sharedDeviceOcr(),
         helperText: (path) => imageHelper().ocrImagePath(path),
+        helperOcr: imageHelperOcr(),
         vectors: vectorStore,
         clip: clipEngine,
         settings: {
@@ -10028,8 +10035,9 @@ function buildBoardView(onFail, {
           }
           if (st?.busy) indexWorked = true;
           const allDone = indexWorked && !st?.busy;
-          if (allDone) {
-            indexWorked = false;
+          if (allDone) indexWorked = false;
+          // Words read from pictures reach an open library search too, not only the board search.
+          if (allDone || textDone) {
             try { panel?.refreshSearch?.("pictures"); } catch { /* panel gone */ }
           }
           if ((textDone || allDone) && searchQuery && !disposed) {

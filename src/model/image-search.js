@@ -543,11 +543,11 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
     if (words.length) {
       if (!allTermsIn(words, baseHay, recLower)) continue;
     }
-    hits.push({ item, rec: ok ? rec : null, failed: Boolean(rec?.failed), score, seq, palette: ok ? rec.palette : null, recText });
+    hits.push({ item, rec: ok ? rec : null, failed: Boolean(rec?.failed), score, seq, palette: ok ? rec.palette : null, recText, recLower, baseHay });
   }
   hits.sort((a, b) => b.score - a.score || a.seq - b.seq);
   const snipQuery = words.length || textOnly.length ? [...words, ...textOnly].join(" ") : "";
-  return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, failed, palette, score, recText }) => {
+  return hits.slice(0, Math.max(1, Math.floor(Number(limit) || 40))).map(({ item, rec, failed, palette, score, recText, recLower, baseHay }) => {
     const row = attachSize({
       ...item,
       palette: palette ? palette.slice(0, 3).map((p) => p.hex) : [],
@@ -556,10 +556,13 @@ export function searchImages(items, records, { text = "", pages = "" } = {}, lim
     }, item, rec);
     if (snipQuery) {
       let source = "";
-      if (words.length) {
+      // A word found only in the picture's own text: the snippet comes from that text, so the row shows why it matched.
+      const inText = Boolean(recLower) && (textOnly.length > 0 || words.some((t) => recLower.includes(t) && !(baseHay && baseHay.includes(t))));
+      if (inText) row.matchKind = "text";
+      if (words.length && !inText) {
         const base = item.hay || [item.name, item.text, item.string, item.pageTitle, item.docTitle].filter(Boolean).join("\n");
         source = recText ? `${base}\n${recText}` : base;
-      } else if (textOnly.length) {
+      } else if (inText) {
         source = recText;
       }
       if (source) {

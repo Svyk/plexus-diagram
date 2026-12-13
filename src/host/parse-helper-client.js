@@ -655,6 +655,36 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
     }
   }
 
+  // Words in a picture's own bytes (a Roam upload, a PDF figure, a decrypted .enc picture). The
+  // bytes go only to the loopback helper, which reads them and keeps nothing. null: helper off,
+  // unpaired, without the route, or failing, so the caller tries again later. "": the helper
+  // looked and could not read this picture (bad or too large), so the caller does not retry it.
+  async function ocrImageBytes({ bytes, mimeType = "image/png", signal } = {}) {
+    if (!bytes || !(bytes.byteLength > 0)) return null;
+    if (signal?.aborted) return null;
+    try {
+      const { url, token } = config();
+      if (!token || typeof fetchFn !== "function") return null;
+      const type = /^image\/[a-z0-9.+-]+$/i.test(String(mimeType || "")) ? String(mimeType).toLowerCase() : "image/png";
+      const res = await call(`${url}/v1/ocr-image`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": type,
+        },
+        body: bytes,
+      }, signal);
+      const code = Number(res?.status) || 0;
+      if (code === 400 || code === 413 || code === 415 || code === 422) return "";
+      if (code < 200 || code >= 300) return null;
+      let body = null;
+      try { body = await res.json(); } catch { body = null; }
+      return typeof body?.text === "string" ? body.text : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Table crops for a helper that advertises vlm-tables. Same PDF body as ocr().
   // `tables` is [{page, bbox}] in PDF points, origin top-left.
   async function tables({ bytes, sha256, pages, tables: regions, signal } = {}) {
@@ -745,7 +775,7 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
   }
 
   return {
-    health, status, pair, setToken, migrateToken, models, downloadModels, cancelModels, invalidate, parse, cancel, reparseTable, ocr, ocrImagePath, tables, vlm, endpoint,
+    health, status, pair, setToken, migrateToken, models, downloadModels, cancelModels, invalidate, parse, cancel, reparseTable, ocr, ocrImagePath, ocrImageBytes, tables, vlm, endpoint,
     get vlmTables() { return vlmOn; },
     get vlmHigh() { return vlmHighOn; },
   };

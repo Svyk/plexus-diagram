@@ -300,6 +300,7 @@ export function createImageIndex({
   palette: paletteImpl = colorPalette,
   ocr = null,
   helperText = null,
+  helperOcr = null,
   vectors = null,
   clip = null,
   settings = {},
@@ -363,7 +364,12 @@ export function createImageIndex({
   let stopGen = 0;
   let vecController = new AbortController();
   let ocrDone = 0;
-  let ocrBlocked = false;
+  // Each reader goes off for the rest of this pass when it answers null (in-browser models not
+  // downloaded, helper not running). The next enqueue tries both again.
+  let browserOff = false;
+  let helperOff = false;
+  const textReader = () => (Boolean(ocr) && !browserOff) || (Boolean(helperOcr) && !helperOff);
+  const canReadText = () => wantText() && ocrDone < ocrCap && textReader();
   let disposed = false;
 
   const blobByteSize = (blob) => {
@@ -729,7 +735,7 @@ export function createImageIndex({
 
   function status() {
     const helperQueued = ocrQ.some((entry) => helperPath(entry.item));
-    const textRuns = helperQueued || (ocrQ.length > 0 && Boolean(ocr) && wantText() && !ocrBlocked && ocrDone < ocrCap);
+    const textRuns = helperQueued || (ocrQ.length > 0 && canReadText());
     const colorRuns = colorQ.length > 0 && wantColors();
     const vectorPending = wantVectors() && !vectorUnavailable
       ? (vecQ.length + vecReadyQ.length + activeVecRead + activeVector)
@@ -925,7 +931,7 @@ export function createImageIndex({
       await save(item.key, { ...keep, palette, w: sampled.w, h: sampled.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
       if (disposed || removed()) return;
       if (item.encrypted && myStop === stopGen && queued.has(`t:${item.key}`)
-        && wantText() && !ocrBlocked && ocrDone < ocrCap
+        && canReadText()
         && sampled.w >= OCR_MIN_W && sampled.h >= OCR_MIN_H
         && encBlobs.size < Math.max(0, ocrCap - ocrDone)) {
         setEncBlob(item.key, blob);
@@ -999,6 +1005,14 @@ export function createImageIndex({
     }
   }
 
+  async function helperReady() {
+    if (!helperOcr || helperOff || typeof helperOcr.readImageBlob !== "function") return false;
+    let ok = false;
+    try { ok = typeof helperOcr.ready === "function" ? (await helperOcr.ready()) === true : true; } catch { ok = false; }
+    if (!ok) helperOff = true;
+    return ok;
+  }
+
   async function ocrJob(entry) {
     const { item, token } = entry;
     if (disposed) {
@@ -1023,25 +1037,54 @@ export function createImageIndex({
         }
         return;
       }
+      // Nothing can read text right now: skip before reading the picture's bytes.
+      if (!(ocr && !browserOff) && !(await helperReady())) { clearEncBlobs(); return; }
+      if (disposed || removed()) return;
       const blob = sharedBlob || await loadBlob(item);
       if (disposed || removed()) return;
       await cacheEncryptedThumb(item, blob);
       if (disposed || removed()) return;
       await whenIdle();
       if (disposed || removed()) return;
-      const full = await decodeFull(blob, OCR_MAX_SIDE);
-      if (disposed || removed()) return;
-      const old = records.get(item.key) || {};
-      let text = "";
-      if (full.w >= OCR_MIN_W && full.h >= OCR_MIN_H) {
-        const got = await ocr.readImageText({ rgb: full.rgb, width: full.width, height: full.height });
+      let size = existing.w && existing.h ? { w: existing.w, h: existing.h } : null;
+      let read;
+      let small = false;
+      if (ocr && !browserOff) {
+        const full = await decodeFull(blob, OCR_MAX_SIDE);
         if (disposed || removed()) return;
-        if (got === null) { ocrBlocked = true; clearEncBlobs(); return; }
-        text = got;
-        counted = true;
+        size = { w: full.w, h: full.h };
+        if (full.w >= OCR_MIN_W && full.h >= OCR_MIN_H) {
+          const got = await ocr.readImageText({ rgb: full.rgb, width: full.width, height: full.height });
+          if (disposed || removed()) return;
+          if (got === null) browserOff = true;
+          else read = got;
+        } else {
+          small = true;
+        }
       }
-      if (disposed || removed()) return;
-      await save(item.key, { ...old, text, w: old.w || full.w, h: old.h || full.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
+      // The local parse helper: the Depot build's reader, and the Pages build's when the
+      // in-browser models are not on this device. Bytes go to 127.0.0.1 only.
+      if (read === undefined && !small && await helperReady()) {
+        if (disposed || removed()) return;
+        if (!size) {
+          const sampled = await decode(blob);
+          if (disposed || removed()) return;
+          size = { w: sampled.w, h: sampled.h };
+        }
+        if (size.w >= OCR_MIN_W && size.h >= OCR_MIN_H) {
+          let got = null;
+          try { got = await helperOcr.readImageBlob({ blob }); } catch { got = null; }
+          if (disposed || removed()) return;
+          if (got === null) helperOff = true;
+          else read = got;
+        } else {
+          small = true;
+        }
+      }
+      if (read === undefined && !small) { clearEncBlobs(); return; }
+      if (read !== undefined) counted = true;
+      const old = records.get(item.key) || {};
+      await save(item.key, { ...old, text: read ?? "", w: old.w || size?.w, h: old.h || size?.h, at: now(), v: IMAGE_INDEX_V }, { encrypted: item.encrypted });
     } catch (error) {
       if (disposed || removed()) return;
       const old = records.get(item.key) || {};
@@ -1173,7 +1216,7 @@ export function createImageIndex({
       clearVectorQueues();
       pruned = true;
     }
-    if ((!ocr || !wantText() || ocrBlocked || ocrDone >= ocrCap) && ocrQ.length > 0) {
+    if (!canReadText() && ocrQ.length > 0) {
       let write = 0;
       for (let i = 0; i < ocrQ.length; i += 1) {
         const entry = ocrQ[i];
@@ -1200,7 +1243,7 @@ export function createImageIndex({
     const nextText = ocrQ[0];
     const helperNext = nextText ? helperPath(nextText.item) : false;
     if (!activeColor && !colorQ.length && !activeOcr && nextText
-      && (helperNext || (ocr && wantText() && !ocrBlocked && ocrDone < ocrCap && totalBlobsHeld() < MAX_VECTOR_BLOBS))) {
+      && (helperNext || (canReadText() && totalBlobsHeld() < MAX_VECTOR_BLOBS))) {
       void ocrJob(ocrQ.shift());
     }
     // Already-paletted pictures waiting for vectors read ahead at most MAX_VECTOR_BLOBS total blobs.
@@ -1228,7 +1271,8 @@ export function createImageIndex({
     if (disposed) return status();
     await load();
     if (disposed) return status();
-    ocrBlocked = false;
+    browserOff = false;
+    helperOff = false;
     maybeExpireUnavailable();
     let vecStore = null;
     if (wantVectors() && !vectorUnavailable) {
@@ -1280,7 +1324,7 @@ export function createImageIndex({
       }
       const needText = (!rec || rec.text === undefined) && !(rec?.failed);
       const viaHelper = helperPath(item);
-      if (needText && (viaHelper || (ocr && wantText())) && !queued.has(`t:${item.key}`)) {
+      if (needText && (viaHelper || ((ocr || helperOcr) && wantText())) && !queued.has(`t:${item.key}`)) {
         const small = !viaHelper && rec && rec.w && rec.h && (rec.w < OCR_MIN_W || rec.h < OCR_MIN_H);
         if (!small) ocrQ.push({ item, token: claimSlot(`t:${item.key}`) });
       }

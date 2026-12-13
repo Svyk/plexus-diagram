@@ -113,15 +113,16 @@ test("the swap gives a null anydoc host, a null OCR source, a null CLIP engine, 
   assert.equal(pages.default, false);
 });
 
-test("Depot build omits the image-vectors setting row while Pages build keeps it", async () => {
+test("Depot build omits the image-vectors setting row while Pages build keeps it; both show Read text in images", async () => {
   const source = 'import { createSettingsPanel } from "./settings.js";\nexport default createSettingsPanel().settings.map((r) => r.id);';
   const depotText = await bundleSmall(source, true);
   const depot = await import(`data:text/javascript;base64,${Buffer.from(depotText).toString("base64")}`);
   assert.equal(depot.default.includes("image-vectors"), false);
-  assert.equal(depot.default.includes("image-read-text"), false);
+  assert.equal(depot.default.includes("image-read-text"), true);
   const pagesText = await bundleSmall(source, false);
   const pages = await import(`data:text/javascript;base64,${Buffer.from(pagesText).toString("base64")}`);
   assert.equal(pages.default.includes("image-vectors"), true);
+  assert.equal(pages.default.includes("image-read-text"), true);
 });
 
 test("the Depot engines list has no In-browser reading row; the Pages list keeps it", async () => {

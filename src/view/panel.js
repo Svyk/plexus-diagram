@@ -4553,6 +4553,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
         bits.push(`Getting picture model… ${loadedMb} / ${totalMb} MB`);
       }
       if (count) bits.push(`Indexing ${count} ${count === 1 ? "image" : "images"}…`);
+      const reading = Math.max(0, Math.floor(Number(info.textPending) || 0));
+      if (reading) bits.push(`Reading text in ${reading} ${reading === 1 ? "picture" : "pictures"}…`);
       if (unavail) bits.push("Picture model unavailable");
       if (failed) bits.push(`${failed} unreadable`);
       indexNote.textContent = bits.join(" · ");

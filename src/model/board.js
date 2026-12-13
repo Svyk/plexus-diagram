@@ -340,6 +340,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         areaFill: type === "section" ? layout.areaFill : undefined,
         sectionDefaults: type === "section" ? sectionDefaults : undefined,
         pinned: layout.pinned,
+        ...(layout.locked ? { locked: true } : {}),
+        ...(type === "card" && layout.focus?.length ? { focus: layout.focus } : {}),
         min: type === "text" && layout.look === "sticky" && layout.min === true,
         kids: type === "card" && layout.kids === true,
         // E3: true (hand-set), false (automatic) or undefined (no mark: a card from before E3, grows but never shrinks).
@@ -459,6 +461,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
     title: typeof resolve === "function" && String(string).includes("((") ? boardLabel(string, resolve) : parseBoardTitle(string),
     plexus,
     enhanced: plexus?.v === 2,
+    locked: plexus?.locked === true,
     chips: readPropChips(plexus),
     native: plexus?.native === true,
     background: {

@@ -17,7 +17,7 @@ import { COLOR_ANCHORS, COLOR_NAMES } from "../model/color.js";
 import { CARD_MIME, PARSE_MIME, parseDropPayload } from "../model/drop.js";
 import { shortcutString } from "../model/shortcut.js";
 import { DEFAULT_BOARD_CARD } from "../model/schema.js";
-import { mountLibraryCalendar } from "./library-calendar.js";
+import { mountLibraryCalendar, syncDayListSections } from "./library-calendar.js";
 import { roamLibraryDays } from "../host/library-days.js";
 import { timeAgo } from "../model/changes.js";
 import { DEFAULT_SORT, metaFilterActive, metaLine, normalizeMetaFilter, normalizeSort, SORTS, sortLabel } from "../model/search-sort.js";
@@ -1348,24 +1348,15 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     close();
     paintDaysNotOn();
   };
-  // R10 Y2: in a calendar day list a section heading over cells that all hide goes with them, and a list whose every
-  // cell hides says "All on this board".
+  // R10 Y2 + R10 UI polish: in a calendar day list a section heading over cells that all hide goes with them,
+  // visible/total counts update under "Not on this board", and a list whose every cell hides says "All on this board".
   const paintDaysNotOn = () => {
     for (const list of dayLists) {
       if (list.isConnected === false) continue;
-      let head = null;
-      let any = false;
-      let anyCell = false;
-      let anyShown = false;
-      const close = () => { if (head) setShown(head, !notOn || any); };
-      for (const n of list.querySelectorAll(".pxd-lcal__sec, .pxd-panel__row--cell")) {
-        if (n.classList.contains("pxd-lcal__sec")) { close(); head = n; any = false; continue; }
-        anyCell = true;
-        if (!rowHidden(n)) { any = true; anyShown = true; }
-      }
-      close();
+      const res = syncDayListSections(list, { filtered: notOn, isHidden: rowHidden });
+      for (const sec of res.sections) setShown(sec.head, !notOn || sec.visible > 0);
       let line = list.querySelector(".pxd-lcal__allon");
-      const allOn = notOn && anyCell && !anyShown;
+      const allOn = notOn && res.anyCell && !res.anyShown;
       if (allOn && !line) line = el("div", "pxd-panel__empty pxd-lcal__allon", list, "All on this board");
       if (line) setShown(line, allOn);
     }
@@ -4052,6 +4043,7 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       dayCell,
       dayCellKey,
       beforeDay: forgetDayCells,
+      afterDay: paintDaysNotOn,
       dayTools: (head) => {
         if (!dayViewSwitch) { dayViewSwitch = makeViewSwitch(null); paintView(); }
         head.append(dayViewSwitch);

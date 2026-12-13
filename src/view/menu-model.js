@@ -434,6 +434,8 @@ export function buildMenu(kind, ctx = {}) {
         // Q3: a mind map's size comes from its tree, so these two would only write sizes it never shows.
         ...(c.isMind ? [] : [make("fit-height", "Fit height", { disabled: folded }), make("reset-size", "Reset size", { disabled: folded })]),
         pinItem(Boolean(c.pinned)),
+        c.itemLocked ? make("unlock-item", "Unlock") : make("lock-item", "Lock"),
+        ...(c.canFocusBlocks ? [make("focus-blocks", "Show only these blocks…")] : []),
         ...(canLike ? [make("more-like-this", "More like this")] : []),
         make("select-same-color", "Select same color"),
         make("select-connected", "Select connected"),
@@ -504,7 +506,8 @@ export function buildMenu(kind, ctx = {}) {
         // A lane with sub-lanes (PXD-11) writes values itself, so it offers no section binding, and the other way round.
         ...(c.lane?.bound ? [] : [make("bucket-bind", c.bucket ? `Bound to ${c.bucket}…` : "Bind to tag or attribute…")]),
         ...(c.bucket ? [make("bucket-write", "Write section to graph", { disabled: empty }), make("bucket-unbind", "Unbind")] : []),
-        c.locked ? make("unlock-contents", "Unlock") : make("lock-contents", "Lock"),
+        c.locked ? make("unlock-contents", "Unlock contents") : make("lock-contents", "Lock contents"),
+        c.itemLocked ? make("unlock-item", "Unlock") : make("lock-item", "Lock"),
         make("present-section", "Present this section"),
         make("section-to-board", "Turn into sub-board", { disabled: empty }),
         make("layout-dates", "Lay out by date"),
@@ -558,6 +561,7 @@ export function buildMenu(kind, ctx = {}) {
         }),
         make("duplicate", "Duplicate", { hint: "Cmd D" }),
         pinItem(Boolean(c.pinned)),
+        c.itemLocked ? make("unlock-item", "Unlock") : make("lock-item", "Lock"),
         make("copy", "Copy", { hint: "Cmd C" }),
         make("copy-png", "Copy selection as PNG"),
         trailItem(c),
@@ -638,6 +642,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.canFitHeight ? [make("fit-height", "Fit height")] : []),
         foldItem(Boolean(c.anyCollapsed)),
         pinItem(Boolean(c.allPinned)),
+        c.allLocked ? make("unlock-item", "Unlock") : make("lock-item", "Lock"),
         ...(canLikeMulti ? [make("more-like-these", "More like these")] : []),
         sep(),
         ...(c.sectionPair ? [make("group-connect", "Connect sections")] : []),
@@ -654,6 +659,7 @@ export function buildMenu(kind, ctx = {}) {
     case "board-menu":
       return [
         ...(c.commands ? [make("plexus-commands", "Commands…", { note: "Roam palette: Plexus Diagram: Commands…" }), sep()] : []),
+        ...(typeof c.boardLocked === "boolean" ? [c.boardLocked ? make("unlock-board", "Unlock board") : make("lock-board", "Lock board")] : []),
         templateMenu(),
         make("save-template", "Save board as template"),
         ...snapshotMenus(),

@@ -48,6 +48,7 @@ import { GRID_PITCH, nearestInDirection, nearestSide, selectionZoomAnchor, snapM
 import { fingerPair, pinchViewport } from "../model/touch.js";
 import { SHORTCUTS, findShortcut } from "./shortcuts.js";
 import { isTaskString, isoDay, parseRoamDay } from "../model/tasks.js";
+import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "../model/lock.js";
 
 // PXD-5: a card whose child rows can take a held card: a page card, a block card, or a note card with children.
 // Not a table card.
@@ -306,11 +307,12 @@ export function createInteractions({ actions, settings } = {}) {
   };
 
   const isPinned = (uid) => Boolean(board()?.items.get(uid)?.pinned);
-  // Pinned items never move; a duplicate (dup) may still start from them.
+  const isLocked = (uid) => isItemLocked(board()?.items.get(uid), board());
+  // Pinned and locked items never move; a duplicate (dup) may still start from them.
   const movingSet = (dup = false) => {
     const b = board();
     if (!b) return [];
-    const uids = dup ? [...state.selection] : [...state.selection].filter((u) => !isPinned(u));
+    const uids = dup ? [...state.selection] : [...state.selection].filter((u) => !isPinned(u) && !isLocked(u));
     return topLevelOf(b, uids);
   };
   const movingBounds = (uids) => {
@@ -438,7 +440,9 @@ export function createInteractions({ actions, settings } = {}) {
         if (t.uid) beginConnect(t.uid, t.side || "right", ev.world, t.row || call("focusedBlockOf", t.uid) || undefined);
         return;
       case "grip": {
-        if (!t.uid || !r?.get(t.uid) || isPinned(t.uid)) return;
+        if (!t.uid || !r?.get(t.uid)) return;
+        if (isLocked(t.uid)) { call("toast", { message: LOCKED_TOAST }); return; }
+        if (isPinned(t.uid)) return;
         if (!state.selection.has(t.uid)) selectItems([t.uid]);
         const imageAspect = call("imageAspectOf", t.uid) || null;
         begin({ kind: "resize", uid: t.uid, part: t.part || "corner", start: ev.world, rect0: { ...r.get(t.uid) }, imageAspect });
@@ -523,8 +527,9 @@ export function createInteractions({ actions, settings } = {}) {
           selectItems([t.uid]);
         }
         if (!state.selection.has(t.uid)) return;
-        const uids = movingSet(dup);
-        begin({ kind: "move", uids, dup, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", text: Boolean(t.text) && t.part !== "header" && !t.row, wasOnly, bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
+        const lockedBlocked = !dup && (isBoardLocked(b) || [...state.selection].some((u) => isLocked(u)));
+        const uids = lockedBlocked ? [] : movingSet(dup);
+        begin({ kind: "move", uids, dup, lockedBlocked, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", text: Boolean(t.text) && t.part !== "header" && !t.row, wasOnly, bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
         return;
       }
       default:
@@ -655,6 +660,13 @@ export function createInteractions({ actions, settings } = {}) {
     if (g.kind === "move") {
       if (!g.moved && Math.hypot(sdx, sdy) < DRAG_THRESHOLD_PX) return;
       g.moved = true;
+      if (g.lockedBlocked) {
+        if (!g.lockedToasted) {
+          g.lockedToasted = true;
+          call("toast", { message: LOCKED_TOAST });
+        }
+        return;
+      }
       const z = zoom();
       let dx = sdx / z;
       let dy = sdy / z;
@@ -907,6 +919,7 @@ export function createInteractions({ actions, settings } = {}) {
         break;
       }
       case "move":
+        if (g.moved && g.lockedBlocked) break;
         if (g.moved && g.dup) {
           call("duplicateItems", g.uids, { dx: g.dx || 0, dy: g.dy || 0, asRef: Boolean(g.asRef) });
         } else if (g.moved && g.drop) {
@@ -1129,16 +1142,22 @@ export function createInteractions({ actions, settings } = {}) {
       return;
     }
     if (t.kind === "grip") {
-      if (t.uid && b?.items.has(t.uid) && !isPinned(t.uid)) {
-        if (t.part === "bottom") call(b.items.get(t.uid).type === "section" ? "fitSection" : "fitHeight", t.uid);
-        else if (t.part === "corner" || !t.part) call("resetSize", [t.uid]);
+      if (t.uid && b?.items.has(t.uid)) {
+        if (isLocked(t.uid)) { call("toast", { message: LOCKED_TOAST }); return; }
+        if (!isPinned(t.uid)) {
+          if (t.part === "bottom") call(b.items.get(t.uid).type === "section" ? "fitSection" : "fitHeight", t.uid);
+          else if (t.part === "corner" || !t.part) call("resetSize", [t.uid]);
+        }
       }
       return;
     }
     // The bottom connection port sits on the middle of the bottom grip, so the natural double-click target
     // (the middle of the bottom edge) lands on it: it means the same as the grip beside it.
     if (t.kind === "port" && t.side === "bottom") {
-      if (t.uid && b?.items.has(t.uid) && !isPinned(t.uid)) call(b.items.get(t.uid).type === "section" ? "fitSection" : "fitHeight", t.uid);
+      if (t.uid && b?.items.has(t.uid)) {
+        if (isLocked(t.uid)) { call("toast", { message: LOCKED_TOAST }); return; }
+        if (!isPinned(t.uid)) call(b.items.get(t.uid).type === "section" ? "fitSection" : "fitHeight", t.uid);
+      }
       return;
     }
     if (t.kind === "section-title" && t.uid) { selectItems([t.uid]); call("renameSection", t.uid); return; }
@@ -1253,6 +1272,7 @@ export function createInteractions({ actions, settings } = {}) {
 
   const deleteSelection = (withContents) => {
     if (state.region?.uid) {
+      if (isBoardLocked(board())) { call("toast", { message: LOCKED_TOAST }); return true; }
       const uid = state.region.uid;
       selectItems([]);
       const after = call("undoSeq");
@@ -1261,6 +1281,7 @@ export function createInteractions({ actions, settings } = {}) {
       return true;
     }
     if (state.edge) {
+      if (isBoardLocked(board())) { call("toast", { message: LOCKED_TOAST }); return true; }
       const uid = state.edge;
       selectItems([]);
       const after = call("undoSeq");
@@ -1271,6 +1292,11 @@ export function createInteractions({ actions, settings } = {}) {
     if (!state.selection.size) return false;
     const b = board();
     const all = [...state.selection];
+    const hasLocked = isBoardLocked(b) || all.some((u) => isLocked(u) || (Boolean(withContents) && Boolean(b) && [...descendantsOf(b, u)].some(isLocked)));
+    if (hasLocked) {
+      call("toast", { message: LOCKED_TOAST });
+      return true;
+    }
     const blocked = (u) => isPinned(u) || (Boolean(withContents) && Boolean(b) && [...descendantsOf(b, u)].some(isPinned));
     const uids = all.filter((u) => !blocked(u));
     const kept = all.filter(blocked);
@@ -1398,6 +1424,10 @@ export function createInteractions({ actions, settings } = {}) {
       }
       case "nudge": {
         if (!state.selection.size) return false;
+        if (isBoardLocked(b) || [...state.selection].some((u) => isLocked(u))) {
+          call("toast", { message: LOCKED_TOAST });
+          return true;
+        }
         const step = ev.shift ? 10 : 1;
         const dx = key === "ArrowLeft" ? -step : key === "ArrowRight" ? step : 0;
         const dy = key === "ArrowUp" ? -step : key === "ArrowDown" ? step : 0;

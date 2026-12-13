@@ -82,9 +82,14 @@ body.roam-body.dark .pxd-root .pxd-shape-card__sidebar,
   display: none;
 }
 
+.pxd-root .pxd-item.pxd-item--libshape.pxd-item--unframed .pxd-item__body.pxd-shape-card {
+  background: transparent;
+}
+
 .pxd-root .pxd-shape-card--unframed .pxd-shape-card__img {
   padding: 0;
   border-radius: 4px;
+  background: transparent;
 }
 
 .pxd-root .pxd-item--unframed:not(.pxd-item--selected):not([data-pxd-hover]) .pxd-shape-card--unframed .pxd-shape-card__bar {

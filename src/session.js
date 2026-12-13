@@ -106,7 +106,7 @@ const PROPS = ":block/props";
 const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
-const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind", "shortcut"];
+const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "locked", "focus", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind", "shortcut"];
 const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
@@ -5532,6 +5532,69 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const item = board?.items.get(id);
       if (!item || item.type !== "section") return Promise.resolve(false);
       return this.setPinned([id, ...descendantsOf(board, id)], Boolean(on));
+    },
+
+    // HEP-5: Lock or unlock the board itself (`plexus.locked: true` on the board block props, one undo step).
+    setBoardLocked(on) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const flag = Boolean(on);
+        const base = rawPlexus(uid);
+        const next = { ...base };
+        if (flag) next.locked = true;
+        else delete next.locked;
+        if (stable(next) !== stable(base)) {
+          back.push({ op: "props", uid, plexus: base });
+          t.props(uid, next);
+        }
+        return true;
+      }, custom);
+    },
+
+    // HEP-5: Lock or unlock items/sections (`plexus.locked: true` on each item block's props, one undo step).
+    setItemsLocked(uids, on) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const flag = Boolean(on);
+        for (const id of new Set(uids ?? [])) {
+          const item = board.items.get(id);
+          if (!item || Boolean(item.locked) === flag) continue;
+          const prev = rawPlexus(id);
+          back.push({ op: "props", uid: id, plexus: prev });
+          t.props(id, itemPlexus(id, { locked: flag ? true : undefined }));
+        }
+      }, custom);
+    },
+
+    // HEP-7: Store chosen child block uids in the CARD block's `plexus.focus` props (never touches the underlying page).
+    setCardFocus(id, uids) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const item = board.items.get(id);
+        if (!item || item.type !== "card") return false;
+        const next = Array.isArray(uids)
+          ? [...new Set(uids.filter((u) => typeof u === "string" && u.trim()).map((u) => u.trim()))].slice(0, 500)
+          : [];
+        const prev = rawPlexus(id);
+        const target = itemPlexus(id, { focus: next.length ? next : undefined });
+        if (stable(target) !== stable(prev)) {
+          back.push({ op: "props", uid: id, plexus: prev });
+          t.props(id, target);
+        }
+        return true;
+      }, custom);
     },
 
     // Adds the description line, or deletes it. The block is a text child with look section-note.

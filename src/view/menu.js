@@ -75,6 +75,32 @@ export function filterMenu(items, query) {
   return ranked.slice(0, FILTER_CAP);
 }
 
+// R10 UI polish: clamp a menu rect inside the visible board viewport, shifting upward before scrolling and only
+// capping maxHeight when the menu is genuinely taller than the available board height.
+export function clampMenuBox({ x = 0, y = 0, w = MENU_WIDTH, h = ROW_HEIGHT, viewport = null, margin = MARGIN, minHeight = ROW_HEIGHT * 3 } = {}) {
+  const vl = Number(viewport?.left) || 0;
+  const vt = Number(viewport?.top) || 0;
+  const vr = Number(viewport?.right) || 0;
+  const vb = Number(viewport?.bottom) || 0;
+  const W = vr > vl ? vr - vl : 0;
+  const H = vb > vt ? vb - vt : 0;
+  let height = h;
+  let maxHeight = null;
+  let scroll = false;
+  if (H && height > H - 2 * margin) {
+    height = Math.max(minHeight, H - 2 * margin);
+    maxHeight = Math.round(height);
+    scroll = true;
+  }
+  let left = x;
+  let top = y;
+  if (W && left + w > vr - margin && x - w >= vl + margin) left = x - w;
+  if (H && top + height > vb - margin && y - height >= vt + margin) top = y - height;
+  if (W) left = Math.max(vl + margin, Math.min(left, vr - w - margin));
+  if (H) top = Math.max(vt + margin, Math.min(top, vb - height - margin));
+  return { left, top, height, maxHeight, scroll };
+}
+
 export function createMenu({ doc = globalThis.document, root, on = {}, timers = null, galleries = null, motion = null } = {}) {
   let menuEl = null;
   let offs = [];
@@ -549,36 +575,39 @@ export function createMenu({ doc = globalThis.document, root, on = {}, timers = 
       const vb = rootRect.height ? (innerH ? Math.min(rootRect.bottom, innerH) : rootRect.bottom) : 0;
       const W = vr > vl ? vr - vl : 0;
       const H = vb > vt ? vb - vt : 0;
-      // Taller than the board: cap the height and scroll (the root clips overflow, so the bottom rows were unreachable).
-      if (H && h > H - 2 * MARGIN) {
-        h = Math.max(ROW_HEIGHT * 3, H - 2 * MARGIN);
+      const clamped = clampMenuBox({ x, y, w, h, viewport: { left: vl, top: vt, right: vr, bottom: vb } });
+      h = clamped.height;
+      if (clamped.scroll) {
         menuEl.classList.add("pxd-menu--scroll");
-        menuEl.style.maxHeight = `${Math.round(h)}px`;
+        menuEl.style.maxHeight = `${clamped.maxHeight}px`;
       }
-      // At the pointer; flipped to the left / above when it does not fit, then clamped.
-      let vpLeft = x;
-      let vpTop = y;
-      if (W && vpLeft + w > vr - MARGIN && x - w >= vl + MARGIN) vpLeft = x - w;
-      if (H && vpTop + h > vb - MARGIN && y - h >= vt + MARGIN) vpTop = y - h;
-      if (W) vpLeft = Math.max(vl + MARGIN, Math.min(vpLeft, vr - w - MARGIN));
-      if (H) vpTop = Math.max(vt + MARGIN, Math.min(vpTop, vb - h - MARGIN));
+      const vpLeft = clamped.left;
+      const vpTop = clamped.top;
       const left = vpLeft - rl;
       const top = vpTop - rt;
       menuEl.style.left = `${Math.round(left)}px`;
       menuEl.style.top = `${Math.round(top)}px`;
-      // RE-2: a menu that would sit under the dock, board bar, rail, minimap or a panel moves clear of them, but only
-      // by a short hop. A far jump (the old behaviour for a tall menu) loses the pointer, so then it stays and the
-      // menu simply draws over the chrome.
+      // RE-2 + R10 UI polish: a menu that overlaps chrome tries a short hop, but never if that hop pushes it past
+      // the visible board/viewport bottom or forces scrolling when the menu actually fits in the board.
       const box = { left: vpLeft, top: vpTop, right: vpLeft + w, bottom: vpTop + h };
       if (chromeObstacles(root, { win }).some((o) => box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top)) {
-        placeNearAnchor(menuEl, pointAnchor(x, y), root, { gap: 0 });
+        const at = placeNearAnchor(menuEl, pointAnchor(x, y), root, { gap: 0 });
         const nl = Number.parseFloat(menuEl.style.left) + rl;
         const nt = Number.parseFloat(menuEl.style.top) + rt;
-        if (!(Math.abs(nl - vpLeft) <= HOP && Math.abs(nt - vpTop) <= HOP) || menuEl.style.maxHeight && !menuEl.classList.contains("pxd-menu--scroll")) {
+        const nh = at?.maxHeight ? Math.min(h, at.maxHeight) : h;
+        const outOfBounds = (W && (nl < vl + MARGIN - 1 || nl + w > vr - MARGIN + 1))
+          || (H && (nt < vt + MARGIN - 1 || nt + nh > vb - MARGIN + 1));
+        const forcedScroll = Boolean(menuEl.style.maxHeight) && !clamped.scroll;
+        if (outOfBounds || forcedScroll || !(Math.abs(nl - vpLeft) <= HOP && Math.abs(nt - vpTop) <= HOP)) {
           menuEl.style.left = `${Math.round(left)}px`;
           menuEl.style.top = `${Math.round(top)}px`;
-          menuEl.style.maxHeight = menuEl.classList.contains("pxd-menu--scroll") ? `${Math.round(h)}px` : "";
+          menuEl.style.maxHeight = clamped.scroll ? `${clamped.maxHeight}px` : "";
           menuEl.style.overflowY = "";
+        } else if (clamped.scroll || (H && nt + h > vb - MARGIN)) {
+          const capH = Math.max(ROW_HEIGHT * 3, Math.round(vb - MARGIN - nt));
+          menuEl.classList.add("pxd-menu--scroll");
+          menuEl.style.maxHeight = `${capH}px`;
+          menuEl.style.overflowY = "auto";
         }
       }
       return true;

@@ -7,6 +7,9 @@ import {
   NEST_CHIP_PAD, NEST_FOOT_H, NEST_HEAD_H, NEST_SHEET_PX, PAD, REGION_HEADER_H, STACK_W, THUMB_H, TILE_W,
   countsLine, dayLabel, displayName, visibleNodes,
 } from "../model/atlas-layout.js";
+import { tagKey } from "../model/atlas-tags.js";
+
+export const MAX_TILE_TAGS = 3;
 
 export const COLOR_FALLBACK = Object.freeze({
   surface: "#ffffff",
@@ -304,9 +307,207 @@ function drawDrawingTile(ctx, n, s, rect, out) {
   if (focused) ring(ctx, r, colors.accent, 2);
 }
 
+// HEP-16: compact tag/attribute pills along the bottom of a tile's body (up to 3 pills + `+N`).
+function drawTagPills(ctx, tags, box, colors, zoom, activeTagKey = "") {
+  if (!Array.isArray(tags) || !tags.length || box.w < 90 || box.h < 28) return;
+  const font = clamp(10 * zoom, 8.5, 11);
+  const pillH = clamp(16 * zoom, 13, 18);
+  const padX = clamp(5 * zoom, 4, 6);
+  const gap = clamp(4 * zoom, 3, 5);
+  const y = box.y + box.h - pillH - Math.max(3, 4 * zoom);
+  const maxX = box.x + box.w - Math.max(4, 5 * zoom);
+  let x = box.x + Math.max(4, 5 * zoom);
+  ctx.save();
+  ctx.font = `500 ${font.toFixed(1)}px ${colors.font}`;
+  ctx.textBaseline = "middle";
+  const maxPillW = Math.max(44, Math.min(110 * zoom, (box.w - 16) * 0.62));
+  let drawn = 0;
+  const cap = Math.min(MAX_TILE_TAGS, tags.length);
+  for (let i = 0; i < cap; i += 1) {
+    const label = String(tags[i] || "");
+    if (!label) continue;
+    const remAfter = tags.length - (i + 1);
+    const reserve = remAfter > 0 ? 28 : 0;
+    const avail = maxX - x - reserve;
+    if (avail < 28) break;
+    const fit = fitLabel(ctx, label, Math.min(maxPillW, avail - 2 * padX));
+    if (!fit.text) break;
+    const w = fit.width + 2 * padX;
+    const lit = Boolean(activeTagKey) && tagKey(label) === activeTagKey;
+    rr(ctx, x, y, w, pillH, pillH / 2);
+    ctx.fillStyle = lit ? colors.accentSoft : colors.chrome;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = lit ? colors.accent : colors.border;
+    ctx.stroke();
+    ctx.fillStyle = lit || label.startsWith("#") ? colors.accent : colors.text;
+    ctx.fillText(fit.text, x + padX, y + pillH / 2);
+    x += w + gap;
+    drawn += 1;
+  }
+  const hidden = tags.length - drawn;
+  if (hidden > 0 && maxX - x >= 22) {
+    const more = `+${hidden}`;
+    const mw = ctx.measureText(more).width + 2 * padX;
+    if (x + mw <= maxX + 1) {
+      rr(ctx, x, y, mw, pillH, pillH / 2);
+      ctx.fillStyle = colors.chrome;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = colors.border;
+      ctx.stroke();
+      ctx.fillStyle = colors.muted;
+      ctx.fillText(more, x + padX, y + pillH / 2);
+    }
+  }
+  ctx.restore();
+}
+
+// Gap #4: quick-action button geometry on an active-page tile, shared by canvas draw and pointer hit testing.
+export function activeTileActions(n, r, { compassAvailable = false } = {}) {
+  if (!n || n.role !== "active" || !r || r.w < LOD_FEW_PX || r.h < 64) return [];
+  const zoom = clamp(r.w / Math.max(1, n.rect?.w || TILE_W), 0.5, 1.4);
+  const pad = clamp(10 * zoom, 6, 12);
+  const btnH = clamp(20 * zoom, 16, 22);
+  const gap = clamp(5 * zoom, 4, 6);
+  const y = r.y + r.h - pad - btnH;
+  const specs = [];
+  if (compassAvailable) specs.push({ id: "compass", label: "Compass", w: Math.round(62 * zoom) });
+  specs.push(n.hasBoard ? { id: "board", label: "Board", w: Math.round(48 * zoom) } : { id: "new-board", label: "+ Board", w: Math.round(58 * zoom) });
+  let x = r.x + r.w - pad;
+  const out = [];
+  for (let i = specs.length - 1; i >= 0; i -= 1) {
+    const sp = specs[i];
+    x -= sp.w;
+    if (x < r.x + pad) break;
+    out.unshift({ id: sp.id, label: sp.label, rect: { x, y, w: sp.w, h: btnH } });
+    x -= gap;
+  }
+  return out;
+}
+
+// Gap #4: a proportionally sized active-page tile (title, fragment count & recency, board badge, quick action buttons).
+function drawActiveTile(ctx, n, s, rect, out) {
+  const { colors, cam } = s;
+  const r = screenRect(rect, cam);
+  const sw = r.w;
+  if (sw < 2) return;
+  const zoom = sw / Math.max(1, n.rect?.w || TILE_W);
+  const focused = s.focusId === n.id;
+  const dimmed = Boolean(s.activeMatches) && !s.activeMatches.has(n.pageUid);
+  const hover = s.hoverId === n.id;
+  const weight = clamp(Number(n.weight) || 0.5, 0, 1);
+  ctx.save();
+  if (dimmed) ctx.globalAlpha = 0.22;
+  if (sw < LOD_TINT_PX) {
+    ctx.fillStyle = n.hasBoard ? colors.accentSoft : colors.border;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.restore();
+    if (focused) ring(ctx, r, colors.accent, 2);
+    return;
+  }
+  const plain = sw < LOD_PLAIN_PX;
+  const radius = clamp(8 * zoom, 2, 10);
+  if (plain) {
+    ctx.fillStyle = colors.card;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hover ? colors.accent : colors.border;
+    ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
+  } else {
+    rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, radius);
+    ctx.fillStyle = colors.card;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hover ? colors.accent : colors.border;
+    ctx.stroke();
+  }
+  // Subtle left heat rail proportional to activity weight.
+  const railW = clamp((2.5 + weight * 2.5) * zoom, 2, 5);
+  ctx.save();
+  if (!plain) {
+    rr(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, radius);
+    ctx.clip();
+  }
+  ctx.fillStyle = n.hasBoard ? colors.accent : colors.strong;
+  ctx.globalAlpha = (ctx.globalAlpha ?? 1) * (0.35 + weight * 0.55);
+  ctx.fillRect(r.x, r.y, railW, r.h);
+  ctx.restore();
+
+  const pad = clamp(10 * zoom, 5, 12);
+  const left = r.x + pad + railW;
+  let right = r.x + r.w - pad;
+  if (sw >= 72) {
+    const titleFont = clamp((13 + weight * 2.5) * zoom, 9.5, 16);
+    const metaFont = clamp(11 * zoom, 8.5, 11.5);
+    const titleY = r.y + pad + titleFont * 0.6;
+    ctx.textBaseline = "middle";
+    // Board count badge in top-right if the page already has Plexus boards.
+    if (n.boardCount > 0 && sw >= LOD_FEW_PX) {
+      const bText = `${n.boardCount} ${n.boardCount === 1 ? "board" : "boards"}`;
+      ctx.font = `600 ${Math.max(9, metaFont - 0.5).toFixed(1)}px ${colors.font}`;
+      const bw = ctx.measureText(bText).width + 10;
+      const bh = Math.max(15, metaFont + 5);
+      if (right - left > bw + 44) {
+        const bx = right - bw;
+        rr(ctx, bx, titleY - bh / 2, bw, bh, bh / 2);
+        ctx.fillStyle = colors.accentSoft;
+        ctx.fill();
+        ctx.fillStyle = colors.accent;
+        ctx.fillText(bText, bx + 5, titleY);
+        right = bx - 6;
+      }
+    }
+    ctx.font = `700 ${titleFont.toFixed(1)}px ${colors.font}`;
+    const fit = fitLabel(ctx, n.pageTitle || n.title || "", Math.max(0, right - left));
+    ctx.fillStyle = colors.text;
+    if (fit.text) {
+      ctx.fillText(fit.text, left, titleY);
+      out.named.add(n.id);
+    }
+    out.captions.push({ x: r.x, y: titleY - titleFont / 2 - 2, w: r.w, h: titleFont + 4 });
+    const tipTitle = n.meta ? `${n.pageTitle || n.title}\n${n.meta}` : (n.pageTitle || n.title || "");
+    if (fit.clipped) out.clipped.set(n.id, tipTitle);
+
+    const metaY = titleY + titleFont * 0.85 + Math.max(4, 5 * zoom);
+    if (n.meta && metaY + metaFont / 2 < r.y + r.h - 4) {
+      ctx.font = `500 ${metaFont.toFixed(1)}px ${colors.font}`;
+      ctx.fillStyle = colors.muted;
+      const mf = fitLabel(ctx, n.meta, r.x + r.w - pad - left);
+      if (mf.text) ctx.fillText(mf.text, left, metaY);
+    }
+
+    // Quick-action buttons at bottom-right.
+    const actions = activeTileActions(n, r, { compassAvailable: Boolean(s.compassAvailable) });
+    if (actions.length) {
+      const btnFont = clamp(10.5 * zoom, 8.5, 11);
+      ctx.font = `600 ${btnFont.toFixed(1)}px ${colors.font}`;
+      for (const act of actions) {
+        const ar = act.rect;
+        const lit = hover && s.hoverActiveAct === act.id;
+        rr(ctx, ar.x + 0.5, ar.y + 0.5, ar.w - 1, ar.h - 1, clamp(5 * zoom, 3, 6));
+        ctx.fillStyle = lit ? colors.accentSoft : colors.surface;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = lit ? colors.accent : colors.border;
+        ctx.stroke();
+        ctx.fillStyle = lit || act.id === "board" ? colors.accent : colors.text;
+        const tw = ctx.measureText(act.label).width;
+        ctx.fillText(act.label, ar.x + Math.max(4, (ar.w - tw) / 2), ar.y + ar.h / 2);
+      }
+    }
+  }
+  ctx.restore();
+  if (focused) ring(ctx, r, colors.accent, 2);
+}
+
 function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
   if (n.role === "drawing") {
     if (!ghost) drawDrawingTile(ctx, n, s, rect, out);
+    return;
+  }
+  if (n.role === "active") {
+    if (!ghost) drawActiveTile(ctx, n, s, rect, out);
     return;
   }
   if (n.nested) {
@@ -387,6 +588,7 @@ function drawTile(ctx, n, s, rect, out, { ghost = false } = {}) {
     out.bodyNotes = (out.bodyNotes || 0) + 1;
   }
   if (entry && sw >= LOD_FEW_PX) drawBadge(ctx, entry, box, colors);
+  if (entry?.tags?.length && sw >= LOD_FEW_PX) drawTagPills(ctx, entry.tags, box, colors, zoom, s.activeTagKey);
   if (cap.show) drawCaption(ctx, n, s, r, cap, zoom, entry, out);
   ctx.restore();
   if (highlighted) ring(ctx, r, colors.accent, 2.5);
@@ -664,7 +866,7 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.restore();
   }
 
-  // Footer counts line (cards + nested boards).
+  // Footer counts line (cards + nested boards) and optional compact tag pills when there is room.
   if (sw >= LOD_FEW_PX && footH >= 12) {
     const parts = [];
     if (Number.isFinite(entry?.cards) && entry.cards > 0) parts.push(`${entry.cards} ${entry.cards === 1 ? "card" : "cards"}`);
@@ -677,6 +879,9 @@ function drawNestedBoard(ctx, n, s, rect, out, { ghost = false } = {}) {
     ctx.textBaseline = "middle";
     const ff = fitLabel(ctx, footText, f.w - 2 * pad);
     if (ff.text) ctx.fillText(ff.text, f.x + pad, f.y + f.h - footH / 2);
+  }
+  if (entry?.tags?.length && sw >= LOD_FEW_PX && bodyBox.h >= 34) {
+    drawTagPills(ctx, entry.tags, { x: f.x + 4, y: f.y + effHeadH, w: f.w - 8, h: Math.max(28, f.h - effHeadH - footH) }, colors, zoom, s.activeTagKey);
   }
 
   ctx.restore();
@@ -729,7 +934,7 @@ function drawFarNames(ctx, s, out) {
     const r = screenRect(s.rectOf ? s.rectOf(n) : n.rect, s.cam);
     if (out.named.has(n.id) || r.w < 6) continue;
     // R6 L1: a sub-page's stack is named the same way as a tile.
-    const text = n.type === "stack" || n.role === "drawing" ? n.title || "" : s.nameOf(n.uid)?.text || "";
+    const text = n.type === "stack" || n.role === "drawing" || n.role === "active" ? (n.pageTitle || n.title || "") : s.nameOf(n.uid)?.text || "";
     if (!text) continue;
     const fit = fitLabel(ctx, text, FAR_NAME_MAX_W);
     if (!fit.text) continue;

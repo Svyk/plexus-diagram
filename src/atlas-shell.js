@@ -281,6 +281,8 @@ export function createAtlasShell({
   const wrapActions = (a) => ({
     canDrop: (uid, target) => a.canDrop(uid, target),
     upTarget: (uid) => a.upTarget?.(uid) ?? null,
+    editTags: typeof a.editTags === "function" ? (uid, diff) => a.editTags(uid, diff) : null,
+    queryActive: typeof a.queryActive === "function" ? (opts) => a.queryActive(opts) : null,
     async move(uid, target) {
       const result = await a.move(uid, target);
       if (!result?.ok) return result;
@@ -337,6 +339,9 @@ export function createAtlasShell({
       onOpenPage: openPage,
       onNew: newDiagram,
       onRename: (uid, title) => renameBoard(uid, title),
+      onEditTags: actions.editTags,
+      onQueryActive: actions.queryActive,
+      activeBoardUid: () => onScreenUid(),
       onDelete: typeof forgetBoards === "function" ? (uid) => { askDelete(uid); } : null,
       onHide: () => { try { deleter?.mapClosed?.(); } catch { /* dialog */ } },
       arrangement,

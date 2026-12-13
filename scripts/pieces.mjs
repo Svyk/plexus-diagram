@@ -94,6 +94,8 @@ export const PIECES = {
   "atlas": [
     "src/model/atlas-index.js",
     "src/model/atlas-actions.js",
+    "src/model/atlas-tags.js",
+    "src/model/atlas-active.js",
     "src/model/convert-all.js",
     "src/model/convert-run.js",
     "src/view/atlas-view.js",

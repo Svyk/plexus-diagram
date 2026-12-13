@@ -4,6 +4,8 @@
 // open state.
 import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { displayName } from "./atlas-index.js";
+import { queryActivePages } from "./atlas-active.js";
+import { applyBlockTagDiff, tagsFromBoard } from "./atlas-tags.js";
 import { boardPreview } from "./board.js";
 import { readFollow } from "./follow.js";
 import { isContainerString } from "./regions.js";
@@ -332,5 +334,30 @@ export function createAtlasActions({ host, index, settings } = {}) {
     return { ok: true, label, undo, created };
   }
 
-  return { canDrop, move, upTarget };
+  // HEP-16: edit inline `#tag` tokens on a board block in one normal block-string write (one undo step).
+  // Never touches `{{[[diagram]]}}` or layout props.
+  async function editTags(uid, { add = [], remove = [] } = {}) {
+    if (!uid) return { ok: false, label: LABELS.gone };
+    let cur = null;
+    try { cur = host.blockString?.(uid); } catch { cur = null; }
+    if (typeof cur !== "string") {
+      try { cur = host.pullEntity?.("[:block/string]", uid)?.[":block/string"] ?? null; } catch { cur = null; }
+    }
+    if (typeof cur !== "string" || !isDiagramString(cur)) return { ok: false, label: LABELS.gone };
+    const next = applyBlockTagDiff(cur, { add, remove });
+    if (next !== cur) {
+      try { await host.updateString(uid, next); } catch { return { ok: false, label: "Could not update tags" }; }
+    }
+    index?.applyTags?.(uid, { string: next });
+    index?.touchAll?.();
+    return { ok: true, string: next, tags: index?.get?.(uid)?.tags || tagsFromBoard(next) };
+  }
+
+  // Gap #4: on-demand whole-graph "What has been active" (30d / 90d) read. Zero writes.
+  function queryActive({ days = 30, includeDaily = false, limit } = {}) {
+    const entries = index?.entries?.() || [];
+    return queryActivePages({ host, entries, days, includeDaily, limit });
+  }
+
+  return { canDrop, move, upTarget, editTags, queryActive };
 }

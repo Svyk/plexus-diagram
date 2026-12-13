@@ -453,6 +453,8 @@ export function buildMenu(kind, ctx = {}) {
       if (c.isMind) {
         out.push(make("mind-rotate", c.mindDir === "down" ? "Rotate mind map (horizontal)" : "Rotate mind map (vertical)"));
         out.push(make("mind-copy-branch", "Copy branch as outline"));
+        if (c.mindNode && c.mindNode !== c.item?.uid) out.push(make("mind-delete-keep", "Delete node (keep children)"));
+        out.push(make("mind-to-cards", "Turn into cards"));
       }
       if (c.hasOutline && !c.isMind) {
         out.push(make("mind-map", "Expand as mind map"));

@@ -3,7 +3,7 @@
 // from this tidy-tree layout, so the outline is the single source of truth: an edit anywhere in Roam changes the map.
 // Pure: no DOM, no Roam calls. Node sizes are estimated from the text, so the model, the canvas tier and the exports
 // all agree without measuring.
-import { plainText, readMind, DEFAULT_MIND } from "./schema.js";
+import { plainText, readMind, readPlexus, styleColor, DEFAULT_MIND } from "./schema.js";
 import { branchColor } from "./mindmap.js";
 
 export { MIND_MAP_DIRS, MIND_MAP_SPACINGS, MIND_MAP_COLORS, DEFAULT_MIND, readMind, writeMind } from "./schema.js";
@@ -96,6 +96,8 @@ const kidsOf = (n) => {
 const uidOf = (n) => n?.[":block/uid"] ?? n?.uid ?? "";
 const strOf = (n) => String(n?.[":block/string"] ?? n?.string ?? "");
 const openOf = (n) => (n?.[":block/open"] ?? n?.open) !== false;
+// R11 HEP-17: a branch node's own colour (its block's plexus.color); its descendants take it too.
+const ownColorOf = (n) => styleColor(readPlexus(n?.[":block/props"] ?? n?.props)?.color) || null;
 const refsOf = (n) => {
   const r = n?.[":block/refs"] ?? n?.refs;
   return Array.isArray(r) ? r : r ? [r] : [];
@@ -135,15 +137,16 @@ const countAll = (n) => {
 // text holds a block ref is sized for the text the screen renders, with the same two-level rule as the export. The
 // ref bodies the board pull carried on the node come first. A ref that is not known yet keeps today's size and its uid
 // lands in `missing`, so the caller can read it once off the hot path and lay out again.
-export function mindLayout(root, mindIn = null, { refText = null } = {}) {
+// sizeOf(text, depth) and gaps override the node boxes and spacing (Turn into cards lays the tree out with card sizes).
+export function mindLayout(root, mindIn = null, { refText = null, sizeOf = null, gaps = null } = {}) {
   const mind = readMind(mindIn) || { ...DEFAULT_MIND };
-  const gap = MIND_MAP_GAPS[mind.spacing] || MIND_MAP_GAPS.normal;
+  const gap = gaps || MIND_MAP_GAPS[mind.spacing] || MIND_MAP_GAPS.normal;
   const nodes = new Map();
   const order = [];
   let count = 0;
   const sig = [mind.dir, mind.spacing, mind.colors];
   const missing = new Set();
-  const build = (n, depth, parentUid, branch, side, index) => {
+  const build = (n, depth, parentUid, branch, side, index, inherited = null) => {
     const uid = uidOf(n);
     const string = strOf(n);
     let text = plainText(string, 400) || "";
@@ -165,22 +168,23 @@ export function mindLayout(root, mindIn = null, { refText = null } = {}) {
         shownSig = `=${text}`;
       }
     }
-    const size = nodeSize(text || " ", depth);
+    const size = (typeof sizeOf === "function" && sizeOf(text || " ", depth)) || nodeSize(text || " ", depth);
     const kids = kidsOf(n);
     const open = openOf(n) || depth === 0;
+    const color = depth > 0 ? ownColorOf(n) || inherited : null;
     const node = {
-      uid, parentUid, depth, x: 0, y: 0, w: size.w, h: size.h, font: size.font, text, string,
-      branch, side, kids: [], hidden: 0, open, index, sub: 0,
+      uid, parentUid, depth, x: 0, y: 0, w: size.w, h: size.h, font: size.font ?? mindFont(depth), text, string,
+      branch, side, kids: [], hidden: 0, open, index, sub: 0, ...(color ? { color } : {}),
     };
     nodes.set(uid, node);
     order.push(uid);
     count += 1;
-    sig.push(`${depth}|${uid}|${openOf(n) ? 1 : 0}|${string}${shownSig}`);
+    sig.push(`${depth}|${uid}|${openOf(n) ? 1 : 0}|${string}${shownSig}${color ? `|c=${color}` : ""}`);
     if (!kids.length) return node;
     if (!open) { node.hidden = countAll(n); sig.push(`-${node.hidden}`); return node; }
     kids.forEach((k, i) => {
       if (count >= MIND_NODE_CAP) { node.hidden += 1 + countAll(k); return; }
-      const child = build(k, depth + 1, uid, depth === 0 ? i : branch, side, i);
+      const child = build(k, depth + 1, uid, depth === 0 ? i : branch, side, i, color);
       node.kids.push(child.uid);
     });
     if (node.hidden) sig.push(`+${node.hidden}`);
@@ -251,7 +255,9 @@ export function mindLayout(root, mindIn = null, { refText = null } = {}) {
 // The palette colour of a node's branch (null for the root, or in mono mode).
 export function mindBranchColor(layout, uid) {
   const n = layout?.nodes?.get(uid);
-  if (!n || n.depth === 0 || layout.mind?.colors === "mono") return null;
+  if (!n || n.depth === 0) return null;
+  if (n.color) return n.color;
+  if (layout.mind?.colors === "mono") return null;
   // branchColor(0) is gray, kept for the neutral root; branches take the nine colours after it.
   return branchColor(1 + (n.branch % 9));
 }
@@ -382,4 +388,79 @@ export function mindRowMeasure(item, nodeUid) {
   const x = n.x - (item.mindDx || 0);
   const y = n.y - (item.mindDy || 0);
   return { bodyTop: 0, bodyBottom: item.h, rowTop: y, rowHeight: n.h, rowLeft: x, rowRight: x + n.w, rendered: true };
+}
+
+// ---- R11 HEP-18: mind map edits that are planned here and written by the session in one transaction ----
+
+const findWithParent = (n, uid, parent = null) => {
+  if (uidOf(n) === uid) return { node: n, parent };
+  for (const k of kidsOf(n)) { const hit = findWithParent(k, uid, n); if (hit) return hit; }
+  return null;
+};
+
+// Option+Delete: the node goes and its children take its place under its parent, in their order. `root` is the map's
+// root (pull or plain form). Each child moves to the node's index while the node is still there (a move across
+// parents, where Roam and the model read a numeric order the same way), so they land in order before it; then the node
+// is deleted. Returns { parentUid, nodeUid, moves: [{ uid, parent, order }], writes } or { error } (root, not found,
+// over the cap); null with no root.
+export function planDeleteNodeKeepChildren(root, nodeUid, { cap = 45 } = {}) {
+  if (!root || !nodeUid) return null;
+  const hit = findWithParent(root, nodeUid);
+  if (!hit) return { error: "That node is not in this mind map." };
+  if (!hit.parent) return { error: "The central topic cannot be deleted this way." };
+  const parentUid = uidOf(hit.parent);
+  const at = kidsOf(hit.parent).findIndex((k) => uidOf(k) === nodeUid);
+  const kids = kidsOf(hit.node).map(uidOf).filter(Boolean);
+  const writes = kids.length + 1;
+  if (writes > cap) {
+    return { error: `This node has ${kids.length} children: moving them up and deleting it needs ${writes} writes, but one undo step holds ${cap}.` };
+  }
+  const moves = kids.map((uid, i) => ({ uid, parent: parentUid, order: Math.max(0, at) + i }));
+  return { parentUid, nodeUid, moves, writes };
+}
+
+// The size a node gets as an ordinary card in "Turn into cards".
+export function mindCardSize(text, depth) {
+  const n = nodeSize(text, depth);
+  const w = Math.round(Math.min(320, Math.max(depth === 0 ? 220 : 180, n.w * 1.1 + 40)));
+  const h = Math.round(Math.max(depth === 0 ? 72 : 56, n.lines * 22 + 36));
+  return { w, h, font: n.font };
+}
+const CARD_GAPS = Object.freeze({ h: 120, v: 32 });
+
+// "Turn into cards": every drawn node of a mind map card becomes an ordinary card on the board (the root keeps its
+// block and becomes a plain card; every other node block moves out to the map's container), with one arrow from each
+// parent to each child. Positions come from the same tidy tree with card sizes, anchored where the root node is now.
+// Hidden nodes (under a closed node) stay children of that node's card. `worldRect` is the map card's world rect.
+// writes: 1 (root props) + 2 per other node (move, props) + 1 per arrow, plus 1 when the board has no Connections
+// block yet. Over `cap` it returns { error } and plans nothing.
+export function planMindMapToCards(item, { worldRect, cap = 45, containerExists = true, refText = null } = {}) {
+  if (!item?.mind || !item.uid) return { error: "Not a mind map." };
+  const rect = worldRect || { x: item.x || 0, y: item.y || 0 };
+  const tree = { uid: item.uid, string: item.string || "", children: item.content || [], open: true };
+  const layout = mindLayout(tree, item.mind, { refText, sizeOf: mindCardSize, gaps: CARD_GAPS });
+  const n = layout.order.length;
+  const writes = 1 + (n - 1) * 3 + (containerExists || n < 2 ? 0 : 1);
+  if (writes > cap) {
+    return { error: `This mind map has ${n} nodes: turning it into cards needs ${writes} writes, but one undo step holds ${cap}. Fold or split some branches first.`, nodes: n, writes };
+  }
+  // The root node sits at the root's stored top-left: the frame's world x/y minus the frame offset.
+  const ox = rect.x - (item.mindDx || 0);
+  const oy = rect.y - (item.mindDy || 0);
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const cards = layout.order.map((uid) => {
+    const node = layout.nodes.get(uid);
+    return {
+      uid,
+      root: node.depth === 0,
+      parentUid: node.parentUid,
+      x: r1(ox + node.x),
+      y: r1(oy + node.y),
+      w: node.w,
+      h: node.h,
+      color: node.depth === 0 ? (item.color || null) : mindBranchColor(layout, uid),
+    };
+  });
+  const edges = layout.links.map(([from, to]) => ({ from, to, color: mindBranchColor(layout, to) }));
+  return { nodes: n, writes, cards, edges };
 }

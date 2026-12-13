@@ -542,3 +542,24 @@ Speed Wave 5 performance helpers and cleanup hooks.
 | `ATLAS_QUIET_MS`, `createQuietIdle(opts)` (src/feature.js) | Holds background Atlas prewarm slices until `ATLAS_QUIET_MS` (3500 ms) after the last board open unless the Atlas overlay is open. |
 | `ATLAS_SLICE_MS` (src/model/atlas-index.js) | 6 ms slice budget for Atlas background name/diagram indexing. |
 | `disposeTopbarCache()`, `topbarStats` (src/view/fullscreen.js) | Disconnects cached `.rm-topbar` `ResizeObserver` entries on extension unload and exposes topbar read/hit counters. |
+
+## 3.64.0 additions
+
+Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB reader & highlights (HEP-13), Web page cards with readable text & highlights (HEP-14), Picture OCR in Card Library search & Depot (HEP-15), and Automatic picture kind sorting (IMG-1).
+
+| Export | Contract |
+|---|---|
+| `classifyVideoUrl`, `parseVideoSource`, `parseVideoTimestamp`, `formatRoamTimestamp`, `formatDisplayTime`, `parseTimestampSeconds` (src/model/video-macro.js) | Core-resident Roam video/audio/YouTube/Vimeo/Loom/upload URL parser and Roam-native `{{[[video-timestamp]]: ((uid)) HH:MM:SS}}` formatter/parser (`fRb` / `hRb` parity). |
+| `extractTranscriptLines`, `parseVttOrSrt`, `parseCaptionsXml`, `planTranscriptWrites`, `planTimestampCard`, `fetchVideoText` (src/model/video.js) | Lazy `read`-piece transcript extraction, caption/VTT/SRT parsing, capped collapsed `Transcript` write planner, and timestamp card planner. |
+| `createVideoPane` (src/view/video-pane.js) | Lazy `read`-piece side pane playing YouTube/Vimeo/Loom iframes (`postMessage` seek) and user-uploaded Roam `<video>`/`<audio>` (with `.enc` blob URL cleanup), clickable timestamps, Insert timestamp, on-demand Get/Paste transcript, and drag/add to board. |
+| `parseEpubSource`, `isEpubCard`, `epubCardState` (src/model/epub-source.js) | Core-resident EPUB card and EPUB highlight card detector. |
+| `unzipEpub`, `parseEpubBytes`, `chapterBlocks`, `locateHighlightInChapter`, `planEpubHighlightWrite`, `writeEpubHighlight`, `blockRuns` (src/model/epub.js) | Pure-JS zero-`eval` Depot-safe ZIP (`DecompressionStream("deflate-raw")`) and EPUB 2/3 OPF/ToC/chapter parser with zip-bomb caps and `plexus-epub` highlight locator planner. |
+| `createEpubPane`, `loadEpubBytes` (src/view/epub-pane.js) | Lazy `read`-piece EPUB reader side pane with ToC, chapter navigation, font scaling, text-selection highlights in one undo group, click-to-jump from highlight cards, drag/add to board, and blob URL cleanup. |
+| `mayBeWebLink`, `parseWebCardSource`, `readWebCardChildren` (src/model/web-link.js) | Core-resident web link card detector (excluding PDFs, EPUBs, pictures, videos and Roam uploads) and stored readable-text/highlight child reader. |
+| `extractReadableHtml`, `planReadableWrite`, `planWebHighlight`, `roamSafe` (src/model/web-card.js) | Lazy `read`-piece HTML article extractor (`og:title`, `og:image`, bounded paragraphs), Roam-syntax escaping, collapsed `Readable text` writer, and `Highlights` writer. |
+| `fetchReadable` (src/host/web-fetch.js) | On-demand public-URL web fetcher (direct CORS, then Roam's CORS proxy via `isProxyableUrl`, never private/local/Roam uploads) with quiet fallback on blocked sites. |
+| `createWebReader` (src/view/web-pane.js) | Lazy `read`-piece web reader side pane with on-demand fetch, Paste article text fallback, text-selection highlights, and drag/add highlight cards onto the board. |
+| `createHelperImageOcr` (src/host/helper-image-ocr.js) | Depot-safe adapter delegating picture OCR bytes to the paired local parse helper's `POST /v1/ocr-image` (`127.0.0.1` loopback only, Apple Vision on macOS). |
+| `ocrImageBytes` (src/host/parse-helper-client.js) | Sends raw image bytes (`image/*`) to `POST /v1/ocr-image` on the local parse helper with bearer auth and loopback address space. |
+| `IMAGE_KINDS`, `IMAGE_KIND_SET`, `normalizeImageKind`, `extractPixelCues`, `classifyImageKind`, `effectiveImageKind`, `kindFilterMatch` (src/model/image-kinds.js) | On-device picture kind classifier (`photo`, `screenshot`, `chart`, `diagram`, `table`, `page`, `handwriting`, `cover`) fusing 64×64 pixel/shape/palette/text cues with optional CLIP prototypes under high-precision abstention gating and sticky manual `userKind` overrides. |
+| `decodeProtos` (src/model/image-kind-protos.js) | Compact Int8-quantized 512-dim CLIP text prototypes for the 8 picture kinds (Depot-safe pure JS). |

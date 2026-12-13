@@ -697,7 +697,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Performance | Disable on mobile | Do not open diagrams on a phone. |
 | Performance | Collapse the outline | Fold an enhanced board once, so the outline does not list every card. Opening the bullet is remembered. |
 | Performance | Speed log | Record open time, click-to-paint, pan frame rate, and long tasks in this tab. Nothing is sent or saved. |
-| PDF parse | Parse helper address | Address of the local parse helper. The default is http://127.0.0.1:48765. Plexus calls it only when you parse. |
+| PDF parse | Parse helper address | Address of the local parse helper. The default is http://127.0.0.1:48765. Plexus calls it only when you parse, or to read words in pictures when Read text in images is on. |
 | PDF parse | Default parse engine | Auto uses the built-in parser and offers Docling when the helper is ready. Built-in never calls the helper. Docling uses the helper. |
 | PDF parse | Formula enrichment | Ask Docling to read formulas as LaTeX. Off leaves a formula as a crop. This is the slow part of a Docling parse. |
 | PDF parse | Parse OCR | Auto lets the helper decide. On forces OCR. Off skips it. Scanned pages need OCR. |
@@ -713,7 +713,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | PDF parse | PDF footnotes | Extension writes each note under the page's #footnotes block and links it with an alias, the format of the Footnotes extension (it works without the extension). Plain keeps (N) in the text with the notes as lines. Off keeps the PDF's own marks. |
 | Image search | Index image colours | On. While the board search panel lists Image or Figure cards, Plexus reads each picture once, in the background, to find its main colours so you can search by colour. Nothing leaves this device. |
 | Image search | Read pictures other sites block | Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent. |
-| Image search | Read text in images | Pages install only (the Depot build has no such row). Off. On lets the board search find words inside pictures, using the in-browser reading models. It only runs when those models are already on this device, never downloads them, and reads at most a few dozen pictures per session. |
+| Image search | Read text in images | Off. On lets the board and library searches find words inside pictures, read by the in-browser reading models when already on this device (Pages install, never downloaded for this) or by the local parse helper on this computer (Depot and Pages installs). Text stays in this device's picture index and never leaves the device. Reads at most a few dozen pictures per session. |
 | Image search | Search pictures by what they show | Pages install only (the Depot build has no such row). Off. Downloads about 75 MB once (a model from Hugging Face and its runtime from jsDelivr), and 45 MB more the first time you search with words. It runs on this device. Pictures and searches are not sent anywhere. |
 | Advanced | Commas between refs | Off (the default): `Tags:: [[a]], [[b]]` is one text value. On: each ref is its own value in lanes, Kanban, the table, arrows and chips. |
 | Advanced | Attributes reached through another block | Off (the default): attributes under a block elsewhere that is just a card's `[[page]]` or `((block))` show only in Info and arrows. On: chips, lanes, Kanban and the table show them too. |

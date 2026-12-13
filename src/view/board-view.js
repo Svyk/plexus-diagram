@@ -8362,6 +8362,12 @@ function buildBoardView(onFail, {
         if (text) copyText(text, "Branch copied as outline");
         break;
       }
+      case "mind-delete-keep": {
+        const node = mc.rowUid || mindSel?.node || "";
+        if (item?.mind && node && node !== item.uid) void runMindAction({ action: "delete-keep-children" }, item.uid, node);
+        break;
+      }
+      case "mind-to-cards": if (item?.mind) { setMindSel("", ""); void session.mindToCards?.(item.uid); } break;
       case "spread-children": if (item) spreadChildren(item.uid); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
       case "connect-from-row":
@@ -14255,6 +14261,17 @@ function buildBoardView(onFail, {
         const next = parent ? (parent.kids[at - 1] || parent.kids[at + 1] || parent.uid) : card;
         await session.deleteMindNode?.(node);
         setMindSel(card, next);
+        break;
+      }
+      // R11 HEP-18: Option+Delete. The node goes, its children take its place; the first child (else a neighbour) is picked.
+      case "delete-keep-children": {
+        const n = layout.nodes.get(node);
+        if (!n || !n.parentUid) break;
+        const parent = layout.nodes.get(n.parentUid);
+        const at = parent ? parent.kids.indexOf(node) : -1;
+        const next = n.kids[0] || (parent ? (parent.kids[at - 1] || parent.kids[at + 1] || parent.uid) : card);
+        const ok = await session.mindDeleteKeepChildren?.(node);
+        if (ok) setMindSel(card, next);
         break;
       }
       default: break;

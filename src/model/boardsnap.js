@@ -60,8 +60,8 @@ const ROOT_TRANSIENT = new Set(["pxd-root--gesturing", "pxd-root--editing", "pxd
 // SW5-C: hashes of mid-sized texts are kept (an item sig's JSON on every rebuild, the same text each time). Texts outside
 // FNV_MEMO_MIN..FNV_MEMO_MAX_LEN (short ones are cheap; thumbnails are large) are hashed each time. Same values.
 const FNV_MEMO_MIN = 48;
-const FNV_MEMO_MAX_LEN = 4096;
-const FNV_MEMO_MAX = 8192;
+const FNV_MEMO_MAX_LEN = 512;
+const FNV_MEMO_MAX = 2048;
 const fnvMemo = new Map();
 export function fnv(text) {
   const s = String(text ?? "");

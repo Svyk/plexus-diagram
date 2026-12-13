@@ -33,12 +33,16 @@ function firstMatch(root, selectors) {
 // fullscreen and nested mount read it again). No observer: read every time, as before. A different or detached topbar
 // element reads again.
 const topbarCache = new WeakMap();
+const topbarEntries = new Set();
 export const topbarStats = { reads: 0, hits: 0 };
 function topbarEntry(root, topbar) {
   let entry = topbarCache.get(root);
   if (entry && entry.el === topbar) return entry;
-  try { entry?.ro?.disconnect?.(); } catch { /* gone */ }
-  entry = { el: topbar, bottom: null, ro: null };
+  if (entry) {
+    topbarEntries.delete(entry);
+    try { entry.ro?.disconnect?.(); } catch { /* gone */ }
+  }
+  entry = { root, el: topbar, bottom: null, ro: null };
   const RO = root?.defaultView?.ResizeObserver || globalThis.ResizeObserver;
   if (typeof RO === "function") {
     try {
@@ -48,7 +52,17 @@ function topbarEntry(root, topbar) {
     } catch { entry.ro = null; }
   }
   topbarCache.set(root, entry);
+  if (entry.ro) topbarEntries.add(entry);
   return entry;
+}
+export function disposeTopbarCache() {
+  for (const entry of topbarEntries) {
+    try { entry.ro?.disconnect?.(); } catch { /* gone */ }
+    entry.ro = null;
+    entry.bottom = null;
+    if (entry.root && typeof entry.root === "object") topbarCache.delete(entry.root);
+  }
+  topbarEntries.clear();
 }
 export function topbarOffset(root = globalThis.document) {
   const topbar = root?.querySelector?.(".rm-topbar");

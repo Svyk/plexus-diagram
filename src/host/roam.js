@@ -489,11 +489,12 @@ const PDF_KIDS_PATTERN = `[:block/uid {(limit :block/children nil) [:block/uid :
  {(limit :block/children nil) [:block/uid :block/string :block/order :block/props]}]}]`;
 const LINK_REFS_QUERY = "[:find ?b ?src :in $ [?b ...] :where [?src :block/refs ?b]]";
 // WS9: the same pairs from the targets' reverse refs (live: 3.2 ms instead of 22.8 ms per 60 targets).
-const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id]}]";
+// SW5: include :edit/time on each referencing block so editing a link label/attribute busts linkRowsCache immediately.
+const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id :edit/time]}]";
 // Roam answers a reverse-ref pull with :block/_refs, or with {:db/id n} alone when nothing refs the entity.
 const refsPullShaped = (nd) => Boolean(nd) && typeof nd === "object" && !Array.isArray(nd)
   && (":block/_refs" in nd || (":db/id" in nd && Object.keys(nd).length === 1));
-// [target, src] pairs for LINK_REFS_QUERY from one pull_many, or null when the answer is not Roam's shape.
+// [target, src, editTime] tuples for LINK_REFS_QUERY from one pull_many, or null when the answer is not Roam's shape.
 function linkPairsByPull(pullMany, targets) {
   let nodes = null;
   try { nodes = pullMany(LINK_REFS_PULL, targets); } catch { return null; }
@@ -511,7 +512,7 @@ function linkPairsByPull(pullMany, targets) {
       const key = `${b}|${src}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      pairs.push([b, src]);
+      pairs.push([b, src, ref?.[":edit/time"] ?? ""]);
     }
   });
   return pairs;
@@ -3320,16 +3321,34 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     return rows;
   };
   // SW5-C: link rows per (board, target), every card end kept, for LINK_ROWS_TTL_MS. A target answers from here while
-  // its reverse refs (the pairs, read every call) are the same sources in the same order; a new or dropped ref reads
-  // that target again. Reopening, a crumb back or full screen read only the pairs; a new card reads only its own rows.
+  // its reverse refs (the pairs, read every call) are the same sources in the same order with the same :edit/time; a
+  // new, dropped, or edited ref reads that target again. Reopening, a crumb back or full screen read only the pairs; a
+  // new card reads only its own rows.
   const linkRowsCache = new Map(); // `${boardEid}|${b}` -> { at, srcs, rows }
+  const dropLinkRowsFor = (uid, parentUid = null) => {
+    if (!linkRowsCache.size) return;
+    const isOwn = (keys, id) => Boolean(id) && keys.has(`b:${id}`) && !cache.isRef(id);
+    const skip = new Set();
+    for (const [boardUid, keys] of boardKeys) {
+      if (isOwn(keys, uid) && (!parentUid || isOwn(keys, parentUid))) {
+        const eid = host.resolveEid({ uid: boardUid });
+        if (eid != null) skip.add(`${eid}|`);
+      }
+    }
+    if (!skip.size) { linkRowsCache.clear(); return; }
+    for (const key of [...linkRowsCache.keys()]) {
+      let keep = false;
+      for (const pre of skip) if (key.startsWith(pre)) { keep = true; break; }
+      if (!keep) linkRowsCache.delete(key);
+    }
+  };
   const cachedLinkRows = (boardEid, eids, pairs) => {
     const order = [];
     const srcsOf = new Map();
-    for (const [b, src] of pairs) {
+    for (const [b, src, et] of pairs) {
       let list = srcsOf.get(b);
       if (!list) { list = []; srcsOf.set(b, list); order.push(b); }
-      list.push(src);
+      list.push(et === undefined || et === "" ? String(src) : `${src}@${et}`);
     }
     const now = Date.now();
     const misses = new Set();
@@ -4450,6 +4469,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       const entity = `[:node/title ${JSON.stringify(name)}]`;
       const wrapped = (before, after) => {
         forgetLinkedForTitle(name);
+        linkRowsCache.clear();
         cb(after, before);
       };
       watchData.addPullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
@@ -4874,6 +4894,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       let cur = null;
       try { cur = rawPull("[:block/string]", eidKey(uid)); } catch { cur = null; }
       if (typeof cur?.[":block/string"] === "string" && cur[":block/string"] === string) return;
+      dropLinkRowsFor(uid);
       if (PDF_STRING_RE.test(String(string ?? ""))) dropCoverIndex();
       const block = { uid, string };
       if (user && typeof user === "string") block["user-uid"] = user;
@@ -4911,6 +4932,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     async moveBlock(uid, parentUid, order = "last", user) {
+      dropLinkRowsFor(uid, parentUid);
       stats.writes++;
       const block = { uid };
       if (user && typeof user === "string") block["user-uid"] = user;

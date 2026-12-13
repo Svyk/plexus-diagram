@@ -374,7 +374,7 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
     const childLimits = [...String(pattern).matchAll(/\(limit :block\/children (\d+)\)/g)].map((m) => Number(m[1]));
     if (out && childLimits.length) capChildren(out, childLimits);
     else if (out && !String(pattern).includes("(limit :block/children nil)")) capChildren(out);
-    if (out && stamps && /:edit\/time|:page\/edit-/.test(String(pattern))) {
+    if (out && stamps && /:edit\/time|:page\/edit-/.test(String(pattern)) && !String(pattern).includes(":block/_refs")) {
       let vec = null;
       try { vec = parseEdn(String(pattern)); } catch { vec = null; }
       if (fake.pullCounter) fake.pullCounter.n += countNodes(out, vec);

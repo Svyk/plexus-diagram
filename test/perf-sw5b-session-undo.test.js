@@ -347,6 +347,25 @@ test("split watch: refresh keeps unchanged blocks; its change is published once;
     assert.equal(trees.length, 2);
     assert.equal(find(trees[1], "c7x1")[STR], "card seven");
     assert.equal(find(trees[1], "c3x4")[STR], "card edited");
+
+    // SW5-Review #1: a 4th-level child added under a why note (edges -> edge -> why -> child) still publishes.
+    await fake.api.data.block.create({ location: { "parent-uid": "e0", order: "last" }, block: { uid: "why0", string: "Why note" } });
+    await fake.flush();
+    const afterWhy = trees.length;
+    await fake.api.data.block.create({ location: { "parent-uid": "why0", order: "last" }, block: { uid: "whykid0", string: "detail" } });
+    await fake.flush();
+    assert.equal(trees.length, afterWhy + 1, "adding a child under a why note publishes");
+    assert.equal(find(trees[trees.length - 1], "why0")?.[KIDS]?.length, 1);
+
+    // SW5-Review #2: an external edit whose string was already patched in place on the cached block still publishes
+    // when Roam's container watch fires (only echoes of refresh() itself are skipped).
+    const cachedCard = find(trees[trees.length - 1], "c8x2");
+    assert.ok(cachedCard);
+    cachedCard[STR] = "patched in place";
+    const beforeExt = trees.length;
+    await fake.api.data.block.update({ block: { uid: "c8x2", string: "patched in place" } });
+    await fake.flush();
+    assert.equal(trees.length, beforeExt + 1, "external edit is not swallowed even if cached node string matched");
   } finally {
     off();
   }

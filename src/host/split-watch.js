@@ -239,18 +239,20 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
     } catch { return true; }
   };
 
-  const depthOfKind = (kind) => (kind === "edges" ? 3 : kind === "deep" ? Infinity : 2);
+  const depthOfKind = (kind) => (kind === "edges" ? 4 : kind === "deep" ? Infinity : 2);
   const patternOf = (kind) => (kind === "edges" ? EDGES_PATTERN : kind === "deep" ? deepPattern : STRUCT_PATTERN);
   const read = (pattern, id) => {
     try { return pull(pattern, entityOf(id)); } catch { return null; }
   };
+  const refreshed = new Set();
 
   // True when a container in the seed differs from the stored one (to its direct children). Contents are not
   // compared here (a walk of every card body on each refreshCardCache pull): a mounting card compares against what
   // was last published instead.
   const seedFrom = (full) => {
     if (!full?.[UID]) return false;
-    const depthOf = (kind) => (kind === "edges" ? 3 : kind === "deep" ? Infinity : 2);
+    refreshed.clear();
+    const depthOf = (kind) => (kind === "edges" ? 4 : kind === "deep" ? Infinity : 2);
     let changed = !sameKids([nodes.get(uid)], [full], 2);
     nodes.set(uid, full);
     const nextContent = new Map();
@@ -300,8 +302,9 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
       return;
     }
     const before = nodes.get(id);
-    // SW5-B: a container read again by refresh() comes back from Roam's own watch unchanged: nothing to assemble.
-    if (!owed && before?.[UID] && sameKids([before], [after], depthOfKind(kinds.get(id)))) return;
+    // SW5-B: only skip Roam's echo for a container that refresh() itself just replaced unchanged.
+    const wasRefreshed = refreshed.delete(id);
+    if (!owed && wasRefreshed && before?.[UID] && sameKids([before], [after], depthOfKind(kinds.get(id)))) return;
     const sole = before && editingUid ? soleStringChange(before, after) : null;
     nodes.set(id, after);
     if (sole && sole === editingUid && editQuietOn()) {
@@ -660,8 +663,9 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
           const got = readConsistent(id);
           if (got) {
             fingerprints.set(id, got.print);
-            if (stored?.[UID] && sameKids([stored], [got.whole], 3)) continue;
+            if (stored?.[UID] && sameKids([stored], [got.whole], 4)) continue;
             nodes.set(id, got.whole);
+            refreshed.add(id);
             changed = true;
             continue;
           }
@@ -669,12 +673,15 @@ export function createSplitWatch({ uid, seed, data, pull, deepPattern, onTree, o
         const fresh = read(patternOf(kind), id);
         if (fresh?.[UID]) {
           if (kind === "struct" && stored?.[UID] && sameKids([stored], [fresh], 2)) continue;
+          if (kind === "edges" && stored?.[UID] && sameKids([stored], [fresh], 4)) continue;
           nodes.set(id, fresh);
+          refreshed.add(id);
           changed = true;
           if (kind === "edges" && fingerprints.has(id)) fingerprints.set(id, null);
         } else if (id === uid) return null;
         else {
           nodes.delete(id);
+          refreshed.add(id);
           changed = true;
         }
       }

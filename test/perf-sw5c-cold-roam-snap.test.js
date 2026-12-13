@@ -165,7 +165,7 @@ test("SW5-C atlas: the names build of 3,500 titles runs in slices of ATLAS_SLICE
 
 // ---- 2. Roam reads -----------------------------------------------------------------------------------------------
 
-const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id]}]";
+const LINK_REFS_PULL = "[:db/id {(limit :block/_refs nil) [:db/id :edit/time]}]";
 
 // A graph of N page cards T0..T(N-1) on board "brd". Page Ti holds source block S(i) that refs T(i+1). Reads are logged.
 function linkGraph(n) {
@@ -176,10 +176,16 @@ function linkGraph(n) {
   for (let i = 0; i < n; i += 1) { titleEid.set(`T${i}`, 10 + i); titleOf.set(10 + i, `T${i}`); }
   const refs = new Map(); // target eid -> [src eid]
   const srcs = new Map(); // src eid -> { page, string, to }
-  const addSource = (src, page, to) => {
-    srcs.set(src, { page, string: `see [[${titleOf.get(to)}]]`, to });
+  const addSource = (src, page, to, editTime = 1) => {
+    srcs.set(src, { page, string: `see [[${titleOf.get(to)}]]`, to, editTime });
     if (!refs.has(to)) refs.set(to, []);
     refs.get(to).push(src);
+  };
+  const editSource = (src, string, editTime) => {
+    const rec = srcs.get(src);
+    if (!rec) return;
+    rec.string = string;
+    rec.editTime = editTime;
   };
   for (let i = 0; i + 1 < n; i += 1) addSource(1000 + i, 10 + i, 10 + i + 1);
   const log = [];
@@ -200,7 +206,7 @@ function linkGraph(n) {
     if (p === "[:db/id]") return { ":db/id": e };
     if (p === LINK_REFS_PULL) {
       const list = refs.get(e) || [];
-      return list.length ? { ":db/id": e, ":block/_refs": list.map((s) => ({ ":db/id": s })) } : { ":db/id": e };
+      return list.length ? { ":db/id": e, ":block/_refs": list.map((s) => ({ ":db/id": s, ":edit/time": srcs.get(s)?.editTime ?? 1 })) } : { ":db/id": e };
     }
     if (p.startsWith("[:db/id :block/uid :block/string {:block/page")) {
       const s = srcs.get(e);
@@ -224,7 +230,7 @@ function linkGraph(n) {
   const api = { ...fake.api, data };
   const host = createHost({ api, storage: fake.storage, graph: "g" });
   const targets = Array.from({ length: n }, (_, i) => 10 + i);
-  return { host, log, BOARD, targets, addSource, titleEid };
+  return { fake, host, log, BOARD, targets, addSource, editSource, titleEid };
 }
 const srcPulls = (log) => log.filter((x) => x.kind === "many" && x.pattern.startsWith("[:db/id :block/uid :block/string {:block/page"));
 const statsPulls = (log) => log.filter((x) => x.kind === "many" && x.pattern.includes("(limit :block/_parents nil)"));
@@ -275,6 +281,28 @@ test("SW5-C linkRows: cached rows still go through this call's card set", () => 
   // A fresh host reads the same rows.
   const h = linkGraph(10);
   assert.deepEqual(h.host.linkRows(h.BOARD, fewer, h.targets), rows);
+});
+
+test("SW5-C linkRows: editing an existing ref (:edit/time change) or an external block busts the cache immediately", async () => {
+  const g = linkGraph(10);
+  const eids = new Set(g.targets);
+  const first = g.host.linkRows(g.BOARD, eids, g.targets);
+  assert.equal(first.find((r) => r[2] === "s1002")[3], "see [[T3]]");
+  g.log.length = 0;
+  // Editing the label/attribute on an existing referencing block keeps the same source eid but bumps :edit/time.
+  g.editSource(1002, "Causes:: [[T3]]", 2);
+  const afterEdit = g.host.linkRows(g.BOARD, eids, g.targets);
+  assert.equal(afterEdit.find((r) => r[2] === "s1002")[3], "Causes:: [[T3]]", "edited source string is read immediately");
+  assert.equal(srcPulls(g.log).reduce((a, x) => a + x.n, 0), 1, "only the edited target's source was re-read");
+  // An external host.moveBlock clears cached rows even without an :edit/time change on the referencing block.
+  g.fake.seedPage({ title: "ExtA", uid: "extPageA", children: [{ uid: "extParent", string: "Owner::" }] });
+  g.fake.seedPage({ title: "ExtB", uid: "otherPage" });
+  g.editSource(1004, "Owner:: [[T5]]", 1); // same editTime as before
+  g.log.length = 0;
+  await g.host.moveBlock("extParent", "otherPage", 0);
+  const afterMove = g.host.linkRows(g.BOARD, eids, g.targets);
+  assert.equal(afterMove.find((r) => r[2] === "s1004")[3], "Owner:: [[T5]]", "external move busted linkRowsCache");
+  assert.ok(srcPulls(g.log).length > 0);
 });
 
 test("SW5-C cardStats: a repeat read of the same cards answers from the cache; a new card still reads every target", () => {

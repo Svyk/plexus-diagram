@@ -9,7 +9,7 @@ import { buildBoard, worldRects } from "../src/model/board.js";
 import { noteSpeedFlags } from "../src/settings.js";
 import { mountBoardView } from "../src/view/board-view.js";
 import { createChrome } from "../src/view/chrome.js";
-import { topbarOffset, topbarStats } from "../src/view/fullscreen.js";
+import { disposeTopbarCache, topbarOffset, topbarStats } from "../src/view/fullscreen.js";
 import { createGestureUnderlay } from "../src/view/gesture-underlay.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
@@ -423,4 +423,25 @@ test("SW5-A 5: topbarOffset is cached while the topbar's ResizeObserver sees no 
   } finally {
     globalThis.ResizeObserver = realRO;
   }
+});
+
+test("SW5-A 5: disposeTopbarCache disconnects every tracked ResizeObserver and drops the cached offset", () => {
+  const disconnected = [];
+  class RO {
+    constructor(cb) { this.cb = cb; }
+    observe() {}
+    disconnect() { disconnected.push(this); }
+  }
+  let reads = 0;
+  const bar = { isConnected: true, getBoundingClientRect: () => { reads += 1; return { bottom: 48 }; } };
+  const doc = { querySelector: (sel) => (sel === ".rm-topbar" ? bar : null), defaultView: { ResizeObserver: RO } };
+  assert.equal(topbarOffset(doc), 48);
+  assert.equal(topbarOffset(doc), 48);
+  assert.equal(reads, 1);
+  disposeTopbarCache();
+  assert.equal(disconnected.length, 1, "observer disconnected on dispose");
+  assert.equal(topbarOffset(doc), 48, "reads again after dispose");
+  assert.equal(reads, 2);
+  disposeTopbarCache();
+  assert.equal(disconnected.length, 2);
 });

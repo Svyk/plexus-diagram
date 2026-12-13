@@ -25,7 +25,7 @@ import { boardStamp, itemSig, tableGrid } from "./model/boardsnap.js";
 import { renderTableThumb, tableThumbKey, thumbBox } from "./view/table-thumb.js";
 import { tableUidOf } from "./model/roam-table.js";
 import { shouldNudgeQueries } from "./model/query-fold.js";
-import { applyFullscreenChrome, COVER_HOLD_MS, holdFsCover } from "./view/fullscreen.js";
+import { applyFullscreenChrome, COVER_HOLD_MS, disposeTopbarCache, holdFsCover } from "./view/fullscreen.js";
 import { installRoamStack, syncBoardClass } from "./view/roam-stack.js";
 import { focusOpenBlock } from "./model/card-children.js";
 import { zoomBoardTarget } from "./model/zoom-board.js";
@@ -501,6 +501,7 @@ export async function installPlexusDiagram({
   const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
   syncSlowLog();
   lifecycle.add(() => slowLog.stop());
+  lifecycle.add(() => disposeTopbarCache());
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
   const liveSettings = { get: (id) => settings[id] };
   let stopped = false;

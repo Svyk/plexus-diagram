@@ -505,6 +505,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     // changes (a canvas fillStyle write parses the colour every time).
     let lastFill = null;
     const pass = (inPass) => {
+      lastFill = null;
       for (const item of items) {
         if (item.cover) continue;
         const r = item.rect;

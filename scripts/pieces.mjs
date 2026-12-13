@@ -82,6 +82,8 @@ export const PIECES = {
   ],
   "tools": [
     "src/view/panel.js",
+    "src/view/contents-tab.js",
+    "src/view/piles-overlay.js",
     "src/view/board-chooser.js",
     "src/view/shortcut-sheet.js",
     "src/view/view-dialog.js",
@@ -127,6 +129,7 @@ export const DEFERRED = {
         "infoTabs": [],
         "relatedQuery": "",
         "refreshOutline": null,
+        "refreshContentsActive": null,
         "refreshSearch": null,
         "refreshBoards": null,
         "refreshPdfNames": null,

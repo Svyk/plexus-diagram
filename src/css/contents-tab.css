@@ -1,0 +1,110 @@
+/* HEP-6. The Contents tab as a folding outline: filter field, chevrons, card rows, the row in view, drag targets. */
+
+.pxd-root .pxd-contents__bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 2px;
+}
+
+.pxd-root .pxd-contents__filter {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--pxd-border, #d0d7de);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.pxd-root .pxd-contents__filter:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: -1px;
+}
+
+.pxd-root .pxd-contents__root {
+  padding: 6px 8px;
+  border: 1px dashed var(--pxd-border-strong, #8a9ba8);
+  border-radius: 6px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.pxd-root .pxd-contents__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.pxd-root .pxd-contents__row--card,
+.pxd-root .pxd-contents__row--board {
+  font-size: 12px;
+  color: var(--pxd-text, inherit);
+}
+
+.pxd-root .pxd-contents__row:hover {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+.pxd-root .pxd-contents__row:focus-visible {
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: -2px;
+}
+
+.pxd-root .pxd-contents__row--via .pxd-contents__title {
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-contents__row--active {
+  border-color: var(--pxd-accent);
+  box-shadow: inset 3px 0 0 var(--pxd-accent);
+}
+
+.pxd-root .pxd-contents__chev {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-muted);
+  font-size: 10px;
+  line-height: 16px;
+  transition: transform 120ms ease;
+}
+
+.pxd-root .pxd-contents__chev--open {
+  transform: rotate(90deg);
+}
+
+.pxd-root .pxd-contents__chev--empty {
+  visibility: hidden;
+}
+
+.pxd-root .pxd-contents__icon {
+  flex: 0 0 auto;
+  width: 12px;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  line-height: 1;
+  text-align: center;
+}
+
+.pxd-root .pxd-contents__drop {
+  border-color: var(--pxd-accent);
+  background: var(--pxd-accent-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-contents__chev { transition: none; }
+}

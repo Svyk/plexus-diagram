@@ -10,6 +10,7 @@ import { LIBRARY_DOC_TYPES, LIBRARY_PART_TYPES, LIBRARY_PLEXUS_TYPES, PARSE_PART
 import { sharedEncThumbs } from "../host/enc-thumbs.js";
 import { markTerms } from "../model/pdf-ident.js";
 import { rowsSig } from "../model/contents.js";
+import { mountContentsTab } from "./contents-tab.js";
 import { mergeSemantic } from "../model/semantic.js";
 import { PART_LABELS, partSnippet } from "../model/parts-search.js";
 import { PDF_TEXT_OPEN_TIP } from "../model/pdf-text-search.js";
@@ -4170,7 +4171,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
   // ---- Contents: sections and landmarks (outline order), trails and saved views. Rebuilt only when the sig moves.
   let outlineSig = null;
   const GROUPS = [["Sections", (k) => k === "section" || k === "landmark"], ["Trails", (k) => k === "trail"], ["Views", (k) => k === "view"]];
+  // HEP-6: with on.getContentsTree the tab is the folding outline (contents-tab.js), built on first show.
+  let contents = null;
+  const ensureContents = () => {
+    if (!contents && typeof on.getContentsTree === "function") contents = mountContentsTab({ doc, pane: outlinePane, list: outlineList, on, listen });
+    return contents;
+  };
   const renderOutline = () => {
+    if (ensureContents()) { contents.render(); return; }
     let data = [];
     try { data = on.getOutline?.() || []; } catch { data = []; }
     const rows = Array.isArray(data) ? data : Array.isArray(data?.rows) ? data.rows : [];
@@ -4218,12 +4226,14 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     return true;
   };
   const contentsKey = (event) => {
+    if (contents) return;
     if (event.key !== "Enter" && event.key !== " ") return;
     const row = event.target?.closest?.(".pxd-panel__outline-row");
     if (!row || !contentsActivate(row)) return;
     event.preventDefault?.();
   };
   listen(outlineList, "click", (event) => {
+    if (contents) return;
     const row = event.target?.closest?.(".pxd-panel__outline-row");
     if (!row) return;
     event.stopPropagation();
@@ -4552,6 +4562,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       else indexNote.removeAttribute("title");
     },
     refreshOutline() { if (api.isOpen() && tab === "outline") renderOutline(); },
+    // HEP-6: the camera moved; the Contents row in view lights up. Nothing else is rebuilt.
+    refreshContentsActive() { if (contents && api.isOpen() && tab === "outline") contents.markActive(); },
     refreshSearch(kind, info = null) {
       if (!api.isOpen() || tab !== "search" || related) return;
       if (like) {
@@ -4785,6 +4797,8 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
       underTimer = null;
       queryId += 1;
       calendar?.dispose();
+      contents?.dispose();
+      contents = null;
       calendar = null;
       grid?.dispose();
       stylePanel?.dispose?.();

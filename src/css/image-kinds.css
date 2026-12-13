@@ -2,6 +2,7 @@
    the Change kind button and its menu. Colours come from the board tokens, so dark mode follows Roam's markers. */
 
 .pxd-root .pxd-panel__kinds {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -64,6 +65,34 @@
   left: 4px;
   z-index: 1;
   background: var(--pxd-bar-bg, var(--pxd-card));
+}
+
+.pxd-root .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-kind {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  margin: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--pxd-bar-bg, var(--pxd-card));
+  color: var(--pxd-text);
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.pxd-root .pxd-panel__list--grid .pxd-panel__row--image:hover .pxd-panel__row-kind,
+.pxd-root .pxd-panel__list--grid .pxd-panel__row--image.pxd-panel__row--active .pxd-panel__row-kind,
+.pxd-root .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-kind:focus-visible,
+.pxd-root .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-kind[aria-expanded="true"] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pxd-root .pxd-panel__list--grid .pxd-panel__row--image .pxd-panel__row-kind {
+    transition: none;
+  }
 }
 
 .pxd-root .pxd-panel__kind-menu {

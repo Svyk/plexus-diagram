@@ -15,6 +15,7 @@ import {
   parseVideoTimestamp,
   PROVIDER_LABEL,
 } from "./video-macro.js";
+import { roamSafe } from "./web-card.js";
 
 export {
   countTimestampBlocks,
@@ -185,7 +186,7 @@ export function planTranscriptWrites({ videoUid, lines, cap = TRANSCRIPT_CAP, he
   for (let i = 0; i < list.length; i += per) groups.push(list.slice(i, i + per));
   const children = groups.map((group) => ({
     seconds: group[0].seconds,
-    string: `${formatRoamTimestamp(uid, group[0].seconds)} ${group.map((l) => l.text).join(" ")}`.trim(),
+    string: `${formatRoamTimestamp(uid, group[0].seconds)} ${roamSafe(group.map((l) => l.text).join(" "))}`.trim(),
   }));
   return {
     parentUid: uid,
@@ -201,7 +202,7 @@ export function planTranscriptWrites({ videoUid, lines, cap = TRANSCRIPT_CAP, he
 export function planTimestampInsert({ videoUid, seconds, text = "" } = {}) {
   const uid = String(videoUid ?? "").trim();
   if (!uid) return null;
-  const note = String(text ?? "").replace(/\s+/g, " ").trim();
+  const note = roamSafe(String(text ?? "").replace(/\s+/g, " ").trim());
   return { parentUid: uid, order: "last", string: `${formatRoamTimestamp(uid, seconds)} ${note}` };
 }
 
@@ -214,7 +215,7 @@ export function planTimestampCard({ videoUid, seconds, text = "", x = 0, y = 0, 
   if (ref) return { string: `((${ref}))`, x: px, y: py, w: TIMESTAMP_CARD_W, h: TIMESTAMP_CARD_H };
   const uid = String(videoUid ?? "").trim();
   if (!uid || !Number.isFinite(Number(seconds))) return null;
-  const note = String(text ?? "").replace(/\s+/g, " ").trim();
+  const note = roamSafe(String(text ?? "").replace(/\s+/g, " ").trim());
   return { string: `${formatRoamTimestamp(uid, seconds)}${note ? ` ${note}` : ""}`, x: px, y: py, w: TIMESTAMP_CARD_W, h: TIMESTAMP_CARD_H };
 }
 

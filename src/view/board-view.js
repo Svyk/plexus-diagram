@@ -14021,7 +14021,7 @@ function buildBoardView(onFail, {
     if (!it) { if (hoverUid) { hoverUid = null; chrome.ctx.hide(); } return; }
     openHover(it);
   };
-  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-dock__options, .pxd-dock__more-menu, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-video, .pxd-fstabs";
+  const CHROME_ZONES = ".pxd-rail, .pxd-toolbar, .pxd-palette, .pxd-dock__options, .pxd-dock__more-menu, .pxd-minimap, .pxd-props, .pxd-legend, .pxd-panel, .pxd-ctx, .pxd-menu, .pxd-popover, .pxd-read, .pxd-video, .pxd-web-pane, .pxd-fstabs";
   const CHROME_ZONE_STALE_MS = 1000;
   const chromeZones = () => {
     const now = perfNow();
@@ -14727,7 +14727,7 @@ function buildBoardView(onFail, {
     if (paneDrag) trackPanelDrag(event);
     if (panelDragAway(event)) { endPanelDrag("cancel"); return; }
     endPanelDrag("drop");
-    if (event.target?.closest?.(".pxd-read, .pxd-video")) return;
+    if (event.target?.closest?.(".pxd-read, .pxd-video, .pxd-web-pane")) return;
     measure();
     const p = screenToWorld(vp, { x: event.clientX - rootRect.left, y: event.clientY - rootRect.top });
     const pdfFiles = pdfFilesFromDataTransfer(event.dataTransfer);

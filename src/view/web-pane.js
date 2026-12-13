@@ -5,14 +5,14 @@
 
 import { markFloat } from "./float-surface.js";
 import { CARD_MIME } from "../model/drop.js";
-import { applyWebOps, boundParagraphs, parseWebCardSource, planReadableWrite, planWebHighlight, readWebCardChildren } from "../model/web-card.js";
+import { HIGHLIGHTS_HEADER, READABLE_HEADER, applyWebOps, boundParagraphs, parseWebCardSource, planReadableWrite, planWebHighlight, readWebCardChildren } from "../model/web-card.js";
 import { fetchReadable } from "../host/web-fetch.js";
 
 const PANE_W = 380;
 const TREE_LIMIT = 400;
 const HEADING = /^\*\*(.+)\*\*$/;
 
-const squash = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+const squash = (text) => String(text ?? "").replace(/\u200b/g, "").replace(/[“”]/g, "\"").replace(/\s+/g, " ").trim();
 
 // Where each highlight's words sit in the paragraphs: [{ para, start, end, uid }], first match only, case ignored.
 export function markRanges(paragraphs, highlights) {
@@ -52,6 +52,10 @@ export function createWebReader({
   let abort = null;
   let disposed = false;
   const placed = new Map(); // card uid -> highlight cards added this session (stacks them)
+  // Optimistic overlay for writes that outpace a watched board's pull_watch echo; cleared once
+  // pullTree returns the written uid (or on close/dispose).
+  const pendingHl = new Map();
+  const pendingReadable = new Map();
 
   const listen = (node, type, fn, opts) => {
     node.addEventListener(type, fn, opts);
@@ -83,12 +87,38 @@ export function createWebReader({
     if (raw && typeof raw === "object") return raw[":block/children"] || raw.children || null;
     return null;
   };
+  const applyPending = (uid, info) => {
+    let next = info;
+    const rd = pendingReadable.get(uid);
+    if (rd) {
+      if (next.readableUid === rd.readableUid) pendingReadable.delete(uid);
+      else next = { ...next, readableUid: rd.readableUid, imageUrl: rd.imageUrl || next.imageUrl, paragraphs: rd.paragraphs };
+    }
+    const hl = pendingHl.get(uid);
+    if (hl) {
+      const seen = new Set(next.highlights.map((h) => h.uid));
+      const extras = [];
+      for (const [hid, rec] of hl.items) {
+        if (seen.has(hid)) hl.items.delete(hid);
+        else extras.push(rec);
+      }
+      if (!hl.items.size && (!hl.highlightsUid || next.highlightsUid)) pendingHl.delete(uid);
+      if (extras.length || (hl.highlightsUid && !next.highlightsUid)) {
+        next = {
+          ...next,
+          highlightsUid: next.highlightsUid || hl.highlightsUid,
+          highlights: extras.length ? [...next.highlights, ...extras] : next.highlights,
+        };
+      }
+    }
+    return next;
+  };
   const loadInfo = async (uid) => {
     let tree = null;
     try { tree = host?.pullTree?.(uid, 3, TREE_LIMIT); } catch { tree = null; }
     if (tree && typeof tree.then === "function") { try { tree = await tree; } catch { tree = null; } }
     const kids = kidsOf(tree) || itemOf(uid)?.content || [];
-    return readWebCardChildren(kids);
+    return applyPending(uid, readWebCardChildren(kids));
   };
 
   const closeBar = () => {
@@ -332,16 +362,40 @@ export function createWebReader({
       existingUid: info.readableUid,
       generateUid: genUid,
     });
+    const plural = (n) => `${n} ${n === 1 ? "block" : "blocks"}`;
+    const recordReadable = (plan, made) => {
+      const created = plan.ops.filter((o) => o.op === "create");
+      const hdrIdx = created.findIndex((o) => o.string === READABLE_HEADER);
+      const readableUid = plan.readableUid || (hdrIdx >= 0 ? made[hdrIdx] : "") || "";
+      if (readableUid) {
+        const kids = [];
+        for (let i = hdrIdx + 1; i < created.length; i += 1) {
+          kids.push({ uid: made[i] || `r${i}`, string: created[i].string });
+        }
+        const parsed = readWebCardChildren([{ uid: readableUid, string: READABLE_HEADER, children: kids }]);
+        pendingReadable.set(uid, { readableUid: parsed.readableUid, imageUrl: parsed.imageUrl, paragraphs: parsed.paragraphs });
+      }
+    };
+    let made = [];
     try {
-      await write(uid, plan, "web-read");
+      made = await write(uid, plan, "web-read");
     } catch (error) {
       console.warn("[plexus-diagram] web card write failed", error);
       toast("Couldn't save the readable text");
       if (state?.uid === uid && pane) { state.phase = "idle"; paint(); }
       return { ok: false, reason: "write failed" };
     }
-    toast(plan.count ? `Saved readable text (${plan.count} blocks)` : "No readable text found");
-    if (state?.uid === uid && pane) { state.phase = "idle"; await refresh(); }
+    recordReadable(plan, made);
+    const updateOp = plan.ops.find((o) => o.op === "update" && o.uid === uid);
+    toast(plan.count ? `Saved readable text (${plural(plan.count)})` : "No readable text found");
+    if (state?.uid === uid && pane) {
+      state.phase = "idle";
+      await refresh();
+      if (state?.uid === uid && pane && updateOp && !state.source?.title) {
+        const nextSource = parseWebCardSource(updateOp.string);
+        if (nextSource) { state.source = nextSource; paint(); }
+      }
+    }
     return { ok: true, count: plan.count };
   }
 
@@ -357,8 +411,26 @@ export function createWebReader({
     if (!paragraphs.length) { toast("Nothing to save"); return { ok: false }; }
     const info = state?.uid === uid ? state.info : await loadInfo(uid);
     const plan = planReadableWrite({ cardUid: uid, cardString: "", paragraphs, existingUid: info.readableUid, imageUrl: info.imageUrl, generateUid: genUid });
-    await write(uid, plan, "web-paste");
-    toast(`Saved article text (${plan.count} blocks)`);
+    let made = [];
+    try {
+      made = await write(uid, plan, "web-paste");
+    } catch {
+      toast("Could not save the pasted text.");
+      if (state?.uid === uid && pane) { state.phase = "idle"; paint(); }
+      return { ok: false, reason: "write failed" };
+    }
+    const created = plan.ops.filter((o) => o.op === "create");
+    const hdrIdx = created.findIndex((o) => o.string === READABLE_HEADER);
+    const readableUid = plan.readableUid || (hdrIdx >= 0 ? made[hdrIdx] : "") || "";
+    if (readableUid) {
+      const kids = [];
+      for (let i = hdrIdx + 1; i < created.length; i += 1) {
+        kids.push({ uid: made[i] || `r${i}`, string: created[i].string });
+      }
+      const parsed = readWebCardChildren([{ uid: readableUid, string: READABLE_HEADER, children: kids }]);
+      pendingReadable.set(uid, { readableUid: parsed.readableUid, imageUrl: parsed.imageUrl, paragraphs: parsed.paragraphs });
+    }
+    toast(`Saved article text (${plan.count} ${plan.count === 1 ? "block" : "blocks"})`);
     if (state?.uid === uid && pane) { state.phase = "idle"; await refresh(); }
     return { ok: true, count: plan.count };
   }
@@ -387,7 +459,31 @@ export function createWebReader({
     closeBar();
     try { view?.getSelection?.()?.removeAllRanges?.(); } catch { /* no selection */ }
     const made = await write(uid, plan, "web-highlight");
-    const highlightUid = plan.highlightUid || made.find((_, i) => plan.ops[i]?.string?.startsWith("> ")) || "";
+    const created = plan.ops.filter((o) => o.op === "create");
+    const hdrIdx = created.findIndex((o) => o.string === HIGHLIGHTS_HEADER);
+    const hlIdx = created.findIndex((o) => o.string.startsWith("> "));
+    const noteIdx = hlIdx >= 0 && created[hlIdx + 1] ? hlIdx + 1 : -1;
+    const resolvedHighlightsUid = info.highlightsUid
+      || (hdrIdx >= 0 ? made[hdrIdx] : "")
+      || (plan.parentUid && !plan.parentUid.startsWith("@") ? plan.parentUid : "");
+    const highlightUid = plan.highlightUid || (hlIdx >= 0 ? made[hlIdx] : "") || "";
+    if (highlightUid && hlIdx >= 0) {
+      const parsed = readWebCardChildren([{
+        uid: resolvedHighlightsUid || "h",
+        string: HIGHLIGHTS_HEADER,
+        children: [{
+          uid: highlightUid,
+          string: created[hlIdx].string,
+          children: noteIdx >= 0 ? [{ uid: made[noteIdx] || "n", string: created[noteIdx].string }] : [],
+        }],
+      }]).highlights[0];
+      if (parsed) {
+        let bucket = pendingHl.get(uid);
+        if (!bucket) { bucket = { highlightsUid: "", items: new Map() }; pendingHl.set(uid, bucket); }
+        if (resolvedHighlightsUid) bucket.highlightsUid = resolvedHighlightsUid;
+        bucket.items.set(highlightUid, parsed);
+      }
+    }
     if (addToBoard && highlightUid) await addHighlightCard(uid, highlightUid);
     else toast("Highlighted");
     if (state?.uid === uid && pane) await refresh();
@@ -398,6 +494,8 @@ export function createWebReader({
     abort?.abort?.();
     abort = null;
     closeBar();
+    pendingHl.clear();
+    pendingReadable.clear();
     for (const off of offs) { try { off(); } catch { /* gone */ } }
     offs = [];
     pane?.remove();

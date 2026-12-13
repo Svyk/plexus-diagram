@@ -49,7 +49,7 @@ function fileStem(path) {
 }
 
 // { provider, url, videoId, startSeconds, isUploaded, encrypted, posterUrl, title, macro } for one URL, or null.
-export function classifyVideoUrl(url, { audio = false, title = "", youtubeId = false } = {}) {
+export function classifyVideoUrl(url, { audio = false, title = "", youtubeId = false, inMacro = false } = {}) {
   let raw = String(url ?? "").trim();
   if (!raw) return null;
   // {{[[youtube]]: dQw4w9WgXcQ}}: Roam's youtube macro also takes a bare video id.
@@ -85,11 +85,13 @@ export function classifyVideoUrl(url, { audio = false, title = "", youtubeId = f
   const bare = path.replace(/\.enc$/i, "");
   const uploaded = host === "firebasestorage.googleapis.com" || host.endsWith(".firebasestorage.googleapis.com");
   const stem = fileStem(path);
+  const hasExt = /\/[^/?#]*\.[a-z0-9]{1,8}$/i.test(bare);
   // A file uploaded to Roam has a generated name, so it is titled by kind.
-  if (AUDIO_EXT.test(bare) || (audio && !VIDEO_EXT.test(bare))) {
+  // Outside {{[[video]]}}/{{[[audio]]}}, require a video/audio extension so uploaded .docx/.xlsx/.zip/.epub links never become videos.
+  if (AUDIO_EXT.test(bare) || (audio && inMacro && !VIDEO_EXT.test(bare))) {
     return { ...base, provider: "html5-audio", isUploaded: true, encrypted, title: base.title || (uploaded ? "Audio" : stem) || "Audio", uploadedToRoam: uploaded };
   }
-  if (VIDEO_EXT.test(bare) || uploaded) {
+  if (VIDEO_EXT.test(bare) || (inMacro && uploaded && !hasExt)) {
     return { ...base, provider: "html5-video", isUploaded: true, encrypted, title: base.title || (uploaded ? "Video" : stem) || "Video", uploadedToRoam: uploaded };
   }
   return null;
@@ -105,7 +107,7 @@ export function parseVideoSource(str, { bare = true } = {}) {
     const name = String(m[1] || m[2] || "").toLowerCase();
     const body = String(m[3] || "").trim();
     const link = /https?:\/\/[^\s}]+/.exec(body);
-    const hit = classifyVideoUrl(link ? link[0] : body, { audio: name === "audio", youtubeId: name === "youtube" });
+    const hit = classifyVideoUrl(link ? link[0] : body, { audio: name === "audio", youtubeId: name === "youtube", inMacro: true });
     if (hit) return { ...hit, macro: true, macroName: name };
     // {{[[video]]: some-host-we-do-not-know}}: still Roam's player, shown as a plain video.
     if (link) return { provider: name === "audio" ? "html5-audio" : "html5-video", url: link[0], videoId: "", startSeconds: 0, isUploaded: false, encrypted: false, posterUrl: "", title: name === "audio" ? "Audio" : "Video", macro: true, macroName: name };

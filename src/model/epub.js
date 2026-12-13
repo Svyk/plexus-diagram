@@ -108,12 +108,14 @@ export function readEpubHighlights(host, epubUid) {
 
 // ------------------------------------------------------------------ locating a passage
 
+const normQuoteChar = (ch) => (ch === "“" || ch === "”" ? "\"" : ch);
 const squash = (s) => {
   const map = [];
   let out = "";
   let space = false;
   for (let i = 0; i < s.length; i += 1) {
     const ch = s[i];
+    if (ch === "\u200b") continue;
     if (/\s/.test(ch)) {
       if (space || !out) continue;
       space = true;
@@ -122,7 +124,7 @@ const squash = (s) => {
       continue;
     }
     space = false;
-    out += ch.toLowerCase();
+    out += normQuoteChar(ch).toLowerCase();
     map.push(i);
   }
   return { out, map };

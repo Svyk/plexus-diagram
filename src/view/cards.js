@@ -2403,6 +2403,9 @@ export function createItemRenderer({
       if (target?.closest?.(".pxd-item__editor")) return;
       const poster = target?.closest?.(".pxd-embed-poster");
       if (poster && rec.el.contains?.(poster)) {
+        // HEP-12: a real click on a video poster's Play button focuses it before click fires. With the
+        // video side pane wired, focusing the poster must not swap it for Roam's inline embed.
+        if (typeof onVideoOpen === "function" && poster.classList?.contains?.("pxd-video-poster")) return;
         const id = poster.getAttribute("data-pxd-embed");
         if (id) openEmbed(id);
         return;
@@ -6538,6 +6541,15 @@ export function createItemRenderer({
     if (opts?.implicit === true && typeof onReadPane === "function") {
       const picked = paneItem(uid) || lastBoard?.items.get(uid);
       if (picked?.kind === "pdf") return;
+    }
+    // HEP-12: selecting or focusing a video card when the side pane exists keeps its poster at rest.
+    if (opts?.implicit === true && typeof onVideoOpen === "function") {
+      const picked = paneItem(uid) || lastBoard?.items.get(uid);
+      if (picked) {
+        const mounts = heavyMounts(picked);
+        const hit = mounts.find((m) => m.uid === uid) || mounts[0];
+        if (hit && videoOfPoster(hit)) return;
+      }
     }
     // One live reader per board: opening the pane puts an inline card back to its cover. Selecting or
     // focusing the card that is reading inline (implicit) opens nothing else; an explicit open (pill,

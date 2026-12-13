@@ -879,8 +879,11 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     const pr = panel.getBoundingClientRect?.() || null;
     const br = btn.getBoundingClientRect?.() || null;
     if (pr && br) {
-      kindMenu.style.left = `${Math.max(4, Math.round(br.left - pr.left - 120))}px`;
-      kindMenu.style.top = `${Math.max(4, Math.round(br.bottom - pr.top + 2))}px`;
+      const maxLeft = pr.width > 160 ? pr.width - 152 : pr.width;
+      kindMenu.style.left = `${Math.max(4, Math.min(maxLeft, Math.round(br.left - pr.left - 120)))}px`;
+      const rawTop = Math.round(br.bottom - pr.top + 2);
+      const top = pr.height > 260 && rawTop + 230 > pr.height ? Math.max(4, Math.round(br.top - pr.top - 230)) : Math.max(4, rawTop);
+      kindMenu.style.top = `${top}px`;
     }
     kindMenu.style.display = "";
     try { first.focus?.({ preventScroll: true }); } catch { first.focus?.(); }

@@ -628,6 +628,13 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
     return { ...body, sha256: sha };
   }
 
+  const isLoopbackUrl = (raw) => {
+    try {
+      const h = new URL(String(raw || "")).hostname.toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+    } catch { return false; }
+  };
+
   // Words in a picture that already lives on this machine. Today's helper only reads PDF bytes
   // (`/v1/ocr`), so a missing route or a dead helper returns null and the caller skips the picture.
   async function ocrImagePath(path) {
@@ -635,7 +642,7 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
     if (!file) return null;
     try {
       const { url, token } = config();
-      if (!token || typeof fetchFn !== "function") return null;
+      if (!token || typeof fetchFn !== "function" || !isLoopbackUrl(url)) return null;
       const res = await call(`${url}/v1/ocr-image`, {
         method: "POST",
         headers: {
@@ -664,7 +671,7 @@ export function createHelperClient({ fetch: fetchImpl, settings, setSetting, sto
     if (signal?.aborted) return null;
     try {
       const { url, token } = config();
-      if (!token || typeof fetchFn !== "function") return null;
+      if (!token || typeof fetchFn !== "function" || !isLoopbackUrl(url)) return null;
       const type = /^image\/[a-z0-9.+-]+$/i.test(String(mimeType || "")) ? String(mimeType).toLowerCase() : "image/png";
       const res = await call(`${url}/v1/ocr-image`, {
         method: "POST",

@@ -510,7 +510,7 @@ test("wiring: menu item, tooltips, the read piece, and the board routes timestam
   assert.ok(PIECES.read.includes("src/model/video.js"));
   const bv = readFileSync(new URL("../src/view/board-view.js", import.meta.url), "utf8");
   assert.match(bv, /if \(openVideoTsFromClick\(event\)\)/);
-  assert.match(bv, /closest\?\.\("\.pxd-read, \.pxd-video"\)\) return;/);
+  assert.match(bv, /closest\?\.\("\.pxd-read, \.pxd-video(?:, \.pxd-web-pane)?"\)\) return;/);
   assert.match(bv, /step\(\(\) => \{ videoPane\?\.dispose\?\.\(\); videoPane = null; \}\);/);
   assert.match(bv, /case "open-video":/);
   const pane = readFileSync(new URL("../src/view/video-pane.js", import.meta.url), "utf8");

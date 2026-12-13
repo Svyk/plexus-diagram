@@ -521,12 +521,25 @@ export function createEpubPane({
     const file = event.target?.files?.[0];
     if (!file) return;
     const bytes = await asBytes(file);
-    if (bytes) await load(bytes);
+    if (!bytes || !(await load(bytes))) return;
+    const wantHl = pendingHighlightUid;
+    pendingHighlightUid = "";
+    if (wantHl) {
+      if (!highlights.some((h) => h.uid === wantHl)) refreshHighlights();
+      if (await jumpTo(wantHl)) {
+        try { pane.focus?.({ preventScroll: true }); } catch { /* stub */ }
+        return;
+      }
+    }
+    if (!chapter) await showChapter(0);
+    try { pane.focus?.({ preventScroll: true }); } catch { /* stub */ }
   };
 
   // ---------------------------------------------------------------- open / close
 
-  const pickFile = () => {
+  let pendingHighlightUid = "";
+  const pickFile = (highlightUid = "") => {
+    pendingHighlightUid = String(highlightUid || "");
     setStatus("This book could not be downloaded here. Choose the .epub file to read it.", "pick");
     const input = el("input", "pxd-epub__file", status);
     input.type = "file";
@@ -599,7 +612,8 @@ export function createEpubPane({
         setStatus("Opening the book…", "loading");
         const bytes = detail.bytes || await loadEpubBytes(current.source, { host, fetch: fetchImpl });
         if (disposed || current.epubUid !== epubUid) return false;
-        if (!bytes) { pickFile(); return false; }
+        if (!bytes) { pickFile(detail.highlightUid); return false; }
+        pendingHighlightUid = "";
         if (!(await load(bytes))) return false;
       } else refreshHighlights();
       if (detail.highlightUid) {

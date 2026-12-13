@@ -7,6 +7,7 @@
 // fetched unless a button is clicked; uploaded media is never sent anywhere.
 // Listeners: four delegated ones on the pane while it exists, plus the player's own while a player is up.
 import { markFloat } from "./float-surface.js";
+import { CARD_MIME } from "../model/drop.js";
 import {
   captionsJsonUrl,
   captionTracksFromWatchHtml,
@@ -27,6 +28,7 @@ import {
   youtubeWatchUrl,
 } from "../model/video.js";
 
+const PLAYER_ORIGINS = new Set(["https://www.youtube-nocookie.com", "https://www.youtube.com", "https://player.vimeo.com"]);
 const IFRAME_PROVIDERS = new Set(["youtube", "vimeo", "loom"]);
 const PLAYER_ORIGIN = {
   youtube: "https://www.youtube-nocookie.com",
@@ -207,7 +209,8 @@ export function createVideoPane({
     }, undefined, playerOffs);
     listen(win, "message", (event) => {
       if (gen !== playerGen || !iframe) return;
-      if (event.source && iframe.contentWindow && event.source !== iframe.contentWindow) return;
+      if (iframe.contentWindow && event.source !== iframe.contentWindow) return;
+      if (event.origin && !PLAYER_ORIGINS.has(event.origin)) return;
       const got = readPlayerMessage(event.data);
       if (!got) return;
       ready = true;
@@ -361,6 +364,7 @@ export function createVideoPane({
       const uid = row?.getAttribute?.("data-uid") || "";
       if (!uid || !event.dataTransfer) return;
       try {
+        event.dataTransfer.setData(CARD_MIME, JSON.stringify({ string: `((${uid}))`, kind: "block", uid }));
         event.dataTransfer.setData("text/plain", `((${uid}))`);
         event.dataTransfer.effectAllowed = "copy";
       } catch { /* a drag without data does nothing */ }

@@ -28,7 +28,7 @@ from plexus_parse_helper.vlm_tables import read_tables, vlm_tables_available
 
 MAX_BODY = 200 * 1024 * 1024
 MAX_IMAGE_BODY = 20 * 1024 * 1024
-IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/bmp", "image/tiff"})
+IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/bmp", "image/tiff", "image/heic", "image/heif"})
 _ALLOW_HEADERS = "Authorization, Content-Type, X-Pxd-Options, X-Pxd-Cloud-Key"
 _ALLOW_METHODS = "GET, POST, DELETE, HEAD, OPTIONS"
 
@@ -444,9 +444,15 @@ def create_app(*, token: str, allow_origins: list[str] | None = None, jobs: JobM
         if not authed(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         kind = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
-        length = request.headers.get("content-length")
+        raw_length = request.headers.get("content-length")
+        length = None
+        if raw_length is not None:
+            try:
+                length = int(raw_length)
+            except ValueError:
+                return JSONResponse({"error": "bad content-length"}, status_code=400)
         if kind == "application/json":
-            if length and int(length) > 64 * 1024:
+            if length is not None and length > 64 * 1024:
                 return JSONResponse({"error": "too large"}, status_code=413)
             try:
                 body = json.loads(await request.body() or b"{}")
@@ -466,7 +472,7 @@ def create_app(*, token: str, allow_origins: list[str] | None = None, jobs: JobM
                 return JSONResponse({"error": "too large"}, status_code=413)
             source = str(path)
         elif kind in IMAGE_TYPES:
-            if length and int(length) > MAX_IMAGE_BODY:
+            if length is not None and length > MAX_IMAGE_BODY:
                 return JSONResponse({"error": "too large"}, status_code=413)
             data = await request.body()
             if len(data) > MAX_IMAGE_BODY:

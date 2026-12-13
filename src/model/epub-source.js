@@ -94,8 +94,16 @@ export function quoteFromString(s) {
   return t.trim();
 }
 
+const ZW = "\u200b";
+const safeEpubQuote = (text) => String(text ?? "")
+  .replace(/\[\[/g, `[${ZW}[`)
+  .replace(/\(\(/g, `(${ZW}(`)
+  .replace(/\{\{/g, `{${ZW}{`)
+  .replace(/::/g, `:${ZW}:`)
+  .replace(/(^|\s)#([^\s#])/g, `$1#${ZW}$2`);
+
 export function epubHighlightString(quote) {
-  const q = String(quote ?? "").replace(/\s+/g, " ").trim().replace(/"/g, "”");
+  const q = safeEpubQuote(String(quote ?? "").replace(/\s+/g, " ").trim().replace(/"/g, "”"));
   return `> "${q}"`;
 }
 

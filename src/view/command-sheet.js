@@ -8,11 +8,51 @@ import {
   COMMAND_SEARCH_PLACEHOLDER,
   COMMAND_SHEET_TITLE,
   commandLabel,
+  commandName,
   filterCommandGroups,
   groupCommands,
   noteRecentCommand,
   readRecentCommands,
 } from "../model/command-names.js";
+
+const boardCommandSources = [];
+
+// Register per-board commands (e.g. "Study this board") so the command sheet offers them while a board is live.
+export function registerBoardCommands(owner, commands) {
+  if (!owner || !Array.isArray(commands) || !commands.length) return () => {};
+  const entry = { owner, commands: commands.map(([name, fn]) => [commandLabel(name), fn]) };
+  const prev = boardCommandSources.findIndex((item) => item.owner === owner);
+  if (prev >= 0) boardCommandSources.splice(prev, 1);
+  boardCommandSources.push(entry);
+  return () => {
+    const idx = boardCommandSources.indexOf(entry);
+    if (idx >= 0) boardCommandSources.splice(idx, 1);
+  };
+}
+
+function activeBoardCommands(prior, fallbackFocus) {
+  if (!boardCommandSources.length) return [];
+  const rootOf = (node) => (node && typeof node.closest === "function" ? node.closest(".pxd-root") : null);
+  const direct = rootOf(prior);
+  if (direct) {
+    const hit = boardCommandSources.find((item) => item.owner === direct);
+    if (hit) return hit.commands;
+  }
+  if (typeof fallbackFocus === "function") {
+    try {
+      const fb = rootOf(fallbackFocus());
+      if (fb) {
+        const hit = boardCommandSources.find((item) => item.owner === fb);
+        if (hit) return hit.commands;
+      }
+    } catch { /* ignore */ }
+  }
+  for (let i = boardCommandSources.length - 1; i >= 0; i -= 1) {
+    const item = boardCommandSources[i];
+    if (item.owner?.isConnected !== false) return item.commands;
+  }
+  return [];
+}
 
 const clear = (node) => {
   if (typeof node.replaceChildren === "function") { node.replaceChildren(); return; }
@@ -87,7 +127,16 @@ export function createFocusMemory(doc) {
 
 export function createCommandSheet({ doc, entries, storage = null, onRun, onClose = () => {}, mountOn = doc.body, fallbackFocus = null }) {
   const prior = doc.activeElement;
-  const groups = groupCommands(entries);
+  const merged = Array.isArray(entries) ? entries.slice() : [];
+  const seenNames = new Set(merged.map(([label]) => commandName(label)));
+  for (const [label, fn] of activeBoardCommands(prior, fallbackFocus)) {
+    const name = commandName(label);
+    if (!seenNames.has(name)) {
+      seenNames.add(name);
+      merged.push([label, fn]);
+    }
+  }
+  const groups = groupCommands(merged);
   const byName = new Map();
   for (const g of groups) for (const row of g.rows) byName.set(row.name, row);
 

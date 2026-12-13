@@ -41,6 +41,8 @@ export const TIP_TEXT = {
   "toolbar.table:on": e("Board", "Go back from the table to the canvas."),
   "toolbar.kanban": e("Kanban", "Group the cards into columns by status or tag."),
   "toolbar.kanban:on": e("Board", "Go back from the kanban columns to the canvas."),
+  "toolbar.gallery": e("Gallery", "Browse cards, followed sections and query results as a visual cover grid."),
+  "toolbar.gallery:on": e("Board", "Go back from the gallery grid to the canvas."),
   "toolbar.bg": e("Background", "Choose the pattern and the tone of this board, or reset it to the default."),
   "toolbar.lens": e("Tags", "Tag lens: keep the cards with one tag bright and dim the rest."),
   "toolbar.focus": e("Focus", "Fade everything except the selected cards and what they connect to.", "F"),

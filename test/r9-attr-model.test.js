@@ -5,7 +5,7 @@ import {
   displayValue, assertedRef, planSetValue, planClearValue, planRemoveValue, planAddValue, applyAttrOp, harcAssertions,
 } from "../src/model/attr-model.js";
 import { attrNameOf } from "../src/model/schema.js";
-import { stopwatch } from "./fixtures/cpu-clock.js";
+import { budgetMessage, measureBudget } from "./fixtures/speed.js";
 import * as C from "./fixtures/attr-cases.js";
 
 const brief = (list) => list.map((a) => ({ name: a.name, uid: a.uid, values: a.values.map((v) => ({ kind: v.kind, key: v.key, uid: v.uid })) }));
@@ -433,9 +433,8 @@ test("speed: 5,000 children parse in under 50 ms", () => {
   for (let i = 0; i < 2500; i++) values.push({ uid: `v${i}`, string: i % 2 ? `[[V${i}]]` : `value ${i}`, order: 2500 - i });
   kids.push({ uid: "big", string: "Many::", children: values, order: 9999 });
   assertionsOf(kids);
-  const spent = stopwatch();
-  const list = assertionsOf(kids);
-  const ms = spent();
+  let list = [];
+  const verdict = measureBudget(() => { list = assertionsOf(kids); }, 50, { runs: 1 });
   assert.equal(list.at(-1).values.length, 2500);
-  assert.ok(ms < 50, `assertionsOf took ${ms.toFixed(1)} ms`);
+  assert.ok(verdict.ok, budgetMessage("assertionsOf 5,000 children", verdict));
 });

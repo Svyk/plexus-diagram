@@ -57,6 +57,11 @@ export function createRowScheduler({ idle, now = () => Date.now(), budgetMs = 8,
     heavy.sort(byOrder);
     return light.concat(heavy);
   };
+  // SW5-D: whether any row still waits, without building and sorting the list (pump and schedule asked twice a slice).
+  const hasPending = () => {
+    for (const row of rows.values()) if (!row.done && row.wanted) return true;
+    return false;
+  };
 
   // `false` from render means "not this turn" (paused, scrolled away). A throw still counts as done.
   const finish = (row) => {
@@ -84,11 +89,11 @@ export function createRowScheduler({ idle, now = () => Date.now(), budgetMs = 8,
       if (!open && (held || now() - start >= budgetMs || !has())) break;
       finish(row);
     }
-    if (!held && pending().length) schedule();
+    if (!held && hasPending()) schedule();
   };
 
   const schedule = () => {
-    if (disposed || held || queued || !pending().length) return;
+    if (disposed || held || queued || !hasPending()) return;
     // FAST-9. Card bodies with budgeted mounting off finish in this turn. A retry stays pending.
     if (allNow()) {
       if (pumping) return;
@@ -176,7 +181,11 @@ export function createRowScheduler({ idle, now = () => Date.now(), budgetMs = 8,
     },
     isDone: (id) => Boolean(rows.get(id)?.done),
     size: () => rows.size,
-    pending: () => pending().length,
+    pending: () => {
+      let n = 0;
+      for (const row of rows.values()) if (!row.done && row.wanted) n += 1;
+      return n;
+    },
     dispose() {
       disposed = true;
       try { if (typeof handle === "function") handle(); } catch { /* already cancelled */ }

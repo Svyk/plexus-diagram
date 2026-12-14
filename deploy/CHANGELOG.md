@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.65.0 — 2026-12-13
+
+Real-picture calibration for automatic picture kinds, a card-children overlap fix for Source-linked cards, viewport-clamped kind menus, non-overlapping card placement from readers, and reliable multi-edit derived arrow refreshes.
+
+- **Real-picture calibration for automatic picture kinds (IMG-1).** Re-tuned `classifyImageKind` against 96 hand-labelled real library pictures and a 24-picture unseen validation set (`KIND_REV = 2`). Guards tiny thumbnails and narrow slivers out of Photos/Screenshots/Charts/Diagrams/Pages/Handwriting, separates bordered tables from Screenshots, keeps geometric diagrams out of Pages, routes centered square podcast covers to Covers, and requires light-graphic pixel sanity (plus line/panel structure for tables) before CLIP carries flat graphic kinds. Cached IndexedDB picture records automatically re-score in memory on load without re-downloading images while preserving manual **Change kind…** overrides.
+- **No overlapping bullet rows on Source-linked cards.** Fixed flex shrinking inside `.pxd-item__body--source` so wrapped multi-line bullets above tall children (such as Roam `{{[[table]]}}` blocks) keep their natural height instead of collapsing onto the rows below, and made overflowing fixed-height cards with expanded children or a Source chip scroll vertically via mouse wheel so every row, table, and the Source chip stay reachable.
+- **Picture kind menu stays inside the viewport.** Clamped `.pxd-panel__kind-menu` against both the panel bounds and `window.innerHeight`/`window.innerWidth` (flipping above the button when space below is short and scrolling if needed) so every option including **Cover** stays clickable in shorter windows.
+- **Non-overlapping card placement from readers.** Adding a timestamp, highlight, or excerpt card to the board from the Video, EPUB, Web, or PDF reader now lands in the nearest clear spot beside the source card instead of stacking on top of neighboring cards.
+- **Repeated external edits keep derived arrows in sync.** Fixed `watchBoard`'s page-watch bridge (`notifyPages`) so it clears the derived link-row cache and forwards the actual changed page tree (`before` / `after`) on every external attribute rename or edit, not just the first.
+
 ## 3.64.0 — 2026-12-13
 
 Video and YouTube cards with Roam-native timestamps, a Depot-safe EPUB reader with highlights, highlightable web page cards, on-device picture OCR in Card Library search and Roam Depot, and automatic picture kind sorting in the Add panel.

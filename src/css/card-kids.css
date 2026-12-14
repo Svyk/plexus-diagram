@@ -32,6 +32,13 @@
   display: none;
 }
 
+.pxd-root .pxd-item--kids:not(.pxd-item--editing):not(.pxd-item--thumb) > .pxd-item__body {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
 .pxd-root .pxd-item--kids .pxd-item__body > .pxd-block {
   cursor: text;
 }

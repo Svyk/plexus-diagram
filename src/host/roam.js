@@ -36,7 +36,7 @@ import { SPLIT_WATCH_MIN, containerKind, createSplitWatch, treeSize } from "./sp
 import { notedSpeedFlags } from "../settings.js";
 import { buildBoard } from "../model/board.js";
 import { linksQuery, reduceLinks } from "../model/links.js";
-import { assertedRef, assertionsOf, attrOptions, displayValue, entityKey, parseAttr, PASS_THROUGH_FIXED, refTokens, singleRefOf } from "../model/attr-model.js";
+import { assertedRef, assertionsOf, attrOptions, displayValue, entityKey, parseAttr, PASS_THROUGH_FIXED, refSignature, refTokens, singleRefOf } from "../model/attr-model.js";
 import { createSlicedRead, SLICED_SLICE_MS } from "./sliced-read.js";
 import { createTreeDecoder, createTreeEncoder, packDerived, unpackDerived } from "./model-store.js";
 import { createPartSizer } from "../part-sizer.js";
@@ -2874,10 +2874,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     for (const [key, want] of contentWants) armContent(key, want);
     return split;
   };
-  const notifyPages = (slot, after) => {
+  const notifyPages = (slot, _after, prevPages = null) => {
+    let cleared = false;
     for (const [title, set] of slot.pages) {
       forgetLinkedForTitle(title);
-      for (const fn of set) fn(after);
+      const nextPage = cache.pageOf(title) || null;
+      const prevPage = prevPages?.get(title);
+      if (!cleared && prevPage && nextPage && nextPage !== prevPage && refSignature(prevPage) !== refSignature(nextPage)) {
+        linkRowsCache.clear();
+        cleared = true;
+      }
+      for (const fn of set) fn(nextPage, prevPage);
     }
   };
   // Sets row.onBoard: a block on a board (as a card or through a ref card), a page linked from a board.
@@ -3968,9 +3975,12 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         // K6. Roam's PDF reader writes its page into the PDF block's :pdf-settings on every page change; a board
         // that holds that PDF hears it through its refs. Plexus never reads it, so that alone repaints nothing.
         if (covers && before && after && sameButReaderState(before, after)) return;
+        const prevPages = covers && slot.pages.size
+          ? new Map([...slot.pages.keys()].map((t) => [t, cache.pageOf(t)]))
+          : null;
         if (after?.[":block/uid"]) absorb(uid, after, hasRefs(after));
         cb(after);
-        if (covers) notifyPages(slot, after);
+        if (covers) notifyPages(slot, after, prevPages);
       }, { stats });
       watchData.addPullWatch(pattern, entity, wrapped);
       stats.watches++;
@@ -4453,7 +4463,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           set = new Set();
           slot.pages.set(name, set);
         }
-        const wrapped = (after) => cb(after);
+        const wrapped = (after, before) => cb(after, before);
         set.add(wrapped);
         stats.pageWatches++;
         let active = true;

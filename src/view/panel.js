@@ -876,16 +876,33 @@ export function createPanel({ doc = globalThis.document, root, host, timers, on 
     el("div", "pxd-panel__kind-head", kindMenu, "Kind");
     const first = item("", "Auto (clear)");
     for (const k of IMAGE_KINDS) item(k.id, imageKindName(k.id));
+    kindMenu.style.maxHeight = "";
+    kindMenu.style.display = "";
     const pr = panel.getBoundingClientRect?.() || null;
     const br = btn.getBoundingClientRect?.() || null;
     if (pr && br) {
-      const maxLeft = pr.width > 160 ? pr.width - 152 : pr.width;
-      kindMenu.style.left = `${Math.max(4, Math.min(maxLeft, Math.round(br.left - pr.left - 120)))}px`;
-      const rawTop = Math.round(br.bottom - pr.top + 2);
-      const top = pr.height > 260 && rawTop + 230 > pr.height ? Math.max(4, Math.round(br.top - pr.top - 230)) : Math.max(4, rawTop);
+      const mr = kindMenu.getBoundingClientRect?.() || null;
+      const menuW = mr && mr.width > 20 ? mr.width : 148;
+      const rawMenuH = mr && mr.height > 20 ? mr.height : 280;
+      const win = doc?.defaultView || globalThis;
+      const winW = Number(win?.innerWidth) || 0;
+      const winH = Number(win?.innerHeight) || 0;
+      const availRight = winW > 0 ? Math.min(pr.right, winW - 8) : pr.right;
+      const availBottom = winH > 0 ? Math.min(pr.bottom, winH - 8) : pr.bottom;
+      const availTop = winH > 0 ? Math.max(pr.top, 8) : pr.top;
+      const maxH = Math.max(80, Math.floor(availBottom - availTop - 8));
+      kindMenu.style.maxHeight = `${maxH}px`;
+      const menuH = Math.min(rawMenuH, maxH);
+      const minTop = Math.max(4, Math.round(availTop - pr.top));
+      const maxTop = Math.max(minTop, Math.round(availBottom - pr.top - menuH));
+      const maxLeft = Math.max(4, Math.round(availRight - pr.left - menuW - 4));
+      kindMenu.style.left = `${Math.max(4, Math.min(maxLeft, Math.round(br.left - pr.left - menuW + (br.width || 24))))}px`;
+      const below = Math.round(br.bottom - pr.top + 2);
+      const above = Math.round(br.top - pr.top - menuH - 2);
+      const fitsBelow = below + menuH <= Math.round(availBottom - pr.top);
+      const top = fitsBelow ? Math.max(minTop, below) : (above >= minTop ? above : Math.max(minTop, Math.min(maxTop, below)));
       kindMenu.style.top = `${top}px`;
     }
-    kindMenu.style.display = "";
     try { first.focus?.({ preventScroll: true }); } catch { first.focus?.(); }
   };
   const setKindOf = async (key, kind) => {

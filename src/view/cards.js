@@ -211,8 +211,11 @@ export function pageBodyWantsWheel(target, event) {
   const list = target.closest(".pxd-drawing-region-list.is-open");
   if (list && scrollRoom(list, dy)) return list;
   const body = target.closest(".pxd-item__body");
-  const card = body?.closest(".pxd-item--page");
-  if (!card || card.classList?.contains("pxd-item--editing")) return null;
+  if (!body) return null;
+  const card = body.closest?.(".pxd-item--page")
+    || body.closest?.(".pxd-item--kids")
+    || (body.classList?.contains?.("pxd-item__body--source") ? body.closest?.(".pxd-item") : null);
+  if (!card || card.classList?.contains?.("pxd-item--editing") || card.classList?.contains?.("pxd-item--thumb")) return null;
   return scrollRoom(body, dy) ? body : null;
 }
 

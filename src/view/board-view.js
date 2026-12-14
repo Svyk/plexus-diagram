@@ -2074,6 +2074,25 @@ function buildBoardView(onFail, {
     return out;
   };
 
+  // Non-overlapping placement beside a reader's source card: starts right of the card and steps clear of existing
+  // cards and sections via clearLanding, so repeated or neighbor-adjacent adds never stack on top of another card.
+  const clearBeside = (live, { w = DEFAULT_SIZES.card.w, h = DEFAULT_SIZES.card.h } = {}) => {
+    const start = live ? originBeside(live) : screenToWorld(vp, { x: size.width / 3, y: size.height / 3 });
+    const b = board();
+    const r = rects();
+    const obstacles = [];
+    if (b && r) {
+      for (const item of b.items.values()) {
+        const box = r.get(item.uid);
+        if (!box || !(box.w > 0) || !(box.h > 0)) continue;
+        const pad = item.type === "section" ? 32 : 0;
+        obstacles.push({ x: box.x, y: box.y - pad, w: box.w, h: box.h + pad });
+      }
+    }
+    const spot = clearLanding({ x: start.x, y: start.y, w, h }, obstacles, { snap: setting("snap-grid", false) === true });
+    return { x: spot.x, y: spot.y };
+  };
+
   let readPane = null;
   // HEP-14: the web reader exists only after a web card's Read or Fetch (read piece).
   let webReader = null;
@@ -2086,6 +2105,11 @@ function buildBoardView(onFail, {
       session,
       itemOf: (uid) => board()?.items?.get?.(uid) || null,
       rectOf: (uid) => rects().get(uid) || null,
+      placeBeside: (uid, sz) => {
+        const card = board()?.items?.get?.(uid);
+        const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
+        return clearBeside(live, sz);
+      },
       toast: (message) => { if (!disposed) chrome.toast.show({ message }); },
     });
     return webReader;
@@ -2452,7 +2476,7 @@ function buildBoardView(onFail, {
     }
     const card = b?.items.get(epubPane?.cardUid?.() || "");
     const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
-    const at = live ? originBeside(live) : screenToWorld(vp, { x: size.width / 3, y: size.height / 3 });
+    const at = clearBeside(live, { w: 300, h: 140 });
     const made = session.addRefCards?.([{ string: `((${uid}))`, x: at.x, y: at.y, w: 300, h: 140 }]);
     Promise.resolve(made).then((uids) => {
       if (!disposed && Array.isArray(uids) && uids.length) ctl.select(uids);
@@ -2537,7 +2561,7 @@ function buildBoardView(onFail, {
         onPlace: (line, { videoUid: vid, cardUid } = {}) => {
           const card = board()?.items.get(cardUid || "") || cardOfVideo(vid);
           const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
-          const at = originBeside(live);
+          const at = clearBeside(live, { w: 280, h: 80 });
           const plan = planTimestampCard({ videoUid: vid, seconds: line.seconds, text: line.text, lineUid: line.uid, x: at.x, y: at.y });
           if (!plan) return null;
           const existing = line.uid ? [...(board()?.items.values() || [])].find((it) => it?.target?.uid === line.uid) : null;
@@ -2924,7 +2948,7 @@ function buildBoardView(onFail, {
       const items = [...(board()?.items.values() || [])];
       const card = board()?.items.get(readPane?.cardUid?.() || "");
       const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
-      const decision = placeDecision(row, items, originBeside(live));
+      const decision = placeDecision(row, items, clearBeside(live, { w: 300, h: 140 }));
       if (decision.kind === "pulse") {
         if (decision.uid) pulseItem(decision.uid);
         return;
@@ -13961,7 +13985,7 @@ function buildBoardView(onFail, {
   };
   listen(root, "wheel", (event) => {
     if (leavesBoardPointer(event.target)) return;
-    if (inRoamTable(event.target)) { event.stopPropagation(); return; }
+    if (!event.ctrlKey && !event.metaKey && inRoamTable(event.target)) { event.stopPropagation(); return; }
     // PG-1: a plain wheel scrolls a long page card's body until it hits an end; Cmd/Ctrl+wheel still zooms.
     if (pageBodyWantsWheel(event.target, event)) { event.stopPropagation(); return; }
     wheelBurst(event);

@@ -54,6 +54,20 @@ body.bt-theme-dark .pxd-chip.pxd-chip--source,
   position: static;
 }
 
+/* Cards with a Source chip use a flex column body. Keep child outline rows (which hold inline min-height: 22px)
+   and tables at their natural height so wrapped lines never shrink and overlap the row beneath them, and let
+   overflowing fixed-height cards scroll smoothly to reach lower rows and the Source chip. */
+.pxd-root .pxd-item:not(.pxd-item--editing):not(.pxd-item--thumb) > .pxd-item__body.pxd-item__body--source {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.pxd-item__body.pxd-item__body--source > :not(.pxd-item__editor) {
+  flex: 0 0 auto;
+}
+
 .pxd-item__body.pxd-item__body--source img,
 .pxd-item__body.pxd-item__body--source .rm-inline-img,
 .pxd-item__body.pxd-item__body--source .rm-inline-img__resize {

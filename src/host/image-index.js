@@ -7,7 +7,7 @@
 // Every job carries userKind over untouched, so a corrected kind stays corrected.
 
 import { colorPalette } from "../model/color.js";
-import { IMAGE_KIND_SET, classifyImageKind, extractPixelCues, normalizeImageKind } from "../model/image-kinds.js";
+import { IMAGE_KIND_SET, KIND_REV, classifyImageKind, extractPixelCues, normalizeImageKind } from "../model/image-kinds.js";
 import { isEncryptedUploadUrl, localImagePath } from "../model/library.js";
 import { dataUrlToBlob } from "../view/parse-crop.js";
 import { IMAGE_DB_VERSION, STORE_IMAGE_INDEX, openImageDb } from "./diagram-db.js";
@@ -269,13 +269,13 @@ function stripEncryptedText(key, record, encrypted) {
 }
 
 // IMG-1: the automatic kind fields for a record. Text read from an encrypted picture never feeds its stored kind.
-function autoKindFields(cues, { vector = null, text = "", fileName = "", encrypted = false } = {}) {
+function autoKindFields(cues, { vector = null, text = "", fileName = "", w = 0, h = 0, encrypted = false } = {}) {
   if (!cues) return {};
   // No usable sample: remember that it was tried (so the backfill does not loop) and leave the kind to a vector.
-  if (!cues.ok) return { kind: "", kindScore: 0, kindCues: cues };
+  if (!cues.ok) return { kind: "", kindScore: 0, kindRev: KIND_REV, kindCues: cues };
   try {
-    const got = classifyImageKind({ cues, vector, text: encrypted ? "" : text, fileName });
-    return { kind: got.kind, kindScore: got.confidence, kindCues: cues };
+    const got = classifyImageKind({ cues, vector, text: encrypted ? "" : text, fileName, w, h });
+    return { kind: got.kind, kindScore: got.confidence, kindRev: KIND_REV, kindCues: cues };
   } catch {
     return {};
   }
@@ -366,6 +366,7 @@ export function createImageIndex({
   const failedStages = Object.create(null);
   let loaded = null;
   let loadDone = false;
+  let vectorsLoaded = false;
   let dbPromise = null;
   let dead = !factory;
   let pausedUntil = 0;
@@ -616,6 +617,19 @@ export function createImageIndex({
     if (disposed || !val || typeof val !== "object") return;
     if (records.has(key) || deletedKeys.has(key)) return;
     if (isSessionOnlyEncFailure(key, val)) return;
+    // IMG-1: when classifier calibration bumps KIND_REV, rescore cached cues without refetch or decode
+    // (manual userKind overrides stay untouched). When picture vectors are enabled and not loaded yet,
+    // wait for vecStore.load() in enqueue() so CLIP-fused kinds are never downgraded to cue-only.
+    if (!val.failed && val.kindCues?.ok && val.kindRev !== KIND_REV) {
+      const vec = storedVector(key);
+      if (vec || !wantVectors() || !vectors || vectorsLoaded) {
+        const refined = refineKind(key, val, { vector: vec, allowCueOnly: true });
+        if (refined.kind !== undefined) {
+          noteRecord(key, { ...val, ...refined });
+          return;
+        }
+      }
+    }
     noteRecord(key, val);
   }
 
@@ -1306,6 +1320,46 @@ export function createImageIndex({
     pausedUntil = now() + ms;
   }
 
+  // IMG-1: once the vector store finishes loading (or when vectors are off/unavailable), rescore any cached
+  // records whose kindRev lags KIND_REV using their stored CLIP vectors, update memory + UI immediately, and
+  // persist non-encrypted updates in a single IndexedDB transaction so future loads don't repeat the pass.
+  async function rescoreStaleKinds(vecStore, { persist = true } = {}) {
+    if (disposed) return;
+    const toSave = [];
+    let changed = false;
+    for (const [key, rec] of records.entries()) {
+      if (!rec || rec.failed || !rec.kindCues?.ok || rec.kindRev === KIND_REV) continue;
+      let vec = null;
+      try { vec = vecStore?.get?.(key) || null; } catch { vec = null; }
+      const refined = refineKind(key, rec, { vector: vec, allowCueOnly: true });
+      if (refined.kind === undefined) continue;
+      const next = { ...rec, ...refined };
+      const kindChanged = next.kind !== rec.kind || next.kindScore !== rec.kindScore;
+      if (kindChanged || next.kindRev !== rec.kindRev) {
+        noteRecord(key, next);
+        if (kindChanged) changed = true;
+        if (persist && !isEncryptedUploadUrl(key) && !seenItems.get(key)?.encrypted) {
+          toSave.push([key, next]);
+        }
+      }
+    }
+    if (changed && !disposed) progress();
+    if (persist && toSave.length && !disposed) {
+      await withStore("readwrite", async (store) => {
+        for (const [key, next] of toSave) {
+          if (disposed || deletedKeys.has(key)) continue;
+          const live = records.get(key);
+          if (!live || live.failed) continue;
+          const merged = live === next
+            ? next
+            : (live.kindRev === KIND_REV ? live : { ...live, kind: next.kind, kindScore: next.kindScore, kindRev: next.kindRev });
+          await requestResult(store.put(merged, key));
+        }
+        return { ok: true };
+      });
+    }
+  }
+
   // items: [{ key, url? , bytes?: () => Promise<Blob|ArrayBuffer|ArrayBufferView|string> }]. Skips what is already indexed.
   // When `replace: true`, the incoming list is the full active picture set and keys missing from it are pruned from seenItems/seenBlocked/failed stats.
   async function enqueue(items, { replace = false } = {}) {
@@ -1321,9 +1375,19 @@ export function createImageIndex({
       if (vecStore) {
         await vecStore.load();
         if (disposed) return status();
+        vectorsLoaded = true;
         await drainPendingVectorDeletes(vecStore);
         if (disposed) return status();
+        await rescoreStaleKinds(vecStore);
+        if (disposed) return status();
+      } else {
+        vectorsLoaded = true;
+        await rescoreStaleKinds(null, { persist: false });
+        if (disposed) return status();
       }
+    } else {
+      await rescoreStaleKinds(null, { persist: false });
+      if (disposed) return status();
     }
     maybeExpireUnavailable();
     const vectorsOn = wantVectors() && !vectorUnavailable;
@@ -1384,20 +1448,26 @@ export function createImageIndex({
 
   function kindsFor(key, { rgba, w, h, text = "", fileName = "", encrypted = false }) {
     let cues = null;
-    try { cues = extractPixelCues({ rgba, w, h, text, fileName }); } catch { cues = null; }
-    return autoKindFields(cues, { vector: storedVector(key), encrypted });
+    try { cues = extractPixelCues({ rgba, w, h, text, fileName: fileName || key }); } catch { cues = null; }
+    return autoKindFields(cues, { vector: storedVector(key), fileName: fileName || key, w, h, encrypted });
   }
 
-  // { kind, kindScore } from a record's stored cues plus new evidence; {} when the record has no cues.
-  function refineKind(key, rec, { vector = null, text = "" } = {}) {
+  // { kind, kindScore, kindRev } from a record's stored cues plus new evidence; {} when the record has no cues
+  // or when picture vectors are enabled but not yet loaded (avoiding downgrading a CLIP-fused kind to cue-only).
+  function refineKind(key, rec, { vector = null, text = "", allowCueOnly = false } = {}) {
     if (!rec?.kindCues) return {};
+    const vec = vector || storedVector(key);
+    if (!vec && !allowCueOnly && wantVectors() && Boolean(vectors) && !vectorsLoaded && !vectorUnavailable) return {};
     const encrypted = isEncryptedUploadUrl(key);
     const got = autoKindFields(rec.kindCues, {
-      vector: vector || storedVector(key),
+      vector: vec,
       text: encrypted ? "" : (text || (typeof rec.text === "string" ? rec.text : "")),
+      fileName: key,
+      w: rec.w || 0,
+      h: rec.h || 0,
       encrypted,
     });
-    return got.kind === undefined ? {} : { kind: got.kind, kindScore: got.kindScore };
+    return got.kind === undefined ? {} : { kind: got.kind, kindScore: got.kindScore, kindRev: got.kindRev };
   }
 
   // IMG-1: set a picture's kind by hand ("" puts it back to automatic). Works for pictures not read yet: a small

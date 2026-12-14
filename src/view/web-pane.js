@@ -38,6 +38,7 @@ export function createWebReader({
   session = null,
   itemOf = () => null,
   rectOf = () => null,
+  placeBeside = null,
   toast = () => {},
   fetchPage = fetchReadable,
   selection = null,
@@ -440,8 +441,9 @@ export function createWebReader({
     const r = rectOf(cardUid);
     const n = placed.get(cardUid) || 0;
     placed.set(cardUid, n + 1);
-    const x = r ? r.x + r.w + 60 : 0;
-    const y = r ? r.y + n * 120 : n * 120;
+    const spot = typeof placeBeside === "function" ? placeBeside(cardUid, { w: 280, h: 160 }) : null;
+    const x = Number.isFinite(spot?.x) ? spot.x : (r ? r.x + r.w + 60 : 0);
+    const y = Number.isFinite(spot?.y) ? spot.y : (r ? r.y + n * 120 : n * 120);
     const ids = await session.addRefCards([{ string: `((${highlightUid}))`, x, y }]);
     const id = Array.isArray(ids) ? ids[0] : null;
     if (id && cardUid && typeof session.addEdge === "function") {

@@ -478,7 +478,7 @@ test("the pane source adds no document key listener and no colour-icon click", (
   assert.match(cardsSrc, /if \(inlineUid === item\.uid \|\| \(!onReadPane && \(pdfReaderBox\(item\.uid\) \|\| speedOf\(\)\.posters === false\)\)\)/);
   assert.match(boardSrc, /readerJumpPlan/);
   assert.match(boardSrc, /highlightDropPlan/);
-  assert.match(boardSrc, /placeDecision\(row, items, originBeside\(live\)\)/);
+  assert.match(boardSrc, /placeDecision\(row, items, clearBeside\(live, \{ w: 300, h: 140 \}\)\)/);
   assert.match(boardSrc, /itemsR\.flash\?\.\(item\.uid\)/);
   assert.match(boardSrc, /session\.addRefCards\?\.\(\[decision\.item\]\)/);
   assert.match(boardSrc, /toast\(plan\.toast\)/);

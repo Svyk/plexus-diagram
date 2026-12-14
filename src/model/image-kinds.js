@@ -6,6 +6,8 @@
 
 import { KIND_PROTO_DIM, decodeProtos } from "./image-kind-protos.js";
 
+export const KIND_REV = 2;
+
 export const IMAGE_KINDS = Object.freeze([
   Object.freeze({ id: "photo", label: "Photos" }),
   Object.freeze({ id: "screenshot", label: "Screenshots" }),
@@ -384,6 +386,8 @@ export function extractPixelCues({ rgba, sampleW = 64, sampleH = 64, w = 0, h = 
   }
   return {
     ok: 1,
+    w: Number(w) > 0 ? Math.round(Number(w)) : 0,
+    h: Number(h) > 0 ? Math.round(Number(h)) : 0,
     components: comps,
     largestComp: r3(inkN ? largest / inkN : 0),
     aspect: r3(width / height),
@@ -442,35 +446,56 @@ const CLIP_TRUSTED = new Set(["photo", "page", "handwriting", "cover"]);
 // it mixes up never reach theirs on CLIP alone (0.45 x p < 0.5).
 const CLIP_ALONE = 0.75;
 
-// Scores in [0, 1] per kind from the cues alone.
-export function cueScores(c) {
+// Scores in [0, 1] per kind from the cues alone. Calibrated on both the procedural benchmark and a
+// hand-labelled sample of real Readwisenotes pictures (v3.65.0).
+export function cueScores(c, { w = 0, h = 0 } = {}) {
   const s = { photo: 0, screenshot: 0, chart: 0, diagram: 0, table: 0, page: 0, handwriting: 0, cover: 0 };
   if (!c || !c.ok) return s;
+  const W = Number(w) > 0 ? Number(w) : (Number(c.w) > 0 ? Number(c.w) : 0);
+  const H = Number(h) > 0 ? Number(h) : (Number(c.h) > 0 ? Number(c.h) : 0);
+  const hasDim = W > 0 && H > 0;
+  const minD = hasDim ? Math.min(W, H) : 9999;
+  const maxD = hasDim ? Math.max(W, H) : 9999;
+  // Tiny thumbnails (e.g., 100x100 podcast icons, 130x200 book covers, 19x86 slivers) are not full photos,
+  // screenshots, charts, pages or diagrams.
+  const notTiny = !hasDim || (minD >= 140 && maxD >= 220);
+  const notSliver = !(c.aspect > 0 && (c.aspect < 0.35 || c.aspect > 3.2));
+  const fullSize = notTiny && notSliver;
   const light = ramp(c.bgL, 0.8, 0.92);
   const plain = ramp(c.bgShare, 0.38, 0.55);
   // Graphic: few colours on one ground. Survives resize blur and JPEG grain, unlike pixel-exact flatness.
   const graphic = (1 - ramp(c.colorEntropy, 0.25, 0.4)) * (1 - ramp(c.uniqueBuckets, 0.08, 0.15));
   const flat = Math.max(ramp(c.flatRatio, 0.45, 0.65), ramp(c.looseFlat, 0.6, 0.75));
   const lines = Math.max(c.hLines || 0, 0);
-  s.photo = ramp(c.colorEntropy, 0.3, 0.45) * (1 - ramp(c.flatRatio, 0.15, 0.4)) * ramp(c.uniqueBuckets, 0.06, 0.14)
+  const isSquare = c.aspect >= 0.93 && c.aspect <= 1.07;
+  const centered = (1 - ramp(Math.abs(c.inkCx - 0.5), 0.04, 0.1)) * (1 - ramp(Math.abs(c.inkCy - 0.5), 0.16, 0.26));
+  const tightCenter = (1 - ramp(Math.abs(c.inkCx - 0.5), 0.02, 0.06)) * (1 - ramp(Math.abs(c.inkCy - 0.5), 0.03, 0.08));
+  const squareCover = (isSquare ? 1 : 0) * tightCenter * ramp(c.bgShare, 0.7, 0.85) * flat
+    * ramp(c.inkRatio, 0.04, 0.08) * (1 - ramp(c.inkRatio, 0.4, 0.55)) * ramp(c.inkSat, 0.2, 0.35)
+    * (1 - ramp(c.textBands, 5, 8)) * (1 - ramp(lines, 1, 2));
+  s.photo = (notTiny ? 1 : 0) * ramp(c.colorEntropy, 0.3, 0.45) * (1 - ramp(c.flatRatio, 0.15, 0.4)) * ramp(c.uniqueBuckets, 0.06, 0.14)
     * (1 - ramp(c.bgShare, 0.35, 0.6)) * (1 - ramp(c.edgeRatio, 0.25, 0.45));
-  s.screenshot = graphic * ramp(c.bgShare, 0.35, 0.5)
-    * Math.max(ramp(c.topBar, 1.5, 3), 0.8 * ramp(c.panelEdges, 0.5, 1.5) * ramp(c.textBands, 6, 10))
+  const screenChrome = Math.max(
+    ramp(c.topBar, 1.5, 3),
+    (c.uiWords >= 2 || c.nameScreen ? 0.85 : 0) * ramp(c.panelEdges, 0.5, 1.5),
+  );
+  s.screenshot = (fullSize ? 1 : 0) * graphic * ramp(c.bgShare, 0.35, 0.5)
+    * screenChrome
     * ramp(c.textBands + 2 * Math.min(3, c.uiWords || 0), 4, 9)
     * (1 - 0.8 * c.axisLineScore) * (1 - ramp(c.gridScore, 0.3, 0.6)) * (1 - ramp(lines, 2, 4));
-  s.chart = ramp(c.axisLineScore, 0.4, 1) * plain * light * (1 - ramp(c.gridScore, 0.3, 0.6)) * (1 - ramp(lines, 3, 5))
+  s.chart = (fullSize ? 1 : 0) * ramp(c.axisLineScore, 0.4, 1) * plain * light * (1 - ramp(c.gridScore, 0.3, 0.6)) * (1 - ramp(lines, 3, 5))
     * (0.6 + 0.4 * ramp(c.inkSat, 0.15, 0.4));
-  s.table = plain * light * Math.max(ramp(c.gridScore, 0.3, 0.8), 0.85 * ramp(lines, 3, 6))
+  s.table = (notTiny ? 1 : 0) * plain * light * Math.max(ramp(c.gridScore, 0.3, 0.8), 0.85 * ramp(lines, 3, 6))
     * (1 - 0.5 * ramp(c.inkSat, 0.3, 0.6));
   const portrait = c.aspect > 0 && c.aspect < 0.9 ? 1 : 0.8;
-  s.page = light * graphic * ramp(c.bgShare, 0.4, 0.55) * ramp(c.textBands, 8, 14) * (1 - ramp(c.inkSat, 0.15, 0.35))
-    * (1 - ramp(lines, 1, 3)) * (1 - ramp(c.vLines, 1, 2)) * (1 - ramp(c.topBar, 1, 3)) * (1 - ramp(c.panelEdges, 0.5, 2)) * portrait;
+  s.page = (fullSize ? 1 : 0) * light * graphic * ramp(c.bgShare, 0.4, 0.55) * ramp(c.textBands, 8, 14) * (1 - ramp(c.inkSat, 0.15, 0.35))
+    * (1 - ramp(lines, 1, 3)) * (1 - ramp(c.vLines, 1, 2)) * (1 - ramp(c.topBar, 1, 3)) * (1 - ramp(c.panelEdges, 0.5, 2))
+    * (1 - ramp(c.segments || 0, 1.5, 4.5)) * portrait;
   // Handwriting: sparse uneven strokes on paper with grain (a photo or a scan); ruled paper lines are faint.
-  s.handwriting = light * graphic * ramp(c.bgShare, 0.5, 0.7) * (1 - ramp(c.flatRatio, 0.45, 0.7)) * ramp(c.bgGrain, 1.0, 1.6)
+  s.handwriting = (fullSize ? 1 : 0) * light * graphic * ramp(c.bgShare, 0.5, 0.7) * (1 - ramp(c.flatRatio, 0.45, 0.7)) * ramp(c.bgGrain, 1.0, 1.6)
     * ramp(c.inkRatio, 0.01, 0.03) * (1 - ramp(c.inkRatio, 0.2, 0.3)) * (1 - ramp(c.textBands, 5, 8))
     * (1 - ramp(c.vLines, 0.5, 1.5)) * (1 - ramp(c.hLinesStrong || 0, 0.5, 1.5)) * (1 - c.axisLineScore)
     * (1 - ramp(c.colorEntropy, 0.25, 0.35)) * (1 - ramp(c.segments || 0, 3, 6));
-  const centered = (1 - ramp(Math.abs(c.inkCx - 0.5), 0.04, 0.1)) * (1 - ramp(Math.abs(c.inkCy - 0.5), 0.16, 0.26));
   const solidGround = Math.max(flat, ramp(c.bgShare, 0.75, 0.88));
   const coverShape = c.aspect >= 0.58 && c.aspect <= 0.78 ? 1 : (c.aspect >= 0.9 && c.aspect <= 1.12 ? 0.9 : 0.4);
   const colouredGround = Math.max(ramp(c.bgChroma, 0.1, 0.22), ramp(1 - c.bgL, 0.35, 0.6));
@@ -479,10 +504,12 @@ export function cueScores(c) {
   const logo = light * (c.aspect >= 0.85 && c.aspect <= 1.18 ? 1 : 0) * ramp(c.bgShare, 0.6, 0.75) * centered
     * ramp(c.inkSat, 0.5, 0.8) * ramp(c.inkRatio, 0.04, 0.08) * (1 - ramp(c.inkRatio, 0.4, 0.55)) * (1 - ramp(c.thinInk, 0.12, 0.25))
     * (1 - ramp(c.textBands, 4, 7)) * (1 - ramp(lines, 1, 2));
-  s.cover = Math.max(solidCover, logo) * coverShape;
-  s.diagram = light * ramp(c.bgShare, 0.75, 0.88) * flat * ramp(c.inkRatio, 0.02, 0.05) * (1 - ramp(c.inkRatio, 0.25, 0.4))
+  s.cover = Math.max(solidCover * coverShape, logo * coverShape, squareCover * 0.9);
+  const diagShape = c.aspect >= 0.55 && c.aspect <= 2.3 ? 1 : 0;
+  const diagSpread = ramp(c.inkCy, 0.24, 0.34) * (1 - ramp(c.inkCy, 0.7, 0.8));
+  s.diagram = (fullSize ? 1 : 0) * diagShape * diagSpread * light * ramp(c.bgShare, 0.75, 0.88) * flat * ramp(c.inkRatio, 0.02, 0.05) * (1 - ramp(c.inkRatio, 0.25, 0.4))
     * (1 - ramp(c.textBands, 6, 10)) * (1 - c.axisLineScore) * (1 - ramp(lines, 1, 3)) * (1 - ramp(c.vLines, 1, 3))
-    * (1 - ramp(c.topBar, 1, 3)) * (1 - logo) * (1 - ramp(c.bgGrain, 1.6, 2.6)) * ramp(c.segments || 0, 1.5, 4);
+    * (1 - ramp(c.topBar, 1, 3)) * (1 - Math.max(logo, squareCover)) * (1 - ramp(c.bgGrain, 1.6, 2.6)) * ramp(c.segments || 0, 1.5, 4);
   // Text and file-name priors: small nudges, never enough on their own.
   if (c.textChars >= 40) {
     const numeric = ramp(c.digitRatio, 0.25, 0.5);
@@ -540,14 +567,19 @@ function topTwo(scores) {
 }
 
 // { kind, confidence, margin, scores, method }. kind is "" when no kind clears its bars.
-export function classifyImageKind({ cues = null, vector = null, text = "", fileName = "" } = {}) {
+export function classifyImageKind({ cues = null, vector = null, text = "", fileName = "", w = 0, h = 0 } = {}) {
   let c = cues && typeof cues === "object" ? cues : null;
   // Text read later (OCR) or a known file name refresh only their own cues; stored shape cues stay as they are.
   if (c && typeof text === "string" && text) c = { ...c, ...textPart(text, 0) };
   if (c && fileName) c = { ...c, ...namePart(fileName) };
-  const cue = cueScores(c);
+  const cue = cueScores(c, { w, h });
   const clip = clipKindProbs(vector);
   const hasCues = Boolean(c && c.ok);
+  const W = Number(w) > 0 ? Number(w) : (Number(c?.w) > 0 ? Number(c.w) : 0);
+  const H = Number(h) > 0 ? Number(h) : (Number(c?.h) > 0 ? Number(c.h) : 0);
+  const hasDim = W > 0 && H > 0;
+  const notTiny = !hasDim || (Math.min(W, H) >= 140 && Math.max(W, H) >= 220);
+  const lightGraphic = hasCues && notTiny && c.bgL >= 0.75 && c.bgShare >= 0.45 && Math.max(c.flatRatio, c.looseFlat) >= 0.4;
   let scores = cue;
   let method = "cues";
   if (clip && hasCues) {
@@ -555,11 +587,25 @@ export function classifyImageKind({ cues = null, vector = null, text = "", fileN
     scores = {};
     for (const id of IMAGE_KIND_IDS) {
       let v = (1 - CLIP_WEIGHT[id]) * cue[id] + CLIP_WEIGHT[id] * clip[id];
-      // A kind CLIP gets right may carry the picture alone, but only while no shape cue argues for another kind.
+      // A kind CLIP gets right may carry the picture alone, gated on basic pixel sanity (e.g. a dark book cover is
+      // not a printed page, and a tiny book/podcast thumbnail is not a photo) and no competing shape cue.
       if (CLIP_TRUSTED.has(id)) {
-        let other = 0;
-        for (const k of IMAGE_KIND_IDS) if (k !== id && cue[k] > other) other = cue[k];
-        v = Math.max(v, CLIP_ALONE * clip[id] * (1 - other));
+        const sane = id === "page" ? (c.bgL >= 0.72 && notTiny) : id === "photo" ? notTiny : true;
+        if (sane) {
+          let other = 0;
+          for (const k of IMAGE_KIND_IDS) if (k !== id && cue[k] > other) other = cue[k];
+          v = Math.max(v, CLIP_ALONE * clip[id] * (1 - other));
+        }
+      } else if (lightGraphic && clip[id] >= 0.8) {
+        // High-confidence CLIP for flat graphic kinds (chart, diagram, table, screenshot), gated on real graphic pixel
+        // sanity, non-square-cover geometry, and (for tables) visible ruling/grid structure.
+        const notSqCover = !(c.aspect >= 0.93 && c.aspect <= 1.07 && Math.abs(c.inkCx - 0.5) < 0.06 && c.textBands < 6);
+        const tableStruct = id !== "table" || (c.hLines || 0) >= 1 || (c.vLines || 0) >= 1 || (c.panelEdges || 0) >= 1;
+        if (notSqCover && tableStruct) {
+          let other = 0;
+          for (const k of IMAGE_KIND_IDS) if (k !== id && cue[k] > other) other = cue[k];
+          v = Math.max(v, 0.72 * clip[id] * (1 - 0.5 * other));
+        }
       }
       scores[id] = v;
     }

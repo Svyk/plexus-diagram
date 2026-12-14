@@ -426,6 +426,11 @@ function isSingleWikiRef(s) {
 
 const LONE_MD_IMG_RE = /^!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)$/;
 
+export function parseLoneImage(s) {
+  const m = LONE_MD_IMG_RE.exec(String(s ?? "").trim());
+  return m ? { alt: m[1] || "", url: m[2] || "" } : null;
+}
+
 export function classifyString(s) {
   const t = String(s ?? "").trim();
   if (isSingleWikiRef(t)) return { kind: "page", title: t.slice(2, -2) };

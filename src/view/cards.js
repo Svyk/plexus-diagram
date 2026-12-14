@@ -6,7 +6,7 @@
 import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
-import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, plainText } from "../model/schema.js";
+import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, parseLoneImage, plainText } from "../model/schema.js";
 import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
 import { createQueryCards } from "./query-card.js";
@@ -73,6 +73,9 @@ export { epubCardState };
 const SIDES = ["top", "right", "bottom", "left"];
 const CHUNK_MS = 8;
 const LRU_CAP = 80;
+const FAST_IMG_CAP = 300;
+const PUBLIC_IMG_URL = /^https?:\/\//i;
+const ENC_IMG_URL = /\.enc(?:[?#]|$)/i;
 // E3-3 (perf2, speed flag quietBodies): card bodies whose last mount (Roam render included) took this long or more, by
 // uid, for the session. Such a body mounts again only in a quiet background slice, never inside a pan's content pass.
 const SLOW_BODY_MS = 50;
@@ -1415,12 +1418,17 @@ export function createItemRenderer({
     if (card.classList.contains("pxd-item--page")) return row.classList.contains("pxd-row") ? row : null;
     return childWithClass(row, "pxd-outline__line");
   };
+  const rowPortCardUid = () => {
+    const parent = rowPort?.parentNode || rowPort?.parentElement || null;
+    return rowPortHost && parent === rowPortHost ? rowPort.dataset?.uid || "" : "";
+  };
   const rowPortOver = (event) => {
     if (disposed || lod !== "detail" || editing || (event?.buttons || 0) !== 0) return;
-    if (rowPortHost && rowPortHost.isConnected === false) { rowPortSeen = null; dropRowPort(); }
-    const target = event.target || null;
-    // Moves inside the same element do no work.
-    if (target === rowPortSeen) return;
+    const curParent = rowPort?.parentNode || rowPort?.parentElement || null;
+    if (rowPortHost && (rowPortHost.isConnected === false || curParent !== rowPortHost)) { rowPortSeen = null; dropRowPort(); }
+    const target = event?.target || null;
+    // Moves inside the same element do no work, unless forced after a hit-shield drop or DOM refresh.
+    if (!event?.force && target === rowPortSeen) return;
     rowPortSeen = target;
     if (rowPort && target && (target === rowPort || rowPort.contains?.(target))) return;
     const row = target?.closest?.("[data-pxd-row]");
@@ -1430,7 +1438,8 @@ export function createItemRenderer({
     const rowUid = row.getAttribute?.("data-pxd-row") || "";
     if (!card || !cardUid || !rowUid || rowUid === cardUid) { dropRowPort(); return; }
     // A zoomed-in card's own ports already connect from its focused block; its grandchildren still get the dot.
-    if (card.classList.contains("pxd-item--focused") && row.classList.contains("pxd-outline--zoomed")) { dropRowPort(); return; }
+    if (card.classList.contains("pxd-item--focused")
+      && (row.classList.contains("pxd-outline--zoomed") || row.parentElement?.classList?.contains?.("pxd-outline--zoomed"))) { dropRowPort(); return; }
     const hostLine = rowPortLine(card, row);
     if (!hostLine) { dropRowPort(); return; }
     if (rowPort?.parentNode === hostLine && rowPort.dataset?.row === rowUid) return;
@@ -3263,7 +3272,7 @@ export function createItemRenderer({
     if (!shellQueue.length) coverHeld = false;
     try { onOverviewQueue?.(); } catch { /* the view paints the cover */ }
   };
-  const noteShells = () => { try { onShells?.(); } catch { /* edges follow the shells */ } };
+  const noteShells = (info) => { try { onShells?.(info); } catch { /* edges follow the shells */ } };
   // E2 (perf2): on the overview canvas tier a detached card is only a box on the canvas, and the canvas was drawn
   // while it was still attached (the tier flips in the camera frame; the settle's cull and the content unmounts
   // detach later). Redraw once per task, in that task, so the frame never paints a card that is in neither.
@@ -3319,11 +3328,25 @@ export function createItemRenderer({
       if (rect) position(rec, rect);
       built.push(rec);
     }
+    let attached = 0;
     if (virtual()) {
       // Shells off to the side stay detached: re-appending every shell per chunk moved 1,500 nodes 38 times.
       const active = activeShellUid();
-      for (const rec of built) if (keepAttached(rec.uid, rec, active) || nearView(rec.uid)) attachShell(rec);
-      if (built.length && lastContent) for (const rec of built) if (isAttached(rec)) paintOneOffscreen(rec.uid, rec, lastContent.visibleRect);
+      for (const rec of built) {
+        if (keepAttached(rec.uid, rec, active) || nearView(rec.uid)) {
+          attachShell(rec);
+          attached += 1;
+        }
+      }
+      if (built.length && lastContent) {
+        for (const rec of built) {
+          if (!isAttached(rec)) continue;
+          paintOneOffscreen(rec.uid, rec, lastContent.visibleRect);
+          if (lod === "detail" && rec.type === "card" && !mounted.has(rec.uid)) {
+            paintCardPreview(rec, lastBoard?.items.get(rec.uid));
+          }
+        }
+      }
     } else {
       // WS12: only this chunk's shells go in, each at its board-order place, and only they take an offscreen size.
       // placeShells re-appended every shell and paintOffscreen walked every shell on each chunk (dev343
@@ -3332,7 +3355,7 @@ export function createItemRenderer({
       // right once the queue is empty.
       for (const rec of built) {
         if (isAttached(rec)) placeLater = true;
-        else attachShell(rec);
+        else { attachShell(rec); attached += 1; }
       }
       if (placeLater && !shellQueue.length) {
         placeLater = false;
@@ -3343,7 +3366,7 @@ export function createItemRenderer({
     }
     if (pendingView && !pendingView.size) viewBuilt();
     if (!shellQueue.length) { if (onCanvas) coverHeld = false; else noteOverviewQueue(); }
-    if (built.length) noteShells();
+    if (built.length) noteShells({ built: built.length, attached, priorityLeft, queued: shellQueue.length });
     return shellQueue.length === 0;
   };
   const pumpShells = () => {
@@ -5507,6 +5530,58 @@ export function createItemRenderer({
     if (left === rows) el("div", "pxd-item__placeholder", holder).textContent = "Empty page";
     return true;
   };
+  // SW6: instant lightweight preview for note and highlight cards as well as page cards, using only already-in-memory
+  // data (zero Roam reads, zero React roots). Replaced atomically when mountContentBody runs on the next slice.
+  const paintCardPreview = (rec, item) => {
+    if (!item) return false;
+    if (item.kind === "page") return paintPagePreview(rec, item);
+    if (lod !== "detail" || !rec?.body || speedOf().steadyRows === false) return false;
+    if (mounted.has(rec.uid) || editing?.uid === rec.uid || item.collapsed) return false;
+    if (rec.body.firstElementChild || rec.body.children?.length) return false;
+    if (cardFocus.has(rec.uid)) return false;
+    if (item.kind === "highlight" && item.highlight?.text && item.highlight.image !== true) {
+      const holder = el("div", "pxd-item__card-preview", rec.body);
+      holder.setAttribute("aria-hidden", "true");
+      const bar = el("div", "pxd-highlight-bar", holder);
+      bar.setAttribute("data-color", String(item.highlight.color || ""));
+      el("div", "pxd-item__string pxd-highlight-quote", holder).textContent = plainText(item.highlight.text, 600);
+      return true;
+    }
+    if (item.kind === "note" && !item.tableUid && !item.mind && !isQueryString(item.string) && !isRoamTableString(item.string)) {
+      const kids = item.kids ? visibleKids(item.content) : [];
+      const text = plainText(item.string || "", 400);
+      if (!kids.length && !text) return false;
+      const holder = el("div", "pxd-item__card-preview", rec.body);
+      holder.setAttribute("aria-hidden", "true");
+      if (kids.length) {
+        const rows = firstScreenRows(rec) || 12;
+        let left = rows;
+        const walk = (parent, list, depth) => {
+          for (const c of list || []) {
+            if (left <= 0) return;
+            const str = childString(c);
+            if (skipChildString(str)) continue;
+            left -= 1;
+            const row = el("div", "pxd-block pxd-outline", parent);
+            const line = el("div", "pxd-outline__line", row);
+            holdHeight(line, KID_ROW_H);
+            el("span", "pxd-outline__bullet", line);
+            el("div", "pxd-block__text pxd-block__plain", line).textContent = isHeavyRow(str) ? "\u2026" : plainText(str, 240);
+            const sub = childKids(c);
+            if (sub.length && childIsOpen(c) && depth < 3) walk(el("div", "pxd-block__children", row), sub, depth + 1);
+          }
+        };
+        walk(holder, kids, 0);
+      } else if (text.includes("\n") || text.length > 60) {
+        el("div", "pxd-item__string pxd-block__plain", holder).textContent = text;
+      } else {
+        holder.remove();
+        return false;
+      }
+      return true;
+    }
+    return false;
+  };
   // First paint builds the outline. A later refresh patches rows in place.
   const paintPage = (rec, holder, p) => {
     rec.pageBlocks = p?.blocks || [];
@@ -7039,7 +7114,26 @@ export function createItemRenderer({
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
     } else if (item.kind === "image") {
       const media = el("div", "pxd-item__media", body);
-      budget.roots.push(renderRoot(media, item.string, "pxd-rs", item.uid));
+      const fastImg = fastImageSpec(item);
+      if (fastImg) {
+        const img = doc.createElement("img");
+        img.className = "rm-inline-img pxd-fast-img";
+        img.alt = fastImg.alt;
+        img.decoding = "async";
+        img.draggable = false;
+        img.addEventListener?.("error", () => {
+          fastImageFailed.add(fastImg.url);
+          if (disposed || gen !== rec.pullGen || !media.isConnected) return;
+          media.replaceChildren();
+          const fallback = renderRoot(media, item.string, "pxd-rs", item.uid);
+          rec.roots.push(fallback);
+          watchLoneImageAutoFit(rec, item, media);
+        }, { once: true });
+        img.src = fastImg.url;
+        media.append(img);
+      } else {
+        budget.roots.push(renderRoot(media, item.string, "pxd-rs", item.uid));
+      }
       syncEndpointHits(rec, item.content);
       watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
@@ -7633,10 +7727,13 @@ export function createItemRenderer({
   const inViewRows = new Set();
   // The last content pass named an attach rect, so a body outside inViewRows is in the margin, not in view.
   let marginOnly = false;
+  // SW6: tracks whether contentSched's active timer was armed on the fast contentSoon path (true) vs slow bgIdle/idle (false).
+  let schedFast = false;
   const contentSoon = (fn) => {
     // Space slices by one 60 Hz frame (16 ms) with a real timeRemaining countdown so wheel-zoom frames always paint
     // between mounts instead of stacking back-to-back 0 ms timers before composite.
     const run = () => {
+      schedFast = false;
       const t0 = now();
       fn({ timeRemaining: () => Math.max(0, CHUNK_MS - (now() - t0)), didTimeout: false });
     };
@@ -7649,8 +7746,12 @@ export function createItemRenderer({
       if (inViewRows.size && virtual()) {
         let soon = true;
         try { soon = speedOf().contentSoon !== false; } catch { soon = true; }
-        if (soon) return contentSoon(fn);
+        if (soon) {
+          schedFast = true;
+          return contentSoon(fn);
+        }
       }
+      schedFast = false;
       // R6 F1b S5: on a big board, bodies left after the in-view ones (the margin of the content rect) mount in
       // background slices: they wait out the idle gate after live and after input, then go 8 ms at a time.
       if (marginOnly && !inViewRows.size && virtual() && viewFirstOn() && typeof timers?.bgIdle === "function") return timers.bgIdle(fn, "content-margin");
@@ -7707,17 +7808,58 @@ export function createItemRenderer({
       return true;
     }, { label: "unmount", partMs: 8 });
   };
+  // SW6: standalone public non-.enc image cards on an unencrypted graph render a direct <img> instead of a full Roam
+  // React renderString root (~200x faster mount and zero React unmount cost). Encrypted graphs, .enc URLs, and mock
+  // hosts without host.graphEncrypted() / host.isEncrypted() always stay on Roam's renderString (Rule 14).
+  const fastImageFailed = new Set();
+  const fastImageSpec = (item) => {
+    if (item?.kind !== "image") return null;
+    const encrypted = typeof host?.graphEncrypted === "function"
+      ? host.graphEncrypted()
+      : (typeof host?.isEncrypted === "function" ? host.isEncrypted() : null);
+    if (encrypted !== false) return null;
+    const win = doc?.defaultView;
+    if (typeof win?.Image !== "function" && typeof win?.HTMLImageElement !== "function") return null;
+    const parsed = parseLoneImage(item.string);
+    if (!parsed || !PUBLIC_IMG_URL.test(parsed.url) || ENC_IMG_URL.test(parsed.url) || fastImageFailed.has(parsed.url)) return null;
+    return parsed;
+  };
+  const isFastMounted = (uid) => {
+    const rec = shells.get(uid);
+    if (!rec || rec.type === "section") return false;
+    return Boolean(fastImageSpec(lastBoard?.items.get(uid)));
+  };
   const evict = () => {
-    if (mounted.size <= LRU_CAP) return;
+    let roam = 0;
+    let fast = 0;
+    for (const uid of mounted.keys()) {
+      const rec = shells.get(uid);
+      if (!rec || rec.type === "section") continue;
+      if (isFastMounted(uid)) fast += 1;
+      else roam += 1;
+    }
+    let dropRoam = Math.max(0, roam - LRU_CAP);
+    let dropFast = Math.max(0, fast - FAST_IMG_CAP);
+    if (!dropRoam && !dropFast) return;
     const victims = [];
-    for (const uid of mounted.keys()) {
-      if (mounted.size - victims.length <= LRU_CAP) break;
-      if (!wanted.has(uid)) victims.push(uid);
-    }
-    for (const uid of mounted.keys()) {
-      if (mounted.size - victims.length <= LRU_CAP) break;
-      if (!victims.includes(uid)) victims.push(uid);
-    }
+    const pick = (onlyUnwanted) => {
+      for (const uid of mounted.keys()) {
+        if (!dropRoam && !dropFast) break;
+        if (shells.get(uid)?.type === "section") continue;
+        if (onlyUnwanted && wanted.has(uid)) continue;
+        if (!onlyUnwanted && victims.includes(uid)) continue;
+        if (isFastMounted(uid)) {
+          if (!dropFast) continue;
+          dropFast -= 1;
+        } else {
+          if (!dropRoam) continue;
+          dropRoam -= 1;
+        }
+        victims.push(uid);
+      }
+    };
+    pick(true);
+    pick(false);
     if (quietBodies()) { for (const uid of victims) if (!wanted.has(uid)) queueUnmount(uid); else unmountContent(uid); return; }
     victims.forEach(unmountContent);
   };
@@ -7873,6 +8015,7 @@ export function createItemRenderer({
   };
   const cardHeavy = (item, rec) => {
     if (!item || item.type === "section") return false;
+    if (item.kind === "image" && fastImageSpec(item)) return false;
     if (isHeavyRow(item.string) || isHeavyRow(rec?.refString) || item.tableUid) return true;
     return item.kind === "image" || item.kind === "pdf" || item.kind === "board" || item.kind === "drawing-ref" || Boolean(shapeRefOf(item));
   };
@@ -7971,14 +8114,30 @@ export function createItemRenderer({
         if (keep && r && rectsIntersect(r, visibleRect)) next.add(uid);
       }
     }
-    // More wanted bodies than LRU_CAP (a fit view of a 1,500-card board) made every mount evict another wanted body,
-    // which the scheduler mounted again: an endless mount/unmount loop. Keep section titles, then the nearest bodies.
-    if (next.size > LRU_CAP) {
-      const keepFirst = (uid) => (uid === editing?.uid ? 0 : shells.get(uid)?.type === "section" ? 1 : 2);
-      const ranked = [...next].map((uid) => [uid, keepFirst(uid), centreDist(uid, visibleRect)]);
-      ranked.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
+    const inView = attachRect && attachRect !== visibleRect ? attachRect : null;
+    // SW6: sections only render a one-line title and fast direct-<img> cards hold zero Roam React roots, so neither
+    // steals slots from the LRU_CAP (80) Roam-root budget. Roam-root cards stay capped at LRU_CAP (keeping quiet-freeze
+    // and fit-view thrash bounded), while fast gallery images get their own generous cap (FAST_IMG_CAP).
+    const nextSections = [];
+    const nextFastImgs = [];
+    const nextRoamCards = [];
+    for (const uid of next) {
+      const rec = shells.get(uid);
+      if (rec?.type === "section") { nextSections.push(uid); continue; }
+      const item = lastBoard.items.get(uid);
+      const r = drawnRect(uid, lastRects.get(uid));
+      const inside = !inView || Boolean(r && rectsIntersect(r, inView));
+      const entry = [uid, uid === editing?.uid ? 0 : inside ? 1 : 2, centreDist(uid, visibleRect)];
+      if (fastImageSpec(item)) nextFastImgs.push(entry);
+      else nextRoamCards.push(entry);
+    }
+    if (nextRoamCards.length > LRU_CAP || nextFastImgs.length > FAST_IMG_CAP) {
+      nextRoamCards.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
+      nextFastImgs.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
       next.clear();
-      for (const [uid] of ranked.slice(0, LRU_CAP)) next.add(uid);
+      for (const uid of nextSections) next.add(uid);
+      for (const [uid] of nextRoamCards.slice(0, LRU_CAP)) next.add(uid);
+      for (const [uid] of nextFastImgs.slice(0, FAST_IMG_CAP)) next.add(uid);
     }
     wanted = next;
     repaintStaleThumbs(next);
@@ -7986,7 +8145,7 @@ export function createItemRenderer({
       for (const uid of next) {
         if (mounted.has(uid)) continue;
         const rec = shells.get(uid);
-        if (rec?.type === "card") paintPagePreview(rec, lastBoard.items.get(uid));
+        if (rec?.type === "card") paintCardPreview(rec, lastBoard.items.get(uid));
       }
     }
     const t = now();
@@ -7996,7 +8155,6 @@ export function createItemRenderer({
     const dirtyKnown = dirty != null && typeof dirty.has === "function";
     // WS8: bodies inside attachRect (the view plus a little) go first, light then heavy, nearest first; the margin of
     // visibleRect follows in one bucket by distance. Before, every light margin body mounted ahead of a heavy one in view.
-    const inView = attachRect && attachRect !== visibleRect ? attachRect : null;
     marginOnly = Boolean(inView);
     inViewRows.clear();
     for (const uid of next) {
@@ -8023,6 +8181,14 @@ export function createItemRenderer({
       }
       if (inside && !mounted.has(uid)) inViewRows.add(uid);
       contentSched.place(uid, { heavy, near, wanted: true });
+    }
+    if (!paused && inViewRows.size && virtual() && !schedFast && contentSched.pending() > 0) {
+      let soon = true;
+      try { soon = speedOf().contentSoon !== false; } catch { soon = true; }
+      if (soon) {
+        contentSched.hold(true);
+        contentSched.hold(false);
+      }
     }
     if (!paused && contentSched.pending() > 0) armFrames();
     if ([...mounted.keys()].some((u) => !next.has(u))) scheduleUnmounts();
@@ -8167,7 +8333,7 @@ export function createItemRenderer({
         for (const [uid, rec] of shells) {
           if (left <= 0) break;
           if (rec.type !== "card" || !isAttached(rec) || !nearView(uid)) continue;
-          if (paintPagePreview(rec, lastBoard?.items.get(uid))) left -= 1;
+          if (paintCardPreview(rec, lastBoard?.items.get(uid))) left -= 1;
         }
       }
     }
@@ -10812,6 +10978,7 @@ export function createItemRenderer({
     focusedBlockOf: (uid) => cardFocus.get(uid) || "",
     hideRowPort,
     rowPortOver,
+    rowPortCardUid,
     setBadges,
     setQueryBusy,
     noteQueryGraph,
@@ -10899,7 +11066,12 @@ export function createItemRenderer({
     reveal(rect, budget = 48, ms = 4) {
       if (disposed || !rect || !virtual()) return 0;
       const added = cullShells(rect, { reveal: true, budget, ms });
-      for (const rec of added) paintOneOffscreen(rec.uid, rec, rect);
+      for (const rec of added) {
+        paintOneOffscreen(rec.uid, rec, rect);
+        if (lod === "detail" && rec.type === "card" && !mounted.has(rec.uid)) {
+          paintCardPreview(rec, lastBoard?.items.get(rec.uid));
+        }
+      }
       return added.length;
     },
     // E3 (perf2): the far shells leave the DOM before a tier flip, so the flip restyles only what stays near

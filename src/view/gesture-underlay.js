@@ -534,6 +534,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   const paintGreek = (ctx, { items, c, tier, font, lines, lineH, bodyOnly = false }) => {
     const charW = font * 0.55;
     for (const item of items) {
+      if (item.cover) continue;
       const r = item.rect;
       const width = r.w - 24;
       if (width <= 0) continue;
@@ -620,14 +621,23 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       const ih = Number(img?.naturalHeight || img?.height) || 0;
       if (!(iw > 0 && ih > 0)) continue;
       const r = item.rect;
-      const k = Math.max(r.w / iw, r.h / ih);
-      const sw = r.w / k, sh = r.h / k;
-      const sx = (iw - sw) / 2;
       ctx.save?.();
       if (typeof ctx.roundRect === "function" && typeof ctx.clip === "function") { ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 8); ctx.clip(); }
-      ctx.fillStyle = item.paper || "#ffffff";
-      ctx.fillRect(r.x, r.y, r.w, r.h);
-      try { ctx.drawImage(img, sx, 0, sw, sh, r.x, r.y, r.w, r.h); } catch { /* not decoded */ }
+      if (item.coverFit === "contain") {
+        ctx.fillStyle = item.paper || c.card;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        const k = Math.min(r.w / iw, r.h / ih);
+        const dw = iw * k, dh = ih * k;
+        const dx = r.x + (r.w - dw) / 2, dy = r.y + (r.h - dh) / 2;
+        try { ctx.drawImage(img, 0, 0, iw, ih, dx, dy, dw, dh); } catch { /* not decoded */ }
+      } else {
+        const k = Math.max(r.w / iw, r.h / ih);
+        const sw = r.w / k, sh = r.h / k;
+        const sx = (iw - sw) / 2;
+        ctx.fillStyle = item.paper || "#ffffff";
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        try { ctx.drawImage(img, sx, 0, sw, sh, r.x, r.y, r.w, r.h); } catch { /* not decoded */ }
+      }
       ctx.restore?.();
     }
   };

@@ -73,7 +73,7 @@ import {
   withBoardMarker,
 } from "./model/schema.js";
 import { drawingCreateSpec, drawingRefString } from "./model/drawing-card.js";
-import { appendTable, parsedTableCaption, parsedTableSize, TABLE_SIZE } from "./model/roam-table.js";
+import { appendTable, isRoamTableString, parsedTableCaption, parsedTableSize, TABLE_SIZE } from "./model/roam-table.js";
 import { flatRows, toGridSpec } from "./model/parse-to-grid.js";
 import { escapeMarkdownText, flattenLine, linkSafeText, toRoamMarkdown } from "./model/parse-to-roam-md.js";
 import {
@@ -6199,6 +6199,98 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           edgeUid = derivedEdge(t, cardUid, sourceCardUid, label, effectiveMode === "ref" ? blockUid : undefined);
         }
         return { cardUid, edgeUid: edgeUid ?? null, mode: effectiveMode };
+      });
+    },
+
+    // Moves (or adds a ((ref)) of) a child block from one card into another card (or under one of its child rows)
+    // in one undo step. Unfolds a folded note/block target card so the dropped child shows right away.
+    moveBlockToCard(opts = {}) {
+      const o = opts && typeof opts === "object" ? opts : {};
+      const { sourceCardUid, blockUid, targetCardUid, targetRowUid = null, mode, blockText = "", blockTree = null } = o;
+      if (!board || destroyed || gone || !sourceCardUid || !blockUid || !targetCardUid) return Promise.resolve(null);
+      if (!board.items.has(sourceCardUid) || !board.items.has(targetCardUid)) return Promise.resolve(null);
+      if (sourceCardUid === targetCardUid || blockUid === sourceCardUid || blockUid === uid) return Promise.resolve(null);
+      const targetItem = board.items.get(targetCardUid);
+      if (!targetItem || targetItem.type !== "card") return Promise.resolve(null);
+      let targetParentUid = "";
+      if (targetRowUid && typeof targetRowUid === "string") {
+        targetParentUid = targetRowUid;
+      } else if (targetItem.kind === "note") {
+        if (targetItem.tableUid || targetItem.mind || isQueryString(targetItem.string) || isRoamTableString(targetItem.string)) return Promise.resolve(null);
+        targetParentUid = targetCardUid;
+      } else if (targetItem.kind === "block") {
+        const ref = targetItem.target?.uid || "";
+        if (!ref || targetItem.tableUid || targetItem.shortcut) return Promise.resolve(null);
+        let refStr = "";
+        try { refStr = host.blockString?.(ref) ?? ""; } catch { refStr = ""; }
+        if (typeof refStr === "string" && (classifyString(refStr).kind === "board" || isQueryString(refStr) || isRoamTableString(refStr))) return Promise.resolve(null);
+        targetParentUid = ref;
+      } else if (targetItem.kind === "page") {
+        const title = targetItem.target?.title || targetItem.title || "";
+        try { targetParentUid = host.pageUid?.(title) || ""; } catch { targetParentUid = ""; }
+      } else {
+        return Promise.resolve(null);
+      }
+      if (!targetParentUid || targetParentUid === blockUid || targetParentUid === uid) return Promise.resolve(null);
+      const inBoard = ix().has(blockUid) && !board.items.has(blockUid) && rawUnder(blockUid, sourceCardUid);
+      const effectiveMode = mode === "move" || mode === "ref" ? mode : inBoard ? "move" : "ref";
+      if (effectiveMode === "move") {
+        if (board.items.has(blockUid)) return Promise.resolve(null);
+        if (rawUnder(targetParentUid, blockUid)) return Promise.resolve(null);
+        if (!ix().has(targetParentUid) && typeof host.pullTree === "function") {
+          try {
+            const tree = host.pullTree(blockUid, 12, 500);
+            const hasDesc = (list) => {
+              for (const n of list || []) {
+                const nid = n?.[UID] ?? n?.uid;
+                if (nid === targetParentUid) return true;
+                if (hasDesc(n?.[KIDS] ?? n?.children)) return true;
+              }
+              return false;
+            };
+            if (Array.isArray(tree) && hasDesc(tree)) return Promise.resolve(null);
+          } catch { /* best-effort cycle guard */ }
+        }
+      }
+      emit("rowref", targetParentUid);
+      if (effectiveMode === "move") {
+        const srcItem = board.items.get(sourceCardUid);
+        if (srcItem?.kind === "block" && srcItem.target?.uid) emit("rowref", srcItem.target.uid);
+      }
+      return txn((t) => {
+        let createdUid = null;
+        if (effectiveMode === "move") {
+          const known = rawNode(blockUid);
+          if (!known && ix().has(targetParentUid)) {
+            const snap = rawSnapshot(blockTree, blockUid, blockText);
+            owned.add(snap);
+            owned.add(snap[KIDS]);
+            rawInsert(targetParentUid, snap, "last");
+          }
+          t.move(blockUid, targetParentUid, "last");
+        } else {
+          createdUid = t.create({ parent: targetParentUid, order: "last", string: `((${blockUid}))` });
+        }
+        const patch = {};
+        let grow = false;
+        if (targetItem.collapsed) patch.collapsed = undefined;
+        if ((targetItem.kind === "note" || targetItem.kind === "block") && !targetItem.kids) {
+          const memory = kidsMemory.get(targetCardUid);
+          const plan = kidsHeightPlan({ on: true, h: targetItem.h, extraH: 36, memory });
+          kidsMemory.set(targetCardUid, plan.memory);
+          patch.kids = true;
+          if (plan.h !== targetItem.h) {
+            patch.h = plan.h;
+            grow = plan.h > targetItem.h;
+          }
+        }
+        if (Object.keys(patch).length) {
+          t.props(targetCardUid, itemPlexus(targetCardUid, patch));
+          if (grow) applyFit(t, [targetCardUid]);
+        }
+        if (targetItem.open === false) t.open(targetCardUid, true);
+        if (targetRowUid && rawNode(targetRowUid)?.[OPEN] === false) t.open(targetRowUid, true);
+        return { targetCardUid, targetParentUid, blockUid, createdUid, mode: effectiveMode };
       });
     },
 

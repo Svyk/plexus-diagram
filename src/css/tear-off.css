@@ -56,6 +56,11 @@
   box-shadow: none;
 }
 
+.pxd-root .pxd-tear-ghost--into {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 1px var(--pxd-accent), var(--pxd-shadow);
+}
+
 .pxd-root .pxd-tear-ghost__badge {
   display: inline-flex;
   align-items: center;

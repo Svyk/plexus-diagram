@@ -25,7 +25,7 @@ export function activeTextFieldInside(doc, root) {
   try { return active.getAttribute?.("contenteditable") === "true"; } catch { return false; }
 }
 
-export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled = () => true, later } = {}) {
+export function createHitShield({ doc, root, onWheel, onPress, onSweep, onLeave, enabled = () => true, later } = {}) {
   let el = null;
   let up = false;
   let safety = null;
@@ -146,6 +146,10 @@ export function createHitShield({ doc, root, onWheel, onPress, onSweep, enabled 
       if (control) armChromeClick(control, event);
     });
     el.addEventListener("contextmenu", () => drop());
+    el.addEventListener("pointerleave", (event) => {
+      if (!up) return;
+      try { onLeave?.(event); } catch { /* leave hook */ }
+    });
   };
 
   // Put the layer up (or keep it up) for a gesture in progress. Cheap when already up.

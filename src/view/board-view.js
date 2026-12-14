@@ -19,7 +19,7 @@ import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
-import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
+import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, parseLoneImage, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
 import { selfShortcut, shortcutString } from "../model/shortcut.js";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_FILES, UPLOAD_TEXT_MAX, fileKind, readUploadText, rightOfContent, rowLayout, uploadString } from "../model/upload-plan.js";
 import { boardChatDoc, chatCards } from "../model/board-chat.js";
@@ -379,6 +379,7 @@ function commitTextareaValue(el, value) {
 }
 const MIN_HEIGHT = 240;
 const RESUME_MS = 120;
+const GESTURE_END_MS = 16;
 // A settle after a zoom re-places every edge whose arrow size changed (2,114 on the PhD main board, ~0.2 s in one
 // task): a render frame places this many and the next frame takes the rest.
 const EDGE_SLICE = 250;
@@ -2194,6 +2195,7 @@ function buildBoardView(onFail, {
   let itemsR = null;
   // Assigned with the sweep below; entering an edit drops a shield a sweep left up over the field.
   let dropSweepShield = () => {};
+  let syncRowPortAtPointer = () => {};
   let openPinFromChip = () => false;
   let notePdfMeta = () => "";
   // The first-page identity's title for a PDF url, from the identity cache ("" until it is loaded and known).
@@ -2226,6 +2228,15 @@ function buildBoardView(onFail, {
   // E2-2: the cover on the underlay holds boxes for in-view cards with no shell in the DOM (refreshGapCover).
   let gapCover = false;
   let refreshGapCover = () => {};
+  let shellContentFrame = null;
+  const queueShellContent = () => {
+    if (shellContentFrame || disposed || suspended) return;
+    shellContentFrame = timers.frame(() => {
+      shellContentFrame = null;
+      if (disposed || suspended || gesturing || wheelLayer || deferReveal() || tier === "overview") return;
+      scheduleContent();
+    }, "shell-content");
+  };
   const pageRefSigs = new Map(); // R11: page title -> refSignature of its last watched pull
   itemsR = createItemRenderer({
     doc,
@@ -2236,10 +2247,16 @@ function buildBoardView(onFail, {
     timers,
     adoptShell,
     onOverviewQueue: () => paintOverviewCover({ quiet: true }),
-    onShells: () => {
+    onShells: (info) => {
       try { edgesR.flushWaiting?.(); } catch { /* the edge layer follows the shells */ }
       // E2-2: boxes stood in for in-view cards still queued; the ones just built drop off the canvas.
       if (gapCover) refreshGapCover();
+      // SW6: when shellQueue builds and attaches visible shells on a virtual big board (e.g. after a pan/jump via
+      // promoteQueue -> pumpPriorityFrame), the earlier scheduleContent() ran before those shells existed in `shells`,
+      // leaving them permanently bare. Once the promoted batch finishes (priorityLeft === 0), queue one coalesced pass.
+      if (itemsR.isVirtual?.() && info?.attached > 0 && !(info?.priorityLeft > 0) && !slicing && !gesturing && !wheelLayer && !deferReveal() && tier !== "overview") {
+        queueShellContent();
+      }
     },
     tableThumb,
     onTableShown,
@@ -3979,18 +3996,33 @@ function buildBoardView(onFail, {
   // R4: decoded cover images for the canvas boxes (gesture-underlay paintCovers). A card with a cover in coverFaces
   // gets its image once it has decoded; the decode redraws the canvas. Capped like the faces.
   const canvasCovers = new Map();
-  const CANVAS_COVERS_MAX = 160;
+  const CANVAS_COVERS_MAX = 320;
+  const PUBLIC_COVER_URL = /^https?:\/\//i;
+  const ENC_COVER_URL = /\.enc(?:[?#]|$)/i;
   const canvasCoverOf = (item) => {
-    if (item?.kind !== "pdf") return null;
+    if (!item || (item.kind !== "pdf" && item.kind !== "image")) return null;
     try { if (notedSpeedFlags().canvasCovers === false) return null; } catch { return null; }
-    const key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
-    if (!key) return null;
-    const face = coverFaces.get(key);
-    // A card never built (overview canvas) asks the cover store once; the load redraws the canvas.
-    if (!face) { loadCover(key); return null; }
-    // PXD-1: the image only. presentFace also builds the highlight ticks, a walk of every board item per PDF card,
-    // and this runs per card on every canvas frame (map-tier pan on the PhD main board: ~50 ms a frame).
-    const src = face.state !== "loading" ? sharpOf(key, { state: face.state, src: face.src || "", w: face.w ?? null })?.src : null;
+    let src = null;
+    if (item.kind === "pdf") {
+      const key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
+      if (!key) return null;
+      const face = coverFaces.get(key);
+      // A card never built (overview canvas) asks the cover store once; the load redraws the canvas.
+      if (!face) { loadCover(key); return null; }
+      // PXD-1: the image only. presentFace also builds the highlight ticks, a walk of every board item per PDF card,
+      // and this runs per card on every canvas frame (map-tier pan on the PhD main board: ~50 ms a frame).
+      src = face.state !== "loading" ? sharpOf(key, { state: face.state, src: face.src || "", w: face.w ?? null })?.src : null;
+    } else {
+      // Standalone public non-.enc image cards on an unencrypted graph can also draw straight on the burst/overview
+      // canvas so fast panning across a figure gallery never flashes plain grey boxes.
+      const encrypted = typeof host?.graphEncrypted === "function"
+        ? host.graphEncrypted()
+        : (typeof host?.isEncrypted === "function" ? host.isEncrypted() : null);
+      if (encrypted !== false) return null;
+      const parsed = parseLoneImage(item.string);
+      if (!parsed || !PUBLIC_COVER_URL.test(parsed.url) || ENC_COVER_URL.test(parsed.url)) return null;
+      src = parsed.url;
+    }
     if (!src) return null;
     let img = canvasCovers.get(src);
     if (!img) {
@@ -4852,6 +4884,7 @@ function buildBoardView(onFail, {
   // shared background budget. The next camera move or gesture cancels the parts still waiting.
   let settleGen = 0;
   let settleJob = null;
+  let settleFrame = null;
   let settleLive = false;
   let settleYield = false;
   // A settle that fired during a gesture is not done. A quiet click does not start one, but it does not drop this one.
@@ -4862,8 +4895,11 @@ function buildBoardView(onFail, {
     settleGen += 1;
     const stop = settleJob;
     settleJob = null;
+    const stopFrame = settleFrame;
+    settleFrame = null;
     settleLive = false;
     try { stop?.(); } catch { /* gone */ }
+    try { stopFrame?.(); } catch { /* gone */ }
   };
   // N3: the "busiest area" note is up; the next viewport change after the fit that showed it takes it down.
   let busyShown = false;
@@ -4904,7 +4940,7 @@ function buildBoardView(onFail, {
     zoomLayerWait?.();
     zoomLayerWait = null;
     if (!zoomLayer || zoomOff || disposed) return;
-    if (settleTimer || settleJob || gesturing) {
+    if (settleTimer || settleJob || settleFrame || gesturing) {
       zoomLayerWait = timers.later(() => { zoomLayerWait = null; releaseZoomLayerSoon(); }, RESUME_MS);
       return;
     }
@@ -5368,7 +5404,7 @@ function buildBoardView(onFail, {
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: tier === "detail" ? null : canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
@@ -5473,7 +5509,7 @@ function buildBoardView(onFail, {
       if (item.type === "section" || skip?.has(item.uid)) continue;
       const rect = r.get(item.uid);
       if (!rect || !rectsIntersect(rect, view) || itemsR.attachedUid(item.uid)) continue;
-      out.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "" });
+      out.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover" });
     }
     return out;
   };
@@ -5560,7 +5596,7 @@ function buildBoardView(onFail, {
       if (!rect || itemsR.attachedUid(uid)) continue;
       const hit = Boolean(canvasSearch?.has(uid));
       const dim = Boolean((canvasSearch && !hit) || (canvasFocus && !canvasFocus.has(uid)));
-      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     for (const e of b.edges.values()) {
@@ -5694,10 +5730,12 @@ function buildBoardView(onFail, {
   const boardPhase = () => (suspended ? "parked" : wheelLayer ? "wheel" : gesturing ? (ctl.gestureKind?.() || "zoom") : slicing ? "slice" : settleTimer ? "settling" : "idle");
   const slicedSettleOn = () => { try { return notedSpeedFlags().slicedSettle !== false; } catch { return true; } };
   const sliceWanted = () => slicedSettleOn() && Boolean(size.width) && Boolean(itemsR.isVirtual?.());
+  let sliceNeedsContent = false;
   const endSlice = () => {
     sliceFrame?.();
     sliceFrame = null;
     slicing = false;
+    sliceNeedsContent = false;
     itemsR.sliceAttach?.(null);
   };
   // The canvas stays as it is; the next burst draws it again for what is attached by then.
@@ -5731,24 +5769,32 @@ function buildBoardView(onFail, {
     const rect = visibleWorldRect(vp, size, ATTACH_MARGIN);
     adaptSlice();
     const t0 = perfNow();
-    if ((itemsR.attachLeft?.() || 0) > 0) itemsR.reveal?.(rect, sliceShells, sliceMs());
-    const edgesLeft = sliceEdges(rect);
+    const added = (itemsR.attachLeft?.() || 0) > 0 ? (itemsR.reveal?.(rect, sliceShells, sliceMs()) || 0) : 0;
+    if (added > 0 && tier !== "overview") sliceNeedsContent = true;
+    const edgesPending = dirty.edges.size > EDGE_SLICE || edgeSlicing;
+    const edgesLeft = edgesPending ? 0 : sliceEdges(rect);
     sliceAt = perfNow();
     sliceJs = sliceAt - t0;
-    if (edgesLeft || (itemsR.attachLeft?.() || 0) > 0) { sliceFrame = timers.frame(sliceStep, "slice"); return; }
+    const stillShells = (itemsR.attachLeft?.() || 0) > 0;
+    if (sliceNeedsContent && !stillShells && tier !== "overview" && !gesturing && !wheelLayer) {
+      sliceNeedsContent = false;
+      scheduleContent();
+    }
+    if (edgesLeft || stillShells || edgesPending) { sliceFrame = timers.frame(sliceStep, "slice"); return; }
     endSlice();
     releaseUnderlay();
   };
   // The settle's edge pass and underlay hand-off (after beginSlice and the content pass).
   const settleAttach = () => {
     const rect = size.width ? visibleWorldRect(vp, size, ATTACH_MARGIN) : null;
+    const edgesPending = dirty.edges.size > EDGE_SLICE || edgeSlicing;
     if (!sliceWanted()) {
       endSlice();
-      if (rect) edgesR.cull?.(rect);
+      if (rect && !edgesPending) edgesR.cull?.(rect);
       releaseUnderlay();
       return;
     }
-    const edgesLeft = sliceEdges(rect);
+    const edgesLeft = edgesPending ? 0 : sliceEdges(rect);
     if (!edgesLeft && !((itemsR.attachLeft?.() || 0) > 0)) { endSlice(); releaseUnderlay(); return; }
     // A burst's canvas (or the overview canvas being left) already shows every box that is not attached; a fit (no
     // burst) or the overview cover draws it.
@@ -5762,11 +5808,30 @@ function buildBoardView(onFail, {
     sliceFrame?.();
     sliceFrame = timers.frame(sliceStep, "slice");
   };
-  const revealNear = () => {
+  const revealNear = (cameraMoved = true) => {
     if (!size.width) return;
+    const view = visibleWorldRect(vp, size, 0);
     const near = visibleWorldRect(vp, size, ATTACH_MARGIN);
-    itemsR.reveal?.(near);
-    edgesR.reveal?.(near);
+    const queued = cameraMoved && tier !== "overview" && (itemsR.queuedCount?.() || 0) > 0;
+    if (queued) itemsR.promoteQueue?.(view, { nearest: true });
+    const added = itemsR.reveal?.(near) || 0;
+    if (!(dirty.edges.size > EDGE_SLICE || edgeSlicing)) edgesR.reveal?.(near);
+    // SW6: a minimap jump or centerOn lands outside deferReveal; if shells are still queued in this view, paint the
+    // gap cover at once so cards never vanish behind floating arrows.
+    if (queued) {
+      paintGapCover();
+    }
+    if (cameraMoved && added > 0 && tier !== "overview" && !gesturing && !wheelLayer && !deferReveal() && !slicing) {
+      if ((itemsR.attachLeft?.() || 0) > 0 && sliceWanted()) {
+        sliceNeedsContent = true;
+        slicing = true;
+        sliceAt = perfNow();
+        sliceFrame?.();
+        sliceFrame = timers.frame(sliceStep, "slice");
+      } else {
+        scheduleContent();
+      }
+    }
   };
 
   const paintGrid = () => {
@@ -5888,6 +5953,43 @@ function buildBoardView(onFail, {
     });
     settleJob = typeof stop === "function" ? stop : null;
   };
+  // SW6: viewport-critical settle parts (LOD flip, slice attach, content schedule) must run on animation frames, NEVER
+  // behind bgBudget's 300-500 ms camera/input quiet or sweepMove's hover hold (moving the mouse after a pan starved
+  // scheduleContent indefinitely, leaving every visible card bare). True background enrichments still follow on bgRun.
+  const queueFrameParts = (frameParts, bgParts = []) => {
+    cancelSettleParts();
+    const gen = settleGen;
+    const list = frameParts.filter((fn) => typeof fn === "function");
+    const tail = bgParts.filter((fn) => typeof fn === "function");
+    if (!list.length) {
+      if (tail.length) queueSettleParts(tail);
+      return;
+    }
+    if (disposed) return;
+    settleLive = true;
+    const step = () => {
+      settleFrame = null;
+      if (gen !== settleGen || disposed) { settleLive = false; return; }
+      const start = perfNow();
+      let ran = 0;
+      while (list.length) {
+        if (gen !== settleGen || disposed) { settleLive = false; return; }
+        if (ran > 0 && perfNow() - start >= SETTLE_PART_MS) {
+          settleFrame = timers.frame(step, "settle-frame");
+          return;
+        }
+        const fn = list.shift();
+        ran += 1;
+        try { fn(); } catch { /* one part must not drop the rest */ }
+      }
+      if (tail.length && gen === settleGen && !disposed) {
+        queueSettleParts(tail);
+        return;
+      }
+      settleLive = false;
+    };
+    step();
+  };
   // stepSettle off: the whole settle stays in this timer, as in 3.40.0.
   const finishSettleSync = () => {
     hitShield.drop();
@@ -5904,9 +6006,9 @@ function buildBoardView(onFail, {
     applyLod();
     beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0);
     scheduleContent();
+    settleAttach();
     vpStore.set(vpId, vp);
     markEdgeZoom();
-    settleAttach();
     dirty.minimap = true;
     // L5-B: after a wheel pan or rail zoom settles, restore a hidden selection toolbar placed for the new camera.
     if (selectionOwnsBar() && !gesturing && !itemsR.isEditing() && !enteringEdit && !panelDrag()) {
@@ -5915,6 +6017,7 @@ function buildBoardView(onFail, {
     }
     schedule();
     updateBackToContent();
+    syncRowPortAtPointer();
     refreshBadges();
     refreshThumbnails();
     pdfFlip?.settle?.();
@@ -5923,8 +6026,8 @@ function buildBoardView(onFail, {
     releaseZoomLayerSoon();
     if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } }
   };
-  // stepSettle on: the camera, the grid and the wheel layer end here. Level of detail, attach, badges, thumbnails
-  // and covers run in parts. The fromCanvas bit is read before the level of detail changes.
+  // stepSettle on: the camera, the grid and the wheel layer end here. Level of detail, attach and content run in <=8ms
+  // animation-frame parts (never blocked by bgBudget/hover); badges, thumbnails and covers follow on bgRun.
   const finishSettleStep = () => {
     hitShield.drop();
     endUnderlay();
@@ -5946,11 +6049,19 @@ function buildBoardView(onFail, {
     }
     updateBackToContent();
     const fromCanvas = tier === "overview" && underlayKind === "overview" && underlay.isShown();
-    queueSettleParts([
-      () => applyLod(),
+    const prevTier = tier;
+    queueFrameParts([
+      () => {
+        applyLod();
+        if (tier === prevTier && tier !== "overview" && (itemsR.queuedCount?.() || 0) > 0 && size.width) {
+          itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0), { nearest: true });
+        }
+      },
       () => beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0),
       () => scheduleContent(),
       () => settleAttach(),
+      () => syncRowPortAtPointer(),
+    ], [
       () => refreshBadges(),
       () => refreshThumbnails(),
       () => { try { pdfFlip?.settle?.(); } catch { /* pdf */ } },
@@ -12488,6 +12599,7 @@ function buildBoardView(onFail, {
       syncPdfFlip();
     },
     setGesturing: (on, info) => {
+      const wasWheelZoom = zoomGesture;
       gesturing = Boolean(on);
       zoomGesture = gesturing && Boolean(info?.wheelZoom);
       itemsR.setPeekBlocked?.(gesturing);
@@ -12495,6 +12607,14 @@ function buildBoardView(onFail, {
       if (!gesturing) {
         hitShield.drop();
         endUnderlay();
+        // SW6: wheel zoom ends after WHEEL_ZOOM_IDLE_MS (160 ms); drop wheelLayer and cancel the re-arming settleTimer
+        // here so we settle on the very next frame instead of waiting another full RESUME_MS cycle.
+        if (wasWheelZoom && wheelLayer) {
+          wheelLayer = false;
+          zoomWheel = false;
+          settleTimer?.();
+          settleTimer = null;
+        }
         for (const fn of [...coverFreeFns]) { try { fn(); } catch { /* panel gone */ } }
       }
       setRootFlag("gesturing", gesturing);
@@ -12534,6 +12654,7 @@ function buildBoardView(onFail, {
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
           else refreshBadges();
+          syncRowPortAtPointer();
           return;
         }
         settleOwed = false;
@@ -12551,6 +12672,7 @@ function buildBoardView(onFail, {
             dirty.selection = true;
             schedule();
             updateBackToContent();
+            syncRowPortAtPointer();
             refreshBadges();
             considerCoverWarm();
             scheduleSharpCovers();
@@ -12558,20 +12680,32 @@ function buildBoardView(onFail, {
           }
           paintGrid();
           chrome.toolbar.setZoom(vp.zoom);
+          markEdgeZoom();
           vpStore.set(vpId, vp);
           dirty.selection = true;
           updateBackToContent();
-          queueSettleParts([
-            () => applyLod(),
-            () => beginSlice(),
+          const fromCanvas = tier === "overview" && underlayKind === "overview" && underlay.isShown();
+          const prevTier = tier;
+          queueFrameParts([
+            () => {
+              applyLod();
+              if (tier === prevTier && tier !== "overview" && (itemsR.queuedCount?.() || 0) > 0 && size.width) {
+                itemsR.promoteQueue?.(visibleWorldRect(vp, size, 0), { nearest: true });
+              }
+            },
+            () => beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0),
             () => scheduleContent(),
             () => settleAttach(),
+            () => syncRowPortAtPointer(),
+          ], [
             () => refreshBadges(),
             () => considerCoverWarm(),
             () => scheduleSharpCovers(),
+            () => releaseZoomLayerSoon(),
+            () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
           ]);
           schedule();
-        }, RESUME_MS, "gesture-end");
+        }, wasWheelZoom ? 0 : GESTURE_END_MS, "gesture-end");
       }
     },
     showMarquee: (rect, kind) => edgesR.setMarquee(rect, kind, kind === "shape" ? placeKind("shape") : ""),
@@ -13133,6 +13267,60 @@ function buildBoardView(onFail, {
   };
   const ctl = createInteractions({ actions, settings: settingsProxy });
   ctl.setTool("select");
+  let tearTargetEl = null;
+  let tearTargetCls = "";
+  const clearTearTarget = () => {
+    if (!tearTargetEl) return;
+    tearTargetEl.classList.remove(tearTargetCls);
+    tearTargetEl = null;
+    tearTargetCls = "";
+  };
+  const tearCardTargetAt = (x, y, { excludeCardUid = "", excludeBlockUid = "" } = {}) => {
+    clearTearTarget();
+    const list = typeof doc.elementsFromPoint === "function"
+      ? (doc.elementsFromPoint(x, y) || [])
+      : (typeof doc.elementFromPoint === "function" ? [doc.elementFromPoint(x, y)].filter(Boolean) : null);
+    if (!list) return null;
+    const b = board();
+    if (!b) return null;
+    for (const node of list) {
+      if (node.closest?.(".pxd-tear-ghost, .pxd-tear-tether, .pxd-hit-shield")) continue;
+      const card = node.closest?.(".pxd-item--card");
+      if (!card) continue;
+      if (card.closest?.(".pxd-root") !== root) return null;
+      const uid = card.dataset?.uid || card.getAttribute?.("data-uid") || "";
+      if (!uid || uid === excludeCardUid) return null;
+      const item = b.items.get(uid);
+      if (!item || item.type !== "card") return null;
+      if (item.kind === "note") {
+        if (item.tableUid || item.mind || isQueryString(item.string) || isTableCard(card)) return null;
+      } else if (item.kind === "block") {
+        if (!item.target?.uid || item.tableUid || item.shortcut || isTableCard(card)) return null;
+        let refStr = "";
+        try { refStr = host?.blockString?.(item.target.uid) ?? ""; } catch { refStr = ""; }
+        if (typeof refStr === "string" && (classifyString(refStr).kind === "board" || isQueryString(refStr))) return null;
+      } else if (item.kind !== "page") {
+        return null;
+      }
+      const row = node.closest?.("[data-pxd-row]");
+      const rowUid = row && card.contains(row) && !row.closest?.(".pxd-item__editor")
+        ? (row.getAttribute?.("data-pxd-row") || row.dataset?.pxdRow || "")
+        : "";
+      if (rowUid && rowUid !== excludeBlockUid && rowUid !== uid) {
+        tearTargetEl = row;
+        tearTargetCls = "pxd-row--target";
+        tearTargetEl.classList.add(tearTargetCls);
+        let rowText = "";
+        try { rowText = String(host?.blockString?.(rowUid) ?? row.textContent ?? "").trim(); } catch { rowText = ""; }
+        return { cardUid: uid, cardTitle: item.title || "", rowUid, rowText };
+      }
+      tearTargetEl = card;
+      tearTargetCls = "pxd-item--drop";
+      tearTargetEl.classList.add(tearTargetCls);
+      return { cardUid: uid, cardTitle: item.title || "", rowUid: null, rowText: "" };
+    }
+    return null;
+  };
   tearOff = createTearOff({
     doc,
     root,
@@ -13144,6 +13332,10 @@ function buildBoardView(onFail, {
     toast: (message, undo) => toast(message, undo === true),
     editingUid: () => itemsR.editingUid(),
     itemOf: (uid) => board()?.items.get(uid) ?? null,
+    cardTargetAt: tearCardTargetAt,
+    clearCardTarget: clearTearTarget,
+    dropReveal: (uid) => itemsR.dropRevealOn?.(uid),
+    keepDropReveal: (uid) => itemsR.keepDropReveal?.(uid),
     // A highlight press that never moved is an ordinary press and release on the card.
     onTap: (down, up) => {
       if (disposed || !down) return;
@@ -13151,7 +13343,7 @@ function buildBoardView(onFail, {
       onBoardPointerDown(down);
       if (up) onDocUp(up);
     },
-    onDragChange: (active) => { if (active) { hideHover(); chrome.ctx.hide(); chromeZoneCache = null; itemsR.setHover(null); } },
+    onDragChange: (active) => { if (active) { hideHover(); chrome.ctx.hide(); chromeZoneCache = null; itemsR.setHover(null); itemsR.hideRowPort?.(); } },
   });
 
   // ------------------------------------------------------------ DOM events → controller
@@ -13916,6 +14108,13 @@ function buildBoardView(onFail, {
     enabled: () => { try { return notedSpeedFlags().hitShield !== false && Boolean(itemsR.isBig?.() ?? itemsR.isVirtual?.()) && !isAnyEditing(); } catch { return false; } },
     later: (fn, ms) => timers.later(fn, ms),
     onSweep: (event) => sweepPointer(event),
+    onLeave: () => {
+      if (ghostOn) showPlacementGhost(null);
+      tablePointer = null;
+      pointerInside = false;
+      if (pointerBoard === root) pointerBoard = null;
+      itemsR.hideRowPort?.();
+    },
     onWheel: (event) => (disposed || suspended ? false : wheelBurst(event)),
     onPress: (target, event) => {
       const Ctor = doc.defaultView?.PointerEvent || globalThis.PointerEvent;
@@ -14082,12 +14281,23 @@ function buildBoardView(onFail, {
     try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
     hitShield.drop();
   };
+  syncRowPortAtPointer = () => {
+    if (disposed || gesturing || isAnyEditing() || !pointerInside || tearOff?.dragging() || hitShield.isUp()) return;
+    if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
+    let under = null;
+    try { under = doc.elementFromPoint(lastPointer.x, lastPointer.y); } catch { under = null; }
+    if (under && root.contains?.(under)) itemsR.rowPortOver?.({ target: under, buttons: 0, force: true });
+    else itemsR.hideRowPort?.();
+  };
   const sweepMove = (event) => {
     if (isAnyEditing()) {
       dropSweepShield();
       itemsR.setHover(null);
       return false;
     }
+    lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
+    pointerInside = true;
+    pointerBoard = root;
     const b = board();
     const itemCount = b?.items?.size || 0;
     const key = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
@@ -14096,6 +14306,7 @@ function buildBoardView(onFail, {
     if (pointInChrome(event.clientX || 0, event.clientY || 0)) {
       dropSweepShield();
       itemsR.setHover(null);
+      itemsR.hideRowPort?.();
       return false;
     }
     let big = false;
@@ -14107,6 +14318,8 @@ function buildBoardView(onFail, {
     const hit = b ? hitTest(b, screenToWorld(vp, screen), sweepRects) : null;
     const item = hit?.part === "body" ? b.items.get(hit.uid) : null;
     const uid = item?.type === "card" ? hit.uid : null;
+    const portCard = itemsR.rowPortCardUid?.() || "";
+    if (portCard && portCard !== (uid || "")) itemsR.hideRowPort?.();
     itemsR.setHover(uid);
     if (sweepRest) { sweepRest(); sweepRest = null; }
     sweepRest = timers.later(() => {
@@ -14118,6 +14331,7 @@ function buildBoardView(onFail, {
       const nextLift = card?.kind === "pdf" ? uid : "";
       if (nextLift !== liftHoverUid) { liftHoverUid = nextLift; scheduleLift(); }
       showHover(uid);
+      syncRowPortAtPointer();
     }, HOVER_REST_MS);
     return true;
   };
@@ -14129,6 +14343,8 @@ function buildBoardView(onFail, {
     return sweepMove(event);
   };
   listen(root, "pointermove", (event) => {
+    pointerInside = true;
+    pointerBoard = root;
     tablePointer = inRoamTable(event.target) ? event.target : null;
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     lastPointerTarget = event.target || null;
@@ -14179,7 +14395,16 @@ function buildBoardView(onFail, {
   listen(root, "scroll", pinScroll(root));
   if (mountEl) listen(mountEl, "scroll", () => { if (isFullscreen) pinScroll(mountEl)(); });
   listen(root, "pointerenter", () => { pointerInside = true; pointerBoard = root; });
-  listen(root, "pointerleave", () => { if (ghostOn) showPlacementGhost(null); tablePointer = null; pointerInside = false; if (pointerBoard === root) pointerBoard = null; itemsR.hideRowPort?.(); });
+  listen(root, "pointerleave", (event) => {
+    // Raising hitShield covers the board from document.body and fires pointerleave on root.
+    // Keep pointerInside and the child-row connect dot while the shield owns the hover sweep.
+    if (hitShield.isUp() || (event?.relatedTarget && event.relatedTarget === hitShield.element?.())) return;
+    if (ghostOn) showPlacementGhost(null);
+    tablePointer = null;
+    pointerInside = false;
+    if (pointerBoard === root) pointerBoard = null;
+    itemsR.hideRowPort?.();
+  });
   const closeHighlightDialog = () => {
     const node = highlightDialog;
     const anchor = highlightDialogAnchor;
@@ -16206,6 +16431,7 @@ function buildBoardView(onFail, {
     let zoomStep = false;
     let flippedToOverview = false;
     if (dirty.viewport) {
+      const cameraMoved = !paintedVp || paintedVp.x !== vp.x || paintedVp.y !== vp.y || paintedVp.zoom !== vp.zoom;
       zoomStep = stepOn() && !gesturing && !wheelLayer && paintedVp != null && paintedVp.zoom !== vp.zoom;
       const stepOut = zoomStep && vp.zoom < paintedVp.zoom;
       const nextTier = lodTier(vp.zoom, tier, { threshold: mapThreshold() });
@@ -16218,7 +16444,7 @@ function buildBoardView(onFail, {
       if (!zoomStep && size.width && !deferReveal()) {
         // This frame already sliced the edge render. reveal() would build another batch of the same edges.
         if (edgeRest) itemsR.reveal?.(visibleWorldRect(vp, size, ATTACH_MARGIN));
-        else revealNear();
+        else revealNear(cameraMoved);
       } else if (!zoomStep && size.width) showUnderlay();
       // WS2: a button zoom-out on a big board brings unattached cards into view before the settle attaches them.
       // The underlay paints their fills; it is drawn again only when the camera leaves what it covers.

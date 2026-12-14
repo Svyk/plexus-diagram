@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.66.0 — 2026-12-13
+
+Reliable child-row connector dots on large boards, drag-and-drop child bullets directly into other cards or rows, and Speed Wave 6 for instant fast-scrolling and jumping across large boards.
+
+- **Child-row connector dot stays reliable on large boards.** Fixed a big-board hit-shield race where raising `.pxd-hit-shield` fired a synthetic `pointerleave` on `.pxd-root` and hid `.pxd-row-port` one frame after hover created it. `pointerleave` now ignores the shield transition, `sweepMove` tracks `lastPointer` and `pointerInside`, `hitShield` forwards genuine leaves via `onLeave`, and dropping the shield immediately re-syncs `.pxd-row-port` under the cursor. Positioned `.pxd-row-port` at `right: 0; z-index: 5` so low-zoom edge grips and card overflow never clip or cover it.
+- **Drag child bullets into another card or under a specific row.** Dragging a child bullet onto another card (note, block, or page) or directly onto one of its child rows now highlights the target (`Move into card` / `Move under row`, with Option/Alt live-toggling `((ref))`), hover-unfolds collapsed or folded target cards, auto-expands the target on drop, guards against cycles, and undoes in one step via `session.moveBlockToCard`. Dropping onto empty board space continues to tear the block off as a standalone card.
+- **Speed Wave 6 — instant rendering anywhere on large boards.** Moved viewport-critical settle steps (`applyLod`, `beginSlice`, `scheduleContent`, `settleAttach`, row-port sync) onto animation-frame slices (`queueFrameParts`) so mouse movement never starves visible cards behind `bgBudget`; preempted stalled `bgIdle` margin timers whenever new on-screen cards arrive; triggered coalesced content mounts when `shellQueue`, `revealNear`, or `sliceStep` attaches newly visible shells; added direct fast `<img>` rendering and burst/overview canvas covers for public non-`.enc` image cards on unencrypted graphs (strictly preserving Roam `renderString` on encrypted graphs and `.enc` uploads); excluded sections and zero-React-root fast images from the 80-card Roam-root LRU cap (`FAST_IMG_CAP = 300`); added instant plain-text card previews for note and highlight cards before live mount; and removed the double settle wait after wheel zoom.
+
 ## 3.65.0 — 2026-12-13
 
 Real-picture calibration for automatic picture kinds, a card-children overlap fix for Source-linked cards, viewport-clamped kind menus, non-overlapping card placement from readers, and reliable multi-edit derived arrow refreshes.

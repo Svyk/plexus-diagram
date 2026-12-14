@@ -92,6 +92,10 @@ export function createTearOff({
   itemOf = () => null,
   onTap = null,
   onDragChange = null,
+  cardTargetAt = null,
+  clearCardTarget = null,
+  dropReveal = null,
+  keepDropReveal = null,
   now = () => Date.now(),
 } = {}) {
   let disposed = false;
@@ -151,19 +155,45 @@ export function createTearOff({
   const paintMode = (d) => {
     if (!d.label) return;
     if (d.kind === "bullet") {
-      d.label.textContent = d.mode === "ref" ? "((ref))" : "Move";
+      const target = d.cardTarget;
+      if (target?.rowUid) d.label.textContent = d.mode === "ref" ? "((ref)) under row" : "Move under row";
+      else if (target?.cardUid) d.label.textContent = d.mode === "ref" ? "((ref)) into card" : "Move into card";
+      else d.label.textContent = d.mode === "ref" ? "((ref))" : "Move";
       d.badge.classList.toggle("pxd-tear-ghost__badge--ref", d.mode === "ref");
       d.badge.classList.toggle("pxd-tear-ghost__badge--move", d.mode !== "ref");
+      d.ghost?.classList?.toggle("pxd-tear-ghost--into", Boolean(target?.cardUid));
     } else d.label.textContent = "Extract highlight";
   };
 
-  const dropOk = (d, x, y) => inRect(d.rootRect, x, y) && !inRect(d.sourceRect, x, y) && !d.blocked.some((r) => inRect(r, x, y));
+  const inBoardRect = (d, x, y) => inRect(d.rootRect, x, y) && !d.blocked.some((r) => inRect(r, x, y));
+  const dropOk = (d, x, y) => inBoardRect(d, x, y) && !inRect(d.sourceRect, x, y);
+
+  const probeTarget = (d, x, y, inBoard) => {
+    if (d.kind !== "bullet" || typeof cardTargetAt !== "function") return null;
+    if (!inBoard) {
+      try { clearCardTarget?.(); } catch { /* clear */ }
+      return null;
+    }
+    try { return cardTargetAt(x, y, { excludeCardUid: d.cardUid, excludeBlockUid: d.rowUid }) || null; } catch { return null; }
+  };
 
   const paintMove = (d, x, y) => {
     d.gx = x - GHOST_GRAB;
     d.gy = y - GHOST_GRAB;
     d.ghost.style.transform = `translate3d(${d.gx - d.ox}px, ${d.gy - d.oy}px, 0)`;
-    d.ghost.classList.toggle("pxd-tear-ghost--cancel", !dropOk(d, x, y));
+    const inBoard = inBoardRect(d, x, y);
+    const nextTarget = probeTarget(d, x, y, inBoard);
+    const ok = Boolean(nextTarget?.cardUid) || (inBoard && !inRect(d.sourceRect, x, y));
+    if (d.kind === "bullet" && typeof cardTargetAt === "function") {
+      const prev = d.cardTarget;
+      const changed = (prev?.cardUid || "") !== (nextTarget?.cardUid || "") || (prev?.rowUid || "") !== (nextTarget?.rowUid || "");
+      d.cardTarget = nextTarget;
+      d.lastProbeX = x;
+      d.lastProbeY = y;
+      if (changed) paintMode(d);
+      try { dropReveal?.(nextTarget?.cardUid || null); } catch { /* reveal */ }
+    }
+    d.ghost.classList.toggle("pxd-tear-ghost--cancel", !ok);
     d.line.setAttribute("x2", String(d.gx + GHOST_W / 2 - d.tx));
     d.line.setAttribute("y2", String(d.gy + d.gh / 2 - d.ty));
   };
@@ -206,12 +236,37 @@ export function createTearOff({
     for (const off of d.offs.splice(0)) {
       try { off(); } catch { /* already off */ }
     }
+    try { clearCardTarget?.(); } catch { /* clear */ }
+    try { dropReveal?.(null); } catch { /* reveal */ }
     d.ghost?.remove?.();
     d.tether?.remove?.();
     if (d.active) {
       suppressUntil = now() + CLICK_SUPPRESS_MS;
       try { onDragChange?.(false); } catch { /* view hook */ }
     }
+  };
+
+  const commitBulletToCard = (d, target) => {
+    const mode = d.mode;
+    Promise.resolve(session?.moveBlockToCard?.({
+      sourceCardUid: d.cardUid,
+      blockUid: d.rowUid,
+      targetCardUid: target.cardUid,
+      targetRowUid: target.rowUid || null,
+      mode,
+      blockText: d.text,
+    }))
+      .then((res) => {
+        if (disposed || !res?.targetCardUid) return;
+        const used = res.mode || mode;
+        const label = String((target.rowUid ? target.rowText : target.cardTitle) || "").trim().slice(0, 40);
+        if (target.rowUid) {
+          toast(used === "ref" ? (label ? `Added ((ref)) under “${label}”` : "Added ((ref)) under row") : (label ? `Moved under “${label}”` : "Moved under row"), true);
+        } else {
+          toast(used === "ref" ? (label ? `Added ((ref)) into “${label}”` : "Added ((ref)) into card") : (label ? `Moved into “${label}”` : "Moved into card"), true);
+        }
+      })
+      .catch(() => { if (!disposed) toast("Couldn't move that block into the card"); });
   };
 
   const commitBullet = (d, world) => {
@@ -263,7 +318,13 @@ export function createTearOff({
     const x = Number(event.clientX) || 0;
     const y = Number(event.clientY) || 0;
     const active = d.active;
-    const ok = active && dropOk(d, x, y);
+    const inBoard = active && inBoardRect(d, x, y);
+    const probedTarget = active && d.kind === "bullet" && typeof cardTargetAt === "function"
+      ? (d.lastProbeX === x && d.lastProbeY === y ? d.cardTarget : probeTarget(d, x, y, inBoard))
+      : null;
+    const cardTarget = probedTarget?.cardUid ? probedTarget : null;
+    const ok = active && (Boolean(cardTarget) || (inBoard && !inRect(d.sourceRect, x, y)));
+    if (cardTarget) { try { keepDropReveal?.(cardTarget.cardUid); } catch { /* reveal */ } }
     // The card lands where the ghost's top-left is at release.
     const gx = x - GHOST_GRAB;
     const gy = y - GHOST_GRAB;
@@ -278,6 +339,10 @@ export function createTearOff({
     event.preventDefault?.();
     event.stopPropagation?.();
     if (!ok || disposed) return;
+    if (cardTarget && typeof session?.moveBlockToCard === "function") {
+      commitBulletToCard(d, cardTarget);
+      return;
+    }
     let vp = null;
     try { vp = viewport(); } catch { vp = null; }
     const world = screenToWorld(vp || { x: 0, y: 0, zoom: 1 }, { x: gx - rootRect.left, y: gy - rootRect.top });

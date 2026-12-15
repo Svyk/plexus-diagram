@@ -147,3 +147,21 @@ test("LA-1: on a board sheet, highlights for a PDF with no Roam page block Apply
   } finally { restore(); }
 });
 
+test("LA-2: lifting an image card keeps the picture already in the graph instead of uploading it again", async () => {
+  const env = await boardSetup();
+  let uploads = 0;
+  env.fake.setUpload(async () => { uploads += 1; return "https://firebasestorage.googleapis.com/x/again.jpg.enc"; });
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const url = "https://firebasestorage.googleapis.com/x/first.jpg.enc";
+    const run = startBoard(env, stub, { photoUrl: url, keepPhotos: true });
+    await run.ready;
+    await run.apply();
+    assert.equal(uploads, 0, "no second upload");
+    const kids = env.fake.children(env.rec.uid);
+    assert.equal(kids.length, 1);
+    assert.match(env.fake.block(kids[0]).string, /first\.jpg\.enc/);
+  } finally { restore(); }
+});
+

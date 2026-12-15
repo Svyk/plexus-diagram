@@ -598,7 +598,8 @@ export function openLift(ctx) {
         }
         boardWrites(record, plan, spec);
       }
-      if (ctx.keepPhotos !== false) spec.photo = ctx.photoUrl && !ctx.photo ? { url: ctx.photoUrl } : ctx.photo ? { file: ctx.photo } : null;
+      // An image card's picture is already in the graph: its URL is kept, the photo is not uploaded again.
+      if (ctx.keepPhotos !== false) spec.photo = ctx.photoUrl ? { url: ctx.photoUrl } : ctx.photo ? { file: ctx.photo } : null;
       if (closed) return null;
       const res = await ctx.session.writeLift(spec);
       if (!res?.ok) { state.applying = false; state.error = "Couldn't write the lifted marks"; paint(); return res; }

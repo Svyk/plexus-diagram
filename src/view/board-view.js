@@ -14888,7 +14888,9 @@ function buildBoardView(onFail, {
     if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
     if (!rowPortLazyOn()) { readRowPort(); return; }
     if (!rowPortModelHasCard()) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
-    if (rowSyncSame(rowSyncStamp())) return;
+    // F1b-3: the same stamp skips only while the dot is still up; a dot hidden since (a sweep onto another card, a body
+    // re-render, a leave) is read again at the same pixel.
+    if (rowSyncSame(rowSyncStamp()) && (itemsR.rowPortCardUid?.() || "")) return;
     const run = () => {
       if (rowPortBlocked() || !lastPointer) return;
       if (pointInChrome(lastPointer.x, lastPointer.y)) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
@@ -14914,6 +14916,7 @@ function buildBoardView(onFail, {
     if (pointInChrome(event.clientX || 0, event.clientY || 0)) {
       dropSweepShield();
       itemsR.setHover(null);
+      rowSyncAt = null;
       itemsR.hideRowPort?.();
       return false;
     }
@@ -14928,7 +14931,7 @@ function buildBoardView(onFail, {
     const item = hit?.part === "body" ? b.items.get(hit.uid) : null;
     const uid = item?.type === "card" ? hit.uid : null;
     const portCard = itemsR.rowPortCardUid?.() || "";
-    if (portCard && portCard !== (uid || "")) itemsR.hideRowPort?.();
+    if (portCard && portCard !== (uid || "")) { rowSyncAt = null; itemsR.hideRowPort?.(); }
     itemsR.setHover(uid);
     if (sweepRest) { sweepRest(); sweepRest = null; }
     sweepRest = timers.later(() => {
@@ -15012,6 +15015,7 @@ function buildBoardView(onFail, {
     tablePointer = null;
     pointerInside = false;
     if (pointerBoard === root) pointerBoard = null;
+    rowSyncAt = null;
     itemsR.hideRowPort?.();
   });
   const closeHighlightDialog = () => {

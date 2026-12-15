@@ -20,7 +20,7 @@ import { placePopover } from "../relchips.js";
 import { chromeObstacles } from "./avoid.js";
 import { createDragGhost, dispatchDrop } from "./drag-ghost.js";
 import { renderEnginesPanel } from "./engines-panel.js";
-import { selectionBarPlacement, selectionInReader } from "./make-highlight.js";
+import { makeHighlight, selectionBarPlacement, selectionInReader } from "./make-highlight.js";
 import { paragraphRect } from "../model/clipping.js";
 import { renderParseStatus } from "./parse-status.js";
 import { readShowParsed, writeShowParsed } from "./page-chips.js";
@@ -1509,6 +1509,33 @@ export function createReadPane({
   const onLiveClick = () => {
     if (openFlag && !current.pageUid && current.source) scheduleFirstHlCheck([600, 1800, 4500]);
   };
+  // Poster P2: a selection made on a clipping is written by Roam's own reader, as if it were made here.
+  const HL_WAIT_MS = 6000;
+  const highlightText = ({ page, bbox, pageSize, text } = {}) => new Promise((resolve) => {
+    if (!openFlag || !(page >= 1) || !Array.isArray(bbox) || !pageSize) { resolve({ path: "skip" }); return; }
+    jumpPage(page);
+    const started = Date.now();
+    const tick = () => {
+      if (!openFlag) { resolve({ path: "skip" }); return; }
+      const node = pageElement(page);
+      if (!node?.querySelector?.(".textLayer span")) {
+        if (Date.now() - started < HL_WAIT_MS) { later(tick, 150); return; }
+        toast("Could not reach that page to highlight it");
+        resolve({ path: "skip" });
+        return;
+      }
+      void makeHighlight({
+        block: { type: "para", page, bbox, text },
+        live,
+        pageEl: () => pageElement(page),
+        page: { n: page, w: pageSize.w, h: pageSize.h },
+        getContext: () => readerContext(),
+        adoptCreated: () => { try { refreshList(); } catch { /* list */ } },
+        toast,
+      }).then(resolve, () => resolve({ path: "skip" }));
+    };
+    tick();
+  });
   const writeClip = async (text) => {
     const clip = doc.defaultView?.navigator?.clipboard || globalThis.navigator?.clipboard;
     if (!clip || typeof clip.writeText !== "function") throw new Error("no clipboard");
@@ -3004,6 +3031,7 @@ export function createReadPane({
       else if (parsedView && viewMode !== "reader") void enterParsed("both");
     },
     close,
+    highlightText,
     dispose() {
       close({ notify: false });
       endSplit();

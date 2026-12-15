@@ -578,3 +578,4 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `createClippings` (src/view/clipping-view.js, piece `clip`) | Draws clipping faces through `sharedBgBudget()`, repaints on highlight changes (one page watch per clipped PDF page with a card on screen), and offers text selection and edge handles. `{supports, mount, refresh, refreshPage, sharpen, stats, dispose}`. |
 | `reshapedCardSize` (src/model/clipping.js) | Card size that follows a clipping's new rectangle. |
 | `makeClipping`, `reshapeClipping`, `showAsClipping`, `showAsHighlight`, `clipOfCard` (session) | New pin plus card, rectangle and card size, or highlight card and back. Each user action is one undo step. |
+| `highlightText` (read pane) | `{page, bbox, pageSize, text}` (points): waits for the page's text layer, then writes through Roam's highlighter (`makeHighlight`). Returns `{path}`. |

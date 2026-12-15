@@ -2248,6 +2248,7 @@ function buildBoardView(onFail, {
     getLib: () => detectPdfjs(win)?.lib || null,
     onOpen: (pinUid, event) => openPinFromChip(pinUid, event),
     onReshape: (info) => reshapeClipping(info),
+    onHighlight: (info) => { void highlightFromClipping(info); },
   }));
   itemsR = createItemRenderer({
     clippings: {
@@ -2945,7 +2946,9 @@ function buildBoardView(onFail, {
       if (!disposed) { try { chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.(); } catch { /* chrome */ } }
     },
     onHighlightsChange: ({ cardUid, count } = {}) => {
-      if (disposed || !cardUid) return;
+      if (disposed) return;
+      clippingsObj?.refresh();
+      if (!cardUid) return;
       const n = Number.isFinite(Number(count)) ? Math.max(0, Math.floor(Number(count))) : 0;
       if (pdfCountCache.get(cardUid) === n) return;
       pdfCountCache.set(cardUid, n);
@@ -9526,6 +9529,17 @@ function buildBoardView(onFail, {
     if (!r || !face) return;
     const size = reshapedCardSize(r, face, spec.frac, frac);
     void session.reshapeClipping?.({ cardUid, pinUid, frac, w: size.w, h: size.h });
+  };
+  // Poster P2: text selected on a clipping is highlighted by Roam's writer in the reader, so it opens there.
+  const highlightFromClipping = async ({ spec, bbox, text, pageSize } = {}) => {
+    if (disposed || !spec?.pdfUid) return;
+    const item = boardPdfItem(spec.pdfUid);
+    const source = item ? (pdfSourceOfItem(item) || item.string || "") : (host?.blockString?.(spec.pdfUid) || "");
+    const blockUid = item?.target?.kind === "block" ? item.target.uid : (item?.uid || spec.pdfUid);
+    const pane = ensureReadPane();
+    pane.open?.({ cardUid: item?.uid || "", blockUid, page: spec.page, source, title: item ? pdfDisplayTitle(item) : "" });
+    await pane.highlightText?.({ page: spec.page, bbox, pageSize, text });
+    if (!disposed) clippingsObj?.refresh(spec.pdfUid);
   };
   const openHighlightInReader = async (item) => {
     if (!item || item.kind !== "highlight" || !item.target?.uid) return;

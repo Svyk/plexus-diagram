@@ -20,6 +20,7 @@ import {
 } from "../model/lift-apply.js";
 import { liftedHighlightRows } from "../model/hl-rules.js";
 import { cropPhoto, decodePhoto, isLiftError, liftError, rasterSvg, SHEET_NOT_DRAWN } from "../host/lift-photo.js";
+import { markFloat } from "./float-surface.js";
 
 const NOTE_TEXT_MAX = 2000;
 const STALE = "stale";
@@ -90,6 +91,7 @@ export function openLiftDialog(ctx) {
     return node;
   };
   const root = el("div", "pxd-view-dialog pxd-lift-dialog");
+  markFloat(root, { modal: true });
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", "Lift a photo");
   for (const type of ["pointerdown", "mousedown", "click", "dblclick", "wheel", "keyup", "keypress", "paste", "copy", "cut"]) root.addEventListener(type, (event) => event.stopPropagation());

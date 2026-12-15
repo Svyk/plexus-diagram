@@ -3,6 +3,7 @@
 // Every key whose target is in the dialog is the dialog's (a window-capture handler); Escape cancels.
 
 import { HL_ACTIONS, HL_ACTION_LABELS, HL_DEFAULT_RULES, HL_RULE_COLORS, hlRuleFor, normalizeHlRules } from "../model/hl-rules.js";
+import { markFloat } from "./float-surface.js";
 
 const cap = (w) => w.charAt(0).toUpperCase() + w.slice(1);
 
@@ -18,6 +19,7 @@ export function openHlRulesEditor(ctx) {
     return node;
   };
   const root = el("div", "pxd-view-dialog pxd-hlrules");
+  markFloat(root, { modal: true });
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", "Highlight actions");
   for (const type of ["pointerdown", "mousedown", "click", "dblclick", "wheel", "keyup", "keypress", "paste", "copy", "cut"]) root.addEventListener(type, (event) => event.stopPropagation());

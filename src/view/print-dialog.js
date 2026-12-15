@@ -10,6 +10,7 @@ import {
   planPdfSheet, planSheets, printHtml, sheetRecord, sheetsOnBoard, tilesOf,
 } from "../model/print-sheet.js";
 import { cardBodies, measurerFor } from "../model/print-content.js";
+import { markFloat } from "./float-surface.js";
 
 export const MAX_PDF_PAGES = 60;
 export const DRAW_TIMEOUT_MS = 20000;
@@ -181,6 +182,7 @@ function dialogShell(doc, label, onClose) {
     return node;
   };
   const root = el("div", "pxd-view-dialog pxd-print-dialog");
+  markFloat(root, { modal: true });
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", label);
   const stop = (event) => event.stopPropagation();

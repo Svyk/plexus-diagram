@@ -16,17 +16,18 @@ import { analyseTrace } from "./lib/trace-analyse.mjs";
 import { analyseFunctions, rowSlice } from "./lib/trace-functions.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
 import { markPeriodic } from "./lib/periodic.mjs";
+import { installSource, parseFlagSpec, removeSource, seenSource, specOf } from "./lib/flag-override.mjs";
 import { DEFAULT_WINDOW, parseWindowSpec, windowVerdict, notMeasured, notMeasuredLines } from "./lib/summary.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCENARIO_FILES = ["move", "open", "edit", "idle", "atlas"];
 const PX = "window.__pxdStress";
 
-const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level", "window", "cats"]);
+const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level", "window", "cats", "flags"]);
 const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline", "any-window"]);
 
 export function parseArgs(argv) {
-  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false, cats: [] };
+  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false, cats: [], flags: null };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -42,9 +43,11 @@ export function parseArgs(argv) {
     else if (k === "soak-min") a.soakMin = Number(v) || 30;
     else if (k === "timeout") a.timeoutMs = Number(v) || 240000;
     else if (k === "window") a.window = parseWindowSpec(v);
+    else if (k === "flags") a.flags = parseFlagSpec(v);
     else if (k === "cats") a.cats = v.split(",").map((x) => x.trim()).filter(Boolean);
     else a[camel(k)] = v;
   }
+  if (a.flags && !a.build) throw new Error("--flags needs --build <dir>: the flags are set by rewriting the served build");
   if (a.traceOnly) a.trace = true; // the traced pass only: no timed repeats
   if (a.quick) a.n = 1;
   return a;
@@ -107,7 +110,7 @@ export async function main(argv, deps = {}) {
   }
   if (a.dry) {
     const bw = await import("./lib/bench-window.mjs");
-    console.log(`out ${bw.OUT_DIR}  label ${a.label}  n ${a.n}  build ${a.build || "installed"}  trace ${a.trace}  quick ${a.quick}  window ${a.window.join("x")}${a.anyWindow ? " (any window)" : ""}`);
+    console.log(`out ${bw.OUT_DIR}  label ${a.label}  n ${a.n}  build ${a.build || "installed"}  trace ${a.trace}  quick ${a.quick}${a.flags ? `  flags ${specOf(a.flags)}` : ""}  window ${a.window.join("x")}${a.anyWindow ? " (any window)" : ""}`);
     if (!a.traceOnly) for (let i = 0; i < a.n; i++) for (const s of selected) console.log(`  run ${i + 1}/${a.n}  ${s.group}/${s.name}  needs ${s.needs}${s.leaves ? "  (40 s pacer)" : ""}${s.heavy ? "  [heavy]" : ""}`);
     if (a.trace) for (const s of selected) console.log(`  trace pass  ${s.group}/${s.name}${a.selectors ? "  (selectors)" : ""}`);
     console.log(`${a.traceOnly ? 0 : selected.length * a.n} timed runs${a.trace ? ` + ${selected.length} traced` : ""}`);
@@ -153,7 +156,7 @@ export async function main(argv, deps = {}) {
   let input = null, reconnectFn = null;
   const cleanups = []; // [label, fn] in start-up order; run in reverse
   const onCleanup = (fn, label = "cleanup") => { cleanups.push([label, fn]); };
-  let release = null, restoreConfirm = null, served = null, scriptId = null, cleaned = false, aborted = false;
+  let release = null, restoreConfirm = null, served = null, scriptId = null, flagScriptId = null, cleaned = false, aborted = false;
   let cleanupReason = null;
 
   const cleanupAll = async () => {
@@ -170,6 +173,8 @@ export async function main(argv, deps = {}) {
     await step("confirm restore", async () => { if (restoreConfirm) await restoreConfirm(); });
     await step("serve stop", async () => { if (served) await served.stop(); });
     await step("probe script remove", async () => { if (scriptId) await c.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }); });
+    // the flag arm ends here: the extension reads the stored flags again on its next read, and a reload no longer sets them
+    await step("speed flags restore", async () => { if (!a.flags) return; if (flagScriptId) await c.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: flagScriptId }); await c.ev(removeSource); });
     await step("lock release", async () => { if (release) release(); });
     try { c.close(); } catch { /* closed */ }
   };
@@ -251,7 +256,12 @@ export async function main(argv, deps = {}) {
       scriptId = r && r.result && r.result.identifier;
       restoreConfirm = await bw.stubConfirm(c, false);
       await bw.saveCamera(c);
-      if (a.build) { const old = served; served = await serveBuild(c, resolve(a.build)); if (old && old.served) { served.served.js += old.served.js; served.served.css += old.served.css; } }
+      if (a.build) {
+        const old = served;
+        if (a.flags) { await c.ev(installSource(a.flags)); const fr = await c.send("Page.addScriptToEvaluateOnNewDocument", { source: installSource(a.flags) }); flagScriptId = fr && fr.result && fr.result.identifier; }
+        served = await serveBuild(c, resolve(a.build), { flags: a.flags });
+        if (old && old.served) { served.served.js += old.served.js; served.served.css += old.served.css; }
+      }
       console.log("reconnected to the bench window");
     };
 
@@ -492,7 +502,13 @@ export async function main(argv, deps = {}) {
     // ---- build
     const build = { dir: a.build || "installed", sha: null };
     if (a.build && !a.cleanup) {
-      served = await serveBuild(c, resolve(a.build));
+      if (a.flags) {
+        // the arm's flags are in place before the extension loads, and again on every new document
+        await c.ev(installSource(a.flags));
+        const fr = await c.send("Page.addScriptToEvaluateOnNewDocument", { source: installSource(a.flags) });
+        flagScriptId = fr && fr.result && fr.result.identifier;
+      }
+      served = await serveBuild(c, resolve(a.build), { flags: a.flags });
       build.sha = served.sha;
       await ensureBoard();
       let svCam = null;
@@ -505,6 +521,11 @@ export async function main(argv, deps = {}) {
       await bw.restoreSidebar(c);
       await probe.quiet({ gap: 1000, max: 15000 });
       if (!(served.served.js >= 1 && served.served.css >= 1)) throw new Error(`the build was not served: js ${served.served.js}, css ${served.served.css} (the installed extension is still running)`);
+      if (a.flags) {
+        const seen = Number(await c.ev(seenSource)) || 0;
+        if (!seen) throw new Error(`the speed flags ${specOf(a.flags)} were not applied: the served extension never read the speed-flags setting (patched ${served.patched} bundle${served.patched === 1 ? "" : "s"})`);
+        console.log(`speed flags ${specOf(a.flags)} applied (setting read ${seen} times)`);
+      }
       console.log(`serving ${build.dir} sha ${build.sha} (js ${served.served.js}, css ${served.served.css})`);
     }
 
@@ -537,7 +558,7 @@ export async function main(argv, deps = {}) {
 
     // ---- one scenario run
     const recFails = { n: 0 };
-    const baseLine = (s, i, traced) => ({ run, at: new Date().toISOString(), label: a.label, build: { dir: build.dir, sha: build.sha }, version, group: s.group, scenario: s.name, i: i + 1, n: a.n, traced, window: { id: win.id, inner: win.inner, dpr: win.dpr, vis: win.vis, hz: win.hz }, load: loadavg().map((x) => Math.round(x * 100) / 100) });
+    const baseLine = (s, i, traced) => ({ run, at: new Date().toISOString(), label: a.label, build: { dir: build.dir, sha: build.sha }, version, group: s.group, scenario: s.name, i: i + 1, n: a.n, traced, ...(a.flags ? { flags: a.flags } : {}), window: { id: win.id, inner: win.inner, dpr: win.dpr, vis: win.vis, hz: win.hz }, load: loadavg().map((x) => Math.round(x * 100) / 100) });
     const timeoutFor = (s) => (s.heavy ? Math.max(45 * 60 * 1000, (a.soakMin + 10) * 60 * 1000) : a.timeoutMs);
 
     const nameFailed = new Set();

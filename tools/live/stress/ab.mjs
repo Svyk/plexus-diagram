@@ -11,13 +11,14 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { summarize, noiseFloor, verdict } from "./lib/stats.mjs";
 import { stallsWithoutPeriodic } from "./lib/periodic.mjs";
+import { armFlags, checkFlagNames, specOf } from "./lib/flag-override.mjs";
 
-const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min", "window"]);
+const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min", "window", "flag"]);
 const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick", "any-window"]);
 export const METRICS = ["ttnp", "stalls.total", "stalls.worst", "stalls.n", "frames.max", "frames.hitchPerS", "frames.over2", "content.live.p95", "long.total"];
 
 export function parseArgs(argv) {
-  const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null, window: null, anyWindow: false };
+  const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null, window: null, anyWindow: false, flag: null };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -31,6 +32,7 @@ export function parseArgs(argv) {
     if (k === "n") a.n = Math.max(1, Number(v) || 1);
     else if (k === "wait") a.waitS = Math.max(0, Number(v));
     else if (k === "soak-min") a.soakMin = Number(v);
+    else if (k === "flag") a.flag = v.split(",").map((x) => x.trim()).filter(Boolean);
     else a[camel(k)] = v;
   }
   return a;
@@ -91,6 +93,15 @@ export async function ab(argv, deps = {}) {
   const log = deps.log || ((s) => console.log(s));
   let a;
   try { a = parseArgs(argv); } catch (e) { console.error(e.message); return 2; }
+  if (a.flag) {
+    // one build, two arms: every listed flag off (A) against every listed flag on (B)
+    if (a.aa) { console.error("--flag and --aa do not combine: the arms are the flag states"); return 2; }
+    if (!a.a) { console.error("--a <dir> is required with --flag: the build both arms run"); return 2; }
+    if (a.b && resolve(a.b) !== resolve(a.a)) { console.error("--flag runs one build: leave --b out"); return 2; }
+    if (!a.flag.length) { console.error("--flag needs at least one speed flag name"); return 2; }
+    try { checkFlagNames(a.flag); } catch (e) { console.error(e.message); return 2; }
+    a.b = a.a;
+  } else {
   if (a.aa && !a.a && a.b) { a.a = a.b; }
   if (!a.a) { console.error("--a <dir> is required (--b <dir> too, unless --aa)"); return 2; }
   if (a.aa || !a.b) {
@@ -98,17 +109,19 @@ export async function ab(argv, deps = {}) {
     a.b = a.a;
   }
   if (a.a === a.b) a.aa = true;
+  }
   if (!a.scenario && !a.group) { console.error("name --scenario x,y or --group g"); return 2; }
   if (a.n < 5 && !a.force) { console.error(`n ${a.n} is below 5: one run is never trusted (add --force to override)`); return 2; }
   const dirA = resolve(a.a), dirB = resolve(a.b);
   const { arms, plan } = planOf(a);
   const dirOf = (arm) => (arm === arms[0] ? dirA : dirB);
+  const flagsOf = (arm) => (a.flag ? armFlags(a.flag, arm === arms[1]) : null);
   const scen = a.scenario || a.group;
   const OUT = outDirOf(a);
 
-  log(`out ${OUT}  label ${a.label}  n ${a.n}  ${a.aa ? "A/A noise run" : "A/B run"}  ${a.scenario ? "scenario" : "group"} ${scen}`);
-  log(`${arms[0]} = ${dirA}`);
-  log(`${arms[1]} = ${dirB}`);
+  log(`out ${OUT}  label ${a.label}  n ${a.n}  ${a.flag ? `flag A/B run (${a.flag.join(", ")}: A off, B on)` : a.aa ? "A/A noise run" : "A/B run"}  ${a.scenario ? "scenario" : "group"} ${scen}`);
+  log(`${arms[0]} = ${dirA}${a.flag ? `  with ${specOf(flagsOf(arms[0]))}` : ""}`);
+  log(`${arms[1]} = ${dirB}${a.flag ? `  with ${specOf(flagsOf(arms[1]))}` : ""}`);
   plan.forEach((p, i) => log(`  arm ${i + 1}/${plan.length}  round ${p.round}  ${p.arm}  ${dirOf(p.arm)}`));
   log(`${plan.length} arms, ${a.waitS} s between arms`);
   if (a.dry) return 0;
@@ -137,7 +150,7 @@ export async function ab(argv, deps = {}) {
     const p = plan[i];
     const t0 = Date.now();
     log(`arm ${i + 1}/${plan.length}: round ${p.round} ${p.arm}`);
-    const code = await main(["--build", dirOf(p.arm), ...flags, "--n", "1", "--label", `${a.label}:${p.arm}`], deps.mainDeps || {});
+    const code = await main(["--build", dirOf(p.arm), ...(a.flag ? ["--flags", specOf(flagsOf(p.arm))] : []), ...flags, "--n", "1", "--label", `${a.label}:${p.arm}`], deps.mainDeps || {});
     if (code) { failed++; console.error(`arm ${p.arm} round ${p.round} exited ${code}`); }
     if (i < plan.length - 1) {
       const left = a.waitS * 1000 - (Date.now() - t0);
@@ -191,7 +204,7 @@ export async function ab(argv, deps = {}) {
   if (!names.length) console.error(`no result lines with label ${a.label}:* since ${startedAt} in ${join(OUT, "results.jsonl")}`);
 
   if (noiseOut.length) await appendFile(join(OUT, "noise.jsonl"), noiseOut.map((x) => JSON.stringify(x)).join("\n") + "\n");
-  await appendFile(join(OUT, "ab.jsonl"), JSON.stringify({ at, label: a.label, aa: a.aa, a: { dir: dirA, sha: shaOf(arms[0]) }, b: { dir: dirB, sha: shaOf(arms[1]) }, n: a.n, scenarios: names, table }) + "\n");
+  await appendFile(join(OUT, "ab.jsonl"), JSON.stringify({ at, label: a.label, aa: a.aa, a: { dir: dirA, sha: shaOf(arms[0]), ...(a.flag ? { flags: flagsOf(arms[0]) } : {}) }, b: { dir: dirB, sha: shaOf(arms[1]), ...(a.flag ? { flags: flagsOf(arms[1]) } : {}) }, n: a.n, scenarios: names, table }) + "\n");
   log(`\n${names.length} scenarios, ${table.length} rows${noiseOut.length ? `, ${noiseOut.length} lines appended to ${join(OUT, "noise.jsonl")}` : ""}${failed ? `, ${failed} arms exited non-zero` : ""}`);
   return failed || !names.length ? 1 : 0;
 }

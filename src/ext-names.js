@@ -125,6 +125,35 @@ export function createExtNames({
       const e = known.get(key);
       return e.name || `another extension${e.kb ? ` (${e.kb} kB)` : ""}`;
     },
+    // F1a-8: every snippet against each known blob in one pass. Each blob's text is read once and dropped before the
+    // next; between blobs the search gives the page a task (`yieldNow`). Map snippet -> { key, name } for the snippets
+    // a blob holds (the first blob in order, as findKey and findSource answer).
+    async findSources(snippets, { yieldNow = () => new Promise((resolve) => { setTimeout(resolve, 0); }) } = {}) {
+      const out = new Map();
+      const want = [];
+      for (const s of snippets || []) {
+        const needle = String(s || "");
+        if (needle.length >= 24 && !want.includes(needle)) want.push(needle);
+      }
+      let first = true;
+      for (const key of [...known.keys()]) {
+        if (out.size === want.length) break;
+        if (!first) await yieldNow();
+        first = false;
+        let text = "";
+        try {
+          const blob = await get(key);
+          if ((Number(blob.size) || 0) > NAME_MAX_BYTES) continue;
+          text = String(await blob.text());
+        } catch { continue; }
+        for (const needle of want) {
+          if (out.has(needle) || !text.includes(needle)) continue;
+          const e = known.get(key);
+          out.set(needle, { key, name: e?.name || `another extension${e?.kb ? ` (${e.kb} kB)` : ""}` });
+        }
+      }
+      return out;
+    },
     clear: () => known.clear(),
   };
 }

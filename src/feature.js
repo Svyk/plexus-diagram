@@ -516,7 +516,7 @@ export async function installPlexusDiagram({
     context: (span) => slowContext(span),
     names: extNames,
     ledger: speedLedger,
-    builtins: () => checkBuiltins({ g: win, findSource: (snippet) => extNames.findSource(snippet), findKey: (snippet) => extNames.findKey(snippet) }),
+    builtins: () => checkBuiltins({ g: win, findSources: (snippets) => extNames.findSources(snippets) }),
   });
   // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
   // The ledger's window listeners and its Event Timing observer are attached at idle (never during install), and its

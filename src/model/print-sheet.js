@@ -138,9 +138,11 @@ export function paperLabel({ paper, orientation, tile } = {}) {
 const rectProps = (r) => ({ x: round2(r.x), y: round2(r.y), w: round2(r.w), h: round2(r.h) });
 
 // One record block: { string, props }. kind "board" carries `rect` (world units); kind "pdf" carries `page` and
-// `box` (mm: where the page image sits on the paper, which a lift needs to map the photo back).
-export function sheetRecord({ id, kind, rect, page, box, paper, w, h, made, label }) {
+// `box` (mm: where the page image sits on the paper, which a lift needs to map the photo back). `print`: the options
+// the render used, so a lift can draw the same original.
+export function sheetRecord({ id, kind, rect, page, box, paper, w, h, made, label, print }) {
   const sheet = { id, kind, paper, w: round2(w), h: round2(h), made: Number(made) };
+  if (print) sheet.print = print;
   if (kind === "pdf") {
     sheet.page = { pdfUrl: page.pdfUrl, pageIndex: page.pageIndex, rect: page.rect || [0, 0, 1, 1] };
     if (box) sheet.box = rectProps(box);
@@ -160,7 +162,8 @@ const flat = (value, depth = 0) => {
 const rectOk = (r) => isObject(r) && [r.x, r.y, r.w, r.h].every((v) => Number.isFinite(v)) && r.w > 0 && r.h > 0;
 
 // A record block { uid, string, props } as { uid, ...sheet } or null. Reads roam-plexus records too: kind
-// "excalidraw" with `sceneRect`, which comes back as `rect` as well.
+// "excalidraw" with `sceneRect`, which comes back as `rect` as well and is marked `foreign` (a Roam Plexus drawing:
+// a lift never puts it on a board). `lifted` (P4) comes back when the record has it.
 export function parseSheetRecord(block) {
   if (!block || !isSheetString(block.string)) return null;
   let props = block.props;
@@ -173,7 +176,7 @@ export function parseSheetRecord(block) {
   const rect = rectOk(sheet.rect) ? sheet.rect : rectOk(sheet.sceneRect) ? sheet.sceneRect : null;
   const page = isObject(sheet.page) && typeof sheet.page.pdfUrl === "string" && Number.isInteger(sheet.page.pageIndex) ? sheet.page : null;
   if (!rect && !page) return null;
-  return { uid: block.uid || "", ...sheet, ...(rect ? { rect } : {}) };
+  return { uid: block.uid || "", ...sheet, ...(rect ? { rect } : {}), foreign: sheet.kind === "excalidraw" };
 }
 
 // Every print record under a board (or a PDF block): the children of its "Print sheets" blocks. Reads only.

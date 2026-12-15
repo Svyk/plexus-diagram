@@ -174,3 +174,15 @@ test("a 4 by 4 poster of a 300 card board renders within 10 seconds", async () =
     assert.ok(ms < 10000, `${ms} ms`);
   } finally { f.restore(); }
 });
+
+test("each board record keeps the options its render used", async () => {
+  const env = setup();
+  const f = openDialog(env, { selected: ["card1"] });
+  try {
+    await f.dialog.ready;
+    await f.dialog.print();
+    const [record] = sheetsOnBoard(env.host, "b1");
+    assert.equal(record.foreign, false);
+    assert.deepEqual(record.print, { area: "selection", uids: ["card1"], theme: "light", background: "transparent", padding: 0 });
+  } finally { f.restore(); }
+});

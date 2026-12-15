@@ -7,7 +7,7 @@ import { acquireSession, resetSessions } from "../src/session.js";
 import { buildBoard } from "../src/model/board.js";
 import { countCards } from "../src/model/board-counts.js";
 import { planSubtreeClone } from "../src/model/clipboard.js";
-import { sheetRecord, sheetsOnBoard } from "../src/model/print-sheet.js";
+import { parseSheetRecord, sheetRecord, sheetsOnBoard } from "../src/model/print-sheet.js";
 import { isStructuralString } from "../src/model/regions.js";
 import { eachRegionButton } from "../src/view/region-crop.js";
 import { mountSheetChip } from "../src/view/sheet-chip.js";
@@ -85,4 +85,16 @@ test("Roam's sheet macro button becomes a quiet chip and comes back", () => {
   } finally {
     restore();
   }
+});
+
+test("reader: a roam-plexus record is foreign, a Diagram one is not, lifted comes back when present", () => {
+  const mk = (sheet) => parseSheetRecord({ uid: "u1", string: "{{[[plexus-sheet]]}} x", props: { plexus: { sheet } } });
+  const plex = mk({ id: 7, kind: "excalidraw", sceneRect: { x: 0, y: 0, w: 10, h: 10 }, drawingUid: "draw00001", w: 210, h: 297, paper: "a4" });
+  assert.equal(plex.foreign, true);
+  assert.equal(plex.drawingUid, "draw00001");
+  assert.equal(plex.lifted, undefined);
+  const own = mk({ id: 8, kind: "board", rect: { x: 0, y: 0, w: 10, h: 10 }, w: 210, h: 297, paper: "a4", lifted: [{ k: "a", b: [1, 2, 3, 4] }], print: { theme: "light" } });
+  assert.equal(own.foreign, false);
+  assert.deepEqual(own.lifted, [{ k: "a", b: [1, 2, 3, 4] }]);
+  assert.deepEqual(own.print, { theme: "light" });
 });

@@ -43,10 +43,13 @@ export function boardAreas(board, rects, { selected = [], viewRect = null } = {}
   };
 }
 
+// What a board poster is drawn with; stored on each record so a lift renders the same original.
+const BOARD_RENDER = Object.freeze({ theme: "light", background: "transparent", padding: 0 });
+
 // The content markup every sheet of a board poster shares, in the light theme on white paper.
 export function boardContent({ board, rects, uids = null, blockText = null, faces = null, imageHrefs = null }) {
   const pictured = uids ? sliceBoard(board, uids) : board;
-  const svg = boardToSvg(pictured, rects, { dark: false, background: "transparent", padding: 0, maxItems: Infinity, imageHrefs, blockText, faces });
+  const svg = boardToSvg(pictured, rects, { dark: BOARD_RENDER.theme === "dark", background: BOARD_RENDER.background, padding: BOARD_RENDER.padding, maxItems: Infinity, imageHrefs, blockText, faces });
   return contentGroup(dropExternalImages(svg));
 }
 
@@ -256,6 +259,7 @@ export function openPosterDialog(ctx) {
         pages.push({ svg: page(sheet, id), w: size.w, h: size.h });
         records.push(sheetRecord({
           id, kind: "board", rect: sheet.rect, paper: key, w: size.w, h: size.h, made: madeAt,
+          print: { area: state.area, ...(made.area.uids ? { uids: made.area.uids } : {}), ...BOARD_RENDER },
           label: paperLabel({ paper: key, orientation, tile: { col: sheet.col, row: sheet.row, n, m } }),
         }));
       }
@@ -382,6 +386,7 @@ export function openPdfPrintDialog(ctx) {
         records.push(sheetRecord({
           id, kind: "pdf", page: { pdfUrl: url, pageIndex: n - 1, rect: [0, 0, 1, 1] }, box: plan.image,
           paper: plan.paper, w: plan.size.w, h: plan.size.h, made: madeAt, label: `${paperLabel(plan)} p. ${n}`,
+          print: { theme: "light", background: "#ffffff", highlights: false, width: PDF_DRAWN_AT, margin: state.margin },
         }));
       }
       if (closed) return false;

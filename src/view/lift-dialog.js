@@ -84,7 +84,7 @@ export function keepNoteTexts(texts, marks) {
 // ---- the dialog --------------------------------------------------------------
 
 // ctx: { doc, win, photoUrl, photoSize: { w, h }, onChange({ reason, ... }), onApply(), onRetry(corners),
-// onCancel(), onRead(markId) -> Promise<string|null> }. Returns { el, render(view), close(), focus() }. view: { busy,
+// onCorners(corners) (a handle was dragged), onCancel(), onRead(markId) -> Promise<string|null> }. Returns { el, render(view), close(), focus() }. view: { busy,
 // status, error, sheet, options, picked, toggles, strength, marks, already, counts, overlay, corners, texts, canApply }.
 export function openLiftDialog(ctx) {
   const { doc } = ctx;
@@ -199,9 +199,11 @@ export function openLiftDialog(ctx) {
     drawCorners();
   };
   const onUp = () => {
+    const was = drag;
     drag = null;
     win.removeEventListener?.("pointermove", onMove, true);
     win.removeEventListener?.("pointerup", onUp, true);
+    if (was && !closed) ctx.onCorners?.(corners.map((p) => ({ ...p })));
   };
   const drawCorners = () => {
     cornerLayer.replaceChildren?.();
@@ -363,7 +365,7 @@ export function openLift(ctx) {
   const state = {
     picked: "", corners: null, strength: 50, toggles: { pen: true, highlighter: true, other: false }, texts: new Map(),
     result: null, record: null, plan: null, error: "", status: "", options: [], busy: true, seq: 0, applying: false,
-    faces: new Map(), guess: false,
+    faces: new Map(), guess: false, userCorners: null,
   };
   let closed = false;
   let settle = null;
@@ -461,7 +463,8 @@ export function openLift(ctx) {
       sheetSize: picked ? [{ w: picked.w, h: picked.h }] : sheetSizes(records),
       knownIds: knownSheetIds(records),
       separate: separateOptionsFor(state.strength),
-      ...(Array.isArray(state.corners) && reason === "corners" ? { corners: state.corners } : {}),
+      // Corners the user placed (dragged, or sent with Retry) hold for every re-run: Strength, a sheet pick, Retry.
+      ...(Array.isArray(state.userCorners) ? { corners: state.userCorners } : {}),
       ...(field ? {} : { field: false }),
       renderOriginal: (w, h, info) => {
         looked = lookupSheet({ info, records, picked: state.picked });
@@ -488,7 +491,7 @@ export function openLift(ctx) {
       state.busy = false;
       if (res.reason === "no-page") state.error = "No sheet found in this photo";
       else {
-        state.corners = (res.corners || []).length === 4 ? res.corners : defaultCorners();
+        state.corners = state.userCorners || ((res.corners || []).length === 4 ? res.corners : defaultCorners());
         state.status = "Could not line the photo up with the sheet. " + CORNER_TEXT;
       }
       paint();
@@ -498,6 +501,8 @@ export function openLift(ctx) {
     state.options = state.picked || state.guess || !res.codeOk ? pickOptions(records) : [];
     state.texts = keepNoteTexts(state.texts, marksOf(res));
     state.corners = res.suspect ? ((res.corners || []).length === 4 ? res.corners : defaultCorners()) : res.reason === "not-lined-up" || !res.marked ? res.corners : null;
+    // The handles keep showing where the user put them.
+    if (state.corners && state.userCorners) state.corners = state.userCorners;
     state.status = res.suspect ? SUSPECT_TEXT : res.reason === "not-lined-up" ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
     replan();
     state.busy = false;
@@ -707,7 +712,8 @@ export function openLift(ctx) {
     ui = openLiftDialog({
       doc, win, photoUrl, photoSize: { w: 1, h: 1 },
       onChange, onApply: () => { void apply(); }, onCancel: () => finish("cancelled"),
-      onRetry: (corners) => { state.corners = corners; void run("corners"); }, onRead: readNote,
+      onRetry: (corners) => { state.corners = corners; state.userCorners = corners; void run("corners"); },
+      onCorners: (corners) => { if (!closed) { state.corners = corners; state.userCorners = corners; } }, onRead: readNote,
     });
     ctx.mount?.(ui.el);
     ui.focus();

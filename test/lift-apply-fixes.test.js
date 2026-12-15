@@ -165,3 +165,34 @@ test("LA-2: lifting an image card keeps the picture already in the graph instead
   } finally { restore(); }
 });
 
+test("LA-3: corners the user dragged carry into a Strength re-run, a sheet pick and Retry", async () => {
+  const env = await boardSetup();
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const calls = [];
+    const corners = [{ x: 10, y: 10 }, { x: 390, y: 10 }, { x: 390, y: 510 }, { x: 10, y: 510 }];
+    const run = startBoard(env, stub, { lift: fakeLift({ extra: { reason: "not-lined-up", suspect: true, corners } }, calls) });
+    await run.ready;
+    const dot = run.el.querySelector("[data-corner=\"0\"]");
+    dot.dispatchEvent({ type: "pointerdown" });
+    stub.window.dispatchEvent({ type: "pointermove", clientX: 30, clientY: 40 });
+    stub.window.dispatchEvent({ type: "pointerup", clientX: 30, clientY: 40 });
+    const moved = [{ x: 30, y: 40 }, ...corners.slice(1)];
+    run.change({ reason: "strength", strength: 70 });
+    await run.ready;
+    assert.deepEqual(calls[calls.length - 1].corners, moved, "Strength keeps the dragged corners");
+    run.change({ reason: "sheet", picked: env.rec.uid });
+    await run.ready;
+    assert.deepEqual(calls[calls.length - 1].corners, moved, "a sheet pick keeps them");
+    run.el.querySelector(".pxd-lift-dialog__retry").click();
+    await run.ready;
+    assert.deepEqual(calls[calls.length - 1].corners, moved, "Retry sends them");
+    run.change({ reason: "strength", strength: 30 });
+    await run.ready;
+    assert.deepEqual(calls[calls.length - 1].corners, moved, "and the re-run after Retry too");
+    run.close();
+    await settle();
+  } finally { restore(); }
+});
+

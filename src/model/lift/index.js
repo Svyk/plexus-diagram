@@ -53,9 +53,10 @@ export function paperBorder(at, Hm, sheet, W, Hh, scale, opts = {}) {
   };
 }
 
-// Strokes that are the sheet's edge, not marks (L5-1): every point within opts.nearMm (4) of one side and spanning at
-// least opts.span (0.5) of that side's length. A real pen line further in, or one crossing the margin, stays.
-// strokes in sheet units. Returns { strokes (the rest, in order), dropped }.
+// Strokes that are the sheet's edge, not marks (L5-1): the stroke, walked in 1 mm steps, lies within opts.nearMm (4)
+// of the sheet's sides all along (it may turn a corner: the edge read along the top and down a side), and its run along
+// one side spans at least opts.span (0.5) of that side's length. A real pen line further in, or one crossing the
+// margin, stays. strokes in sheet units. Returns { strokes (the rest, in order), dropped }.
 export function borderInk(strokes, sheet, opts = {}) {
   const near = opts.nearMm ?? 4;
   const span = opts.span ?? 0.5;
@@ -63,10 +64,29 @@ export function borderInk(strokes, sheet, opts = {}) {
   const dropped = [];
   for (const s of strokes) {
     const pts = s.points || [];
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
-    const along = pts.length && ((x1 - x0 >= span * sheet.w && (y1 <= near || y0 >= sheet.h - near))
-      || (y1 - y0 >= span * sheet.h && (x1 <= near || x0 >= sheet.w - near)));
+    const walk = [];
+    for (let k = 0; k < pts.length; k += 1) {
+      const a = pts[k];
+      const b = pts[k + 1];
+      walk.push(a);
+      if (!b) break;
+      const n = Math.floor(Math.hypot(b.x - a.x, b.y - a.y));
+      for (let t = 1; t < n; t += 1) walk.push({ x: a.x + ((b.x - a.x) * t) / n, y: a.y + ((b.y - a.y) * t) / n });
+    }
+    // Per side: the extent along it of the points near it.
+    const ext = { top: [Infinity, -Infinity], bottom: [Infinity, -Infinity], left: [Infinity, -Infinity], right: [Infinity, -Infinity] };
+    const grow = (e, v) => { e[0] = Math.min(e[0], v); e[1] = Math.max(e[1], v); };
+    let all = walk.length > 0;
+    for (const p of walk) {
+      let any = false;
+      if (p.y <= near) { grow(ext.top, p.x); any = true; }
+      if (p.y >= sheet.h - near) { grow(ext.bottom, p.x); any = true; }
+      if (p.x <= near) { grow(ext.left, p.y); any = true; }
+      if (p.x >= sheet.w - near) { grow(ext.right, p.y); any = true; }
+      if (!any) { all = false; break; }
+    }
+    const along = all && (ext.top[1] - ext.top[0] >= span * sheet.w || ext.bottom[1] - ext.bottom[0] >= span * sheet.w
+      || ext.left[1] - ext.left[0] >= span * sheet.h || ext.right[1] - ext.right[0] >= span * sheet.h);
     (along ? dropped : keep).push(s);
   }
   return { strokes: keep, dropped };

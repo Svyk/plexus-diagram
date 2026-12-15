@@ -73,6 +73,22 @@ test("borderInk drops ink along a side over most of it and keeps the rest", () =
   assert.deepEqual(out.strokes.map((s) => strokes.indexOf(s)), [2, 3, 4]);
 });
 
+test("borderInk drops the edge read round a corner and keeps ink that leaves the margin", () => {
+  const sheet = { w: 215.9, h: 279.4 };
+  const poly = (...xy) => ({ points: xy.map(([x, y]) => ({ x, y, p: 0.5 })), width: 0.9, color: "#9d9b8f" });
+  const strokes = [
+    // Calibration photo 02-a: along the top, down the left side and onto the bottom.
+    poly([43, 2.2], [13.6, 2.2], [3.4, 2.4], [2.7, 3.2], [2.4, 18.1], [2.4, 231.2], [2.7, 276.1], [3.4, 277.2], [4.9, 277.3]),
+    // A line across the corner, its two ends in the margin.
+    poly([2, 60], [60, 2]),
+    // Down the left side, then into the sheet.
+    poly([2, 10], [2, 200], [40, 200]),
+  ];
+  const out = borderInk(strokes, sheet);
+  assert.deepEqual(out.dropped.map((s) => strokes.indexOf(s)), [0]);
+  assert.deepEqual(out.strokes.map((s) => strokes.indexOf(s)), [1, 2]);
+});
+
 test("paperBorder widens the side the paper's edge moved into", () => {
   const scale = 7;
   const sheet = { w: 279.4, h: 215.9 };

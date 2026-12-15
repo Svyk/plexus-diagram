@@ -13,6 +13,7 @@ import { createInput } from "./lib/input.mjs";
 import { serveBuild } from "./lib/serve.mjs";
 import { startTrace, stopTrace } from "./lib/trace.mjs";
 import { analyseTrace } from "./lib/trace-analyse.mjs";
+import { analyseFunctions, rowSlice } from "./lib/trace-functions.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
 import { markPeriodic } from "./lib/periodic.mjs";
 import { DEFAULT_WINDOW, parseWindowSpec, windowVerdict, notMeasured, notMeasuredLines } from "./lib/summary.mjs";
@@ -21,11 +22,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SCENARIO_FILES = ["move", "open", "edit", "idle", "atlas"];
 const PX = "window.__pxdStress";
 
-const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level", "window"]);
+const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level", "window", "cats"]);
 const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline", "any-window"]);
 
 export function parseArgs(argv) {
-  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false };
+  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false, cats: [] };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -41,6 +42,7 @@ export function parseArgs(argv) {
     else if (k === "soak-min") a.soakMin = Number(v) || 30;
     else if (k === "timeout") a.timeoutMs = Number(v) || 240000;
     else if (k === "window") a.window = parseWindowSpec(v);
+    else if (k === "cats") a.cats = v.split(",").map((x) => x.trim()).filter(Boolean);
     else a[camel(k)] = v;
   }
   if (a.traceOnly) a.trace = true; // the traced pass only: no timed repeats
@@ -130,6 +132,7 @@ export async function main(argv, deps = {}) {
       const split = await (deps.analyse || analyseTrace)(l.trace.file, { names, plexusUrl });
       const tasks = (split.tasks || []).slice().sort((p, q) => q.d - p.d).slice(0, 12);
       const nl = { ...l, at: new Date().toISOString(), reanalysed: true, trace: { file: l.trace.file, ...split, tasks, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, v.name])), plexusUrl } };
+      try { nl.trace.fn = rowSlice(await (deps.analyseFunctions || analyseFunctions)(l.trace.file, { names, plexusUrl, top: 25 }), 25); } catch (e) { nl.trace.fnErr = String((e && e.message) || e).slice(0, 160); }
       await appendFile(file, JSON.stringify(nl) + "\n");
       n++;
       console.log(`reanalysed ${l.group}/${l.scenario}  script ${f1(split.script && split.script.plexus)}/${f1(split.script && split.script.roam)}  plexusUrl ${plexusUrl ? "yes" : "no"}  file ${String(l.trace.file).split("/").pop()}`);
@@ -483,7 +486,7 @@ export async function main(argv, deps = {}) {
 
     // ---- traces
     let traceSeq = 0;
-    ctx.trace.start = async () => { await startTrace(c, { cpu: true, selectors: a.selectors }); };
+    ctx.trace.start = async () => { await startTrace(c, { cpu: true, selectors: a.selectors, cats: a.cats }); };
     ctx.trace.stop = async (tag) => stopTrace(c, join(OUT_DIR, "traces", `${run}-${tag || "t" + ++traceSeq}.json.gz`));
 
     // ---- build
@@ -595,6 +598,9 @@ export async function main(argv, deps = {}) {
           const split = await (deps.analyse || analyseTrace)(traceFile.file, { names, plexusUrl: ctx.plexusUrl });
           const tasks = (split.tasks || []).slice().sort((p, q) => q.d - p.d).slice(0, 12);
           line.trace = { file: traceFile.file, ...split, tasks, names: Object.fromEntries(Object.entries(names).filter(([k]) => k.startsWith("blob:")).map(([k, v]) => [k, v.name])), plexusUrl: ctx.plexusUrl || null };
+          // function level: self time, Plexus inclusive time, forced style and layout by stack, replaced built-ins by caller (top 25 each)
+          try { line.trace.fn = rowSlice(await (deps.analyseFunctions || analyseFunctions)(traceFile.file, { names, plexusUrl: ctx.plexusUrl, top: 25 }), 25); }
+          catch (e) { line.trace.fnErr = String((e && e.message) || e).slice(0, 160); }
         }
         recFails.n = 0;
       } catch (e) {

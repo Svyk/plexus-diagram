@@ -302,8 +302,16 @@ export function buildReport(opts = {}) {
     const keep = (r) => !(/^\(anonymous\)$/.test(r.fn || "") && (r.ms ?? r.selfMs ?? 0) < 5);
     const pl = (fx.plexus || []).filter(keep).slice(0, 12).map((r) => [r.fn, f(r.ms), f(r.selfMs)]);
     const sf = (fx.self || []).filter(keep).slice(0, 8).map((r) => [r.owner, r.fn, f(r.ms)]);
-    if (!pl.length && !sf.length) return null;
-    return `### ${key(l)}\n\n${pl.length ? table(["function", "inclusive ms", "self ms"], pl) : "(no Plexus functions)"}\n\n${sf.length ? table(["owner", "function", "self ms"], sf) : "(no self-time rows)"}`;
+    const fn = l.trace.fn || null;
+    if (!pl.length && !sf.length && !fn) return null;
+    let extra = "";
+    if (fn) {
+      const fr = (fn.forced?.rows || []).slice(0, 10).map((r) => [r.key, r.n, f(r.ms), f(r.max)]);
+      const br = (fn.builtins?.byCaller || []).slice(0, 10).map((r) => [r.owner, r.caller, f(r.ms)]);
+      const sr = (fn.self || []).slice(0, 10).map((r) => [r.owner, r.key, f(r.ms)]);
+      extra = `\n\nSelf time, native leaves charged to their script caller:\n\n${sr.length ? table(["owner", "function", "self ms"], sr) : "(none)"}\n\nForced style and layout under script: ${f(fn.forced?.totalMs)} ms.\n\n${fr.length ? table(["stack (innermost first)", "n", "ms", "worst ms"], fr) : "(none)"}\n\nReplaced built-ins (trim, parseInt) in other extensions' scripts: ${f(fn.builtins?.totalMs)} ms${(fn.builtins?.byFn || []).length ? ` (${fn.builtins.byFn.map((x) => `${x.fn} ${f(x.ms)}`).join(", ")})` : ""}.\n\n${br.length ? table(["caller owner", "caller", "ms"], br) : "(none)"}`;
+    }
+    return `### ${key(l)}\n\n${pl.length ? table(["function", "inclusive ms", "self ms"], pl) : "(no Plexus functions)"}\n\n${sf.length ? table(["owner", "function", "self ms"], sf) : "(no self-time rows)"}${extra}`;
   }).filter(Boolean);
   out.push(`## Hot functions (unminified build)\n\nSampled CPU time under tracing; use it to see which functions carry a scenario, not as timings.\n\n${hot.length ? hot.join("\n\n") : "(no traces from the unminified build)"}`);
 

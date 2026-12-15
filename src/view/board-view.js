@@ -2248,20 +2248,21 @@ function buildBoardView(onFail, {
     }, "shell-content");
   };
   const pageRefSigs = new Map(); // R11: page title -> refSignature of its last watched pull
-  // Poster P2: live clippings. The piece loads when the first pin card paints.
+  // Poster P2: live clippings. The piece loads when the first pin card paints. Once the board is disposed there are
+  // none (null): a lift, print or highlight action still running must not build a new one, whose PDF would leak.
   let clippingsObj = null;
-  const clippings = () => (clippingsObj ||= createClippings({
+  const clippings = () => (disposed ? null : (clippingsObj ||= createClippings({
     doc,
     host,
     getLib: () => { const found = detectPdfjs(win); return found?.workerReady ? found.lib : null; },
     onOpen: (pinUid, event) => openClipping(pinUid, event),
     onReshape: (info) => reshapeClipping(info),
     onHighlight: (info) => { void highlightFromClipping(info); },
-  }));
+  })));
   itemsR = createItemRenderer({
     clippings: {
-      supports: (spec) => clippings().supports(spec),
-      mount: (parent, info) => clippings().mount(parent, info),
+      supports: (spec) => clippings()?.supports(spec) ?? false,
+      mount: (parent, info) => clippings()?.mount(parent, info) ?? null,
     },
     doc,
     host,
@@ -3327,7 +3328,7 @@ function buildBoardView(onFail, {
     host,
     graph: (() => { try { return String(host?.graphName?.() || ""); } catch { return ""; } })(),
     toast: (message) => toast(message),
-    renderImage: (spec, opts) => clippings().renderImage(spec, opts),
+    renderImage: async (spec, opts) => (await clippings()?.renderImage(spec, opts)) ?? null,
     write: (records, targetUid) => session.writeSheets?.({ targetUid, records }),
     onClose: () => { printDialog = null; },
   });
@@ -3366,7 +3367,7 @@ function buildBoardView(onFail, {
       ...context,
       pdfUid,
       url,
-      pageCount: () => clippings().pageCount(pdfUid, { waitMs: 15000 }),
+      pageCount: async () => (await clippings()?.pageCount(pdfUid, { waitMs: 15000 })) ?? 0,
       write: (records) => context.write(records, pdfUid),
     }));
   };
@@ -3432,8 +3433,8 @@ function buildBoardView(onFail, {
       host,
       toast: (message) => { if (!disposed) toast(message); },
       rules: hlRulesNow,
-      pageText: (pdfUid, n) => clippings().pageText(pdfUid, n, { waitMs: 15000 }),
-      pageCount: (pdfUid) => clippings().pageCount(pdfUid, { waitMs: 15000 }),
+      pageText: async (pdfUid, n) => (await clippings()?.pageText(pdfUid, n, { waitMs: 15000 })) ?? null,
+      pageCount: async (pdfUid) => (await clippings()?.pageCount(pdfUid, { waitMs: 15000 })) ?? 0,
       pdfOf: hlPdfOf,
       anchorOf: hlAnchorOf,
       place: hlPlace,
@@ -3567,8 +3568,8 @@ function buildBoardView(onFail, {
     board: () => board(),
     rects: () => rects(),
     blockText: readBlock,
-    renderImage: (spec, opts) => clippings().renderImage(spec, opts),
-    pageText: (pdfUid, n) => clippings().pageText(pdfUid, n, { waitMs: 15000 }),
+    renderImage: async (spec, opts) => (await clippings()?.renderImage(spec, opts)) ?? null,
+    pageText: async (pdfUid, n) => (await clippings()?.pageText(pdfUid, n, { waitMs: 15000 })) ?? null,
     imageHrefs: async (uids) => {
       const hrefs = new Map();
       for (const item of board()?.items?.values?.() || []) {
@@ -3581,7 +3582,7 @@ function buildBoardView(onFail, {
     pdfPageUid: (pdfUid) => { try { return host?.pdfCover?.(host?.blockString?.(pdfUid) || "", { fresh: true })?.pageUid || ""; } catch { return ""; } },
     authorTitle: liftAuthor,
     contentHash: (pageUid) => { try { const rows = host?.q?.(LIFT_HASH_QUERY, pageUid); return typeof rows?.[0]?.[0] === "string" ? rows[0][0] : ""; } catch { return ""; } },
-    refreshClips: (pdfUid) => clippings().refresh(pdfUid),
+    refreshClips: (pdfUid) => clippings()?.refresh(pdfUid),
     readHandwriting: async (blob) => {
       const text = await imageHelperOcr().readImageBlob({ blob });
       if (text === null && !disposed) toast("Turn on the image helper to read handwriting");

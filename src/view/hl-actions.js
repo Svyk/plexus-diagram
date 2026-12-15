@@ -70,7 +70,12 @@ export function createHlRunner(ctx) {
       for (const want of [REF_PAGES, REF_PAGES * 2]) {
         const first = Math.max(1, count - want + 1);
         const fresh = [];
-        for (let n = first; n < from; n += 1) fresh.push(...pageLines(await spansOf(pdfUid, n)));
+        // A board closed while the pages are read stops here: no page is asked for after dispose.
+        for (let n = first; n < from; n += 1) {
+          if (disposed) return [];
+          fresh.push(...pageLines(await spansOf(pdfUid, n)));
+        }
+        if (disposed) return [];
         lines.unshift(...fresh);
         from = first;
         const refs = parseReferences(lines);

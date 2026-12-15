@@ -33,6 +33,8 @@ export const MODULE_FILES = [
   "src/model/tabs.js",
   "src/model/touch.js",
   "src/model/public-api.js",
+  "src/model/lift/raster.js",
+  "src/model/lift/marks.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

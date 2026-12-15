@@ -5865,6 +5865,9 @@ function buildBoardView(onFail, {
   const coverOnceOn = () => { try { return notedSpeedFlags().coverOncePerSettle !== false; } catch { return false; } };
   const coverStats = { released: 0, painted: 0, held: 0, skipped: 0 };
   let coverReleaseFrame = null;
+  // F1b-2: the queued hand-off paint was skipped because a press began in that frame. A press that ends as a plain
+  // click has no settle to paint it, so the no-settle end of the gesture runs the release then.
+  let coverReleaseSkipped = false;
   // A card counts as drawn when its shell exists. A parked or detached shell was painted and then
   // taken out of the document, so it still counts. Map-zoom cover boxes are the same card colour as
   // the board, so they do not. Overview still releases an edge onto those boxes (3.31.0). An end
@@ -5947,6 +5950,7 @@ function buildBoardView(onFail, {
   // It is painted once, at the start of the next frame, after the browser has done that style pass in its own frame;
   // the canvas up now (the burst at the new zoom, or the last cover) stays until then. Requests in between share it.
   const releaseUnderlay = () => {
+    coverReleaseSkipped = false;
     if (overviewCanvasOn() && paintOverviewCanvas()) return;
     coverStats.released += 1;
     if (!coverOnceOn()) { releaseNow(); return; }
@@ -5955,7 +5959,7 @@ function buildBoardView(onFail, {
       coverReleaseFrame = null;
       if (disposed || suspended) return;
       // A gesture or a new settle's slices own the canvas now; their own hand-off paints the cover.
-      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; return; }
+      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; coverReleaseSkipped = true; return; }
       if (overviewCanvasOn() && paintOverviewCanvas()) return;
       releaseNow();
     }, "cover-release");
@@ -13221,7 +13225,10 @@ function buildBoardView(onFail, {
           }
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
-          else refreshBadges();
+          else {
+            refreshBadges();
+            if (coverReleaseSkipped) releaseUnderlay();
+          }
           syncRowPortAtPointer(true);
           return;
         }
@@ -18137,7 +18144,10 @@ function buildBoardView(onFail, {
         if (itemsR.attachedUid(item.uid)) attached += 1;
         else if (under?.has(item.uid)) covered += 1;
       }
-      return { inView, attached, covered, missing: inView - attached - covered, lod: tier, edges: edgesR.attachedCount?.() ?? 0 };
+      // F1b-2: boxes on the canvas for a card no longer on the board (a box a delete leaves), and boxes under an attached shell.
+      let gone = 0, under2 = 0;
+      if (under) for (const uid of under) { if (!b.items.has(uid)) gone += 1; else if (itemsR.attachedUid(uid)) under2 += 1; }
+      return { inView, attached, covered, missing: inView - attached - covered, gone, underShells: under2, lod: tier, edges: edgesR.attachedCount?.() ?? 0 };
     },
     // C2 probe: whether the overview canvas tier is on, and how many times it was drawn.
     flipStats() {
@@ -18145,7 +18155,7 @@ function buildBoardView(onFail, {
     },
     // E3 probe: underlay bitmap redraws and reallocations since the mount.
     underlayStats() {
-      return { ...underlay.stats(), cover: { ...coverStats }, coverKey: { ...coverKeyStats } };
+      return { ...underlay.stats(), cover: { ...coverStats }, coverKey: { ...coverKeyStats }, shown: underlay.isShown(), kind: underlay.isShown() ? underlayKind : "" };
     },
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {

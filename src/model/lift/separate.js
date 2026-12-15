@@ -320,12 +320,17 @@ export function inkMask(photoFlat, original, opts = {}) {
   const Lo = toGray(original);
   const Le = o.window ? windowedMin(o.matched || Lo, w, h, o.window) : minFilter(o.matched || Lo, w, h, o.dilate);
   const ignore = rectMask(o.ignore, w, h);
-  // The sheet's own edge: a bilinear read there mixes in the table, and paper edges shade in photos.
-  const border = o.border ?? Math.max(2, Math.round(scale * 1.5));
+  // The sheet's own edge: a bilinear read there mixes in the table, and paper edges shade in photos. opts.border is
+  // pixels, one number or { top, right, bottom, left } (L5-1: liftPhoto widens a side the registration moved the
+  // paper's edge into).
+  const base = Math.max(2, Math.round(scale * 1.5));
+  const bo = o.border;
+  const side = (k) => Math.max(0, Math.round(bo === undefined || bo === null ? base : typeof bo === "number" ? bo : bo[k] ?? base));
+  const bt = side("top"), br = side("right"), bb = side("bottom"), bl = side("left");
   for (let y = 0; y < h; y += 1) {
-    if (y < border || y >= h - border) { ignore.fill(1, y * w, y * w + w); continue; }
-    ignore.fill(1, y * w, y * w + Math.min(w, border));
-    ignore.fill(1, y * w + Math.max(0, w - border), y * w + w);
+    if (y < bt || y >= h - bb) { ignore.fill(1, y * w, y * w + w); continue; }
+    ignore.fill(1, y * w, y * w + Math.min(w, bl));
+    ignore.fill(1, y * w + Math.max(0, w - br), y * w + w);
   }
 
   // Highlighter: light and saturated where the original is plain paper, opened so pen-edge fringes drop out.

@@ -870,6 +870,138 @@ export function bandSheet(seed, { y0 = 121, y1 = 138, dens = 3 } = {}) {
   };
 }
 
+// The Roam Plexus L4 live case (L5): a landscape Letter sheet (id 817890) with two table clippings side by side in one
+// band and nothing else printed; a yellow band over a row of the left table, two wavy lines above it (one note, each
+// line traced twice), an arrow from them towards the table and a pen ellipse traced twice around two numbers of the
+// right table. opts.ellipse false leaves the ellipse out; opts.wavy false the two lines; opts.arrow false the arrow;
+// opts.highlight false the band; opts.rows (3) the rows of each table; opts.bottomLine a pen line 10 mm inside the
+// bottom edge.
+export function rpSheet(seed = 3, opts = {}) {
+  const R = rng(seed * 6007 + 5);
+  const sheet = { w: 279.4, h: 215.9, id: 817890 };
+  const rects = [];
+  const lines = [];
+  const rowH = 5;
+  const sxh = 1.3;
+  const tables = [];
+  for (const [x0, x1] of [[26, 140], [150, 254]]) {
+    const y0 = 92;
+    const rows = opts.rows ?? 3;
+    const cols = 4;
+    const colW = (x1 - x0) / cols;
+    const t = { x0, x1, y0, y1: y0 + rows * rowH, rows, cols, rowH, lines: [], cells: [] };
+    for (let c = 0; c <= cols; c += 1) pushRect(rects, x0 + c * colW - 0.125, y0 - 0.125, 0.25, rows * rowH + 0.25);
+    for (let r = 0; r <= rows; r += 1) pushRect(rects, x0, y0 + r * rowH - 0.125, x1 - x0, 0.25);
+    for (let r = 0; r < rows; r += 1) {
+      const base = y0 + r * rowH + rowH / 2 + sxh / 2;
+      const words = [];
+      const row = [];
+      for (let c = 0; c < cols; c += 1) {
+        let x = x0 + c * colW + 1.2;
+        const n = 2 + Math.floor(R() * 4);
+        const wx0 = x;
+        for (let g = 0; g < n; g += 1) {
+          const gw = 0.9 + R() * 0.3;
+          for (const [gx, gy, ww, hh] of GLYPHS[Math.floor(R() * GLYPHS.length)]) {
+            pushRect(rects, x + gx * gw * 0.85, base - sxh + gy * sxh, Math.max(0.25, ww * gw * 0.85), Math.max(0.22, hh * sxh));
+          }
+          x += gw + 0.2;
+        }
+        words.push({ x0: wx0, x1: x - 0.2 });
+        row.push({ x0: wx0, x1: x - 0.2, y0: base - sxh * 1.6, y1: base + sxh * 0.6 });
+      }
+      const ln = { top: base - sxh * 1.6, base, bottom: base + sxh * 0.6, words, row: r };
+      t.lines.push(ln);
+      t.cells.push(row);
+      lines.push(ln);
+    }
+    // The clipping's frame, 2 mm outside the table.
+    pushRect(rects, x0 - 2, y0 - 2, x1 - x0 + 4, 0.5);
+    pushRect(rects, x0 - 2, t.y1 + 2, x1 - x0 + 4, 0.5);
+    pushRect(rects, x0 - 2, y0 - 2, 0.5, t.y1 - y0 + 4.5);
+    pushRect(rects, x1 + 1.5, y0 - 2, 0.5, t.y1 - y0 + 4.5);
+    tables.push(t);
+  }
+  lines.sort((a, b) => a.base - b.base || a.words[0].x0 - b.words[0].x0);
+  const highlights = [];
+  if (opts.highlight !== false) {
+    const t = tables[0];
+    const ln = t.lines[1];
+    highlights.push({ color: "yellow", x0: t.x0 + 0.6, x1: t.x1 - 0.6, y0: t.y0 + rowH + 0.7, y1: t.y0 + 2 * rowH - 0.7, wobble: R() * 1000, table: true, line: ln });
+  }
+  const pens = [];
+  const drawn = [];
+  const sample = (fn, len, step = 0.2) => {
+    const n = Math.max(2, Math.ceil(len / step));
+    const pts = [];
+    for (let i = 0; i <= n; i += 1) pts.push(fn(i / n));
+    return pts;
+  };
+  const blue = [28, 48, 150];
+  const dark = [32, 42, 110];
+  const light = [70, 110, 205];
+  if (opts.wavy !== false) {
+    // Each wavy line traced twice, as in the live photo: a dark line and a lighter one 1.7 mm below it at the start,
+    // drifting to 1.1 mm at the end, where the two touch.
+    const ids = [];
+    for (const [x0, y0, len] of [[40, 48, 44], [40, 56.5, 34]]) {
+      const ph = R() * 6;
+      const lam = 5.6 + R() * 0.6;
+      for (const [dx, dy, color, width] of [[0, 0, dark, 0.5], [0.3, 1.7, light, 0.6]]) {
+        ids.push(pens.length);
+        pens.push({ color, width, points: sample((t) => {
+          const u = t * len;
+          return { x: x0 + dx + u, y: y0 + dy * (1 - 0.35 * t) + 1.5 * Math.sin((2 * Math.PI * u) / lam + ph) + 0.25 * Math.sin(u * 0.3 + ph) };
+        }, len * 3, 0.1) });
+      }
+    }
+    drawn.push({ kind: "note", pens: ids, text: [], rows: 2 });
+  }
+  if (opts.arrow !== false) {
+    const tail = { x: 36, y: 63 };
+    const head = { x: 50, y: 89 };
+    const ids = [pens.length, pens.length + 1, pens.length + 2];
+    pens.push({ color: blue, width: 0.6, points: sample((t) => ({ x: tail.x + (head.x - tail.x) * t + 1.2 * Math.sin(t * 3.14), y: tail.y + (head.y - tail.y) * t }), 30) });
+    const ang = Math.atan2(head.y - tail.y, head.x - tail.x);
+    for (const d of [2.6, -2.6]) {
+      const hx = head.x - 3 * Math.cos(ang + d / 6);
+      const hy = head.y - 3 * Math.sin(ang + d / 6);
+      pens.push({ color: blue, width: 0.6, points: sample((t) => ({ x: head.x + (hx - head.x) * t, y: head.y + (hy - head.y) * t }), 3) });
+    }
+    drawn.push({ kind: "arrow", pens: ids, text: [], tail, head, target: tables[0].cells[0][0] });
+  }
+  if (opts.ellipse !== false) {
+    // Around two numbers in one column of the right table, rows 1 and 2.
+    const t = tables[1];
+    const a = t.cells[1][2];
+    const b = t.cells[2][2];
+    const cx = (Math.min(a.x0, b.x0) + Math.max(a.x1, b.x1)) / 2;
+    const cy = (a.y0 + b.y1) / 2;
+    const rx = (Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0)) / 2 + 4;
+    const ry = (b.y1 - a.y0) / 2 + 3;
+    const t0 = 2.2 + R() * 0.5;
+    // Traced twice, the second loop a little larger and lower (the live photo's).
+    const ring = [];
+    for (const [ox, oy, gx, gy, color, width] of [[0, 0, 1, 1, dark, 0.55], [0.6, 2, 1.04, 1.12, light, 0.7]]) {
+      ring.push(pens.length);
+      pens.push({ color, width, points: sample((u) => {
+        const ang = t0 + u * 6.28 * 1.06;
+        const jr = 1 + 0.05 * Math.sin(ang * 3 + t0);
+        return { x: cx + ox + gx * rx * jr * Math.cos(ang), y: cy + oy + gy * ry * jr * Math.sin(ang) };
+      }, 2 * Math.PI * Math.max(rx, ry)) });
+    }
+    drawn.push({ kind: "drawing", pens: ring, text: [a, b], circle: true });
+  }
+  if (opts.bottomLine) {
+    // A real pen line 10 mm inside the bottom edge, across most of the sheet.
+    const y = sheet.h - 10;
+    pens.push({ color: blue, width: 0.6, points: sample((t) => ({ x: 30 + 210 * t, y: y + 0.4 * Math.sin(t * 17) }), 210, 0.5) });
+    drawn.push({ kind: "drawing", pens: [pens.length - 1], text: [] });
+  }
+  const marks = markTruth(highlights, drawn, pens);
+  return { sheet, rects: Float32Array.from(rects), lines, figure: null, highlights, pens, table: null, tables, marks };
+}
+
 // One full case: sheet, photo, ground truth and a renderOriginal.
 export function makeCase(seed, opts = {}) {
   const desc = makeSheet(seed, opts);

@@ -31,6 +31,9 @@ export const CLASSIFY_DEFAULTS = Object.freeze({
   linkMm: 3, // an arrow end this close to a mark's ink or text joins it
   anchorYMm: 6, // a note anchors to marked text at most this far above or below it
   anchorXMm: 70, // and at most this far across
+  ringGapMm: 4, // pieces of one loop this close join (print cuts a pen loop drawn round printed words)
+  ringMinHeightMm: 3, // a loop at least this tall (well above a pen line's own height) and
+  ringMinWidthMm: 4, // this wide
 });
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -116,14 +119,19 @@ export function clusterStrokes(strokes, opts = {}) {
     const id = next;
     next += 1;
     label[i] = id;
-    const queue = nb;
+    // A point is labelled when it is queued (L6-3), so it is queued once: labelled on taking it off the queue, every
+    // core neighbour queued it again, and a dense noisy photo grew the queue past memory.
+    const queue = [];
+    const take = (list) => {
+      for (const m of list) {
+        if (label[m] === -1) label[m] = id;
+        else if (label[m] === -2) { label[m] = id; queue.push(m); }
+      }
+    };
+    take(nb);
     for (let q = 0; q < queue.length; q += 1) {
-      const j = queue[q];
-      if (label[j] === -1) label[j] = id;
-      if (label[j] !== -2) continue;
-      label[j] = id;
-      const nj = neighbours(j);
-      if (nj.length >= o.minPts) for (const m of nj) if (label[m] === -2 || label[m] === -1) queue.push(m);
+      const nj = neighbours(queue[q]);
+      if (nj.length >= o.minPts) take(nj);
     }
   }
   // Each stroke takes the cluster most of its points fell in.
@@ -352,6 +360,19 @@ function strokeInfo(st, step) {
   return { pts, len, turn: turning(st.points || []), straight: len > 0 ? chord / len : 0, ends: [a, b], dirs: [dir(a, pts[back] || a), dir(b, pts[pts.length - 1 - back] || b)], rgb: parseColor(st.color), halfWidth: (st.width || 0) / 2 };
 }
 
+// The work budget (L6-3): classifyMarks counts the pair tests of its merge loops in opts.work ({ used, max }); past max
+// it throws an error with code "too-much-ink". The loops restart after each merge, so on dense noise (thousands of
+// specks) they run for minutes; real markup uses a small fraction of the budget liftPhoto gives (MAX_CLASSIFY_WORK).
+export function spendWork(work, n) {
+  if (!work) return;
+  work.used += n;
+  if (work.used > work.max) {
+    const err = new Error("too-much-ink");
+    err.code = "too-much-ink";
+    throw err;
+  }
+}
+
 const colorNear = (a, b, eps) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 <= eps * eps;
 
 // After DBSCAN: (a) a long straight stroke in a cluster with other ink (an arrow shaft touching its note, a line
@@ -416,9 +437,11 @@ function refineGroups(strokes, groups, o, segs = []) {
   };
   for (let changed = true; changed;) {
     changed = false;
+    spendWork(o.work, out.reduce((t, g) => t + g.length * g.length, 0));
     const ls = out.map(lineOf);
     outer: for (let i = 0; i < out.length; i += 1) {
       if (!ls[i]) continue;
+      spendWork(o.work, out.length);
       for (let j = 0; j < out.length; j += 1) {
         if (i === j || !ls[j] || !colorNear(ls[i].rgb, ls[j].rgb, o.epsColor)) continue;
         for (let a = 0; a < 2; a += 1) for (let b = 0; b < 2; b += 1) {
@@ -458,9 +481,11 @@ function refineGroups(strokes, groups, o, segs = []) {
     };
     for (let changed = true; changed;) {
       changed = false;
+      spendWork(o.work, out.reduce((t, g) => t + g.length * g.length, 0));
       const bits = out.map(bitOf);
       search: for (let i = 0; i < out.length; i += 1) {
         if (!bits[i]) continue;
+        spendWork(o.work, out.length);
         for (let j = 0; j < out.length; j += 1) {
           if (i === j || !bits[j] || !colorNear(bits[i].rgb, bits[j].rgb, o.epsColor)) continue;
           const dx = bits[j].cx - bits[i].cx, dy = bits[j].cy - bits[i].cy;
@@ -468,9 +493,11 @@ function refineGroups(strokes, groups, o, segs = []) {
           if (dl < 1 || dl > o.bridgeOverPrintMm) continue;
           const u = { x: dx / dl, y: dy / dl };
           const on = [];
+          spendWork(o.work, out.length);
           for (let k = 0; k < out.length; k += 1) {
             const b = bits[k];
             if (!b || !colorNear(bits[i].rgb, b.rgb, o.epsColor)) continue;
+            spendWork(o.work, b.pts.length);
             let ok = true;
             let t0 = Infinity, t1 = -Infinity;
             for (const p of b.pts) {
@@ -531,13 +558,17 @@ function refineGroups(strokes, groups, o, segs = []) {
   };
   for (let changed = true; changed;) {
     changed = false;
+    spendWork(o.work, out.reduce((t, g) => t + g.length * g.length, 0));
     const ls = out.map(lineOf);
     for (let i = 0; i < out.length && !changed; i += 1) {
       const sz = sizeOf(out[i]);
       // A blob of at most 3 mm is a head drawn round; anything bigger needs straight pieces.
       if (sz.len > 10 || sz.span > 8 || (sz.span > 3 && !headLike(out[i]))) continue;
+      spendWork(o.work, out.length);
       for (let j = 0; j < out.length && !changed; j += 1) {
         if (i === j || !ls[j] || ls[j].len < 8 || !colorNear(info[out[i][0]].rgb, ls[j].rgb, o.epsColor)) continue;
+        // Five passes over the points, each with a square root: weighted 8.
+        spendWork(o.work, 8 * out[i].reduce((t, s) => t + info[s].pts.length, 0));
         let near = Infinity;
         for (const s of out[i]) for (const p of info[s].pts) for (const e of ls[j].ends) near = Math.min(near, Math.hypot(p.x - e.x, p.y - e.y));
         // Or lying on the line between its ends (a bit of shaft print cut off on both sides).
@@ -575,6 +606,142 @@ function refineGroups(strokes, groups, o, segs = []) {
   return out;
 }
 
+// L5-2: loops. A pen loop drawn round printed words comes back in pieces (print cuts it; it may be traced twice), and
+// the pieces alone read as an underline, a sidebar or drawings. ringOf tests a set of strokes as one loop: its points
+// lie in a band round the ellipse of their box (normalised radius 0.45..1.15 for at least 85 %, under 0.35 for at most
+// 5 %: a loop traced twice a little apart still fits, handwriting filling the box does not), go round it (at least
+// three quarters of 24 sectors, no empty run over 60 degrees: closed or nearly) and run at least half its
+// circumference; the box at least ringMinWidthMm x ringMinHeightMm. Returns { box, coverage } or null.
+function ringOf(strokes, ids, o) {
+  const pts = [];
+  let len = 0;
+  for (const s of ids) {
+    const r = resample(strokes[s].points || [], o.step);
+    for (const p of r) pts.push(p);
+    len += lengthOf(r);
+  }
+  if (pts.length < 12) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  const rx = (x1 - x0) / 2;
+  const ry = (y1 - y0) / 2;
+  if (2 * rx < o.ringMinWidthMm || 2 * ry < o.ringMinHeightMm) return null;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const sectors = new Uint8Array(24);
+  let band = 0;
+  let hole = 0;
+  for (const p of pts) {
+    const u = (p.x - cx) / rx;
+    const v = (p.y - cy) / ry;
+    const r = Math.hypot(u, v);
+    if (r >= 0.45 && r <= 1.15) band += 1;
+    if (r < 0.35) hole += 1;
+    sectors[Math.min(23, Math.floor(((Math.atan2(v, u) + Math.PI) / (2 * Math.PI)) * 24))] = 1;
+  }
+  if (band < 0.85 * pts.length || hole > 0.05 * pts.length) return null;
+  let on = 0;
+  let run = 0;
+  let worst = 0;
+  for (let k = 0; k < 48; k += 1) {
+    if (sectors[k % 24]) { run = 0; if (k < 24) on += 1; } else { run += 1; worst = Math.max(worst, run); }
+  }
+  if (on < 18 || worst > 4) return null;
+  const perimeter = Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)));
+  if (len < 0.5 * perimeter) return null;
+  return { box: { x0, y0, x1, y1 }, coverage: on / 24 };
+}
+
+// Join the groups that are pieces of one loop (ringOf): groups of near colour (epsColor) within ringGapMm of each other
+// form a candidate; the candidate, or it less one group (an arrow or a word touching the loop), less its line-like
+// groups, is tested, and kept only when it is two groups or more (one group is classifyPen's to judge) and holds
+// printed text (heldLines), so two lines one above the other are no loop; a
+// ring found then takes in the pieces inside its box. Returns { groups, rings } with rings the set
+// of joined groups.
+function ringGroups(strokes, groups, o, segs = []) {
+  const pts = groups.map((g) => g.flatMap((s) => resample(strokes[s].points || [], 1)));
+  const rgb = groups.map((g) => parseColor(strokes[g[0]].color));
+  const boxes = pts.map((ps) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of ps) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    return { x0, y0, x1, y1 };
+  });
+  const near = (a, b) => {
+    if (!pts[a].length || !pts[b].length || !colorNear(rgb[a], rgb[b], o.epsColor) || boxGap(boxes[a], boxes[b]) > o.ringGapMm) return false;
+    for (const p of pts[a]) for (const q of pts[b]) if (Math.hypot(p.x - q.x, p.y - q.y) <= o.ringGapMm) return true;
+    return false;
+  };
+  const parent = groups.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let a = 0; a < groups.length; a += 1) {
+    spendWork(o.work, groups.length - a);
+    for (let b = a + 1; b < groups.length; b += 1) if (find(a) !== find(b) && near(a, b)) parent[find(a)] = find(b);
+  }
+  const comps = new Map();
+  groups.forEach((_, i) => {
+    const r = find(i);
+    if (!comps.has(r)) comps.set(r, []);
+    comps.get(r).push(i);
+  });
+  const used = new Set();
+  const rings = [];
+  const ids = (list) => list.flatMap((i) => groups[i]);
+  for (const comp of comps.values()) {
+    if (comp.length < 2 || comp.length > 16) continue;
+    const tries = [comp];
+    if (comp.length > 1) for (const k of comp) tries.push(comp.filter((i) => i !== k));
+    const straight = comp.filter((i) => {
+      const st = groups[i].map((s) => strokeInfo(strokes[s], o.step));
+      const len = st.reduce((t, q) => t + q.len, 0);
+      return len >= 6 && st.every((q) => q.straight >= 0.9);
+    });
+    if (straight.length && straight.length < comp.length) tries.push(comp.filter((i) => !straight.includes(i)));
+    let best = null;
+    for (const t of tries) {
+      const ring = ringOf(strokes, ids(t), o);
+      if (ring && t.length >= 2 && heldLines(ring.box, segs).length && (!best || t.length > best.length)) best = t;
+    }
+    if (!best) continue;
+    for (const i of best) used.add(i);
+    rings.push(best);
+  }
+  // A ring takes in the other pieces of its loop: groups of near colour inside its box grown by ringGapMm, while the
+  // whole still tests as one loop (the far side of a loop traced twice).
+  for (const ring of rings) {
+    for (let grew = true; grew;) {
+      grew = false;
+      const rb = ringOf(strokes, ids(ring), o).box;
+      const g = o.ringGapMm;
+      for (let i = 0; i < groups.length; i += 1) {
+        if (used.has(i) || !colorNear(rgb[i], rgb[ring[0]], o.epsColor)) continue;
+        const b = boxes[i];
+        if (b.x0 < rb.x0 - g || b.x1 > rb.x1 + g || b.y0 < rb.y0 - g || b.y1 > rb.y1 + g) continue;
+        if (!ringOf(strokes, ids([...ring, i]), o)) continue;
+        ring.push(i);
+        used.add(i);
+        grew = true;
+      }
+    }
+  }
+  const out = groups.filter((_, i) => !used.has(i));
+  const joined = rings.map((r) => ids(r).sort((a, b) => a - b));
+  for (const r of joined) out.push(r);
+  return { groups: out, rings: new Set(joined) };
+}
+
+// The printed lines a loop holds: segments whose middle lies in its box, over at least 0.8 mm across, clipped to it.
+function heldLines(box, segs) {
+  const inside = [];
+  for (const s of segs) {
+    const x0 = Math.max(s.x0, box.x0), x1 = Math.min(s.x1, box.x1);
+    if (x1 - x0 < 0.8) continue;
+    const cy = (s.y0 + s.y1) / 2;
+    if (cy < box.y0 || cy > box.y1) continue;
+    inside.push({ x0, x1, y0: Math.max(s.y0, box.y0), y1: Math.min(s.y1, box.y1) });
+  }
+  return inside;
+}
+
 // ---- classes ----
 
 function boxGap(a, b) {
@@ -587,7 +754,9 @@ function pointBoxDist(p, b) {
 }
 
 // Class one pen cluster against the text segments (mm boxes). Returns { kind, score, lines, tail, head }.
-function classifyPen(m, segs) {
+function classifyPen(m, segs, ring = false) {
+  // A loop (ringGroups): a drawing that keeps the lines it holds, never an underline or a sidebar.
+  if (ring) return { kind: "drawing", score: 0.75, lines: heldLines(m.box, segs), closed: true };
   const arrow = arrowOf(m);
   if (arrow) return { kind: "arrow", score: arrow.score, lines: [], tail: arrow.tail, head: arrow.head };
   const turnDensity = m.length > 0 ? m.turn / m.length : 0;
@@ -604,7 +773,7 @@ function classifyPen(m, segs) {
       if (cy < m.box.y0 || cy > m.box.y1) continue;
       inside.push({ x0, x1, y0: s.y0, y1: s.y1 });
     }
-    if (inside.length) return { kind: "drawing", score: 0.7, lines: inside };
+    if (inside.length) return { kind: "drawing", score: 0.7, lines: inside, closed: true };
   }
   if (thin && m.major >= 3) {
     const rise = m.box.y1 - m.box.y0 - 2 * m.halfWidth;
@@ -761,16 +930,19 @@ export function classifyMarks(result, opts = {}) {
     if (!groups.has(c)) groups.set(c, []);
     groups.get(c).push(s);
   });
-  const groupList = refineGroups(strokes, [...groups.values()], o, segs);
+  const refined = ringGroups(strokes, refineGroups(strokes, [...groups.values()], o, segs), o, segs);
+  const groupList = refined.groups;
   const marks = [];
   const geo = new Map();
+  const loopMarks = new Set();
   const addPen = (ids) => {
     const m = measure(strokes, ids, o.step);
-    const c = classifyPen(m, segs);
+    const c = classifyPen(m, segs, refined.rings.has(ids));
     let longest = ids[0];
     for (const s of ids) if (lengthOf(strokes[s].points || []) > lengthOf(strokes[longest].points || [])) longest = s;
-    const mark = { kind: c.kind, color: strokes[longest].color || "#282828", strokes: ids.slice().sort((a, b) => a - b), highlights: [], lines: c.lines, box: m.box, score: c.score, tail: c.tail || null, head: c.head || null };
+    const mark = { kind: c.kind, color: strokes[longest].color || "#282828", strokes: ids.slice().sort((a, b) => a - b), highlights: [], lines: c.lines, box: m.box, score: c.score, tail: c.tail || null, head: c.head || null, closed: !!c.closed };
     geo.set(mark, m);
+    if (refined.rings.has(ids)) loopMarks.add(mark);
     return mark;
   };
   for (const ids of groupList) marks.push(addPen(ids));
@@ -805,7 +977,7 @@ export function classifyMarks(result, opts = {}) {
       const u = { x: dx / dl, y: dy / dl };
       for (let b = 0; b < marks.length; b += 1) {
         const pc = marks[b];
-        if (b === a || (pc.kind !== "drawing" && pc.kind !== "note") || geo.get(pc).major > 20) continue;
+        if (b === a || (pc.kind !== "drawing" && pc.kind !== "note") || loopMarks.has(pc) || geo.get(pc).major > 20) continue;
         let far = -Infinity;
         let ok = true;
         let farP = null;
@@ -937,6 +1109,7 @@ export function classifyMarks(result, opts = {}) {
     score: Math.round(clamp01(m.score) * 1000) / 1000,
     width: m.kind === "highlight" ? null : penWidth(strokes, m.strokes),
     rows: m.kind === "note" ? noteRows(strokes, m.strokes, o).map(fr) : [],
+    closed: m.kind === "drawing" && !!m.closed,
   }));
 }
 

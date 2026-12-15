@@ -61,3 +61,54 @@ test("CH-3: reshaping one of two clippings that share a pin gives that card its 
 test("CH-3: the read of who refers to a pin is bounded", () => {
   assert.match(PIN_REFS_PULL, /\(limit :block\/_refs 3\)/);
 });
+
+// Live 2026-12-15 (2h): the board pull keeps each ref node with a bare {:db/id} reverse-ref list (the watch pattern).
+// The pin read must not be answered from that cached node, or every pin looks shared and every reshape forks it.
+function setupCachedRefs() {
+  const fake = createFakeRoam();
+  const roamPull = fake.api.data.pull;
+  fake.api.data.pull = (pattern, entity) => {
+    const out = roamPull(pattern, entity);
+    const text = String(pattern);
+    if (!out || text === PIN_REFS_PULL || !text.includes(":block/refs")) return out;
+    const addRefs = (node) => {
+      if (!node || typeof node !== "object") return;
+      const m = /^\(\(([\w-]{9})\)\)$/.exec(String(node[":block/string"] ?? ""));
+      if (m && fake.has(m[1])) node[":block/refs"] = [{ ...fake.pull(m[1]), ":block/_refs": [{ ":db/id": 1 }] }];
+      for (const kid of node[":block/children"] || []) addRefs(kid);
+    };
+    addRefs(out);
+    return out;
+  };
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
+  fake.seedBoard({ uid: "b1", props: { plexus: { v: 2 } }, children: [] });
+  fake.seedPage({ uid: "page1", title: "Lab", children: [{ uid: "pdf1", string: "{{[[pdf]]: http://x/y.pdf}}" }] });
+  const session = acquireSession("b1", { host, linkDelay: 0 });
+  return { fake, host, session };
+}
+
+test("CH-3: a clipping whose pin only it uses reshapes in place, even after the board pull cached the pin", async () => {
+  const { fake, host, session } = setupCachedRefs();
+  const a = await session.makeClipping({ pin, pageSize, x: 0, y: 0 });
+  assert.equal(a.ok, true);
+  host.pullBoard("b1");
+  const kids = fake.children("pdf1").length;
+  const res = await session.reshapeClipping({ cardUid: a.uid, pinUid: a.pinUid, frac: [0.1, 0.2, 0.3, 0.25], w: 360, h: 300 });
+  assert.notEqual(res?.ok, false);
+  assert.equal(fake.block(a.uid).string, `((${a.pinUid}))`, "the card keeps its pin");
+  assert.deepEqual(parseRegion(fake.block(a.pinUid).string).f, [0.1, 0.2, 0.3, 0.25], "the pin is rewritten in place");
+  assert.equal(fake.children("pdf1").length, kids, "no new block under the PDF");
+});
+
+test("CH-3: two clippings on one pin still fork after the board pull cached the pin", async () => {
+  const { fake, host, session } = setupCachedRefs();
+  const a = await session.makeClipping({ pin, pageSize, x: 0, y: 0 });
+  const b = await session.makeClipping({ pin, pageSize, x: 400, y: 0 });
+  assert.equal(a.pinUid, b.pinUid);
+  host.pullBoard("b1");
+  const shared = fake.block(a.pinUid).string;
+  const res = await session.reshapeClipping({ cardUid: a.uid, pinUid: a.pinUid, frac: [0.1, 0.2, 0.3, 0.25], w: 360, h: 300 });
+  assert.equal(res.ok, true);
+  assert.notEqual(res.pinUid, a.pinUid);
+  assert.equal(fake.block(a.pinUid).string, shared);
+});

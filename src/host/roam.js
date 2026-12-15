@@ -721,10 +721,12 @@ function nodeAnswers(node, needs) {
     }
     if (!need.sub) continue;
     const first = Array.isArray(value) ? value[0] : value;
+    // A reverse ref (:block/_refs) is cached by the watch pattern as bare {:db/id} rows: nothing under it is presumed.
+    const asked = need.key.includes("/_") ? null : CACHE_ASKED;
     if (first && typeof first === "object") {
       for (const inner of need.sub) {
-        if (inner.attr && !(inner.attr in first) && !CACHE_ASKED.has(inner.attr)) return false;
-        if (inner.key && first[inner.key] == null && !CACHE_ASKED.has(inner.key)) return false;
+        if (inner.attr && !(inner.attr in first) && !asked?.has(inner.attr)) return false;
+        if (inner.key && first[inner.key] == null && !asked?.has(inner.key)) return false;
       }
     }
   }

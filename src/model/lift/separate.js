@@ -206,6 +206,39 @@ export function matchOriginal(photoGray, origGray, w, h, opts = {}) {
   return { plane: apply(best.plane, map), blur: best.blur, map };
 }
 
+// Windowed minimum difference (Nakai, Iwata, Kise 2008, 3.4) on grey values: a photo pixel is ink by how much darker
+// it is than every original pixel in a window around it. For pixels darker than the window that is the window's
+// minimum minus the pixel, so this is the original's running minimum with a window per patch: win.r holds one
+// radius per patch of a gw x gh grid over w x h (from the registration's patch residual). Returns the plane.
+export function windowedMin(plane, w, h, win) {
+  const { gw, gh, r } = win;
+  const radii = [...new Set(Array.from(r))].sort((a, b) => a - b);
+  if (radii.length === 1) return minFilter(plane, w, h, radii[0]);
+  const byR = new Map(radii.map((rad) => [rad, minFilter(plane, w, h, rad)]));
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    const gy = Math.min(gh - 1, ((y * gh) / h) | 0);
+    for (let x = 0; x < w; x += 1) {
+      const i = y * w + x;
+      out[i] = byR.get(r[gy * gw + Math.min(gw - 1, ((x * gw) / w) | 0)])[i];
+    }
+  }
+  return out;
+}
+
+// Window radii per patch from a localField result: min + k * the patch's residual shift (pixels), clamped to
+// [min, max] (defaults 1, 2, k 4). Unmeasured and outlier patches take max.
+export function windowRadii(field, opts = {}) {
+  const lo = opts.min ?? 1;
+  const hi = opts.max ?? 2;
+  const k = opts.k ?? 4;
+  const r = new Uint8Array(field.gw * field.gh);
+  for (let i = 0; i < r.length; i += 1) {
+    r[i] = field.measured[i] && !field.outliers[i] ? Math.max(lo, Math.min(hi, Math.round(lo + k * field.resid[i]))) : hi;
+  }
+  return { gw: field.gw, gh: field.gh, r };
+}
+
 // Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
 // (default 8); opts.ignore lists { x, y, w, h } rectangles in raster pixels (the marks). Returns
 // { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker }.
@@ -217,7 +250,7 @@ export function inkMask(photoFlat, original, opts = {}) {
   const fd = photoFlat.data;
   const Lf = toGray(photoFlat);
   const Lo = toGray(original);
-  const Le = minFilter(o.matched || Lo, w, h, o.dilate);
+  const Le = o.window ? windowedMin(o.matched || Lo, w, h, o.window) : minFilter(o.matched || Lo, w, h, o.dilate);
   const ignore = rectMask(o.ignore, w, h);
   // The sheet's own edge: a bilinear read there mixes in the table, and paper edges shade in photos.
   const border = o.border ?? Math.max(2, Math.round(scale * 1.5));
@@ -320,6 +353,7 @@ export function inkMask(photoFlat, original, opts = {}) {
     coreSum[id * 5] += fd[k]; coreSum[id * 5 + 1] += fd[k + 1]; coreSum[id * 5 + 2] += fd[k + 2];
     coreSum[id * 5 + 3] += darker[i]; coreSum[id * 5 + 4] += 1;
   }
+
   const inkLayer = new Uint8ClampedArray(n * 4);
   const highlightMasks = new Map();
   for (let i = 0, k = 0; i < n; i += 1, k += 4) {

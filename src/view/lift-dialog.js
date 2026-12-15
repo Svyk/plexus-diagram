@@ -29,6 +29,16 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const BUSY_TEXT = "Reading the photo…";
 export const SUSPECT_TEXT = "The photo did not line up with the sheet. Check the result before you apply it.";
 const CORNER_TEXT = "Drag the four handles onto the paper corners, then Retry";
+const NOTHING_WRITTEN = "Nothing was written.";
+
+// Why the PDF part of a lift cannot be written, for the dialog. count: the highlights of a board sheet that go on
+// that PDF (0 on a PDF sheet).
+export function pdfPartText(fail, count = 0) {
+  const lead = count ? `${count} ${count === 1 ? "highlight goes" : "highlights go"} on a PDF that` : "This PDF";
+  if (fail?.reason === "no-page") return `${lead} has no Roam page yet. Open it once in Roam's PDF reader, then Apply again. ${NOTHING_WRITTEN}`;
+  if (fail?.reason === "page") return `Couldn't read page ${fail.page} of the PDF. Apply again in a moment. ${NOTHING_WRITTEN}`;
+  return `Couldn't place the marks on the PDF's page. ${NOTHING_WRITTEN}`;
+}
 
 // ---- one render at a time ----------------------------------------------------
 
@@ -559,11 +569,20 @@ export function openLift(ctx) {
       // Poster P7: which PDF each external create is on, for the highlight actions after Apply.
       const pdfOfOp = new Map();
       const keepPdf = (pdfUid, made) => { for (const op of made.ops) pdfOfOp.set(op.uid, pdfUid); };
+      // Every PDF part is built before anything is written. One that cannot be built (no Roam page for the PDF yet, a
+      // page that did not read) blocks Apply with the reason: the dialog stays open with what was typed.
+      const blocked = (fail, count = 0) => {
+        state.applying = false;
+        state.error = pdfPartText(fail, count);
+        paint();
+        return null;
+      };
       if (record.kind === "pdf") {
         const made = await pdfOps(ctx.targetUid, [{ page: record.page.pageIndex + 1, highlights: plan.highlights, penNotes: plan.penNotes, textNotes: plan.textNotes }]);
-        if (made) { spec.external.push(...made.ops); spec.landing.push(...made.landing); keepPdf(ctx.targetUid, made); }
+        if (closed) return null;
+        if (!made.ok) return blocked(made);
+        spec.external.push(...made.ops); spec.landing.push(...made.landing); keepPdf(ctx.targetUid, made);
       } else {
-        boardWrites(record, plan, spec);
         const byPdf = new Map();
         for (const h of plan.highlights) {
           if (!byPdf.has(h.pdfUid)) byPdf.set(h.pdfUid, new Map());
@@ -573,8 +592,11 @@ export function openLift(ctx) {
         }
         for (const [pdfUid, pages] of byPdf) {
           const made = await pdfOps(pdfUid, [...pages].map(([page, highlights]) => ({ page, highlights, penNotes: [], textNotes: [] })));
-          if (made) { spec.external.push(...made.ops); spec.landing.push(...made.landing); keepPdf(pdfUid, made); }
+          if (closed) return null;
+          if (!made.ok) return blocked(made, [...pages.values()].reduce((n, list) => n + list.length, 0));
+          spec.external.push(...made.ops); spec.landing.push(...made.landing); keepPdf(pdfUid, made);
         }
+        boardWrites(record, plan, spec);
       }
       if (ctx.keepPhotos !== false) spec.photo = ctx.photoUrl && !ctx.photo ? { url: ctx.photoUrl } : ctx.photo ? { file: ctx.photo } : null;
       if (closed) return null;
@@ -618,13 +640,15 @@ export function openLift(ctx) {
   }
 
   // The creates of one PDF's highlights and notes; the words under each highlight from the page's text layer.
+  // { ok: true, ops, landing } or { ok: false, reason ("no-page", "page" with page, or pdfWriteOps's) }: a page that
+  // did not read fails the whole PDF, so no mark is dropped quietly.
   async function pdfOps(pdfUid, pages) {
     const pageUid = ctx.pdfPageUid?.(pdfUid) || "";
-    if (!pageUid) return null;
+    if (!pageUid) return { ok: false, reason: "no-page" };
     const out = [];
     for (const entry of pages) {
       const text = await ctx.pageText?.(pdfUid, entry.page);
-      if (!text?.width || !text?.height) continue;
+      if (!text?.width || !text?.height) return { ok: false, reason: "page", page: entry.page };
       out.push({
         page: { pageNumber: entry.page, width: text.width, height: text.height },
         highlights: entry.highlights.map((h) => ({ ...h, text: textInRects(text.items, text, h.rects) })),
@@ -639,7 +663,7 @@ export function openLift(ctx) {
       pageAttrs: { contentHash: ctx.contentHash?.(pageUid) || "" }, pages: out,
       generateUid: () => host.generateUid(), sheetUid: state.record?.uid || "",
     });
-    return made.ok ? made : null;
+    return made;
   }
 
   // ---- handwriting ----

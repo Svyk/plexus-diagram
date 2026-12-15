@@ -13,7 +13,6 @@ const TOP_SCRIPTS = 4;
 // R1-5: while a board gesture is live, frames of this length and more count (in the ledger totals, top GESTURE_TOP listed).
 export const GESTURE_MS = 50;
 const GESTURE_TOP = 20;
-const MAX_GROUPS = 30;
 const SERIES_KEEP = 8;
 // R1-1: moments of one cause that recur at a steady interval fold into one repeating record.
 export const REPEAT_MIN = 3;
@@ -200,6 +199,21 @@ export function createSlowLog({
       const medMs = median(sub.map((x) => x.ms));
       if (!(medGap > 0) || !gaps.every((g) => near(g, medGap, REPEAT_GAP_TOL)) || !sub.every((x) => near(x.ms, medMs, REPEAT_MS_TOL))) continue;
       for (const x of sub) { const at = moments.indexOf(x); if (at >= 0) moments.splice(at, 1); }
+      // F1a-7: a steady run of a cause that already has a record (the timer changed its period) is merged into it: the
+      // count, total, worst and first stay, and the record follows the new period from here.
+      const had = groups.get(m.key);
+      if (had) {
+        had.count += sub.length;
+        had.last = m.at;
+        had.worstMs = Math.max(had.worstMs, ...sub.map((x) => x.ms));
+        had.totalMs += sub.reduce((a, x) => a + x.ms, 0);
+        had.durations = sub.map((x) => x.ms);
+        had.gaps = gaps;
+        had.period = medGap;
+        had.medianMs = medMs;
+        series.delete(m.key);
+        return;
+      }
       groups.set(m.key, {
         key: m.key,
         owner: m.owner,

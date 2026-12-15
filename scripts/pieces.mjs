@@ -67,6 +67,11 @@ export const PIECES = {
     "src/host/lift-photo.js",
     "src/view/lift-dialog.js"
   ],
+  "hlact": [
+    "src/model/hl-actions.js",
+    "src/view/hl-actions.js",
+    "src/view/hl-actions-editor.js"
+  ],
   "read": [
     "src/view/read-pane.js",
     "src/view/read-drawer.js",

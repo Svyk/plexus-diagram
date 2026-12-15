@@ -11,6 +11,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Roadmap names, plus the view file when the paint or popover lives beside the model.
 export const MODULE_FILES = [
+  "src/model/sheet-block.js",
+  "src/model/print-sheet.js",
+  "src/view/sheet-chip.js", "src/view/print-dialog.js",
   "src/model/regions.js",
   "src/view/minimap-svg.js",
   "src/model/halo.js",
@@ -33,6 +36,15 @@ export const MODULE_FILES = [
   "src/model/tabs.js",
   "src/model/touch.js",
   "src/model/public-api.js",
+  "src/model/lift/shared.js",
+  "src/model/lift/raster.js",
+  "src/model/lift/marks.js",
+  "src/model/lift/homography.js",
+  "src/model/lift/register.js",
+  "src/model/lift/separate.js",
+  "src/model/lift/vectorize.js",
+  "src/model/lift/classify.js",
+  "src/model/lift/index.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

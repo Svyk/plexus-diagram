@@ -5,6 +5,7 @@
 import { CARD_MIME, PARSE_MIME } from "../model/drop.js";
 import { HIGHLIGHT_COLORS, highlightModel } from "../model/highlight.js";
 import { highlightRows } from "../model/highlight-pick.js";
+import { createFreshHighlights, dropNoteRows } from "../model/hl-rules.js";
 import { cleanPdfTitle, coverModel, nextParsedTitle, pdfFileTitle, pdfMacroUrl, readPaneKey, readPaneWidth, readerRule, writeReaderPage } from "../model/pdf.js";
 import { fracScrollTop, fracStyle } from "../model/pdf-pin.js";
 import { dragChipText, fiberOf, highlightById, highlighterContext, PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
@@ -20,7 +21,8 @@ import { placePopover } from "../relchips.js";
 import { chromeObstacles } from "./avoid.js";
 import { createDragGhost, dispatchDrop } from "./drag-ghost.js";
 import { renderEnginesPanel } from "./engines-panel.js";
-import { selectionBarPlacement, selectionInReader } from "./make-highlight.js";
+import { makeHighlight, selectionBarPlacement, selectionInReader } from "./make-highlight.js";
+import { highlightOfSelection, highlightShapes, highlightsInClips, paragraphRect } from "../model/clipping.js";
 import { renderParseStatus } from "./parse-status.js";
 import { readShowParsed, writeShowParsed } from "./page-chips.js";
 import { openAskAI } from "./ask-ai.js";
@@ -196,6 +198,10 @@ export function createReadPane({
   storage = globalThis.localStorage,
   onClose,
   onPlace,
+  onClip,
+  onPrintPages,
+  onLiftPhoto,
+  clips: clipsOf = null,
   onNote,
   onAskHighlight,
   onHover,
@@ -203,6 +209,10 @@ export function createReadPane({
   onSnapshot,
   onReadingChange,
   onHighlightsChange = null,
+  // Poster P7: (rows, { cardUid, blockUid }) for highlights that appear in the reader soon after the user worked in it,
+  // while hlArmed() says this board has highlight rules on. Nothing is read for it otherwise.
+  onNewHighlights = null,
+  hlArmed = null,
   onLayout = null,
   onParsedTitle,
   // (cardUid, event): parse motion reports, so the board can show them on the PDF card too.
@@ -260,6 +270,27 @@ export function createReadPane({
   const countNode = el("span", "pxd-read__count", hlBtn);
   countNode.textContent = "";
   countNode.hidden = true;
+  // Poster P2: only the highlights inside this board's clippings of the open PDF.
+  const boardBtn = el("button", "pxd-read__thisboard pxd-chrome", head);
+  boardBtn.type = "button";
+  boardBtn.textContent = "This board";
+  boardBtn.setAttribute("aria-label", "Show only highlights clipped on this board");
+  boardBtn.setAttribute("aria-pressed", "false");
+  boardBtn.hidden = true;
+  // Poster P3: print pages of this PDF with corner marks, one record per page.
+  const printBtn = el("button", "pxd-read__print pxd-chrome", head);
+  printBtn.type = "button";
+  printBtn.textContent = "⎙";
+  printBtn.setAttribute("aria-label", "Print pages for markup…");
+  printBtn.setAttribute("title", "Print pages for markup…");
+  printBtn.hidden = typeof onPrintPages !== "function";
+  // Poster P4: a photo of printed pages, lifted back onto this PDF.
+  const liftBtn = el("button", "pxd-read__lift pxd-chrome", head);
+  liftBtn.type = "button";
+  liftBtn.textContent = "\u21e7";
+  liftBtn.setAttribute("aria-label", "Lift a photo…");
+  liftBtn.setAttribute("title", "Lift a photo…");
+  liftBtn.hidden = typeof onLiftPhoto !== "function";
   const toolsBtn = el("button", "pxd-read__tools pxd-chrome", head);
   toolsBtn.type = "button";
   toolsBtn.textContent = "⚙";
@@ -323,6 +354,9 @@ export function createReadPane({
   const nextPageBtn = pillButton(doc, el, pill, "Next page", "›");
   nextPageBtn.classList.add("pxd-read__pagenext");
   const searchBtn = pillButton(doc, el, pill, "Search", "⌕");
+  const clipBtn = pillButton(doc, el, pill, "Clip a region to the board", "✂");
+  clipBtn.classList.add("pxd-read__clip");
+  clipBtn.setAttribute("aria-pressed", "false");
   const parsedMount = el("div", "pxd-read__parsed", pane);
   const drawerMount = el("div", "pxd-read__drawer", pane);
   // U3. Selection bar: Copy · Card · Quote · drag handle. Placed below Roam's own tip, never over it.
@@ -330,7 +364,7 @@ export function createReadPane({
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("aria-label", "Selection");
   setHidden(bar, true);
-  for (const [act, text, tip] of [["copy", "Copy", "read.sel.copy"], ["card", "Card", "read.sel.card"], ["quote", "Quote", "read.sel.quote"], ["ask", "Ask AI", "read.sel.ask"], ["basket", "Add to question", "read.sel.basket"]]) {
+  for (const [act, text, tip] of [["copy", "Copy", "read.sel.copy"], ["clip", "Clip to board", "read.sel.clip"], ["card", "Card", "read.sel.card"], ["quote", "Quote", "read.sel.quote"], ["ask", "Ask AI", "read.sel.ask"], ["basket", "Add to question", "read.sel.basket"]]) {
     const button = el("button", "pxd-selbar__btn pxd-chrome", bar);
     button.type = "button";
     const mark = act === "ask" && typeof doc.createTextNode === "function" ? askAiIcon(doc, 14) : null;
@@ -663,6 +697,37 @@ export function createReadPane({
       return [];
     }
   };
+  let clipList = [];
+  let boardOnly = false;
+  let totalRows = 0;
+  // Read when the list refreshes, not on scroll: it walks the board's cards.
+  const readClips = () => {
+    try { clipList = (typeof clipsOf === "function" && openFlag ? clipsOf(current.blockUid) : []) || []; } catch { clipList = []; }
+    boardBtn.hidden = !clipList.length && !boardOnly;
+  };
+  // Outlines of the clipped regions on the pages Roam has drawn.
+  const paintClips = () => {
+    const pages = live.querySelectorAll?.(".page") || [];
+    for (const node of pages) {
+      for (const old of [...(node.querySelectorAll?.(".pxd-read__cliprect") || [])]) old.remove?.();
+      const n = Number(node.getAttribute?.("data-page-number"));
+      for (const clip of clipList) {
+        if (clip.page !== n) continue;
+        const rect = el("div", "pxd-read__cliprect", node);
+        rect.setAttribute("aria-hidden", "true");
+        rect.style.left = `${clip.frac[0] * 100}%`;
+        rect.style.top = `${clip.frac[1] * 100}%`;
+        rect.style.width = `${clip.frac[2] * 100}%`;
+        rect.style.height = `${clip.frac[3] * 100}%`;
+      }
+    }
+  };
+  const refreshClips = () => {
+    if (!openFlag) return;
+    readClips();
+    paintClips();
+    if (boardOnly) refreshList();
+  };
   const catalogRows = () => {
     const tree = treeOf();
     sourceByUid.clear();
@@ -677,6 +742,11 @@ export function createReadPane({
     }
     let rows = [];
     try { rows = highlightRows(tree, { placed: placedItems }); } catch { rows = []; }
+    totalRows = rows.length;
+    if (boardOnly) {
+      const keep = highlightsInClips(highlightShapes(tree), clipList);
+      rows = rows.filter((row) => keep.has(row.uid));
+    }
     catalog = sortRows(rows);
     return catalog;
   };
@@ -775,19 +845,52 @@ export function createReadPane({
     };
   };
   let lastReportedHl = { cardUid: "", count: -1 };
+  // Poster P7: a highlight counts as made here when it appears within this long of the user's last press in the pane
+  // (or a highlight sent from a clipping); one that arrives by sync with nobody working here does not run actions.
+  const HL_USER_MS = 30000;
+  const freshHl = createFreshHighlights();
+  let lastUserAt = -Infinity;
+  const stampUser = () => { lastUserAt = Date.now(); };
+  const freshKey = () => current.blockUid || current.source || "";
+  const hlRulesOn = () => {
+    if (typeof onNewHighlights !== "function" || !openFlag || !freshKey()) return false;
+    try { return hlArmed?.() === true; } catch { return false; }
+  };
+  // Pen notes and typed notes are highlight blocks too; they start no highlight action.
+  const highlightNow = () => {
+    try {
+      const tree = treeOf();
+      return dropNoteRows(tree, highlightRows(tree, {}));
+    } catch { return []; }
+  };
+  const noticeFresh = () => {
+    if (!hlRulesOn()) return;
+    const fresh = freshHl.see(freshKey(), highlightNow());
+    if (!fresh.length || Date.now() - lastUserAt > HL_USER_MS) return;
+    try {
+      onNewHighlights(fresh.map((r) => ({ uid: r.uid, color: r.color, page: r.page })), { cardUid: current.cardUid, blockUid: current.blockUid });
+    } catch { /* host */ }
+  };
+  // The board turned rules on: what the reader shows now is not new.
+  const armHighlights = () => {
+    if (hlRulesOn()) freshHl.baseline(freshKey(), highlightNow());
+  };
   function refreshList() {
+    readClips();
+    paintClips();
     try { drawer?.refresh?.(); } catch { /* drawer */ }
     if (legacyKept && drawer !== legacyKept) {
       try { legacyKept.refresh(); } catch { /* list */ }
     }
     paintSelected();
     paintCount();
-    if (openFlag && current.cardUid && (lastReportedHl.cardUid !== current.cardUid || lastReportedHl.count !== catalog.length)) {
-      lastReportedHl = { cardUid: current.cardUid, count: catalog.length };
+    if (openFlag && current.cardUid && (lastReportedHl.cardUid !== current.cardUid || lastReportedHl.count !== totalRows)) {
+      lastReportedHl = { cardUid: current.cardUid, count: totalRows };
       try {
-        onHighlightsChange?.({ cardUid: current.cardUid, pageUid: current.pageUid, source: current.source, count: catalog.length });
+        onHighlightsChange?.({ cardUid: current.cardUid, pageUid: current.pageUid, source: current.source, count: totalRows });
       } catch { /* host */ }
     }
+    try { noticeFresh(); } catch { /* not built yet */ }
   }
   const moveSelection = (step) => {
     const nodes = [...(list?.querySelectorAll?.(".pxd-read__row") || [])];
@@ -1093,7 +1196,8 @@ export function createReadPane({
   const dropPress = (p, x, y, alt) => {
     const spot = ghost && ghost.zone() === "board" ? ghost.dropPoint() : null;
     if (p.kind === "text") {
-      const json = JSON.stringify({ kind: "text", text: p.text, page: p.page, pdfUid: current.cardUid || "", quote: Boolean(alt) });
+      const clip = p.clip && !alt ? { pin: p.clip.pin, pageSize: p.clip.pageSize, hlUid: p.clip.hlUid } : undefined;
+      const json = JSON.stringify({ kind: "text", text: p.text, page: p.page, pdfUid: current.cardUid || "", quote: Boolean(alt), clip });
       return dispatchDrop({ doc, root, pointer: { x, y }, at: spot ? { x: spot.x, y: spot.y } : { x, y }, entries: [[PARSE_MIME, json], ["text/plain", p.text]] });
     }
     const ref = `((${p.uid}))`;
@@ -1148,6 +1252,7 @@ export function createReadPane({
   const startPress = (info, event) => {
     endPress();
     press = { ...info, x: Number(event.clientX), y: Number(event.clientY), active: false };
+    if (info.kind === "text") press.clip = clipOfSelection();
     const w = view();
     pressListen(w, "pointermove", onPressMove);
     pressListen(w, "pointerup", onPressUp);
@@ -1157,6 +1262,88 @@ export function createReadPane({
   };
   const rectOf = (node) => {
     try { return node?.getBoundingClientRect?.() || null; } catch { return null; }
+  };
+  // Poster P2: the pin and page size for a clipping. Everything is in fractions of the page's text layer.
+  const layerBox = (pageEl) => {
+    const box = rectOf(pageEl?.querySelector?.(".textLayer") || pageEl);
+    return box && box.width > 0 && box.height > 0 ? box : null;
+  };
+  const toFrac = (box) => (r) => ({ x: (r.left - box.left) / box.width, y: (r.top - box.top) / box.height, w: r.width / box.width, h: r.height / box.height });
+  const clipSpec = (page, frac, box, caption) => (current.blockUid ? {
+    pin: { pdfUid: current.blockUid, page, frac, caption: String(caption || "").slice(0, 200) },
+    pageSize: { w: box.width, h: box.height },
+    cardUid: current.cardUid || "",
+  } : null);
+  const clipOfSelection = () => {
+    const info = selectionInReader(selectionOf(), live);
+    if (!info?.range || !info.page) return null;
+    const box = layerBox(info.pageEl);
+    if (!box) return null;
+    let spans = [];
+    let picked = [];
+    try { spans = [...(info.pageEl.querySelectorAll?.(".textLayer span") || [])].map(rectOf).filter(Boolean).map(toFrac(box)); } catch { spans = []; }
+    try { picked = [...(info.range.getClientRects?.() || [])].map(toFrac(box)); } catch { picked = []; }
+    const frac = paragraphRect(spans, picked);
+    const spec = frac ? clipSpec(info.page, frac, box, info.text) : null;
+    // A selection over an existing highlight: the clipping remembers it, so its rectangle can become its extent.
+    let hlUid = "";
+    if (spec) { try { hlUid = highlightOfSelection(highlightShapes(treeOf()), info.page, picked); } catch { hlUid = ""; } }
+    return hlUid ? { ...spec, hlUid } : spec;
+  };
+  const clipToBoard = (spec) => {
+    try { onClip?.(spec); } catch { /* host */ }
+  };
+  // Region drag: while the scissors are on, a drag on a page marks the rectangle.
+  let regionOn = false;
+  let regionOff = null;
+  const setRegionMode = (on) => {
+    regionOff?.();
+    regionOn = Boolean(on);
+    clipBtn.setAttribute("aria-pressed", regionOn ? "true" : "false");
+    live.classList?.toggle?.("pxd-read__live--clip", regionOn);
+  };
+  const onClipDown = (event) => {
+    if (!regionOn || (event.button ?? 0) !== 0) return;
+    const pageEl = event.target?.closest?.(".page");
+    const box = pageEl ? layerBox(pageEl) : null;
+    if (!box) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    const win = view();
+    const at = (e) => ({ x: Math.min(1, Math.max(0, (Number(e.clientX) - box.left) / box.width)), y: Math.min(1, Math.max(0, (Number(e.clientY) - box.top) / box.height)) });
+    const from = at(event);
+    let frac = null;
+    const ghostNode = el("div", "pxd-clip__ghost pxd-read__clipghost", pane);
+    const paneBox = rectOf(pane) || { left: 0, top: 0 };
+    const move = (e) => {
+      e.preventDefault?.();
+      const to = at(e);
+      frac = [Math.min(from.x, to.x), Math.min(from.y, to.y), Math.abs(to.x - from.x), Math.abs(to.y - from.y)];
+      ghostNode.style.left = `${box.left - paneBox.left + frac[0] * box.width}px`;
+      ghostNode.style.top = `${box.top - paneBox.top + frac[1] * box.height}px`;
+      ghostNode.style.width = `${frac[2] * box.width}px`;
+      ghostNode.style.height = `${frac[3] * box.height}px`;
+    };
+    const end = (e) => {
+      regionOff?.();
+      if (e?.type !== "pointerup" || !frac || frac[2] < 0.02 || frac[3] < 0.02) return;
+      const spec = clipSpec(Number(pageEl.getAttribute?.("data-page-number")) || 1, frac.map((v) => Math.round(v * 10000) / 10000), box, "");
+      setRegionMode(false);
+      if (spec) clipToBoard(spec);
+    };
+    const key = (e) => { if (e.key === "Escape") { e.preventDefault?.(); e.stopPropagation?.(); setRegionMode(false); } };
+    regionOff = () => {
+      regionOff = null;
+      ghostNode.remove?.();
+      win.removeEventListener?.("pointermove", move, true);
+      win.removeEventListener?.("pointerup", end, true);
+      win.removeEventListener?.("pointercancel", end, true);
+      win.removeEventListener?.("keydown", key, true);
+    };
+    win.addEventListener?.("pointermove", move, true);
+    win.addEventListener?.("pointerup", end, true);
+    win.addEventListener?.("pointercancel", end, true);
+    win.addEventListener?.("keydown", key, true);
   };
   // Pointer over the live selection: its text and page, for a drag that starts on the selection itself.
   const selectionUnder = (x, y) => {
@@ -1424,6 +1611,34 @@ export function createReadPane({
   const onLiveClick = () => {
     if (openFlag && !current.pageUid && current.source) scheduleFirstHlCheck([600, 1800, 4500]);
   };
+  // Poster P2: a selection made on a clipping is written by Roam's own reader, as if it were made here.
+  const HL_WAIT_MS = 6000;
+  const highlightText = ({ page, bbox, pageSize, text } = {}) => new Promise((resolve) => {
+    stampUser();
+    if (!openFlag || !(page >= 1) || !Array.isArray(bbox) || !pageSize) { resolve({ path: "skip" }); return; }
+    jumpPage(page);
+    const started = Date.now();
+    const tick = () => {
+      if (!openFlag) { resolve({ path: "skip" }); return; }
+      const node = pageElement(page);
+      if (!node?.querySelector?.(".textLayer span")) {
+        if (Date.now() - started < HL_WAIT_MS) { later(tick, 150); return; }
+        toast("Could not reach that page to highlight it");
+        resolve({ path: "skip" });
+        return;
+      }
+      void makeHighlight({
+        block: { type: "para", page, bbox, text },
+        live,
+        pageEl: () => pageElement(page),
+        page: { n: page, w: pageSize.w, h: pageSize.h },
+        getContext: () => readerContext(),
+        adoptCreated: () => { try { refreshList(); } catch { /* list */ } },
+        toast,
+      }).then(resolve, () => resolve({ path: "skip" }));
+    };
+    tick();
+  });
   const writeClip = async (text) => {
     const clip = doc.defaultView?.navigator?.clipboard || globalThis.navigator?.clipboard;
     if (!clip || typeof clip.writeText !== "function") throw new Error("no clipboard");
@@ -1437,6 +1652,13 @@ export function createReadPane({
     const { text, page } = barInfo;
     if (act === "copy") {
       void writeClip(text).then(() => toast("Copied"), () => toast("Copy failed"));
+      return;
+    }
+    if (act === "clip") {
+      const spec = clipOfSelection();
+      hideBar();
+      if (spec) clipToBoard(spec);
+      else toast("Could not find the selection on the page");
       return;
     }
     if (act === "basket") {
@@ -1767,11 +1989,12 @@ export function createReadPane({
   const onReaderScroll = () => {
     if (barInfo) hideBar();
     const raf = clock().requestAnimationFrame;
-    if (typeof raf !== "function") { paintPill(); return; }
+    if (typeof raf !== "function") { paintPill(); paintClips(); return; }
     if (pillFrame) return;
     pillFrame = raf(() => {
       pillFrame = 0;
       paintPill();
+      if (clipList.length) paintClips();
     });
   };
   const onBarClick = (event) => {
@@ -2107,6 +2330,7 @@ export function createReadPane({
   listen(pane, "keydown", onPaneKey);
   listen(pane, "wheel", onWheel);
   listen(pane, "pointerdown", onPointer);
+  listen(pane, "pointerdown", stampUser, true);
   listen(pane, "dragover", onDragOver);
   listen(pane, "drop", onDrop);
   listen(pane, "dragend", endPdfDrag);
@@ -2132,12 +2356,30 @@ export function createReadPane({
   listen(switchBtn, "click", onSwitchBtn);
   listen(hlBtn, "click", onHighlights);
   listen(toolsBtn, "click", onTools);
+  listen(printBtn, "click", (event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    if (current.blockUid) onPrintPages?.(current.blockUid, current.source || "");
+  });
+  listen(liftBtn, "click", (event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    if (current.blockUid) onLiftPhoto?.(current.blockUid, current.source || "");
+  });
   listen(zoomOutBtn, "click", (event) => { event.stopPropagation(); proxyPill("zoomOut"); });
   listen(zoomInBtn, "click", (event) => { event.stopPropagation(); proxyPill("zoomIn"); });
   listen(fitBtn, "click", (event) => { event.stopPropagation(); proxyPill("fit"); });
   listen(prevPageBtn, "click", (event) => { event.stopPropagation(); stepPage(-1); });
   listen(nextPageBtn, "click", (event) => { event.stopPropagation(); stepPage(1); });
+  listen(boardBtn, "click", (event) => {
+    event.stopPropagation();
+    boardOnly = !boardOnly;
+    boardBtn.setAttribute("aria-pressed", boardOnly ? "true" : "false");
+    refreshList();
+  });
   listen(searchBtn, "click", (event) => { event.stopPropagation(); proxyPill("search"); });
+  listen(clipBtn, "click", (event) => { event.stopPropagation(); setRegionMode(!regionOn); });
+  listen(live, "pointerdown", onClipDown, true);
   listen(closeBtn, "click", onCloseClick);
   listen(split, "pointerdown", (event) => {
     if (event.button != null && event.button !== 0) return;
@@ -2878,6 +3120,7 @@ export function createReadPane({
       attachReaderWatch();
       armSettle();
       armFit();
+      for (const ms of [300, 1200, 3000]) later(() => { if (openFlag) paintClips(); }, ms);
       const wanted = highlightUidOf(next);
       const frac = Array.isArray(next.frac) ? next.frac : null;
       if (jumping) {
@@ -2910,6 +3153,9 @@ export function createReadPane({
       else if (parsedView && viewMode !== "reader") void enterParsed("both");
     },
     close,
+    highlightText,
+    armHighlights,
+    refreshClips,
     dispose() {
       close({ notify: false });
       endSplit();

@@ -3,6 +3,8 @@
 // hits the diagram and this returns null. The diagram itself is not a card.
 // Nothing here reads the graph. The caller passes the readers.
 
+import { SHEET_CONTAINER } from "./sheet-block.js";
+
 const MAX_STEPS = 24;
 
 const parentUidOf = (loc) => {
@@ -12,6 +14,8 @@ const parentUidOf = (loc) => {
 };
 
 const connectionsHeader = (text) => String(text || "").split("\n")[0].trim() === "Connections";
+// Poster P4: the "Print sheets" block holds print records and the photos lifted from them: none of that is a card.
+const sheetsHeader = (text) => String(text || "").split("\n")[0].trim() === SHEET_CONTAINER;
 
 export function zoomBoardTarget(blockUid, readers = {}) {
   const start = String(blockUid || "");
@@ -52,6 +56,7 @@ export function zoomBoardTarget(blockUid, readers = {}) {
     try { section = typeof isSection === "function" && isSection(id) === true; } catch { section = false; }
     let text = "";
     try { text = typeof blockString === "function" ? blockString(id) || "" : ""; } catch { text = ""; }
+    if (sheetsHeader(text)) return null;
     if (section || connectionsHeader(text)) continue;
     cardUid = id;
     break;

@@ -307,6 +307,7 @@ export const TIP_TEXT = {
   "epub.jump": e("Go to highlight", "Open the highlight's chapter and flash the passage."),
   "epub.add": e("Add to board", "Put this highlight on the board as a card that points at its block."),
   "read.sel.copy": e("Copy", "Copy the selected text."),
+  "read.sel.clip": e("Clip to board", "A card that shows this part of the page, with its highlights."),
   "read.sel.card": e("Card", "A note card beside the PDF with the selected text and its page."),
   "read.sel.quote": e("Quote", "A quote card beside the PDF with the selected text and its page."),
   "read.sel.ask": e("Ask AI", "Ask your Live AI Assistant about the selected text. The document around it goes along."),

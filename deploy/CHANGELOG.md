@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.67.0 — 2026-12-15
+
+Posters: think on paper, then bring the paper back. Live clippings of PDF regions, print a board or PDF pages with corner marks for markup, and lift a photo of the marked-up sheet back onto the board as ink, highlights and notes. Highlight colours can run actions.
+
+- **Live clippings.** Clip to board from a reader selection, a dragged region or a drag onto the board. A clipping shows that part of the page with its current highlights, pen notes and typed notes, and repaints when a highlight changes. Resize it with the card's edge handles (a pin shared with other cards forks; a pin only it uses reshapes in place). Show as clipping / Show as highlight switches a highlight card and a clipping back and forth, Set highlight to this extent moves the highlight to the clipping's rectangle, and clicking a clipping scrolls the reader there and flashes it. A card that refers to a PDF source pin shows that part of the page.
+- **Print for markup.** Print as poster… prints the view, the selection (a selected section prints whole) or the whole board across one or more sheets (paper, orientation, across, down, margin), with each card's text and open children and clippings as images. Print pages for markup… prints PDF pages. Every sheet carries corner marks and a sheet code, and the print leaves one record under a collapsed "Print sheets" block (a small "Print sheet" chip, never a card), in one undo step.
+- **Photo ink lift.** Drop or paste a photo of a printed sheet and Plexus offers "Lift onto board?". The lift finds the sheet from its code (or asks which sheet), lines the photo up with the corner marks (or corner handles you drag), takes away what was printed and offers what you drew: pen marks as ink sketches, highlighter bands as highlights (on a PDF sheet they become Roam PDF highlights carrying the words under them), handwritten words as notes. A circle drawn round words marks those words; an arrow drawn between two cards or notes becomes a connection. Nothing is written before Apply, Apply is one undo step, and lifting the same photo again adds nothing. Keep lifted photos (on by default) keeps the photo under its print record. A photo with too much ink or texture, or a board with no printed sheet, says so and writes nothing.
+- **Marks as structure.** Lifted marks keep their pen width and colour, a note keeps one box per handwritten line, and closed shapes, underlines and side bars stay what they are on paper.
+- **Highlight actions (opt-in per board).** Board menu, Highlight actions…: give a highlight colour an action (Find the cited paper, Skeptical reading or Ask with context). A highlight of that colour made in the reading pane, written by a photo lift, or picked with Run highlight actions gets a result card beside it, linked by an arrow, in one undo step. Suggested rules stay off until you press Save; pen notes and typed notes never trigger them.
+- **Find the cited paper.** Reads `[12]`, `(Smith 2020)`, superscripts or a highlighted reference, resolves it against the PDF's reference list, and places the library PDF or page, else a DOI link card, else the reference with "Not found: search the library".
+- The lift core (`src/model/lift/`) is shared byte for byte with Roam Plexus 0.65.0.
+
 ## 3.66.0 — 2026-12-13
 
 Reliable child-row connector dots on large boards, drag-and-drop child bullets directly into other cards or rows, and Speed Wave 6 for instant fast-scrolling and jumping across large boards.

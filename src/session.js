@@ -2,7 +2,14 @@ import { namespaceParent } from "./model/namespace.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
-import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
+import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./model/regions.js";
+import { SHEET_CONTAINER, SHEET_TYPE } from "./model/sheet-block.js";
+
+// Poster P4: a sheet record lists at most this many lifted marks (roam-plexus uses the same cap).
+const LIFT_CAP = 4000;
+// How many lifted photos' keys a print record remembers.
+const PHOTO_KEYS_CAP = 40;
+import { PIN_REFS_PULL, clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
@@ -73,6 +80,7 @@ import {
   withBoardMarker,
 } from "./model/schema.js";
 import { drawingCreateSpec, drawingRefString } from "./model/drawing-card.js";
+import { HL_ACTIONS, HL_RESULT_KEY, hlResultOf, readHlRules, withHlRules } from "./model/hl-rules.js";
 import { appendTable, isRoamTableString, parsedTableCaption, parsedTableSize, TABLE_SIZE } from "./model/roam-table.js";
 import { flatRows, toGridSpec } from "./model/parse-to-grid.js";
 import { escapeMarkdownText, flattenLine, linkSafeText, toRoamMarkdown } from "./model/parse-to-roam-md.js";
@@ -1217,7 +1225,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     for (let i = 0; i < ka.length; i += 1) if (!sameSubtree(ka[i], kb[i], false, true)) return false;
     return true;
   }
-  const PATCH_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+  const PATCH_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture", "sheets"]);
   const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
   // One card or text block built as buildBoard builds it, alone under a bare root: the item, null when the block is
   // not an item, false when the block cannot be built apart from its siblings (a section, a marker, an auto-placed
@@ -1839,7 +1847,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (!node) return "last";
     const at = kidsOf(node).findIndex((k) => {
       const type = readPlexus(k[PROPS])?.type;
-      if (type === "edges" || type === "snapshots" || type === "regions" || type === "trails") return true;
+      if (type === "edges" || type === "snapshots" || type === "regions" || type === "trails" || type === SHEET_TYPE) return true;
       return isContainerString(k[":block/string"] ?? k.string ?? "");
     });
     return at >= 0 ? at : "last";
@@ -3914,8 +3922,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return plan;
   };
 
-  // Reads the PDF block's region children. One group: the caller is already inside runParsed.
-  async function writePdfPin(spec) {
+  // Reads the PDF block's region children. One group: the caller is already inside runParsed. clipping: the pin is for
+  // a clipping card, so an old {{[[plexus-region]]}} pin (one a clipping cannot draw) is never reused.
+  async function writePdfPin(spec, { clipping = false, skip = "" } = {}) {
     const created = [];
     if (!spec?.pdfUid || !Array.isArray(spec.frac)) return { uid: "", reused: false, created };
     let kids = [];
@@ -3932,6 +3941,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const child of box?.children || []) {
         const region = parseRegion(child?.string || "");
         if (!region) continue;
+        if (clipping && !clippingOfString(child?.string || "")) continue;
+        if (skip && child?.uid === skip) continue;
         if (child?.uid) region.uid = child.uid;
         regions.push(region);
       }
@@ -3962,6 +3973,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (step.role === "pin") pinUid = id || pinUid;
     }
     return { uid: pinUid, reused: false, created };
+  }
+  // True when a block other than cardUid refers to the pin (one bounded read). A read that fails counts as shared:
+  // the pin is then never rewritten.
+  function pinSharedWith(pinUid, cardUid) {
+    let node = null;
+    try { node = host.pullEntity?.(PIN_REFS_PULL, pinUid) || null; } catch { node = null; }
+    if (!node) return true;
+    const refs = Array.isArray(node[":block/_refs"]) ? node[":block/_refs"] : [];
+    return refs.some((r) => r?.[":block/uid"] !== cardUid);
   }
   async function citePin(parentUid, pin) {
     if (!parentUid || !pin) return "";
@@ -4385,6 +4405,229 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
+    // Poster P3: the record blocks of one print, under the board or the PDF block: the collapsed "Print sheets"
+    // block once, then one child per sheet. The whole print is one undo step.
+    writeSheets({ targetUid, records } = {}) {
+      if (destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!targetUid || !records?.length) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const kids = host.outlineKids?.([targetUid])?.get(targetUid) || [];
+        let box = kids.find((kid) => kid.string.trim() === SHEET_CONTAINER)?.uid || "";
+        if (!box) {
+          box = host.generateUid();
+          await host.createBlock({ parentUid: targetUid, order: "last", uid: box, string: SHEET_CONTAINER, open: false, props: { plexus: { type: SHEET_TYPE } } });
+        }
+        const uids = [];
+        for (const record of records) {
+          const id = host.generateUid();
+          await host.createBlock({ parentUid: box, order: "last", uid: id, string: record.string, props: record.props });
+          uids.push(id);
+        }
+        if (targetUid === uid) repull();
+        return { ok: true, uids, boxUid: box };
+      });
+    },
+
+    // Poster P4: the fingerprints earlier lifts of one sheet (its record uid) left on this board: every block of the
+    // board tree, items and connections alike, whose plexus carries a lift tag for that sheet, with that block's uid
+    // (the caller checks the block still exists: an Undo may not have reached this tree yet). Reads only.
+    liftedOnBoard(sheetUid) {
+      const out = [];
+      if (!sheetUid || !raw) return out;
+      const walk = (node, depth) => {
+        if (depth > 40) return;
+        for (const kid of kidsOf(node)) {
+          const lift = readPlexus(kid[PROPS])?.lift;
+          if (lift && lift.sheet === sheetUid) {
+            for (const f of Array.isArray(lift.fp) ? lift.fp : lift.fp ? [lift.fp] : []) out.push({ k: f.k, b: f.b, uid: kid[UID] });
+          }
+          walk(kid, depth + 1);
+        }
+      };
+      walk(raw, 0);
+      return out;
+    },
+
+    // Poster P4: everything one Apply of a lift writes, as ONE undo step. items: [{ key, string, rect (world),
+    // layout (serializeItemLayout fields), lift }] (ink and note cards); edges: [{ from: { uid } | { key }, to, lift }];
+    // external: [{ uid, parentUid, string, order, props }] creates outside the board (highlights on a PDF's page), in
+    // order: one whose parent failed is skipped. landing: [{ uid, fp }]: the external blocks that carry a fingerprint;
+    // the record's `lifted` gets only those that landed. photo: { file } to upload and keep under the record, or
+    // { url } of a picture already in the graph. Returns { ok, landed: [uid], keys: { key: uid }, failed }.
+    writeLift({ sheetUid, items = [], edges = [], external = [], landing = [], photo = null, photoKeys = [], dateTitle = "" } = {}) {
+      if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!sheetUid) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const keys = new Map();
+        const landed = new Set();
+        let failed = 0;
+        for (const item of items) {
+          const r = item.rect;
+          const { parent, rel } = placeParsed(r.x, r.y, r.w, r.h);
+          const id = host.generateUid();
+          const plexus = { ...serializeItemLayout({ ...item.layout, x: round1(rel.x), y: round1(rel.y), w: round1(r.w), h: round1(r.h) }), ...(item.lift ? { lift: item.lift } : {}) };
+          try {
+            await host.createBlock({ parentUid: parent, order: "last", uid: id, string: item.string, props: { plexus } });
+            keys.set(item.key, id);
+          } catch { failed += 1; }
+        }
+        const endOf = (end) => (end?.uid && board.items.has(end.uid) ? end.uid : end?.key ? keys.get(end.key) || "" : "");
+        let box = "";
+        for (const edge of edges) {
+          const from = endOf(edge.from);
+          const to = endOf(edge.to);
+          if (!from || !to || from === to) { failed += 1; continue; }
+          try {
+            if (!box) {
+              box = board.containerUid || kidsOf(raw).find((k) => readPlexus(k[PROPS])?.type === "edges")?.[UID] || "";
+              if (!box) {
+                box = host.generateUid();
+                await host.createBlock({ parentUid: uid, order: "last", uid: box, string: "Connections", open: false, props: { plexus: { type: "edges" } } });
+              }
+            }
+            const props = serializeEdge({ from, to, dir: "one" });
+            await host.createBlock({ parentUid: box, order: "last", string: edgeStringFor(from, to, "one", "", undefined, undefined), props: { plexus: { ...props, ...(edge.lift ? { lift: edge.lift } : {}) } } });
+          } catch { failed += 1; }
+        }
+        const dead = new Set();
+        for (const op of external) {
+          if (dead.has(op.parentUid)) { dead.add(op.uid); continue; }
+          try {
+            await host.createBlock({ parentUid: op.parentUid, order: op.order ?? "last", uid: op.uid, string: op.string, ...(op.props ? { props: op.props } : {}) });
+            landed.add(op.uid);
+          } catch {
+            dead.add(op.uid);
+            failed += 1;
+          }
+        }
+        // The record: what earlier lifts listed and still exists, plus what landed now (never a failed write).
+        const plexus = readPlexus(host.pullProps?.(sheetUid)) || {};
+        const sheet = plexus.sheet && typeof plexus.sheet === "object" ? plexus.sheet : null;
+        const fresh = landing.filter((l) => landed.has(l.uid) && l.fp);
+        // F2-4: the photo's keys (content hash, URL) go on the record, so the same photo lifted again adds nothing.
+        const keysIn = (photoKeys || []).filter((k) => typeof k === "string" && k);
+        if (sheet && (fresh.length || Array.isArray(sheet.lifted) || keysIn.length)) {
+          const exists = (id) => { try { return host.blockExists?.(id) !== false; } catch { return true; } };
+          const before = (Array.isArray(sheet.lifted) ? sheet.lifted : []).filter((e) => typeof e?.uid === "string" && exists(e.uid));
+          const half = (n) => Math.round(n * 2) / 2;
+          const lifted = [...before, ...fresh.map((l) => ({ k: l.fp.k, b: l.fp.b.map(half), uid: l.uid }))].slice(-LIFT_CAP);
+          const had = Array.isArray(sheet.photos) ? sheet.photos.filter((k) => typeof k === "string") : [];
+          const photos = [...had, ...keysIn.filter((k) => !had.includes(k))].slice(-PHOTO_KEYS_CAP);
+          try { await host.updateProps(sheetUid, { ...plexus, sheet: { ...sheet, lifted, ...(photos.length ? { photos } : {}) } }); } catch { failed += 1; }
+        }
+        let photoUid = "";
+        if (photo) {
+          try {
+            const url = photo.url || (photo.file ? await host.uploadFile(photo.file) : "");
+            if (url) {
+              photoUid = host.generateUid();
+              await host.createBlock({ parentUid: sheetUid, order: "last", uid: photoUid, string: `![Lifted photo](${url})${dateTitle ? ` [[${dateTitle}]]` : ""}` });
+            }
+          } catch { failed += 1; photoUid = ""; }
+        }
+        repull();
+        return { ok: true, landed: [...landed], keys: Object.fromEntries(keys), failed, photoUid };
+      });
+    },
+
+    // Poster P7: the board's highlight rules (plexus.hlRules), [] when off. Reads only.
+    hlRules() {
+      if (!board || destroyed || gone) return [];
+      return readHlRules(rawPlexus(uid));
+    },
+
+    // Poster P7: save the board's highlight rules (an empty list turns them off). One props write, one undo step.
+    setHlRules(rules) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const base = rawPlexus(uid);
+        const next = withHlRules(base, rules);
+        if (stable(next) !== stable(base)) {
+          back.push({ op: "props", uid, plexus: base });
+          t.props(uid, next);
+        }
+        return true;
+      }, custom);
+    },
+
+    // Poster P7: the uid of the result card a highlight already has on this board (any block of the board tree whose
+    // plexus carries hlAct.uid === hlUid; with action, only that action's), or "". Reads only.
+    hlResultFor(hlUid, action = "") {
+      if (!hlUid || !raw) return "";
+      let found = "";
+      const walk = (node, depth) => {
+        if (found || depth > 40) return;
+        for (const kid of kidsOf(node)) {
+          const tag = hlResultOf(readPlexus(kid[PROPS]));
+          if (tag && tag.uid === hlUid && (!action || tag.action === action)) { found = kid[UID]; return; }
+          walk(kid, depth + 1);
+        }
+      };
+      walk(raw, 0);
+      return found;
+    },
+
+    // Poster P7: the cards one highlight action makes, as ONE undo step. cards: [{ x, y, w, h, string, children:
+    // [{ string, children }], look }] at world positions; each carries hlAct { uid: hlUid, action } and gets an arrow
+    // from anchorUid (a board item) when given. A failed write takes back everything this call made (still inside
+    // the same group), so a failed run leaves no card. Returns { ok, uids } or { ok: false, reason }.
+    writeHlResult({ hlUid, action, anchorUid = "", cards = [] } = {}) {
+      if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!hlUid || !HL_ACTIONS.includes(action) || !cards.length) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const made = [];
+        const cardUids = [];
+        const tag = { [HL_RESULT_KEY]: { uid: hlUid, action } };
+        try {
+          const writeKids = async (parentUid, kids, depth) => {
+            for (const kid of Array.isArray(kids) ? kids : []) {
+              const id = host.generateUid();
+              await host.createBlock({ parentUid, order: "last", uid: id, string: String(kid.string ?? "") });
+              if (depth < 4 && kid.children?.length) await writeKids(id, kid.children, depth + 1);
+            }
+          };
+          const anchor = anchorUid && board.items.has(anchorUid) ? anchorUid : "";
+          let box = "";
+          for (const card of cards.slice(0, 3)) {
+            const w = Number.isFinite(card.w) ? card.w : DEFAULT_SIZES.card.w;
+            const h = Number.isFinite(card.h) ? card.h : DEFAULT_SIZES.card.h;
+            const { parent, rel } = placeParsed(card.x, card.y, w, h);
+            const id = host.generateUid();
+            const layout = card.look === false ? { x: round1(rel.x), y: round1(rel.y), w, h } : withCardLook({ x: round1(rel.x), y: round1(rel.y), w, h }, String(card.string ?? ""));
+            const plexus = { ...serializeItemLayout(layout), ...tag };
+            await host.createBlock({ parentUid: parent, order: insertOrder(parent), uid: id, string: String(card.string ?? ""), props: { plexus } });
+            made.push(id);
+            cardUids.push(id);
+            await writeKids(id, card.children, 1);
+            if (!anchor) continue;
+            if (!box) {
+              box = board.containerUid || kidsOf(raw).find((k) => readPlexus(k[PROPS])?.type === "edges")?.[UID] || "";
+              if (!box) {
+                box = host.generateUid();
+                await host.createBlock({ parentUid: uid, order: "last", uid: box, string: "Connections", open: false, props: { plexus: { type: "edges" } } });
+                made.push(box);
+              }
+            }
+            const edge = host.generateUid();
+            await host.createBlock({ parentUid: box, order: "last", uid: edge, string: edgeStringFor(anchor, id, "one", "", undefined, undefined), props: { plexus: { ...serializeEdge({ from: anchor, to: id, dir: "one" }), ...tag } } });
+            made.push(edge);
+          }
+        } catch {
+          for (const id of made.slice().reverse()) {
+            try { await host.deleteBlock(id); } catch { /* gone with its parent */ }
+          }
+          repull();
+          return { ok: false, reason: "write-failed" };
+        }
+        repull();
+        return { ok: true, uids: cardUids };
+      });
+    },
+
     // Copy with source. The pin (and its container, when missing) is the whole undo step.
     ensurePdfPin(spec) {
       if (destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
@@ -4393,6 +4636,96 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const made = await writePdfPin(spec);
         const writes = Math.max(0, (Number(host.stats?.writes) || 0) - before);
         return { ok: Boolean(made.uid), uid: made.uid || "", reused: Boolean(made.reused), writes };
+      });
+    },
+
+    // Poster P2: the pin (when new) and the card that shows it are one undo step.
+    makeClipping({ pin, x, y, pageSize, hlUid } = {}) {
+      if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!pin?.pdfUid || !Array.isArray(pin.frac)) return Promise.resolve({ ok: false, reason: "empty" });
+      const wanted = clipCardSize(pin.frac, pageSize);
+      const size = clampSize("card", wanted.w, wanted.h);
+      const { parent, rel } = placeParsed(Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0, size.w, size.h);
+      const order = insertOrder(parent);
+      return runParsed(async () => {
+        const made = await writePdfPin(pin, { clipping: true });
+        if (!made.uid) return { ok: false, reason: "no-pin" };
+        const card = host.generateUid();
+        const layout = serializeItemLayout({ x: rel.x, y: rel.y, w: size.w, h: size.h });
+        const plexus = hlUid ? { ...layout, clipOf: hlUid } : layout;
+        await host.createBlock({ parentUid: parent, order, uid: card, string: `((${made.uid}))`, props: { plexus } });
+        repull();
+        return { ok: true, uid: card, pinUid: made.uid };
+      });
+    },
+
+    // A clipping's handles rewrite the pin's rectangle and the card's size together. A pin another block refers to
+    // (a second clipping, a quote card's source) is left as it is: this card gets a pin of its own, in the same undo step.
+    reshapeClipping({ cardUid, pinUid, frac, w, h } = {}) {
+      if (!board?.items.has(cardUid)) return Promise.resolve(undefined);
+      let region = null;
+      try { region = parseRegion(host.blockString?.(pinUid) || ""); } catch { region = null; }
+      if (region?.kind !== "pdf" || !Array.isArray(frac)) return Promise.resolve(undefined);
+      if (pinSharedWith(pinUid, cardUid)) {
+        if (destroyed || gone) return Promise.resolve(undefined);
+        return runParsed(async () => {
+          const made = await writePdfPin({ pdfUid: region.drawingUid, page: region.pg, frac, caption: region.caption || "" }, { clipping: true, skip: pinUid });
+          if (!made.uid) return { ok: false, reason: "no-pin" };
+          await host.updateString(cardUid, `((${made.uid}))`);
+          await host.updateProps(cardUid, itemPlexus(cardUid, { w, h }));
+          repull();
+          return { ok: true, uid: cardUid, pinUid: made.uid };
+        });
+      }
+      const string = serializeRegion({ ...region, f: frac });
+      return txn((t) => {
+        t.string(pinUid, string);
+        t.props(cardUid, itemPlexus(cardUid, { w, h }));
+      });
+    },
+
+    // The highlight a clipping card was made from, or "".
+    clipOfCard(cardUid) {
+      const value = rawPlexus(cardUid).clipOf;
+      return typeof value === "string" ? value : "";
+    },
+
+    // Rewrites the clipping's highlight so it covers the clipping's rectangle: one write, one undo step.
+    setHighlightExtent(cardUid) {
+      if (!board?.items.has(cardUid) || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      const hlUid = this.clipOfCard(cardUid);
+      const item = board.items.get(cardUid);
+      const clip = item?.target?.kind === "block" ? clippingOfString(host.blockString?.(item.target.uid) || "") : null;
+      if (!hlUid || !clip) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const position = extentPosition(host.pullProps?.(hlUid)?.["pdf-highlight"], clip.page, clip.frac);
+        if (!position) return { ok: false, reason: "no-highlight" };
+        await host.updateHighlightPosition(hlUid, position);
+        return { ok: true, uid: hlUid, page: clip.page };
+      });
+    },
+
+    showAsClipping(cardUid, { hlUid, pin } = {}) {
+      if (!board?.items.has(cardUid) || destroyed || gone || !hlUid) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!pin?.pdfUid || !Array.isArray(pin.frac)) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const made = await writePdfPin(pin, { clipping: true });
+        if (!made.uid) return { ok: false, reason: "no-pin" };
+        await host.updateString(cardUid, `((${made.uid}))`);
+        await host.updateProps(cardUid, { ...itemPlexus(cardUid, {}), clipOf: hlUid });
+        repull();
+        return { ok: true, uid: cardUid, pinUid: made.uid };
+      });
+    },
+
+    showAsHighlight(cardUid) {
+      const hlUid = board?.items.has(cardUid) ? this.clipOfCard(cardUid) : "";
+      if (!hlUid) return Promise.resolve(undefined);
+      const plexus = itemPlexus(cardUid, {});
+      delete plexus.clipOf;
+      return txn((t) => {
+        t.string(cardUid, `((${hlUid}))`);
+        t.props(cardUid, plexus);
       });
     },
 

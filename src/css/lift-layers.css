@@ -1,0 +1,6 @@
+/* Poster P4: ink a lift put on the board. The raw layer (the photo's own strokes under a mark that became a note,
+   a highlight or an arrow) shows only when the board shows lifted ink; a highlighter band is translucent. */
+.pxd-root .pxd-item.pxd-item--lift-raw { display: none; }
+.pxd-root.pxd-root--lift-ink .pxd-item.pxd-item--lift-raw { display: block; opacity: 0.55; }
+.pxd-root .pxd-item.pxd-item--lift-band .pxd-ink { opacity: 0.4; }
+.pxd-read__lift { font-size: 13px; }

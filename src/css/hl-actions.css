@@ -1,0 +1,14 @@
+/* Poster P7: the board's Highlight actions editor. One row per Roam highlight colour. */
+.pxd-hlrules .pxd-hlrules__card { max-width: min(420px, 94%); }
+.pxd-hlrules__head { margin: 0 0 4px; font-weight: 600; color: var(--pxd-text); }
+.pxd-hlrules__hint { margin: 0 0 10px; font-size: 12px; color: var(--pxd-muted); }
+.pxd-hlrules__rows { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+.pxd-hlrules__row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--pxd-text); }
+.pxd-hlrules__name { width: 56px; }
+.pxd-hlrules__pick { flex: 1; min-width: 0; }
+.pxd-hlrules__dot { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--pxd-border, transparent); }
+.pxd-hlrules__dot--yellow { background: var(--pxd-yellow-line); }
+.pxd-hlrules__dot--red { background: var(--pxd-red-line); }
+.pxd-hlrules__dot--green { background: var(--pxd-green-line); }
+.pxd-hlrules__dot--blue { background: var(--pxd-blue-line); }
+.pxd-hlrules__dot--purple { background: var(--pxd-purple-line); }

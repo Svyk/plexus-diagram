@@ -25,7 +25,7 @@ export const ATLAS_SLICE_MS = 6;
 export const NAMES_EVERY_MS = 10000;
 export const UNTITLED = "Untitled";
 export const DAILY_UID_RE = /^(\d{2})-(\d{2})-(\d{4})$/;
-const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture", "sheets"]);
 const PREVIEW_TITLE = 40;
 const PREVIEW_MIN = { w: DEFAULT_SIZES.card.w * 2, h: DEFAULT_SIZES.card.h * 2 };
 

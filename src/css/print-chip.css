@@ -1,0 +1,12 @@
+/* Poster P3: the chip that stands for a print record's macro in the outline. */
+.pxd-sheet-chip {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--pxd-muted, #5f6b7c);
+  border: 1px solid var(--pxd-border, #d1d5db);
+  border-radius: 4px;
+  vertical-align: baseline;
+}

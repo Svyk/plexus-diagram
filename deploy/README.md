@@ -329,6 +329,35 @@ The card cover is the page image, first page or the last page you read, with a t
 | Page chips | A PDF card has one chip per page. Click pulses the cards from that page. Double-click opens the page. An arrow into a highlight shows the page. The outline says On board. These do not write |
 | Add highlights | On a PDF card, Add highlights lists that page's highlights by date, with a colour bar and a page number. Place as grid or column. One undo removes those cards. Drag a highlight's bullet onto the board for one card. Drop a date and confirm to add only its highlights. Paste of a highlight ref is unchanged |
 | Highlight colour | The tag lens can keep one highlight colour bright. An area picture uses its saved width and height. Mark region on an area card stores the region under that highlight. The page mark keeps the colour Roam painted |
+| Highlight actions | Off by default, per board. Board menu, **Highlight actions…** gives each highlight colour an action: Find the cited paper, Skeptical reading or Ask with context. A highlight of that colour made in the reading pane, written by a photo lift, or chosen with **Run highlight actions** on a highlight card or clipping gets a result card beside it, linked by an arrow, in one undo step |
+
+### Highlight actions
+
+Highlight actions help you read; they do not read for you. No action writes a summary of a paper, and every AI card ends with an empty **My take** block for your own answer.
+
+- **Find the cited paper** reads the citation in the highlight (`[12]`, `(Smith 2020)`, a superscript) or the reference you highlighted, finds it in the PDF's reference list, and puts the paper beside the highlight: the PDF or page already in your graph first, else a link card to its DOI or address (read only when you press Read). When it cannot tell which paper, the card shows the reference and "Not found: search the library", with a title search link.
+- **Skeptical reading** asks Ask AI what holds up in the claim, what needs qualifying, what evidence would change it, and questions back to you. It never gives a verdict on the paper and names a source only when you can check it.
+- **Ask with context** asks the note under the highlight (a question you wrote on paper and lifted counts), or the highlight itself, with the paragraph around it.
+
+Suggested rules: green finds the cited paper, red (Roam's nearest to orange) is a skeptical reading and purple asks with context. They are offered in the editor and stay off until you press Save. Nothing runs when a board opens, a highlight with its result card is not run again, at most three run at once, and a failed run leaves no card and one quiet message. The AI actions use your Ask AI model; with none set up they send nothing and say "Set up Ask AI first".
+
+## Posters: clip, print, mark up, lift
+
+Spread a paper out as a poster, mark it up with a pen, and bring the marks back. Clippings keep a live piece of a PDF page on the board; a print puts the board or PDF pages on paper with corner marks; a photo of the marked-up sheet lifts your ink back onto the board.
+
+| Do | How |
+|---|---|
+| Clip to board | In the reading pane, select text and press **Clip to board**, drag **Clip a region to the board** over a figure, or drag a selection onto the board. The clipping shows that part of the page with its highlights, pen notes and typed notes, and repaints when a highlight changes. Click it to scroll the reader there |
+| Reshape a clipping | Drag the card's edge handles. A pin only this card uses changes in place; a pin other cards share is copied, so they keep their view. One undo step |
+| Highlight and clipping | **Show as clipping** on a highlight card shows its page region; **Show as highlight** goes back. **Set highlight to this extent** moves the highlight to the clipping's rectangle |
+| Print as poster | Board menu, **Print as poster…**: the view, the selection or the whole board, on one sheet or tiled across and down, with paper, orientation and margin. Cards print with their text and open children; clippings print as pictures |
+| Print pages for markup | On a PDF card, **Print pages for markup…** prints a page range |
+| Print sheets | Each sheet gets corner marks and a sheet code. The print writes one record per sheet under a collapsed **Print sheets** block; it shows as a small chip, not a card. Cancel writes nothing |
+| Lift a photo | Drop or paste a photo of a printed sheet; Plexus offers **Lift onto board?** (or **Lift a photo…** in the board menu). The dialog finds the sheet from its code, or asks which sheet, and shows what it read: pen, highlighter and other marks, each with a toggle, and a Strength slider. Drag the corner handles if the paper's corners were cut off. Nothing is written until **Apply** |
+| What a lift writes | Pen marks become ink sketches; highlighter bands become highlights (on a PDF sheet, Roam PDF highlights with the words under them); handwritten words become notes you can type over; an arrow between two cards or notes becomes a connection; a circle round words marks those words. Apply is one undo step. Lifting the same photo again adds nothing; a new photo of the sheet adds only its new marks |
+| When a lift refuses | A photo with too much ink or texture, a board with no printed sheet, a sheet printed from Roam Plexus, or a PDF never opened in Roam's reader each get a plain message, and nothing is written |
+
+The lift runs on this computer; the photo is uploaded only when **Keep lifted photos** is on (Settings, Cards). Sheets printed from Roam Plexus lift in Roam Plexus.
 
 ## Parse a PDF
 
@@ -628,7 +657,7 @@ Each row is the most writes one gesture makes, measured by `test/pol-2-writes.te
 | Card or Quote from a PDF selection, or a dropped selection | 2 | 2 |
 | Select, copy, drag preview, text layer | 0 | 0 |
 
-These gestures are not in the table above. Each is one Roam undo step, however many blocks it writes: Upload files, a Calendar insert, Turn into sub-board and Move into new board, a library drop or Add all, Place on board in the Calendar tab, Move up a level, Delete board…, a rename of a tile, Show as mind map and Show as card, and each mind map node add, move and delete. When one of the first four makes more than 45 writes, Plexus records its own undo entry so it is still one Cmd+Z.
+These gestures are not in the table above. Each is one Roam undo step, however many blocks it writes: Upload files, a Calendar insert, Turn into sub-board and Move into new board, a library drop or Add all, Place on board in the Calendar tab, Move up a level, Delete board…, a rename of a tile, Show as mind map and Show as card, each mind map node add, move and delete, and the cards and arrow one highlight action adds. When one of the first four makes more than 45 writes, Plexus records its own undo entry so it is still one Cmd+Z.
 
 ## Settings
 
@@ -647,6 +676,7 @@ In Roam's **Settings**, open the **Plexus Diagram** tab under **Extension Settin
 | Cards | Prepare PDF covers in the background | On. A quiet board prepares a cover for a visible PDF that has none: Roam's PDF engine draws page 1 when it is reachable, otherwise a hidden reader does. PDF results in the library follow the same setting. |
 | Cards | Highlight click opens | Reader (default) or Sidebar. Shift-click on a highlight card's chip always opens the sidebar; the chip's arrow lists Reader, Sidebar and Open page in main. |
 | Cards | PDF pages in dark mode | Off, Dim, or Invert. Dim is the default. Applies when the board is dark, to the page canvas only, so highlight marks stay readable. Off keeps white pages. |
+| Cards | Keep lifted photos | On. After a photo lift, upload the photo under its print record so the markup can be seen later. |
 | PDF reader | PDF dark mode | Off, Follow Roam, or On. Follow Roam is the default. Inverts the page canvas in Roam's own PDF window (sidebar and main view) so the page matches a dark graph. Pictures drawn on the page invert with the text. Plexus paints them back when it can read their place. Highlights and parsed outlines stay. The reader beside the board is left alone. |
 | Integrations | Better Tasks integration | Use Better Tasks for task chips, the light checkbox, and task edits. Off leaves the TODO marker to Roam. Starts off. |
 | Integrations | Task tool | Show the Task tool (K) in the dock. Starts off. A saved on stays on. |
@@ -748,7 +778,7 @@ Each request below happens only in the case named, and goes only to the address 
 | Mistral OCR | `api.mistral.ai` | Only after you save a Mistral key and confirm the cost sheet for one read. The PDF and your key go to Mistral |
 | Helper install | `svyk.github.io/plexus-diagram/helper/install.sh` | Only when you run the install command yourself in Terminal. High accuracy then downloads its page models on its first read, on your Mac |
 
-Ask AI questions, and Chat, go through the Live AI Assistant extension, not through Plexus: Chat hands the text of the chosen cards (the selected ones, or the first 60 on the board) to that extension, and Plexus sends it nowhere else. Card thumbnails from Roam Plexus and Compass are calls to those extensions; Settings, Roam Plexus and Compass turns them off.
+Ask AI questions, and Chat, go through the Live AI Assistant extension, not through Plexus: Chat hands the text of the chosen cards (the selected ones, or the first 60 on the board) to that extension, and Plexus sends it nowhere else. Highlight actions send nothing unless a rule is on for that board: Skeptical reading and Ask with context hand only the highlight's text, the paragraph around it, the PDF's name and your note to that extension; Find the cited paper reads the PDF's last pages in your browser and sends nothing. Card thumbnails from Roam Plexus and Compass are calls to those extensions; Settings, Roam Plexus and Compass turns them off.
 
 ## Turn it off or remove it
 

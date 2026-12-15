@@ -9,7 +9,7 @@ import { isContainerString } from "./regions.js";
 import { readPlexus } from "./schema.js";
 
 const DIAGRAM_MACRO = /\{\{\s*(?:\[\[diagram\]\]|diagram)(?=[\s:}(])(?:[^{}]|\{\{[^{}]*\}\})*\}\}/gi;
-const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture", "sheets"]);
 const TAG_RE = /#\[\[((?:[^[\]]|\[\[[^[\]]*\]\])+)\]\]|#([^\s,#[\]{}()]+)|\[\[((?:[^[\]]|\[\[[^[\]]*\]\])+)\]\]/g;
 const HASH_TAG_RE = /#\[\[((?:[^[\]]|\[\[[^[\]]*\]\])+)\]\]|#([^\s,#[\]{}()]+)/g;
 const TAG_ATTR_NAMES = new Set(["tag", "tags"]);

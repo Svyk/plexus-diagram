@@ -3,7 +3,7 @@ import { isDrawingString } from "./drawing-card.js";
 import { isContainerString } from "./regions.js";
 import { classifyString, readPlexus } from "./schema.js";
 
-const SKIP_TYPES = new Set(["snapshots", "regions", "trails", "picture"]);
+const SKIP_TYPES = new Set(["snapshots", "regions", "trails", "picture", "sheets"]);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" ? v : "");
 const listOf = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);

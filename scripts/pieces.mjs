@@ -48,6 +48,30 @@ export const PIECES = {
     "src/host/pdf-tables.js",
     "src/view/block-parse.js"
   ],
+  "clip": [
+    "src/view/clipping-view.js"
+  ],
+  "print": [
+    "src/view/print-dialog.js"
+  ],
+  "lift": [
+    "src/model/lift/index.js",
+    "src/model/lift/homography.js",
+    "src/model/lift/marks.js",
+    "src/model/lift/raster.js",
+    "src/model/lift/register.js",
+    "src/model/lift/separate.js",
+    "src/model/lift/vectorize.js",
+    "src/model/print-sheet.js",
+    "src/model/lift-apply.js",
+    "src/host/lift-photo.js",
+    "src/view/lift-dialog.js"
+  ],
+  "hlact": [
+    "src/model/hl-actions.js",
+    "src/view/hl-actions.js",
+    "src/view/hl-actions-editor.js"
+  ],
   "read": [
     "src/view/read-pane.js",
     "src/view/read-drawer.js",

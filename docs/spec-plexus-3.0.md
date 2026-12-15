@@ -36,6 +36,8 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | Stop | `((uid))` child of a trail | No plexus. The note is that stop's first child |
 | Landmark | `landmark` `true` on a card, text item, or section | `glyph` and `size` only while that flag is set |
 | Regions container | String `{{[[plexus-regions]]}}` or `{{[[plexus-pins]]}}`, and `type` `regions` | Not a card |
+| Print sheets container | String `Print sheets` under a board or a PDF block, `type` `sheets` | Not a card, never copied. One child block per printed sheet |
+| Print sheet record | `{{[[plexus-sheet]]}} <date> <paper>` with `plexus.sheet` `{id, kind, rect or page, paper, w, h, made}` (`w`, `h` in mm; PDF records add `box`) | Written when Print is pressed |
 | Region | `{{[[plexus-region]]: ...}}` or a PDF pin `{{[[plexus-pin]]: ...}}` | No plexus on the region block. Caption is the text after `}}` |
 | View | Region with `k=view` | Same block. `v` in the macro is the world rect, not schema `v` |
 | Snapshots | Child whose `type` is `snapshots` | Not a card |
@@ -165,6 +167,7 @@ Plexus decorates these. The button class is Roam's component button. The mount c
 | `{{[[plexus-resurface]]}}` | Panel of cards from a week, a month, or a year ago | `button.rm-xparser-default-plexus-resurface`, `data-pxd-resurface="1"` |
 | `{{[[plexus-region]]}}` | Crop or view map in place of the button | `button.rm-xparser-default-plexus-region`, `.pxd-region-crop`, `.pxd-region-view`, `data-plexus-owner="plexus-diagram"` |
 | `{{[[plexus-pin]]}}` | PDF source pin quote and crop in place of the button | `button.rm-xparser-default-plexus-pin`, `.pxd-pdf-pin`, `data-plexus-owner="plexus-diagram"` |
+| `{{[[plexus-sheet]]}}` | Small `Print sheet` chip in place of the button | `button.rm-xparser-default-plexus-sheet`, `.pxd-sheet-chip` |
 
 `{{[[plexus-regions]]}}` and `{{[[plexus-pins]]}}` are container strings. They are not given a button; Plexus hides their rows in the reading pane and in page cards. `{{[[TODO]]}}` and `{{[[DONE]]}}` are task markers, not decorated components. `{{[[embed]]}}` is how Roam nests a copy. Plexus does not claim it.
 

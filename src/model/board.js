@@ -28,6 +28,8 @@ import { regionRefModel } from "./region-card.js";
 import { drawingRefModel, isDrawingString } from "./drawing-card.js";
 import { shapeRefModel } from "./plexus-library.js";
 import { isContainerString, parseRegion } from "./regions.js";
+import { SHEET_TYPE, isSheetString } from "./sheet-block.js";
+import { readLift } from "./ink.js";
 import { listFromNodes } from "./snapshots.js";
 import { parseTrails } from "./trails.js";
 import { imageSrc } from "./export.js";
@@ -218,6 +220,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
       // A second picture block (a native copy from another board) is not a card either.
       if (depth === 0 && cplexus?.type === "picture") continue;
       const cstring = child[":block/string"] ?? "";
+      // Poster P3: print records (and their collapsed "Print sheets" block) are never cards.
+      if (cplexus?.type === SHEET_TYPE || isSheetString(cstring)) continue;
       const heading = child[":block/heading"] || 0;
       const kids = sortedChildren(child);
       const layout = normalizeItemLayout(cplexus);
@@ -353,6 +357,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(type === "text" && layout.shape && layout.borderWidth ? { borderWidth: layout.borderWidth } : {}),
         ...(type === "text" && layout.shape && layout.borderStyle ? { borderStyle: layout.borderStyle } : {}),
         ...(type === "text" && layout.ink ? { ink: layout.ink } : {}),
+        ...(readLift(cplexus?.lift) ? { lift: readLift(cplexus.lift) } : {}),
         open: type === "card" ? child[":block/open"] !== false : undefined,
         autofit: !(type === "section" && layout.fit === false),
         keepOrder: type === "section" && layout.keepOrder === true,
@@ -976,7 +981,7 @@ export function boardPreview(item, { max = 60, maxEdges = Infinity, aspect = nul
   return { count: child.items.size, aspect: target, rects, edges, bounds, empty: false };
 }
 
-const NEST_SKIP_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+const NEST_SKIP_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture", "sheets"]);
 
 // Sub-board nesting summary from an item's already-pulled children (zero extra Roam reads).
 // Direct sub-boards (including those inside sections) become chips; grandchildren show as `subCount` ("▸ N"),

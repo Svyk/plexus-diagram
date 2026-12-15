@@ -721,10 +721,12 @@ function nodeAnswers(node, needs) {
     }
     if (!need.sub) continue;
     const first = Array.isArray(value) ? value[0] : value;
+    // A reverse ref (:block/_refs) is cached by the watch pattern as bare {:db/id} rows: nothing under it is presumed.
+    const asked = need.key.includes("/_") ? null : CACHE_ASKED;
     if (first && typeof first === "object") {
       for (const inner of need.sub) {
-        if (inner.attr && !(inner.attr in first) && !CACHE_ASKED.has(inner.attr)) return false;
-        if (inner.key && first[inner.key] == null && !CACHE_ASKED.has(inner.key)) return false;
+        if (inner.attr && !(inner.attr in first) && !asked?.has(inner.attr)) return false;
+        if (inner.key && first[inner.key] == null && !asked?.has(inner.key)) return false;
       }
     }
   }
@@ -4932,6 +4934,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       noteWrite("update");
     },
 
+    // A highlight's position only; every other prop on the block, and the rest of its record, stays.
+    async updateHighlightPosition(uid, position) {
+      forgetUid(uid);
+      const props = host.pullProps(uid);
+      const record = props["pdf-highlight"];
+      if (!record || typeof record !== "object") return;
+      stats.writes++;
+      dropCoverIndex();
+      await mutate(() => data.block.update({ block: { uid, props: { ...props, "pdf-highlight": { ...record, position } } } }));
+      noteWrite("update");
+    },
+
     // Notes kept reads on a PDF block. Only the `plexus-reads` prop changes; every other prop stays.
     async updateReads(uid, reads) {
       forgetUid(uid);
@@ -5360,7 +5374,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         const count = kids.filter((k) => {
           const kp = k?.[":block/props"];
           const type = kp && typeof kp === "object" ? plainKeys(kp)?.plexus?.type : "";
-          return type !== "edges" && type !== "snapshots" && type !== "regions" && type !== "picture";
+          return type !== "edges" && type !== "snapshots" && type !== "regions" && type !== "picture" && type !== "sheets";
         }).length;
         let boards = 0;
         for (const k of kids) if (itemKind(k, null) === "board") boards += 1;
@@ -5679,6 +5693,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
                 if (marker === "regions" && !specialSeen.regions) { specialSeen.regions = true; continue; }
                 if (marker === "trails" && !specialSeen.trails) { specialSeen.trails = true; continue; }
                 if (marker === "picture") { specialSeen.picture = true; continue; }
+                if (marker === "sheets") continue;
               }
               const cstring = child[":block/string"] ?? "";
               const heading = child[":block/heading"] || 0;

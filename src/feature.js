@@ -55,6 +55,8 @@ import { parseRegion } from "./model/regions.js";
 import { boardsFromRefs, PIN_BOARDS_QUERY, pinOpenFallback, pinOpenPlan, pinPdfUrl, pxdPinTarget, takePendingPin } from "./model/pdf-pin.js";
 import { pdfMacroUrl } from "./model/pdf.js";
 import { mountPdfPin } from "./view/pdf-pin-view.js";
+import { mountSheetChip } from "./view/sheet-chip.js";
+import { isSheetString } from "./model/sheet-block.js";
 import { boardPath } from "./model/board-path.js";
 import { hostPageFromPull, unnamedBoardPlaceholder } from "./model/crumbs.js";
 import { boardLabel, boardString, classifyString, dailyPageTitle, firstLine, isUntitledBoard, parseBoardRef, parseBoardTitle, readPlexus, setBoardTitle, UNTITLED_BOARD } from "./model/schema.js";
@@ -4319,6 +4321,11 @@ export async function installPlexusDiagram({
     if (!uid) return;
     let text = "";
     try { text = host.blockString?.(uid) || ""; } catch { return; }
+    if (isSheetString(text)) {
+      const chip = mountSheetChip({ doc, button });
+      if (chip.el) regionCrops.set(button, () => { chip.destroy(); regionCrops.delete(button); });
+      return;
+    }
     const region = parseRegion(text);
     const ours = Boolean(region && region.owner === "plexus-diagram" && region.supported === true && !region.error);
     const plexusImage = Boolean(region && !region.error && (region.kind === "imgpoly" || region.kind === "imgrect"));

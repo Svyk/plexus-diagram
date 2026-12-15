@@ -2,7 +2,8 @@
 // into Roam creates. No DOM, no Roam calls; the host executes the returned plans.
 import { boundsOf, topLevelOf } from "./board.js";
 import { CARD_JSON_MIME, cardJsonPayload, copiedPartPlan, parseCardJson } from "./pdf-pin.js";
-import { PLEXUS_KEY, edgeString, plainKeys, semanticRef, serializeEdge } from "./schema.js";
+import { PLEXUS_KEY, edgeString, plainKeys, readPlexus, semanticRef, serializeEdge } from "./schema.js";
+import { SHEET_TYPE } from "./sheet-block.js";
 
 export const PLEXUS_MIME = "application/x-plexus-cards";
 
@@ -171,7 +172,9 @@ const REF = /\(\(([\w-]+)\)\)/g;
 const rewriteRefs = (string, uidMap) => String(string ?? "").replace(REF, (m, uid) => (uidMap.has(uid) ? `((${uidMap.get(uid)}))` : m));
 
 function sortedKids(node) {
-  const kids = Array.isArray(node?.[":block/children"]) ? node[":block/children"] : [];
+  // A print record is for one printed paper: a copy of the block never carries it (its sheet code must stay unique).
+  const kids = (Array.isArray(node?.[":block/children"]) ? node[":block/children"] : [])
+    .filter((c) => readPlexus(c?.[":block/props"])?.type !== SHEET_TYPE);
   return kids
     .map((c, i) => ({ c, i }))
     .sort((a, b) => (a.c[":block/order"] ?? a.i) - (b.c[":block/order"] ?? b.i) || a.i - b.i)

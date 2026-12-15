@@ -375,7 +375,7 @@ export function openRegionView({ doc, button, region, loadBoard, onOpen, delayMs
   return { destroy, pending };
 }
 
-const REGION_BUTTONS = "button.rm-xparser-default-plexus-region, button.rm-xparser-default-plexus-pin";
+const REGION_BUTTONS = "button.rm-xparser-default-plexus-region, button.rm-xparser-default-plexus-pin, button.rm-xparser-default-plexus-sheet";
 
 export function eachRegionButton(root, fn, cap = REGION_SCAN_CAP) {
   if (!root || (root.nodeType !== 1 && root.nodeType !== 9) || typeof fn !== "function") return 0;

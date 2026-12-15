@@ -50,6 +50,8 @@ import { BODY_EDITING, setBodyState } from "../body-state.js";
 import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceChipKey } from "../model/source-chip.js";
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
+import { clippingOfString } from "../model/clipping.js";
+import { SHEET_CONTAINER, isSheetString } from "../model/sheet-block.js";
 import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
 import { fitTableHost, mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
@@ -94,10 +96,10 @@ const noteBodyMs = (uid, ms) => {
 };
 const UNMOUNT_AFTER_MS = UNMOUNT_GRACE_MS;
 const HYDRATE_CAP_MS = 900;
-const CONTENT_LIMIT = 12;
+export const CONTENT_LIMIT = 12;
 // UX3 A1: rows show to the depth Roam shows (open blocks only). CONTENT_LIMIT still caps the rows; key and poster
 // walks stop after CONTENT_NODES blocks.
-const CONTENT_DEPTH = 32;
+export const CONTENT_DEPTH = 32;
 const CONTENT_NODES = 64;
 const OUTLINE_CAP = 300;
 const OUTLINE_FETCH = 2000;
@@ -182,7 +184,7 @@ export function isTextEntryTarget(target) {
   // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
   // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards. So is every
   // key in the Add panel's calendar (.pxd-lcal, R7 L2): arrows move between days.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal");
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal, .pxd-print-dialog, .pxd-lift-dialog");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
@@ -585,8 +587,8 @@ export async function waitHydrateQuiet(el, capMs = HYDRATE_CAP_MS) {
   }
 }
 
-const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
-const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
+export const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
+export const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 
 // WS12: the rows of a {{[[table]]}} block as [[{ uid, string }]], from its pulled children, when the whole table is
@@ -650,7 +652,9 @@ const stickyTitleOf = (string) => {
 // Direct children that count as rows. Better Tasks attribute children are chips, never rows, bullets or badge counts.
 const isTaskAttrString = (s) => taskAttrId(s) !== null;
 const skipChildString = (s) => isTaskAttrString(s) || isStructuralString(s) || isSourceAttrString(s);
-const visibleKids = (list) => (list || []).filter((c) => !skipChildString(childString(c)));
+// Poster P3: the "Print sheets" block of a printed PDF holds only records.
+const isSheetBox = (c) => childString(c).trim() === SHEET_CONTAINER && childKids(c).length > 0 && childKids(c).every((k) => isSheetString(childString(k)));
+export const visibleKids = (list) => (list || []).filter((c) => !skipChildString(childString(c)) && !isSheetBox(c));
 // A note card whose block is a task, with Better Tasks loaded, draws a light Plexus checkbox (a span, not an input, so
 // it is not one of Better Tasks' 100 decorated checkboxes) and renders the rest of the title with the marker cut off.
 // A click on that checkbox completes through Better Tasks' own checkbox path (src/view/task-complete.js), so the
@@ -1067,6 +1071,8 @@ export function createItemRenderer({
   // HEP-13: (state, item) for an EPUB card's Read pill or an EPUB highlight card's Open in book pill.
   onEpubOpen = null,
   onWebCard = null,
+  // Poster P2: { supports(spec), mount(parent, info) }. A card on a PDF source pin draws that page rectangle.
+  clippings = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -1270,6 +1276,9 @@ export function createItemRenderer({
     if (item?.kind === "block") {
       const sig = sourceChipKey(sourceChipOf(item));
       if (sig) key += `\u0001${sig}`;
+      // A clipping's rectangle lives in the pin block outside the board.
+      const pinned = clippings ? host?.blockString?.(item.target?.uid) : "";
+      if (typeof pinned === "string" && pinned.includes("plexus-pin")) key += `\u0001clip:${pinned}`;
     }
     if ((item?.kind === "drawing-ref" || item?.kind === "region-ref") && !interopAllowed()) key += "\u0001interop-off";
     if (item?.kind === "block") {
@@ -2132,6 +2141,8 @@ export function createItemRenderer({
     rec.scrollOff = null;
     try { rec.pdfCoverOff?.(); } catch { /* already off */ }
     rec.pdfCoverOff = null;
+    try { rec.clipOff?.destroy(); } catch { /* already off */ }
+    rec.clipOff = null;
     try { rec.hlHoverOff?.(); } catch { /* already off */ }
     rec.hlHoverOff = null;
     try { rec.imgFitOff?.(); } catch { /* already off */ }
@@ -2678,6 +2689,7 @@ export function createItemRenderer({
       rec.refBoard = false;
       rec.refImage = false;
       rec.regionImg = false;
+      rec.clipping = null;
       if (item.kind === "block" && item.target?.uid) {
         const refString = host?.blockString?.(item.target.uid);
         if (typeof refString === "string") {
@@ -2686,8 +2698,13 @@ export function createItemRenderer({
           rec.refBoard = refKind === "board";
           rec.refImage = refKind === "image";
           rec.regionImg = imageRegionString(refString);
+          if (clippings) {
+            const spec = clippingOfString(refString);
+            if (spec && clippings.supports(spec)) rec.clipping = spec;
+          }
         }
         if (rec.refBoard) rec.refTitle = boardLabel(rec.refString, (id) => host?.blockString?.(id));
+        else if (rec.clipping) rec.refTitle = `p. ${rec.clipping.page}${rec.clipping.caption ? ` · ${rec.clipping.caption.slice(0, REF_TITLE_MAX)}` : ""}`;
         else rec.refTitle = typeof refString === "string" ? firstLine(refString).slice(0, REF_TITLE_MAX) : "";
       } else rec.refTitle = "";
     }
@@ -2702,6 +2719,8 @@ export function createItemRenderer({
     if (item.type !== "section" && item.fontSize) cls.push("pxd-fs");
     if (item.textColor) cls.push("pxd-has-textc");
     if (item.type === "text" && item.ink) cls.push("pxd-item--ink");
+    // Poster P4: what a lift wrote. The raw layer hides unless the board shows lifted ink; a band is translucent.
+    if (item.lift?.layer === "raw" || item.lift?.layer === "band") cls.push(`pxd-item--lift-${item.lift.layer}`);
     if (item.type === "text" && item.shape) cls.push("pxd-item--shape", `pxd-item--shape-${item.shape}`);
     else if (isSticky(item)) cls.push("pxd-item--sticky");
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");
@@ -2709,7 +2728,8 @@ export function createItemRenderer({
     if (rec.solo && item.type !== "section") cls.push(SOLO_CLASS);
     const loneImage = item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids));
     // E2: a tap on this card's text can edit it (the text cursor and cardTextHit both key on the class).
-    if (tapEditItem(item) && !loneImage) cls.push(TAP_EDIT_CLASS);
+    if (tapEditItem(item) && !loneImage && !rec.clipping) cls.push(TAP_EDIT_CLASS);
+    if (rec.clipping) cls.push("pxd-item--clipping");
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
@@ -7199,6 +7219,9 @@ export function createItemRenderer({
     } else if (item.kind === "highlight" && item.highlight) {
       paintHighlight(rec, item, budget);
       armHighlightWatch(rec, item);
+    } else if (item.kind === "block" && rec.clipping) {
+      setHeaderTitle(rec.header, String(rec.refTitle || "").slice(0, HEADER_TEXT_MAX));
+      rec.clipOff = clippings.mount(rec.body, { cardUid: item.uid, pinUid: item.target.uid, spec: rec.clipping });
     } else if (item.kind === "block") {
       const ref = item.target.uid;
       const refString = host?.blockString?.(ref);
@@ -9598,7 +9621,7 @@ export function createItemRenderer({
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || rec.type === "section" || item.kind === "board" || item.kind === "drawing-ref" || rec.refBoard) return false;
-    if (shapeRefOf(item)) return false;
+    if (shapeRefOf(item) || rec.clipping) return false;
     if (editing?.uid === uid) return true;
     hideRowPort();
     if (virtual()) attachShell(rec);

@@ -626,7 +626,8 @@ function ringOf(strokes, ids, o) {
 
 // Join the groups that are pieces of one loop (ringOf): groups of near colour (epsColor) within ringGapMm of each other
 // form a candidate; the candidate, or it less one group (an arrow or a word touching the loop), less its line-like
-// groups, is tested, and kept only when it holds printed text (heldLines), so two lines one above the other are no loop; a
+// groups, is tested, and kept only when it is two groups or more (one group is classifyPen's to judge) and holds
+// printed text (heldLines), so two lines one above the other are no loop; a
 // ring found then takes in the pieces inside its box. Returns { groups, rings } with rings the set
 // of joined groups.
 function ringGroups(strokes, groups, o, segs = []) {
@@ -655,7 +656,7 @@ function ringGroups(strokes, groups, o, segs = []) {
   const rings = [];
   const ids = (list) => list.flatMap((i) => groups[i]);
   for (const comp of comps.values()) {
-    if (comp.length > 16) continue;
+    if (comp.length < 2 || comp.length > 16) continue;
     const tries = [comp];
     if (comp.length > 1) for (const k of comp) tries.push(comp.filter((i) => i !== k));
     const straight = comp.filter((i) => {
@@ -667,7 +668,7 @@ function ringGroups(strokes, groups, o, segs = []) {
     let best = null;
     for (const t of tries) {
       const ring = ringOf(strokes, ids(t), o);
-      if (ring && heldLines(ring.box, segs).length && (!best || t.length > best.length)) best = t;
+      if (ring && t.length >= 2 && heldLines(ring.box, segs).length && (!best || t.length > best.length)) best = t;
     }
     if (!best) continue;
     for (const i of best) used.add(i);
@@ -902,6 +903,7 @@ export function classifyMarks(result, opts = {}) {
   const groupList = refined.groups;
   const marks = [];
   const geo = new Map();
+  const loopMarks = new Set();
   const addPen = (ids) => {
     const m = measure(strokes, ids, o.step);
     const c = classifyPen(m, segs, refined.rings.has(ids));
@@ -909,6 +911,7 @@ export function classifyMarks(result, opts = {}) {
     for (const s of ids) if (lengthOf(strokes[s].points || []) > lengthOf(strokes[longest].points || [])) longest = s;
     const mark = { kind: c.kind, color: strokes[longest].color || "#282828", strokes: ids.slice().sort((a, b) => a - b), highlights: [], lines: c.lines, box: m.box, score: c.score, tail: c.tail || null, head: c.head || null, closed: !!c.closed };
     geo.set(mark, m);
+    if (refined.rings.has(ids)) loopMarks.add(mark);
     return mark;
   };
   for (const ids of groupList) marks.push(addPen(ids));
@@ -943,7 +946,7 @@ export function classifyMarks(result, opts = {}) {
       const u = { x: dx / dl, y: dy / dl };
       for (let b = 0; b < marks.length; b += 1) {
         const pc = marks[b];
-        if (b === a || (pc.kind !== "drawing" && pc.kind !== "note") || pc.closed || geo.get(pc).major > 20) continue;
+        if (b === a || (pc.kind !== "drawing" && pc.kind !== "note") || loopMarks.has(pc) || geo.get(pc).major > 20) continue;
         let far = -Infinity;
         let ok = true;
         let farP = null;

@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { classifyMarks } from "../src/model/lift/classify.js";
 import { liftPhoto } from "../src/model/lift/index.js";
-import { makePhoto, originalRenderer, rpSheet } from "./fixtures/lift-synth.js";
+import { makeCase, makePhoto, markScores, originalRenderer, rpSheet } from "./fixtures/lift-synth.js";
 
 const SHEET = { w: 279.4, h: 215.9 };
 // The Roam Plexus live case's ellipse (sheet 817890): the nine pieces liftPhoto made of a pen ellipse traced twice round
@@ -74,4 +74,15 @@ test("the synthetic live case: the ellipse lifts as one closed drawing", async (
   assert.deepEqual(there.map((m) => [m.kind, m.closed]), [["drawing", true]]);
   assert.ok(there[0].lines.length >= 1);
   assert.ok(!r.marks.some((m) => m.kind === "underline" || m.kind === "sidebar"));
+});
+
+test("only a loop in pieces is joined: a one-stroke loop at an arrow's head is still taken in as its head", async () => {
+  // Bench case 27 (the marked set): an arrow whose head piece turns round on itself. L5-2 first took that piece, a
+  // single group, as a loop and kept it out of the arrow, losing the arrow's end.
+  const c = makeCase(27, { marks: true, long: 2400, curl: 0, penOverHighlight: false, notes: 0 });
+  const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
+  assert.equal(r.ok, true);
+  const s = markScores(r, c.desc);
+  assert.equal(s.arrowOk, s.arrowN);
+  assert.ok(!r.marks.some((m) => m.closed && m.strokes.length === 1 && r.marks.some((a) => a.kind === "arrow" && a.to === m.id)), "no one-stroke loop split off an arrow");
 });

@@ -13,7 +13,7 @@ import { summarize, noiseFloor, verdict } from "./lib/stats.mjs";
 
 const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min", "window"]);
 const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick", "any-window"]);
-const METRICS = ["ttnp", "stalls.total", "stalls.worst", "stalls.n", "frames.max", "content.live.p95", "long.total"];
+const METRICS = ["ttnp", "stalls.total", "stalls.worst", "stalls.n", "frames.max", "frames.hitchPerS", "frames.over2", "content.live.p95", "long.total"];
 
 export function parseArgs(argv) {
   const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null, window: null, anyWindow: false };

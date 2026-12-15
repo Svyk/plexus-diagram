@@ -265,17 +265,18 @@ export function buildReport(opts = {}) {
       const nSkip = ls.filter((l) => l.skip).length, nFail = ls.filter((l) => !l.skip && (l.err || l.extra?.ok === false)).length;
       const nOk = ls.filter((l) => !l.skip && !l.err && l.extra?.ok !== false).length;
       const okCol = `${nOk} / ${nSkip} / ${nFail}`;
-      if (!gl.length) { rows.push([sc.split("/")[1], 0, okCol, "-", "-", "-", "-", "-"]); continue; }
+      if (!gl.length) { rows.push([sc.split("/")[1], 0, okCol, "-", "-", "-", "-", "-", "-"]); continue; }
       const oth = gl.map((l) => sumVals(l.owner?.other));
       rows.push([
         sc.split("/")[1], gl.length, okCol, rng(gl.map((l) => l.ttnp)),
         `${f(medOf(gl, "stalls.n"))} / ${f(medOf(gl, "stalls.total"))} / ${f(medOf(gl, "stalls.worst"))}`,
         `${f(medOf(gl, "frames.p95"))} / ${f(medOf(gl, "frames.max"))}`,
+        `${f(medOf(gl, "frames.hitchPerS"))} / ${f(medOf(gl, "frames.over2"))}`,
         `${f(medOf(gl, "content.readable.p95"))} / ${f(medOf(gl, "content.live.p95"))}`,
         `${f(medOf(gl, "owner.plexus"))} / ${f(medOf(gl, "owner.roam"))} / ${f(med(oth))} / ${f(medOf(gl, "owner.render"))} / ${f(medOf(gl, "owner.unattributed"))}`,
       ]);
     }
-    base.push(`### ${g}\n\n${table(["scenario", "runs", "ok / skipped / failed", "time to next paint p50 (min..max) ms", "stalls per run (n / ms / worst)", "frames p95 / max (ms)", "cards readable p95 / live p95 (ms)", "ms inside stalls: Plexus / Roam / other / style+layout / unattributed"], rows)}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
+    base.push(`### ${g}\n\n${table(["scenario", "runs", "ok / skipped / failed", "time to next paint p50 (min..max) ms", "stalls per run (n / ms / worst)", "frames p95 / max (ms)", "hitch ms per s / frames over 2.5 x display", "cards readable p95 / live p95 (ms)", "ms inside stalls: Plexus / Roam / other / style+layout / unattributed"], rows)}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
   }
   out.push(`## Baseline\n\n${base.join("\n\n") || "(no timed lines for this label)"}`);
 

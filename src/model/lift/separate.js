@@ -243,7 +243,9 @@ export function windowRadii(field, opts = {}) {
 
 // Pixels outside a mask with mask pixels on both sides within r along one axis (left and right, or above and below).
 // label (optional Int32Array) gives each such pixel the label of the mask pixel before it.
-function between(mask, w, h, r, label = null, labels = null) {
+// Only inside boxes ([x0, y0, x1, y1], inclusive) when given: a box is a component's box grown by 2 r + 1, so it
+// holds every pair of mask pixels that bridges a pixel within r of that component.
+function between(mask, w, h, r, label = null, labels = null, boxes = null) {
   const out = new Uint8Array(w * h);
   const before = new Int32Array(Math.max(w, h));
   const scan = (start, step, len) => {
@@ -261,9 +263,47 @@ function between(mask, w, h, r, label = null, labels = null) {
       if (before[t] && next >= 0 && next - t <= r) { out[i] = 1; if (label) label[i] = before[t]; }
     }
   };
-  for (let y = 0; y < h; y += 1) scan(y * w, 1, w);
-  for (let x = 0; x < w; x += 1) scan(x, w, h);
+  for (const [x0, y0, x1, y1] of boxes || [[0, 0, w - 1, h - 1]]) {
+    for (let y = y0; y <= y1; y += 1) scan(y * w + x0, 1, x1 - x0 + 1);
+    for (let x = x0; x <= x1; x += 1) scan(y0 * w + x, w, y1 - y0 + 1);
+  }
   return out;
+}
+
+// Component boxes of cc (labels where keep(id) is true), grown by pad and clamped to the image.
+function boxesOf(cc, w, h, pad, keep = () => true) {
+  const out = [];
+  for (let id = 1; id <= cc.count; id += 1) {
+    if (!keep(id)) continue;
+    out.push([Math.max(0, cc.x0[id] - pad), Math.max(0, cc.y0[id] - pad), Math.min(w - 1, cc.x1[id] + pad), Math.min(h - 1, cc.y1[id] + pad)]);
+  }
+  return out;
+}
+
+// A binary closing (dilate then erode, square radius r) and a 1-px dilation of mask, computed only inside boxes and
+// written into closed / ring (full size). Boxes are pen components grown by 2 r + 2, so every pixel within r + 1 of
+// the pen is inside the part that is written.
+function closeInBoxes(mask, w, h, r, boxes, closed, ring) {
+  for (const [x0, y0, x1, y1] of boxes) {
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    const crop = new Uint8Array(cw * ch);
+    for (let y = 0; y < ch; y += 1) crop.set(mask.subarray((y + y0) * w + x0, (y + y0) * w + x0 + cw), y * cw);
+    const c = erodeMask(dilateMask(crop, cw, ch, r), cw, ch, r);
+    const g = dilateMask(crop, cw, ch, 1);
+    // A crop cuts other strokes at its edge, where the closing differs from the whole image's: keep r + 1 px off the
+    // edge unless the edge is the image's own.
+    const m = r + 1;
+    const xa = x0 > 0 ? m : 0;
+    const ya = y0 > 0 ? m : 0;
+    const xb = x1 < w - 1 ? cw - m : cw;
+    const yb = y1 < h - 1 ? ch - m : ch;
+    for (let y = ya; y < yb; y += 1) for (let x = xa; x < xb; x += 1) {
+      const i = (y + y0) * w + x + x0;
+      if (c[y * cw + x]) closed[i] = 1;
+      if (g[y * cw + x]) ring[i] = 1;
+    }
+  }
 }
 
 // Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
@@ -304,7 +344,8 @@ export function inkMask(photoFlat, original, opts = {}) {
   // the marker pixels give the patch its colour); the pen itself still wins those pixels below.
   let bridged = opened;
   if (o.penOverHighlight !== false) {
-    const inside = between(opened, w, h, Math.max(2, Math.round(scale * 1.5)));
+    const rb = Math.max(2, Math.round(scale * 1.5));
+    const inside = between(opened, w, h, rb, null, null, boxesOf(components(opened, w, h), w, h, 2 * rb + 1));
     bridged = Uint8Array.from(opened);
     for (let i = 0; i < n; i += 1) if (inside[i] && !ignore[i] && Lo[i] >= 200 && Lf[i] < o.hlLight) bridged[i] = 1;
   }
@@ -400,14 +441,21 @@ export function inkMask(photoFlat, original, opts = {}) {
   const restored = o.restore === false ? null : new Uint8Array(n);
   if (restored) {
     const rr = Math.max(1, Math.round(scale * o.restoreMm));
-    const closed = erodeMask(dilateMask(penMask, w, h, rr), w, h, rr);
-    const ring = dilateMask(penMask, w, h, 1);
+    const closed = new Uint8Array(n);
+    const ring = new Uint8Array(n);
+    const penBoxes = boxesOf(pcc, w, h, 2 * rr + 2, (id) => strong[id] && pcc.area[id] >= minInk && Math.sqrt(thick[id]) <= maxR);
+    closeInBoxes(penMask, w, h, rr, penBoxes, closed, ring);
     const list = [];
-    for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    const seen = new Uint8Array(n);
+    for (const [x0, y0, x1, y1] of penBoxes) for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) {
+      const i = y * w + x;
+      if (seen[i]) continue;
+      seen[i] = 1;
       if (penMask[i] || otherMask[i] || ignore[i] || !(closed[i] || ring[i])) continue;
       if (255 - Lf[i] <= o.margin || Le[i] >= 255 - o.margin) continue;
       list.push(i);
     }
+    list.sort((p, q) => p - q);
     const lab = pcc.labels;
     let pending = list;
     for (let pass = 0; pass < rr + 2 && pending.length; pass += 1) {
@@ -443,17 +491,26 @@ export function inkMask(photoFlat, original, opts = {}) {
   const under = o.penOverHighlight === false ? null : new Uint8Array(n);
   const underLabel = under ? new Int32Array(n) : null;
   if (fringe) {
-    const nearPen = dilateMask(penMask, w, h, 2);
+    const pen0 = Uint8Array.from(penMask);
+    const nearPen = (i) => {
+      const x = i % w;
+      const y = (i - x) / w;
+      for (let yy = Math.max(0, y - 2); yy <= Math.min(h - 1, y + 2); yy += 1) {
+        for (let xx = Math.max(0, x - 2); xx <= Math.min(w - 1, x + 2); xx += 1) if (pen0[yy * w + xx]) return true;
+      }
+      return false;
+    };
     for (let i = 0; i < n; i += 1) {
       const lab = regionLabel[i];
-      if (!nearPen[i] || penMask[i] || !hl[i] || !lab || !patchColor[lab]) continue;
+      if (penMask[i] || !hl[i] || !lab || !patchColor[lab] || !nearPen(i)) continue;
       const k = i * 4;
       const d0 = Math.abs(hueOf([fd[k], fd[k + 1], fd[k + 2]]) - patchHue[lab]);
       if (Math.min(d0, 360 - d0) > o.fringeHue) { fringe[i] = 1; penMask[i] = 1; }
     }
     const hlMask = new Uint8Array(n);
     for (let i = 0; i < n; i += 1) if (region[i] && regionLabel[i] && patchColor[regionLabel[i]]) hlMask[i] = 1;
-    under.set(between(hlMask, w, h, Math.max(2, Math.round(o.penMaxMm * scale)), underLabel, regionLabel));
+    const ru = Math.max(2, Math.round(o.penMaxMm * scale));
+    under.set(between(hlMask, w, h, ru, underLabel, regionLabel, boxesOf(hcc, w, h, rClose + 2 * ru + 2, (id) => !!patchColor[id])));
   }
 
   const inkLayer = new Uint8ClampedArray(n * 4);

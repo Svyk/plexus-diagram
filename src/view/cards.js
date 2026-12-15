@@ -10,6 +10,7 @@ import { frameSliceMs } from "../frame-clock.js";
 import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, parseLoneImage, plainText } from "../model/schema.js";
 import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
+import { trim } from "../text-fast.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
 import { commentCount } from "../model/section6.js";
@@ -2727,7 +2728,7 @@ export function createItemRenderer({
     if (item.collapsed && item.type !== "section" && !revealing(item)) cls.push("pxd-item--collapsed");
     if (item.type === "section" && item.collapsed) cls.push("pxd-section--collapsed");
     if (item.type === "section" && item.look === "lane") cls.push("pxd-section--lane", item.axis === "vertical" ? "pxd-lane-v" : "pxd-lane-h");
-    if (!item.string?.trim()) cls.push("pxd-item--empty");
+    if (!trim(item.string)) cls.push("pxd-item--empty");
     if (item.type === "text" && FONT_SIZES.includes(item.fontSize)) cls.push(`pxd-item--fs${item.fontSize}`);
     if (item.type !== "section" && item.fontSize) cls.push("pxd-fs");
     if (item.textColor) cls.push("pxd-has-textc");
@@ -3890,7 +3891,7 @@ export function createItemRenderer({
     if (shellQueue.length && shellsLive && !shellBg && !priorityFrame) armShellPump();
     const chips = board?.chips || [];
     if (chips.length !== prevChips.length || chips.some((n, i) => n !== prevChips[i])) {
-      for (const rec of shells.values()) renderBadges(rec);
+      renderAllBadges();
     }
   };
 
@@ -8406,7 +8407,7 @@ export function createItemRenderer({
         if (timers?.frame) timers.frame(step);
         else step();
       } else {
-        for (const rec of shells.values()) renderBadges(rec);
+        renderAllBadges();
       }
     }
   };
@@ -8751,19 +8752,62 @@ export function createItemRenderer({
   let changedUids = null;
   let badgeBuilds = 0;
   // Everything the chip list reads, as primitives and object identities (compared one by one with ===). item.string and
-  // item.content change in place on a typed edit, so both are in the list.
-  const badgeInputsOf = (rec, item) => {
-    const info = badgeMap?.get?.(rec.uid) || null;
+  // item.content change in place on a typed edit, so both are in the list. P2-3: the values that are the same for every
+  // card in one pass (day, Better Tasks editable, task names, attribute options) are read once per pass, and each record
+  // keeps one slot array that is overwritten in place, so an unchanged pass allocates nothing.
+  const BADGE_SLOTS = 20;
+  let badgePassOn = false;
+  let badgePassVal = null;
+  let badgeArrayAllocs = 0;
+  let badgePassKeys = 0;
+  const badgePassNow = () => {
+    badgePassKeys += 1;
     const day = new Date();
-    return [
-      item, item.string, item.content, item.kind, item.type, rec.refString,
-      info?.refs, info?.boards, info?.open, info?.done, info?.comments, info?.commentThread,
-      commentCount(lastBoard, rec.uid), showBadges, taskChips, lod,
-      Boolean(bt?.available?.()) && typeof onTaskChip === "function", taskNamesSig(), attrOptionsSig(),
-      day.getFullYear() * 10000 + day.getMonth() * 100 + day.getDate(),
-    ];
+    return {
+      editable: Boolean(bt?.available?.()) && typeof onTaskChip === "function",
+      names: taskNamesSig(),
+      attr: attrOptionsSig(),
+      day: day.getFullYear() * 10000 + day.getMonth() * 100 + day.getDate(),
+    };
+  };
+  const slotDiff = (arr, i, v) => { if (arr[i] === v) return 0; arr[i] = v; return 1; };
+  // True when every input equals the last painted one (and the record has painted before). Always leaves the slots current.
+  const badgeInputsSame = (rec, item) => {
+    let arr = rec.badgeIn;
+    let changed = 0;
+    if (!arr) { arr = rec.badgeIn = new Array(BADGE_SLOTS); badgeArrayAllocs += 1; changed = 1; }
+    const pass = badgePassOn ? (badgePassVal || (badgePassVal = badgePassNow())) : badgePassNow();
+    const info = badgeMap?.get?.(rec.uid) || null;
+    changed |= slotDiff(arr, 0, item);
+    changed |= slotDiff(arr, 1, item.string);
+    changed |= slotDiff(arr, 2, item.content);
+    changed |= slotDiff(arr, 3, item.kind);
+    changed |= slotDiff(arr, 4, item.type);
+    changed |= slotDiff(arr, 5, rec.refString);
+    changed |= slotDiff(arr, 6, info?.refs);
+    changed |= slotDiff(arr, 7, info?.boards);
+    changed |= slotDiff(arr, 8, info?.open);
+    changed |= slotDiff(arr, 9, info?.done);
+    changed |= slotDiff(arr, 10, info?.comments);
+    changed |= slotDiff(arr, 11, info?.commentThread);
+    changed |= slotDiff(arr, 12, commentCount(lastBoard, rec.uid));
+    changed |= slotDiff(arr, 13, showBadges);
+    changed |= slotDiff(arr, 14, taskChips);
+    changed |= slotDiff(arr, 15, lod);
+    changed |= slotDiff(arr, 16, pass.editable);
+    changed |= slotDiff(arr, 17, pass.names);
+    changed |= slotDiff(arr, 18, pass.attr);
+    changed |= slotDiff(arr, 19, pass.day);
+    return changed === 0 && rec.badgeInOk === true;
   };
   const attrOptionsSig = () => { const o = attrOptions(); return `${o.commaRefs}|${o.remoteProxies}`; };
+  // One pass over every shell shares one pass key.
+  const renderAllBadges = () => {
+    const outer = badgePassOn;
+    badgePassOn = true;
+    if (!outer) badgePassVal = null;
+    try { for (const rec of shells.values()) renderBadges(rec); } finally { if (!outer) { badgePassOn = false; badgePassVal = null; } }
+  };
   const renderBadges = (rec) => {
     const changed = Boolean(changedUids?.has(rec.uid));
     if (changed !== (rec.changedPaint === true)) {
@@ -8773,20 +8817,17 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(rec.uid);
     const picked = picksOn();
     const visible = (showBadges || picked) && lod === "detail" && rec.type === "card" && item && editing?.uid !== rec.uid;
-    const clear = () => { if (rec.badgeEl) { rec.badgeEl.remove(); rec.badgeEl = null; } rec.badgeKey = null; rec.badgeIn = null; };
+    const clear = () => { if (rec.badgeEl) { rec.badgeEl.remove(); rec.badgeEl = null; } rec.badgeKey = null; rec.badgeInOk = false; };
     if (!visible) return clear();
     // W7 P1-4 (badgeMemo): the chips are a function of these inputs. Same inputs as the last paint and the row still in
     // place means nothing to build. Property chips (picks) read outside state, so a picked board always builds.
-    let inputs = null;
+    let memo = false;
     if (!picked && speedOf().badgeMemo !== false) {
-      inputs = badgeInputsOf(rec, item);
-      const last = rec.badgeIn;
-      if (last && last.length === inputs.length && rec.badgeKey === rec.badgeInKey && (rec.badgeEl ? rec.badgeEl.parentElement === rec.el : rec.badgeKey === null)) {
-        let same = true;
-        for (let i = 0; i < inputs.length; i += 1) if (last[i] !== inputs[i]) { same = false; break; }
-        if (same) return;
-      }
-    }
+      memo = true;
+      const same = badgeInputsSame(rec, item);
+      if (same && rec.badgeKey === rec.badgeInKey && (rec.badgeEl ? rec.badgeEl.parentElement === rec.el : rec.badgeKey === null)) return;
+      rec.badgeInOk = false;
+    } else rec.badgeInOk = false;
     badgeBuilds += 1;
     const chips = [];
     let propChips = [];
@@ -8800,7 +8841,7 @@ export function createItemRenderer({
     if (!showBadges) {
       for (const c of propChips) chips.push({ cls: "prop", text: `${c.name}: ${c.text}`, title: `${c.name}:: ${c.text}` });
       const painted = paintBadges(rec, chips, clear);
-      rec.badgeIn = inputs; rec.badgeInKey = rec.badgeKey;
+      rec.badgeInOk = memo; rec.badgeInKey = rec.badgeKey;
       return painted;
     }
     const info = badgeMap?.get?.(rec.uid) || null;
@@ -8824,7 +8865,7 @@ export function createItemRenderer({
     const shown = propChips.length ? new Set(propChips.map((c) => c.name)) : null;
     for (const text of attrChipsOf(rec, item, shown)) chips.push({ cls: "attr", text });
     const painted = paintBadges(rec, chips, clear);
-    rec.badgeIn = inputs; rec.badgeInKey = rec.badgeKey;
+    rec.badgeInOk = memo; rec.badgeInKey = rec.badgeKey;
     return painted;
   };
   const paintBadges = (rec, chips, clear) => {
@@ -8889,7 +8930,7 @@ export function createItemRenderer({
   };
   const setChanged = (set) => {
     changedUids = set instanceof Set && set.size ? set : null;
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
   };
   let badgeSig = null;
   const badgeStatsSig = (map) => {
@@ -8907,13 +8948,13 @@ export function createItemRenderer({
       badgeSig = sig;
     }
     badgeMap = next;
-    if (badgesOn()) for (const rec of shells.values()) renderBadges(rec);
+    if (badgesOn()) renderAllBadges();
   };
   // The Task Status Tags list changed (ready, unload, rename, recolour): rebuild the palette and repaint tasks.
   const refreshStatuses = () => {
     statusPal = null;
     statusSig = paletteEntries(palette()).map((row) => `${row.name}:${row.glyph}:${row.light?.base}:${row.dark?.base}`).join("|");
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
     if (!lastBoard) return;
     // Task cards whose content key changed are cleared by the sync; the content pass mounts them again.
     const tasks = new Set();
@@ -8925,13 +8966,13 @@ export function createItemRenderer({
     const next = ["full", "due only", "none"].includes(mode) ? mode : "full";
     if (next === taskChips) return;
     taskChips = next;
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
   };
   const setShowBadges = (on) => {
     const next = Boolean(on);
     if (next === showBadges) return;
     showBadges = next;
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
   };
   let trailBadgeSig = "";
   const setTrailBadges = (map) => {
@@ -11037,6 +11078,7 @@ export function createItemRenderer({
   return {
     sync,
     badgeBuildCount: () => badgeBuilds,
+    badgeAllocStats: () => ({ arrays: badgeArrayAllocs, passKeys: badgePassKeys }),
     scheduleContent,
     quiet,
     setPaused,

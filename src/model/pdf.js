@@ -72,8 +72,8 @@ const ROMAN_ONLY = /^[ivxlcdm]+\.?$/i;
 // A PDF's metadata Title is often junk: "I", "Untitled", "Microsoft Word - report". A real title has a
 // name of at least 4 characters once a Word prefix is stripped, and is not only a roman numeral.
 export function cleanPdfTitle(value) {
-  let text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-  text = text.replace(/^(?:microsoft\s+(?:word|powerpoint|excel)\s*[-\u2013\u2014]\s*)/i, "").trim();
+  let text = typeof value === "string" ? trim(value.replace(/\s+/g, " ")) : "";
+  text = trim(text.replace(/^(?:microsoft\s+(?:word|powerpoint|excel)\s*[-\u2013\u2014]\s*)/i, ""));
   if (text.length < 4) return "";
   if (ROMAN_ONLY.test(text)) return "";
   if (/^untitled\b/i.test(text)) return "";

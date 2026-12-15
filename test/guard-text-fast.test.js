@@ -7,11 +7,17 @@ import { readFileSync } from "node:fs";
 const HOT = {
   "src/model/tasks.js": ["parseRoamDay", "taskAttrId", "dueChip", "taskMeta"],
   "src/model/regions.js": ["isContainerString", "parseRegion"],
-  "src/model/pdf.js": ["pdfMacroUrl", "heavyEmbed", "heavyRefUid"],
+  "src/model/pdf.js": ["pdfMacroUrl", "heavyEmbed", "heavyRefUid", "cleanPdfTitle"],
   "src/model/pdf-pin.js": ["isSourceAttrString", "sourcePinOf"],
   "src/model/attr-model.js": ["nameOf", "attrName", "parseAttr", "valueKey"],
   "src/model/schema.js": ["classifyString", "parseLoneImage", "parseBoardRef", "parseBoardTitle", "plainText", "attrNameOf"],
   "src/model/bucket.js": ["parseTag", "parseAttr", "parseBinding", "readBinding"],
+  "src/model/pdf-cover.js": ["text"],
+  "src/model/attr-styles.js": ["parseAttrStyles"],
+  "src/model/drawing-card.js": ["isDrawingString", "drawingRefModel"],
+  "src/model/query.js": ["isQueryString"],
+  "src/model/roam-table.js": ["isRoamTableString"],
+  "src/model/sheet-block.js": ["isSheetString"],
 };
 
 function bodyOf(src, name) {

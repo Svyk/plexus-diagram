@@ -1,20 +1,21 @@
 // Attribute-edge styles and the legend filter. Both are derived from the links
 // the session already computed. Nothing here writes a block or an edge.
 import { PALETTE } from "./schema.js";
+import { trim } from "../text-fast.js";
 
 export const ATTR_DASHES = ["solid", "dashed", "dotted"];
 
 export function parseAttrStyles(raw) {
   let obj = raw;
   if (typeof raw === "string") {
-    const text = raw.trim();
+    const text = trim(raw);
     if (!text) return {};
     try { obj = JSON.parse(text); } catch { return {}; }
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
   const out = {};
   for (const [name, spec] of Object.entries(obj)) {
-    const key = String(name).trim();
+    const key = trim(String(name));
     if (!key || !spec || typeof spec !== "object" || Array.isArray(spec)) continue;
     const row = {};
     if (PALETTE.includes(spec.color)) row.color = spec.color;

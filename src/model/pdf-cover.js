@@ -1,5 +1,6 @@
 // PDF-U1 cover plan. Pure. No DOM, no store, no graph write.
 // A bad argument degrades to an empty result. Nothing here throws.
+import { trim } from "../text-fast.js";
 
 export const WARM_AFTER_MS = 1500;
 export const WARM_MAX = 8;
@@ -16,7 +17,7 @@ function imageOf(value) {
 }
 
 function text(value) {
-  return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" ? trim(value) : "";
 }
 
 function whole(value) {

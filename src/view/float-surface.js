@@ -8,10 +8,18 @@ export const FLOAT_ATTR = "data-pxd-float";
 export const FLOAT_SELECTOR = `[${FLOAT_ATTR}]`;
 
 // modal: the surface blocks the page behind it (a backdrop): it also gets aria-modal="true".
+// W7-W1-5: the modal surfaces markFloat made, so a key does not run querySelectorAll over the document. A surface
+// is dropped once it has been seen in the document and then left it; hepta-r3-float-surfaces.test.js keeps every
+// modal surface on markFloat.
+const modals = new Set();
+const seenIn = new WeakSet();
 export function markFloat(el, { modal = false } = {}) {
   if (!el?.setAttribute) return el;
   el.setAttribute(FLOAT_ATTR, "");
-  if (modal) el.setAttribute("aria-modal", "true");
+  if (modal) {
+    el.setAttribute("aria-modal", "true");
+    modals.add(el);
+  }
   return el;
 }
 
@@ -27,8 +35,14 @@ export function floatOwnsKeys(root, target, active) {
   // Fix R4: an open modal surface outside the root owns the keys wherever focus went (a press on its title or list
   // padding leaves focus on the body).
   const doc = root?.ownerDocument || target?.ownerDocument || active?.ownerDocument || globalThis.document;
-  for (const m of doc?.querySelectorAll?.('[aria-modal="true"]') || []) {
-    if (m.hasAttribute?.(FLOAT_ATTR) && m.isConnected !== false && !root?.contains?.(m)) return true;
+  for (const m of modals) {
+    if (m.isConnected === false) {
+      if (seenIn.has(m)) modals.delete(m);
+      continue;
+    }
+    seenIn.add(m);
+    if (typeof doc?.contains === "function" && !doc.contains(m)) continue;
+    if (m.getAttribute?.("aria-modal") === "true" && m.hasAttribute?.(FLOAT_ATTR) && !root?.contains?.(m)) return true;
   }
   return false;
 }

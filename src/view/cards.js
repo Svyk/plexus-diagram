@@ -302,6 +302,17 @@ function pageCaretChrome(node) {
   return false;
 }
 
+// W7-W1-5 (speed flag caretFrameRead): the caret keeper reads layout (three boxes, a computed style). In the
+// animation frame those reads force the layout the key dirtied, before the board's own frame writes dirty it again.
+// After paint (the frame, then a task) the layout is clean and the reads are free; the scroll write lands before the
+// next frame. One read per frame either way: the caller's guard drops repeats until the read has run.
+export function caretReadScheduler(read, { frame, later, afterPaint }) {
+  return () => {
+    if (typeof afterPaint === "function" && afterPaint() && typeof later === "function") frame(() => { later(read); });
+    else frame(read);
+  };
+}
+
 // PCW-3. The screen band [top, bottom] of a textarea's caret line, estimated from the text before the caret: the
 // visual line count is the box height over the line height, and the caret's line is its logical line when nothing
 // wraps, else its share of the characters. Null for a short (one or two line) box, where the box is the line.
@@ -9898,10 +9909,15 @@ export function createItemRenderer({
         if (!delta) return;
         scroller.scrollTop = Math.max(0, (Number(scroller.scrollTop) || 0) + delta / z);
       };
+      const scheduleCaret = caretReadScheduler(keepCaret, {
+        frame: frameLater,
+        later: (fn) => later(fn, 0, "keep-caret"),
+        afterPaint: () => speedOf().caretFrameRead !== false,
+      });
       const onCaretKey = () => {
         if (caretFrame) return;
         caretFrame = true;
-        frameLater(keepCaret);
+        scheduleCaret();
       };
       for (const type of ["input", "keyup"]) editor.addEventListener(type, onCaretKey);
       editor.__pxdCaretOff = () => { for (const type of ["input", "keyup"]) editor.removeEventListener(type, onCaretKey); };

@@ -114,6 +114,10 @@ const ALL_ON = {
   slowNames: true,
   pieceSheets: true,
   coverKeyMemo: true, titleFitCache: true, coverOncePerSettle: true, hzBudget: true, wheelNoAlloc: true,
+  burstPublish: true,
+  patchListeners: true,
+  caretFrameRead: true,
+  menuWatch: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

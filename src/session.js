@@ -1081,6 +1081,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let booted = false;
   let layoutPatchHits = 0;
   let structuralPatchHits = 0;
+  // W1-2: items structuralPatch kept because their block is the same object as at the last build.
+  let sameBlockHits = 0;
   let lanesBound = false;
   const LAYOUT_POS = new Set(["x", "y", "w", "h"]);
   // SW5-B: readPlexus and the item layout of a props object, read once per object. A block's props are replaced whole
@@ -1436,9 +1438,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     let rebuilt = 0;
     let membership = false;
     const container = (id) => id === containerUid || id === snapshotsUid || id === regionsUid || id === trailsUid || id === pictureUid;
+    const sameBlock = notedSpeedFlags().patchListeners !== false;
     const walk = (kids, olds, parentUid, depth) => {
+      // W1-2: the same blocks in the same order as at the last build: each old block is the child itself.
+      let aligned = sameBlock && kids.length === olds.length;
+      if (aligned) for (let i = 0; i < kids.length; i += 1) if (kids[i] !== olds[i]) { aligned = false; break; }
       const oldMap = new Map();
-      for (const k of olds) oldMap.set(k[UID], k);
+      if (!aligned) for (const k of olds) oldMap.set(k[UID], k);
       const seen = new Set();
       const siblings = [];
       let changed = false;
@@ -1446,8 +1452,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const child of kids) {
         const cuid = child[UID];
         if (depth === 0 && container(cuid)) continue;
-        seen.add(cuid);
-        const old = oldMap.get(cuid);
+        if (!aligned) seen.add(cuid);
+        const old = aligned ? child : oldMap.get(cuid);
         const prev = board.items.get(cuid);
         let item = null;
         if (prev) {
@@ -1470,6 +1476,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             item = head === prev ? reuseItem(prev, child, siblings.length, members) : { ...head, members: members.map((m) => m.uid) };
             if (!item) return null;
             items.set(cuid, item);
+          } else if (sameBlock && child === old && typeof child[ORD] === "number" && (!outlineRev.get(cuid) || outlineRev.get(cuid) === prev.outlineRev)) {
+            // W1-2 (patchListeners): the very block the last build read (raw copies a block before it writes it), so the
+            // item it made stands; reuseItem would read the same layout again and return it.
+            item = prev;
+            sameBlockHits += 1;
           } else if (sameSubtree(child, old, true, true)) {
             item = reuseItem(prev, child, siblings.length, null);
             if (!item) return null;
@@ -1510,7 +1521,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         }
         siblings.push(item);
       }
-      for (const old of olds) {
+      for (const old of aligned ? NO_KIDS : olds) {
         const ouid = old[UID];
         if (seen.has(ouid) || !board.items.has(ouid)) continue;
         if (board.items.get(ouid).parentUid !== parentUid) continue;
@@ -2087,51 +2098,138 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { structural, dirty };
   }
 
-  const publish = () => {
+  // W1-1 (speed flag burstPublish): a commit rebuilds the model at once (a read of the board right after a write sees
+  // it) but tells the listeners later, once for a burst: at the end of the task, or, when a fan-out already ran since
+  // the last frame, in the next frame. A read through the session object, an undo, idle() and destroy flush it first.
+  let fanoutDue = false;
+  let fanoutMicro = false;
+  let fanoutFrame = null;
+  let frameWarm = false;
+  let frameWarmHandle = null;
+  let fanouts = 0;
+  // Without frames (a test runtime, a worker) every burst is told at the end of its task.
+  const hasFrames = () => typeof globalThis.requestAnimationFrame === "function";
+  // A hidden tab runs no frames: a frame wait also ends after FANOUT_LATE_MS.
+  const FANOUT_LATE_MS = 100;
+  let fanoutLate = null;
+  const dropFanout = () => {
+    fanoutDue = false;
+    if (fanoutFrame != null) { globalThis.cancelAnimationFrame?.(fanoutFrame); fanoutFrame = null; }
+    if (fanoutLate != null) { clearTimeout(fanoutLate); fanoutLate = null; }
+  };
+  // The listeners heard a board in this frame: the next fan-out of a burst waits for the next frame.
+  const coolFrame = () => {
+    if (frameWarmHandle == null) return;
+    const h = frameWarmHandle;
+    frameWarmHandle = null;
+    frameWarm = false;
+    globalThis.cancelAnimationFrame?.(h.raf);
+    clearTimeout(h.late);
+  };
+  const warmFrame = () => {
+    if (!hasFrames()) return;
+    frameWarm = true;
+    if (frameWarmHandle != null) return;
+    const h = {};
+    frameWarmHandle = h;
+    h.raf = globalThis.requestAnimationFrame(() => { if (frameWarmHandle === h) coolFrame(); });
+    h.late = setTimeout(() => { if (frameWarmHandle === h) coolFrame(); }, FANOUT_LATE_MS);
+    h.late?.unref?.();
+  };
+  const flushFanout = () => {
+    if (!fanoutDue || inPublish || destroyed) return;
+    dropFanout();
+    if (!board) return;
+    inPublish = true;
+    try { fanout(); } finally { inPublish = false; }
+  };
+  const armFanout = () => {
+    if (frameWarm && hasFrames()) {
+      if (fanoutFrame == null) {
+        fanoutFrame = globalThis.requestAnimationFrame(() => { fanoutFrame = null; flushFanout(); });
+        fanoutLate = setTimeout(() => { fanoutLate = null; flushFanout(); }, FANOUT_LATE_MS);
+        fanoutLate?.unref?.();
+      }
+      return;
+    }
+    if (fanoutMicro) return;
+    fanoutMicro = true;
+    queueMicrotask(() => { fanoutMicro = false; flushFanout(); });
+  };
+  // commit(): the model now, the listeners for the burst.
+  const publishSoon = () => {
+    if (notedSpeedFlags().burstPublish === false) return publish();
     if (inPublish) return null;
     inPublish = true;
     try {
       rebuild();
-      if (!board) return null;
+      if (!board) { dropFanout(); return null; }
       applyArrowCache(board);
-      const prev = emitted;
-      const diffOf = notedSpeedFlags().fastStructuralPatch !== false ? diffQuick : diffBoards;
-      let diff = diffOf(prev, board);
-      if (host.boardUnverified?.(uid) === true) {
-        if (!arrowHeld) {
-          arrowHeld = true;
-          try {
-            host.onBoardVerified?.(uid, () => {
-              arrowHeld = false;
-              arrowReady = false;
-              // Fresh reads behind every card: the whole board is built again, never patched.
-              skipLayoutOnce = true;
-              if (!destroyed) publish();
-            });
-          } catch { /* listener */ }
-        }
-      } else if (diff.structural || !arrowReady) {
-        if (refreshArrowCache(board)) {
-          applyArrowCache(board);
-          diff = diffOf(prev, board);
-        }
-        arrowReady = true;
-      }
-      touchOutsides(diff, prev, board);
-      emitted = board;
-      if (diff.structural || diff.dirty.size) emit("change", diff);
-      recomputeLinks(false);
-      const nextRefs = linkRefKey(board);
-      if (nextRefs !== linkRefs) {
-        linkRefs = nextRefs;
-        refreshLinks({ edit: true });
-      }
-      queueDependentDrops(prev, board);
-      queueMindRefs();
-      return diff;
     } finally {
       inPublish = false;
     }
+    fanoutDue = true;
+    armFanout();
+    return null;
+  };
+
+  const publish = () => {
+    if (inPublish) return null;
+    inPublish = true;
+    try {
+      dropFanout();
+      rebuild();
+      if (!board) return null;
+      return fanout();
+    } finally {
+      inPublish = false;
+    }
+  };
+  // The listeners' half of a publish: the diff against the board they last heard, then links, drops and mind refs.
+  const fanout = () => {
+    fanouts += 1;
+    warmFrame();
+    applyArrowCache(board);
+    const prev = emitted;
+    const diffOf = notedSpeedFlags().fastStructuralPatch !== false ? diffQuick : diffBoards;
+    let diff = diffOf(prev, board);
+    if (host.boardUnverified?.(uid) === true) {
+      if (!arrowHeld) {
+        arrowHeld = true;
+        try {
+          host.onBoardVerified?.(uid, () => {
+            arrowHeld = false;
+            arrowReady = false;
+            // Fresh reads behind every card: the whole board is built again, never patched.
+            skipLayoutOnce = true;
+            if (!destroyed) publish();
+          });
+        } catch { /* listener */ }
+      }
+    } else if (diff.structural || !arrowReady) {
+      if (refreshArrowCache(board)) {
+        applyArrowCache(board);
+        diff = diffOf(prev, board);
+      }
+      arrowReady = true;
+    }
+    touchOutsides(diff, prev, board);
+    emitted = board;
+    if (diff.structural || diff.dirty.size) emit("change", diff);
+    recomputeLinks(false);
+    // W1-3 (patchListeners): the cards' refs only move with a card that came, went or changed its target.
+    if (notedSpeedFlags().patchListeners === false || refsMayMove(diff, prev, board)) {
+      linkKeyReads += 1;
+      const nextRefs = linkRefKey(board);
+      if (nextRefs !== linkRefs) {
+        linkRefs = nextRefs;
+        linkRefreshes += 1;
+        refreshLinks({ edit: true, delta: onlySelfCardsCame(diff, prev, board) });
+      }
+    }
+    queueDependentDrops(prev, board);
+    queueMindRefs();
+    return diff;
   };
 
   // The board block itself vanished (deleted, or undone away): tell the owner once so it can pop out.
@@ -2853,7 +2951,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       autoSizePending.set(id, { parent, x: stored?.x, y: stored?.y });
     }
     for (const op of list) for (const [f, v] of fieldsOf(op)) ledger.expect(op.uid, f, v);
-    publish();
+    publishSoon();
     // A drag's inverse is installed only past the native chunk size. Smaller moves stay native so one Cmd+Z still
     // walks them with data.undo(). Fold and the other callers pass no `when` and stay one custom entry at any size.
     const active = custom && (custom.when !== "over-native-limit" || writes > MAX_GROUP_WRITES) ? custom : null;
@@ -3560,6 +3658,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   };
 
   // ---- links ----
+  // W1-3: counters for tests: linkRefKey reads by a publish, link refreshes they started, a running link job kept.
+  let linkKeyReads = 0;
+  let linkRefreshes = 0;
+  let linkJobKept = 0;
+  const sameTarget = (a, b) => a === b || (Boolean(a) && Boolean(b) && a.kind === b.kind && (a.uid ?? null) === (b.uid ?? null) && (a.title ?? null) === (b.title ?? null));
+  // False only when no item came or went and every changed item kept its type and target: linkRefKey is the same.
+  function refsMayMove(diff, prev, next) {
+    if (!diff || diff.structural || !prev || !next || prev.items.size !== next.items.size) return true;
+    for (const id of diff.dirty) {
+      const a = prev.items.get(id);
+      const b = next.items.get(id);
+      if (!a && !b) continue;
+      if (!a || !b || a.type !== b.type || !sameTarget(a.target, b.target)) return true;
+    }
+    return false;
+  }
+  // True when the cards that came are their own blocks and no card that stayed changed its target: the link rows of
+  // before stay right, and linkDelta reads the new cards alone.
+  function onlySelfCardsCame(diff, prev, next) {
+    if (!diff || !prev || !next) return false;
+    for (const id of diff.dirty) {
+      const a = prev.items.get(id);
+      const b = next.items.get(id);
+      if (!b || b.type !== "card") continue;
+      if (a ? a.type !== "card" || !sameTarget(a.target, b.target) : b.target?.kind !== "self") return false;
+    }
+    return true;
+  }
   // Cards only. Page refs key on the title; every other card keys on its target uid.
   function linkRefKey(b) {
     if (!b) return "";
@@ -3753,6 +3879,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             recomputeLinks(false);
           } catch (err) { console.error("[plexus session] links", err); }
           linkJob = null;
+          if (linkRerun) {
+            linkRerun = false;
+            scheduleLinks();
+            return true;
+          }
           finishLinks();
           return true;
         }, { timeout: 1000, firstQuiet: LINK_QUIET_MS, partMs: () => partMs, label: "links" });
@@ -3790,6 +3921,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let linkChain = null;
   let linkJob = null;
   let linksOwed = false;
+  // W1-3: an edit's refresh while a sliced read is running lets it finish; the read then runs again for the change
+  // (linkDelta: the rows of the cards that came) instead of starting over.
+  let linkRerun = false;
   const linksParked = () => holders > 0 && pausedHolds >= holders;
   function parkLinks() {
     if (!linkJob && !linkChain && linkTimer == null && linkIdleId == null) return;
@@ -3802,6 +3936,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     scheduleLinks();
   }
   function cancelScheduledLinks(keepChain = false) {
+    linkRerun = false;
     linkEpoch += 1;
     if (linkJob) { const stop = linkJob; linkJob = null; stop(); }
     if (!keepChain) linkChain = null;
@@ -3854,11 +3989,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   }
   // `edit`: the board's cards changed under an edit, and the last rows may stand in (linkDelta). Any other refresh
   // reads every card again.
-  function refreshLinks({ edit = false } = {}) {
+  function refreshLinks({ edit = false, delta = false } = {}) {
     if (destroyed) return Promise.resolve();
     if (linkMode === "off") return Promise.resolve();
     if (!edit) linkFull = true;
     if (!linkPromise) linkPromise = new Promise((resolve) => { linkResolve = resolve; });
+    if (edit && delta && linkJob && notedSpeedFlags().patchListeners !== false) {
+      linkRerun = true;
+      linkJobKept += 1;
+      return linkPromise;
+    }
     scheduleLinks();
     return linkPromise;
   }
@@ -4001,7 +4141,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     uid,
     host,
     settings,
-    get board() { return board; },
+    get board() { flushFanout(); return board; },
     get editEpoch() { return localEpoch; },
     get gone() { return gone; },
     asUser(userUid, fn, { maxWrites } = {}) {
@@ -4012,9 +4152,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       try { return fn(session); } finally { actingUser = prev; actingLimit = prevLimit; }
     },
     get rects() { return rects; },
-    get links() { return visibleLinks; },
+    get links() { flushFanout(); return visibleLinks; },
     get linksPromise() { return linkPromise ?? Promise.resolve(); },
-    get coveredEdges() { return covered; },
+    get coveredEdges() { flushFanout(); return covered; },
     get busy() { return busy; },
     get linkMode() { return linkMode; },
 
@@ -4031,7 +4171,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!editingUid) settleLocalEdit();
     },
 
-    idle: () => queue.idle(),
+    idle: () => { flushFanout(); return queue.idle(); },
+    // W1-1: tell the listeners now about a burst still waiting for its fan-out (tests, and readers outside the view).
+    flush: () => flushFanout(),
+    // W1-1: how many times the listeners were told (one per publish, one per burst).
+    fanoutCount: () => fanouts,
 
     setLinkMode(mode) {
       if (!LINK_MODES.includes(mode)) return;
@@ -4043,6 +4187,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     layoutPatchHits() { return layoutPatchHits; },
     structuralPatchHits() { return structuralPatchHits; },
+    sameBlockHits() { return sameBlockHits; },
+    linkStats() { return { keyReads: linkKeyReads, refreshes: linkRefreshes, jobKept: linkJobKept }; },
     echoSkips() { return echoSkips; },
 
     commitMove(uids, dx, dy) {
@@ -6914,6 +7060,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     // A pin reads the links as they are now: a drawn arrow (it has a key) the card's text no longer has is not written.
     pinLink(given) {
+      flushFanout();
       settleLocalEdit();
       const link = given?.key ? visibleLinks.find((l) => l.key === given.key) : given;
       if (!link) return Promise.resolve(null);
@@ -6924,6 +7071,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     // Up to PIN_BATCH faint links as connections in one undo step. Links a connection already covers are skipped.
     pinLinks(given) {
+      flushFanout();
       settleLocalEdit();
       const now = new Map(visibleLinks.map((l) => [l.key, l]));
       const links = (Array.isArray(given) ? given : []).map((l) => (l?.key ? now.get(l.key) : l)).filter(Boolean);
@@ -7024,6 +7172,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     async undo() {
+      flushFanout();
       try {
         await queue.run(async () => { ledger.clear(); await host.undo(); });
         resetLaneState();
@@ -7049,6 +7198,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     async undoChange(mark) {
+      flushFanout();
       try {
         const id = await mark;
         const undone = await queue.run(async () => {
@@ -7066,6 +7216,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     async redo() {
+      flushFanout();
       try {
         await queue.run(async () => { ledger.clear(); await host.redo(); });
         resetLaneState();
@@ -7172,6 +7323,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     release() { /* replaced by acquireSession */ },
     destroy() {
       if (destroyed) return;
+      flushFanout();
+      dropFanout();
       destroyed = true;
       offDerived?.();
       mindRefJob?.();

@@ -46,7 +46,7 @@ import { createPrefetch } from "./prefetch.js";
 import { installBoardRules } from "./model/board-rule.js";
 import { createResurface } from "./view/resurface-panel.js";
 import { closeOpenWhyPopovers } from "./view/why-pop.js";
-import { createCardCache } from "./model/card-cache.js";
+import { createCardCache, createCardNoter } from "./model/card-cache.js";
 import { createCardSweep } from "./model/card-sweep.js";
 import { imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT } from "./model/export.js";
 import { closeAskAI } from "./view/ask-ai.js";
@@ -630,25 +630,19 @@ export async function installPlexusDiagram({
   const pageUidByTitle = new Map();
   const previewBoards = new Map(); // board uid -> built board for the chip hover popover; dropped when that board changes
   let publicEmit = () => {};
+  const pageTarget = (title) => {
+    if (pageUidByTitle.has(title)) return pageUidByTitle.get(title);
+    let target = "";
+    try { target = host.pageUid?.(title) || ""; } catch { target = ""; }
+    if (target) pageUidByTitle.set(title, target);
+    return target;
+  };
+  // W1-2 (patchListeners): a publish that changed a few cards rewrites only those cards' cache entries.
+  const cardNoter = createCardNoter({ cache: cardCache, pageUid: pageTarget });
   const noteCards = (board) => {
     if (!board?.uid || !board.items) return;
-    const children = [];
-    for (const item of board.items.values()) {
-      if (!item?.uid || item.type !== "card") continue;
-      let target = "";
-      if (item.target?.kind === "block" && item.target.uid) target = item.target.uid;
-      else if (item.target?.kind === "page" && item.target.title) {
-        const title = item.target.title;
-        if (pageUidByTitle.has(title)) target = pageUidByTitle.get(title);
-        else {
-          try { target = host.pageUid?.(title) || ""; } catch { target = ""; }
-          if (target) pageUidByTitle.set(title, target);
-        }
-      }
-      children.push({ uid: item.uid, target, string: typeof item.string === "string" ? item.string : "" });
-    }
     const title = board.title || parseBoardTitle(board.string) || "";
-    cardCache.setBoard(board.uid, title, children);
+    cardNoter.note(board, title, { patch: speedFlags().patchListeners !== false });
     previewBoards.delete(board.uid);
   };
   const cardChips = createCardChips({

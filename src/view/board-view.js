@@ -18,6 +18,7 @@ import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
+import { createQuietAnims } from "./quiet-anims.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, parseLoneImage, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
@@ -1200,6 +1201,7 @@ function buildBoardView(onFail, {
   onFirstPaint = null,
   onSettled = null,
   sidebarDrag = null,
+  speedLedger = null, // W7 Q1-2: the gesture ledger (src/speed-ledger.js); fed only with the speed flag slowLog on
   createImageBitmap: createBitmap = null,
   // R6 M1-a: the Add menu's Shape gallery. Pass null to list the shapes as rows.
   shapeGallery = (o) => createShapeGallery({ doc: globalThis.document, ...o }),
@@ -1552,6 +1554,11 @@ function buildBoardView(onFail, {
   let disposing = false;
   let released = false;
   let gesturing = false;
+  let quiet = null; // W7 Q1 (quietAnims): endless animations that cannot be seen are paused (src/view/quiet-anims.js)
+  let gestureHeld = false;
+  let gestureLive = false;
+  let zoomAnimLive = false;
+  let ledgerKind = ""; // the ledger gesture this view opened
   let isFullscreen = false;
   let pointerInside = Boolean(mountEl?.matches?.(":hover"));
   let suppressClick = false;
@@ -5252,7 +5259,7 @@ function buildBoardView(onFail, {
 
   const schedule = () => {
     if (disposed || suspended || frameHandle) return;
-    frameHandle = timers.frame(() => { frameHandle = null; renderFrame(); }, "render");
+    frameHandle = timers.frame((t) => { frameHandle = null; if (gestureHeld || ledgerKind) gestureFrame(t); renderFrame(); }, "render");
   };
   // RF-4: the hover toolbar waits HOVER_GRACE ms before it hides or switches to another card, so the pointer can
   // travel from the card to the bar. Declared here because setViewport (pan/zoom) hides it at once.
@@ -5345,7 +5352,7 @@ function buildBoardView(onFail, {
   };
   const clearZoomAnim = () => {
     if (zoomOff) { zoomOff(); zoomOff = null; }
-    setRootFlag("zooming", false);
+    setZooming(false);
     dropZoomLayer();
   };
   const armZoomAnim = () => {
@@ -5353,11 +5360,11 @@ function buildBoardView(onFail, {
     if (zoomOff) { zoomOff(); zoomOff = null; }
     // E3: never start a zoom transition while first-open or settle slices are still attaching on the main thread.
     if (ms <= 0 || edgeSlicing || slicing || queuedOverview()) {
-      setRootFlag("zooming", false);
+      setZooming(false);
       dropZoomLayer();
       return;
     }
-    setRootFlag("zooming", true);
+    setZooming(true);
     zoomLayerWait?.();
     zoomLayerWait = null;
     if (!zoomLayer) {
@@ -5367,7 +5374,7 @@ function buildBoardView(onFail, {
     zoomOff = timers.later(() => {
       zoomOff = null;
       if (disposed) return;
-      setRootFlag("zooming", false);
+      setZooming(false);
       releaseZoomLayerSoon();
     }, ms);
   };
@@ -5485,6 +5492,7 @@ function buildBoardView(onFail, {
     paintInvZoom();
     // A tier held through a big-board gesture flips here, with what the frame-time flip does besides painting.
     if (tier !== was) {
+      quiet?.sweepSoon();
       pdfFlip?.setLod?.(tier);
       // WS10: the dock only changes on the overview tier (chrome.css hides its buttons there), so a detail/map flip
       // does not lay it out again.
@@ -5765,6 +5773,69 @@ function buildBoardView(onFail, {
     edgesR.endDrag(b ? { board: b, rects: paintRects(), zoom: vp.zoom } : null);
   };
   const bgHoldKey = {};
+  // W7 Q1 (quietAnims): the board's endless CSS animations (another extension's task checkbox spins) that cannot be
+  // seen stop ticking. Busy: a gesture or wheel burst, an armed zoom animation, a settle (its timer or its parts).
+  // The box is read fresh at the sweep (an idle slot, layout clean): the cached rootRect goes stale when the Roam page
+  // scrolls under the board, and a stale box would keep a seen checkbox frozen.
+  if (notedSpeedFlags().quietAnims !== false) quiet = createQuietAnims({ root, win, boardRect: () => root.getBoundingClientRect(), isBusy: () => gesturing || wheelLayer || Boolean(zoomOff) || Boolean(settleTimer) || settleLive, schedule: (fn) => timers.bgIdle(fn, "quiet-anims") });
+  // W7 Q1-2: the gesture ledger gets the view's own gestures (KINDS words; resize, marquee and the rest have none).
+  const ledgerOn = () => { try { return Boolean(speedLedger) && notedSpeedFlags().slowLog !== false; } catch { return false; } };
+  const RAIL_STEP = "rail zoom step";
+  const gestureLedgerKind = () => {
+    if (wheelLayer && !gesturing) return zoomWheel ? "wheel or pinch zoom" : "wheel pan";
+    if (zoomGesture) return "wheel or pinch zoom";
+    let k = null;
+    try { k = ctl.gestureKind?.(); } catch { k = null; }
+    return k === "pan" ? "pan drag" : k === "pinch" ? "wheel or pinch zoom" : k === "move" ? "card drag" : "";
+  };
+  function ledgerBegin(kind) {
+    if (!kind || kind === ledgerKind || !ledgerOn()) return;
+    ledgerKind = kind;
+    try { speedLedger.begin(kind, "view"); } catch { /* ledger */ }
+  }
+  function ledgerEnd(kind = "") {
+    if (!ledgerKind || (kind && kind !== ledgerKind)) return;
+    ledgerKind = "";
+    try { speedLedger?.end?.("view"); } catch { /* ledger */ }
+  }
+  // The background hold opening is a gesture's start: pause them all and open its ledger gesture. A pointer gesture
+  // holds from its pointerdown, so it starts when it first moves (a click hushes nothing and books nothing); a wheel
+  // burst at once. The hold's close asks a sweep (a click that moved nothing has no settle to ask one).
+  function syncGestureHold(on) {
+    if (on !== gestureHeld) {
+      gestureHeld = on;
+      if (!on) {
+        gestureLive = false;
+        if (ledgerKind !== RAIL_STEP) ledgerEnd();
+        quiet?.sweepSoon();
+        return;
+      }
+    } else if (!on) return;
+    if (!gestureLive) {
+      let moved = wheelLayer || zoomGesture;
+      if (!moved) { try { moved = Boolean(ctl.gestureMoved?.()); } catch { moved = false; } }
+      if (!moved) return;
+      gestureLive = true;
+      quiet?.hush();
+    }
+    ledgerBegin(gestureLedgerKind());
+  }
+  // The view's render frame while a gesture is open: a held pointer gesture that moved starts; the ledger books it.
+  function gestureFrame(t) {
+    if (gestureHeld && !gestureLive) syncGestureHold(true);
+    if (ledgerKind) { try { speedLedger.frame(t); } catch { /* ledger */ } }
+  }
+  // The zoom animation (rail buttons, Fit) arming and clearing, with the root's zooming flag.
+  function setZooming(on) {
+    setRootFlag("zooming", on);
+    if (on === zoomAnimLive) return;
+    zoomAnimLive = on;
+    if (on) { quiet?.hush(); ledgerBegin(RAIL_STEP); }
+    else { quiet?.sweepSoon(); ledgerEnd(RAIL_STEP); }
+  }
+  // A card's own scroller can bring a paused checkbox into view without a settle.
+  let quietScroll = null;
+  if (quiet) listen(root, "scroll", () => { quietScroll?.(); quietScroll = timers.later(() => { quietScroll = null; quiet?.sweepSoon(); }, 300); }, { capture: true, passive: true });
   const gestureJobsOn = () => {
     try { return notedSpeedFlags().gestureJobs !== false; } catch { return true; }
   };
@@ -5780,6 +5851,7 @@ function buildBoardView(onFail, {
     try { itemsR.holdShells?.(hold); } catch { /* renderer */ }
     // E5: no background slice while a gesture or a wheel burst is open; the quiet after it starts at its settle.
     try { sharedBgBudget().hold(bgHoldKey, !disposed && !suspended && (gesturing || wheelLayer)); } catch { /* budget */ }
+    syncGestureHold(!disposed && !suspended && (gesturing || wheelLayer));
   };
   // "burst": every unattached item and edge (showUnderlay); "cover": only the overview-fast queue.
   let underlayKind = "";
@@ -6488,6 +6560,7 @@ function buildBoardView(onFail, {
     scheduleSharpCovers();
     considerCoverWarm();
     releaseZoomLayerSoon();
+    quiet?.sweepSoon();
     if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } }
   };
   // stepSettle on: the camera, the grid and the wheel layer end here. Level of detail, attach and content run in <=8ms
@@ -6532,6 +6605,7 @@ function buildBoardView(onFail, {
       () => scheduleSharpCovers(),
       () => considerCoverWarm(),
       () => releaseZoomLayerSoon(),
+      () => quiet?.sweepSoon(),
       () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
     ]);
     // The edge slice is queued inside the parts above. This render has to follow it, or it parks every far edge.
@@ -13260,6 +13334,7 @@ function buildBoardView(onFail, {
             () => considerCoverWarm(),
             () => scheduleSharpCovers(),
             () => releaseZoomLayerSoon(),
+            () => quiet?.sweepSoon(),
             () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
           ]);
           schedule();
@@ -16656,6 +16731,7 @@ function buildBoardView(onFail, {
     ctl.reconcile();
     dirty.selection = true;
     schedule();
+    quiet?.sweepSoon(); // W7 Q1: an undo, a remote edit or a layout command can move a paused card into view
     if (outlineMode) syncOutline();
     if (tableMode) tableCtl.refresh();
     if (kanbanMode) kanbanCtl.refresh();
@@ -18137,6 +18213,10 @@ function buildBoardView(onFail, {
     underlayStats() {
       return { ...underlay.stats(), cover: { ...coverStats } };
     },
+    // W7 Q1 probe: the quiet animations' counters (null with the flag off).
+    quietAnims() {
+      return quiet ? quiet.stats() : null;
+    },
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {
       return { budgets: sliceLog.slice(), shells: sliceShells };
@@ -18181,6 +18261,7 @@ function buildBoardView(onFail, {
       inputProfile?.dispose();
       inputProfile = null;
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
+      try { quietScroll?.(); quiet?.dispose(); ledgerEnd(); } catch { /* gone */ } quiet = null;
       sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
       if (pdfTitleJob) { const stop = pdfTitleJob; pdfTitleJob = null; stop(); }
       if (coverJob) { const stop = coverJob; coverJob = null; stop(); }
